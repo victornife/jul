@@ -257,7 +257,7 @@ func testRoute(c *config.Config, in routeTestRequest) routeTestResult {
 }
 
 func classifyRouteTestQuota(c *config.Config, loc *config.LocationConfig, in routeTestRequest) *routeTestQuotaClassification {
-	if loc.QuotaPolicy == "" {
+	if loc.QuotaPolicy == "" || loc.Withdrawn {
 		return nil
 	}
 	result := &routeTestQuotaClassification{
@@ -266,7 +266,7 @@ func classifyRouteTestQuota(c *config.Config, loc *config.LocationConfig, in rou
 		Class:       "public",
 		WinningRule: "public fallback",
 		Precedence:  "verified principal mapping, then longest matching attributed CIDR, then public fallback",
-		Note:        "Simulation only: the supplied address is treated as attributed, and the principal is treated as hypothetically verified. Route Test does not authenticate or trust client-supplied identity headers.",
+		Note:        "Simulation only: the supplied address is treated as attributed, and the principal is hypothetically verified only for an authority configured on the selected route. Route Test does not authenticate or trust client-supplied identity headers.",
 	}
 	policy, ok := c.QuotaPolicies[loc.QuotaPolicy]
 	if !ok {
@@ -287,20 +287,25 @@ func classifyRouteTestQuota(c *config.Config, loc *config.LocationConfig, in rou
 		result.Note += " Approved CORS preflight: the application and unauthenticated class/caller budgets apply; the route operation and hypothetical principal are not used."
 	}
 	if principal := in.QuotaPrincipal; principal != nil && !approvedPreflight {
-		classNames := make([]string, 0, len(policy.Classes))
-		for className := range policy.Classes {
-			classNames = append(classNames, className)
+		match := config.QuotaPrincipalMatch{
+			Method: principal.Method, Domain: principal.Domain,
+			Issuer: principal.Issuer, Subject: principal.Subject,
 		}
-		sort.Strings(classNames)
-		for _, className := range classNames {
-			for _, configured := range policy.Classes[className].Principals {
-				if principal.Method == configured.Method &&
-					principal.Domain == configured.Domain &&
-					principal.Issuer == configured.Issuer &&
-					principal.Subject == configured.Subject {
-					result.Class = className
-					result.WinningRule = "exact verified principal mapping"
-					return result
+		if !config.AuthenticatesQuotaPrincipal(loc.Auth, match) {
+			result.Warnings = append(result.Warnings, "The selected route cannot authenticate the simulated principal authority; CIDR or public fallback applies.")
+		} else {
+			classNames := make([]string, 0, len(policy.Classes))
+			for className := range policy.Classes {
+				classNames = append(classNames, className)
+			}
+			sort.Strings(classNames)
+			for _, className := range classNames {
+				for _, configured := range policy.Classes[className].Principals {
+					if match == configured {
+						result.Class = className
+						result.WinningRule = "exact verified principal mapping"
+						return result
+					}
 				}
 			}
 		}
@@ -418,6 +423,7 @@ func projectLocation(c *config.Config, srv *config.ServerConfig, loc *config.Loc
 		RateLimit:   loc.RateLimit != nil && loc.RateLimit.Enabled,
 		Compression: c.Compression.IsEnabled(),
 		Secure:      srv.TLS != nil && srv.TLS.Enabled,
+		Withdrawn:   loc.Withdrawn,
 	}
 	switch {
 	case loc.GRPCTranscode != nil:
@@ -465,6 +471,10 @@ func explainMatch(srv *config.ServerConfig, lp *LocationProjection) string {
 		b.WriteString(lp.Type + " ")
 	}
 	b.WriteString("location " + quote(lp.Match) + " on " + quote(srv.Listen) + ". ")
+	if lp.Withdrawn {
+		b.WriteString("The route is withdrawn; Jul returns 403 before quota admission.")
+		return b.String()
+	}
 	switch lp.Action {
 	case "proxy", "grpc":
 		if lp.Upstream != "" {

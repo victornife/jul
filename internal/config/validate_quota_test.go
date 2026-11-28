@@ -345,6 +345,8 @@ func TestQuotaPrincipalSourceAndAuthValidationEdges(t *testing.T) {
 		{"method", QuotaPrincipalMatch{Method: "other", Domain: "staff", Subject: "alice"}, "method must be"},
 		{"domain whitespace", QuotaPrincipalMatch{Method: "basic", Domain: " staff", Subject: "alice"}, "domain must be"},
 		{"empty subject", QuotaPrincipalMatch{Method: "basic", Domain: "staff"}, "subject must be"},
+		{"Basic account with colon", QuotaPrincipalMatch{Method: "basic", Domain: "staff", Subject: "alice:bob"}, "subject"},
+		{"combined forward subject", QuotaPrincipalMatch{Method: "forward", Domain: "services", Subject: "alice,bob"}, "subject"},
 		{"missing JWT issuer", QuotaPrincipalMatch{Method: "jwt", Domain: "staff", Subject: "alice"}, "issuer must be"},
 		{"issuer on Basic", QuotaPrincipalMatch{Method: "basic", Domain: "staff", Issuer: "issuer", Subject: "alice"}, "only for JWT"},
 	} {
@@ -383,12 +385,12 @@ func TestQuotaPrincipalSourceAndAuthValidationEdges(t *testing.T) {
 		want      bool
 	}{
 		{"Basic match", &AuthConfig{Basic: &BasicAuthConfig{}, QuotaPrincipal: &AuthQuotaPrincipalConfig{Domain: "staff"}}, QuotaPrincipalMatch{Method: "basic", Domain: "staff", Subject: "alice"}, true},
-		{"forward match", &AuthConfig{ForwardAuth: &ForwardAuthConfig{}, QuotaPrincipal: &AuthQuotaPrincipalConfig{Domain: "staff"}}, QuotaPrincipalMatch{Method: "forward", Domain: "staff", Subject: "alice"}, true},
+		{"forward match", &AuthConfig{ForwardAuth: &ForwardAuthConfig{}, QuotaPrincipal: &AuthQuotaPrincipalConfig{Domain: "staff", ResponseHeader: "X-User"}}, QuotaPrincipalMatch{Method: "forward", Domain: "staff", Subject: "alice"}, true},
 		{"JWT issuer mismatch", &AuthConfig{JWT: &JWTAuthConfig{Issuer: "issuer", Audience: "api"}, QuotaPrincipal: &AuthQuotaPrincipalConfig{Domain: "staff"}}, QuotaPrincipalMatch{Method: "jwt", Domain: "staff", Issuer: "other", Subject: "alice"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := isQuotaPrincipalSource(tc.auth, tc.principal); got != tc.want {
-				t.Fatalf("isQuotaPrincipalSource() = %v, want %v", got, tc.want)
+			if got := AuthenticatesQuotaPrincipal(tc.auth, tc.principal); got != tc.want {
+				t.Fatalf("AuthenticatesQuotaPrincipal() = %v, want %v", got, tc.want)
 			}
 		})
 	}

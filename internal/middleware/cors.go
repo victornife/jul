@@ -5,6 +5,7 @@ package middleware
 
 import (
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -91,6 +92,33 @@ func CompileCORS(c *config.CORSConfig) *CORSPolicy {
 		p.maxAgeSeconds = &secs
 	}
 	return p
+}
+
+// PreflightDecisionKey identifies the compiled inputs that decide whether a
+// preflight bypasses authentication and uses the unauthenticated quota path.
+func (p *CORSPolicy) PreflightDecisionKey() string {
+	if p == nil {
+		return ""
+	}
+	var key strings.Builder
+	if p.wildcard {
+		key.WriteByte('1')
+	} else {
+		key.WriteByte('0')
+	}
+	for _, entries := range []map[string]struct{}{p.origins, p.allowedMethodSet, p.allowedHeaderSet} {
+		names := make([]string, 0, len(entries))
+		for name := range entries {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		key.WriteByte(0)
+		for _, name := range names {
+			key.WriteString(strconv.Quote(name))
+			key.WriteByte(',')
+		}
+	}
+	return key.String()
 }
 
 // IsPreflight reports whether r is a CORS preflight (ADR 0018 §9): OPTIONS

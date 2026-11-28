@@ -4,7 +4,9 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"net/http"
 	"net/netip"
 	"strings"
 
@@ -176,7 +178,7 @@ func validateQuotaPolicies(c *Config) []error {
 			}
 			for _, class := range policy.Classes {
 				for _, principal := range class.Principals {
-					if isQuotaPrincipalSource(location.Auth, principal) {
+					if AuthenticatesQuotaPrincipal(location.Auth, principal) {
 						usedPrincipals[location.QuotaPolicy+"\x00"+quotaPrincipalSourceKey(principal)] = true
 					}
 				}
@@ -227,6 +229,12 @@ func validateQuotaPrincipalMatch(principal QuotaPrincipalMatch) error {
 	if !validQuotaValue(principal.Subject) {
 		return fmt.Errorf("subject must be nonempty and at most %d bytes", maxQuotaValueBytes)
 	}
+	if principal.Method == "basic" && strings.Contains(principal.Subject, ":") {
+		return fmt.Errorf("basic principal subject cannot contain ':'")
+	}
+	if principal.Method == "forward" && strings.Contains(principal.Subject, ",") {
+		return fmt.Errorf("forward principal subject cannot contain ','")
+	}
 	if principal.Method == "jwt" {
 		if !validQuotaValue(principal.Issuer) {
 			return fmt.Errorf("JWT principal issuer must be nonempty and at most %d bytes", maxQuotaValueBytes)
@@ -261,6 +269,11 @@ func validQuotaValue(value string) bool {
 		}
 	}
 	return true
+}
+
+// ValidateQuotaPrincipalAuthority checks the configured source of verified quota identities.
+func ValidateQuotaPrincipalAuthority(a AuthConfig) error {
+	return errors.Join(validateAuthQuotaPrincipal(&a, "auth")...)
 }
 
 func validateAuthQuotaPrincipal(a *AuthConfig, where string) []error {
@@ -301,9 +314,7 @@ func validateAuthQuotaPrincipal(a *AuthConfig, where string) []error {
 	case a.ForwardAuth != nil:
 		if len(qp.ResponseHeader) > 128 || !httpguts.ValidHeaderFieldName(qp.ResponseHeader) {
 			errs = append(errs, fmt.Errorf("%s.quota_principal.response_header: must be a valid HTTP header field name", where))
-		} else if strings.EqualFold(qp.ResponseHeader, "Connection") ||
-			strings.EqualFold(qp.ResponseHeader, "Transfer-Encoding") ||
-			strings.EqualFold(qp.ResponseHeader, "Upgrade") ||
+		} else if IsHopByHopHeaderName(http.CanonicalHeaderKey(qp.ResponseHeader)) ||
 			strings.EqualFold(qp.ResponseHeader, "Content-Length") {
 			errs = append(errs, fmt.Errorf("%s.quota_principal.response_header: must not be hop-by-hop", where))
 		}
@@ -311,8 +322,12 @@ func validateAuthQuotaPrincipal(a *AuthConfig, where string) []error {
 	return errs
 }
 
-func isQuotaPrincipalSource(auth *AuthConfig, principal QuotaPrincipalMatch) bool {
-	if auth == nil || auth.QuotaPrincipal == nil || auth.QuotaPrincipal.Domain != principal.Domain {
+// AuthenticatesQuotaPrincipal reports whether this route can establish the
+// principal's configured method, domain, and issuer.
+func AuthenticatesQuotaPrincipal(auth *AuthConfig, principal QuotaPrincipalMatch) bool {
+	if auth == nil || auth.QuotaPrincipal == nil || auth.QuotaPrincipal.Domain != principal.Domain ||
+		validateQuotaPrincipalMatch(principal) != nil ||
+		ValidateQuotaPrincipalAuthority(*auth) != nil {
 		return false
 	}
 	switch principal.Method {

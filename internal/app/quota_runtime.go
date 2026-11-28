@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"jul/internal/config"
+	"jul/internal/middleware"
 	"jul/internal/quota"
 	"jul/internal/router"
 )
@@ -642,6 +643,9 @@ func (r *quotaRuntime) decisionSnapshot() map[string]map[string]float64 {
 type quotaSecurityRoute struct {
 	Listen            string
 	ServerNames       []string
+	RedirectHTTPS     bool
+	Withdrawn         bool
+	PreflightDecision string
 	Match             config.MatchConfig
 	Operation         string
 	Auth              *config.AuthConfig
@@ -659,24 +663,31 @@ type quotaSecurityPool struct {
 }
 
 type quotaSecurityPolicy struct {
-	Mode      string
-	Classes   map[string][]config.QuotaPrincipalMatch
-	Pools     map[string]quotaSecurityPool
-	Routes    []quotaSecurityRoute
-	Selection []quotaSecurityServer
-	Fallback  map[string][]string
+	Mode        string
+	Classes     map[string][]config.QuotaPrincipalMatch
+	Pools       map[string]quotaSecurityPool
+	Selection   []quotaSecurityServer
+	Competitors []quotaSecurityCompetitor
+	Fallback    map[string][]string
+}
+
+type quotaSecurityCompetitor struct {
+	Listen      string
+	ServerNames []string
+	ScopeBefore int
 }
 
 type quotaSecurityServer struct {
 	Listen      string
 	ServerNames []string
 	Default     bool
-	Locations   []quotaSecurityLocation
+	Locations   map[string][]quotaSecurityLocation
 }
 
 type quotaSecurityLocation struct {
 	Match         config.MatchConfig
 	Participating bool
+	Route         *quotaSecurityRoute
 }
 
 func quotaCanonicalServerNames(raw []string) []string {
@@ -757,6 +768,7 @@ func quotaSecurityFingerprintScoped(c *config.Config, policyName string, cfg con
 	}
 	seen := make(map[string]bool)
 	fallback := make(map[string]map[string]bool)
+	scopeSeen := 0
 	for i, server := range c.Servers {
 		isDefault := !seen[server.Listen]
 		seen[server.Listen] = true
@@ -769,67 +781,106 @@ func quotaSecurityFingerprintScoped(c *config.Config, policyName string, cfg con
 				fallback[server.Listen][name] = true
 			}
 		}
-		competes := inScope
+		competes := false
+		ties := false
 		for _, names := range listens[server.Listen] {
 			if router.ServerNamesMayCompete(names, server.ServerNames) {
 				competes = true
-				break
+			}
+			if router.ServerNamesMayTie(names, server.ServerNames) {
+				ties = true
 			}
 		}
-		if competes {
-			// Unbound competitors also affect route selection. Preserve declaration
-			// order so moving a stricter route ahead of an old route fences it.
-			selection := quotaSecurityServer{Listen: server.Listen, ServerNames: quotaCanonicalServerNames(server.ServerNames)}
-			if inScope {
-				for _, location := range server.Locations {
-					selection.Locations = append(selection.Locations, quotaSecurityLocation{
-						Match: location.Match, Participating: location.QuotaPolicy == policyName,
-					})
-					if isDefault && location.QuotaPolicy == policyName {
+		if inScope {
+			selection := quotaSecurityServer{
+				Listen: server.Listen, ServerNames: quotaCanonicalServerNames(server.ServerNames),
+				Locations: make(map[string][]quotaSecurityLocation),
+			}
+			var targets []config.MatchConfig
+			for _, location := range server.Locations {
+				if location.QuotaPolicy == policyName {
+					targets = append(targets, location.Match)
+				}
+			}
+			for j, location := range server.Locations {
+				participating := location.QuotaPolicy == policyName
+				competes := participating
+				for _, target := range targets {
+					if router.LocationMayCompete(target, location.Match) {
+						competes = true
+						break
+					}
+				}
+				if !competes {
+					continue
+				}
+				entry := quotaSecurityLocation{Match: location.Match, Participating: participating}
+				if participating {
+					if isDefault {
 						selection.Default = true
 					}
+					var basicDigest [sha256.Size]byte
+					if raw := gen.basicByLoc[[2]int{i, j}]; len(raw) != 0 {
+						basicDigest = sha256.Sum256(raw)
+					}
+					route := &quotaSecurityRoute{
+						Listen:            server.Listen,
+						ServerNames:       quotaCanonicalServerNames(server.ServerNames),
+						RedirectHTTPS:     server.RedirectHTTPS != 0,
+						Withdrawn:         location.Withdrawn,
+						PreflightDecision: middleware.CompileCORS(location.CORS).PreflightDecisionKey(),
+						Match:             location.Match,
+						Operation:         location.QuotaOperation,
+						Auth:              location.Auth,
+						ClientAddress:     server.ClientAddress,
+						TLS:               server.TLS,
+						RequireClientCert: location.RequireClientCert,
+						BasicDigest:       basicDigest,
+					}
+					if location.Auth != nil {
+						if forward := location.Auth.ForwardAuth; forward != nil {
+							up, err := quotaNamedAuthUpstream(forward.URL, upstreams)
+							if err != nil {
+								return [sha256.Size]byte{}, fmt.Errorf("forward auth authority: %w", err)
+							}
+							route.ForwardUpstream = up
+						}
+						if jwt := location.Auth.JWT; jwt != nil {
+							up, err := quotaNamedAuthUpstream(jwt.JWKSURL, upstreams)
+							if err != nil {
+								return [sha256.Size]byte{}, fmt.Errorf("JWKS authority: %w", err)
+							}
+							route.JWKSUpstream = up
+						}
+					}
+					entry.Route = route
 				}
+				group := router.LocationDeclarationOrderGroup(location.Match)
+				selection.Locations[group] = append(selection.Locations[group], entry)
 			}
 			projection.Selection = append(projection.Selection, selection)
-		}
-		for j, location := range server.Locations {
-			if !inScope || location.QuotaPolicy != policyName {
-				continue
+			scopeSeen++
+		} else if competes {
+			relativeOrder := -1
+			if ties {
+				relativeOrder = scopeSeen
 			}
-			var basicDigest [sha256.Size]byte
-			if raw := gen.basicByLoc[[2]int{i, j}]; len(raw) != 0 {
-				basicDigest = sha256.Sum256(raw)
-			}
-			route := quotaSecurityRoute{
-				Listen:            server.Listen,
-				ServerNames:       quotaCanonicalServerNames(server.ServerNames),
-				Match:             location.Match,
-				Operation:         location.QuotaOperation,
-				Auth:              location.Auth,
-				ClientAddress:     server.ClientAddress,
-				TLS:               server.TLS,
-				RequireClientCert: location.RequireClientCert,
-				BasicDigest:       basicDigest,
-			}
-			if location.Auth != nil {
-				if forward := location.Auth.ForwardAuth; forward != nil {
-					up, err := quotaNamedAuthUpstream(forward.URL, upstreams)
-					if err != nil {
-						return [sha256.Size]byte{}, fmt.Errorf("forward auth authority: %w", err)
-					}
-					route.ForwardUpstream = up
-				}
-				if jwt := location.Auth.JWT; jwt != nil {
-					up, err := quotaNamedAuthUpstream(jwt.JWKSURL, upstreams)
-					if err != nil {
-						return [sha256.Size]byte{}, fmt.Errorf("JWKS authority: %w", err)
-					}
-					route.JWKSUpstream = up
-				}
-			}
-			projection.Routes = append(projection.Routes, route)
+			projection.Competitors = append(projection.Competitors, quotaSecurityCompetitor{
+				Listen: server.Listen, ServerNames: quotaCanonicalServerNames(server.ServerNames),
+				ScopeBefore: relativeOrder,
+			})
 		}
 	}
+	sort.Slice(projection.Competitors, func(i, j int) bool {
+		a, b := projection.Competitors[i], projection.Competitors[j]
+		if a.Listen != b.Listen {
+			return a.Listen < b.Listen
+		}
+		if order := slices.Compare(a.ServerNames, b.ServerNames); order != 0 {
+			return order < 0
+		}
+		return a.ScopeBefore < b.ScopeBefore
+	})
 	if len(fallback) > 0 {
 		projection.Fallback = make(map[string][]string, len(fallback))
 		for listen, names := range fallback {

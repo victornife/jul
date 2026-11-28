@@ -19,6 +19,10 @@ func TestRouteTestQuotaApprovedPreflightOmitsOperationAndPrincipal(t *testing.T)
 			loc := &cfg.Servers[0].Locations[0]
 			loc.QuotaPolicy, loc.QuotaOperation = "api", "export"
 			loc.CORS = &config.CORSConfig{Enabled: true, AllowedOrigins: []string{"https://client.example"}, AllowedMethods: []string{"GET"}}
+			loc.Auth = &config.AuthConfig{
+				ForwardAuth:    &config.ForwardAuthConfig{URL: "http://127.0.0.1:8082"},
+				QuotaPrincipal: &config.AuthQuotaPrincipalConfig{Domain: "services", ResponseHeader: "X-Quota-User"},
+			}
 			cfg.QuotaPolicies = map[string]config.QuotaPolicyConfig{
 				"api": {
 					Classes: map[string]config.QuotaClassConfig{
@@ -70,6 +74,10 @@ func TestRouteTestExplainsEffectiveQuotaClassification(t *testing.T) {
 	cfg.Servers[0].ServerNames = []string{"api.example"}
 	cfg.Servers[0].Locations[0].QuotaPolicy = "api"
 	cfg.Servers[0].Locations[0].QuotaOperation = "export"
+	cfg.Servers[0].Locations[0].Auth = &config.AuthConfig{
+		ForwardAuth:    &config.ForwardAuthConfig{URL: "http://127.0.0.1:8082"},
+		QuotaPrincipal: &config.AuthQuotaPrincipalConfig{Domain: "services", ResponseHeader: "X-Quota-User"},
+	}
 	cfg.QuotaPolicies = map[string]config.QuotaPolicyConfig{
 		"api": {
 			Mode:       "enforce",
@@ -158,5 +166,100 @@ func TestRouteTestExplainsEffectiveQuotaClassification(t *testing.T) {
 				t.Fatal("classification note disclosed the hypothetical principal subject")
 			}
 		})
+	}
+}
+
+func TestRouteTestQuotaRequiresSelectedRouteAuthority(t *testing.T) {
+	cfg := config.ProxyTarget("http://127.0.0.1:8081", "127.0.0.1:8080")
+	base := cfg.Servers[0].Locations[0]
+	base.QuotaPolicy = "api"
+	public := base
+	public.Match = config.MatchConfig{Type: "exact", Path: "/public"}
+	forward := base
+	forward.Match = config.MatchConfig{Type: "exact", Path: "/forward"}
+	forward.Auth = &config.AuthConfig{
+		ForwardAuth:    &config.ForwardAuthConfig{URL: "http://127.0.0.1:8082"},
+		QuotaPrincipal: &config.AuthQuotaPrincipalConfig{Domain: "services", ResponseHeader: "X-Quota-User"},
+	}
+	basic := base
+	basic.Match = config.MatchConfig{Type: "exact", Path: "/basic"}
+	basic.Auth = &config.AuthConfig{Basic: &config.BasicAuthConfig{}, QuotaPrincipal: &config.AuthQuotaPrincipalConfig{Domain: "staff"}}
+	jwt := base
+	jwt.Match = config.MatchConfig{Type: "exact", Path: "/jwt"}
+	jwt.Auth = &config.AuthConfig{
+		JWT:            &config.JWTAuthConfig{Issuer: "issuer-a", Audience: "api"},
+		QuotaPrincipal: &config.AuthQuotaPrincipalConfig{Domain: "accounts"},
+	}
+	noOptIn := forward
+	noOptIn.Match.Path = "/no-opt-in"
+	noOptIn.Auth = &config.AuthConfig{ForwardAuth: forward.Auth.ForwardAuth}
+	badHeader := forward
+	badHeader.Match.Path = "/bad-header"
+	badHeader.Auth = &config.AuthConfig{
+		ForwardAuth:    forward.Auth.ForwardAuth,
+		QuotaPrincipal: &config.AuthQuotaPrincipalConfig{Domain: "services", ResponseHeader: "Keep-Alive"},
+	}
+	noAudience := jwt
+	noAudience.Match.Path = "/no-audience"
+	noAudience.Auth = &config.AuthConfig{
+		JWT:            &config.JWTAuthConfig{Issuer: "issuer-a"},
+		QuotaPrincipal: jwt.Auth.QuotaPrincipal,
+	}
+	cfg.Servers[0].Locations = []config.LocationConfig{public, forward, basic, jwt, noOptIn, badHeader, noAudience}
+	cfg.QuotaPolicies = map[string]config.QuotaPolicyConfig{"api": {
+		Classes: map[string]config.QuotaClassConfig{
+			"public": {}, "network": {},
+			"account": {Principals: []config.QuotaPrincipalMatch{
+				{Method: "forward", Domain: "services", Subject: "alice"},
+				{Method: "forward", Domain: "services", Subject: "alice,bob"},
+				{Method: "forward", Domain: "services", Subject: " alice "},
+				{Method: "basic", Domain: "staff", Subject: "alice"},
+				{Method: "basic", Domain: "staff", Subject: "alice:bob"},
+				{Method: "jwt", Domain: "accounts", Issuer: "issuer-a", Subject: "alice"},
+				{Method: "jwt", Domain: "accounts", Issuer: "issuer-a", Subject: "alice,bob"},
+				{Method: "jwt", Domain: "accounts", Issuer: "issuer-b", Subject: "alice"},
+			}},
+		},
+		Pools: map[string]config.QuotaPoolConfig{"office": {Class: "network", CIDRs: []string{"192.0.2.0/24"}}},
+	}}
+	for _, tt := range []struct {
+		name, path, address, want string
+		principal                 routeTestQuotaPrincipal
+	}{
+		{"public uses network", "/public", "192.0.2.10", "network", routeTestQuotaPrincipal{Method: "forward", Domain: "services", Subject: "alice"}},
+		{"public falls back", "/public", "", "public", routeTestQuotaPrincipal{Method: "forward", Domain: "services", Subject: "alice"}},
+		{"missing quota opt-in", "/no-opt-in", "192.0.2.10", "network", routeTestQuotaPrincipal{Method: "forward", Domain: "services", Subject: "alice"}},
+		{"invalid response header", "/bad-header", "192.0.2.10", "network", routeTestQuotaPrincipal{Method: "forward", Domain: "services", Subject: "alice"}},
+		{"forward authority", "/forward", "192.0.2.10", "account", routeTestQuotaPrincipal{Method: "forward", Domain: "services", Subject: "alice"}},
+		{"forward combined subject", "/forward", "192.0.2.10", "network", routeTestQuotaPrincipal{Method: "forward", Domain: "services", Subject: "alice,bob"}},
+		{"forward subject preserved by HTTP2", "/forward", "192.0.2.10", "account", routeTestQuotaPrincipal{Method: "forward", Domain: "services", Subject: " alice "}},
+		{"wrong method", "/forward", "192.0.2.10", "network", routeTestQuotaPrincipal{Method: "basic", Domain: "staff", Subject: "alice"}},
+		{"basic authority", "/basic", "192.0.2.10", "account", routeTestQuotaPrincipal{Method: "basic", Domain: "staff", Subject: "alice"}},
+		{"basic colon in account", "/basic", "192.0.2.10", "network", routeTestQuotaPrincipal{Method: "basic", Domain: "staff", Subject: "alice:bob"}},
+		{"JWT authority", "/jwt", "192.0.2.10", "account", routeTestQuotaPrincipal{Method: "jwt", Domain: "accounts", Issuer: "issuer-a", Subject: "alice"}},
+		{"JWT missing audience", "/no-audience", "192.0.2.10", "network", routeTestQuotaPrincipal{Method: "jwt", Domain: "accounts", Issuer: "issuer-a", Subject: "alice"}},
+		{"JWT subject with comma", "/jwt", "192.0.2.10", "account", routeTestQuotaPrincipal{Method: "jwt", Domain: "accounts", Issuer: "issuer-a", Subject: "alice,bob"}},
+		{"wrong JWT issuer", "/jwt", "192.0.2.10", "network", routeTestQuotaPrincipal{Method: "jwt", Domain: "accounts", Issuer: "issuer-b", Subject: "alice"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := testRoute(cfg, routeTestRequest{Method: http.MethodGet, Path: tt.path,
+				ClientAddress: tt.address, QuotaPrincipal: &tt.principal})
+			if !got.Matched || got.QuotaClassification == nil || got.QuotaClassification.Class != tt.want {
+				t.Fatalf("classification = %+v, want %s", got.QuotaClassification, tt.want)
+			}
+		})
+	}
+}
+
+func TestRouteTestWithdrawnQuotaIsNotCharged(t *testing.T) {
+	cfg := config.ProxyTarget("http://127.0.0.1:8081", "127.0.0.1:8080")
+	loc := &cfg.Servers[0].Locations[0]
+	loc.QuotaPolicy = "api"
+	loc.Withdrawn = true
+	cfg.QuotaPolicies = map[string]config.QuotaPolicyConfig{"api": {Classes: map[string]config.QuotaClassConfig{"public": {}}}}
+
+	got := testRoute(cfg, routeTestRequest{Method: http.MethodGet, Path: "/"})
+	if !got.Matched || got.QuotaClassification != nil || !strings.Contains(got.Explanation, "before quota admission") {
+		t.Fatalf("withdrawn route test = %+v", got)
 	}
 }

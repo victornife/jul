@@ -716,20 +716,13 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 			if err != nil {
 				return nil, fmt.Errorf("servers[%d].locations[%d]: jwt.jwks_url: %w", i, j, err)
 			}
-			var principal *auth.PrincipalOptions
-			if loc.Auth.QuotaPrincipal != nil {
-				principal = &auth.PrincipalOptions{
-					Domain:                loc.Auth.QuotaPrincipal.Domain,
-					ForwardResponseHeader: loc.Auth.QuotaPrincipal.ResponseHeader,
-				}
-			}
 			a, err := newAuthenticator(ctx, *loc.Auth, auth.Options{
 				Logger:      f.Log,
 				OnDecision:  f.Metrics.ObserveAuthDecision,
 				DialContext: authDial,
 				ForwardPool: forwardPool,
 				JWKSPool:    jwksPool,
-				Principal:   principal,
+				Principal:   auth.PrincipalOptionsFromConfig(loc.Auth.QuotaPrincipal),
 			})
 			if err != nil {
 				return nil, fmt.Errorf("servers[%d].locations[%d]: %w", i, j, err)

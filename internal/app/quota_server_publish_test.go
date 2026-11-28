@@ -220,7 +220,7 @@ func TestQuotaLiveSharedPolicyIndependentHostFences(t *testing.T) {
 }
 
 func TestQuotaLiveVerifierAndIndependentHostReload(t *testing.T) {
-	for _, scenario := range []string{"client-ca", "client-ca-observe", "client-ca-replaced-after-prepare", "client-ca-shared-listener", "independent-host", "default-host-reordered"} {
+	for _, scenario := range []string{"client-ca", "client-ca-observe", "client-ca-replaced-after-prepare", "client-ca-shared-listener", "independent-host", "default-host-reordered", "https-redirect", "wildcard-exact-reorder", "disjoint-route-reorder", "cors-preflight", "withdrawn"} {
 		t.Run(scenario, func(t *testing.T) {
 			entered := make(chan struct{})
 			releaseAuth := make(chan struct{})
@@ -300,6 +300,17 @@ func TestQuotaLiveVerifierAndIndependentHostReload(t *testing.T) {
 					cfg.Servers[0].TLS = &config.TLSConfig{Enabled: true, Cert: certFile, Key: keyFile}
 					cfg.Servers = []config.ServerConfig{other, cfg.Servers[0]}
 				}
+			} else if scenario == "wildcard-exact-reorder" {
+				wildcard := cfg.Servers[0]
+				wildcard.ServerNames = []string{"*.example"}
+				exact := wildcard
+				exact.ServerNames = []string{"b.example"}
+				exact.Locations = append([]config.LocationConfig(nil), wildcard.Locations...)
+				exact.Locations[0].QuotaPolicy = ""
+				exact.Locations[0].Auth = nil
+				def := exact
+				def.ServerNames = []string{"default.example"}
+				cfg.Servers = []config.ServerConfig{def, wildcard, exact}
 			} else if scenario == "independent-host" {
 				cfg.Servers[0].ServerNames = []string{"b.example"}
 				other := cfg.Servers[0]
@@ -316,6 +327,12 @@ func TestQuotaLiveVerifierAndIndependentHostReload(t *testing.T) {
 				other.Locations[0].QuotaPolicy = ""
 				other.Locations[0].Auth = nil
 				cfg.Servers = append(cfg.Servers, other)
+			}
+			if scenario == "disjoint-route-reorder" {
+				other := cfg.Servers[0].Locations[0]
+				other.Match = config.MatchConfig{Type: "exact", Path: "/unrelated"}
+				other.QuotaPolicy, other.Auth = "", nil
+				cfg.Servers[0].Locations = append(cfg.Servers[0].Locations, other)
 			}
 			defer transport.CloseIdleConnections()
 			startup, err := config.NewCandidate(cfg)
@@ -371,18 +388,29 @@ func TestQuotaLiveVerifierAndIndependentHostReload(t *testing.T) {
 			if live.LiveSnapshot().Generation == 0 {
 				t.Fatal("initial server generation did not start")
 			}
-			client := &http.Client{Timeout: 5 * time.Second, Transport: transport}
+			client := &http.Client{Timeout: 5 * time.Second, Transport: transport,
+				CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 			type response struct {
 				status int
 				err    error
 			}
 			oldResponse := make(chan response, 1)
 			go func() {
-				req, err := http.NewRequest(http.MethodGet, scheme+"://"+listen+"/hold", nil)
+				method := http.MethodGet
+				if scenario == "cors-preflight" {
+					method = http.MethodOptions
+				}
+				req, err := http.NewRequest(method, scheme+"://"+listen+"/hold", nil)
 				if err == nil {
+					if scenario == "cors-preflight" {
+						req.Header.Set("Origin", "https://client.example")
+						req.Header.Set("Access-Control-Request-Method", "GET")
+					}
 					switch scenario {
 					case "independent-host", "client-ca-shared-listener":
 						req.Host = "b.example"
+					case "wildcard-exact-reorder":
+						req.Host = "x.example"
 					case "default-host-reordered":
 						req.Host = "unmatched.example"
 					}
@@ -410,6 +438,18 @@ func TestQuotaLiveVerifierAndIndependentHostReload(t *testing.T) {
 				}
 			} else if scenario == "independent-host" {
 				cfg.Servers[0].Locations[0].Match.Path = "/changed"
+			} else if scenario == "https-redirect" {
+				cfg.Servers[0].RedirectHTTPS = http.StatusPermanentRedirect
+			} else if scenario == "wildcard-exact-reorder" {
+				cfg.Servers[1], cfg.Servers[2] = cfg.Servers[2], cfg.Servers[1]
+			} else if scenario == "disjoint-route-reorder" {
+				cfg.Servers[0].Locations[0], cfg.Servers[0].Locations[1] = cfg.Servers[0].Locations[1], cfg.Servers[0].Locations[0]
+			} else if scenario == "cors-preflight" {
+				cfg.Servers[0].Locations[0].CORS = &config.CORSConfig{
+					Enabled: true, AllowedOrigins: []string{"https://client.example"}, AllowedMethods: []string{"GET"},
+				}
+			} else if scenario == "withdrawn" {
+				cfg.Servers[0].Locations[0].Withdrawn = true
 			} else {
 				cfg.Servers[0], cfg.Servers[1] = cfg.Servers[1], cfg.Servers[0]
 			}
@@ -451,21 +491,71 @@ func TestQuotaLiveVerifierAndIndependentHostReload(t *testing.T) {
 					t.Fatalf("fresh connection with old client certificate returned %d", resp.StatusCode)
 				}
 			}
+			if scenario == "https-redirect" {
+				req, err := http.NewRequest(http.MethodGet, "http://"+listen+"/hold", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Host = "b.example"
+				resp, err := client.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = resp.Body.Close()
+				if resp.StatusCode != http.StatusPermanentRedirect {
+					t.Fatalf("fresh HTTP request = %d, want 308", resp.StatusCode)
+				}
+			}
+			if scenario == "withdrawn" {
+				resp, err := client.Get("http://" + listen + "/hold")
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = resp.Body.Close()
+				if resp.StatusCode != http.StatusForbidden {
+					t.Fatalf("fresh withdrawn request = %d, want 403", resp.StatusCode)
+				}
+			}
 			unblock()
 			select {
 			case got := <-oldResponse:
 				want := http.StatusOK
 				wantDispatch := int64(1)
-				if scenario != "independent-host" {
+				if scenario != "independent-host" && scenario != "wildcard-exact-reorder" && scenario != "disjoint-route-reorder" {
 					want = http.StatusServiceUnavailable
 					wantDispatch = 0
 				}
-				if got.err != nil || got.status != want || dispatched.Load() != wantDispatch {
+				withdrawalReset := scenario == "withdrawn" && got.err != nil
+				if (!withdrawalReset && (got.err != nil || got.status != want)) || dispatched.Load() != wantDispatch {
 					t.Fatalf("pending request: status=%d error=%v dispatches=%d, want %d/%d",
 						got.status, got.err, dispatched.Load(), want, wantDispatch)
 				}
 			case <-time.After(3 * time.Second):
 				t.Fatal("pending request did not finish")
+			}
+			if scenario == "https-redirect" || scenario == "cors-preflight" || scenario == "withdrawn" {
+				factory.QuotaRuntime.mu.Lock()
+				state := factory.QuotaRuntime.policies["app"]
+				factory.QuotaRuntime.mu.Unlock()
+				if full, _ := state.enforce.RefillStatus(); !full {
+					t.Fatal("retired admission charged quota after publication")
+				}
+			}
+			if scenario == "cors-preflight" {
+				req, err := http.NewRequest(http.MethodOptions, "http://"+listen+"/hold", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Origin", "https://client.example")
+				req.Header.Set("Access-Control-Request-Method", "GET")
+				resp, err := client.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = resp.Body.Close()
+				if resp.StatusCode != http.StatusNoContent || dispatched.Load() != 0 {
+					t.Fatalf("fresh preflight: status=%d dispatches=%d, want 204/0", resp.StatusCode, dispatched.Load())
+				}
 			}
 			select {
 			case outcome := <-result:

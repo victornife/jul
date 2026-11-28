@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"jul/internal/config"
@@ -44,7 +45,7 @@ func TestBasicPrincipalRejectsForwardResponseHeader(t *testing.T) {
 		config.AuthConfig{Basic: &config.BasicAuthConfig{}},
 		&PrincipalOptions{Domain: "accounts", ForwardResponseHeader: "X-User"},
 	)
-	if err == nil || !strings.Contains(err.Error(), "requires forward authentication") {
+	if err == nil || !strings.Contains(err.Error(), "only with forward_auth") {
 		t.Fatalf("basic principal response-header validation error = %v", err)
 	}
 
@@ -52,7 +53,7 @@ func TestBasicPrincipalRejectsForwardResponseHeader(t *testing.T) {
 		config.AuthConfig{JWT: &config.JWTAuthConfig{Issuer: "issuer", Audience: "api"}},
 		&PrincipalOptions{Domain: "accounts", ForwardResponseHeader: "X-User"},
 	)
-	if err == nil || !strings.Contains(err.Error(), "requires forward authentication") {
+	if err == nil || !strings.Contains(err.Error(), "only with forward_auth") {
 		t.Fatalf("JWT principal response-header validation error = %v", err)
 	}
 }
@@ -164,6 +165,10 @@ func TestForwardPrincipalComesOnlyFromSuccessfulServiceResponse(t *testing.T) {
 		case "/connection":
 			w.Header().Set("Connection", "X-Quota-User")
 			w.Header().Set("X-Quota-User", "alice")
+		case "/connection-list":
+			w.Header().Add("Connection", "keep-alive")
+			w.Header().Add("Connection", "upgrade, x-qUoTa-uSeR")
+			w.Header().Set("X-Quota-User", "alice")
 		case "/deny":
 			w.Header().Set("X-Quota-User", "alice")
 			w.WriteHeader(http.StatusForbidden)
@@ -193,6 +198,7 @@ func TestForwardPrincipalComesOnlyFromSuccessfulServiceResponse(t *testing.T) {
 		{"/combined", http.StatusOK, false},
 		{"/oversized", http.StatusOK, false},
 		{"/connection", http.StatusOK, false},
+		{"/connection-list", http.StatusOK, false},
 		{"/deny", http.StatusForbidden, false},
 	} {
 		t.Run(tt.path, func(t *testing.T) {
@@ -206,6 +212,47 @@ func TestForwardPrincipalComesOnlyFromSuccessfulServiceResponse(t *testing.T) {
 			}
 			if present && principal != (Principal{Method: "forward", Domain: "services", Subject: "alice"}) {
 				t.Fatalf("principal=%+v", principal)
+			}
+		})
+	}
+}
+
+func TestForwardPrincipalResponseWhitespaceOnHTTP1AndHTTP2(t *testing.T) {
+	for _, h2 := range []bool{false, true} {
+		t.Run(map[bool]string{false: "http1", true: "http2"}[h2], func(t *testing.T) {
+			var protocol atomic.Int32
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				protocol.Store(int32(r.ProtoMajor))
+				w.Header().Set("X-Quota-User", " alice ")
+			}))
+			if h2 {
+				srv.EnableHTTP2 = true
+				srv.StartTLS()
+			} else {
+				srv.Start()
+			}
+			defer srv.Close()
+			a, err := New(context.Background(), config.AuthConfig{ForwardAuth: &config.ForwardAuthConfig{URL: srv.URL}}, Options{
+				HTTPClient: srv.Client(), Principal: &PrincipalOptions{Domain: "services", ForwardResponseHeader: "X-Quota-User"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got Principal
+			var present bool
+			handler := a.Wrap(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				got, present = PrincipalFromContext(r.Context())
+			}))
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+			wantProtocol := int32(1)
+			wantSubject := "alice"
+			if h2 {
+				wantProtocol = 2
+				wantSubject = " alice "
+			}
+			if rec.Code != http.StatusOK || !present || got.Subject != wantSubject || protocol.Load() != wantProtocol {
+				t.Fatalf("status=%d principal=%+v present=%v protocol=%d", rec.Code, got, present, protocol.Load())
 			}
 		})
 	}

@@ -126,7 +126,11 @@ Classification is deterministic:
    identities include both issuer and subject; Basic and forward-auth
    identities require an explicitly configured authentication domain. A
    principal is not itself authorization: only a configured exact mapping
-   selects the class.
+   selects the class. Basic subjects cannot contain `:`; forward-auth
+   subjects cannot contain `,` because combined response values are not
+   accepted as one verified identity. Avoid surrounding whitespace in
+   forward-auth subjects: HTTP versions can normalize response values
+   differently.
 2. Otherwise, the longest matching CIDR pool selects a network class, but only
    when Jul has an attributed canonical client address. IPv4-mapped IPv6
    addresses normalize to IPv4. A class with principal mappings is reserved
@@ -151,8 +155,9 @@ identities.
 Successful reloads update retained buckets in place. Authorization changes
 fence old-generation quota bindings at publication, including changes to
 overlapping route/server selection and declaration precedence, and changes to
-the listener's prepared client-certificate verifier (including CA and CRL
-contents). Fences are scoped to configured virtual-host routing, even when
+HTTPS redirects, route withdrawal, preflight approval rules, or the listener's
+prepared client-certificate verifier (including CA and CRL contents). Fences
+are scoped to configured virtual-host routing, even when
 hosts share one quota policy; they do not add a host dimension to application,
 class, caller, or operation buckets. Default-host fallback and overlapping
 names still depend on competing selections. Publication

@@ -636,6 +636,227 @@ func TestQuotaWildcardScopeFencesChangedHostPrecedence(t *testing.T) {
 	}
 }
 
+func TestQuotaScopeFencesOnlyRoutingWinnerReorders(t *testing.T) {
+	tests := []struct {
+		name       string
+		target     []string
+		competitor []string
+		wantFenced bool
+	}{
+		{"wildcard and higher exact", []string{"*.example"}, []string{"b.example"}, false},
+		{"wildcards can tie", []string{"*.example"}, []string{"*.sub.example"}, true},
+		{"mixed competitor can tie", []string{"*.example"}, []string{"b.example", "*.sub.example"}, true},
+		{"exact names can tie", []string{"b.example"}, []string{"b.example", "other.example"}, true},
+		{"exact outranks wildcard", []string{"b.example"}, []string{"*.example"}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := quotaRuntimeConfig("enforce")
+			cfg.Servers = []config.ServerConfig{
+				{Listen: "127.0.0.1:8080", ServerNames: []string{"default.example"}},
+				{Listen: "127.0.0.1:8080", ServerNames: tt.target, Locations: []config.LocationConfig{{Match: config.MatchConfig{Path: "/"}, QuotaPolicy: "app"}}},
+				{Listen: "127.0.0.1:8080", ServerNames: tt.competitor},
+			}
+			runtime := newQuotaRuntime()
+			first := prepareQuotaCandidate(t, runtime, cfg)
+			first.Commit()
+			old := first.BindingForServer("app", 1)
+			cfg.Servers[1], cfg.Servers[2] = cfg.Servers[2], cfg.Servers[1]
+			next := prepareQuotaCandidate(t, runtime, cfg)
+			next.Commit()
+			fenced := !old.scope.Load()
+			if fenced != tt.wantFenced {
+				t.Fatalf("scope fenced = %v, want %v", fenced, tt.wantFenced)
+			}
+		})
+	}
+}
+
+func TestQuotaRedirectFenceIsScopedAndRollbackKeepsBudgets(t *testing.T) {
+	cfg := quotaRuntimeConfig("enforce")
+	cfg.Servers = []config.ServerConfig{
+		{Listen: "127.0.0.1:8080", ServerNames: []string{"a.example"}, Locations: []config.LocationConfig{{Match: config.MatchConfig{Path: "/"}, QuotaPolicy: "app"}}},
+		{Listen: "127.0.0.1:8080", ServerNames: []string{"b.example"}, Locations: []config.LocationConfig{{Match: config.MatchConfig{Path: "/"}, QuotaPolicy: "app"}}},
+	}
+	runtime := newQuotaRuntime()
+	first := prepareQuotaCandidate(t, runtime, cfg)
+	first.Commit()
+	oldA, oldB := first.BindingForServer("app", 0), first.BindingForServer("app", 1)
+
+	cfg.Servers[1].RedirectHTTPS = http.StatusMovedPermanently
+	next := prepareQuotaCandidate(t, runtime, cfg)
+	next.Commit()
+	redirected := next.BindingForServer("app", 1)
+	if !oldA.scope.Load() || oldB.scope.Load() {
+		t.Fatal("redirect enablement fenced the wrong host scope")
+	}
+	if code, dispatched := quotaRequest(oldB); code != http.StatusServiceUnavailable || dispatched {
+		t.Fatalf("old redirected host: status=%d dispatched=%v", code, dispatched)
+	}
+
+	cfg.Servers[1].RedirectHTTPS = http.StatusPermanentRedirect
+	equivalent := prepareQuotaCandidate(t, runtime, cfg)
+	equivalent.Commit()
+	if !redirected.scope.Load() || equivalent.BindingForServer("app", 1).scope != redirected.scope {
+		t.Fatal("changing only the redirect status fenced the unchanged admission path")
+	}
+
+	cfg.Servers[1].RedirectHTTPS = 0
+	rollback := prepareQuotaCandidate(t, runtime, cfg)
+	rollback.Commit()
+	restored := rollback.BindingForServer("app", 1)
+	if redirected.scope.Load() || oldB.scope.Load() || restored.scope == oldB.scope {
+		t.Fatal("redirect rollback failed to retire or renewed a stale scope")
+	}
+	if code, dispatched := quotaRequest(oldA); code != http.StatusOK || !dispatched {
+		t.Fatalf("unchanged host: status=%d dispatched=%v", code, dispatched)
+	}
+	if code, dispatched := quotaRequest(restored); code != http.StatusTooManyRequests || dispatched {
+		t.Fatalf("restored host did not share the original budget: status=%d dispatched=%v", code, dispatched)
+	}
+}
+
+func TestQuotaScopeFencesPreflightAndWithdrawalChanges(t *testing.T) {
+	tests := []struct {
+		name       string
+		before     *config.CORSConfig
+		after      *config.CORSConfig
+		withdraw   bool
+		wantFenced bool
+	}{
+		{"enable preflight", nil, &config.CORSConfig{Enabled: true, AllowedOrigins: []string{"https://client.example"}}, false, true},
+		{"disable preflight", &config.CORSConfig{Enabled: true, AllowedOrigins: []string{"https://client.example"}}, nil, false, true},
+		{"change allowed methods", &config.CORSConfig{Enabled: true, AllowedOrigins: []string{"https://client.example"}}, &config.CORSConfig{Enabled: true, AllowedOrigins: []string{"https://client.example"}, AllowedMethods: []string{"DELETE"}}, false, true},
+		{"change allowed origin", &config.CORSConfig{Enabled: true, AllowedOrigins: []string{"https://a.example"}}, &config.CORSConfig{Enabled: true, AllowedOrigins: []string{"https://b.example"}}, false, true},
+		{"change allowed header", &config.CORSConfig{Enabled: true, AllowedOrigins: []string{"https://a.example"}, AllowedHeaders: []string{"X-A"}}, &config.CORSConfig{Enabled: true, AllowedOrigins: []string{"https://a.example"}, AllowedHeaders: []string{"X-B"}}, false, true},
+		{"equivalent preflight sets", &config.CORSConfig{Enabled: true, AllowedOrigins: []string{"https://a.example", "https://b.example"}, AllowedHeaders: []string{"X-A", "X-B"}}, &config.CORSConfig{Enabled: true, AllowedOrigins: []string{"https://b.example", "https://a.example"}, AllowedMethods: []string{"POST", "HEAD", "GET"}, AllowedHeaders: []string{"x-b", "x-a"}, AllowCredentials: true}, false, false},
+		{"disabled preflight settings", nil, &config.CORSConfig{AllowedOrigins: []string{"https://client.example"}}, false, false},
+		{"withdraw", nil, nil, true, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := quotaRuntimeConfig("enforce")
+			cfg.Servers = []config.ServerConfig{{
+				Listen: "127.0.0.1:8080", ServerNames: []string{"app.example"},
+				Locations: []config.LocationConfig{{Match: config.MatchConfig{Path: "/"}, QuotaPolicy: "app", CORS: tt.before}},
+			}}
+			runtime := newQuotaRuntime()
+			first := prepareQuotaCandidate(t, runtime, cfg)
+			first.Commit()
+			old := first.BindingForServer("app", 0)
+			cfg.Servers[0].Locations[0].CORS = tt.after
+			cfg.Servers[0].Locations[0].Withdrawn = tt.withdraw
+			aborted := prepareQuotaCandidate(t, runtime, cfg)
+			release, err := aborted.pauseAndCheck()
+			if err != nil {
+				t.Fatal(err)
+			}
+			release()
+			aborted.Abort()
+			if !old.scope.Load() {
+				t.Fatal("aborting a checked candidate fenced the serving scope")
+			}
+			next := prepareQuotaCandidate(t, runtime, cfg)
+			next.Commit()
+			if fenced := !old.scope.Load(); fenced != tt.wantFenced {
+				t.Fatalf("scope fenced = %v, want %v", fenced, tt.wantFenced)
+			}
+			if tt.wantFenced {
+				if code, dispatched := quotaRequest(old); code != http.StatusServiceUnavailable || dispatched {
+					t.Fatalf("old quota binding: status=%d dispatched=%v", code, dispatched)
+				}
+				if full, _ := old.state.enforce.RefillStatus(); !full {
+					t.Fatal("stale quota binding charged a budget")
+				}
+				cfg.Servers[0].Locations[0].CORS = tt.before
+				cfg.Servers[0].Locations[0].Withdrawn = false
+				rollback := prepareQuotaCandidate(t, runtime, cfg)
+				rollback.Commit()
+				if old.scope.Load() || rollback.BindingForServer("app", 0).scope == old.scope {
+					t.Fatal("rollback revived a retired authorization scope")
+				}
+			}
+		})
+	}
+}
+
+func TestQuotaScopeFencesOnlyOrderSensitiveRouteReorders(t *testing.T) {
+	tests := []struct {
+		name              string
+		target            config.MatchConfig
+		competitor        config.MatchConfig
+		wantFenced        bool
+		bothParticipating bool
+	}{
+		{"disjoint exact", config.MatchConfig{Type: "exact", Path: "/a"}, config.MatchConfig{Type: "exact", Path: "/b"}, false, false},
+		{"exact outranks prefix", config.MatchConfig{Type: "exact", Path: "/a"}, config.MatchConfig{Type: "prefix", Path: "/a"}, false, false},
+		{"longer prefix wins", config.MatchConfig{Type: "prefix", Path: "/a/b"}, config.MatchConfig{Type: "prefix", Path: "/a"}, false, false},
+		{"regex outranks root", config.MatchConfig{Type: "regex", Path: "^/a"}, config.MatchConfig{Type: "prefix", Path: "/"}, false, false},
+		{"duplicate exact can tie", config.MatchConfig{Type: "exact", Path: "/a"}, config.MatchConfig{Type: "exact", Path: "/a"}, true, false},
+		{"duplicate prefix can tie", config.MatchConfig{Type: "prefix", Path: "/a"}, config.MatchConfig{Type: "prefix", Path: "/a"}, true, false},
+		{"regexes can overlap", config.MatchConfig{Type: "regex", Path: "^/a"}, config.MatchConfig{Type: "regex", Path: "^/a/b"}, true, false},
+		{"roots can tie", config.MatchConfig{Type: "prefix", Path: "/"}, config.MatchConfig{Type: "prefix", Path: "/"}, true, false},
+		{"two participating disjoint routes", config.MatchConfig{Type: "exact", Path: "/a"}, config.MatchConfig{Type: "exact", Path: "/b"}, false, true},
+		{"two participating tied routes", config.MatchConfig{Type: "exact", Path: "/a"}, config.MatchConfig{Type: "exact", Path: "/a"}, true, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := quotaRuntimeConfig("enforce")
+			cfg.Servers = []config.ServerConfig{{
+				Listen: "127.0.0.1:8080", ServerNames: []string{"app.example"},
+				Locations: []config.LocationConfig{{Match: tt.target, QuotaPolicy: "app"}, {Match: tt.competitor}},
+			}}
+			if tt.bothParticipating {
+				cfg.Servers[0].Locations[1].QuotaPolicy = "app"
+				cfg.Servers[0].Locations[1].Auth = &config.AuthConfig{Basic: &config.BasicAuthConfig{File: "different"}}
+			}
+			runtime := newQuotaRuntime()
+			first := prepareQuotaCandidate(t, runtime, cfg)
+			first.Commit()
+			old := first.BindingForServer("app", 0)
+			cfg.Servers[0].Locations[0], cfg.Servers[0].Locations[1] = cfg.Servers[0].Locations[1], cfg.Servers[0].Locations[0]
+			next := prepareQuotaCandidate(t, runtime, cfg)
+			next.Commit()
+			if fenced := !old.scope.Load(); fenced != tt.wantFenced {
+				t.Fatalf("scope fenced = %v, want %v", fenced, tt.wantFenced)
+			}
+		})
+	}
+}
+
+func TestQuotaScopeIgnoresUnrelatedRouteMatchEdits(t *testing.T) {
+	tests := []struct {
+		name       string
+		target     config.MatchConfig
+		before     config.MatchConfig
+		after      config.MatchConfig
+		wantFenced bool
+	}{
+		{"disjoint exact", config.MatchConfig{Type: "exact", Path: "/account"}, config.MatchConfig{Type: "exact", Path: "/public"}, config.MatchConfig{Type: "exact", Path: "/other"}, false},
+		{"unrelated prefix", config.MatchConfig{Type: "prefix", Path: "/account"}, config.MatchConfig{Type: "prefix", Path: "/public"}, config.MatchConfig{Type: "prefix", Path: "/other"}, false},
+		{"new competing exact", config.MatchConfig{Type: "prefix", Path: "/account"}, config.MatchConfig{Type: "exact", Path: "/public"}, config.MatchConfig{Type: "exact", Path: "/account"}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := quotaRuntimeConfig("enforce")
+			cfg.Servers = []config.ServerConfig{{
+				Listen: "127.0.0.1:8080", ServerNames: []string{"app.example"},
+				Locations: []config.LocationConfig{{Match: tt.target, QuotaPolicy: "app"}, {Match: tt.before}},
+			}}
+			runtime := newQuotaRuntime()
+			first := prepareQuotaCandidate(t, runtime, cfg)
+			first.Commit()
+			old := first.BindingForServer("app", 0)
+			cfg.Servers[0].Locations[1].Match = tt.after
+			next := prepareQuotaCandidate(t, runtime, cfg)
+			next.Commit()
+			if fenced := !old.scope.Load(); fenced != tt.wantFenced {
+				t.Fatalf("scope fenced = %v, want %v", fenced, tt.wantFenced)
+			}
+		})
+	}
+}
+
 func TestQuotaExactScopeIgnoresLowerPriorityWildcard(t *testing.T) {
 	cfg := quotaRuntimeConfig("enforce")
 	cfg.Servers = []config.ServerConfig{

@@ -126,15 +126,24 @@ func TestServerNamesMayCompete(t *testing.T) {
 }
 
 func TestServerNamesMayCompeteCoversRouterScores(t *testing.T) {
-	names := []string{"", "a.example", "b.example", "x.a.example", "*.example", "*.a.example", "*.other"}
-	hosts := []string{"", "a.example", "b.example", "x.a.example", "*.example", "other"}
+	names := [][]string{
+		nil, {""}, {"a.example"}, {"b.example"}, {"B.Example."},
+		{"*.example"}, {"*.a.example"}, {"*.other"},
+		{"a.example", "*.example"}, {"b.example", "*.a.example"},
+		{"*.example", "*.a.example"}, {"*.a.example", "*.example", "b.example"},
+	}
+	hosts := []string{"", "a.example", "b.example", "x.a.example", "*.example", "*.a.example", "other"}
 	for _, target := range names {
 		for _, competitor := range names {
 			for _, host := range hosts {
-				targetScore := hostScore([]string{target}, host)
-				if targetScore > 0 && hostScore([]string{competitor}, host) >= targetScore &&
-					!ServerNamesMayCompete([]string{target}, []string{competitor}) {
+				targetScore := hostScore(target, host)
+				competitorScore := hostScore(competitor, host)
+				if targetScore > 0 && competitorScore >= targetScore &&
+					!ServerNamesMayCompete(target, competitor) {
 					t.Fatalf("%q can tie or beat %q for %q but was not treated as a competitor", competitor, target, host)
+				}
+				if targetScore > 0 && competitorScore == targetScore && !ServerNamesMayTie(target, competitor) {
+					t.Fatalf("%q can tie %q for %q but was not treated as order-sensitive", competitor, target, host)
 				}
 			}
 		}

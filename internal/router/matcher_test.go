@@ -40,6 +40,63 @@ func selectPath(s *serverRoute, path string) *locationRoute {
 	return s.selectLocation(selectRequest(path, ""))
 }
 
+func TestLocationCompetitionCoversRouterSelection(t *testing.T) {
+	matches := []config.MatchConfig{
+		{Type: "exact", Path: "/"},
+		{Type: "exact", Path: "/a"},
+		{Type: "exact", Path: "/a/b"},
+		{Type: "exact", Path: "/b"},
+		{Type: "exact", Path: "/a", Methods: []string{http.MethodPost}},
+		{Type: "prefix", Path: "/"},
+		{Type: "prefix", Path: "/a"},
+		{Type: "prefix", Path: "/a", Methods: []string{http.MethodGet}},
+		{Type: "prefix", Path: "/a/b"},
+		{Type: "prefix", Path: "/b"},
+		{Type: "regex", Path: "^/a"},
+		{Type: "regex", Path: "/b$"},
+		{Type: "regex", Path: ".*"},
+	}
+	paths := []string{"/", "/a", "/a/b", "/a/b/c", "/abc", "/b", "/other"}
+	makeRoute := func(m config.MatchConfig) *locationRoute {
+		loc := &locationRoute{matchType: m.Type, path: m.Path}
+		if m.Type == "regex" {
+			loc.re = regexp.MustCompile(m.Path)
+		}
+		var err error
+		loc.predicates, err = compilePredicates(config.LocationConfig{Match: m})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return loc
+	}
+	for _, target := range matches {
+		for _, competitor := range matches {
+			targetOnly := testServerRoute(makeRoute(target))
+			targetFirst, competitorSecond := makeRoute(target), makeRoute(competitor)
+			forward := testServerRoute(targetFirst, competitorSecond)
+			competitorFirst, targetSecond := makeRoute(competitor), makeRoute(target)
+			reverse := testServerRoute(competitorFirst, targetSecond)
+			for _, path := range paths {
+				for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost} {
+					req := selectRequest(path, "")
+					req.Method = method
+					if targetOnly.selectLocation(req) == nil {
+						continue
+					}
+					first, second := forward.selectLocation(req), reverse.selectLocation(req)
+					if (first == competitorSecond || second == competitorFirst) && !LocationMayCompete(target, competitor) {
+						t.Fatalf("%+v can beat %+v for %s %q but is not a competitor", competitor, target, method, path)
+					}
+					if first == targetFirst && second == competitorFirst &&
+						LocationDeclarationOrderGroup(target) != LocationDeclarationOrderGroup(competitor) {
+						t.Fatalf("reordering %+v and %+v changes the winner for %s %q but their groups differ", target, competitor, method, path)
+					}
+				}
+			}
+		}
+	}
+}
+
 func TestSelectLocationExact(t *testing.T) {
 	firstUsers := &locationRoute{matchType: "exact", path: "/api/users"}
 	secondUsers := &locationRoute{matchType: "exact", path: "/api/users"}

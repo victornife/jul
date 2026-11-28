@@ -5,11 +5,8 @@ package auth
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"strings"
-
-	"golang.org/x/net/http/httpguts"
 
 	"jul/internal/config"
 )
@@ -22,6 +19,15 @@ const maxPrincipalBytes = 1024
 type PrincipalOptions struct {
 	Domain                string
 	ForwardResponseHeader string
+}
+
+// PrincipalOptionsFromConfig applies the same configured identity source in
+// preflight and handler construction.
+func PrincipalOptionsFromConfig(cfg *config.AuthQuotaPrincipalConfig) *PrincipalOptions {
+	if cfg == nil {
+		return nil
+	}
+	return &PrincipalOptions{Domain: cfg.Domain, ForwardResponseHeader: cfg.ResponseHeader}
 }
 
 // Principal is an authenticated identity, not an authorization decision.
@@ -47,32 +53,10 @@ func validatePrincipalOptions(cfg config.AuthConfig, opts *PrincipalOptions) err
 	if opts == nil {
 		return nil
 	}
-	if !validPrincipalValue(opts.Domain) || strings.TrimSpace(opts.Domain) != opts.Domain {
-		return fmt.Errorf("quota principal domain must be nonempty, at most %d bytes, and have no surrounding whitespace", maxPrincipalBytes)
+	cfg.QuotaPrincipal = &config.AuthQuotaPrincipalConfig{
+		Domain: opts.Domain, ResponseHeader: opts.ForwardResponseHeader,
 	}
-	switch {
-	case cfg.Basic != nil:
-		if opts.ForwardResponseHeader != "" {
-			return fmt.Errorf("quota principal response header requires forward authentication")
-		}
-	case cfg.JWT != nil:
-		if cfg.JWT.Issuer == "" || cfg.JWT.Audience == "" {
-			return fmt.Errorf("quota JWT principal requires a configured issuer and audience")
-		}
-		if opts.ForwardResponseHeader != "" {
-			return fmt.Errorf("quota principal response header requires forward authentication")
-		}
-	case cfg.ForwardAuth != nil:
-		if len(opts.ForwardResponseHeader) > 128 || !httpguts.ValidHeaderFieldName(opts.ForwardResponseHeader) {
-			return fmt.Errorf("quota forward principal requires a valid response header")
-		}
-		if hopByHopHeaders[http.CanonicalHeaderKey(opts.ForwardResponseHeader)] {
-			return fmt.Errorf("quota forward principal response header must not be hop-by-hop")
-		}
-	default:
-		return fmt.Errorf("quota principal requires a credential authentication method")
-	}
-	return nil
+	return config.ValidateQuotaPrincipalAuthority(cfg)
 }
 
 func validPrincipalValue(value string) bool {
