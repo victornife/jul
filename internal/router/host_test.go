@@ -99,7 +99,31 @@ func TestHostScoreEmptyNames(t *testing.T) {
 	if score != 0 {
 		t.Fatalf("score = %d, want 0", score)
 	}
+
 	if score := hostScore([]string{""}, "example.com"); score != 0 {
 		t.Fatalf("score for blank server_name = %d, want 0", score)
+	}
+}
+
+func TestServerNamesMayOverlap(t *testing.T) {
+	tests := []struct {
+		a, b []string
+		want bool
+	}{
+		{nil, []string{"example.com"}, true},
+		{[]string{"Example.COM."}, []string{"example.com"}, true},
+		{[]string{"a.example.com"}, []string{"b.example.com"}, false},
+		{[]string{"*.example.com"}, []string{"example.com"}, false},
+		{[]string{"*.example.com"}, []string{"x.example.com"}, true},
+		{[]string{"*.example.com"}, []string{"*.x.example.com"}, true},
+		{[]string{"*.a.example.com"}, []string{"*.b.example.com"}, false},
+		{[]string{"a.example", "*.example.com"}, []string{"x.example.com"}, true},
+	}
+	for _, tt := range tests {
+		for _, pair := range [][2][]string{{tt.a, tt.b}, {tt.b, tt.a}} {
+			if got := ServerNamesMayOverlap(pair[0], pair[1]); got != tt.want {
+				t.Errorf("ServerNamesMayOverlap(%q, %q) = %v, want %v", pair[0], pair[1], got, tt.want)
+			}
+		}
 	}
 }

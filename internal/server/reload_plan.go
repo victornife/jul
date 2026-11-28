@@ -330,6 +330,11 @@ func (p *ReloadPlan) Prepare() error {
 		}
 		if clientAuth != nil {
 			p.Runtime.add(clientAuth)
+			for _, swap := range clientAuth.swaps {
+				if swap.newFP != swap.entry.clientAuthFP {
+					p.publishGuard.markClientAuthChanged(swap.entry.addr)
+				}
+			}
 		}
 		p.nextAccessFiles = captureLoadedAccessFilesFromHandlers(p.Candidate.Effective, p.Handlers)
 		p.s.mu.Lock()

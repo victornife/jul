@@ -18,6 +18,7 @@ import (
 
 	"jul/internal/config"
 	"jul/internal/quota"
+	"jul/internal/router"
 )
 
 type quotaRuntime struct {
@@ -67,6 +68,7 @@ type quotaCandidate struct {
 	bindings  map[string]*quotaBinding
 	changes   map[string]bool
 	updates   map[string]bool
+	listeners map[string][]string
 	done      bool
 }
 
@@ -92,11 +94,12 @@ func (r *quotaRuntime) prepare(c *config.Config, gen *Generation) (*quotaCandida
 		return nil, nil
 	}
 	candidate := &quotaCandidate{
-		runtime:  r,
-		next:     make(map[string]*quotaPolicyState, len(c.QuotaPolicies)),
-		bindings: make(map[string]*quotaBinding, len(c.QuotaPolicies)),
-		changes:  make(map[string]bool, len(c.QuotaPolicies)),
-		updates:  make(map[string]bool, len(c.QuotaPolicies)),
+		runtime:   r,
+		next:      make(map[string]*quotaPolicyState, len(c.QuotaPolicies)),
+		bindings:  make(map[string]*quotaBinding, len(c.QuotaPolicies)),
+		changes:   make(map[string]bool, len(c.QuotaPolicies)),
+		updates:   make(map[string]bool, len(c.QuotaPolicies)),
+		listeners: make(map[string][]string, len(c.QuotaPolicies)),
 	}
 	fail := func(err error) (*quotaCandidate, error) {
 		r.mu.Unlock()
@@ -156,6 +159,14 @@ func (r *quotaRuntime) prepare(c *config.Config, gen *Generation) (*quotaCandida
 		candidate.next[name] = state
 		candidate.changes[name] = changed
 		candidate.updates[name] = update
+		for _, srv := range c.Servers {
+			for _, loc := range srv.Locations {
+				if loc.QuotaPolicy == name {
+					candidate.listeners[name] = append(candidate.listeners[name], srv.Listen)
+					break
+				}
+			}
+		}
 		binding, err := newQuotaBinding(name, cfg, policy, state)
 		if err != nil {
 			return fail(fmt.Errorf("quota_policies.%s: %w", name, err))
@@ -186,10 +197,6 @@ func (c *quotaCandidate) refilledOutgoingPolicies(now time.Time) []string {
 	var reclaim []string
 	for name, state := range c.runtime.policies {
 		if _, retained := c.next[name]; retained {
-			continue
-		}
-		// Only these retired coordinators were selected for a publication pause.
-		if !now.IsZero() && !state.active && !slices.Contains(c.reclaim, name) {
 			continue
 		}
 		enforceFull, _ := state.enforce.RefillStatusAt(now)
@@ -257,13 +264,37 @@ func (c *quotaCandidate) Binding(name string) *quotaBinding {
 }
 
 func (c *quotaCandidate) pauseAndCheck() (func(), error) {
+	return c.pauseAndCheckClientAuth(nil)
+}
+
+func (c *quotaCandidate) pauseAndCheckClientAuth(changed func(string) bool) (func(), error) {
+	if changed != nil {
+		for name, listeners := range c.listeners {
+			old := c.runtime.policies[name]
+			if old == nil {
+				continue
+			}
+			for _, addr := range listeners {
+				if !changed(addr) {
+					continue
+				}
+				if old.enforce.AuthorizationVersion() == ^uint64(0) ||
+					old.observe.AuthorizationVersion() == ^uint64(0) {
+					return nil, fmt.Errorf("quota_policies.%s authorization version exhausted", name)
+				}
+				c.changes[name] = true
+				c.updates[name] = true
+				break
+			}
+		}
+	}
 	names := make([]string, 0, len(c.runtime.policies))
-	for name, state := range c.runtime.policies {
+	for name := range c.runtime.policies {
 		if _, retained := c.next[name]; retained {
 			if c.updates[name] {
 				names = append(names, name)
 			}
-		} else if state.active || slices.Contains(c.reclaim, name) {
+		} else {
 			names = append(names, name)
 		}
 	}
@@ -551,6 +582,7 @@ type quotaSecurityPolicy struct {
 type quotaSecurityServer struct {
 	Listen      string
 	ServerNames []string
+	Default     bool
 	Locations   []quotaSecurityLocation
 }
 
@@ -591,16 +623,34 @@ func quotaSecurityFingerprint(c *config.Config, policyName string, cfg config.Qu
 		sort.Strings(canonical.CIDRs)
 		projection.Pools[name] = canonical
 	}
-	listens := make(map[string]bool)
+	listens := make(map[string][][]string)
+	first := make(map[string]bool)
+	defaultParticipates := make(map[string]bool)
 	for _, server := range c.Servers {
+		isDefault := !first[server.Listen]
+		first[server.Listen] = true
 		for _, location := range server.Locations {
 			if location.QuotaPolicy == policyName {
-				listens[server.Listen] = true
+				listens[server.Listen] = append(listens[server.Listen], server.ServerNames)
+				if isDefault {
+					defaultParticipates[server.Listen] = true
+				}
+				break
 			}
 		}
 	}
+	seen := make(map[string]bool)
 	for i, server := range c.Servers {
-		if listens[server.Listen] {
+		isDefault := !seen[server.Listen]
+		seen[server.Listen] = true
+		competes := defaultParticipates[server.Listen]
+		for _, names := range listens[server.Listen] {
+			if router.ServerNamesMayOverlap(names, server.ServerNames) {
+				competes = true
+				break
+			}
+		}
+		if competes {
 			// Unbound competitors also affect route selection. Preserve declaration
 			// order so moving a stricter route ahead of an old route fences it.
 			names := append([]string(nil), server.ServerNames...)
@@ -610,6 +660,9 @@ func quotaSecurityFingerprint(c *config.Config, policyName string, cfg config.Qu
 				selection.Locations = append(selection.Locations, quotaSecurityLocation{
 					Match: location.Match, Participating: location.QuotaPolicy == policyName,
 				})
+				if isDefault && location.QuotaPolicy == policyName {
+					selection.Default = true
+				}
 			}
 			projection.Selection = append(projection.Selection, selection)
 		}

@@ -758,7 +758,11 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 	}
 	gen.quotaCandidate = quotaCandidate
 	if quotaCandidate != nil {
-		server.RegisterPublishCheck(ctx, quotaCandidate.pauseAndCheck)
+		server.RegisterPublishCheck(ctx, func() (func(), error) {
+			return quotaCandidate.pauseAndCheckClientAuth(func(addr string) bool {
+				return server.ClientAuthChanged(ctx, addr)
+			})
+		})
 	}
 
 	// Firewalls are built once per reload. The effective policy for a location

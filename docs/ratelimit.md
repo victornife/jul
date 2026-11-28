@@ -150,7 +150,11 @@ identities.
 
 Successful reloads update retained buckets in place. Authorization changes
 fence old-generation quota bindings at publication, including changes to
-overlapping route/server selection and declaration precedence. Publication
+overlapping route/server selection and declaration precedence, and changes to
+the listener's prepared client-certificate verifier (including CA and CRL
+contents). Independent named virtual hosts do not fence one another solely
+because they share a listener; the default host and overlapping names still
+depend on competing selections. Publication
 pauses only policies whose budgets, authorization, or registry ownership
 change; unchanged policies keep admitting. Cancellation after the fallible
 publication checks rejects the reload before live commits.
@@ -162,6 +166,7 @@ including clamping to a reduced burst. Retired state is reclaimed only after
 all of its shared and per-caller buckets are full. A fully refilled outgoing
 policy can also be reclaimed during publication: its admissions are paused,
 its balances rechecked, and its old bindings fenced before replacement.
+Previously retired policies are rechecked at publication as well.
 The registry remembers at
 most nine policy identities (eight active plus one retired), and each policy
 coordinator bounds active plus retired class/operation state and caller

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -153,6 +154,49 @@ func TestQuotaPublicationDoesNotPauseUnchangedPolicy(t *testing.T) {
 	}
 }
 
+func TestQuotaVerifierChangePausesOnlyAffectedListener(t *testing.T) {
+	runtime := newQuotaRuntime()
+	cfg := quotaRuntimeConfig("enforce")
+	cfg.QuotaPolicies["other"] = cfg.QuotaPolicies["app"]
+	cfg.Servers = []config.ServerConfig{
+		{Listen: "127.0.0.1:8080", Locations: []config.LocationConfig{{QuotaPolicy: "app"}}},
+		{Listen: "127.0.0.1:8081", Locations: []config.LocationConfig{{QuotaPolicy: "other"}}},
+	}
+	initial := prepareQuotaCandidate(t, runtime, cfg)
+	initial.Commit()
+	unrelated := initial.Binding("other")
+	resume := sync.OnceFunc(unrelated.state.enforce.PauseAdmissions())
+	defer resume()
+	candidate := prepareQuotaCandidate(t, runtime, cfg)
+	done := make(chan error, 1)
+	go func() {
+		release, err := candidate.pauseAndCheckClientAuth(func(addr string) bool { return addr == "127.0.0.1:8080" })
+		if err == nil {
+			candidate.Commit()
+			release()
+		} else {
+			candidate.Abort()
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		resume()
+		<-done
+		t.Fatal("verifier rotation waited on an unrelated listener")
+	}
+	if code, dispatched := quotaRequest(initial.Binding("app")); code != http.StatusServiceUnavailable || dispatched {
+		t.Fatalf("old affected binding: status=%d dispatched=%v", code, dispatched)
+	}
+	if candidate.Binding("other").version.Load() != unrelated.version.Load() {
+		t.Fatal("verifier rotation fenced the unrelated listener")
+	}
+}
+
 func TestQuotaPublicationReclaimsFullOutgoingPolicyAtRegistryBound(t *testing.T) {
 	for _, lateAdmission := range []bool{false, true} {
 		t.Run(fmt.Sprintf("late-admission=%v", lateAdmission), func(t *testing.T) {
@@ -229,6 +273,126 @@ func TestQuotaPublicationReclaimsFullOutgoingPolicyAtRegistryBound(t *testing.T)
 				t.Fatal("unrelated retired policy was not depleted during the regression")
 			}
 		})
+	}
+}
+
+func TestQuotaPublicationRechecksRetiredPolicyAfterPrepare(t *testing.T) {
+	runtime := newQuotaRuntime()
+	cfg := quotaRuntimeConfig("enforce")
+	policy := cfg.QuotaPolicies["app"]
+	policy.Rate = 5
+	policy.Burst = 1
+	policy.Classes = map[string]config.QuotaClassConfig{
+		"public": {Shared: config.QuotaLimitConfig{Rate: 5, Burst: 1}, PerCaller: config.QuotaLimitConfig{Rate: 5, Burst: 1}},
+	}
+	cfg.QuotaPolicies = map[string]config.QuotaPolicyConfig{"retired": policy}
+	retired := prepareQuotaCandidate(t, runtime, cfg)
+	retired.Commit()
+	for _, coordinator := range []*quota.Coordinator{retired.Binding("retired").state.enforce, retired.Binding("retired").state.observe} {
+		if decision, err := coordinator.Admit("public", "caller"); err != nil || !decision.Allowed {
+			t.Fatalf("deplete retired state: %+v, %v", decision, err)
+		}
+	}
+	prepareQuotaCandidate(t, runtime, &config.Config{}).Commit()
+	active := quotaRuntimeConfig("enforce")
+	active.QuotaPolicies = make(map[string]config.QuotaPolicyConfig)
+	for i := 0; i < 7; i++ {
+		active.QuotaPolicies[fmt.Sprintf("retained-%d", i)] = policy
+	}
+	active.QuotaPolicies["outgoing"] = quotaRuntimeConfig("enforce").QuotaPolicies["app"]
+	initial := prepareQuotaCandidate(t, runtime, active)
+	initial.Commit()
+	delete(active.QuotaPolicies, "outgoing")
+	active.QuotaPolicies["replacement"] = policy
+	candidate := prepareQuotaCandidate(t, runtime, active)
+	defer candidate.Abort()
+	if slices.Contains(candidate.reclaim, "retired") {
+		t.Fatal("retired policy refilled before preparation")
+	}
+	if code, _ := quotaRequest(initial.Binding("outgoing")); code != http.StatusOK {
+		t.Fatalf("late outgoing admission: %d", code)
+	}
+	time.Sleep(300 * time.Millisecond)
+	release, err := candidate.pauseAndCheck()
+	if err != nil {
+		t.Fatalf("publication failed after retired policy refilled: %v", err)
+	}
+	candidate.Commit()
+	release()
+	if runtime.policies["retired"] != nil || runtime.policies["outgoing"] == nil || runtime.policies["replacement"] == nil {
+		t.Fatal("publication reclaimed the wrong policy")
+	}
+	if code, dispatched := quotaRequest(initial.Binding("outgoing")); code != http.StatusServiceUnavailable || dispatched {
+		t.Fatalf("old outgoing binding: status=%d dispatched=%v", code, dispatched)
+	}
+}
+
+func TestQuotaSelectionFingerprintHostCompetition(t *testing.T) {
+	tests := []struct {
+		name        string
+		boundNames  []string
+		otherNames  []string
+		boundFirst  bool
+		wantChanged bool
+	}{
+		{"independent", []string{"b.example"}, []string{"a.example"}, false, false},
+		{"normalized exact", []string{"B.Example."}, []string{"b.example"}, false, true},
+		{"exact wildcard", []string{"b.example"}, []string{"*.example"}, false, true},
+		{"overlapping wildcards", []string{"*.sub.example"}, []string{"*.example"}, false, true},
+		{"disjoint wildcards", []string{"*.a.example"}, []string{"*.b.example"}, false, false},
+		{"default bound", []string{"b.example"}, []string{"a.example"}, true, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := quotaRuntimeConfig("enforce")
+			bound := config.ServerConfig{Listen: "127.0.0.1:8080", ServerNames: tt.boundNames,
+				Locations: []config.LocationConfig{{Match: config.MatchConfig{Path: "/"}, QuotaPolicy: "app"}}}
+			other := config.ServerConfig{Listen: bound.Listen, ServerNames: tt.otherNames,
+				Locations: []config.LocationConfig{{Match: config.MatchConfig{Path: "/"}}}}
+			cfg.Servers = []config.ServerConfig{other, bound}
+			if tt.boundFirst {
+				cfg.Servers = []config.ServerConfig{bound, other}
+			}
+			gen := &Generation{basicByLoc: make(map[[2]int][]byte)}
+			before, err := quotaSecurityFingerprint(cfg, "app", cfg.QuotaPolicies["app"], gen, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			index := 0
+			if tt.boundFirst {
+				index = 1
+			}
+			cfg.Servers[index].Locations[0].Match.Path = "/changed"
+			after, err := quotaSecurityFingerprint(cfg, "app", cfg.QuotaPolicies["app"], gen, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if changed := before != after; changed != tt.wantChanged {
+				t.Fatalf("fingerprint changed = %v, want %v", changed, tt.wantChanged)
+			}
+		})
+	}
+}
+
+func TestQuotaSelectionFingerprintTracksDefaultHostInsertion(t *testing.T) {
+	cfg := quotaRuntimeConfig("enforce")
+	bound := config.ServerConfig{Listen: "127.0.0.1:8080", ServerNames: []string{"b.example"},
+		Locations: []config.LocationConfig{{Match: config.MatchConfig{Path: "/"}, QuotaPolicy: "app"}}}
+	cfg.Servers = []config.ServerConfig{bound}
+	gen := &Generation{basicByLoc: make(map[[2]int][]byte)}
+	before, err := quotaSecurityFingerprint(cfg, "app", cfg.QuotaPolicies["app"], gen, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := config.ServerConfig{Listen: bound.Listen, ServerNames: []string{"a.example"},
+		Locations: []config.LocationConfig{{Match: config.MatchConfig{Path: "/"}}}}
+	cfg.Servers = []config.ServerConfig{other, bound}
+	after, err := quotaSecurityFingerprint(cfg, "app", cfg.QuotaPolicies["app"], gen, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before == after {
+		t.Fatal("inserting an independent default host did not change the authorization fingerprint")
 	}
 }
 

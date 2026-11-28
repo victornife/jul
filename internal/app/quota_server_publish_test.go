@@ -5,6 +5,7 @@ package app
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,6 +23,265 @@ import (
 	"jul/internal/server"
 	"jul/internal/upstream"
 )
+
+func TestQuotaLiveVerifierAndIndependentHostReload(t *testing.T) {
+	for _, scenario := range []string{"client-ca", "client-ca-observe", "client-ca-replaced-after-prepare", "client-ca-shared-listener", "independent-host", "default-host-reordered"} {
+		t.Run(scenario, func(t *testing.T) {
+			entered := make(chan struct{})
+			releaseAuth := make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(releaseAuth) })
+			var enterOnce sync.Once
+			auth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				enterOnce.Do(func() { close(entered) })
+				select {
+				case <-releaseAuth:
+				case <-r.Context().Done():
+					return
+				}
+				w.Header().Set("X-Quota-User", "alice")
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer auth.Close()
+			defer unblock()
+			var dispatched atomic.Int64
+			origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				dispatched.Add(1)
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer origin.Close()
+
+			listen := freePort(t)
+			cfg := config.ProxyTarget(origin.URL, listen)
+			cfg.QuotaPolicies = map[string]config.QuotaPolicyConfig{
+				"app": quotaServingPolicy(2, 2, map[string]config.QuotaClassConfig{
+					"public": quotaServingClass(1, 1, 1, 1),
+					"service": {
+						Shared: config.QuotaLimitConfig{Rate: 1, Burst: 1}, PerCaller: config.QuotaLimitConfig{Rate: 1, Burst: 1},
+						Principals: []config.QuotaPrincipalMatch{{Method: "forward", Domain: "services", Subject: "alice"}},
+					},
+				}),
+			}
+			if scenario == "client-ca-observe" {
+				policy := cfg.QuotaPolicies["app"]
+				policy.Mode = "observe"
+				cfg.QuotaPolicies["app"] = policy
+			}
+			loc := &cfg.Servers[0].Locations[0]
+			loc.QuotaPolicy = "app"
+			loc.Auth = &config.AuthConfig{
+				ForwardAuth:    &config.ForwardAuthConfig{URL: auth.URL, AuthResponseHeaders: []string{"X-Quota-User"}},
+				QuotaPrincipal: &config.AuthQuotaPrincipalConfig{Domain: "services", ResponseHeader: "X-Quota-User"},
+			}
+			scheme := "http"
+			var caFile string
+			var replacementCA []byte
+			var originalCA []byte
+			transport := &http.Transport{}
+			if strings.HasPrefix(scenario, "client-ca") {
+				firstDir, secondDir := t.TempDir(), t.TempDir()
+				firstCA, certFile, keyFile, roots, clientCert, _ := generateTestPKI(t, firstDir)
+				caFile = firstCA
+				replacement, _, _, _, _, _ := generateTestPKI(t, secondDir)
+				var err error
+				replacementCA, err = os.ReadFile(replacement)
+				if err != nil {
+					t.Fatal(err)
+				}
+				originalCA, err = os.ReadFile(caFile)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg.Servers[0].TLS = &config.TLSConfig{Enabled: true, Cert: certFile, Key: keyFile,
+					ClientAuth: &config.ClientAuthConfig{Mode: "require", CAFile: caFile}}
+				transport.TLSClientConfig = &tls.Config{RootCAs: roots, Certificates: []tls.Certificate{clientCert}, MinVersion: tls.VersionTLS12}
+				scheme = "https"
+				if scenario == "client-ca-shared-listener" {
+					other := cfg.Servers[0]
+					other.ServerNames = []string{"a.example"}
+					other.Locations = append([]config.LocationConfig(nil), other.Locations...)
+					other.Locations[0].QuotaPolicy = ""
+					other.Locations[0].Auth = nil
+					cfg.Servers[0].ServerNames = []string{"b.example"}
+					cfg.Servers[0].TLS = &config.TLSConfig{Enabled: true, Cert: certFile, Key: keyFile}
+					cfg.Servers = []config.ServerConfig{other, cfg.Servers[0]}
+				}
+			} else if scenario == "independent-host" {
+				cfg.Servers[0].ServerNames = []string{"b.example"}
+				other := cfg.Servers[0]
+				other.ServerNames = []string{"a.example"}
+				other.Locations = append([]config.LocationConfig(nil), other.Locations...)
+				other.Locations[0].QuotaPolicy = ""
+				other.Locations[0].Auth = nil
+				cfg.Servers = []config.ServerConfig{other, cfg.Servers[0]}
+			} else {
+				cfg.Servers[0].ServerNames = []string{"b.example"}
+				other := cfg.Servers[0]
+				other.ServerNames = []string{"a.example"}
+				other.Locations = append([]config.LocationConfig(nil), other.Locations...)
+				other.Locations[0].QuotaPolicy = ""
+				other.Locations[0].Auth = nil
+				cfg.Servers = append(cfg.Servers, other)
+			}
+			defer transport.CloseIdleConnections()
+			startup, err := config.NewCandidate(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := config.Marshal(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "jul.toml")
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			factory, cleanup := minimalFactory(t)
+			factory.QuotaRuntime = newQuotaRuntime()
+			handlerFactory := server.HandlerFactory(factory.Prepare)
+			if scenario == "client-ca-replaced-after-prepare" {
+				handlerFactory = func(ctx context.Context, cfg *config.Config) (map[string]http.Handler, uint64, func() (upstream.SnapshotMap, func()), func(), error) {
+					server.RegisterPublishCheck(ctx, func() (func(), error) {
+						if err := os.WriteFile(caFile, originalCA, 0o600); err != nil {
+							return nil, err
+						}
+						return nil, nil
+					})
+					return factory.Prepare(ctx, cfg)
+				}
+			}
+			live := server.New(startup.Effective, startup.Raw, lifecycle.ComputeFingerprint(startup.Effective),
+				factory.Log, handlerFactory, config.NewTOMLSource(path),
+				func(_ context.Context, cfg *config.Config) error { return config.Validate(cfg) })
+			ctx, cancel := context.WithCancel(context.Background())
+			reloads := make(chan server.ReloadRequest, 1)
+			done := make(chan error, 1)
+			go func() { done <- live.Run(ctx, reloads, startup.Redaction) }()
+			t.Cleanup(func() {
+				unblock()
+				cancel()
+				select {
+				case err := <-done:
+					if err != nil {
+						t.Errorf("server shutdown: %v", err)
+					}
+				case <-time.After(5 * time.Second):
+					t.Error("server did not shut down")
+				}
+				cleanup()
+			})
+			deadline := time.Now().Add(5 * time.Second)
+			for live.LiveSnapshot().Generation == 0 && time.Now().Before(deadline) {
+				time.Sleep(5 * time.Millisecond)
+			}
+			if live.LiveSnapshot().Generation == 0 {
+				t.Fatal("initial server generation did not start")
+			}
+			client := &http.Client{Timeout: 5 * time.Second, Transport: transport}
+			type response struct {
+				status int
+				err    error
+			}
+			oldResponse := make(chan response, 1)
+			go func() {
+				req, err := http.NewRequest(http.MethodGet, scheme+"://"+listen+"/hold", nil)
+				if err == nil {
+					if scenario == "independent-host" || scenario == "client-ca-shared-listener" {
+						req.Host = "b.example"
+					} else if scenario == "default-host-reordered" {
+						req.Host = "unmatched.example"
+					}
+					var resp *http.Response
+					resp, err = client.Do(req)
+					if err == nil {
+						_, _ = io.Copy(io.Discard, resp.Body)
+						_ = resp.Body.Close()
+						oldResponse <- response{status: resp.StatusCode}
+						return
+					}
+				}
+				oldResponse <- response{err: err}
+			}()
+			select {
+			case <-entered:
+			case got := <-oldResponse:
+				t.Fatalf("request finished before auth hold: %+v", got)
+			case <-time.After(3 * time.Second):
+				t.Fatal("request did not enter auth")
+			}
+			if strings.HasPrefix(scenario, "client-ca") {
+				if err := os.WriteFile(caFile, replacementCA, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			} else if scenario == "independent-host" {
+				cfg.Servers[0].Locations[0].Match.Path = "/changed"
+			} else {
+				cfg.Servers[0], cfg.Servers[1] = cfg.Servers[1], cfg.Servers[0]
+			}
+			next, err := config.NewCandidate(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err = config.Marshal(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			result := make(chan server.ReloadResult, 1)
+			generation := live.LiveSnapshot().Generation
+			reloads <- server.ReloadRequest{ID: scenario, Source: server.ReloadSourceAdmin, Candidate: next,
+				ExpectedGeneration: generation, Result: result}
+			deadline = time.Now().Add(3 * time.Second)
+			for live.LiveSnapshot().Generation == generation && time.Now().Before(deadline) {
+				time.Sleep(time.Millisecond)
+			}
+			if live.LiveSnapshot().Generation == generation {
+				select {
+				case outcome := <-result:
+					t.Fatalf("reload did not publish: %+v", outcome)
+				default:
+					t.Fatal("reload did not publish")
+				}
+			}
+			if strings.HasPrefix(scenario, "client-ca") {
+				freshTransport := transport.Clone()
+				freshTransport.DisableKeepAlives = true
+				defer freshTransport.CloseIdleConnections()
+				fresh := &http.Client{Timeout: 3 * time.Second, Transport: freshTransport}
+				resp, err := fresh.Get(scheme + "://" + listen + "/hold")
+				if err == nil {
+					_ = resp.Body.Close()
+					t.Fatalf("fresh connection with old client certificate returned %d", resp.StatusCode)
+				}
+			}
+			unblock()
+			select {
+			case got := <-oldResponse:
+				want := http.StatusOK
+				wantDispatch := int64(1)
+				if scenario != "independent-host" {
+					want = http.StatusServiceUnavailable
+					wantDispatch = 0
+				}
+				if got.err != nil || got.status != want || dispatched.Load() != wantDispatch {
+					t.Fatalf("pending request: status=%d error=%v dispatches=%d, want %d/%d",
+						got.status, got.err, dispatched.Load(), want, wantDispatch)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("pending request did not finish")
+			}
+			select {
+			case outcome := <-result:
+				if outcome.Outcome != server.ReloadAppliedLive {
+					t.Fatalf("reload: %+v", outcome)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("reload did not finish")
+			}
+		})
+	}
+}
 
 func TestQuotaLiveRouteReorderFencesPendingAuthorization(t *testing.T) {
 	for _, competingPolicy := range []string{"app", ""} {

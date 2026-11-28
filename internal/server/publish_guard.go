@@ -12,9 +12,10 @@ import (
 type publishGuardKey struct{}
 
 type PublishGuard struct {
-	mu     sync.Mutex
-	checks []func() (func(), error)
-	paused bool
+	mu                sync.Mutex
+	checks            []func() (func(), error)
+	paused            bool
+	clientAuthChanges map[string]bool
 }
 
 func NewPublishGuard() *PublishGuard {
@@ -23,6 +24,30 @@ func NewPublishGuard() *PublishGuard {
 
 func WithPublishGuard(ctx context.Context, guard *PublishGuard) context.Context {
 	return context.WithValue(ctx, publishGuardKey{}, guard)
+}
+
+// ClientAuthChanged reports whether the prepared listener verifier differs
+// from the verifier currently serving that address.
+func ClientAuthChanged(ctx context.Context, addr string) bool {
+	guard, _ := ctx.Value(publishGuardKey{}).(*PublishGuard)
+	if guard == nil {
+		return false
+	}
+	guard.mu.Lock()
+	defer guard.mu.Unlock()
+	return guard.clientAuthChanges[addr]
+}
+
+func (g *PublishGuard) markClientAuthChanged(addr string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.paused {
+		panic("client auth change recorded after the publish guard was paused")
+	}
+	if g.clientAuthChanges == nil {
+		g.clientAuthChanges = make(map[string]bool)
+	}
+	g.clientAuthChanges[addr] = true
 }
 
 func RegisterPublishCheck(ctx context.Context, check func() (func(), error)) bool {
