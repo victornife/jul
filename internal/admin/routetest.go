@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"jul/internal/config"
+	"jul/internal/middleware"
 	"jul/internal/router"
 	"jul/internal/server"
 )
@@ -274,7 +275,18 @@ func classifyRouteTestQuota(c *config.Config, loc *config.LocationConfig, in rou
 		return result
 	}
 
-	if principal := in.QuotaPrincipal; principal != nil {
+	approvedPreflight := false
+	if cors := middleware.CompileCORS(loc.CORS); cors != nil {
+		request := syntheticRequest(in)
+		if middleware.IsPreflight(request) {
+			_, approvedPreflight = cors.EvaluatePreflight(request)
+		}
+	}
+	if approvedPreflight {
+		result.Operation = ""
+		result.Note += " Approved CORS preflight: the application and unauthenticated class/caller budgets apply; the route operation and hypothetical principal are not used."
+	}
+	if principal := in.QuotaPrincipal; principal != nil && !approvedPreflight {
 		classNames := make([]string, 0, len(policy.Classes))
 		for className := range policy.Classes {
 			classNames = append(classNames, className)

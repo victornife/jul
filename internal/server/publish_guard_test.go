@@ -8,7 +8,34 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
+
+	"jul/internal/upstream"
 )
+
+func TestReloadPublishCancellationDuringPreflightPreventsCommit(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	guard := NewPublishGuard()
+	releases := 0
+	RegisterPublishCheck(WithPublishGuard(ctx, guard), func() (func(), error) {
+		cancel()
+		return func() { releases++ }, nil
+	})
+	plan := &ReloadPlan{
+		ctx: ctx, publishGuard: guard, phaseDurations: make(map[string]time.Duration),
+		handlerCommit: func() (upstream.SnapshotMap, func()) {
+			t.Fatal("cancelled publication reached the first live commit")
+			return nil, nil
+		},
+	}
+	if _, err := plan.Publish(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("publication error = %v, want cancellation", err)
+	}
+	if releases != 1 || plan.published {
+		t.Fatalf("cancelled publication releases=%d published=%v", releases, plan.published)
+	}
+}
 
 func TestPublishGuardReleasesChecksInReverseOrderOnFailure(t *testing.T) {
 	guard := NewPublishGuard()

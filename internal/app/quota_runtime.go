@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/netip"
 	"net/url"
 	"slices"
@@ -25,12 +26,14 @@ type quotaRuntime struct {
 }
 
 type quotaPolicyState struct {
-	enforce   *quota.Coordinator
-	observe   *quota.Coordinator
-	decisions *quotaDecisionCounters
-	security  [sha256.Size]byte
-	mode      string
-	active    bool
+	enforce    *quota.Coordinator
+	observe    *quota.Coordinator
+	decisions  *quotaDecisionCounters
+	security   [sha256.Size]byte
+	mode       string
+	active     bool
+	policy     quota.Policy
+	maxCallers int
 }
 
 type quotaBinding struct {
@@ -63,6 +66,7 @@ type quotaCandidate struct {
 	next      map[string]*quotaPolicyState
 	bindings  map[string]*quotaBinding
 	changes   map[string]bool
+	updates   map[string]bool
 	done      bool
 }
 
@@ -83,28 +87,16 @@ func (r *quotaRuntime) prepare(c *config.Config, gen *Generation) (*quotaCandida
 	}
 
 	r.mu.Lock()
-	reclaim := r.refilledRetiredPolicies(c.QuotaPolicies)
 	if len(c.QuotaPolicies) == 0 && len(r.policies) == 0 {
 		r.mu.Unlock()
 		return nil, nil
 	}
-	additions := 0
-	for name := range c.QuotaPolicies {
-		if r.policies[name] == nil {
-			additions++
-		}
-	}
-	if len(r.policies)-len(reclaim)+additions > maxQuotaPolicyStates {
-		err := r.failOnPolicyCapacity(additions, reclaim)
-		r.mu.Unlock()
-		return nil, err
-	}
 	candidate := &quotaCandidate{
 		runtime:  r,
-		reclaim:  reclaim,
 		next:     make(map[string]*quotaPolicyState, len(c.QuotaPolicies)),
 		bindings: make(map[string]*quotaBinding, len(c.QuotaPolicies)),
 		changes:  make(map[string]bool, len(c.QuotaPolicies)),
+		updates:  make(map[string]bool, len(c.QuotaPolicies)),
 	}
 	fail := func(err error) (*quotaCandidate, error) {
 		r.mu.Unlock()
@@ -120,6 +112,9 @@ func (r *quotaRuntime) prepare(c *config.Config, gen *Generation) (*quotaCandida
 		}
 		current := r.policies[name]
 		changed := current != nil && current.security != security
+		update := current != nil && (!current.active || changed ||
+			current.maxCallers != cfg.MaxCallers || current.policy.Application != policy.Application ||
+			!maps.Equal(current.policy.Classes, policy.Classes) || !maps.Equal(current.policy.Operations, policy.Operations))
 		var state *quotaPolicyState
 		if current == nil {
 			enforce, err := quota.NewCoordinator(policy, cfg.MaxCallers)
@@ -136,11 +131,13 @@ func (r *quotaRuntime) prepare(c *config.Config, gen *Generation) (*quotaCandida
 				decisions: &quotaDecisionCounters{},
 			}
 		} else {
-			if err := current.enforce.CheckReconfigure(policy, cfg.MaxCallers); err != nil {
-				return fail(fmt.Errorf("quota_policies.%s enforcement state: %w", name, err))
-			}
-			if err := current.observe.CheckReconfigure(policy, cfg.MaxCallers); err != nil {
-				return fail(fmt.Errorf("quota_policies.%s observation state: %w", name, err))
+			if update {
+				if err := current.enforce.CheckReconfigure(policy, cfg.MaxCallers); err != nil {
+					return fail(fmt.Errorf("quota_policies.%s enforcement state: %w", name, err))
+				}
+				if err := current.observe.CheckReconfigure(policy, cfg.MaxCallers); err != nil {
+					return fail(fmt.Errorf("quota_policies.%s observation state: %w", name, err))
+				}
 			}
 			if changed && (current.enforce.AuthorizationVersion() == ^uint64(0) ||
 				current.observe.AuthorizationVersion() == ^uint64(0)) {
@@ -154,8 +151,11 @@ func (r *quotaRuntime) prepare(c *config.Config, gen *Generation) (*quotaCandida
 		}
 		state.security = security
 		state.mode = cfg.Mode
+		state.policy = policy
+		state.maxCallers = cfg.MaxCallers
 		candidate.next[name] = state
 		candidate.changes[name] = changed
+		candidate.updates[name] = update
 		binding, err := newQuotaBinding(name, cfg, policy, state)
 		if err != nil {
 			return fail(fmt.Errorf("quota_policies.%s: %w", name, err))
@@ -175,23 +175,28 @@ func (r *quotaRuntime) prepare(c *config.Config, gen *Generation) (*quotaCandida
 			return fail(fmt.Errorf("removed quota policy %q authorization version exhausted", name))
 		}
 	}
+	candidate.reclaim = candidate.refilledOutgoingPolicies(time.Time{})
+	if err := candidate.checkPolicyCapacity(); err != nil {
+		return fail(err)
+	}
 	return candidate, nil
 }
 
-func (r *quotaRuntime) refilledRetiredPolicies(next map[string]config.QuotaPolicyConfig) []string {
+func (c *quotaCandidate) refilledOutgoingPolicies(now time.Time) []string {
 	var reclaim []string
-	for name, state := range r.policies {
-		if state.active {
+	for name, state := range c.runtime.policies {
+		if _, retained := c.next[name]; retained {
 			continue
 		}
-		if _, restored := next[name]; restored {
+		// Only these retired coordinators were selected for a publication pause.
+		if !now.IsZero() && !state.active && !slices.Contains(c.reclaim, name) {
 			continue
 		}
-		enforceFull, _ := state.enforce.RefillStatus()
+		enforceFull, _ := state.enforce.RefillStatusAt(now)
 		if !enforceFull {
 			continue
 		}
-		observeFull, _ := state.observe.RefillStatus()
+		observeFull, _ := state.observe.RefillStatusAt(now)
 		if observeFull {
 			reclaim = append(reclaim, name)
 		}
@@ -199,7 +204,17 @@ func (r *quotaRuntime) refilledRetiredPolicies(next map[string]config.QuotaPolic
 	return reclaim
 }
 
-func (r *quotaRuntime) failOnPolicyCapacity(additions int, reclaim []string) error {
+func (c *quotaCandidate) checkPolicyCapacity() error {
+	r := c.runtime
+	additions := 0
+	for name := range c.next {
+		if r.policies[name] == nil {
+			additions++
+		}
+	}
+	if len(r.policies)-len(c.reclaim)+additions <= maxQuotaPolicyStates {
+		return nil
+	}
 	var (
 		blocker string
 		wait    time.Duration
@@ -211,7 +226,7 @@ func (r *quotaRuntime) failOnPolicyCapacity(additions int, reclaim []string) err
 	sort.Strings(names)
 	for _, name := range names {
 		state := r.policies[name]
-		if state.active || slices.Contains(reclaim, name) {
+		if _, retained := c.next[name]; retained || slices.Contains(c.reclaim, name) {
 			continue
 		}
 		_, enforceWait := state.enforce.RefillStatus()
@@ -227,7 +242,11 @@ func (r *quotaRuntime) failOnPolicyCapacity(additions int, reclaim []string) err
 	if blocker == "" {
 		return fmt.Errorf("quota policy registry is bounded at %d remembered policies; cannot reserve %d additional identities while all entries are active", maxQuotaPolicyStates, additions)
 	}
-	return fmt.Errorf("quota policy registry is bounded at %d remembered policies; retired policy %q is still depleted and may be safely evicted in approximately %s", maxQuotaPolicyStates, blocker, wait.Round(time.Millisecond))
+	kind := "retired"
+	if r.policies[blocker].active {
+		kind = "outgoing"
+	}
+	return fmt.Errorf("quota policy registry is bounded at %d remembered policies; %s policy %q is still depleted and may be safely evicted in approximately %s", maxQuotaPolicyStates, kind, blocker, wait.Round(time.Millisecond))
 }
 
 func (c *quotaCandidate) Binding(name string) *quotaBinding {
@@ -238,14 +257,13 @@ func (c *quotaCandidate) Binding(name string) *quotaBinding {
 }
 
 func (c *quotaCandidate) pauseAndCheck() (func(), error) {
-	names := make([]string, 0, len(c.runtime.policies)+len(c.next))
-	seenNames := make(map[string]struct{}, len(c.runtime.policies)+len(c.next))
-	for name := range c.runtime.policies {
-		seenNames[name] = struct{}{}
-		names = append(names, name)
-	}
-	for name := range c.next {
-		if _, ok := seenNames[name]; !ok {
+	names := make([]string, 0, len(c.runtime.policies))
+	for name, state := range c.runtime.policies {
+		if _, retained := c.next[name]; retained {
+			if c.updates[name] {
+				names = append(names, name)
+			}
+		} else if state.active || slices.Contains(c.reclaim, name) {
 			names = append(names, name)
 		}
 	}
@@ -302,41 +320,56 @@ func (c *quotaCandidate) pauseAndCheck() (func(), error) {
 			return nil, fmt.Errorf("quota_policies.%s %s state at publication: %w", item.name, item.mode, err)
 		}
 	}
+	c.reclaim = c.refilledOutgoingPolicies(now)
+	if err := c.checkPolicyCapacity(); err != nil {
+		releaseAll()
+		return nil, fmt.Errorf("quota registry at publication: %w", err)
+	}
 	c.publishAt = now
 	var once sync.Once
 	return func() { once.Do(releaseAll) }, nil
 }
 
 // Commit publishes the candidate while the handler factory's build lock is
-// held. Policy validation and authorization-version exhaustion are checked in
-// prepare, so this transaction cannot fail.
+// held. The publication guard must check capacity and pause affected admissions
+// before live commits; direct quota callers run that preflight here.
 func (c *quotaCandidate) Commit() {
 	if c == nil || c.done {
 		return
 	}
+	if c.publishAt.IsZero() {
+		release, err := c.pauseAndCheck()
+		if err != nil {
+			panic(fmt.Sprintf("prepared quota publication failed: %v", err))
+		}
+		defer release()
+	}
 	if c.runtime.policies == nil {
 		c.runtime.policies = make(map[string]*quotaPolicyState)
+	}
+	for name, state := range c.runtime.policies {
+		if _, retained := c.next[name]; retained || !state.active {
+			continue
+		}
+		if _, err := state.enforce.AdvanceAuthorization(); err != nil {
+			panic(fmt.Sprintf("prepared removed quota policy fence failed: %v", err))
+		}
+		if _, err := state.observe.AdvanceAuthorization(); err != nil {
+			panic(fmt.Sprintf("prepared removed quota policy fence failed: %v", err))
+		}
+		state.active = false
 	}
 	for _, name := range c.reclaim {
 		delete(c.runtime.policies, name)
 	}
 	for name, state := range c.next {
-		if old := c.runtime.policies[name]; old != nil {
+		if old := c.runtime.policies[name]; old != nil && c.updates[name] {
 			binding := c.bindings[name]
-			var err error
-			if c.publishAt.IsZero() {
-				_, err = old.enforce.Reconfigure(binding.policy, binding.maxCallers, c.changes[name])
-			} else {
-				_, err = old.enforce.ReconfigureWhilePaused(binding.policy, binding.maxCallers, c.changes[name], c.publishAt)
-			}
+			_, err := old.enforce.ReconfigureWhilePaused(binding.policy, binding.maxCallers, c.changes[name], c.publishAt)
 			if err != nil {
 				panic(fmt.Sprintf("prepared quota enforcement update failed: %v", err))
 			}
-			if c.publishAt.IsZero() {
-				_, err = old.observe.Reconfigure(binding.policy, binding.maxCallers, c.changes[name])
-			} else {
-				_, err = old.observe.ReconfigureWhilePaused(binding.policy, binding.maxCallers, c.changes[name], c.publishAt)
-			}
+			_, err = old.observe.ReconfigureWhilePaused(binding.policy, binding.maxCallers, c.changes[name], c.publishAt)
 			if err != nil {
 				panic(fmt.Sprintf("prepared quota observation update failed: %v", err))
 			}
@@ -350,21 +383,6 @@ func (c *quotaCandidate) Commit() {
 			active = state.observe
 		}
 		c.bindings[name].version.Store(active.AuthorizationVersion())
-	}
-	for name, state := range c.runtime.policies {
-		if _, retained := c.next[name]; retained {
-			continue
-		}
-		if !state.active {
-			continue
-		}
-		if _, err := state.enforce.AdvanceAuthorization(); err != nil {
-			panic(fmt.Sprintf("prepared removed quota policy fence failed: %v", err))
-		}
-		if _, err := state.observe.AdvanceAuthorization(); err != nil {
-			panic(fmt.Sprintf("prepared removed quota policy fence failed: %v", err))
-		}
-		state.active = false
 	}
 	c.done = true
 	c.runtime.mu.Unlock()
@@ -523,10 +541,22 @@ type quotaSecurityPool struct {
 }
 
 type quotaSecurityPolicy struct {
-	Mode    string
-	Classes map[string][]config.QuotaPrincipalMatch
-	Pools   map[string]quotaSecurityPool
-	Routes  []quotaSecurityRoute
+	Mode      string
+	Classes   map[string][]config.QuotaPrincipalMatch
+	Pools     map[string]quotaSecurityPool
+	Routes    []quotaSecurityRoute
+	Selection []quotaSecurityServer
+}
+
+type quotaSecurityServer struct {
+	Listen      string
+	ServerNames []string
+	Locations   []quotaSecurityLocation
+}
+
+type quotaSecurityLocation struct {
+	Match         config.MatchConfig
+	Participating bool
 }
 
 func quotaSecurityFingerprint(c *config.Config, policyName string, cfg config.QuotaPolicyConfig, gen *Generation, upstreams map[string]config.UpstreamConfig) ([sha256.Size]byte, error) {
@@ -561,7 +591,28 @@ func quotaSecurityFingerprint(c *config.Config, policyName string, cfg config.Qu
 		sort.Strings(canonical.CIDRs)
 		projection.Pools[name] = canonical
 	}
+	listens := make(map[string]bool)
+	for _, server := range c.Servers {
+		for _, location := range server.Locations {
+			if location.QuotaPolicy == policyName {
+				listens[server.Listen] = true
+			}
+		}
+	}
 	for i, server := range c.Servers {
+		if listens[server.Listen] {
+			// Unbound competitors also affect route selection. Preserve declaration
+			// order so moving a stricter route ahead of an old route fences it.
+			names := append([]string(nil), server.ServerNames...)
+			sort.Strings(names)
+			selection := quotaSecurityServer{Listen: server.Listen, ServerNames: names}
+			for _, location := range server.Locations {
+				selection.Locations = append(selection.Locations, quotaSecurityLocation{
+					Match: location.Match, Participating: location.QuotaPolicy == policyName,
+				})
+			}
+			projection.Selection = append(projection.Selection, selection)
+		}
 		for j, location := range server.Locations {
 			if location.QuotaPolicy != policyName {
 				continue
@@ -602,11 +653,6 @@ func quotaSecurityFingerprint(c *config.Config, policyName string, cfg config.Qu
 			projection.Routes = append(projection.Routes, route)
 		}
 	}
-	sort.Slice(projection.Routes, func(i, j int) bool {
-		a, _ := json.Marshal(projection.Routes[i])
-		b, _ := json.Marshal(projection.Routes[j])
-		return string(a) < string(b)
-	})
 	raw, err := json.Marshal(projection)
 	if err != nil {
 		return [sha256.Size]byte{}, err

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -91,6 +92,143 @@ func TestQuotaRuntimePreservesStateAcrossEquivalentReload(t *testing.T) {
 	second.Commit()
 	if code, dispatched := quotaRequest(secondBinding); code != http.StatusTooManyRequests || dispatched {
 		t.Fatalf("request after equivalent reload: status=%d dispatched=%v", code, dispatched)
+	}
+}
+
+func TestQuotaPublicationDoesNotPauseUnchangedPolicy(t *testing.T) {
+	for _, change := range []string{"budget", "authorization", "removal"} {
+		t.Run(change, func(t *testing.T) {
+			runtime := newQuotaRuntime()
+			cfg := quotaRuntimeConfig("enforce")
+			cfg.QuotaPolicies["unrelated"] = quotaRuntimeConfig("enforce").QuotaPolicies["app"]
+			initial := prepareQuotaCandidate(t, runtime, cfg)
+			initial.Commit()
+			unrelated := initial.Binding("unrelated").state
+
+			next := quotaRuntimeConfig("enforce")
+			next.QuotaPolicies["unrelated"] = cfg.QuotaPolicies["unrelated"]
+			policy := next.QuotaPolicies["app"]
+			switch change {
+			case "budget":
+				policy.Rate++
+			case "authorization":
+				policy.Mode = "observe"
+			case "removal":
+				delete(next.QuotaPolicies, "app")
+			}
+			if change != "removal" {
+				next.QuotaPolicies["app"] = policy
+			}
+			candidate := prepareQuotaCandidate(t, runtime, next)
+			resumeEnforce := sync.OnceFunc(unrelated.enforce.PauseAdmissions())
+			resumeObserve := sync.OnceFunc(unrelated.observe.PauseAdmissions())
+			defer resumeEnforce()
+			defer resumeObserve()
+			done := make(chan error, 1)
+			go func() {
+				release, err := candidate.pauseAndCheck()
+				if err == nil {
+					candidate.Commit()
+					release()
+				} else {
+					candidate.Abort()
+				}
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatalf("publication failed: %v", err)
+				}
+			case <-time.After(time.Second):
+				resumeEnforce()
+				resumeObserve()
+				<-done
+				t.Fatal("publication waited on the unchanged policy admission gates")
+			}
+			if candidate.Binding("unrelated").state.enforce != unrelated.enforce {
+				t.Fatal("publication replaced unchanged policy accounting")
+			}
+		})
+	}
+}
+
+func TestQuotaPublicationReclaimsFullOutgoingPolicyAtRegistryBound(t *testing.T) {
+	for _, lateAdmission := range []bool{false, true} {
+		t.Run(fmt.Sprintf("late-admission=%v", lateAdmission), func(t *testing.T) {
+			runtime := newQuotaRuntime()
+			retiredConfig := quotaRuntimeConfig("enforce")
+			retiredPolicy := retiredConfig.QuotaPolicies["app"]
+			retiredPolicy.Burst = 22
+			public := retiredPolicy.Classes["public"]
+			public.Shared.Burst = 20
+			public.PerCaller.Burst = 20
+			retiredPolicy.Classes["public"] = public
+			retiredConfig.QuotaPolicies = map[string]config.QuotaPolicyConfig{"retired": retiredPolicy}
+			retired := prepareQuotaCandidate(t, runtime, retiredConfig)
+			retired.Commit()
+			for i := 0; i < 20; i++ {
+				if code, _ := quotaRequest(retired.Binding("retired")); code != http.StatusOK {
+					t.Fatalf("deplete retired request %d: %d", i, code)
+				}
+			}
+			prepareQuotaCandidate(t, runtime, &config.Config{}).Commit()
+			retiredState := runtime.policies["retired"]
+			activeConfig := func(outgoing string) *config.Config {
+				cfg := quotaRuntimeConfig("enforce")
+				policy := cfg.QuotaPolicies["app"]
+				cfg.QuotaPolicies = map[string]config.QuotaPolicyConfig{outgoing: policy}
+				for i := 0; i < 7; i++ {
+					cfg.QuotaPolicies[fmt.Sprintf("retained-%d", i)] = policy
+				}
+				return cfg
+			}
+			initial := prepareQuotaCandidate(t, runtime, activeConfig("outgoing"))
+			initial.Commit()
+			oldBinding := initial.Binding("outgoing")
+			oldVersion := oldBinding.version.Load()
+			candidate := prepareQuotaCandidate(t, runtime, activeConfig("replacement"))
+			if len(runtime.policies) != maxQuotaPolicyStates || !runtime.policies["outgoing"].active {
+				t.Fatal("preparation changed the live registry")
+			}
+			if lateAdmission {
+				if code, _ := quotaRequest(oldBinding); code != http.StatusOK {
+					t.Fatalf("late outgoing admission: %d", code)
+				}
+			}
+			release, err := candidate.pauseAndCheck()
+			if lateAdmission {
+				if err == nil {
+					release()
+					candidate.Abort()
+					t.Fatal("publication reclaimed an outgoing policy depleted after preparation")
+				}
+				candidate.Abort()
+				if runtime.policies["outgoing"] == nil || !runtime.policies["outgoing"].active ||
+					runtime.policies["replacement"] != nil || oldBinding.state.enforce.AuthorizationVersion() != oldVersion {
+					t.Fatal("rejected publication changed the serving policy registry or fence")
+				}
+			} else {
+				if err != nil {
+					candidate.Abort()
+					t.Fatalf("safe same-size replacement failed: %v", err)
+				}
+				candidate.Commit()
+				release()
+				if runtime.policies["outgoing"] != nil || runtime.policies["replacement"] == nil {
+					t.Fatal("publication did not reclaim the outgoing policy for its replacement")
+				}
+				if code, dispatched := quotaRequest(oldBinding); code != http.StatusServiceUnavailable || dispatched {
+					t.Fatalf("reclaimed policy old binding: status=%d dispatched=%v", code, dispatched)
+				}
+			}
+			if runtime.policies["retired"] != retiredState || len(runtime.policies) != maxQuotaPolicyStates {
+				t.Fatal("publication changed unrelated depleted retired state")
+			}
+			if full, _ := retiredState.enforce.RefillStatus(); full {
+				t.Fatal("unrelated retired policy was not depleted during the regression")
+			}
+		})
 	}
 }
 

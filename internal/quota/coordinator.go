@@ -544,6 +544,16 @@ func limiterRefillWait(limiter *rate.Limiter, now time.Time) time.Duration {
 // for safe eviction of a coordinator whose authorization version is already
 // fenced and which has no active serving binding.
 func (c *Coordinator) RefillStatus() (bool, time.Duration) {
+	return c.refillStatus(time.Time{})
+}
+
+// RefillStatusAt checks every held budget at a publication timestamp. Active
+// coordinators must have admissions paused before using this for reclamation.
+func (c *Coordinator) RefillStatusAt(now time.Time) (bool, time.Duration) {
+	return c.refillStatus(now)
+}
+
+func (c *Coordinator) refillStatus(now time.Time) (bool, time.Duration) {
 	c.reconfigureMu.Lock()
 	defer c.reconfigureMu.Unlock()
 
@@ -568,7 +578,9 @@ func (c *Coordinator) RefillStatus() (bool, time.Duration) {
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	now := c.now()
+	if now.IsZero() {
+		now = c.now()
+	}
 	wait := limiterRefillWait(c.application, now)
 	full := limiterFull(c.application, now)
 	for _, entry := range classes {

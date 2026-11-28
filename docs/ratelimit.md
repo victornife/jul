@@ -136,7 +136,9 @@ Classification is deterministic:
 
 An approved CORS preflight skips credential authentication and spends the
 application/class budgets using its attributed address. It has no authenticated
-caller identity. An unapproved preflight continues through the ordinary route
+caller identity and does not charge the route's named operation. Route Test
+uses the same CORS approval decision and unauthenticated classification.
+An unapproved preflight continues through the ordinary route
 chain. The legacy limiter remains ahead of quota admission, so a request it
 rejects does not spend quota.
 
@@ -147,12 +149,20 @@ configured policy names, mode, and bounded reason codes, never caller
 identities.
 
 Successful reloads update retained buckets in place. Authorization changes
-fence old-generation quota bindings at publication. Removing a policy, class,
+fence old-generation quota bindings at publication, including changes to
+overlapping route/server selection and declaration precedence. Publication
+pauses only policies whose budgets, authorization, or registry ownership
+change; unchanged policies keep admitting. Cancellation after the fallible
+publication checks rejects the reload before live commits.
+Removing a policy, class,
 or operation retains its balances under that stable identity; a rollback
 reuses them and allows only the refill that would have occurred while the
 scope was absent. Restored limits use the normal token-bucket update behavior,
 including clamping to a reduced burst. Retired state is reclaimed only after
-all of its shared and per-caller buckets are full. The registry remembers at
+all of its shared and per-caller buckets are full. A fully refilled outgoing
+policy can also be reclaimed during publication: its admissions are paused,
+its balances rechecked, and its old bindings fenced before replacement.
+The registry remembers at
 most nine policy identities (eight active plus one retired), and each policy
 coordinator bounds active plus retired class/operation state and caller
 storage. If a candidate would exceed a bound, Jul rejects it before

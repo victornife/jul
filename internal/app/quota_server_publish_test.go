@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,6 +22,187 @@ import (
 	"jul/internal/server"
 	"jul/internal/upstream"
 )
+
+func TestQuotaLiveRouteReorderFencesPendingAuthorization(t *testing.T) {
+	for _, competingPolicy := range []string{"app", ""} {
+		t.Run("competing-policy="+competingPolicy, func(t *testing.T) {
+			authEntered := make(chan struct{})
+			authRelease := make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(authRelease) })
+			var entered sync.Once
+			authService := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				entered.Do(func() { close(authEntered) })
+				select {
+				case <-authRelease:
+				case <-r.Context().Done():
+					return
+				}
+				w.Header().Set("X-Quota-User", "alice")
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer authService.Close()
+			defer unblock()
+			deniedAuth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusForbidden)
+			}))
+			defer deniedAuth.Close()
+			var dispatched atomic.Int64
+			origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				dispatched.Add(1)
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer origin.Close()
+			listen := freePort(t)
+			makeConfig := func(reordered bool) *config.Config {
+				cfg := config.ProxyTarget(origin.URL, listen)
+				cfg.QuotaPolicies = map[string]config.QuotaPolicyConfig{
+					"app": quotaServingPolicy(2, 2, map[string]config.QuotaClassConfig{
+						"public": quotaServingClass(1, 1, 1, 1),
+						"service": {
+							Shared: config.QuotaLimitConfig{Rate: 1, Burst: 1}, PerCaller: config.QuotaLimitConfig{Rate: 1, Burst: 1},
+							Principals: []config.QuotaPrincipalMatch{{Method: "forward", Domain: "services", Subject: "alice"}},
+						},
+					}),
+				}
+				allow := cfg.Servers[0].Locations[0]
+				allow.Match = config.MatchConfig{Type: "regex", Path: "^/"}
+				allow.QuotaPolicy = "app"
+				allow.Auth = &config.AuthConfig{
+					ForwardAuth:    &config.ForwardAuthConfig{URL: authService.URL, AuthResponseHeaders: []string{"X-Quota-User"}},
+					QuotaPrincipal: &config.AuthQuotaPrincipalConfig{Domain: "services", ResponseHeader: "X-Quota-User"},
+				}
+				deny := allow
+				deny.Match = config.MatchConfig{Type: "regex", Path: "^/hold"}
+				deny.QuotaPolicy = competingPolicy
+				deny.Auth = &config.AuthConfig{ForwardAuth: &config.ForwardAuthConfig{URL: deniedAuth.URL}}
+				cfg.Servers[0].Locations = []config.LocationConfig{allow, deny}
+				if reordered {
+					cfg.Servers[0].Locations[0], cfg.Servers[0].Locations[1] = cfg.Servers[0].Locations[1], cfg.Servers[0].Locations[0]
+				}
+				return cfg
+			}
+			initial := makeConfig(false)
+			startup, err := config.NewCandidate(initial)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := config.Marshal(initial)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "jul.toml")
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			factory, cleanup := minimalFactory(t)
+			factory.QuotaRuntime = newQuotaRuntime()
+			live := server.New(startup.Effective, startup.Raw, lifecycle.ComputeFingerprint(startup.Effective),
+				factory.Log, factory.Prepare, config.NewTOMLSource(path),
+				func(_ context.Context, cfg *config.Config) error { return config.Validate(cfg) })
+			ctx, cancel := context.WithCancel(context.Background())
+			reloads := make(chan server.ReloadRequest, 1)
+			done := make(chan error, 1)
+			go func() { done <- live.Run(ctx, reloads, startup.Redaction) }()
+			t.Cleanup(func() {
+				unblock()
+				cancel()
+				select {
+				case err := <-done:
+					if err != nil {
+						t.Errorf("server shutdown: %v", err)
+					}
+				case <-time.After(5 * time.Second):
+					t.Error("server did not shut down")
+				}
+				cleanup()
+			})
+			deadline := time.Now().Add(5 * time.Second)
+			for live.LiveSnapshot().Generation == 0 && time.Now().Before(deadline) {
+				time.Sleep(5 * time.Millisecond)
+			}
+			if live.LiveSnapshot().Generation == 0 {
+				t.Fatal("initial server generation did not start")
+			}
+			client := &http.Client{Timeout: 5 * time.Second}
+			type response struct {
+				status int
+				err    error
+			}
+			oldResponse := make(chan response, 1)
+			go func() {
+				resp, err := client.Get("http://" + listen + "/hold")
+				if err != nil {
+					oldResponse <- response{err: err}
+					return
+				}
+				_, _ = io.Copy(io.Discard, resp.Body)
+				_ = resp.Body.Close()
+				oldResponse <- response{status: resp.StatusCode}
+			}()
+			select {
+			case <-authEntered:
+			case result := <-oldResponse:
+				t.Fatalf("old request finished before authentication hold: %+v", result)
+			case <-time.After(3 * time.Second):
+				t.Fatal("old request did not enter authentication")
+			}
+			next := makeConfig(true)
+			candidate, err := config.NewCandidate(next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err = config.Marshal(next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			result := make(chan server.ReloadResult, 1)
+			generation := live.LiveSnapshot().Generation
+			reloads <- server.ReloadRequest{
+				ID: "route-reorder", Source: server.ReloadSourceAdmin, Candidate: candidate,
+				ExpectedGeneration: generation, Result: result,
+			}
+			deadline = time.Now().Add(3 * time.Second)
+			for live.LiveSnapshot().Generation == generation && time.Now().Before(deadline) {
+				time.Sleep(time.Millisecond)
+			}
+			if live.LiveSnapshot().Generation == generation {
+				t.Fatal("route reorder did not publish")
+			}
+			fresh, err := client.Get("http://" + listen + "/hold")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = io.Copy(io.Discard, fresh.Body)
+			_ = fresh.Body.Close()
+			if fresh.StatusCode != http.StatusForbidden {
+				t.Fatalf("fresh reordered request status=%d, want 403", fresh.StatusCode)
+			}
+			unblock()
+			select {
+			case result := <-oldResponse:
+				if result.err != nil || result.status != http.StatusServiceUnavailable {
+					t.Fatalf("old authorized request after publication: status=%d error=%v, want fenced 503", result.status, result.err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("old request did not finish after auth release")
+			}
+			if dispatched.Load() != 0 {
+				t.Fatal("stale authorization reached the origin after route reorder")
+			}
+			select {
+			case outcome := <-result:
+				if outcome.Outcome != server.ReloadAppliedLive {
+					t.Fatalf("route reorder reload: %+v", outcome)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("route reorder did not finish draining")
+			}
+		})
+	}
+}
 
 func TestQuotaCapacityGrowthDuringPrepareRejectsReloadAndKeepsServing(t *testing.T) {
 	listen := freePort(t)

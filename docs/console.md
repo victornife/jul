@@ -679,6 +679,10 @@ the supplied principal, infer identity from client headers, or execute the
 route's authentication middleware. The supplied address is treated as
 attributed only for this hypothetical calculation, and the principal subject
 is never echoed in the result.
+For an approved CORS preflight, Route Test ignores the hypothetical principal,
+uses the unauthenticated address classification, and omits the route operation
+because serving charges only the application and class/caller budgets.
+Denied or malformed preflights retain ordinary route classification.
 
 After upgrading a server containing duplicate blocks, refresh any already-open
 Console before editing. The server refuses old cross-block selectors even if

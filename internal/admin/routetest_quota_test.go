@@ -4,11 +4,66 @@
 package admin
 
 import (
+	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 
 	"jul/internal/config"
 )
+
+func TestRouteTestQuotaApprovedPreflightOmitsOperationAndPrincipal(t *testing.T) {
+	for _, scenario := range []string{"approved", "denied origin", "repeated method", "disabled CORS"} {
+		t.Run(scenario, func(t *testing.T) {
+			cfg := config.ProxyTarget("http://127.0.0.1:8081", "127.0.0.1:8080")
+			loc := &cfg.Servers[0].Locations[0]
+			loc.QuotaPolicy, loc.QuotaOperation = "api", "export"
+			loc.CORS = &config.CORSConfig{Enabled: true, AllowedOrigins: []string{"https://client.example"}, AllowedMethods: []string{"GET"}}
+			cfg.QuotaPolicies = map[string]config.QuotaPolicyConfig{
+				"api": {
+					Classes: map[string]config.QuotaClassConfig{
+						"public": {}, "network": {},
+						"account": {Principals: []config.QuotaPrincipalMatch{{Method: "forward", Domain: "services", Subject: "alice"}}},
+					},
+					Pools: map[string]config.QuotaPoolConfig{"office": {Class: "network", CIDRs: []string{"192.0.2.0/24"}}},
+				},
+			}
+			input := routeTestRequest{
+				Method: http.MethodOptions, Path: "/", ClientAddress: "192.0.2.10",
+				Headers:        map[string]string{"Origin": "https://client.example", "Access-Control-Request-Method": "GET"},
+				QuotaPrincipal: &routeTestQuotaPrincipal{Method: "forward", Domain: "services", Subject: "alice"},
+			}
+			switch scenario {
+			case "denied origin":
+				input.Headers["Origin"] = "https://denied.example"
+			case "repeated method":
+				input.HeaderValues = []routeTestHeader{{Name: "Access-Control-Request-Method", Value: "GET"}}
+			case "disabled CORS":
+				loc.CORS.Enabled = false
+			}
+			result := testRoute(cfg, input)
+			if !result.Matched || result.QuotaClassification == nil {
+				t.Fatalf("quota route did not match: %+v", result)
+			}
+			classification := result.QuotaClassification
+			if scenario == "approved" {
+				if classification.Operation != "" || classification.Class != "network" ||
+					!strings.Contains(classification.Note, "unauthenticated class/caller budgets") {
+					t.Fatalf("approved preflight accounting = %+v", classification)
+				}
+				raw, err := json.Marshal(classification)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(string(raw), `"operation"`) {
+					t.Fatalf("approved preflight advertised an operation charge: %s", raw)
+				}
+			} else if classification.Operation != "export" || classification.Class != "account" {
+				t.Fatalf("ordinary route accounting changed: %+v", classification)
+			}
+		})
+	}
+}
 
 func TestRouteTestExplainsEffectiveQuotaClassification(t *testing.T) {
 	cfg := config.ProxyTarget("http://127.0.0.1:8081", "127.0.0.1:8080")

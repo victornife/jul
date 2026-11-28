@@ -386,6 +386,9 @@ func (p *ReloadPlan) Publish() (retirePrev func(), err error) {
 			releaseGuard()
 		}
 	}()
+	if err := p.ctx.Err(); err != nil {
+		return nil, fmt.Errorf("publish: %w", err)
+	}
 	start := time.Now()
 	defer func() {
 		p.phaseDurations["publish"] = time.Since(start)
