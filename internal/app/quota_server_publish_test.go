@@ -185,9 +185,10 @@ func TestQuotaLiveVerifierAndIndependentHostReload(t *testing.T) {
 			go func() {
 				req, err := http.NewRequest(http.MethodGet, scheme+"://"+listen+"/hold", nil)
 				if err == nil {
-					if scenario == "independent-host" || scenario == "client-ca-shared-listener" {
+					switch scenario {
+					case "independent-host", "client-ca-shared-listener":
 						req.Host = "b.example"
-					} else if scenario == "default-host-reordered" {
+					case "default-host-reordered":
 						req.Host = "unmatched.example"
 					}
 					var resp *http.Response
