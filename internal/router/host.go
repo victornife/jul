@@ -57,6 +57,53 @@ func normalizeServerNames(names []string) []string {
 	return out
 }
 
+// ServerNamesMayCompete reports whether competitor can tie or outrank target
+// for a host matched by target. Default fallback is handled separately.
+func ServerNamesMayCompete(target, competitor []string) bool {
+	for _, rawTarget := range target {
+		a := normalizeServerName(rawTarget)
+		aw := strings.HasPrefix(a, "*.")
+		for _, rawCompetitor := range competitor {
+			b := normalizeServerName(rawCompetitor)
+			bw := strings.HasPrefix(b, "*.")
+			switch {
+			case !aw && !bw:
+				if a == b {
+					return true
+				}
+			case aw && !bw:
+				if len(b) > len(a)-1 && strings.HasSuffix(b, a[1:]) {
+					return true
+				}
+			case aw && bw:
+				if strings.HasSuffix(a[1:], b[1:]) || strings.HasSuffix(b[1:], a[1:]) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// ServerNamesMayTie reports whether declaration order can decide a matched
+// host between target and competitor.
+func ServerNamesMayTie(target, competitor []string) bool {
+	for _, rawTarget := range target {
+		a := normalizeServerName(rawTarget)
+		for _, rawCompetitor := range competitor {
+			b := normalizeServerName(rawCompetitor)
+			if a == b {
+				return true
+			}
+			if strings.HasPrefix(a, "*.") && strings.HasPrefix(b, "*.") &&
+				(strings.HasSuffix(a[1:], b[1:]) || strings.HasSuffix(b[1:], a[1:])) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // hostScore reports how well host matches one of the server's names. Higher is
 // better: 3 = exact, 2 = leading-wildcard (*.example.com), 0 = no match.
 func hostScore(names []string, host string) int {

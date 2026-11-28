@@ -112,6 +112,31 @@ func TestRawPreviewReportsRouteOrderChange(t *testing.T) {
 	}
 }
 
+func TestRawPreviewRejectsHopByHopQuotaPrincipalHeader(t *testing.T) {
+	before := config.ProxyTarget("127.0.0.1:9001", "127.0.0.1:8080")
+	before.Servers[0].Locations[0].Auth = &config.AuthConfig{
+		ForwardAuth:    &config.ForwardAuthConfig{URL: "http://127.0.0.1:9002/auth"},
+		QuotaPrincipal: &config.AuthQuotaPrincipalConfig{Domain: "services", ResponseHeader: "X-Quota-User"},
+	}
+	after, err := before.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	after.Servers[0].Locations[0].Auth.QuotaPrincipal.ResponseHeader = "Keep-Alive"
+	raw, err := config.Marshal(after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := previewRawCandidate(context.Background(), before, nil,
+		lifecycle.Live{BoundHTTPAddrs: []string{"127.0.0.1:8080"}}, "base", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preview.Valid || len(preview.ValidationErrors) == 0 {
+		t.Fatalf("managed preview accepted hop-by-hop quota identity header: %+v", preview)
+	}
+}
+
 func TestIssue81RawValidationErrorsDoNotEchoCandidateValues(t *testing.T) {
 	const marker = "ISSUE81_SECRET_VALUE_MUST_NOT_ESCAPE"
 	issues := secretSafeRawValidationErrors(errors.New("rate_limit.key: invalid value " + marker))

@@ -320,6 +320,49 @@ func TestValidateRuntimeConfig(t *testing.T) {
 	}
 }
 
+func TestQuotaPrincipalHeaderValidationAcrossPreflightAndServing(t *testing.T) {
+	for _, tt := range []struct {
+		header string
+		valid  bool
+	}{
+		{"X-Quota-User", true},
+		{"Connection", false},
+		{"Keep-Alive", false},
+		{"pRoXy-CoNnEcTiOn", false},
+		{"Proxy-Authenticate", false},
+		{"pRoXy-AuThOrIzAtIoN", false},
+		{"TE", false},
+		{"Trailer", false},
+		{"Transfer-Encoding", false},
+		{"Upgrade", false},
+		{"Content-Length", false},
+		{"bad header", false},
+	} {
+		t.Run(tt.header, func(t *testing.T) {
+			cfg := config.ProxyTarget("127.0.0.1:9001", "127.0.0.1:8080")
+			cfg.Servers[0].Locations[0].Auth = &config.AuthConfig{
+				ForwardAuth:    &config.ForwardAuthConfig{URL: "http://127.0.0.1:9002/auth"},
+				QuotaPrincipal: &config.AuthQuotaPrincipalConfig{Domain: "services", ResponseHeader: tt.header},
+			}
+			check := func(name string, err error) {
+				t.Helper()
+				if (err == nil) != tt.valid {
+					t.Errorf("%s error = %v, valid = %v", name, err, tt.valid)
+				}
+			}
+			check("structural validation", config.Validate(cfg))
+			check("runtime preflight", ValidateRuntimeConfig(context.Background(), cfg))
+			factory, cleanup := minimalFactory(t)
+			defer cleanup()
+			_, _, _, abort, err := factory.Prepare(context.Background(), cfg)
+			if abort != nil {
+				abort()
+			}
+			check("handler preparation", err)
+		})
+	}
+}
+
 func TestListenerClientAuthHelpers(t *testing.T) {
 	srvs := []config.ServerConfig{
 		{

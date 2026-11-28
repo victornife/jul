@@ -7,7 +7,37 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+
+	"jul/internal/config"
 )
+
+// LocationMayCompete reports whether competitor can win for a request that
+// also matches target. Regex intersections are conservatively assumed.
+func LocationMayCompete(target, competitor config.MatchConfig) bool {
+	if target.Type == "exact" {
+		return competitor.Type == "exact" && target.Path == competitor.Path
+	}
+	if target.Type == "regex" {
+		return competitor.Type == "exact" || competitor.Type == "regex" || competitor.Path != "/"
+	}
+	if target.Path == "/" {
+		return competitor.Type == "regex" || competitor.Path == "" || strings.HasPrefix(competitor.Path, "/")
+	}
+	return competitor.Type != "regex" && strings.HasPrefix(competitor.Path, target.Path)
+}
+
+// LocationDeclarationOrderGroup groups matchers whose declaration order can
+// affect selection. All regexes share one group because they may overlap.
+func LocationDeclarationOrderGroup(match config.MatchConfig) string {
+	switch match.Type {
+	case "regex":
+		return "regex"
+	case "exact":
+		return "exact\x00" + match.Path
+	default:
+		return "prefix\x00" + match.Path
+	}
+}
 
 // compiledRewrite is a regex rewrite rule prepared at build time.
 type compiledRewrite struct {

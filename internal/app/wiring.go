@@ -436,7 +436,9 @@ func ValidateRuntimeConfig(ctx context.Context, c *config.Config) error {
 					if loc.Auth == nil {
 						continue
 					}
-					if _, err := auth.New(ctx, *loc.Auth, auth.Options{}); err != nil {
+					if _, err := auth.New(ctx, *loc.Auth, auth.Options{
+						Principal: auth.PrincipalOptionsFromConfig(loc.Auth.QuotaPrincipal),
+					}); err != nil {
 						return fmt.Errorf("auth: %w", err)
 					}
 				}

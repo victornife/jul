@@ -50,6 +50,42 @@ func preflightRequest(origin, method string, headers ...string) *http.Request {
 	return r
 }
 
+func TestPreflightDecisionKeyMatchesCompiledDecisions(t *testing.T) {
+	configs := []*config.CORSConfig{
+		nil,
+		{Enabled: false, AllowedOrigins: []string{"https://a.example.test"}},
+		{Enabled: true, AllowedOrigins: []string{"https://a.example.test", "https://b.example.test"}, AllowedHeaders: []string{"X-A", "X-B"}},
+		{Enabled: true, AllowedOrigins: []string{"https://b.example.test", "https://a.example.test"}, AllowedMethods: []string{"post", "get", "head"}, AllowedHeaders: []string{"x-b", "x-a"}, AllowCredentials: true},
+		{Enabled: true, AllowedOrigins: []string{"https://a.example.test"}, AllowedMethods: []string{"DELETE"}},
+		{Enabled: true, AllowedOrigins: []string{"*"}, AllowedHeaders: []string{"X-A"}},
+	}
+	for _, before := range configs {
+		for _, after := range configs {
+			a, b := CompileCORS(before), CompileCORS(after)
+			if a.PreflightDecisionKey() != b.PreflightDecisionKey() {
+				continue
+			}
+			for _, origin := range []string{"https://a.example.test", "https://b.example.test", "https://other.example.test"} {
+				for _, method := range []string{"GET", "post", "DELETE"} {
+					for _, headers := range [][]string{nil, {"X-A"}, {"X-B"}, {"X-A, X-B"}} {
+						req := preflightRequest(origin, method, headers...)
+						var approvedA, approvedB bool
+						if a != nil {
+							_, approvedA = a.EvaluatePreflight(req)
+						}
+						if b != nil {
+							_, approvedB = b.EvaluatePreflight(req)
+						}
+						if approvedA != approvedB {
+							t.Fatalf("same key yielded different decisions for %s/%s/%v", origin, method, headers)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
 func TestIsPreflight(t *testing.T) {
 	t.Run("well-formed preflight", func(t *testing.T) {
 		if !IsPreflight(preflightRequest("https://a.example.test", "POST")) {

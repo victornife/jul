@@ -99,7 +99,53 @@ func TestHostScoreEmptyNames(t *testing.T) {
 	if score != 0 {
 		t.Fatalf("score = %d, want 0", score)
 	}
+
 	if score := hostScore([]string{""}, "example.com"); score != 0 {
 		t.Fatalf("score for blank server_name = %d, want 0", score)
+	}
+}
+
+func TestServerNamesMayCompete(t *testing.T) {
+	tests := []struct {
+		target, competitor []string
+		want               bool
+	}{
+		{[]string{"b.example"}, []string{"*.example"}, false},
+		{[]string{"*.example"}, []string{"b.example"}, true},
+		{[]string{"B.Example."}, []string{"b.example"}, true},
+		{[]string{"*.sub.example"}, []string{"*.example"}, true},
+		{[]string{"*.example"}, []string{"example"}, false},
+		{[]string{"a.example"}, []string{"b.example"}, false},
+		{nil, []string{"b.example"}, false},
+	}
+	for _, tt := range tests {
+		if got := ServerNamesMayCompete(tt.target, tt.competitor); got != tt.want {
+			t.Errorf("ServerNamesMayCompete(%q, %q) = %v, want %v", tt.target, tt.competitor, got, tt.want)
+		}
+	}
+}
+
+func TestServerNamesMayCompeteCoversRouterScores(t *testing.T) {
+	names := [][]string{
+		nil, {""}, {"a.example"}, {"b.example"}, {"B.Example."},
+		{"*.example"}, {"*.a.example"}, {"*.other"},
+		{"a.example", "*.example"}, {"b.example", "*.a.example"},
+		{"*.example", "*.a.example"}, {"*.a.example", "*.example", "b.example"},
+	}
+	hosts := []string{"", "a.example", "b.example", "x.a.example", "*.example", "*.a.example", "other"}
+	for _, target := range names {
+		for _, competitor := range names {
+			for _, host := range hosts {
+				targetScore := hostScore(target, host)
+				competitorScore := hostScore(competitor, host)
+				if targetScore > 0 && competitorScore >= targetScore &&
+					!ServerNamesMayCompete(target, competitor) {
+					t.Fatalf("%q can tie or beat %q for %q but was not treated as a competitor", competitor, target, host)
+				}
+				if targetScore > 0 && competitorScore == targetScore && !ServerNamesMayTie(target, competitor) {
+					t.Fatalf("%q can tie %q for %q but was not treated as order-sensitive", competitor, target, host)
+				}
+			}
+		}
 	}
 }
