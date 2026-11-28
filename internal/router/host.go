@@ -57,33 +57,26 @@ func normalizeServerNames(names []string) []string {
 	return out
 }
 
-// ServerNamesMayOverlap conservatively reports whether two name lists can
-// select the same host. An unnamed server may be a default fallback.
-func ServerNamesMayOverlap(a, b []string) bool {
-	if len(a) == 0 || len(b) == 0 {
-		return true
-	}
-	for _, left := range a {
-		left = normalizeServerName(left)
-		for _, right := range b {
-			right = normalizeServerName(right)
-			lw, rw := strings.HasPrefix(left, "*."), strings.HasPrefix(right, "*.")
+// ServerNamesMayCompete reports whether competitor can tie or outrank target
+// for a host matched by target. Default fallback is handled separately.
+func ServerNamesMayCompete(target, competitor []string) bool {
+	for _, rawTarget := range target {
+		a := normalizeServerName(rawTarget)
+		aw := strings.HasPrefix(a, "*.")
+		for _, rawCompetitor := range competitor {
+			b := normalizeServerName(rawCompetitor)
+			bw := strings.HasPrefix(b, "*.")
 			switch {
-			case !lw && !rw:
-				if left == right {
+			case !aw && !bw:
+				if a == b {
 					return true
 				}
-			case lw && rw:
-				ls, rs := left[1:], right[1:]
-				if strings.HasSuffix(ls, rs) || strings.HasSuffix(rs, ls) {
+			case aw && !bw:
+				if len(b) > len(a)-1 && strings.HasSuffix(b, a[1:]) {
 					return true
 				}
-			case lw:
-				if len(right) > len(left)-1 && strings.HasSuffix(right, left[1:]) {
-					return true
-				}
-			default:
-				if len(left) > len(right)-1 && strings.HasSuffix(left, right[1:]) {
+			case aw && bw:
+				if strings.HasSuffix(a[1:], b[1:]) || strings.HasSuffix(b[1:], a[1:]) {
 					return true
 				}
 			}

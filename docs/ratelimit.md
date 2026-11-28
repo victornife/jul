@@ -152,9 +152,10 @@ Successful reloads update retained buckets in place. Authorization changes
 fence old-generation quota bindings at publication, including changes to
 overlapping route/server selection and declaration precedence, and changes to
 the listener's prepared client-certificate verifier (including CA and CRL
-contents). Independent named virtual hosts do not fence one another solely
-because they share a listener; the default host and overlapping names still
-depend on competing selections. Publication
+contents). Fences are scoped to configured virtual-host routing, even when
+hosts share one quota policy; they do not add a host dimension to application,
+class, caller, or operation buckets. Default-host fallback and overlapping
+names still depend on competing selections. Publication
 pauses only policies whose budgets, authorization, or registry ownership
 change; unchanged policies keep admitting. Cancellation after the fallible
 publication checks rejects the reload before live commits.

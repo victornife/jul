@@ -28,7 +28,7 @@ func quotaMiddleware(binding *quotaBinding, operation string, logger *slog.Logge
 			if binding.mode == "observe" {
 				coordinator = binding.state.observe
 			}
-			decision, err := coordinator.AdmitOperationForAuthorizationVersion(class, operation, caller, binding.version.Load())
+			decision, err := coordinator.AdmitOperationForScope(class, operation, caller, binding.version.Load(), binding.scope)
 			if err != nil {
 				if logger != nil {
 					logger.Error("quota admission failed", "error", err)

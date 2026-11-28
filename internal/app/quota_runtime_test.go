@@ -5,6 +5,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"jul/internal/auth"
 	"jul/internal/clientaddr"
 	"jul/internal/config"
 	"jul/internal/quota"
@@ -337,7 +339,8 @@ func TestQuotaSelectionFingerprintHostCompetition(t *testing.T) {
 	}{
 		{"independent", []string{"b.example"}, []string{"a.example"}, false, false},
 		{"normalized exact", []string{"B.Example."}, []string{"b.example"}, false, true},
-		{"exact wildcard", []string{"b.example"}, []string{"*.example"}, false, true},
+		{"exact outranks wildcard", []string{"b.example"}, []string{"*.example"}, false, false},
+		{"wildcard loses to exact", []string{"*.example"}, []string{"b.example"}, false, true},
 		{"overlapping wildcards", []string{"*.sub.example"}, []string{"*.example"}, false, true},
 		{"disjoint wildcards", []string{"*.a.example"}, []string{"*.b.example"}, false, false},
 		{"default bound", []string{"b.example"}, []string{"a.example"}, true, true},
@@ -354,7 +357,8 @@ func TestQuotaSelectionFingerprintHostCompetition(t *testing.T) {
 				cfg.Servers = []config.ServerConfig{bound, other}
 			}
 			gen := &Generation{basicByLoc: make(map[[2]int][]byte)}
-			before, err := quotaSecurityFingerprint(cfg, "app", cfg.QuotaPolicies["app"], gen, nil)
+			scope := quotaServerScope(bound)
+			before, err := quotaSecurityFingerprintScoped(cfg, "app", cfg.QuotaPolicies["app"], gen, nil, &scope)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -362,8 +366,8 @@ func TestQuotaSelectionFingerprintHostCompetition(t *testing.T) {
 			if tt.boundFirst {
 				index = 1
 			}
-			cfg.Servers[index].Locations[0].Match.Path = "/changed"
-			after, err := quotaSecurityFingerprint(cfg, "app", cfg.QuotaPolicies["app"], gen, nil)
+			cfg.Servers[index].ServerNames = []string{"unrelated.invalid"}
+			after, err := quotaSecurityFingerprintScoped(cfg, "app", cfg.QuotaPolicies["app"], gen, nil, &scope)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -380,20 +384,288 @@ func TestQuotaSelectionFingerprintTracksDefaultHostInsertion(t *testing.T) {
 		Locations: []config.LocationConfig{{Match: config.MatchConfig{Path: "/"}, QuotaPolicy: "app"}}}
 	cfg.Servers = []config.ServerConfig{bound}
 	gen := &Generation{basicByLoc: make(map[[2]int][]byte)}
-	before, err := quotaSecurityFingerprint(cfg, "app", cfg.QuotaPolicies["app"], gen, nil)
+	scope := quotaServerScope(bound)
+	before, err := quotaSecurityFingerprintScoped(cfg, "app", cfg.QuotaPolicies["app"], gen, nil, &scope)
 	if err != nil {
 		t.Fatal(err)
 	}
 	other := config.ServerConfig{Listen: bound.Listen, ServerNames: []string{"a.example"},
 		Locations: []config.LocationConfig{{Match: config.MatchConfig{Path: "/"}}}}
 	cfg.Servers = []config.ServerConfig{other, bound}
-	after, err := quotaSecurityFingerprint(cfg, "app", cfg.QuotaPolicies["app"], gen, nil)
+	after, err := quotaSecurityFingerprintScoped(cfg, "app", cfg.QuotaPolicies["app"], gen, nil, &scope)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if before == after {
 		t.Fatal("inserting an independent default host did not change the authorization fingerprint")
 	}
+}
+
+func TestQuotaDefaultScopeIgnoresUnrelatedHostReorder(t *testing.T) {
+	cfg := quotaRuntimeConfig("enforce")
+	bound := config.ServerConfig{Listen: "127.0.0.1:8080", ServerNames: []string{"default.example"},
+		Locations: []config.LocationConfig{{Match: config.MatchConfig{Path: "/"}, QuotaPolicy: "app"}}}
+	other := config.ServerConfig{Listen: bound.Listen, ServerNames: []string{"a.example"}}
+	third := config.ServerConfig{Listen: bound.Listen, ServerNames: []string{"b.example"}}
+	cfg.Servers = []config.ServerConfig{bound, other, third}
+	gen := &Generation{basicByLoc: make(map[[2]int][]byte)}
+	scope := quotaServerScope(bound)
+	before, err := quotaSecurityFingerprintScoped(cfg, "app", cfg.QuotaPolicies["app"], gen, nil, &scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Servers[1], cfg.Servers[2] = cfg.Servers[2], cfg.Servers[1]
+	after, err := quotaSecurityFingerprintScoped(cfg, "app", cfg.QuotaPolicies["app"], gen, nil, &scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before != after {
+		t.Fatal("reordering independent hosts fenced the default scope")
+	}
+	cfg.Servers[1].ServerNames = []string{"changed.example"}
+	after, err = quotaSecurityFingerprintScoped(cfg, "app", cfg.QuotaPolicies["app"], gen, nil, &scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before == after {
+		t.Fatal("changing the default host's fallback coverage did not change its fence")
+	}
+}
+
+func TestQuotaScopeIgnoresEquivalentServerNames(t *testing.T) {
+	cfg := quotaRuntimeConfig("enforce")
+	cfg.Servers = []config.ServerConfig{{
+		Listen: "127.0.0.1:8080", ServerNames: []string{"a.example"},
+		Locations: []config.LocationConfig{{Match: config.MatchConfig{Path: "/"}, QuotaPolicy: "app"}},
+	}}
+	runtime := newQuotaRuntime()
+	first := prepareQuotaCandidate(t, runtime, cfg)
+	first.Commit()
+	old := first.BindingForServer("app", 0)
+	cfg.Servers[0].ServerNames = []string{"A.Example.", "a.example"}
+	next := prepareQuotaCandidate(t, runtime, cfg)
+	next.Commit()
+	if !old.scope.Load() || next.BindingForServer("app", 0).scope != old.scope {
+		t.Fatal("equivalent server names fenced an unchanged route")
+	}
+}
+
+func TestQuotaSharedPolicyScopesPreserveBudgetsAcrossRollback(t *testing.T) {
+	runtime := newQuotaRuntime()
+	cfg := quotaRuntimeConfig("enforce")
+	cfg.Servers = []config.ServerConfig{
+		{Listen: "127.0.0.1:8080", ServerNames: []string{"a.example"}, Locations: []config.LocationConfig{{Match: config.MatchConfig{Path: "/"}, QuotaPolicy: "app"}}},
+		{Listen: "127.0.0.1:8080", ServerNames: []string{"b.example"}, Locations: []config.LocationConfig{{Match: config.MatchConfig{Path: "/"}, QuotaPolicy: "app"}}},
+	}
+	first := prepareQuotaCandidate(t, runtime, cfg)
+	first.Commit()
+	oldA, oldB := first.BindingForServer("app", 0), first.BindingForServer("app", 1)
+	cfg.Servers[0].Locations[0].Match.Path = "/changed"
+	next := prepareQuotaCandidate(t, runtime, cfg)
+	next.Commit()
+	newA, newB := next.BindingForServer("app", 0), next.BindingForServer("app", 1)
+	if oldA.scope == newA.scope || oldA.scope.Load() || oldB.scope != newB.scope || !oldB.scope.Load() {
+		t.Fatal("publication did not isolate the changed host fence")
+	}
+	if code, dispatched := quotaRequest(oldA); code != http.StatusServiceUnavailable || dispatched {
+		t.Fatalf("changed host old binding: status=%d dispatched=%v", code, dispatched)
+	}
+	if code, dispatched := quotaRequest(oldB); code != http.StatusOK || !dispatched {
+		t.Fatalf("unchanged host old binding: status=%d dispatched=%v", code, dispatched)
+	}
+	if code, dispatched := quotaRequest(newA); code != http.StatusTooManyRequests || dispatched {
+		t.Fatalf("shared caller budget on other host: status=%d dispatched=%v", code, dispatched)
+	}
+	cfg.Servers[0].Locations[0].Match.Path = "/"
+	rollback := prepareQuotaCandidate(t, runtime, cfg)
+	rollback.Commit()
+	rollbackA := rollback.BindingForServer("app", 0)
+	if rollbackA.scope == oldA.scope || rollbackA.scope == newA.scope || newA.scope.Load() {
+		t.Fatal("rollback did not create a fresh authorization fence")
+	}
+	if got := len(runtime.policies["app"].scopes); got != len(cfg.Servers) {
+		t.Fatalf("scope registry retained retired entries: got %d, want %d", got, len(cfg.Servers))
+	}
+	if code, dispatched := quotaRequest(rollbackA); code != http.StatusTooManyRequests || dispatched {
+		t.Fatalf("rollback reset the shared budget: status=%d dispatched=%v", code, dispatched)
+	}
+}
+
+func TestQuotaSharedPolicyTrustChangeFencesAffectedListeners(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		t.Run(fmt.Sprintf("shared-listener=%v", shared), func(t *testing.T) {
+			runtime := newQuotaRuntime()
+			cfg := quotaRuntimeConfig("enforce")
+			secondListen := "127.0.0.1:8081"
+			if shared {
+				secondListen = "127.0.0.1:8080"
+			}
+			cfg.Servers = []config.ServerConfig{
+				{Listen: "127.0.0.1:8080", ServerNames: []string{"a.example"}, Locations: []config.LocationConfig{{QuotaPolicy: "app"}}},
+				{Listen: secondListen, ServerNames: []string{"b.example"}, Locations: []config.LocationConfig{{QuotaPolicy: "app"}}},
+			}
+			first := prepareQuotaCandidate(t, runtime, cfg)
+			first.Commit()
+			oldA, oldB := first.BindingForServer("app", 0), first.BindingForServer("app", 1)
+			candidate := prepareQuotaCandidate(t, runtime, cfg)
+			release, err := candidate.pauseAndCheckClientAuth(func(addr string) bool { return addr == "127.0.0.1:8080" })
+			if err != nil {
+				candidate.Abort()
+				t.Fatal(err)
+			}
+			candidate.Commit()
+			release()
+			if oldA.scope.Load() || candidate.BindingForServer("app", 0).scope == oldA.scope {
+				t.Fatal("changed listener did not advance its scope")
+			}
+			if oldB.scope.Load() != !shared || (candidate.BindingForServer("app", 1).scope == oldB.scope) != !shared {
+				t.Fatal("other host trust fence did not match listener sharing")
+			}
+		})
+	}
+}
+
+func TestQuotaAbortedTrustChangePreservesLiveScope(t *testing.T) {
+	cfg := quotaRuntimeConfig("enforce")
+	cfg.Servers = []config.ServerConfig{{
+		Listen: "127.0.0.1:8080", ServerNames: []string{"a.example"},
+		Locations: []config.LocationConfig{{QuotaPolicy: "app"}},
+	}}
+	runtime := newQuotaRuntime()
+	first := prepareQuotaCandidate(t, runtime, cfg)
+	first.Commit()
+	old := first.BindingForServer("app", 0)
+	candidate := prepareQuotaCandidate(t, runtime, cfg)
+	release, err := candidate.pauseAndCheckClientAuth(func(string) bool { return true })
+	if err != nil {
+		candidate.Abort()
+		t.Fatal(err)
+	}
+	candidate.Abort()
+	release()
+	if !old.scope.Load() {
+		t.Fatal("aborting publication invalidated the live scope")
+	}
+	if code, dispatched := quotaRequest(old); code != http.StatusOK || !dispatched {
+		t.Fatalf("aborted trust change affected live admission: status=%d dispatched=%v", code, dispatched)
+	}
+}
+
+func TestQuotaSharedPolicyHostsShareVerifiedCallerBudget(t *testing.T) {
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Quota-User", "alice")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer service.Close()
+	authenticator, err := auth.New(context.Background(), config.AuthConfig{
+		ForwardAuth: &config.ForwardAuthConfig{URL: service.URL, AuthResponseHeaders: []string{"X-Quota-User"}},
+	}, auth.Options{HTTPClient: service.Client(), Principal: &auth.PrincipalOptions{Domain: "services", ForwardResponseHeader: "X-Quota-User"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := quotaRuntimeConfig("enforce")
+	policy := cfg.QuotaPolicies["app"]
+	policy.Burst = 3
+	policy.Rate = 2
+	policy.Classes = map[string]config.QuotaClassConfig{
+		"public": quotaServingClass(1, 1, 1, 1),
+		"service": {
+			Shared: config.QuotaLimitConfig{Rate: 1, Burst: 2}, PerCaller: config.QuotaLimitConfig{Rate: 1, Burst: 1},
+			Principals: []config.QuotaPrincipalMatch{{Method: "forward", Domain: "services", Subject: "alice"}},
+		},
+	}
+	cfg.QuotaPolicies["app"] = policy
+	cfg.Servers = []config.ServerConfig{
+		{Listen: "127.0.0.1:8080", ServerNames: []string{"a.example"}, Locations: []config.LocationConfig{{QuotaPolicy: "app"}}},
+		{Listen: "127.0.0.1:8080", ServerNames: []string{"b.example"}, Locations: []config.LocationConfig{{QuotaPolicy: "app"}}},
+	}
+	runtime := newQuotaRuntime()
+	candidate := prepareQuotaCandidate(t, runtime, cfg)
+	candidate.Commit()
+	for i, want := range []int{http.StatusOK, http.StatusTooManyRequests} {
+		handler := authenticator.Wrap(quotaMiddleware(candidate.BindingForServer("app", i), "", nil, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		})))
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "http://example.test/", nil)
+		req.RemoteAddr = fmt.Sprintf("192.0.2.%d:1234", i+1)
+		handler.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("host %d status=%d, want %d", i, rec.Code, want)
+		}
+	}
+	if got := runtime.decisionSnapshot()["app"]["enforce:"+string(quota.ReasonCaller)]; got != 1 {
+		t.Fatalf("second host did not exhaust the shared verified caller budget: %v", got)
+	}
+}
+
+func TestQuotaSharedPolicyDefaultHostIgnoresOtherHostRouteEdits(t *testing.T) {
+	cfg := quotaRuntimeConfig("enforce")
+	cfg.Servers = []config.ServerConfig{
+		{Listen: "127.0.0.1:8080", ServerNames: []string{"a.example"}, Locations: []config.LocationConfig{{Match: config.MatchConfig{Path: "/"}, QuotaPolicy: "app"}}},
+		{Listen: "127.0.0.1:8080", ServerNames: []string{"b.example"}, Locations: []config.LocationConfig{{Match: config.MatchConfig{Path: "/"}, QuotaPolicy: "app"}}},
+	}
+	runtime := newQuotaRuntime()
+	first := prepareQuotaCandidate(t, runtime, cfg)
+	first.Commit()
+	oldA, oldB := first.BindingForServer("app", 0), first.BindingForServer("app", 1)
+	cfg.Servers[1].Locations[0].Match.Path = "/changed"
+	next := prepareQuotaCandidate(t, runtime, cfg)
+	next.Commit()
+	if !oldA.scope.Load() || oldB.scope.Load() {
+		t.Fatal("an unrelated route edit fenced the default host or preserved the changed host")
+	}
+}
+
+func TestQuotaWildcardScopeFencesChangedHostPrecedence(t *testing.T) {
+	cfg := quotaRuntimeConfig("enforce")
+	cfg.Servers = []config.ServerConfig{
+		{Listen: "127.0.0.1:8080", ServerNames: []string{"default.example"}},
+		{Listen: "127.0.0.1:8080", ServerNames: []string{"*.example"}, Locations: []config.LocationConfig{{Match: config.MatchConfig{Path: "/"}, QuotaPolicy: "app"}}},
+		{Listen: "127.0.0.1:8080", ServerNames: []string{"b.example"}},
+	}
+	runtime := newQuotaRuntime()
+	first := prepareQuotaCandidate(t, runtime, cfg)
+	first.Commit()
+	old := first.BindingForServer("app", 1)
+	cfg.Servers[2].ServerNames = []string{"other.example"}
+	next := prepareQuotaCandidate(t, runtime, cfg)
+	next.Commit()
+	if old.scope.Load() || next.BindingForServer("app", 1).scope == old.scope {
+		t.Fatal("changed wildcard-host precedence did not advance the affected scope")
+	}
+}
+
+func TestQuotaExactScopeIgnoresLowerPriorityWildcard(t *testing.T) {
+	cfg := quotaRuntimeConfig("enforce")
+	cfg.Servers = []config.ServerConfig{
+		{Listen: "127.0.0.1:8080", ServerNames: []string{"default.example"}},
+		{Listen: "127.0.0.1:8080", ServerNames: []string{"*.example"}},
+		{Listen: "127.0.0.1:8080", ServerNames: []string{"b.example"}, Locations: []config.LocationConfig{{Match: config.MatchConfig{Path: "/"}, QuotaPolicy: "app"}}},
+	}
+	runtime := newQuotaRuntime()
+	first := prepareQuotaCandidate(t, runtime, cfg)
+	first.Commit()
+	old := first.BindingForServer("app", 2)
+	cfg.Servers[1].ServerNames = []string{"*.other"}
+	next := prepareQuotaCandidate(t, runtime, cfg)
+	next.Commit()
+	if !old.scope.Load() || next.BindingForServer("app", 2).scope != old.scope {
+		t.Fatal("lower-priority wildcard fenced the unchanged exact host")
+	}
+}
+
+func TestQuotaMissingRoutingScopeBindingFailsPreparation(t *testing.T) {
+	runtime := newQuotaRuntime()
+	cfg := quotaRuntimeConfig("enforce")
+	cfg.Servers = []config.ServerConfig{{
+		Listen: "127.0.0.1:8080", Locations: []config.LocationConfig{{QuotaPolicy: "missing"}},
+	}}
+	if candidate, err := runtime.prepare(cfg, &Generation{}); err == nil {
+		candidate.Abort()
+		t.Fatal("missing quota policy binding was accepted")
+	}
+	prepareQuotaCandidate(t, runtime, quotaRuntimeConfig("enforce")).Commit()
 }
 
 func TestQuotaRuntimeEquivalentSecurityInputPreservesVersion(t *testing.T) {
@@ -443,17 +715,17 @@ func TestQuotaRuntimeVersionsNamedAuthAuthorityChanges(t *testing.T) {
 				return cfg
 			}
 			runtime := newQuotaRuntime()
-			publish := func(authority, origin string) uint64 {
+			publish := func(authority, origin string) *quotaBinding {
 				candidate := prepareQuotaCandidate(t, runtime, configFor(authority, origin))
 				candidate.Commit()
-				return candidate.Binding("app").version.Load()
+				return candidate.Binding("app")
 			}
 			start := publish("127.0.0.1:8001", "127.0.0.1:9001")
-			if got := publish("127.0.0.1:8001", "127.0.0.1:9002"); got != start {
-				t.Fatalf("unrelated upstream changed authorization version: %d → %d", start, got)
+			if got := publish("127.0.0.1:8001", "127.0.0.1:9002"); got.scope != start.scope || !start.scope.Load() {
+				t.Fatal("unrelated upstream changed the routing-scope fence")
 			}
-			if got := publish("127.0.0.1:8002", "127.0.0.1:9002"); got != start+1 {
-				t.Fatalf("replacement authority version = %d, want %d", got, start+1)
+			if got := publish("127.0.0.1:8002", "127.0.0.1:9002"); got.scope == start.scope || start.scope.Load() || !got.scope.Load() {
+				t.Fatal("replacement authority did not advance the routing-scope fence")
 			}
 		})
 	}

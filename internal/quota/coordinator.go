@@ -196,13 +196,13 @@ func newLimiter(limit Limit) *rate.Limiter {
 // not fence authorization changes; serving paths that rely on the fence must
 // use AdmitForAuthorizationVersion.
 func (c *Coordinator) Admit(class, caller string) (Decision, error) {
-	return c.admit(class, "", caller, 0, false)
+	return c.admit(class, "", caller, 0, false, nil)
 }
 
 // AdmitOperation charges the named operation together with the application and
 // selected class budgets.
 func (c *Coordinator) AdmitOperation(class, operation, caller string) (Decision, error) {
-	return c.admit(class, operation, caller, 0, false)
+	return c.admit(class, operation, caller, 0, false, nil)
 }
 
 // AuthorizationVersion identifies the currently published authorization.
@@ -615,20 +615,27 @@ func updateStateLimit(current *classState, prepared *rate.Limiter, perCaller Lim
 // AdmitForAuthorizationVersion atomically checks the authorization version
 // and charges budgets. It does not itself authenticate or authorize the caller.
 func (c *Coordinator) AdmitForAuthorizationVersion(class, caller string, version uint64) (Decision, error) {
-	return c.admit(class, "", caller, version, true)
+	return c.admit(class, "", caller, version, true, nil)
 }
 
 // AdmitOperationForAuthorizationVersion atomically fences and charges an
 // operation admission against its published authorization version.
 func (c *Coordinator) AdmitOperationForAuthorizationVersion(class, operation, caller string, version uint64) (Decision, error) {
-	return c.admit(class, operation, caller, version, true)
+	return c.admit(class, operation, caller, version, true, nil)
 }
 
-func (c *Coordinator) admit(class, operation, caller string, version uint64, fenced bool) (Decision, error) {
+// AdmitOperationForScope checks both policy and routing-scope authorization
+// while holding the admission gate. Publication invalidates scope only while
+// both policy coordinators are paused.
+func (c *Coordinator) AdmitOperationForScope(class, operation, caller string, version uint64, scope *atomic.Bool) (Decision, error) {
+	return c.admit(class, operation, caller, version, true, scope)
+}
+
+func (c *Coordinator) admit(class, operation, caller string, version uint64, fenced bool, scope *atomic.Bool) (Decision, error) {
 	c.admissionGate.RLock()
 	defer c.admissionGate.RUnlock()
 	stale := func() bool {
-		return fenced && c.authorizationVersion.Load() != version
+		return (fenced && c.authorizationVersion.Load() != version) || (scope != nil && !scope.Load())
 	}
 	if stale() {
 		return Decision{Reason: ReasonStaleAuthorization}, nil

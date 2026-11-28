@@ -105,24 +105,37 @@ func TestHostScoreEmptyNames(t *testing.T) {
 	}
 }
 
-func TestServerNamesMayOverlap(t *testing.T) {
+func TestServerNamesMayCompete(t *testing.T) {
 	tests := []struct {
-		a, b []string
-		want bool
+		target, competitor []string
+		want               bool
 	}{
-		{nil, []string{"example.com"}, true},
-		{[]string{"Example.COM."}, []string{"example.com"}, true},
-		{[]string{"a.example.com"}, []string{"b.example.com"}, false},
-		{[]string{"*.example.com"}, []string{"example.com"}, false},
-		{[]string{"*.example.com"}, []string{"x.example.com"}, true},
-		{[]string{"*.example.com"}, []string{"*.x.example.com"}, true},
-		{[]string{"*.a.example.com"}, []string{"*.b.example.com"}, false},
-		{[]string{"a.example", "*.example.com"}, []string{"x.example.com"}, true},
+		{[]string{"b.example"}, []string{"*.example"}, false},
+		{[]string{"*.example"}, []string{"b.example"}, true},
+		{[]string{"B.Example."}, []string{"b.example"}, true},
+		{[]string{"*.sub.example"}, []string{"*.example"}, true},
+		{[]string{"*.example"}, []string{"example"}, false},
+		{[]string{"a.example"}, []string{"b.example"}, false},
+		{nil, []string{"b.example"}, false},
 	}
 	for _, tt := range tests {
-		for _, pair := range [][2][]string{{tt.a, tt.b}, {tt.b, tt.a}} {
-			if got := ServerNamesMayOverlap(pair[0], pair[1]); got != tt.want {
-				t.Errorf("ServerNamesMayOverlap(%q, %q) = %v, want %v", pair[0], pair[1], got, tt.want)
+		if got := ServerNamesMayCompete(tt.target, tt.competitor); got != tt.want {
+			t.Errorf("ServerNamesMayCompete(%q, %q) = %v, want %v", tt.target, tt.competitor, got, tt.want)
+		}
+	}
+}
+
+func TestServerNamesMayCompeteCoversRouterScores(t *testing.T) {
+	names := []string{"", "a.example", "b.example", "x.a.example", "*.example", "*.a.example", "*.other"}
+	hosts := []string{"", "a.example", "b.example", "x.a.example", "*.example", "other"}
+	for _, target := range names {
+		for _, competitor := range names {
+			for _, host := range hosts {
+				targetScore := hostScore([]string{target}, host)
+				if targetScore > 0 && hostScore([]string{competitor}, host) >= targetScore &&
+					!ServerNamesMayCompete([]string{target}, []string{competitor}) {
+					t.Fatalf("%q can tie or beat %q for %q but was not treated as a competitor", competitor, target, host)
+				}
 			}
 		}
 	}

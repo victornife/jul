@@ -20,9 +20,204 @@ import (
 
 	"jul/internal/config"
 	"jul/internal/lifecycle"
+	"jul/internal/quota"
 	"jul/internal/server"
 	"jul/internal/upstream"
 )
+
+func TestQuotaLiveSharedPolicyIndependentHostFences(t *testing.T) {
+	enteredA, enteredB := make(chan struct{}), make(chan struct{})
+	releaseA, releaseB := make(chan struct{}), make(chan struct{})
+	unblockA := sync.OnceFunc(func() { close(releaseA) })
+	unblockB := sync.OnceFunc(func() { close(releaseB) })
+	defer unblockA()
+	defer unblockB()
+	var onceA, onceB sync.Once
+	authService := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		release := releaseB
+		if r.URL.Path == "/a" {
+			onceA.Do(func() { close(enteredA) })
+			release = releaseA
+		} else {
+			onceB.Do(func() { close(enteredB) })
+		}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		w.Header().Set("X-Quota-User", "alice")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer authService.Close()
+	var dispatched atomic.Int64
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		dispatched.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer origin.Close()
+
+	listen := freePort(t)
+	cfg := config.ProxyTarget(origin.URL, listen)
+	cfg.QuotaPolicies = map[string]config.QuotaPolicyConfig{
+		"app": quotaServingPolicy(2, 2, map[string]config.QuotaClassConfig{
+			"public": quotaServingClass(1, 1, 1, 1),
+			"service": {
+				Shared: config.QuotaLimitConfig{Rate: 1, Burst: 1}, PerCaller: config.QuotaLimitConfig{Rate: 1, Burst: 1},
+				Principals: []config.QuotaPrincipalMatch{{Method: "forward", Domain: "services", Subject: "alice"}},
+			},
+		}),
+	}
+	cfg.Servers[0].ServerNames = []string{"a.example"}
+	cfg.Servers[0].Locations[0].QuotaPolicy = "app"
+	cfg.Servers[0].Locations[0].Auth = &config.AuthConfig{
+		ForwardAuth:    &config.ForwardAuthConfig{URL: authService.URL + "/a", AuthResponseHeaders: []string{"X-Quota-User"}},
+		QuotaPrincipal: &config.AuthQuotaPrincipalConfig{Domain: "services", ResponseHeader: "X-Quota-User"},
+	}
+	other := cfg.Servers[0]
+	other.ServerNames = []string{"b.example"}
+	other.Locations = append([]config.LocationConfig(nil), other.Locations...)
+	other.Locations[0].Auth = &config.AuthConfig{
+		ForwardAuth:    &config.ForwardAuthConfig{URL: authService.URL + "/b", AuthResponseHeaders: []string{"X-Quota-User"}},
+		QuotaPrincipal: &config.AuthQuotaPrincipalConfig{Domain: "services", ResponseHeader: "X-Quota-User"},
+	}
+	cfg.Servers = append(cfg.Servers, other)
+	startup, err := config.NewCandidate(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := config.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "jul.toml")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	factory, cleanup := minimalFactory(t)
+	factory.QuotaRuntime = newQuotaRuntime()
+	live := server.New(startup.Effective, startup.Raw, lifecycle.ComputeFingerprint(startup.Effective),
+		factory.Log, factory.Prepare, config.NewTOMLSource(path),
+		func(_ context.Context, cfg *config.Config) error { return config.Validate(cfg) })
+	ctx, cancel := context.WithCancel(context.Background())
+	reloads := make(chan server.ReloadRequest, 1)
+	done := make(chan error, 1)
+	go func() { done <- live.Run(ctx, reloads, startup.Redaction) }()
+	t.Cleanup(func() {
+		unblockA()
+		unblockB()
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("server shutdown: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("server did not shut down")
+		}
+		cleanup()
+	})
+	deadline := time.Now().Add(5 * time.Second)
+	for live.LiveSnapshot().Generation == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if live.LiveSnapshot().Generation == 0 {
+		t.Fatal("initial server generation did not start")
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	type response struct {
+		status int
+		err    error
+	}
+	request := func(host string) response {
+		req, err := http.NewRequest(http.MethodGet, "http://"+listen+"/hold", nil)
+		if err != nil {
+			return response{err: err}
+		}
+		req.Host = host
+		resp, err := client.Do(req)
+		if err != nil {
+			return response{err: err}
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		return response{status: resp.StatusCode}
+	}
+	oldA, oldB := make(chan response, 1), make(chan response, 1)
+	go func() { oldA <- request("a.example") }()
+	go func() { oldB <- request("b.example") }()
+	for host, entered := range map[string]<-chan struct{}{"a": enteredA, "b": enteredB} {
+		select {
+		case <-entered:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("%s request did not enter auth", host)
+		}
+	}
+	cfg.Servers[0].Locations[0].Auth = nil
+	next, err := config.NewCandidate(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err = config.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan server.ReloadResult, 1)
+	generation := live.LiveSnapshot().Generation
+	reloads <- server.ReloadRequest{ID: "shared-policy-scopes", Source: server.ReloadSourceAdmin, Candidate: next,
+		ExpectedGeneration: generation, Result: result}
+	deadline = time.Now().Add(3 * time.Second)
+	for live.LiveSnapshot().Generation == generation && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if live.LiveSnapshot().Generation == generation {
+		select {
+		case outcome := <-result:
+			t.Fatalf("reload did not publish: %+v", outcome)
+		default:
+			t.Fatal("reload did not publish")
+		}
+	}
+	unblockA()
+	unblockB()
+	for host, item := range map[string]struct {
+		ch   <-chan response
+		want int
+	}{"a": {oldA, http.StatusServiceUnavailable}, "b": {oldB, http.StatusOK}} {
+		select {
+		case got := <-item.ch:
+			if got.err != nil || got.status != item.want {
+				t.Fatalf("old %s request: %+v, want %d", host, got, item.want)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("old %s request did not finish", host)
+		}
+	}
+	if got := dispatched.Load(); got != 1 {
+		t.Fatalf("old requests dispatched %d times, want 1", got)
+	}
+	if got := request("a.example"); got.err != nil || got.status != http.StatusOK {
+		t.Fatalf("fresh public request: %+v", got)
+	}
+	if got := request("b.example"); got.err != nil || got.status != http.StatusTooManyRequests {
+		t.Fatalf("shared aggregate ceiling: %+v", got)
+	}
+	counts := factory.QuotaRuntime.decisionSnapshot()["app"]
+	if counts["enforce:"+string(quota.ReasonApplication)] != 1 {
+		t.Fatalf("expected shared application denial, decisions=%v", counts)
+	}
+	select {
+	case outcome := <-result:
+		if outcome.Outcome != server.ReloadAppliedLive {
+			t.Fatalf("reload: %+v", outcome)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("reload did not finish")
+	}
+}
 
 func TestQuotaLiveVerifierAndIndependentHostReload(t *testing.T) {
 	for _, scenario := range []string{"client-ca", "client-ca-observe", "client-ca-replaced-after-prepare", "client-ca-shared-listener", "independent-host", "default-host-reordered"} {

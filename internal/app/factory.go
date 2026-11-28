@@ -916,7 +916,7 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 		rl := locRateLimit(srv, loc)
 		var qb *quotaBinding
 		if quotaCandidate != nil {
-			qb = quotaCandidate.Binding(loc.QuotaPolicy)
+			qb = quotaCandidate.BindingForServer(loc.QuotaPolicy, i)
 		}
 		var observeQuota func(string, string, string)
 		if f.Metrics != nil {

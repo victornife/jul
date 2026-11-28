@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"slices"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -35,6 +37,7 @@ type quotaPolicyState struct {
 	active     bool
 	policy     quota.Policy
 	maxCallers int
+	scopes     map[quotaScopeKey]*quotaScopeState
 }
 
 type quotaBinding struct {
@@ -46,6 +49,17 @@ type quotaBinding struct {
 	policy     quota.Policy
 	principals map[quotaPrincipalKey]string
 	pools      []quotaPool
+	scope      *atomic.Bool
+}
+
+type quotaScopeKey struct {
+	listen string
+	names  string
+}
+
+type quotaScopeState struct {
+	security [sha256.Size]byte
+	fence    *atomic.Bool
 }
 
 type quotaPrincipalKey struct {
@@ -61,15 +75,17 @@ type quotaPool struct {
 }
 
 type quotaCandidate struct {
-	runtime   *quotaRuntime
-	reclaim   []string
-	publishAt time.Time
-	next      map[string]*quotaPolicyState
-	bindings  map[string]*quotaBinding
-	changes   map[string]bool
-	updates   map[string]bool
-	listeners map[string][]string
-	done      bool
+	runtime       *quotaRuntime
+	reclaim       []string
+	publishAt     time.Time
+	next          map[string]*quotaPolicyState
+	bindings      map[string]*quotaBinding
+	changes       map[string]bool
+	updates       map[string]bool
+	scopeBindings map[string]map[quotaScopeKey]*quotaBinding
+	serverScopes  map[int]quotaScopeKey
+	invalidate    map[*atomic.Bool]bool
+	done          bool
 }
 
 // The registry holds eight active policies plus one retired identity so one
@@ -94,22 +110,27 @@ func (r *quotaRuntime) prepare(c *config.Config, gen *Generation) (*quotaCandida
 		return nil, nil
 	}
 	candidate := &quotaCandidate{
-		runtime:   r,
-		next:      make(map[string]*quotaPolicyState, len(c.QuotaPolicies)),
-		bindings:  make(map[string]*quotaBinding, len(c.QuotaPolicies)),
-		changes:   make(map[string]bool, len(c.QuotaPolicies)),
-		updates:   make(map[string]bool, len(c.QuotaPolicies)),
-		listeners: make(map[string][]string, len(c.QuotaPolicies)),
+		runtime:       r,
+		next:          make(map[string]*quotaPolicyState, len(c.QuotaPolicies)),
+		bindings:      make(map[string]*quotaBinding, len(c.QuotaPolicies)),
+		changes:       make(map[string]bool, len(c.QuotaPolicies)),
+		updates:       make(map[string]bool, len(c.QuotaPolicies)),
+		scopeBindings: make(map[string]map[quotaScopeKey]*quotaBinding, len(c.QuotaPolicies)),
+		serverScopes:  make(map[int]quotaScopeKey, len(c.Servers)),
+		invalidate:    make(map[*atomic.Bool]bool),
 	}
 	fail := func(err error) (*quotaCandidate, error) {
 		r.mu.Unlock()
 		return nil, err
 	}
 
+	for i, server := range c.Servers {
+		candidate.serverScopes[i] = quotaServerScope(server)
+	}
 	upstreams := IndexUpstreams(c.Upstreams)
 	for name, cfg := range c.QuotaPolicies {
 		policy := quotaPolicy(cfg)
-		security, err := quotaSecurityFingerprint(c, name, cfg, gen, upstreams)
+		security, err := quotaSecurityFingerprintScoped(c, name, cfg, gen, upstreams, nil)
 		if err != nil {
 			return fail(fmt.Errorf("quota_policies.%s security fingerprint: %w", name, err))
 		}
@@ -156,22 +177,70 @@ func (r *quotaRuntime) prepare(c *config.Config, gen *Generation) (*quotaCandida
 		state.mode = cfg.Mode
 		state.policy = policy
 		state.maxCallers = cfg.MaxCallers
+		state.scopes = make(map[quotaScopeKey]*quotaScopeState)
 		candidate.next[name] = state
 		candidate.changes[name] = changed
 		candidate.updates[name] = update
-		for _, srv := range c.Servers {
+		candidate.scopeBindings[name] = make(map[quotaScopeKey]*quotaBinding)
+		for i, srv := range c.Servers {
+			participates := false
 			for _, loc := range srv.Locations {
 				if loc.QuotaPolicy == name {
-					candidate.listeners[name] = append(candidate.listeners[name], srv.Listen)
+					participates = true
 					break
 				}
 			}
+			key := candidate.serverScopes[i]
+			if !participates || state.scopes[key] != nil {
+				continue
+			}
+			scopeSecurity, err := quotaSecurityFingerprintScoped(c, name, cfg, gen, upstreams, &key)
+			if err != nil {
+				return fail(fmt.Errorf("quota_policies.%s routing scope fingerprint: %w", name, err))
+			}
+			var scope *quotaScopeState
+			if current != nil {
+				scope = current.scopes[key]
+			}
+			if scope == nil || scope.security != scopeSecurity {
+				fence := &atomic.Bool{}
+				fence.Store(true)
+				scope = &quotaScopeState{security: scopeSecurity, fence: fence}
+			}
+			state.scopes[key] = scope
+			binding, err := newQuotaBinding(name, cfg, policy, state)
+			if err != nil {
+				return fail(fmt.Errorf("quota_policies.%s: %w", name, err))
+			}
+			binding.scope = scope.fence
+			candidate.scopeBindings[name][key] = binding
+			if candidate.bindings[name] == nil {
+				candidate.bindings[name] = binding
+			}
 		}
-		binding, err := newQuotaBinding(name, cfg, policy, state)
-		if err != nil {
-			return fail(fmt.Errorf("quota_policies.%s: %w", name, err))
+		if current != nil {
+			for key, old := range current.scopes {
+				if state.scopes[key] != old {
+					candidate.invalidate[old.fence] = true
+					candidate.updates[name] = true
+				}
+			}
 		}
-		candidate.bindings[name] = binding
+		if candidate.bindings[name] == nil {
+			binding, err := newQuotaBinding(name, cfg, policy, state)
+			if err != nil {
+				return fail(fmt.Errorf("quota_policies.%s: %w", name, err))
+			}
+			candidate.bindings[name] = binding
+		}
+	}
+
+	for i, server := range c.Servers {
+		for j, location := range server.Locations {
+			if location.QuotaPolicy != "" && candidate.BindingForServer(location.QuotaPolicy, i) == nil {
+				return fail(fmt.Errorf("servers[%d].locations[%d]: quota policy %q has no routing-scope binding", i, j, location.QuotaPolicy))
+			}
+		}
 	}
 
 	for name, current := range r.policies {
@@ -263,28 +332,36 @@ func (c *quotaCandidate) Binding(name string) *quotaBinding {
 	return c.bindings[name]
 }
 
+func (c *quotaCandidate) BindingForServer(name string, serverIndex int) *quotaBinding {
+	if c == nil {
+		return nil
+	}
+	return c.scopeBindings[name][c.serverScopes[serverIndex]]
+}
+
 func (c *quotaCandidate) pauseAndCheck() (func(), error) {
 	return c.pauseAndCheckClientAuth(nil)
 }
 
 func (c *quotaCandidate) pauseAndCheckClientAuth(changed func(string) bool) (func(), error) {
 	if changed != nil {
-		for name, listeners := range c.listeners {
+		for name, scopes := range c.next {
 			old := c.runtime.policies[name]
 			if old == nil {
 				continue
 			}
-			for _, addr := range listeners {
-				if !changed(addr) {
+			for key, scope := range scopes.scopes {
+				if !changed(key.listen) {
 					continue
 				}
-				if old.enforce.AuthorizationVersion() == ^uint64(0) ||
-					old.observe.AuthorizationVersion() == ^uint64(0) {
-					return nil, fmt.Errorf("quota_policies.%s authorization version exhausted", name)
+				if prior := old.scopes[key]; prior != nil && prior == scope {
+					fence := &atomic.Bool{}
+					fence.Store(true)
+					scopes.scopes[key] = &quotaScopeState{security: scope.security, fence: fence}
+					c.scopeBindings[name][key].scope = fence
+					c.invalidate[prior.fence] = true
 				}
-				c.changes[name] = true
 				c.updates[name] = true
-				break
 			}
 		}
 	}
@@ -388,7 +465,14 @@ func (c *quotaCandidate) Commit() {
 		if _, err := state.observe.AdvanceAuthorization(); err != nil {
 			panic(fmt.Sprintf("prepared removed quota policy fence failed: %v", err))
 		}
+		for _, scope := range state.scopes {
+			scope.fence.Store(false)
+		}
+		state.scopes = nil
 		state.active = false
+	}
+	for fence := range c.invalidate {
+		fence.Store(false)
 	}
 	for _, name := range c.reclaim {
 		delete(c.runtime.policies, name)
@@ -414,6 +498,9 @@ func (c *quotaCandidate) Commit() {
 			active = state.observe
 		}
 		c.bindings[name].version.Store(active.AuthorizationVersion())
+		for _, binding := range c.scopeBindings[name] {
+			binding.version.Store(active.AuthorizationVersion())
+		}
 	}
 	c.done = true
 	c.runtime.mu.Unlock()
@@ -577,6 +664,7 @@ type quotaSecurityPolicy struct {
 	Pools     map[string]quotaSecurityPool
 	Routes    []quotaSecurityRoute
 	Selection []quotaSecurityServer
+	Fallback  map[string][]string
 }
 
 type quotaSecurityServer struct {
@@ -591,7 +679,25 @@ type quotaSecurityLocation struct {
 	Participating bool
 }
 
-func quotaSecurityFingerprint(c *config.Config, policyName string, cfg config.QuotaPolicyConfig, gen *Generation, upstreams map[string]config.UpstreamConfig) ([sha256.Size]byte, error) {
+func quotaCanonicalServerNames(raw []string) []string {
+	names := make([]string, 0, len(raw))
+	for _, name := range raw {
+		names = append(names, strings.TrimSuffix(strings.ToLower(strings.TrimSpace(name)), "."))
+	}
+	sort.Strings(names)
+	return slices.Compact(names)
+}
+
+func quotaServerScope(server config.ServerConfig) quotaScopeKey {
+	var encoded strings.Builder
+	for _, name := range quotaCanonicalServerNames(server.ServerNames) {
+		encoded.WriteString(strconv.Quote(name))
+		encoded.WriteByte(',')
+	}
+	return quotaScopeKey{listen: server.Listen, names: encoded.String()}
+}
+
+func quotaSecurityFingerprintScoped(c *config.Config, policyName string, cfg config.QuotaPolicyConfig, gen *Generation, upstreams map[string]config.UpstreamConfig, scope *quotaScopeKey) ([sha256.Size]byte, error) {
 	projection := quotaSecurityPolicy{
 		Mode:    cfg.Mode,
 		Classes: make(map[string][]config.QuotaPrincipalMatch, len(cfg.Classes)),
@@ -623,12 +729,22 @@ func quotaSecurityFingerprint(c *config.Config, policyName string, cfg config.Qu
 		sort.Strings(canonical.CIDRs)
 		projection.Pools[name] = canonical
 	}
+	if scope == nil {
+		raw, err := json.Marshal(projection)
+		if err != nil {
+			return [sha256.Size]byte{}, err
+		}
+		return sha256.Sum256(raw), nil
+	}
 	listens := make(map[string][][]string)
 	first := make(map[string]bool)
 	defaultParticipates := make(map[string]bool)
 	for _, server := range c.Servers {
 		isDefault := !first[server.Listen]
 		first[server.Listen] = true
+		if quotaServerScope(server) != *scope {
+			continue
+		}
 		for _, location := range server.Locations {
 			if location.QuotaPolicy == policyName {
 				listens[server.Listen] = append(listens[server.Listen], server.ServerNames)
@@ -640,12 +756,22 @@ func quotaSecurityFingerprint(c *config.Config, policyName string, cfg config.Qu
 		}
 	}
 	seen := make(map[string]bool)
+	fallback := make(map[string]map[string]bool)
 	for i, server := range c.Servers {
 		isDefault := !seen[server.Listen]
 		seen[server.Listen] = true
-		competes := defaultParticipates[server.Listen]
+		inScope := quotaServerScope(server) == *scope
+		if defaultParticipates[server.Listen] {
+			if fallback[server.Listen] == nil {
+				fallback[server.Listen] = make(map[string]bool)
+			}
+			for _, name := range quotaCanonicalServerNames(server.ServerNames) {
+				fallback[server.Listen][name] = true
+			}
+		}
+		competes := inScope
 		for _, names := range listens[server.Listen] {
-			if router.ServerNamesMayOverlap(names, server.ServerNames) {
+			if router.ServerNamesMayCompete(names, server.ServerNames) {
 				competes = true
 				break
 			}
@@ -653,32 +779,30 @@ func quotaSecurityFingerprint(c *config.Config, policyName string, cfg config.Qu
 		if competes {
 			// Unbound competitors also affect route selection. Preserve declaration
 			// order so moving a stricter route ahead of an old route fences it.
-			names := append([]string(nil), server.ServerNames...)
-			sort.Strings(names)
-			selection := quotaSecurityServer{Listen: server.Listen, ServerNames: names}
-			for _, location := range server.Locations {
-				selection.Locations = append(selection.Locations, quotaSecurityLocation{
-					Match: location.Match, Participating: location.QuotaPolicy == policyName,
-				})
-				if isDefault && location.QuotaPolicy == policyName {
-					selection.Default = true
+			selection := quotaSecurityServer{Listen: server.Listen, ServerNames: quotaCanonicalServerNames(server.ServerNames)}
+			if inScope {
+				for _, location := range server.Locations {
+					selection.Locations = append(selection.Locations, quotaSecurityLocation{
+						Match: location.Match, Participating: location.QuotaPolicy == policyName,
+					})
+					if isDefault && location.QuotaPolicy == policyName {
+						selection.Default = true
+					}
 				}
 			}
 			projection.Selection = append(projection.Selection, selection)
 		}
 		for j, location := range server.Locations {
-			if location.QuotaPolicy != policyName {
+			if !inScope || location.QuotaPolicy != policyName {
 				continue
 			}
 			var basicDigest [sha256.Size]byte
 			if raw := gen.basicByLoc[[2]int{i, j}]; len(raw) != 0 {
 				basicDigest = sha256.Sum256(raw)
 			}
-			serverNames := append([]string(nil), server.ServerNames...)
-			sort.Strings(serverNames)
 			route := quotaSecurityRoute{
 				Listen:            server.Listen,
-				ServerNames:       serverNames,
+				ServerNames:       quotaCanonicalServerNames(server.ServerNames),
 				Match:             location.Match,
 				Operation:         location.QuotaOperation,
 				Auth:              location.Auth,
@@ -704,6 +828,16 @@ func quotaSecurityFingerprint(c *config.Config, policyName string, cfg config.Qu
 				}
 			}
 			projection.Routes = append(projection.Routes, route)
+		}
+	}
+	if len(fallback) > 0 {
+		projection.Fallback = make(map[string][]string, len(fallback))
+		for listen, names := range fallback {
+			projection.Fallback[listen] = make([]string, 0, len(names))
+			for name := range names {
+				projection.Fallback[listen] = append(projection.Fallback[listen], name)
+			}
+			sort.Strings(projection.Fallback[listen])
 		}
 	}
 	raw, err := json.Marshal(projection)

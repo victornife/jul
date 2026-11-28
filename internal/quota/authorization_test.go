@@ -90,6 +90,45 @@ func TestAuthorizationChangeFencesPausedAdmission(t *testing.T) {
 	}
 }
 
+func TestRoutingScopeFenceIsAtomicWithAdmission(t *testing.T) {
+	now := time.Unix(100, 0)
+	c := testCoordinator(t, Policy{
+		Application: Limit{Rate: 1, Burst: 1},
+		Classes: map[string]Class{
+			"public": {Shared: Limit{Rate: 1, Burst: 1}, PerCaller: Limit{Rate: 1, Burst: 1}},
+		},
+	}, 2, &now)
+	var oldScope, otherScope atomic.Bool
+	oldScope.Store(true)
+	otherScope.Store(true)
+	resume := c.PauseAdmissions()
+	result := make(chan Decision, 1)
+	started := make(chan struct{})
+	go func() {
+		close(started)
+		decision, err := c.AdmitOperationForScope("public", "", "alice", c.AuthorizationVersion(), &oldScope)
+		if err != nil {
+			t.Errorf("admit: %v", err)
+		}
+		result <- decision
+	}()
+	<-started
+	select {
+	case got := <-result:
+		resume()
+		t.Fatalf("admission passed the publication gate: %+v", got)
+	case <-time.After(10 * time.Millisecond):
+	}
+	oldScope.Store(false)
+	resume()
+	if got := <-result; got.Reason != ReasonStaleAuthorization {
+		t.Fatalf("retired scope admission = %+v", got)
+	}
+	if got, err := c.AdmitOperationForScope("public", "", "alice", c.AuthorizationVersion(), &otherScope); err != nil || !got.Allowed {
+		t.Fatalf("unchanged scope lost its shared budget: %+v, %v", got, err)
+	}
+}
+
 func TestAuthorizationChangeDuringCapacityScan(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
