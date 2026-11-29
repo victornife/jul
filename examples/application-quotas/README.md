@@ -8,11 +8,12 @@ It is a #745 candidate feature, not a GA commitment.
 | Class | Admission budget | Principal |
 | --- | --- | --- |
 | `public` | 15 req/s, burst 30; 10 req/s per client, burst 20 | Fallback |
-| `account` | 10 req/s, burst 20; 3 req/s per account, burst 6 | Basic `alice` in `local-accounts` |
+| `account` | 10 req/s, burst 20; 3 req/s per account, burst 6 | Basic `alice`, `bob`, or `carol` in `local-accounts` |
 | `integration` | 5 req/s, burst 10; 2 req/s per account, burst 4 | Basic `integration` in `local-accounts` |
 
 The policy ceiling is 30 req/s with burst 60. The `/export` route adds a shared
-2 req/s, burst 4 limit and a 1 req/s, burst 2 per-caller limit. Class allocations
+2 req/s, burst 4 limit and a 1 req/s, burst 2 per-caller limit, plus hard
+limits of four in-flight exports total and one per caller. Class allocations
 are fixed and do not borrow unused capacity. Different Basic accounts share
 their class allocation but have separate caller limits; repeated sessions for
 one account use the same caller bucket.
@@ -24,17 +25,16 @@ ignored local file and no demo password is committed:
 
 ```bash
 htpasswd -B -c users.htpasswd alice
+htpasswd -B users.htpasswd bob
+htpasswd -B users.htpasswd carol
 htpasswd -B users.htpasswd integration
-mkdir -p backend/public backend/account backend/export
-printf '%s\n' 'public route' > backend/public/index.html
-printf '%s\n' 'account route' > backend/account/index.html
-printf '%s\n' 'export route' > backend/export/index.html
 ```
 
 In one terminal, start a local upstream:
 
 ```bash
-python3 -m http.server 3000 --bind 127.0.0.1 --directory backend
+python3 db_backend.py --database ./workload.sqlite3 --rows 50000 \
+  --db-slots 6 --export-slots 2 --export-passes 16
 ```
 
 In another terminal, validate and start Jul from this directory:
@@ -59,6 +59,66 @@ class. Basic credentials are verified by Jul before the corresponding account
 class is selected. If an account is not explicitly mapped, it uses the public
 fallback.
 
+### Mixed authenticated workload
+
+With the backend and Jul running, start the reproducible local workload:
+
+```bash
+python3 workload.py --accounts alice bob carol --flood-account alice \
+  --duration-seconds 30 --export-workers 8 --export-rate-per-second 8 \
+  --action-interval-seconds 0.5
+curl -s http://127.0.0.1:3000/diag
+```
+
+The driver prompts for the shared local fixture password. It continuously
+offers slow SQLite exports for `alice` while `bob` and `carol` perform indexed
+account reads. It reports request status counts and p50/p95/p99 client latency;
+the backend diagnostic endpoint reports observed database/export concurrency.
+Redirects are not followed: the original 3xx status is recorded, and the driver
+exits nonzero after printing its summary if any redirect occurs. A redirected
+account or export response invalidates the run.
+The export query and SQLite file are real local database work, but this fixture
+is not a substitute for testing the deployment's database, storage, identity
+provider, network, or hardware. Use the same workload against a representative
+staging backend before drawing a production latency or capacity conclusion.
+
+For a staging qualification, declare and save the run plan before measuring:
+Jul revision/build tags; OS/kernel, CPU/memory, and database placement; the
+real authentication and transport stack; accounts and session mix; normal
+request rate and export concurrency; duration; baseline; p95/p99 objectives
+from the service SLO; and error/latency abort thresholds. This fixture's
+example profile is three Basic accounts, one export flood account with eight
+HTTP workers offering eight exports/second, two ordinary accounts at two
+actions/second each, and a five-minute baseline and flood interval. Run the
+baseline without exports:
+
+```bash
+set -o pipefail
+python3 workload.py --accounts bob carol --skip-export-flood \
+  --duration-seconds 300 --action-interval-seconds 0.5 | tee baseline.json
+```
+
+Then run the same ordinary-account mix while flooding one account:
+
+```bash
+python3 workload.py --accounts alice bob carol --flood-account alice \
+  --duration-seconds 300 --export-workers 8 --export-rate-per-second 8 \
+  --action-interval-seconds 0.5 \
+  | tee export-flood.json
+```
+
+Keep ordinary-account request rates below their configured budgets. Under this
+example's overload, operation-level 429 rate decisions and 503 in-flight
+capacity decisions for the flood account are expected; ordinary-account 429/5xx,
+a failed health check, or a backend concurrency bound violation is a failure.
+Set the p95/p99 objectives and abort thresholds from the service SLO before
+the run; the fixture does not invent a deployment latency target. Preserve
+both JSON summaries, Jul logs, `/diag` output, and Console per-policy rate and
+operation-slot utilization. Stop immediately if an abort threshold is crossed.
+After the run, stop new traffic, allow in-flight work to drain, inspect the
+final diagnostics, stop Jul and the fixture backend, and remove the local
+SQLite file and generated credentials.
+
 When the managed Admin API is enabled, use the same complete TOML candidate
 with `jul plan --endpoint <admin-endpoint> --config jul.toml` and then the
 reviewed `jul apply` workflow. The server validates and publishes the
@@ -68,8 +128,12 @@ read-only remotely.
 
 ## Limits
 
-This example demonstrates local authentication and request accounting only. It
-does not qualify production latency, HTTP/2 or HTTP/3, real authentication
-providers, database concurrency, overload protection, or managed-edge policy.
-Keep account credentials outside version control and use TLS and a suitable
-identity provider for deployments beyond a local fixture.
+This example demonstrates local authentication, SQLite-backed mixed request
+accounting, and per-operation HTTP-handler concurrency only. It does not
+qualify production latency, HTTP/2 or HTTP/3, real authentication providers,
+application/database lifetime accounting, overload protection, early mTLS
+admission, or managed-edge policy. The HTTP operation cap does not prove that
+database work stopped when a client disconnects; the application must hold
+database permits until work finishes or termination is confirmed. Keep account
+credentials outside version control and use TLS and a suitable identity
+provider for deployments beyond a local fixture.

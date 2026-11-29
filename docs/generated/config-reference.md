@@ -21,7 +21,7 @@ it. Conceptual explanations, operating guidance and examples stay in
 > may pass `jul check` while `jul lint` reports an error-severity finding —
 > lint policy is never converted into structural invalidity.
 
-Coverage: 431 configurable leaves.
+Coverage: 443 configurable leaves.
 
 ## `admin.audit_log_file` {#admin-audit_log_file}
 
@@ -691,6 +691,133 @@ Token, when set, requires `Authorization: Bearer <token>`.
 | Subsystem | `admin` |
 | Why | the shared bearer token is resolved into the same immutable authentication snapshot the RBAC fields below install atomically at Publish; the prior token is rejected for every request after the swap |
 | Flags | secret |
+
+## `admission_policies.*.certificates.*.class` {#admission_policies-x-certificates-x-class}
+
+Class is the non-public class selected for this verified certificate.
+
+| | |
+| --- | --- |
+| Type | `string` |
+| Lifecycle | `hot_reload` |
+| Subsystem | `admission` |
+| Why | the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state |
+| Constraint | must name a configured non-public admission class |
+| Zero/empty semantics | required; public cannot be certificate-selected |
+| Active when | a certificate mapping is configured |
+
+## `admission_policies.*.certificates.*.sha256` {#admission_policies-x-certificates-x-sha256}
+
+SHA256 is the lowercase hexadecimal SHA-256 fingerprint of the leaf DER.
+
+| | |
+| --- | --- |
+| Type | `string` |
+| Lifecycle | `hot_reload` |
+| Subsystem | `admission` |
+| Why | the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state |
+| Constraint | exactly 64 lowercase hexadecimal characters |
+| Zero/empty semantics | required; no implicit certificate identity |
+| Active when | a certificate mapping is configured |
+
+## `admission_policies.*.classes.*.attempts.burst` {#admission_policies-x-classes-x-attempts-burst}
+
+Burst is the maximum accumulated request-token count.
+
+| | |
+| --- | --- |
+| Type | `integer` |
+| Lifecycle | `hot_reload` |
+| Subsystem | `admission` |
+| Why | the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state |
+| Constraint | 1..1000000000 requests |
+| Zero/empty semantics | required; zero is invalid |
+| Active when | a quota class or operation is configured |
+
+## `admission_policies.*.classes.*.attempts.rate` {#admission_policies-x-classes-x-attempts-rate}
+
+Rate is the sustained number of requests allowed per second.
+
+| | |
+| --- | --- |
+| Type | `integer` |
+| Lifecycle | `hot_reload` |
+| Subsystem | `admission` |
+| Why | the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state |
+| Constraint | 1..1000000000 requests per second |
+| Zero/empty semantics | required; zero is invalid |
+| Active when | a quota class or operation is configured |
+
+## `admission_policies.*.classes.*.max_active` {#admission_policies-x-classes-x-max_active}
+
+MaxActive is the hard in-flight slot allocation reserved for this class.
+
+| | |
+| --- | --- |
+| Type | `integer` |
+| Lifecycle | `hot_reload` |
+| Subsystem | `admission` |
+| Why | the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state |
+| Constraint | 1..10000000 in-flight requests; sum across classes must not exceed 10000000 |
+| Zero/empty semantics | required; zero is invalid |
+| Active when | an admission class is configured |
+
+## `admission_policies.*.classes.*.max_active_per_caller` {#admission_policies-x-classes-x-max_active_per_caller}
+
+MaxActivePerCaller optionally limits a single address or certificate identity's simultaneous requests.
+
+| | |
+| --- | --- |
+| Type | `integer` |
+| Optional | yes |
+| Lifecycle | `hot_reload` |
+| Subsystem | `admission` |
+| Why | the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state |
+| Constraint | 0..max_active |
+| Zero/empty semantics | omitted/zero disables the per-caller in-flight cap |
+| Active when | an admission class is configured |
+
+## `admission_policies.*.classes.*.per_caller_attempts.burst` {#admission_policies-x-classes-x-per_caller_attempts-burst}
+
+Burst is the maximum accumulated request-token count.
+
+| | |
+| --- | --- |
+| Type | `integer` |
+| Lifecycle | `hot_reload` |
+| Subsystem | `admission` |
+| Why | the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state |
+| Constraint | 1..1000000000 requests |
+| Zero/empty semantics | required; zero is invalid |
+| Active when | a quota class or operation is configured |
+
+## `admission_policies.*.classes.*.per_caller_attempts.rate` {#admission_policies-x-classes-x-per_caller_attempts-rate}
+
+Rate is the sustained number of requests allowed per second.
+
+| | |
+| --- | --- |
+| Type | `integer` |
+| Lifecycle | `hot_reload` |
+| Subsystem | `admission` |
+| Why | the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state |
+| Constraint | 1..1000000000 requests per second |
+| Zero/empty semantics | required; zero is invalid |
+| Active when | a quota class or operation is configured |
+
+## `admission_policies.*.max_callers` {#admission_policies-x-max_callers}
+
+MaxCallers bounds each class's early-attempt caller store.
+
+| | |
+| --- | --- |
+| Type | `integer` |
+| Lifecycle | `hot_reload` |
+| Subsystem | `admission` |
+| Why | the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state |
+| Constraint | 1..4096 callers per class; combined class caller stores are capped at 16384 entries per policy |
+| Zero/empty semantics | required; zero is invalid |
+| Active when | admission policy is configured |
 
 ## `cache.decision_samples` {#cache-decision_samples}
 
@@ -1772,7 +1899,7 @@ Burst is the aggregate token capacity across attached routes.
 | Type | `integer` |
 | Lifecycle | `hot_reload` |
 | Subsystem | `quota` |
-| Why | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
+| Why | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
 | Constraint | 1..1000000000 requests |
 | Zero/empty semantics | required; zero is invalid |
 | Active when | quota policy is configured |
@@ -1786,7 +1913,7 @@ Burst is the maximum accumulated request-token count.
 | Type | `integer` |
 | Lifecycle | `hot_reload` |
 | Subsystem | `quota` |
-| Why | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
+| Why | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
 | Constraint | 1..1000000000 requests |
 | Zero/empty semantics | required; zero is invalid |
 | Active when | a quota class or operation is configured |
@@ -1800,7 +1927,7 @@ Rate is the sustained number of requests allowed per second.
 | Type | `integer` |
 | Lifecycle | `hot_reload` |
 | Subsystem | `quota` |
-| Why | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
+| Why | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
 | Constraint | 1..1000000000 requests per second |
 | Zero/empty semantics | required; zero is invalid |
 | Active when | a quota class or operation is configured |
@@ -1814,7 +1941,7 @@ Domain scopes a principal authority independently of its display realm.
 | Type | `string` |
 | Lifecycle | `hot_reload` |
 | Subsystem | `quota` |
-| Why | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
+| Why | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
 
 ## `quota_policies.*.classes.*.principals.*.issuer` {#quota_policies-x-classes-x-principals-x-issuer}
 
@@ -1826,7 +1953,7 @@ Issuer distinguishes JWT subjects from different trusted issuers.
 | Optional | yes |
 | Lifecycle | `hot_reload` |
 | Subsystem | `quota` |
-| Why | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
+| Why | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
 
 ## `quota_policies.*.classes.*.principals.*.method` {#quota_policies-x-classes-x-principals-x-method}
 
@@ -1837,7 +1964,7 @@ Method is "basic", "jwt", or "forward".
 | Type | `string` |
 | Lifecycle | `hot_reload` |
 | Subsystem | `quota` |
-| Why | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
+| Why | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
 | Allowed values | `basic`, `forward`, `jwt` |
 | Constraint | exact lowercase authentication method |
 | Zero/empty semantics | required; there is no default |
@@ -1852,7 +1979,7 @@ Subject is the exact verified account or service identifier.
 | Type | `string` |
 | Lifecycle | `hot_reload` |
 | Subsystem | `quota` |
-| Why | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
+| Why | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
 
 ## `quota_policies.*.classes.*.shared.burst` {#quota_policies-x-classes-x-shared-burst}
 
@@ -1863,7 +1990,7 @@ Burst is the maximum accumulated request-token count.
 | Type | `integer` |
 | Lifecycle | `hot_reload` |
 | Subsystem | `quota` |
-| Why | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
+| Why | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
 | Constraint | 1..1000000000 requests |
 | Zero/empty semantics | required; zero is invalid |
 | Active when | a quota class or operation is configured |
@@ -1877,7 +2004,7 @@ Rate is the sustained number of requests allowed per second.
 | Type | `integer` |
 | Lifecycle | `hot_reload` |
 | Subsystem | `quota` |
-| Why | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
+| Why | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
 | Constraint | 1..1000000000 requests per second |
 | Zero/empty semantics | required; zero is invalid |
 | Active when | a quota class or operation is configured |
@@ -1891,7 +2018,7 @@ MaxCallers bounds each per-class and per-operation caller store.
 | Type | `integer` |
 | Lifecycle | `hot_reload` |
 | Subsystem | `quota` |
-| Why | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
+| Why | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
 | Constraint | 1..4096 callers per class and operation; combined enforcement and observation caller stores are capped at 32768 entries per policy |
 | Zero/empty semantics | required; zero is invalid |
 | Active when | quota policy is configured |
@@ -1905,11 +2032,41 @@ Mode is "enforce" (reject over-budget requests) or "observe" (measure counterfac
 | Type | `string` |
 | Lifecycle | `hot_reload` |
 | Subsystem | `quota` |
-| Why | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
+| Why | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
 | Allowed values | `enforce`, `observe` |
 | Constraint | exact lowercase enforce or observe |
 | Zero/empty semantics | required; there is no default |
 | Active when | quota policy is configured |
+
+## `quota_policies.*.operations.*.max_in_flight` {#quota_policies-x-operations-x-max_in_flight}
+
+MaxInFlight is an optional hard cap on concurrent requests admitted to this operation.
+
+| | |
+| --- | --- |
+| Type | `integer` |
+| Optional | yes |
+| Lifecycle | `hot_reload` |
+| Subsystem | `quota` |
+| Why | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
+| Constraint | 0..1000000 concurrent HTTP operations; total configured operation capacity per policy must not exceed 10000000 |
+| Zero/empty semantics | omitted/zero disables the operation in-flight cap |
+| Active when | an operation is configured |
+
+## `quota_policies.*.operations.*.max_in_flight_per_caller` {#quota_policies-x-operations-x-max_in_flight_per_caller}
+
+MaxInFlightPerCaller optionally bounds concurrent operation work for one verified principal or canonical client address.
+
+| | |
+| --- | --- |
+| Type | `integer` |
+| Optional | yes |
+| Lifecycle | `hot_reload` |
+| Subsystem | `quota` |
+| Why | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
+| Constraint | 0..max_in_flight |
+| Zero/empty semantics | omitted/zero disables the per-caller operation in-flight cap |
+| Active when | an operation is configured |
 
 ## `quota_policies.*.operations.*.per_caller.burst` {#quota_policies-x-operations-x-per_caller-burst}
 
@@ -1920,7 +2077,7 @@ Burst is the maximum accumulated request-token count.
 | Type | `integer` |
 | Lifecycle | `hot_reload` |
 | Subsystem | `quota` |
-| Why | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
+| Why | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
 | Constraint | 1..1000000000 requests |
 | Zero/empty semantics | required; zero is invalid |
 | Active when | a quota class or operation is configured |
@@ -1934,7 +2091,7 @@ Rate is the sustained number of requests allowed per second.
 | Type | `integer` |
 | Lifecycle | `hot_reload` |
 | Subsystem | `quota` |
-| Why | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
+| Why | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
 | Constraint | 1..1000000000 requests per second |
 | Zero/empty semantics | required; zero is invalid |
 | Active when | a quota class or operation is configured |
@@ -1948,7 +2105,7 @@ Burst is the maximum accumulated request-token count.
 | Type | `integer` |
 | Lifecycle | `hot_reload` |
 | Subsystem | `quota` |
-| Why | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
+| Why | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
 | Constraint | 1..1000000000 requests |
 | Zero/empty semantics | required; zero is invalid |
 | Active when | a quota class or operation is configured |
@@ -1962,7 +2119,7 @@ Rate is the sustained number of requests allowed per second.
 | Type | `integer` |
 | Lifecycle | `hot_reload` |
 | Subsystem | `quota` |
-| Why | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
+| Why | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
 | Constraint | 1..1000000000 requests per second |
 | Zero/empty semantics | required; zero is invalid |
 | Active when | a quota class or operation is configured |
@@ -1976,7 +2133,7 @@ CIDRs are canonical IPv4 or IPv6 prefixes; longest prefix wins.
 | Type | list of `string` |
 | Lifecycle | `hot_reload` |
 | Subsystem | `quota` |
-| Why | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
+| Why | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
 
 ## `quota_policies.*.pools.*.class` {#quota_policies-x-pools-x-class}
 
@@ -1987,7 +2144,7 @@ Class is the non-public class assigned to matching addresses.
 | Type | `string` |
 | Lifecycle | `hot_reload` |
 | Subsystem | `quota` |
-| Why | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
+| Why | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
 
 ## `quota_policies.*.rate` {#quota_policies-x-rate}
 
@@ -1998,7 +2155,7 @@ Rate is the aggregate sustained request rate across attached routes.
 | Type | `integer` |
 | Lifecycle | `hot_reload` |
 | Subsystem | `quota` |
-| Why | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
+| Why | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
 | Constraint | 1..1000000000 requests per second |
 | Zero/empty semantics | required; zero is invalid |
 | Active when | quota policy is configured |
@@ -2231,6 +2388,18 @@ Listen is the bind address (host:port) this server block accepts connections on.
 | Subsystem | `listener` |
 | Why | moving to a different address binds a new socket; the old address is drained |
 | Flags | conditional |
+
+## `servers.*.locations.*.admission_policy` {#servers-x-locations-x-admission_policy}
+
+AdmissionPolicy opts this location into an early attempt and in-flight policy.
+
+| | |
+| --- | --- |
+| Type | `string` |
+| Optional | yes |
+| Lifecycle | `hot_reload` |
+| Subsystem | `admission` |
+| Why | the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state |
 
 ## `servers.*.locations.*.allow_hidden` {#servers-x-locations-x-allow_hidden}
 
@@ -3215,7 +3384,7 @@ QuotaOperation adds the named operation's shared and per-caller ceilings.
 | Optional | yes |
 | Lifecycle | `hot_reload` |
 | Subsystem | `quota` |
-| Why | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
+| Why | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
 
 ## `servers.*.locations.*.quota_policy` {#servers-x-locations-x-quota_policy}
 
@@ -3227,7 +3396,7 @@ QuotaPolicy opts this location into a process-local named application quota poli
 | Optional | yes |
 | Lifecycle | `hot_reload` |
 | Subsystem | `quota` |
-| Why | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
+| Why | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
 
 ## `servers.*.locations.*.rate_limit.burst` {#servers-x-locations-x-rate_limit-burst}
 

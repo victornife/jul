@@ -14,17 +14,19 @@ import (
 )
 
 const (
-	maxQuotaPolicies    = 8
-	maxQuotaClasses     = 8
-	maxQuotaPools       = 64
-	maxQuotaOperations  = 8
-	maxQuotaMappings    = 256
-	maxQuotaPrefixes    = 256
-	maxQuotaCallerState = 32_768
-	maxQuotaRate        = 1_000_000_000
-	maxQuotaCallers     = 4_096
-	maxQuotaNameBytes   = 64
-	maxQuotaValueBytes  = 1024
+	maxQuotaPolicies          = 8
+	maxQuotaClasses           = 8
+	maxQuotaPools             = 64
+	maxQuotaOperations        = 8
+	maxQuotaOperationInFlight = 1_000_000
+	maxQuotaPolicyInFlight    = 10_000_000
+	maxQuotaMappings          = 256
+	maxQuotaPrefixes          = 256
+	maxQuotaCallerState       = 32_768
+	maxQuotaRate              = 1_000_000_000
+	maxQuotaCallers           = 4_096
+	maxQuotaNameBytes         = 64
+	maxQuotaValueBytes        = 1024
 )
 
 func validateQuotaPolicies(c *Config) []error {
@@ -138,6 +140,7 @@ func validateQuotaPolicies(c *Config) []error {
 		if prefixCount > maxQuotaPrefixes {
 			errs = append(errs, fmt.Errorf("%s.pools: at most %d CIDR prefixes are supported", where, maxQuotaPrefixes))
 		}
+		totalOperationInFlight := 0
 		for operationName, operation := range policy.Operations {
 			opWhere := where + ".operations." + operationName
 			if !validQuotaName(operationName) {
@@ -152,6 +155,17 @@ func validateQuotaPolicies(c *Config) []error {
 			if operation.Shared.Rate > policy.Rate || operation.Shared.Burst > policy.Burst ||
 				operation.PerCaller.Rate > policy.Rate || operation.PerCaller.Burst > policy.Burst {
 				errs = append(errs, fmt.Errorf("%s: operation limits cannot exceed the application ceiling", opWhere))
+			}
+			if operation.MaxInFlight < 0 || operation.MaxInFlight > maxQuotaOperationInFlight {
+				errs = append(errs, fmt.Errorf("%s.max_in_flight: must be between 0 and %d", opWhere, maxQuotaOperationInFlight))
+			}
+			if operation.MaxInFlightPerCaller < 0 || operation.MaxInFlightPerCaller > operation.MaxInFlight {
+				errs = append(errs, fmt.Errorf("%s.max_in_flight_per_caller: must be between 0 and max_in_flight", opWhere))
+			}
+			if operation.MaxInFlight > maxQuotaPolicyInFlight-totalOperationInFlight {
+				errs = append(errs, fmt.Errorf("%s.max_in_flight: total operation capacity exceeds %d", opWhere, maxQuotaPolicyInFlight))
+			} else if operation.MaxInFlight > 0 {
+				totalOperationInFlight += operation.MaxInFlight
 			}
 		}
 	}

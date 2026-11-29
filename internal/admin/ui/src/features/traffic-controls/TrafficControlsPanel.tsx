@@ -15,6 +15,7 @@ import {
 import { TracingEditor } from "@/features/traffic-controls/TracingEditor.tsx";
 import { AccessLogEditor } from "@/features/traffic-controls/AccessLogEditor.tsx";
 import { QuotaPolicyEditor } from "@/features/traffic-controls/QuotaPolicyEditor.tsx";
+import { AdmissionPolicyEditor } from "@/features/traffic-controls/AdmissionPolicyEditor.tsx";
 import { PanelError } from "@/components/PanelError.tsx";
 import { Loading } from "@/components/ui.tsx";
 
@@ -84,6 +85,7 @@ export function TrafficControlsPanel() {
   });
   const [editing, setEditing] = useState<TrafficEditorKind | null>(null);
   const [quotaEditing, setQuotaEditing] = useState(false);
+  const [admissionEditing, setAdmissionEditing] = useState(false);
   const [globalEditing, setGlobalEditing] = useState(false);
   const [tracingEditing, setTracingEditing] = useState(false);
   const [accessLogEditing, setAccessLogEditing] = useState(false);
@@ -111,9 +113,10 @@ export function TrafficControlsPanel() {
         <h1 className="text-xl font-semibold">Global & Traffic Controls</h1>
         <p className="max-w-3xl text-sm text-jul-muted">
           Guided global, compression, rate-limit, and server-limit edits use sparse typed patches.
-          Cache stays a complete raw table; a scalar-only change applies live, while enabling/disabling
-          the cache or changing its disk path is saved for the next restart. Every action is chosen
-          from the server lifecycle assessment and finalized through the correlated Config workflow.
+          Cache stays a complete raw table; a scalar-only change applies live, while
+          enabling/disabling the cache or changing its disk path is saved for the next restart.
+          Every action is chosen from the server lifecycle assessment and finalized through the
+          correlated Config workflow.
         </p>
       </div>
 
@@ -177,10 +180,40 @@ export function TrafficControlsPanel() {
         </SectionCard>
 
         <SectionCard
-          title="Application quotas"
-          active={
-            data.quota_policies === undefined ? undefined : data.quota_policies.length > 0
+          title="Early admission"
+          active={data.admission_policies === undefined ? undefined : data.admission_policies.length > 0}
+          unavailableReason={
+            data.admission_policies === undefined
+              ? "Unavailable on this server; no early-admission projection was provided."
+              : undefined
           }
+          onEdit={() => {
+            setAdmissionEditing(true);
+          }}
+        >
+          <div className="space-y-1">
+            {data.admission_policies === undefined ? null : data.admission_policies.length === 0 ? (
+              <p className="text-sm text-jul-muted">No early-admission policies are configured.</p>
+            ) : (
+              data.admission_policies.map((policy) => (
+                <p key={policy.name} className="text-sm text-jul-text">
+                  <span className="font-mono">{policy.name}</span> · {String(policy.classes.length)}{" "}
+                  isolated classes ·
+                  {String(policy.classes.reduce((total, item) => total + item.max_active, 0))}{" "}
+                  active slots
+                </p>
+              ))
+            )}
+            <p className="text-xs text-jul-muted">
+              Runs before authentication: attempt exhaustion is 429; class/caller saturation is 503.
+              Public traffic cannot consume protected capacity.
+            </p>
+          </div>
+        </SectionCard>
+
+        <SectionCard
+          title="Application quotas"
+          active={data.quota_policies === undefined ? undefined : data.quota_policies.length > 0}
           unavailableReason={
             data.quota_policies === undefined
               ? "Unavailable on this server; no application-quota projection was provided."
@@ -192,12 +225,14 @@ export function TrafficControlsPanel() {
         >
           <div className="space-y-1">
             {(data.quota_policies ?? []).length === 0 ? (
-              <p className="text-sm text-jul-muted">No application quota policies are configured.</p>
+              <p className="text-sm text-jul-muted">
+                No application quota policies are configured.
+              </p>
             ) : (
               (data.quota_policies ?? []).map((policy) => (
                 <p key={policy.name} className="text-sm text-jul-text">
-                  <span className="font-mono">{policy.name}</span> · {policy.mode} · {String(policy.rate)}/s
-                  · {String(policy.classes.length)} classes
+                  <span className="font-mono">{policy.name}</span> · {policy.mode} ·{" "}
+                  {String(policy.rate)}/s · {String(policy.classes.length)} classes
                 </p>
               ))
             )}
@@ -284,20 +319,55 @@ export function TrafficControlsPanel() {
       </div>
 
       {globalEditing && data.global && (
-        <GlobalSettingsEditor current={data.global} configAuthority={data.config_authority} baseVersion={data.base_version}
-          onClose={() => { setGlobalEditing(false); }} />
+        <GlobalSettingsEditor
+          current={data.global}
+          configAuthority={data.config_authority}
+          baseVersion={data.base_version}
+          onClose={() => {
+            setGlobalEditing(false);
+          }}
+        />
       )}
       {editing && (
-        <TrafficControlEditor kind={editing} current={data} onClose={() => { setEditing(null); }} />
+        <TrafficControlEditor
+          kind={editing}
+          current={data}
+          onClose={() => {
+            setEditing(null);
+          }}
+        />
       )}
       {quotaEditing && (
-        <QuotaPolicyEditor current={data} onClose={() => { setQuotaEditing(false); }} />
+        <QuotaPolicyEditor
+          current={data}
+          onClose={() => {
+            setQuotaEditing(false);
+          }}
+        />
+      )}
+      {admissionEditing && (
+        <AdmissionPolicyEditor
+          current={data}
+          onClose={() => {
+            setAdmissionEditing(false);
+          }}
+        />
       )}
       {tracingEditing && (
-        <TracingEditor current={data} onClose={() => { setTracingEditing(false); }} />
+        <TracingEditor
+          current={data}
+          onClose={() => {
+            setTracingEditing(false);
+          }}
+        />
       )}
       {accessLogEditing && (
-        <AccessLogEditor current={data} onClose={() => { setAccessLogEditing(false); }} />
+        <AccessLogEditor
+          current={data}
+          onClose={() => {
+            setAccessLogEditing(false);
+          }}
+        />
       )}
     </div>
   );

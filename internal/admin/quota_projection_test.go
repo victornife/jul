@@ -34,8 +34,10 @@ func TestQuotaProjectionShowsEffectiveBindingsWithoutPrincipalValues(t *testing.
 				},
 				Operations: map[string]config.QuotaOperationConfig{
 					"export": {
-						Shared:    config.QuotaLimitConfig{Rate: 5, Burst: 8},
-						PerCaller: config.QuotaLimitConfig{Rate: 2, Burst: 3},
+						Shared:               config.QuotaLimitConfig{Rate: 5, Burst: 8},
+						PerCaller:            config.QuotaLimitConfig{Rate: 2, Burst: 3},
+						MaxInFlight:          5,
+						MaxInFlightPerCaller: 2,
 					},
 				},
 			},
@@ -63,6 +65,9 @@ func TestQuotaProjectionShowsEffectiveBindingsWithoutPrincipalValues(t *testing.
 	}
 	if len(policies[0].Operations) != 1 || policies[0].Operations[0].Name != "export" {
 		t.Fatalf("operation projection = %+v", policies[0].Operations)
+	}
+	if operation := policies[0].Operations[0]; operation.MaxInFlight != 5 || operation.MaxInFlightPerCaller != 2 {
+		t.Fatalf("operation capacity projection = %+v", operation)
 	}
 	if len(policies[0].Pools) != 1 || policies[0].Pools[0].Name != "office" ||
 		policies[0].Pools[0].CIDRs[0] != "192.0.2.0/24" {

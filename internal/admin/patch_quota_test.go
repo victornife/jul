@@ -58,6 +58,34 @@ func quotaTestAdminPolicy() config.QuotaPolicyConfig {
 	}
 }
 
+func TestQuotaOperationCapacityPatch(t *testing.T) {
+	cfg := quotaTestAdminConfig()
+	cfg.QuotaPolicies = map[string]config.QuotaPolicyConfig{"app": quotaTestAdminPolicy()}
+	patch := &quotaPolicyPatch{
+		Name: "app",
+		Operations: map[string]quotaOperationPatch{
+			"export": {MaxInFlight: quotaInt(6), MaxInFlightPerCaller: quotaInt(2)},
+		},
+	}
+	if _, err := applyQuotaPolicySet(cfg, patch); err != nil {
+		t.Fatal(err)
+	}
+	op := cfg.QuotaPolicies["app"].Operations["export"]
+	if op.MaxInFlight != 6 || op.MaxInFlightPerCaller != 2 || op.Shared.Rate != 5 {
+		t.Fatalf("operation capacity patch = %+v", op)
+	}
+	invalid := &quotaPolicyPatch{
+		Name:       "app",
+		Operations: map[string]quotaOperationPatch{"export": {MaxInFlight: quotaInt(1)}},
+	}
+	if _, err := applyQuotaPolicySet(cfg, invalid); err == nil {
+		t.Fatal("patch reduced shared capacity below the caller limit")
+	}
+	if got := cfg.QuotaPolicies["app"].Operations["export"]; got != op {
+		t.Fatalf("invalid patch changed operation: %+v", got)
+	}
+}
+
 func TestQuotaPolicyPatchCreatesAndSparselyUpdates(t *testing.T) {
 	cfg := quotaTestAdminConfig()
 	summary, err := applyPatch(cfg, patchRequest{

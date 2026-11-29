@@ -61,13 +61,14 @@ type LocationProjection struct {
 	// method name is never operator-sensitive (unlike a header/query
 	// predicate's name or value) — it seeds the guided predicates editor's
 	// method field faithfully instead of leaving it blank on every edit.
-	Methods        []string `json:"methods,omitempty"`
-	Auth           bool     `json:"auth"`
-	Cache          bool     `json:"cache"`
-	Compression    bool     `json:"compression"`
-	RateLimit      bool     `json:"rate_limit"`
-	QuotaPolicy    string   `json:"quota_policy,omitempty"`
-	QuotaOperation string   `json:"quota_operation,omitempty"`
+	Methods         []string `json:"methods,omitempty"`
+	Auth            bool     `json:"auth"`
+	Cache           bool     `json:"cache"`
+	Compression     bool     `json:"compression"`
+	RateLimit       bool     `json:"rate_limit"`
+	QuotaPolicy     string   `json:"quota_policy,omitempty"`
+	QuotaOperation  string   `json:"quota_operation,omitempty"`
+	AdmissionPolicy string   `json:"admission_policy,omitempty"`
 	// RateLimitDetail carries the per-location rate-limit configuration (rate,
 	// burst, key) when the location has a rate_limit block, so the guided editor
 	// can seed the detailed rate-limit form and round-trip values faithfully.
@@ -534,12 +535,13 @@ type LocationWAFProjection struct {
 
 // TrafficControlsProjection is the traffic/observability settings panel.
 type TrafficControlsProjection struct {
-	Compression   *CompressionProjection  `json:"compression,omitempty"`
-	RateLimit     *RateLimitProjection    `json:"rate_limit,omitempty"`
-	QuotaPolicies []QuotaPolicyProjection `json:"quota_policies"`
-	Cache         *CacheProjection        `json:"cache,omitempty"`
-	Tracing       *TracingProjection      `json:"tracing,omitempty"`
-	AccessLog     *AccessLogProjection    `json:"access_log,omitempty"`
+	Compression       *CompressionProjection      `json:"compression,omitempty"`
+	RateLimit         *RateLimitProjection        `json:"rate_limit,omitempty"`
+	QuotaPolicies     []QuotaPolicyProjection     `json:"quota_policies"`
+	AdmissionPolicies []AdmissionPolicyProjection `json:"admission_policies"`
+	Cache             *CacheProjection            `json:"cache,omitempty"`
+	Tracing           *TracingProjection          `json:"tracing,omitempty"`
+	AccessLog         *AccessLogProjection        `json:"access_log,omitempty"`
 }
 
 // QuotaPolicyProjection exposes quota limits without any principal values.
@@ -577,9 +579,36 @@ type QuotaPoolProjection struct {
 
 // QuotaOperationProjection exposes one operation's limits.
 type QuotaOperationProjection struct {
-	Name      string               `json:"name"`
-	Shared    QuotaLimitProjection `json:"shared"`
-	PerCaller QuotaLimitProjection `json:"per_caller"`
+	Name                 string               `json:"name"`
+	Shared               QuotaLimitProjection `json:"shared"`
+	PerCaller            QuotaLimitProjection `json:"per_caller"`
+	MaxInFlight          int                  `json:"max_in_flight,omitempty"`
+	MaxInFlightPerCaller int                  `json:"max_in_flight_per_caller,omitempty"`
+}
+
+// AdmissionPolicyProjection exposes early attempts and reserved slots without
+// exposing request or caller state.
+type AdmissionPolicyProjection struct {
+	Name         string                           `json:"name"`
+	MaxCallers   int                              `json:"max_callers"`
+	Classes      []AdmissionClassProjection       `json:"classes"`
+	Certificates []AdmissionCertificateProjection `json:"certificates,omitempty"`
+}
+
+// AdmissionClassProjection exposes one class's early-attempt and slot limits.
+type AdmissionClassProjection struct {
+	Name               string                `json:"name"`
+	Attempts           QuotaLimitProjection  `json:"attempts"`
+	PerCallerAttempts  *QuotaLimitProjection `json:"per_caller_attempts,omitempty"`
+	MaxActive          int                   `json:"max_active"`
+	MaxActivePerCaller int                   `json:"max_active_per_caller,omitempty"`
+}
+
+// AdmissionCertificateProjection exposes the explicitly authorized mTLS
+// fingerprint-to-class mapping.
+type AdmissionCertificateProjection struct {
+	SHA256 string `json:"sha256"`
+	Class  string `json:"class"`
 }
 
 // AccessLogProjection exposes the complete non-secret access-log block for the

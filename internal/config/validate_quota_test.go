@@ -65,6 +65,38 @@ func quotaValidationErrors(c *Config) string {
 	return strings.Join(messages, "\n")
 }
 
+func TestQuotaOperationInFlightValidation(t *testing.T) {
+	tests := []struct {
+		name        string
+		shared      int
+		perCaller   int
+		wantInvalid string
+	}{
+		{"disabled", 0, 0, ""},
+		{"enabled", 10, 2, ""},
+		{"negative shared", -1, 0, "max_in_flight"},
+		{"shared too large", maxQuotaOperationInFlight + 1, 0, "max_in_flight"},
+		{"negative caller", 10, -1, "max_in_flight_per_caller"},
+		{"caller without shared", 0, 1, "max_in_flight_per_caller"},
+		{"caller exceeds shared", 2, 3, "max_in_flight_per_caller"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := validQuotaConfig()
+			policy := cfg.QuotaPolicies["app"]
+			operation := policy.Operations["export"]
+			operation.MaxInFlight = tt.shared
+			operation.MaxInFlightPerCaller = tt.perCaller
+			policy.Operations["export"] = operation
+			cfg.QuotaPolicies["app"] = policy
+			got := quotaValidationErrors(cfg)
+			if (tt.wantInvalid == "" && got != "") || (tt.wantInvalid != "" && !strings.Contains(got, tt.wantInvalid)) {
+				t.Fatalf("validation errors = %q, want %q", got, tt.wantInvalid)
+			}
+		})
+	}
+}
+
 func TestQuotaPolicyValidation(t *testing.T) {
 	t.Run("valid explicit identity and mapped IPv6 prefix", func(t *testing.T) {
 		if got := quotaValidationErrors(validQuotaConfig()); got != "" {

@@ -14,6 +14,7 @@ This is **Y1-03**, in **core** — no build tag.
 - [Policy scope](#policy-scope)
 - [Key strategies](#key-strategies)
 - [Algorithm](#algorithm)
+- [Early admission](#early-admission-746-candidate)
 - [Connection cap](#connection-cap)
 - [Config reference](#config-reference)
 - [Structured sparse updates](#structured-sparse-updates)
@@ -146,11 +147,32 @@ An unapproved preflight continues through the ordinary route
 chain. The legacy limiter remains ahead of quota admission, so a request it
 rejects does not spend quota.
 
-`mode = "observe"` runs a separate counterfactual coordinator. It accumulates
-its own sustained rate and burst state while every non-stale request continues
-to the action; it never debits enforcement state. Decision counters expose only
-configured policy names, mode, and bounded reason codes, never caller
-identities.
+`mode = "observe"` runs a separate counterfactual rate coordinator. It
+accumulates its own rate and burst state without debiting enforcement state.
+Stale authorization and configured operation in-flight ceilings remain
+enforced. Decision counters expose only configured policy names, mode, and
+bounded reason codes, never caller identities.
+
+An operation can set `max_in_flight` and `max_in_flight_per_caller` as hard
+concurrency ceilings; zero disables the respective ceiling. A per-caller
+ceiling requires a shared ceiling and cannot exceed it. The ceilings apply
+even in observe mode and are shared across mode changes. Saturation returns
+503, not the 429 used for quota rate exhaustion. A full counterfactual caller
+store alone does not mean operation slots are full. When a per-caller ceiling
+is enabled while previously uncapped work with untracked callers is still
+running, new operation work waits for those handlers to drain by receiving
+503; this avoids exceeding the new per-caller ceiling. While both ceilings are
+disabled, a fully refilled operation caller entry can be evicted even if its
+handler is still running. Its live work remains counted without retaining its
+identity, and therefore also triggers this drain-before-admission rule if a
+per-caller ceiling is enabled. Slots are held until the
+downstream HTTP handler returns, including while it handles cancellation.
+They do **not** prove that upstream database or background work has stopped.
+The application must separately bound its database work, including work on
+other routes and background jobs, and hold database permits until work finishes
+or termination is confirmed. Use upstream pool admission and bounded retries
+as additional protections; an HTTP operation may contain multiple business
+operations that require application-side accounting.
 
 Successful reloads update retained buckets in place. Authorization changes
 fence old-generation quota bindings at publication, including changes to
@@ -169,7 +191,8 @@ or operation retains its balances under that stable identity; a rollback
 reuses them and allows only the refill that would have occurred while the
 scope was absent. Restored limits use the normal token-bucket update behavior,
 including clamping to a reduced burst. Retired state is reclaimed only after
-all of its shared and per-caller buckets are full. A fully refilled outgoing
+all of its shared and per-caller buckets are full and its operation work has
+drained. A fully refilled outgoing
 policy can also be reclaimed during publication: its admissions are paused,
 its balances rechecked, and its old bindings fenced before replacement.
 Previously retired policies are rechecked at publication as well.
@@ -186,9 +209,11 @@ The Console's application-quota editor manages policy mode, ceilings, class and
 operation allocations, and route attachment through the same typed
 preview/publish workflow. It shows effective route attachments and per-policy
 decision counts. `enforce:admitted` counts admissions; `observe:admitted` counts
-requests that would have been admitted under enforcement. Other observe-mode
-reasons count would-limit decisions, not actual rejections, except stale
-authorization, which is fenced in both modes. The Console intentionally does
+requests that would have been admitted under enforcement. Rate-budget
+observe-mode reasons count would-limit decisions, not actual rejections;
+stale authorization and operation-capacity decisions reject in both modes.
+The Console shows operation HTTP-slot utilization separately from application
+database metrics. The Console intentionally does
 not project principal values; verified identity and CIDR mappings remain configuration-owned and are preserved by
 allocation edits. This application-quota contract is a #745 candidate, not the
 GA legacy rate-limiter contract above. A complete operator walkthrough and
@@ -197,6 +222,45 @@ The [provider-free example](../examples/application-quotas/README.md) includes
 public, account, integration and export-operation routes with local Basic
 authentication. Remote `jul plan`/`jul apply` sends the full TOML candidate to
 the server; the server remains authoritative for validation and publication.
+
+## Early admission (#746 candidate)
+
+An attached `admission_policy` runs after routing and trusted client-address
+derivation but before route plugins, client-certificate enforcement, CORS,
+authentication, rate quotas, inspection and the action. It charges one
+early attempt before checking a class's active slots; even a slot-rejected
+attempt spends its attempt budget. Attempt exhaustion returns 429 with
+`Retry-After` when an estimate is available. Caller-store or slot exhaustion
+returns 503. Approved CORS preflights also pass through this guard.
+
+Each named `[admission_policies.NAME]` reserves independent attempt budgets
+and active slots for its classes and requires a `public` fallback. A protected
+class can be selected only by an explicitly mapped SHA-256 leaf-certificate
+fingerprint after the listener's current client-certificate verifier accepts
+that certificate. Such policies must attach to TLS with client authentication
+configured. A certificate identifies the authorized ingress peer, **not** an
+individual end user behind it; that ingress must authenticate and authorize
+its users. Caller-supplied headers and unverified cookies do not select a
+protected class. Other traffic uses the attributed client address or transport
+peer in the public class; public traffic cannot consume protected slots.
+
+Slots last until the downstream HTTP handler returns. A lower limit allows
+already admitted work to drain and refuses new work until there is capacity.
+On reload, the admission guard keeps the existing fence for a route when its
+policy, listener trust, and routing inputs are unchanged. Editing a disjoint
+exact route on the same virtual host does not invalidate pending admissions.
+The Console shows early-admission outcomes, policy-wide active slots and class
+slot usage separately from application quotas and upstream overload. Slots held
+by removed classes are identified as draining until their requests finish; they
+continue to count against the current policy-wide limit. Its Status overview reports
+whether any route has early admission attached, with policy and route counts.
+Configured policies and
+operations bound the displayed dimensions; caller identities are not metric
+labels. These controls are process-local, not a fleet-wide quota or a
+replacement for application-side database admission. Mixed-workload and
+deployment qualification for this candidate is still pending.
+The [local early-admission example](../examples/early-admission/README.md)
+demonstrates the public attempt guard and its expected responses.
 
 ## Connection cap
 

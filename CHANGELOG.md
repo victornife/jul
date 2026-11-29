@@ -11,6 +11,10 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ### Added
 
+- Add opt-in early attempt and reserved-slot policies, plus hard per-operation
+  HTTP concurrency ceilings and Console utilization (#746 candidate). The
+  application remains responsible for bounding database work after HTTP
+  cancellation; mixed-workload and deployment qualification remain pending.
 - Add opt-in process-local application quotas with fixed traffic-class
   allocations, verified-principal and attributed-CIDR classification, route
   operations, observe/enforce modes, reload-safe accounting, typed Console

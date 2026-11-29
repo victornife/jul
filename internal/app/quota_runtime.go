@@ -20,6 +20,7 @@ import (
 
 	"jul/internal/config"
 	"jul/internal/middleware"
+	"jul/internal/observability"
 	"jul/internal/quota"
 	"jul/internal/router"
 )
@@ -149,6 +150,9 @@ func (r *quotaRuntime) prepare(c *config.Config, gen *Generation) (*quotaCandida
 			observe, err := quota.NewCoordinator(policy, cfg.MaxCallers)
 			if err != nil {
 				return fail(fmt.Errorf("quota_policies.%s observe state: %w", name, err))
+			}
+			if err := enforce.ShareOperationCapacityFrom(observe); err != nil {
+				return fail(fmt.Errorf("quota_policies.%s operation capacity state: %w", name, err))
 			}
 			state = &quotaPolicyState{
 				enforce:   enforce,
@@ -489,6 +493,9 @@ func (c *quotaCandidate) Commit() {
 			if err != nil {
 				panic(fmt.Sprintf("prepared quota observation update failed: %v", err))
 			}
+			if err := old.enforce.ShareOperationCapacityFrom(old.observe); err != nil {
+				panic(fmt.Sprintf("prepared quota operation capacity update failed: %v", err))
+			}
 			state.enforce = old.enforce
 			state.observe = old.observe
 		}
@@ -529,8 +536,10 @@ func quotaPolicy(cfg config.QuotaPolicyConfig) quota.Policy {
 	}
 	for name, operation := range cfg.Operations {
 		policy.Operations[name] = quota.Operation{
-			Shared:    quota.Limit{Rate: operation.Shared.Rate, Burst: operation.Shared.Burst},
-			PerCaller: quota.Limit{Rate: operation.PerCaller.Rate, Burst: operation.PerCaller.Burst},
+			Shared:               quota.Limit{Rate: operation.Shared.Rate, Burst: operation.Shared.Burst},
+			PerCaller:            quota.Limit{Rate: operation.PerCaller.Rate, Burst: operation.PerCaller.Burst},
+			MaxInFlight:          operation.MaxInFlight,
+			MaxInFlightPerCaller: operation.MaxInFlightPerCaller,
 		}
 	}
 	return policy
@@ -593,6 +602,7 @@ var quotaDecisionReasons = [...]string{
 	string(quota.ReasonCallerCapacity),
 	string(quota.ReasonOperation),
 	string(quota.ReasonOperationCaller),
+	string(quota.ReasonOperationCapacity),
 	string(quota.ReasonStaleAuthorization),
 }
 
@@ -635,6 +645,28 @@ func (r *quotaRuntime) decisionSnapshot() map[string]map[string]float64 {
 		}
 		if len(decisions) != 0 {
 			out[name] = decisions
+		}
+	}
+	return out
+}
+
+func (r *quotaRuntime) capacitySnapshot() map[string]map[string]observability.QuotaOperationCapacity {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make(map[string]map[string]observability.QuotaOperationCapacity)
+	for name, policy := range r.policies {
+		if !policy.active {
+			continue
+		}
+		operations := policy.enforce.OperationCapacities()
+		if len(operations) == 0 {
+			continue
+		}
+		out[name] = make(map[string]observability.QuotaOperationCapacity, len(operations))
+		for operation, usage := range operations {
+			out[name][operation] = observability.QuotaOperationCapacity{
+				Active: usage.Active, Limit: usage.Limit, PerCallerLimit: usage.PerCallerLimit,
+			}
 		}
 	}
 	return out

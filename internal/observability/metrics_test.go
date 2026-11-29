@@ -213,6 +213,7 @@ func TestObserveQuotaDecisionBoundsLabels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	for _, family := range families {
 		if family.GetName() != "jul_quota_decisions_total" {
 			continue
@@ -237,6 +238,34 @@ func TestObserveQuotaDecisionBoundsLabels(t *testing.T) {
 		return
 	}
 	t.Fatal("quota decision metric was not registered")
+}
+
+func TestObserveAdmissionDecisionBoundsLabels(t *testing.T) {
+	m := NewMetrics()
+	m.ObserveAdmissionDecision("admitted")
+	m.ObserveAdmissionDecision("attempt_limited")
+	m.ObserveAdmissionDecision("caller-controlled")
+	families, err := m.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, family := range families {
+		if family.GetName() != "jul_early_admission_decisions_total" {
+			continue
+		}
+		if got := len(family.GetMetric()); got != 3 {
+			t.Fatalf("admission metric series = %d, want 3", got)
+		}
+		for _, metric := range family.GetMetric() {
+			for _, label := range metric.GetLabel() {
+				if label.GetValue() == "caller-controlled" {
+					t.Fatalf("unbounded admission label emitted: %s=%q", label.GetName(), label.GetValue())
+				}
+			}
+		}
+		return
+	}
+	t.Fatal("early admission metric family was not emitted")
 }
 
 func TestObserveAuthDecision(t *testing.T) {

@@ -638,6 +638,18 @@ and an HTTP location referencing that upstream as a supported #407 scenario.
 Direct NGINX Unix `proxy_pass` remains a blocking/manual mapping because Jul's
 public contract intentionally requires the socket to live in a named upstream.
 
+## Traffic-protection candidate disposition (#746)
+
+The importer does not synthesize Jul's verified-ingress admission policies or
+post-auth operation ceilings from NGINX configuration. The existing
+`auth_request`, `limit_req` and `limit_conn` directives remain blocking/manual
+findings in the [assessment registry](../internal/migrate/nginx/assessment_registry.go):
+they do not establish Jul's trusted ingress identity, route/class ownership or
+application-side work lifetime. A migration must preserve those findings and
+require an operator to design and validate the Jul policy against the actual
+authentication and workload boundaries. This candidate adds no NGINX parity or
+automatic translation claim.
+
 ## Common idioms and configurable MIME evidence (#523)
 
 `idioms-runtime` adds exact assessment/candidate goldens for signed expiration,
