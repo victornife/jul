@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"strings"
 	"time"
 
@@ -70,41 +71,21 @@ func dispatchSubcommand(args []string) (handled bool, code int) {
 	}
 }
 
-// usage prints help for the top-level command, including the additive
-// subcommands, then the legacy flags.
-func usage() {
-	fmt.Fprint(stderr, `jul - an NGINX-inspired HTTP edge server
+type lintFlags struct {
+	configPath string
+	strict     bool
+	jsonOut    bool
+	quiet      bool
+}
 
-Usage:
-  jul version-key init [--file PATH]   provision the required private version key
-  jul [flags]                          run the server (default)
-  jul serve [-config f]                run the server (explicit form)
-  jul check [-config f] [-json] [-quiet] [-skip-static-roots]
-                                       structural and stateless runtime preflight
-  jul healthcheck [-config f] [-addr host:port | -url u] [-ready] [-timeout d]
-                  [-ca-file f] [-client-cert f -client-key f]
-                                       probe the admin health endpoint (exit 0 healthy, 1 unhealthy)
-  jul lint [-config f] [-strict] [-json] [-quiet]
-                                       validate and report best-practice warnings
-  jul fmt  [-config f] [-w] [-diff]    rewrite the config in canonical TOML
-  jul run  --serve <dir> | --proxy <target> [--listen addr]
-                                       run a zero-config server (no file needed)
-  jul import nginx [-o out.toml] [-strict] <nginx.conf>
-                                       translate an NGINX config (needs -tags importer)
-  jul version [-json]                  print version and build metadata
-  jul capabilities [-json]             report compiled features and exit-code contract
-  jul completion <bash|zsh|fish|powershell>
-                                       print a shell completion script
-
-Exit codes:
-  0  success / clean shutdown / healthy probe
-  1  error / validation failed / unhealthy probe / fmt would change the file
-  2  usage or config error (bad flags, missing required argument), or lint -strict warnings
-
-Flags:
-`)
-	flag.CommandLine.SetOutput(stderr)
-	flag.PrintDefaults()
+func newLintFlagSet() (*flag.FlagSet, *lintFlags) {
+	fs := flag.NewFlagSet("lint", flag.ContinueOnError)
+	opts := &lintFlags{}
+	fs.StringVar(&opts.configPath, "config", "server.toml", "path to the TOML configuration file")
+	fs.BoolVar(&opts.strict, "strict", false, "exit non-zero when warnings are present")
+	fs.BoolVar(&opts.jsonOut, "json", false, "emit findings as JSON")
+	fs.BoolVar(&opts.quiet, "quiet", false, "suppress warnings (errors still reported)")
+	return fs, opts
 }
 
 // lintOutput is the shape written by cmdLint when -json is used.
@@ -118,15 +99,19 @@ type lintOutput struct {
 // surfacing every error and warning in a single pass. Exit codes: 0 = clean (no
 // errors), 1 = validation error(s), 2 = warnings present under -strict.
 func cmdLint(args []string) int {
-	fs := flag.NewFlagSet("lint", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	configPath := fs.String("config", "server.toml", "path to the TOML configuration file")
-	strict := fs.Bool("strict", false, "exit non-zero when warnings are present")
-	jsonOut := fs.Bool("json", false, "emit findings as JSON")
-	quiet := fs.Bool("quiet", false, "suppress warnings (errors still reported)")
-	if err := fs.Parse(args); err != nil {
+	fs, opts := newLintFlagSet()
+	if code, ok := parseCommandFlags(fs, "lint", args); !ok {
+		return code
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprintln(stderr, "error: unexpected positional arguments")
+		fmt.Fprintln(stderr, "Run 'jul help lint' for usage.")
 		return 2
 	}
+	configPath := &opts.configPath
+	strict := &opts.strict
+	jsonOut := &opts.jsonOut
+	quiet := &opts.quiet
 
 	src := config.NewTOMLSource(*configPath)
 	cfg, err := src.Load()
@@ -218,19 +203,38 @@ func cmdLint(args []string) int {
 	}
 }
 
+type fmtFlags struct {
+	configPath string
+	write      bool
+	diff       bool
+}
+
+func newFmtFlagSet() (*flag.FlagSet, *fmtFlags) {
+	fs := flag.NewFlagSet("fmt", flag.ContinueOnError)
+	opts := &fmtFlags{}
+	fs.StringVar(&opts.configPath, "config", "server.toml", "path to the TOML configuration file")
+	fs.BoolVar(&opts.write, "w", false, "write the result back to the file instead of stdout")
+	fs.BoolVar(&opts.diff, "diff", false, "show a diff of the changes without writing; exits 1 when changes would be made")
+	return fs, opts
+}
+
 // cmdFmt rewrites a config into canonical TOML. By default it prints to stdout;
 // with -w it writes back to the file in place. Comments and original formatting
 // are not preserved (see config.Marshal). Exit codes: 0 = ok, 1 = read/parse
 // or semantic-validation error.
 func cmdFmt(args []string) int {
-	fs := flag.NewFlagSet("fmt", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	configPath := fs.String("config", "server.toml", "path to the TOML configuration file")
-	write := fs.Bool("w", false, "write the result back to the file instead of stdout")
-	diff := fs.Bool("diff", false, "show a diff of the changes without writing; exits 1 when changes would be made")
-	if err := fs.Parse(args); err != nil {
+	fs, opts := newFmtFlagSet()
+	if code, ok := parseCommandFlags(fs, "fmt", args); !ok {
+		return code
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprintln(stderr, "error: unexpected positional arguments")
+		fmt.Fprintln(stderr, "Run 'jul help fmt' for usage.")
 		return 2
 	}
+	configPath := &opts.configPath
+	write := &opts.write
+	diff := &opts.diff
 
 	orig, err := os.ReadFile(*configPath)
 	if err != nil {
@@ -333,19 +337,40 @@ func writeUnifiedDiff(w io.Writer, a, b []string) {
 	}
 }
 
+type runFlags struct {
+	versionKeyPath string
+	serveDir       string
+	proxyTarget    string
+	listen         string
+}
+
+func newRunFlagSet() (*flag.FlagSet, *runFlags) {
+	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	opts := &runFlags{}
+	fs.StringVar(&opts.versionKeyPath, "effective-version-key-file", "", "startup protected effective-version key file")
+	fs.StringVar(&opts.serveDir, "serve", "", "serve this directory of static files")
+	fs.StringVar(&opts.proxyTarget, "proxy", "", "reverse-proxy all requests to this target (URL, host:port, or :port)")
+	fs.StringVar(&opts.listen, "listen", config.DefaultZeroConfigListen, "address to listen on")
+	return fs, opts
+}
+
 // cmdRun starts the server from a synthesized zero-config profile: --serve runs
 // a static file server for a directory, --proxy reverse-proxies to a target. No
 // config file is involved. Exactly one of --serve/--proxy is required.
 func cmdRun(args []string) int {
-	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	versionKeyPath := fs.String("effective-version-key-file", "", "startup protected effective-version key file")
-	serveDir := fs.String("serve", "", "serve this directory of static files")
-	proxyTarget := fs.String("proxy", "", "reverse-proxy all requests to this target (URL, host:port, or :port)")
-	listen := fs.String("listen", config.DefaultZeroConfigListen, "address to listen on")
-	if err := fs.Parse(args); err != nil {
+	fs, opts := newRunFlagSet()
+	if code, ok := parseCommandFlags(fs, "run", args); !ok {
+		return code
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprintln(stderr, "error: unexpected positional arguments")
+		fmt.Fprintln(stderr, "Run 'jul help run' for usage.")
 		return 2
 	}
+	versionKeyPath := &opts.versionKeyPath
+	serveDir := &opts.serveDir
+	proxyTarget := &opts.proxyTarget
+	listen := &opts.listen
 
 	var (
 		cfg  *config.Config
@@ -363,7 +388,7 @@ func cmdRun(args []string) int {
 		name = fmt.Sprintf("<zero-config: proxy %s>", *proxyTarget)
 	default:
 		fmt.Fprintln(stderr, "error: provide --serve <dir> or --proxy <target>")
-		fs.Usage()
+		fmt.Fprintln(stderr, "Run 'jul help run' for usage.")
 		return 2
 	}
 
@@ -472,18 +497,35 @@ func isTTY(w io.Writer) bool {
 	return info.Mode()&os.ModeCharDevice != 0
 }
 
+type serveFlags struct {
+	versionKeyPath string
+	configPath     string
+}
+
+func newServeFlagSet() (*flag.FlagSet, *serveFlags) {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	opts := &serveFlags{}
+	fs.StringVar(&opts.versionKeyPath, "effective-version-key-file", "", "startup protected effective-version key file")
+	fs.StringVar(&opts.configPath, "config", "server.toml", "path to the TOML configuration file")
+	return fs, opts
+}
+
 // cmdServe starts the server from a configuration file. It is the explicit,
 // discoverable form of the default bare `jul` invocation — `jul serve` and
 // `jul` are equivalent — provided so tab-completion and help text surface the
 // command grammar naturally. Exit codes: 0 clean shutdown, 1 error.
 func cmdServe(args []string) int {
-	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	versionKeyPath := fs.String("effective-version-key-file", "", "startup protected effective-version key file")
-	configPath := fs.String("config", "server.toml", "path to the TOML configuration file")
-	if err := fs.Parse(args); err != nil {
+	fs, opts := newServeFlagSet()
+	if code, ok := parseCommandFlags(fs, "serve", args); !ok {
+		return code
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprintln(stderr, "error: unexpected positional arguments")
+		fmt.Fprintln(stderr, "Run 'jul help serve' for usage.")
 		return 2
 	}
+	versionKeyPath := &opts.versionKeyPath
+	configPath := &opts.configPath
 	src := config.NewTOMLSource(*configPath)
 	cfg, err := src.Load()
 	if err != nil {
@@ -498,7 +540,10 @@ func cmdServe(args []string) int {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
-	if err := app.ValidateRuntimeConfig(context.Background(), cfg); err != nil {
+	preflightCtx, stopPreflight := preflightContext()
+	err = app.ValidateRuntimeConfig(preflightCtx, cfg)
+	stopPreflight()
+	if err != nil {
 		fmt.Fprintf(stderr, "invalid configuration in %s:\n%v\n", src.Name(), err)
 		return 1
 	}
@@ -507,20 +552,45 @@ func cmdServe(args []string) int {
 	return app.Serve(ctx, reloadSig, src, cfg, productName, version, app.WithEffectiveVersionKeyFile(*versionKeyPath))
 }
 
+type checkFlags struct {
+	configPath      string
+	jsonOut         bool
+	quiet           bool
+	skipStaticRoots bool
+}
+
+func newCheckFlagSet() (*flag.FlagSet, *checkFlags) {
+	fs := flag.NewFlagSet("check", flag.ContinueOnError)
+	opts := &checkFlags{}
+	fs.StringVar(&opts.configPath, "config", "server.toml", "path to the TOML configuration file")
+	fs.BoolVar(&opts.jsonOut, "json", false, "emit result as JSON")
+	fs.BoolVar(&opts.quiet, "quiet", false, "suppress non-error output")
+	fs.BoolVar(&opts.skipStaticRoots, "skip-static-roots", false, "validate template configuration without opening static content directories")
+	return fs, opts
+}
+
 // cmdCheck validates structure, stateless runtime prerequisites, and the
 // configured static roots with immediate-close directory handles. It does not
 // prepare handlers, probe listeners or check live backends; startup can still
 // fail after a successful check. Exit codes: 0 = ok, 1 = validation error.
+func preflightContext() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt)
+}
+
 func cmdCheck(args []string) int {
-	fs := flag.NewFlagSet("check", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	configPath := fs.String("config", "server.toml", "path to the TOML configuration file")
-	jsonOut := fs.Bool("json", false, "emit result as JSON")
-	quiet := fs.Bool("quiet", false, "suppress non-error output")
-	skipStaticRoots := fs.Bool("skip-static-roots", false, "validate template configuration without opening static content directories")
-	if err := fs.Parse(args); err != nil {
+	fs, opts := newCheckFlagSet()
+	if code, ok := parseCommandFlags(fs, "check", args); !ok {
+		return code
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprintln(stderr, "error: unexpected positional arguments")
+		fmt.Fprintln(stderr, "Run 'jul help check' for usage.")
 		return 2
 	}
+	configPath := &opts.configPath
+	jsonOut := &opts.jsonOut
+	quiet := &opts.quiet
+	skipStaticRoots := &opts.skipStaticRoots
 
 	src := config.NewTOMLSource(*configPath)
 	cfg, err := src.Load()
@@ -533,7 +603,25 @@ func cmdCheck(args []string) int {
 		return 1
 	}
 
-	if errs := flattenErrors(config.Validate(cfg)); len(errs) > 0 {
+	ctx, stop := preflightContext()
+	defer stop()
+
+	targetCfg := cfg
+	var redaction config.StateAlias
+	if !config.IsResolved(cfg) {
+		var resolveErr error
+		targetCfg, redaction, _, resolveErr = config.ResolveContext(ctx, cfg)
+		if resolveErr != nil {
+			if *jsonOut {
+				_ = json.NewEncoder(stdout).Encode(map[string]any{"source": src.Name(), "ok": false, "error": resolveErr.Error()})
+			} else {
+				fmt.Fprintf(stderr, "runtime check: %v\n", resolveErr)
+			}
+			return 1
+		}
+	}
+
+	if errs := flattenErrors(config.RedactError(redaction, config.Validate(targetCfg))); len(errs) > 0 {
 		errStrs := make([]string, len(errs))
 		for i, e := range errs {
 			errStrs[i] = e.Error()
@@ -547,47 +635,47 @@ func cmdCheck(args []string) int {
 			fmt.Fprintf(stderr, "%s: %d error(s)\n", src.Name(), len(errStrs))
 		}
 		return 1
-	} else {
-		if err := app.ValidateRuntimeConfig(context.Background(), cfg); err != nil {
-			if *jsonOut {
-				_ = json.NewEncoder(stdout).Encode(map[string]any{"source": src.Name(), "ok": false, "error": err.Error()})
-			} else {
-				fmt.Fprintf(stderr, "runtime check: %v\n", err)
-			}
-			return 1
-		}
-		budgetWarning, err := app.CheckInspectionBudget(context.Background(), cfg)
-		if err != nil {
-			if *jsonOut {
-				_ = json.NewEncoder(stdout).Encode(map[string]any{"source": src.Name(), "ok": false, "error": err.Error()})
-			} else {
-				fmt.Fprintf(stderr, "runtime check: %v\n", err)
-			}
-			return 1
-		}
-		if err := checkStaticRoots(cfg, *skipStaticRoots); err != nil {
-			if *jsonOut {
-				_ = json.NewEncoder(stdout).Encode(map[string]any{"source": src.Name(), "ok": false, "error": err.Error()})
-			} else {
-				fmt.Fprintf(stderr, "resource check: %v\n", err)
-			}
-			return 1
-		}
+	}
+	if err := config.RedactError(redaction, app.ValidateRuntimeConfig(ctx, targetCfg)); err != nil {
 		if *jsonOut {
-			result := map[string]any{"source": src.Name(), "ok": true}
-			if budgetWarning != nil {
-				result["warnings"] = []string{budgetWarning.Error()}
-			}
-			_ = json.NewEncoder(stdout).Encode(result)
+			_ = json.NewEncoder(stdout).Encode(map[string]any{"source": src.Name(), "ok": false, "error": err.Error()})
 		} else {
-			if budgetWarning != nil {
-				fmt.Fprintf(stderr, "warning: %v\n", budgetWarning)
-			}
-			if *quiet {
-				return 0
-			}
-			fmt.Fprintf(stdout, "%s is valid (structural + runtime)\n", src.Name())
+			fmt.Fprintf(stderr, "runtime check: %v\n", err)
 		}
+		return 1
+	}
+	budgetWarning, err := app.CheckInspectionBudget(ctx, targetCfg)
+	budgetWarning = config.RedactError(redaction, budgetWarning)
+	if err = config.RedactError(redaction, err); err != nil {
+		if *jsonOut {
+			_ = json.NewEncoder(stdout).Encode(map[string]any{"source": src.Name(), "ok": false, "error": err.Error()})
+		} else {
+			fmt.Fprintf(stderr, "runtime check: %v\n", err)
+		}
+		return 1
+	}
+	if err := config.RedactError(redaction, checkStaticRoots(targetCfg, *skipStaticRoots)); err != nil {
+		if *jsonOut {
+			_ = json.NewEncoder(stdout).Encode(map[string]any{"source": src.Name(), "ok": false, "error": err.Error()})
+		} else {
+			fmt.Fprintf(stderr, "resource check: %v\n", err)
+		}
+		return 1
+	}
+	if *jsonOut {
+		result := map[string]any{"source": src.Name(), "ok": true}
+		if budgetWarning != nil {
+			result["warnings"] = []string{budgetWarning.Error()}
+		}
+		_ = json.NewEncoder(stdout).Encode(result)
+	} else {
+		if budgetWarning != nil {
+			fmt.Fprintf(stderr, "warning: %v\n", budgetWarning)
+		}
+		if *quiet {
+			return 0
+		}
+		fmt.Fprintf(stdout, "%s is valid (structural + runtime)\n", src.Name())
 	}
 	return 0
 }
@@ -624,6 +712,35 @@ type healthcheckOutput struct {
 	Error  string `json:"error,omitempty"`
 }
 
+type healthcheckFlags struct {
+	configPath string
+	urlFlag    string
+	addr       string
+	caFile     string
+	clientCert string
+	clientKey  string
+	ready      bool
+	timeout    time.Duration
+	jsonOut    bool
+	quiet      bool
+}
+
+func newHealthcheckFlagSet() (*flag.FlagSet, *healthcheckFlags) {
+	fs := flag.NewFlagSet("healthcheck", flag.ContinueOnError)
+	opts := &healthcheckFlags{}
+	fs.StringVar(&opts.configPath, "config", "server.toml", "config file used to discover the admin listen address")
+	fs.StringVar(&opts.urlFlag, "url", "", "probe this full URL instead of discovering it from the config")
+	fs.StringVar(&opts.addr, "addr", "", "override the admin host:port to probe (keeps the endpoint path)")
+	fs.StringVar(&opts.caFile, "ca-file", "", "additional PEM CA bundle for an HTTPS probe")
+	fs.StringVar(&opts.clientCert, "client-cert", "", "mTLS client certificate for an HTTPS probe")
+	fs.StringVar(&opts.clientKey, "client-key", "", "mTLS client private key for an HTTPS probe")
+	fs.BoolVar(&opts.ready, "ready", false, "probe readiness (/readyz) instead of liveness (/healthz)")
+	fs.DurationVar(&opts.timeout, "timeout", 3*time.Second, "overall request timeout")
+	fs.BoolVar(&opts.jsonOut, "json", false, "emit the result as JSON")
+	fs.BoolVar(&opts.quiet, "quiet", false, "suppress output; report only via the exit code")
+	return fs, opts
+}
+
 // cmdHealthcheck probes a running server's admin health endpoint and reports a
 // deterministic exit status suited to container, systemd, and Kubernetes
 // liveness/readiness checks. The admin listener serves the unauthenticated
@@ -643,20 +760,22 @@ type healthcheckOutput struct {
 // here on a misconfigured invocation, which surfaces at deploy time rather than
 // as a steady-state health result.
 func cmdHealthcheck(args []string) int {
-	fs := flag.NewFlagSet("healthcheck", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	configPath := fs.String("config", "server.toml", "config file used to discover the admin listen address")
-	urlFlag := fs.String("url", "", "probe this full URL instead of discovering it from the config")
-	addr := fs.String("addr", "", "override the admin host:port to probe (keeps the endpoint path)")
-	caFile := fs.String("ca-file", "", "additional PEM CA bundle for an HTTPS probe")
-	clientCert := fs.String("client-cert", "", "mTLS client certificate for an HTTPS probe")
-	clientKey := fs.String("client-key", "", "mTLS client private key for an HTTPS probe")
-	ready := fs.Bool("ready", false, "probe readiness (/readyz) instead of liveness (/healthz)")
-	timeout := fs.Duration("timeout", 3*time.Second, "overall request timeout")
-	jsonOut := fs.Bool("json", false, "emit the result as JSON")
-	quiet := fs.Bool("quiet", false, "suppress output; report only via the exit code")
-	if err := fs.Parse(args); err != nil {
-		return 2
+	fs, opts := newHealthcheckFlagSet()
+	if code, ok := parseCommandFlags(fs, "healthcheck", args); !ok {
+		return code
+	}
+	configPath := &opts.configPath
+	urlFlag := &opts.urlFlag
+	addr := &opts.addr
+	caFile := &opts.caFile
+	clientCert := &opts.clientCert
+	clientKey := &opts.clientKey
+	ready := &opts.ready
+	timeout := &opts.timeout
+	jsonOut := &opts.jsonOut
+	quiet := &opts.quiet
+	if fs.NArg() != 0 {
+		return healthcheckFail(2, *jsonOut, *quiet, "", 0, fmt.Errorf("unexpected positional arguments"))
 	}
 	if *timeout <= 0 {
 		return healthcheckFail(2, *jsonOut, *quiet, "", 0, fmt.Errorf("timeout must be positive"))

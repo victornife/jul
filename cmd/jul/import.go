@@ -7,7 +7,6 @@ package main
 
 import (
 	"errors"
-	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -46,34 +45,38 @@ func cmdImport(args []string) int {
 	}
 	source := args[0]
 	if source != "nginx" {
+		if helpReq, helpErr := scanArgsForHelp(nil, args); helpErr != nil {
+			fmt.Fprintln(stderr, helpErr)
+			fmt.Fprintln(stderr, "Run 'jul help import' for usage.")
+			return importExitUsage
+		} else if helpReq {
+			renderHelpTopic(stdout, "import")
+			return 0
+		}
 		fmt.Fprintf(stderr, "error: unknown import source %q; supported sources: nginx\n", source)
 		return importExitUsage
 	}
 
-	fs := flag.NewFlagSet("import nginx", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	var outPath string
-	fs.StringVar(&outPath, "o", "", "write the generated config to this file (default: stdout)")
-	fs.StringVar(&outPath, "output", "", "write the generated config to this file (alias of -o)")
-	inputPath := fs.String("input", "", "path to the NGINX configuration file (alternative to the positional argument)")
-	strict := fs.Bool("strict", false, "exit 3 when approximated, ignored, blocking, or Jul lint findings exist")
-	assess := fs.Bool("assess", false, "emit a human migration assessment without writing generated config")
-	reportPath := fs.String("report", "", "write the versioned JSON assessment to this file")
-	jsonOut := fs.Bool("json", false, "emit only the versioned JSON assessment to stdout")
-	pathStyleRaw := fs.String("path-style", "relative", "render assessment source paths as relative or absolute")
-	sourceOrder := fs.Bool("source-order", false, "render the human assessment in source order (requires --assess)")
-	followIncludes := fs.Bool("follow-includes", false, "resolve includes under a bounded assessment root")
-	rootPath := fs.String("root", "", "confine include traversal to this directory (default: input file directory)")
-	includeRootPath := fs.String("include-root", "", "alias of --root")
-	defaults := nginx.DefaultIncludeLimits()
-	maxIncludeDepth := fs.Int("max-include-depth", defaults.MaxDepth, "maximum nested include depth")
-	maxIncludeFiles := fs.Int("max-include-files", defaults.MaxFiles, "maximum source files, including the root file")
-	maxIncludeFileBytes := fs.Int64("max-include-file-bytes", defaults.MaxFileBytes, "maximum bytes read from one source file")
-	maxIncludeTotalBytes := fs.Int64("max-include-total-bytes", defaults.MaxTotalBytes, "maximum bytes read across the source tree")
-	maxIncludeGlobMatches := fs.Int("max-include-glob-matches", defaults.MaxGlobMatches, "maximum files matched by one include glob")
-	if err := fs.Parse(args[1:]); err != nil {
-		return importExitUsage
+	fs, opts := newImportNginxFlagSet()
+	if code, ok := parseCommandFlags(fs, "import nginx", args[1:]); !ok {
+		return code
 	}
+	outPath := opts.outPath
+	inputPath := &opts.inputPath
+	strict := &opts.strict
+	assess := &opts.assess
+	reportPath := &opts.reportPath
+	jsonOut := &opts.jsonOut
+	pathStyleRaw := &opts.pathStyleRaw
+	sourceOrder := &opts.sourceOrder
+	followIncludes := &opts.followIncludes
+	rootPath := &opts.rootPath
+	includeRootPath := &opts.includeRootPath
+	maxIncludeDepth := &opts.maxIncludeDepth
+	maxIncludeFiles := &opts.maxIncludeFiles
+	maxIncludeFileBytes := &opts.maxIncludeFileBytes
+	maxIncludeTotalBytes := &opts.maxIncludeTotalBytes
+	maxIncludeGlobMatches := &opts.maxIncludeGlobMatches
 
 	pathStyle, err := nginx.ParseAssessmentPathStyle(*pathStyleRaw)
 	if err != nil {

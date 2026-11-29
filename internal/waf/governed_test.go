@@ -1124,3 +1124,222 @@ func TestWAFEngineOffForwardsWholeBody(t *testing.T) {
 		}
 	}
 }
+
+func TestMetadataOnlyWAFIsReadOnlyAndEnforcesGovernedAuditContract(t *testing.T) {
+	dir := t.TempDir()
+	rulesDir := filepath.Join(dir, "rules")
+	if err := os.MkdirAll(filepath.Join(rulesDir, "nested"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	uploadDir := filepath.Join(dir, "uploads")
+	if err := os.MkdirAll(uploadDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	auditInline := filepath.Join(dir, "inline-audit.log")
+	debugInline := filepath.Join(dir, "inline-debug.log")
+	auditExternal := filepath.Join(dir, "external-audit.log")
+	debugExternal := filepath.Join(dir, "external-debug.log")
+	auditGlob := filepath.Join(dir, "glob-audit.log")
+
+	pmFile := filepath.Join(rulesDir, "nested", "words.data")
+	if err := os.WriteFile(pmFile, []byte("SecAuditLog\nSecDebugLog\ncanaryword\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nestedRule := filepath.Join(rulesDir, "nested", "child.conf")
+	if err := os.WriteFile(nestedRule, []byte(
+		"# comment before continuation\n"+
+			"SecAuditLog \\\n# comment inside continuation\n\""+filepath.ToSlash(auditExternal)+"\"\n"+
+			"SecDebugLog \""+filepath.ToSlash(debugExternal)+"\"\n"+
+			"SecDataset \\\nds_sample `\nSecAuditLog /should/remain/dataset/entry\n`\n"+
+			`SecRule ARGS:word "@pmFromFile words.data" "id:47581,phase:2,deny,status:403"`+"\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	globRule := filepath.Join(rulesDir, "extra-1.conf")
+	if err := os.WriteFile(globRule, []byte(
+		"SecAuditLog "+filepath.ToSlash(auditGlob)+"\n"+
+			`SecRule ARGS:glob "@streq hit" "id:47582,phase:2,deny,status:403"`+"\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	entryRule := filepath.Join(rulesDir, "entry.conf")
+	if err := os.WriteFile(entryRule, []byte(
+		"Include \"./nested/../nested/child.conf\"\n"+
+			"SecRuleRemoveById 911000-911999\n"+
+			"Include @owasp_crs/REQUEST-911-METHOD-ENFORCEMENT.conf\n"+
+			"SecUploadKeepFiles On\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify uncleaned "/"-prefixed paths ("/../", "/./"), "./"-prefixed and quoted directives_files entries,
+	// and @owasp_crs includes from external files.
+	uncleanAbs := filepath.ToSlash(filepath.Dir(rulesDir)) + "/rules/./nested/../entry.conf"
+	relEntry, err := filepath.Rel(".", entryRule)
+	if err != nil {
+		relEntry = entryRule
+	}
+	dotRelEntry := "./" + filepath.ToSlash(relEntry)
+	if filepath.IsAbs(relEntry) {
+		dotRelEntry = `"` + filepath.ToSlash(entryRule) + `"`
+	}
+
+	uncleanChild := filepath.Join(rulesDir, "unclean-abs.conf")
+	auditUnclean := filepath.Join(dir, "unclean-abs-audit.log")
+	if err := os.WriteFile(uncleanChild, []byte("SecAuditLog "+filepath.ToSlash(auditUnclean)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	uncleanAbsChild := filepath.ToSlash(rulesDir) + "/nested/../unclean-abs.conf"
+
+	// Regression (Pass 3 #3 & Pass 4 #1): "@"-prefixed and "@owasp_crs/..." on-disk rule files outside embedded CRS must still be sanitized,
+	// and Include @coraza.conf-recommended resets SecAuditLogType back to Serial just like Coraza v3.8.1.
+	atRule := filepath.Join(rulesDir, "@local-custom.conf")
+	auditAt := filepath.Join(dir, "at-prefixed-audit.log")
+	if err := os.WriteFile(atRule, []byte("SecAuditLog "+filepath.ToSlash(auditAt)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(rulesDir, "@owasp_crs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	osCRSRule := filepath.Join(rulesDir, "@owasp_crs", "LOCAL-999.conf")
+	auditOSCRS := filepath.Join(dir, "oscrs-audit.log")
+	if err := os.WriteFile(osCRSRule, []byte("SecAuditLog "+filepath.ToSlash(auditOSCRS)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(entryRule, []byte(
+		"Include \"./nested/../nested/child.conf\"\n"+
+			"Include @local-custom.conf\n"+
+			"Include @owasp_crs/LOCAL-999.conf\n"+
+			"SecAuditLogType Concurrent\n"+
+			"SecRuleRemoveById 200000-200010\n"+
+			"Include @coraza.conf-recommended\n"+
+			"SecRuleRemoveById 911000-911999\n"+
+			"Include @owasp_crs/REQUEST-911-METHOD-ENFORCEMENT.conf\n"+
+			"SecUploadKeepFiles On\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.WAFConfig{
+		Enabled:         true,
+		CRSEnabled:      true,
+		Mode:            "block",
+		DirectivesFiles: []string{dotRelEntry, uncleanAbsChild},
+		InlineRules: strings.Join([]string{
+			"Include " + filepath.ToSlash(filepath.Join(rulesDir, "extra-*.conf")),
+			"SecAuditEngine On",
+			"SecAuditLogFormat JSON",
+			"SecAuditLog " + filepath.ToSlash(auditInline),
+			"SecDebugLog " + filepath.ToSlash(debugInline),
+			"SecUploadDir " + filepath.ToSlash(uploadDir),
+			"SecUploadKeepFiles RelevantOnly",
+		}, "\n"),
+	}
+	_ = uncleanAbs
+	applyTestDefaults(&cfg)
+
+	fwMeta, err := New(context.Background(), cfg, Options{MetadataOnly: true})
+	if err != nil {
+		t.Fatalf("MetadataOnly New: %v", err)
+	}
+	defer func() { _ = fwMeta.Close() }()
+
+	for _, forbidden := range []string{auditInline, debugInline, auditExternal, debugExternal, auditGlob, auditUnclean, auditAt, auditOSCRS} {
+		if _, err := os.Stat(forbidden); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("MetadataOnly created %s: stat err=%v", forbidden, err)
+		}
+	}
+	entries, err := os.ReadDir(uploadDir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("uploadDir mutated: entries=%v err=%v", entries, err)
+	}
+
+	// Verify @pmFromFile dataset lines ("SecAuditLog", "canaryword") remained untouched.
+	for _, word := range []string{"SecAuditLog", "canaryword"} {
+		rr := httptest.NewRecorder()
+		fwMeta.Middleware()(newOKHandler()).ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/?word="+word, nil))
+		if rr.Code != http.StatusForbidden {
+			t.Fatalf("@pmFromFile word %q status = %d, want 403", word, rr.Code)
+		}
+	}
+
+	// Manifest digests and external asset inventory match non-MetadataOnly compilation.
+	liveDir := t.TempDir()
+	liveCfg := cfg
+	liveCfg.InlineRules = strings.ReplaceAll(liveCfg.InlineRules, filepath.ToSlash(auditInline), filepath.ToSlash(filepath.Join(liveDir, "a.log")))
+	liveCfg.InlineRules = strings.ReplaceAll(liveCfg.InlineRules, filepath.ToSlash(debugInline), filepath.ToSlash(filepath.Join(liveDir, "d.log")))
+	m1, fw1, err := BuildPolicyManifest(context.Background(), "global", liveCfg, nil)
+	if err != nil {
+		t.Fatalf("BuildPolicyManifest: %v", err)
+	}
+	_ = fw1.Close()
+	if _, err := os.Stat(filepath.Join(liveDir, "a.log")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("BuildPolicyManifest created audit log file on disk")
+	}
+	if m1.RawExternalSHA256 == "" || len(m1.ExternalAssets) < 3 {
+		t.Fatalf("unexpected manifest external assets: %+v", m1)
+	}
+
+	// Unsupported audit writer/formatter, invalid SecUploadDir, and empty directives still fail closed without creating files.
+	nonExistAudit := filepath.Join(dir, "never-created.log")
+	notADir := pmFile
+	for name, rules := range map[string]string{
+		"concurrent_writer": "SecAuditLogType Concurrent\nSecAuditLogStorageDir " + filepath.ToSlash(dir) + "\nSecAuditLog " + filepath.ToSlash(nonExistAudit),
+		"https_writer":      "SecAuditLogType HTTPS\nSecAuditLog https://audit.example.test/collect",
+		"syslog_writer":     "SecAuditLogType Syslog",
+		"ocsf_formatter":    "SecAuditLog " + filepath.ToSlash(nonExistAudit) + "\nSecAuditLogFormat OCSF",
+		"missing_upload":    "SecUploadDir " + filepath.ToSlash(filepath.Join(dir, "missing-upload-dir")),
+		"file_upload":       "SecUploadDir " + filepath.ToSlash(notADir),
+		"empty_audit":       "SecAuditLog",
+		"empty_debug":       "SecDebugLog",
+		"empty_upload":      "SecUploadDir",
+		"keep_without_dir":  "SecUploadKeepFiles On",
+		"bad_keep_value":    "SecUploadKeepFiles InvalidMode",
+		"multispace_keep":   "SecUploadDir " + filepath.ToSlash(uploadDir) + "\nSecUploadKeepFiles  On",
+		"multispace_upload": "SecUploadDir  " + filepath.ToSlash(uploadDir),
+		"multispace_audit":  "SecAuditLog  " + filepath.ToSlash(nonExistAudit),
+		"multispace_debug":  "SecDebugLog  " + filepath.ToSlash(nonExistAudit),
+		"trailing_slash":    "SecAuditLog \\",
+		"backtick_slash":    "SecDataset ds_tail `\nitem\n`\\",
+		"open_backtick":     "SecDataset broken `\nentry",
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad := config.WAFConfig{Enabled: true, InlineRules: rules}
+			applyTestDefaults(&bad)
+			if _, err := New(context.Background(), bad, Options{MetadataOnly: true}); err == nil {
+				t.Fatalf("%s unexpectedly succeeded in MetadataOnly mode", name)
+			}
+			if _, err := os.Stat(nonExistAudit); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("%s created %s", name, nonExistAudit)
+			}
+		})
+	}
+
+	// Regression (Pass 3 #2 & #3): ungoverned HTTPS writer Close does not panic, and newline/trailing-backslash directives_files fail closed.
+	fwHTTPS, err := New(context.Background(), config.WAFConfig{
+		Enabled:     true,
+		InlineRules: "SecAuditLogType HTTPS\nSecAuditLog https://audit.example.test/collect",
+	}, Options{})
+	if err != nil {
+		t.Fatalf("ungoverned HTTPS New: %v", err)
+	}
+	if err := fwHTTPS.Close(); err != nil {
+		t.Fatalf("ungoverned HTTPS Close: %v", err)
+	}
+	for _, badDF := range []string{
+		filepath.ToSlash(entryRule) + "\nSecAuditLog " + filepath.ToSlash(nonExistAudit),
+		filepath.ToSlash(entryRule) + `\`,
+		filepath.ToSlash(entryRule) + "`",
+	} {
+		if _, err := New(context.Background(), config.WAFConfig{
+			Enabled:         true,
+			DirectivesFiles: []string{badDF},
+		}, Options{MetadataOnly: true}); err == nil {
+			t.Fatalf("accepted unsafe directives_files entry %q", badDF)
+		}
+		if _, err := os.Stat(nonExistAudit); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("unsafe directives_files created %s", nonExistAudit)
+		}
+	}
+}

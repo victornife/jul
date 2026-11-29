@@ -442,21 +442,9 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 	// client_max_body_size, cut off) is the client's failure, not the backend's.
 	inbound := upstream.WatchInboundBody(req)
 
-	var resp *http.Response
-	var lastDecision upstream.ApplicationDecision
-	var rewindStopped bool
-	var nextAttemptBody io.ReadCloser
-	defer func() {
-		if nextAttemptBody != nil {
-			_ = nextAttemptBody.Close()
-		}
-	}()
-
 	committed := proxyCommitFrom(req.Context())
 	attempts := 0
 	finishRetryContext := context.CancelFunc(func() {})
-	var lastBackoffMS int64
-	var lastTrigger upstream.RetryTrigger
 	policy := t.pool.Policy()
 	rr := upstream.RetryRequestFromPolicy(policy, t.retryOverride, replayable)
 	if isUpgrade {
@@ -464,7 +452,21 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 		// pre-response HTTP/1.1 transport failover remains governed by replayable.
 		rr.RetryOn = 0
 	}
-	circuitOn := policy.CircuitOn()
+	var resp *http.Response
+	var retainedStopResp **http.Response
+	if !rr.RetryOn.Empty() {
+		retainedStopResp = new(*http.Response)
+	}
+	var rewindStopped bool
+	var nextAttemptBody *io.ReadCloser
+	if !rr.RetryOn.Empty() && req.GetBody != nil {
+		nextAttemptBody = new(io.ReadCloser)
+		defer func() {
+			if *nextAttemptBody != nil {
+				_ = (*nextAttemptBody).Close()
+			}
+		}()
+	}
 	track1xx := replayable && (!rr.RetryOn.Empty() || t.pool.Dynamic() || len(t.pool.BackendsCtx(req.Context())) > 1)
 	if track1xx && committed == nil {
 		committed = &atomic.Bool{}
@@ -472,8 +474,18 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 	// Read from the request as forwarded, so the backend a key selects is the
 	// one that receives that value.
 	rr.Key = t.pool.AffinityKey(req)
-	rr.OnBackoff = func(_ int, d time.Duration) { lastBackoffMS = int64(d / time.Millisecond) }
-	rr.OnRetry = func(_ int, trig upstream.RetryTrigger) { lastTrigger = trig }
+	var traceRetry *struct {
+		backoffMS int64
+		trigger   upstream.RetryTrigger
+	}
+	if tracing.Enabled() {
+		traceRetry = &struct {
+			backoffMS int64
+			trigger   upstream.RetryTrigger
+		}{}
+		rr.OnBackoff = func(_ int, d time.Duration) { traceRetry.backoffMS = int64(d / time.Millisecond) }
+		rr.OnRetry = func(_ int, trig upstream.RetryTrigger) { traceRetry.trigger = trig }
+	}
 	stop, err := t.pool.Do(req.Context(), rr, func(actx context.Context, b upstream.Attempt, n int) upstream.AttemptResult {
 		attempts++
 		attemptCtx := actx
@@ -487,8 +499,11 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 		}
 		out := req
 		if n > 1 && req.GetBody != nil {
-			body := nextAttemptBody
-			nextAttemptBody = nil
+			var body io.ReadCloser
+			if nextAttemptBody != nil {
+				body = *nextAttemptBody
+				*nextAttemptBody = nil
+			}
 			if body == nil {
 				var berr error
 				body, berr = req.GetBody()
@@ -522,10 +537,10 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 		aspan.SetString("upstream.backend", backendLabel)
 		aspan.SetString("upstream.network", b.Network)
 		aspan.SetInt("retry.attempt", int64(n))
-		if n > 1 {
-			aspan.SetInt("retry.backoff_ms", lastBackoffMS)
-			if lastTrigger != "" {
-				aspan.SetString("retry.trigger", string(lastTrigger))
+		if n > 1 && traceRetry != nil {
+			aspan.SetInt("retry.backoff_ms", traceRetry.backoffMS)
+			if traceRetry.trigger != "" {
+				aspan.SetString("retry.trigger", string(traceRetry.trigger))
 			}
 		}
 		tr.Inject(sctx, out.Header)
@@ -534,29 +549,26 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 		if err == nil {
 			aspan.SetStatus(r.StatusCode)
 			aspan.End()
-			span.SetStatus(r.StatusCode)
 			if r.Body == nil {
 				r.Body = http.NoBody
 			}
-			decision := upstream.ClassifyApplicationOutcome(upstream.HTTPOutcomeClass(r.StatusCode), rr.RetryOn, circuitOn)
-			if !decision.Retryable {
-				t.wrapRetainedResponse(req.Context(), actx, b, r, decision, backendLabel, &finishRetryContext)
+			outClass := upstream.HTTPOutcomeClass(r.StatusCode)
+			if outClass == upstream.OutcomeNone || !rr.RetryOn.Contains(outClass) {
+				t.wrapRetainedResponse(req.Context(), actx, b, r, rr.RetryOn, backendLabel, &finishRetryContext)
 				resp = r
-				lastDecision = decision
 				return upstream.AttemptResult{Retain: true, RetainContext: &finishRetryContext}
 			}
 
 			started := committed != nil && committed.Load()
-			if !started && rr.Replayable && req.GetBody != nil {
+			if !started && rr.Replayable && req.GetBody != nil && nextAttemptBody != nil {
 				rewound, berr := req.GetBody()
 				if berr != nil {
-					t.wrapRetainedResponse(req.Context(), actx, b, r, decision, backendLabel, &finishRetryContext)
+					t.wrapRetainedResponse(req.Context(), actx, b, r, rr.RetryOn, backendLabel, &finishRetryContext)
 					resp = r
-					lastDecision = decision
 					rewindStopped = true
 					return upstream.AttemptResult{Retain: true, RetainContext: &finishRetryContext}
 				}
-				nextAttemptBody = rewound
+				*nextAttemptBody = rewound
 			}
 			hint := upstream.ParseRetryAfter(r.Header.Values("Retry-After"), t.nowTime())
 			return upstream.AttemptResult{
@@ -566,17 +578,18 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 				Retain:          true,
 				RetainContext:   &finishRetryContext,
 				RetainOnStop: func() {
-					if nextAttemptBody != nil {
-						_ = nextAttemptBody.Close()
-						nextAttemptBody = nil
+					if nextAttemptBody != nil && *nextAttemptBody != nil {
+						_ = (*nextAttemptBody).Close()
+						*nextAttemptBody = nil
 					}
-					t.wrapRetainedResponse(req.Context(), actx, b, r, decision, backendLabel, &finishRetryContext)
-					resp = r
-					lastDecision = decision
+					t.wrapRetainedResponse(req.Context(), actx, b, r, rr.RetryOn, backendLabel, &finishRetryContext)
+					if retainedStopResp != nil {
+						*retainedStopResp = r
+					}
 				},
 				Abandon: func() {
 					_ = r.Body.Close()
-					t.recordApplicationOutcome(b, r.StatusCode, decision.Classification, backendLabel)
+					t.recordLiveApplicationOutcome(b, r.StatusCode, outClass, upstream.ApplicationNeutral(), backendLabel)
 				},
 			}
 		}
@@ -613,36 +626,60 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 		span.RecordError(err)
 		return nil, err
 	}
+	if resp == nil && retainedStopResp != nil {
+		resp = *retainedStopResp
+	}
+	if resp != nil {
+		span.SetStatus(resp.StatusCode)
+	}
 	if rewindStopped {
 		middleware.SetUpstreamReason(req.Context(), string(upstream.ReasonRequestNotReplayable))
-	} else if reason := upstream.ReasonForApplicationStop(stop, lastDecision, req.Context()); reason != "" {
-		middleware.SetUpstreamReason(req.Context(), string(reason))
+	} else if resp != nil {
+		finalDecision := t.liveApplicationDecision(resp.StatusCode, rr.RetryOn)
+		if reason := upstream.ReasonForApplicationStop(stop, finalDecision, req.Context()); reason != "" {
+			middleware.SetUpstreamReason(req.Context(), string(reason))
+		}
 	}
 	return resp, nil
+}
+
+func (t *balancingTransport) liveApplicationDecision(status int, retryOn upstream.OutcomeMask) upstream.ApplicationDecision {
+	return upstream.ClassifyApplicationOutcome(upstream.HTTPOutcomeClass(status), retryOn, t.pool.Policy().CircuitOn())
 }
 
 func (t *balancingTransport) wrapRetainedResponse(
 	inbound, actx context.Context,
 	b upstream.Attempt,
 	r *http.Response,
-	decision upstream.ApplicationDecision,
+	retryOn upstream.OutcomeMask,
 	backendLabel string,
 	finishRetryContext *context.CancelFunc,
 ) {
-	initialClass := decision.Classification
 	status := r.StatusCode
-	r.Body = upstream.WrapAttemptBodyWithClassification(r.Body, upstream.OwedBodyLength(r), initialClass, inbound, actx,
+	outClass := upstream.HTTPOutcomeClass(status)
+	nonCircuitClass := upstream.BackendApplicationResult()
+	if outClass != upstream.OutcomeNone && retryOn.Contains(outClass) {
+		nonCircuitClass = upstream.ApplicationNeutral()
+	}
+	r.Body = upstream.WrapAttemptBody(r.Body, upstream.OwedBodyLength(r), inbound, actx,
 		func(classification upstream.AttemptClassification, bodyErr error) {
-			switch {
-			case classification.Health() == upstream.HealthFailure && classification.Origin() == upstream.OriginBackendApplication:
-				t.recordApplicationOutcome(b, status, classification, backendLabel)
-			case classification.Health() == upstream.HealthFailure:
-				t.recordFailure(b, bodyErr, classification)
-			case classification.Health() == upstream.HealthSuccess:
-				if t.pool.RecordAttempt(b, classification) && t.log != nil {
-					t.log.Info("proxy backend recovered", "upstream", t.pool.Name(), "backend", backendLabel)
+			fallback := classification
+			if classification.Origin() == upstream.OriginSuccess {
+				fallback = nonCircuitClass
+			}
+			if outClass != upstream.OutcomeNone || classification.Origin() == upstream.OriginSuccess {
+				changed, applied := t.pool.RecordApplicationAttempt(b, outClass, fallback)
+				switch {
+				case applied.Health() == upstream.HealthFailure && applied.Origin() == upstream.OriginBackendApplication:
+					t.logApplicationOutcome(b, status, applied, changed, backendLabel)
+				case applied.Health() == upstream.HealthFailure:
+					t.logAndCountTransportFailure(b, bodyErr, applied, changed)
+				case applied.Health() == upstream.HealthSuccess:
+					t.logApplicationOutcome(b, status, applied, changed, backendLabel)
 				}
-			default:
+			} else if classification.Health() == upstream.HealthFailure {
+				t.recordFailure(b, bodyErr, classification)
+			} else {
 				t.pool.RecordAttempt(b, classification)
 			}
 			t.pool.Release(b.Backend)
@@ -657,8 +694,12 @@ func (t *balancingTransport) wrapRetainedResponse(
 	r.Header.Del("X-Jul-WAF-Event")
 }
 
-func (t *balancingTransport) recordApplicationOutcome(b upstream.Attempt, status int, classification upstream.AttemptClassification, backendLabel string) {
-	changed := t.pool.RecordAttempt(b, classification)
+func (t *balancingTransport) recordLiveApplicationOutcome(b upstream.Attempt, status int, outClass upstream.OutcomeClass, fallback upstream.AttemptClassification, backendLabel string) {
+	changed, applied := t.pool.RecordApplicationAttempt(b, outClass, fallback)
+	t.logApplicationOutcome(b, status, applied, changed, backendLabel)
+}
+
+func (t *balancingTransport) logApplicationOutcome(b upstream.Attempt, status int, classification upstream.AttemptClassification, changed bool, backendLabel string) {
 	if t.log == nil {
 		return
 	}
@@ -684,6 +725,10 @@ func (t *balancingTransport) noteFailure(b upstream.Attempt, err error, inbound,
 
 func (t *balancingTransport) recordFailure(b upstream.Attempt, err error, classification upstream.AttemptClassification) {
 	tripped := t.pool.RecordAttempt(b, classification)
+	t.logAndCountTransportFailure(b, err, classification, tripped)
+}
+
+func (t *balancingTransport) logAndCountTransportFailure(b upstream.Attempt, err error, classification upstream.AttemptClassification, tripped bool) {
 	// Only a backend-attributable transport failure belongs in the backend-dial
 	// metric or passive circuit. Client lifecycle, Jul-owned deadlines and
 	// route-level TLS identity failures retain their own bounded reason without

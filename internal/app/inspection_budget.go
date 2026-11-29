@@ -124,7 +124,14 @@ func (f *HandlerFactory) InspectionRequirement(genID uint64) (minimum uint64, ro
 // (start function or _initialize) runs during an offline check. A shortfall
 // is an error in enforce mode and a returned warning in observe mode.
 func CheckInspectionBudget(ctx context.Context, c *config.Config) (warning error, err error) {
-	err = config.PreflightClone(c, func(clone *config.Config) error {
+	clone, state, _, resolveErr := config.ResolveContext(ctx, c)
+	if resolveErr != nil {
+		return nil, resolveErr
+	}
+	if vErr := config.Validate(clone); vErr != nil {
+		return nil, config.RedactError(state, vErr)
+	}
+	err = func() error {
 		pluginFacts := func(string) (inspection.PluginFacts, bool) { return inspection.PluginFacts{}, false }
 		if len(clone.Plugins) > 0 && plugins.Compiled {
 			mgr, err := plugins.NewManager(plugins.Options{Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), MetadataOnly: true})
@@ -164,7 +171,7 @@ func CheckInspectionBudget(ctx context.Context, c *config.Config) (warning error
 			if facts, ok := firewalls[key]; ok {
 				return facts
 			}
-			fw, err := waf.New(ctx, wcfg, waf.Options{})
+			fw, err := waf.New(ctx, wcfg, waf.Options{MetadataOnly: true})
 			if err != nil {
 				compileErr = fmt.Errorf("waf: %w", err)
 				return nil
@@ -181,9 +188,9 @@ func CheckInspectionBudget(ctx context.Context, c *config.Config) (warning error
 		var reqErr error
 		_, warning, reqErr = inspectionRequirement(clone, routes)
 		return reqErr
-	})
+	}()
 	if err != nil {
-		return nil, err
+		return nil, config.RedactError(state, err)
 	}
-	return warning, nil
+	return config.RedactError(state, warning), nil
 }

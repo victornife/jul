@@ -133,6 +133,9 @@ func Validate(c *Config) error {
 				errs = append(errs, fmt.Errorf("%s.backend_tls: the backend is not reached over TLS; use an https:// proxy_pass, or grpc_transcode.tls = true", locWhere))
 			}
 			errs = append(errs, validateLocationResilience(loc.Resilience, loc.ProxyRetries, locWhere+".resilience")...)
+			if loc.Resilience != nil && loc.Resilience.RetryOn != nil && !LocationUsesHTTPProxy(loc) {
+				errs = append(errs, fmt.Errorf("%s.resilience.retry_on: retry_on applies only to HTTP proxy_pass routes (not static, return, redirect, deny, fastcgi_pass, uwsgi_pass, grpc = true, or grpc_transcode locations)", locWhere))
+			}
 			errs = append(errs, validateResponsePolicy(loc, locWhere)...)
 			errs = append(errs, validateLocation(loc, locWhere, upstreamNames, c.Plugins)...)
 		}
@@ -435,6 +438,12 @@ func validateWAF(c WAFConfig, where string) []error {
 		errs = append(errs, fmt.Errorf("%s detection_paranoia (%d) must be >= blocking_paranoia (%d)", where, c.DetectionParanoia, effBlocking))
 	}
 	errs = append(errs, validateWAFExceptions(c.Exceptions, where+".exceptions")...)
+	for i, df := range c.DirectivesFiles {
+		trimmed := strings.TrimSpace(df)
+		if strings.ContainsAny(df, "\r\n") || strings.HasSuffix(trimmed, "\\") || strings.HasSuffix(trimmed, "`") {
+			errs = append(errs, fmt.Errorf("%s directives_files[%d]: path must not contain newlines or end with a line-continuation backslash or backtick", where, i))
+		}
+	}
 	if !c.CRSEnabled && len(c.DirectivesFiles) == 0 && strings.TrimSpace(c.InlineRules) == "" {
 		errs = append(errs, fmt.Errorf("%s enabled but has no rules; set crs_enabled, directives_files, or inline_rules", where))
 	}

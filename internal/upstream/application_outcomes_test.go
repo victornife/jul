@@ -860,6 +860,346 @@ func TestRegistryRetirePoolFencesRemovedNameWhileRebuiltLiveNameStillCounts(t *t
 	}
 }
 
+func TestPoolDoDoesNotDispatchSecondAttemptAfterCancellation(t *testing.T) {
+	for _, mode := range []string{"application_zero_backoff", "transport_zero_backoff"} {
+		t.Run(mode, func(t *testing.T) {
+			p, err := NewPool(config.UpstreamConfig{
+				Name:     "cancel-zero-" + mode,
+				Strategy: "round_robin",
+				Servers: []config.UpstreamServer{
+					{Address: "127.0.0.1:9911", Weight: 1},
+					{Address: "127.0.0.1:9912", Weight: 1},
+				},
+				Resilience: &config.ResilienceConfig{
+					RetryAttempts: 2,
+					RetryOn:       []string{"http_503"},
+				},
+			}, "http")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer p.Close()
+			p.jitter = func(time.Duration) time.Duration { return 0 }
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var callbacks atomic.Int64
+			var retryMetricCalls atomic.Int64
+			p.SetRetryHooks(func(string, StopReason) { retryMetricCalls.Add(1) }, nil)
+
+			stop, derr := p.Do(ctx, RetryRequest{
+				Replayable:     true,
+				MaxAttempts:    2,
+				BackoffInitial: 0,
+				BackoffMax:     0,
+			}, func(_ context.Context, _ Attempt, n int) AttemptResult {
+				callbacks.Add(1)
+				if mode == "application_zero_backoff" {
+					return AttemptResult{
+						RetryOutcome: true,
+						RetryAfter:   RetryAfterHint{Kind: RetryAfterValid, Delay: 0},
+						Abandon: func() {
+							// Cancel after retry decision scheduled zero-backoff retry, before next dispatch.
+							cancel()
+						},
+					}
+				}
+				return AttemptResult{Err: errors.New("dial reset")}
+			})
+			if mode == "transport_zero_backoff" {
+				// Re-run transport case canceling inside OnRetry (after Retryable passed, before dispatch).
+				callbacks.Store(0)
+				retryMetricCalls.Store(0)
+				ctx2, cancel2 := context.WithCancel(context.Background())
+				defer cancel2()
+				stop, derr = p.Do(ctx2, RetryRequest{
+					Replayable:     true,
+					MaxAttempts:    2,
+					BackoffInitial: 0,
+					BackoffMax:     0,
+					OnRetry:        func(int, RetryTrigger) { cancel2() },
+				}, func(_ context.Context, _ Attempt, _ int) AttemptResult {
+					callbacks.Add(1)
+					return AttemptResult{Err: errors.New("dial reset")}
+				})
+			}
+			if callbacks.Load() != 1 {
+				t.Fatalf("%s invoked attempt callback %d times after cancellation, want 1 (stop=%q err=%v)", mode, callbacks.Load(), stop, derr)
+			}
+			if stop != StopCancelled {
+				t.Fatalf("%s stop = %q, want %q", mode, stop, StopCancelled)
+			}
+			if retryMetricCalls.Load() != 0 {
+				t.Fatalf("%s recorded %d dispatched retries after cancellation, want 0", mode, retryMetricCalls.Load())
+			}
+		})
+	}
+
+	// Budget allowance is refunded when cancellation aborts backoff before dispatch,
+	// and draining circuit/health/affinity hooks on retired pool names are suppressed.
+	pRefund, err := NewPool(config.UpstreamConfig{
+		Name:     "refund-on-cancel",
+		Strategy: "round_robin",
+		Servers: []config.UpstreamServer{
+			{Address: "127.0.0.1:9921", Weight: 1},
+			{Address: "127.0.0.1:9922", Weight: 1},
+		},
+		Resilience: &config.ResilienceConfig{
+			RetryBudgetPercent: 1,
+			RetryOn:            []string{"http_503"},
+		},
+	}, "http")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pRefund.Close()
+	pRefund.jitter = func(d time.Duration) time.Duration { return d }
+	beforeRem := pRefund.Budget().Status().Remaining
+	cctx, cancel := context.WithCancel(context.Background())
+	_, _ = pRefund.Do(cctx, RetryRequest{
+		Replayable:     true,
+		BackoffInitial: 50 * time.Millisecond,
+		BackoffMax:     50 * time.Millisecond,
+	}, func(_ context.Context, _ Attempt, _ int) AttemptResult {
+		go func() {
+			time.Sleep(5 * time.Millisecond)
+			cancel()
+		}()
+		return AttemptResult{RetryOutcome: true, Abandon: func() {}}
+	})
+	// Only the primary was added (+0 retries spent because the cancelled retry refunded its slot).
+	if st := pRefund.Budget().Status(); st.Retries != 0 || st.Remaining < beforeRem {
+		t.Fatalf("cancelled backoff consumed budget without dispatch: %+v (beforeRemaining=%d)", st, beforeRem)
+	}
+
+	var postRetireSeries atomic.Int64
+	reg2 := NewRegistry(RegistryOptions{
+		OnCircuitTransition: func(string, BackendState) { postRetireSeries.Add(1) },
+		OnBackendsHealthy:   func(string, int) { postRetireSeries.Add(1) },
+		OnAffinityKey:       func(string, string) { postRetireSeries.Add(1) },
+		OnPoolRetired:       func(string) { postRetireSeries.Store(0) },
+	})
+	defer reg2.CloseAll()
+	reg2.Begin()
+	ephem, err := reg2.For(context.Background(), config.UpstreamConfig{
+		Name:     "ephem-all-hooks",
+		Strategy: "consistent_hash",
+		Hash:     &config.HashConfig{Key: "header", Name: "X-K"},
+		Servers:  []config.UpstreamServer{{Address: "127.0.0.1:9931"}},
+		Resilience: &config.ResilienceConfig{
+			MaxFails:  1,
+			CircuitOn: []string{"http_503"},
+		},
+	}, "http")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg2.Commit()
+	atEphem, err := ephem.Pick()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Retire "ephem-all-hooks" while atEphem is still draining!
+	reg2.Begin()
+	reg2.Commit()
+	ephem.RecordApplicationAttempt(atEphem, OutcomeUnavailable, BackendApplicationResult())
+	ephem.Release(atEphem.Backend)
+	reqK, _ := http.NewRequest(http.MethodGet, "http://edge/", nil)
+	reqK.Header.Set("X-K", "v1")
+	_ = ephem.AffinityKey(reqK)
+	if postRetireSeries.Load() != 0 {
+		t.Fatalf("draining retired pool resurrected %d metric hook calls, want 0", postRetireSeries.Load())
+	}
+
+	// Budget.Reserve refund across window rotation restores Remaining, and OnCircuitTransition
+	// querying Registry.Stats / Pool.Stats never self-deadlocks on circuit.mu or policyMu.
+	bRot := NewBudget(10)
+	tRot := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	bRot.now = func() time.Time { return tRot }
+	bRot.win.Store(&budgetWindow{epoch: tRot.UnixNano() / int64(retryBudgetWindow)})
+	okRes, _, refundRes := bRot.Reserve()
+	if !okRes {
+		t.Fatal("expected Reserve to succeed")
+	}
+	tRot = tRot.Add(retryBudgetWindow)
+	if got := bRot.Status().Remaining; got != minFreeRetries-1 {
+		t.Fatalf("Remaining with in-flight reservation across rotation = %d, want %d", got, minFreeRetries-1)
+	}
+	refundRes()
+	if got := bRot.Status().Remaining; got != minFreeRetries {
+		t.Fatalf("Remaining after post-rotation refund = %d, want %d", got, minFreeRetries)
+	}
+
+	// SleepBudget equality (1s == 1s) allows Retry-After: 1s while rejecting 2s.
+	dEq, sEq := backoffWithinBudgets(1, 0, time.Second, 5*time.Second, 5*time.Second, time.Second, time.Second, RetryAfterHint{Kind: RetryAfterValid, Delay: time.Second}, func(d time.Duration) time.Duration { return d })
+	if sEq != StopNone || dEq != time.Second {
+		t.Fatalf("SleepBudget equality: delay=%s stop=%q, want 1s/none", dEq, sEq)
+	}
+	if _, sGt := backoffWithinBudgets(1, 0, time.Second, 5*time.Second, 5*time.Second, time.Second, time.Second, RetryAfterHint{Kind: RetryAfterValid, Delay: 2 * time.Second}, func(d time.Duration) time.Duration { return d }); sGt != StopRetryAfter {
+		t.Fatalf("SleepBudget exceeded: stop=%q, want %q", sGt, StopRetryAfter)
+	}
+
+	var regStats *Registry
+	regStats = NewRegistry(RegistryOptions{
+		OnCircuitTransition: func(string, BackendState) {
+			_ = regStats.Stats()
+		},
+	})
+	defer regStats.CloseAll()
+	regStats.Begin()
+	pNoDeadlock, err := regStats.For(context.Background(), config.UpstreamConfig{
+		Name:    "no-deadlock",
+		Servers: []config.UpstreamServer{{Address: "127.0.0.1:9941"}},
+		Resilience: &config.ResilienceConfig{
+			MaxFails:  1,
+			CircuitOn: []string{"http_503"},
+		},
+	}, "http")
+	if err != nil {
+		t.Fatal(err)
+	}
+	regStats.Commit()
+	atND, err := pNoDeadlock.Pick()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pNoDeadlock.RecordApplicationAttempt(atND, OutcomeUnavailable, BackendApplicationResult())
+	pNoDeadlock.Release(atND.Backend)
+
+	// Cover nil-pool guard, HALF_OPEN HealthSuccess/HealthNeutral branches in RecordApplicationAttempt,
+	// forceClose with transition hook, post-rotation Reserve commit, and backoffWithinBudgets bounds.
+	_, _ = (*Pool)(nil).RecordApplicationAttempt(Attempt{}, OutcomeUnavailable, BackendApplicationResult())
+	pHO, err := NewPool(config.UpstreamConfig{
+		Name:    "ho-app",
+		Servers: []config.UpstreamServer{{Address: "127.0.0.1:9951"}},
+		Resilience: &config.ResilienceConfig{
+			MaxFails:    1,
+			FailTimeout: config.Duration(10 * time.Millisecond),
+		},
+	}, "http")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pHO.Close()
+	pHO.SetCircuitHook(func(string, BackendState) {})
+	atHO, _ := pHO.Pick()
+	pHO.MarkFailure(atHO)
+	pHO.Release(atHO.Backend)
+	pHO.Backends()[0].circuit.forceClose()
+	atHO2, _ := pHO.Pick()
+	pHO.MarkFailure(atHO2)
+	pHO.Release(atHO2.Backend)
+	time.Sleep(20 * time.Millisecond)
+	probeNeutral, _ := pHO.Pick()
+	pHO.RecordApplicationAttempt(probeNeutral, OutcomeUnavailable, ApplicationNeutral())
+	pHO.Release(probeNeutral.Backend)
+	probeSucc, _ := pHO.Pick()
+	pHO.RecordApplicationAttempt(probeSucc, OutcomeUnavailable, BackendApplicationResult())
+	pHO.Release(probeSucc.Backend)
+
+	// Post-rotation Reserve commit charges the rotated window cleanly.
+	bCom := NewBudget(10)
+	tCom := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	bCom.now = func() time.Time { return tCom }
+	bCom.win.Store(&budgetWindow{epoch: tCom.UnixNano() / int64(retryBudgetWindow)})
+	okCom, commitFn, _ := bCom.Reserve()
+	if !okCom {
+		t.Fatal("expected Reserve to succeed")
+	}
+	tCom = tCom.Add(retryBudgetWindow)
+	commitFn(context.Background())
+	if st := bCom.Status(); st.Retries != 1 {
+		t.Fatalf("post-rotation commit Retries = %d, want 1", st.Retries)
+	}
+	canceledCtx, cancelImm := context.WithCancel(context.Background())
+	cancelImm()
+	okCanc, commitCanc, _ := bCom.Reserve()
+	if !okCanc || !errors.Is(commitCanc(canceledCtx), context.Canceled) {
+		t.Fatal("commit with cancelled context should return cancellation and refund")
+	}
+	if st := bCom.Status(); st.Retries != 1 {
+		t.Fatalf("cancelled commit left Retries = %d, want 1", st.Retries)
+	}
+
+	// Cover nil-metricGate fallback, failureQuiet on already-open circuit, and Registry healthHookFor OnBackendsHealthy.
+	barePool := &Pool{name: "bare"}
+	barePool.SetRetryHooks(func(string, StopReason) {}, nil)
+	barePool.observeRetryAttempts(1, StopSuccess)
+
+	cOpen := newCircuit(2, time.Second, 1)
+	aSame1 := cOpen.admit()
+	aSame2 := cOpen.admit()
+	cOpen.failure(aSame1)
+	cOpen.failure(aSame2) // opens circuit
+	// Another request admitted in the old epoch arrives vs same-epoch non-probe while phase != phaseClosed:
+	cOpen.mu.Lock()
+	sameEpochOpen := admission{epoch: cOpen.epoch}
+	cOpen.mu.Unlock()
+	cOpen.failure(sameEpochOpen)
+
+	var healthyReported atomic.Int64
+	regHealth := NewRegistry(RegistryOptions{
+		OnHealth:          func(string, string, bool) {},
+		OnBackendsHealthy: func(string, int) { healthyReported.Add(1) },
+	})
+	defer regHealth.CloseAll()
+	regHealth.Begin()
+	pRegH, err := regHealth.For(context.Background(), config.UpstreamConfig{
+		Name:    "reg-health",
+		Servers: []config.UpstreamServer{{Address: "127.0.0.1:9961"}},
+		Resilience: &config.ResilienceConfig{
+			MaxFails: 1,
+		},
+	}, "http")
+	if err != nil {
+		t.Fatal(err)
+	}
+	regHealth.Commit()
+	atRH, _ := pRegH.Pick()
+	pRegH.MarkFailure(atRH)
+	pRegH.Release(atRH.Backend)
+	if healthyReported.Load() == 0 {
+		t.Fatal("expected OnBackendsHealthy callback via healthHookFor")
+	}
+
+	// Concurrent Reserve + commit/refund contention never exceeds budget ceiling (ABA guard).
+	bABA := NewBudget(10)
+	for range 20 {
+		bABA.Primary()
+	}
+	var abaCommitted atomic.Int64
+	var abaWG sync.WaitGroup
+	for range 32 {
+		abaWG.Add(1)
+		go func() {
+			defer abaWG.Done()
+			for range 20 {
+				ok, commitABA, refundABA := bABA.Reserve()
+				if !ok {
+					continue
+				}
+				if commitABA(context.Background()) == nil {
+					abaCommitted.Add(1)
+				} else {
+					refundABA()
+				}
+			}
+		}()
+	}
+	abaWG.Wait()
+	if abaCommitted.Load() != 5 {
+		t.Fatalf("concurrent Reserve/commit committed %d retries, want exact 5", abaCommitted.Load())
+	}
+
+	// backoffWithinBudgets clamps initial > sleepRemaining and stops when sleepRemaining == 0 with initial > 0.
+	if d, s := backoffWithinBudgets(1, 500*time.Millisecond, time.Second, 5*time.Second, 5*time.Second, 200*time.Millisecond, 200*time.Millisecond, RetryAfterHint{}, func(d time.Duration) time.Duration { return d }); s != StopNone || d != 200*time.Millisecond {
+		t.Fatalf("clamped initial: d=%s stop=%q, want 200ms/none", d, s)
+	}
+	if _, s := backoffWithinBudgets(1, 50*time.Millisecond, 100*time.Millisecond, 5*time.Second, 5*time.Second, 200*time.Millisecond, 0, RetryAfterHint{}, func(d time.Duration) time.Duration { return d }); s != StopDeadline {
+		t.Fatalf("zero sleepRemaining with initial>0: stop=%q, want %q", s, StopDeadline)
+	}
+}
+
 func FuzzParseRetryAfter(f *testing.F) {
 	for _, seed := range []string{
 		"",

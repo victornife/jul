@@ -84,7 +84,24 @@ func New(ctx context.Context, cfg config.WAFConfig, opts Options) (*Firewall, er
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	directives, err := buildDirectives(cfg)
+	rec := newSourceRecorder(mergefsio.OSFS)
+	rfs := rootFS(cfg, rec)
+	compileCfg := cfg
+	var metaState metadataOnlyState
+	var mfs *metadataOnlyFS
+	if opts.MetadataOnly {
+		mfs = newMetadataOnlyFS(rfs, cfg.CRSEnabled, cfg.DirectivesFiles, &metaState)
+		if strings.TrimSpace(cfg.InlineRules) != "" {
+			sanitized, ops, err := sanitizeMetadataOnlySecLang(cfg.InlineRules, "", mfs)
+			if err != nil {
+				return nil, fmt.Errorf("waf: compiling rules: %w", err)
+			}
+			metaState.inlineOps = ops
+			compileCfg.InlineRules = sanitized
+		}
+		rfs = mfs
+	}
+	directives, err := buildDirectives(compileCfg)
 	if err != nil {
 		return nil, err
 	}
@@ -92,10 +109,9 @@ func New(ctx context.Context, cfg config.WAFConfig, opts Options) (*Firewall, er
 		return nil, err
 	}
 
-	rec := newSourceRecorder(mergefsio.OSFS)
 	var counter ruleCounter
 	wcfg := coraza.NewWAFConfig().
-		WithRootFS(rootFS(cfg, rec)).
+		WithRootFS(rfs).
 		WithDirectives(directives).
 		WithRequestBodyAccess().
 		WithErrorCallback(errorCallback(cfg, opts))
@@ -110,6 +126,15 @@ func New(ctx context.Context, cfg config.WAFConfig, opts Options) (*Firewall, er
 	w, err := coraza.NewWAF(wcfg)
 	if err != nil {
 		return nil, fmt.Errorf("waf: compiling rules: %w", err)
+	}
+	var hadAuditTarget bool
+	if opts.MetadataOnly {
+		var uploadErr error
+		hadAuditTarget, uploadErr = metaState.resolve(cfg.DirectivesFiles, mfs)
+		if uploadErr != nil {
+			_ = closeWAF(w)
+			return nil, fmt.Errorf("waf: compiling rules: %w", uploadErr)
+		}
 	}
 	if counter.collisionID != 0 {
 		_ = closeWAF(w)
@@ -140,8 +165,9 @@ func New(ctx context.Context, cfg config.WAFConfig, opts Options) (*Firewall, er
 	// Audit part J resolves MIME types; load Go's process-wide table now
 	// rather than inside a governed record's construction.
 	_ = mime.TypeByExtension(".txt")
-	audit, err := compiledAuditConfig(w)
-	if err != nil && opts.Governor != nil {
+	enforceGoverned := opts.Governor != nil || opts.MetadataOnly
+	audit, err := compiledAuditConfig(w, hadAuditTarget)
+	if err != nil && enforceGoverned {
 		_ = closeWAF(w)
 		return nil, err
 	}
@@ -151,12 +177,12 @@ func New(ctx context.Context, cfg config.WAFConfig, opts Options) (*Firewall, er
 		_ = closeWAF(w)
 		return nil, err
 	}
-	if _, ok := innerTx(probe); !ok && opts.Governor != nil {
+	if _, ok := innerTx(probe); !ok && enforceGoverned {
 		_ = probe.Close()
 		_ = closeWAF(w)
 		return nil, fmt.Errorf("waf: incompatible coraza transaction layout (%T)", probe)
 	}
-	if _, err := readTxAuditState(probe); err != nil && opts.Governor != nil {
+	if _, err := readTxAuditState(probe); err != nil && enforceGoverned {
 		_ = probe.Close()
 		_ = closeWAF(w)
 		return nil, err
@@ -505,15 +531,24 @@ func buildDirectives(cfg config.WAFConfig) (string, error) {
 	}
 	fmt.Fprintf(&b, "SecResponseBodyMimeType %s\n", strings.Join(DefaultResponseBodyMimeTypes, " "))
 
-	for _, path := range cfg.DirectivesFiles {
+	for i, path := range cfg.DirectivesFiles {
+		if strings.ContainsAny(path, "\r\n") {
+			return "", fmt.Errorf("waf: directives_files[%d] must not contain newlines", i)
+		}
 		p := strings.TrimSpace(path)
 		if p == "" {
 			continue
+		}
+		if strings.HasSuffix(p, "\\") || strings.HasSuffix(p, "`") {
+			return "", fmt.Errorf("waf: directives_files[%d] must not end with a line-continuation backslash or backtick", i)
 		}
 		fmt.Fprintf(&b, "Include %s\n", p)
 	}
 
 	if r := strings.TrimSpace(cfg.InlineRules); r != "" {
+		if err := validateSecLangFragmentTermination(cfg.InlineRules); err != nil {
+			return "", fmt.Errorf("waf: inline_rules: %w", err)
+		}
 		b.WriteString(r)
 		b.WriteByte('\n')
 	}

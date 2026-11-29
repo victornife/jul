@@ -637,7 +637,24 @@ func setLocationAction(loc *config.LocationConfig, a locationActionPayload) (str
 	default:
 		return "", fmt.Errorf("location_set_action: unknown action %q (want proxy, grpc_proxy, static, redirect, return, or deny)", a.Kind)
 	}
+	if kind != "proxy" {
+		clearLocationHTTPProxyResilience(loc)
+	}
 	return kind, nil
+}
+
+func clearLocationHTTPProxyResilience(loc *config.LocationConfig) {
+	if loc == nil || loc.Resilience == nil {
+		return
+	}
+	loc.Resilience.RetryOn = nil
+	if loc.Resilience.MaxConnectionsPerBackend == 0 &&
+		loc.Resilience.RetryAttempts == 0 &&
+		loc.Resilience.RetryDeadline == 0 &&
+		loc.Resilience.RetryBackoffInitial == 0 &&
+		loc.Resilience.RetryBackoffMax == 0 {
+		loc.Resilience = nil
+	}
 }
 
 // findUpstream returns a pointer to the upstream pool with the given name.

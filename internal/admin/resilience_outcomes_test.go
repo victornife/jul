@@ -195,4 +195,48 @@ func TestUpstreamResilienceReadbackPatchAnd429Warning(t *testing.T) {
 		dConnCap.Modifications[0].After != "32" {
 		t.Fatalf("max_connections_per_backend diff = %+v", dConnCap.Modifications)
 	}
+
+	// Console Status does not report Application outcome policy as Active for an inert return=503 route.
+	inertReturn := []string{"http_503"}
+	inertRow := statusRows(t, &config.Config{
+		Servers: []config.ServerConfig{{
+			Listen: ":8080",
+			Locations: []config.LocationConfig{{
+				Match:      config.MatchConfig{Type: "prefix", Path: "/down"},
+				Return:     http.StatusServiceUnavailable,
+				Resilience: &config.LocationResilienceConfig{RetryOn: &inertReturn},
+			}},
+		}},
+	})["Application outcome policy"]
+	if inertRow.Active || inertRow.Detail != "" {
+		t.Fatalf("inert return=503 route marked Application outcome policy active: %+v", inertRow)
+	}
+
+	// Switching a route with retry_on away from HTTP proxy via location_set_action clears orphaned retry_on cleanly.
+	withRetryRoute := &config.Config{
+		Upstreams: []config.UpstreamConfig{{
+			Name:    "pool",
+			Servers: []config.UpstreamServer{{Address: "127.0.0.1:9001"}},
+		}},
+		Servers: []config.ServerConfig{{
+			Listen: ":8080",
+			Locations: []config.LocationConfig{{
+				Match:      config.MatchConfig{Type: "prefix", Path: "/api/"},
+				ProxyPass:  "http://pool",
+				Resilience: &config.LocationResilienceConfig{RetryOn: &inertReturn},
+			}},
+		}},
+	}
+	if _, err := applyPatch(withRetryRoute, patchRequest{
+		Op:        "location_set_action",
+		Listen:    ":8080",
+		MatchType: "prefix",
+		Path:      "/api/",
+		Action:    &locationActionPayload{Kind: "return", Status: http.StatusServiceUnavailable},
+	}); err != nil {
+		t.Fatalf("location_set_action on route with retry_on failed: %v", err)
+	}
+	if err := config.Validate(withRetryRoute); err != nil {
+		t.Fatalf("patched return route failed config.Validate: %v", err)
+	}
 }

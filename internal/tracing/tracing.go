@@ -68,6 +68,11 @@ func Set(t Tracer) {
 	active.Store(&holder{t: t})
 }
 
+// Enabled reports whether a real tracer is currently installed.
+func Enabled() bool {
+	return active.Load() != nil
+}
+
 // Active returns the installed tracer, or a no-op when none is set. The returned
 // value is always non-nil, so callers can use it without a guard.
 func Active() Tracer {

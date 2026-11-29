@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -98,21 +99,51 @@ func parseRemote(fs *flag.FlagSet, args []string, common *remoteCommon) (*adminc
 			break
 		}
 	}
-	if jsonRequested {
-		fs.SetOutput(io.Discard)
-	} else {
-		fs.SetOutput(stderr)
+	var errBuf bytes.Buffer
+	fs.SetOutput(&errBuf)
+	fs.Usage = func() {}
+	if fs.Lookup("endpoint") == nil {
+		common.bind(fs)
 	}
-	common.bind(fs)
+	command := fs.Name()
+	topicKey := command
+	if command == "cache purge" {
+		command = "cache" // preserve the legacy error envelope
+	}
+	if helpReq, helpErr := scanArgsForHelp(fs, args); helpErr != nil {
+		if jsonRequested {
+			return nil, renderUsageError(true, command, helpErr.Error()), false
+		}
+		fmt.Fprintln(stderr, helpErr)
+		fmt.Fprintf(stderr, "Run 'jul help %s' for usage.\n", topicKey)
+		return nil, 2, false
+	} else if helpReq {
+		if topicKey == "cache" && hasCommandSpecificFlag(fs) {
+			topicKey = "cache purge"
+		}
+		if !renderHelpTopic(stdout, topicKey) {
+			writeOverviewHelp(stdout)
+		}
+		return nil, 0, false
+	}
 	if err := fs.Parse(args); err != nil {
 		if jsonRequested {
-			return nil, renderUsageError(true, fs.Name(), err.Error()), false
+			return nil, renderUsageError(true, command, err.Error()), false
 		}
+		msg := strings.TrimSpace(errBuf.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		fmt.Fprintln(stderr, msg)
+		fmt.Fprintf(stderr, "Run 'jul help %s' for usage.\n", topicKey)
 		return nil, 2, false
+	}
+	if fs.NArg() != 0 {
+		return nil, renderUsageError(common.json, command, "unexpected positional arguments"), false
 	}
 	client, warnings, err := common.client()
 	if err != nil {
-		return nil, renderRemoteError(common.json, fs.Name(), err, ""), false
+		return nil, renderRemoteError(common.json, command, err, ""), false
 	}
 	if !common.json {
 		for _, w := range warnings {
@@ -132,18 +163,30 @@ func readCandidate(filename string) ([]byte, error) {
 	return os.ReadFile(filename)
 }
 
-func cmdRemotePlan(args []string) int {
+type remotePlanFlags struct {
+	configFile string
+	base       string
+}
+
+func newRemotePlanFlagSet() (*flag.FlagSet, *remoteCommon, *remotePlanFlags) {
 	fs := flag.NewFlagSet("plan", flag.ContinueOnError)
-	var common remoteCommon
-	configFile := fs.String("config", "", "candidate TOML file; - reads stdin")
-	base := fs.String("base-version", "", "optional reviewed canonical base version")
-	client, code, ok := parseRemote(fs, args, &common)
+	common := &remoteCommon{}
+	opts := &remotePlanFlags{}
+	fs.StringVar(&opts.configFile, "config", "", "candidate TOML file; - reads stdin")
+	fs.StringVar(&opts.base, "base-version", "", "optional reviewed canonical base version")
+	common.bind(fs)
+	return fs, common, opts
+}
+
+func cmdRemotePlan(args []string) int {
+	fs, commonPtr, opts := newRemotePlanFlagSet()
+	client, code, ok := parseRemote(fs, args, commonPtr)
 	if !ok {
 		return code
 	}
-	if fs.NArg() != 0 {
-		return renderUsageError(common.json, "plan", "unexpected positional arguments")
-	}
+	common := *commonPtr
+	configFile := &opts.configFile
+	base := &opts.base
 	candidate, err := readCandidate(*configFile)
 	if err != nil {
 		return renderUsageError(common.json, "plan", err.Error())
@@ -157,16 +200,33 @@ func cmdRemotePlan(args []string) int {
 	return renderRawSuccess(common, "plan", r, "candidate assessed by remote server")
 }
 
-func cmdRemoteDiff(args []string) int {
+type remoteDiffFlags struct {
+	configFile string
+	historyID  string
+	base       string
+}
+
+func newRemoteDiffFlagSet() (*flag.FlagSet, *remoteCommon, *remoteDiffFlags) {
 	fs := flag.NewFlagSet("diff", flag.ContinueOnError)
-	var common remoteCommon
-	configFile := fs.String("config", "", "candidate TOML file; - reads stdin")
-	historyID := fs.String("history-id", "", "historical revision to diff against current persisted config")
-	base := fs.String("base-version", "", "optional base version for candidate assessment")
-	client, code, ok := parseRemote(fs, args, &common)
+	common := &remoteCommon{}
+	opts := &remoteDiffFlags{}
+	fs.StringVar(&opts.configFile, "config", "", "candidate TOML file; - reads stdin")
+	fs.StringVar(&opts.historyID, "history-id", "", "historical revision to diff against current persisted config")
+	fs.StringVar(&opts.base, "base-version", "", "optional base version for candidate assessment")
+	common.bind(fs)
+	return fs, common, opts
+}
+
+func cmdRemoteDiff(args []string) int {
+	fs, commonPtr, opts := newRemoteDiffFlagSet()
+	client, code, ok := parseRemote(fs, args, commonPtr)
 	if !ok {
 		return code
 	}
+	common := *commonPtr
+	configFile := &opts.configFile
+	historyID := &opts.historyID
+	base := &opts.base
 	if (*configFile == "") == (*historyID == "") {
 		return renderUsageError(common.json, "diff", "exactly one of --config or --history-id is required")
 	}
@@ -189,17 +249,21 @@ func cmdRemoteDiff(args []string) int {
 	return renderRawSuccess(common, "diff", r, "diff calculated by remote server")
 }
 
-func cmdRemoteStatus(args []string) int {
+func newRemoteStatusFlagSet() (*flag.FlagSet, *remoteCommon, *string) {
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
-	var common remoteCommon
+	common := &remoteCommon{}
 	applyID := fs.String("apply-id", "", "show one managed transaction by apply id")
-	client, code, ok := parseRemote(fs, args, &common)
+	common.bind(fs)
+	return fs, common, applyID
+}
+
+func cmdRemoteStatus(args []string) int {
+	fs, commonPtr, applyID := newRemoteStatusFlagSet()
+	client, code, ok := parseRemote(fs, args, commonPtr)
 	if !ok {
 		return code
 	}
-	if fs.NArg() != 0 {
-		return renderUsageError(common.json, "status", "unexpected positional arguments")
-	}
+	common := *commonPtr
 	ctx, cancel := remoteContext()
 	defer cancel()
 	if *applyID != "" {
@@ -343,34 +407,57 @@ func cmdRemoteStatus(args []string) int {
 func cmdRemoteApply(args []string) int { return cmdRemoteMutation(args, "apply", "hot") }
 func cmdRemoteStage(args []string) int { return cmdRemoteMutation(args, "stage", "stage_restart") }
 
-func cmdRemoteMutation(args []string, command, fixedMode string) int {
+type remoteMutationFlags struct {
+	configFile    string
+	base          string
+	idem          string
+	confirmAdmin  bool
+	adoptExternal bool
+	cacheCutover  string
+	adoptMode     string
+	pollTimeout   time.Duration
+}
+
+func newRemoteMutationFlagSet(command string) (*flag.FlagSet, *remoteCommon, *remoteMutationFlags) {
 	fs := flag.NewFlagSet(command, flag.ContinueOnError)
-	var common remoteCommon
-	configFile := fs.String("config", "", "candidate TOML file; - reads stdin")
-	base := fs.String("base-version", "", "reviewed canonical base version (required)")
-	idem := fs.String("idempotency-key", "", "stable 8-128 byte [A-Za-z0-9_-] automation key")
-	confirmAdmin := fs.Bool("confirm-admin", false, "explicitly confirm a control-plane reachability change")
-	adoptExternal := fs.Bool("adopt-external", false, "preview and adopt the current external configuration (apply only)")
-	cacheCutover := fs.String("cache-cutover", "", "one-change cache behavior: retain or invalidate (live apply only)")
-	adoptMode := fs.String("adopt-mode", "hot", "adoption mode: hot or stage_restart")
-	pollTimeout := fs.Duration("poll-timeout", adminclient.DefaultPollTimeout, "maximum local wait for a terminal transaction")
-	client, code, ok := parseRemote(fs, args, &common)
+	common := &remoteCommon{}
+	opts := &remoteMutationFlags{}
+	fs.StringVar(&opts.configFile, "config", "", "candidate TOML file; - reads stdin")
+	fs.StringVar(&opts.base, "base-version", "", "reviewed canonical base version (required)")
+	fs.StringVar(&opts.idem, "idempotency-key", "", "stable 8-128 byte [A-Za-z0-9_-] automation key")
+	fs.BoolVar(&opts.confirmAdmin, "confirm-admin", false, "explicitly confirm a control-plane reachability change")
+	if command == "apply" {
+		fs.BoolVar(&opts.adoptExternal, "adopt-external", false, "preview and adopt the current external configuration")
+		fs.StringVar(&opts.cacheCutover, "cache-cutover", "", "one-change cache behavior: retain or invalidate (live apply only)")
+		fs.StringVar(&opts.adoptMode, "adopt-mode", "hot", "adoption mode when --adopt-external is set: hot or stage_restart")
+	}
+	fs.DurationVar(&opts.pollTimeout, "poll-timeout", adminclient.DefaultPollTimeout, "maximum local wait for a terminal transaction")
+	common.bind(fs)
+	return fs, common, opts
+}
+
+func cmdRemoteMutation(args []string, command, fixedMode string) int {
+	fs, commonPtr, opts := newRemoteMutationFlagSet(command)
+	client, code, ok := parseRemote(fs, args, commonPtr)
 	if !ok {
 		return code
 	}
-	if fs.NArg() != 0 {
-		return renderUsageError(common.json, command, "unexpected positional arguments")
-	}
+	common := *commonPtr
+	configFile := &opts.configFile
+	base := &opts.base
+	idem := &opts.idem
+	confirmAdmin := &opts.confirmAdmin
+	adoptExternal := &opts.adoptExternal
+	cacheCutover := &opts.cacheCutover
+	adoptMode := &opts.adoptMode
+	pollTimeout := &opts.pollTimeout
 	if *pollTimeout <= 0 {
 		return renderUsageError(common.json, command, "--poll-timeout must be positive")
 	}
-	if *cacheCutover != "" && (*adoptExternal || fixedMode != "hot") {
+	if *cacheCutover != "" && *adoptExternal {
 		return renderUsageError(common.json, command, "--cache-cutover is available only for a live configuration apply; use reload_policy for a staged restart")
 	}
 	if *adoptExternal {
-		if command != "apply" {
-			return renderUsageError(common.json, command, "--adopt-external is available only under jul apply")
-		}
 		if *configFile != "" {
 			return renderUsageError(common.json, command, "--config cannot be used with --adopt-external")
 		}
@@ -426,19 +513,42 @@ func runAdoption(client *adminclient.Client, common remoteCommon, base, idem, mo
 	return executeMutationWithContext(ctx, client, common, "apply", prepared, pollTimeout)
 }
 
-func cmdRemoteRollback(args []string) int {
+type remoteRollbackFlags struct {
+	historyID    string
+	base         string
+	idem         string
+	confirmAdmin bool
+	cacheCutover string
+	pollTimeout  time.Duration
+}
+
+func newRemoteRollbackFlagSet() (*flag.FlagSet, *remoteCommon, *remoteRollbackFlags) {
 	fs := flag.NewFlagSet("rollback", flag.ContinueOnError)
-	var common remoteCommon
-	historyID := fs.String("history-id", "", "history revision to restore")
-	base := fs.String("base-version", "", "reviewed canonical base version; must match preview when supplied")
-	idem := fs.String("idempotency-key", "", "stable 8-128 byte [A-Za-z0-9_-] automation key")
-	confirmAdmin := fs.Bool("confirm-admin", false, "explicitly confirm a control-plane reachability change")
-	cacheCutover := fs.String("cache-cutover", "", "one-change cache behavior: retain or invalidate")
-	pollTimeout := fs.Duration("poll-timeout", adminclient.DefaultPollTimeout, "maximum local wait for a terminal transaction")
-	client, code, ok := parseRemote(fs, args, &common)
+	common := &remoteCommon{}
+	opts := &remoteRollbackFlags{}
+	fs.StringVar(&opts.historyID, "history-id", "", "history revision to restore")
+	fs.StringVar(&opts.base, "base-version", "", "reviewed canonical base version; must match preview when supplied")
+	fs.StringVar(&opts.idem, "idempotency-key", "", "stable 8-128 byte [A-Za-z0-9_-] automation key")
+	fs.BoolVar(&opts.confirmAdmin, "confirm-admin", false, "explicitly confirm a control-plane reachability change")
+	fs.StringVar(&opts.cacheCutover, "cache-cutover", "", "one-change cache behavior: retain or invalidate")
+	fs.DurationVar(&opts.pollTimeout, "poll-timeout", adminclient.DefaultPollTimeout, "maximum local wait for a terminal transaction")
+	common.bind(fs)
+	return fs, common, opts
+}
+
+func cmdRemoteRollback(args []string) int {
+	fs, commonPtr, opts := newRemoteRollbackFlagSet()
+	client, code, ok := parseRemote(fs, args, commonPtr)
 	if !ok {
 		return code
 	}
+	common := *commonPtr
+	historyID := &opts.historyID
+	base := &opts.base
+	idem := &opts.idem
+	confirmAdmin := &opts.confirmAdmin
+	cacheCutover := &opts.cacheCutover
+	pollTimeout := &opts.pollTimeout
 	if *historyID == "" {
 		return renderUsageError(common.json, "rollback", "--history-id is required")
 	}
@@ -506,16 +616,20 @@ func executeMutationWithContext(ctx context.Context, client *adminclient.Client,
 	return renderTerminal(common, command, string(v.Outcome), v.Restored, v.RestoreError, v.Degraded, v.ApplyID, prepared.IdempotencyKey, v.BootID, r.Body)
 }
 
-func cmdRemoteExport(args []string) int {
+func newRemoteExportFlagSet() (*flag.FlagSet, *remoteCommon) {
 	fs := flag.NewFlagSet("export", flag.ContinueOnError)
-	var common remoteCommon
-	client, code, ok := parseRemote(fs, args, &common)
+	common := &remoteCommon{}
+	common.bind(fs)
+	return fs, common
+}
+
+func cmdRemoteExport(args []string) int {
+	fs, commonPtr := newRemoteExportFlagSet()
+	client, code, ok := parseRemote(fs, args, commonPtr)
 	if !ok {
 		return code
 	}
-	if fs.NArg() != 0 {
-		return renderUsageError(common.json, "export", "unexpected positional arguments")
-	}
+	common := *commonPtr
 	ctx, cancel := remoteContext()
 	defer cancel()
 	r, err := client.Export(ctx)
@@ -532,16 +646,20 @@ func cmdRemoteExport(args []string) int {
 	return 0
 }
 
-func cmdRemoteDiagnostics(args []string) int {
+func newRemoteDiagnosticsFlagSet() (*flag.FlagSet, *remoteCommon) {
 	fs := flag.NewFlagSet("diagnostics", flag.ContinueOnError)
-	var common remoteCommon
-	client, code, ok := parseRemote(fs, args, &common)
+	common := &remoteCommon{}
+	common.bind(fs)
+	return fs, common
+}
+
+func cmdRemoteDiagnostics(args []string) int {
+	fs, commonPtr := newRemoteDiagnosticsFlagSet()
+	client, code, ok := parseRemote(fs, args, commonPtr)
 	if !ok {
 		return code
 	}
-	if fs.NArg() != 0 {
-		return renderUsageError(common.json, "diagnostics", "unexpected positional arguments")
-	}
+	common := *commonPtr
 	ctx, cancel := remoteContext()
 	defer cancel()
 	status, sr, err := client.Status(ctx)
@@ -562,17 +680,21 @@ func cmdRemoteDiagnostics(args []string) int {
 	return 0
 }
 
-func cmdRemotePostcondition(args []string) int {
+func newRemotePostconditionFlagSet() (*flag.FlagSet, *remoteCommon, *string) {
 	fs := flag.NewFlagSet("postcondition", flag.ContinueOnError)
-	var common remoteCommon
+	common := &remoteCommon{}
 	file := fs.String("file", "", "postcondition JSON file (or plan JSON containing .sharing.postcondition); - reads stdin")
-	client, code, ok := parseRemote(fs, args, &common)
+	common.bind(fs)
+	return fs, common, file
+}
+
+func cmdRemotePostcondition(args []string) int {
+	fs, commonPtr, file := newRemotePostconditionFlagSet()
+	client, code, ok := parseRemote(fs, args, commonPtr)
 	if !ok {
 		return code
 	}
-	if fs.NArg() != 0 {
-		return renderUsageError(common.json, "postcondition", "unexpected positional arguments")
-	}
+	common := *commonPtr
 	if strings.TrimSpace(*file) == "" {
 		return renderUsageError(common.json, "postcondition", "--file is required (use - for stdin)")
 	}
@@ -812,45 +934,93 @@ func (m *multiStringFlag) Set(val string) error {
 	return nil
 }
 
+type remoteCachePurgeFlags struct {
+	preview        bool
+	operationID    string
+	kind           string
+	urlFlag        string
+	hostFlag       string
+	uriFlag        string
+	prefixFlag     string
+	globFlag       string
+	tags           multiStringFlag
+	tagMatch       string
+	routeID        string
+	keyFlag        string
+	allFlag        bool
+	previewToken   string
+	confirmBroad   bool
+	retryOpID      string
+	idem           string
+	includeSamples bool
+	maxScan        int
+	timeoutMS      int
+}
+
+func newRemoteCachePurgeFlagSet(name string) (*flag.FlagSet, *remoteCommon, *remoteCachePurgeFlags) {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	common := &remoteCommon{}
+	opts := &remoteCachePurgeFlags{}
+	fs.BoolVar(&opts.preview, "preview", false, "non-destructively preview the cache invalidation scope")
+	fs.BoolVar(&opts.preview, "preview-only", false, "alias for --preview")
+	fs.StringVar(&opts.operationID, "operation-id", "", "look up a cache invalidation operation by id")
+	fs.StringVar(&opts.kind, "kind", "", "explicit selector kind (exact_url, prefix, glob, tag, host, key, all)")
+	fs.StringVar(&opts.urlFlag, "url", "", "exact public URL (http(s)://host[:port]/path[?query])")
+	fs.StringVar(&opts.hostFlag, "host", "", "target host authority (host[:port])")
+	fs.StringVar(&opts.uriFlag, "uri", "", "exact origin-form /path[?query] (with --host)")
+	fs.StringVar(&opts.prefixFlag, "prefix", "", "segment-bounded path prefix starting with '/' (with --host)")
+	fs.StringVar(&opts.globFlag, "glob", "", "bounded anchored path glob starting with '/' (with --host)")
+	fs.Var(&opts.tags, "tag", "grouping tag (repeatable or comma-separated; with --host)")
+	fs.StringVar(&opts.tagMatch, "tag-match", "", "multi-tag match mode: any (default) or all")
+	fs.StringVar(&opts.routeID, "route-id", "", "optional durable route_id scope")
+	fs.StringVar(&opts.keyFlag, "key", "", "legacy exact internal cache key (METHOD\\nhost\\nrequest_uri)")
+	fs.BoolVar(&opts.allFlag, "all", false, "purge the entire node cache")
+	fs.StringVar(&opts.previewToken, "preview-token", "", "bind execution to a reviewed preview_token")
+	fs.BoolVar(&opts.confirmBroad, "confirm-broad", false, "explicitly confirm a broad (>= 100 matched resources, truncated scan, host, or all) cache purge")
+	fs.StringVar(&opts.retryOpID, "retry-operation-id", "", "retry an incomplete/canceled operation at its original fence")
+	fs.StringVar(&opts.idem, "idempotency-key", "", "optional 8-128 byte [A-Za-z0-9_-] automation key (must be original key on an operation-ID retry)")
+	fs.BoolVar(&opts.includeSamples, "include-samples", false, "include bounded resource samples in preview")
+	fs.IntVar(&opts.maxScan, "max-scan-entries", 0, "optional preview scan limit (0 uses server default)")
+	fs.IntVar(&opts.timeoutMS, "operation-timeout-ms", 0, "optional server operation timeout in milliseconds (0 uses server default)")
+	common.bind(fs)
+	return fs, common, opts
+}
+
 func cmdRemoteCache(args []string) int {
 	if len(args) > 0 && args[0] == "inspect" {
 		return cmdRemoteCacheInspect(args[1:])
 	}
+	command := "cache"
 	if len(args) > 0 && args[0] == "purge" {
+		command = "cache purge"
 		args = args[1:]
 	}
-	fs := flag.NewFlagSet("cache", flag.ContinueOnError)
-	var common remoteCommon
-	preview := fs.Bool("preview", false, "non-destructively preview the cache invalidation scope")
-	fs.BoolVar(preview, "preview-only", false, "alias for --preview")
-	operationID := fs.String("operation-id", "", "look up a cache invalidation operation by id")
-	kind := fs.String("kind", "", "explicit selector kind (exact_url, prefix, glob, tag, host, key, all)")
-	urlFlag := fs.String("url", "", "exact public URL (http(s)://host[:port]/path[?query])")
-	hostFlag := fs.String("host", "", "target host authority (host[:port])")
-	uriFlag := fs.String("uri", "", "exact origin-form /path[?query] (with --host)")
-	prefixFlag := fs.String("prefix", "", "segment-bounded path prefix starting with '/' (with --host)")
-	globFlag := fs.String("glob", "", "bounded anchored path glob starting with '/' (with --host)")
-	var tags multiStringFlag
-	fs.Var(&tags, "tag", "grouping tag (repeatable or comma-separated; with --host)")
-	tagMatch := fs.String("tag-match", "", "multi-tag match mode: any (default) or all")
-	routeID := fs.String("route-id", "", "optional durable route_id scope")
-	keyFlag := fs.String("key", "", "legacy exact internal cache key (METHOD\\nhost\\nrequest_uri)")
-	allFlag := fs.Bool("all", false, "purge the entire node cache")
-	previewToken := fs.String("preview-token", "", "bind execution to a reviewed preview_token")
-	confirmBroad := fs.Bool("confirm-broad", false, "explicitly confirm a broad (>= 100 matched resources, truncated scan, host, or all) cache purge")
-	retryOpID := fs.String("retry-operation-id", "", "retry an incomplete/canceled operation at its original fence")
-	idem := fs.String("idempotency-key", "", "optional 8-128 byte [A-Za-z0-9_-] automation key (must be original key on an operation-ID retry)")
-	includeSamples := fs.Bool("include-samples", false, "include bounded resource samples in preview")
-	maxScan := fs.Int("max-scan-entries", 0, "optional preview scan limit")
-	timeoutMS := fs.Int("operation-timeout-ms", 0, "optional server operation timeout in milliseconds")
-
-	client, code, ok := parseRemote(fs, args, &common)
+	fs, commonPtr, opts := newRemoteCachePurgeFlagSet(command)
+	client, code, ok := parseRemote(fs, args, commonPtr)
 	if !ok {
 		return code
 	}
-	if fs.NArg() != 0 {
-		return renderUsageError(common.json, "cache", "unexpected positional arguments")
-	}
+	common := *commonPtr
+	preview := &opts.preview
+	operationID := &opts.operationID
+	kind := &opts.kind
+	urlFlag := &opts.urlFlag
+	hostFlag := &opts.hostFlag
+	uriFlag := &opts.uriFlag
+	prefixFlag := &opts.prefixFlag
+	globFlag := &opts.globFlag
+	tags := opts.tags
+	tagMatch := &opts.tagMatch
+	routeID := &opts.routeID
+	keyFlag := &opts.keyFlag
+	allFlag := &opts.allFlag
+	previewToken := &opts.previewToken
+	confirmBroad := &opts.confirmBroad
+	retryOpID := &opts.retryOpID
+	idem := &opts.idem
+	includeSamples := &opts.includeSamples
+	maxScan := &opts.maxScan
+	timeoutMS := &opts.timeoutMS
 
 	ctx, cancel := remoteContext()
 	defer cancel()

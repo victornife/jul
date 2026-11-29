@@ -156,7 +156,7 @@ func inspectionLimitsOnlyConfig(current, candidate *config.Config) bool {
 	normalized.Global.Inspection.MaxConcurrentEvaluations = current.Global.Inspection.MaxConcurrentEvaluations
 	normalized.Global.Inspection.EvaluationQueueTimeout = current.Global.Inspection.EvaluationQueueTimeout
 	normalized.Global.Inspection.BodyTimeout = current.Global.Inspection.BodyTimeout
-	return reflect.DeepEqual(current, &normalized)
+	return config.SameValues(current, &normalized)
 }
 
 // Lifecycle's keyed extraction can collapse duplicate entries and lose route order.

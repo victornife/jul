@@ -531,6 +531,17 @@ func (t *translator) translateLocation(d ngx.IDirective, serverRoot string, serv
 			loc.Index = index
 		}
 	}
+	if loc.Resilience != nil && loc.Resilience.RetryOn != nil && !config.LocationUsesHTTPProxy(loc) {
+		t.report.skipNamed("proxy_next_upstream", d.GetLine(), "proxy_next_upstream requires an exclusive HTTP proxy_pass target in the same location")
+		loc.Resilience.RetryOn = nil
+		if loc.Resilience.MaxConnectionsPerBackend == 0 &&
+			loc.Resilience.RetryAttempts == 0 &&
+			loc.Resilience.RetryDeadline == 0 &&
+			loc.Resilience.RetryBackoffInitial == 0 &&
+			loc.Resilience.RetryBackoffMax == 0 {
+			loc.Resilience = nil
+		}
+	}
 
 	t.report.Locations++
 	return loc, true

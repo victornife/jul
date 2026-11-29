@@ -666,7 +666,7 @@ Public configuration adds two explicit, default-off keys:
 | Transport/TLS failure, caller cancellation/deadline, local admission, replay or body-source failure | Existing attribution preserved: transport failure is retryable and `HealthFailure`; deterministic TLS identity mismatch is terminal and `HealthNeutral`; caller cancellation/deadline, Jul retry deadline, local FD exhaustion, rewind failure and client body errors are `HealthNeutral`. | Unchanged. Locally rejected, deterministic TLS-identity, or client-caused failures never trip backend health. |
 | HTTP proxy `500`/`502`/`503`/`504` | Valid completed application response; never retried; `OriginBackendApplication` with `HealthSuccess`; returned intact to caller. | Retry eligibility (`retry_on`) and breaker accounting (`circuit_on`) are evaluated independently. A status in `retry_on` retries only when safe-method, replayable-body, pre-commitment, untried-peer, `Retry-After`/deadline and budget gates all hold. A status in `circuit_on` records `HealthFailure` (`upstream_application_failure`) once per attempt even when returned intact to the client; a status in `retry_on` but omitted from `circuit_on` records `HealthNeutral` (returning any half-open probe slot without closing a `HALF_OPEN` circuit or blaming a `CLOSED` backend); unselected statuses remain `HealthSuccess`. |
 | HTTP proxy `429` | Valid completed application response; never retried; `HealthSuccess`; returned intact with upstream headers (`Retry-After`, etc.). | Opt-in `http_429` in `retry_on` honours bounded `Retry-After` and retry budget; `HealthNeutral` when selected only in `retry_on` (`HealthSuccess` when unselected, `HealthFailure` only when `http_429` is also explicitly configured in `circuit_on`). Terminal received `429` is returned intact whenever retry does not proceed. |
-| Forward-auth `2xx` and `401`/`403` (plus non-5xx/non-429 denials and login redirects) | `2xx` with a complete bounded body (`<= 64 KiB`) authorizes (truncated or `> 64 KiB` `2xx` fails closed); `401`/`403`/redirect denies and relays per auth contract; never retried; `HealthSuccess` (`HealthNeutral` when a denial body exceeds the 64 KiB cap). | Unchanged. Valid access denials (`401`/`403`) are outside the failure vocabulary, are never retried, and never count as breaker failures. |
+| Forward-auth `2xx` and `401`/`403` (plus non-5xx/non-429 denials and login redirects) | Complete `2xx` authorizes (mid-body read error fails closed; bodies exceeding the 64 KiB read cap authorize while recording `HealthNeutral`); `401`/`403`/redirect denies and relays per auth contract; never retried; `HealthSuccess` (`HealthNeutral` when capped above 64 KiB). | Unchanged. Valid access denials (`401`/`403`) are outside the failure vocabulary, are never retried, and never count as breaker failures. |
 | Forward-auth dependency failure (`500`/`502`/`503`/`504`/`429`, transport/timeout, open circuit, overload) | Transport/timeout retries across untried peers and counts `HealthFailure`; `5xx`/`429` returns once as `HealthSuccess` denial; open circuit/overload rejects `503`. Always fails closed. | Evaluated through the shared `Pool.Do` engine: `500`/`502`/`503`/`504`/`429` retry across untried peers when in `retry_on` (honouring `Retry-After`/budget/deadline) and count `HealthFailure` when in `circuit_on`. Exhausted or refused retries fail closed (relaying the received failure response or `503` if abandoned before a later transport/refusal error); the protected handler is never called and no direct-client fallback exists. |
 | JWKS `200`, non-`200`, invalid payload, and stale cache | `200` with valid keys refreshes cache (`HealthSuccess`). Pre-#406 treated any completed JWKS HTTP response as transport success; #406 intentionally hardens default-off mode so non-`200` or invalid/oversized `200` payloads fail refresh and record `HealthNeutral` (never closing a `HALF_OPEN` circuit on a broken payload while never tripping `CLOSED` without `circuit_on`), serving cached keys within `staleGrace` (1h) or denying `401`. | `200` records `HealthSuccess` only after bounded (`<= 1 MiB`) body read and `parseJWKS` validation succeed. `500`/`502`/`503`/`504`/`429` retry across untried JWKS replicas when in `retry_on` and count `HealthFailure` when in `circuit_on` (except cross-host redirect targets, whose status and body failures stay `HealthNeutral`). Unselected non-`200` and invalid/oversized `200` payloads fail refresh and record `HealthNeutral` (returning any half-open probe slot without closing a `HALF_OPEN` circuit or poisoning a shared pool). Stale-cache grace and fail-closed verification remain unchanged; exactly one verdict is recorded per attempt. |
 
@@ -680,14 +680,15 @@ Public configuration adds two explicit, default-off keys:
   application-status retries (`retry_on` disabled on upgrade handshakes).
 - **Explicit keep-versus-abandon point:** when an attempt returns an application response whose class
   is in `retry_on`, `Pool.Do` evaluates commitment, replayability, attempt cap, remaining deadline,
-  untried-peer availability, `Retry-After`/backoff envelope, and `Budget.Allow()` *before* abandoning
+  untried-peer availability, `Retry-After`/backoff envelope, and a retry-budget reservation *before* abandoning
   the response. If any gate declines, the received response (status, headers, and unbuffered streaming
   body) is retained and returned to the caller intact. Once all gates pass, the adapter records that
   attempt's single health verdict immediately, closes the discarded body synchronously without
   background drains or buffering, and releases the backend in-flight slot before sleeping in backoff or
-  selecting the next backend. If a later attempt fails with a transport error or loses an eligibility
-  race (`PickKeyed` refusal or cancellation during backoff), that terminal transport/cancellation/pool
-  error determines the final gateway status (`499`/`502`/`503`/`504`).
+  selecting the next backend. At dispatch, the driver rechecks the current budget window and percentage
+  before charging the retry. It releases the peer and any probe slot if the retry is refused. If
+  dispatch is refused after abandonment, the gateway returns a terminal error with the corresponding
+  bounded reason, including `retry_budget_exhausted` for a budget refusal.
 - **`Retry-After` bounded delay hint:** HTTP adapters parse `Retry-After` (`delay-seconds` or RFC 9110
   `HTTP-date`) against an injectable clock. Absent headers leave local backoff unchanged. Duplicate
   lines, malformed text, negative numbers, integer overflow, or values above `MaxRetryAfterHorizon`
@@ -703,11 +704,13 @@ Public configuration adds two explicit, default-off keys:
   failure verdict stands at completion regardless of clean body `EOF` or later client disconnect; if
   headers were `HealthSuccess`, existing body-truncation (`HealthFailure`) and client/Jul cancellation
   (`HealthNeutral`) rules govern.
-- **Reload and breaker-epoch coexistence:** each logical operation snapshots its `RetryRequest` (from
-  location override + pool `Policy`) and pool `CircuitOn` mask once at entry, so an atomic `SetPolicy`
-  swap mid-operation cannot make attempts within one request disagree on retry rules. Per-attempt
-  circuit admission carries `Attempt.adm` (`epoch`, `probe`), so concurrent `setCircuitLimits` updates
-  or breaker state transitions fence stale completions cleanly under `circuit.mu`.
+- **Reload and breaker-epoch coexistence:** each logical operation snapshots its request-local
+  `RetryRequest` (from location override + pool `Policy`) once at entry so an atomic `SetPolicy` swap
+  mid-operation cannot make attempts within one request disagree on retry rules, while shared pool
+  circuit-breaker updates consult the live `Policy.CircuitOn()` active when the result arrives so a
+  late response arriving after `circuit_on` rollback never opens the live circuit. Per-attempt circuit
+  admission carries `Attempt.adm` (`epoch`, `probe`), so concurrent `setCircuitLimits` updates or
+  breaker state transitions fence stale completions cleanly under `circuit.mu`.
 
 ## Accounting model and invariants
 

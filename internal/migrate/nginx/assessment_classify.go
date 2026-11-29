@@ -476,12 +476,24 @@ func classifyProxyNextUpstreamTries(params []string) capability {
 }
 
 func locationHasProxyPass(kids []ngx.IDirective) bool {
+	hasUsableProxy := false
 	for _, c := range kids {
-		if c.GetName() == "proxy_pass" && len(paramValues(c)) > 0 {
-			return true
+		switch c.GetName() {
+		case "proxy_pass":
+			p := paramValues(c)
+			if len(p) == 0 {
+				return false
+			}
+			target := strings.TrimSpace(p[0])
+			if target == "" || strings.Contains(target, "$") || isDirectUnixProxyPass(target) {
+				return false
+			}
+			hasUsableProxy = true
+		case "grpc_pass", "fastcgi_pass", "uwsgi_pass", "return":
+			return false
 		}
 	}
-	return false
+	return hasUsableProxy
 }
 
 func classifyProxyNextUpstream(params []string, hasProxyPass bool) capability {

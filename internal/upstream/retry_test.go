@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +17,197 @@ import (
 )
 
 var errAttempt = errors.New("attempt failed")
+
+func TestRetryDispatchRechecksBudgetAfterRollover(t *testing.T) {
+	const requests = 8
+	p, err := NewPool(config.UpstreamConfig{
+		Name: "budget-review",
+		Servers: []config.UpstreamServer{
+			{Address: "127.0.0.1:10101", Weight: 1},
+			{Address: "127.0.0.1:10102", Weight: 1},
+		},
+		Resilience: &config.ResilienceConfig{RetryBudgetPercent: 10},
+	}, "http")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+
+	var clock atomic.Int64
+	p.budget.now = func() time.Time { return time.Unix(0, clock.Load()) }
+	clock.Store(p.budget.win.Load().epoch*int64(retryBudgetWindow) + int64(9500*time.Millisecond))
+	for range 100 {
+		p.budget.Primary()
+	}
+	clock.Add(int64(retryBudgetWindow))
+
+	var dispatched, denied atomic.Int32
+	p.SetRetryHooks(nil, func(string) { denied.Add(1) })
+	ready := make(chan struct{}, requests)
+	unblock := make(chan struct{})
+	type result struct {
+		stop StopReason
+		err  error
+	}
+	done := make(chan result, requests)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	for range requests {
+		go func() {
+			stop, err := p.Do(ctx, RetryRequest{
+				Replayable: true,
+				Deadline:   2 * time.Second,
+				OnBackoff: func(int, time.Duration) {
+					ready <- struct{}{}
+					select {
+					case <-unblock:
+					case <-ctx.Done():
+					}
+				},
+			}, func(_ context.Context, a Attempt, n int) AttemptResult {
+				p.RecordAttempt(a, SuccessfulAttempt())
+				if n == 1 {
+					return AttemptResult{RetryOutcome: true}
+				}
+				dispatched.Add(1)
+				return AttemptResult{}
+			})
+			done <- result{stop, err}
+		}()
+	}
+	for range requests {
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			t.Fatal("retry reservations did not all reach backoff")
+		}
+	}
+	clock.Add(int64(time.Second))
+	close(unblock)
+	var budgetStops int
+	for range requests {
+		got := <-done
+		switch got.stop {
+		case StopSuccess:
+			if got.err != nil {
+				t.Errorf("successful retry returned %v", got.err)
+			}
+		case StopBudget:
+			budgetStops++
+			if ReasonFor(got.err, ctx) != ReasonRetryBudgetExhausted {
+				t.Errorf("budget stop returned %v", got.err)
+			}
+		default:
+			t.Errorf("unexpected stop %q with %v", got.stop, got.err)
+		}
+	}
+	if got := dispatched.Load(); got != minFreeRetries {
+		t.Errorf("dispatched %d retries, want %d", got, minFreeRetries)
+	}
+	if budgetStops != requests-minFreeRetries || int(denied.Load()) != budgetStops {
+		t.Errorf("budget stops = %d, denial counter = %d, want %d each", budgetStops, denied.Load(), requests-minFreeRetries)
+	}
+	if got := p.budget.Status(); got.Primaries != requests || got.Retries != minFreeRetries || got.Remaining != 0 {
+		t.Errorf("unexpected final budget: %+v", got)
+	}
+	for _, backend := range p.Backends() {
+		if got := backend.Inflight(); got != 0 {
+			t.Errorf("backend %s retained %d attempts", backend.Address, got)
+		}
+	}
+}
+
+func TestRetryDispatchRechecksBudgetAfterPolicyChange(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		before, after int
+		want          int
+	}{
+		{"tighten", 100, 1, 3},
+		{"enable", 0, 1, 3},
+		{"disable", 100, 0, 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := NewBudget(tc.before)
+			// Keep scheduling and dispatch in the same window to isolate the
+			// effect of changing the percentage.
+			now := time.Unix(0, b.win.Load().epoch*int64(retryBudgetWindow))
+			b.now = func() time.Time { return now }
+			for range 5 {
+				b.Primary()
+			}
+			var commits []func(context.Context) error
+			for range 5 {
+				ok, commit, _ := b.Reserve()
+				if !ok {
+					t.Fatal("retry was refused before changing the policy")
+				}
+				commits = append(commits, commit)
+			}
+			b.SetPercent(tc.after)
+			dispatched := 0
+			for _, commit := range commits {
+				switch err := commit(context.Background()); {
+				case err == nil:
+					dispatched++
+				case !errors.Is(err, errRetryBudgetExhausted):
+					t.Errorf("unexpected dispatch error: %v", err)
+				}
+			}
+			if dispatched != tc.want || b.pending.Load() != 0 {
+				t.Fatalf("dispatched = %d, pending = %d, want %d and 0", dispatched, b.pending.Load(), tc.want)
+			}
+		})
+	}
+}
+
+func TestRetryDispatchBudgetRefusalReleasesHalfOpenProbe(t *testing.T) {
+	p, err := NewPool(config.UpstreamConfig{
+		Name:     "budget-probe",
+		Strategy: "round_robin",
+		Servers: []config.UpstreamServer{
+			{Address: "127.0.0.1:10101", Weight: 1},
+			{Address: "127.0.0.1:10102", Weight: 1},
+		},
+		Resilience: &config.ResilienceConfig{RetryBudgetPercent: 100},
+	}, "http")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	b := p.Backends()[1]
+	clock := fakeBackendClock(b)
+	forceOpen(b)
+	clock.advance(time.Minute)
+	now := time.Unix(0, p.budget.win.Load().epoch*int64(retryBudgetWindow))
+	p.budget.now = func() time.Time { return now }
+	for range minFreeRetries {
+		if !p.budget.Allow() {
+			t.Fatal("could not spend the initial retry allowance")
+		}
+	}
+	stop, err := p.Do(context.Background(), RetryRequest{
+		Replayable: true,
+		OnBackoff:  func(int, time.Duration) { p.budget.SetPercent(1) },
+	}, func(_ context.Context, a Attempt, n int) AttemptResult {
+		if n != 1 || a.Backend != p.Backends()[0] {
+			t.Fatal("only the first backend should receive an attempt")
+		}
+		p.RecordAttempt(a, SuccessfulAttempt())
+		return AttemptResult{Err: errAttempt}
+	})
+	if stop != StopBudget || !errors.Is(err, errAttempt) {
+		t.Fatalf("dispatch stopped with %q, %v, want budget refusal and original error", stop, err)
+	}
+	if got := b.Inflight(); got != 0 {
+		t.Fatalf("budget refusal left %d attempts on the probe backend", got)
+	}
+	probe := admitOn(t, b)
+	if !probe.adm.probe {
+		t.Fatal("expected a half-open probe after budget refusal")
+	}
+	p.ReleaseProbe(probe)
+}
 
 // TestRetryableEligibilityMatrix walks every condition in ADR 0017's
 // eligibility rule, and — more importantly — pins the precedence between them.

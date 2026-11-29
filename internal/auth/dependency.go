@@ -59,14 +59,15 @@ func setCrossHostRedirect(ctx context.Context, crossHost bool) {
 }
 
 type authAttemptEvaluation struct {
-	classification upstream.AttemptClassification
-	retryOutcome   bool
-	retryAfter     upstream.RetryAfterHint
-	transportErr   error
+	outcomeClass upstream.OutcomeClass
+	fallback     upstream.AttemptClassification
+	retryOutcome bool
+	retryAfter   upstream.RetryAfterHint
+	transportErr error
 	// onRetain runs only when the response is kept (non-retryable or RetryOutcome
-	// stopped by Retryable/backoff/budget), allowing retryable status attempts to
-	// abandon without blocking on discarded response bodies.
-	onRetain func() (upstream.AttemptClassification, error)
+	// stopped by Retryable/backoff/budget), reading/closing the response body
+	// before RecordApplicationAttempt evaluates the live circuit_on policy.
+	onRetain func() (upstream.OutcomeClass, upstream.AttemptClassification, error)
 }
 
 func (d *dependency) admit(ctx context.Context) (func(), error) {
@@ -88,7 +89,7 @@ func (d *dependency) admit(ctx context.Context) (func(), error) {
 // backend attempt and no failed refresh can be miscounted as a recovery.
 func (d *dependency) doEvaluated(
 	req *http.Request,
-	evaluate func(attemptCtx context.Context, attemptHost string, resp *http.Response, retryOn, circuitOn upstream.OutcomeMask) (authAttemptEvaluation, error),
+	evaluate func(attemptCtx context.Context, attemptHost string, resp *http.Response, retryOn upstream.OutcomeMask) (authAttemptEvaluation, error),
 ) error {
 	if d.pool == nil {
 		resp, err := d.client.Do(req)
@@ -98,12 +99,12 @@ func (d *dependency) doEvaluated(
 		if resp.Body == nil {
 			resp.Body = http.NoBody
 		}
-		ev, evalErr := evaluate(req.Context(), req.URL.Host, resp, 0, 0)
+		ev, evalErr := evaluate(req.Context(), req.URL.Host, resp, 0)
 		if ev.transportErr != nil {
 			return ev.transportErr
 		}
 		if ev.onRetain != nil {
-			if _, retainErr := ev.onRetain(); retainErr != nil {
+			if _, _, retainErr := ev.onRetain(); retainErr != nil {
 				return retainErr
 			}
 		}
@@ -119,12 +120,10 @@ func (d *dependency) doEvaluated(
 	policy := d.pool.Policy()
 	rr := upstream.RetryRequestFromPolicy(policy, upstream.RetryOverride{}, upstream.RetrySafeMethod(req.Method))
 	// Keep d.client.Timeout strictly per-attempt so a stalled replica times out
-	// as HealthFailure and fails over to peers; clamp RetryAfterMax and track
-	// cumulative backoff sleep so Retry-After hints cannot sleep longer than the
-	// configured dependency timeout across attempts.
-	hasSleepBudget := d.client != nil && d.client.Timeout > 0
-	opStart := time.Now()
-	if hasSleepBudget {
+	// as HealthFailure and fails over to peers, while bounding cumulative retry
+	// backoff / Retry-After sleep across attempts by SleepBudget.
+	if d.client != nil && d.client.Timeout > 0 {
+		rr.SleepBudget = d.client.Timeout
 		if rr.RetryAfterMax <= 0 || d.client.Timeout < rr.RetryAfterMax {
 			rr.RetryAfterMax = d.client.Timeout
 		}
@@ -135,7 +134,6 @@ func (d *dependency) doEvaluated(
 			rr.BackoffInitial = d.client.Timeout
 		}
 	}
-	circuitOn := policy.CircuitOn()
 
 	var lastEvalErr error
 	_, err = d.pool.Do(req.Context(), rr, func(actx context.Context, b upstream.Attempt, _ int) upstream.AttemptResult {
@@ -156,7 +154,7 @@ func (d *dependency) doEvaluated(
 		if r.Body == nil {
 			r.Body = http.NoBody
 		}
-		ev, evalErr := evaluate(actx, b.Address, r, rr.RetryOn, circuitOn)
+		ev, evalErr := evaluate(actx, b.Address, r, rr.RetryOn)
 		if ev.transportErr != nil {
 			if crossHost.Load() {
 				d.pool.RecordAttempt(b, upstream.ApplicationNeutral())
@@ -168,51 +166,44 @@ func (d *dependency) doEvaluated(
 		}
 		lastEvalErr = evalErr
 		if ev.retryOutcome {
-			hint := ev.retryAfter
-			if hasSleepBudget {
-				rem := d.client.Timeout - time.Since(opStart)
-				if rem <= 0 || (hint.Kind == upstream.RetryAfterValid && hint.Delay > rem) {
-					hint = upstream.RetryAfterHint{
-						Kind:  upstream.RetryAfterValid,
-						Delay: rr.RetryAfterMax + time.Nanosecond,
-					}
-				}
-			}
 			return upstream.AttemptResult{
 				RetryOutcome: true,
-				RetryAfter:   hint,
+				RetryAfter:   ev.retryAfter,
 				Abandon: func() {
 					_ = r.Body.Close()
-					d.pool.RecordAttempt(b, ev.classification)
+					d.pool.RecordApplicationAttempt(b, ev.outcomeClass, ev.fallback)
 				},
 				RetainOnStop: func() {
-					cls := ev.classification
+					outClass, fallback := ev.outcomeClass, ev.fallback
 					if ev.onRetain != nil {
 						var retainErr error
-						cls, retainErr = ev.onRetain()
+						outClass, fallback, retainErr = ev.onRetain()
 						if retainErr != nil {
 							lastEvalErr = retainErr
 						}
+					} else {
+						_ = r.Body.Close()
 					}
-					d.pool.RecordAttempt(b, cls)
+					d.pool.RecordApplicationAttempt(b, outClass, fallback)
 				},
 			}
 		}
+		outClass, fallback := ev.outcomeClass, ev.fallback
 		if ev.onRetain != nil {
-			cls, retainErr := ev.onRetain()
+			var retainErr error
+			outClass, fallback, retainErr = ev.onRetain()
 			if retainErr != nil {
 				var policyErr authPolicyError
 				if errors.As(retainErr, &policyErr) {
-					d.pool.RecordAttempt(b, cls)
+					d.pool.RecordAttempt(b, fallback)
 					return upstream.AttemptResult{Err: retainErr, Terminal: true}
 				}
 				c := upstream.ClassifyAttemptError(retainErr, req.Context(), actx)
 				d.pool.RecordAttempt(b, c)
 				return upstream.AttemptResult{Err: retainErr, Terminal: c.Origin() == upstream.OriginBackendIdentity}
 			}
-			ev.classification = cls
 		}
-		d.pool.RecordAttempt(b, ev.classification)
+		d.pool.RecordApplicationAttempt(b, outClass, fallback)
 		return upstream.AttemptResult{}
 	})
 	if err != nil {

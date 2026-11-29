@@ -44,7 +44,8 @@ func (p *Pool) AffinityKeyForAddr(a net.Addr) affinity.Key {
 
 func (p *Pool) observeKey(k affinity.Key) {
 	if p.affinityHook != nil {
-		p.affinityHook(p.name, k.Status().String())
+		status := k.Status().String()
+		p.withActiveMetrics(func() { p.affinityHook(p.name, status) })
 	}
 }
 
