@@ -457,6 +457,16 @@ export const StatsSnapshotSchema = z.object({
     )
     .optional(),
   admissionDecisions: z.record(z.string(), z.record(z.string(), z.number())).optional(),
+  admissionPolicyCapacity: z
+    .record(
+      z.string(),
+      z.object({
+        active: z.number().nonnegative(),
+        limit: z.number().nonnegative(),
+        drainingClasses: z.record(z.string(), z.number().nonnegative()).optional(),
+      }),
+    )
+    .optional(),
   admissionCapacity: z
     .record(
       z.string(),

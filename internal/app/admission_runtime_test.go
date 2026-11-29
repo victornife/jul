@@ -140,6 +140,12 @@ func TestAdmissionReloadCountsAllOutstandingSlots(t *testing.T) {
 			next := prepareAdmissionTestCandidate(t, runtime, map[string]config.AdmissionPolicyConfig{"edge": policy})
 			binding := next.Binding("edge")
 			next.Commit()
+			if removeClass {
+				snapshot := runtime.capacitySnapshot()["edge"]
+				if snapshot.Active != 3 || snapshot.Limit != 2 || snapshot.DrainingClasses["public"] != 2 || snapshot.Classes["ingress"].Active != 1 {
+					t.Fatalf("capacity with removed class = %+v", snapshot)
+				}
+			}
 			if _, _, result, err := binding.admit("ingress", "d"); err != nil || result != admissionOverloaded {
 				t.Fatalf("admission with inherited slots: result=%v err=%v", result, err)
 			}
@@ -155,7 +161,54 @@ func TestAdmissionReloadCountsAllOutstandingSlots(t *testing.T) {
 				t.Fatalf("admission after slots drain: result=%v err=%v", result, err)
 			}
 			release()
+			if removeClass && len(runtime.capacitySnapshot()["edge"].DrainingClasses) != 0 {
+				t.Fatal("drained class remains in snapshot")
+			}
 		})
+	}
+}
+
+func TestAdmissionDisjointRouteEditDoesNotFence(t *testing.T) {
+	cfg := &config.Config{
+		AdmissionPolicies: map[string]config.AdmissionPolicyConfig{"edge": admissionTestPolicy(2)},
+		Servers: []config.ServerConfig{{
+			Listen: ":8080",
+			Locations: []config.LocationConfig{
+				{AdmissionPolicy: "edge", Match: config.MatchConfig{Type: "exact", Path: "/protected"}},
+				{AdmissionPolicy: "edge", Match: config.MatchConfig{Type: "exact", Path: "/other"}, ProxyPass: "http://old"},
+			},
+		}},
+	}
+	runtime := newAdmissionRuntime()
+	first, err := runtime.prepare(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.Commit()
+	old := first.BindingForRoute("edge", 0, 0)
+	other := first.BindingForRoute("edge", 0, 1)
+	cfg.Servers[0].Locations[1].ProxyPass = "http://new"
+	next, err := runtime.prepare(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.Commit()
+	if old.scope == other.scope || other.scope.Load() {
+		t.Fatal("edited route did not retire only its own fence")
+	}
+	release, _, result, err := old.admit("public", "client")
+	if err != nil || result != admissionAllowed {
+		t.Fatalf("disjoint edit fenced admission: result=%v err=%v", result, err)
+	}
+	release()
+	cfg.Servers[0].Locations[1].Match.Path = "/protected"
+	overlap, err := runtime.prepare(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	overlap.Commit()
+	if _, _, result, err := old.admit("public", "other"); err != nil || result != admissionStale {
+		t.Fatalf("competing route did not fence admission: result=%v err=%v", result, err)
 	}
 }
 
@@ -231,7 +284,7 @@ func TestAdmissionCapacitySnapshotReportsLiveReservedSlots(t *testing.T) {
 		t.Fatalf("admission: result=%v err=%v", result, err)
 	}
 	defer release()
-	got := runtime.capacitySnapshot()["edge"]["public"]
+	got := runtime.capacitySnapshot()["edge"].Classes["public"]
 	if got.Active != 1 || got.Limit != 2 {
 		t.Fatalf("public capacity = %+v, want active=1 limit=2", got)
 	}

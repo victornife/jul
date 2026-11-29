@@ -313,9 +313,15 @@ type AdmissionClassCapacity struct {
 	PerCallerLimit int `json:"perCallerLimit,omitempty"`
 }
 
-// AdmissionCapacitySource returns live active and configured slot counts by
-// configured policy and class.
-type AdmissionCapacitySource func() map[string]map[string]AdmissionClassCapacity
+type AdmissionPolicyCapacity struct {
+	Active          int                               `json:"active"`
+	Limit           int                               `json:"limit"`
+	DrainingClasses map[string]int                    `json:"drainingClasses,omitempty"`
+	Classes         map[string]AdmissionClassCapacity `json:"-"`
+}
+
+// AdmissionCapacitySource returns an atomic snapshot of policy and class slots.
+type AdmissionCapacitySource func() map[string]AdmissionPolicyCapacity
 
 // SetAdmissionCapacitySource wires live reserved-slot utilization into stats.
 func (m *Metrics) SetAdmissionCapacitySource(source AdmissionCapacitySource) {

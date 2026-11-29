@@ -972,7 +972,7 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 		}
 		var ab *admissionBinding
 		if admissionCandidate != nil {
-			ab = admissionCandidate.BindingForServer(loc.AdmissionPolicy, i)
+			ab = admissionCandidate.BindingForRoute(loc.AdmissionPolicy, i, j)
 		}
 		var pluginMW []middleware.Middleware
 		for _, name := range srv.Plugins {

@@ -116,14 +116,18 @@ func TestSnapshotIncludesAdmissionDecisionSource(t *testing.T) {
 
 func TestSnapshotIncludesAdmissionCapacitySource(t *testing.T) {
 	metrics := NewMetrics()
-	metrics.SetAdmissionCapacitySource(func() map[string]map[string]AdmissionClassCapacity {
-		return map[string]map[string]AdmissionClassCapacity{
-			"edge": {"ingress": {Active: 1, Limit: 4, PerCallerLimit: 2}},
+	metrics.SetAdmissionCapacitySource(func() map[string]AdmissionPolicyCapacity {
+		return map[string]AdmissionPolicyCapacity{
+			"edge": {Active: 2, Limit: 4, DrainingClasses: map[string]int{"removed": 1}, Classes: map[string]AdmissionClassCapacity{"ingress": {Active: 1, Limit: 4, PerCallerLimit: 2}}},
 		}
 	})
-	got := metrics.Snapshot().AdmissionCapacity["edge"]["ingress"]
+	snapshot := metrics.Snapshot()
+	got := snapshot.AdmissionCapacity["edge"]["ingress"]
 	if got.Active != 1 || got.Limit != 4 || got.PerCallerLimit != 2 {
 		t.Fatalf("admission capacity snapshot = %+v", got)
+	}
+	if policy := snapshot.AdmissionPolicyCapacity["edge"]; policy.Active != 2 || policy.Limit != 4 || policy.DrainingClasses["removed"] != 1 {
+		t.Fatalf("admission policy capacity snapshot = %+v", policy)
 	}
 }
 
@@ -140,8 +144,8 @@ func TestCapacityAndAdmissionSourcesCanBeCleared(t *testing.T) {
 	metrics.SetAdmissionDecisionSource(func() map[string]map[string]float64 {
 		return map[string]map[string]float64{"edge": {"admitted": 1}}
 	})
-	metrics.SetAdmissionCapacitySource(func() map[string]map[string]AdmissionClassCapacity {
-		return map[string]map[string]AdmissionClassCapacity{"edge": {"public": {Active: 1, Limit: 2}}}
+	metrics.SetAdmissionCapacitySource(func() map[string]AdmissionPolicyCapacity {
+		return map[string]AdmissionPolicyCapacity{"edge": {Active: 1, Limit: 2, Classes: map[string]AdmissionClassCapacity{"public": {Active: 1, Limit: 2}}}}
 	})
 	metrics.SetQuotaCapacitySource(nil)
 	metrics.SetAdmissionDecisionSource(nil)
