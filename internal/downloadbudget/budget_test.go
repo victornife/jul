@@ -238,6 +238,111 @@ func TestNewShortWaiterCanUseAvailableCredit(t *testing.T) {
 	}
 }
 
+func TestMinimumGrantAndBurstShrink(t *testing.T) {
+	p := Policy{Rate: 1000, Burst: 1024}
+	b, c := makeBudget(t, p, 2, 1)
+	settle(t, acquire(t, b, 1024), 1024)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	startMinimum := func() <-chan result {
+		ch := make(chan result, 1)
+		go func() {
+			g, err := b.AcquireAtLeast(ctx, 800, 512)
+			ch <- result{g, err}
+		}()
+		return ch
+	}
+	waiting := startMinimum()
+	waitFor(t, func() bool { return b.Snapshot().Waiters == 1 })
+	c.advance(10 * time.Millisecond)
+	short := start(b, ctx, 1)
+	r := <-short
+	if r.err != nil || r.grant.Size() != 1 {
+		t.Fatalf("tiny grant: %+v", r)
+	}
+	settle(t, r.grant, 1)
+	c.advance(502 * time.Millisecond)
+	if err := b.Reconfigure(p); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-waiting:
+		if r.grant != nil {
+			settle(t, r.grant, 0)
+		}
+		t.Fatal("minimum grant returned too early")
+	default:
+	}
+	c.advance(time.Millisecond)
+	if err := b.Reconfigure(p); err != nil {
+		t.Fatal(err)
+	}
+	r = <-waiting
+	if r.err != nil || r.grant.Size() != 512 {
+		t.Fatalf("minimum grant: %+v", r)
+	}
+	settle(t, r.grant, 512)
+	waiting = startMinimum()
+	waitFor(t, func() bool { return b.Snapshot().Waiters == 1 })
+	if err := b.Reconfigure(Policy{Rate: 1000, Burst: 50}); err != nil {
+		t.Fatal(err)
+	}
+	if r := <-waiting; !errors.Is(r.err, ErrInvalid) {
+		t.Fatalf("shrunk burst: %+v", r)
+	}
+	for _, minimum := range []int64{0, -1, 801, MaxChunk + 1} {
+		if _, err := b.AcquireAtLeast(ctx, 800, minimum); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("minimum %d: %v", minimum, err)
+		}
+	}
+	noQueue, now := makeBudget(t, p, 0, 1)
+	settle(t, acquire(t, noQueue, 1024), 1024)
+	now.advance(511 * time.Millisecond)
+	if _, err := noQueue.AcquireAtLeast(ctx, 800, 512); !errors.Is(err, ErrQueueFull) {
+		t.Fatalf("no-queue minimum: %v", err)
+	}
+}
+
+func TestTinyRequestsCannotStarveShortRequests(t *testing.T) {
+	b, _ := makeBudget(t, Policy{Rate: 1000, Burst: 1024}, 16, 1)
+	held := acquire(t, b, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	short := start(b, ctx, 512)
+	waitFor(t, func() bool { return b.Snapshot().Waiters == 1 })
+	tiny := make([]<-chan result, shortStreakMax+1)
+	for i := range tiny {
+		tiny[i] = start(b, ctx, 1)
+		waitFor(t, func() bool { return b.Snapshot().Waiters == i+2 })
+	}
+	settle(t, held, 1)
+	for i := range shortStreakMax {
+		r := <-tiny[i]
+		if r.err != nil || r.grant.Size() != 1 {
+			t.Fatalf("tiny grant %d: %+v", i, r)
+		}
+		settle(t, r.grant, 1)
+	}
+	r := <-short
+	if r.err != nil {
+		t.Fatalf("short grant: %+v", r)
+	}
+	select {
+	case r := <-tiny[shortStreakMax]:
+		if r.grant != nil {
+			settle(t, r.grant, 0)
+		}
+		t.Fatal("tiny grant overtook the selected short grant")
+	default:
+	}
+	settle(t, r.grant, r.grant.Size())
+	r = <-tiny[shortStreakMax]
+	if r.err != nil {
+		t.Fatalf("remaining tiny grant: %+v", r)
+	}
+	settle(t, r.grant, r.grant.Size())
+}
+
 func TestRefundsAndOutstandingAcrossPolicyChanges(t *testing.T) {
 	b, c := makeBudget(t, Policy{Rate: 1, Burst: 8}, 0, 2)
 	g := acquire(t, b, 8)

@@ -13,10 +13,10 @@
 // bytes reserved before that interval may be emitted during it. That exposure
 // is bounded by MaxChunk times the configured outstanding grant limit.
 //
-// Requests use bounded short- and large-grant FIFO queues. Short grants may
-// overtake large grants, but at most eight short grants are selected while a
-// large grant is waiting. A chunk holder must settle before requesting another
-// chunk for response-level round-robin behavior. Progress is conditional on
+// Requests use bounded tiny-, short- and large-grant FIFO queues. At most
+// eight tiny grants overtake a waiting short grant, and at most eight tiny or
+// short grants overtake a waiting large grant. A chunk holder must settle before
+// requesting another chunk. Progress is conditional on
 // holders settling and the clock advancing; stalled holders cannot safely be
 // revoked and can occupy every slot indefinitely. Callers must bound their
 // write operations and settle all grants. No connection or application-wide
@@ -83,8 +83,10 @@ type Budget struct {
 	credit         int64 // bytes scaled by one second, including fractions
 	last           time.Time
 	now            func() time.Time
+	tinyWaiters    list.List
 	shortWaiters   list.List
 	largeWaiters   list.List
+	tinyStreak     int
 	shortStreak    int
 	maxWaiters     int
 	maxOutstanding int
@@ -96,8 +98,16 @@ type Budget struct {
 type waiter struct {
 	wake  chan struct{}
 	elem  *list.Element
-	short bool
+	class grantClass
 }
+
+type grantClass uint8
+
+const (
+	tinyClass grantClass = iota
+	shortClass
+	largeClass
+)
 
 // New starts with one full burst. Limits cannot be changed after creation.
 func New(policy Policy, maxWaiters, maxOutstanding int) (*Budget, error) {
@@ -137,14 +147,20 @@ func (b *Budget) refill(now time.Time) {
 }
 
 func (b *Budget) selected() *list.Element {
-	if b.shortWaiters.Len() > 0 && (b.largeWaiters.Len() == 0 || b.shortStreak < shortStreakMax) {
+	if b.largeWaiters.Len() > 0 && b.shortStreak >= shortStreakMax {
+		return b.largeWaiters.Front()
+	}
+	if b.tinyWaiters.Len() > 0 && (b.shortWaiters.Len() == 0 || b.tinyStreak < shortStreakMax) {
+		return b.tinyWaiters.Front()
+	}
+	if b.shortWaiters.Len() > 0 {
 		return b.shortWaiters.Front()
 	}
 	return b.largeWaiters.Front()
 }
 
 func (b *Budget) waiterCount() int {
-	return b.shortWaiters.Len() + b.largeWaiters.Len()
+	return b.tinyWaiters.Len() + b.shortWaiters.Len() + b.largeWaiters.Len()
 }
 
 func (b *Budget) wakeSelected() {
@@ -152,6 +168,17 @@ func (b *Budget) wakeSelected() {
 		select {
 		case e.Value.(*waiter).wake <- struct{}{}:
 		default:
+		}
+	}
+}
+
+func (b *Budget) wakeAll() {
+	for _, q := range []*list.List{&b.tinyWaiters, &b.shortWaiters, &b.largeWaiters} {
+		for e := q.Front(); e != nil; e = e.Next() {
+			select {
+			case e.Value.(*waiter).wake <- struct{}{}:
+			default:
+			}
 		}
 	}
 }
@@ -173,18 +200,32 @@ func (b *Budget) Reconfigure(policy Policy) error {
 	if capacity := policy.Burst * scale; b.credit > capacity {
 		b.credit = capacity
 	}
-	b.wakeSelected()
+	b.wakeAll()
 	return nil
 }
 
 // Acquire reserves up to want bytes, at most MaxChunk and the current burst.
-// Requests are FIFO within short and large classes, not per response: callers
+// Requests are FIFO within tiny, short and large classes, not per response: callers
 // rejoin at the tail for each chunk. Available whole bytes may yield a short grant once at least
 // a bounded batch is available. The batch is about 10ms of refill, with a
 // minimum of 64 bytes and maximum of MaxChunk, capped by want and the current
 // burst. An already cancelled context is never admitted; after return the
 // caller owns the grant even if the context subsequently expires.
 func (b *Budget) Acquire(ctx context.Context, want int64) (*Grant, error) {
+	return b.acquire(ctx, want, 0)
+}
+
+// AcquireAtLeast reserves a grant of at least minimum bytes. It returns
+// ErrInvalid if the minimum exceeds want, MaxChunk, or the current burst,
+// including if a reconfiguration reduces the burst while the caller waits.
+func (b *Budget) AcquireAtLeast(ctx context.Context, want, minimum int64) (*Grant, error) {
+	if minimum <= 0 || minimum > want || minimum > MaxChunk {
+		return nil, ErrInvalid
+	}
+	return b.acquire(ctx, want, minimum)
+}
+
+func (b *Budget) acquire(ctx context.Context, want, minimum int64) (*Grant, error) {
 	if ctx == nil || want <= 0 {
 		return nil, ErrInvalid
 	}
@@ -204,22 +245,34 @@ func (b *Budget) Acquire(ctx context.Context, want int64) (*Grant, error) {
 			b.mu.Unlock()
 			return nil, ErrClosed
 		}
+		if minimum > b.policy.Burst {
+			b.remove(w)
+			b.mu.Unlock()
+			return nil, ErrInvalid
+		}
 		b.refill(b.now())
-		batch := min(want, b.policy.Burst, max(minBatch, min(MaxChunk, b.policy.Rate/100)))
+		batch := max(minimum, min(want, b.policy.Burst, max(minBatch, min(MaxChunk, b.policy.Rate/100))))
 		head := b.selected()
 		threshold := batch * scale
 		if head == nil && b.maxWaiters == 0 {
-			threshold = scale
+			threshold = max(1, minimum) * scale
 		}
 		if (head == nil || (w != nil && head == w.elem)) && b.outstanding < b.maxOutstanding && b.credit >= threshold {
 			n := min(want, b.credit/scale)
 			b.credit -= n * scale
 			b.outstanding++
 			b.reserved += n
-			if w != nil && w.short && b.largeWaiters.Len() > 0 {
-				b.shortStreak++
-			} else if w != nil && !w.short {
-				b.shortStreak = 0
+			if w != nil {
+				if w.class == tinyClass && b.shortWaiters.Len() > 0 {
+					b.tinyStreak++
+				} else if w.class == shortClass {
+					b.tinyStreak = 0
+				}
+				if w.class != largeClass && b.largeWaiters.Len() > 0 {
+					b.shortStreak++
+				} else if w.class == largeClass {
+					b.shortStreak = 0
+				}
 			}
 			b.remove(w)
 			b.mu.Unlock()
@@ -230,10 +283,16 @@ func (b *Budget) Acquire(ctx context.Context, want int64) (*Grant, error) {
 				b.mu.Unlock()
 				return nil, ErrQueueFull
 			}
-			w = &waiter{wake: make(chan struct{}, 1), short: want <= shortGrant}
-			if w.short {
+			w = &waiter{wake: make(chan struct{}, 1)}
+			switch {
+			case want <= minBatch:
+				w.class = tinyClass
+				w.elem = b.tinyWaiters.PushBack(w)
+			case want <= shortGrant:
+				w.class = shortClass
 				w.elem = b.shortWaiters.PushBack(w)
-			} else {
+			default:
+				w.class = largeClass
 				w.elem = b.largeWaiters.PushBack(w)
 			}
 			continue
@@ -264,9 +323,15 @@ func (b *Budget) remove(w *waiter) {
 	if w == nil || w.elem == nil {
 		return
 	}
-	if w.short {
+	switch w.class {
+	case tinyClass:
+		b.tinyWaiters.Remove(w.elem)
+	case shortClass:
 		b.shortWaiters.Remove(w.elem)
-	} else {
+		if b.shortWaiters.Len() == 0 {
+			b.tinyStreak = 0
+		}
+	case largeClass:
 		b.largeWaiters.Remove(w.elem)
 		if b.largeWaiters.Len() == 0 {
 			b.shortStreak = 0
@@ -285,14 +350,7 @@ func (b *Budget) Close() {
 		return
 	}
 	b.closed = true
-	for _, q := range []*list.List{&b.shortWaiters, &b.largeWaiters} {
-		for e := q.Front(); e != nil; e = e.Next() {
-			select {
-			case e.Value.(*waiter).wake <- struct{}{}:
-			default:
-			}
-		}
-	}
+	b.wakeAll()
 }
 
 // Snapshot exposes bounded internal accounting, not an HTTP traffic metric.
