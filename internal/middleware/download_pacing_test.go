@@ -3028,6 +3028,92 @@ func TestDownloadPacingHTTP2ExpectEarlyCompressedResponse(t *testing.T) {
 	}
 }
 
+func TestDownloadPacingEligibleRouteFailsClosed(t *testing.T) {
+	b := pacingBudget(t, downloadbudget.MaxChunk, 1)
+	defer b.Close()
+	selections := make(chan DownloadPacingSelection, 1)
+	mw, err := DownloadPacing(b, DownloadPacingOptions{
+		WaitTimeout: 2 * time.Second, WriteTimeout: time.Second,
+		RouteEligible: func(r *http.Request) bool { return r.URL.Path == "/download" },
+		OnSelection:   func(s DownloadPacingSelection) { selections <- s },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewUnstartedServer(mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("ordinary"))
+	})))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	client := server.Client()
+	client.Timeout = 3 * time.Second
+	for _, tc := range []struct {
+		name, method, path, header, value string
+		status                            int
+		selection                         DownloadPacingSelection
+		body                              string
+	}{
+		{"normal", http.MethodGet, "/download", "", "", http.StatusOK, DownloadPacingSelected, "ordinary"},
+		{"grpc-header", http.MethodGet, "/download", "Content-Type", "application/grpc", http.StatusServiceUnavailable, DownloadPacingRejectedUnsupportedRequest, ""},
+		{"unrecognized-expect", http.MethodGet, "/download", "Expect", "other", http.StatusServiceUnavailable, DownloadPacingRejectedUnsupportedRequest, ""},
+		{"head-expect", http.MethodHead, "/download", "Expect", "other", http.StatusOK, DownloadPacingBypassedHEAD, ""},
+		{"head-grpc", http.MethodHead, "/download", "Content-Type", "application/grpc", http.StatusOK, DownloadPacingBypassedHEAD, ""},
+		{"excluded-route", http.MethodGet, "/other", "Content-Type", "application/grpc", http.StatusOK, DownloadPacingBypassedScope, "ordinary"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest(tc.method, server.URL+tc.path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.header != "" {
+				req.Header.Set(tc.header, tc.value)
+			}
+			res, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, readErr := io.ReadAll(res.Body)
+			_ = res.Body.Close()
+			if readErr != nil || res.ProtoMajor != 2 || res.StatusCode != tc.status || string(body) != tc.body {
+				t.Fatalf("response: %s %d %q, error %v", res.Proto, res.StatusCode, body, readErr)
+			}
+			select {
+			case got := <-selections:
+				if got != tc.selection {
+					t.Fatalf("selection = %v, want %v", got, tc.selection)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("selection was not reported")
+			}
+		})
+	}
+}
+
+func TestDownloadPacingEligibleHeadUpgradeFailsClosed(t *testing.T) {
+	b := pacingBudget(t, downloadbudget.MaxChunk, 1)
+	defer b.Close()
+	var selection DownloadPacingSelection
+	mw, err := DownloadPacing(b, DownloadPacingOptions{
+		WaitTimeout: time.Second, WriteTimeout: time.Second,
+		RouteEligible: func(*http.Request) bool { return true },
+		OnSelection:   func(s DownloadPacingSelection) { selection = s },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodHead, "/", nil)
+	req.Header.Set("Expect", "other")
+	req.Header.Set("Upgrade", "websocket")
+	rec := httptest.NewRecorder()
+	mw(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("unsupported upgrade reached handler")
+	})).ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable || selection != DownloadPacingRejectedUnsupportedRequest {
+		t.Fatalf("status %d, selection %v", rec.Code, selection)
+	}
+}
+
 type pacingBlockingHijackWriter struct {
 	*pacingBlockingFlushWriter
 	conn    net.Conn

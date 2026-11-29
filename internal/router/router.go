@@ -333,8 +333,20 @@ func compileRewrites(rules []config.RewriteConfig) ([]compiledRewrite, error) {
 
 // For returns the http.Handler serving a given listen address.
 func (r *Router) For(addr string) http.Handler {
+	return r.forListener(addr, false)
+}
+
+func (r *Router) forListener(addr string, requirePreselection bool) http.Handler {
 	ar := r.byAddr[addr]
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var selection *preselection
+		if requirePreselection {
+			if !r.preselectionValid(addr, req) {
+				http.Error(w, "routing inputs changed after preselection", http.StatusServiceUnavailable)
+				return
+			}
+			selection, _ = req.Context().Value(preselectionKey{}).(*preselection)
+		}
 		if req.Method == http.MethodConnect {
 			protocol, extended := websocketx.ExtendedProtocol(req)
 			if !extended {
@@ -355,7 +367,13 @@ func (r *Router) For(addr string) http.Handler {
 			http.NotFound(w, req)
 			return
 		}
-		srv, matchedHost := ar.match(req.Host)
+		var srv *serverRoute
+		var matchedHost bool
+		if selection == nil {
+			srv, matchedHost = ar.match(req.Host)
+		} else {
+			srv, matchedHost = selection.server, selection.matchedHost
+		}
 		if srv == nil {
 			http.NotFound(w, req)
 			return
@@ -378,7 +396,12 @@ func (r *Router) For(addr string) http.Handler {
 			return
 		}
 		canonicalizeRequest(req)
-		loc := srv.selectLocation(req)
+		var loc *locationRoute
+		if selection == nil {
+			loc = srv.selectLocation(req)
+		} else {
+			loc = selection.location
+		}
 		if loc == nil {
 			w = respwriter.WithRequestSendTimeout(w, req, srv.sendTimeout, absoluteDeadline)
 			if srv.sendTimeout > 0 {

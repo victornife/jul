@@ -43,6 +43,12 @@ type DownloadPacingOptions struct {
 	// OnSelection is required and must be concurrency-safe. It runs once per
 	// request before any writer wrapping, and must not mutate the request.
 	OnSelection func(DownloadPacingSelection)
+	// RouteEligible identifies an eligible route using the router's
+	// authoritative selection, not client-controlled request headers. When
+	// set, an eligible request that cannot safely be paced is rejected rather
+	// than passed through unpaced. The callback must be concurrency-safe and
+	// must not mutate the request. Nil retains the experimental selection.
+	RouteEligible func(*http.Request) bool
 	// HTTP3Eligible explicitly opts in requests from the pinned quic-go
 	// HTTP/3 server. It must use authoritative route information to exclude
 	// gRPC, tunnels, stream takeover, and any other incompatible handlers.
@@ -86,6 +92,7 @@ const (
 	DownloadPacingBypassedHEAD
 	DownloadPacingRejectedUnsupportedDeadline
 	DownloadPacingRejectedUnavailableBudget
+	DownloadPacingRejectedUnsupportedRequest
 )
 
 // DownloadPacing returns a dormant middleware for accounting response body
@@ -101,11 +108,12 @@ const (
 // HTTP/3 is disabled unless HTTP3Eligible opts in a verified ordinary route;
 // its pinned quic-go server also writes independently of request-body reads.
 // HEAD bypasses the wrapper because an HTTP server sends no response body.
-// Requests whose Expect header remains visible, upgrades and gRPC Content-Types
-// bypass pacing. Go's HTTP/2 server consumes Expect: 100-continue before the
-// handler sees it, so those requests can be selected. Ambiguous framing also
-// bypasses pacing. Integrators must exclude gRPC routes even for missing or
-// malformed Content-Types; request headers alone cannot identify such routes.
+// Without RouteEligible, visible Expect headers, upgrades, gRPC Content-Types
+// and ambiguous framing bypass pacing. With RouteEligible, those requests are
+// rejected on an eligible route, except HEAD requests without an upgrade. Go's
+// HTTP/2 server consumes Expect: 100-continue before the handler sees it, so
+// those requests can be selected. Integrators must exclude gRPC routes even
+// for missing or malformed Content-Types; headers cannot identify such routes.
 // Selection must run on the original server request, before any middleware can
 // change its body or framing. HTTP/2 selection assumes Go's net/http server.
 // HTTP/3 selection relies on quic-go v0.66.0's independent stream-read and
@@ -150,7 +158,19 @@ func DownloadPacing(budget *downloadbudget.Budget, opts DownloadPacingOptions) (
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			selection := downloadPacingSelection(r, opts.HTTP3Eligible)
+			selection := DownloadPacingBypassedScope
+			if opts.RouteEligible == nil || opts.RouteEligible(r) {
+				selection = downloadPacingSelection(r, opts.HTTP3Eligible)
+				if opts.RouteEligible != nil && r.Method == http.MethodHead && !pacingUpgradeRequest(r) {
+					selection = DownloadPacingBypassedHEAD
+				}
+				if opts.RouteEligible != nil && selection != DownloadPacingSelected && selection != DownloadPacingBypassedHEAD {
+					opts.OnSelection(DownloadPacingRejectedUnsupportedRequest)
+					clear(w.Header())
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+			}
 			if selection == DownloadPacingSelected && opts.PreserveServerDeadline && !pacingCanSetWriteDeadline(w) {
 				opts.OnSelection(DownloadPacingRejectedUnsupportedDeadline)
 				clear(w.Header())
@@ -248,22 +268,10 @@ func downloadPacingSelection(r *http.Request, h3Eligible func(*http.Request) boo
 			return DownloadPacingBypassedExpect
 		}
 	}
-	if strings.EqualFold(r.Method, http.MethodConnect) || websocketx.IsExtendedRequest(r) {
+	if pacingUpgradeRequest(r) {
 		return DownloadPacingBypassedUpgrade
 	}
 	for key, values := range r.Header {
-		if strings.EqualFold(key, "Upgrade") || strings.EqualFold(key, ":protocol") {
-			return DownloadPacingBypassedUpgrade
-		}
-		if strings.EqualFold(key, "Connection") {
-			for _, value := range values {
-				for _, token := range strings.Split(value, ",") {
-					if strings.EqualFold(strings.TrimSpace(token), "upgrade") {
-						return DownloadPacingBypassedUpgrade
-					}
-				}
-			}
-		}
 		if strings.EqualFold(key, "Content-Type") {
 			for _, value := range values {
 				for _, item := range strings.Split(value, ",") {
@@ -310,6 +318,27 @@ func downloadPacingSelection(r *http.Request, h3Eligible func(*http.Request) boo
 		return DownloadPacingBypassedRequestBody
 	}
 	return DownloadPacingSelected
+}
+
+func pacingUpgradeRequest(r *http.Request) bool {
+	if strings.EqualFold(r.Method, http.MethodConnect) || websocketx.IsExtendedRequest(r) {
+		return true
+	}
+	for key, values := range r.Header {
+		if strings.EqualFold(key, "Upgrade") || strings.EqualFold(key, ":protocol") {
+			return true
+		}
+		if strings.EqualFold(key, "Connection") {
+			for _, value := range values {
+				for _, token := range strings.Split(value, ",") {
+					if strings.EqualFold(strings.TrimSpace(token), "upgrade") {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 func pacingHTTP3FramingValid(r *http.Request) bool {

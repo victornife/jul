@@ -4,6 +4,8 @@
 package router
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"io"
@@ -18,6 +20,7 @@ import (
 	"jul/internal/downloadbudget"
 	"jul/internal/middleware"
 	"jul/internal/respwriter"
+	"jul/internal/websocketx"
 )
 
 func TestDownloadPacingSendTimeoutAcrossProtocols(t *testing.T) {
@@ -85,6 +88,327 @@ func TestDownloadPacingSendTimeoutAcrossProtocols(t *testing.T) {
 			}
 			<-done
 		})
+	}
+}
+
+func preselectionTestRouter(t *testing.T) *Router {
+	t.Helper()
+	cfg := &config.Config{Servers: []config.ServerConfig{{
+		Listen: "test",
+		Locations: []config.LocationConfig{
+			{Match: config.MatchConfig{Type: "exact", Path: "/download", Headers: []config.HeaderMatch{{Name: "X-Request-Id", Op: "present"}}}, Root: "download"},
+			{Match: config.MatchConfig{Type: "prefix", Path: "/"}, Root: "fallback"},
+		},
+	}}}
+	r, err := New(cfg, map[string]Builder{ActionStatic: func(_ config.ServerConfig, loc config.LocationConfig) (http.Handler, error) {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, loc.Root)
+		}), nil
+	}}, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestDownloadPacingPreselectionUsesActualRoute(t *testing.T) {
+	r := preselectionTestRouter(t)
+	var gotServer, gotLocation int
+	var selected bool
+	probe := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		gotServer, gotLocation, selected = PreselectedLocation(req)
+		r.ForPreselected("test").ServeHTTP(w, req)
+	})
+	handler := middleware.RequestID()(r.PreselectFor("test")(probe))
+	req := httptest.NewRequest(http.MethodGet, "http://example.test/a/../download", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.String() != "download" || !selected || gotServer != 0 || gotLocation != 0 {
+		t.Fatalf("status %d body %q, selected %t at %d/%d", rec.Code, rec.Body.String(), selected, gotServer, gotLocation)
+	}
+}
+
+func TestDownloadPacingPreselectionHostAndRedirectParity(t *testing.T) {
+	cfg := &config.Config{Servers: []config.ServerConfig{
+		{Listen: "test", ServerNames: []string{"*.example.test"}, Locations: []config.LocationConfig{
+			{Match: config.MatchConfig{Type: "prefix", Path: "/"}, Root: "wildcard"},
+		}},
+		{Listen: "test", ServerNames: []string{"api.example.test"}, Locations: []config.LocationConfig{
+			{Match: config.MatchConfig{Type: "prefix", Path: "/"}, Root: "exact"},
+		}},
+		{Listen: "test", ServerNames: []string{"redirect.example.test"}, RedirectHTTPS: http.StatusPermanentRedirect},
+	}}
+	r, err := New(cfg, map[string]Builder{ActionStatic: func(_ config.ServerConfig, loc config.LocationConfig) (http.Handler, error) {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, loc.Root)
+		}), nil
+	}}, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		host     string
+		server   int
+		location bool
+	}{
+		{"api.example.test", 1, true},
+		{"other.example.test", 0, true},
+		{"unknown.test", 0, true},
+		{"redirect.example.test", 0, false},
+	} {
+		t.Run(tc.host, func(t *testing.T) {
+			var selectedServer int
+			var ok bool
+			wrapped := r.PreselectFor("test")(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				selectedServer, _, ok = PreselectedLocation(req)
+				r.ForPreselected("test").ServeHTTP(w, req)
+			}))
+			baseline := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "http://"+tc.host+"/file", nil)
+			r.For("test").ServeHTTP(baseline, req)
+			actual := httptest.NewRecorder()
+			req = httptest.NewRequest(http.MethodGet, "http://"+tc.host+"/file", nil)
+			wrapped.ServeHTTP(actual, req)
+			if ok != tc.location || (ok && selectedServer != tc.server) ||
+				actual.Code != baseline.Code || actual.Body.String() != baseline.Body.String() ||
+				actual.Header().Get("Location") != baseline.Header().Get("Location") {
+				t.Fatalf("selection %d/%t; baseline %d %q %q, got %d %q %q", selectedServer, ok,
+					baseline.Code, baseline.Body.String(), baseline.Header().Get("Location"),
+					actual.Code, actual.Body.String(), actual.Header().Get("Location"))
+			}
+		})
+	}
+}
+
+func TestDownloadPacingPreselectionFencesChangedInputs(t *testing.T) {
+	r := preselectionTestRouter(t)
+	other := preselectionTestRouter(t)
+	for _, tc := range []struct {
+		name   string
+		mutate func(*http.Request) *http.Request
+		router *Router
+		addr   string
+	}{
+		{"header", func(req *http.Request) *http.Request { req.Header.Set("X-Request-Id", "changed"); return req }, r, "test"},
+		{"path", func(req *http.Request) *http.Request { req.URL.Path = "/download"; return req }, r, "test"},
+		{"query", func(req *http.Request) *http.Request { req.URL.RawQuery = "a=1"; return req }, r, "test"},
+		{"host", func(req *http.Request) *http.Request { req.Host = "other.test"; return req }, r, "test"},
+		{"method", func(req *http.Request) *http.Request { req.Method = http.MethodConnect; return req }, r, "test"},
+		{"framing", func(req *http.Request) *http.Request { req.ContentLength = 1; return req }, r, "test"},
+		{"body", func(req *http.Request) *http.Request { req.Body = io.NopCloser(strings.NewReader("x")); return req }, r, "test"},
+		{"extended-context", websocketx.AsApplicationRequest, r, "test"},
+		{"lost-context", func(req *http.Request) *http.Request { return req.WithContext(context.Background()) }, r, "test"},
+		{"other-router", func(req *http.Request) *http.Request { return req }, other, "test"},
+		{"other-listener", func(req *http.Request) *http.Request { return req }, r, "other"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			next := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				tc.router.ForPreselected(tc.addr).ServeHTTP(w, tc.mutate(req))
+			})
+			req := httptest.NewRequest(http.MethodGet, "http://example.test/other", nil)
+			rec := httptest.NewRecorder()
+			r.PreselectFor("test")(next).ServeHTTP(rec, req)
+			if rec.Code != http.StatusServiceUnavailable {
+				t.Fatalf("status %d, body %q", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestDownloadPacingPreselectedHTTP2Routes(t *testing.T) {
+	r := preselectionTestRouter(t)
+	budget, err := downloadbudget.New(downloadbudget.Policy{Rate: 1, Burst: downloadbudget.MaxChunk}, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer budget.Close()
+	selected := make(chan middleware.DownloadPacingSelection, 1)
+	pacing, err := middleware.DownloadPacing(budget, middleware.DownloadPacingOptions{
+		WaitTimeout: time.Second, WriteTimeout: time.Second,
+		RouteEligible: func(req *http.Request) bool {
+			server, location, ok := PreselectedLocation(req)
+			return ok && server == 0 && location == 0
+		},
+		OnSelection: func(s middleware.DownloadPacingSelection) { selected <- s },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	compression, err := middleware.NewCompression(middleware.CompressionOptions{Encoders: []string{"gzip"}, Types: []string{"*"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := middleware.RequestID()(r.PreselectFor("test")(pacing(compression(r.ForPreselected("test")))))
+	server := httptest.NewUnstartedServer(handler)
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	client := server.Client()
+	client.Timeout = 3 * time.Second
+	for _, tc := range []struct {
+		name, path, contentType string
+		status                  int
+		selection               middleware.DownloadPacingSelection
+		body                    string
+	}{
+		{"protected", "/a/../download", "", http.StatusOK, middleware.DownloadPacingSelected, "download"},
+		{"spoofed-grpc", "/download", "application/grpc", http.StatusServiceUnavailable, middleware.DownloadPacingRejectedUnsupportedRequest, ""},
+		{"excluded", "/other", "application/grpc", http.StatusOK, middleware.DownloadPacingBypassedScope, "fallback"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := time.Now()
+			before := budget.Snapshot().AvailableBytes
+			req, err := http.NewRequest(http.MethodGet, server.URL+tc.path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Accept-Encoding", "gzip")
+			if tc.contentType != "" {
+				req.Header.Set("Content-Type", tc.contentType)
+			}
+			response, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, readErr := io.ReadAll(response.Body)
+			_ = response.Body.Close()
+			if readErr != nil || response.ProtoMajor != 2 || response.StatusCode != tc.status {
+				t.Fatalf("response: %s %d, error %v", response.Proto, response.StatusCode, readErr)
+			}
+			if tc.selection == middleware.DownloadPacingSelected && response.Header.Get("Content-Encoding") != "gzip" {
+				t.Fatalf("protected response encoding = %q", response.Header.Get("Content-Encoding"))
+			}
+			body := raw
+			if response.Header.Get("Content-Encoding") == "gzip" {
+				zr, err := gzip.NewReader(bytes.NewReader(raw))
+				if err != nil {
+					t.Fatal(err)
+				}
+				body, err = io.ReadAll(zr)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := zr.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if string(body) != tc.body {
+				t.Fatalf("body = %q, want %q", body, tc.body)
+			}
+			select {
+			case got := <-selected:
+				if got != tc.selection {
+					t.Fatalf("selection = %v, want %v", got, tc.selection)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("selection was not reported")
+			}
+			expected := before
+			if tc.selection == middleware.DownloadPacingSelected {
+				expected -= int64(len(raw))
+			}
+			allowance := int64(time.Since(start)/time.Second) + 1
+			if got := budget.Snapshot(); got.Outstanding != 0 || got.AvailableBytes < expected || got.AvailableBytes > expected+allowance {
+				t.Fatalf("budget %+v, expected %d plus at most %d refill bytes", got, expected, allowance)
+			}
+		})
+	}
+}
+
+func TestDownloadPacingPreselectedHTTP1BodyFailsClosed(t *testing.T) {
+	r := preselectionTestRouter(t)
+	budget, err := downloadbudget.New(downloadbudget.Policy{Rate: 1, Burst: downloadbudget.MaxChunk}, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer budget.Close()
+	selected := make(chan middleware.DownloadPacingSelection, 1)
+	pacing, err := middleware.DownloadPacing(budget, middleware.DownloadPacingOptions{
+		WaitTimeout: time.Second, WriteTimeout: time.Second,
+		RouteEligible: func(req *http.Request) bool {
+			server, location, ok := PreselectedLocation(req)
+			return ok && server == 0 && location == 0
+		},
+		OnSelection: func(s middleware.DownloadPacingSelection) { selected <- s },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(middleware.RequestID()(r.PreselectFor("test")(pacing(r.ForPreselected("test")))))
+	defer server.Close()
+	client := server.Client()
+	client.Timeout = 3 * time.Second
+	req, err := http.NewRequest(http.MethodPost, server.URL+"/download", strings.NewReader("body"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, readErr := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if readErr != nil || response.ProtoMajor != 1 || response.StatusCode != http.StatusServiceUnavailable || len(body) != 0 {
+		t.Fatalf("response: %s %d %q, error %v", response.Proto, response.StatusCode, body, readErr)
+	}
+	select {
+	case got := <-selected:
+		if got != middleware.DownloadPacingRejectedUnsupportedRequest {
+			t.Fatalf("selection = %v", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("selection was not reported")
+	}
+	if got := budget.Snapshot(); got.Outstanding != 0 || got.AvailableBytes != downloadbudget.MaxChunk {
+		t.Fatalf("unsupported request spent budget: %+v", got)
+	}
+}
+
+func TestDownloadPacingPreselectsExtendedConnectRoute(t *testing.T) {
+	r := preselectionTestRouter(t)
+	budget, err := downloadbudget.New(downloadbudget.Policy{Rate: 1, Burst: downloadbudget.MaxChunk}, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer budget.Close()
+	var selected middleware.DownloadPacingSelection
+	var selectedServer, selectedLocation int
+	var matched bool
+	pacing, err := middleware.DownloadPacing(budget, middleware.DownloadPacingOptions{
+		WaitTimeout: time.Second, WriteTimeout: time.Second,
+		RouteEligible: func(req *http.Request) bool {
+			server, location, ok := PreselectedLocation(req)
+			selectedServer, selectedLocation, matched = server, location, ok
+			return ok && server == 0 && location == 0
+		},
+		OnSelection: func(s middleware.DownloadPacingSelection) { selected = s },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodConnect, "https://example.test/a/../download", nil)
+	req.URL.Path = "/a/../download"
+	req.Host = "example.test"
+	req.Proto, req.ProtoMajor, req.ProtoMinor = "HTTP/2.0", 2, 0
+	req.Header[":protocol"] = []string{"websocket"}
+	req.Header.Set("Sec-WebSocket-Version", "13")
+	rec := httptest.NewRecorder()
+	middleware.RequestID()(r.PreselectFor("test")(pacing(r.ForPreselected("test")))).ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable || selected != middleware.DownloadPacingRejectedUnsupportedRequest {
+		t.Fatalf("status %d, selection %v, route %d/%d matched %t, path %q, body %q", rec.Code, selected, selectedServer, selectedLocation, matched, req.URL.Path, rec.Body.String())
+	}
+}
+
+func TestDownloadPacingPreselectInvalidExtendedConnect(t *testing.T) {
+	r := preselectionTestRouter(t)
+	req := httptest.NewRequest(http.MethodConnect, "https://example.test/", nil)
+	req.URL = nil
+	req.Proto, req.ProtoMajor, req.ProtoMinor = "HTTP/2.0", 2, 0
+	req.Header[":protocol"] = []string{"websocket"}
+	rec := httptest.NewRecorder()
+	r.PreselectFor("test")(r.ForPreselected("test")).ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status %d, body %q", rec.Code, rec.Body.String())
 	}
 }
 

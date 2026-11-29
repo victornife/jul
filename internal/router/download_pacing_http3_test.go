@@ -8,6 +8,7 @@ package router
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +28,93 @@ func TestDownloadPacingSendTimeoutHTTP3(t *testing.T) {
 
 func TestDownloadPacingWriteTimeoutHTTP3(t *testing.T) {
 	testDownloadPacingTimeoutHTTP3(t, true)
+}
+
+func TestDownloadPacingPreselectedHTTP3Routes(t *testing.T) {
+	r := preselectionTestRouter(t)
+	budget, err := downloadbudget.New(downloadbudget.Policy{Rate: 1, Burst: downloadbudget.MaxChunk}, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer budget.Close()
+	selected := make(chan middleware.DownloadPacingSelection, 1)
+	eligible := func(req *http.Request) bool {
+		server, location, ok := PreselectedLocation(req)
+		return ok && server == 0 && location == 0
+	}
+	pacing, err := middleware.DownloadPacing(budget, middleware.DownloadPacingOptions{
+		WaitTimeout: time.Second, WriteTimeout: time.Second,
+		RouteEligible: eligible, HTTP3Eligible: eligible,
+		HTTP3Contract: &middleware.DownloadPacingHTTP3Contract{ConfiguredBurst: downloadbudget.MaxChunk},
+		OnSelection:   func(s middleware.DownloadPacingSelection) { selected <- s },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	certServer := httptest.NewTLSServer(http.NotFoundHandler())
+	defer certServer.Close()
+	connection, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	handler := middleware.RequestID()(r.PreselectFor("test")(pacing(r.ForPreselected("test"))))
+	server := &http3.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		handler.ServeHTTP(middleware.NewRecorder(w).Writer(), req)
+	}), TLSConfig: certServer.TLS}
+	serveDone := make(chan struct{})
+	go func() { defer close(serveDone); _ = server.Serve(connection) }()
+	defer func() { _ = server.Close(); <-serveDone }()
+	transport := &http3.Transport{TLSClientConfig: certServer.Client().Transport.(*http.Transport).TLSClientConfig.Clone()}
+	defer transport.Close()
+	client := &http.Client{Transport: transport, Timeout: 3 * time.Second}
+	for _, tc := range []struct {
+		name, path, contentType string
+		status                  int
+		selection               middleware.DownloadPacingSelection
+		body                    string
+	}{
+		{"protected", "/download", "", http.StatusOK, middleware.DownloadPacingSelected, "download"},
+		{"spoofed-grpc", "/download", "application/grpc", http.StatusServiceUnavailable, middleware.DownloadPacingRejectedUnsupportedRequest, ""},
+		{"excluded", "/other", "application/grpc", http.StatusOK, middleware.DownloadPacingBypassedScope, "fallback"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := time.Now()
+			before := budget.Snapshot().AvailableBytes
+			req, err := http.NewRequest(http.MethodGet, "https://"+connection.LocalAddr().String()+tc.path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.contentType != "" {
+				req.Header.Set("Content-Type", tc.contentType)
+			}
+			response, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, readErr := io.ReadAll(response.Body)
+			_ = response.Body.Close()
+			if readErr != nil || response.ProtoMajor != 3 || response.StatusCode != tc.status || string(body) != tc.body {
+				t.Fatalf("response: %s %d %q, error %v", response.Proto, response.StatusCode, body, readErr)
+			}
+			select {
+			case got := <-selected:
+				if got != tc.selection {
+					t.Fatalf("selection = %v, want %v", got, tc.selection)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("selection was not reported")
+			}
+			expected := before
+			if tc.selection == middleware.DownloadPacingSelected {
+				expected -= int64(len(body))
+			}
+			allowance := int64(time.Since(start)/time.Second) + 1
+			if got := budget.Snapshot(); got.Outstanding != 0 || got.AvailableBytes < expected || got.AvailableBytes > expected+allowance {
+				t.Fatalf("budget %+v, expected %d plus at most %d refill bytes", got, expected, allowance)
+			}
+		})
+	}
 }
 
 func testDownloadPacingTimeoutHTTP3(t *testing.T, absolute bool) {
