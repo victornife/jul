@@ -21,7 +21,8 @@ one account use the same caller bucket.
 ## Run
 
 From this directory, create local credentials. The password hashes stay in an
-ignored local file and no demo password is committed:
+ignored local file and no demo password is committed. Choose the same fixture
+password for these four accounts if you intend to run the mixed workload:
 
 ```bash
 htpasswd -B -c users.htpasswd alice
@@ -40,6 +41,9 @@ python3 db_backend.py --database ./workload.sqlite3 --rows 50000 \
 In another terminal, validate and start Jul from this directory:
 
 ```bash
+demo_dir=$(mktemp -d)
+export JUL_EFFECTIVE_VERSION_KEY_FILE="$demo_dir/version-key"
+go run ../../cmd/jul version-key init -file "$JUL_EFFECTIVE_VERSION_KEY_FILE"
 go run ../../cmd/jul -check -config jul.toml
 go run ../../cmd/jul -config jul.toml
 ```
@@ -114,6 +118,8 @@ operation-slot utilization. Stop immediately if an abort threshold is crossed.
 After the run, stop new traffic, allow in-flight work to drain, inspect the
 final diagnostics, stop Jul and the fixture backend, and remove the local
 SQLite file and generated credentials.
+Remove the temporary effective-version key directory after stopping Jul. Real
+deployments must provision and retain that protected key securely.
 
 When the managed Admin API is enabled, use the same complete TOML candidate
 with `jul plan --endpoint <admin-endpoint> --config jul.toml` and then the

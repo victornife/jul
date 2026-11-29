@@ -1376,6 +1376,9 @@ commitments, keyboard-shortcut map, and verification live in
 
 ## Global and Traffic Controls typed-patch workflow (#81)
 
+For a quota and admission walkthrough, see
+[Single-node traffic protection](traffic-protection.md).
+
 The Global and Traffic Controls screen reads only non-secret projections. The
 editable global projection exposes `worker_threads`, `log_level`, `log_format`,
 `shutdown_timeout`, `reload_timeout`, and `redact_min_secret_length`; lifecycle

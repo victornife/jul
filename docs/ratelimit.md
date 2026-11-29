@@ -1,5 +1,7 @@
 # Rate limiting
 
+For a composition walkthrough, see [Single-node traffic protection](traffic-protection.md).
+
 Jul.IA applies a **token-bucket** rate limit to every request, keyed by client
 identity.  The policy can be set globally and overridden per-location; a
 separate **per-listener connection cap** protects against slowloris-style
