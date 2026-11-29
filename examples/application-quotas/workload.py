@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import argparse
 import base64
+import csv
 import getpass
+import io
 import json
 import math
 import threading
@@ -30,6 +32,29 @@ def percentile(values: list[float], fraction: float) -> float:
     return sorted(values)[rank - 1]
 
 
+def valid_success(kind: str, content_type: str, body: bytes) -> bool:
+    try:
+        if kind == "account" and content_type == "application/json":
+            value = json.loads(body)
+            return (
+                isinstance(value, dict)
+                and type(value.get("record_count")) is int
+                and type(value.get("balance")) is int
+            )
+        if kind == "export" and content_type == "text/csv":
+            rows = list(csv.reader(io.StringIO(body.decode("utf-8"), newline=""), strict=True))
+            return (
+                len(rows) == 2
+                and rows[0] == ["bucket", "total"]
+                and len(rows[1]) == 2
+                and rows[1][0] == "all"
+                and rows[1][1].isdigit()
+            )
+    except (UnicodeDecodeError, json.JSONDecodeError, csv.Error):
+        return False
+    return False
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-url", default="http://127.0.0.1:8080")
@@ -44,19 +69,30 @@ def main() -> None:
     if (
         args.duration_seconds < 1
         or args.export_workers < 1
+        or not math.isfinite(args.export_rate_per_second)
         or args.export_rate_per_second <= 0
+        or not math.isfinite(args.action_interval_seconds)
         or args.action_interval_seconds <= 0
     ):
-        parser.error("duration and worker counts must be positive")
+        parser.error("duration, worker count and rates must be finite and positive")
     if not args.skip_export_flood and args.flood_account not in args.accounts:
         parser.error("--flood-account must be listed in --accounts")
+    if len(set(args.accounts)) != len(args.accounts):
+        parser.error("--accounts must not contain duplicates")
+    users = args.accounts if args.skip_export_flood else [
+        user for user in args.accounts if user != args.flood_account
+    ]
+    if not users:
+        parser.error("at least one ordinary account is required")
 
     password = getpass.getpass("Password shared by these local fixture accounts: ")
-    stop_at = time.monotonic() + args.duration_seconds
+    started_at = time.monotonic()
+    stop_at = started_at + args.duration_seconds
     lock = threading.Lock()
     counts: dict[str, int] = {}
     latencies: dict[str, list[float]] = {"account": [], "export": []}
     failures: list[str] = []
+    content_failures: list[str] = []
     opener = urllib.request.build_opener(RejectRedirects())
 
     def send(user: str, path: str, kind: str) -> None:
@@ -66,10 +102,13 @@ def main() -> None:
             headers={"Authorization": f"Basic {token}", "Connection": "close"},
         )
         started = time.monotonic()
+        invalid_content = False
         try:
             with opener.open(request, timeout=30) as response:
                 status = response.status
-                response.read()
+                body = response.read()
+                if status == 200:
+                    invalid_content = not valid_success(kind, response.headers.get_content_type(), body)
         except urllib.error.HTTPError as error:
             with error:
                 status = error.code
@@ -82,6 +121,8 @@ def main() -> None:
         with lock:
             counts[f"{kind}:{status}"] = counts.get(f"{kind}:{status}", 0) + 1
             latencies[kind].append(elapsed)
+            if invalid_content:
+                content_failures.append(f"{kind}: unexpected success response")
 
     def export_flood() -> None:
         with ThreadPoolExecutor(max_workers=args.export_workers) as pool:
@@ -105,17 +146,17 @@ def main() -> None:
     def normal_actions(user: str) -> None:
         while time.monotonic() < stop_at:
             send(user, "/account/data", "account")
-            time.sleep(args.action_interval_seconds)
+            remaining = stop_at - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(args.action_interval_seconds, remaining))
 
-    users = args.accounts if args.skip_export_flood else [
-        user for user in args.accounts if user != args.flood_account
-    ]
     max_workers = len(users) + (0 if args.skip_export_flood else 1)
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         futures = [] if args.skip_export_flood else [pool.submit(export_flood)]
         futures.extend(pool.submit(normal_actions, user) for user in users)
         for future in futures:
             future.result()
+    elapsed = time.monotonic() - started_at
 
     summary = {
         kind: {
@@ -128,6 +169,7 @@ def main() -> None:
     }
     print(json.dumps({
         "duration_seconds": args.duration_seconds,
+        "elapsed_seconds": elapsed,
         "accounts": args.accounts,
         "ordinary_accounts": users,
         "flood_account": None if args.skip_export_flood else args.flood_account,
@@ -136,8 +178,22 @@ def main() -> None:
         "summary": summary,
         "statuses": counts,
         "transport_failures": failures,
+        "content_failures": content_failures,
     }, sort_keys=True))
-    if any(300 <= int(key.rsplit(":", 1)[1]) < 400 for key in counts):
+    if (
+        failures
+        or content_failures
+        or not latencies["account"]
+        or (not args.skip_export_flood and not latencies["export"])
+        or any(
+            (kind == "account" and status != 200)
+            or (kind == "export" and status not in (200, 429, 503))
+            for kind, status in (
+                (key.rsplit(":", 1)[0], int(key.rsplit(":", 1)[1]))
+                for key in counts
+            )
+        )
+    ):
         raise SystemExit(1)
 
 

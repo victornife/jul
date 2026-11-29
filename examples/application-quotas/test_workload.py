@@ -47,5 +47,107 @@ class WorkloadRedirectTest(unittest.TestCase):
         self.assertEqual(paths, ["/account/data"])
 
 
+class WorkloadOutcomeTest(unittest.TestCase):
+    def run_fixture(self, account_status, export_status, flood, invalid_kind=None):
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                account = self.path == "/account/data"
+                if account_status is None and account:
+                    self.connection.close()
+                    return
+                status = account_status if account else export_status
+                self.send_response(status)
+                if status == 200:
+                    kind = "account" if account else "export"
+                    if kind == invalid_kind:
+                        body = b"<html>Sign in</html>"
+                        content_type = "text/html"
+                    elif account:
+                        body = b'{"record_count":1,"balance":2}'
+                        content_type = "application/json"
+                    else:
+                        body = b"bucket,total\nall,12\n"
+                        content_type = "text/csv"
+                    self.send_header("Content-Type", content_type)
+                self.end_headers()
+                if status == 200:
+                    self.wfile.write(body)
+
+            def log_message(self, format, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            args = [
+                "workload.py", "--base-url", f"http://127.0.0.1:{server.server_port}",
+                "--accounts", "alice", "bob", "--duration-seconds", "1",
+                "--action-interval-seconds", "2",
+            ]
+            if not flood:
+                args.append("--skip-export-flood")
+            output = io.StringIO()
+            exit_code = 0
+            with patch("sys.argv", args), patch("getpass.getpass", return_value="fixture"), contextlib.redirect_stdout(output):
+                try:
+                    workload.main()
+                except SystemExit as exc:
+                    exit_code = exc.code
+            return exit_code, json.loads(output.getvalue())
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+    def test_account_failures_and_transport_errors_fail_the_run(self):
+        for status in (401, 500, None):
+            with self.subTest(status=status):
+                code, result = self.run_fixture(status, 200, flood=False)
+                self.assertEqual(code, 1)
+                if status is None:
+                    self.assertTrue(result["transport_failures"])
+                else:
+                    self.assertEqual(result["statuses"], {f"account:{status}": 2})
+
+    def test_expected_export_overload_is_allowed_but_unexpected_errors_fail(self):
+        for status, expected in ((429, 0), (503, 0), (403, 1)):
+            with self.subTest(status=status):
+                code, result = self.run_fixture(200, status, flood=True)
+                self.assertEqual(code, expected)
+                self.assertEqual(result["ordinary_accounts"], ["bob"])
+                self.assertGreater(result["statuses"][f"export:{status}"], 0)
+                self.assertEqual(result["statuses"]["account:200"], 1)
+
+    def test_success_status_with_wrong_content_fails(self):
+        for kind in ("account", "export"):
+            with self.subTest(kind=kind):
+                code, result = self.run_fixture(200, 200, flood=kind == "export", invalid_kind=kind)
+                self.assertEqual(code, 1)
+                self.assertIn(f"{kind}: unexpected success response", result["content_failures"])
+
+    def test_success_responses_require_fixture_data(self):
+        for kind, content_type, body in (
+            ("account", "application/json", b'{"error":"login required"}'),
+            ("account", "application/json", b'{"record_count":true,"balance":0}'),
+            ("export", "text/csv", b"bucket,total\nall,failed\n"),
+            ("export", "text/csv", b"\xff"),
+        ):
+            with self.subTest(kind=kind, body=body):
+                self.assertFalse(workload.valid_success(kind, content_type, body))
+
+    def test_requires_an_ordinary_account_and_finite_rates(self):
+        for options in (
+            ["--accounts", "alice"],
+            ["--accounts", "alice", "alice"],
+            ["--export-rate-per-second", "nan"],
+            ["--action-interval-seconds", "inf"],
+        ):
+            with self.subTest(options=options), patch("sys.argv", ["workload.py", *options]):
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as result:
+                    workload.main()
+                self.assertEqual(result.exception.code, 2)
+
+
 if __name__ == "__main__":
     unittest.main()
