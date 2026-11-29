@@ -1,0 +1,1029 @@
+// Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+// SPDX-License-Identifier: agpl
+
+package middleware
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"jul/internal/downloadbudget"
+	"jul/internal/respwriter"
+	"jul/internal/websocketx"
+)
+
+// DownloadPacingOptions describes ownership of the response write deadline.
+// WriteTimeout and WaitTimeout must be positive. WaitTimeout bounds each
+// individual wait for a budget grant; WriteTimeout bounds wrapped I/O
+// operations. No-body status writes and flushes pass through without that
+// additional deadline to preserve the underlying no-body behavior.
+// AbsoluteDeadline must be the deadline already installed by the caller (zero
+// only if there is none). It remains a ceiling
+// on deadlines set through the wrapped writer. All subsequent deadline changes
+// must use that writer's ResponseController, not an independently held writer.
+// In particular, respwriter.WithSendTimeout underneath this middleware rewrites
+// deadlines during I/O and requires integration with a single deadline owner.
+type DownloadPacingOptions struct {
+	WriteTimeout     time.Duration
+	WaitTimeout      time.Duration
+	AbsoluteDeadline time.Time
+	// PreserveServerDeadline avoids replacing an opaque server-owned deadline
+	// during successful operations. It requires a verified underlying writer
+	// that supports per-stream write deadlines and reports deadline errors.
+	PreserveServerDeadline bool
+	// OnSelection is required and must be concurrency-safe. It runs once per
+	// request before any writer wrapping, and must not mutate the request.
+	OnSelection func(DownloadPacingSelection)
+	// HTTP3Eligible explicitly opts in requests from the pinned quic-go
+	// HTTP/3 server. It must use authoritative route information to exclude
+	// gRPC, tunnels, stream takeover, and any other incompatible handlers.
+	// It must be concurrency-safe and must not mutate the request. Nil keeps
+	// HTTP/3 disabled; a false result bypasses pacing for that request.
+	HTTP3Eligible func(*http.Request) bool
+	// HTTP3Contract is required whenever HTTP3Eligible is set.
+	HTTP3Contract *DownloadPacingHTTP3Contract
+}
+
+// DownloadPacingHTTP3Contract is the caller's assertion that pacing is
+// immediately outside compression and every response policy runs before it.
+// Between pacing and the pinned quic-go HTTP/3 writer there must be at least
+// one middleware.Recorder and only those recorders; no wrapper may mutate
+// headers, transform or inject body bytes, or commit independently. Routes
+// must never return 101 or take over the stream. ConfiguredBurst must be the
+// actual configured budget burst, at least 4096, on construction and reload.
+// The budget does not expose its policy, so the caller must enforce this
+// relationship; this assertion is not a runtime verification of the chain.
+type DownloadPacingHTTP3Contract struct {
+	ConfiguredBurst int64
+}
+
+const pacingHTTP3BufferSize int64 = 4096
+
+// ErrDownloadPacingWaitTimeout distinguishes grant exhaustion from I/O timeouts.
+var ErrDownloadPacingWaitTimeout = errors.New("download pacing: grant wait timed out")
+
+// DownloadPacingSelection describes eligibility, not bytes actually written.
+type DownloadPacingSelection uint8
+
+const (
+	DownloadPacingSelected DownloadPacingSelection = iota
+	DownloadPacingBypassedExpect
+	DownloadPacingBypassedRequestBody
+	// The protocol did not expose the framing required for safe selection.
+	DownloadPacingBypassedUnverifiedFraming
+	DownloadPacingBypassedUpgrade
+	DownloadPacingBypassedGRPC
+	DownloadPacingBypassedScope
+	DownloadPacingBypassedHEAD
+	DownloadPacingRejectedUnsupportedDeadline
+	DownloadPacingRejectedUnavailableBudget
+)
+
+// DownloadPacing returns a dormant middleware for accounting response body
+// bytes accepted by the underlying writer, not a wire-emission guarantee.
+// It must be outside compression so encoder finalization is also accounted
+// for and observed before this middleware completes. Its underlying writer
+// must implement working write deadlines; unsupported deadlines fail closed.
+// Flush also requires an error-reporting FlushError on the first flush-capable
+// underlying writer; a void-only Flusher cannot report a failed stream.
+// HTTP/1 and HTTP/2 require a bodyless request. HTTP/3 is disabled unless
+// HTTP3Eligible opts in a verified ordinary route; request bodies are allowed
+// there because the pinned quic-go server does not drain them during writes.
+// HEAD bypasses the wrapper because an HTTP server sends no response body.
+// Expect, upgrades and gRPC Content-Types bypass pacing. Ambiguous framing
+// also bypasses it. Integrators must exclude gRPC routes even for missing or
+// malformed Content-Types; request headers alone cannot identify such routes.
+// Selection must run on the original server request, before any middleware can
+// change its body or framing. HTTP/2 selection assumes Go's net/http server:
+// without Content-Length, it sets ContentLength to zero only for an END_STREAM
+// request. HTTP/3 selection relies on quic-go v0.66.0's independent
+// stream-read and stream-write behavior, not on request-body identity.
+// The underlying Header map and trailer behavior are unchanged. Explicit
+// final statuses are forwarded immediately; failure before any final header
+// can produce 503, while failure after commitment aborts the stream.
+// Implicit writes are forwarded only after acquiring a grant, so the first
+// grant can fail before the server chooses its implicit status.
+// HTTP/3 additionally requires HTTP3Contract. It preserves quic-go v0.66.0's
+// first 4096-byte serialization boundary and caches its Content-Length check.
+// The caller must enforce the contract across every listener and reload; it
+// cannot be verified solely from an http.ResponseWriter.
+// quic-go may serialize late mutations of the shared header map after
+// WriteHeader, including a cookie removed by ResponsePolicy; pacing preserves
+// that existing unpaced behavior rather than enforcing a new header policy.
+// Count selection separately from bytes actually shaped; hijacks and empty
+// responses may emit no budgeted bytes.
+// This remains unsafe to wire without integration: an arbitrary wrapper can
+// advertise FlushError while suppressing errors, and server-owned post-handler
+// finalization is outside this writer's deadline.
+// HTTP/1 whole-write Content-Length checks assume Go's net/http server and
+// a transparent writer chain below pacing. HTTP/2 writes stay atomic to
+// preserve per-call Content-Length behavior. The configured burst must cover
+// each eligible handler's largest write, which must not exceed MaxChunk.
+// The request carries that limit for cooperating body producers; the caller
+// must still exclude routes and transforms that can issue larger writes.
+// Bypassed requests retain all existing downstream behavior, including any
+// compression/Expect interaction.
+// Hijack requires a deadline-aware writer whose successful hijack clears the
+// temporary deadline, as Go's HTTP/1 server does. After takeover, a connection
+// is outside the budget. As with net/http writers, the wrapped writer must not
+// be used concurrently or after ServeHTTP returns.
+func DownloadPacing(budget *downloadbudget.Budget, opts DownloadPacingOptions) (Middleware, error) {
+	if budget == nil || opts.WriteTimeout <= 0 || opts.WaitTimeout <= 0 || opts.OnSelection == nil {
+		return nil, downloadbudget.ErrInvalid
+	}
+	if (opts.HTTP3Eligible == nil) != (opts.HTTP3Contract == nil) ||
+		(opts.HTTP3Contract != nil && (opts.HTTP3Contract.ConfiguredBurst < pacingHTTP3BufferSize ||
+			opts.HTTP3Contract.ConfiguredBurst > downloadbudget.MaxBurst)) {
+		return nil, downloadbudget.ErrInvalid
+	}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			selection := downloadPacingSelection(r, opts.HTTP3Eligible)
+			if selection == DownloadPacingSelected && opts.PreserveServerDeadline && !pacingCanSetWriteDeadline(w) {
+				opts.OnSelection(DownloadPacingRejectedUnsupportedDeadline)
+				clear(w.Header())
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			if selection == DownloadPacingSelected && (r.ProtoMajor == 2 || r.ProtoMajor == 3) {
+				minimum := downloadbudget.MaxChunk
+				if r.ProtoMajor == 3 {
+					minimum = pacingHTTP3BufferSize
+				}
+				// A closed budget cannot be reconfigured; let the writer
+				// preserve its existing pre/post-commit error semantics.
+				lease, err := budget.ProtectMinimumBurst(minimum)
+				if err != nil && !errors.Is(err, downloadbudget.ErrClosed) {
+					opts.OnSelection(DownloadPacingRejectedUnavailableBudget)
+					clear(w.Header())
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				if lease != nil {
+					defer lease.Release()
+				}
+			}
+			opts.OnSelection(selection)
+			if selection != DownloadPacingSelected {
+				next.ServeHTTP(w, r)
+				return
+			}
+			pw := &downloadPacingWriter{
+				ResponseWriter: w, ctx: r.Context(), budget: budget, opts: opts,
+				controller: http.NewResponseController(w), h3: r.ProtoMajor == 3,
+				h1: r.ProtoMajor == 1, h2: r.ProtoMajor == 2, h1Length: -1, h3Length: -1,
+			}
+			absolute := opts.AbsoluteDeadline
+			if opts.PreserveServerDeadline {
+				if deadline, ok := respwriter.RequestWriteDeadline(r); ok {
+					absolute = earlierPacingDeadline(absolute, deadline)
+				}
+			}
+			pw.deadlines = newPacingDeadlines(pw.ctx, pw.controller, absolute, opts.PreserveServerDeadline)
+			defer pw.deadlines.close()
+			r = respwriter.WithSendTimeoutWait(r, func(timeout time.Duration, absolute time.Time) {
+				pw.deadlines.capAbsolute(absolute)
+				if pw.h1 {
+					pw.sendTimeout = timeout
+				}
+			})
+			if pw.h2 {
+				r = respwriter.WithWriteChunkLimit(r, int(downloadbudget.MaxChunk))
+			}
+			next.ServeHTTP(pw.writer(), r)
+			if pw.hijacked {
+				return
+			}
+			if pw.err != nil {
+				if pw.committed || pw.interimUncertain {
+					panic(http.ErrAbortHandler)
+				}
+				clear(w.Header())
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+		})
+	}, nil
+}
+
+type downloadPacingWriter struct {
+	http.ResponseWriter
+	ctx              context.Context
+	budget           *downloadbudget.Budget
+	opts             DownloadPacingOptions
+	controller       *http.ResponseController
+	deadlines        *pacingDeadlines
+	status           int
+	noBody           bool
+	committed        bool
+	hijacked         bool
+	err              error
+	interimUncertain bool
+	h1               bool
+	h2               bool
+	h1Length         int64
+	h1Written        int64
+	h3               bool
+	h3Length         int64
+	h3Written        int64
+	h3Serialized     bool
+	sendTimeout      time.Duration
+}
+
+func downloadPacingSelection(r *http.Request, h3Eligible func(*http.Request) bool) DownloadPacingSelection {
+	for key := range r.Header {
+		if strings.EqualFold(key, "Expect") {
+			return DownloadPacingBypassedExpect
+		}
+	}
+	if strings.EqualFold(r.Method, http.MethodConnect) || websocketx.IsExtendedRequest(r) {
+		return DownloadPacingBypassedUpgrade
+	}
+	for key, values := range r.Header {
+		if strings.EqualFold(key, "Upgrade") || strings.EqualFold(key, ":protocol") {
+			return DownloadPacingBypassedUpgrade
+		}
+		if strings.EqualFold(key, "Connection") {
+			for _, value := range values {
+				for _, token := range strings.Split(value, ",") {
+					if strings.EqualFold(strings.TrimSpace(token), "upgrade") {
+						return DownloadPacingBypassedUpgrade
+					}
+				}
+			}
+		}
+		if strings.EqualFold(key, "Content-Type") {
+			for _, value := range values {
+				for _, item := range strings.Split(value, ",") {
+					mediaType, _, _ := strings.Cut(item, ";")
+					if strings.HasPrefix(strings.ToLower(strings.TrimSpace(mediaType)), "application/grpc") {
+						return DownloadPacingBypassedGRPC
+					}
+				}
+			}
+		}
+	}
+	if r.Method == http.MethodHead {
+		return DownloadPacingBypassedHEAD
+	}
+	if r.ProtoMajor == 3 {
+		if !pacingHTTP3FramingValid(r) {
+			return DownloadPacingBypassedUnverifiedFraming
+		}
+		if h3Eligible == nil || !h3Eligible(r) {
+			return DownloadPacingBypassedScope
+		}
+		return DownloadPacingSelected
+	}
+	if r.ContentLength > 0 || len(r.TransferEncoding) != 0 {
+		return DownloadPacingBypassedRequestBody
+	}
+	if r.ContentLength < 0 {
+		if r.ProtoMajor == 2 {
+			return DownloadPacingBypassedUnverifiedFraming
+		}
+		return DownloadPacingBypassedRequestBody
+	}
+	hasLength := false
+	for key, values := range r.Header {
+		if strings.EqualFold(key, "Transfer-Encoding") {
+			return DownloadPacingBypassedRequestBody
+		}
+		if strings.EqualFold(key, "Content-Length") {
+			hasLength = true
+			if len(values) != 1 || strings.TrimSpace(values[0]) != "0" {
+				return DownloadPacingBypassedRequestBody
+			}
+		}
+	}
+	if r.Body != nil && r.Body != http.NoBody {
+		// In Go's HTTP/2 server, absent Content-Length distinguishes a
+		// HEADERS frame with END_STREAM (zero) from an open stream (-1).
+		// An explicit zero length leaves those two cases indistinguishable.
+		if r.ProtoMajor == 2 && !hasLength {
+			return DownloadPacingSelected
+		}
+		if r.ProtoMajor == 2 {
+			return DownloadPacingBypassedUnverifiedFraming
+		}
+		return DownloadPacingBypassedRequestBody
+	}
+	return DownloadPacingSelected
+}
+
+func pacingHTTP3FramingValid(r *http.Request) bool {
+	if r.Proto != "HTTP/3.0" || r.ProtoMinor != 0 || r.Body == nil || r.Body == http.NoBody ||
+		len(r.TransferEncoding) != 0 {
+		return false
+	}
+	hasLength := false
+	for key, values := range r.Header {
+		if strings.EqualFold(key, "Transfer-Encoding") {
+			return false
+		}
+		if strings.EqualFold(key, "Content-Length") {
+			if hasLength || len(values) != 1 {
+				return false
+			}
+			hasLength = true
+			length, err := strconv.ParseUint(strings.TrimSpace(values[0]), 10, 63)
+			if err != nil || int64(length) != r.ContentLength {
+				return false
+			}
+		}
+	}
+	return hasLength || r.ContentLength == -1
+}
+
+func (w *downloadPacingWriter) WriteHeader(status int) {
+	if w.hijacked || w.err != nil || w.status != 0 {
+		return
+	}
+	if status < 100 || status > 999 {
+		panic("invalid WriteHeader code")
+	}
+	if w.h3 && status == http.StatusSwitchingProtocols {
+		w.err = fmt.Errorf("download pacing: HTTP/3 101 violates the integration contract: %w", http.ErrNotSupported)
+		return
+	}
+	if status == http.StatusNoContent || status == http.StatusNotModified {
+		w.status, w.committed, w.noBody = status, true, true
+		w.ResponseWriter.WriteHeader(status)
+		return
+	}
+	final := status >= 200 || status == http.StatusSwitchingProtocols
+	attempted := false
+	defer func() {
+		if value := recover(); value != nil {
+			w.err = io.ErrUnexpectedEOF
+			w.interimUncertain = attempted && !final
+			panic(value)
+		}
+	}()
+	err := w.deadlines.withIO(w.opts.WriteTimeout, func() error {
+		attempted = true
+		if final {
+			w.captureHTTP1Length()
+			w.captureHTTP3Length()
+			w.status, w.committed = status, true
+		}
+
+		w.ResponseWriter.WriteHeader(status)
+		return nil
+	})
+	if err != nil {
+		w.err = err
+		w.interimUncertain = attempted && !final
+	}
+}
+
+func (w *downloadPacingWriter) captureHTTP1Length() {
+	if !w.h1 {
+		return
+	}
+	w.h1Length = -1
+	if length, err := strconv.ParseInt(w.Header().Get("Content-Length"), 10, 64); err == nil && length >= 0 {
+		w.h1Length = length
+	}
+}
+
+func (w *downloadPacingWriter) captureHTTP3Length() {
+	if !w.h3 {
+		return
+	}
+	w.h3Length = -1
+	length, err := strconv.ParseUint(w.Header().Get("Content-Length"), 10, 63)
+	if err == nil {
+		w.h3Length = int64(length)
+	}
+}
+
+// pacingDeadlines owns deadline changes made through the wrapped writer.
+// The timer also bounds budget waits, which do not themselves perform I/O.
+type pacingDeadlines struct {
+	mu         sync.Mutex
+	controller *http.ResponseController
+	ctx        context.Context
+	cancel     context.CancelCauseFunc
+	absolute   time.Time
+	handler    time.Time
+	operation  time.Time
+	timer      *time.Timer
+	generation uint64
+	preserve   bool
+}
+
+func newPacingDeadlines(ctx context.Context, controller *http.ResponseController, absolute time.Time, preserve bool) *pacingDeadlines {
+	ctx, cancel := context.WithCancelCause(ctx)
+	d := &pacingDeadlines{controller: controller, ctx: ctx, cancel: cancel, absolute: absolute, preserve: preserve}
+	d.mu.Lock()
+	d.scheduleLocked()
+	d.mu.Unlock()
+	return d
+}
+
+func earlierPacingDeadline(a, b time.Time) time.Time {
+	if a.IsZero() || (!b.IsZero() && b.Before(a)) {
+		return b
+	}
+	return a
+}
+
+func (d *pacingDeadlines) persistentLocked() time.Time {
+	return earlierPacingDeadline(d.absolute, d.handler)
+}
+
+func (d *pacingDeadlines) effectiveLocked() time.Time {
+	return earlierPacingDeadline(d.persistentLocked(), d.operation)
+}
+
+func (d *pacingDeadlines) expireLocked() {
+	deadline := d.persistentLocked()
+	if !deadline.IsZero() && !time.Now().Before(deadline) {
+		d.cancel(context.DeadlineExceeded)
+	}
+}
+
+func (d *pacingDeadlines) scheduleLocked() {
+	d.generation++
+	if d.timer != nil {
+		d.timer.Stop()
+		d.timer = nil
+	}
+	d.expireLocked()
+	deadline := d.persistentLocked()
+	if deadline.IsZero() || context.Cause(d.ctx) != nil {
+		return
+	}
+	generation := d.generation
+	d.timer = time.AfterFunc(time.Until(deadline), func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if generation == d.generation {
+			d.expireLocked()
+		}
+	})
+}
+
+func (d *pacingDeadlines) capAbsolute(deadline time.Time) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.absolute = earlierPacingDeadline(d.absolute, deadline)
+	d.scheduleLocked()
+}
+
+func (d *pacingDeadlines) setHandler(deadline time.Time) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.expireLocked()
+	if err := context.Cause(d.ctx); err != nil {
+		return err
+	}
+	if !d.preserve {
+		effective := earlierPacingDeadline(earlierPacingDeadline(d.absolute, deadline), d.operation)
+		if err := d.controller.SetWriteDeadline(effective); err != nil {
+			return err
+		}
+	}
+	// A deadline that expired while SetWriteDeadline was running cannot safely
+	// be extended, even if its timer callback has not yet acquired the mutex.
+	d.expireLocked()
+	if err := context.Cause(d.ctx); err != nil {
+		_ = d.controller.SetWriteDeadline(time.Now())
+		return err
+	}
+	d.handler = deadline
+	d.scheduleLocked()
+	return nil
+}
+
+func (d *pacingDeadlines) ioError() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.expireLocked()
+	if err := context.Cause(d.ctx); err != nil {
+		return err
+	}
+	if !d.operation.IsZero() && !time.Now().Before(d.operation) {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+func (d *pacingDeadlines) withIO(timeout time.Duration, fn func() error) (err error) {
+	return d.withIOTransfer(timeout, fn, nil)
+}
+
+func (d *pacingDeadlines) withIOTransfer(timeout time.Duration, fn func() error, transferred func() bool) (err error) {
+	d.mu.Lock()
+	d.expireLocked()
+	if err = context.Cause(d.ctx); err != nil {
+		d.mu.Unlock()
+		return err
+	}
+	d.operation = time.Now().Add(timeout)
+	operationDeadline := d.operation
+	if !d.preserve {
+		if err = d.controller.SetWriteDeadline(d.effectiveLocked()); err != nil {
+			d.operation = time.Time{}
+			d.mu.Unlock()
+			return err
+		}
+	}
+	d.mu.Unlock()
+
+	done := make(chan struct{})
+	var cancelErr error
+	var timer *time.Timer
+	var timerDone chan struct{}
+	var timeoutErr error
+	if d.preserve {
+		timerDone = make(chan struct{})
+		timer = time.AfterFunc(time.Until(operationDeadline), func() {
+			d.mu.Lock()
+			timeoutErr = d.controller.SetWriteDeadline(time.Now())
+			d.mu.Unlock()
+			close(timerDone)
+		})
+	}
+	stop := context.AfterFunc(d.ctx, func() {
+		d.mu.Lock()
+		deadline := earlierPacingDeadline(d.effectiveLocked(), time.Now())
+		cancelErr = d.controller.SetWriteDeadline(deadline)
+		d.mu.Unlock()
+		close(done)
+	})
+	defer func() {
+		if !stop() {
+			<-done
+			err = errors.Join(err, context.Cause(d.ctx))
+		}
+		if timer != nil && !timer.Stop() {
+			<-timerDone
+			err = errors.Join(err, context.DeadlineExceeded, timeoutErr)
+		}
+		d.mu.Lock()
+		d.operation = time.Time{}
+		var restoreErr error
+		if !d.preserve && (transferred == nil || !transferred()) {
+			restoreErr = d.controller.SetWriteDeadline(d.persistentLocked())
+		}
+		d.mu.Unlock()
+		if cancelErr != nil || restoreErr != nil {
+			err = errors.Join(err, cancelErr, restoreErr)
+		}
+	}()
+	if err = d.ioError(); err != nil {
+		return err
+	}
+	err = fn()
+	if err == nil {
+		err = d.ioError()
+	}
+	return err
+}
+
+func (d *pacingDeadlines) close() {
+	d.mu.Lock()
+	d.generation++
+	if d.timer != nil {
+		d.timer.Stop()
+	}
+	d.cancel(context.Canceled)
+	d.mu.Unlock()
+}
+
+func (w *downloadPacingWriter) Write(p []byte) (int, error) {
+	if w.hijacked {
+		return 0, http.ErrHijacked
+	}
+	if w.err != nil {
+		return 0, w.err
+	}
+	if w.noBody {
+		return w.ResponseWriter.Write(p)
+	}
+	if w.h1 && len(p) > 0 && (w.status == 0 || bodyAllowed(w.status)) {
+		if w.status == 0 {
+			w.captureHTTP1Length()
+		}
+		exceeds := w.h1Length >= 0 && (w.h1Written > w.h1Length || int64(len(p)) > w.h1Length-w.h1Written)
+		w.h1Written += int64(len(p))
+		if exceeds {
+			if w.status == 0 {
+				w.WriteHeader(http.StatusOK)
+				if w.err != nil {
+					return 0, w.err
+				}
+			}
+			return 0, http.ErrContentLength
+		}
+	}
+	if w.h3 && (w.status == 0 || bodyAllowed(w.status)) {
+		length := w.h3Length
+		if w.status == 0 {
+			length = -1
+			if parsed, err := strconv.ParseUint(w.Header().Get("Content-Length"), 10, 63); err == nil {
+				length = int64(parsed)
+			}
+		}
+		if length >= 0 && (w.h3Written > length || int64(len(p)) > length-w.h3Written) {
+			if w.status == 0 {
+				w.WriteHeader(http.StatusOK)
+				if w.err != nil {
+					return 0, w.err
+				}
+			}
+			return 0, http.ErrContentLength
+		}
+	}
+	if (w.status != 0 && !bodyAllowed(w.status)) || len(p) == 0 {
+		return w.writeUnbudgeted(p)
+	}
+	if w.h2 && int64(len(p)) > downloadbudget.MaxChunk {
+		w.err = fmt.Errorf("download pacing: HTTP/2 write exceeds atomic grant bound: %w", downloadbudget.ErrInvalid)
+		return 0, w.err
+	}
+	total := 0
+	for total < len(p) {
+		want := int64(len(p) - total)
+		var grant *downloadbudget.Grant
+		var err error
+		waitTimeout, waitCause := w.opts.WaitTimeout, error(ErrDownloadPacingWaitTimeout)
+		if w.sendTimeout > 0 && w.sendTimeout < waitTimeout {
+			waitTimeout, waitCause = w.sendTimeout, context.DeadlineExceeded
+		}
+		waitCtx, cancel := context.WithTimeoutCause(w.deadlines.ctx, waitTimeout, waitCause)
+		if w.h3 && !w.h3Serialized {
+			minimum := min(want, pacingHTTP3BufferSize-w.h3Written)
+			grant, err = w.budget.AcquireAtLeast(waitCtx, want, minimum)
+		} else if w.h2 {
+			grant, err = w.budget.AcquireAtLeast(waitCtx, want, want)
+		} else {
+			grant, err = w.budget.Acquire(waitCtx, want)
+		}
+		waitCause = context.Cause(waitCtx)
+		waitErr := waitCtx.Err()
+		cancel()
+		if err == nil && waitErr != nil {
+			err = errors.Join(waitErr, grant.Settle(0))
+		}
+		if err != nil {
+			if waitCause != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+				err = errors.Join(err, waitCause)
+			}
+			w.err = err
+			return total, err
+		}
+		n, err := w.writeGrant(p[total:total+int(grant.Size())], grant)
+		total += n
+		if err != nil {
+			w.err = err
+			return total, err
+		}
+	}
+	return total, nil
+}
+
+func (w *downloadPacingWriter) implicitCommit() {
+	if w.status == 0 {
+		w.captureHTTP1Length()
+		w.captureHTTP3Length()
+		w.status, w.committed = http.StatusOK, true
+	}
+}
+
+func (w *downloadPacingWriter) writeUnbudgeted(p []byte) (n int, err error) {
+	defer func() {
+		if value := recover(); value != nil {
+			w.err = io.ErrUnexpectedEOF
+			panic(value)
+		}
+	}()
+	var writeErr error
+	err = w.deadlines.withIO(w.opts.WriteTimeout, func() error {
+		w.implicitCommit()
+		n, writeErr = w.ResponseWriter.Write(p)
+		if w.h3 {
+			w.h3Written += int64(n)
+		}
+		if writeErr == http.ErrBodyNotAllowed && !bodyAllowed(w.status) {
+			return nil
+		}
+		return writeErr
+	})
+	if err != nil {
+		w.err = err
+		return n, err
+	}
+	return n, writeErr
+}
+
+func (w *downloadPacingWriter) writeGrant(p []byte, grant *downloadbudget.Grant) (n int, err error) {
+	// If the underlying writer panics, conservatively charge the whole grant.
+	settle := grant.Size()
+	defer func() {
+		panicValue := recover()
+		if panicValue != nil {
+			w.err = io.ErrUnexpectedEOF
+		}
+		if settleErr := grant.Settle(settle); settleErr != nil {
+			panic(http.ErrAbortHandler)
+		}
+		if panicValue != nil {
+			panic(panicValue)
+		}
+	}()
+	settle = 0
+	err = w.deadlines.withIO(w.opts.WriteTimeout, func() error {
+		w.implicitCommit()
+		settle = grant.Size()
+		var writeErr error
+		n, writeErr = w.ResponseWriter.Write(p)
+		if n < 0 || n > len(p) {
+			panic(http.ErrAbortHandler)
+		}
+		settle = int64(n)
+		if w.h3 {
+			w.h3Written += int64(n)
+			if w.h3Written >= pacingHTTP3BufferSize {
+				w.h3Serialized = true
+			}
+		}
+		if writeErr == nil && n != len(p) {
+			writeErr = io.ErrShortWrite
+		}
+		return writeErr
+	})
+	return n, err
+}
+
+func (w *downloadPacingWriter) Flush() { _ = w.FlushError() }
+
+func (w *downloadPacingWriter) FlushError() error {
+	if w.hijacked {
+		return http.ErrHijacked
+	}
+	if w.err != nil {
+		return w.err
+	}
+	if w.noBody {
+		return w.controller.Flush()
+	}
+	canFlush, reportsError := pacingFlushCapability(w.ResponseWriter)
+	if !canFlush {
+		return http.ErrNotSupported
+	}
+	if !reportsError {
+		w.err = fmt.Errorf("download pacing: flush cannot report errors: %w", http.ErrNotSupported)
+		return w.err
+	}
+	defer func() {
+		if value := recover(); value != nil {
+			w.err = io.ErrUnexpectedEOF
+			panic(value)
+		}
+	}()
+	err := w.deadlines.withIO(w.opts.WriteTimeout, func() error {
+		w.implicitCommit()
+		err := w.controller.Flush()
+		if err == nil && w.h3 {
+			w.h3Serialized = true
+		}
+		return err
+	})
+	if err != nil {
+		w.err = err
+	}
+	return err
+}
+
+func (w *downloadPacingWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	if w.hijacked {
+		return nil, nil, http.ErrHijacked
+	}
+	if w.err != nil {
+		return nil, nil, w.err
+	}
+	if !pacingCanHijack(w.ResponseWriter) {
+		return nil, nil, http.ErrNotSupported
+	}
+	var conn net.Conn
+	var buf *bufio.ReadWriter
+	attempted := false
+	defer func() {
+		if value := recover(); value != nil {
+			w.err = io.ErrUnexpectedEOF
+			w.interimUncertain = attempted
+			panic(value)
+		}
+	}()
+	err := w.deadlines.withIOTransfer(w.opts.WriteTimeout, func() error {
+		attempted = true
+		var hijackErr error
+		conn, buf, hijackErr = w.controller.Hijack()
+		if hijackErr == nil {
+			w.hijacked = true
+		}
+		return hijackErr
+	}, func() bool { return w.hijacked })
+	if err != nil {
+		if w.hijacked && conn != nil {
+			_ = conn.Close()
+		}
+		w.err = err
+		w.interimUncertain = attempted
+		return nil, nil, err
+	}
+	return conn, buf, nil
+}
+
+// The controller proxy intercepts capabilities discovered only through Unwrap
+// without adding classic optional interfaces to the handler-facing writer.
+func (w *downloadPacingWriter) writer() http.ResponseWriter {
+	wrapped := respwriter.Wrap(w, w.ResponseWriter)
+	base := pacingControllerWriter{ResponseWriter: wrapped, pacing: w}
+	_, h := wrapped.(http.Hijacker)
+	_, p := wrapped.(http.Pusher)
+	_, r := wrapped.(io.ReaderFrom)
+	var result http.ResponseWriter
+	switch {
+	case h && p && r:
+		result = pacingHPR{base}
+	case h && p:
+		result = pacingHP{base}
+	case h && r:
+		result = pacingHR{base}
+	case p && r:
+		result = pacingPR{base}
+	case h:
+		result = pacingH{base}
+	case p:
+		result = pacingP{base}
+	case r:
+		result = pacingR{base}
+	default:
+		result = base
+	}
+	if _, ok := wrapped.(http.Flusher); !ok {
+		return result
+	}
+	flusher := pacingFlusher{w}
+	switch v := result.(type) {
+	case pacingHPR:
+		return struct {
+			pacingHPR
+			pacingFlusher
+		}{v, flusher}
+	case pacingHP:
+		return struct {
+			pacingHP
+			pacingFlusher
+		}{v, flusher}
+	case pacingHR:
+		return struct {
+			pacingHR
+			pacingFlusher
+		}{v, flusher}
+	case pacingPR:
+		return struct {
+			pacingPR
+			pacingFlusher
+		}{v, flusher}
+	case pacingH:
+		return struct {
+			pacingH
+			pacingFlusher
+		}{v, flusher}
+	case pacingP:
+		return struct {
+			pacingP
+			pacingFlusher
+		}{v, flusher}
+	case pacingR:
+		return struct {
+			pacingR
+			pacingFlusher
+		}{v, flusher}
+	default:
+		return struct {
+			pacingControllerWriter
+			pacingFlusher
+		}{base, flusher}
+	}
+}
+
+type pacingFlusher struct{ pacing *downloadPacingWriter }
+
+func (w pacingFlusher) Flush() { w.pacing.Flush() }
+
+func pacingFlushCapability(w http.ResponseWriter) (bool, bool) {
+	for i := 0; i < 64 && w != nil; i++ {
+		if _, ok := w.(interface{ FlushError() error }); ok {
+			return true, true
+		}
+		if _, ok := w.(http.Flusher); ok {
+			return true, false
+		}
+		u, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return false, false
+		}
+		w = u.Unwrap()
+	}
+	return false, false
+}
+
+func pacingCanHijack(w http.ResponseWriter) bool {
+	for i := 0; i < 64 && w != nil; i++ {
+		if _, ok := w.(http.Hijacker); ok {
+			return true
+		}
+		u, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return false
+		}
+		w = u.Unwrap()
+	}
+	return false
+}
+
+func pacingCanSetWriteDeadline(w http.ResponseWriter) bool {
+	for i := 0; i < 64 && w != nil; i++ {
+		if _, ok := w.(interface{ SetWriteDeadline(time.Time) error }); ok {
+			if reporter, ok := w.(interface{ SupportsWriteDeadline() bool }); ok && !reporter.SupportsWriteDeadline() {
+				return false
+			}
+			return true
+		}
+		unwrapper, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return false
+		}
+		w = unwrapper.Unwrap()
+	}
+	return false
+}
+
+type pacingControllerWriter struct {
+	http.ResponseWriter
+	pacing *downloadPacingWriter
+}
+
+func (w pacingControllerWriter) FlushError() error { return w.pacing.FlushError() }
+func (w pacingControllerWriter) Unwrap() http.ResponseWriter {
+	return pacingControlProxy{ResponseWriter: w.pacing, pacing: w.pacing}
+}
+func (w pacingControllerWriter) hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return w.ResponseWriter.(http.Hijacker).Hijack()
+}
+func (w pacingControllerWriter) push(t string, o *http.PushOptions) error {
+	return w.ResponseWriter.(http.Pusher).Push(t, o)
+}
+func (w pacingControllerWriter) readFrom(r io.Reader) (int64, error) {
+	return w.ResponseWriter.(io.ReaderFrom).ReadFrom(r)
+}
+
+type pacingControlProxy struct {
+	http.ResponseWriter
+	pacing *downloadPacingWriter
+}
+
+func (w pacingControlProxy) Unwrap() http.ResponseWriter { return w.pacing.ResponseWriter }
+func (w pacingControlProxy) FlushError() error           { return w.pacing.FlushError() }
+func (w pacingControlProxy) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return w.pacing.Hijack()
+}
+func (w pacingControlProxy) SetWriteDeadline(deadline time.Time) error {
+	return w.pacing.deadlines.setHandler(deadline)
+}
+
+type pacingH struct{ pacingControllerWriter }
+type pacingP struct{ pacingControllerWriter }
+type pacingR struct{ pacingControllerWriter }
+type pacingHP struct{ pacingControllerWriter }
+type pacingHR struct{ pacingControllerWriter }
+type pacingPR struct{ pacingControllerWriter }
+type pacingHPR struct{ pacingControllerWriter }
+
+func (w pacingH) Hijack() (net.Conn, *bufio.ReadWriter, error)   { return w.hijack() }
+func (w pacingHP) Hijack() (net.Conn, *bufio.ReadWriter, error)  { return w.hijack() }
+func (w pacingHR) Hijack() (net.Conn, *bufio.ReadWriter, error)  { return w.hijack() }
+func (w pacingHPR) Hijack() (net.Conn, *bufio.ReadWriter, error) { return w.hijack() }
+func (w pacingP) Push(t string, o *http.PushOptions) error       { return w.push(t, o) }
+func (w pacingHP) Push(t string, o *http.PushOptions) error      { return w.push(t, o) }
+func (w pacingPR) Push(t string, o *http.PushOptions) error      { return w.push(t, o) }
+func (w pacingHPR) Push(t string, o *http.PushOptions) error     { return w.push(t, o) }
+func (w pacingR) ReadFrom(r io.Reader) (int64, error)            { return w.readFrom(r) }
+func (w pacingHR) ReadFrom(r io.Reader) (int64, error)           { return w.readFrom(r) }
+func (w pacingPR) ReadFrom(r io.Reader) (int64, error)           { return w.readFrom(r) }
+func (w pacingHPR) ReadFrom(r io.Reader) (int64, error)          { return w.readFrom(r) }

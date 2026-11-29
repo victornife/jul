@@ -49,7 +49,7 @@ const (
 	// Limits bound arithmetic and per-grant and queue resource consumption.
 	MaxRate        int64 = 1 << 30
 	MaxBurst       int64 = 16 << 20
-	MaxChunk       int64 = 16 << 10
+	MaxChunk       int64 = 64 << 10
 	MaxWaiters           = 1024
 	MaxOutstanding       = 1024
 	minBatch       int64 = 64
@@ -85,6 +85,8 @@ func (p Policy) valid() bool {
 type Budget struct {
 	mu             sync.Mutex
 	policy         Policy
+	minimumBurst   int64
+	burstHolders   map[int64]uint64
 	credit         int64 // bytes scaled by one second, including fractions
 	last           time.Time
 	now            func() time.Time
@@ -201,6 +203,9 @@ func (b *Budget) Reconfigure(policy Policy) error {
 	if b.closed {
 		return ErrClosed
 	}
+	if policy.Burst < b.minimumBurst {
+		return ErrInvalid
+	}
 	b.refill(b.now())
 	b.policy = policy
 	if capacity := policy.Burst * scale; b.credit > capacity {
@@ -208,6 +213,58 @@ func (b *Budget) Reconfigure(policy Policy) error {
 	}
 	b.wakeAll()
 	return nil
+}
+
+// BurstLease protects an active writer's minimum burst until Release. It must
+// not be copied.
+type BurstLease struct {
+	budget  *Budget
+	minimum int64
+	once    sync.Once
+}
+
+// ProtectMinimumBurst prevents reconfiguration below minimum while the lease
+// is held. Selection and policy changes are serialized by the budget lock.
+func (b *Budget) ProtectMinimumBurst(minimum int64) (*BurstLease, error) {
+	if minimum <= 0 || minimum > MaxChunk {
+		return nil, ErrInvalid
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return nil, ErrClosed
+	}
+	if b.policy.Burst < minimum {
+		return nil, ErrInvalid
+	}
+	if b.burstHolders == nil {
+		b.burstHolders = make(map[int64]uint64)
+	}
+	if b.burstHolders[minimum] == ^uint64(0) {
+		return nil, ErrQueueFull
+	}
+	b.burstHolders[minimum]++
+	b.minimumBurst = max(b.minimumBurst, minimum)
+	return &BurstLease{budget: b, minimum: minimum}, nil
+}
+
+// Release is idempotent and remains valid after the budget is closed.
+func (l *BurstLease) Release() {
+	l.once.Do(func() {
+		b := l.budget
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		b.burstHolders[l.minimum]--
+		if b.burstHolders[l.minimum] == 0 {
+			delete(b.burstHolders, l.minimum)
+			if b.minimumBurst == l.minimum {
+				b.minimumBurst = 0
+				for minimum := range b.burstHolders {
+					b.minimumBurst = max(b.minimumBurst, minimum)
+				}
+			}
+		}
+	})
 }
 
 // Acquire reserves up to want bytes, at most MaxChunk and the current burst.

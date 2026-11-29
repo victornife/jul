@@ -2205,7 +2205,7 @@ func (c *Cache) serve(w http.ResponseWriter, r *http.Request, e *Entry, state st
 			} else if hasHeaderField(r.Header, "If-Range") && !ifRangeMatches(r, e) {
 				c.observeRange(rangeOutcomeIfRangeFull)
 			} else {
-				c.serveRangeResponse(w, e, spec, bodyReader, state, age)
+				c.serveRangeResponse(w, r, e, spec, bodyReader, state, age)
 				return true
 			}
 		}
@@ -2242,7 +2242,7 @@ func (c *Cache) serve(w http.ResponseWriter, r *http.Request, e *Entry, state st
 		if bodyReader != nil {
 			_, _ = copyWithPooledBuffer(w, bodyReader)
 		} else {
-			_, _ = w.Write(e.Body)
+			_, _ = respwriter.WriteBody(w, r, e.Body)
 		}
 	}
 	return true

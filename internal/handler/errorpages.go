@@ -12,6 +12,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"jul/internal/respwriter"
 )
 
 // ErrorPages renders custom error responses based on a status-code -> target
@@ -72,7 +74,7 @@ func (e *ErrorPages) Render(w http.ResponseWriter, r *http.Request, code int) {
 			if body, err := readErrorPage(target); err == nil {
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
 				w.WriteHeader(code)
-				_, _ = w.Write(body)
+				_, _ = respwriter.WriteBody(w, r, body)
 				return
 			}
 		}

@@ -72,6 +72,42 @@ func TestManagerPreservesCreditAcrossDisableAndReenable(t *testing.T) {
 	}
 }
 
+func TestManagerReenableRespectsActiveBurstLease(t *testing.T) {
+	c := &clock{now: time.Unix(1, 0)}
+	m, err := newManager(1, 1, c.read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	policy := Policy{Rate: 10, Burst: 100}
+	enableManager(t, m, policy)
+	b := m.Current()
+	lease, err := b.ProtectMinimumBurst(80)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Release()
+	if err := m.Configure(nil); err != nil {
+		t.Fatal(err)
+	}
+	guard, err := m.PrepareEnable(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guard.Release()
+	reduced := Policy{Rate: 20, Burst: 50}
+	if err := guard.Activate(reduced); !errors.Is(err, ErrInvalid) || m.Current() != nil {
+		t.Fatalf("unsafe activation: error %v, current %p", err, m.Current())
+	}
+	if got := b.Snapshot().AvailableBytes; got != 100 {
+		t.Fatalf("rejected activation changed credit: %d", got)
+	}
+	lease.Release()
+	if err := guard.Activate(reduced); err != nil || m.Current() != b {
+		t.Fatalf("activation after lease release: error %v, current %p", err, m.Current())
+	}
+}
+
 func TestManagerDisablePreservesWaitersAndCloseWakesThem(t *testing.T) {
 	c := &clock{now: time.Unix(1, 0)}
 	m, err := newManager(1, 1, c.read)

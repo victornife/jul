@@ -22,7 +22,9 @@ import (
 	"time"
 
 	"jul/internal/config"
+	"jul/internal/downloadbudget"
 	"jul/internal/inspection"
+	"jul/internal/middleware"
 	"jul/internal/respwriter"
 	"jul/internal/websocketx"
 )
@@ -276,6 +278,133 @@ func TestResponsePhaseBodyReadAndReplace(t *testing.T) {
 	rec = serve(chainFor(s, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), "p"), req(http.MethodGet, "/", "X-Op", "echo", "X-Mode", "body"))
 	if rec.Code != 200 || rec.Header().Get("X-Body-Len") != "0" {
 		t.Fatalf("empty handler: %d %v", rec.Code, rec.Header())
+	}
+}
+
+func TestResponsePhaseLargeBodyWithHTTP2Pacing(t *testing.T) {
+	const size = 128 << 10
+	for _, tc := range []struct {
+		name      string
+		maxBody   int
+		declared  bool
+		bodyState string
+	}{
+		{name: "buffered", maxBody: size, declared: true, bodyState: "0"},
+		{name: "overflow", maxBody: 96 << 10, bodyState: "3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runResponsePhaseLargeBodyWithHTTP2Pacing(t, size, tc.maxBody, tc.declared, tc.bodyState)
+		})
+	}
+}
+
+func runResponsePhaseLargeBodyWithHTTP2Pacing(t *testing.T, size, maxBody int, declared bool, bodyState string) {
+	s, _ := singleV2(t, func(pc *config.PluginConfig) { pc.MaxResponseBody = config.Size(maxBody) })
+	body := strings.Repeat("x", size)
+	origin := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if declared {
+			w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		}
+		for offset := 0; offset < len(body); offset += 32 << 10 {
+			if _, err := io.WriteString(w, body[offset:offset+(32<<10)]); err != nil {
+				return
+			}
+		}
+	})
+	budget, err := downloadbudget.New(downloadbudget.Policy{Rate: 1, Burst: 1 << 20}, 8, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer budget.Close()
+	var selected atomic.Int32
+	pacing, err := middleware.DownloadPacing(budget, middleware.DownloadPacingOptions{
+		WaitTimeout: 2 * time.Second, WriteTimeout: 5 * time.Second,
+		OnSelection: func(selection middleware.DownloadPacingSelection) {
+			if selection == middleware.DownloadPacingSelected {
+				selected.Add(1)
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := pacing(chainFor(s, origin, "p"))
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		served.ServeHTTP(middleware.NewRecorder(w).Writer(), r)
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	request, err := http.NewRequest(http.MethodGet, server.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("X-Op", "echo")
+	request.Header.Set("X-Mode", "body")
+	start := time.Now()
+	response, err := server.Client().Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err != nil || response.ProtoMajor != 2 || response.StatusCode != http.StatusOK ||
+		string(got) != body || response.Header.Get("X-Body-State") != bodyState || selected.Load() != 1 {
+		t.Fatalf("protocol %s status %d body %d state %q selected %d error %v",
+			response.Proto, response.StatusCode, len(got), response.Header.Get("X-Body-State"), selected.Load(), err)
+	}
+	charged := int64(1<<20) - budget.Snapshot().AvailableBytes
+	allowance := int64(time.Since(start)/time.Second) + 2
+	if charged > int64(len(got)) || charged < int64(len(got))-allowance {
+		t.Fatalf("charged %d for %d body bytes (refill allowance %d)", charged, len(got), allowance)
+	}
+}
+
+func TestPluginLargeGeneratedResponseWithHTTP2Pacing(t *testing.T) {
+	body := strings.Repeat("x", 128<<10)
+	budget, err := downloadbudget.New(downloadbudget.Policy{Rate: 1, Burst: 1 << 20}, 8, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer budget.Close()
+	var selected atomic.Int32
+	pacing, err := middleware.DownloadPacing(budget, middleware.DownloadPacingOptions{
+		WaitTimeout: 2 * time.Second, WriteTimeout: 5 * time.Second,
+		OnSelection: func(selection middleware.DownloadPacingSelection) {
+			if selection == middleware.DownloadPacingSelected {
+				selected.Add(1)
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := pacing(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		inv := &invocation{w: w, r: r, respBody: []byte(body)}
+		inv.flush()
+	}))
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		served.ServeHTTP(middleware.NewRecorder(w).Writer(), r)
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	start := time.Now()
+	response, err := server.Client().Get(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err != nil || response.ProtoMajor != 2 || response.StatusCode != http.StatusOK ||
+		string(got) != body || selected.Load() != 1 {
+		t.Fatalf("protocol %s status %d body %d selected %d error %v",
+			response.Proto, response.StatusCode, len(got), selected.Load(), err)
+	}
+	charged := int64(1<<20) - budget.Snapshot().AvailableBytes
+	allowance := int64(time.Since(start)/time.Second) + 2
+	if charged > int64(len(got)) || charged < int64(len(got))-allowance {
+		t.Fatalf("charged %d for %d body bytes (refill allowance %d)", charged, len(got), allowance)
 	}
 }
 

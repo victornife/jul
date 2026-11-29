@@ -1,0 +1,2997 @@
+// Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+// SPDX-License-Identifier: agpl
+
+package middleware
+
+import (
+	"bufio"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"reflect"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"golang.org/x/net/http2"
+	"golang.org/x/net/http2/hpack"
+
+	"jul/internal/config"
+	"jul/internal/downloadbudget"
+	"jul/internal/respwriter"
+	"jul/internal/websocketx"
+)
+
+type pacingTestWriter struct {
+	header   http.Header
+	statuses []int
+	headers  []http.Header
+	body     bytes.Buffer
+	write    func([]byte) (int, error)
+	deadline func(time.Time) error
+	flushed  int
+}
+
+func (w *pacingTestWriter) Header() http.Header { return w.header }
+func (w *pacingTestWriter) WriteHeader(s int) {
+	w.statuses = append(w.statuses, s)
+	w.headers = append(w.headers, w.header.Clone())
+}
+func (w *pacingTestWriter) Write(p []byte) (int, error) {
+	w.ensureFinal()
+	if w.write != nil {
+		return w.write(p)
+	}
+	return w.body.Write(p)
+}
+func (w *pacingTestWriter) ensureFinal() {
+	for _, status := range w.statuses {
+		if status >= 200 || status == http.StatusSwitchingProtocols {
+			return
+		}
+	}
+	w.WriteHeader(http.StatusOK)
+}
+func (w *pacingTestWriter) SetWriteDeadline(d time.Time) error {
+	if w.deadline != nil {
+		return w.deadline(d)
+	}
+	return nil
+}
+func (w *pacingTestWriter) Flush() { _ = w.FlushError() }
+func (w *pacingTestWriter) FlushError() error {
+	w.ensureFinal()
+	w.flushed++
+	return nil
+}
+func (w *pacingTestWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return nil, nil, errors.New("not hijacked")
+}
+func (w *pacingTestWriter) ReadFrom(io.Reader) (int64, error) {
+	panic("underlying ReadFrom bypassed pacing")
+}
+
+func pacingBudget(t *testing.T, burst int64, waiters int) *downloadbudget.Budget {
+	t.Helper()
+	b, err := downloadbudget.New(downloadbudget.Policy{Rate: 1, Burst: burst}, waiters, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func pacingHandler(t *testing.T, b *downloadbudget.Budget, h http.Handler) http.Handler {
+	t.Helper()
+	mw, err := DownloadPacing(b, DownloadPacingOptions{WaitTimeout: 2 * time.Second, WriteTimeout: time.Second, OnSelection: ignorePacingSelection})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return mw(h)
+}
+
+func ignorePacingSelection(DownloadPacingSelection) {}
+
+type pacingCapabilityBase struct{ raw *pacingTestWriter }
+
+func (w *pacingCapabilityBase) Header() http.Header                { return w.raw.Header() }
+func (w *pacingCapabilityBase) WriteHeader(status int)             { w.raw.WriteHeader(status) }
+func (w *pacingCapabilityBase) Write(p []byte) (int, error)        { return w.raw.Write(p) }
+func (w *pacingCapabilityBase) SetWriteDeadline(d time.Time) error { return w.raw.SetWriteDeadline(d) }
+
+type pacingCapabilityFlush struct{ raw *pacingTestWriter }
+
+func (w pacingCapabilityFlush) Flush()            { w.raw.Flush() }
+func (w pacingCapabilityFlush) FlushError() error { return w.raw.FlushError() }
+
+type pacingCapabilityHijack struct{ conn net.Conn }
+
+func (w pacingCapabilityHijack) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return w.conn, bufio.NewReadWriter(bufio.NewReader(w.conn), bufio.NewWriter(w.conn)), nil
+}
+
+type pacingCapabilityPush struct {
+	target  string
+	options *http.PushOptions
+	err     error
+}
+
+func (w *pacingCapabilityPush) Push(target string, options *http.PushOptions) error {
+	w.target, w.options = target, options
+	return w.err
+}
+
+type pacingCapabilityReadFrom struct{}
+
+func (pacingCapabilityReadFrom) ReadFrom(io.Reader) (int64, error) {
+	panic("underlying ReaderFrom bypassed pacing")
+}
+
+type pacingCapabilityFailFlush struct {
+	raw *pacingTestWriter
+	err error
+}
+
+func (w pacingCapabilityFailFlush) Flush() { _ = w.FlushError() }
+func (w pacingCapabilityFailFlush) FlushError() error {
+	w.raw.ensureFinal()
+	w.raw.flushed++
+	return w.err
+}
+
+func pacingCapabilities(mask int, base *pacingCapabilityBase, flush pacingCapabilityFlush,
+	hijack pacingCapabilityHijack, push *pacingCapabilityPush, read pacingCapabilityReadFrom) http.ResponseWriter {
+	switch mask {
+	case 0:
+		return base
+	case 1:
+		return struct {
+			*pacingCapabilityBase
+			pacingCapabilityHijack
+		}{base, hijack}
+	case 2:
+		return struct {
+			*pacingCapabilityBase
+			*pacingCapabilityPush
+		}{base, push}
+	case 3:
+		return struct {
+			*pacingCapabilityBase
+			pacingCapabilityHijack
+			*pacingCapabilityPush
+		}{base, hijack, push}
+	case 4:
+		return struct {
+			*pacingCapabilityBase
+			pacingCapabilityReadFrom
+		}{base, read}
+	case 5:
+		return struct {
+			*pacingCapabilityBase
+			pacingCapabilityHijack
+			pacingCapabilityReadFrom
+		}{base, hijack, read}
+	case 6:
+		return struct {
+			*pacingCapabilityBase
+			*pacingCapabilityPush
+			pacingCapabilityReadFrom
+		}{base, push, read}
+	case 7:
+		return struct {
+			*pacingCapabilityBase
+			pacingCapabilityHijack
+			*pacingCapabilityPush
+			pacingCapabilityReadFrom
+		}{base, hijack, push, read}
+	case 8:
+		return struct {
+			*pacingCapabilityBase
+			pacingCapabilityFlush
+		}{base, flush}
+	case 9:
+		return struct {
+			*pacingCapabilityBase
+			pacingCapabilityFlush
+			pacingCapabilityHijack
+		}{base, flush, hijack}
+	case 10:
+		return struct {
+			*pacingCapabilityBase
+			pacingCapabilityFlush
+			*pacingCapabilityPush
+		}{base, flush, push}
+	case 11:
+		return struct {
+			*pacingCapabilityBase
+			pacingCapabilityFlush
+			pacingCapabilityHijack
+			*pacingCapabilityPush
+		}{base, flush, hijack, push}
+	case 12:
+		return struct {
+			*pacingCapabilityBase
+			pacingCapabilityFlush
+			pacingCapabilityReadFrom
+		}{base, flush, read}
+	case 13:
+		return struct {
+			*pacingCapabilityBase
+			pacingCapabilityFlush
+			pacingCapabilityHijack
+			pacingCapabilityReadFrom
+		}{base, flush, hijack, read}
+	case 14:
+		return struct {
+			*pacingCapabilityBase
+			pacingCapabilityFlush
+			*pacingCapabilityPush
+			pacingCapabilityReadFrom
+		}{base, flush, push, read}
+	case 15:
+		return struct {
+			*pacingCapabilityBase
+			pacingCapabilityFlush
+			pacingCapabilityHijack
+			*pacingCapabilityPush
+			pacingCapabilityReadFrom
+		}{base, flush, hijack, push, read}
+	default:
+		panic("invalid capability mask")
+	}
+}
+
+func TestDownloadPacingOptionalCapabilities(t *testing.T) {
+	for mask := 0; mask < 16; mask++ {
+		t.Run(fmt.Sprintf("mask-%02d", mask), func(t *testing.T) {
+			raw := pacingWriter()
+			b := pacingBudget(t, 64, 0)
+			start := time.Now()
+			conn, peer := net.Pipe()
+			defer conn.Close()
+			defer peer.Close()
+			pushErr := errors.New("push rejected")
+			push := &pacingCapabilityPush{err: pushErr}
+			under := pacingCapabilities(mask, &pacingCapabilityBase{raw}, pacingCapabilityFlush{raw},
+				pacingCapabilityHijack{conn}, push, pacingCapabilityReadFrom{})
+			options := &http.PushOptions{Method: "GET", Header: http.Header{"X-Test": {"value"}}}
+			handler := pacingHandler(t, b, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				h, hasH := w.(http.Hijacker)
+				p, hasP := w.(http.Pusher)
+				rf, hasR := w.(io.ReaderFrom)
+				f, hasF := w.(http.Flusher)
+				if hasH != (mask&1 != 0) || hasP != (mask&2 != 0) ||
+					hasR != (mask&4 != 0) || hasF != (mask&8 != 0) {
+					t.Fatalf("capabilities hijack=%t push=%t readfrom=%t flush=%t", hasH, hasP, hasR, hasF)
+				}
+				if hasP {
+					if err := p.Push("/asset", options); !errors.Is(err, pushErr) {
+						t.Errorf("push error: %v", err)
+					}
+				}
+				if hasR {
+					if n, err := rf.ReadFrom(strings.NewReader("payload")); n != 7 || err != nil {
+						t.Errorf("ReadFrom = %d, %v", n, err)
+					}
+				} else if n, err := w.Write([]byte("payload")); n != 7 || err != nil {
+					t.Errorf("Write = %d, %v", n, err)
+				}
+				controller := http.NewResponseController(w)
+				if hasF {
+					f.Flush()
+					if err := controller.Flush(); err != nil {
+						t.Errorf("controller Flush: %v", err)
+					}
+				} else if err := controller.Flush(); !errors.Is(err, http.ErrNotSupported) {
+					t.Errorf("unsupported Flush: %v", err)
+				}
+				if hasH {
+					got, rw, err := h.Hijack()
+					if err != nil || got != conn || rw == nil {
+						t.Errorf("Hijack = %v, %v, %v", got, rw, err)
+					}
+					if _, err := w.Write([]byte("late")); !errors.Is(err, http.ErrHijacked) {
+						t.Errorf("post-hijack Write: %v", err)
+					}
+					if err := controller.Flush(); !errors.Is(err, http.ErrHijacked) {
+						t.Errorf("post-hijack Flush: %v", err)
+					}
+				}
+			}))
+			handler.ServeHTTP(under, httptest.NewRequest("GET", "/", nil))
+			allowance := int64(time.Since(start)/time.Second) + 1
+			if raw.body.String() != "payload" || b.Snapshot().AvailableBytes > 57+allowance {
+				t.Fatalf("body %q, budget %+v", raw.body.String(), b.Snapshot())
+			}
+			if mask&2 != 0 && (push.target != "/asset" || push.options != options) {
+				t.Fatalf("push target %q, options %v", push.target, push.options)
+			}
+			if mask&8 != 0 && raw.flushed != 2 {
+				t.Fatalf("flush count %d", raw.flushed)
+			}
+		})
+	}
+}
+
+func TestDownloadPacingOptionalFlushErrorForwarding(t *testing.T) {
+	raw := pacingWriter()
+	sentinel := errors.New("flush failed")
+	under := struct {
+		*pacingCapabilityBase
+		pacingCapabilityFailFlush
+		*pacingCapabilityPush
+	}{&pacingCapabilityBase{raw}, pacingCapabilityFailFlush{raw, sentinel}, &pacingCapabilityPush{}}
+	handler := pacingHandler(t, pacingBudget(t, 64, 0), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if err := http.NewResponseController(w).Flush(); !errors.Is(err, sentinel) {
+			t.Errorf("controller Flush: %v", err)
+		}
+		if err := w.(interface{ FlushError() error }).FlushError(); !errors.Is(err, sentinel) {
+			t.Errorf("FlushError: %v", err)
+		}
+	}))
+	mustAbort(t, func() { handler.ServeHTTP(under, httptest.NewRequest("GET", "/", nil)) })
+	if raw.flushed != 1 {
+		t.Fatalf("underlying flush count = %d, want 1", raw.flushed)
+	}
+}
+
+func TestDownloadPacingHTTP3ContractValidation(t *testing.T) {
+	b := pacingBudget(t, 4096, 1)
+	eligible := func(*http.Request) bool { return true }
+	for _, tc := range []struct {
+		name     string
+		eligible func(*http.Request) bool
+		contract *DownloadPacingHTTP3Contract
+		valid    bool
+	}{
+		{"disabled", nil, nil, true},
+		{"missing-contract", eligible, nil, false},
+		{"missing-selector", nil, &DownloadPacingHTTP3Contract{ConfiguredBurst: 4096}, false},
+		{"too-small", eligible, &DownloadPacingHTTP3Contract{ConfiguredBurst: 4095}, false},
+		{"valid", eligible, &DownloadPacingHTTP3Contract{ConfiguredBurst: 4096}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := DownloadPacing(b, DownloadPacingOptions{WaitTimeout: 2 * time.Second,
+				WriteTimeout: time.Second, OnSelection: ignorePacingSelection,
+				HTTP3Eligible: tc.eligible, HTTP3Contract: tc.contract,
+			})
+			if (err == nil) != tc.valid {
+				t.Fatalf("construction error: %v", err)
+			}
+		})
+	}
+}
+
+func TestDownloadPacingHTTP3ShortWriteRefund(t *testing.T) {
+	b := pacingBudget(t, 4096, 1)
+	raw := pacingWriter()
+	raw.write = func([]byte) (int, error) { return 3, nil }
+	mw, err := DownloadPacing(b, DownloadPacingOptions{WaitTimeout: 2 * time.Second,
+		WriteTimeout: time.Second, OnSelection: ignorePacingSelection,
+		HTTP3Eligible: func(*http.Request) bool { return true },
+		HTTP3Contract: &DownloadPacingHTTP3Contract{ConfiguredBurst: 4096},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("GET", "/", nil)
+	req.Proto, req.ProtoMajor, req.ProtoMinor = "HTTP/3.0", 3, 0
+	req.Body, req.ContentLength = io.NopCloser(strings.NewReader("")), -1
+	h := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n, err := w.Write(make([]byte, 4096))
+		if n != 3 || !errors.Is(err, io.ErrShortWrite) {
+			t.Errorf("short write: %d, %v", n, err)
+		}
+	}))
+	mustAbort(t, func() { h.ServeHTTP(NewRecorder(raw).Writer(), req) })
+	if snapshot := b.Snapshot(); snapshot.Outstanding != 0 || snapshot.AvailableBytes != 4093 {
+		t.Fatalf("short write settlement: %+v", snapshot)
+	}
+}
+
+func TestDownloadPacingHTTP3LargeWriteDoesNotBlockShortQueue(t *testing.T) {
+	b := pacingBudget(t, 16384, 2)
+	held, err := b.Acquire(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mw, err := DownloadPacing(b, DownloadPacingOptions{WaitTimeout: 2 * time.Second,
+		WriteTimeout: 2 * time.Second, OnSelection: ignorePacingSelection,
+		HTTP3Eligible: func(*http.Request) bool { return true },
+		HTTP3Contract: &DownloadPacingHTTP3Contract{ConfiguredBurst: 16384},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	writes := make(chan string, 4)
+	done := make(chan error, 2)
+	start := func(name string, size int) {
+		raw := pacingWriter()
+		raw.write = func(p []byte) (int, error) {
+			writes <- name
+			return len(p), nil
+		}
+		req := httptest.NewRequest("GET", "/", nil).WithContext(ctx)
+		req.Proto, req.ProtoMajor, req.ProtoMinor = "HTTP/3.0", 3, 0
+		req.Body, req.ContentLength = io.NopCloser(strings.NewReader("")), -1
+		go func() {
+			var writeErr error
+			mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, writeErr = w.Write(make([]byte, size))
+			})).ServeHTTP(NewRecorder(raw).Writer(), req)
+			done <- writeErr
+		}()
+	}
+	waitForWaiters := func(want int) {
+		t.Helper()
+		deadline := time.Now().Add(time.Second)
+		for b.Snapshot().Waiters != want && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		if got := b.Snapshot().Waiters; got != want {
+			t.Fatalf("waiters %d, want %d", got, want)
+		}
+	}
+	start("large", 8192)
+	waitForWaiters(1)
+	start("short", 512)
+	waitForWaiters(2)
+	if err := held.Settle(0); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case first := <-writes:
+		if first != "short" {
+			t.Errorf("first underlying write = %q, want short", first)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("neither write progressed")
+	}
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestDownloadPacingHTTP2BurstProtection(t *testing.T) {
+	for _, burst := range []int64{downloadbudget.MaxChunk - 1, downloadbudget.MaxChunk} {
+		t.Run(fmt.Sprint(burst), func(t *testing.T) {
+			b := pacingBudget(t, burst, 1)
+			raw := pacingWriter()
+			var selection DownloadPacingSelection
+			mw, err := DownloadPacing(b, DownloadPacingOptions{
+				WaitTimeout: time.Second, WriteTimeout: time.Second,
+				OnSelection: func(s DownloadPacingSelection) { selection = s },
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			called := false
+			request := httptest.NewRequest(http.MethodGet, "/", nil)
+			request.Proto, request.ProtoMajor, request.ProtoMinor = "HTTP/2.0", 2, 0
+			mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				called = true
+				if err := b.Reconfigure(downloadbudget.Policy{Rate: 1, Burst: burst - 1}); !errors.Is(err, downloadbudget.ErrInvalid) {
+					t.Errorf("unsafe reduction error = %v", err)
+				}
+				if n, err := w.Write(make([]byte, downloadbudget.MaxChunk)); err != nil || n != int(downloadbudget.MaxChunk) {
+					t.Errorf("atomic write = %d, %v", n, err)
+				}
+			})).ServeHTTP(NewRecorder(raw).Writer(), request)
+			if burst < downloadbudget.MaxChunk {
+				if called || selection != DownloadPacingRejectedUnavailableBudget || len(raw.statuses) != 1 || raw.statuses[0] != http.StatusServiceUnavailable {
+					t.Fatalf("called %t, selection %v, statuses %v", called, selection, raw.statuses)
+				}
+			} else if !called || selection != DownloadPacingSelected || raw.body.Len() != int(downloadbudget.MaxChunk) {
+				t.Fatalf("called %t, selection %v, body %d", called, selection, raw.body.Len())
+			}
+			if err := b.Reconfigure(downloadbudget.Policy{Rate: 1, Burst: burst - 1}); err != nil {
+				t.Fatalf("reduction after response: %v", err)
+			}
+		})
+	}
+}
+
+func TestDownloadPacingHTTP3BurstReductionIsRejected(t *testing.T) {
+	b := pacingBudget(t, 4096, 1)
+	raw := pacingWriter()
+	mw, err := DownloadPacing(b, DownloadPacingOptions{WaitTimeout: 2 * time.Second,
+		WriteTimeout: time.Second, OnSelection: ignorePacingSelection,
+		HTTP3Eligible: func(*http.Request) bool { return true },
+		HTTP3Contract: &DownloadPacingHTTP3Contract{ConfiguredBurst: 4096},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("GET", "/", nil)
+	req.Proto, req.ProtoMajor, req.ProtoMinor = "HTTP/3.0", 3, 0
+	req.Body, req.ContentLength = io.NopCloser(strings.NewReader("")), -1
+	h := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if _, err := w.Write([]byte("x")); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.Reconfigure(downloadbudget.Policy{Rate: 1, Burst: 1}); !errors.Is(err, downloadbudget.ErrInvalid) {
+			t.Fatalf("burst reduction error = %v", err)
+		}
+		if _, err := w.Write([]byte("more")); err != nil {
+			t.Errorf("write after burst reduction: %v", err)
+		}
+	}))
+	h.ServeHTTP(NewRecorder(raw).Writer(), req)
+	if raw.body.String() != "xmore" {
+		t.Fatalf("unexpected body after burst reduction: %q", raw.body.String())
+	}
+}
+
+func TestDownloadPacingBurstLeaseReleasedOnPanic(t *testing.T) {
+	b := pacingBudget(t, downloadbudget.MaxChunk, 1)
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Proto, req.ProtoMajor, req.ProtoMinor = "HTTP/2.0", 2, 0
+	func() {
+		defer func() {
+			if got := recover(); got != "handler panic" {
+				t.Fatalf("panic = %v", got)
+			}
+		}()
+		pacingHandler(t, b, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			panic("handler panic")
+		})).ServeHTTP(NewRecorder(pacingWriter()).Writer(), req)
+	}()
+	if err := b.Reconfigure(downloadbudget.Policy{Rate: 1, Burst: 1}); err != nil {
+		t.Fatalf("reduction after panic: %v", err)
+	}
+}
+
+func TestDownloadPacingHTTP3RejectsSwitchingProtocols(t *testing.T) {
+	b := pacingBudget(t, 4096, 1)
+	raw := pacingWriter()
+	mw, err := DownloadPacing(b, DownloadPacingOptions{WaitTimeout: 2 * time.Second,
+		WriteTimeout: time.Second, OnSelection: ignorePacingSelection,
+		HTTP3Eligible: func(*http.Request) bool { return true },
+		HTTP3Contract: &DownloadPacingHTTP3Contract{ConfiguredBurst: 4096},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("GET", "/", nil)
+	req.Proto, req.ProtoMajor, req.ProtoMinor = "HTTP/3.0", 3, 0
+	req.Body, req.ContentLength = io.NopCloser(strings.NewReader("")), -1
+	mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusSwitchingProtocols)
+		if _, err := w.Write([]byte("unbudgeted")); !errors.Is(err, http.ErrNotSupported) {
+			t.Errorf("write after 101: %v", err)
+		}
+	})).ServeHTTP(NewRecorder(raw).Writer(), req)
+	if len(raw.statuses) != 1 || raw.statuses[0] != http.StatusServiceUnavailable || raw.body.Len() != 0 {
+		t.Fatalf("contract violation response: %v %q", raw.statuses, raw.body.String())
+	}
+}
+
+func pacingWriter() *pacingTestWriter { return &pacingTestWriter{header: make(http.Header)} }
+
+func mustAbort(t *testing.T, f func()) {
+	t.Helper()
+	defer func() {
+		if got := recover(); got != http.ErrAbortHandler {
+			t.Fatalf("panic = %v, want ErrAbortHandler", got)
+		}
+	}()
+	f()
+}
+
+func TestDownloadPacingCancellationAndSaturation(t *testing.T) {
+	for _, cancelled := range []bool{false, true} {
+		t.Run(map[bool]string{false: "saturated", true: "cancelled"}[cancelled], func(t *testing.T) {
+			b := pacingBudget(t, 8, 0)
+			grant, err := b.Acquire(context.Background(), 8)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer grant.Settle(0)
+			w := pacingWriter()
+			ctx, cancel := context.WithCancel(context.Background())
+			if cancelled {
+				cancel()
+			}
+			defer cancel()
+			h := pacingHandler(t, b, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Length", "7")
+				_, err := w.Write([]byte("payload"))
+				want := error(downloadbudget.ErrQueueFull)
+				if cancelled {
+					want = context.Canceled
+				}
+				if !errors.Is(err, want) {
+					t.Errorf("write error = %v, want %v", err, want)
+				}
+			}))
+			h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil).WithContext(ctx))
+			if len(w.statuses) != 1 || w.statuses[0] != 503 || w.headers[0].Get("Content-Length") != "" || w.body.Len() != 0 {
+				t.Fatalf("failure response: statuses %v headers %v body %q", w.statuses, w.headers, w.body.String())
+			}
+		})
+	}
+}
+
+func TestDownloadPacingWaitPreservesCancellationCause(t *testing.T) {
+	b := pacingBudget(t, 8, 1)
+	held, err := b.Acquire(context.Background(), 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Settle(0)
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	cause := errors.New("request revoked")
+	result := make(chan error, 1)
+	writer := pacingWriter()
+	handler := pacingHandler(t, b, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, err := w.Write([]byte("payload"))
+		result <- err
+	}))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		handler.ServeHTTP(writer, httptest.NewRequest("GET", "/", nil).WithContext(ctx))
+	}()
+	deadline := time.After(time.Second)
+	for b.Snapshot().Waiters != 1 {
+		select {
+		case <-deadline:
+			t.Fatal("grant acquisition did not enter the queue")
+		default:
+			time.Sleep(time.Millisecond)
+		}
+	}
+	cancel(cause)
+	err = <-result
+	<-done
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, cause) || errors.Is(err, ErrDownloadPacingWaitTimeout) {
+		t.Fatalf("write error = %v, want request cancellation and its cause", err)
+	}
+	if snapshot := b.Snapshot(); snapshot.Waiters != 0 || snapshot.Outstanding != 1 || snapshot.ReservedBytes != 8 {
+		t.Fatalf("cancellation changed grant ownership: %+v", snapshot)
+	}
+	if len(writer.statuses) != 1 || writer.statuses[0] != http.StatusServiceUnavailable || writer.body.Len() != 0 {
+		t.Fatalf("cancelled response: statuses %v body %q", writer.statuses, writer.body.String())
+	}
+}
+
+func TestDownloadPacingExplicitStatusCommitsBeforeSaturation(t *testing.T) {
+	b := pacingBudget(t, 1, 0)
+	b.Close()
+	w := pacingWriter()
+	h := pacingHandler(t, b, http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+		rw.Header().Set("X-Phase", "before")
+		rw.WriteHeader(http.StatusCreated)
+		if len(w.statuses) != 1 || w.statuses[0] != http.StatusCreated {
+			t.Errorf("status not forwarded immediately: %v", w.statuses)
+		}
+		rw.Header().Set("X-Phase", "after")
+		rw.WriteHeader(http.StatusAccepted)
+		if _, err := rw.Write([]byte("payload")); !errors.Is(err, downloadbudget.ErrClosed) {
+			t.Errorf("write error: %v", err)
+		}
+	}))
+	mustAbort(t, func() { h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil)) })
+	if len(w.statuses) != 1 || w.statuses[0] != http.StatusCreated || w.headers[0].Get("X-Phase") != "before" {
+		t.Fatalf("committed response %v, headers %v", w.statuses, w.headers)
+	}
+}
+
+func TestDownloadPacingSharesHeaderMap(t *testing.T) {
+	raw := pacingWriter()
+	h := pacingHandler(t, pacingBudget(t, 10, 0), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-From-Handler", "visible")
+		if raw.Header().Get("X-From-Handler") != "visible" {
+			t.Error("handler header is not visible downstream")
+		}
+		raw.Header().Set("X-From-Downstream", "visible")
+		if w.Header().Get("X-From-Downstream") != "visible" {
+			t.Error("downstream header is not visible to handler")
+		}
+		w.WriteHeader(http.StatusAccepted)
+		w.Header().Set(http.TrailerPrefix+"X-Late", "trailer")
+		if raw.Header().Get(http.TrailerPrefix+"X-Late") != "trailer" {
+			t.Error("late trailer is not visible downstream")
+		}
+	}))
+	h.ServeHTTP(raw, httptest.NewRequest("GET", "/", nil))
+}
+
+func TestDownloadPacingShortWriteRefundAndAbort(t *testing.T) {
+	b := pacingBudget(t, 10, 0)
+	w := pacingWriter()
+	w.write = func(p []byte) (int, error) { return 3, nil }
+	h := pacingHandler(t, b, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n, err := w.Write([]byte("abcdefghij"))
+		if n != 3 || !errors.Is(err, io.ErrShortWrite) {
+			t.Errorf("write = %d, %v", n, err)
+		}
+	}))
+	mustAbort(t, func() { h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil)) })
+	s := b.Snapshot()
+	if s.Outstanding != 0 || s.ReservedBytes != 0 || s.AvailableBytes != 7 {
+		t.Fatalf("grant not settled: %+v", s)
+	}
+}
+
+func TestDownloadPacingSaturationAfterChunkAborts(t *testing.T) {
+	b := pacingBudget(t, 1, 0)
+	w := pacingWriter()
+	h := pacingHandler(t, b, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n, err := w.Write([]byte("ab"))
+		if n != 1 || !errors.Is(err, downloadbudget.ErrQueueFull) {
+			t.Errorf("write = %d, %v", n, err)
+		}
+	}))
+	mustAbort(t, func() { h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil)) })
+	if w.body.String() != "a" || b.Snapshot().Outstanding != 0 {
+		t.Fatalf("body %q snapshot %+v", w.body.String(), b.Snapshot())
+	}
+}
+
+func TestDownloadPacingCaughtWritePanicStillAborts(t *testing.T) {
+	b := pacingBudget(t, 10, 0)
+	w := pacingWriter()
+	w.write = func([]byte) (int, error) { panic("unknown write progress") }
+	h := pacingHandler(t, b, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		func() {
+			defer func() { _ = recover() }()
+			_, _ = w.Write([]byte("abcd"))
+		}()
+	}))
+	mustAbort(t, func() { h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil)) })
+	if s := b.Snapshot(); s.Outstanding != 0 || s.AvailableBytes != 6 {
+		t.Fatalf("panic reservation: %+v", s)
+	}
+}
+
+func TestDownloadPacingStatusFlushAndCompletion(t *testing.T) {
+	b := pacingBudget(t, 64, 0)
+	w := pacingWriter()
+	h := pacingHandler(t, b, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Phase", "interim")
+		w.WriteHeader(103)
+		w.Header().Set("X-Phase", "final")
+		w.WriteHeader(202)
+		w.Header().Set("X-Phase", "too-late")
+		w.(http.Flusher).Flush()
+		if _, err := w.Write([]byte("ok")); err != nil {
+			t.Error(err)
+		}
+	}))
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	if len(w.statuses) != 2 || w.statuses[0] != 103 || w.statuses[1] != 202 ||
+		w.headers[1].Get("X-Phase") != "final" || w.flushed != 1 || w.body.String() != "ok" {
+		t.Fatalf("response: %v %v flush %d body %q", w.statuses, w.headers, w.flushed, w.body.String())
+	}
+	empty := pacingWriter()
+	pacingHandler(t, b, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(204)
+	})).ServeHTTP(empty, httptest.NewRequest("GET", "/", nil))
+	if len(empty.statuses) != 1 || empty.statuses[0] != 204 {
+		t.Fatalf("empty response: %v", empty.statuses)
+	}
+}
+
+func TestDownloadPacingNoBodyAndHeadDoNotAcquire(t *testing.T) {
+	for _, tc := range []struct {
+		method string
+		status int
+	}{{"HEAD", 200}, {"GET", 204}, {"GET", 304}} {
+		b := pacingBudget(t, 1, 0)
+		b.Close()
+		w := pacingWriter()
+		pacingHandler(t, b, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(tc.status)
+			_, _ = w.Write([]byte("ignored"))
+		})).ServeHTTP(w, httptest.NewRequest(tc.method, "/", nil))
+		if len(w.statuses) != 1 || w.statuses[0] != tc.status {
+			t.Fatalf("%s %d: %v", tc.method, tc.status, w.statuses)
+		}
+	}
+}
+
+func TestDownloadPacingNoBodyPreservesWriteErrorAfterCancellation(t *testing.T) {
+	for _, status := range []int{http.StatusNoContent, http.StatusNotModified} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			b := pacingBudget(t, 1, 0)
+			b.Close()
+			raw := pacingWriter()
+			raw.write = func([]byte) (int, error) { return 0, http.ErrBodyNotAllowed }
+			var deadlines int
+			raw.deadline = func(time.Time) error { deadlines++; return nil }
+			ctx, cancel := context.WithCancel(context.Background())
+			pacingHandler(t, b, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(status)
+				cancel()
+				if _, err := w.Write([]byte("ignored")); err != http.ErrBodyNotAllowed {
+					t.Errorf("write error = %v; want ErrBodyNotAllowed", err)
+				}
+			})).ServeHTTP(raw, httptest.NewRequest("GET", "/", nil).WithContext(ctx))
+			if deadlines != 0 || b.Snapshot().Outstanding != 0 {
+				t.Fatalf("deadlines %d, snapshot %+v", deadlines, b.Snapshot())
+			}
+		})
+	}
+}
+
+func TestDownloadPacingReaderFromAndDeadlines(t *testing.T) {
+	b := pacingBudget(t, 128, 0)
+	w := pacingWriter()
+	var deadlines []time.Time
+	w.deadline = func(d time.Time) error { deadlines = append(deadlines, d); return nil }
+	pacingHandler(t, b, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, err := w.(io.ReaderFrom).ReadFrom(strings.NewReader("hello"))
+		if err != nil {
+			t.Error(err)
+		}
+		if _, ok := w.(http.Hijacker); !ok {
+			t.Error("lost Hijacker")
+		}
+	})).ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	if w.body.String() != "hello" || len(deadlines) != 2 || deadlines[0].IsZero() || !deadlines[1].IsZero() {
+		t.Fatalf("body %q deadlines %v", w.body.String(), deadlines)
+	}
+	unsupported := httptest.NewRecorder()
+	pacingHandler(t, b, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("x"))
+	})).ServeHTTP(unsupported, httptest.NewRequest("GET", "/", nil))
+	if unsupported.Code != 503 {
+		t.Fatalf("unsupported deadline: %d", unsupported.Code)
+	}
+}
+
+func TestDownloadPacingCompressionFinalization(t *testing.T) {
+	compress, err := NewCompression(CompressionOptions{Encoders: []string{"gzip"}, Types: []string{"*"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fail := range []bool{false, true} {
+		b := pacingBudget(t, 1024, 0)
+		if fail {
+			b.Close()
+		}
+		w := pacingWriter()
+		inner := compress(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte("compressed response"))
+		}))
+		req := httptest.NewRequest("GET", "/", nil)
+		req.Header.Set("Accept-Encoding", "gzip")
+		h := pacingHandler(t, b, inner)
+		if fail {
+			mustAbort(t, func() { h.ServeHTTP(w, req) })
+			if len(w.statuses) != 1 || w.statuses[0] != http.StatusOK {
+				t.Fatalf("finalization failure: %v", w.statuses)
+			}
+			continue
+		}
+		h.ServeHTTP(w, req)
+		z, err := gzip.NewReader(bytes.NewReader(w.body.Bytes()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(z)
+		if err != nil || string(data) != "compressed response" {
+			t.Fatalf("decoded %q, %v", data, err)
+		}
+		if b.Snapshot().AvailableBytes != 1024-int64(w.body.Len()) {
+			t.Fatalf("encoded bytes not charged: %d", w.body.Len())
+		}
+	}
+}
+
+func TestDownloadPacingCompressionFailureAfterFlushAborts(t *testing.T) {
+	b := pacingBudget(t, 1024, 0)
+	compress, err := NewCompression(CompressionOptions{Encoders: []string{"gzip"}, Types: []string{"*"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := pacingWriter()
+	h := compress(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("hello"))
+		w.(http.Flusher).Flush()
+		b.Close()
+	}))
+	req := httptest.NewRequest("GET", "/", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	mustAbort(t, func() { pacingHandler(t, b, h).ServeHTTP(w, req) })
+	if len(w.statuses) != 1 || w.statuses[0] != 200 || w.body.Len() == 0 {
+		t.Fatalf("committed response: %v, %d bytes", w.statuses, w.body.Len())
+	}
+}
+
+func TestDownloadPacingCancelBlockedWrite(t *testing.T) {
+	b := pacingBudget(t, 100, 1)
+	w := pacingWriter()
+	cancelled := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w.deadline = func(d time.Time) error {
+		if !d.IsZero() && time.Until(d) <= 0 {
+			close(cancelled)
+		}
+		return nil
+	}
+	w.write = func([]byte) (int, error) {
+		cancel()
+		<-cancelled
+		return 0, context.Canceled
+	}
+	h := pacingHandler(t, b, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("blocked"))
+	}))
+	mustAbort(t, func() { h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil).WithContext(ctx)) })
+	if s := b.Snapshot(); s.Outstanding != 0 || s.ReservedBytes != 0 || s.AvailableBytes != 100 {
+		t.Fatalf("unsettled write: %+v", s)
+	}
+}
+
+func TestDownloadPacingCancelQueuedRequest(t *testing.T) {
+	b := pacingBudget(t, 8, 1)
+	grant, err := b.Acquire(context.Background(), 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer grant.Settle(0)
+	ctx, cancel := context.WithCancel(context.Background())
+	w := pacingWriter()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		pacingHandler(t, b, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte("queued"))
+		})).ServeHTTP(w, httptest.NewRequest("GET", "/", nil).WithContext(ctx))
+	}()
+	deadline := time.Now().Add(time.Second)
+	for b.Snapshot().Waiters != 1 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if b.Snapshot().Waiters != 1 {
+		cancel()
+		<-done
+		t.Fatal("request did not queue")
+	}
+	cancel()
+	<-done
+	if b.Snapshot().Waiters != 0 || len(w.statuses) != 1 || w.statuses[0] != 503 {
+		t.Fatalf("queued cancellation: %v %+v", w.statuses, b.Snapshot())
+	}
+}
+
+func TestDownloadPacingBoundedChunks(t *testing.T) {
+	b := pacingBudget(t, downloadbudget.MaxChunk+20, 0)
+	w := pacingWriter()
+	var sizes []int
+	w.write = func(p []byte) (int, error) { sizes = append(sizes, len(p)); return len(p), nil }
+	pacingHandler(t, b, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, err := w.Write(make([]byte, downloadbudget.MaxChunk+20))
+		if err != nil {
+			t.Error(err)
+		}
+	})).ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	if len(sizes) != 2 || sizes[0] != int(downloadbudget.MaxChunk) || sizes[1] != 20 {
+		t.Fatalf("chunks: %v", sizes)
+	}
+}
+
+func TestDownloadPacingRefillBatchAndSmallWrites(t *testing.T) {
+	for _, size := range []int{128, 5} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			b, err := downloadbudget.New(downloadbudget.Policy{Rate: 640, Burst: 128}, 1, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			grant, err := b.Acquire(context.Background(), 128)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := grant.Settle(grant.Size()); err != nil {
+				t.Fatal(err)
+			}
+			w := pacingWriter()
+			var chunks []int
+			w.write = func(p []byte) (int, error) {
+				chunks = append(chunks, len(p))
+				return len(p), nil
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			h := pacingHandler(t, b, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if n, err := w.Write(make([]byte, size)); err != nil || n != size {
+					t.Errorf("write = %d, %v", n, err)
+				}
+			}))
+			h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil).WithContext(ctx))
+			if len(chunks) == 0 || chunks[0] < min(size, 64) || b.Snapshot().Outstanding != 0 {
+				t.Fatalf("chunks %v, snapshot %+v", chunks, b.Snapshot())
+			}
+		})
+	}
+}
+
+type pacingUnwrapWriter struct{ http.ResponseWriter }
+
+func (w pacingUnwrapWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func TestDownloadPacingResponseControllerFlush(t *testing.T) {
+	w := pacingWriter()
+	b := pacingBudget(t, 8, 0)
+	h := pacingHandler(t, b, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if _, ok := w.(http.Flusher); ok {
+			t.Error("invented Flusher")
+		}
+		w.WriteHeader(202)
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			t.Error(err)
+		}
+		b.Close()
+		_, _ = w.Write([]byte("cannot write"))
+	}))
+	mustAbort(t, func() {
+		h.ServeHTTP(pacingUnwrapWriter{w}, httptest.NewRequest("GET", "/", nil))
+	})
+	if len(w.statuses) != 1 || w.statuses[0] != 202 || w.flushed != 1 {
+		t.Fatalf("flush did not commit: %v, %d", w.statuses, w.flushed)
+	}
+}
+
+func TestDownloadPacingNetworkCompletionAndAbort(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		b := pacingBudget(t, 100, 0)
+		handler := pacingHandler(t, b, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte("first"))
+			w.(http.Flusher).Flush()
+			if fail {
+				b.Close()
+			}
+			_, _ = w.Write([]byte("second"))
+		}))
+		server := httptest.NewServer(handler)
+		resp, err := server.Client().Get(server.URL)
+		if err != nil {
+			server.Close()
+			t.Fatal(err)
+		}
+		body, readErr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		server.Close()
+		if fail && (string(body) != "first" || readErr == nil) {
+			t.Fatalf("abort: body %q, err %v", body, readErr)
+		}
+		if !fail && (string(body) != "firstsecond" || readErr != nil) {
+			t.Fatalf("completion: body %q, err %v", body, readErr)
+		}
+	}
+}
+
+type pacingBlockingFlushWriter struct {
+	*pacingTestWriter
+	mu       sync.Mutex
+	deadline time.Time
+	changed  chan struct{}
+	started  chan struct{}
+}
+
+func (w *pacingBlockingFlushWriter) SetWriteDeadline(deadline time.Time) error {
+	w.mu.Lock()
+	w.deadline = deadline
+	w.mu.Unlock()
+	select {
+	case w.changed <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+func (w *pacingBlockingFlushWriter) Flush() { _ = w.FlushError() }
+
+func (w *pacingBlockingFlushWriter) FlushError() error {
+	close(w.started)
+	limit := time.Now().Add(2 * time.Second)
+	for {
+		w.mu.Lock()
+		deadline := w.deadline
+		w.mu.Unlock()
+		if !deadline.IsZero() && !time.Now().Before(deadline) {
+			return os.ErrDeadlineExceeded
+		}
+		if !time.Now().Before(limit) {
+			return errors.New("flush was not bounded")
+		}
+		delay := time.Second
+		if !deadline.IsZero() {
+			delay = time.Until(deadline)
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-timer.C:
+		case <-w.changed:
+			timer.Stop()
+		}
+	}
+}
+
+func TestDownloadPacingFlushTimeoutAndCancellation(t *testing.T) {
+	for _, cancelRequest := range []bool{false, true} {
+		t.Run(map[bool]string{false: "timeout", true: "cancellation"}[cancelRequest], func(t *testing.T) {
+			w := &pacingBlockingFlushWriter{
+				pacingTestWriter: pacingWriter(), changed: make(chan struct{}, 1), started: make(chan struct{}),
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			mw, err := DownloadPacing(pacingBudget(t, 10, 0), DownloadPacingOptions{WaitTimeout: 2 * time.Second, WriteTimeout: 40 * time.Millisecond, OnSelection: ignorePacingSelection})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cancelRequest {
+				go func() { <-w.started; cancel() }()
+			}
+			start := time.Now()
+			var flushErr error
+			h := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(202)
+				flushErr = http.NewResponseController(w).Flush()
+			}))
+			mustAbort(t, func() { h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil).WithContext(ctx)) })
+			if flushErr == nil || time.Since(start) > time.Second || len(w.statuses) != 1 || w.statuses[0] != 202 {
+				t.Fatalf("flush error %v, duration %v, statuses %v", flushErr, time.Since(start), w.statuses)
+			}
+			w.mu.Lock()
+			restored := w.deadline
+			w.mu.Unlock()
+			if !restored.IsZero() {
+				t.Fatalf("deadline not restored: %v", restored)
+			}
+		})
+	}
+}
+
+func TestDownloadPacingHEADPreservesWriterAndCancellation(t *testing.T) {
+	b := pacingBudget(t, 10, 0)
+	b.Close()
+	raw := pacingWriter()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var selection DownloadPacingSelection
+	mw, err := DownloadPacing(b, DownloadPacingOptions{WaitTimeout: 2 * time.Second,
+		WriteTimeout: time.Second,
+		OnSelection:  func(s DownloadPacingSelection) { selection = s },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if w != raw || r.Context().Err() != context.Canceled {
+			t.Errorf("HEAD must retain the original writer and context")
+		}
+	})).ServeHTTP(raw, httptest.NewRequest("HEAD", "/", nil).WithContext(ctx))
+	if selection != DownloadPacingBypassedHEAD || b.Snapshot().Outstanding != 0 {
+		t.Fatalf("selection %v, snapshot %+v", selection, b.Snapshot())
+	}
+}
+
+func TestDownloadPacingHTTP1AndHTTP2Trailers(t *testing.T) {
+	for _, h2 := range []bool{false, true} {
+		t.Run(map[bool]string{false: "http1", true: "http2"}[h2], func(t *testing.T) {
+			mw, err := DownloadPacing(pacingBudget(t, downloadbudget.MaxChunk, 1), DownloadPacingOptions{WaitTimeout: 2 * time.Second,
+				WriteTimeout: time.Second, OnSelection: ignorePacingSelection,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := httptest.NewUnstartedServer(mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Trailer", "X-Digest")
+				w.Header().Set("X-Phase", "initial")
+				w.WriteHeader(http.StatusOK)
+				w.Header().Set("X-Phase", "late")
+				_, _ = w.Write([]byte("ok"))
+				w.(http.Flusher).Flush()
+				w.Header().Set("X-Digest", "declared")
+				w.Header().Set(http.TrailerPrefix+"X-Late", "prefixed")
+			})))
+			server.EnableHTTP2 = h2
+			server.StartTLS()
+			defer server.Close()
+			response, err := server.Client().Get(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(response.Body)
+			response.Body.Close()
+			wantProto := 1
+			if h2 {
+				wantProto = 2
+			}
+			if err != nil || string(body) != "ok" || response.ProtoMajor != wantProto ||
+				response.Header.Get("X-Phase") != "initial" || response.Trailer.Get("X-Digest") != "declared" ||
+				response.Trailer.Get("X-Late") != "prefixed" {
+				t.Fatalf("response %s, body %q, headers %v, trailers %v, error %v",
+					response.Proto, body, response.Header, response.Trailer, err)
+			}
+		})
+	}
+}
+
+type pacingHTTPObservation struct {
+	status   int
+	protocol int
+	headers  http.Header
+	trailers http.Header
+	body     string
+}
+
+func pacingComparisonHandler(t *testing.T, policyOutside bool) (http.Handler, *downloadbudget.Budget, <-chan DownloadPacingSelection) {
+	t.Helper()
+	b := pacingBudget(t, 1<<20, 1)
+	selections := make(chan DownloadPacingSelection, 1)
+	mw, err := DownloadPacing(b, DownloadPacingOptions{WaitTimeout: 2 * time.Second,
+		WriteTimeout: time.Second, OnSelection: func(s DownloadPacingSelection) { selections <- s },
+		HTTP3Eligible: func(*http.Request) bool { return true },
+		HTTP3Contract: &DownloadPacingHTTP3Contract{ConfiguredBurst: 1 << 20},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	compression, err := NewCompression(CompressionOptions{Encoders: []string{"gzip"}, Types: []string{"*"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mode := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+		switch mode {
+		case "cookie", "cookie-late", "trailers", "policy-trailer":
+			w.Header().Set("Set-Cookie", "session=secret")
+			w.Header().Set("X-Phase", "initial")
+			switch mode {
+			case "trailers":
+				w.Header().Set("Trailer", "X-Digest, Set-Cookie, X-Arbitrary")
+			case "policy-trailer":
+				w.Header().Set("Trailer", "X-Policy")
+			}
+			w.WriteHeader(http.StatusAccepted)
+			if mode == "cookie-late" {
+				w.Header().Set("Set-Cookie", "late=secret")
+			}
+			w.Header().Set("X-Phase", "late")
+			_, _ = io.WriteString(w, "ok")
+			if mode == "trailers" {
+				w.(http.Flusher).Flush()
+				w.Header().Set("X-Digest", "digest")
+				w.Header().Set("X-Arbitrary", "arbitrary")
+				w.Header().Set("Set-Cookie", "late=secret")
+				w.Header().Set(http.TrailerPrefix+"X-Late", "late-value")
+			}
+		default:
+			if mode == "multi-encoding" {
+				w.Header()["Content-Encoding"] = []string{"", "gzip"}
+			}
+			_, _ = io.WriteString(w, "<!DOCTYPE html>"+strings.Repeat("x", 8192))
+		}
+	})
+	conditionalCompression := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/compressed") {
+			compression(origin).ServeHTTP(w, r)
+			return
+		}
+		origin.ServeHTTP(w, r)
+	})
+	value, empty, encoding := "policy", "", "gzip"
+	ops := []config.ResponseHeaderOp{
+		{Op: "remove", Name: "Set-Cookie"},
+		{Op: "set", Name: "X-Policy", Value: &value},
+	}
+	normalPolicy := ResponsePolicy(ops, nil)
+	multiPolicy := ResponsePolicy(append(append([]config.ResponseHeaderOp{}, ops...),
+		config.ResponseHeaderOp{Op: "add", Name: "Content-Encoding", Value: &empty},
+		config.ResponseHeaderOp{Op: "add", Name: "Content-Encoding", Value: &encoding}), nil)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		policy := normalPolicy
+		if strings.HasSuffix(r.URL.Path, "/policy-encoding") {
+			policy = multiPolicy
+		}
+		var h http.Handler = conditionalCompression
+		if strings.HasPrefix(r.URL.Path, "/paced/") {
+			if policyOutside {
+				h = policy(mw(h))
+			} else {
+				h = mw(policy(h))
+			}
+		} else {
+			h = policy(h)
+		}
+		h.ServeHTTP(w, r)
+	}), b, selections
+}
+
+func comparePacingHTTPResponses(t *testing.T, client *http.Client, url string, protocol int, b *downloadbudget.Budget, selections <-chan DownloadPacingSelection) {
+	t.Helper()
+	for _, mode := range []string{"cookie", "cookie-late", "trailers", "policy-trailer", "sniff", "compressed", "multi-encoding", "policy-encoding"} {
+		t.Run(mode, func(t *testing.T) {
+			var reference pacingHTTPObservation
+			for _, prefix := range []string{"raw", "paced"} {
+				before := b.Snapshot()
+				start := time.Now()
+				req, err := http.NewRequest(http.MethodGet, url+"/"+prefix+"/"+mode, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Accept-Encoding", "gzip")
+				response, err := client.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				body, err := io.ReadAll(response.Body)
+				response.Body.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := pacingHTTPObservation{status: response.StatusCode, protocol: response.ProtoMajor,
+					headers: make(http.Header), trailers: response.Trailer.Clone(), body: string(body)}
+				for _, key := range []string{"Content-Type", "Content-Encoding", "Set-Cookie", "X-Phase", "X-Policy"} {
+					if values, ok := response.Header[key]; ok {
+						got.headers[key] = append([]string(nil), values...)
+					}
+				}
+				if got.protocol != protocol {
+					t.Fatalf("%s protocol %d, want %d", prefix, got.protocol, protocol)
+				}
+				if prefix == "raw" {
+					reference = got
+					continue
+				}
+				if selection := <-selections; selection != DownloadPacingSelected {
+					t.Fatalf("selection %v", selection)
+				}
+				if !reflect.DeepEqual(got, reference) {
+					t.Fatalf("paced differs from raw:\n got %+v\nwant %+v", got, reference)
+				}
+				if mode == "compressed" {
+					after := b.Snapshot()
+					allowance := int64(time.Since(start)/time.Second) + 1
+					if after.Outstanding != 0 || after.AvailableBytes > before.AvailableBytes-int64(len(body))+allowance {
+						t.Fatalf("encoded bytes not charged: before %+v after %+v, size %d", before, after, len(body))
+					}
+					z, err := gzip.NewReader(bytes.NewReader(body))
+					if err != nil {
+						t.Fatal(err)
+					}
+					decoded, err := io.ReadAll(z)
+					z.Close()
+					if err != nil || string(decoded) != "<!DOCTYPE html>"+strings.Repeat("x", 8192) {
+						t.Fatalf("compressed response: %v", err)
+					}
+				}
+			}
+			if mode == "cookie" && len(reference.headers.Values("Set-Cookie")) != 0 {
+				t.Fatalf("policy did not remove cookie: %v", reference.headers)
+			}
+			if mode == "trailers" && (reference.trailers.Get("X-Digest") != "digest" ||
+				reference.trailers.Get("X-Arbitrary") != "arbitrary" || reference.trailers.Get("X-Late") != "late-value") {
+				t.Fatalf("missing trailers: %v", reference.trailers)
+			}
+			if mode == "cookie-late" && protocol == 3 && reference.headers.Get("Set-Cookie") != "late=secret" {
+				t.Fatalf("unexpected native HTTP/3 late-header behavior: %v", reference.headers)
+			}
+			if (mode == "multi-encoding" || mode == "policy-encoding") && len(reference.headers.Values("Content-Encoding")) != 2 {
+				t.Fatalf("missing encoding values: %v", reference.headers)
+			}
+		})
+	}
+}
+
+func TestDownloadPacingHTTP1AndHTTP2HeaderTransparency(t *testing.T) {
+	for _, h2 := range []bool{false, true} {
+		for _, policyOutside := range []bool{false, true} {
+			name := map[bool]string{false: "http1", true: "http2"}[h2] +
+				map[bool]string{false: "-policy-inside", true: "-policy-outside"}[policyOutside]
+			t.Run(name, func(t *testing.T) {
+				handler, b, selections := pacingComparisonHandler(t, policyOutside)
+				server := httptest.NewUnstartedServer(handler)
+				server.EnableHTTP2 = h2
+				server.StartTLS()
+				defer server.Close()
+				client := server.Client()
+				client.Transport.(*http.Transport).DisableCompression = true
+				protocol := 1
+				if h2 {
+					protocol = 2
+				}
+				comparePacingHTTPResponses(t, client, server.URL, protocol, b, selections)
+			})
+		}
+	}
+}
+
+func pacingFailureHandler(t *testing.T) http.Handler {
+	t.Helper()
+	b := pacingBudget(t, 4096, 0)
+	b.Close()
+	mw, err := DownloadPacing(b, DownloadPacingOptions{WaitTimeout: 2 * time.Second,
+		WriteTimeout: time.Second, OnSelection: ignorePacingSelection,
+		HTTP3Eligible: func(*http.Request) bool { return true },
+		HTTP3Contract: &DownloadPacingHTTP3Contract{ConfiguredBurst: 4096},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/explicit" {
+			w.Header().Set("Content-Length", "1")
+			w.WriteHeader(http.StatusCreated)
+			w.(http.Flusher).Flush()
+		}
+		_, _ = w.Write([]byte("x"))
+	}))
+}
+
+func checkPacingFailureHTTP(t *testing.T, client *http.Client, url string, protocol int) {
+	t.Helper()
+	response, err := client.Get(url + "/implicit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = io.ReadAll(response.Body)
+	response.Body.Close()
+	if err != nil || response.ProtoMajor != protocol || response.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("implicit response %s %d: %v", response.Proto, response.StatusCode, err)
+	}
+	response, err = client.Get(url + "/explicit")
+	if err != nil {
+		return
+	}
+	_, err = io.ReadAll(response.Body)
+	response.Body.Close()
+	if err == nil || response.ProtoMajor != protocol || response.StatusCode != http.StatusCreated {
+		t.Fatalf("explicit response %s %d: %v", response.Proto, response.StatusCode, err)
+	}
+}
+
+func TestDownloadPacingHTTP1AndHTTP2HeaderFailures(t *testing.T) {
+	for _, h2 := range []bool{false, true} {
+		t.Run(map[bool]string{false: "http1", true: "http2"}[h2], func(t *testing.T) {
+			server := httptest.NewUnstartedServer(pacingFailureHandler(t))
+			server.EnableHTTP2 = h2
+			server.StartTLS()
+			defer server.Close()
+			protocol := 1
+			if h2 {
+				protocol = 2
+			}
+			checkPacingFailureHTTP(t, server.Client(), server.URL, protocol)
+		})
+	}
+}
+
+func TestDownloadPacingHTTP12ContentLengthParity(t *testing.T) {
+	testDownloadPacingHTTP12ContentLengthParity(t)
+}
+
+func testDownloadPacingHTTP12ContentLengthParity(t *testing.T) {
+	t.Helper()
+	type writeResult struct {
+		firstN, retryN int
+		firstErr       string
+		retryErr       string
+	}
+	for _, h2 := range []bool{false, true} {
+		for _, tc := range []struct {
+			name     string
+			method   string
+			status   int
+			length   []string
+			flush    bool
+			policy   bool
+			implicit bool
+			prefix   string
+			late     bool
+			chunked  bool
+		}{
+			{name: "flushed", method: "GET", status: 200, length: []string{"5000"}, flush: true},
+			{name: "unflushed", method: "GET", status: 200, length: []string{"5000"}},
+			{name: "implicit", method: "GET", status: 200, length: []string{"5000"}, implicit: true},
+			{name: "prefix", method: "GET", status: 200, length: []string{"5000"}, prefix: "prefix"},
+			{name: "late-mutation", method: "GET", status: 200, length: []string{"5000"}, late: true},
+			{name: "chunked", method: "GET", status: 200, length: []string{"5000"}, flush: true, chunked: true},
+			{name: "head", method: "HEAD", status: 200, length: []string{"5000"}, flush: true},
+			{name: "no-content", method: "GET", status: 204, length: []string{"5000"}, flush: true},
+			{name: "not-modified", method: "GET", status: 304, length: []string{"5000"}, flush: true},
+			{name: "zero", method: "GET", status: 200, length: []string{"0"}, flush: true},
+			{name: "invalid", method: "GET", status: 200, length: []string{"invalid"}, flush: true},
+			{name: "signed", method: "GET", status: 200, length: []string{"+5000"}, flush: true},
+			{name: "negative", method: "GET", status: 200, length: []string{"-1"}, flush: true},
+			{name: "multiple", method: "GET", status: 200, length: []string{"5000", "8000"}, flush: true},
+			{name: "policy", method: "GET", status: 200, flush: true, policy: true},
+		} {
+			name := fmt.Sprintf("h2-%t/%s", h2, tc.name)
+			t.Run(name, func(t *testing.T) {
+				burst := int64(128)
+				if h2 {
+					burst = downloadbudget.MaxChunk
+				}
+				b, err := downloadbudget.New(downloadbudget.Policy{Rate: downloadbudget.MaxRate, Burst: burst}, 1, 1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				mw, err := DownloadPacing(b, DownloadPacingOptions{WaitTimeout: 2 * time.Second, WriteTimeout: time.Second, OnSelection: ignorePacingSelection})
+				if err != nil {
+					t.Fatal(err)
+				}
+				results := make(chan writeResult, 2)
+				var origin http.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					if tc.length != nil {
+						w.Header()["Content-Length"] = append([]string(nil), tc.length...)
+					}
+					if tc.chunked {
+						w.Header().Set("Transfer-Encoding", "chunked")
+					}
+					if !tc.implicit {
+						w.WriteHeader(tc.status)
+					}
+					if tc.late {
+						w.Header().Set("Content-Length", "10000")
+					}
+					if tc.prefix != "" {
+						if _, err := io.WriteString(w, tc.prefix); err != nil {
+							t.Errorf("prefix write: %v", err)
+						}
+					}
+					if tc.flush {
+						_ = http.NewResponseController(w).Flush()
+					}
+					n, firstErr := w.Write(make([]byte, 8192))
+					retryN, retryErr := w.Write([]byte("retry"))
+					result := writeResult{firstN: n, retryN: retryN}
+					if firstErr != nil {
+						result.firstErr = firstErr.Error()
+					}
+					if retryErr != nil {
+						result.retryErr = retryErr.Error()
+					}
+					results <- result
+				})
+				if tc.policy {
+					value := "5000"
+					origin = ResponsePolicy([]config.ResponseHeaderOp{{Op: "set", Name: "Content-Length", Value: &value}}, nil)(origin)
+				}
+				paced := mw(origin)
+				server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					recorded := NewRecorder(w).Writer()
+					if r.URL.Path == "/paced" {
+						paced.ServeHTTP(recorded, r)
+					} else {
+						origin.ServeHTTP(recorded, r)
+					}
+				}))
+				server.EnableHTTP2 = h2
+				server.StartTLS()
+				defer server.Close()
+				client := server.Client()
+				client.Timeout = 3 * time.Second
+				var values [2]writeResult
+				for i, path := range []string{"/raw", "/paced"} {
+					if !h2 {
+						tlsConfig := client.Transport.(*http.Transport).TLSClientConfig.Clone()
+						tlsConfig.NextProtos = []string{"http/1.1"}
+						conn, err := tls.Dial("tcp", server.Listener.Addr().String(), tlsConfig)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+							conn.Close()
+							t.Fatal(err)
+						}
+						if _, err := fmt.Fprintf(conn, "%s %s HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n\r\n", tc.method, path); err != nil {
+							conn.Close()
+							t.Fatal(err)
+						}
+						select {
+						case values[i] = <-results:
+						case <-time.After(3 * time.Second):
+							conn.Close()
+							t.Fatal("handler did not complete writes")
+						}
+						_, _ = io.Copy(io.Discard, conn)
+						conn.Close()
+						continue
+					}
+					req, err := http.NewRequest(tc.method, server.URL+path, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					response, _ := client.Do(req)
+					select {
+					case values[i] = <-results:
+					case <-time.After(3 * time.Second):
+						t.Fatal("handler did not complete writes")
+					}
+					if response != nil {
+						_, _ = io.Copy(io.Discard, response.Body)
+						response.Body.Close()
+					}
+				}
+				t.Logf("raw %+v; paced %+v", values[0], values[1])
+				if values[0] != values[1] {
+					t.Errorf("Content-Length behavior differs: raw %+v; paced %+v", values[0], values[1])
+				}
+			})
+		}
+	}
+}
+
+type pacingHijackWriter struct {
+	*pacingTestWriter
+	conn net.Conn
+}
+
+func (w *pacingHijackWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return w.conn, bufio.NewReadWriter(bufio.NewReader(w.conn), bufio.NewWriter(w.conn)), nil
+}
+
+func TestDownloadPacingUnwrappedControllerHijack(t *testing.T) {
+	conn, peer := net.Pipe()
+	defer conn.Close()
+	defer peer.Close()
+	w := &pacingHijackWriter{pacingTestWriter: pacingWriter(), conn: conn}
+	h := pacingHandler(t, pacingBudget(t, 10, 0), http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+		if _, ok := rw.(http.Hijacker); ok {
+			t.Error("invented classic Hijacker")
+		}
+		rw.WriteHeader(202)
+		got, _, err := http.NewResponseController(rw).Hijack()
+		if err != nil || got != conn {
+			t.Errorf("hijack = %v, %v", got, err)
+		}
+		if _, err := rw.Write([]byte("after")); !errors.Is(err, http.ErrHijacked) {
+			t.Errorf("write after hijack = %v", err)
+		}
+	}))
+	h.ServeHTTP(pacingUnwrapWriter{w}, httptest.NewRequest("GET", "/", nil))
+	if len(w.statuses) != 1 || w.statuses[0] != 202 || w.body.Len() != 0 {
+		t.Fatalf("hijacked response: %v %q", w.statuses, w.body.String())
+	}
+}
+
+func TestDownloadPacingHandlerDeadlinePersists(t *testing.T) {
+	b := pacingBudget(t, 100, 0)
+	w := pacingWriter()
+	var deadlines []time.Time
+	w.deadline = func(d time.Time) error { deadlines = append(deadlines, d); return nil }
+	handlerDeadline := time.Now().Add(5 * time.Second)
+	absolute := time.Now().Add(10 * time.Second)
+	mw, err := DownloadPacing(b, DownloadPacingOptions{WaitTimeout: 2 * time.Second, WriteTimeout: time.Second, AbsoluteDeadline: absolute, OnSelection: ignorePacingSelection})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		rc := http.NewResponseController(w)
+		if err := rc.SetWriteDeadline(handlerDeadline); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = w.Write([]byte("x"))
+		if err := rc.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		if err := rc.SetWriteDeadline(time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = w.Write([]byte("y"))
+	})).ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	if len(deadlines) != 8 || !deadlines[0].Equal(handlerDeadline) ||
+		!deadlines[2].Equal(handlerDeadline) || !deadlines[4].Equal(handlerDeadline) ||
+		!deadlines[5].Equal(absolute) || !deadlines[7].Equal(absolute) {
+		t.Fatalf("handler deadline was lost: %v", deadlines)
+	}
+	for _, i := range []int{1, 3, 6} {
+		if deadlines[i].IsZero() || !deadlines[i].Before(handlerDeadline) {
+			t.Fatalf("missing operation timeout: %v", deadlines)
+		}
+	}
+}
+
+func TestDownloadPacingAbsoluteDeadlineBoundsAcquire(t *testing.T) {
+	for _, committed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "before-commit", true: "after-flush"}[committed], func(t *testing.T) {
+			b := pacingBudget(t, 1, 1)
+			grant, err := b.Acquire(context.Background(), 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer grant.Settle(0)
+			w := pacingWriter()
+			mw, err := DownloadPacing(b, DownloadPacingOptions{WaitTimeout: 2 * time.Second, WriteTimeout: time.Second, AbsoluteDeadline: time.Now().Add(40 * time.Millisecond), OnSelection: ignorePacingSelection})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var writeErr error
+			h := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if committed {
+					w.(http.Flusher).Flush()
+				}
+				_, writeErr = w.Write([]byte("x"))
+			}))
+			start := time.Now()
+			run := func() { h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil)) }
+			if committed {
+				mustAbort(t, run)
+			} else {
+				run()
+			}
+			if !errors.Is(writeErr, context.DeadlineExceeded) || time.Since(start) > time.Second || b.Snapshot().Waiters != 0 {
+				t.Fatalf("write = %v, duration %v, snapshot %+v", writeErr, time.Since(start), b.Snapshot())
+			}
+			want := 503
+			if committed {
+				want = 200
+			}
+			if len(w.statuses) != 1 || w.statuses[0] != want {
+				t.Fatalf("statuses: %v", w.statuses)
+			}
+		})
+	}
+}
+
+func TestDownloadPacingSendTimeoutBoundsAcquire(t *testing.T) {
+	b := pacingBudget(t, 1, 1)
+	grant, err := b.Acquire(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer grant.Settle(0)
+	w := pacingWriter()
+	var writeErr error
+	h := pacingHandler(t, b, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w = respwriter.WithSendTimeout(w, 40*time.Millisecond, time.Time{})
+		_, writeErr = w.Write([]byte("x"))
+	}))
+	start := time.Now()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	if !errors.Is(writeErr, context.DeadlineExceeded) || errors.Is(writeErr, ErrDownloadPacingWaitTimeout) || time.Since(start) > time.Second ||
+		b.Snapshot().Waiters != 0 || len(w.statuses) != 1 || w.statuses[0] != 503 {
+		t.Fatalf("write = %v, duration %v, statuses %v, snapshot %+v", writeErr, time.Since(start), w.statuses, b.Snapshot())
+	}
+}
+
+func TestDownloadPacingBoundsGrantWait(t *testing.T) {
+	if _, err := DownloadPacing(pacingBudget(t, 1, 0), DownloadPacingOptions{
+		WriteTimeout: time.Second, OnSelection: ignorePacingSelection,
+	}); !errors.Is(err, downloadbudget.ErrInvalid) {
+		t.Fatalf("missing wait bound: %v", err)
+	}
+	for _, committed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "before-commit", true: "after-flush"}[committed], func(t *testing.T) {
+			b := pacingBudget(t, 1, 1)
+			held, err := b.Acquire(context.Background(), 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer held.Settle(0)
+			w := pacingWriter()
+			mw, err := DownloadPacing(b, DownloadPacingOptions{
+				WriteTimeout: time.Second, WaitTimeout: 40 * time.Millisecond, OnSelection: ignorePacingSelection,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var writeErr error
+			h := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if committed {
+					w.(http.Flusher).Flush()
+				}
+				_, writeErr = w.Write([]byte("x"))
+			}))
+			start := time.Now()
+			run := func() { h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil)) }
+			if committed {
+				mustAbort(t, run)
+			} else {
+				run()
+			}
+			wantStatus := http.StatusServiceUnavailable
+			if committed {
+				wantStatus = http.StatusOK
+			}
+			if !errors.Is(writeErr, context.DeadlineExceeded) || !errors.Is(writeErr, ErrDownloadPacingWaitTimeout) || time.Since(start) > time.Second ||
+				b.Snapshot().Waiters != 0 || len(w.statuses) != 1 || w.statuses[0] != wantStatus {
+				t.Fatalf("write %v, duration %v, statuses %v, snapshot %+v", writeErr, time.Since(start), w.statuses, b.Snapshot())
+			}
+		})
+	}
+}
+
+func TestDownloadPacingPreservesServerWriteTimeout(t *testing.T) {
+	for _, protocol := range []struct {
+		name string
+		tls  bool
+		h2   bool
+	}{{"h1", false, false}, {"h1-tls", true, false}, {"h2", true, true}} {
+		t.Run(protocol.name, func(t *testing.T) {
+			burst := int64(1)
+			if protocol.h2 {
+				burst = downloadbudget.MaxChunk
+			}
+			budget, err := downloadbudget.New(downloadbudget.Policy{Rate: 2, Burst: burst}, 1, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer budget.Close()
+			if protocol.h2 {
+				grant, err := budget.Acquire(context.Background(), burst)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := grant.Settle(burst - 1); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pacing, err := DownloadPacing(budget, DownloadPacingOptions{WaitTimeout: 2 * time.Second,
+				WriteTimeout: time.Second, PreserveServerDeadline: true, OnSelection: ignorePacingSelection,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			type result struct {
+				err     error
+				elapsed time.Duration
+			}
+			results := make(chan result, 1)
+			h := pacing(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if _, err := w.Write([]byte("a")); err != nil {
+					results <- result{err: err}
+					return
+				}
+				start := time.Now()
+				_, err := w.Write([]byte("b"))
+				results <- result{err: err, elapsed: time.Since(start)}
+			}))
+			server := httptest.NewUnstartedServer(h)
+			server.EnableHTTP2 = protocol.h2
+			server.Config.WriteTimeout = 100 * time.Millisecond
+			server.Config.ConnContext = respwriter.SendTimeoutContext
+			server.Listener = respwriter.WithSendTimeoutListener(server.Listener)
+			if protocol.tls {
+				server.StartTLS()
+			} else {
+				server.Start()
+			}
+			defer server.Close()
+			client := server.Client()
+			client.Timeout = 2 * time.Second
+			type clientResult struct {
+				status int
+				body   []byte
+				err    error
+			}
+			done := make(chan clientResult, 1)
+			go func() {
+				res, err := client.Get(server.URL)
+				if err != nil {
+					done <- clientResult{err: err}
+					return
+				}
+				body, err := io.ReadAll(res.Body)
+				_ = res.Body.Close()
+				done <- clientResult{status: res.StatusCode, body: body, err: err}
+			}()
+			select {
+			case got := <-results:
+				if got.err == nil || got.elapsed >= 400*time.Millisecond {
+					t.Errorf("second write after server deadline: error %v, elapsed %v", got.err, got.elapsed)
+				}
+			case <-time.After(2 * time.Second):
+				t.Error("second write did not finish")
+			}
+			observed := <-done
+			if observed.err == nil && observed.status == http.StatusOK && string(observed.body) == "ab" {
+				t.Error("client received a complete response after the server write deadline")
+			}
+		})
+	}
+}
+
+func TestDownloadPacingPreservedDeadlineDoesNotTouchSuccessfulIO(t *testing.T) {
+	b := pacingBudget(t, 100, 0)
+	w := pacingWriter()
+	var deadlines []time.Time
+	w.deadline = func(deadline time.Time) error {
+		deadlines = append(deadlines, deadline)
+		return nil
+	}
+	mw, err := DownloadPacing(b, DownloadPacingOptions{WaitTimeout: 2 * time.Second,
+		WriteTimeout: time.Second, PreserveServerDeadline: true, OnSelection: ignorePacingSelection,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		controller := http.NewResponseController(w)
+		if err := controller.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte("body")); err != nil {
+			t.Fatal(err)
+		}
+		if err := controller.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		if err := controller.SetWriteDeadline(time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+	})).ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	if len(deadlines) != 0 {
+		t.Fatalf("successful I/O replaced an opaque server deadline: %v", deadlines)
+	}
+}
+
+type pacingUnsupportedDeadlineWriter struct{ *pacingTestWriter }
+
+func (pacingUnsupportedDeadlineWriter) SupportsWriteDeadline() bool { return false }
+
+func TestDownloadPacingPreservedDeadlineRejectsUnsupportedWriter(t *testing.T) {
+	b := pacingBudget(t, 10, 0)
+	var selected DownloadPacingSelection
+	mw, err := DownloadPacing(b, DownloadPacingOptions{
+		WriteTimeout: time.Second, WaitTimeout: time.Second, PreserveServerDeadline: true,
+		OnSelection: func(s DownloadPacingSelection) { selected = s },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	h := mw(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true }))
+	w := httptest.NewRecorder()
+	w.Header().Set("Content-Length", "10")
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	if called || selected != DownloadPacingRejectedUnsupportedDeadline ||
+		w.Code != http.StatusServiceUnavailable || w.Header().Get("Content-Length") != "" {
+		t.Fatalf("called %v, selection %v, status %d, headers %v", called, selected, w.Code, w.Header())
+	}
+	reporting := pacingUnsupportedDeadlineWriter{pacingWriter()}
+	h.ServeHTTP(reporting, httptest.NewRequest("GET", "/", nil))
+	if called || selected != DownloadPacingRejectedUnsupportedDeadline ||
+		len(reporting.statuses) != 1 || reporting.statuses[0] != http.StatusServiceUnavailable {
+		t.Fatalf("unsupported forwarding writer: called %v, selection %v, statuses %v", called, selected, reporting.statuses)
+	}
+}
+
+func TestDownloadPacingPreservedDeadlineBoundsFlush(t *testing.T) {
+	for _, cancelRequest := range []bool{false, true} {
+		t.Run(map[bool]string{false: "timeout", true: "cancellation"}[cancelRequest], func(t *testing.T) {
+			w := &pacingBlockingFlushWriter{
+				pacingTestWriter: pacingWriter(), changed: make(chan struct{}, 1), started: make(chan struct{}),
+			}
+			mw, err := DownloadPacing(pacingBudget(t, 10, 0), DownloadPacingOptions{WaitTimeout: 2 * time.Second,
+				WriteTimeout: 40 * time.Millisecond, PreserveServerDeadline: true, OnSelection: ignorePacingSelection,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			want := error(context.DeadlineExceeded)
+			if cancelRequest {
+				want = context.Canceled
+				go func() { <-w.started; cancel() }()
+			}
+			var flushErr error
+			start := time.Now()
+			h := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(202)
+				flushErr = http.NewResponseController(w).Flush()
+			}))
+			mustAbort(t, func() { h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil).WithContext(ctx)) })
+			if !errors.Is(flushErr, want) || time.Since(start) > time.Second {
+				t.Fatalf("flush error %v, duration %v", flushErr, time.Since(start))
+			}
+		})
+	}
+}
+
+func TestDownloadPacingPreservedDeadlineReportsSetterFailure(t *testing.T) {
+	w := pacingWriter()
+	want := errors.New("deadline setter failed")
+	expired := make(chan struct{})
+	w.deadline = func(time.Time) error {
+		close(expired)
+		return want
+	}
+	w.write = func([]byte) (int, error) {
+		<-expired
+		return 0, nil
+	}
+	mw, err := DownloadPacing(pacingBudget(t, 10, 0), DownloadPacingOptions{WaitTimeout: 2 * time.Second,
+		WriteTimeout: 40 * time.Millisecond, PreserveServerDeadline: true, OnSelection: ignorePacingSelection,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var writeErr error
+	h := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, writeErr = w.Write([]byte("x"))
+	}))
+	mustAbort(t, func() { h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil)) })
+	if !errors.Is(writeErr, context.DeadlineExceeded) || !errors.Is(writeErr, want) {
+		t.Fatalf("write error %v, want deadline and setter failure", writeErr)
+	}
+}
+
+func TestDownloadPacingHandlerDeadlineInterruptsAcquire(t *testing.T) {
+	b := pacingBudget(t, 1, 1)
+	grant, err := b.Acquire(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer grant.Settle(0)
+	w := pacingWriter()
+	var setErr, writeErr error
+	doneSet := make(chan struct{})
+	h := pacingHandler(t, b, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		rc := http.NewResponseController(w)
+		go func() {
+			defer close(doneSet)
+			deadline := time.Now().Add(time.Second)
+			for b.Snapshot().Waiters == 0 && time.Now().Before(deadline) {
+				time.Sleep(time.Millisecond)
+			}
+			setErr = rc.SetWriteDeadline(time.Now().Add(30 * time.Millisecond))
+		}()
+		_, writeErr = w.Write([]byte("x"))
+		<-doneSet
+	}))
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	if setErr != nil || !errors.Is(writeErr, context.DeadlineExceeded) || b.Snapshot().Waiters != 0 ||
+		len(w.statuses) != 1 || w.statuses[0] != 503 {
+		t.Fatalf("set %v, write %v, status %v, snapshot %+v", setErr, writeErr, w.statuses, b.Snapshot())
+	}
+}
+
+func TestDownloadPacingHandlerDeadlineInterruptsFlush(t *testing.T) {
+	w := &pacingBlockingFlushWriter{
+		pacingTestWriter: pacingWriter(), changed: make(chan struct{}, 1), started: make(chan struct{}),
+	}
+	var setErr, flushErr error
+	doneSet := make(chan struct{})
+	h := pacingHandler(t, pacingBudget(t, 10, 0), http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+		rc := http.NewResponseController(rw)
+		go func() {
+			defer close(doneSet)
+			<-w.started
+			setErr = rc.SetWriteDeadline(time.Now().Add(30 * time.Millisecond))
+		}()
+		flushErr = rc.Flush()
+		<-doneSet
+	}))
+	start := time.Now()
+	mustAbort(t, func() { h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil)) })
+	if setErr != nil || flushErr == nil || time.Since(start) > 500*time.Millisecond {
+		t.Fatalf("set %v, flush %v, duration %v", setErr, flushErr, time.Since(start))
+	}
+}
+
+type pacingVoidFlusher struct {
+	http.ResponseWriter
+	called bool
+}
+
+func (w *pacingVoidFlusher) Flush()                      { w.called = true }
+func (w *pacingVoidFlusher) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func TestDownloadPacingFlushWithoutErrorReportingFailsClosed(t *testing.T) {
+	raw := pacingWriter()
+	w := &pacingVoidFlusher{ResponseWriter: raw}
+	var flushErr error
+	h := pacingHandler(t, pacingBudget(t, 10, 0), http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+		rw.WriteHeader(202)
+		flushErr = http.NewResponseController(rw).Flush()
+	}))
+	mustAbort(t, func() { h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil)) })
+	if !errors.Is(flushErr, http.ErrNotSupported) || w.called || len(raw.statuses) != 1 || raw.statuses[0] != 202 {
+		t.Fatalf("flush %v, called %t, statuses %v", flushErr, w.called, raw.statuses)
+	}
+}
+
+type pacingSilentFlushWriter struct{ *pacingBlockingFlushWriter }
+
+func (w *pacingSilentFlushWriter) FlushError() error {
+	_ = w.pacingBlockingFlushWriter.FlushError()
+	return nil
+}
+
+func TestDownloadPacingFlushTimeoutNotHidden(t *testing.T) {
+	raw := &pacingBlockingFlushWriter{
+		pacingTestWriter: pacingWriter(), changed: make(chan struct{}, 1), started: make(chan struct{}),
+	}
+	w := &pacingSilentFlushWriter{raw}
+	mw, err := DownloadPacing(pacingBudget(t, 10, 0), DownloadPacingOptions{WaitTimeout: 2 * time.Second, WriteTimeout: 30 * time.Millisecond, OnSelection: ignorePacingSelection})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var flushErr error
+	h := mw(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+		flushErr = http.NewResponseController(rw).Flush()
+	}))
+	mustAbort(t, func() { h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil)) })
+	if !errors.Is(flushErr, context.DeadlineExceeded) {
+		t.Fatalf("flush error = %v", flushErr)
+	}
+}
+
+func TestDownloadPacingExtendedHandlerDeadlineKeepsWaiting(t *testing.T) {
+	b := pacingBudget(t, 1, 1)
+	grant, err := b.Acquire(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := pacingWriter()
+	var writeErr, settleErr error
+	done := make(chan struct{})
+	h := pacingHandler(t, b, http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+		rc := http.NewResponseController(rw)
+		if err := rc.SetWriteDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+			t.Error(err)
+		}
+		if err := rc.SetWriteDeadline(time.Now().Add(2 * time.Second)); err != nil {
+			t.Error(err)
+		}
+		go func() {
+			defer close(done)
+			time.Sleep(200 * time.Millisecond)
+			settleErr = grant.Settle(0)
+		}()
+		_, writeErr = rw.Write([]byte("x"))
+		<-done
+	}))
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	if writeErr != nil || settleErr != nil || w.body.String() != "x" {
+		t.Fatalf("write %v, settle %v, body %q", writeErr, settleErr, w.body.String())
+	}
+}
+
+type pacingInterimWriter struct{ *pacingBlockingFlushWriter }
+
+func (w *pacingInterimWriter) WriteHeader(status int) {
+	w.pacingTestWriter.WriteHeader(status)
+	if status == http.StatusEarlyHints {
+		_ = w.FlushError()
+	}
+}
+
+func TestDownloadPacingInterimTimeoutAndCancellation(t *testing.T) {
+	for _, cancelRequest := range []bool{false, true} {
+		t.Run(map[bool]string{false: "timeout", true: "cancellation"}[cancelRequest], func(t *testing.T) {
+			raw := &pacingBlockingFlushWriter{
+				pacingTestWriter: pacingWriter(), changed: make(chan struct{}, 1), started: make(chan struct{}),
+			}
+			w := &pacingInterimWriter{raw}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if cancelRequest {
+				go func() { <-raw.started; cancel() }()
+			}
+			mw, err := DownloadPacing(pacingBudget(t, 10, 0), DownloadPacingOptions{WaitTimeout: 2 * time.Second, WriteTimeout: 40 * time.Millisecond, OnSelection: ignorePacingSelection})
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := mw(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+				rw.WriteHeader(http.StatusEarlyHints)
+			}))
+			start := time.Now()
+			mustAbort(t, func() { h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil).WithContext(ctx)) })
+			if time.Since(start) > time.Second || len(w.statuses) != 1 || w.statuses[0] != 103 {
+				t.Fatalf("duration %v, statuses %v", time.Since(start), w.statuses)
+			}
+		})
+	}
+}
+
+func TestDownloadPacingInterimCancelledBeforeSending(t *testing.T) {
+	w := pacingWriter()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	pacingHandler(t, pacingBudget(t, 10, 0), http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+		rw.WriteHeader(http.StatusEarlyHints)
+	})).ServeHTTP(w, httptest.NewRequest("GET", "/", nil).WithContext(ctx))
+	if len(w.statuses) != 1 || w.statuses[0] != http.StatusServiceUnavailable {
+		t.Fatalf("statuses %v", w.statuses)
+	}
+}
+
+func TestDownloadPacingExpectContinueAfterFinalStatus(t *testing.T) {
+	for _, paced := range []bool{false, true} {
+		t.Run(map[bool]string{false: "native", true: "paced"}[paced], func(t *testing.T) {
+			readErr := make(chan error, 1)
+			var handler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, err := r.Body.Read(make([]byte, 1))
+				readErr <- err
+			})
+			if paced {
+				handler = pacingHandler(t, pacingBudget(t, 10, 0), handler)
+			}
+			server := httptest.NewServer(handler)
+			defer server.Close()
+			conn, err := net.DialTimeout("tcp", server.Listener.Addr().String(), time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			_, err = io.WriteString(conn, "POST / HTTP/1.1\r\nHost: test\r\nContent-Length: 1\r\nExpect: 100-continue\r\n\r\n")
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusUnauthorized {
+				t.Fatalf("first response status %d, want 401", resp.StatusCode)
+			}
+			if err := <-readErr; !errors.Is(err, http.ErrBodyReadAfterClose) {
+				t.Fatalf("body read error = %v", err)
+			}
+		})
+	}
+}
+
+func TestDownloadPacingExpectBypassesBeforeWrapping(t *testing.T) {
+	b := pacingBudget(t, 10, 0)
+	b.Close()
+	w := pacingWriter()
+	req := httptest.NewRequest("POST", "/", strings.NewReader("body"))
+	req.Header.Set("Expect", "100-continue")
+	var selections []DownloadPacingSelection
+	mw, err := DownloadPacing(b, DownloadPacingOptions{WaitTimeout: 2 * time.Second, WriteTimeout: time.Second, OnSelection: func(s DownloadPacingSelection) {
+		selections = append(selections, s)
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := mw(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if rw != w || r != req || len(selections) != 1 || selections[0] != DownloadPacingBypassedExpect {
+			t.Errorf("bypass did not preserve request/writer or report selection: %v", selections)
+		}
+		rw.WriteHeader(http.StatusUnauthorized)
+		_, _ = rw.Write([]byte("body"))
+	}))
+	h.ServeHTTP(w, req)
+	if len(w.statuses) != 1 || w.statuses[0] != http.StatusUnauthorized || w.body.String() != "body" {
+		t.Fatalf("statuses %v, body %q", w.statuses, w.body.String())
+	}
+}
+
+func TestDownloadPacingRequestSelection(t *testing.T) {
+	tests := []struct {
+		name string
+		set  func(*http.Request)
+		want DownloadPacingSelection
+	}{
+		{"bodyless", func(*http.Request) {}, DownloadPacingSelected},
+		{"head", func(r *http.Request) { r.Method = http.MethodHead }, DownloadPacingBypassedHEAD},
+		{"head-expect", func(r *http.Request) {
+			r.Method = http.MethodHead
+			r.Header.Set("Expect", "100-continue")
+		}, DownloadPacingBypassedExpect},
+		{"declared-zero", func(r *http.Request) { r.Header.Set("Content-Length", "0") }, DownloadPacingSelected},
+		{"unknown-body", func(r *http.Request) { r.Body = io.NopCloser(strings.NewReader("")) }, DownloadPacingBypassedRequestBody},
+		{"declared-body", func(r *http.Request) { r.ContentLength = 1 }, DownloadPacingBypassedRequestBody},
+		{"chunked", func(r *http.Request) { r.TransferEncoding = []string{"chunked"} }, DownloadPacingBypassedRequestBody},
+		{"framing-header", func(r *http.Request) { r.Header.Set("Transfer-Encoding", "chunked") }, DownloadPacingBypassedRequestBody},
+		{"conflicting-length", func(r *http.Request) { r.Header.Set("Content-Length", "1") }, DownloadPacingBypassedRequestBody},
+		{"h2-end-stream", func(r *http.Request) {
+			r.ProtoMajor = 2
+			r.Body = io.NopCloser(strings.NewReader(""))
+		}, DownloadPacingSelected},
+		{"h2-zero-ambiguous", func(r *http.Request) {
+			r.ProtoMajor = 2
+			r.Body = io.NopCloser(strings.NewReader(""))
+			r.Header.Set("Content-Length", "0")
+		}, DownloadPacingBypassedUnverifiedFraming},
+		{"h2-open-unknown", func(r *http.Request) {
+			r.ProtoMajor, r.ContentLength = 2, -1
+			r.Body = io.NopCloser(strings.NewReader(""))
+		}, DownloadPacingBypassedUnverifiedFraming},
+		{"h3-unknown", func(r *http.Request) {
+			r.Proto, r.ProtoMajor, r.ProtoMinor, r.ContentLength = "HTTP/3.0", 3, 0, -1
+			r.Body = io.NopCloser(strings.NewReader(""))
+		}, DownloadPacingBypassedScope},
+		{"connect", func(r *http.Request) { r.Method = http.MethodConnect }, DownloadPacingBypassedUpgrade},
+		{"upgrade", func(r *http.Request) { r.Header.Set("Upgrade", "websocket") }, DownloadPacingBypassedUpgrade},
+		{"connection-upgrade", func(r *http.Request) { r.Header.Set("Connection", "keep-alive, Upgrade") }, DownloadPacingBypassedUpgrade},
+		{"grpc", func(r *http.Request) { r.Header.Set("Content-Type", "Application/GRPC+proto; charset=utf-8") }, DownloadPacingBypassedGRPC},
+		{"grpc-web-duplicate", func(r *http.Request) {
+			r.Header["Content-Type"] = []string{"text/plain", "application/grpc-web+proto"}
+		}, DownloadPacingBypassedGRPC},
+		{"grpc-malformed-combined", func(r *http.Request) {
+			r.Header.Set("Content-Type", "text/plain, application/grpc")
+		}, DownloadPacingBypassedGRPC},
+		{"empty-expect", func(r *http.Request) { r.Header["expect"] = []string{""} }, DownloadPacingBypassedExpect},
+		{"expect-and-body", func(r *http.Request) {
+			r.Header.Set("Expect", "100-continue")
+			r.Body = io.NopCloser(strings.NewReader("x"))
+		}, DownloadPacingBypassedExpect},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest("GET", "/", nil)
+			tc.set(req)
+			w := pacingWriter()
+			var selections []DownloadPacingSelection
+			mw, err := DownloadPacing(pacingBudget(t, 10, 0), DownloadPacingOptions{WaitTimeout: 2 * time.Second,
+				WriteTimeout: time.Second,
+				OnSelection:  func(s DownloadPacingSelection) { selections = append(selections, s) },
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			mw(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+				if len(selections) != 1 || selections[0] != tc.want || (tc.want != DownloadPacingSelected && r != req) {
+					t.Errorf("selection %v, same request %t", selections, r == req)
+				}
+				if (rw == w) != (tc.want != DownloadPacingSelected) {
+					t.Errorf("incorrect writer wrapping for %v", tc.want)
+				}
+			})).ServeHTTP(w, req)
+		})
+	}
+	if _, err := DownloadPacing(pacingBudget(t, 1, 0), DownloadPacingOptions{WaitTimeout: 2 * time.Second, WriteTimeout: time.Second}); !errors.Is(err, downloadbudget.ErrInvalid) {
+		t.Fatalf("missing selection observer: %v", err)
+	}
+}
+
+func TestDownloadPacingHTTP3SelectionScope(t *testing.T) {
+	base := func() *http.Request {
+		r := httptest.NewRequest("POST", "/", nil)
+		r.Proto, r.ProtoMajor, r.ProtoMinor, r.ContentLength = "HTTP/3.0", 3, 0, -1
+		r.Body = io.NopCloser(strings.NewReader(""))
+		return r
+	}
+	allowed := func(*http.Request) bool { return true }
+	r := base()
+	if got := downloadPacingSelection(r, allowed); got != DownloadPacingSelected {
+		t.Fatalf("open HTTP/3 stream: %v", got)
+	}
+	r = base()
+	r.ContentLength = 3
+	r.Header.Set("Content-Length", "3")
+	if got := downloadPacingSelection(r, allowed); got != DownloadPacingSelected {
+		t.Fatalf("declared HTTP/3 upload: %v", got)
+	}
+	r.Header.Set("Content-Length", "4")
+	if got := downloadPacingSelection(r, allowed); got != DownloadPacingBypassedUnverifiedFraming {
+		t.Fatalf("conflicting length: %v", got)
+	}
+	r = base()
+	r.Header["Content-Length"] = []string{"0", "0"}
+	if got := downloadPacingSelection(r, allowed); got != DownloadPacingBypassedUnverifiedFraming {
+		t.Fatalf("duplicate lengths: %v", got)
+	}
+	r = base()
+	r.TransferEncoding = []string{"chunked"}
+	if got := downloadPacingSelection(r, allowed); got != DownloadPacingBypassedUnverifiedFraming {
+		t.Fatalf("transfer encoding: %v", got)
+	}
+	r = base()
+	r.Body = http.NoBody
+	if got := downloadPacingSelection(r, allowed); got != DownloadPacingBypassedUnverifiedFraming {
+		t.Fatalf("missing server stream reader: %v", got)
+	}
+	r = base()
+	r.Proto = "websocket"
+	if got := downloadPacingSelection(r, allowed); got != DownloadPacingBypassedUnverifiedFraming {
+		t.Fatalf("unexpected protocol: %v", got)
+	}
+	r = base()
+	if got := downloadPacingSelection(r, func(*http.Request) bool { return false }); got != DownloadPacingBypassedScope {
+		t.Fatalf("scope rejection: %v", got)
+	}
+	r = websocketx.AsApplicationRequest(base())
+	if got := downloadPacingSelection(r, allowed); got != DownloadPacingBypassedUpgrade {
+		t.Fatalf("normalized extended CONNECT: %v", got)
+	}
+}
+
+func TestDownloadPacingBodylessRequestIsSelectedAndCharged(t *testing.T) {
+	b := pacingBudget(t, 20, 0)
+	w := pacingWriter()
+	var selection DownloadPacingSelection
+	calls := 0
+	mw, err := DownloadPacing(b, DownloadPacingOptions{WaitTimeout: 2 * time.Second, WriteTimeout: time.Second, OnSelection: func(s DownloadPacingSelection) {
+		selection, calls = s, calls+1
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("hello"))
+	})).ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	if calls != 1 || selection != DownloadPacingSelected || w.body.String() != "hello" || b.Snapshot().AvailableBytes != 15 {
+		t.Fatalf("selection %v (%d), body %q, snapshot %+v", selection, calls, w.body.String(), b.Snapshot())
+	}
+}
+
+func TestDownloadPacingHTTP1StalledUploadBypasses(t *testing.T) {
+	b := pacingBudget(t, 16<<10, 0)
+	selections := make(chan DownloadPacingSelection, 1)
+	mw, err := DownloadPacing(b, DownloadPacingOptions{WaitTimeout: 2 * time.Second,
+		WriteTimeout: 40 * time.Millisecond,
+		OnSelection:  func(s DownloadPacingSelection) { selections <- s },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, done := make(chan struct{}), make(chan struct{})
+	h := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		defer close(done)
+		close(started)
+		_, _ = w.Write(bytes.Repeat([]byte("x"), 8<<10))
+	}))
+	server := httptest.NewServer(h)
+	defer server.Close()
+	conn, err := net.DialTimeout("tcp", server.Listener.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	_, err = io.WriteString(conn, "POST / HTTP/1.1\r\nHost: test\r\nContent-Length: 10\r\n\r\nx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := <-selections; got != DownloadPacingBypassedRequestBody {
+		t.Fatalf("selection %v", got)
+	}
+	<-started
+	select {
+	case <-done:
+		t.Fatal("HTTP/1 writer did not wait for the remaining request body")
+	case <-time.After(120 * time.Millisecond):
+	}
+	if snapshot := b.Snapshot(); snapshot.Outstanding != 0 || snapshot.AvailableBytes != 16<<10 {
+		t.Fatalf("upload consumed budget: %+v", snapshot)
+	}
+	if _, err := io.WriteString(conn, "123456789"); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != 200 || len(body) != 8<<10 {
+		t.Fatalf("response %d, bytes %d, error %v", resp.StatusCode, len(body), err)
+	}
+	<-done
+}
+
+func TestDownloadPacingHTTP1ExpectContinueBypasses(t *testing.T) {
+	b := pacingBudget(t, 10, 0)
+	b.Close()
+	selections := make(chan DownloadPacingSelection, 1)
+	mw, err := DownloadPacing(b, DownloadPacingOptions{WaitTimeout: 2 * time.Second,
+		WriteTimeout: time.Second,
+		OnSelection:  func(s DownloadPacingSelection) { selections <- s },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, readErr := io.ReadAll(r.Body)
+		if readErr != nil || string(body) != "data" {
+			t.Errorf("body %q, error %v", body, readErr)
+		}
+		_, _ = w.Write([]byte("ok"))
+	})))
+	defer server.Close()
+	conn, err := net.DialTimeout("tcp", server.Listener.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	_, err = io.WriteString(conn, "POST / HTTP/1.1\r\nHost: test\r\nContent-Length: 4\r\nExpect: 100-continue\r\n\r\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(reader, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusContinue || <-selections != DownloadPacingBypassedExpect {
+		t.Fatalf("interim status %d", resp.StatusCode)
+	}
+	if _, err := io.WriteString(conn, "data"); err != nil {
+		t.Fatal(err)
+	}
+	resp, err = http.ReadResponse(reader, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != 200 || string(body) != "ok" {
+		t.Fatalf("final response %d, %q, %v", resp.StatusCode, body, err)
+	}
+}
+
+func TestDownloadPacingHTTP1EmptyExpectBypasses(t *testing.T) {
+	b := pacingBudget(t, 10, 0)
+	b.Close()
+	selections := make(chan DownloadPacingSelection, 1)
+	mw, err := DownloadPacing(b, DownloadPacingOptions{WaitTimeout: 2 * time.Second,
+		WriteTimeout: time.Second,
+		OnSelection:  func(s DownloadPacingSelection) { selections <- s },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	})))
+	defer server.Close()
+	conn, err := net.DialTimeout("tcp", server.Listener.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	_, err = io.WriteString(conn, "GET / HTTP/1.1\r\nHost: test\r\nExpect:\r\n\r\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != 200 || string(body) != "ok" || <-selections != DownloadPacingBypassedExpect {
+		t.Fatalf("response %d, %q, %v", resp.StatusCode, body, err)
+	}
+}
+
+func TestDownloadPacingBypassPreservesCompressionExpectBehavior(t *testing.T) {
+	for _, paced := range []bool{false, true} {
+		t.Run(map[bool]string{false: "compression-only", true: "bypassed"}[paced], func(t *testing.T) {
+			compress, err := NewCompression(CompressionOptions{Encoders: []string{"gzip"}, Types: []string{"*"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			handler := compress(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = r.Body.Read(make([]byte, 1))
+			}))
+			selections := make(chan DownloadPacingSelection, 1)
+			if paced {
+				b := pacingBudget(t, 10, 0)
+				b.Close()
+				mw, err := DownloadPacing(b, DownloadPacingOptions{WaitTimeout: 2 * time.Second,
+					WriteTimeout: time.Second,
+					OnSelection:  func(s DownloadPacingSelection) { selections <- s },
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				handler = mw(handler)
+			}
+			server := httptest.NewServer(handler)
+			defer server.Close()
+			conn, err := net.DialTimeout("tcp", server.Listener.Addr().String(), time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			_, err = io.WriteString(conn, "POST / HTTP/1.1\r\nHost: test\r\nContent-Length: 1\r\nExpect: 100-continue\r\nAccept-Encoding: gzip\r\n\r\n")
+			if err != nil {
+				t.Fatal(err)
+			}
+			reader := bufio.NewReader(conn)
+			resp, err := http.ReadResponse(reader, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusContinue {
+				t.Fatalf("existing interim status = %d", resp.StatusCode)
+			}
+			if paced && <-selections != DownloadPacingBypassedExpect {
+				t.Fatal("Expect request was not reported as bypassed")
+			}
+			if _, err := io.WriteString(conn, "x"); err != nil {
+				t.Fatal(err)
+			}
+			resp, err = http.ReadResponse(reader, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusUnauthorized {
+				t.Fatalf("final status = %d", resp.StatusCode)
+			}
+		})
+	}
+}
+
+type pacingRequestFraming struct {
+	proto     int
+	length    int64
+	stream    bool
+	hasLength bool
+}
+
+func pacingFraming(r *http.Request) pacingRequestFraming {
+	_, hasLength := r.Header["Content-Length"]
+	return pacingRequestFraming{r.ProtoMajor, r.ContentLength, r.Body != nil && r.Body != http.NoBody, hasLength}
+}
+
+func TestDownloadPacingHTTP2BodylessSelected(t *testing.T) {
+	b := pacingBudget(t, downloadbudget.MaxChunk, 0)
+	selections := make(chan DownloadPacingSelection, 1)
+	framing := make(chan pacingRequestFraming, 1)
+	mw, err := DownloadPacing(b, DownloadPacingOptions{WaitTimeout: 2 * time.Second,
+		WriteTimeout: time.Second,
+		OnSelection:  func(s DownloadPacingSelection) { selections <- s },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewUnstartedServer(mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		framing <- pacingFraming(r)
+		_, _ = w.Write([]byte("hello"))
+	})))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	resp, err := server.Client().Get(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || resp.ProtoMajor != 2 || string(body) != "hello" {
+		t.Fatalf("response %s, %q, %v", resp.Proto, body, err)
+	}
+	if got, f := <-selections, <-framing; got != DownloadPacingSelected || f.proto != 2 || f.length != 0 || !f.stream || f.hasLength {
+		t.Fatalf("selection %v, framing %+v", got, f)
+	}
+	if snapshot := b.Snapshot(); snapshot.Outstanding != 0 || snapshot.AvailableBytes < downloadbudget.MaxChunk-5 || snapshot.AvailableBytes > downloadbudget.MaxChunk-4 {
+		t.Fatalf("body not charged: %+v", snapshot)
+	}
+}
+
+func TestDownloadPacingHTTP2OpenStreamBypasses(t *testing.T) {
+	for _, zeroLength := range []bool{false, true} {
+		t.Run(map[bool]string{false: "unknown-length", true: "declared-zero"}[zeroLength], func(t *testing.T) {
+			b := pacingBudget(t, 20, 0)
+			b.Close()
+			selections := make(chan DownloadPacingSelection, 1)
+			framing := make(chan pacingRequestFraming, 1)
+			mw, err := DownloadPacing(b, DownloadPacingOptions{WaitTimeout: 2 * time.Second,
+				WriteTimeout: time.Second,
+				OnSelection:  func(s DownloadPacingSelection) { selections <- s },
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := httptest.NewUnstartedServer(mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				framing <- pacingFraming(r)
+				_, _ = w.Write([]byte("ok"))
+			})))
+			server.EnableHTTP2 = true
+			server.StartTLS()
+			defer server.Close()
+			cfg := server.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+			cfg.NextProtos = []string{"h2"}
+			conn, err := tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp", server.Listener.Addr().String(), cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.WriteString(conn, http2.ClientPreface); err != nil {
+				t.Fatal(err)
+			}
+			framer := http2.NewFramer(conn, conn)
+			if err := framer.WriteSettings(); err != nil {
+				t.Fatal(err)
+			}
+			var headers bytes.Buffer
+			encoder := hpack.NewEncoder(&headers)
+			fields := []hpack.HeaderField{{Name: ":method", Value: "GET"}, {Name: ":scheme", Value: "https"},
+				{Name: ":authority", Value: "test"}, {Name: ":path", Value: "/"}}
+			if zeroLength {
+				fields = append(fields, hpack.HeaderField{Name: "content-length", Value: "0"})
+			}
+			for _, field := range fields {
+				if err := encoder.WriteField(field); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := framer.WriteHeaders(http2.HeadersFrameParam{
+				StreamID: 1, BlockFragment: headers.Bytes(), EndHeaders: true, EndStream: false,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case got := <-selections:
+				f := <-framing
+				wantLength := int64(-1)
+				if zeroLength {
+					wantLength = 0
+				}
+				if got != DownloadPacingBypassedUnverifiedFraming || f.proto != 2 || f.length != wantLength || !f.stream || f.hasLength != zeroLength {
+					t.Fatalf("selection %v, framing %+v", got, f)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("HTTP/2 request was not handled")
+			}
+		})
+	}
+}
+
+type pacingBlockingHijackWriter struct {
+	*pacingBlockingFlushWriter
+	conn    net.Conn
+	succeed bool
+}
+
+func (w *pacingBlockingHijackWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	_ = w.FlushError()
+	if w.succeed {
+		return w.conn, bufio.NewReadWriter(bufio.NewReader(w.conn), bufio.NewWriter(w.conn)), nil
+	}
+	return nil, nil, os.ErrDeadlineExceeded
+}
+
+func TestDownloadPacingHijackTimeoutAndCancellation(t *testing.T) {
+	for _, cancelRequest := range []bool{false, true} {
+		t.Run(map[bool]string{false: "timeout", true: "cancellation"}[cancelRequest], func(t *testing.T) {
+			raw := &pacingBlockingFlushWriter{
+				pacingTestWriter: pacingWriter(), changed: make(chan struct{}, 1), started: make(chan struct{}),
+			}
+			w := &pacingBlockingHijackWriter{pacingBlockingFlushWriter: raw}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if cancelRequest {
+				go func() { <-raw.started; cancel() }()
+			}
+			mw, err := DownloadPacing(pacingBudget(t, 10, 0), DownloadPacingOptions{WaitTimeout: 2 * time.Second,
+				WriteTimeout: 40 * time.Millisecond, OnSelection: ignorePacingSelection,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var hijackErr error
+			h := mw(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+				rw.WriteHeader(http.StatusAccepted)
+				_, _, hijackErr = http.NewResponseController(rw).Hijack()
+			}))
+			start := time.Now()
+			mustAbort(t, func() { h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil).WithContext(ctx)) })
+			if hijackErr == nil || time.Since(start) > time.Second || len(w.statuses) != 1 || w.statuses[0] != 202 {
+				t.Fatalf("hijack error %v, duration %v, statuses %v", hijackErr, time.Since(start), w.statuses)
+			}
+		})
+	}
+}
+
+func TestDownloadPacingLateHijackClosesTransferredConnection(t *testing.T) {
+	conn, peer := net.Pipe()
+	defer peer.Close()
+	if err := peer.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	raw := &pacingBlockingFlushWriter{
+		pacingTestWriter: pacingWriter(), changed: make(chan struct{}, 1), started: make(chan struct{}),
+	}
+	w := &pacingBlockingHijackWriter{pacingBlockingFlushWriter: raw, conn: conn, succeed: true}
+	mw, err := DownloadPacing(pacingBudget(t, 10, 0), DownloadPacingOptions{WaitTimeout: 2 * time.Second,
+		WriteTimeout: 30 * time.Millisecond, OnSelection: ignorePacingSelection,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hijackErr error
+	h := mw(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+		got, _, err := http.NewResponseController(rw).Hijack()
+		if got != nil {
+			t.Error("timed-out hijack returned a connection")
+		}
+		hijackErr = err
+	}))
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	if !errors.Is(hijackErr, context.DeadlineExceeded) {
+		t.Fatalf("hijack error = %v", hijackErr)
+	}
+	if _, err := peer.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("transferred connection was not closed: %v", err)
+	}
+}
+
+func TestDownloadPacingHijackDoesNotRestoreDeadlineAfterTransfer(t *testing.T) {
+	conn, peer := net.Pipe()
+	defer conn.Close()
+	defer peer.Close()
+	raw := pacingWriter()
+	var deadlines []time.Time
+	raw.deadline = func(d time.Time) error { deadlines = append(deadlines, d); return nil }
+	w := &pacingHijackWriter{pacingTestWriter: raw, conn: conn}
+	h := pacingHandler(t, pacingBudget(t, 10, 0), http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+		got, _, err := http.NewResponseController(rw).Hijack()
+		if err != nil || got != conn {
+			t.Errorf("hijack = %v, %v", got, err)
+		}
+	}))
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	if len(deadlines) != 1 || deadlines[0].IsZero() || len(w.statuses) != 0 {
+		t.Fatalf("deadlines %v, statuses %v", deadlines, w.statuses)
+	}
+}
+
+func TestDownloadPacingHTTP1HijackDeadline(t *testing.T) {
+	result := make(chan error, 1)
+	mw, err := DownloadPacing(pacingBudget(t, 10, 0), DownloadPacingOptions{WaitTimeout: 2 * time.Second,
+		WriteTimeout: 100 * time.Millisecond, OnSelection: ignorePacingSelection,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Large", strings.Repeat("x", 8<<20))
+		w.WriteHeader(http.StatusAccepted)
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if conn != nil {
+			conn.Close()
+		}
+		result <- err
+	})))
+	defer server.Close()
+	conn, err := net.DialTimeout("tcp", server.Listener.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if tcp, ok := conn.(*net.TCPConn); ok {
+		if err := tcp.SetReadBuffer(1024); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := io.WriteString(conn, "GET / HTTP/1.1\r\nHost: test\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-result:
+		if err == nil {
+			t.Fatal("blocked hijack unexpectedly succeeded")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("hijack remained blocked past its write deadline")
+	}
+}
+
+func TestDownloadPacingHTTP1HeadWriteDeadline(t *testing.T) {
+	result := make(chan error, 1)
+	mw, err := DownloadPacing(pacingBudget(t, 10, 0), DownloadPacingOptions{WaitTimeout: 2 * time.Second,
+		WriteTimeout: 100 * time.Millisecond, OnSelection: ignorePacingSelection,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewUnstartedServer(mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Large", strings.Repeat("x", 8<<20))
+		_, err := w.Write([]byte(strings.Repeat("x", 8192)))
+		result <- err
+	})))
+	server.Config.WriteTimeout = 100 * time.Millisecond
+	server.Start()
+	defer server.Close()
+	conn, err := net.DialTimeout("tcp", server.Listener.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if tcp, ok := conn.(*net.TCPConn); ok {
+		if err := tcp.SetReadBuffer(1024); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := io.WriteString(conn, "HEAD / HTTP/1.1\r\nHost: test\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-result:
+	case <-time.After(3 * time.Second):
+		t.Fatal("HEAD write remained blocked past its write deadline")
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodHead})
+	if err == nil {
+		response.Body.Close()
+		t.Fatal("client received complete headers despite the stalled write")
+	}
+}
+
+type pacingNoDeadlineHijacker struct {
+	http.ResponseWriter
+	called bool
+}
+
+func (w *pacingNoDeadlineHijacker) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	w.called = true
+	return nil, nil, nil
+}
+
+func TestDownloadPacingHijackWithoutDeadlineFailsClosed(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	w := &pacingNoDeadlineHijacker{ResponseWriter: recorder}
+	var hijackErr error
+	h := pacingHandler(t, pacingBudget(t, 10, 0), http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+		_, _, hijackErr = http.NewResponseController(rw).Hijack()
+	}))
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	if !errors.Is(hijackErr, http.ErrNotSupported) || w.called || recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("hijack error %v, called %t, status %d", hijackErr, w.called, recorder.Code)
+	}
+}
+
+func TestDownloadPacingCancelledHijackClosesTransferredConnection(t *testing.T) {
+	conn, peer := net.Pipe()
+	defer peer.Close()
+	if err := peer.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	raw := &pacingBlockingFlushWriter{
+		pacingTestWriter: pacingWriter(), changed: make(chan struct{}, 1), started: make(chan struct{}),
+	}
+	w := &pacingBlockingHijackWriter{pacingBlockingFlushWriter: raw, conn: conn, succeed: true}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { <-raw.started; cancel() }()
+	var hijackErr error
+	h := pacingHandler(t, pacingBudget(t, 10, 0), http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+		got, _, err := http.NewResponseController(rw).Hijack()
+		if got != nil {
+			t.Error("cancelled hijack returned a connection")
+		}
+		hijackErr = err
+	}))
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil).WithContext(ctx))
+	if !errors.Is(hijackErr, context.Canceled) {
+		t.Fatalf("hijack error = %v", hijackErr)
+	}
+	if _, err := peer.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("transferred connection was not closed: %v", err)
+	}
+}

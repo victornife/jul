@@ -329,7 +329,7 @@ func (cw *compressWriter) startCompress(ep *encoderPool) {
 	h.Del("Accept-Ranges")
 	weakenETag(h)
 	cw.flushHeader()
-	cw.enc = ep.get(cw.ResponseWriter)
+	cw.enc = ep.get(respwriter.BoundedBodyWriter(cw.ResponseWriter, cw.r))
 	if cw.c.onCompress != nil {
 		cw.c.onCompress(ep.name)
 	}
@@ -385,7 +385,7 @@ func (cw *compressWriter) flushBuf() error {
 	if cw.enc != nil {
 		_, err = cw.enc.Write(cw.buf)
 	} else {
-		_, err = cw.ResponseWriter.Write(cw.buf)
+		_, err = respwriter.WriteBufferedBody(cw.ResponseWriter, cw.r, cw.buf)
 	}
 	cw.buf = nil
 	return err

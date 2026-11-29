@@ -1,0 +1,634 @@
+// Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+// SPDX-License-Identifier: agpl
+
+//go:build http3
+
+package server
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
+	"github.com/quic-go/quic-go/quicvarint"
+
+	"jul/internal/downloadbudget"
+)
+
+type pacingGatePacketConn struct {
+	net.PacketConn
+	enabled atomic.Bool
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func TestDownloadPacingHTTP3LimitedRawStreamRequiresTakeover(t *testing.T) {
+	certs := httptest.NewTLSServer(http.NotFoundHandler())
+	defer certs.Close()
+	packet, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const payload = "limited response"
+	result := make(chan error, 1)
+	server := &http3.Server{TLSConfig: certs.TLS, Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		stream := w.(http3.HTTPStreamer).HTTPStream()
+		if _, err := w.Write([]byte("forbidden")); !errors.Is(err, http.ErrHijacked) {
+			result <- fmt.Errorf("response writer after takeover: %v", err)
+			stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeInternalError))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			result <- err
+			stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeInternalError))
+			return
+		}
+		frame := quicvarint.Append(nil, 0)
+		frame = quicvarint.Append(frame, uint64(len(payload)))
+		frame = append(frame, payload...)
+		var remaining atomic.Int64
+		remaining.Store(int64(len(frame) - 1))
+		n, err := stream.QUICStream().WriteWithLimit(frame, func(maxBytes int) int {
+			allowed := min(int64(maxBytes), remaining.Load())
+			remaining.Add(-allowed)
+			return int(allowed)
+		})
+		if !errors.Is(err, quic.ErrWriteLimitReached) || n != len(frame)-1 {
+			result <- fmt.Errorf("limited write = %d, %v; want %d, %v", n, err, len(frame)-1, quic.ErrWriteLimitReached)
+			stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeInternalError))
+			return
+		}
+		n2, err := stream.QUICStream().WriteWithLimit(frame[n:], func(maxBytes int) int { return maxBytes })
+		if err != nil || n2 != 1 {
+			result <- fmt.Errorf("remaining write = %d, %v", n2, err)
+			stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeInternalError))
+			return
+		}
+		result <- stream.Close()
+	})}
+	serverDone := make(chan struct{})
+	go func() { defer close(serverDone); _ = server.Serve(packet) }()
+	defer func() { _ = server.Close(); <-serverDone; _ = packet.Close() }()
+	transport := &http3.Transport{TLSClientConfig: certs.Client().Transport.(*http.Transport).TLSClientConfig.Clone()}
+	defer transport.Close()
+	client := &http.Client{Transport: transport, Timeout: 5 * time.Second}
+	response, err := client.Get("https://" + packet.LocalAddr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, readErr := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	if readErr != nil || response.ProtoMajor != 3 || response.StatusCode != http.StatusOK || string(body) != payload {
+		t.Fatalf("protocol %s, status %d, body %q, read error %v", response.Proto, response.StatusCode, body, readErr)
+	}
+}
+
+func TestDownloadPacingHTTP3PacketizationLimitCanPrecedePacketWrite(t *testing.T) {
+	certs := httptest.NewTLSServer(http.NotFoundHandler())
+	defer certs.Close()
+	packet, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := &pacingGatePacketConn{PacketConn: packet, started: make(chan struct{}), release: make(chan struct{})}
+	proceed := make(chan struct{})
+	written := make(chan error, 1)
+	const payload = "limited response"
+	server := &http3.Server{TLSConfig: certs.TLS, Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		stream := w.(http3.HTTPStreamer).HTTPStream()
+		w.WriteHeader(http.StatusOK)
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			written <- err
+			stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeInternalError))
+			return
+		}
+		<-proceed
+		frame := quicvarint.Append(nil, 0)
+		frame = quicvarint.Append(frame, uint64(len(payload)))
+		frame = append(frame, payload...)
+		var charged atomic.Int64
+		n, err := stream.QUICStream().WriteWithLimit(frame, func(maxBytes int) int {
+			charged.Add(int64(maxBytes))
+			return maxBytes
+		})
+		if err != nil || n != len(frame) || charged.Load() != int64(len(frame)) {
+			written <- fmt.Errorf("write = %d, charged = %d, error = %v", n, charged.Load(), err)
+			stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeInternalError))
+			return
+		}
+		written <- stream.Close()
+	})}
+	serverDone := make(chan struct{})
+	go func() { defer close(serverDone); _ = server.Serve(gate) }()
+	defer func() { _ = server.Close(); <-serverDone; _ = packet.Close() }()
+	transport := &http3.Transport{TLSClientConfig: certs.Client().Transport.(*http.Transport).TLSClientConfig.Clone()}
+	defer transport.Close()
+	var release, start sync.Once
+	defer release.Do(func() { close(gate.release) })
+	defer start.Do(func() { close(proceed) })
+	headers := make(chan struct{})
+	result := make(chan error, 1)
+	go func() {
+		response, err := (&http.Client{Transport: transport, Timeout: 5 * time.Second}).Get("https://" + packet.LocalAddr().String())
+		if err == nil {
+			close(headers)
+			var body []byte
+			body, err = io.ReadAll(response.Body)
+			_ = response.Body.Close()
+			if err == nil && (response.ProtoMajor != 3 || string(body) != payload) {
+				err = fmt.Errorf("protocol %s, body %q", response.Proto, body)
+			}
+		}
+		result <- err
+	}()
+	select {
+	case <-headers:
+	case err := <-result:
+		t.Fatalf("headers failed: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("headers did not reach client")
+	}
+	gate.enabled.Store(true)
+	start.Do(func() { close(proceed) })
+	select {
+	case <-gate.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("packet write did not block")
+	}
+	select {
+	case err := <-written:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("packetization-limited write did not return before packet write")
+	}
+	select {
+	case err := <-result:
+		t.Fatalf("client completed before blocked packet write was released: %v", err)
+	default:
+	}
+	release.Do(func() { close(gate.release) })
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("client did not complete after packet write was released")
+	}
+}
+
+func (c *pacingGatePacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
+	if c.enabled.Load() {
+		c.once.Do(func() { close(c.started) })
+		<-c.release
+	}
+	return c.PacketConn.WriteTo(p, addr)
+}
+
+func TestDownloadPacingHTTP3ContextCanEndBeforePacketWrite(t *testing.T) {
+	testDownloadPacingHTTP3ContextCanEndBeforePacketWrite(t, false)
+}
+
+func TestDownloadPacingHTTP3ExplicitFlushCanPrecedePacketWrite(t *testing.T) {
+	testDownloadPacingHTTP3ContextCanEndBeforePacketWrite(t, true)
+}
+
+func testDownloadPacingHTTP3ContextCanEndBeforePacketWrite(t *testing.T, explicitFlush bool) {
+	t.Helper()
+	certs := httptest.NewTLSServer(http.NotFoundHandler())
+	defer certs.Close()
+	packet, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := &pacingGatePacketConn{PacketConn: packet, started: make(chan struct{}), release: make(chan struct{})}
+	requestContext := make(chan context.Context, 1)
+	returned := make(chan struct{})
+	server := &http3.Server{TLSConfig: certs.TLS, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(returned)
+		requestContext <- r.Context()
+		gate.enabled.Store(true)
+		_, _ = w.Write([]byte("buffered"))
+		if explicitFlush {
+			if err := http.NewResponseController(w).Flush(); err != nil {
+				t.Errorf("explicit flush: %v", err)
+			}
+		}
+	})}
+	serverDone := make(chan struct{})
+	go func() { defer close(serverDone); _ = server.Serve(gate) }()
+	defer func() { _ = server.Close(); <-serverDone; _ = packet.Close() }()
+	transport := &http3.Transport{TLSClientConfig: certs.Client().Transport.(*http.Transport).TLSClientConfig.Clone()}
+	defer transport.Close()
+	var release sync.Once
+	defer release.Do(func() { close(gate.release) })
+	result := make(chan error, 1)
+	go func() {
+		response, err := (&http.Client{Transport: transport, Timeout: 5 * time.Second}).Get("https://" + packet.LocalAddr().String())
+		if err == nil {
+			_, err = io.Copy(io.Discard, response.Body)
+			_ = response.Body.Close()
+		}
+		result <- err
+	}()
+	var ctx context.Context
+	select {
+	case ctx = <-requestContext:
+	case <-time.After(5 * time.Second):
+		t.Fatal("request did not reach handler")
+	}
+	select {
+	case <-returned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("handler did not return")
+	}
+	select {
+	case <-gate.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("packet write did not start")
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("request context did not end while packet write was blocked")
+	}
+	select {
+	case err := <-result:
+		t.Fatalf("client completed before blocked packet write was released: %v", err)
+	default:
+	}
+	release.Do(func() { close(gate.release) })
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("client did not complete after packet write was released")
+	}
+}
+
+func TestDownloadPacingHTTP3AcceptedBytesCanRemainBuffered(t *testing.T) {
+	const requests = 100
+	const size = 1024
+	budget, err := downloadbudget.New(downloadbudget.Policy{Rate: downloadbudget.MaxRate, Burst: size}, 0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer budget.Close()
+	certs := httptest.NewTLSServer(http.NotFoundHandler())
+	defer certs.Close()
+	packet, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := &pacingGatePacketConn{PacketConn: packet, started: make(chan struct{}), release: make(chan struct{})}
+	proceed := make(chan struct{})
+	turn := make(chan struct{}, requests)
+	writes := make(chan error, requests)
+	payload := bytes.Repeat([]byte("x"), size)
+	server := &http3.Server{TLSConfig: certs.TLS, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		<-proceed
+		<-turn
+		grant, err := budget.AcquireAtLeast(r.Context(), size, size)
+		if err != nil {
+			writes <- err
+			return
+		}
+		n, writeErr := w.Write(payload)
+		settleErr := grant.Settle(int64(n))
+		if writeErr != nil || settleErr != nil || n != size {
+			writes <- fmt.Errorf("write %d: %v; settle: %v", n, writeErr, settleErr)
+			return
+		}
+		writes <- nil
+	})}
+	serverDone := make(chan struct{})
+	go func() { defer close(serverDone); _ = server.Serve(gate) }()
+	defer func() { _ = server.Close(); <-serverDone; _ = packet.Close() }()
+	transport := &http3.Transport{TLSClientConfig: certs.Client().Transport.(*http.Transport).TLSClientConfig.Clone()}
+	defer transport.Close()
+	var release, start sync.Once
+	defer release.Do(func() { close(gate.release) })
+	defer start.Do(func() { close(proceed) })
+	defer close(turn)
+	client := &http.Client{Transport: transport, Timeout: 10 * time.Second}
+	headers := make(chan struct{}, requests)
+	results := make(chan error, requests)
+	for range requests {
+		go func() {
+			response, err := client.Get("https://" + packet.LocalAddr().String())
+			if err != nil {
+				results <- err
+				return
+			}
+			if response.ProtoMajor != 3 {
+				_ = response.Body.Close()
+				results <- fmt.Errorf("protocol = %s", response.Proto)
+				return
+			}
+			headers <- struct{}{}
+			body, err := io.ReadAll(response.Body)
+			_ = response.Body.Close()
+			if err == nil && !bytes.Equal(body, payload) {
+				err = fmt.Errorf("body length = %d", len(body))
+			}
+			results <- err
+		}()
+	}
+	for range requests {
+		select {
+		case <-headers:
+		case err := <-results:
+			t.Fatalf("request failed before headers: %v", err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("response headers did not reach client")
+		}
+	}
+	gate.enabled.Store(true)
+	start.Do(func() { close(proceed) })
+	for range requests {
+		time.Sleep(time.Millisecond)
+		turn <- struct{}{}
+		select {
+		case err := <-writes:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("handler writes did not complete")
+		}
+	}
+	select {
+	case <-gate.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("packet write did not block")
+	}
+	if snapshot := budget.Snapshot(); snapshot.Outstanding != 0 || snapshot.ReservedBytes != 0 {
+		t.Fatalf("settled budget retains grants: %+v", snapshot)
+	}
+	select {
+	case err := <-results:
+		t.Fatalf("client completed before blocked packet write was released: %v", err)
+	default:
+	}
+	release.Do(func() { close(gate.release) })
+	for range requests {
+		select {
+		case err := <-results:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("client did not complete")
+		}
+	}
+}
+
+func TestDownloadPacingHTTP3ResponseWriterCanQueueAheadOfPacketEmission(t *testing.T) {
+	const size = 8 << 20
+	const chunk = 1024
+	payload := bytes.Repeat([]byte("x"), size)
+	certs := httptest.NewTLSServer(http.NotFoundHandler())
+	defer certs.Close()
+	packet, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := &pacingGatePacketConn{PacketConn: packet, started: make(chan struct{}), release: make(chan struct{})}
+	var release sync.Once
+	start := make(chan struct{})
+	var startOnce sync.Once
+	handlerDone := make(chan int, 1)
+	var accepted atomic.Int64
+	server := &http3.Server{TLSConfig: certs.TLS, Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		<-start
+		total := 0
+		for total < len(payload) {
+			end := min(total+chunk, len(payload))
+			n, err := w.Write(payload[total:end])
+			total += n
+			accepted.Add(int64(n))
+			if err != nil {
+				break
+			}
+		}
+		handlerDone <- total
+	})}
+	serverDone := make(chan struct{})
+	go func() { defer close(serverDone); _ = server.Serve(gate) }()
+	transport := &http3.Transport{
+		TLSClientConfig: certs.Client().Transport.(*http.Transport).TLSClientConfig.Clone(),
+		QUICConfig: &quic.Config{
+			InitialStreamReceiveWindow:     size,
+			MaxStreamReceiveWindow:         size,
+			InitialConnectionReceiveWindow: size,
+			MaxConnectionReceiveWindow:     size,
+		},
+	}
+	defer transport.Close()
+	defer func() {
+		startOnce.Do(func() { close(start) })
+		release.Do(func() { close(gate.release) })
+		_ = server.Close()
+		<-serverDone
+		_ = packet.Close()
+	}()
+	client := &http.Client{Transport: transport, Timeout: 10 * time.Second}
+	responseCh := make(chan *http.Response, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		response, err := client.Get("https://" + packet.LocalAddr().String())
+		if err != nil {
+			errCh <- err
+			return
+		}
+		responseCh <- response
+	}()
+	var response *http.Response
+	select {
+	case response = <-responseCh:
+	case err := <-errCh:
+		t.Fatal(err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("response headers did not reach client")
+	}
+	defer func() {
+		release.Do(func() { close(gate.release) })
+		_ = response.Body.Close()
+	}()
+	type bodyResult struct {
+		body []byte
+		err  error
+	}
+	bodyDone := make(chan bodyResult, 1)
+	go func() {
+		body, err := io.ReadAll(response.Body)
+		bodyDone <- bodyResult{body: body, err: err}
+	}()
+
+	gate.enabled.Store(true)
+	startOnce.Do(func() { close(start) })
+	select {
+	case <-gate.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("packet write did not block")
+	}
+	select {
+	case written := <-handlerDone:
+		t.Fatalf("handler completed %d bytes while packet emission was blocked", written)
+	case <-time.After(500 * time.Millisecond):
+	}
+	t.Logf("HTTP/3 response writer accepted %d of %d body bytes before packet emission", accepted.Load(), size)
+	if accepted.Load() == 0 || accepted.Load() >= size {
+		t.Fatalf("gated packet writer accepted %d bytes; want bounded partial progress", accepted.Load())
+	}
+	release.Do(func() { close(gate.release) })
+	select {
+	case written := <-handlerDone:
+		if written != size {
+			t.Fatalf("handler wrote %d bytes after packet release, want %d", written, size)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("handler did not resume after packet write was released")
+	}
+	select {
+	case result := <-bodyDone:
+		if result.err != nil || len(result.body) != size {
+			t.Fatalf("body length after packet release = %d, error = %v; want %d", len(result.body), result.err, size)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("client did not receive the body after packet write was released")
+	}
+}
+
+func TestDownloadPacingHTTP3RequestContextLifecycle(t *testing.T) {
+	for _, cancelEarly := range []bool{false, true} {
+		t.Run(map[bool]string{false: "normal", true: "cancelled"}[cancelEarly], func(t *testing.T) {
+			entered := make(chan context.Context, 1)
+			release := make(chan struct{})
+			var releaseOnce sync.Once
+			returned := make(chan struct{})
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer close(returned)
+				if cancelEarly {
+					w.WriteHeader(http.StatusOK)
+					w.(http.Flusher).Flush()
+				}
+				entered <- r.Context()
+				<-release
+				_, _ = w.Write([]byte("buffered"))
+			})
+			certs := httptest.NewTLSServer(http.NotFoundHandler())
+			defer certs.Close()
+			packet, err := net.ListenPacket("udp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := &http3.Server{TLSConfig: certs.TLS, Handler: handler}
+			serverDone := make(chan struct{})
+			go func() { defer close(serverDone); _ = server.Serve(packet) }()
+			defer func() { _ = server.Close(); <-serverDone; _ = packet.Close() }()
+			transport := &http3.Transport{
+				TLSClientConfig: certs.Client().Transport.(*http.Transport).TLSClientConfig.Clone(),
+			}
+			defer transport.Close()
+			defer releaseOnce.Do(func() { close(release) })
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+packet.LocalAddr().String(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			responses := make(chan *http.Response, 1)
+			failures := make(chan error, 1)
+			go func() {
+				response, err := (&http.Client{Transport: transport, Timeout: 5 * time.Second}).Do(req)
+				if err != nil {
+					failures <- err
+					return
+				}
+				responses <- response
+			}()
+			var requestCtx context.Context
+			select {
+			case requestCtx = <-entered:
+			case err := <-failures:
+				t.Fatal(err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("request did not reach handler")
+			}
+			if cancelEarly {
+				var response *http.Response
+				select {
+				case response = <-responses:
+				case err := <-failures:
+					t.Fatal(err)
+				case <-time.After(5 * time.Second):
+					t.Fatal("flushed headers did not reach client")
+				}
+				cancel()
+				_ = response.Body.Close()
+				select {
+				case <-requestCtx.Done():
+				case <-time.After(5 * time.Second):
+					t.Fatal("request context was not cancelled")
+				}
+				select {
+				case <-returned:
+					t.Fatal("handler returned before cancellation")
+				default:
+				}
+			} else {
+				select {
+				case <-requestCtx.Done():
+					t.Fatal("request context cancelled while handler was active")
+				default:
+				}
+			}
+			releaseOnce.Do(func() { close(release) })
+			if !cancelEarly {
+				select {
+				case response := <-responses:
+					body, err := io.ReadAll(response.Body)
+					_ = response.Body.Close()
+					if err != nil || string(body) != "buffered" {
+						t.Fatalf("body = %q, err = %v", body, err)
+					}
+				case err := <-failures:
+					t.Fatal(err)
+				case <-time.After(5 * time.Second):
+					t.Fatal("request did not complete")
+				}
+			}
+			select {
+			case <-requestCtx.Done():
+			case <-time.After(5 * time.Second):
+				t.Fatal("request context not cancelled after completion")
+			}
+		})
+	}
+}

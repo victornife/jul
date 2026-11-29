@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"jul/internal/respwriter"
 	"jul/internal/tracing"
 )
 
@@ -578,7 +579,7 @@ func isContentScopedHeader(k string) bool {
 		strings.EqualFold(k, "Signature-Input")
 }
 
-func (c *Cache) serveRangeResponse(w http.ResponseWriter, e *Entry, spec byteRangeSpec, bodyReader BodyReader, state string, age int) {
+func (c *Cache) serveRangeResponse(w http.ResponseWriter, r *http.Request, e *Entry, spec byteRangeSpec, bodyReader BodyReader, state string, age int) {
 	totalLen := e.BodyLen()
 	start, length, ok := resolveByteRange(spec, totalLen)
 	h := w.Header()
@@ -636,5 +637,5 @@ func (c *Cache) serveRangeResponse(w http.ResponseWriter, e *Entry, spec byteRan
 		_, _ = copyWithPooledBuffer(w, io.NewSectionReader(bodyReader, start, length))
 		return
 	}
-	_, _ = w.Write(e.Body[start : start+length])
+	_, _ = respwriter.WriteBody(w, r, e.Body[start:start+length])
 }

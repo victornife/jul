@@ -115,6 +115,89 @@ func TestVirtualClockEnvelopeAndReconfigure(t *testing.T) {
 	}
 }
 
+func TestMinimumBurstProtection(t *testing.T) {
+	b, _ := makeBudget(t, Policy{Rate: 10, Burst: 100}, 0, 1)
+	for _, invalid := range []int64{0, MaxChunk + 1, 101} {
+		if _, err := b.ProtectMinimumBurst(invalid); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("require %d: %v", invalid, err)
+		}
+	}
+	high, err := b.ProtectMinimumBurst(80)
+	if err != nil {
+		t.Fatal(err)
+	}
+	low, err := b.ProtectMinimumBurst(40)
+	if err != nil {
+		t.Fatal(err)
+	}
+	high2, err := b.ProtectMinimumBurst(80)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Reconfigure(Policy{Rate: 20, Burst: 79}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("unsafe reduction: %v", err)
+	}
+	if got := b.Snapshot().AvailableBytes; got != 100 {
+		t.Fatalf("rejected reduction changed credit: %d", got)
+	}
+	high.Release()
+	high.Release()
+	if err := b.Reconfigure(Policy{Rate: 20, Burst: 79}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("second high lease not protected: %v", err)
+	}
+	high2.Release()
+	if err := b.Reconfigure(Policy{Rate: 20, Burst: 40}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Reconfigure(Policy{Rate: 20, Burst: 39}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("low lease not protected: %v", err)
+	}
+	low.Release()
+	if err := b.Reconfigure(Policy{Rate: 20, Burst: 39}); err != nil {
+		t.Fatalf("reduction after release: %v", err)
+	}
+	last, err := b.ProtectMinimumBurst(39)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Close()
+	last.Release()
+	last.Release()
+	if _, err := b.ProtectMinimumBurst(39); !errors.Is(err, ErrClosed) {
+		t.Fatalf("closed budget: %v", err)
+	}
+}
+
+func TestMinimumBurstProtectionConcurrentReconfigure(t *testing.T) {
+	for range 100 {
+		b, _ := makeBudget(t, Policy{Rate: 10, Burst: 100}, 0, 1)
+		start := make(chan struct{})
+		type protection struct {
+			lease *BurstLease
+			err   error
+		}
+		protected, changed := make(chan protection, 1), make(chan error, 1)
+		go func() {
+			<-start
+			lease, err := b.ProtectMinimumBurst(80)
+			protected <- protection{lease, err}
+		}()
+		go func() { <-start; changed <- b.Reconfigure(Policy{Rate: 10, Burst: 50}) }()
+		close(start)
+		result, changeErr := <-protected, <-changed
+		if result.err == nil && !errors.Is(changeErr, ErrInvalid) ||
+			result.err != nil && (!errors.Is(result.err, ErrInvalid) || changeErr != nil) {
+			t.Fatalf("protection = %v, reconfiguration = %v", result.err, changeErr)
+		}
+		if result.lease != nil {
+			result.lease.Release()
+			if err := b.Reconfigure(Policy{Rate: 10, Burst: 50}); err != nil {
+				t.Fatalf("reduction after release: %v", err)
+			}
+		}
+	}
+}
+
 func TestRefillBatchesLargeRequestsAndRechecksOnReconfigure(t *testing.T) {
 	b, c := makeBudget(t, Policy{Rate: 100000, Burst: 2000}, 1, 1)
 	settle(t, acquire(t, b, 2000), 2000)
@@ -543,7 +626,7 @@ func TestMinimumReservationCancellationReconfigureCloseRace(t *testing.T) {
 }
 
 func TestShortRequestsProgressWithoutStarvingLargeRequests(t *testing.T) {
-	p := Policy{Rate: 1000000, Burst: 20000}
+	p := Policy{Rate: 1000000, Burst: MaxChunk + 4000}
 	b, c := makeBudget(t, p, 16, 1)
 	held := acquire(t, b, MaxChunk)
 	ctx, cancel := context.WithCancel(context.Background())
