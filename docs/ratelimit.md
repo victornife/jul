@@ -157,7 +157,11 @@ An operation can set `max_in_flight` and `max_in_flight_per_caller` as hard
 concurrency ceilings; zero disables the respective ceiling. A per-caller
 ceiling requires a shared ceiling and cannot exceed it. The ceilings apply
 even in observe mode and are shared across mode changes. Saturation returns
-503, not the 429 used for quota rate exhaustion. Slots are held until the
+503, not the 429 used for quota rate exhaustion. A full counterfactual caller
+store alone does not mean operation slots are full. When a per-caller ceiling
+is enabled while previously uncapped work with untracked callers is still
+running, new operation work waits for those handlers to drain by receiving
+503; this avoids exceeding the new per-caller ceiling. Slots are held until the
 downstream HTTP handler returns, including while it handles cancellation.
 They do **not** prove that upstream database or background work has stopped.
 The application must separately bound its database work, including work on

@@ -18,6 +18,7 @@ import (
 	"jul/internal/config"
 	"jul/internal/observability"
 	"jul/internal/quota"
+	"jul/internal/router"
 )
 
 const maxAdmissionPolicyStates = 9
@@ -36,8 +37,11 @@ type admissionPolicyState struct {
 	active        bool
 	classLimits   map[string]config.AdmissionClassConfig
 	classUsage    map[string]*admissionClassUsage
+	activeSlots   int
+	maxActive     int
 	maxCallers    int
 	attemptPolicy quota.Policy
+	scopes        map[quotaScopeKey]*quotaScopeState
 	decisions     [admissionDecisionCount]atomic.Uint64
 }
 
@@ -51,6 +55,7 @@ type admissionBinding struct {
 	state        *admissionPolicyState
 	version      uint64
 	certificates map[string]string
+	scope        *atomic.Bool
 }
 
 type admissionCandidate struct {
@@ -62,7 +67,10 @@ type admissionCandidate struct {
 	security      map[string][sha256.Size]byte
 	updates       map[string]bool
 	securityMoves map[string]bool
-	listeners     map[string]map[string]bool
+	scopes        map[string]map[quotaScopeKey]*quotaScopeState
+	scopeBindings map[string]map[quotaScopeKey]*admissionBinding
+	serverScopes  map[int]quotaScopeKey
+	invalidate    map[*atomic.Bool]bool
 	reclaim       []string
 	publishAt     time.Time
 	done          bool
@@ -159,19 +167,25 @@ func (r *admissionRuntime) prepare(c *config.Config, gen *Generation) (*admissio
 		security:      make(map[string][sha256.Size]byte, len(c.AdmissionPolicies)),
 		updates:       make(map[string]bool, len(c.AdmissionPolicies)),
 		securityMoves: make(map[string]bool, len(c.AdmissionPolicies)),
-		listeners:     make(map[string]map[string]bool, len(c.AdmissionPolicies)),
+		scopes:        make(map[string]map[quotaScopeKey]*quotaScopeState, len(c.AdmissionPolicies)),
+		scopeBindings: make(map[string]map[quotaScopeKey]*admissionBinding, len(c.AdmissionPolicies)),
+		serverScopes:  make(map[int]quotaScopeKey, len(c.Servers)),
+		invalidate:    make(map[*atomic.Bool]bool),
 	}
 	fail := func(err error) (*admissionCandidate, error) {
 		r.mu.Unlock()
 		return nil, err
 	}
 
+	for i, server := range c.Servers {
+		candidate.serverScopes[i] = quotaServerScope(server)
+	}
 	for name, cfg := range c.AdmissionPolicies {
 		attemptPolicy, err := admissionAttemptPolicy(cfg)
 		if err != nil {
 			return fail(fmt.Errorf("admission_policies.%s: %w", name, err))
 		}
-		security, listeners, err := admissionSecurityFingerprint(c, name, cfg)
+		security, err := admissionSecurityFingerprint(cfg)
 		if err != nil {
 			return fail(fmt.Errorf("admission_policies.%s security fingerprint: %w", name, err))
 		}
@@ -226,12 +240,53 @@ func (r *admissionRuntime) prepare(c *config.Config, gen *Generation) (*admissio
 		candidate.security[name] = security
 		candidate.updates[name] = changed || attemptsChanged || !active
 		candidate.securityMoves[name] = changed
-		candidate.listeners[name] = listeners
 		certificates := make(map[string]string, len(cfg.Certificates))
 		for _, match := range cfg.Certificates {
 			certificates[match.SHA256] = match.Class
 		}
 		candidate.bindings[name] = &admissionBinding{name: name, state: state, certificates: certificates}
+		candidate.scopes[name] = make(map[quotaScopeKey]*quotaScopeState)
+		candidate.scopeBindings[name] = make(map[quotaScopeKey]*admissionBinding)
+		for i, server := range c.Servers {
+			participates := false
+			for _, location := range server.Locations {
+				if location.AdmissionPolicy == name {
+					participates = true
+					break
+				}
+			}
+			key := candidate.serverScopes[i]
+			if !participates || candidate.scopes[name][key] != nil {
+				continue
+			}
+			fingerprint, err := admissionScopeFingerprint(c, name, key)
+			if err != nil {
+				return fail(fmt.Errorf("admission_policies.%s routing scope fingerprint: %w", name, err))
+			}
+			var scope *quotaScopeState
+			if current != nil && active {
+				scope = current.scopes[key]
+			}
+			if scope == nil || scope.security != fingerprint {
+				fence := &atomic.Bool{}
+				fence.Store(true)
+				scope = &quotaScopeState{security: fingerprint, fence: fence}
+			}
+			candidate.scopes[name][key] = scope
+			binding := &admissionBinding{name: name, state: state, certificates: certificates, scope: scope.fence}
+			candidate.scopeBindings[name][key] = binding
+			if candidate.bindings[name].scope == nil {
+				candidate.bindings[name] = binding
+			}
+		}
+		if current != nil {
+			for key, old := range current.scopes {
+				if candidate.scopes[name][key] != old {
+					candidate.invalidate[old.fence] = true
+					candidate.updates[name] = true
+				}
+			}
+		}
 	}
 	for name, state := range r.policies {
 		if _, retained := candidate.next[name]; retained {
@@ -297,35 +352,119 @@ func admissionClassLimits(cfg config.AdmissionPolicyConfig) map[string]config.Ad
 	return limits
 }
 
-func admissionSecurityFingerprint(c *config.Config, name string, policy config.AdmissionPolicyConfig) ([sha256.Size]byte, map[string]bool, error) {
-	type securityInput struct {
-		Policy  config.AdmissionPolicyConfig
-		Servers []config.ServerConfig
+func admissionSecurityFingerprint(policy config.AdmissionPolicyConfig) ([sha256.Size]byte, error) {
+	encoded, err := json.Marshal(policy)
+	if err != nil {
+		return [sha256.Size]byte{}, err
 	}
-	listeners := make(map[string]bool)
+	return sha256.Sum256(encoded), nil
+}
+
+// Scope follows host routing precedence; only the selected server's contents,
+// competing names, fallback coverage, and listener-wide trust affect it.
+func admissionScopeFingerprint(c *config.Config, name string, scope quotaScopeKey) ([sha256.Size]byte, error) {
+	type competitor struct {
+		Names       []string
+		ScopeBefore int
+	}
+	type selection struct {
+		Server  config.ServerConfig
+		Default bool
+		Forward string
+	}
+	input := struct {
+		Selection   []selection
+		Competitors []competitor
+		Fallback    []string
+		TLS         bool
+		Required    bool
+		Trust       []string
+	}{}
+	var targets [][]string
+	defaultParticipates := false
+	first := true
 	for _, server := range c.Servers {
+		if server.Listen != scope.listen {
+			continue
+		}
+		isDefault := first
+		first = false
+		if quotaServerScope(server) != scope {
+			continue
+		}
 		for _, location := range server.Locations {
 			if location.AdmissionPolicy == name {
-				listeners[server.Listen] = true
+				targets = append(targets, server.ServerNames)
+				defaultParticipates = defaultParticipates || isDefault
 				break
 			}
 		}
 	}
-	// Preserve server declaration order because route precedence is order
-	// sensitive. Include every virtual host sharing an attached listener so an
-	// old handler cannot retain protected admission after a routing change.
-	var servers []config.ServerConfig
+	fallback := make(map[string]bool)
+	trust := make(map[string]bool)
+	scopeSeen := 0
+	first = true
 	for _, server := range c.Servers {
-		if listeners[server.Listen] {
-			servers = append(servers, server)
+		if server.Listen != scope.listen {
+			continue
+		}
+		isDefault := first
+		first = false
+		if defaultParticipates {
+			for _, host := range quotaCanonicalServerNames(server.ServerNames) {
+				fallback[host] = true
+			}
+		}
+		if server.TLS != nil && server.TLS.Enabled {
+			input.TLS = true
+			if server.TLS.ClientAuth != nil {
+				raw, err := json.Marshal(server.TLS.ClientAuth)
+				if err != nil {
+					return [sha256.Size]byte{}, err
+				}
+				trust[string(raw)] = true
+			}
+		}
+		if quotaServerScope(server) == scope {
+			server.ServerNames = quotaCanonicalServerNames(server.ServerNames)
+			input.Selection = append(input.Selection, selection{
+				Server: server, Default: isDefault, Forward: listenerClientCertForward(c.Servers, scope.listen, server),
+			})
+			scopeSeen++
+			continue
+		}
+		competes, ties := false, false
+		for _, target := range targets {
+			competes = competes || router.ServerNamesMayCompete(target, server.ServerNames)
+			ties = ties || router.ServerNamesMayTie(target, server.ServerNames)
+		}
+		if competes {
+			order := -1
+			if ties {
+				order = scopeSeen
+			}
+			input.Competitors = append(input.Competitors, competitor{quotaCanonicalServerNames(server.ServerNames), order})
 		}
 	}
-	input := securityInput{Policy: policy, Servers: servers}
-	encoded, err := json.Marshal(input)
-	if err != nil {
-		return [sha256.Size]byte{}, nil, err
+	input.Required = listenerClientAuthRequired(c.Servers, scope.listen)
+	for host := range fallback {
+		input.Fallback = append(input.Fallback, host)
 	}
-	return sha256.Sum256(encoded), listeners, nil
+	for item := range trust {
+		input.Trust = append(input.Trust, item)
+	}
+	sort.Strings(input.Fallback)
+	sort.Strings(input.Trust)
+	sort.Slice(input.Competitors, func(i, j int) bool {
+		a, _ := json.Marshal(input.Competitors[i])
+		b, _ := json.Marshal(input.Competitors[j])
+		return string(a) < string(b)
+	})
+	raw, err := json.Marshal(input)
+	if err != nil {
+		return [sha256.Size]byte{}, err
+	}
+	return sha256.Sum256(raw), nil
 }
 
 func (c *admissionCandidate) refilledOutgoing(at time.Time) []string {
@@ -402,13 +541,30 @@ func (c *admissionCandidate) Binding(name string) *admissionBinding {
 	return c.bindings[name]
 }
 
+func (c *admissionCandidate) BindingForServer(name string, serverIndex int) *admissionBinding {
+	if c == nil {
+		return nil
+	}
+	return c.scopeBindings[name][c.serverScopes[serverIndex]]
+}
+
 func (c *admissionCandidate) pauseAndCheckClientAuth(changed func(string) bool) (func(), error) {
 	if changed != nil {
-		for name, listeners := range c.listeners {
-			for addr := range listeners {
-				if changed(addr) {
+		for name, scopes := range c.scopes {
+			old := c.runtime.policies[name]
+			if old == nil {
+				continue
+			}
+			for key, scope := range scopes {
+				if changed(key.listen) {
+					if prior := old.scopes[key]; prior != nil && prior == scope {
+						fence := &atomic.Bool{}
+						fence.Store(true)
+						scopes[key] = &quotaScopeState{security: scope.security, fence: fence}
+						c.scopeBindings[name][key].scope = fence
+						c.invalidate[prior.fence] = true
+					}
 					c.updates[name] = true
-					c.securityMoves[name] = true
 				}
 			}
 		}
@@ -481,7 +637,14 @@ func (c *admissionCandidate) Commit() {
 			state.active = false
 			state.version++
 		}
+		for _, scope := range state.scopes {
+			scope.fence.Store(false)
+		}
+		state.scopes = nil
 		state.mu.Unlock()
+	}
+	for fence := range c.invalidate {
+		fence.Store(false)
 	}
 	for _, name := range c.reclaim {
 		delete(c.runtime.policies, name)
@@ -510,11 +673,19 @@ func (c *admissionCandidate) Commit() {
 			}
 		}
 		state.classLimits = admissionClassLimits(c.policies[name])
+		state.maxActive = 0
+		for _, class := range state.classLimits {
+			state.maxActive += class.MaxActive
+		}
 		state.maxCallers = c.policies[name].MaxCallers
 		state.attemptPolicy = c.attempts[name]
 		state.security = c.security[name]
+		state.scopes = c.scopes[name]
 		state.active = true
 		c.bindings[name].version = state.version
+		for _, binding := range c.scopeBindings[name] {
+			binding.version = state.version
+		}
 		state.mu.Unlock()
 		c.runtime.policies[name] = state
 	}
@@ -536,7 +707,7 @@ func (b *admissionBinding) admit(class, caller string) (func(), quota.Decision, 
 	defer state.gate.RUnlock()
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	if !state.active || state.version != b.version {
+	if !state.active || state.version != b.version || (b.scope != nil && !b.scope.Load()) {
 		return nil, quota.Decision{}, admissionStale, nil
 	}
 	decision, err := state.attempts.Admit(class, caller)
@@ -554,7 +725,7 @@ func (b *admissionBinding) admit(class, caller string) (func(), quota.Decision, 
 		return nil, quota.Decision{}, admissionStale, nil
 	}
 	usage := state.classUsage[class]
-	if usage == nil || usage.active >= limits.MaxActive {
+	if usage == nil || usage.active >= limits.MaxActive || state.activeSlots >= state.maxActive {
 		return nil, quota.Decision{}, admissionOverloaded, nil
 	}
 	key := sha256.Sum256([]byte(caller))
@@ -562,12 +733,14 @@ func (b *admissionBinding) admit(class, caller string) (func(), quota.Decision, 
 		return nil, quota.Decision{}, admissionOverloaded, nil
 	}
 	usage.active++
+	state.activeSlots++
 	usage.callers[key]++
 	var once sync.Once
 	release := func() {
 		once.Do(func() {
 			state.mu.Lock()
 			usage.active--
+			state.activeSlots--
 			if usage.callers[key] <= 1 {
 				delete(usage.callers, key)
 			} else {

@@ -109,6 +109,56 @@ func TestAdmissionReloadPreservesActiveSlotsAndFencesOldBinding(t *testing.T) {
 	}
 }
 
+func TestAdmissionReloadCountsAllOutstandingSlots(t *testing.T) {
+	for _, removeClass := range []bool{false, true} {
+		t.Run(fmt.Sprintf("remove_class=%t", removeClass), func(t *testing.T) {
+			runtime := newAdmissionRuntime()
+			policy := admissionTestPolicy(2)
+			first := prepareAdmissionTestCandidate(t, runtime, map[string]config.AdmissionPolicyConfig{"edge": policy})
+			old := first.Binding("edge")
+			first.Commit()
+			var releases []func()
+			for _, request := range []struct{ class, caller string }{
+				{"public", "a"}, {"public", "b"}, {"ingress", "c"},
+			} {
+				release, _, result, err := old.admit(request.class, request.caller)
+				if err != nil || result != admissionAllowed {
+					t.Fatalf("initial admission: result=%v err=%v", result, err)
+				}
+				releases = append(releases, release)
+				defer release()
+			}
+			public := policy.Classes["public"]
+			public.MaxActive = 1
+			policy.Classes["public"] = public
+			ingress := policy.Classes["ingress"]
+			ingress.MaxActive = 2
+			policy.Classes["ingress"] = ingress
+			if removeClass {
+				delete(policy.Classes, "public")
+			}
+			next := prepareAdmissionTestCandidate(t, runtime, map[string]config.AdmissionPolicyConfig{"edge": policy})
+			binding := next.Binding("edge")
+			next.Commit()
+			if _, _, result, err := binding.admit("ingress", "d"); err != nil || result != admissionOverloaded {
+				t.Fatalf("admission with inherited slots: result=%v err=%v", result, err)
+			}
+			releases[0]()
+			if removeClass {
+				if _, _, result, err := binding.admit("ingress", "d"); err != nil || result != admissionOverloaded {
+					t.Fatalf("admission while still at reduced ceiling: result=%v err=%v", result, err)
+				}
+				releases[1]()
+			}
+			release, _, result, err := binding.admit("ingress", "d")
+			if err != nil || result != admissionAllowed {
+				t.Fatalf("admission after slots drain: result=%v err=%v", result, err)
+			}
+			release()
+		})
+	}
+}
+
 func TestAdmissionRemovalAndRestoreRetainsActiveOwnership(t *testing.T) {
 	runtime := newAdmissionRuntime()
 	first := prepareAdmissionTestCandidate(t, runtime, map[string]config.AdmissionPolicyConfig{
@@ -424,6 +474,218 @@ func TestAdmissionPublicationClientAuthChangeFencesOldBinding(t *testing.T) {
 	}
 	if _, _, result, err := newBinding.admit("public", "client"); err != nil || result != admissionAllowed {
 		t.Fatalf("new binding after client-auth change: result=%v err=%v", result, err)
+	}
+}
+
+func TestAdmissionSharedPolicyScopesPreserveBudgetAndRollback(t *testing.T) {
+	policy := admissionTestPolicy(2)
+	public := policy.Classes["public"]
+	public.Attempts = config.QuotaLimitConfig{Rate: 1, Burst: 1}
+	policy.Classes["public"] = public
+	cfg := &config.Config{
+		AdmissionPolicies: map[string]config.AdmissionPolicyConfig{"edge": policy},
+		Servers: []config.ServerConfig{
+			{Listen: "localhost:8080", ServerNames: []string{"default.example"}},
+			{Listen: "localhost:8080", ServerNames: []string{"a.example"}, Locations: []config.LocationConfig{{AdmissionPolicy: "edge", Match: config.MatchConfig{Path: "/"}}}},
+			{Listen: "localhost:8080", ServerNames: []string{"b.example"}, Locations: []config.LocationConfig{{AdmissionPolicy: "edge", Match: config.MatchConfig{Path: "/"}}}},
+		},
+	}
+	runtime := newAdmissionRuntime()
+	prepare := func() *admissionCandidate {
+		t.Helper()
+		candidate, err := runtime.prepare(cfg, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(candidate.Abort)
+		return candidate
+	}
+	first := prepare()
+	first.Commit()
+	oldA, oldB := first.BindingForServer("edge", 1), first.BindingForServer("edge", 2)
+	cfg.Servers[2].Locations[0].Match.Path = "/changed"
+	next := prepare()
+	next.Commit()
+	newA, newB := next.BindingForServer("edge", 1), next.BindingForServer("edge", 2)
+	if oldA.scope != newA.scope || !oldA.scope.Load() || oldB.scope == newB.scope || oldB.scope.Load() {
+		t.Fatal("changed independent host did not fence only its own scope")
+	}
+	if _, _, result, err := oldB.admit("public", "b"); err != nil || result != admissionStale {
+		t.Fatalf("changed host old binding: result=%v err=%v", result, err)
+	}
+	release, _, result, err := oldA.admit("public", "a")
+	if err != nil || result != admissionAllowed {
+		t.Fatalf("unchanged host old binding: result=%v err=%v", result, err)
+	}
+	release()
+	if _, _, result, err := newB.admit("public", "b"); err != nil || result != admissionRateLimited {
+		t.Fatalf("other host did not share attempt budget: result=%v err=%v", result, err)
+	}
+	cfg.Servers[2].Locations[0].Match.Path = "/"
+	rollback := prepare()
+	rollback.Commit()
+	if restored := rollback.BindingForServer("edge", 2); restored.scope == oldB.scope || restored.scope == newB.scope || newB.scope.Load() {
+		t.Fatal("rollback revived a retired fence")
+	}
+	if _, _, result, err := rollback.BindingForServer("edge", 2).admit("public", "c"); err != nil || result != admissionRateLimited {
+		t.Fatalf("rollback reset shared budget: result=%v err=%v", result, err)
+	}
+}
+
+func TestAdmissionRoutingScopeChanges(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		hosts      []string
+		change     func(*config.Config)
+		wantFenced bool
+	}{
+		{"overlap route edit", []string{"*.example", "a.example"}, func(c *config.Config) {
+			c.Servers[2].Locations[0].Match.Path = "/changed"
+		}, false},
+		{"new exact winner", []string{"*.example", "other.test"}, func(c *config.Config) {
+			c.Servers[2].ServerNames = []string{"a.example"}
+		}, true},
+		{"tie order winner", []string{"*.example", "*.example"}, func(c *config.Config) {
+			c.Servers[1], c.Servers[2] = c.Servers[2], c.Servers[1]
+		}, true},
+		{"default fallback coverage", []string{"default.example", "other.test"}, func(c *config.Config) {
+			c.Servers[2].ServerNames = []string{"new.test"}
+		}, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := &config.Config{
+				AdmissionPolicies: map[string]config.AdmissionPolicyConfig{"edge": admissionTestPolicy(2)},
+				Servers: []config.ServerConfig{
+					{Listen: "localhost:8080", ServerNames: []string{"unrelated.test"}},
+					{Listen: "localhost:8080", ServerNames: []string{tt.hosts[0]}, Locations: []config.LocationConfig{{AdmissionPolicy: "edge", Match: config.MatchConfig{Path: "/"}}}},
+					{Listen: "localhost:8080", ServerNames: []string{tt.hosts[1]}, Locations: []config.LocationConfig{{AdmissionPolicy: "edge", Match: config.MatchConfig{Path: "/other"}}}},
+				},
+			}
+			if tt.name == "default fallback coverage" {
+				cfg.Servers[0], cfg.Servers[1] = cfg.Servers[1], cfg.Servers[0]
+			}
+			index := 1
+			if tt.name == "default fallback coverage" {
+				index = 0
+			}
+			runtime := newAdmissionRuntime()
+			first, err := runtime.prepare(cfg, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			first.Commit()
+			old := first.BindingForServer("edge", index)
+			tt.change(cfg)
+			next, err := runtime.prepare(cfg, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next.Commit()
+			if fenced := !old.scope.Load(); fenced != tt.wantFenced {
+				t.Fatalf("fenced=%v, want %v", fenced, tt.wantFenced)
+			}
+		})
+	}
+}
+
+func TestAdmissionVerifierChangeScopesListenersAndAbort(t *testing.T) {
+	cfg := &config.Config{
+		AdmissionPolicies: map[string]config.AdmissionPolicyConfig{"edge": admissionTestPolicy(2)},
+		Servers: []config.ServerConfig{
+			{Listen: "localhost:8080", ServerNames: []string{"a.example"}, Locations: []config.LocationConfig{{AdmissionPolicy: "edge"}}},
+			{Listen: "localhost:8080", ServerNames: []string{"b.example"}, Locations: []config.LocationConfig{{AdmissionPolicy: "edge"}}},
+			{Listen: "localhost:8081", ServerNames: []string{"c.example"}, Locations: []config.LocationConfig{{AdmissionPolicy: "edge"}}},
+		},
+	}
+	runtime := newAdmissionRuntime()
+	first, err := runtime.prepare(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.Commit()
+	oldA, oldB, oldC := first.BindingForServer("edge", 0), first.BindingForServer("edge", 1), first.BindingForServer("edge", 2)
+	for _, commit := range []bool{false, true} {
+		next, err := runtime.prepare(cfg, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		release, err := next.pauseAndCheckClientAuth(func(addr string) bool { return addr == "localhost:8080" })
+		if err != nil {
+			next.Abort()
+			t.Fatal(err)
+		}
+		if commit {
+			next.Commit()
+		} else {
+			next.Abort()
+		}
+		release()
+		if oldA.scope.Load() == commit || oldB.scope.Load() == commit || !oldC.scope.Load() {
+			t.Fatalf("commit=%v: incorrect listener fences", commit)
+		}
+	}
+}
+
+func TestAdmissionSharedSlotsAndPolicyChangeFenceAllHosts(t *testing.T) {
+	cfg := &config.Config{
+		AdmissionPolicies: map[string]config.AdmissionPolicyConfig{"edge": admissionTestPolicy(1)},
+		Servers: []config.ServerConfig{
+			{Listen: "localhost:8080", ServerNames: []string{"a.example"}, Locations: []config.LocationConfig{{AdmissionPolicy: "edge"}}},
+			{Listen: "localhost:8080", ServerNames: []string{"b.example"}, Locations: []config.LocationConfig{{AdmissionPolicy: "edge"}}},
+		},
+	}
+	runtime := newAdmissionRuntime()
+	first, err := runtime.prepare(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.Commit()
+	oldA, oldB := first.BindingForServer("edge", 0), first.BindingForServer("edge", 1)
+	release, _, result, err := oldA.admit("public", "a")
+	if err != nil || result != admissionAllowed {
+		t.Fatalf("initial admission: result=%v err=%v", result, err)
+	}
+	defer release()
+	if _, _, result, err := oldB.admit("public", "b"); err != nil || result != admissionOverloaded {
+		t.Fatalf("active slot not shared: result=%v err=%v", result, err)
+	}
+	cfg.AdmissionPolicies["edge"] = admissionTestPolicy(2)
+	next, err := runtime.prepare(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.Commit()
+	for _, binding := range []*admissionBinding{oldA, oldB} {
+		if _, _, result, err := binding.admit("public", "c"); err != nil || result != admissionStale {
+			t.Fatalf("old binding after class change: result=%v err=%v", result, err)
+		}
+	}
+}
+
+func TestAdmissionListenerTrustConfigurationFencesSharedListener(t *testing.T) {
+	cfg := &config.Config{
+		AdmissionPolicies: map[string]config.AdmissionPolicyConfig{"edge": admissionTestPolicy(2)},
+		Servers: []config.ServerConfig{
+			{Listen: "localhost:8080", ServerNames: []string{"a.example"}, Locations: []config.LocationConfig{{AdmissionPolicy: "edge"}}},
+			{Listen: "localhost:8080", ServerNames: []string{"b.example"}, Locations: []config.LocationConfig{{AdmissionPolicy: "edge"}}},
+			{Listen: "localhost:8081", ServerNames: []string{"c.example"}, Locations: []config.LocationConfig{{AdmissionPolicy: "edge"}}},
+		},
+	}
+	runtime := newAdmissionRuntime()
+	first, err := runtime.prepare(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.Commit()
+	oldA, oldB, oldC := first.BindingForServer("edge", 0), first.BindingForServer("edge", 1), first.BindingForServer("edge", 2)
+	cfg.Servers[1].TLS = &config.TLSConfig{Enabled: true, ClientAuth: &config.ClientAuthConfig{Mode: "request", CAFile: "new-ca.pem"}}
+	next, err := runtime.prepare(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.Commit()
+	if oldA.scope.Load() || oldB.scope.Load() || !oldC.scope.Load() {
+		t.Fatal("listener trust change did not fence exactly the affected listener")
 	}
 }
 

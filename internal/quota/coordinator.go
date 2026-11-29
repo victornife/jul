@@ -830,7 +830,7 @@ func (c *Coordinator) admitWithLease(class, operation, caller string, version ui
 				if stale() {
 					return Decision{Reason: ReasonStaleAuthorization}, nil
 				}
-				return callerCapacityDecision(operationState, acquireOnDenied, holdOperation), nil
+				return callerCapacityDecision(operationState, key, acquireOnDenied, holdOperation), nil
 			}
 		}
 		entry = &callerState{key: key, limiter: newLimiter(state.perCaller)}
@@ -849,7 +849,7 @@ func (c *Coordinator) admitWithLease(class, operation, caller string, version ui
 					if stale() {
 						return Decision{Reason: ReasonStaleAuthorization}, nil
 					}
-					return callerCapacityDecision(operationState, acquireOnDenied, holdOperation), nil
+					return callerCapacityDecision(operationState, key, acquireOnDenied, holdOperation), nil
 				}
 			}
 			operationEntry = &callerState{key: key, limiter: newLimiter(operationState.perCaller)}
@@ -871,7 +871,7 @@ func (c *Coordinator) admitWithLease(class, operation, caller string, version ui
 				evict = state.refilledCallers(now, evictionsNeeded)
 			}
 			if len(evict) != evictionsNeeded {
-				return callerCapacityDecision(operationState, acquireOnDenied, holdOperation), nil
+				return callerCapacityDecision(operationState, key, acquireOnDenied, holdOperation), nil
 			}
 		} else {
 			evict = nil
@@ -884,7 +884,7 @@ func (c *Coordinator) admitWithLease(class, operation, caller string, version ui
 				operationEvict = operationState.refilledCallers(now, evictionsNeeded)
 			}
 			if len(operationEvict) != evictionsNeeded {
-				return callerCapacityDecision(operationState, acquireOnDenied, holdOperation), nil
+				return callerCapacityDecision(operationState, key, acquireOnDenied, holdOperation), nil
 			}
 		} else {
 			operationEvict = nil
@@ -936,12 +936,7 @@ func (c *Coordinator) admitWithLease(class, operation, caller string, version ui
 		slots := operationState.slots
 		slots.mu.Lock()
 		slotsLocked = true
-		if slots.maxInFlight > 0 && slots.active >= slots.maxInFlight {
-			slots.mu.Unlock()
-			return Decision{Reason: ReasonOperationCapacity}, nil
-		}
-		if slots.maxInFlightCaller > 0 &&
-			(slots.untracked > 0 || slots.callers[key] >= slots.maxInFlightCaller) {
+		if !slots.available(key) {
 			slots.mu.Unlock()
 			return Decision{Reason: ReasonOperationCapacity}, nil
 		}
@@ -1000,22 +995,27 @@ func (c *Coordinator) admitWithLease(class, operation, caller string, version ui
 	return Decision{Allowed: true}, nil
 }
 
-// Observe mode may dispatch when the bounded caller store is full. Remember
-// that work without retaining its identity, so later capacity changes cannot
-// overlook requests that were already running.
-func callerCapacityDecision(state *classState, acquireOnDenied bool, hold func(func())) Decision {
+// Observe mode may dispatch when the rate caller store is full. With a hard
+// cap, live identities are bounded by that cap, not by the rate caller store.
+// Without a cap, retain only the count to keep the live identity store bounded.
+func callerCapacityDecision(state *classState, key [sha256.Size]byte, acquireOnDenied bool, hold func(func())) Decision {
 	if state == nil || !acquireOnDenied || hold == nil {
 		return Decision{Reason: ReasonCallerCapacity}
 	}
 	slots := state.slots
 	slots.mu.Lock()
-	if slots.maxInFlight > 0 || slots.maxInFlightCaller > 0 {
+	if !slots.available(key) {
 		slots.mu.Unlock()
 		return Decision{Reason: ReasonOperationCapacity}
 	}
 	state.active++
 	slots.active++
-	slots.untracked++
+	tracked := slots.maxInFlight > 0
+	if tracked {
+		slots.callers[key]++
+	} else {
+		slots.untracked++
+	}
 	slots.mu.Unlock()
 	var once sync.Once
 	hold(func() {
@@ -1024,12 +1024,26 @@ func callerCapacityDecision(state *classState, acquireOnDenied bool, hold func(f
 			slots.mu.Lock()
 			state.active--
 			slots.active--
-			slots.untracked--
+			if tracked {
+				slots.callers[key]--
+				if slots.callers[key] == 0 {
+					delete(slots.callers, key)
+				}
+			} else {
+				slots.untracked--
+			}
 			slots.mu.Unlock()
 			state.mu.Unlock()
 		})
 	})
 	return Decision{Reason: ReasonCallerCapacity}
+}
+
+// available requires slots.mu. Unknown identities from work started while
+// uncapped must drain before a newly enabled per-caller limit can be enforced.
+func (slots *operationSlots) available(key [sha256.Size]byte) bool {
+	return (slots.maxInFlight == 0 || slots.active < slots.maxInFlight) &&
+		(slots.maxInFlightCaller == 0 || (slots.untracked == 0 && slots.callers[key] < slots.maxInFlightCaller))
 }
 
 func acquireOperationSlot(state *classState, caller *callerState, hold func(func())) {
