@@ -126,7 +126,7 @@ func testAdmissionServingReloadLargeRouteTable(t *testing.T, matchType string) {
 	select {
 	case result := <-results:
 		elapsed := time.Since(start)
-		t.Logf("%d %s-route reload completed in %s (budget %s, prepare %d ms)", routeCount, matchType, elapsed, budget, result.PhaseDurations["prepare"])
+		t.Logf("%d %s-route reload completed in %s (budget %s, phases %v ms)", routeCount, matchType, elapsed, budget, result.PhaseDurations)
 		if result.Outcome != server.ReloadAppliedLive || elapsed > budget {
 			t.Fatalf("reload did not apply within the default budget: %+v", result)
 		}

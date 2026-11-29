@@ -40,6 +40,16 @@ type ServingChangeAssessment struct {
 func (p *ReloadPlan) AssessServingChange() error {
 	return p.runPhase("change_assessment", func() error {
 		live := p.s.LiveSnapshot()
+		if live.EffectiveConfig == nil || p.Candidate.Effective == nil {
+			return lifecycle.ErrNilConfig
+		}
+		// A changed serving server already rules out both a no-op and the
+		// inspection-limits-only path. Full classification is still required
+		// when the server comparison cannot establish that fact.
+		if !servingServersEqual(live.EffectiveConfig, p.Candidate.Effective) {
+			p.ServingChange = ServingChangeAssessment{Evidence: ServingConfigChanged}
+			return nil
+		}
 		addrs := make([]string, 0, len(live.Listeners))
 		for addr := range live.Listeners {
 			addrs = append(addrs, addr)

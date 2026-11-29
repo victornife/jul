@@ -1503,6 +1503,131 @@ func TestQuotaOperationSlotHeldUntilCanceledHandlerReturns(t *testing.T) {
 	}
 }
 
+func TestQuotaEvictedLeaseReleasedAfterLiveHTTPCancellation(t *testing.T) {
+	runtime := newQuotaRuntime()
+	cfg := quotaRuntimeConfig("enforce")
+	policy := cfg.QuotaPolicies["app"]
+	policy.Rate, policy.Burst, policy.MaxCallers = 1000, 1000, 1
+	policy.Classes = map[string]config.QuotaClassConfig{
+		"public": {
+			Shared:    config.QuotaLimitConfig{Rate: 1000, Burst: 1000},
+			PerCaller: config.QuotaLimitConfig{Rate: 1000, Burst: 1},
+		},
+	}
+	policy.Pools = nil
+	policy.Operations = map[string]config.QuotaOperationConfig{
+		"export": {
+			Shared:    config.QuotaLimitConfig{Rate: 1000, Burst: 1000},
+			PerCaller: config.QuotaLimitConfig{Rate: 1000, Burst: 1},
+		},
+	}
+	cfg.QuotaPolicies["app"] = policy
+	initial := prepareQuotaCandidate(t, runtime, cfg)
+	var current atomic.Pointer[quotaBinding]
+	current.Store(initial.Binding("app"))
+	initial.Commit()
+
+	entered := make(chan string, 2)
+	canceled := make(chan string, 2)
+	finish := make(chan struct{})
+	var finishOnce sync.Once
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		address := netip.MustParseAddr(r.URL.Query().Get("caller"))
+		r = r.WithContext(clientaddr.NewContext(r.Context(), clientaddr.Identity{Client: address}))
+		quotaMiddleware(current.Load(), "export", nil, nil)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/hold" {
+				entered <- address.String()
+				<-r.Context().Done()
+				canceled <- address.String()
+				if address.String() == "192.0.2.1" {
+					<-finish
+				}
+			}
+		})).ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	defer finishOnce.Do(func() { close(finish) })
+
+	wait := func(ch <-chan string, want string) {
+		t.Helper()
+		select {
+		case got := <-ch:
+			if got != want {
+				t.Fatalf("got caller %s, want %s", got, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for caller %s", want)
+		}
+	}
+	start := func(caller string) context.CancelFunc {
+		t.Helper()
+		ctx, cancel := context.WithCancel(t.Context())
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/hold?caller="+caller, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			resp, err := server.Client().Do(req)
+			if err == nil {
+				resp.Body.Close()
+			}
+		}()
+		return cancel
+	}
+	alice, bob, charlie := "192.0.2.1", "192.0.2.2", "192.0.2.3"
+	cancelAlice := start(alice)
+	defer cancelAlice()
+	wait(entered, alice)
+	time.Sleep(20 * time.Millisecond)
+	cancelBob := start(bob)
+	defer cancelBob()
+	wait(entered, bob)
+
+	operation := policy.Operations["export"]
+	operation.MaxInFlight, operation.MaxInFlightPerCaller = 3, 1
+	policy.Operations["export"] = operation
+	cfg.QuotaPolicies["app"] = policy
+	next := prepareQuotaCandidate(t, runtime, cfg)
+	current.Store(next.Binding("app"))
+	next.Commit()
+	checkStatus := func(caller string, want int) {
+		t.Helper()
+		resp, err := server.Client().Get(server.URL + "/probe?caller=" + caller)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("probe status = %d, want %d", resp.StatusCode, want)
+		}
+	}
+	checkActive := func(want int) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if runtime.capacitySnapshot()["app"]["export"].Active == want {
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+		t.Fatalf("active operations = %d, want %d", runtime.capacitySnapshot()["app"]["export"].Active, want)
+	}
+	checkActive(2)
+	cancelBob()
+	wait(canceled, bob)
+	checkActive(1)
+	time.Sleep(20 * time.Millisecond)
+	checkStatus(bob, http.StatusServiceUnavailable)
+	cancelAlice()
+	wait(canceled, alice)
+	checkActive(1)
+	checkStatus(bob, http.StatusServiceUnavailable)
+	finishOnce.Do(func() { close(finish) })
+	checkActive(0)
+	time.Sleep(20 * time.Millisecond)
+	checkStatus(charlie, http.StatusOK)
+}
+
 func TestQuotaOperationSlotReleasedOnPanic(t *testing.T) {
 	runtime := newQuotaRuntime()
 	cfg := quotaRuntimeConfig("observe")
