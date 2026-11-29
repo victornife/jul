@@ -303,7 +303,282 @@ class WorkflowTests(unittest.TestCase):
             self.assertNotEqual(run().returncode, 0)
 
 
+RECIPE_MODES = (
+    "ok", "ok_zero_config", "old_gh", "old_gh_missing_flags",
+    "archive_tampered", "sibling_renamed", "split_statement", "split_subject",
+    "unsafe_traversal", "unsafe_spaced_traversal", "unsafe_symlink",
+    "sbom_fail", "wrong_arch", "wrong_profile", "bad_config",
+)
+PRE_EXEC_MODES = {
+    "old_gh", "old_gh_missing_flags", "archive_tampered", "sibling_renamed",
+    "split_statement", "split_subject", "unsafe_traversal",
+    "unsafe_spaced_traversal", "unsafe_symlink", "sbom_fail",
+}
+
+RECIPE_MOCK_GH = r'''
+import hashlib, json, os, pathlib, sys
+args = sys.argv[1:]
+mode = os.environ["RECIPE_MODE"]
+if args == ["attestation", "verify", "--help"]:
+    if mode == "old_gh":
+        print('unknown command "attestation" for "gh"', file=sys.stderr)
+        sys.exit(1)
+    if mode == "old_gh_missing_flags":
+        print("FLAGS: --signer-workflow --deny-self-hosted-runners --format")
+        sys.exit(0)
+    print("FLAGS: --signer-workflow --source-ref --source-digest --deny-self-hosted-runners --format")
+    sys.exit(0)
+assert args[:2] == ["attestation", "verify"], args
+subject = pathlib.Path(args[2])
+predicate = args[args.index("--predicate-type") + 1]
+expected_tail = [
+    "--repo", "victornife/jul",
+    "--signer-workflow", "victornife/jul/.github/workflows/release.yml",
+    "--source-ref", "refs/tags/v2.3.1",
+    "--source-digest", "ef409c0c7ea0ebabb9b6307352db8ba13e3edf95",
+    "--deny-self-hosted-runners",
+    "--predicate-type", predicate,
+] + (["--format", "json"] if "--format" in args else [])
+assert args[3:] == expected_tail, f"unexpected gh args: {args[3:]}"
+digest = hashlib.sha256(subject.read_bytes()).hexdigest()
+if "--format" in args:
+    if mode == "archive_tampered":
+        print("Error: HTTP 404: Not Found", file=sys.stderr)
+        sys.exit(1)
+    if mode == "split_statement":
+        print(json.dumps([
+            {"verificationResult": {"statement": {
+                "predicateType": "https://slsa.dev/provenance/v1",
+                "subject": [{"name": subject.name, "digest": {"sha256": "0" * 64}}]}}},
+            {"verificationResult": {"statement": {
+                "predicateType": "https://slsa.dev/provenance/v1",
+                "subject": [{"name": "other.tar.gz", "digest": {"sha256": digest}}]}}},
+        ]))
+        sys.exit(0)
+    if mode == "split_subject":
+        print(json.dumps([{"verificationResult": {"statement": {
+            "predicateType": "https://slsa.dev/provenance/v1",
+            "subject": [
+                {"name": subject.name, "digest": {"sha256": "0" * 64}},
+                {"name": "other.tar.gz", "digest": {"sha256": digest}},
+            ]}}}]))
+        sys.exit(0)
+    sibling_name = "jul_v2.3.1_windows_amd64_lean.zip" if subject.suffix == ".zip" else "jul_v2.3.1_linux_amd64_lean.tar.gz"
+    name = sibling_name if mode == "sibling_renamed" else subject.name
+    print(json.dumps([{"verificationResult": {"statement": {
+        "predicateType": "https://slsa.dev/provenance/v1",
+        "subject": [{"name": name, "digest": {"sha256": digest}}]}}}]))
+    sys.exit(0)
+if mode == "sbom_fail" and predicate == "https://spdx.dev/Document/v2.3":
+    print("Error: SBOM attestation verification failed", file=sys.stderr)
+    sys.exit(1)
+sys.exit(0)
+'''
+
+RECIPE_MOCK_JUL = r'''#!/usr/bin/env python3
+import json, os, pathlib, sys
+mode = os.environ["RECIPE_MODE"]
+pathlib.Path(os.environ["JUL_LOG"]).open("a", encoding="utf-8").write(" ".join(sys.argv[1:]) + "\n")
+if sys.argv[1:] == ["version", "-json"]:
+    arch = "arm64" if mode == "wrong_arch" else "amd64"
+    print(json.dumps({
+        "product": "Jul.IA",
+        "version": "v2.3.1",
+        "commit": "ef409c0c7ea0ebabb9b6307352db8ba13e3edf95",
+        "os": os.environ.get("JUL_MOCK_OS", "linux"),
+        "arch": arch,
+        "dirty": False,
+    }))
+    sys.exit(0)
+if sys.argv[1:] == ["capabilities", "-json"]:
+    is_full = mode != "wrong_profile"
+    print(json.dumps({"features": {"waf": is_full, "console": is_full}}))
+    sys.exit(0)
+if len(sys.argv) == 4 and sys.argv[1:3] == ["check", "-config"]:
+    cfg = pathlib.Path(sys.argv[3])
+    if not cfg.is_file() or cfg.read_text(encoding="utf-8").strip() == "invalid":
+        print("invalid config", file=sys.stderr)
+        sys.exit(1)
+    print("valid")
+    sys.exit(0)
+sys.exit(2)
+'''
+
+
+def _write_tar_fixture(archive: Path, pkg_name: str, mode: str, victim: Path) -> None:
+    with tarfile.open(archive, "w:gz") as pkg:
+        if mode == "unsafe_traversal":
+            data = b"escaped"
+            member = tarfile.TarInfo("../escaped.txt")
+            member.size = len(data)
+            pkg.addfile(member, io.BytesIO(data))
+            return
+        if mode == "unsafe_spaced_traversal":
+            data = b"escaped"
+            member = tarfile.TarInfo("outside_pkg/escaped.txt")
+            member.size = len(data)
+            pkg.addfile(member, io.BytesIO(data))
+            return
+        if mode == "unsafe_symlink":
+            member = tarfile.TarInfo(f"{pkg_name}/jul")
+            member.type = tarfile.SYMTYPE
+            member.linkname = str(victim)
+            pkg.addfile(member)
+            return
+        data = RECIPE_MOCK_JUL.encode()
+        member = tarfile.TarInfo(f"{pkg_name}/jul")
+        member.size = len(data)
+        member.mode = 0o755
+        pkg.addfile(member, io.BytesIO(data))
+
+
+def _write_zip_fixture(archive: Path, pkg_name: str, mode: str, ps_recipe: str) -> str:
+    with zipfile.ZipFile(archive, "w") as pkg:
+        if mode == "unsafe_traversal":
+            pkg.writestr("../escaped.txt", "escaped")
+            return ps_recipe
+        if mode == "unsafe_spaced_traversal":
+            pkg.writestr(f"{pkg_name}/ ../ ../escaped.txt", "escaped")
+            return ps_recipe
+        if mode == "unsafe_symlink":
+            info = zipfile.ZipInfo(f"{pkg_name}/jul.exe")
+            info.external_attr = 0o120777 << 16
+            pkg.writestr(info, "secret-key.pem")
+            return ps_recipe
+        if os.name == "nt":
+            pkg.writestr(f"{pkg_name}/jul.py", RECIPE_MOCK_JUL)
+            pkg.writestr(f"{pkg_name}/jul.cmd", f'@"{sys.executable}" "%~dp0jul.py" %*\r\n')
+            return ps_recipe.replace("jul.exe", "jul.cmd")
+        info = zipfile.ZipInfo(f"{pkg_name}/jul.exe")
+        info.external_attr = 0o755 << 16
+        pkg.writestr(info, f"#!{sys.executable}\n" + RECIPE_MOCK_JUL)
+        return ps_recipe
+
+
+def _discover_powershells() -> list[str]:
+    found: list[str] = []
+    candidates = ("pwsh", "powershell.exe") if os.name == "nt" else ("pwsh",)
+    for name in candidates:
+        resolved = shutil.which(name)
+        if resolved and resolved not in found:
+            found.append(resolved)
+    return found
+
+
 class RunbookTests(unittest.TestCase):
+    def _assert_recipe_outcome(self, mode: str, res: subprocess.CompletedProcess[str],
+                               root: Path, tmp_home: Path, jul_log: Path, expected_archive: str) -> None:
+        leftover_dirs = list(tmp_home.iterdir())
+        invocations = jul_log.read_text(encoding="utf-8").splitlines() if jul_log.exists() else []
+        if mode == "ok":
+            self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+            self.assertIn(f"Verified {expected_archive}", res.stdout)
+            self.assertEqual(invocations, ["version -json", "capabilities -json", "check -config ./rel-server.toml"])
+            self.assertEqual(len(leftover_dirs), 1)
+            return
+        if mode == "ok_zero_config":
+            self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+            self.assertEqual(invocations, ["version -json", "capabilities -json"])
+            self.assertEqual(len(leftover_dirs), 1)
+            return
+        self.assertNotEqual(res.returncode, 0, res.stdout)
+        self.assertEqual(leftover_dirs, [])
+        self.assertFalse((root / "escaped.txt").exists())
+        self.assertNotIn("Verified ", res.stdout)
+        if mode in PRE_EXEC_MODES:
+            self.assertEqual(invocations, [], "unverified or unsafe binary was executed")
+        if mode in ("old_gh", "old_gh_missing_flags"):
+            self.assertIn("https://github.com/cli/cli#installation", res.stderr + res.stdout)
+
+    def _run_bash_recipe_mode(self, bash_recipe: str, mode: str) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            tool_dir = root / "bin"
+            tool_dir.mkdir()
+            gh = tool_dir / "gh"
+            gh.write_text(f"#!{sys.executable}\n" + RECIPE_MOCK_GH, encoding="utf-8")
+            gh.chmod(0o755)
+
+            victim = root / "secret-key.pem"
+            victim.write_text("secret\n", encoding="utf-8")
+            victim.chmod(0o600)
+
+            pkg_name = "jul_v2.3.1_linux_amd64_full"
+            _write_tar_fixture(root / f"{pkg_name}.tar.gz", pkg_name, mode, victim)
+            (root / "rel-server.toml").write_text("invalid\n" if mode == "bad_config" else "valid\n", encoding="utf-8")
+            cfg_value = "" if mode == "ok_zero_config" else "./rel-server.toml"
+            script = bash_recipe.replace("config='/etc/jul/server.toml'", f"config='{cfg_value}'")
+            wrapped = (
+                "trap 'printf CALLER_TRAP_OK' EXIT\n"
+                "before_opts=\"$-\"\n"
+                "set +e\n"
+                f"{script}\n"
+                "recipe_rc=$?\n"
+                "test \"$before_opts\" = \"$-\"\n"
+                "exit \"$recipe_rc\"\n"
+            )
+
+            jul_log = root / "jul-invocations.log"
+            tmp_home = root / "tmp"
+            tmp_home.mkdir()
+            res = subprocess.run(
+                ["bash", "-c", wrapped],
+                cwd=root,
+                env={
+                    **os.environ,
+                    "PATH": f"{tool_dir}{os.pathsep}{os.environ['PATH']}",
+                    "RECIPE_MODE": mode,
+                    "JUL_LOG": str(jul_log),
+                    "TMPDIR": str(tmp_home),
+                    "PYTHONWARNINGS": "error",
+                },
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn("CALLER_TRAP_OK", res.stdout)
+            self.assertEqual(victim.stat().st_mode & 0o777, 0o600)
+            self._assert_recipe_outcome(mode, res, root, tmp_home, jul_log, f"{pkg_name}.tar.gz")
+
+    def _run_powershell_recipe_mode(self, pwsh: str, ps_recipe: str, mode: str) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            tool_dir = root / "bin"
+            tool_dir.mkdir()
+            if os.name == "nt":
+                (tool_dir / "gh.py").write_text(RECIPE_MOCK_GH, encoding="utf-8")
+                (tool_dir / "gh.cmd").write_text(f'@"{sys.executable}" "%~dp0gh.py" %*\r\n', encoding="utf-8")
+            else:
+                gh = tool_dir / "gh"
+                gh.write_text(f"#!{sys.executable}\n" + RECIPE_MOCK_GH, encoding="utf-8")
+                gh.chmod(0o755)
+
+            pkg_name = "jul_v2.3.1_windows_amd64_full"
+            ps_body = _write_zip_fixture(root / f"{pkg_name}.zip", pkg_name, mode, ps_recipe)
+            (root / "rel-server.toml").write_text("invalid\n" if mode == "bad_config" else "valid\n", encoding="utf-8")
+            cfg_val = "" if mode == "ok_zero_config" else "./rel-server.toml"
+            ps_file = root / "verify.ps1"
+            ps_file.write_text(ps_body.replace("C:\\ProgramData\\Jul\\server.toml", cfg_val), encoding="utf-8")
+
+            jul_log = root / "jul-invocations.log"
+            tmp_home = root / "tmp"
+            tmp_home.mkdir()
+            res = subprocess.run(
+                [pwsh, "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(ps_file)],
+                cwd=root,
+                env={
+                    **os.environ,
+                    "PATH": f"{tool_dir}{os.pathsep}{os.environ['PATH']}",
+                    "RECIPE_MODE": mode,
+                    "JUL_MOCK_OS": "windows",
+                    "JUL_LOG": str(jul_log),
+                    "TMPDIR": str(tmp_home),
+                    "TEMP": str(tmp_home),
+                    "TMP": str(tmp_home),
+                },
+                capture_output=True,
+                text=True,
+            )
+            self._assert_recipe_outcome(mode, res, root, tmp_home, jul_log, f"{pkg_name}.zip")
     def test_negative_checks_distinguish_rejection_from_verifier_errors(self):
         docs = (ROOT / "docs/release.md").read_text(encoding="utf-8")
         script = docs.split("For a reproducible Linux negative check", 1)[1].split("```bash\n", 1)[1].split("\n```", 1)[0]
@@ -392,284 +667,15 @@ print(json.dumps([{"verificationResult": {"statement": {
         self.assertNotIn("Set-Location", ps_recipe)
         self.assertNotIn("$profile", ps_recipe.lower().replace("$buildprofile", ""))
 
-        mock_gh = r'''
-import hashlib, json, os, pathlib, sys
-args = sys.argv[1:]
-mode = os.environ["RECIPE_MODE"]
-if args == ["attestation", "verify", "--help"]:
-    if mode == "old_gh":
-        print('unknown command "attestation" for "gh"', file=sys.stderr)
-        sys.exit(1)
-    if mode == "old_gh_missing_flags":
-        print("FLAGS: --signer-workflow --deny-self-hosted-runners --format")
-        sys.exit(0)
-    print("FLAGS: --signer-workflow --source-ref --source-digest --deny-self-hosted-runners --format")
-    sys.exit(0)
-assert args[:2] == ["attestation", "verify"], args
-subject = pathlib.Path(args[2])
-predicate = args[args.index("--predicate-type") + 1]
-expected_tail = [
-    "--repo", "victornife/jul",
-    "--signer-workflow", "victornife/jul/.github/workflows/release.yml",
-    "--source-ref", "refs/tags/v2.3.1",
-    "--source-digest", "ef409c0c7ea0ebabb9b6307352db8ba13e3edf95",
-    "--deny-self-hosted-runners",
-    "--predicate-type", predicate,
-] + (["--format", "json"] if "--format" in args else [])
-assert args[3:] == expected_tail, f"unexpected gh args: {args[3:]}"
-digest = hashlib.sha256(subject.read_bytes()).hexdigest()
-if "--format" in args:
-    if mode == "archive_tampered":
-        print("Error: HTTP 404: Not Found", file=sys.stderr)
-        sys.exit(1)
-    if mode == "split_statement":
-        print(json.dumps([
-            {"verificationResult": {"statement": {
-                "predicateType": "https://slsa.dev/provenance/v1",
-                "subject": [{"name": subject.name, "digest": {"sha256": "0" * 64}}]}}},
-            {"verificationResult": {"statement": {
-                "predicateType": "https://slsa.dev/provenance/v1",
-                "subject": [{"name": "other.tar.gz", "digest": {"sha256": digest}}]}}},
-        ]))
-        sys.exit(0)
-    if mode == "split_subject":
-        print(json.dumps([{"verificationResult": {"statement": {
-            "predicateType": "https://slsa.dev/provenance/v1",
-            "subject": [
-                {"name": subject.name, "digest": {"sha256": "0" * 64}},
-                {"name": "other.tar.gz", "digest": {"sha256": digest}},
-            ]}}}]))
-        sys.exit(0)
-    sibling_name = "jul_v2.3.1_windows_amd64_lean.zip" if subject.suffix == ".zip" else "jul_v2.3.1_linux_amd64_lean.tar.gz"
-    name = sibling_name if mode == "sibling_renamed" else subject.name
-    print(json.dumps([{"verificationResult": {"statement": {
-        "predicateType": "https://slsa.dev/provenance/v1",
-        "subject": [{"name": name, "digest": {"sha256": digest}}]}}}]))
-    sys.exit(0)
-if mode == "sbom_fail" and predicate == "https://spdx.dev/Document/v2.3":
-    print("Error: SBOM attestation verification failed", file=sys.stderr)
-    sys.exit(1)
-sys.exit(0)
-'''
-        mock_jul = r'''#!/usr/bin/env python3
-import json, os, pathlib, sys
-mode = os.environ["RECIPE_MODE"]
-pathlib.Path(os.environ["JUL_LOG"]).open("a").write(" ".join(sys.argv[1:]) + "\n")
-if sys.argv[1:] == ["version", "-json"]:
-    arch = "arm64" if mode == "wrong_arch" else "amd64"
-    print(json.dumps({
-        "product": "Jul.IA",
-        "version": "v2.3.1",
-        "commit": "ef409c0c7ea0ebabb9b6307352db8ba13e3edf95",
-        "os": os.environ.get("JUL_MOCK_OS", "linux"),
-        "arch": arch,
-        "dirty": False,
-    }))
-    sys.exit(0)
-if sys.argv[1:] == ["capabilities", "-json"]:
-    is_full = mode != "wrong_profile"
-    print(json.dumps({"features": {"waf": is_full, "console": is_full}}))
-    sys.exit(0)
-if len(sys.argv) == 4 and sys.argv[1:3] == ["check", "-config"]:
-    cfg = pathlib.Path(sys.argv[3])
-    if not cfg.is_file() or cfg.read_text().strip() == "invalid":
-        print("invalid config", file=sys.stderr)
-        sys.exit(1)
-    print("valid")
-    sys.exit(0)
-sys.exit(2)
-'''
-        modes = (
-            "ok", "ok_zero_config", "old_gh", "old_gh_missing_flags",
-            "archive_tampered", "sibling_renamed", "split_statement", "split_subject",
-            "unsafe_traversal", "unsafe_spaced_traversal", "unsafe_symlink",
-            "sbom_fail", "wrong_arch", "wrong_profile", "bad_config",
-        )
         if os.name != "nt":
-            for mode in modes:
-                with self.subTest(shell="bash", mode=mode), tempfile.TemporaryDirectory() as temporary:
-                    root = Path(temporary)
-                    tool_dir = root / "bin"
-                    tool_dir.mkdir()
-                    gh = tool_dir / "gh"
-                    gh.write_text(f"#!{sys.executable}\n" + mock_gh, encoding="utf-8")
-                    gh.chmod(0o755)
+            for mode in RECIPE_MODES:
+                with self.subTest(shell="bash", mode=mode):
+                    self._run_bash_recipe_mode(bash_recipe, mode)
 
-                    victim = root / "secret-key.pem"
-                    victim.write_text("secret\n", encoding="utf-8")
-                    victim.chmod(0o600)
-
-                    pkg_name = "jul_v2.3.1_linux_amd64_full"
-                    archive = root / f"{pkg_name}.tar.gz"
-                    with tarfile.open(archive, "w:gz") as pkg:
-                        if mode == "unsafe_traversal":
-                            data = b"escaped"
-                            member = tarfile.TarInfo("../escaped.txt")
-                            member.size = len(data)
-                            pkg.addfile(member, io.BytesIO(data))
-                        elif mode == "unsafe_spaced_traversal":
-                            data = b"escaped"
-                            member = tarfile.TarInfo("outside_pkg/escaped.txt")
-                            member.size = len(data)
-                            pkg.addfile(member, io.BytesIO(data))
-                        elif mode == "unsafe_symlink":
-                            member = tarfile.TarInfo(f"{pkg_name}/jul")
-                            member.type = tarfile.SYMTYPE
-                            member.linkname = str(victim)
-                            pkg.addfile(member)
-                        else:
-                            data = mock_jul.encode()
-                            member = tarfile.TarInfo(f"{pkg_name}/jul")
-                            member.size = len(data)
-                            member.mode = 0o755
-                            pkg.addfile(member, io.BytesIO(data))
-
-                    cfg_file = root / "rel-server.toml"
-                    cfg_file.write_text("invalid\n" if mode == "bad_config" else "valid\n", encoding="utf-8")
-                    cfg_value = "" if mode == "ok_zero_config" else "./rel-server.toml"
-                    script = bash_recipe.replace("config='/etc/jul/server.toml'", f"config='{cfg_value}'")
-                    wrapped_caller = (
-                        "trap 'printf CALLER_TRAP_OK' EXIT\n"
-                        "before_opts=\"$-\"\n"
-                        "set +e\n"
-                        f"{script}\n"
-                        "recipe_rc=$?\n"
-                        "after_opts=\"$-\"\n"
-                        "test \"$before_opts\" = \"$after_opts\"\n"
-                        "exit \"$recipe_rc\"\n"
-                    )
-
-                    jul_log = root / "jul-invocations.log"
-                    tmp_home = root / "tmp"
-                    tmp_home.mkdir()
-                    result = subprocess.run(
-                        ["bash", "-c", wrapped_caller],
-                        cwd=root,
-                        env={
-                            **os.environ,
-                            "PATH": f"{tool_dir}{os.pathsep}{os.environ['PATH']}",
-                            "RECIPE_MODE": mode,
-                            "JUL_LOG": str(jul_log),
-                            "TMPDIR": str(tmp_home),
-                            "PYTHONWARNINGS": "error",
-                        },
-                        capture_output=True,
-                        text=True,
-                    )
-                    self.assertIn("CALLER_TRAP_OK", result.stdout)
-                    self.assertEqual(victim.stat().st_mode & 0o777, 0o600)
-                    leftover_dirs = list(tmp_home.iterdir())
-                    invocations = jul_log.read_text(encoding="utf-8").splitlines() if jul_log.exists() else []
-                    if mode == "ok":
-                        self.assertEqual(result.returncode, 0, result.stderr)
-                        self.assertIn("Verified jul_v2.3.1_linux_amd64_full.tar.gz", result.stdout)
-                        self.assertEqual(invocations, ["version -json", "capabilities -json", "check -config ./rel-server.toml"])
-                        self.assertEqual(len(leftover_dirs), 1)
-                    elif mode == "ok_zero_config":
-                        self.assertEqual(result.returncode, 0, result.stderr)
-                        self.assertEqual(invocations, ["version -json", "capabilities -json"])
-                        self.assertEqual(len(leftover_dirs), 1)
-                    elif mode in ("old_gh", "old_gh_missing_flags", "archive_tampered", "sibling_renamed", "split_statement", "split_subject"):
-                        self.assertNotEqual(result.returncode, 0)
-                        self.assertEqual(leftover_dirs, [], "staging/extract directory was not cleaned on pre-extraction failure")
-                        self.assertEqual(invocations, [])
-                        if mode in ("old_gh", "old_gh_missing_flags"):
-                            self.assertIn("https://github.com/cli/cli#installation", result.stderr)
-                    elif mode in ("unsafe_traversal", "unsafe_spaced_traversal", "unsafe_symlink", "sbom_fail"):
-                        self.assertNotEqual(result.returncode, 0)
-                        self.assertEqual(leftover_dirs, [])
-                        self.assertFalse((root / "escaped.txt").exists())
-                        self.assertEqual(invocations, [], "unverified or unsafe binary was executed")
-                    elif mode in ("wrong_arch", "wrong_profile", "bad_config"):
-                        self.assertNotEqual(result.returncode, 0)
-                        self.assertEqual(leftover_dirs, [])
-                        self.assertNotIn("Verified ", result.stdout)
-
-        ps_shells = []
-        for candidate in ("pwsh", "powershell.exe" if os.name == "nt" else None):
-            resolved = shutil.which(candidate) if candidate else None
-            if resolved and resolved not in ps_shells:
-                ps_shells.append(resolved)
-        for pwsh in ps_shells:
-            for mode in modes:
-                with self.subTest(shell=Path(pwsh).name, mode=mode), tempfile.TemporaryDirectory() as temporary:
-                    root = Path(temporary)
-                    tool_dir = root / "bin"
-                    tool_dir.mkdir()
-                    if os.name == "nt":
-                        (tool_dir / "gh.py").write_text(mock_gh, encoding="utf-8")
-                        (tool_dir / "gh.cmd").write_text(f'@"{sys.executable}" "%~dp0gh.py" %*\r\n', encoding="utf-8")
-                    else:
-                        gh = tool_dir / "gh"
-                        gh.write_text(f"#!{sys.executable}\n" + mock_gh, encoding="utf-8")
-                        gh.chmod(0o755)
-
-                    pkg_name = "jul_v2.3.1_windows_amd64_full"
-                    archive = root / f"{pkg_name}.zip"
-                    with zipfile.ZipFile(archive, "w") as pkg:
-                        if mode == "unsafe_traversal":
-                            pkg.writestr("../escaped.txt", "escaped")
-                            ps_body = ps_recipe
-                        elif mode == "unsafe_spaced_traversal":
-                            pkg.writestr(f"{pkg_name}/ ../ ../escaped.txt", "escaped")
-                            ps_body = ps_recipe
-                        elif mode == "unsafe_symlink":
-                            info = zipfile.ZipInfo(f"{pkg_name}/jul.exe")
-                            info.external_attr = 0o120777 << 16
-                            pkg.writestr(info, "secret-key.pem")
-                            ps_body = ps_recipe
-                        elif os.name == "nt":
-                            pkg.writestr(f"{pkg_name}/jul.py", mock_jul)
-                            pkg.writestr(f"{pkg_name}/jul.cmd", f'@"{sys.executable}" "%~dp0jul.py" %*\r\n')
-                            ps_body = ps_recipe.replace("jul.exe", "jul.cmd")
-                        else:
-                            info = zipfile.ZipInfo(f"{pkg_name}/jul.exe")
-                            info.external_attr = 0o755 << 16
-                            pkg.writestr(info, f"#!{sys.executable}\n" + mock_jul)
-                            ps_body = ps_recipe
-
-                    cfg_file = root / "rel-server.toml"
-                    cfg_file.write_text("invalid\n" if mode == "bad_config" else "valid\n", encoding="utf-8")
-                    cfg_val = "" if mode == "ok_zero_config" else "./rel-server.toml"
-                    ps_body = ps_body.replace("C:\\ProgramData\\Jul\\server.toml", cfg_val)
-
-                    jul_log = root / "jul-invocations.log"
-                    tmp_home = root / "tmp"
-                    tmp_home.mkdir()
-                    ps_file = root / "verify.ps1"
-                    ps_file.write_text(ps_body, encoding="utf-8")
-                    res = subprocess.run(
-                        [pwsh, "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(ps_file)],
-                        cwd=root,
-                        env={
-                            **os.environ,
-                            "PATH": f"{tool_dir}{os.pathsep}{os.environ['PATH']}",
-                            "RECIPE_MODE": mode,
-                            "JUL_MOCK_OS": "windows",
-                            "JUL_LOG": str(jul_log),
-                            "TMPDIR": str(tmp_home),
-                            "TEMP": str(tmp_home),
-                            "TMP": str(tmp_home),
-                        },
-                        capture_output=True,
-                        text=True,
-                    )
-                    invocations = jul_log.read_text(encoding="utf-8").splitlines() if jul_log.exists() else []
-                    if mode == "ok":
-                        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
-                        self.assertIn("Verified jul_v2.3.1_windows_amd64_full.zip", res.stdout)
-                        self.assertEqual(invocations, ["version -json", "capabilities -json", "check -config ./rel-server.toml"])
-                        self.assertEqual(len(list(tmp_home.iterdir())), 1)
-                    elif mode == "ok_zero_config":
-                        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
-                        self.assertEqual(invocations, ["version -json", "capabilities -json"])
-                        self.assertEqual(len(list(tmp_home.iterdir())), 1)
-                    else:
-                        self.assertNotEqual(res.returncode, 0, res.stdout)
-                        self.assertEqual(list(tmp_home.iterdir()), [])
-                        self.assertFalse((root / "escaped.txt").exists())
-                        if mode in ("old_gh", "old_gh_missing_flags", "archive_tampered", "sibling_renamed", "split_statement", "split_subject", "unsafe_traversal", "unsafe_spaced_traversal", "unsafe_symlink", "sbom_fail"):
-                            self.assertEqual(invocations, [])
+        for pwsh in _discover_powershells():
+            for mode in RECIPE_MODES:
+                with self.subTest(shell=Path(pwsh).name, mode=mode):
+                    self._run_powershell_recipe_mode(pwsh, ps_recipe, mode)
 
 
 if __name__ == "__main__":
