@@ -289,89 +289,305 @@ Before creating any tag:
    notes describe both delivered fixes and unresolved limitations truthfully;
 4. push the immutable tag;
 5. review the resulting draft release, assets, checksums, SBOMs, attestations and
-   soak artifact before any publication decision.
+   soak artifact before any publication decision;
+6. after publishing a new stable release, update the prefilled `tag` and `commit`
+   in [Verifying a download](#verifying-a-download) to match the newly reviewed
+   release record.
 
 ## Verifying a download
 
-For releases built with this archive-attestation workflow, verify **before
-extracting**. Obtain the expected immutable tag and full source commit from the
-reviewed release record or another trusted tag identity, not from the archive
-or checksum files. Select the exact OS, architecture and profile filename from
-the release asset list. The workflow's keyless identity is trusted to produce
-the claimed subject; a compromised release workflow can sign malicious bytes.
-Attestations are fetched from GitHub by digest and verified with GitHub's
-Sigstore trust material. Network access and GitHub CLI access to the repository
-and attestations are required. The commands require `gh attestation verify`
-with `--signer-workflow`, `--source-ref`, `--source-digest`,
-`--deny-self-hosted-runners` and `--format json` (tested locally with gh
-2.102.0), plus `jq` and Python 3 for the Bash example. A missing command,
-unavailable evidence, policy mismatch or absent matching subject is a failure:
-do not extract or execute.
+For `v2.3.1` and later releases built with archive attestation, follow this
+four-step sequence before replacing or starting `jul`:
 
-Set the values below from the trusted release record and your selected asset.
-For example, `os=linux`, `arch=amd64`, `profile=lean`, `ext=tar.gz`;
-Windows assets use `os=windows` and `ext=zip`.
+1. **Select the exact archive** for your OS (`linux`, `darwin`, `windows`),
+   architecture (`amd64`, `arm64`), and profile (`full` recommended default, or
+   `lean`), taking `tag` and the full 40-character `commit` from the reviewed
+   release record above—never from the archive name or unsigned checksum files.
+2. **Authenticate the archive before extraction** against `victornife/jul`,
+   `.github/workflows/release.yml`, `refs/tags/<tag>`, `<commit>`, and GitHub's
+   hosted-runner policy, confirming that one verified SLSA v1 statement binds
+   **both** the exact archive filename and its SHA-256 digest.
+3. **Extract to a fresh directory and verify the binary and SBOM** (`SLSA v1`
+   build provenance and `SPDX v2.3` SBOM) before executing the binary.
+4. **Check your configuration with the authenticated target binary** (`jul check
+   -config <path>`) from your deployment working directory before replacing the
+   installed binary or restarting the service (if upgrading from `v2.2.0` or
+   older, also provision the one-time [effective-version key](effective-versions.md)
+   first).
+
+### Prerequisites
+
+- **Compatible GitHub CLI (`gh >= 2.68.0`) with `gh attestation verify`:**
+  requires `--signer-workflow`, `--source-ref`, `--source-digest`,
+  `--deny-self-hosted-runners`, and `--format json` (verified with `gh 2.102.0`
+  and `gh 2.106.0`), authenticated (`gh auth login` or `GH_TOKEN`), with online
+  access to GitHub and Sigstore trust endpoints. Older releases—such as Ubuntu
+  24.04's stock `apt` `gh 2.45.0` (`unknown command "attestation"`) or `gh
+  2.49–2.67` (missing `--source-ref` / `--source-digest`)—fail the prerequisite
+  check below; install or upgrade `gh` from
+  [GitHub's official CLI packages](https://github.com/cli/cli#installation)
+  first.
+- **Linux / macOS:** `bash`, `jq`, and `python3`.
+- **Windows:** PowerShell 5.1+ or PowerShell 7+ (`Get-FileHash`,
+  `ConvertFrom-Json`, `System.IO.Compression.FileSystem`).
+
+A missing or incompatible tool, unavailable evidence, policy mismatch, absent
+matching subject, or failed `jul check` is a hard stop: do not extract,
+install, or restart. The workflow's keyless identity is trusted to produce the
+claimed subject; a compromised release workflow can sign malicious bytes.
+
+### Linux and macOS (Bash — prefilled for `v2.3.1`)
+
+Adjust `os` (`linux` or `darwin`), `arch` (`amd64` or `arm64`), `profile`
+(`full` or `lean`), and `config` for your host. For an RC or another reviewed
+archive-attested release, replace `tag` and `commit` from its release record:
 
 ```bash
-set -euo pipefail
-tag='vX.Y.Z-rc.N'                 # replace with the trusted tag
-commit='FULL_40_CHARACTER_COMMIT' # replace with the trusted source commit
-os=linux arch=amd64 profile=lean ext=tar.gz
-archive="jul_${tag}_${os}_${arch}_${profile}.${ext}"
-digest="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$archive")"
-gh attestation verify "$archive" --repo victornife/jul \
-  --signer-workflow victornife/jul/.github/workflows/release.yml \
-  --source-ref "refs/tags/$tag" --source-digest "$commit" \
-  --deny-self-hosted-runners --predicate-type https://slsa.dev/provenance/v1 \
-  --format json |
-  jq -e --arg name "$archive" --arg digest "$digest" \
-    'any(.[]; .verificationResult.statement |
-      .predicateType == "https://slsa.dev/provenance/v1" and
-      any(.subject[]?; .name == $name and .digest.sha256 == $digest))' >/dev/null
-inspection="$(mktemp -d)"
-tar -xzf "$archive" -C "$inspection"
-cd "$inspection/jul_${tag}_${os}_${arch}_${profile}"
-for predicate in https://slsa.dev/provenance/v1 https://spdx.dev/Document/v2.3; do
-  gh attestation verify ./jul --repo victornife/jul \
+(
+  set -euo pipefail
+
+  # Prerequisite check: ensure gh >= 2.68.0 supports all required attestation flags.
+  gh_help="$(gh attestation verify --help 2>&1)" || gh_help=''
+  for flag in --signer-workflow --source-ref --source-digest --deny-self-hosted-runners --format; do
+    case "$gh_help" in
+      *"$flag"*) ;;
+      *)
+        printf 'error: compatible gh (>= 2.68.0) is required; upgrade from https://github.com/cli/cli#installation\n' >&2
+        exit 1
+        ;;
+    esac
+  done
+
+  # 1. Select the reviewed release identity and exact host/profile archive.
+  tag='v2.3.1'
+  commit='ef409c0c7ea0ebabb9b6307352db8ba13e3edf95'
+  os=linux arch=amd64 profile=full # os: linux|darwin; arch: amd64|arm64; profile: full|lean
+  config='/etc/jul/server.toml'    # path to your deployment config (leave '' on a zero-config first install)
+  pkg_dir="jul_${tag}_${os}_${arch}_${profile}"
+  archive="${pkg_dir}.tar.gz"
+  test -f "$archive"
+
+  # Stage a private copy so verification and extraction read the exact same bytes.
+  tmpdir="${TMPDIR:-/tmp}"
+  inspection="$(mktemp -d "${tmpdir%/}/jul-verify.XXXXXXXXXX")"
+  verified_ok=0
+  trap 'test "$verified_ok" = 1 || rm -rf "$inspection"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  staged_archive="$inspection/$archive"
+  cp -- "$archive" "$staged_archive"
+
+  # 2. Authenticate the staged archive bytes and exact filename before extracting.
+  digest="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$staged_archive")"
+  gh attestation verify "$staged_archive" --repo victornife/jul \
     --signer-workflow victornife/jul/.github/workflows/release.yml \
     --source-ref "refs/tags/$tag" --source-digest "$commit" \
-    --deny-self-hosted-runners --predicate-type "$predicate"
-done
+    --deny-self-hosted-runners --predicate-type https://slsa.dev/provenance/v1 \
+    --format json |
+    jq -e --arg name "$archive" --arg digest "$digest" \
+      'any(.[]; .verificationResult.statement |
+        .predicateType == "https://slsa.dev/provenance/v1" and
+        any(.subject[]?; .name == $name and .digest.sha256 == $digest))' >/dev/null
+
+  # 3. Safely unpack (rejecting path traversal/symlinks and runner UID/GID) and verify binary + SBOM.
+  python3 - "$staged_archive" "$inspection" "$pkg_dir" <<'PY'
+import pathlib, sys, tarfile
+archive, dest, pkg = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]).resolve(), sys.argv[3]
+pkg_root = (dest / pkg).resolve()
+with tarfile.open(archive, "r:gz") as tf:
+    members = tf.getmembers()
+    if not members:
+        raise SystemExit("empty release archive")
+    for m in members:
+        if not (m.isfile() or m.isdir()):
+            raise SystemExit(f"unsafe non-regular member in archive: {m.name}")
+        if m.name.startswith("/") or "\\" in m.name or ".." in pathlib.PurePosixPath(m.name).parts:
+            raise SystemExit(f"unsafe archive member path: {m.name}")
+        target = (dest / m.name).resolve()
+        if target != pkg_root and not target.is_relative_to(pkg_root):
+            raise SystemExit(f"unsafe archive path outside package root: {m.name}")
+        m.uid = m.gid = 0
+        m.uname = m.gname = ""
+        m.mode = 0o755 if m.isdir() else 0o644
+    extract_kwargs = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
+    tf.extractall(dest, **extract_kwargs)
+PY
+  target_bin="$inspection/$pkg_dir/jul"
+  test -f "$target_bin" && test ! -L "$target_bin"
+  for predicate in https://slsa.dev/provenance/v1 https://spdx.dev/Document/v2.3; do
+    gh attestation verify "$target_bin" --repo victornife/jul \
+      --signer-workflow victornife/jul/.github/workflows/release.yml \
+      --source-ref "refs/tags/$tag" --source-digest "$commit" \
+      --deny-self-hosted-runners --predicate-type "$predicate"
+  done
+  chmod 0755 "$target_bin"
+
+  # 4. Confirm binary identity/profile and check the configuration with the target binary.
+  "$target_bin" version -json |
+    jq -e --arg v "$tag" --arg c "$commit" --arg os "$os" --arg arch "$arch" \
+      '.version == $v and .commit == $c and .os == $os and .arch == $arch and .dirty == false' >/dev/null
+  "$target_bin" capabilities -json |
+    jq -e --arg p "$profile" '(.features.waf == ($p == "full")) and (.features.console == ($p == "full"))' >/dev/null
+  if [ -n "$config" ]; then
+    "$target_bin" check -config "$config"
+  fi
+  verified_ok=1
+  printf 'Verified %s at %s\n' "$archive" "$target_bin"
+)
 ```
 
-PowerShell (Windows; replace the tag and commit with the trusted values):
+### Windows (PowerShell — prefilled for `v2.3.1`)
+
+Adjust `$arch` (`amd64` or `arm64`), `$buildProfile` (`full` or `lean`), and
+`$config` for your host. For another reviewed archive-attested release, replace
+`$tag` and `$commit` from its release record:
 
 ```powershell
-$ErrorActionPreference = 'Stop'
-$tag = 'vX.Y.Z-rc.N'
-$commit = 'FULL_40_CHARACTER_COMMIT'
-$arch = 'amd64'
-$profile = 'lean'
-$archive = "jul_${tag}_windows_${arch}_${profile}.zip"
-$digest = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-$json = gh attestation verify $archive --repo victornife/jul `
-  --signer-workflow victornife/jul/.github/workflows/release.yml `
-  --source-ref "refs/tags/$tag" --source-digest $commit `
-  --deny-self-hosted-runners --predicate-type https://slsa.dev/provenance/v1 --format json
-if ($LASTEXITCODE -ne 0) { throw 'Archive provenance verification failed' }
-$verified = $json | ConvertFrom-Json
-$match = @($verified | Where-Object {
-  $_.verificationResult.statement.predicateType -eq 'https://slsa.dev/provenance/v1' -and
-  @($_.verificationResult.statement.subject | Where-Object {
-    $_.name -ceq $archive -and $_.digest.sha256 -ceq $digest
-  }).Count -gt 0
-})
-if ($match.Count -eq 0) { throw 'Archive subject or digest mismatch' }
-$inspection = Join-Path ([System.IO.Path]::GetTempPath()) ([System.IO.Path]::GetRandomFileName())
-New-Item -ItemType Directory -Path $inspection | Out-Null
-Expand-Archive -LiteralPath $archive -DestinationPath $inspection
-Set-Location (Join-Path $inspection "jul_${tag}_windows_${arch}_${profile}")
-foreach ($predicate in @('https://slsa.dev/provenance/v1', 'https://spdx.dev/Document/v2.3')) {
-  gh attestation verify .\jul.exe --repo victornife/jul `
-    --signer-workflow victornife/jul/.github/workflows/release.yml `
-    --source-ref "refs/tags/$tag" --source-digest $commit `
-    --deny-self-hosted-runners --predicate-type $predicate
-  if ($LASTEXITCODE -ne 0) { throw "Binary attestation verification failed: $predicate" }
+& {
+  $ErrorActionPreference = 'Stop'
+
+  # Prerequisite check: ensure a native gh >= 2.68.0 executable supports all required flags.
+  $ghCmd = Get-Command gh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (-not $ghCmd) {
+    throw 'GitHub CLI (gh >= 2.68.0) is required; install from https://github.com/cli/cli#installation'
+  }
+  $ghExe = $ghCmd.Source
+  $global:LASTEXITCODE = 1
+  $ghHelp = & { $ErrorActionPreference = 'Continue'; & $ghExe attestation verify --help 2>&1 | Out-String }
+  $ghHelpExit = $LASTEXITCODE
+  foreach ($flag in @('--signer-workflow', '--source-ref', '--source-digest', '--deny-self-hosted-runners', '--format')) {
+    if ($ghHelpExit -ne 0 -or $ghHelp -notlike "*$flag*") {
+      throw 'Upgrade GitHub CLI (gh >= 2.68.0) from https://github.com/cli/cli#installation'
+    }
+  }
+
+  # 1. Select the reviewed release identity and exact host/profile archive.
+  $tag = 'v2.3.1'
+  $commit = 'ef409c0c7ea0ebabb9b6307352db8ba13e3edf95'
+  $arch = 'amd64'                            # amd64 or arm64
+  $buildProfile = 'full'                     # full or lean
+  $config = 'C:\ProgramData\Jul\server.toml' # set '' on a zero-config first install
+  $pkgDir = "jul_${tag}_windows_${arch}_${buildProfile}"
+  $archive = "${pkgDir}.zip"
+  if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) { throw "Archive not found: $archive" }
+
+  # Stage a private copy so verification and extraction read the exact same bytes.
+  $inspection = Join-Path ([System.IO.Path]::GetTempPath()) ("jul-verify-" + [System.IO.Path]::GetRandomFileName())
+  [void][System.IO.Directory]::CreateDirectory($inspection)
+  $verifiedOk = $false
+  try {
+    $stagedArchive = Join-Path $inspection $archive
+    Copy-Item -LiteralPath $archive -Destination $stagedArchive
+
+    # 2. Authenticate the staged archive bytes and exact filename before extracting.
+    $digest = (Get-FileHash -LiteralPath $stagedArchive -Algorithm SHA256).Hash.ToLowerInvariant()
+    $global:LASTEXITCODE = 1
+    $json = & $ghExe attestation verify $stagedArchive --repo victornife/jul `
+      --signer-workflow victornife/jul/.github/workflows/release.yml `
+      --source-ref "refs/tags/$tag" --source-digest $commit `
+      --deny-self-hosted-runners --predicate-type https://slsa.dev/provenance/v1 --format json
+    if ($LASTEXITCODE -ne 0) { throw 'Archive provenance verification failed' }
+    $parsed = ($json -join "`n") | ConvertFrom-Json
+    $matched = $false
+    foreach ($entry in $parsed) {
+      if (-not ($entry -is [pscustomobject])) { continue }
+      $stmt = $entry.verificationResult.statement
+      if (-not ($stmt -is [pscustomobject]) -or $stmt.predicateType -cne 'https://slsa.dev/provenance/v1') { continue }
+      foreach ($subj in $stmt.subject) {
+        if ($subj -is [pscustomobject] -and $subj.name -is [string] -and $subj.digest -is [pscustomobject] -and
+            $subj.digest.sha256 -is [string] -and $subj.name -ceq $archive -and $subj.digest.sha256 -ceq $digest) {
+          $matched = $true
+          break
+        }
+      }
+      if ($matched) { break }
+    }
+    if (-not $matched) { throw 'Archive subject or digest mismatch' }
+
+    # 3. Validate and extract ZIP entries directly (rejecting traversal, trimmed-".." segments, and symlinks/reparse points), then verify binary + SBOM.
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $pkgRootFull = [System.IO.Path]::GetFullPath((Join-Path $inspection $pkgDir))
+    $pkgRootPrefix = $pkgRootFull.TrimEnd([System.IO.Path]::DirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($stagedArchive)
+    try {
+      if ($zip.Entries.Count -eq 0) { throw 'Empty release archive' }
+      $entriesToExtract = @()
+      foreach ($ze in $zip.Entries) {
+        if ($ze.FullName -match '^[\\/]' -or $ze.FullName.Contains('\') -or $ze.FullName.Contains(':')) {
+          throw "Unsafe archive entry path: $($ze.FullName)"
+        }
+        $parts = $ze.FullName.TrimEnd('/').Split('/')
+        foreach ($part in $parts) {
+          if ($part -eq '' -or $part -ne $part.Trim() -or $part.Trim('.') -eq '') {
+            throw "Unsafe archive path segment in: $($ze.FullName)"
+          }
+        }
+        $unixMode = ($ze.ExternalAttributes -shr 16) -band 0xF000
+        $winAttr = $ze.ExternalAttributes -band 0x400
+        if ($unixMode -eq 0xA000 -or $winAttr -ne 0) {
+          throw "Unsafe symlink or reparse entry in archive: $($ze.FullName)"
+        }
+        $relNative = $ze.FullName.TrimEnd('/').Replace('/', [string][System.IO.Path]::DirectorySeparatorChar)
+        $destPath = [System.IO.Path]::GetFullPath((Join-Path $inspection $relNative))
+        if ($destPath -ne $pkgRootFull -and -not $destPath.StartsWith($pkgRootPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+          throw "Unsafe archive path outside package root: $($ze.FullName)"
+        }
+        $entriesToExtract += [pscustomobject]@{ Entry = $ze; Dest = $destPath; IsDir = $ze.FullName.EndsWith('/') }
+      }
+      foreach ($item in $entriesToExtract) {
+        if ($item.IsDir) {
+          [void][System.IO.Directory]::CreateDirectory($item.Dest)
+        } else {
+          [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($item.Dest))
+          [System.IO.Compression.ZipFileExtensions]::ExtractToFile($item.Entry, $item.Dest, $false)
+        }
+      }
+    } finally {
+      $zip.Dispose()
+    }
+    $targetBin = Join-Path $pkgRootFull 'jul.exe'
+    if (-not (Test-Path -LiteralPath $targetBin -PathType Leaf)) { throw "Missing extracted binary: $targetBin" }
+    if (((Get-Item -LiteralPath $targetBin -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+      throw "Refusing reparse-point binary: $targetBin"
+    }
+    foreach ($predicate in @('https://slsa.dev/provenance/v1', 'https://spdx.dev/Document/v2.3')) {
+      $global:LASTEXITCODE = 1
+      & $ghExe attestation verify $targetBin --repo victornife/jul `
+        --signer-workflow victornife/jul/.github/workflows/release.yml `
+        --source-ref "refs/tags/$tag" --source-digest $commit `
+        --deny-self-hosted-runners --predicate-type $predicate
+      if ($LASTEXITCODE -ne 0) { throw "Binary attestation verification failed: $predicate" }
+    }
+
+    # 4. Confirm binary identity/profile and check the configuration with the target binary.
+    $global:LASTEXITCODE = 1
+    $verRaw = & $targetBin version -json | Out-String
+    if ($LASTEXITCODE -ne 0) { throw 'Target binary version check failed' }
+    $verMeta = $verRaw | ConvertFrom-Json
+    if ($verMeta.version -cne $tag -or $verMeta.commit -cne $commit -or
+        $verMeta.os -cne 'windows' -or $verMeta.arch -cne $arch -or $verMeta.dirty -ne $false) {
+      throw 'Target binary version or platform identity mismatch'
+    }
+    $global:LASTEXITCODE = 1
+    $capRaw = & $targetBin capabilities -json | Out-String
+    if ($LASTEXITCODE -ne 0) { throw 'Target binary capabilities check failed' }
+    $capMeta = $capRaw | ConvertFrom-Json
+    $wantFull = ($buildProfile -ceq 'full')
+    if ($capMeta.features.waf -ne $wantFull -or $capMeta.features.console -ne $wantFull) {
+      throw 'Target binary build-profile capabilities mismatch'
+    }
+    if ($config -ne '') {
+      $global:LASTEXITCODE = 1
+      & $targetBin check -config $config
+      if ($LASTEXITCODE -ne 0) { throw "Target binary rejected configuration: $config" }
+    }
+    $verifiedOk = $true
+    Write-Host "Verified $archive at $targetBin"
+  } finally {
+    if (-not $verifiedOk -and (Test-Path -LiteralPath $inspection)) {
+      Remove-Item -LiteralPath $inspection -Recurse -Force
+    }
+  }
 }
 ```
 
