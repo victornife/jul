@@ -4,6 +4,7 @@
 package app
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -12,14 +13,116 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"jul/internal/config"
+	"jul/internal/lifecycle"
 	"jul/internal/middleware"
+	"jul/internal/server"
 )
+
+func TestAdmissionServingReloadLargeExactRouteTable(t *testing.T) {
+	if raceTimeScale != 1 {
+		t.Skip("race instrumentation can exhaust the production deadline in lifecycle assessment before admission preparation")
+	}
+	listen := freePort(t)
+	cfg := config.ProxyTarget("", listen)
+	policy := admissionTestPolicy(2)
+	delete(policy.Classes, "ingress")
+	policy.Certificates = nil
+	cfg.AdmissionPolicies = map[string]config.AdmissionPolicyConfig{"edge": policy}
+	const routeCount = 4096
+	locations := make([]config.LocationConfig, routeCount)
+	for i := range locations {
+		locations[i] = config.LocationConfig{
+			Match:           config.MatchConfig{Type: "exact", Path: fmt.Sprintf("/route/%04d", i)},
+			AdmissionPolicy: "edge", Return: http.StatusOK,
+		}
+	}
+	cfg.Servers[0].Locations = locations
+	path := filepath.Join(t.TempDir(), "jul.toml")
+	write := func() {
+		t.Helper()
+		raw, err := config.Marshal(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write()
+	source := config.NewTOMLSource(path)
+	startup, err := config.NewCandidate(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	budget := startup.Effective.Global.ReloadTimeout.Std()
+	if budget <= 0 {
+		t.Fatal("expected the parser to supply the default reload deadline")
+	}
+	factory, cleanup := minimalFactory(t)
+	defer cleanup()
+	factory.AdmissionRuntime = newAdmissionRuntime()
+	live := server.New(startup.Effective, startup.Raw, lifecycle.ComputeFingerprint(startup.Effective),
+		factory.Log, factory.Prepare, source,
+		func(_ context.Context, cfg *config.Config) error { return config.Validate(cfg) })
+	ctx, cancel := context.WithCancel(t.Context())
+	reloads := make(chan server.ReloadRequest, 1)
+	done := make(chan error, 1)
+	go func() { done <- live.Run(ctx, reloads, startup.Redaction) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("server shutdown: %v", err)
+		}
+	}()
+	startupDeadline := time.Now().Add(4 * budget)
+	for live.LiveSnapshot().Generation == 0 && time.Now().Before(startupDeadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	generation := live.LiveSnapshot().Generation
+	if generation == 0 {
+		t.Fatal("initial server generation did not start")
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	assertStatus := func(index, want int) {
+		t.Helper()
+		path := locations[index].Match.Path
+		resp, err := client.Get("http://" + listen + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("%s: status=%d, want %d", path, resp.StatusCode, want)
+		}
+	}
+	assertStatus(0, http.StatusOK)
+	locations[0].Return = http.StatusNoContent
+	write()
+	results := make(chan server.ReloadResult, 1)
+	start := time.Now()
+	reloads <- server.ReloadRequest{Source: server.ReloadSourceSIGHUP, ExpectedGeneration: generation,
+		Deadline: start.Add(budget), Result: results}
+	select {
+	case result := <-results:
+		elapsed := time.Since(start)
+		t.Logf("%d-route reload completed in %s (budget %s, prepare %d ms)", routeCount, elapsed, budget, result.PhaseDurations["prepare"])
+		if result.Outcome != server.ReloadAppliedLive || elapsed > budget {
+			t.Fatalf("reload did not apply within the default budget: %+v", result)
+		}
+	case <-time.After(4 * budget):
+		t.Fatal("reload did not return")
+	}
+	assertStatus(0, http.StatusNoContent)
+	assertStatus(routeCount-1, http.StatusOK)
+}
 
 func TestAdmissionPendingVerificationFencesOnlyChangedHost(t *testing.T) {
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

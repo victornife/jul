@@ -8,9 +8,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"iter"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -191,6 +194,14 @@ func (r *admissionRuntime) prepare(c *config.Config, gen *Generation) (*admissio
 		r.mu.Unlock()
 		return nil, err
 	}
+	var routing map[string]*admissionListenerIndex
+	if len(c.AdmissionPolicies) != 0 {
+		var err error
+		routing, err = indexAdmissionRouting(c.Servers)
+		if err != nil {
+			return fail(err)
+		}
+	}
 
 	for name, cfg := range c.AdmissionPolicies {
 		attemptPolicy, err := admissionAttemptPolicy(cfg)
@@ -260,15 +271,13 @@ func (r *admissionRuntime) prepare(c *config.Config, gen *Generation) (*admissio
 		candidate.scopes[name] = make(map[admissionScopeKey]*quotaScopeState)
 		candidate.scopeBindings[name] = make(map[admissionScopeKey]*admissionBinding)
 		for i, server := range c.Servers {
+			listener := routing[server.Listen]
+			indexed := listener.byIndex[i]
 			for j, location := range server.Locations {
 				if location.AdmissionPolicy != name {
 					continue
 				}
-				match, err := json.Marshal(location.Match)
-				if err != nil {
-					return fail(fmt.Errorf("admission_policies.%s route matcher: %w", name, err))
-				}
-				key := admissionScopeKey{quotaScopeKey: quotaServerScope(server), match: string(match)}
+				key := admissionScopeKey{quotaScopeKey: indexed.scope, match: indexed.routes[j].key}
 				candidate.routeScopes[[2]int{i, j}] = key
 				if _, exists := candidate.serverScopes[i]; !exists {
 					candidate.serverScopes[i] = key
@@ -276,7 +285,7 @@ func (r *admissionRuntime) prepare(c *config.Config, gen *Generation) (*admissio
 				if candidate.scopes[name][key] != nil {
 					continue
 				}
-				fingerprint, err := admissionScopeFingerprint(c, name, key, location.Match)
+				fingerprint, err := listener.scopeFingerprint(name, key, location.Match)
 				if err != nil {
 					return fail(fmt.Errorf("admission_policies.%s routing scope fingerprint: %w", name, err))
 				}
@@ -378,14 +387,142 @@ func admissionSecurityFingerprint(policy config.AdmissionPolicyConfig) ([sha256.
 	return sha256.Sum256(encoded), nil
 }
 
+type admissionIndexedRoute struct {
+	location *config.LocationConfig
+	key      string
+	match    json.RawMessage
+	group    string
+}
+
+type admissionServerIndex struct {
+	scope    quotaScopeKey
+	config   config.ServerConfig
+	names    []string
+	forward  string
+	routes   []admissionIndexedRoute
+	exact    map[string][]*admissionIndexedRoute
+	literals []*admissionIndexedRoute
+	attached map[string]map[string]bool
+}
+
+type admissionListenerIndex struct {
+	servers  []*admissionServerIndex
+	byIndex  map[int]*admissionServerIndex
+	fallback []string
+	trust    []string
+	tls      bool
+	required bool
+}
+
+func indexAdmissionRouting(servers []config.ServerConfig) (map[string]*admissionListenerIndex, error) {
+	listeners := make(map[string]*admissionListenerIndex)
+	for i, server := range servers {
+		listener := listeners[server.Listen]
+		if listener == nil {
+			listener = &admissionListenerIndex{
+				byIndex:  make(map[int]*admissionServerIndex),
+				required: listenerClientAuthRequired(servers, server.Listen),
+			}
+			listeners[server.Listen] = listener
+		}
+		indexed := &admissionServerIndex{
+			scope: quotaServerScope(server), config: server, names: server.ServerNames,
+			forward: listenerClientCertForward(servers, server.Listen, server),
+			routes:  make([]admissionIndexedRoute, len(server.Locations)),
+			exact:   make(map[string][]*admissionIndexedRoute), attached: make(map[string]map[string]bool),
+		}
+		indexed.config.Locations = nil
+		indexed.config.ServerNames = quotaCanonicalServerNames(server.ServerNames)
+		listener.fallback = append(listener.fallback, indexed.config.ServerNames...)
+		if server.TLS != nil && server.TLS.Enabled {
+			listener.tls = true
+			if server.TLS.ClientAuth != nil {
+				raw, err := json.Marshal(server.TLS.ClientAuth)
+				if err != nil {
+					return nil, fmt.Errorf("servers[%d] admission client trust: %w", i, err)
+				}
+				listener.trust = append(listener.trust, string(raw))
+			}
+		}
+		for j := range server.Locations {
+			location := &server.Locations[j]
+			match, err := json.Marshal(location.Match)
+			if err != nil {
+				return nil, fmt.Errorf("servers[%d].locations[%d] admission route matcher: %w", i, j, err)
+			}
+			route := &indexed.routes[j]
+			*route = admissionIndexedRoute{location: location, key: string(match), match: match,
+				group: router.LocationDeclarationOrderGroup(location.Match)}
+			switch location.Match.Type {
+			case "exact":
+				indexed.exact[location.Match.Path] = append(indexed.exact[location.Match.Path], route)
+				fallthrough
+			default:
+				indexed.literals = append(indexed.literals, route)
+			case "regex":
+			}
+			if name := location.AdmissionPolicy; name != "" {
+				if indexed.attached[name] == nil {
+					indexed.attached[name] = make(map[string]bool)
+				}
+				indexed.attached[name][route.key] = true
+			}
+		}
+		sort.SliceStable(indexed.literals, func(i, j int) bool {
+			return indexed.literals[i].location.Match.Path < indexed.literals[j].location.Match.Path
+		})
+		listener.servers = append(listener.servers, indexed)
+		listener.byIndex[i] = indexed
+	}
+	for _, listener := range listeners {
+		sort.Strings(listener.fallback)
+		sort.Strings(listener.trust)
+		listener.fallback = slices.Compact(listener.fallback)
+		listener.trust = slices.Compact(listener.trust)
+	}
+	return listeners, nil
+}
+
+// Exact matches only compete with the same exact path. Non-root prefixes use
+// the contiguous range of literal descendants; regexes and root can overlap
+// across groups. Order within a declaration-order group is preserved.
+func (s *admissionServerIndex) competingRoutes(target config.MatchConfig) iter.Seq[*admissionIndexedRoute] {
+	return func(yield func(*admissionIndexedRoute) bool) {
+		switch {
+		case target.Type == "exact":
+			for _, route := range s.exact[target.Path] {
+				if !yield(route) {
+					return
+				}
+			}
+		case target.Type == "regex" || target.Path == "/":
+			for i := range s.routes {
+				route := &s.routes[i]
+				if router.LocationMayCompete(target, route.location.Match) && !yield(route) {
+					return
+				}
+			}
+		default:
+			start := sort.Search(len(s.literals), func(i int) bool {
+				return s.literals[i].location.Match.Path >= target.Path
+			})
+			for _, route := range s.literals[start:] {
+				if !strings.HasPrefix(route.location.Match.Path, target.Path) || !yield(route) {
+					return
+				}
+			}
+		}
+	}
+}
+
 // Scope follows host and location routing precedence and listener-wide trust.
-func admissionScopeFingerprint(c *config.Config, name string, scope admissionScopeKey, target config.MatchConfig) ([sha256.Size]byte, error) {
+func (l *admissionListenerIndex) scopeFingerprint(name string, scope admissionScopeKey, target config.MatchConfig) ([sha256.Size]byte, error) {
 	type competitor struct {
 		Names       []string
 		ScopeBefore int
 	}
 	type route struct {
-		Match    config.MatchConfig
+		Match    json.RawMessage
 		Selected *config.LocationConfig
 	}
 	type selection struct {
@@ -401,106 +538,46 @@ func admissionScopeFingerprint(c *config.Config, name string, scope admissionSco
 		TLS         bool
 		Required    bool
 		Trust       []string
-	}{}
+	}{TLS: l.tls, Required: l.required, Trust: l.trust}
 	var targets [][]string
-	defaultParticipates := false
-	first := true
-	for _, server := range c.Servers {
-		if server.Listen != scope.listen {
-			continue
-		}
-		isDefault := first
-		first = false
-		if quotaServerScope(server) != scope.quotaScopeKey {
-			continue
-		}
-		for _, location := range server.Locations {
-			match, err := json.Marshal(location.Match)
-			if err != nil {
-				return [sha256.Size]byte{}, err
-			}
-			if location.AdmissionPolicy == name && string(match) == scope.match {
-				targets = append(targets, server.ServerNames)
-				defaultParticipates = defaultParticipates || isDefault
-				break
+	for i, server := range l.servers {
+		if server.scope == scope.quotaScopeKey && server.attached[name][scope.match] {
+			targets = append(targets, server.names)
+			if i == 0 {
+				input.Fallback = l.fallback
 			}
 		}
 	}
-	fallback := make(map[string]bool)
-	trust := make(map[string]bool)
 	scopeSeen := 0
-	first = true
-	for _, server := range c.Servers {
-		if server.Listen != scope.listen {
-			continue
-		}
-		isDefault := first
-		first = false
-		if defaultParticipates {
-			for _, host := range quotaCanonicalServerNames(server.ServerNames) {
-				fallback[host] = true
-			}
-		}
-		if server.TLS != nil && server.TLS.Enabled {
-			input.TLS = true
-			if server.TLS.ClientAuth != nil {
-				raw, err := json.Marshal(server.TLS.ClientAuth)
-				if err != nil {
-					return [sha256.Size]byte{}, err
-				}
-				trust[string(raw)] = true
-			}
-		}
-		if quotaServerScope(server) == scope.quotaScopeKey {
+	for i, server := range l.servers {
+		if server.scope == scope.quotaScopeKey {
 			locations := make(map[string][]route)
-			for _, location := range server.Locations {
-				match, err := json.Marshal(location.Match)
-				if err != nil {
-					return [sha256.Size]byte{}, err
+			for indexed := range server.competingRoutes(target) {
+				entry := route{Match: indexed.match}
+				if indexed.location.AdmissionPolicy == name && indexed.key == scope.match {
+					entry.Selected = indexed.location
 				}
-				participating := location.AdmissionPolicy == name && string(match) == scope.match
-				competes := participating || router.LocationMayCompete(target, location.Match)
-				if !competes {
-					continue
-				}
-				entry := route{Match: location.Match}
-				if participating {
-					copy := location
-					entry.Selected = &copy
-				}
-				group := router.LocationDeclarationOrderGroup(location.Match)
-				locations[group] = append(locations[group], entry)
+				locations[indexed.group] = append(locations[indexed.group], entry)
 			}
-			server.ServerNames = quotaCanonicalServerNames(server.ServerNames)
-			server.Locations = nil
 			input.Selection = append(input.Selection, selection{
-				Server: server, Locations: locations, Default: isDefault, Forward: listenerClientCertForward(c.Servers, scope.listen, server),
+				Server: server.config, Locations: locations, Default: i == 0, Forward: server.forward,
 			})
 			scopeSeen++
 			continue
 		}
 		competes, ties := false, false
 		for _, target := range targets {
-			competes = competes || router.ServerNamesMayCompete(target, server.ServerNames)
-			ties = ties || router.ServerNamesMayTie(target, server.ServerNames)
+			competes = competes || router.ServerNamesMayCompete(target, server.names)
+			ties = ties || router.ServerNamesMayTie(target, server.names)
 		}
 		if competes {
 			order := -1
 			if ties {
 				order = scopeSeen
 			}
-			input.Competitors = append(input.Competitors, competitor{quotaCanonicalServerNames(server.ServerNames), order})
+			input.Competitors = append(input.Competitors, competitor{server.config.ServerNames, order})
 		}
 	}
-	input.Required = listenerClientAuthRequired(c.Servers, scope.listen)
-	for host := range fallback {
-		input.Fallback = append(input.Fallback, host)
-	}
-	for item := range trust {
-		input.Trust = append(input.Trust, item)
-	}
-	sort.Strings(input.Fallback)
-	sort.Strings(input.Trust)
 	sort.Slice(input.Competitors, func(i, j int) bool {
 		a, _ := json.Marshal(input.Competitors[i])
 		b, _ := json.Marshal(input.Competitors[j])

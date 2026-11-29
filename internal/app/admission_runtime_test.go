@@ -212,6 +212,57 @@ func TestAdmissionDisjointRouteEditDoesNotFence(t *testing.T) {
 	}
 }
 
+func TestAdmissionRouteFenceTracksCompetitorPrecedence(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		protected   config.MatchConfig
+		competitors [2]config.MatchConfig
+	}{
+		{"exact predicates", config.MatchConfig{Type: "exact", Path: "/api", Methods: []string{"GET"}},
+			[2]config.MatchConfig{{Type: "exact", Path: "/api", Methods: []string{"GET", "POST"}}, {Type: "exact", Path: "/api"}}},
+		{"prefix descendants", config.MatchConfig{Type: "prefix", Path: "/api"},
+			[2]config.MatchConfig{{Type: "exact", Path: "/api/data", Methods: []string{"GET"}}, {Type: "exact", Path: "/api/data"}}},
+		{"root with regex competitors", config.MatchConfig{Path: "/"},
+			[2]config.MatchConfig{{Type: "regex", Path: "^/api"}, {Type: "regex", Path: "^/api/data"}}},
+		{"regex declaration order", config.MatchConfig{Type: "regex", Path: "^/api"},
+			[2]config.MatchConfig{{Type: "regex", Path: "^/api/data"}, {Type: "regex", Path: "/data$"}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := &config.Config{
+				AdmissionPolicies: map[string]config.AdmissionPolicyConfig{"edge": admissionTestPolicy(2)},
+				Servers: []config.ServerConfig{{
+					Listen: ":8080",
+					Locations: []config.LocationConfig{
+						{Match: tt.competitors[0], Return: http.StatusOK},
+						{Match: tt.competitors[1], Return: http.StatusNoContent},
+						{Match: tt.protected, AdmissionPolicy: "edge", Return: http.StatusOK},
+					},
+				}},
+			}
+			runtime := newAdmissionRuntime()
+			publish := func() *admissionBinding {
+				t.Helper()
+				candidate, err := runtime.prepare(cfg, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				candidate.Commit()
+				return candidate.BindingForRoute("edge", 0, 2)
+			}
+			old := publish()
+			locations := cfg.Servers[0].Locations
+			locations[0].Return = http.StatusAccepted
+			if next := publish(); old.scope != next.scope || !old.scope.Load() {
+				t.Fatal("editing a competing route's action changed the fence")
+			}
+			locations[0], locations[1] = locations[1], locations[0]
+			if next := publish(); old.scope == next.scope || old.scope.Load() {
+				t.Fatal("reordering competing matchers did not retire the fence")
+			}
+		})
+	}
+}
+
 func TestAdmissionRemovalAndRestoreRetainsActiveOwnership(t *testing.T) {
 	runtime := newAdmissionRuntime()
 	first := prepareAdmissionTestCandidate(t, runtime, map[string]config.AdmissionPolicyConfig{

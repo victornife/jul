@@ -163,7 +163,11 @@ even in observe mode and are shared across mode changes. Saturation returns
 store alone does not mean operation slots are full. When a per-caller ceiling
 is enabled while previously uncapped work with untracked callers is still
 running, new operation work waits for those handlers to drain by receiving
-503; this avoids exceeding the new per-caller ceiling. Slots are held until the
+503; this avoids exceeding the new per-caller ceiling. While both ceilings are
+disabled, a fully refilled operation caller entry can be evicted even if its
+handler is still running. Its live work remains counted without retaining its
+identity, and therefore also triggers this drain-before-admission rule if a
+per-caller ceiling is enabled. Slots are held until the
 downstream HTTP handler returns, including while it handles cancellation.
 They do **not** prove that upstream database or background work has stopped.
 The application must separately bound its database work, including work on
@@ -189,7 +193,8 @@ or operation retains its balances under that stable identity; a rollback
 reuses them and allows only the refill that would have occurred while the
 scope was absent. Restored limits use the normal token-bucket update behavior,
 including clamping to a reduced burst. Retired state is reclaimed only after
-all of its shared and per-caller buckets are full. A fully refilled outgoing
+all of its shared and per-caller buckets are full and its operation work has
+drained. A fully refilled outgoing
 policy can also be reclaimed during publication: its admissions are paused,
 its balances rechecked, and its old bindings fenced before replacement.
 Previously retired policies are rechecked at publication as well.
@@ -243,6 +248,9 @@ peer in the public class; public traffic cannot consume protected slots.
 
 Slots last until the downstream HTTP handler returns. A lower limit allows
 already admitted work to drain and refuses new work until there is capacity.
+On reload, the admission guard keeps the existing fence for a route when its
+policy, listener trust, and routing inputs are unchanged. Editing a disjoint
+exact route on the same virtual host does not invalidate pending admissions.
 The Console shows early-admission outcomes, policy-wide active slots and class
 slot usage separately from application quotas and upstream overload. Slots held
 by removed classes are identified as draining until their requests finish; they
