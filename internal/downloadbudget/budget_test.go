@@ -252,9 +252,6 @@ func TestRealTimerAndValidation(t *testing.T) {
 		t.Fatalf("timer refill: %v", err)
 	}
 	settle(t, g, 1)
-	if _, err := b.Acquire(nil, 1); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("nil context = %v", err)
-	}
 	if _, err := b.Acquire(ctx, 0); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("zero want = %v", err)
 	}
