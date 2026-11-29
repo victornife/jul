@@ -10,6 +10,7 @@ import argparse
 import base64
 import csv
 import getpass
+import http.client
 import io
 import json
 import math
@@ -104,16 +105,17 @@ def main() -> None:
         started = time.monotonic()
         invalid_content = False
         try:
-            with opener.open(request, timeout=30) as response:
-                status = response.status
-                body = response.read()
-                if status == 200:
-                    invalid_content = not valid_success(kind, response.headers.get_content_type(), body)
-        except urllib.error.HTTPError as error:
-            with error:
-                status = error.code
-                error.read()
-        except (OSError, TimeoutError) as error:
+            try:
+                with opener.open(request, timeout=30) as response:
+                    status = response.status
+                    body = response.read()
+                    if status == 200:
+                        invalid_content = not valid_success(kind, response.headers.get_content_type(), body)
+            except urllib.error.HTTPError as error:
+                with error:
+                    status = error.code
+                    error.read()
+        except (OSError, TimeoutError, http.client.HTTPException) as error:
             with lock:
                 failures.append(f"{kind}: {type(error).__name__}: {error}")
             return

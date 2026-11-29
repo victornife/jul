@@ -57,8 +57,10 @@ class WorkloadOutcomeTest(unittest.TestCase):
                     return
                 status = account_status if account else export_status
                 self.send_response(status)
+                kind = "account" if account else "export"
+                if invalid_kind == f"truncated-{kind}":
+                    self.send_header("Content-Length", "100")
                 if status == 200:
-                    kind = "account" if account else "export"
                     if kind == invalid_kind:
                         body = b"<html>Sign in</html>"
                         content_type = "text/html"
@@ -72,6 +74,8 @@ class WorkloadOutcomeTest(unittest.TestCase):
                 self.end_headers()
                 if status == 200:
                     self.wfile.write(body)
+                elif invalid_kind == f"truncated-{kind}":
+                    self.wfile.write(b"short")
 
             def log_message(self, format, *args):
                 pass
@@ -135,6 +139,16 @@ class WorkloadOutcomeTest(unittest.TestCase):
         ):
             with self.subTest(kind=kind, body=body):
                 self.assertFalse(workload.valid_success(kind, content_type, body))
+
+    def test_truncated_success_and_error_bodies_are_reported(self):
+        for kind, account_status, export_status, flood in (
+            ("account", 200, 200, False),
+            ("export", 200, 429, True),
+        ):
+            with self.subTest(kind=kind):
+                code, result = self.run_fixture(account_status, export_status, flood, f"truncated-{kind}")
+                self.assertEqual(code, 1)
+                self.assertTrue(any(failure.startswith(f"{kind}: IncompleteRead") for failure in result["transport_failures"]))
 
     def test_requires_an_ordinary_account_and_finite_rates(self):
         for options in (
