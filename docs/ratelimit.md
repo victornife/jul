@@ -245,6 +245,8 @@ operations bound the displayed dimensions; caller identities are not metric
 labels. These controls are process-local, not a fleet-wide quota or a
 replacement for application-side database admission. Mixed-workload and
 deployment qualification for this candidate is still pending.
+The [local early-admission example](../examples/early-admission/README.md)
+demonstrates the public attempt guard and its expected responses.
 
 ## Connection cap
 
