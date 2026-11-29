@@ -22,8 +22,10 @@
 // write operations and settle all grants. No connection or application-wide
 // lock is held while a grant holder performs I/O.
 // When credit is depleted, large requests wait for a small rate-dependent
-// batch rather than obtaining one byte at a time. Smaller requests and bursts
-// are capped by their own sizes, so they do not wait for an impossible batch.
+// batch rather than obtaining one byte at a time. At low rates the batch is
+// capped to about 100ms of refill, or one byte if that takes longer. Smaller
+// requests and bursts are capped by their own sizes. AcquireAtLeast can
+// require a larger minimum and therefore a longer wait.
 //
 // An acquisition that cannot immediately proceed returns ErrQueueFull when
 // the bounded queue is full, or waits until granted, its context is cancelled,
@@ -208,9 +210,11 @@ func (b *Budget) Reconfigure(policy Policy) error {
 // Requests are FIFO within tiny, short and large classes, not per response: callers
 // rejoin at the tail for each chunk. Available whole bytes may yield a short grant once at least
 // a bounded batch is available. The batch is about 10ms of refill, with a
-// minimum of 64 bytes and maximum of MaxChunk, capped by want and the current
-// burst. An already cancelled context is never admitted; after return the
-// caller owns the grant even if the context subsequently expires.
+// normal minimum of 64 bytes and maximum of MaxChunk; at low rates the minimum
+// is reduced so it takes no more than about 100ms to refill, or one byte if
+// that takes longer. It is also capped by want and the current burst. An already
+// cancelled context is never admitted; after return the caller owns the grant
+// even if the context subsequently expires.
 func (b *Budget) Acquire(ctx context.Context, want int64) (*Grant, error) {
 	return b.acquire(ctx, want, 0)
 }
@@ -218,6 +222,7 @@ func (b *Budget) Acquire(ctx context.Context, want int64) (*Grant, error) {
 // AcquireAtLeast reserves a grant of at least minimum bytes. It returns
 // ErrInvalid if the minimum exceeds want, MaxChunk, or the current burst,
 // including if a reconfiguration reduces the burst while the caller waits.
+// A selected waiter may delay other work while credit accumulates to minimum.
 func (b *Budget) AcquireAtLeast(ctx context.Context, want, minimum int64) (*Grant, error) {
 	if minimum <= 0 || minimum > want || minimum > MaxChunk {
 		return nil, ErrInvalid
@@ -251,7 +256,8 @@ func (b *Budget) acquire(ctx context.Context, want, minimum int64) (*Grant, erro
 			return nil, ErrInvalid
 		}
 		b.refill(b.now())
-		batch := max(minimum, min(want, b.policy.Burst, max(minBatch, min(MaxChunk, b.policy.Rate/100))))
+		lowRateMinimum := min(minBatch, max(1, b.policy.Rate/10))
+		batch := max(minimum, min(want, b.policy.Burst, max(lowRateMinimum, min(MaxChunk, b.policy.Rate/100))))
 		head := b.selected()
 		threshold := batch * scale
 		if head == nil && b.maxWaiters == 0 {

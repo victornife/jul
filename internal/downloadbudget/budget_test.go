@@ -6,6 +6,7 @@ package downloadbudget
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"sync"
 	"testing"
@@ -156,6 +157,90 @@ func TestRefillBatchesLargeRequestsAndRechecksOnReconfigure(t *testing.T) {
 	c.advance(10 * time.Microsecond)
 	g := acquire(t, b, 1)
 	settle(t, g, 1)
+}
+
+func TestLowRateLargeGrantDoesNotBlockSmallRequestsForWholeMinimumBatch(t *testing.T) {
+	p := Policy{Rate: 1, Burst: 128}
+	b, c := makeBudget(t, p, 2, 1)
+	defer b.Close()
+	settle(t, acquire(t, b, 128), 128)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	large := start(b, ctx, 128)
+	waitFor(t, func() bool { return b.Snapshot().Waiters == 1 })
+	for range shortStreakMax {
+		small := start(b, ctx, 1)
+		waitFor(t, func() bool { return b.Snapshot().Waiters == 2 })
+		c.advance(time.Second)
+		if err := b.Reconfigure(p); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case result := <-small:
+			if result.err != nil || result.grant == nil || result.grant.Size() != 1 {
+				t.Fatalf("small grant: %+v", result)
+			}
+			settle(t, result.grant, 1)
+		case <-time.After(time.Second):
+			t.Fatal("small grant did not progress")
+		}
+	}
+	small := start(b, ctx, 1)
+	waitFor(t, func() bool { return b.Snapshot().Waiters == 2 })
+	c.advance(time.Second)
+	if err := b.Reconfigure(p); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case result := <-large:
+		if result.err != nil || result.grant == nil || result.grant.Size() != 1 {
+			t.Fatalf("large grant: %+v", result)
+		}
+		settle(t, result.grant, 1)
+	case <-time.After(time.Second):
+		t.Fatal("large grant blocked small work waiting for a 64-byte batch at one byte/second")
+	}
+	c.advance(time.Second)
+	if err := b.Reconfigure(p); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case result := <-small:
+		if result.err != nil || result.grant == nil || result.grant.Size() != 1 {
+			t.Fatalf("small grant after large: %+v", result)
+		}
+		settle(t, result.grant, 1)
+	case <-time.After(time.Second):
+		t.Fatal("small grant did not resume after large work")
+	}
+}
+
+func TestLowRateBatchRefillsWithinOneTenthSecond(t *testing.T) {
+	for _, rate := range []int64{10, 19, 100, 639, 640} {
+		t.Run(fmt.Sprint(rate), func(t *testing.T) {
+			p := Policy{Rate: rate, Burst: 128}
+			b, c := makeBudget(t, p, 1, 1)
+			defer b.Close()
+			settle(t, acquire(t, b, 128), 128)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			waiting := start(b, ctx, 128)
+			waitFor(t, func() bool { return b.Snapshot().Waiters == 1 })
+			c.advance(100 * time.Millisecond)
+			if err := b.Reconfigure(p); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case result := <-waiting:
+				if result.err != nil || result.grant == nil || result.grant.Size() == 0 {
+					t.Fatalf("batch grant: %+v", result)
+				}
+				settle(t, result.grant, result.grant.Size())
+			case <-time.After(time.Second):
+				t.Fatal("batch did not progress within a tenth second of credit")
+			}
+		})
+	}
 }
 
 func TestShortRequestsProgressWithoutStarvingLargeRequests(t *testing.T) {
