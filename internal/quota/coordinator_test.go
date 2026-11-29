@@ -194,24 +194,26 @@ func TestClassStateFullyRefilledRequiresAllBudgetsAndSlotsIdle(t *testing.T) {
 }
 
 func TestCallerCapacityDecisionObserveTrackingEdges(t *testing.T) {
-	if got := callerCapacityDecision(nil, true, func(func()) {}); got.Reason != ReasonCallerCapacity {
+	key := sha256.Sum256([]byte("alice"))
+	if got := callerCapacityDecision(nil, key, true, func(func()) {}); got.Reason != ReasonCallerCapacity {
 		t.Fatalf("nil class state decision = %+v", got)
 	}
 	state := &classState{
-		slots: &operationSlots{callers: make(map[[sha256.Size]byte]int), maxInFlight: 1},
+		slots: &operationSlots{callers: make(map[[sha256.Size]byte]int), maxInFlight: 1, active: 1},
 	}
-	if got := callerCapacityDecision(state, true, func(func()) {}); got.Reason != ReasonOperationCapacity {
+	if got := callerCapacityDecision(state, key, true, func(func()) {}); got.Reason != ReasonOperationCapacity {
 		t.Fatalf("operation capacity decision = %+v", got)
 	}
+	state.slots.active = 0
 	state.slots.maxInFlight = 0
-	if got := callerCapacityDecision(state, false, func(func()) {}); got.Reason != ReasonCallerCapacity {
+	if got := callerCapacityDecision(state, key, false, func(func()) {}); got.Reason != ReasonCallerCapacity {
 		t.Fatalf("enforcement capacity decision = %+v", got)
 	}
-	if got := callerCapacityDecision(state, true, nil); got.Reason != ReasonCallerCapacity {
+	if got := callerCapacityDecision(state, key, true, nil); got.Reason != ReasonCallerCapacity {
 		t.Fatalf("missing observe hold decision = %+v", got)
 	}
 	var release func()
-	if got := callerCapacityDecision(state, true, func(done func()) { release = done }); got.Reason != ReasonCallerCapacity {
+	if got := callerCapacityDecision(state, key, true, func(done func()) { release = done }); got.Reason != ReasonCallerCapacity {
 		t.Fatalf("observe caller-capacity decision = %+v", got)
 	}
 	if release == nil || state.active != 1 || state.slots.active != 1 || state.slots.untracked != 1 {
@@ -471,6 +473,160 @@ func TestOperationCapacityIsSharedBetweenPolicyModes(t *testing.T) {
 		t.Fatalf("observe mode after release: %+v, release=%v, err=%v", decision, observeRelease != nil, err)
 	}
 	observeRelease()
+}
+
+func TestObserveFullRateCallerStoreUsesActualOperationCapacity(t *testing.T) {
+	for _, store := range []string{"class", "operation"} {
+		t.Run(store, func(t *testing.T) {
+			now := time.Unix(100, 0)
+			policy := Policy{
+				Application: Limit{Rate: 20, Burst: 20},
+				Classes: map[string]Class{
+					"public":  {Shared: Limit{Rate: 10, Burst: 10}, PerCaller: Limit{Rate: 10, Burst: 10}},
+					"private": {Shared: Limit{Rate: 10, Burst: 10}, PerCaller: Limit{Rate: 10, Burst: 10}},
+				},
+				Operations: map[string]Operation{
+					"export": {Shared: Limit{Rate: 10, Burst: 10}, PerCaller: Limit{Rate: 10, Burst: 10}, MaxInFlight: 4, MaxInFlightPerCaller: 1},
+				},
+			}
+			observe := testCoordinator(t, policy, 1, &now)
+			enforce := testCoordinator(t, policy, 1, &now)
+			if err := enforce.ShareOperationCapacityFrom(observe); err != nil {
+				t.Fatal(err)
+			}
+			if store == "class" {
+				if got := admit(t, observe, "public", "ordinary"); !got.Allowed {
+					t.Fatalf("ordinary request = %+v", got)
+				}
+			} else if got, err := observe.AdmitOperation("private", "export", "ordinary"); err != nil || !got.Allowed {
+				t.Fatalf("operation rate store seed = %+v, %v", got, err)
+			}
+
+			leases := make([]func(), 0, 4)
+			for i := 0; i < 4; i++ {
+				decision, release, err := observe.AdmitOperationAndAcquireForScope(
+					"public", "export", fmt.Sprintf("caller-%d", i), observe.AuthorizationVersion(), nil, true,
+				)
+				if err != nil || decision.Reason != ReasonCallerCapacity || release == nil {
+					t.Fatalf("free slot %d: %+v, release=%v, error=%v", i, decision, release != nil, err)
+				}
+				leases = append(leases, release)
+				if i == 0 {
+					decision, release, err = observe.AdmitOperationAndAcquireForScope(
+						"public", "export", "caller-0", observe.AuthorizationVersion(), nil, true,
+					)
+					if err != nil || decision.Reason != ReasonOperationCapacity || release != nil {
+						t.Fatalf("per-caller saturation: %+v, release=%v, error=%v", decision, release != nil, err)
+					}
+					decision, release, err = enforce.AdmitOperationAndAcquireForScope(
+						"public", "export", "caller-0", enforce.AuthorizationVersion(), nil, false,
+					)
+					if err != nil || decision.Reason != ReasonOperationCapacity || release != nil {
+						t.Fatalf("shared per-caller saturation: %+v, release=%v, error=%v", decision, release != nil, err)
+					}
+				}
+			}
+			if got := enforce.OperationCapacities()["export"].Active; got != 4 {
+				t.Fatalf("shared active slots = %d, want 4", got)
+			}
+			decision, release, err := observe.AdmitOperationAndAcquireForScope(
+				"public", "export", "other", observe.AuthorizationVersion(), nil, true,
+			)
+			if err != nil || decision.Reason != ReasonOperationCapacity || release != nil {
+				t.Fatalf("global saturation: %+v, release=%v, error=%v", decision, release != nil, err)
+			}
+			decision, release, err = enforce.AdmitOperationAndAcquireForScope(
+				"public", "export", "other", enforce.AuthorizationVersion(), nil, false,
+			)
+			if err != nil || decision.Reason != ReasonOperationCapacity || release != nil {
+				t.Fatalf("shared global saturation: %+v, release=%v, error=%v", decision, release != nil, err)
+			}
+			leases[0]()
+			leases[0]()
+			decision, release, err = observe.AdmitOperationAndAcquireForScope(
+				"public", "export", "other", observe.AuthorizationVersion(), nil, true,
+			)
+			if err != nil || decision.Reason != ReasonCallerCapacity || release == nil {
+				t.Fatalf("released slot: %+v, release=%v, error=%v", decision, release != nil, err)
+			}
+			release()
+			for _, done := range leases[1:] {
+				done()
+			}
+			if got := enforce.OperationCapacities()["export"].Active; got != 0 {
+				t.Fatalf("slots after release = %d", got)
+			}
+			if got := len(observe.operations["export"].slots.callers); got != 0 {
+				t.Fatalf("live caller identities after release = %d", got)
+			}
+		})
+	}
+}
+
+func TestObserveFullRateCallerStoreConcurrentCapacity(t *testing.T) {
+	now := time.Unix(100, 0)
+	policy := Policy{
+		Application: Limit{Rate: 10, Burst: 10},
+		Classes: map[string]Class{
+			"public": {Shared: Limit{Rate: 10, Burst: 10}, PerCaller: Limit{Rate: 10, Burst: 10}},
+		},
+		Operations: map[string]Operation{
+			"export": {Shared: Limit{Rate: 10, Burst: 10}, PerCaller: Limit{Rate: 10, Burst: 10}, MaxInFlight: 4, MaxInFlightPerCaller: 1},
+		},
+	}
+	c := testCoordinator(t, policy, 1, &now)
+	if got := admit(t, c, "public", "ordinary"); !got.Allowed {
+		t.Fatal(got)
+	}
+	type result struct {
+		decision Decision
+		release  func()
+		err      error
+	}
+	results := make(chan result, 32)
+	start := make(chan struct{})
+	for i := 0; i < cap(results); i++ {
+		go func(i int) {
+			<-start
+			decision, release, err := c.AdmitOperationAndAcquireForScope(
+				"public", "export", fmt.Sprintf("caller-%d", i), c.AuthorizationVersion(), nil, true,
+			)
+			results <- result{decision, release, err}
+		}(i)
+	}
+	close(start)
+	var releases []func()
+	for i := 0; i < cap(results); i++ {
+		got := <-results
+		if got.err != nil {
+			t.Fatal(got.err)
+		}
+		switch got.decision.Reason {
+		case ReasonCallerCapacity:
+			if got.release == nil {
+				t.Fatal("observe admission missing lease")
+			}
+			releases = append(releases, got.release)
+		case ReasonOperationCapacity:
+			if got.release != nil {
+				t.Fatal("capacity denial returned a lease")
+			}
+		default:
+			t.Fatalf("unexpected decision: %+v", got.decision)
+		}
+	}
+	if len(releases) != 4 || c.OperationCapacities()["export"].Active != 4 {
+		t.Fatalf("admitted %d requests, capacity %+v", len(releases), c.OperationCapacities()["export"])
+	}
+	var wg sync.WaitGroup
+	for _, release := range releases {
+		wg.Add(1)
+		go func(done func()) { defer wg.Done(); done(); done() }(release)
+	}
+	wg.Wait()
+	if got := c.OperationCapacities()["export"].Active; got != 0 {
+		t.Fatalf("slots after concurrent release = %d", got)
+	}
 }
 
 func TestObserveCallerCapacityTracksWorkBeforeEnablingOperationCaps(t *testing.T) {

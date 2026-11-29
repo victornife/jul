@@ -49,16 +49,7 @@ func quotaMiddleware(binding *quotaBinding, operation string, logger *slog.Logge
 				next.ServeHTTP(w, r)
 				return
 			}
-			operationCapacityFallback := false
-			if operation != "" && binding.mode == "observe" && decision.Reason == quota.ReasonCallerCapacity {
-				if limit, configured := binding.policy.Operations[operation]; configured {
-					operationCapacityFallback = limit.MaxInFlight > 0 || limit.MaxInFlightPerCaller > 0
-				}
-			}
 			reason := string(decision.Reason)
-			if operationCapacityFallback {
-				reason = string(quota.ReasonOperationCapacity)
-			}
 			binding.state.decisions.record(binding.mode, reason)
 			if observe != nil {
 				observe(binding.name, binding.mode, reason)
@@ -69,12 +60,6 @@ func quotaMiddleware(binding *quotaBinding, operation string, logger *slog.Logge
 				http.Error(w, "503 Service Unavailable", http.StatusServiceUnavailable)
 			case quota.ReasonOperationCapacity:
 				http.Error(w, "503 Service Unavailable", http.StatusServiceUnavailable)
-			case quota.ReasonCallerCapacity:
-				if operationCapacityFallback {
-					http.Error(w, "503 Service Unavailable", http.StatusServiceUnavailable)
-					return
-				}
-				fallthrough
 			default:
 				if binding.mode == "observe" {
 					if release != nil {

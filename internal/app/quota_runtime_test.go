@@ -1234,6 +1234,48 @@ func TestQuotaOperationCapacityIsHardInObserveModeAndReleasedAfterHandler(t *tes
 	}
 }
 
+func TestQuotaObserveFullRateStoreUsesActualOperationSlots(t *testing.T) {
+	runtime := newQuotaRuntime()
+	cfg := quotaRuntimeConfig("observe")
+	policy := cfg.QuotaPolicies["app"]
+	policy.MaxCallers = 1
+	policy.Operations = map[string]config.QuotaOperationConfig{
+		"export": {
+			Shared:      config.QuotaLimitConfig{Rate: 10, Burst: 10},
+			PerCaller:   config.QuotaLimitConfig{Rate: 10, Burst: 10},
+			MaxInFlight: 1,
+		},
+	}
+	cfg.QuotaPolicies["app"] = policy
+	candidate := prepareQuotaCandidate(t, runtime, cfg)
+	binding := candidate.Binding("app")
+	candidate.Commit()
+	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	request := func(addr string) *http.Request {
+		req := httptest.NewRequest(http.MethodGet, "http://example.test/", nil)
+		req.RemoteAddr = addr
+		return req
+	}
+	ordinary := httptest.NewRecorder()
+	quotaMiddleware(binding, "", nil, nil)(ok).ServeHTTP(ordinary, request("192.0.2.1:1234"))
+	if ordinary.Code != http.StatusNoContent {
+		t.Fatalf("ordinary request: %d", ordinary.Code)
+	}
+	export := quotaMiddleware(binding, "export", nil, nil)(ok)
+	for i := 0; i < 2; i++ {
+		recorder := httptest.NewRecorder()
+		export.ServeHTTP(recorder, request("192.0.2.2:1234"))
+		if recorder.Code != http.StatusNoContent {
+			t.Fatalf("export %d with free slot: %d", i, recorder.Code)
+		}
+	}
+	if got := runtime.decisionSnapshot()["app"]["observe:caller_capacity"]; got != 2 {
+		t.Fatalf("counterfactual caller capacity decisions = %v, want 2", got)
+	}
+}
+
 func TestQuotaOperationCapacityFailsClosedWhenCallerStoreIsFull(t *testing.T) {
 	runtime := newQuotaRuntime()
 	cfg := quotaRuntimeConfig("observe")

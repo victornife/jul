@@ -6,17 +6,102 @@ package app
 import (
 	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"jul/internal/config"
+	"jul/internal/middleware"
 )
+
+func TestAdmissionPendingVerificationFencesOnlyChangedHost(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer backend.Close()
+	cfg := config.ProxyTarget(backend.URL, "127.0.0.1:8080")
+	cfg.Servers[0].ServerNames = []string{"a.example"}
+	cfg.Servers[0].Locations[0].AdmissionPolicy = "edge"
+	other := cfg.Servers[0]
+	other.ServerNames = []string{"b.example"}
+	other.Locations = append([]config.LocationConfig(nil), other.Locations...)
+	cfg.Servers = append(cfg.Servers, other)
+	cert := []byte("pending-verification-certificate")
+	sum := sha256.Sum256(cert)
+	policy := admissionTestPolicy(2)
+	policy.Certificates[0].SHA256 = hex.EncodeToString(sum[:])
+	cfg.AdmissionPolicies = map[string]config.AdmissionPolicyConfig{"edge": policy}
+	factory, cleanup := minimalFactory(t)
+	defer cleanup()
+	factory.AdmissionRuntime = newAdmissionRuntime()
+	handlers, _, err := factory.Build(t.Context(), cfg, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := handlers[cfg.Servers[0].Listen]
+	entered := make(chan struct{}, 2)
+	unblock := make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(unblock) }) }
+	defer release()
+	verifier := middleware.ClientCertVerifier(func(_ *tls.ConnectionState, _ bool) (bool, error) {
+		entered <- struct{}{}
+		<-unblock
+		return true, nil
+	})
+	results := make(chan struct {
+		host string
+		code int
+	}, 2)
+	for _, host := range []string{"a.example", "b.example"} {
+		go func() {
+			request := httptest.NewRequest(http.MethodGet, "http://"+host+"/", nil)
+			request.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{{Raw: cert}}}
+			request = request.WithContext(middleware.WithClientCertVerifier(request.Context(), verifier))
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			results <- struct {
+				host string
+				code int
+			}{host, response.Code}
+		}()
+	}
+	for range 2 {
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("request did not reach certificate verification")
+		}
+	}
+	cfg.Servers[1].Locations[0].Match.Path = "/changed"
+	_, retire, err := factory.Build(t.Context(), cfg, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer retire()
+	release()
+	for range 2 {
+		select {
+		case result := <-results:
+			want := http.StatusNoContent
+			if result.host == "b.example" {
+				want = http.StatusServiceUnavailable
+			}
+			if result.code != want {
+				t.Fatalf("%s: status=%d, want %d", result.host, result.code, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("pending request did not complete")
+		}
+	}
+}
 
 func TestAdmissionServingRejectsSaturatedPublicSlotsBeforeBackend(t *testing.T) {
 	entered := make(chan struct{})
