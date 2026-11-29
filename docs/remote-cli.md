@@ -31,6 +31,12 @@ local expert workflow and is deliberately not part of v1. Remote diagnostics is
 also deliberately smaller than local `jul doctor` / `jul support-bundle` because
 v1 does not publish a remote support-bundle endpoint.
 
+Run `jul help` (or `jul --help`) for the full command overview separating
+read-only inspection commands from live deployment mutations, and `jul help
+<command>` (including nested commands such as `jul help cache purge` or `jul
+help waf events`) for syntax, flags, defaults, and examples without contacting
+an endpoint or reading credentials.
+
 ## Endpoint and profile resolution
 
 Precedence is:

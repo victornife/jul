@@ -211,6 +211,12 @@ Before reloading, lint your config:
 
 Exit codes: `0` = clean, `1` = errors, `2` = warnings (with `-strict`).
 
+`jul check` also runs local runtime preflight. Published versions such as
+v2.3.1 can create configured WAF audit files during preflight. Review text and
+JSON diagnostics before sharing them. See the
+[release verification guide](release.md#verifying-a-download) when checking a
+downloaded binary.
+
 To rewrite a config into canonical TOML:
 
 ```bash
@@ -225,7 +231,20 @@ unknown key or invalid known value is rejected and `-w` never persists it. The
 files — it exits 0 when nothing would change, 1 when changes are needed. Comments
 and original formatting are not preserved.
 
-## Version and shell completion
+## CLI help, version, and shell completion
+
+Inspect the intent-grouped CLI overview or open a focused page (syntax, flags,
+defaults, build-profile notes, and examples) for any command or nested
+subcommand without needing a `server.toml`:
+
+```bash
+./jul help                  # same overview as ./jul --help
+./jul help check            # same page as ./jul check --help
+./jul help cache purge      # nested subcommand help
+```
+
+Use `jul help <command>` for help without supplying options. In the
+`jul <command> --help` form, options before `--help` must parse successfully.
 
 Check what you are running — human-readable, or `-json` for scripts and CI
 (keys: `product`, `version`, `commit`, `build_date`, `dirty`, `go_version`,

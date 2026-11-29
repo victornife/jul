@@ -101,11 +101,14 @@ func (c *circuit) setTransitionHook(h func(BackendState)) {
 	c.mu.Unlock()
 }
 
-// transitioned reports a state change to the hook. Called with mu held.
-func (c *circuit) transitioned(to BackendState) {
-	if c.onTransition != nil {
-		c.onTransition(to)
+// transitionNotifierLocked captures a pending state-change callback under mu so
+// callers can invoke it strictly after releasing mu (and any outer policy lock).
+func (c *circuit) transitionNotifierLocked(to BackendState) func() {
+	fn := c.onTransition
+	if fn == nil {
+		return nil
 	}
+	return func() { fn(to) }
 }
 
 func newCircuit(maxFails int, failTimeout time.Duration, maxProbes int) *circuit {
@@ -186,23 +189,23 @@ func (c *circuit) admit() admission {
 		return admission{epoch: epoch}
 	}
 
+	var notify func()
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	now := c.now()
+	var res admission
 	switch c.phase {
 	case phaseClosed:
-		return admission{epoch: c.epoch}
+		res = admission{epoch: c.epoch}
 
 	case phaseOpen:
-		if now.Before(c.openUntil) {
-			return admission{}
+		if !now.Before(c.openUntil) {
+			// The cooldown elapsed: this request becomes the first probe.
+			c.phase = phaseHalfOpen
+			c.probesInFlight = 1
+			c.halfOpenUntil = now.Add(c.failTimeout)
+			notify = c.transitionNotifierLocked(StateCircuitHalfOpen)
+			res = admission{epoch: c.epoch, probe: true}
 		}
-		// The cooldown elapsed: this request becomes the first probe.
-		c.phase = phaseHalfOpen
-		c.probesInFlight = 1
-		c.halfOpenUntil = now.Add(c.failTimeout)
-		c.transitioned(StateCircuitHalfOpen)
-		return admission{epoch: c.epoch, probe: true}
 
 	default: // phaseHalfOpen
 		if !now.Before(c.halfOpenUntil) {
@@ -211,15 +214,17 @@ func (c *circuit) admit() admission {
 			// pins the state forever, never closing and never re-opening. It
 			// also bounds the one leak this design allows — an attempt
 			// abandoned between admission and result never returns its slot.
-			c.openLocked(now)
-			return admission{}
+			notify = c.openLocked(now)
+		} else if c.maxProbes <= 0 || c.probesInFlight < c.maxProbes {
+			c.probesInFlight++
+			res = admission{epoch: c.epoch, probe: true}
 		}
-		if c.maxProbes > 0 && c.probesInFlight >= c.maxProbes {
-			return admission{}
-		}
-		c.probesInFlight++
-		return admission{epoch: c.epoch, probe: true}
 	}
+	c.mu.Unlock()
+	if notify != nil {
+		notify()
+	}
+	return res
 }
 
 // success records a completed request, reporting whether this call is the one
@@ -230,61 +235,74 @@ func (c *circuit) admit() admission {
 // transition and both claim the recovery. Only the goroutine that ran
 // closeLocked knows, and it knows under the lock.
 func (c *circuit) success(a admission) bool {
+	changed, notify := c.successQuiet(a)
+	if notify != nil {
+		notify()
+	}
+	return changed
+}
+
+func (c *circuit) successQuiet(a admission) (bool, func()) {
 	if !a.ok() {
-		return false
+		return false, nil
 	}
 	// Same generation, gate open, no failures on record: nothing to write. This
 	// is the common case, and it costs two atomic loads and no store — where
 	// the previous code performed two unconditional stores on every success.
 	if !a.probe && c.closedEpoch.Load() == a.epoch && c.fails.Load() == 0 {
-		return false
+		return false, nil
 	}
 
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if a.epoch != c.epoch {
-		// The circuit moved on while this request was in flight. openLocked and
-		// closeLocked already reset probesInFlight when advancing c.epoch, so a
-		// late probe from an older epoch neither clears live failures nor frees a
-		// slot in the newer epoch.
-		return false
+		c.mu.Unlock()
+		return false, nil
 	}
 	if a.probe {
-		c.closeLocked()
-		return true
+		notify := c.closeLocked()
+		c.mu.Unlock()
+		return true, notify
 	}
 	c.fails.Store(0)
-	return false
+	c.mu.Unlock()
+	return false, nil
 }
 
 // failure records a failed request and reports whether it took the backend out
 // of rotation.
 func (c *circuit) failure(a admission) bool {
+	changed, notify := c.failureQuiet(a)
+	if notify != nil {
+		notify()
+	}
+	return changed
+}
+
+func (c *circuit) failureQuiet(a admission) (bool, func()) {
 	if !a.ok() {
-		return false
+		return false, nil
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if a.epoch != c.epoch {
-		return false
+		c.mu.Unlock()
+		return false, nil
 	}
 	if a.probe {
-		// A failed probe re-opens immediately, ignoring max_fails: counting
-		// probes toward the threshold would admit max_fails full rounds of
-		// them per window, which is the load the circuit exists to prevent.
-		c.openLocked(c.now())
-		return true
+		notify := c.openLocked(c.now())
+		c.mu.Unlock()
+		return true, notify
 	}
 	if c.phase != phaseClosed {
-		return false
+		c.mu.Unlock()
+		return false, nil
 	}
-	// The same critical section increments and tests, so a count can never
-	// authorise a transition on its own.
 	if int(c.fails.Add(1)) < c.maxFails {
-		return false
+		c.mu.Unlock()
+		return false, nil
 	}
-	c.openLocked(c.now())
-	return true
+	notify := c.openLocked(c.now())
+	c.mu.Unlock()
+	return true, notify
 }
 
 // releaseProbe returns a probe slot without deciding anything, for a request
@@ -314,21 +332,21 @@ func (c *circuit) releaseProbeLocked() {
 // generation harmless: their results arrive against an epoch that no longer
 // matches and are discarded instead of clearing failures this transition is
 // based on.
-func (c *circuit) openLocked(now time.Time) {
+func (c *circuit) openLocked(now time.Time) func() {
 	c.closedEpoch.Store(0)
 	c.phase = phaseOpen
 	c.openUntil = now.Add(c.failTimeout)
 	c.probesInFlight = 0
 	c.fails.Store(0)
 	c.epoch++
-	c.transitioned(StateCircuitOpen)
+	return c.transitionNotifierLocked(StateCircuitOpen)
 }
 
 // closeLocked establishes CLOSED and publishes the new generation *last*, so
 // the gate is never non-zero for a generation that is not yet fully set up.
 // The reverse interval — state CLOSED with the gate still zero — is intentional
 // and merely costs those requests the slow path.
-func (c *circuit) closeLocked() {
+func (c *circuit) closeLocked() func() {
 	c.phase = phaseClosed
 	c.probesInFlight = 0
 	c.openUntil = time.Time{}
@@ -336,7 +354,7 @@ func (c *circuit) closeLocked() {
 	c.fails.Store(0)
 	c.epoch++
 	c.closedEpoch.Store(c.epoch)
-	c.transitioned(StateAvailable)
+	return c.transitionNotifierLocked(StateAvailable)
 }
 
 // forceClose closes the circuit from outside the request path. The active
@@ -344,11 +362,15 @@ func (c *circuit) closeLocked() {
 // liveness outranks stale traffic failures.
 func (c *circuit) forceClose() bool {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.phase == phaseClosed && c.fails.Load() == 0 {
+		c.mu.Unlock()
 		return false
 	}
-	c.closeLocked()
+	notify := c.closeLocked()
+	c.mu.Unlock()
+	if notify != nil {
+		notify()
+	}
 	return true
 }
 

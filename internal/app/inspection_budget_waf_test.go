@@ -101,4 +101,19 @@ func TestWAFRouteAboveDefaultBudget(t *testing.T) {
 	if minimum, _, ok := f.InspectionRequirement(genID); !ok || minimum != 302694400 {
 		t.Fatalf("observe requirement = %d %v", minimum, ok)
 	}
+
+	unresolved := wafBudgetConfig(t, "enforce", "128k")
+	unresolved.Admin = config.AdminConfig{Enabled: true, Token: "${env:JUL_BUDGET_UNSET_SECRET_758}"}
+	if _, err := CheckInspectionBudget(context.Background(), unresolved); err == nil {
+		t.Fatal("CheckInspectionBudget accepted unresolved secret reference")
+	}
+
+	const pathSecret = "route-secret-canary-758"
+	t.Setenv("JUL_BUDGET_ROUTE_SECRET_758", pathSecret)
+	secretWarn := wafBudgetConfig(t, "observe", "1m")
+	secretWarn.Servers[0].Locations[0].Match.Path = "/${env:JUL_BUDGET_ROUTE_SECRET_758}"
+	warning, err = CheckInspectionBudget(context.Background(), secretWarn)
+	if err != nil || warning == nil || strings.Contains(warning.Error(), pathSecret) {
+		t.Fatalf("CheckInspectionBudget warning leaked secret: warning=%v err=%v", warning, err)
+	}
 }

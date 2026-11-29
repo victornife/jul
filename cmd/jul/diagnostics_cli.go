@@ -37,32 +37,41 @@ func dispatchDiagnosticsSubcommand(args []string) (handled bool, code int) {
 }
 
 func extendedUsage() {
-	usage()
-	fmt.Fprint(stderr, `
-Local diagnostics:
-  jul doctor [-config f] [-json] [-strict] [-check-network]
-                                       run deterministic read-only checks
-  jul posture [-config f] [-json]
-                                       evaluate the 7-area gateway security posture
-  jul support-bundle [-config f] [-output file] [-json] [-include-logs]
-                                       write a bounded, secret-safe local archive
-  jul waf <evaluate|manifest|verify-assets|events> [-config f] [-json]
-                                       evaluate WAF fixtures, verify policy assets, or inspect WAF events
-`)
+	writeOverviewHelp(stderr)
+}
+
+type doctorFlags struct {
+	configPath      string
+	jsonOutput      bool
+	strict          bool
+	checkNetwork    bool
+	totalTimeout    time.Duration
+	perCheckTimeout time.Duration
+}
+
+func newDoctorFlagSet() (*flag.FlagSet, *doctorFlags) {
+	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	opts := &doctorFlags{}
+	fs.StringVar(&opts.configPath, "config", "server.toml", "path to the TOML configuration file")
+	fs.BoolVar(&opts.jsonOutput, "json", false, "emit the versioned report as JSON")
+	fs.BoolVar(&opts.strict, "strict", false, "exit 2 when warning results are present")
+	fs.BoolVar(&opts.checkNetwork, "check-network", false, "enable bounded secret-resolution, runtime preflight and local bind probes")
+	fs.DurationVar(&opts.totalTimeout, "timeout", 20*time.Second, "total diagnostic timeout")
+	fs.DurationVar(&opts.perCheckTimeout, "per-check-timeout", 5*time.Second, "timeout for each diagnostic check")
+	return fs, opts
 }
 
 func cmdDoctor(args []string) int {
-	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	configPath := fs.String("config", "server.toml", "path to the TOML configuration file")
-	jsonOutput := fs.Bool("json", false, "emit the versioned report as JSON")
-	strict := fs.Bool("strict", false, "exit 2 when warning results are present")
-	checkNetwork := fs.Bool("check-network", false, "enable bounded secret-resolution, runtime preflight and local bind probes")
-	totalTimeout := fs.Duration("timeout", 20*time.Second, "total diagnostic timeout")
-	perCheckTimeout := fs.Duration("per-check-timeout", 5*time.Second, "timeout for each diagnostic check")
-	if err := fs.Parse(args); err != nil {
-		return 2
+	fs, opts := newDoctorFlagSet()
+	if code, ok := parseCommandFlags(fs, "doctor", args); !ok {
+		return code
 	}
+	configPath := &opts.configPath
+	jsonOutput := &opts.jsonOutput
+	strict := &opts.strict
+	checkNetwork := &opts.checkNetwork
+	totalTimeout := &opts.totalTimeout
+	perCheckTimeout := &opts.perCheckTimeout
 	if fs.NArg() != 0 {
 		fmt.Fprintln(stderr, "usage: jul doctor [-config f] [-json] [-strict] [-check-network]")
 		return 2
@@ -100,23 +109,53 @@ func cmdDoctor(args []string) int {
 	return doctor.ExitCode(report, *strict)
 }
 
-func cmdSupportBundle(args []string) int {
+type supportBundleFlags struct {
+	configPath           string
+	output               string
+	jsonOutput           bool
+	checkNetwork         bool
+	includeLogs          bool
+	logTailBytes         int64
+	totalTimeout         time.Duration
+	perCollectorTimeout  time.Duration
+	maxArtifactBytes     int64
+	maxUncompressedBytes int64
+	maxCompressedBytes   int64
+}
+
+func newSupportBundleFlagSet() (*flag.FlagSet, *supportBundleFlags) {
 	fs := flag.NewFlagSet("support-bundle", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	configPath := fs.String("config", "server.toml", "path to the TOML configuration file")
-	output := fs.String("output", "", "output tar.gz path (default: timestamped file in the current directory)")
-	jsonOutput := fs.Bool("json", false, "emit generation status and manifest as JSON")
-	checkNetwork := fs.Bool("check-network", false, "include bounded network-capable doctor checks")
-	includeLogs := fs.Bool("include-logs", false, "include a bounded tail of the configured Jul access-log file")
-	logTailBytes := fs.Int64("log-tail-bytes", 64<<10, "maximum configured access-log bytes to inspect")
-	totalTimeout := fs.Duration("timeout", 30*time.Second, "total bundle collection timeout")
-	perCollectorTimeout := fs.Duration("per-collector-timeout", 8*time.Second, "timeout for each collector")
-	maxArtifactBytes := fs.Int64("max-artifact-bytes", 2<<20, "maximum uncompressed bytes per artifact")
-	maxUncompressedBytes := fs.Int64("max-uncompressed-bytes", 12<<20, "maximum total uncompressed artifact and manifest bytes")
-	maxCompressedBytes := fs.Int64("max-compressed-bytes", 8<<20, "maximum compressed archive bytes")
-	if err := fs.Parse(args); err != nil {
-		return 2
+	opts := &supportBundleFlags{}
+	fs.StringVar(&opts.configPath, "config", "server.toml", "path to the TOML configuration file")
+	fs.StringVar(&opts.output, "output", "", "output tar.gz path (default: timestamped file in the current directory)")
+	fs.BoolVar(&opts.jsonOutput, "json", false, "emit generation status and manifest as JSON")
+	fs.BoolVar(&opts.checkNetwork, "check-network", false, "include bounded network-capable doctor checks")
+	fs.BoolVar(&opts.includeLogs, "include-logs", false, "include a bounded tail of the configured Jul access-log file")
+	fs.Int64Var(&opts.logTailBytes, "log-tail-bytes", 64<<10, "maximum configured access-log bytes to inspect")
+	fs.DurationVar(&opts.totalTimeout, "timeout", 30*time.Second, "total bundle collection timeout")
+	fs.DurationVar(&opts.perCollectorTimeout, "per-collector-timeout", 8*time.Second, "timeout for each collector")
+	fs.Int64Var(&opts.maxArtifactBytes, "max-artifact-bytes", 2<<20, "maximum uncompressed bytes per artifact")
+	fs.Int64Var(&opts.maxUncompressedBytes, "max-uncompressed-bytes", 12<<20, "maximum total uncompressed artifact and manifest bytes")
+	fs.Int64Var(&opts.maxCompressedBytes, "max-compressed-bytes", 8<<20, "maximum compressed archive bytes")
+	return fs, opts
+}
+
+func cmdSupportBundle(args []string) int {
+	fs, opts := newSupportBundleFlagSet()
+	if code, ok := parseCommandFlags(fs, "support-bundle", args); !ok {
+		return code
 	}
+	configPath := &opts.configPath
+	output := &opts.output
+	jsonOutput := &opts.jsonOutput
+	checkNetwork := &opts.checkNetwork
+	includeLogs := &opts.includeLogs
+	logTailBytes := &opts.logTailBytes
+	totalTimeout := &opts.totalTimeout
+	perCollectorTimeout := &opts.perCollectorTimeout
+	maxArtifactBytes := &opts.maxArtifactBytes
+	maxUncompressedBytes := &opts.maxUncompressedBytes
+	maxCompressedBytes := &opts.maxCompressedBytes
 	if fs.NArg() != 0 {
 		fmt.Fprintln(stderr, "usage: jul support-bundle [-config f] [-output file] [-json] [-include-logs]")
 		return 2

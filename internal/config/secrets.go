@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"jul/internal/redact"
 )
@@ -82,9 +83,15 @@ func ResolveContext(ctx context.Context, c *Config) (*Config, redact.State, map[
 		dnsSecrets = append(dnsSecrets, dns)
 	}
 
-	// Short-circuit if the config is already resolved: return the clone and an
-	// empty redaction state so the candidate does not change between phases.
-	if IsResolved(clone) {
+	// Short-circuit if the config is already resolved: return the clone and its
+	// preserved redaction state so the candidate does not change between phases,
+	// resolved secret payloads containing "${...}" are never re-expanded, and
+	// downstream preflight errors remain redacted.
+	if clone.secretsResolved || IsResolved(clone) {
+		clone.secretsResolved = true
+		if clone.redaction.Count() > 0 {
+			return clone, clone.redaction.Clone(), map[string]string{}, nil
+		}
 		return clone, redact.NewState(nil, minLen), map[string]string{}, nil
 	}
 
@@ -117,13 +124,78 @@ func ResolveContext(ctx context.Context, c *Config) (*Config, redact.State, map[
 	for _, dns := range dnsSecrets {
 		dns.secretResolved = true
 	}
+	clone.secretsResolved = true
 
 	values := make([]string, 0, len(active))
 	for v := range active {
 		values = append(values, v)
 	}
 	state := redact.NewState(values, minLen)
+	if state.Count() > 0 {
+		clone.redaction = state.Clone()
+	}
 	return clone, state, digests, nil
+}
+
+// RedactError returns err with any secret values registered in state masked in
+// its error text. When no secret appears in err, err is returned unchanged so
+// sentinel identity (errors.Is / errors.As) is preserved. Multi-error trees
+// (Unwrap() []error) are redacted element-by-element so callers that flatten
+// joined validation errors still receive individual findings.
+func RedactError(state StateAlias, err error) error {
+	out, _ := redactErrorTracked(state, err)
+	return out
+}
+
+func redactErrorTracked(state StateAlias, err error) (error, bool) {
+	if err == nil || state.Count() == 0 {
+		return err, false
+	}
+	if u, ok := err.(interface{ Unwrap() []error }); ok {
+		children := u.Unwrap()
+		if len(children) > 0 && err.Error() == errors.Join(children...).Error() {
+			out := make([]error, len(children))
+			changed := false
+			for i, child := range children {
+				var cChanged bool
+				out[i], cChanged = redactErrorTracked(state, child)
+				changed = changed || cChanged
+			}
+			if !changed {
+				return err, false
+			}
+			return errors.Join(out...), true
+		}
+	}
+	raw := err.Error()
+	masked := state.ApplyQuoted(raw)
+	if masked == raw {
+		return err, false
+	}
+	return &redactedError{msg: masked, cause: safeErrorCause(err)}, true
+}
+
+// StateAlias avoids importing internal/redact in callers that only pass states
+// produced by Resolve / ResolveContext.
+type StateAlias = redact.State
+
+type redactedError struct {
+	msg   string
+	cause error
+}
+
+func (e *redactedError) Error() string { return e.msg }
+func (e *redactedError) Unwrap() error { return e.cause }
+
+func safeErrorCause(err error) error {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.Is(err, context.DeadlineExceeded):
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
 }
 
 // ExpandSecrets resolves secret references in every string field of c in place,
@@ -166,6 +238,9 @@ func CountSecretRefs(c *Config) int {
 // A resolved config can be passed to consumers that would otherwise resolve
 // again, ensuring one immutable effective candidate per transaction (R6-07).
 func IsResolved(c *Config) bool {
+	if c != nil && c.secretsResolved {
+		return true
+	}
 	resolved := true
 	walkConfigStrings(c, func(s string) string {
 		if strings.Contains(s, "${") {
@@ -278,6 +353,9 @@ func resolveOne(scheme, body string) (string, error) {
 		if !ok {
 			return "", fmt.Errorf("environment variable %q referenced by ${env:%s} is not set", body, body)
 		}
+		if !utf8.ValidString(val) {
+			return "", fmt.Errorf("environment variable %q referenced by ${env:%s} contains invalid UTF-8 bytes", body, body)
+		}
 		return val, nil
 	case "file", "secret":
 		if body == "" {
@@ -305,7 +383,11 @@ func resolveOne(scheme, body string) (string, error) {
 		}
 		// Trim all trailing CR/LF characters so a
 		// secret stored one-per-file does not carry the editor's newline.
-		return strings.TrimRight(string(data), "\r\n"), nil
+		val := strings.TrimRight(string(data), "\r\n")
+		if !utf8.ValidString(val) {
+			return "", fmt.Errorf("${file:%s} contains invalid UTF-8 bytes", body)
+		}
+		return val, nil
 	default:
 		return "", fmt.Errorf("unknown secret reference scheme %q (want env or file)", scheme)
 	}
@@ -336,7 +418,11 @@ func walkValue(v reflect.Value, fn func(string) string) bool {
 			changed = walkValue(v.Elem(), fn)
 		}
 	case reflect.Struct:
+		t := v.Type()
 		for i := 0; i < v.NumField(); i++ {
+			if !t.Field(i).IsExported() {
+				continue
+			}
 			changed = walkValue(v.Field(i), fn) || changed
 		}
 	case reflect.Slice, reflect.Array:

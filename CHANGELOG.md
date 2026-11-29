@@ -11,6 +11,12 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ### Added
 
+- Add a standalone two-level `jul help` CLI command (`jul help` / `jul --help`
+  for an intent-grouped overview separating local workflows, read-only admin
+  inspection, and live deployment mutations; `jul help <command>` / `jul
+  <command> --help` for focused pages including nested commands such as `jul
+  help cache purge` and `jul help waf evaluate` with build-profile status),
+  exiting `0` without loading configuration, credentials, or endpoints (#760).
 - Add opt-in generic application-outcome classification (`retry_on` and
   pool-scoped `circuit_on` over `http_500`, `http_502`, `http_503`, `http_504`,
   `http_429`) across HTTP reverse proxy, forward-auth, and JWKS, with bounded
@@ -38,6 +44,15 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   egress, listener-scoped SNI, Full Console creation/status and an mTLS example
   (#433). A real-provider staging run and independent release/soak evidence
   remain outstanding.
+
+### Fixed
+
+- Make `jul check`, `jul --check`, and offline WAF policy compilation strictly
+  read-only on disk (`SecAuditLog`, `SecDebugLog`, and `SecUploadDir` no longer
+  create or touch files during preflight while still enforcing governed
+  audit-writer and formatter rules), close transient preflight WAF/auth
+  instances, and redact resolved `${env:...}` / `${file:...}` secret values in
+  both text and `-json` preflight diagnostics (#758).
 
 ## [2.3.1] - 2026-11-24
 

@@ -61,6 +61,13 @@ type Config struct {
 	// are served only in builds with the "stream" tag; a lean build refuses any
 	// config that declares them (see internal/stream.Check).
 	Streams []StreamServer `toml:"stream,omitempty"`
+
+	// secretsResolved records that ResolveContext has already expanded secret
+	// references on this Config, preventing second-order expansion when a
+	// resolved secret value itself contains "${...}". redaction retains the
+	// corresponding secret mask set across Clones and subsequent preflight calls.
+	secretsResolved bool
+	redaction       StateAlias
 }
 
 // StreamServer is one L4 (TCP or UDP) reverse-proxy listener ([[stream]]). It

@@ -652,7 +652,8 @@ func (r *Registry) healthHookFor(name string, pool *Pool) HealthHook {
 			r.opts.OnHealth(poolName, backend, healthy)
 		}
 		if r.opts.OnBackendsHealthy != nil {
-			r.opts.OnBackendsHealthy(name, pool.HealthyCount())
+			n := pool.HealthyCount()
+			pool.withActiveMetrics(func() { r.opts.OnBackendsHealthy(name, n) })
 		}
 	}
 }

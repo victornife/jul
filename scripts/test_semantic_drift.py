@@ -430,6 +430,40 @@ class SemanticDriftTests(unittest.TestCase):
     def test_cli_valid_nonexistent_command_and_exit_code_drift(self):
         root = self.repo()
         self.assertEqual(sd.check_cli_claims(root, help_text=HELP, capabilities=CAPS), [])
+        grouped_help = """Jul.IA dev
+
+Inspect or preview a running deployment (remote — requires admin endpoint; read-only):
+  jul status            Show status
+  jul plan              Dry-run candidate
+  jul diff              Compare candidate or history
+  jul export            Export redacted config
+  jul diagnostics       Fetch live diagnostics
+  jul cache inspect     Inspect cache
+  jul waf events        Query WAF events
+  jul postcondition     Evaluate postcondition
+
+Change a running deployment (remote /api/v1 — requires admin endpoint; mutates live state):
+  jul apply             Activate candidate
+  jul stage             Stage candidate
+  jul rollback          Roll back history
+  jul cache purge       Purge cache
+
+Remote connection flags (shared by remote /api/v1 and postcondition commands):
+  --endpoint URL
+
+Remote automation exit contract:
+  0  success
+  1  validation
+  2  usage
+  3  restart
+  4  degraded
+  5  conflict
+  6  authority
+  7  auth
+  8  transport
+  9  internal
+"""
+        self.assertEqual(sd.check_cli_claims(root, help_text=grouped_help, capabilities=CAPS), [])
         p = root / "docs/remote-cli.md"
         text = p.read_text().replace("| `jul export` | read |", "| `jul explode` | read |")
         text = text.replace("| 9 | j |", "| 10 | j |")

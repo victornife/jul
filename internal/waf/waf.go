@@ -55,6 +55,10 @@ type Options struct {
 	// only Jul's audit writer and formatters are accepted. Nil keeps the
 	// legacy ungoverned behaviour (budget probes, tests).
 	Governor *inspection.Governor
+	// MetadataOnly compiles the WAF policy in read-only dry-run mode without
+	// creating or opening SecAuditLog, SecDebugLog, or SecUploadDir files on
+	// disk, while enforcing the governed audit-writer and formatter contract.
+	MetadataOnly bool
 }
 
 // Enabled reports whether any WAF policy is turned on in the configuration —

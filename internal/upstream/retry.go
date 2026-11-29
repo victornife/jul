@@ -217,21 +217,15 @@ type budgetWindow struct {
 // finished off by the mechanism meant to route around it.
 //
 // The window is deliberately not weighted across the two buckets. A weighted
-// estimate would make the counter approximate, and the consumption CAS could
-// then no longer claim to be exact; an exact bound over a window whose width
-// varies between W and 2W is more useful than an approximate bound over a
-// window of exactly W.
+// estimate would make the counter approximate. An exact bound over a window
+// whose width varies between W and 2W is more useful than an approximate bound
+// over a window of exactly W.
 //
-// One consequence of the two buckets is worth knowing, because it looks like a
-// bug the first time it is seen: a retry is recorded in the bucket it was
-// granted in, while the primaries that justified it may span both. When the
-// older bucket ages out those primaries leave and the retry does not, so the
-// stored ratio can briefly read above the limit. Nothing is over-spent — every
-// grant satisfied the bound at the moment it was made, which is the property
-// the CAS enforces and the fuzz asserts — and the effect is self-correcting,
-// because Allow simply denies until the ratio recovers. Ageing retries out
-// with the traffic that earned them would need a timestamp per retry and would
-// make the hot path allocate.
+// A retry is charged in the bucket where it dispatches. A reservation limits
+// how many retries can wait in backoff, and dispatch rechecks the allowance
+// because the primaries that funded the reservation may have aged out or the
+// percentage may have changed. When older primaries expire, the stored ratio
+// can briefly exceed the limit. New dispatches wait for the allowance to recover.
 //
 // The counters live here, on the pool, and a policy swap changes only percent.
 // That is what stops a reload from handing out a fresh burst of retries: an
@@ -240,6 +234,7 @@ type budgetWindow struct {
 type Budget struct {
 	mu      sync.RWMutex
 	percent atomic.Int64
+	pending atomic.Int64
 	win     atomic.Pointer[budgetWindow]
 	// now is the clock seam. Tests substitute it to make window rotation
 	// deterministic; production never sets it.
@@ -255,7 +250,11 @@ func NewBudget(percent int) *Budget {
 }
 
 // SetPercent swaps the allowance without touching the accumulated window.
-func (b *Budget) SetPercent(percent int) { b.percent.Store(int64(percent)) }
+func (b *Budget) SetPercent(percent int) {
+	b.mu.Lock()
+	b.percent.Store(int64(percent))
+	b.mu.Unlock()
+}
 
 // Percent returns the current allowance; 0 is unbudgeted.
 func (b *Budget) Percent() int { return int(b.percent.Load()) }
@@ -273,6 +272,10 @@ func (b *Budget) windowAt(epoch int64) *budgetWindow {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.windowAtLocked(epoch)
+}
+
+func (b *Budget) windowAtLocked(epoch int64) *budgetWindow {
 	w := b.win.Load()
 	if w.epoch >= epoch {
 		return w
@@ -307,37 +310,86 @@ func (b *Budget) Primary() {
 }
 
 // Allow consumes one retry if the budget permits it. It is exact under
-// concurrency: the allowance is claimed by CAS under RLock, and epoch rotation
-// takes the write lock so two goroutines cannot spend the same allowance across
-// a window boundary.
+// concurrency: reservations, commits and epoch rotations serialize under mu
+// while hot-path primaries stay concurrent under RLock.
 func (b *Budget) Allow() bool {
+	ok, commit, _ := b.Reserve()
+	return ok && commit(nil) == nil
+}
+
+// Reserve claims an in-flight retry reservation that stays counted across
+// window rotations during backoff. Its commit checks cancellation and the live
+// allowance before charging the retry to the active window. Either commit or
+// refund releases the reservation exactly once.
+func (b *Budget) Reserve() (bool, func(context.Context) error, func()) {
+	if b.percent.Load() <= 0 {
+		return true, b.commitUnreserved, func() {}
+	}
+	b.mu.Lock()
+	percent := b.percent.Load()
+	epoch := b.now().UnixNano() / int64(retryBudgetWindow)
+	w := b.windowAtLocked(epoch)
+	total := w.retries.Load() + w.prevRetries + b.pending.Load()
+	primaries := w.primaries.Load() + w.prevPrimaries
+	if percent > 0 && total >= primaries*percent/100+minFreeRetries {
+		b.mu.Unlock()
+		return false, nil, nil
+	}
+	b.pending.Add(1)
+	b.mu.Unlock()
+
+	var done sync.Once
+	result := context.Canceled
+	commit := func(ctx context.Context) error {
+		done.Do(func() {
+			b.mu.Lock()
+			b.pending.Add(-1)
+			result = b.commitLocked(ctx)
+			b.mu.Unlock()
+		})
+		return result
+	}
+	refund := func() {
+		done.Do(func() {
+			b.mu.Lock()
+			b.pending.Add(-1)
+			b.mu.Unlock()
+		})
+	}
+	return true, commit, refund
+}
+
+// commitUnreserved avoids locking for an unbudgeted retry. If a reload has
+// enabled the budget since scheduling, dispatch goes through the live gate.
+func (b *Budget) commitUnreserved(ctx context.Context) error {
+	if b.percent.Load() <= 0 {
+		if ctx != nil {
+			return ctx.Err()
+		}
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.commitLocked(ctx)
+}
+
+func (b *Budget) commitLocked(ctx context.Context) error {
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
 	percent := b.percent.Load()
 	if percent <= 0 {
-		return true
+		return nil
 	}
 	epoch := b.now().UnixNano() / int64(retryBudgetWindow)
-	for {
-		b.mu.RLock()
-		w := b.win.Load()
-		if w.epoch < epoch {
-			b.mu.RUnlock()
-			b.windowAt(epoch)
-			continue
-		}
-		for {
-			cur := w.retries.Load()
-			total := cur + w.prevRetries
-			primaries := w.primaries.Load() + w.prevPrimaries
-			if total >= primaries*percent/100+minFreeRetries {
-				b.mu.RUnlock()
-				return false
-			}
-			if w.retries.CompareAndSwap(cur, cur+1) {
-				b.mu.RUnlock()
-				return true
-			}
-		}
+	w := b.windowAtLocked(epoch)
+	primaries := w.primaries.Load() + w.prevPrimaries
+	// Pending reservations compete for this allowance when they dispatch.
+	if w.retries.Load()+w.prevRetries >= primaries*percent/100+minFreeRetries {
+		return errRetryBudgetExhausted
 	}
+	w.retries.Add(1)
+	return nil
 }
 
 // BudgetStatus is a point-in-time read of the retry allowance, for the admin
@@ -370,9 +422,12 @@ func (b *Budget) Status() BudgetStatus {
 	// window() may rotate, which is correct: an unbudgeted-looking snapshot of
 	// a stale window would be worse than advancing one the next Allow would
 	// have advanced anyway.
-	w := b.window()
+	epoch := b.now().UnixNano() / int64(retryBudgetWindow)
+	b.mu.Lock()
+	w := b.windowAtLocked(epoch)
 	st.Primaries = w.primaries.Load() + w.prevPrimaries
-	st.Retries = w.retries.Load() + w.prevRetries
+	st.Retries = w.retries.Load() + w.prevRetries + b.pending.Load()
+	b.mu.Unlock()
 	if r := st.Primaries*percent/100 + minFreeRetries - st.Retries; r > 0 {
 		st.Remaining = r
 	}
@@ -398,6 +453,9 @@ type RetryRequest struct {
 	// RetryAfterMax bounds accepted upstream Retry-After hints. 0 uses
 	// resilience.DefaultRetryAfterMax.
 	RetryAfterMax time.Duration
+	// SleepBudget, when > 0, caps cumulative backoff / Retry-After sleep across
+	// all retry attempts without shortening individual attempt I/O timeouts.
+	SleepBudget time.Duration
 	// RetryOn is the frozen mask of application outcome classes eligible for
 	// retry on this logical operation.
 	RetryOn OutcomeMask
@@ -490,11 +548,30 @@ func (p *Pool) Do(ctx context.Context, rr RetryRequest, fn AttemptFunc) (StopRea
 
 	var tried map[BackendIdentity]struct{}
 	var lastErr error
+	var pendingCommit func(context.Context) error
+	var pendingRefund func()
 	retriesMade := 0
+	sleepRemaining := rr.SleepBudget
 	jitter := p.jitterFn()
 	for n := 1; ; n++ {
+		if n > 1 && deadline.Err() != nil {
+			if pendingRefund != nil {
+				pendingRefund()
+			}
+			stop := stopForExpiredContext(ctx, deadline)
+			p.observeRetryAttempts(retriesMade, stop)
+			return stop, errForExpiredBackoff(ctx, deadline, lastErr)
+		}
 		b, err := p.PickKeyed(deadline, rr.Key, tried)
 		if err != nil {
+			if pendingRefund != nil {
+				pendingRefund()
+			}
+			if n > 1 && deadline.Err() != nil {
+				stop := stopForExpiredContext(ctx, deadline)
+				p.observeRetryAttempts(retriesMade, stop)
+				return stop, errForExpiredBackoff(ctx, deadline, lastErr)
+			}
 			p.observeRetryAttempts(retriesMade, StopNoBackend)
 			if lastErr != nil {
 				// The reason the request failed is the upstream failure that
@@ -503,10 +580,25 @@ func (p *Pool) Do(ctx context.Context, rr RetryRequest, fn AttemptFunc) (StopRea
 			}
 			return StopNoBackend, err
 		}
-		if n == 1 {
-			p.budget.Primary()
-		} else {
+		if n > 1 {
+			if err := pendingCommit(deadline); err != nil {
+				p.ReleaseProbe(b)
+				p.Release(b.Backend)
+				if errors.Is(err, errRetryBudgetExhausted) {
+					p.observeRetryBudgetDenied()
+					p.observeRetryAttempts(retriesMade, StopBudget)
+					if lastErr != nil {
+						return StopBudget, lastErr
+					}
+					return StopBudget, err
+				}
+				stop := stopForExpiredContext(ctx, deadline)
+				p.observeRetryAttempts(retriesMade, stop)
+				return stop, errForExpiredBackoff(ctx, deadline, lastErr)
+			}
 			retriesMade++
+		} else {
+			p.budget.Primary()
 		}
 
 		res := fn(deadline, b, n)
@@ -556,7 +648,7 @@ func (p *Pool) Do(ctx context.Context, rr RetryRequest, fn AttemptFunc) (StopRea
 				p.observeRetryAttempts(retriesMade, stop)
 				return stop, nil
 			}
-			delay, delayStop := backoffWithHint(n, rr.BackoffInitial, rr.BackoffMax, rr.RetryAfterMax, remaining, res.RetryAfter, jitter)
+			delay, delayStop := backoffWithinBudgets(n, rr.BackoffInitial, rr.BackoffMax, rr.RetryAfterMax, remaining, rr.SleepBudget, sleepRemaining, res.RetryAfter, jitter)
 			if delayStop != StopNone {
 				if res.RetainOnStop != nil {
 					res.RetainOnStop()
@@ -572,7 +664,8 @@ func (p *Pool) Do(ctx context.Context, rr RetryRequest, fn AttemptFunc) (StopRea
 				p.observeRetryAttempts(retriesMade, delayStop)
 				return delayStop, nil
 			}
-			if !p.budget.Allow() {
+			allowed, commit, refund := p.budget.Reserve()
+			if !allowed {
 				p.observeRetryBudgetDenied()
 				if res.RetainOnStop != nil {
 					res.RetainOnStop()
@@ -588,6 +681,11 @@ func (p *Pool) Do(ctx context.Context, rr RetryRequest, fn AttemptFunc) (StopRea
 				p.observeRetryAttempts(retriesMade, StopBudget)
 				return StopBudget, nil
 			}
+			pendingCommit = commit
+			pendingRefund = refund
+			if rr.SleepBudget > 0 {
+				sleepRemaining -= delay
+			}
 
 			// Explicit abandonment point: record the attempt's single verdict,
 			// discard its response and release the backend slot before backoff
@@ -602,6 +700,12 @@ func (p *Pool) Do(ctx context.Context, rr RetryRequest, fn AttemptFunc) (StopRea
 				tried = make(map[BackendIdentity]struct{}, 2)
 			}
 			tried[b.Identity()] = struct{}{}
+			if deadline.Err() != nil {
+				pendingRefund()
+				stop := stopForExpiredContext(ctx, deadline)
+				p.observeRetryAttempts(retriesMade, stop)
+				return stop, errForExpiredBackoff(ctx, deadline, lastErr)
+			}
 
 			if rr.OnRetry != nil {
 				rr.OnRetry(n+1, RetryTriggerApplication)
@@ -614,6 +718,7 @@ func (p *Pool) Do(ctx context.Context, rr RetryRequest, fn AttemptFunc) (StopRea
 				select {
 				case <-deadline.Done():
 					timer.Stop()
+					pendingRefund()
 					stop := stopForExpiredContext(ctx, deadline)
 					p.observeRetryAttempts(retriesMade, stop)
 					return stop, errForExpiredBackoff(ctx, deadline, lastErr)
@@ -649,15 +754,27 @@ func (p *Pool) Do(ctx context.Context, rr RetryRequest, fn AttemptFunc) (StopRea
 			p.observeRetryAttempts(retriesMade, reason)
 			return reason, lastErr
 		}
-		delay, delayStop := backoffWithHint(n, rr.BackoffInitial, rr.BackoffMax, rr.RetryAfterMax, remaining, RetryAfterHint{}, jitter)
+		delay, delayStop := backoffWithinBudgets(n, rr.BackoffInitial, rr.BackoffMax, rr.RetryAfterMax, remaining, rr.SleepBudget, sleepRemaining, RetryAfterHint{}, jitter)
 		if delayStop != StopNone {
 			p.observeRetryAttempts(retriesMade, delayStop)
 			return delayStop, lastErr
 		}
-		if !p.budget.Allow() {
+		allowed, commit, refund := p.budget.Reserve()
+		if !allowed {
 			p.observeRetryBudgetDenied()
 			p.observeRetryAttempts(retriesMade, StopBudget)
 			return StopBudget, lastErr
+		}
+		pendingCommit = commit
+		pendingRefund = refund
+		if rr.SleepBudget > 0 {
+			sleepRemaining -= delay
+		}
+		if deadline.Err() != nil {
+			pendingRefund()
+			stop := stopForExpiredContext(ctx, deadline)
+			p.observeRetryAttempts(retriesMade, stop)
+			return stop, errForExpiredBackoff(ctx, deadline, lastErr)
 		}
 
 		if rr.OnRetry != nil {
@@ -671,6 +788,7 @@ func (p *Pool) Do(ctx context.Context, rr RetryRequest, fn AttemptFunc) (StopRea
 			select {
 			case <-deadline.Done():
 				timer.Stop()
+				pendingRefund()
 				stop := stopForExpiredContext(ctx, deadline)
 				p.observeRetryAttempts(retriesMade, stop)
 				return stop, errForExpiredBackoff(ctx, deadline, lastErr)
@@ -685,6 +803,33 @@ func stopForExpiredContext(inbound, deadline context.Context) StopReason {
 		return StopCancelled
 	}
 	return StopDeadline
+}
+
+func backoffWithinBudgets(
+	attempt int,
+	initial, maxBackoff, retryAfterMax, remaining, sleepBudget, sleepRemaining time.Duration,
+	hint RetryAfterHint,
+	jitter func(time.Duration) time.Duration,
+) (time.Duration, StopReason) {
+	if sleepBudget > 0 {
+		if hint.Kind == RetryAfterValid && hint.Delay > sleepRemaining {
+			return 0, StopRetryAfter
+		}
+		if sleepRemaining <= 0 && (initial > 0 || (hint.Kind == RetryAfterValid && hint.Delay > 0)) {
+			return 0, StopDeadline
+		}
+		if maxBackoff <= 0 || sleepRemaining < maxBackoff {
+			maxBackoff = sleepRemaining
+		}
+		if initial > sleepRemaining {
+			initial = sleepRemaining
+		}
+	}
+	delay, stop := backoffWithHint(attempt, initial, maxBackoff, retryAfterMax, remaining, hint, jitter)
+	if stop == StopNone && sleepBudget > 0 && delay > sleepRemaining {
+		return 0, StopDeadline
+	}
+	return delay, stop
 }
 
 func errForExpiredBackoff(inbound, deadline context.Context, lastErr error) error {
