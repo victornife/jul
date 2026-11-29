@@ -4,12 +4,78 @@
 import contextlib
 import io
 import json
+import sqlite3
+import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
+from urllib.request import urlopen
 
+import db_backend
 import workload
+
+
+class DatabaseConnectionTest(unittest.TestCase):
+    def test_connections_close_after_initialization_and_each_request(self):
+        connections = []
+        connect = sqlite3.connect
+
+        class TrackedConnection(sqlite3.Connection):
+            def close(self):
+                connections.remove(self)
+                super().close()
+
+        def tracked_connect(*args, **kwargs):
+            connection = connect(*args, factory=TrackedConnection, **kwargs)
+            connections.append(connection)
+            return connection
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(db_backend.sqlite3, "connect", side_effect=tracked_connect):
+            fixture = db_backend.Workload(f"{directory}/fixture.sqlite3", 3, 1, 100, 2)
+            fixture.initialize()
+            self.assertEqual(len(connections), 0, "initialization left a database connection open")
+            server = db_backend.WorkloadServer(("127.0.0.1", 0), fixture)
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                for path in ("/account/data", "/export/"):
+                    with urlopen(f"http://127.0.0.1:{server.server_port}{path}", timeout=3) as response:
+                        response.read()
+                    self.assertEqual(len(connections), 0, f"{path} left a database connection open")
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join()
+
+    def test_request_failure_closes_connection_before_releasing_permit(self):
+        events = []
+        connect = sqlite3.connect
+        fixture = None
+
+        class FailingConnection(sqlite3.Connection):
+            def execute(self, *_args, **_kwargs):
+                raise sqlite3.OperationalError("fixture failure")
+
+            def close(self):
+                events.append(fixture.snapshot()["active_db_work"])
+                super().close()
+
+        def failing_connect(*args, **kwargs):
+            return connect(*args, factory=FailingConnection, **kwargs)
+
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = db_backend.Workload(f"{directory}/fixture.sqlite3", 3, 1, 100, 2)
+            handler = object.__new__(db_backend.Handler)
+            handler.server = type("Server", (), {"workload": fixture})()
+            with patch.object(db_backend.sqlite3, "connect", side_effect=failing_connect):
+                for method in (handler.account, handler.export):
+                    with self.subTest(method=method.__name__):
+                        with self.assertRaisesRegex(sqlite3.OperationalError, "fixture failure"):
+                            method()
+                        self.assertEqual(events.pop(), 1)
+                        self.assertEqual(fixture.snapshot()["active_db_work"], 0)
+                        self.assertEqual(fixture.snapshot()["active_exports"], 0)
 
 
 class WorkloadRedirectTest(unittest.TestCase):

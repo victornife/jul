@@ -11,6 +11,7 @@ import json
 import sqlite3
 import threading
 import time
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
@@ -33,7 +34,7 @@ class Workload:
         self.export_requests = 0
 
     def initialize(self) -> None:
-        with sqlite3.connect(self.database) as connection:
+        with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute(
                 "CREATE TABLE IF NOT EXISTS records "
                 "(id INTEGER PRIMARY KEY, bucket INTEGER NOT NULL, amount INTEGER NOT NULL, payload TEXT NOT NULL)"
@@ -115,7 +116,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             with workload.lock:
                 workload.account_requests += 1
-            with sqlite3.connect(workload.database) as connection:
+            with closing(sqlite3.connect(workload.database)) as connection:
                 row = connection.execute(
                     "SELECT COUNT(*), SUM(amount) FROM records WHERE bucket = ?",
                     (int(time.time()) % 32,),
@@ -141,7 +142,7 @@ class Handler(BaseHTTPRequestHandler):
             with workload.lock:
                 workload.export_requests += 1
             total = 0
-            with sqlite3.connect(workload.database) as connection:
+            with closing(sqlite3.connect(workload.database)) as connection:
                 for bucket in range(workload.passes):
                     total += connection.execute(
                         "SELECT COALESCE(SUM(amount * length(payload)), 0) "
