@@ -64,6 +64,9 @@ class WorkloadOutcomeTest(unittest.TestCase):
                     if kind == invalid_kind:
                         body = b"<html>Sign in</html>"
                         content_type = "text/html"
+                    elif account and invalid_kind == "large-integer-account":
+                        body = b'{"record_count":' + b"1" * 5000 + b',"balance":0}'
+                        content_type = "application/json"
                     elif account:
                         body = b'{"record_count":1,"balance":2}'
                         content_type = "application/json"
@@ -129,6 +132,12 @@ class WorkloadOutcomeTest(unittest.TestCase):
                 code, result = self.run_fixture(200, 200, flood=kind == "export", invalid_kind=kind)
                 self.assertEqual(code, 1)
                 self.assertIn(f"{kind}: unexpected success response", result["content_failures"])
+
+    def test_large_integer_response_is_reported_as_invalid_content(self):
+        code, result = self.run_fixture(200, 200, flood=False, invalid_kind="large-integer-account")
+        self.assertEqual(code, 1)
+        self.assertEqual(result["statuses"], {"account:200": 2})
+        self.assertEqual(result["content_failures"], ["account: unexpected success response"] * 2)
 
     def test_success_responses_require_fixture_data(self):
         for kind, content_type, body in (

@@ -40,7 +40,9 @@ def valid_success(kind: str, content_type: str, body: bytes) -> bool:
             return (
                 isinstance(value, dict)
                 and type(value.get("record_count")) is int
+                and 0 <= value["record_count"] <= (1 << 63) - 1
                 and type(value.get("balance")) is int
+                and -(1 << 63) <= value["balance"] <= (1 << 63) - 1
             )
         if kind == "export" and content_type == "text/csv":
             rows = list(csv.reader(io.StringIO(body.decode("utf-8"), newline=""), strict=True))
@@ -51,7 +53,7 @@ def valid_success(kind: str, content_type: str, body: bytes) -> bool:
                 and rows[1][0] == "all"
                 and rows[1][1].isdigit()
             )
-    except (UnicodeDecodeError, json.JSONDecodeError, csv.Error):
+    except (ValueError, RecursionError, csv.Error):
         return False
     return False
 
