@@ -228,7 +228,7 @@
       "go_field": "AdmissionPolicyConfig.MaxCallers",
       "path": "admission_policies.<name>.max_callers",
       "kind": "integer",
-      "constraint": "1..4096 callers per class; combined class caller stores are capped at 32768 entries per policy",
+      "constraint": "1..4096 callers per class; combined class caller stores are capped at 16384 entries per policy",
       "zero_semantics": "required; zero is invalid",
       "active_when": "admission policy is configured"
     },

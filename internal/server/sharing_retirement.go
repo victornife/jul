@@ -883,27 +883,31 @@ func correlateConfigEntries(before, after *config.Config) []publishLocPair {
 	for bSrvIdx, aSrvIdx := range srvPairs {
 		bSrv := before.Servers[bSrvIdx]
 		aSrv := after.Servers[aSrvIdx]
-		// 2a. Match by exact publishLocationKey (match type + path + predicates) when unique among unused.
-		for jAfter, aLoc := range aSrv.Locations {
-			if afterUsed[[2]int{aSrvIdx, jAfter}] {
-				continue
-			}
-			aKey := publishLocationKey(&aLoc)
-			matchIdx := -1
-			ambiguous := false
+		matchUnique := func(key func(*config.LocationConfig) string) {
+			// A negative index marks an ambiguous key. Each successful match
+			// consumes the sole candidate, so it cannot make another key unique.
+			byKey := make(map[string]int, len(bSrv.Locations))
 			for jBefore, bLoc := range bSrv.Locations {
 				if beforeUsed[[2]int{bSrvIdx, jBefore}] {
 					continue
 				}
-				if publishLocationKey(&bLoc) == aKey {
-					if matchIdx >= 0 {
-						ambiguous = true
-						break
-					}
-					matchIdx = jBefore
+				k := key(&bLoc)
+				if _, exists := byKey[k]; exists {
+					byKey[k] = -1
+				} else {
+					byKey[k] = jBefore
 				}
 			}
-			if matchIdx >= 0 && !ambiguous {
+			for jAfter, aLoc := range aSrv.Locations {
+				if afterUsed[[2]int{aSrvIdx, jAfter}] {
+					continue
+				}
+				k := key(&aLoc)
+				matchIdx, exists := byKey[k]
+				if !exists || matchIdx < 0 {
+					continue
+				}
+				delete(byKey, k)
 				bCopy := publishIndexedLoc{srvIdx: bSrvIdx, locIdx: matchIdx, srv: bSrv, loc: bSrv.Locations[matchIdx]}
 				aCopy := publishIndexedLoc{srvIdx: aSrvIdx, locIdx: jAfter, srv: aSrv, loc: aLoc}
 				beforeUsed[[2]int{bSrvIdx, matchIdx}] = true
@@ -911,34 +915,9 @@ func correlateConfigEntries(before, after *config.Config) []publishLocPair {
 				afterPairByCoord[[2]int{aSrvIdx, jAfter}] = publishLocPair{before: &bCopy, after: &aCopy}
 			}
 		}
-		// 2b. Match by unique (matchType, path) coordinates among remaining unused in the block.
-		for jAfter, aLoc := range aSrv.Locations {
-			if afterUsed[[2]int{aSrvIdx, jAfter}] {
-				continue
-			}
-			aCoord := publishLocationCoordinates(&aLoc)
-			matchIdx := -1
-			ambiguous := false
-			for jBefore, bLoc := range bSrv.Locations {
-				if beforeUsed[[2]int{bSrvIdx, jBefore}] {
-					continue
-				}
-				if publishLocationCoordinates(&bLoc) == aCoord {
-					if matchIdx >= 0 {
-						ambiguous = true
-						break
-					}
-					matchIdx = jBefore
-				}
-			}
-			if matchIdx >= 0 && !ambiguous {
-				bCopy := publishIndexedLoc{srvIdx: bSrvIdx, locIdx: matchIdx, srv: bSrv, loc: bSrv.Locations[matchIdx]}
-				aCopy := publishIndexedLoc{srvIdx: aSrvIdx, locIdx: jAfter, srv: aSrv, loc: aLoc}
-				beforeUsed[[2]int{bSrvIdx, matchIdx}] = true
-				afterUsed[[2]int{aSrvIdx, jAfter}] = true
-				afterPairByCoord[[2]int{aSrvIdx, jAfter}] = publishLocPair{before: &bCopy, after: &aCopy}
-			}
-		}
+		// 2a. Exact match (including predicates), then 2b. coordinates only.
+		matchUnique(publishLocationKey)
+		matchUnique(publishLocationCoordinates)
 	}
 
 	for i, srv := range after.Servers {

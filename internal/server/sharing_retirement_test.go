@@ -1575,6 +1575,66 @@ func fourth653MTLSRotation(t *testing.T, twoReloadRace bool, crlOnly bool) {
 	}
 }
 
+func TestCorrelateConfigEntriesUniqueCandidates(t *testing.T) {
+	id := "stable"
+	location := func(method string, routeID *string) config.LocationConfig {
+		return config.LocationConfig{
+			RouteID: routeID,
+			Match:   config.MatchConfig{Type: "exact", Path: "/same", Methods: []string{method}},
+		}
+	}
+	tests := []struct {
+		name          string
+		before, after []config.LocationConfig
+		want          [][2]int
+	}{
+		{
+			name:   "ambiguous exact matches remain unmatched",
+			before: []config.LocationConfig{location("GET", nil), location("GET", nil)},
+			after:  []config.LocationConfig{location("GET", nil)},
+			want:   [][2]int{{-1, 0}, {0, -1}, {1, -1}},
+		},
+		{
+			name:   "route id consumes duplicate before fallback",
+			before: []config.LocationConfig{location("GET", &id), location("GET", nil)},
+			after:  []config.LocationConfig{location("GET", nil), location("GET", &id)},
+			want:   [][2]int{{1, 0}, {0, 1}},
+		},
+		{
+			name:   "exact match leaves unique coordinates",
+			before: []config.LocationConfig{location("GET", nil), location("POST", nil)},
+			after:  []config.LocationConfig{location("POST", nil), location("PUT", nil)},
+			want:   [][2]int{{1, 0}, {0, 1}},
+		},
+		{
+			name:   "only first duplicate after consumes candidate",
+			before: []config.LocationConfig{location("GET", nil)},
+			after:  []config.LocationConfig{location("GET", nil), location("GET", nil)},
+			want:   [][2]int{{0, 0}, {-1, 1}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			before := &config.Config{Servers: []config.ServerConfig{{Listen: "listener", Locations: tt.before}}}
+			after := &config.Config{Servers: []config.ServerConfig{{Listen: "listener", Locations: tt.after}}}
+			var got [][2]int
+			for _, pair := range correlateConfigEntries(before, after) {
+				indices := [2]int{-1, -1}
+				if pair.before != nil {
+					indices[0] = pair.before.locIdx
+				}
+				if pair.after != nil {
+					indices[1] = pair.after.locIdx
+				}
+				got = append(got, indices)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Fatalf("pairs = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestFifth653PublishTransitionGaps(t *testing.T) {
 	routeID := func(s string) *string { return &s }
 

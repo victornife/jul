@@ -1222,35 +1222,6 @@ export function RouteDetail({ route, loc, onClose, onEdit }: RouteDetailProps) {
                           .join("; ")}
                       </p>
                     )}
-                    {loc.admission_policy && (
-                      <Row
-                        label="Early admission"
-                        value={
-                          admissionPolicy ? (
-                            <div className="space-y-1 text-xs">
-                              <p>
-                                <span className="font-mono">{admissionPolicy.name}</span> · attempts
-                                and in-flight capacity are enforced before route middleware and
-                                authentication.
-                              </p>
-                              <p className="text-jul-muted">
-                                Class slots:{" "}
-                                {admissionPolicy.classes
-                                  .map((item) => `${item.name} ${String(item.max_active)}`)
-                                  .join(", ")}
-                                . Protected class selection requires an exact configured
-                                client-certificate fingerprint; public traffic cannot borrow
-                                protected slots.
-                              </p>
-                            </div>
-                          ) : (
-                            <span className="font-mono">
-                              {loc.admission_policy} · details unavailable
-                            </span>
-                          )
-                        }
-                      />
-                    )}
                     {loc.quota_operation && (
                       <p className="text-jul-muted">
                         Operation <span className="font-mono">{loc.quota_operation}</span>
@@ -1262,6 +1233,31 @@ export function RouteDetail({ route, loc, onClose, onEdit }: RouteDetailProps) {
                   </div>
                 ) : (
                   <span className="font-mono">{loc.quota_policy} · details unavailable</span>
+                )
+              }
+            />
+          )}
+          {loc.admission_policy && (
+            <Row
+              label="Early admission"
+              value={
+                admissionPolicy ? (
+                  <div className="space-y-1 text-xs">
+                    <p>
+                      <span className="font-mono">{admissionPolicy.name}</span> · attempts and
+                      in-flight capacity are enforced before route middleware and authentication.
+                    </p>
+                    <p className="text-jul-muted">
+                      Class slots:{" "}
+                      {admissionPolicy.classes
+                        .map((item) => `${item.name} ${String(item.max_active)}`)
+                        .join(", ")}
+                      . Protected class selection requires an exact configured client-certificate
+                      fingerprint; public traffic cannot borrow protected slots.
+                    </p>
+                  </div>
+                ) : (
+                  <span className="font-mono">{loc.admission_policy} · details unavailable</span>
                 )
               }
             />

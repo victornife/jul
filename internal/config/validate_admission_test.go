@@ -68,6 +68,29 @@ func TestAdmissionPolicyValidationUsesListenerClientAuth(t *testing.T) {
 	}
 }
 
+func TestAdmissionPolicyValidationCallerStoreLimit(t *testing.T) {
+	cfg := validAdmissionConfig()
+	policy := cfg.AdmissionPolicies["edge"]
+	policy.MaxCallers = 4096
+	for i := 0; i < 2; i++ {
+		name := fmt.Sprintf("protected%d", i)
+		policy.Classes[name] = AdmissionClassConfig{Attempts: QuotaLimitConfig{Rate: 1, Burst: 1}, MaxActive: 1}
+		policy.Certificates = append(policy.Certificates, AdmissionCertificateMatch{
+			SHA256: fmt.Sprintf("%064x", i+1), Class: name,
+		})
+	}
+	cfg.AdmissionPolicies["edge"] = policy
+	if got := admissionValidationErrors(cfg); got != "" {
+		t.Fatalf("four full caller stores rejected: %s", got)
+	}
+	policy.Classes["extra"] = AdmissionClassConfig{Attempts: QuotaLimitConfig{Rate: 1, Burst: 1}, MaxActive: 1}
+	policy.Certificates = append(policy.Certificates, AdmissionCertificateMatch{SHA256: fmt.Sprintf("%064x", 3), Class: "extra"})
+	cfg.AdmissionPolicies["edge"] = policy
+	if got := admissionValidationErrors(cfg); !strings.Contains(got, "caller stores across classes are limited to 16384 entries") {
+		t.Fatalf("five full caller stores were not rejected: %s", got)
+	}
+}
+
 func TestAdmissionPolicyValidation(t *testing.T) {
 	if got := admissionValidationErrors(validAdmissionConfig()); got != "" {
 		t.Fatalf("valid admission config rejected: %s", got)

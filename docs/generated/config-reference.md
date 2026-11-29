@@ -815,7 +815,7 @@ MaxCallers bounds each class's early-attempt caller store.
 | Lifecycle | `hot_reload` |
 | Subsystem | `admission` |
 | Why | the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state |
-| Constraint | 1..4096 callers per class; combined class caller stores are capped at 32768 entries per policy |
+| Constraint | 1..4096 callers per class; combined class caller stores are capped at 16384 entries per policy |
 | Zero/empty semantics | required; zero is invalid |
 | Active when | admission policy is configured |
 
