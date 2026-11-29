@@ -74,7 +74,7 @@ func TestVirtualClockEnvelopeAndReconfigure(t *testing.T) {
 	}
 	settle(t, g, 10)
 	c.advance(250 * time.Millisecond)
-	g = acquire(t, b, 10)
+	g = acquire(t, b, 2)
 	if g.Size() != 2 {
 		t.Fatalf("fractional refill = %d", g.Size())
 	}
@@ -111,6 +111,130 @@ func TestVirtualClockEnvelopeAndReconfigure(t *testing.T) {
 	c.advance(time.Duration(math.MaxInt64))
 	if got := b.Snapshot().AvailableBytes; got != 3 {
 		t.Fatalf("long idle = %d", got)
+	}
+}
+
+func TestRefillBatchesLargeRequestsAndRechecksOnReconfigure(t *testing.T) {
+	b, c := makeBudget(t, Policy{Rate: 100000, Burst: 2000}, 1, 1)
+	settle(t, acquire(t, b, 2000), 2000)
+	c.advance(9900 * time.Microsecond)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	waiting := start(b, ctx, 2000)
+	waitFor(t, func() bool { return b.Snapshot().Waiters == 1 })
+	select {
+	case r := <-waiting:
+		if r.grant != nil {
+			settle(t, r.grant, 0)
+		}
+		t.Fatal("large request received a sub-batch grant")
+	default:
+	}
+	c.advance(100 * time.Microsecond)
+	if err := b.Reconfigure(Policy{Rate: 100000, Burst: 2000}); err != nil {
+		t.Fatal(err)
+	}
+	r := <-waiting
+	if r.err != nil || r.grant.Size() != 1000 {
+		t.Fatalf("batch grant: %+v", r)
+	}
+	settle(t, r.grant, 1000)
+
+	// A smaller burst after a reload lowers the waiting threshold rather than
+	// leaving a request waiting for credit the bucket can never hold.
+	waiting = start(b, ctx, 2000)
+	waitFor(t, func() bool { return b.Snapshot().Waiters == 1 })
+	c.advance(500 * time.Microsecond)
+	if err := b.Reconfigure(Policy{Rate: 100000, Burst: 50}); err != nil {
+		t.Fatal(err)
+	}
+	r = <-waiting
+	if r.err != nil || r.grant.Size() != 50 {
+		t.Fatalf("clamped batch grant: %+v", r)
+	}
+	settle(t, r.grant, 50)
+	c.advance(10 * time.Microsecond)
+	g := acquire(t, b, 1)
+	settle(t, g, 1)
+}
+
+func TestShortRequestsProgressWithoutStarvingLargeRequests(t *testing.T) {
+	p := Policy{Rate: 1000000, Burst: 20000}
+	b, c := makeBudget(t, p, 16, 1)
+	held := acquire(t, b, MaxChunk)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	large := start(b, ctx, MaxChunk)
+	waitFor(t, func() bool { return b.Snapshot().Waiters == 1 })
+	short := make([]<-chan result, shortStreakMax+1)
+	for i := range short {
+		short[i] = start(b, ctx, 1)
+		waitFor(t, func() bool { return b.Snapshot().Waiters == i+2 })
+	}
+	settle(t, held, MaxChunk)
+	for i := range shortStreakMax {
+		r := <-short[i]
+		if r.err != nil || r.grant.Size() != 1 {
+			t.Fatalf("short grant %d: %+v", i, r)
+		}
+		settle(t, r.grant, 1)
+	}
+	select {
+	case r := <-short[shortStreakMax]:
+		if r.grant != nil {
+			settle(t, r.grant, 0)
+		}
+		t.Fatal("short grants starved the waiting large grant")
+	default:
+	}
+	c.advance(7 * time.Millisecond)
+	if err := b.Reconfigure(p); err != nil {
+		t.Fatal(err)
+	}
+	r := <-large
+	if r.err != nil || r.grant.Size() < 10000 {
+		t.Fatalf("large grant: %+v", r)
+	}
+	settle(t, r.grant, 0)
+	r = <-short[shortStreakMax]
+	if r.err != nil || r.grant.Size() != 1 {
+		t.Fatalf("remaining short grant: %+v", r)
+	}
+	settle(t, r.grant, 1)
+}
+
+func TestNoQueueUsesAvailablePartialCredit(t *testing.T) {
+	b, c := makeBudget(t, Policy{Rate: 100000, Burst: 2000}, 0, 1)
+	settle(t, acquire(t, b, 2000), 2000)
+	c.advance(9900 * time.Microsecond)
+	g := acquire(t, b, 2000)
+	if g.Size() != 990 {
+		t.Fatalf("partial grant = %d, want 990", g.Size())
+	}
+	settle(t, g, g.Size())
+}
+
+func TestNewShortWaiterCanUseAvailableCredit(t *testing.T) {
+	b, c := makeBudget(t, Policy{Rate: 1000, Burst: 8192}, 2, 1)
+	settle(t, acquire(t, b, 8192), 8192)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	large := start(b, ctx, 8192)
+	waitFor(t, func() bool { return b.Snapshot().Waiters == 1 })
+	c.advance(10 * time.Millisecond)
+	short := start(b, ctx, 1)
+	select {
+	case r := <-short:
+		if r.err != nil || r.grant.Size() != 1 {
+			t.Fatalf("short grant: %+v", r)
+		}
+		settle(t, r.grant, 1)
+	case <-time.After(time.Second):
+		t.Fatal("selected short waiter failed to use available credit")
+	}
+	cancel()
+	if r := <-large; !errors.Is(r.err, context.Canceled) {
+		t.Fatalf("large cancellation: %+v", r)
 	}
 }
 

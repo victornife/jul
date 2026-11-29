@@ -13,13 +13,17 @@
 // bytes reserved before that interval may be emitted during it. That exposure
 // is bounded by MaxChunk times the configured outstanding grant limit.
 //
-// FIFO applies to acquisition requests, with no barging and no goroutine
-// spawned by the budget. A chunk holder must settle before requesting another
+// Requests use bounded short- and large-grant FIFO queues. Short grants may
+// overtake large grants, but at most eight short grants are selected while a
+// large grant is waiting. A chunk holder must settle before requesting another
 // chunk for response-level round-robin behavior. Progress is conditional on
 // holders settling and the clock advancing; stalled holders cannot safely be
 // revoked and can occupy every slot indefinitely. Callers must bound their
 // write operations and settle all grants. No connection or application-wide
 // lock is held while a grant holder performs I/O.
+// When credit is depleted, large requests wait for a small rate-dependent
+// batch rather than obtaining one byte at a time. Smaller requests and bursts
+// are capped by their own sizes, so they do not wait for an impossible batch.
 //
 // An acquisition that cannot immediately proceed returns ErrQueueFull when
 // the bounded queue is full, or waits until granted, its context is cancelled,
@@ -43,6 +47,9 @@ const (
 	MaxChunk       int64 = 16 << 10
 	MaxWaiters           = 1024
 	MaxOutstanding       = 1024
+	minBatch       int64 = 64
+	shortGrant     int64 = 4 << 10
+	shortStreakMax       = 8
 	scale          int64 = int64(time.Second)
 )
 
@@ -76,7 +83,9 @@ type Budget struct {
 	credit         int64 // bytes scaled by one second, including fractions
 	last           time.Time
 	now            func() time.Time
-	waiters        list.List
+	shortWaiters   list.List
+	largeWaiters   list.List
+	shortStreak    int
 	maxWaiters     int
 	maxOutstanding int
 	outstanding    int
@@ -85,8 +94,9 @@ type Budget struct {
 }
 
 type waiter struct {
-	wake chan struct{}
-	elem *list.Element
+	wake  chan struct{}
+	elem  *list.Element
+	short bool
 }
 
 // New starts with one full burst. Limits cannot be changed after creation.
@@ -126,8 +136,19 @@ func (b *Budget) refill(now time.Time) {
 	}
 }
 
-func (b *Budget) wakeHead() {
-	if e := b.waiters.Front(); e != nil {
+func (b *Budget) selected() *list.Element {
+	if b.shortWaiters.Len() > 0 && (b.largeWaiters.Len() == 0 || b.shortStreak < shortStreakMax) {
+		return b.shortWaiters.Front()
+	}
+	return b.largeWaiters.Front()
+}
+
+func (b *Budget) waiterCount() int {
+	return b.shortWaiters.Len() + b.largeWaiters.Len()
+}
+
+func (b *Budget) wakeSelected() {
+	if e := b.selected(); e != nil {
 		select {
 		case e.Value.(*waiter).wake <- struct{}{}:
 		default:
@@ -152,15 +173,17 @@ func (b *Budget) Reconfigure(policy Policy) error {
 	if capacity := policy.Burst * scale; b.credit > capacity {
 		b.credit = capacity
 	}
-	b.wakeHead()
+	b.wakeSelected()
 	return nil
 }
 
 // Acquire reserves up to want bytes, at most MaxChunk and the current burst.
-// FIFO applies to grant requests, not responses: callers rejoin at the tail
-// for each chunk. Available whole bytes may yield a short grant. An already
-// cancelled context is never admitted; after return the caller owns the grant
-// even if the context subsequently expires.
+// Requests are FIFO within short and large classes, not per response: callers
+// rejoin at the tail for each chunk. Available whole bytes may yield a short grant once at least
+// a bounded batch is available. The batch is about 10ms of refill, with a
+// minimum of 64 bytes and maximum of MaxChunk, capped by want and the current
+// burst. An already cancelled context is never admitted; after return the
+// caller owns the grant even if the context subsequently expires.
 func (b *Budget) Acquire(ctx context.Context, want int64) (*Grant, error) {
 	if ctx == nil || want <= 0 {
 		return nil, ErrInvalid
@@ -182,29 +205,44 @@ func (b *Budget) Acquire(ctx context.Context, want int64) (*Grant, error) {
 			return nil, ErrClosed
 		}
 		b.refill(b.now())
-		head := b.waiters.Front()
-		if (head == nil || (w != nil && head == w.elem)) && b.outstanding < b.maxOutstanding && b.credit >= scale {
+		batch := min(want, b.policy.Burst, max(minBatch, min(MaxChunk, b.policy.Rate/100)))
+		head := b.selected()
+		threshold := batch * scale
+		if head == nil && b.maxWaiters == 0 {
+			threshold = scale
+		}
+		if (head == nil || (w != nil && head == w.elem)) && b.outstanding < b.maxOutstanding && b.credit >= threshold {
 			n := min(want, b.credit/scale)
 			b.credit -= n * scale
 			b.outstanding++
 			b.reserved += n
+			if w != nil && w.short && b.largeWaiters.Len() > 0 {
+				b.shortStreak++
+			} else if w != nil && !w.short {
+				b.shortStreak = 0
+			}
 			b.remove(w)
 			b.mu.Unlock()
 			return &Grant{budget: b, size: n}, nil
 		}
 		if w == nil {
-			if b.waiters.Len() >= b.maxWaiters {
+			if b.waiterCount() >= b.maxWaiters {
 				b.mu.Unlock()
 				return nil, ErrQueueFull
 			}
-			w = &waiter{wake: make(chan struct{}, 1)}
-			w.elem = b.waiters.PushBack(w)
+			w = &waiter{wake: make(chan struct{}, 1), short: want <= shortGrant}
+			if w.short {
+				w.elem = b.shortWaiters.PushBack(w)
+			} else {
+				w.elem = b.largeWaiters.PushBack(w)
+			}
+			continue
 		}
-		// Only the head needs a timer; capacity changes wake it explicitly.
+		// Only the selected waiter needs a timer; state changes wake it.
 		var timer *time.Timer
 		var tick <-chan time.Time
-		if b.waiters.Front() == w.elem && b.outstanding < b.maxOutstanding && b.credit < scale {
-			missing := scale - b.credit
+		if b.selected() == w.elem && b.outstanding < b.maxOutstanding && b.credit < batch*scale {
+			missing := batch*scale - b.credit
 			delay := time.Duration((missing-1)/b.policy.Rate + 1)
 			timer = time.NewTimer(delay)
 			tick = timer.C
@@ -222,17 +260,20 @@ func (b *Budget) Acquire(ctx context.Context, want int64) (*Grant, error) {
 	}
 }
 
-// remove wakes the next waiter only when removing the head.
 func (b *Budget) remove(w *waiter) {
 	if w == nil || w.elem == nil {
 		return
 	}
-	wasHead := b.waiters.Front() == w.elem
-	b.waiters.Remove(w.elem)
-	w.elem = nil
-	if wasHead {
-		b.wakeHead()
+	if w.short {
+		b.shortWaiters.Remove(w.elem)
+	} else {
+		b.largeWaiters.Remove(w.elem)
+		if b.largeWaiters.Len() == 0 {
+			b.shortStreak = 0
+		}
 	}
+	w.elem = nil
+	b.wakeSelected()
 }
 
 // Close rejects future acquisitions and wakes all queued callers. Existing
@@ -244,10 +285,12 @@ func (b *Budget) Close() {
 		return
 	}
 	b.closed = true
-	for e := b.waiters.Front(); e != nil; e = e.Next() {
-		select {
-		case e.Value.(*waiter).wake <- struct{}{}:
-		default:
+	for _, q := range []*list.List{&b.shortWaiters, &b.largeWaiters} {
+		for e := q.Front(); e != nil; e = e.Next() {
+			select {
+			case e.Value.(*waiter).wake <- struct{}{}:
+			default:
+			}
 		}
 	}
 }
@@ -265,7 +308,7 @@ func (b *Budget) Snapshot() Snapshot {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.refill(b.now())
-	return Snapshot{b.credit / scale, b.waiters.Len(), b.outstanding, b.reserved, b.closed}
+	return Snapshot{b.credit / scale, b.waiterCount(), b.outstanding, b.reserved, b.closed}
 }
 
 // Grant represents a single exclusive reservation. It must not be copied.
@@ -296,6 +339,6 @@ func (g *Grant) Settle(written int64) error {
 	b.credit = min(b.policy.Burst*scale, b.credit+(g.size-written)*scale)
 	b.outstanding--
 	b.reserved -= g.size
-	b.wakeHead()
+	b.wakeSelected()
 	return nil
 }
