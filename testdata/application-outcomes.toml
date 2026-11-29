@@ -1,0 +1,32 @@
+# Runnable fixture for opt-in application-outcome classification (#406).
+
+[[upstreams]]
+name     = "api"
+strategy = "round_robin"
+servers  = ["127.0.0.1:9001", "127.0.0.1:9002", "127.0.0.1:9003"]
+
+  [upstreams.resilience]
+  max_fails                = 3
+  fail_timeout             = "10s"
+  circuit_half_open_probes = 1
+  retry_attempts           = 2
+  retry_deadline           = "2s"
+  retry_backoff_initial    = "20ms"
+  retry_backoff_max        = "1s"
+  retry_budget_percent     = 10
+  retry_on                 = ["http_502", "http_503", "http_429"]
+  circuit_on               = ["http_500", "http_502", "http_503", "http_504"]
+
+[[servers]]
+listen = "127.0.0.1:8080"
+
+  [[servers.locations]]
+  match      = { type = "prefix", path = "/api/" }
+  proxy_pass = "http://api"
+
+  [[servers.locations]]
+  match      = { type = "prefix", path = "/no-status-retry/" }
+  proxy_pass = "http://api"
+
+    [servers.locations.resilience]
+    retry_on = []

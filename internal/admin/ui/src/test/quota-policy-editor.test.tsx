@@ -73,6 +73,8 @@ const policy: NonNullable<TrafficControls["quota_policies"]>[number] = {
       name: "export",
       shared: { rate: 5, burst: 8 },
       per_caller: { rate: 2, burst: 3 },
+      max_in_flight: 5,
+      max_in_flight_per_caller: 2,
     },
   ],
 };
@@ -99,7 +101,28 @@ describe("application quota editor", () => {
     mocks.clearError.mockReset();
     mocks.fetchStats.mockResolvedValue({
       quotaDecisions: { api: { "enforce:admitted": 8, "enforce:application": 3, "observe:class": 2 } },
+      quotaCapacity: { api: { export: { active: 3, limit: 5, perCallerLimit: 2 } } },
     });
+  });
+
+  it("keeps new class and operation names focused while typing", () => {
+    mocks.fetchRoutes.mockResolvedValue([]);
+    renderEditor({ base_version: "base-1", quota_policies: [policy] });
+
+    for (const [button, label, value] of [
+      ["Add class", "Class name", "service"],
+      ["Add operation", "Operation name", "search"],
+    ] as const) {
+      fireEvent.click(screen.getByRole("button", { name: button }));
+      const name = screen.getAllByLabelText(label).at(-1);
+      if (!name) throw new Error(`new ${label} field was not rendered`);
+      name.focus();
+      fireEvent.change(name, { target: { value: value[0] } });
+      expect(name).toHaveFocus();
+      fireEvent.change(name, { target: { value } });
+      expect(name).toHaveValue(value);
+      expect(name).toHaveFocus();
+    }
   });
 
   it("edits fixed allocations, attaches routes, and omits principal values", async () => {
@@ -139,6 +162,10 @@ describe("application quota editor", () => {
     expect(screen.getByText(/office → network \(192\.0\.2\.0\/24\)/)).toBeInTheDocument();
     expect(screen.queryByText(/private-account-id/)).not.toBeInTheDocument();
     expect(await screen.findByText(/enforce:admitted 8, enforce:application 3, observe:class 2/)).toBeInTheDocument();
+    expect(await screen.findByText(/api \/ export: 3 active \/ 5; per caller 2/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Maximum in-flight operations")).toHaveValue(5);
+    fireEvent.change(screen.getByLabelText("Maximum in-flight operations"), { target: { value: "7" } });
+    fireEvent.change(screen.getByLabelText("Maximum in-flight per caller"), { target: { value: "3" } });
 
     const sharedRate = screen.getAllByLabelText("Shared rate").at(0);
     if (sharedRate === undefined) throw new Error("account shared rate field was not rendered");
@@ -159,6 +186,7 @@ describe("application quota editor", () => {
       quota_policy: {
         name: "api",
         classes: { account: { shared: { rate: 55, burst: 70 } } },
+        operations: { export: { max_in_flight: 7, max_in_flight_per_caller: 3 } },
       },
     });
     expect(operations[1]).toMatchObject({
@@ -213,4 +241,38 @@ describe("application quota editor", () => {
     expect(screen.getByText("export", { exact: true })).toBeInTheDocument();
     expect(screen.queryByText(/private-account-id/)).not.toBeInTheDocument();
   });
+
+  it.each([undefined, "missing", "api"])(
+    "shows early admission independently of quota %s",
+    async (quotaName) => {
+      mocks.fetchTrafficControls.mockResolvedValue({
+        quota_policies: [policy],
+        admission_policies: [{
+          name: "edge",
+          max_callers: 64,
+          classes: [{ name: "public", attempts: { rate: 10, burst: 10 }, max_active: 8 }],
+        }],
+      });
+      const location: RouteProjection["locations"][number] = {
+        index: 0, match: "/api", type: "prefix", action: "proxy", auth: true,
+        cache: false, compression: false, rate_limit: false, secure: false,
+        require_client_cert: false, admission_policy: "edge", quota_policy: quotaName,
+      };
+      const route: RouteProjection = {
+        listen: ":8080", http3: false, h2c: false, locations: [location],
+      };
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false, refetchInterval: false } },
+      });
+      render(
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <RouteDetail route={route} loc={location} onClose={() => undefined} onEdit={() => undefined} />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      expect(await screen.findByText("Early admission")).toBeInTheDocument();
+      expect(await screen.findByText(/Class slots: public 8/)).toBeInTheDocument();
+    },
+  );
 });

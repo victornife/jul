@@ -145,7 +145,12 @@ Issue #365 expands the #154 real-Jul runtime evidence with eight more fixtures:
   `0`/`1` forms collide with Jul's `retry_attempts = 0` "inherit" sentinel
   and stay blocking), unit-tested but not separately E2E'd since
   `upstream-failover-runtime` already proves Jul's retry mechanism works end
-  to end.
+  to end;
+- `upstream-next-upstream-runtime` — proves location `proxy_next_upstream` with
+  `error timeout invalid_header http_502 http_503` translates as `approximated`
+  (`NGX_LOCATION_PROXY_NEXT_UPSTREAM`) onto `servers[].locations[].resilience.retry_on`
+  and transparently fails over idempotent `GET` requests past an HTTP `503`
+  backend while leaving unsafe `POST` terminal and `circuit_on` decoupled (#406).
 
 The weighted-upstream, compression, WebSocket, cache, upstream-failover,
 proxy_pass-URI, and timeout scenarios live in `cmd/jul/corpus_runtime_test.go`
@@ -637,6 +642,18 @@ The migration corpus now treats a named NGINX upstream containing a Unix socket
 and an HTTP location referencing that upstream as a supported #407 scenario.
 Direct NGINX Unix `proxy_pass` remains a blocking/manual mapping because Jul's
 public contract intentionally requires the socket to live in a named upstream.
+
+## Traffic-protection candidate disposition (#746)
+
+The importer does not synthesize Jul's verified-ingress admission policies or
+post-auth operation ceilings from NGINX configuration. The existing
+`auth_request`, `limit_req` and `limit_conn` directives remain blocking/manual
+findings in the [assessment registry](../internal/migrate/nginx/assessment_registry.go):
+they do not establish Jul's trusted ingress identity, route/class ownership or
+application-side work lifetime. A migration must preserve those findings and
+require an operator to design and validate the Jul policy against the actual
+authentication and workload boundaries. This candidate adds no NGINX parity or
+automatic translation claim.
 
 ## Common idioms and configurable MIME evidence (#523)
 

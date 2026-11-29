@@ -243,12 +243,10 @@ func (c *circuit) success(a admission) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if a.epoch != c.epoch {
-		// The circuit moved on while this request was in flight. Its result
-		// describes a generation that no longer exists, so it neither clears
-		// live failures nor counts toward a fresh sequence.
-		if a.probe {
-			c.releaseProbeLocked()
-		}
+		// The circuit moved on while this request was in flight. openLocked and
+		// closeLocked already reset probesInFlight when advancing c.epoch, so a
+		// late probe from an older epoch neither clears live failures nor frees a
+		// slot in the newer epoch.
 		return false
 	}
 	if a.probe {
@@ -268,9 +266,6 @@ func (c *circuit) failure(a admission) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if a.epoch != c.epoch {
-		if a.probe {
-			c.releaseProbeLocked()
-		}
 		return false
 	}
 	if a.probe {

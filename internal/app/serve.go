@@ -270,6 +270,8 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 		OnBackends:          metrics.ObserveUpstreamBackends,
 		OnBackendsHealthy:   metrics.ObserveBackendsHealthy,
 		OnCircuitTransition: func(pool string, to upstream.BackendState) { metrics.ObserveCircuitTransition(pool, string(to)) },
+		OnRetryAttempt:      func(pool string, stop upstream.StopReason) { metrics.ObserveRetryAttempt(pool, string(stop)) },
+		OnRetryBudgetDenied: metrics.ObserveRetryBudgetDenied,
 		OnAffinityKey:       metrics.ObserveAffinityKey,
 		OnPoolRetired:       metrics.RetirePool,
 		OnDiscoveryError:    metrics.ObserveDiscoveryError,
@@ -345,21 +347,26 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 	// per-listen-address handler tree on every reload that reaches Prepare. See
 	// factory.go.
 	quotaStore := newQuotaRuntime()
+	admissionStore := newAdmissionRuntime()
 	metrics.SetQuotaDecisionSource(quotaStore.decisionSnapshot)
+	metrics.SetQuotaCapacitySource(quotaStore.capacitySnapshot)
+	metrics.SetAdmissionDecisionSource(admissionStore.decisionSnapshot)
+	metrics.SetAdmissionCapacitySource(admissionStore.capacitySnapshot)
 	f := &HandlerFactory{
-		Log:           log,
-		Metrics:       metrics,
-		Cache:         responseCache,
-		AccessLogTail: logTail,
-		RLStore:       rlStore,
-		Egress:        egressManager,
-		PoolReg:       poolReg,
-		PluginMgr:     pluginMgr,
-		GenRes:        genRes,
-		RT:            rt,
-		Inspection:    rt.Inspection,
-		Versions:      options.versions,
-		QuotaRuntime:  quotaStore,
+		Log:              log,
+		Metrics:          metrics,
+		Cache:            responseCache,
+		AccessLogTail:    logTail,
+		RLStore:          rlStore,
+		Egress:           egressManager,
+		PoolReg:          poolReg,
+		PluginMgr:        pluginMgr,
+		GenRes:           genRes,
+		RT:               rt,
+		Inspection:       rt.Inspection,
+		Versions:         options.versions,
+		QuotaRuntime:     quotaStore,
+		AdmissionRuntime: admissionStore,
 	}
 
 	// factory adapts HandlerFactory.Prepare to the server reload hook: the

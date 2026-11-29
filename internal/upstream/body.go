@@ -41,9 +41,24 @@ func OwedBodyLength(resp *http.Response) int64 {
 // Protocol upgrades expose io.ReadWriteCloser; the returned wrapper preserves
 // that interface so HTTP tunnel and WebSocket splicing keep working.
 func WrapAttemptBody(body io.ReadCloser, expected int64, inbound, attempt context.Context, complete func(AttemptClassification, error)) io.ReadCloser {
+	return WrapAttemptBodyWithClassification(body, expected, SuccessfulAttempt(), inbound, attempt, complete)
+}
+
+// WrapAttemptBodyWithClassification wraps a retained response body when headers
+// have already produced an initial AttemptClassification.
+//
+// Precedence is deterministic and emits exactly one verdict:
+//   - If initial.Health() == HealthFailure (for example an HTTP status matched
+//     by circuit_on), that backend failure was already proven at headers and
+//     stands regardless of clean body EOF or later client disconnect.
+//   - Otherwise a backend body-read/truncation failure records HealthFailure,
+//     client/Jul cancellation or incomplete early close records HealthNeutral,
+//     and clean body completion records initial (HealthSuccess or HealthNeutral).
+func WrapAttemptBodyWithClassification(body io.ReadCloser, expected int64, initial AttemptClassification, inbound, attempt context.Context, complete func(AttemptClassification, error)) io.ReadCloser {
 	ab := &attemptBody{
 		ReadCloser: body,
 		expected:   expected,
+		initial:    initial,
 		inbound:    inbound,
 		attempt:    attempt,
 		complete:   complete,
@@ -57,6 +72,7 @@ func WrapAttemptBody(body io.ReadCloser, expected int64, inbound, attempt contex
 type attemptBody struct {
 	io.ReadCloser
 	expected int64
+	initial  AttemptClassification
 	read     atomic.Int64
 	once     sync.Once
 	inbound  context.Context
@@ -74,7 +90,7 @@ func (b *attemptBody) Read(p []byte) (int, error) {
 		err = io.ErrUnexpectedEOF
 		b.finish(ClassifyAttemptError(err, b.inbound, b.attempt), err)
 	case errors.Is(err, io.EOF), b.expected >= 0 && seen >= b.expected:
-		b.finish(SuccessfulAttempt(), nil)
+		b.finish(b.initial, nil)
 	case err != nil:
 		b.finish(ClassifyAttemptError(err, b.inbound, b.attempt), err)
 	}
@@ -85,7 +101,7 @@ func (b *attemptBody) Close() error {
 	err := b.ReadCloser.Close()
 	switch {
 	case b.expected >= 0 && b.read.Load() >= b.expected:
-		b.finish(SuccessfulAttempt(), nil)
+		b.finish(b.initial, nil)
 	case b.inbound != nil && b.inbound.Err() != nil:
 		b.finish(ClassifyAttemptError(b.inbound.Err(), b.inbound, b.attempt), b.inbound.Err())
 	case b.attempt != nil && b.attempt.Err() != nil:
@@ -99,6 +115,9 @@ func (b *attemptBody) Close() error {
 }
 
 func (b *attemptBody) finish(classification AttemptClassification, err error) {
+	if b.initial.Health() == HealthFailure {
+		classification = b.initial
+	}
 	b.once.Do(func() { b.complete(classification, err) })
 }
 

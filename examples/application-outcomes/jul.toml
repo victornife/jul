@@ -1,0 +1,76 @@
+# Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+# SPDX-License-Identifier: agpl
+
+# Runnable example for opt-in application-outcome retry and circuit policy (#406).
+# Validate with: jul check -config examples/application-outcomes/jul.toml
+
+[global]
+shutdown_timeout = "15s"
+
+[observability.metrics]
+route_label = true
+host_label  = true
+
+[[upstreams]]
+name     = "catalog"
+strategy = "round_robin"
+servers  = ["127.0.0.1:18081", "127.0.0.1:18082", "127.0.0.1:18083"]
+
+  [upstreams.resilience]
+  max_fails                = 3
+  fail_timeout             = "10s"
+  circuit_half_open_probes = 1
+  retry_attempts           = 2
+  retry_deadline           = "2s"
+  retry_backoff_initial    = "25ms"
+  retry_backoff_max        = "2s"
+  retry_budget_percent     = 10
+  retry_on                 = ["http_502", "http_503", "http_429"]
+  circuit_on               = ["http_500", "http_502", "http_503", "http_504"]
+
+[[upstreams]]
+name     = "auth_guard"
+strategy = "round_robin"
+servers  = ["127.0.0.1:18091", "127.0.0.1:18092"]
+
+  [upstreams.resilience]
+  max_fails            = 2
+  fail_timeout         = "10s"
+  retry_attempts       = 2
+  retry_deadline       = "1s"
+  retry_budget_percent = 10
+  retry_on             = ["http_503"]
+  circuit_on           = ["http_500", "http_502", "http_503", "http_504"]
+
+[[servers]]
+listen       = "127.0.0.1:8080"
+server_names = ["catalog.internal"]
+
+  # Inherits pool retry_on (["http_502", "http_503", "http_429"]).
+  [[servers.locations]]
+  route_id   = "r-01010101010101010101010101"
+  match      = { type = "prefix", path = "/api/" }
+  proxy_pass = "http://catalog"
+
+    [servers.locations.auth.forward_auth]
+    url     = "http://auth_guard/verify"
+    timeout = "800ms"
+
+  # Replaces pool retry_on with a narrower route policy.
+  [[servers.locations]]
+  route_id   = "r-02020202020202020202020202"
+  match      = { type = "prefix", path = "/search/" }
+  proxy_pass = "http://catalog"
+
+    [servers.locations.resilience]
+    retry_on = ["http_503"]
+
+  # Explicit [] disables application-status retries on this route while keeping
+  # transport-error failover and the pool's circuit_on accounting intact.
+  [[servers.locations]]
+  route_id   = "r-03030303030303030303030303"
+  match      = { type = "prefix", path = "/export/" }
+  proxy_pass = "http://catalog"
+
+    [servers.locations.resilience]
+    retry_on = []

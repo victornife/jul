@@ -198,6 +198,8 @@ func AdaptResilience(in []upstream.PoolResilience) []admin.PoolResilience {
 				RetryBackoffInitial:      durationString(p.Limits.RetryBackoffInitial),
 				RetryBackoffMax:          durationString(p.Limits.RetryBackoffMax),
 				RetryBudgetPercent:       p.Limits.RetryBudgetPercent,
+				RetryOn:                  append([]string(nil), p.Limits.RetryOn...),
+				CircuitOn:                append([]string(nil), p.Limits.CircuitOn...),
 				CircuitMaxFails:          p.Limits.CircuitMaxFails,
 				CircuitFailTimeout:       durationString(p.Limits.CircuitFailTimeout),
 				CircuitHalfOpenProbes:    p.Limits.CircuitHalfOpenProbes,

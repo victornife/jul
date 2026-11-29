@@ -198,6 +198,24 @@ func TestCircuitTransitionLabelsEqualTheBackendStates(t *testing.T) {
 	}
 }
 
+func TestRetryAttemptLabelsEqualTheStopReasons(t *testing.T) {
+	m := observability.NewMetrics()
+	for _, s := range upstream.StopReasons() {
+		m.ObserveRetryAttempt("pool", string(s))
+	}
+
+	got := labelValuesFor(t, m, "jul_upstream_retry_attempts_total", "outcome")
+	want := make([]string, 0, len(upstream.StopReasons()))
+	for _, s := range upstream.StopReasons() {
+		want = append(want, string(s))
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("retry outcome labels = %v, want exactly the stop-reason set %v", got, want)
+	}
+}
+
 // TestNoMetricCarriesABackendAddress is the standing rule, asserted rather than
 // remembered. A backend address is unbounded under pod churn, which is the
 // defect this whole slice removed.

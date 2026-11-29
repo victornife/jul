@@ -1,7 +1,8 @@
 # ADR 0017 — Upstream resilience and overload control
 
 - **Status:** Accepted — amended 2026-08-17 (explicit circuit state machine), amended 2026-08-20
-  (amplification acceptance criterion)
+  (amplification acceptance criterion), amended 2026-11-29 (generic application-outcome
+  classification, #406)
 - **Date:** 2026-08-13
 - **Deciders:** Jul.IA maintainer
 - **Applies to:** upstream pools and backends, HTTP reverse proxy, native gRPC passthrough, gRPC
@@ -607,6 +608,107 @@ or soak report in which a backend's error rate is materially above its peers' wh
 `max_fails` consecutive failures, and a per-backend success-rate comparison would have ejected it. The
 design note stays in #143 and no code ships.
 
+### 12. Amendment 5, 2026-11-29 — Generic application-outcome classification (#406)
+
+#### Evidence and activation decision
+
+Baseline measurements on `main` (`aca2a58fc667260d155ca4b818db9f429fee31db`, `go1.27.4 linux/arm64`)
+combining opt-in `#521` per-route RED metrics (`jul_http_requests_total{route,host,method,code}`) with
+per-backend attempt attribution establish three distinct boundaries:
+
+1. **Sustained status-failure run:** against a 3-replica HTTP pool (`max_fails = 3`,
+   `retry_budget_percent = 10`) where 1 replica persistently answers `503` and 2 replicas answer `200`,
+   3,000 logical `GET` requests produce `2,000` `200` and `1,000` `503` in route RED (**33.33% client
+   error rate**), `1.000` attempts/request (`1,000` per replica), and `0` circuit transitions. Against
+   a 2-replica forward-auth pool (`max_fails = 2`) where 1 replica answers `500` and 1 answers `200`,
+   1,000 logical `GET` requests produce **50.00% client auth failures** (`500` `200` / `500` `500`,
+   `0` circuit transitions). Transport-only resilience neither fails over transient `503` blips nor
+   opens a replica stuck returning `5xx`.
+2. **Mixed transport/status/cancellation/deadline run:** across 300 logical `GET` requests against a
+   pool with 1 closed-socket replica, 1 replica returning `502` on 50% of completed requests, 1 healthy
+   replica, caller cancellations (`code = 499`, `9` requests) and `retry_deadline` timeouts
+   (`code = 504`, `20` requests), the dead socket trips (`circuit_open = 1`) with zero client `502`s,
+   caller cancellations and Jul retry deadlines stay `HealthNeutral` (`available = 2`), and the
+   status-failing replica leaks `60` client-visible `502` responses (**20.00%**) into route RED.
+3. **Overload shedding negative control:** when all 3 replicas shed with `503` and `Retry-After: 2`
+   under `retry_deadline = 250ms` and `retry_budget_percent = 10`, transport-only policy performs
+   `1,000` attempts for `1,000` requests (`1.000×`), whereas naive unbudgeted/unclamped `503` retry
+   would amplify upstream load to `3,000` attempts (`3.000×`) for zero client recovery. Acceptance
+   therefore requires both `Retry-After` envelope suppression (`1.000×` when the hint exceeds remaining
+   deadline or policy) and budget capping (`<= (1 + p/100)× inbound + min_free_retries` per window when
+   no hint suppresses retry).
+
+#### One protocol-neutral outcome seam
+
+`internal/resilience` defines a closed bitmask of protocol-neutral dependency-failure classes
+(`OutcomeServerError`, `OutcomeBadGateway`, `OutcomeUnavailable`, `OutcomeGatewayTimeout`,
+`OutcomeTooManyRequests`). HTTP adapters map status codes `500`, `502`, `503`, `504` and `429` into
+those classes; future protocol adapters map typed protocol equivalents without fabricating HTTP status
+codes. Other pooled protocols (native gRPC, transcoding, FastCGI, uWSGI, L4 stream) keep their existing
+mappings unchanged, while sharing pool circuit state when a pool is shared.
+
+Public configuration adds two explicit, default-off keys:
+
+- `retry_on` in `[upstreams.resilience]` and overridable in `[servers.locations.resilience]`: closed
+  tokens `["http_500", "http_502", "http_503", "http_504", "http_429"]`. Pool omission or `[]` disables
+  application-status retries. Location omission inherits the pool list; location `[]` explicitly
+  disables application-status retries on that route; a non-empty location list replaces the pool list.
+- `circuit_on` in `[upstreams.resilience]` only (rejected at location scope because circuit state is
+  pool-owned): same closed token set. Omission or `[]` disables application-status circuit accounting.
+  `http_429` is accepted in the vocabulary, but operators should include it in `circuit_on` only with
+  workload evidence because rate limiting often reflects caller or shared service quotas rather than an
+  unhealthy replica.
+
+#### Normative semantic matrix
+
+| Input | Legacy / default-off (`retry_on` / `circuit_on` empty) | Opt-in enabled mode |
+| --- | --- | --- |
+| Transport/TLS failure, caller cancellation/deadline, local admission, replay or body-source failure | Existing attribution preserved: transport failure is retryable and `HealthFailure`; deterministic TLS identity mismatch is terminal and `HealthNeutral`; caller cancellation/deadline, Jul retry deadline, local FD exhaustion, rewind failure and client body errors are `HealthNeutral`. | Unchanged. Locally rejected, deterministic TLS-identity, or client-caused failures never trip backend health. |
+| HTTP proxy `500`/`502`/`503`/`504` | Valid completed application response; never retried; `OriginBackendApplication` with `HealthSuccess`; returned intact to caller. | Retry eligibility (`retry_on`) and breaker accounting (`circuit_on`) are evaluated independently. A status in `retry_on` retries only when safe-method, replayable-body, pre-commitment, untried-peer, `Retry-After`/deadline and budget gates all hold. A status in `circuit_on` records `HealthFailure` (`upstream_application_failure`) once per attempt even when returned intact to the client; a status in `retry_on` but omitted from `circuit_on` records `HealthNeutral` (returning any half-open probe slot without closing a `HALF_OPEN` circuit or blaming a `CLOSED` backend); unselected statuses remain `HealthSuccess`. |
+| HTTP proxy `429` | Valid completed application response; never retried; `HealthSuccess`; returned intact with upstream headers (`Retry-After`, etc.). | Opt-in `http_429` in `retry_on` honours bounded `Retry-After` and retry budget; `HealthNeutral` when selected only in `retry_on` (`HealthSuccess` when unselected, `HealthFailure` only when `http_429` is also explicitly configured in `circuit_on`). Terminal received `429` is returned intact whenever retry does not proceed. |
+| Forward-auth `2xx` and `401`/`403` (plus non-5xx/non-429 denials and login redirects) | `2xx` with a complete bounded body (`<= 64 KiB`) authorizes (truncated or `> 64 KiB` `2xx` fails closed); `401`/`403`/redirect denies and relays per auth contract; never retried; `HealthSuccess` (`HealthNeutral` when a denial body exceeds the 64 KiB cap). | Unchanged. Valid access denials (`401`/`403`) are outside the failure vocabulary, are never retried, and never count as breaker failures. |
+| Forward-auth dependency failure (`500`/`502`/`503`/`504`/`429`, transport/timeout, open circuit, overload) | Transport/timeout retries across untried peers and counts `HealthFailure`; `5xx`/`429` returns once as `HealthSuccess` denial; open circuit/overload rejects `503`. Always fails closed. | Evaluated through the shared `Pool.Do` engine: `500`/`502`/`503`/`504`/`429` retry across untried peers when in `retry_on` (honouring `Retry-After`/budget/deadline) and count `HealthFailure` when in `circuit_on`. Exhausted or refused retries fail closed (relaying the received failure response or `503` if abandoned before a later transport/refusal error); the protected handler is never called and no direct-client fallback exists. |
+| JWKS `200`, non-`200`, invalid payload, and stale cache | `200` with valid keys refreshes cache (`HealthSuccess`). Pre-#406 treated any completed JWKS HTTP response as transport success; #406 intentionally hardens default-off mode so non-`200` or invalid/oversized `200` payloads fail refresh and record `HealthNeutral` (never closing a `HALF_OPEN` circuit on a broken payload while never tripping `CLOSED` without `circuit_on`), serving cached keys within `staleGrace` (1h) or denying `401`. | `200` records `HealthSuccess` only after bounded (`<= 1 MiB`) body read and `parseJWKS` validation succeed. `500`/`502`/`503`/`504`/`429` retry across untried JWKS replicas when in `retry_on` and count `HealthFailure` when in `circuit_on` (except cross-host redirect targets, whose status and body failures stay `HealthNeutral`). Unselected non-`200` and invalid/oversized `200` payloads fail refresh and record `HealthNeutral` (returning any half-open probe slot without closing a `HALF_OPEN` circuit or poisoning a shared pool). Stale-cache grace and fail-closed verification remain unchanged; exactly one verdict is recorded per attempt. |
+
+#### Response commitment, abandonment ownership, `Retry-After`, and reload coexistence
+
+- **Commitment boundary:** no application-status or transport retry may proceed after any upstream
+  response byte or header has been exposed downstream, including forwarded `1xx` informational
+  responses (`100`/`102`/`103` observed via `Got1xxResponse` and downstream `ResponseWriter`
+  commitment), `101 Switching Protocols`, or mid-stream body failures. WebSocket upgrade handshakes
+  keep their existing HTTP/1.1 pre-response transport failover and remain terminal for
+  application-status retries (`retry_on` disabled on upgrade handshakes).
+- **Explicit keep-versus-abandon point:** when an attempt returns an application response whose class
+  is in `retry_on`, `Pool.Do` evaluates commitment, replayability, attempt cap, remaining deadline,
+  untried-peer availability, `Retry-After`/backoff envelope, and `Budget.Allow()` *before* abandoning
+  the response. If any gate declines, the received response (status, headers, and unbuffered streaming
+  body) is retained and returned to the caller intact. Once all gates pass, the adapter records that
+  attempt's single health verdict immediately, closes the discarded body synchronously without
+  background drains or buffering, and releases the backend in-flight slot before sleeping in backoff or
+  selecting the next backend. If a later attempt fails with a transport error or loses an eligibility
+  race (`PickKeyed` refusal or cancellation during backoff), that terminal transport/cancellation/pool
+  error determines the final gateway status (`499`/`502`/`503`/`504`).
+- **`Retry-After` bounded delay hint:** HTTP adapters parse `Retry-After` (`delay-seconds` or RFC 9110
+  `HTTP-date`) against an injectable clock. Absent headers leave local backoff unchanged. Duplicate
+  lines, malformed text, negative numbers, integer overflow, or values above `MaxRetryAfterHorizon`
+  (`24h`) fall back to Jul's local jittered backoff. Past dates and `0` yield a `0s` floor. A valid
+  accepted hint `d` combines with local jittered backoff as `max(localBackoff, d)`. If `d` exceeds the
+  policy cap (`retry_backoff_max` when explicitly configured, otherwise `DefaultRetryAfterMax = 5s`) or
+  `d >= remaining` deadline, the retry is suppressed (`StopRetryAfter` / `StopDeadline`) before
+  consuming retry budget or abandoning the response, rather than sleeping past the envelope or retrying
+  earlier than instructed.
+- **Single verdict and body/header precedence:** a discarded status-retried response records its one
+  verdict at abandonment without wrapping the body. A retained response wraps its body once via
+  `WrapAttemptBody`: if headers already classified the response as `HealthFailure` (`circuit_on`), that
+  failure verdict stands at completion regardless of clean body `EOF` or later client disconnect; if
+  headers were `HealthSuccess`, existing body-truncation (`HealthFailure`) and client/Jul cancellation
+  (`HealthNeutral`) rules govern.
+- **Reload and breaker-epoch coexistence:** each logical operation snapshots its `RetryRequest` (from
+  location override + pool `Policy`) and pool `CircuitOn` mask once at entry, so an atomic `SetPolicy`
+  swap mid-operation cannot make attempts within one request disagree on retry rules. Per-attempt
+  circuit admission carries `Attempt.adm` (`epoch`, `probe`), so concurrent `setCircuitLimits` updates
+  or breaker state transitions fence stale completions cleanly under `circuit.mu`.
+
 ## Accounting model and invariants
 
 Five distinct quantities, never conflated: active logical requests per pool (`A_p`), active logical
@@ -782,6 +884,8 @@ made structural rather than aspirational.
 | `retry_deadline` | pool, location | duration | 0 | context-bounded | `0..5m` | hot |
 | `retry_backoff_initial` | pool, location | duration | 0 | no backoff | `0..10s`; `<= retry_backoff_max` | hot |
 | `retry_backoff_max` | pool, location | duration | 500ms | — | `0..60s` | hot |
+| `retry_on` | pool, location | []string (`*[]string` in location) | omitted / `[]` | pool `[]`/omitted disables status retry; location omitted inherits, `[]` disables | closed set `http_500`, `http_502`, `http_503`, `http_504`, `http_429`; no duplicates | hot |
+| `circuit_on` | pool | []string | omitted / `[]` | disables application-status circuit accounting | closed set `http_500`, `http_502`, `http_503`, `http_504`, `http_429`; no duplicates; rejected in location | hot; state preserved |
 | `max_connections_per_backend` | transport, host | int | 0 | unlimited | `0..100000`; warn on gRPC and transcoding routes | hot; rebuilds the transport |
 
 All paths are registered in the closed-world lifecycle registry and classified **hot**;
@@ -809,6 +913,8 @@ configuration migration, which only holds if they are findable.
 | Jitter algorithm | full jitter | Best fleet de-synchronization with no tuning parameter | fleet-scale herd evidence |
 | Retry-budget window | 10s | Long enough to smooth bursts, short enough to react | soak data |
 | `min_free_retries` | 3 | Lets small pools fail over; governs low-traffic behavior entirely | **soak on two- and three-backend pools** |
+| `DefaultRetryAfterMax` | 5s | Caps accepted `Retry-After` hints when `retry_backoff_max` is not explicitly configured so whole-second hints (`1s`–`5s`) work without unbounded waits | operational feedback on shedding windows |
+| `MaxRetryAfterHorizon` | 24h | Rejects overflow or absurd `Retry-After` timestamps to local backoff fallback | not expected |
 | Circuit state representation | explicit three-state machine under a per-backend mutex, with an `atomic.Uint64` closed-gate/epoch word | Transitions only run when the backend is already failing; obviously correct beats clever | a benchmark shows the closed-gate fast path is insufficient |
 | HALF_OPEN lifetime (`halfOpenUntil`) | `fail_timeout` | Bounds the state so one hung probe cannot pin it | streaming probes prove a different bound is needed |
 | Queue container | mutex plus FIFO of single-slot channels | See the admission decision | `BenchmarkAdmit_Contended` |
@@ -834,7 +940,9 @@ imports downward and no package must import a sibling to name a failure.
 | `upstream_connect_failed` | 502 | `UNAVAILABLE` | yes | Dial, handshake or transport failure |
 | `upstream_timeout` | 504 | `DEADLINE_EXCEEDED` | yes | Backend transport timeout |
 | `upstream_tls_identity` | 502 | `UNAVAILABLE` | **no** | Deterministic identity failure |
+| `upstream_application_failure` | last attempt's status | mapped | per `retry_on` | Application response counted as backend failure by `circuit_on` or terminal after `retry_on` exhaustion |
 | `retry_budget_exhausted` | last attempt's status | mapped | — | Retries suppressed by the budget |
+| `retry_after_exceeded` | last attempt's status | mapped | — | Accepted `Retry-After` hint exceeded the configured backoff or deadline envelope |
 | `retry_deadline_exhausted` | 504 | `DEADLINE_EXCEEDED` | — | Overall deadline consumed |
 | `request_not_replayable` | last attempt's status | mapped | — | Retry declined: method, body or response already started |
 | `client_cancelled` | 499 | `CANCELLED` | — | The client went away |
@@ -877,9 +985,10 @@ detail available through the runtime API.
 Probe metrics gain a bounded `source` label with two values, `http` and `stream`, so the two registry
 instances are decomposable rather than presenting an unexplained doubling.
 
-Tracing gains an `upstream.admission` span, plus `retry.attempt` and `retry.backoff_ms` attributes on
-attempt spans, so queue wait and backoff stop appearing as unattributed latency. The tracing seam is a
-no-op without the `otel` build tag.
+Tracing gains an `upstream.admission` span, plus `retry.attempt`, `retry.backoff_ms` and (for `n > 1`)
+`retry.trigger` (`transport` or `application`) attributes on attempt spans, so queue wait, backoff and
+retry cause stop appearing as unattributed latency. The tracing seam is a no-op without the `otel`
+build tag.
 
 The access log gains a bounded `upstream_reason` field. `jul_http_requests_in_flight` counts *inbound*
 requests and legitimately differs from `jul_upstream_active_requests{pool}`, which counts *admitted
@@ -1005,12 +1114,11 @@ a single subsystem that AI and provider routing must reuse.
 
 ## Deferred work and explicit non-goals
 
-Outlier ejection (evidence-gated, #143); status-code retries and a `retry_on` field; `Retry-After`
-handling; POST and PATCH retry on connect-only failures; native gRPC retry; distributed or cluster-wide
-limits; a tenant-facing fairness API; adaptive or rolling-window breakers; request hedging and traffic
-mirroring; named reusable resilience profiles; `proxy_pass` to unix sockets, which the `Backend.Network`
-extension enables but does not deliver; WASM plugin outbound fetches, which remain hardened and
-egress-gated outside this subsystem.
+Outlier ejection (evidence-gated, #143 / #522); POST and PATCH retry on connect-only failures; native
+gRPC retry; distributed or cluster-wide limits; a tenant-facing fairness API; adaptive or
+rolling-window breakers; request hedging and traffic mirroring; named reusable resilience profiles;
+`proxy_pass` to unix sockets (delivered separately in #407); WASM plugin outbound fetches, which remain
+hardened and egress-gated outside this subsystem.
 
 ## Validation
 

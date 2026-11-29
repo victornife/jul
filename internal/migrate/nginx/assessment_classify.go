@@ -21,6 +21,7 @@ type assessmentWalker struct {
 
 type walkFacts struct {
 	webSocket    bool
+	hasProxyPass bool
 	extraListen  bool
 	corsConflict bool
 	// httpProxyProtocolUsable is true when an HTTP server block declares a
@@ -84,6 +85,7 @@ func (w *assessmentWalker) walk(context AssessmentContext, d ngx.IDirective, fac
 	case childContext == ContextLocation:
 		locationFacts.corsConflict = hasStaticCORSConflict(kids)
 		locationFacts.webSocket = exactWebSocket(kids)
+		locationFacts.hasProxyPass = locationHasProxyPass(kids)
 	case childContext == ContextServer:
 		locationFacts.httpProxyProtocolUsable = serverHasUsableHTTPProxyProtocolIdentity(kids)
 		locationFacts.serverClientAuthUsable = serverHasUsableClientAuth(kids)
@@ -172,6 +174,8 @@ func classifyDirective(context AssessmentContext, d ngx.IDirective, facts walkFa
 			return capabilityRegistry[capabilityKey{context, name}]
 		case context == ContextLocation && name == "proxy_next_upstream_tries":
 			return classifyProxyNextUpstreamTries(params)
+		case context == ContextLocation && name == "proxy_next_upstream":
+			return classifyProxyNextUpstream(params, facts.hasProxyPass)
 		case context == ContextLocation && name == "return":
 			return classifyReturn(params, false)
 		case context == ContextLocation && name == "rewrite":
@@ -469,6 +473,68 @@ func classifyProxyNextUpstreamTries(params []string) capability {
 		return blocking("NGX_LOCATION_RETRY_ATTEMPTS", RiskAvailability, "0 (unlimited) and 1 (no retry) cannot be distinguished from Jul's retry_attempts=0, which means \"inherit the pool default\"")
 	}
 	return capabilityRegistry[capabilityKey{ContextLocation, "proxy_next_upstream_tries"}]
+}
+
+func locationHasProxyPass(kids []ngx.IDirective) bool {
+	for _, c := range kids {
+		if c.GetName() == "proxy_pass" && len(paramValues(c)) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func classifyProxyNextUpstream(params []string, hasProxyPass bool) capability {
+	if !hasProxyPass {
+		return blocking("NGX_LOCATION_PROXY_NEXT_UPSTREAM", RiskAvailability, "proxy_next_upstream requires proxy_pass in the same location; non-HTTP-proxy locations do not apply HTTP retry_on")
+	}
+	if _, reason, ok := parseProxyNextUpstream(params); !ok {
+		return blocking("NGX_LOCATION_PROXY_NEXT_UPSTREAM", RiskAvailability, reason)
+	}
+	return capabilityRegistry[capabilityKey{ContextLocation, "proxy_next_upstream"}]
+}
+
+func parseProxyNextUpstream(params []string) ([]string, string, bool) {
+	if len(params) == 0 {
+		return nil, "proxy_next_upstream has no value", false
+	}
+	var (
+		hasError   bool
+		hasTimeout bool
+		seenStatus = map[string]bool{}
+		statuses   []string
+	)
+	for _, tok := range params {
+		switch tok {
+		case "error":
+			hasError = true
+		case "timeout":
+			hasTimeout = true
+		case "invalid_header":
+			// Go's HTTP transport already classifies malformed response headers
+			// as transport errors.
+		case "off":
+			return nil, "proxy_next_upstream off disables transport error and timeout failover, whereas Jul's retry_on = [] disables only application-status retries", false
+		case "non_idempotent":
+			return nil, "proxy_next_upstream non_idempotent is not translated; Jul never retries unsafe POST or PATCH requests", false
+		case "http_403", "http_404":
+			return nil, "proxy_next_upstream token " + tok + " is outside Jul's closed retry_on vocabulary (http_500, http_502, http_503, http_504, http_429)", false
+		case "http_500", "http_502", "http_503", "http_504", "http_429":
+			if !seenStatus[tok] {
+				seenStatus[tok] = true
+				statuses = append(statuses, tok)
+			}
+		default:
+			return nil, "proxy_next_upstream token " + tok + " is not supported", false
+		}
+	}
+	if !hasError || !hasTimeout {
+		return nil, "proxy_next_upstream omitting error or timeout disables NGINX transport failover, which Jul's additive retry_on cannot represent", false
+	}
+	if statuses == nil {
+		statuses = []string{}
+	}
+	return statuses, "", true
 }
 
 func classifyReturn(params []string, serverLevel bool) capability {

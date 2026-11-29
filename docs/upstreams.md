@@ -1,5 +1,8 @@
 # Upstreams and backend trust
 
+For a traffic-protection walkthrough combining admission, quotas and application
+limits, see [Single-node traffic protection](traffic-protection.md).
+
 > **Maturity and delivery:** the pool/balancing/health foundation and `backend_tls` are GA/soaked in published v2.0.0. The existing admission/retry/circuit contract is independently GA/soaked for v2.2.0 under [the #527 decision](reviews/2026-10-12-ga-220.md) and [source-bound eight-hour #590 review](reviews/2026-10-14-ga-soak-590-results.md), including the retained collector failure and authorised supplement. Consistent-hash affinity remains Beta and shipped in v2.1.0. See [status.md](status.md) and [Reload behaviour](#reload-behaviour).
 
 An `[[upstreams]]` block is a named pool of backends with a balancing strategy,
@@ -483,10 +486,15 @@ retry_deadline        = "3s"
 retry_backoff_initial = "20ms"
 retry_backoff_max     = "500ms"
 retry_budget_percent  = 10
+retry_on              = ["http_502", "http_503", "http_429"]
+circuit_on            = ["http_500", "http_502", "http_503", "http_504"]
 ```
 
-Every default reproduces today's behaviour: no cap beyond the backend count, no deadline beyond the
-request context, immediate failover and no budget.
+Every default reproduces transport-only behaviour: no cap beyond the backend count, no deadline
+beyond the request context, immediate failover, no budget, and `retry_on` / `circuit_on` empty
+(application HTTP statuses are neither retried nor counted against passive health unless opted in).
+A complete runnable example is in
+[`examples/application-outcomes/jul.toml`](../examples/application-outcomes/jul.toml).
 
 ### What is retried, and what is not
 
@@ -495,20 +503,36 @@ stopped:
 
 | Condition | Why |
 | --- | --- |
-| The failure is a transport error | A status code is an answer. Jul does not retry 5xx |
-| No response byte has reached the client | Otherwise the request would be executed twice |
-| The method is retry-safe | `GET`, `HEAD`, `OPTIONS`, `TRACE`, `PUT`, `DELETE` |
+| The failure is a transport error, or an HTTP status in effective `retry_on` | By default a status code is an answer (`retry_on` is empty); status retries are explicit opt-in over the closed set `http_500`, `http_502`, `http_503`, `http_504`, `http_429` |
+| No response byte or informational header has reached the client | Forwarded `1xx` (`100`/`102`/`103`), `101` upgrades and committed bodies are never replayed |
+| The method is retry-safe | `GET`, `HEAD`, `OPTIONS`, `TRACE`, `PUT`, `DELETE` (WebSocket upgrades never retry on application status) |
 | The body is replayable | Absent, or rewindable via `GetBody` |
 | The failure is not deterministic | A TLS identity mismatch is the same mismatch everywhere |
 | The client has not cancelled | Nobody is waiting for the answer |
 | Attempts remain | `retry_attempts` |
-| Deadline remains | Enough for an attempt, not merely for the sleep |
+| Deadline and `Retry-After` envelope permit it | Enough `retry_deadline`/request deadline remains, and any valid `Retry-After` fits within `retry_backoff_max` (or the `5s` default cap) and remaining deadline |
 | An untried eligible backend exists | Retrying the backend that just failed is not failover |
 | The budget allows it | `retry_budget_percent` |
 
 **`POST` and `PATCH` are never retried**, even with a replayable body. `GetBody != nil` proves the
 request *can* be sent again; it does not prove that doing so is safe. A connection-level error does
 not prove the backend did not accept the request, commit it and die before answering.
+
+**`Retry-After` is a bounded lower bound, never an unbounded sleep.** When any HTTP status selected
+by `retry_on` (`500`, `502`, `503`, `504`, or `429`) carries a valid RFC 9110 `Retry-After` header
+(non-negative integer seconds or an HTTP-date within 24h), Jul combines it with local jittered
+backoff as `max(local_backoff, retry_after)`.
+Past dates and `0` act as a `0s` floor. Malformed, duplicate or out-of-range (`> 24h`) headers fall
+back to local configured backoff. If a valid `Retry-After` exceeds explicit `retry_backoff_max` (or
+`5s` when `retry_backoff_max` is unset) or leaves no room before the remaining `retry_deadline` /
+request deadline, Jul suppresses the retry (`retry_after_exceeded`) *before* spending retry budget or
+discarding the response, returning the backend's status and headers intact.
+
+**Keep-versus-abandon ownership.** When retry cannot proceed while an application response is in hand
+(for example `POST`, forwarded `103 Early Hints`, attempt cap, no untried peer, `Retry-After`
+exceeded, rewind failure or spent budget), Jul retains and streams that response intact. Only after
+every retry gate passes does Jul record that attempt's single health verdict, close the discarded body
+synchronously and release the backend slot before sleeping or selecting the next peer.
 
 **Failover never downgrades.** A backend whose scheme does not match an `https` route is refused
 rather than dialled, and the refusal is terminal — retrying into the next plaintext backend would be
@@ -528,7 +552,9 @@ consequence; adapters do not infer ownership after calling `MarkFailure`.
 | Backend connect failure, reset, read/write failure or transport timeout | Failure; increment the passive circuit and open it at `max_fails` |
 | Malformed FastCGI/uWSGI or backend protocol exchange | Failure |
 | Route-level TLS chain/name/SNI/explicit-peer-identity rejection | Neutral for the shared pool, because another route may use a different trust policy; the request still fails closed |
-| HTTP response status | Success for transport health; Jul does not count every application 5xx |
+| HTTP response status (`500`/`502`/`503`/`504`/`429`) | Success by default when unselected; Neutral when listed only in `retry_on` (so retryable error statuses never falsely close a `HALF_OPEN` probe); Failure (`upstream_application_failure`) when listed in pool `circuit_on`, independent of `retry_on`. Include `http_429` in `circuit_on` only with workload evidence, because `429` often reflects caller or shared service quotas |
+| Forward-auth `2xx` and `401`/`403` | Valid authorization decisions: `401`/`403` are never retryable and never count as circuit failures; `500`/`502`/`503`/`504`/`429` follow the pool's `retry_on`/`circuit_on` policy and always fail closed |
+| JWKS `200`, non-`200` and invalid payload | `200` with valid keys records Success; `500`/`502`/`503`/`504`/`429` follow `retry_on`/`circuit_on`; unselected non-`200` and invalid/oversized `200` payloads fail refresh and record Neutral (never crediting a half-open recovery on a failed key refresh) |
 | Native gRPC application status | Success after the response stream completes; application status is not transport failure |
 | Transcoded gRPC `Unavailable`, backend `DeadlineExceeded`, `Internal`, `Unknown` or `DataLoss` | Backend protocol failure; other application statuses are successful exchanges |
 | Active pool health probe failure | Separate pool-level unhealthy verdict; route-level trust overrides do not weaken the probe's configured pool policy |
@@ -563,7 +589,7 @@ timeout.
 | Route-level TLS identity/trust failure | N | N | N | — | N | — (TLS passthrough) |
 | Backend reset/read/write failure | F | F | F | F | F | — after a successful dial |
 | Backend protocol error | F | F | F for the bounded backend-failure code set | F | F | — |
-| HTTP application status, including 5xx | S after complete body | — | — | S after complete exchange | S after complete bounded body | — |
+| HTTP application status, including 5xx | S after complete body (F if status in `circuit_on`) | — | — | S after complete exchange | S for valid decisions; F if status in `circuit_on`; N for unselected non-200 / invalid JWKS | — |
 | gRPC application status | — | S after complete stream | S except `Unavailable`, backend `DeadlineExceeded`, `Internal`, `Unknown`, `DataLoss` | — | — | — |
 | Successful exchange | S | S | S | S | S | S on successful backend dial |
 
@@ -632,10 +658,14 @@ Two properties worth knowing before tuning it:
 
 ### Scope and the deprecated spelling
 
-`retry_attempts`, `retry_deadline`, `retry_backoff_initial` and `retry_backoff_max` own no shared
-state, so a location may override them and a location value of `0` **inherits** rather than meaning
-"unlimited" — the same rule `max_connections_per_backend` follows. `retry_budget_percent` owns a
-window, so it is pool-scoped and a location may not set it.
+`retry_attempts`, `retry_deadline`, `retry_backoff_initial`, `retry_backoff_max` and `retry_on` own no
+shared state, so a location may override them. For numeric and duration fields, `0` **inherits**
+rather than meaning "unlimited" — the same rule `max_connections_per_backend` follows. For `retry_on`,
+omitting the key in `[servers.locations.resilience]` inherits the pool's `retry_on` list, writing an
+explicit `retry_on = []` **disables** application-status retries on that location while keeping
+transport failover and pool `circuit_on` intact, and writing a non-empty list replaces the pool's list
+for that location. `retry_budget_percent` and `circuit_on` own pool-wide state, so they are
+pool-scoped and rejected at location scope.
 
 `proxy_retries` is the deprecated spelling of `retry_attempts` under `[[servers.locations]]`. It
 remains valid, because Jul rejects unknown TOML fields strictly and deleting a live spelling would
@@ -643,6 +673,27 @@ turn working configurations into startup and reload failures. Setting both on on
 validation error rather than a precedence rule: two names for one control that quietly disagree is
 how a configuration comes to mean something its author did not intend. Removal is scheduled for the
 next major release.
+
+### Rollout and rollback for `retry_on` and `circuit_on`
+
+Both keys are default-off. Enable them on a single canary replica first, always paired with a finite
+`retry_budget_percent` (for example `10`) and `retry_deadline` (for example `2s`):
+
+1. **Canary enablement:** add `retry_on = ["http_503"]` (and, where sustained replica-local `5xx`
+   warrants ejection, `circuit_on = ["http_500", "http_502", "http_503", "http_504"]`) and hot-reload.
+   In-flight requests keep the retry/circuit policy snapshot they started under; new requests pick up
+   the updated `resilience.Policy` pointer immediately without rebuilding the pool or resetting the
+   retry-budget window.
+2. **Abort thresholds:** roll back immediately if `jul_upstream_retry_attempts_total` exceeds the
+   configured `(retry_budget_percent / 100)×` primary rate plus floor, `jul_upstream_backends_eligible`
+   drops below required serving capacity, route p99 (`jul_http_request_duration_seconds`) regresses
+   past the route's latency budget, or route `5xx` (`jul_http_requests_total`) rises relative to peers.
+3. **Hot rollback:** set `retry_on = []` and `circuit_on = []` on the upstream pool and remove or set
+   `retry_on = []` on any `[servers.locations.resilience]` blocks that overrode `retry_on`, then reload.
+   New requests revert immediately to transport-only classification. Any backend whose circuit already
+   opened under the previous policy completes its bounded `fail_timeout` cooldown and `HALF_OPEN`
+   probe recovery (`circuit_half_open_probes`) without stranding slots or resetting ordinary transport
+   circuit and retry-budget counters.
 
 ## backend_tls
 

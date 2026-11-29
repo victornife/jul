@@ -17,11 +17,11 @@ are deterministic renderings of it. Conceptual reload behavior is described in
 
 | Measure | Count |
 | --- | --- |
-| Schema paths (containers included) | 514 |
-| Schema leaves (configurable values) | 431 |
-| Registry entries | 431 |
+| Schema paths (containers included) | 534 |
+| Schema leaves (configurable values) | 446 |
+| Registry entries | 446 |
 | Startup-consumed entries | 39 |
-| Class `hot_reload` | 379 |
+| Class `hot_reload` | 394 |
 | Class `restart_required` | 39 |
 | Class `new_listener_only` | 7 |
 | Class `ignored_deprecated` | 4 |
@@ -56,6 +56,7 @@ set, so preview and apply reach the same verdict.
 | `access_log` | Access-record emission and its sinks. |
 | `acme` | Automatic certificate management (ACME) for a TLS listener. |
 | `admin` | The admin/observability listener and its startup-owned resources. |
+| `admission` | Pre-authentication request-attempt budgets and class-isolated in-flight capacity. |
 | `auth` | Per-location credential checks (CIDR, Basic, JWT, forward-auth). |
 | `backend_tls` | Outbound TLS trust for backend connections: roots, client certificate, verified name and peer identities. |
 | `cache` | The two-tier response cache backend. |
@@ -173,6 +174,15 @@ value is compared as a digest so no secret material leaves the process.
 | `admin.tls.key` | `hot_reload` | `tls` | digest | a candidate certificate provider is built and validated during preflight, then swapped atomically into the admin listener's existing dynamic provider on the next successful reload, reusing #100's seam (#336) |
 | `admin.tls.min_version` | `restart_required` | `tls` | startup | the minimum protocol version is written into the admin listener's tls.Config when it is created |
 | `admin.token` | `hot_reload` | `admin` | digest | the shared bearer token is resolved into the same immutable authentication snapshot the RBAC fields below install atomically at Publish; the prior token is rejected for every request after the swap |
+| `admission_policies.*.certificates.*.class` | `hot_reload` | `admission` | — | the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state |
+| `admission_policies.*.certificates.*.sha256` | `hot_reload` | `admission` | — | the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state |
+| `admission_policies.*.classes.*.attempts.burst` | `hot_reload` | `admission` | — | the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state |
+| `admission_policies.*.classes.*.attempts.rate` | `hot_reload` | `admission` | — | the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state |
+| `admission_policies.*.classes.*.max_active` | `hot_reload` | `admission` | — | the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state |
+| `admission_policies.*.classes.*.max_active_per_caller` | `hot_reload` | `admission` | — | the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state |
+| `admission_policies.*.classes.*.per_caller_attempts.burst` | `hot_reload` | `admission` | — | the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state |
+| `admission_policies.*.classes.*.per_caller_attempts.rate` | `hot_reload` | `admission` | — | the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state |
+| `admission_policies.*.max_callers` | `hot_reload` | `admission` | — | the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state |
 | `cache.decision_samples` | `hot_reload` | `cache` | — | the scalar policy/capacity snapshot is rebuilt and installed atomically on each successful reload, resizing the memory/disk stores in place without rebuilding the cache or resetting its counters/LRU state (#92) |
 | `cache.default_ttl` | `hot_reload` | `cache` | — | the scalar policy/capacity snapshot is rebuilt and installed atomically on each successful reload, resizing the memory/disk stores in place without rebuilding the cache or resetting its counters/LRU state (#92) |
 | `cache.disk_max_size` | `hot_reload` | `cache` | — | the scalar policy/capacity snapshot is rebuilt and installed atomically on each successful reload, resizing the memory/disk stores in place without rebuilding the cache or resetting its counters/LRU state (#92) |
@@ -248,24 +258,26 @@ value is compared as a digest so no secret material leaves the process.
 | `plugins.*.sha256` | `hot_reload` | `plugins` | — | the plugin set is rebuilt and re-instantiated on each successful reload |
 | `plugins.*.timeout` | `hot_reload` | `plugins` | — | the plugin set is rebuilt and re-instantiated on each successful reload |
 | `plugins.*.type` | `hot_reload` | `plugins` | — | the plugin set is rebuilt and re-instantiated on each successful reload |
-| `quota_policies.*.burst` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
-| `quota_policies.*.classes.*.per_caller.burst` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
-| `quota_policies.*.classes.*.per_caller.rate` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
-| `quota_policies.*.classes.*.principals.*.domain` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
-| `quota_policies.*.classes.*.principals.*.issuer` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
-| `quota_policies.*.classes.*.principals.*.method` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
-| `quota_policies.*.classes.*.principals.*.subject` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
-| `quota_policies.*.classes.*.shared.burst` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
-| `quota_policies.*.classes.*.shared.rate` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
-| `quota_policies.*.max_callers` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
-| `quota_policies.*.mode` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
-| `quota_policies.*.operations.*.per_caller.burst` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
-| `quota_policies.*.operations.*.per_caller.rate` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
-| `quota_policies.*.operations.*.shared.burst` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
-| `quota_policies.*.operations.*.shared.rate` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
-| `quota_policies.*.pools.*.cidrs` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
-| `quota_policies.*.pools.*.class` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
-| `quota_policies.*.rate` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
+| `quota_policies.*.burst` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
+| `quota_policies.*.classes.*.per_caller.burst` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
+| `quota_policies.*.classes.*.per_caller.rate` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
+| `quota_policies.*.classes.*.principals.*.domain` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
+| `quota_policies.*.classes.*.principals.*.issuer` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
+| `quota_policies.*.classes.*.principals.*.method` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
+| `quota_policies.*.classes.*.principals.*.subject` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
+| `quota_policies.*.classes.*.shared.burst` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
+| `quota_policies.*.classes.*.shared.rate` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
+| `quota_policies.*.max_callers` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
+| `quota_policies.*.mode` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
+| `quota_policies.*.operations.*.max_in_flight` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
+| `quota_policies.*.operations.*.max_in_flight_per_caller` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
+| `quota_policies.*.operations.*.per_caller.burst` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
+| `quota_policies.*.operations.*.per_caller.rate` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
+| `quota_policies.*.operations.*.shared.burst` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
+| `quota_policies.*.operations.*.shared.rate` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
+| `quota_policies.*.pools.*.cidrs` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
+| `quota_policies.*.pools.*.class` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
+| `quota_policies.*.rate` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
 | `rate_limit.burst` | `hot_reload` | `rate_limit` | — | the rate-limiter store accepts a new policy on each successful reload |
 | `rate_limit.enabled` | `hot_reload` | `rate_limit` | — | the rate-limiter store accepts a new policy on each successful reload |
 | `rate_limit.key` | `hot_reload` | `rate_limit` | — | the rate-limiter store accepts a new policy on each successful reload |
@@ -283,6 +295,7 @@ value is compared as a digest so no secret material leaves the process.
 | `servers.*.http3.enabled` | `restart_required` | `http3` | startup, per-address, cond. | the QUIC listener is created when the address binds |
 | `servers.*.idle_timeout` | `new_listener_only` | `listener_timeouts` | cond. | the value is read once when the socket binds; an address kept across the reload keeps the value it bound with |
 | `servers.*.listen` | `new_listener_only` | `listener` | cond. | moving to a different address binds a new socket; the old address is drained |
+| `servers.*.locations.*.admission_policy` | `hot_reload` | `admission` | — | the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state |
 | `servers.*.locations.*.allow_hidden` | `hot_reload` | `static_files` | — | the handler tree is rebuilt from the effective config on each successful reload |
 | `servers.*.locations.*.auth.allow` | `hot_reload` | `auth` | — | auth modifiers are rebuilt around each location action on every successful reload |
 | `servers.*.locations.*.auth.basic.file` | `hot_reload` | `auth` | — | auth modifiers are rebuilt around each location action on every successful reload |
@@ -358,8 +371,8 @@ value is compared as a digest so no secret material leaves the process.
 | `servers.*.locations.*.proxy_read_timeout` | `hot_reload` | `proxy_timeouts` | — | the handler tree is rebuilt from the effective config on each successful reload |
 | `servers.*.locations.*.proxy_retries` | `hot_reload` | `proxy_retries` | — | the handler tree is rebuilt from the effective config on each successful reload |
 | `servers.*.locations.*.proxy_send_timeout` | `hot_reload` | `proxy_timeouts` | — | the handler tree is rebuilt from the effective config on each successful reload |
-| `servers.*.locations.*.quota_operation` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
-| `servers.*.locations.*.quota_policy` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state |
+| `servers.*.locations.*.quota_operation` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
+| `servers.*.locations.*.quota_policy` | `hot_reload` | `quota` | — | the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work |
 | `servers.*.locations.*.rate_limit.burst` | `hot_reload` | `rate_limit` | — | the rate-limiter store accepts a new policy on each successful reload |
 | `servers.*.locations.*.rate_limit.enabled` | `hot_reload` | `rate_limit` | — | the rate-limiter store accepts a new policy on each successful reload |
 | `servers.*.locations.*.rate_limit.key` | `hot_reload` | `rate_limit` | — | the rate-limiter store accepts a new policy on each successful reload |
@@ -372,6 +385,7 @@ value is compared as a digest so no secret material leaves the process.
 | `servers.*.locations.*.resilience.retry_backoff_initial` | `hot_reload` | `resilience` | — | the retry settings are read from the live policy at the start of each request, so a changed value governs the next request; a sequence already in flight keeps the values it started under, because changing an attempt budget underneath a running retry would make the deadline arithmetic incoherent |
 | `servers.*.locations.*.resilience.retry_backoff_max` | `hot_reload` | `resilience` | — | the retry settings are read from the live policy at the start of each request, so a changed value governs the next request; a sequence already in flight keeps the values it started under, because changing an attempt budget underneath a running retry would make the deadline arithmetic incoherent |
 | `servers.*.locations.*.resilience.retry_deadline` | `hot_reload` | `resilience` | — | the retry settings are read from the live policy at the start of each request, so a changed value governs the next request; a sequence already in flight keeps the values it started under, because changing an attempt budget underneath a running retry would make the deadline arithmetic incoherent |
+| `servers.*.locations.*.resilience.retry_on` | `hot_reload` | `resilience` | — | the retry settings are read from the live policy at the start of each request, so a changed value governs the next request; a sequence already in flight keeps the values it started under, because changing an attempt budget underneath a running retry would make the deadline arithmetic incoherent |
 | `servers.*.locations.*.response_headers.*.name` | `hot_reload` | `headers` | — | the handler tree is rebuilt from the effective config on each successful reload |
 | `servers.*.locations.*.response_headers.*.op` | `hot_reload` | `headers` | — | the handler tree is rebuilt from the effective config on each successful reload |
 | `servers.*.locations.*.response_headers.*.value` | `hot_reload` | `headers` | — | the handler tree is rebuilt from the effective config on each successful reload |
@@ -513,6 +527,7 @@ value is compared as a digest so no secret material leaves the process.
 | `upstreams.*.max_fails` | `hot_reload` | `resilience` | — | the bound is retuned on each backend in place while circuit state, the failure count and any half-open probe already in flight are preserved: rebuilding the breaker would forget which backends are currently out of rotation, and a reload during an incident would put every one of them back under full load at once |
 | `upstreams.*.name` | `hot_reload` | `upstream` | — | the upstream registry stages and swaps pools on each successful reload |
 | `upstreams.*.resilience.circuit_half_open_probes` | `hot_reload` | `resilience` | — | the bound is retuned on each backend in place while circuit state, the failure count and any half-open probe already in flight are preserved: rebuilding the breaker would forget which backends are currently out of rotation, and a reload during an incident would put every one of them back under full load at once |
+| `upstreams.*.resilience.circuit_on` | `hot_reload` | `resilience` | — | the resolved resilience policy is swapped into the live pool as an atomic pointer at commit, deliberately without rebuilding it: admission counters, parked requests and per-backend state all survive, a raised limit wakes waiters immediately, and a lowered one lets the excess drain instead of failing requests that are already in flight |
 | `upstreams.*.resilience.fail_timeout` | `hot_reload` | `resilience` | — | the bound is retuned on each backend in place while circuit state, the failure count and any half-open probe already in flight are preserved: rebuilding the breaker would forget which backends are currently out of rotation, and a reload during an incident would put every one of them back under full load at once |
 | `upstreams.*.resilience.max_active_per_backend` | `hot_reload` | `resilience` | — | the resolved resilience policy is swapped into the live pool as an atomic pointer at commit, deliberately without rebuilding it: admission counters, parked requests and per-backend state all survive, a raised limit wakes waiters immediately, and a lowered one lets the excess drain instead of failing requests that are already in flight |
 | `upstreams.*.resilience.max_active_requests` | `hot_reload` | `resilience` | — | the resolved resilience policy is swapped into the live pool as an atomic pointer at commit, deliberately without rebuilding it: admission counters, parked requests and per-backend state all survive, a raised limit wakes waiters immediately, and a lowered one lets the excess drain instead of failing requests that are already in flight |
@@ -525,6 +540,7 @@ value is compared as a digest so no secret material leaves the process.
 | `upstreams.*.resilience.retry_backoff_max` | `hot_reload` | `resilience` | — | the retry settings are read from the live policy at the start of each request, so a changed value governs the next request; a sequence already in flight keeps the values it started under, because changing an attempt budget underneath a running retry would make the deadline arithmetic incoherent |
 | `upstreams.*.resilience.retry_budget_percent` | `hot_reload` | `resilience` | — | the percentage is swapped into the live budget while its accumulated window is deliberately preserved: resetting the window on reload would hand out a fresh burst of retries, and a reload during an incident is the least appropriate moment to forgive the retry load that helped cause it |
 | `upstreams.*.resilience.retry_deadline` | `hot_reload` | `resilience` | — | the retry settings are read from the live policy at the start of each request, so a changed value governs the next request; a sequence already in flight keeps the values it started under, because changing an attempt budget underneath a running retry would make the deadline arithmetic incoherent |
+| `upstreams.*.resilience.retry_on` | `hot_reload` | `resilience` | — | the retry settings are read from the live policy at the start of each request, so a changed value governs the next request; a sequence already in flight keeps the values it started under, because changing an attempt budget underneath a running retry would make the deadline arithmetic incoherent |
 | `upstreams.*.servers.*.address` | `hot_reload` | `upstream` | — | the upstream registry stages and swaps pools on each successful reload |
 | `upstreams.*.servers.*.weight` | `hot_reload` | `upstream` | — | the upstream registry stages and swaps pools on each successful reload |
 | `upstreams.*.strategy` | `hot_reload` | `upstream` | — | the upstream registry stages and swaps pools on each successful reload |
