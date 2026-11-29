@@ -6,6 +6,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -17,7 +18,55 @@ import (
 	"time"
 
 	"jul/internal/downloadbudget"
+	"jul/internal/inspection"
 )
+
+func TestDownloadPacingActivationWithInspectionPublication(t *testing.T) {
+	limits := inspection.Limits{
+		Mode: inspection.Enforce, MaxBytes: 32 << 20, MaxResponseHeaderBytes: 64 << 10,
+		EvaluationSlots: 1, BaseChargeBytes: inspection.BaseChargeBytes,
+	}
+	governor, err := inspection.New(limits, inspection.Hooks{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleVersion := governor.Snapshot().LimitsVersion
+	newer := limits
+	newer.MaxGuestCapacityBytes = 1
+	if err := governor.PublishLimitsIfVersion(staleVersion, newer); err != nil {
+		t.Fatal(err)
+	}
+	manager, err := downloadbudget.NewManager(1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	guard, err := manager.PrepareEnable(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guard.Release()
+	policy := downloadbudget.Policy{Rate: 1, Burst: 10}
+	candidate := newer
+	candidate.Mode = inspection.Observe
+	if err := guard.ActivateWith(policy, func() error {
+		return governor.TryPublishLimitsIfVersion(staleVersion, candidate)
+	}); !errors.Is(err, inspection.ErrLimitsVersionConflict) {
+		t.Fatalf("stale publication: %v", err)
+	}
+	if manager.Current() != nil || governor.Limits() != newer {
+		t.Fatal("failed publication changed live state")
+	}
+	version := governor.Snapshot().LimitsVersion
+	if err := guard.ActivateWith(policy, func() error {
+		return governor.TryPublishLimitsIfVersion(version, candidate)
+	}); err != nil {
+		t.Fatalf("valid publication: %v", err)
+	}
+	if manager.Current() == nil || governor.Limits() != candidate {
+		t.Fatal("successful publication did not install both policies")
+	}
+}
 
 type pacingBlockingListener struct {
 	net.Listener

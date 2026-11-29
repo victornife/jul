@@ -72,6 +72,7 @@ var (
 	ErrForeignLease           = errors.New("inspection: foreign lease in context")
 	ErrLimitsVersionConflict  = errors.New("inspection: limits publication version conflict")
 	ErrLimitsVersionExhausted = errors.New("inspection: limits publication version exhausted")
+	ErrLimitsBusy             = errors.New("inspection: limits publication busy")
 )
 
 // Limits is an immutable candidate for the process-wide governor. Configured
@@ -185,6 +186,24 @@ func (g *Governor) PublishLimitsIfVersion(expected uint64, limits Limits) error 
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	return g.publishLimitsIfVersionLocked(expected, limits)
+}
+
+// TryPublishLimitsIfVersion does not wait for the governor mutex; a successful
+// publication still processes queued evaluations. ErrLimitsBusy leaves
+// inspection state unchanged.
+func (g *Governor) TryPublishLimitsIfVersion(expected uint64, limits Limits) error {
+	if err := limits.validate(); err != nil {
+		return err
+	}
+	if !g.mu.TryLock() {
+		return ErrLimitsBusy
+	}
+	defer g.mu.Unlock()
+	return g.publishLimitsIfVersionLocked(expected, limits)
+}
+
+func (g *Governor) publishLimitsIfVersionLocked(expected uint64, limits Limits) error {
 	if g.limitsVersion != expected {
 		return fmt.Errorf("%w: expected %d, current %d", ErrLimitsVersionConflict, expected, g.limitsVersion)
 	}
@@ -940,22 +959,19 @@ func (g *Governor) releaseEvaluationLocked(e *Evaluation) bool {
 }
 
 func (g *Governor) grantWaitersLocked() {
-	for len(g.waiters) > 0 {
-		w := g.waiters[0]
+	consumed := 0
+	for consumed < len(g.waiters) {
+		w := g.waiters[consumed]
 		if w.lease != nil && w.lease.closed {
-			copy(g.waiters, g.waiters[1:])
-			g.waiters[len(g.waiters)-1] = nil
-			g.waiters = g.waiters[:len(g.waiters)-1]
+			consumed++
 			w.outcome = LeaseClosed
 			close(w.ready)
 			continue
 		}
 		if g.limits.Mode == Enforce && g.active >= uint64(g.limits.EvaluationSlots) {
-			return
+			break
 		}
-		copy(g.waiters, g.waiters[1:])
-		g.waiters[len(g.waiters)-1] = nil
-		g.waiters = g.waiters[:len(g.waiters)-1]
+		consumed++
 		if g.active == math.MaxUint64 {
 			w.outcome = InvalidAccounting
 			close(w.ready)
@@ -971,6 +987,12 @@ func (g *Governor) grantWaitersLocked() {
 		w.granted = &Evaluation{g: g, lease: w.lease}
 		close(w.ready)
 	}
+	if consumed == 0 {
+		return
+	}
+	copy(g.waiters, g.waiters[consumed:])
+	clear(g.waiters[len(g.waiters)-consumed:])
+	g.waiters = g.waiters[:len(g.waiters)-consumed]
 }
 
 func (g *Governor) canChargeLocked(amount uint64) bool {

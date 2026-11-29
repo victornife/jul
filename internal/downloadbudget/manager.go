@@ -140,7 +140,16 @@ func (m *Manager) PrepareEnable(ctx context.Context) (*EnableGuard, error) {
 // Activate installs a policy while selections remain fenced. It is the first
 // live commit: no fallible step or cancellation check may follow it.
 func (g *EnableGuard) Activate(policy Policy) error {
-	if !policy.valid() {
+	return g.ActivateWith(policy, func() error { return nil })
+}
+
+// ActivateWith validates and locks the budget before invoking publish. A
+// failing publish must leave its own live state unchanged. After publish
+// succeeds, activation cannot fail, even if the guard's context is cancelled.
+// Publish must be bounded and non-panicking, must not wait on another lock or
+// perform I/O, and must not call this manager or its budget.
+func (g *EnableGuard) ActivateWith(policy Policy, publish func() error) error {
+	if !policy.valid() || publish == nil {
 		return ErrInvalid
 	}
 	m := g.manager
@@ -155,7 +164,12 @@ func (g *EnableGuard) Activate(policy Policy) error {
 	if err := g.ctx.Err(); err != nil {
 		return err
 	}
-	if err := m.configureLocked(&policy); err != nil {
+	if err := m.configureWithLocked(&policy, func() error {
+		if err := g.ctx.Err(); err != nil {
+			return err
+		}
+		return publish()
+	}); err != nil {
 		return err
 	}
 	g.activated = true
@@ -205,8 +219,21 @@ func (m *Manager) Current() *Budget {
 // Configure updates the active budget; nil disables new selections. Enabling
 // requires PrepareEnable and Activate. Invalid policies leave state unchanged.
 func (m *Manager) Configure(policy *Policy) error {
-	if policy != nil && !policy.valid() {
+	return m.ConfigureWith(policy, func() error { return nil })
+}
+
+// ConfigureWith checks the new policy before invoking publish. Publish has the
+// same failure, boundedness and non-reentrancy requirements as ActivateWith.
+func (m *Manager) ConfigureWith(policy *Policy, publish func() error) error {
+	if publish == nil {
 		return ErrInvalid
+	}
+	if policy != nil {
+		candidate := *policy
+		if !candidate.valid() {
+			return ErrInvalid
+		}
+		policy = &candidate
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -216,25 +243,44 @@ func (m *Manager) Configure(policy *Policy) error {
 	if m.enabling || (policy != nil && m.current.Load() == nil) {
 		return ErrTransition
 	}
-	return m.configureLocked(policy)
+	return m.configureWithLocked(policy, publish)
 }
 
-// configureLocked holds mu.
-func (m *Manager) configureLocked(policy *Policy) error {
+// configureWithLocked holds the manager mutex.
+func (m *Manager) configureWithLocked(policy *Policy, publish func() error) error {
 	if policy == nil {
+		if err := publish(); err != nil {
+			return err
+		}
 		m.current.Store(nil)
 		return nil
 	}
-	if m.budget == nil {
-		budget, err := newBudget(*policy, m.maxWaiters, m.maxOutstanding, m.now)
+	budget := m.budget
+	created := budget == nil
+	if created {
+		var err error
+		budget, err = newBudget(*policy, m.maxWaiters, m.maxOutstanding, m.now)
 		if err != nil {
 			return err
 		}
-		m.budget = budget
-	} else if err := m.budget.Reconfigure(*policy); err != nil {
+	}
+	budget.mu.Lock()
+	defer budget.mu.Unlock()
+	if budget.closed {
+		return ErrClosed
+	}
+	if policy.Burst < budget.minimumBurst {
+		return ErrInvalid
+	}
+	if err := publish(); err != nil {
 		return err
 	}
-	m.current.Store(m.budget)
+	if created {
+		m.budget = budget
+	} else {
+		budget.reconfigureLocked(*policy)
+	}
+	m.current.Store(budget)
 	return nil
 }
 

@@ -206,13 +206,17 @@ func (b *Budget) Reconfigure(policy Policy) error {
 	if policy.Burst < b.minimumBurst {
 		return ErrInvalid
 	}
+	b.reconfigureLocked(policy)
+	return nil
+}
+
+func (b *Budget) reconfigureLocked(policy Policy) {
 	b.refill(b.now())
 	b.policy = policy
 	if capacity := policy.Burst * scale; b.credit > capacity {
 		b.credit = capacity
 	}
 	b.wakeAll()
-	return nil
 }
 
 // BurstLease protects an active writer's minimum burst until Release. It must

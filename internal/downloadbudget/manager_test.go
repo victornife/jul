@@ -108,6 +108,243 @@ func TestManagerReenableRespectsActiveBurstLease(t *testing.T) {
 	}
 }
 
+func TestManagerPublicationFailureDoesNotChangeBudget(t *testing.T) {
+	c := &clock{now: time.Unix(1, 0)}
+	m, err := newManager(1, 1, c.read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	enableManager(t, m, Policy{Rate: 10, Burst: 100})
+	b := m.Current()
+	settle(t, acquire(t, b, 100), 30)
+	lease, err := b.ProtectMinimumBurst(80)
+	if err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	policy := Policy{Rate: 20, Burst: 50}
+	if err := m.ConfigureWith(&policy, func() error { called = true; return nil }); !errors.Is(err, ErrInvalid) || called {
+		t.Fatalf("unsafe update: error %v, publish called %t", err, called)
+	}
+	lease.Release()
+	failure := errors.New("publication failed")
+	if err := m.ConfigureWith(&policy, func() error { return failure }); !errors.Is(err, failure) {
+		t.Fatalf("failed publication: %v", err)
+	}
+	if m.Current() != b || b.Snapshot().AvailableBytes != 70 {
+		t.Fatal("failed publication changed the active budget")
+	}
+	c.advance(time.Second)
+	if got := b.Snapshot().AvailableBytes; got != 80 {
+		t.Fatalf("refill after failure = %d, want old rate", got)
+	}
+	if err := m.ConfigureWith(nil, func() error { return failure }); !errors.Is(err, failure) || m.Current() != b {
+		t.Fatalf("failed disable: %v", err)
+	}
+	if err := m.ConfigureWith(nil, func() error { return nil }); err != nil || m.Current() != nil {
+		t.Fatalf("disable: %v", err)
+	}
+	guard, err := m.PrepareEnable(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guard.Release()
+	if err := guard.ActivateWith(policy, func() error { return failure }); !errors.Is(err, failure) || m.Current() != nil {
+		t.Fatalf("failed activation: %v", err)
+	}
+	if got := b.Snapshot().AvailableBytes; got != 80 {
+		t.Fatalf("failed activation changed retained credit: %d", got)
+	}
+	if err := guard.ActivateWith(policy, func() error { return nil }); err != nil || m.Current() != b {
+		t.Fatalf("activation after failed publication: %v", err)
+	}
+}
+
+func TestManagerPublicationSerializesBurstProtection(t *testing.T) {
+	m, err := NewManager(1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	enableManager(t, m, Policy{Rate: 1, Burst: 100})
+	b := m.Current()
+	started, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(release) })
+	updated := make(chan error, 1)
+	go func() {
+		policy := Policy{Rate: 1, Burst: 60}
+		updated <- m.ConfigureWith(&policy, func() error {
+			// A test-only barrier makes the publication critical section observable.
+			close(started)
+			<-release
+			return nil
+		})
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("publication did not start")
+	}
+	protected := make(chan error, 1)
+	go func() {
+		lease, err := b.ProtectMinimumBurst(80)
+		if lease != nil {
+			lease.Release()
+		}
+		protected <- err
+	}()
+	releaseOnce.Do(func() { close(release) })
+	select {
+	case err := <-updated:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("publication did not finish")
+	}
+	select {
+	case err := <-protected:
+		if !errors.Is(err, ErrInvalid) {
+			t.Fatalf("burst lease after reduction: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("burst protection did not finish")
+	}
+}
+
+func TestManagerPublicationUsesValidatedPolicySnapshot(t *testing.T) {
+	m, err := NewManager(0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	enableManager(t, m, Policy{Rate: 1, Burst: 100})
+	policy := Policy{Rate: 1, Burst: 50}
+	if err := m.ConfigureWith(&policy, func() error {
+		policy.Burst = 0
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Current().Snapshot().AvailableBytes; got != 50 {
+		t.Fatalf("committed credit = %d, want validated burst 50", got)
+	}
+}
+
+func TestManagerPublicationRejectsClosedBudget(t *testing.T) {
+	m, err := NewManager(0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	policy := Policy{Rate: 1, Burst: 10}
+	enableManager(t, m, policy)
+	m.Current().Close()
+	called := false
+	err = m.ConfigureWith(&policy, func() error {
+		called = true
+		return nil
+	})
+	if !errors.Is(err, ErrClosed) || called {
+		t.Fatalf("closed budget: error %v, publish called %t", err, called)
+	}
+}
+
+func TestManagerActivationCommitsAfterSuccessfulPublication(t *testing.T) {
+	m, err := NewManager(0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	guard, err := m.PrepareEnable(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guard.Release()
+	if err := guard.ActivateWith(Policy{Rate: 1, Burst: 1}, func() error {
+		cancel()
+		return nil
+	}); err != nil {
+		t.Fatalf("activation after successful publication: %v", err)
+	}
+	if m.Current() == nil {
+		t.Fatal("successful publication did not activate the budget")
+	}
+}
+
+type activationNotifyingContext struct {
+	context.Context
+	checked chan struct{}
+	once    sync.Once
+}
+
+func (c *activationNotifyingContext) Err() error {
+	err := c.Context.Err()
+	c.once.Do(func() { close(c.checked) })
+	return err
+}
+
+func TestManagerActivationCancellationWhileWaitingForBudget(t *testing.T) {
+	m, err := NewManager(0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	policy := Policy{Rate: 1, Burst: 10}
+	enableManager(t, m, policy)
+	b := m.Current()
+	if err := m.Configure(nil); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	guard, err := m.PrepareEnable(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guard.Release()
+	notifying := &activationNotifyingContext{Context: ctx, checked: make(chan struct{})}
+	guard.ctx = notifying
+	b.mu.Lock()
+	var unlock sync.Once
+	defer unlock.Do(b.mu.Unlock)
+	called := make(chan struct{}, 1)
+	result := make(chan error, 1)
+	go func() {
+		result <- guard.ActivateWith(policy, func() error {
+			called <- struct{}{}
+			return nil
+		})
+	}()
+	select {
+	case <-notifying.checked:
+	case <-time.After(time.Second):
+		t.Fatal("activation did not check its context")
+	}
+	cancel()
+	unlock.Do(b.mu.Unlock)
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("activation error = %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("activation did not finish")
+	}
+	select {
+	case <-called:
+		t.Fatal("publication ran after cancellation")
+	default:
+	}
+	if m.Current() != nil {
+		t.Fatal("cancelled activation changed the active budget")
+	}
+}
+
 func TestManagerDisablePreservesWaitersAndCloseWakesThem(t *testing.T) {
 	c := &clock{now: time.Unix(1, 0)}
 	m, err := newManager(1, 1, c.read)
