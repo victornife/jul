@@ -416,15 +416,32 @@ func ValidateRuntimeConfig(ctx context.Context, c *config.Config) error {
 			return err
 		}
 		if waf.Compiled {
+			compileOne := func(wcfg config.WAFConfig) error {
+				fw, err := waf.New(ctx, wcfg, waf.Options{MetadataOnly: true})
+				if err != nil {
+					return fmt.Errorf("waf: %w", err)
+				}
+				_ = fw.Close()
+				return nil
+			}
+			compiledGlobal := false
 			for i := range clone.Servers {
 				for j := range clone.Servers[i].Locations {
 					loc := clone.Servers[i].Locations[j]
-					wcfg, ok := EffectiveWAF(clone, loc)
-					if !ok {
+					if loc.WAF == nil {
+						if !compiledGlobal && clone.WAF.Enabled {
+							if err := compileOne(clone.WAF); err != nil {
+								return err
+							}
+							compiledGlobal = true
+						}
 						continue
 					}
-					if _, err := waf.New(ctx, wcfg, waf.Options{}); err != nil {
-						return fmt.Errorf("waf: %w", err)
+					if !loc.WAF.Enabled {
+						continue
+					}
+					if err := compileOne(*loc.WAF); err != nil {
+						return err
 					}
 				}
 			}
@@ -436,11 +453,13 @@ func ValidateRuntimeConfig(ctx context.Context, c *config.Config) error {
 					if loc.Auth == nil {
 						continue
 					}
-					if _, err := auth.New(ctx, *loc.Auth, auth.Options{
+					a, err := auth.New(ctx, *loc.Auth, auth.Options{
 						Principal: auth.PrincipalOptionsFromConfig(loc.Auth.QuotaPrincipal),
-					}); err != nil {
+					})
+					if err != nil {
 						return fmt.Errorf("auth: %w", err)
 					}
+					_ = a.Close()
 				}
 			}
 			return nil
@@ -465,7 +484,7 @@ func ValidateRuntimeConfig(ctx context.Context, c *config.Config) error {
 		}
 		return nil
 	}
-	if err := config.PreflightClone(c, wafExtra); err != nil {
+	if err := config.PreflightCloneContext(ctx, c, wafExtra); err != nil {
 		return err
 	}
 	return nil

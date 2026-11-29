@@ -65,7 +65,7 @@ func loadResolvedCLICandidate(ctx context.Context, path string) (*config.Candida
 		return nil, fmt.Errorf("resolve config %s: %w", path, err)
 	}
 	if vErr := config.Validate(cand.Effective); vErr != nil {
-		return nil, fmt.Errorf("validate config %s: %s", path, cand.Redaction.Apply(vErr.Error()))
+		return nil, fmt.Errorf("validate config %s: %s", path, cand.Redaction.ApplyQuoted(vErr.Error()))
 	}
 	return cand, nil
 }
@@ -198,9 +198,9 @@ func cmdWAFEvaluate(args []string) int {
 	}
 	var baseCand *config.Candidate
 	redactErr := func(msg string) string {
-		msg = cand.Redaction.Apply(msg)
+		msg = cand.Redaction.ApplyQuoted(msg)
 		if baseCand != nil {
-			msg = baseCand.Redaction.Apply(msg)
+			msg = baseCand.Redaction.ApplyQuoted(msg)
 		}
 		return msg
 	}
@@ -238,6 +238,10 @@ func cmdWAFEvaluate(args []string) int {
 	rep, err := waf.EvaluatePolicy(ctx, resolvedScope, candWAF, baseWAF, pack, vctx)
 	if err != nil {
 		return writeWAFCLIError(*jsonOut, 1, redactErr(err.Error()))
+	}
+	rep.Summary.Scope = redactErr(rep.Summary.Scope)
+	for i := range rep.Summary.Warnings {
+		rep.Summary.Warnings[i] = redactErr(rep.Summary.Warnings[i])
 	}
 
 	if *jsonOut {
@@ -303,23 +307,23 @@ func cmdWAFManifest(args []string) int {
 	}
 	wcfg, resolvedScope, err := resolveWAFScopeConfig(cand.Effective, *scope)
 	if err != nil {
-		return writeWAFCLIError(*jsonOut, 1, cand.Redaction.Apply(err.Error()))
+		return writeWAFCLIError(*jsonOut, 1, cand.Redaction.ApplyQuoted(err.Error()))
 	}
 
 	m, fw, err := waf.BuildPolicyManifest(ctx, resolvedScope, wcfg, vctx)
 	if err != nil {
-		return writeWAFCLIError(*jsonOut, 1, cand.Redaction.Apply(err.Error()))
+		return writeWAFCLIError(*jsonOut, 1, cand.Redaction.ApplyQuoted(err.Error()))
 	}
 	_ = fw.Close()
 
 	encoded, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
-		return writeWAFCLIError(*jsonOut, 1, cand.Redaction.Apply(err.Error()))
+		return writeWAFCLIError(*jsonOut, 1, cand.Redaction.ApplyQuoted(err.Error()))
 	}
 	encoded = append(encoded, '\n')
 	if strings.TrimSpace(*outPath) != "" {
 		if err := atomicfile.Write(*outPath, encoded, 0o600); err != nil {
-			return writeWAFCLIError(*jsonOut, 1, cand.Redaction.Apply(fmt.Sprintf("write manifest %s: %v", *outPath, err)))
+			return writeWAFCLIError(*jsonOut, 1, cand.Redaction.ApplyQuoted(fmt.Sprintf("write manifest %s: %v", *outPath, err)))
 		}
 	}
 	if *jsonOut || strings.TrimSpace(*outPath) == "" {
@@ -377,12 +381,16 @@ func cmdWAFVerifyAssets(args []string) int {
 	}
 	wcfg, _, err := resolveWAFScopeConfig(cand.Effective, manifest.Scope)
 	if err != nil {
-		return writeWAFCLIError(*jsonOut, 1, cand.Redaction.Apply(err.Error()))
+		return writeWAFCLIError(*jsonOut, 1, cand.Redaction.ApplyQuoted(err.Error()))
 	}
 
 	res, err := waf.VerifyPolicyAssets(ctx, wcfg, manifest, vctx)
 	if err != nil {
-		return writeWAFCLIError(*jsonOut, 1, cand.Redaction.Apply(err.Error()))
+		return writeWAFCLIError(*jsonOut, 1, cand.Redaction.ApplyQuoted(err.Error()))
+	}
+	res.Scope = cand.Redaction.ApplyQuoted(res.Scope)
+	for i := range res.Mismatches {
+		res.Mismatches[i] = cand.Redaction.ApplyQuoted(res.Mismatches[i])
 	}
 
 	if *jsonOut {
@@ -544,7 +552,7 @@ func cmdPosture(args []string) int {
 			fmt.Fprintf(&outBuf, "  * [%s/%s] %s (%s): %s\n", f.Area, f.Severity, f.Code, f.EpistemicState, f.Summary)
 		}
 	}
-	_, _ = io.WriteString(stdout, cand.Redaction.Apply(outBuf.String()))
+	_, _ = io.WriteString(stdout, cand.Redaction.ApplyQuoted(outBuf.String()))
 	if report.ErrorCount > 0 {
 		return 1
 	}

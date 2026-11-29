@@ -323,7 +323,7 @@ func digestWAFDirectiveFiles(w config.WAFConfig) string {
 		return ""
 	}
 	if waf.Compiled {
-		if fw, err := waf.New(context.Background(), w, waf.Options{}); err == nil && fw != nil {
+		if fw, err := waf.New(context.Background(), w, waf.Options{MetadataOnly: true}); err == nil && fw != nil {
 			dig := fw.SourceDigest()
 			_ = fw.Close()
 			if dig != "" {

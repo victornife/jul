@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"strings"
 	"time"
 
@@ -498,7 +499,10 @@ func cmdServe(args []string) int {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
-	if err := app.ValidateRuntimeConfig(context.Background(), cfg); err != nil {
+	preflightCtx, stopPreflight := preflightContext()
+	err = app.ValidateRuntimeConfig(preflightCtx, cfg)
+	stopPreflight()
+	if err != nil {
 		fmt.Fprintf(stderr, "invalid configuration in %s:\n%v\n", src.Name(), err)
 		return 1
 	}
@@ -511,6 +515,10 @@ func cmdServe(args []string) int {
 // configured static roots with immediate-close directory handles. It does not
 // prepare handlers, probe listeners or check live backends; startup can still
 // fail after a successful check. Exit codes: 0 = ok, 1 = validation error.
+func preflightContext() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt)
+}
+
 func cmdCheck(args []string) int {
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -533,7 +541,25 @@ func cmdCheck(args []string) int {
 		return 1
 	}
 
-	if errs := flattenErrors(config.Validate(cfg)); len(errs) > 0 {
+	ctx, stop := preflightContext()
+	defer stop()
+
+	targetCfg := cfg
+	var redaction config.StateAlias
+	if !config.IsResolved(cfg) {
+		var resolveErr error
+		targetCfg, redaction, _, resolveErr = config.ResolveContext(ctx, cfg)
+		if resolveErr != nil {
+			if *jsonOut {
+				_ = json.NewEncoder(stdout).Encode(map[string]any{"source": src.Name(), "ok": false, "error": resolveErr.Error()})
+			} else {
+				fmt.Fprintf(stderr, "runtime check: %v\n", resolveErr)
+			}
+			return 1
+		}
+	}
+
+	if errs := flattenErrors(config.RedactError(redaction, config.Validate(targetCfg))); len(errs) > 0 {
 		errStrs := make([]string, len(errs))
 		for i, e := range errs {
 			errStrs[i] = e.Error()
@@ -547,47 +573,47 @@ func cmdCheck(args []string) int {
 			fmt.Fprintf(stderr, "%s: %d error(s)\n", src.Name(), len(errStrs))
 		}
 		return 1
-	} else {
-		if err := app.ValidateRuntimeConfig(context.Background(), cfg); err != nil {
-			if *jsonOut {
-				_ = json.NewEncoder(stdout).Encode(map[string]any{"source": src.Name(), "ok": false, "error": err.Error()})
-			} else {
-				fmt.Fprintf(stderr, "runtime check: %v\n", err)
-			}
-			return 1
-		}
-		budgetWarning, err := app.CheckInspectionBudget(context.Background(), cfg)
-		if err != nil {
-			if *jsonOut {
-				_ = json.NewEncoder(stdout).Encode(map[string]any{"source": src.Name(), "ok": false, "error": err.Error()})
-			} else {
-				fmt.Fprintf(stderr, "runtime check: %v\n", err)
-			}
-			return 1
-		}
-		if err := checkStaticRoots(cfg, *skipStaticRoots); err != nil {
-			if *jsonOut {
-				_ = json.NewEncoder(stdout).Encode(map[string]any{"source": src.Name(), "ok": false, "error": err.Error()})
-			} else {
-				fmt.Fprintf(stderr, "resource check: %v\n", err)
-			}
-			return 1
-		}
+	}
+	if err := config.RedactError(redaction, app.ValidateRuntimeConfig(ctx, targetCfg)); err != nil {
 		if *jsonOut {
-			result := map[string]any{"source": src.Name(), "ok": true}
-			if budgetWarning != nil {
-				result["warnings"] = []string{budgetWarning.Error()}
-			}
-			_ = json.NewEncoder(stdout).Encode(result)
+			_ = json.NewEncoder(stdout).Encode(map[string]any{"source": src.Name(), "ok": false, "error": err.Error()})
 		} else {
-			if budgetWarning != nil {
-				fmt.Fprintf(stderr, "warning: %v\n", budgetWarning)
-			}
-			if *quiet {
-				return 0
-			}
-			fmt.Fprintf(stdout, "%s is valid (structural + runtime)\n", src.Name())
+			fmt.Fprintf(stderr, "runtime check: %v\n", err)
 		}
+		return 1
+	}
+	budgetWarning, err := app.CheckInspectionBudget(ctx, targetCfg)
+	budgetWarning = config.RedactError(redaction, budgetWarning)
+	if err = config.RedactError(redaction, err); err != nil {
+		if *jsonOut {
+			_ = json.NewEncoder(stdout).Encode(map[string]any{"source": src.Name(), "ok": false, "error": err.Error()})
+		} else {
+			fmt.Fprintf(stderr, "runtime check: %v\n", err)
+		}
+		return 1
+	}
+	if err := config.RedactError(redaction, checkStaticRoots(targetCfg, *skipStaticRoots)); err != nil {
+		if *jsonOut {
+			_ = json.NewEncoder(stdout).Encode(map[string]any{"source": src.Name(), "ok": false, "error": err.Error()})
+		} else {
+			fmt.Fprintf(stderr, "resource check: %v\n", err)
+		}
+		return 1
+	}
+	if *jsonOut {
+		result := map[string]any{"source": src.Name(), "ok": true}
+		if budgetWarning != nil {
+			result["warnings"] = []string{budgetWarning.Error()}
+		}
+		_ = json.NewEncoder(stdout).Encode(result)
+	} else {
+		if budgetWarning != nil {
+			fmt.Fprintf(stderr, "warning: %v\n", budgetWarning)
+		}
+		if *quiet {
+			return 0
+		}
+		fmt.Fprintf(stdout, "%s is valid (structural + runtime)\n", src.Name())
 	}
 	return 0
 }

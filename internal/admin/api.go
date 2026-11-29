@@ -445,9 +445,11 @@ func validateRuntimeComponents(ctx context.Context, cfg *config.Config) error {
 				if !ok {
 					continue
 				}
-				if _, err := waf.New(ctx, wcfg, waf.Options{}); err != nil {
+				fw, err := waf.New(ctx, wcfg, waf.Options{MetadataOnly: true})
+				if err != nil {
 					return fmt.Errorf("waf: %w", err)
 				}
+				_ = fw.Close()
 			}
 		}
 	}
