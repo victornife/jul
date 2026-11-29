@@ -8,11 +8,13 @@
 // Reconfiguration accrues at the previous rate and clamps, but never tops up,
 // credit. Settled grants refund only bytes not written, capped at the current
 // burst. Existing reservations remain charged across policy changes and Close.
-// Delayed writes mean grants alone cannot enforce an exact emission-time
+// Delayed use means grants alone cannot enforce an exact acceptance-time
 // envelope: in addition to the credit and refill available during an interval,
-// bytes reserved before that interval may be emitted during it. That exposure
+// bytes reserved before that interval may be accepted during it. That exposure
 // is bounded by MaxChunk times the sum of the configured outstanding grant
-// and waiter limits.
+// and waiter limits. If the caller settles when an output writer accepts
+// bytes, transport or writer buffering can delay their actual emission; this
+// package does not bound that additional exposure.
 //
 // Requests use bounded tiny-, short- and large-grant FIFO queues. At most
 // eight tiny grants overtake a waiting short grant, and at most eight tiny or
@@ -440,7 +442,8 @@ type Grant struct {
 
 func (g *Grant) Size() int64 { return g.size }
 
-// Settle records bytes actually written and refunds only the unwritten part.
+// Settle records consumed bytes and refunds the unused part. When a caller
+// counts output-writer acceptance, that does not imply emission to the network.
 // Refunds are clamped to the current burst. Invalid counts do not settle the
 // grant, allowing the caller to correct the mistake. Concurrent calls settle
 // exactly once.
