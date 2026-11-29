@@ -205,7 +205,7 @@ into retry and/or circuit accounting:
 | Outcome | Default (`retry_on` / `circuit_on` empty) | With opt-in `retry_on` / `circuit_on` | Client sees |
 | --- | --- | --- | --- |
 | Connection refused, reset, timeout | retried; trips passive health | retried; trips passive health | `503` if no replica answers |
-| `2xx` (complete body `<= 64 KiB`) | not retried; healthy (`> 64 KiB` fails closed neutrally) | not retried; healthy (`> 64 KiB` fails closed neutrally) | request allowed (truncated or `> 64 KiB` `2xx` body fails closed) |
+| `2xx` | not retried; healthy (`<= 64 KiB`; neutral if capped) | not retried; healthy (`<= 64 KiB`; neutral if capped) | request allowed (mid-body read error fails closed) |
 | `401` / `403` | not retried; healthy (`<= 64 KiB`; neutral if capped) | **never retried; never trips circuit** | the auth service's own denial |
 | `500`/`502`/`503`/`504`/`429` | not retried; healthy on forward-auth, neutral on JWKS | retried across peers when in `retry_on` (honouring `Retry-After`/budget/deadline; neutral unless also in `circuit_on`); counts toward `max_fails` when in `circuit_on` | healthy peer's decision, retained `5xx`/`429` denial, or `503` if abandoned before a later transport/pool error |
 

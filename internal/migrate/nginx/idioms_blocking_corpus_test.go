@@ -114,6 +114,16 @@ func TestProxyNextUpstreamUnsupportedVariantsStayBlocking(t *testing.T) {
 			conf:       `http { server { listen 8080; location / { fastcgi_pass 127.0.0.1:9000; proxy_next_upstream error timeout http_503; } } }`,
 			wantReason: "requires proxy_pass",
 		},
+		{
+			name:       "grpc_pass alongside proxy_pass rejects proxy_next_upstream",
+			conf:       `http { server { listen 8080; location / { proxy_pass http://127.0.0.1:9000; grpc_pass grpc://127.0.0.1:9001; proxy_next_upstream error timeout http_503; } } }`,
+			wantReason: "requires proxy_pass",
+		},
+		{
+			name:       "variable proxy_pass rejects proxy_next_upstream",
+			conf:       `http { server { listen 8080; location / { proxy_pass http://$backend; proxy_next_upstream error timeout http_503; } } }`,
+			wantReason: "requires proxy_pass",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -155,5 +165,30 @@ func TestProxyNextUpstreamUnsupportedVariantsStayBlocking(t *testing.T) {
 	fcgiCfg, fcgiRep := Translate(fcgiTree, "fcgi.conf")
 	if fcgiCfg.Servers[0].Locations[0].Resilience != nil || len(fcgiRep.Skipped) == 0 {
 		t.Fatalf("fastcgi location unexpectedly populated Resilience=%+v skipped=%+v", fcgiCfg.Servers[0].Locations[0].Resilience, fcgiRep.Skipped)
+	}
+
+	// Coexisting location root + proxy_pass translates as HTTP proxy_pass and preserves proxy_next_upstream.
+	rootProxyConf := `http { server { listen 8080; location / { root /var/www; proxy_pass http://127.0.0.1:9000; proxy_next_upstream error timeout http_503; } } }`
+	aRP, _ := assessString(t, rootProxyConf)
+	if !aRP.Summary.Ready {
+		t.Fatalf("root + proxy_pass + proxy_next_upstream should be ready, got %+v", aRP.Results)
+	}
+	rpTree, err := parseString(rootProxyConf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rpCfg, _ := Translate(rpTree, "rp.conf")
+	if got := rpCfg.Servers[0].Locations[0].Resilience.RetryOn; got == nil || len(*got) != 1 || (*got)[0] != "http_503" {
+		t.Fatalf("root + proxy_pass retry_on = %v, want [http_503]", got)
+	}
+
+	// Post-loop Translate guard clears RetryOn if a location's ProxyPass resolved to empty/conflicting.
+	conflictTree, err := parseString(`http { server { listen 8080; location / { proxy_pass http://127.0.0.1:9000; grpc_pass grpc://127.0.0.1:9001; proxy_next_upstream error timeout http_503; } } }`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conflictCfg, conflictRep := Translate(conflictTree, "conflict.conf")
+	if conflictCfg.Servers[0].Locations[0].Resilience != nil || len(conflictRep.Skipped) == 0 {
+		t.Fatalf("conflicting grpc_pass location kept Resilience=%+v skipped=%+v", conflictCfg.Servers[0].Locations[0].Resilience, conflictRep.Skipped)
 	}
 }

@@ -184,6 +184,40 @@ listen = "127.0.0.1:8080"
     [servers.locations.resilience]
     retry_on = ["http_503", "http_503"]`,
 		},
+		{
+			name: "non-proxy return 503 location rejects retry_on",
+			toml: `
+[[servers]]
+listen = "127.0.0.1:8080"
+  [[servers.locations]]
+  match = { type = "prefix", path = "/maintenance" }
+  return = 503
+    [servers.locations.resilience]
+    retry_on = ["http_503"]`,
+		},
+		{
+			name: "grpc passthrough location rejects retry_on",
+			toml: `
+[[servers]]
+listen = "127.0.0.1:8080"
+  [[servers.locations]]
+  match = { type = "prefix", path = "/grpc" }
+  proxy_pass = "http://127.0.0.1:9001"
+  grpc = true
+    [servers.locations.resilience]
+    retry_on = ["http_503"]`,
+		},
+		{
+			name: "fastcgi_pass location rejects retry_on",
+			toml: `
+[[servers]]
+listen = "127.0.0.1:8080"
+  [[servers.locations]]
+  match = { type = "prefix", path = "/php" }
+  fastcgi_pass = "127.0.0.1:9000"
+    [servers.locations.resilience]
+    retry_on = []`,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, err := Parse([]byte(tc.toml))

@@ -14,6 +14,14 @@ import (
 // tolerates every method when no tracer is installed (the lean default build).
 func TestActiveDefaultsToNoop(t *testing.T) {
 	Set(nil) // ensure a clean process-wide state
+	if Enabled() {
+		t.Fatal("Enabled() = true with nil tracer")
+	}
+	Set(&fakeTracer{})
+	if !Enabled() {
+		t.Fatal("Enabled() = false with installed tracer")
+	}
+	Set(nil)
 	tr := Active()
 	if tr == nil {
 		t.Fatal("Active returned nil; it must always be non-nil")

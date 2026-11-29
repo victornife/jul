@@ -130,6 +130,10 @@ type Pool struct {
 	// the accumulated window alone, so a reload cannot grant a fresh retry burst.
 	budget *Budget
 
+	// policyMu linearizes SetPolicy against RecordApplicationAttempt so a late
+	// application response cannot open a live circuit after circuit_on rollback.
+	policyMu sync.RWMutex
+
 	metricGate          *poolMetricGate
 	onRetryAttempt      atomic.Pointer[func(pool string, stop StopReason)]
 	onRetryBudgetDenied atomic.Pointer[func(pool string)]
@@ -256,8 +260,53 @@ func (p *Pool) Policy() *resilience.Policy { return p.admission.Policy() }
 // resilience reload: no pool is rebuilt, so admission counters, parked waiters
 // and backend state all survive.
 func (p *Pool) SetPolicy(policy *resilience.Policy) {
+	p.policyMu.Lock()
 	p.admission.SetPolicy(policy)
 	p.budget.SetPercent(policy.RetryBudgetPercent())
+	p.policyMu.Unlock()
+}
+
+// RecordApplicationAttempt records the passive-health verdict for an
+// application response, linearizing both circuit_on enablement and rollback
+// against SetPolicy under policyMu while invoking all external callbacks after
+// releasing policyMu. Ordinary non-error responses (OutcomeNone, e.g. 200 OK)
+// bypass policyMu completely.
+func (p *Pool) RecordApplicationAttempt(at Attempt, outClass OutcomeClass, fallback AttemptClassification) (bool, AttemptClassification) {
+	if p == nil {
+		return false, fallback
+	}
+	if outClass == OutcomeNone {
+		return p.RecordAttempt(at, fallback), fallback
+	}
+	p.policyMu.RLock()
+	applied := fallback
+	if p.Policy().CircuitOn().Contains(outClass) {
+		applied = BackendApplicationFailure()
+	}
+	var (
+		changed bool
+		healthy bool
+		notify  func()
+	)
+	if at.Valid() {
+		switch applied.Health() {
+		case HealthFailure:
+			changed, notify = at.circuit.failureQuiet(at.adm)
+		case HealthSuccess:
+			changed, notify = at.circuit.successQuiet(at.adm)
+			healthy = true
+		default:
+			at.circuit.releaseProbe(at.adm)
+		}
+	}
+	p.policyMu.RUnlock()
+	if notify != nil {
+		notify()
+	}
+	if changed && p.healthHook != nil {
+		p.healthHook(p.name, at.Address, healthy)
+	}
+	return changed, applied
 }
 
 // HealthyCount returns how many backends the active health checks currently
@@ -342,7 +391,9 @@ func (p *Pool) SetCircuitHook(h func(pool string, to BackendState)) {
 		return
 	}
 	name := p.name
-	fn := func(to BackendState) { h(name, to) }
+	fn := func(to BackendState) {
+		p.withActiveMetrics(func() { h(name, to) })
+	}
 	p.circuitHook.Store(&fn)
 	for _, b := range p.Backends() {
 		b.circuit.setTransitionHook(fn)
@@ -396,38 +447,48 @@ func (p *Pool) retireMetrics() {
 	p.metricGate.retire()
 }
 
+func (p *Pool) withActiveMetrics(fn func()) {
+	if p == nil {
+		return
+	}
+	if p.metricGate == nil {
+		fn()
+		return
+	}
+	p.metricGate.mu.RLock()
+	retired := p.metricGate.retired
+	if !retired {
+		fn()
+	}
+	p.metricGate.mu.RUnlock()
+}
+
 func (p *Pool) observeRetryAttempts(retriesMade int, stop StopReason) {
-	if retriesMade <= 0 || p == nil || p.metricGate == nil {
+	if retriesMade <= 0 || p == nil {
 		return
 	}
 	fn := p.onRetryAttempt.Load()
 	if fn == nil {
 		return
 	}
-	p.metricGate.mu.RLock()
-	defer p.metricGate.mu.RUnlock()
-	if p.metricGate.retired {
-		return
-	}
-	for range retriesMade {
-		(*fn)(p.name, stop)
-	}
+	p.withActiveMetrics(func() {
+		for range retriesMade {
+			(*fn)(p.name, stop)
+		}
+	})
 }
 
 func (p *Pool) observeRetryBudgetDenied() {
-	if p == nil || p.metricGate == nil {
+	if p == nil {
 		return
 	}
 	fn := p.onRetryBudgetDenied.Load()
 	if fn == nil {
 		return
 	}
-	p.metricGate.mu.RLock()
-	defer p.metricGate.mu.RUnlock()
-	if p.metricGate.retired {
-		return
-	}
-	(*fn)(p.name)
+	p.withActiveMetrics(func() {
+		(*fn)(p.name)
+	})
 }
 
 func (p *Pool) jitterFn() func(time.Duration) time.Duration {

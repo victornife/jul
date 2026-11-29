@@ -263,18 +263,25 @@ func forwardLoginRedirect(status int, location string) bool {
 	}
 }
 
-// readLimited reads at most max bytes from r, guarding against an unbounded
-// response body from an auth service, and reports whether EOF was reached
-// within max.
-func readLimited(r io.Reader, max int64) ([]byte, bool, error) {
-	b, err := io.ReadAll(io.LimitReader(r, max+1))
+// readBoundedBody reads at most max bytes from resp.Body without waiting on
+// byte max+1, and reports whether the full HTTP body completed within max.
+func readBoundedBody(resp *http.Response, max int64) ([]byte, bool, error) {
+	b, err := io.ReadAll(io.LimitReader(resp.Body, max))
 	if err != nil {
 		return nil, false, err
 	}
-	if int64(len(b)) > max {
-		return b[:max], false, nil
+	owed := upstream.OwedBodyLength(resp)
+	if owed >= 0 {
+		want := min(owed, max)
+		if int64(len(b)) < want {
+			return nil, false, io.ErrUnexpectedEOF
+		}
+		return b, owed <= max, nil
 	}
-	return b, true, nil
+	if resp.StatusCode < 200 || resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusNotModified {
+		return b, true, nil
+	}
+	return b, int64(len(b)) < max, nil
 }
 
 // guardedTransport clones the default transport and installs dial. With an

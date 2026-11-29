@@ -270,6 +270,7 @@ func applyPatch(c *config.Config, req patchRequest) (string, error) {
 		loc.Redirect, loc.Return, loc.Deny = "", 0, false
 		loc.GRPC, loc.Plugin = false, ""
 		loc.ProxyPass = ""
+		clearLocationHTTPProxyResilience(loc)
 		loc.GRPCTranscode = &config.GRPCTranscodeConfig{
 			Target:         target,
 			DescriptorSet:  strings.TrimSpace(req.Transcode.DescriptorPath),
