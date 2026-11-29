@@ -49,13 +49,21 @@ class WorkloadRedirectTest(unittest.TestCase):
 
 class WorkloadOutcomeTest(unittest.TestCase):
     def run_fixture(self, account_status, export_status, flood, invalid_kind=None):
+        export_count = 0
+        export_lock = threading.Lock()
+
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
+                nonlocal export_count
                 account = self.path == "/account/data"
                 if account_status is None and account:
                     self.connection.close()
                     return
                 status = account_status if account else export_status
+                if not account and isinstance(export_status, tuple):
+                    with export_lock:
+                        status = export_status[export_count % len(export_status)]
+                        export_count += 1
                 self.send_response(status)
                 kind = "account" if account else "export"
                 if invalid_kind == f"truncated-{kind}":
@@ -120,11 +128,20 @@ class WorkloadOutcomeTest(unittest.TestCase):
     def test_expected_export_overload_is_allowed_but_unexpected_errors_fail(self):
         for status, expected in ((429, 0), (503, 0), (403, 1)):
             with self.subTest(status=status):
-                code, result = self.run_fixture(200, status, flood=True)
+                code, result = self.run_fixture(200, (200, status), flood=True)
                 self.assertEqual(code, expected)
                 self.assertEqual(result["ordinary_accounts"], ["bob"])
                 self.assertGreater(result["statuses"][f"export:{status}"], 0)
+                self.assertGreater(result["statuses"]["export:200"], 0)
                 self.assertEqual(result["statuses"]["account:200"], 1)
+
+    def test_all_export_requests_rejected_fails_the_run(self):
+        for status in (429, 503):
+            with self.subTest(status=status):
+                code, result = self.run_fixture(200, status, flood=True)
+                self.assertEqual(code, 1)
+                self.assertGreater(result["statuses"][f"export:{status}"], 0)
+                self.assertNotIn("export:200", result["statuses"])
 
     def test_success_status_with_wrong_content_fails(self):
         for kind in ("account", "export"):

@@ -80,8 +80,9 @@ account reads. It reports the actual ordinary-account set, requested duration,
 elapsed time including in-flight drain, request status counts and p50/p95/p99 client latency;
 the backend diagnostic endpoint reports observed database/export concurrency.
 Redirects are not followed. After printing its summary, the driver exits
-nonzero on transport failures, missing samples, an ordinary response other
-than `200`, or an export response other than `200`, `429`, or `503`.
+nonzero on transport failures, missing ordinary samples, no successful export
+during a flood, an ordinary response other than `200`, or an export response
+other than `200`, `429`, or `503`.
 The `200` responses must also contain the fixture's account JSON or export CSV;
 an HTML sign-in page is not a successful action. No response bodies are
 retained in the summary. Allowed export overload responses still require inspection of the Jul reason

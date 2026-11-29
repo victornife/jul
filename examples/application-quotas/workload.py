@@ -188,7 +188,7 @@ def main() -> None:
         failures
         or content_failures
         or not latencies["account"]
-        or (not args.skip_export_flood and not latencies["export"])
+        or (not args.skip_export_flood and counts.get("export:200", 0) == 0)
         or any(
             (kind == "account" and status != 200)
             or (kind == "export" and status not in (200, 429, 503))
