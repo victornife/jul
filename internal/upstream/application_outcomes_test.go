@@ -1114,8 +1114,8 @@ func TestPoolDoDoesNotDispatchSecondAttemptAfterCancellation(t *testing.T) {
 	canceledCtx, cancelImm := context.WithCancel(context.Background())
 	cancelImm()
 	okCanc, commitCanc, _ := bCom.Reserve()
-	if !okCanc || commitCanc(canceledCtx) {
-		t.Fatal("commit with cancelled context should return false and refund")
+	if !okCanc || !errors.Is(commitCanc(canceledCtx), context.Canceled) {
+		t.Fatal("commit with cancelled context should return cancellation and refund")
 	}
 	if st := bCom.Status(); st.Retries != 1 {
 		t.Fatalf("cancelled commit left Retries = %d, want 1", st.Retries)
@@ -1178,7 +1178,7 @@ func TestPoolDoDoesNotDispatchSecondAttemptAfterCancellation(t *testing.T) {
 				if !ok {
 					continue
 				}
-				if commitABA(context.Background()) {
+				if commitABA(context.Background()) == nil {
 					abaCommitted.Add(1)
 				} else {
 					refundABA()

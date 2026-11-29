@@ -530,9 +530,12 @@ discarding the response, returning the backend's status and headers intact.
 
 **Keep-versus-abandon ownership.** When retry cannot proceed while an application response is in hand
 (for example `POST`, forwarded `103 Early Hints`, attempt cap, no untried peer, `Retry-After`
-exceeded, rewind failure or spent budget), Jul retains and streams that response intact. Only after
-every retry gate passes does Jul record that attempt's single health verdict, close the discarded body
-synchronously and release the backend slot before sleeping or selecting the next peer.
+exceeded, rewind failure or spent budget), Jul retains and streams that response intact. After the
+scheduling checks pass and Jul reserves budget, it records the attempt's health verdict, closes the
+discarded body synchronously and releases the backend slot. Just before dispatch, Jul checks the
+current budget window and percentage again. If an expired window or a tighter policy removes the
+allowance after the response was discarded, Jul returns a gateway error with
+`retry_budget_exhausted` and releases any acquired peer and probe slots.
 
 **Failover never downgrades.** A backend whose scheme does not match an `https` route is refused
 rather than dialled, and the refusal is terminal — retrying into the next plaintext backend would be

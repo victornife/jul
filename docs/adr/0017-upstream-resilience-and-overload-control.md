@@ -680,14 +680,15 @@ Public configuration adds two explicit, default-off keys:
   application-status retries (`retry_on` disabled on upgrade handshakes).
 - **Explicit keep-versus-abandon point:** when an attempt returns an application response whose class
   is in `retry_on`, `Pool.Do` evaluates commitment, replayability, attempt cap, remaining deadline,
-  untried-peer availability, `Retry-After`/backoff envelope, and `Budget.Allow()` *before* abandoning
+  untried-peer availability, `Retry-After`/backoff envelope, and a retry-budget reservation *before* abandoning
   the response. If any gate declines, the received response (status, headers, and unbuffered streaming
   body) is retained and returned to the caller intact. Once all gates pass, the adapter records that
   attempt's single health verdict immediately, closes the discarded body synchronously without
   background drains or buffering, and releases the backend in-flight slot before sleeping in backoff or
-  selecting the next backend. If a later attempt fails with a transport error or loses an eligibility
-  race (`PickKeyed` refusal or cancellation during backoff), that terminal transport/cancellation/pool
-  error determines the final gateway status (`499`/`502`/`503`/`504`).
+  selecting the next backend. At dispatch, the driver rechecks the current budget window and percentage
+  before charging the retry. It releases the peer and any probe slot if the retry is refused. If
+  dispatch is refused after abandonment, the gateway returns a terminal error with the corresponding
+  bounded reason, including `retry_budget_exhausted` for a budget refusal.
 - **`Retry-After` bounded delay hint:** HTTP adapters parse `Retry-After` (`delay-seconds` or RFC 9110
   `HTTP-date`) against an injectable clock. Absent headers leave local backoff unchanged. Duplicate
   lines, malformed text, negative numbers, integer overflow, or values above `MaxRetryAfterHorizon`
