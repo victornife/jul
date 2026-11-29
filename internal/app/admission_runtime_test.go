@@ -263,6 +263,77 @@ func TestAdmissionRouteFenceTracksCompetitorPrecedence(t *testing.T) {
 	}
 }
 
+func TestAdmissionRegexFenceSharesMatchersButNotSelectedActions(t *testing.T) {
+	cfg := &config.Config{
+		AdmissionPolicies: map[string]config.AdmissionPolicyConfig{"edge": admissionTestPolicy(2)},
+		Servers: []config.ServerConfig{
+			{Listen: ":8080", ServerNames: []string{"example.test"}, Locations: []config.LocationConfig{
+				{Match: config.MatchConfig{Type: "regex", Path: "^/a"}, AdmissionPolicy: "edge", Return: http.StatusOK},
+				{Match: config.MatchConfig{Type: "regex", Path: "^/b"}, AdmissionPolicy: "edge", Return: http.StatusOK},
+			}},
+			{Listen: ":8080", ServerNames: []string{"example.test"}, Locations: []config.LocationConfig{
+				{Match: config.MatchConfig{Type: "regex", Path: "^/c"}, Return: http.StatusOK},
+			}},
+		},
+	}
+	runtime := newAdmissionRuntime()
+	publish := func() (*admissionBinding, *admissionBinding) {
+		t.Helper()
+		candidate, err := runtime.prepare(cfg, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		candidate.Commit()
+		return candidate.BindingForRoute("edge", 0, 0), candidate.BindingForRoute("edge", 0, 1)
+	}
+	a, b := publish()
+	cfg.Servers[0].Locations[1].Return = http.StatusNoContent
+	newA, newB := publish()
+	if !a.scope.Load() || a.scope != newA.scope || b.scope.Load() || b.scope == newB.scope {
+		t.Fatal("editing one selected regex action must fence only its own scope")
+	}
+	cfg.Servers[1].Locations[0].Return = http.StatusAccepted
+	newA, b = publish()
+	if a.scope != newA.scope || newB.scope != b.scope {
+		t.Fatal("editing a competing regex action must not change either fence")
+	}
+	cfg.Servers[1].Locations[0].Match.Path = "^/other"
+	newA, newB = publish()
+	if a.scope.Load() || b.scope.Load() || a.scope == newA.scope || b.scope == newB.scope {
+		t.Fatal("changing an unprotected sibling server's matcher must fence both scopes")
+	}
+}
+
+func TestAdmissionRegexFenceTracksSelectedDuplicateOrder(t *testing.T) {
+	match := config.MatchConfig{Type: "regex", Path: "^/same"}
+	cfg := &config.Config{
+		AdmissionPolicies: map[string]config.AdmissionPolicyConfig{"edge": admissionTestPolicy(2)},
+		Servers: []config.ServerConfig{{
+			Listen: ":8080",
+			Locations: []config.LocationConfig{
+				{Match: match, AdmissionPolicy: "edge", Return: http.StatusOK},
+				{Match: match, Return: http.StatusNoContent},
+			},
+		}},
+	}
+	runtime := newAdmissionRuntime()
+	first, err := runtime.prepare(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.Commit()
+	old := first.BindingForRoute("edge", 0, 0)
+	cfg.Servers[0].Locations[0], cfg.Servers[0].Locations[1] = cfg.Servers[0].Locations[1], cfg.Servers[0].Locations[0]
+	next, err := runtime.prepare(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.Commit()
+	if old.scope.Load() || old.scope == next.BindingForRoute("edge", 0, 1).scope {
+		t.Fatal("moving a selected matcher past an identical competitor did not retire its fence")
+	}
+}
+
 func TestAdmissionRemovalAndRestoreRetainsActiveOwnership(t *testing.T) {
 	runtime := newAdmissionRuntime()
 	first := prepareAdmissionTestCandidate(t, runtime, map[string]config.AdmissionPolicyConfig{
