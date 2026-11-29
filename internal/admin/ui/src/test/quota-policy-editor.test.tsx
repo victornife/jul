@@ -105,6 +105,26 @@ describe("application quota editor", () => {
     });
   });
 
+  it("keeps new class and operation names focused while typing", () => {
+    mocks.fetchRoutes.mockResolvedValue([]);
+    renderEditor({ base_version: "base-1", quota_policies: [policy] });
+
+    for (const [button, label, value] of [
+      ["Add class", "Class name", "service"],
+      ["Add operation", "Operation name", "search"],
+    ] as const) {
+      fireEvent.click(screen.getByRole("button", { name: button }));
+      const name = screen.getAllByLabelText(label).at(-1);
+      if (!name) throw new Error(`new ${label} field was not rendered`);
+      name.focus();
+      fireEvent.change(name, { target: { value: value[0] } });
+      expect(name).toHaveFocus();
+      fireEvent.change(name, { target: { value } });
+      expect(name).toHaveValue(value);
+      expect(name).toHaveFocus();
+    }
+  });
+
   it("edits fixed allocations, attaches routes, and omits principal values", async () => {
     mocks.fetchRoutes.mockResolvedValue([
       {

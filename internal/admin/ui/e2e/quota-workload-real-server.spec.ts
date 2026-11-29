@@ -349,6 +349,20 @@ history_dir = ${JSON.stringify(resolve(dir, "history"))}
       await expect(
         adminPage.getByRole("heading", { name: "Global & Traffic Controls" }),
       ).toBeVisible();
+      const admissionCard = adminPage
+        .getByText("Early admission", { exact: true })
+        .first()
+        .locator("..");
+      await admissionCard.getByRole("button", { name: "Edit" }).press("Enter");
+      const admissionEditor = adminPage.getByRole("dialog", { name: "Early admission" });
+      await admissionEditor.getByRole("button", { name: "Add class" }).press("Enter");
+      const className = admissionEditor.getByLabel("Class name").last();
+      await className.pressSequentially("ingress");
+      await expect(className).toHaveValue("ingress");
+      await expect(className).toBeFocused();
+      await adminPage.keyboard.press("Escape");
+      await expect(admissionEditor).not.toBeVisible();
+
       const policyCard = adminPage
         .getByText("Application quotas", { exact: true })
         .first()
@@ -356,6 +370,13 @@ history_dir = ${JSON.stringify(resolve(dir, "history"))}
       await policyCard.getByRole("button", { name: "Edit" }).press("Enter");
       const editor = adminPage.getByRole("dialog", { name: "Application quotas" });
       await expect(editor).toBeVisible();
+      await editor.getByRole("button", { name: "Add operation" }).press("Enter");
+      const operationName = editor.getByLabel("Operation name").last();
+      await operationName.pressSequentially("search");
+      await expect(operationName).toHaveValue("search");
+      await expect(operationName).toBeFocused();
+      await operationName.locator("..").locator("..").locator("..")
+        .getByRole("button", { name: "Remove" }).press("Enter");
       await editor.getByLabel("Shared operation rate").fill("1");
       await editor.getByLabel("Shared operation burst").fill("1");
       await editor.getByLabel("Per-caller operation rate").fill("1");

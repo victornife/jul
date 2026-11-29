@@ -78,6 +78,22 @@ describe("early admission policy editor", () => {
     });
   });
 
+  it("keeps the class name focused while typing", () => {
+    mocks.fetchRoutes.mockResolvedValue([]);
+    renderEditor({ base_version: "base-1", admission_policies: [policy] });
+
+    fireEvent.click(screen.getByRole("button", { name: "Add class" }));
+    const name = screen.getAllByLabelText("Class name")[1];
+    if (!name) throw new Error("new class name field was not rendered");
+    name.focus();
+    fireEvent.change(name, { target: { value: "i" } });
+
+    expect(name).toHaveFocus();
+    fireEvent.change(name, { target: { value: "ingress" } });
+    expect(name).toHaveValue("ingress");
+    expect(name).toHaveFocus();
+  });
+
   it("shows outcomes and live slots, then previews a policy edit and route binding", async () => {
     mocks.fetchRoutes.mockResolvedValue([
       {

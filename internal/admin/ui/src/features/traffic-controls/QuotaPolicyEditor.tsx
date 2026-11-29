@@ -413,7 +413,7 @@ export function QuotaPolicyEditor({
             </button>
           </div>
           {draft.classes.map((item, index) => (
-            <div key={`${item.name}-${String(index)}`} className="space-y-3 rounded-md border border-jul-border p-3">
+            <div key={String(index)} className="space-y-3 rounded-md border border-jul-border p-3">
               <div className="flex items-end gap-2">
                 <div className="min-w-0 flex-1">
                   <TextField
@@ -534,7 +534,7 @@ export function QuotaPolicyEditor({
             </button>
           </div>
           {draft.operations.map((item, index) => (
-            <div key={`${item.name}-${String(index)}`} className="space-y-3 rounded-md border border-jul-border p-3">
+            <div key={String(index)} className="space-y-3 rounded-md border border-jul-border p-3">
               <div className="flex items-end gap-2">
                 <div className="min-w-0 flex-1">
                   <TextField

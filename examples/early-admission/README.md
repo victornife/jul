@@ -37,8 +37,23 @@ should provision and retain the effective-version key securely.
 
 ## Protected ingress
 
+From the repository root, run the disposable local TLS exercise with Bash,
+Go, OpenSSL and curl:
+
+```bash
+bash examples/early-admission/verified-ingress.sh
+```
+
+It generates a temporary CA, server certificate and two client certificates,
+checks the generated TOML, and starts Jul on `127.0.0.1:18443`. If that port is
+unavailable, set `JUL_EARLY_DEMO_PORT` to a free loopback port. Public requests
+with a spoofed ingress header must reach `429`; the mapped, CA-verified ingress
+certificate must still receive `204`; an untrusted certificate must fail the
+TLS handshake. The script stops Jul and removes its generated private keys.
+
 The sample deliberately has no protected class: a header or cookie must not
-grant reserved capacity. For a deployment with an authenticated ingress, enable
+grant reserved capacity. The TLS exercise uses a separate generated policy.
+For a deployment with an authenticated ingress, enable
 TLS and listener client-certificate verification, then explicitly map the
 verified ingress leaf certificate's lowercase SHA-256 DER fingerprint to a
 non-public class. Add independent attempts and active-slot allocations for
