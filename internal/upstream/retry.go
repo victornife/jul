@@ -339,7 +339,7 @@ func (b *Budget) Reserve() (bool, func(context.Context) error, func()) {
 	b.mu.Unlock()
 
 	var done sync.Once
-	var result error = context.Canceled
+	result := context.Canceled
 	commit := func(ctx context.Context) error {
 		done.Do(func() {
 			b.mu.Lock()
