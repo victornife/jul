@@ -161,6 +161,12 @@ func DownloadPacing(budget *downloadbudget.Budget, opts DownloadPacingOptions) (
 			selection := DownloadPacingBypassedScope
 			if opts.RouteEligible == nil || opts.RouteEligible(r) {
 				selection = downloadPacingSelection(r, opts.HTTP3Eligible)
+				if opts.RouteEligible != nil && !pacingKnownProtocol(r) {
+					opts.OnSelection(DownloadPacingRejectedUnsupportedRequest)
+					clear(w.Header())
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
 				if opts.RouteEligible != nil && r.Method == http.MethodHead && !pacingUpgradeRequest(r) {
 					selection = DownloadPacingBypassedHEAD
 				}
@@ -318,6 +324,21 @@ func downloadPacingSelection(r *http.Request, h3Eligible func(*http.Request) boo
 		return DownloadPacingBypassedRequestBody
 	}
 	return DownloadPacingSelected
+}
+
+func pacingKnownProtocol(r *http.Request) bool {
+	switch {
+	case r.ProtoMajor == 1 && r.ProtoMinor == 0:
+		return r.Proto == "HTTP/1.0"
+	case r.ProtoMajor == 1 && r.ProtoMinor == 1:
+		return r.Proto == "HTTP/1.1"
+	case r.ProtoMajor == 2 && r.ProtoMinor == 0:
+		return r.Proto == "HTTP/2.0"
+	case r.ProtoMajor == 3 && r.ProtoMinor == 0:
+		return r.Proto == "HTTP/3.0"
+	default:
+		return false
+	}
 }
 
 func pacingUpgradeRequest(r *http.Request) bool {

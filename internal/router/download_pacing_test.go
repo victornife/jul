@@ -8,6 +8,7 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -386,16 +387,24 @@ func TestDownloadPacingPreselectsExtendedConnectRoute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := httptest.NewRequest(http.MethodConnect, "https://example.test/a/../download", nil)
-	req.URL.Path = "/a/../download"
-	req.Host = "example.test"
-	req.Proto, req.ProtoMajor, req.ProtoMinor = "HTTP/2.0", 2, 0
-	req.Header[":protocol"] = []string{"websocket"}
-	req.Header.Set("Sec-WebSocket-Version", "13")
-	rec := httptest.NewRecorder()
-	middleware.RequestID()(r.PreselectFor("test")(pacing(r.ForPreselected("test")))).ServeHTTP(rec, req)
-	if rec.Code != http.StatusServiceUnavailable || selected != middleware.DownloadPacingRejectedUnsupportedRequest {
-		t.Fatalf("status %d, selection %v, route %d/%d matched %t, path %q, body %q", rec.Code, selected, selectedServer, selectedLocation, matched, req.URL.Path, rec.Body.String())
+	for _, protocol := range []int{2, 3} {
+		t.Run(fmt.Sprint(protocol), func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodConnect, "https://example.test/a/../download", nil)
+			req.URL.Path = "/a/../download"
+			req.Host = "example.test"
+			if protocol == 2 {
+				req.Proto, req.ProtoMajor, req.ProtoMinor = "HTTP/2.0", 2, 0
+				req.Header[":protocol"] = []string{"websocket"}
+			} else {
+				req.Proto, req.ProtoMajor, req.ProtoMinor = "websocket", 3, 0
+			}
+			req.Header.Set("Sec-WebSocket-Version", "13")
+			rec := httptest.NewRecorder()
+			middleware.RequestID()(r.PreselectFor("test")(pacing(r.ForPreselected("test")))).ServeHTTP(rec, req)
+			if rec.Code != http.StatusServiceUnavailable || selected != middleware.DownloadPacingRejectedUnsupportedRequest {
+				t.Fatalf("status %d, selection %v, route %d/%d matched %t, path %q, body %q", rec.Code, selected, selectedServer, selectedLocation, matched, req.URL.Path, rec.Body.String())
+			}
+		})
 	}
 }
 

@@ -3114,6 +3114,40 @@ func TestDownloadPacingEligibleHeadUpgradeFailsClosed(t *testing.T) {
 	}
 }
 
+func TestDownloadPacingEligibleUnknownProtocolFailsClosed(t *testing.T) {
+	b := pacingBudget(t, downloadbudget.MaxChunk, 1)
+	defer b.Close()
+	for _, tc := range []struct {
+		name, method, proto string
+		major, minor        int
+	}{
+		{"future-get", http.MethodGet, "HTTP/4.0", 4, 0},
+		{"future-head", http.MethodHead, "HTTP/4.0", 4, 0},
+		{"mismatched-h2", http.MethodGet, "HTTP/1.1", 2, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var selection DownloadPacingSelection
+			mw, err := DownloadPacing(b, DownloadPacingOptions{
+				WaitTimeout: time.Second, WriteTimeout: time.Second,
+				RouteEligible: func(*http.Request) bool { return true },
+				OnSelection:   func(s DownloadPacingSelection) { selection = s },
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(tc.method, "/", nil)
+			req.Proto, req.ProtoMajor, req.ProtoMinor = tc.proto, tc.major, tc.minor
+			rec := httptest.NewRecorder()
+			mw(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				t.Error("unsupported protocol reached handler")
+			})).ServeHTTP(rec, req)
+			if rec.Code != http.StatusServiceUnavailable || selection != DownloadPacingRejectedUnsupportedRequest {
+				t.Fatalf("status %d, selection %v", rec.Code, selection)
+			}
+		})
+	}
+}
+
 type pacingBlockingHijackWriter struct {
 	*pacingBlockingFlushWriter
 	conn    net.Conn
