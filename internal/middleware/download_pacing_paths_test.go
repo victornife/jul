@@ -457,6 +457,80 @@ func TestDownloadPacingHTTP2LargeErrorPage(t *testing.T) {
 	}
 }
 
+// This characterizes an unresolved parity gap, not desired behavior.
+func TestDownloadPacingHTTP2GeneratedOverlongMismatch(t *testing.T) {
+	dir := t.TempDir()
+	for i := range 600 {
+		name := fmt.Sprintf("%04d-%s", i, strings.Repeat("x", 100))
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	static, err := handler.NewStatic(config.ServerConfig{}, config.LocationConfig{Root: dir, DirectoryListing: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer static.(io.Closer).Close()
+	pagePath := filepath.Join(t.TempDir(), "error.html")
+	if err := os.WriteFile(pagePath, bytes.Repeat([]byte("x"), 160<<10), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pages, err := handler.NewErrorPages(map[string]string{"404": pagePath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		h    http.Handler
+	}{
+		{"listing", static},
+		{"error-page", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			pages.Render(w, r, http.StatusNotFound)
+		})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var received [2]int
+			for i, paced := range []bool{false, true} {
+				t.Run(fmt.Sprint(paced), func(t *testing.T) {
+					budget, err := downloadbudget.New(downloadbudget.Policy{Rate: 1, Burst: 1 << 20}, 8, 8)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer budget.Close()
+					h := tc.h
+					if paced {
+						mw, err := middleware.DownloadPacing(budget, middleware.DownloadPacingOptions{
+							WaitTimeout: 2 * time.Second, WriteTimeout: 5 * time.Second,
+							OnSelection: func(middleware.DownloadPacingSelection) {},
+						})
+						if err != nil {
+							t.Fatal(err)
+						}
+						h = mw(h)
+					}
+					client, url := startPacingHTTP12(true)(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						w.Header().Set("Content-Length", fmt.Sprint(downloadbudget.MaxChunk+1000))
+						h.ServeHTTP(middleware.NewRecorder(w).Writer(), r)
+					}))
+					response, err := client.Get(url)
+					if err != nil {
+						t.Fatal(err)
+					}
+					body, readErr := io.ReadAll(response.Body)
+					_ = response.Body.Close()
+					if response.ProtoMajor != 2 || readErr == nil {
+						t.Fatalf("overlong response delivered %d bytes, error %v", len(body), readErr)
+					}
+					received[i] = len(body)
+				})
+			}
+			if received[0] != int(downloadbudget.MaxChunk)+1000 || received[1] >= received[0] {
+				t.Fatalf("expected known parity gap: unpaced %d bytes, paced %d bytes", received[0], received[1])
+			}
+		})
+	}
+}
+
 func TestDownloadPacingCoalescedCachePaths(t *testing.T) {
 	runDownloadPacingCoalescedCachePaths(t, []pacingPathProtocol{
 		{name: "h1", major: 1, start: startPacingHTTP12(false)},
