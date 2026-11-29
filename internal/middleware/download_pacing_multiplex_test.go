@@ -123,6 +123,82 @@ func TestDownloadPacingHTTP2ActiveBurstReduction(t *testing.T) {
 }
 
 func TestDownloadPacingHTTP2WaitDoesNotBlockSibling(t *testing.T) {
+	testDownloadPacingHTTP2WaitDoesNotBlockSibling(t, false)
+}
+
+func TestDownloadPacingHTTP2OpenBodyWaitDoesNotBlockSibling(t *testing.T) {
+	testDownloadPacingHTTP2WaitDoesNotBlockSibling(t, true)
+}
+
+func TestDownloadPacingHTTP2ResponseBeforeRequestBody(t *testing.T) {
+	start := time.Now()
+	budget := pacingBudget(t, downloadbudget.MaxChunk, 1)
+	defer budget.Close()
+	results := make(chan error, 1)
+	handler := pacingHandler(t, budget, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.WriteString(w, "start:"); err != nil {
+			results <- err
+			return
+		}
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			results <- err
+			return
+		}
+		data, err := io.ReadAll(r.Body)
+		if err == nil {
+			_, err = w.Write(data)
+		}
+		results <- err
+	}))
+	server := httptest.NewUnstartedServer(handler)
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	defer writer.Close()
+	request, err := http.NewRequest(http.MethodPost, server.URL, reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.ContentLength = 5
+	client := server.Client()
+	client.Timeout = 3 * time.Second
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	sent := make(chan error, 1)
+	go func() {
+		_, err := io.WriteString(writer, "hello")
+		closeErr := writer.Close()
+		sent <- errors.Join(err, closeErr)
+	}()
+	body, readErr := io.ReadAll(response.Body)
+	if readErr != nil || response.ProtoMajor != 2 || string(body) != "start:hello" {
+		t.Fatalf("response %s %q, error %v", response.Proto, body, readErr)
+	}
+	for _, result := range []<-chan error{sent, results} {
+		select {
+		case err := <-result:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("request or response did not complete")
+		}
+	}
+	snapshot := budget.Snapshot()
+	expected := downloadbudget.MaxChunk - int64(len(body))
+	allowance := int64(time.Since(start)/time.Second) + 1
+	if snapshot.Outstanding != 0 || snapshot.AvailableBytes < expected || snapshot.AvailableBytes > expected+allowance {
+		t.Fatalf("response accounting: %+v, expected %d plus at most %d refill bytes", snapshot, expected, allowance)
+	}
+}
+
+func testDownloadPacingHTTP2WaitDoesNotBlockSibling(t *testing.T, openBody bool) {
+	t.Helper()
 	budget := pacingBudget(t, downloadbudget.MaxChunk, 1)
 	held, err := budget.Acquire(context.Background(), 1)
 	if err != nil {
@@ -161,6 +237,14 @@ func TestDownloadPacingHTTP2WaitDoesNotBlockSibling(t *testing.T) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if openBody {
+		reader, writer := io.Pipe()
+		defer reader.Close()
+		defer writer.Close()
+		request.Method = http.MethodPost
+		request.Body = reader
+		request.ContentLength = -1
 	}
 	clientDone := make(chan struct{})
 	go func() {

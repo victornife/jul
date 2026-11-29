@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"os"
 	"reflect"
 	"strconv"
@@ -2302,11 +2303,16 @@ func TestDownloadPacingRequestSelection(t *testing.T) {
 			r.ProtoMajor = 2
 			r.Body = io.NopCloser(strings.NewReader(""))
 			r.Header.Set("Content-Length", "0")
-		}, DownloadPacingBypassedUnverifiedFraming},
+		}, DownloadPacingSelected},
 		{"h2-open-unknown", func(r *http.Request) {
 			r.ProtoMajor, r.ContentLength = 2, -1
 			r.Body = io.NopCloser(strings.NewReader(""))
-		}, DownloadPacingBypassedUnverifiedFraming},
+		}, DownloadPacingSelected},
+		{"h2-declared-body", func(r *http.Request) {
+			r.ProtoMajor, r.ContentLength = 2, 3
+			r.Body = io.NopCloser(strings.NewReader("abc"))
+			r.Header.Set("Content-Length", "3")
+		}, DownloadPacingSelected},
 		{"h3-unknown", func(r *http.Request) {
 			r.Proto, r.ProtoMajor, r.ProtoMinor, r.ContentLength = "HTTP/3.0", 3, 0, -1
 			r.Body = io.NopCloser(strings.NewReader(""))
@@ -2333,14 +2339,16 @@ func TestDownloadPacingRequestSelection(t *testing.T) {
 			tc.set(req)
 			w := pacingWriter()
 			var selections []DownloadPacingSelection
-			mw, err := DownloadPacing(pacingBudget(t, 10, 0), DownloadPacingOptions{WaitTimeout: 2 * time.Second,
+			mw, err := DownloadPacing(pacingBudget(t, downloadbudget.MaxChunk, 0), DownloadPacingOptions{WaitTimeout: 2 * time.Second,
 				WriteTimeout: time.Second,
 				OnSelection:  func(s DownloadPacingSelection) { selections = append(selections, s) },
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
+			called := false
 			mw(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+				called = true
 				if len(selections) != 1 || selections[0] != tc.want || (tc.want != DownloadPacingSelected && r != req) {
 					t.Errorf("selection %v, same request %t", selections, r == req)
 				}
@@ -2348,6 +2356,9 @@ func TestDownloadPacingRequestSelection(t *testing.T) {
 					t.Errorf("incorrect writer wrapping for %v", tc.want)
 				}
 			})).ServeHTTP(w, req)
+			if !called {
+				t.Fatal("request did not reach the handler")
+			}
 		})
 	}
 	if _, err := DownloadPacing(pacingBudget(t, 1, 0), DownloadPacingOptions{WaitTimeout: 2 * time.Second, WriteTimeout: time.Second}); !errors.Is(err, downloadbudget.ErrInvalid) {
@@ -2687,21 +2698,23 @@ func TestDownloadPacingHTTP2BodylessSelected(t *testing.T) {
 	}
 }
 
-func TestDownloadPacingHTTP2UnverifiedFramingBypasses(t *testing.T) {
+func TestDownloadPacingHTTP2RequestBodySelection(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		zeroLength bool
-		endStream  bool
+		name      string
+		length    string
+		endStream bool
 	}{
 		{name: "unknown-length-open"},
-		{name: "declared-zero-open", zeroLength: true},
-		{name: "declared-zero-ended", zeroLength: true, endStream: true},
+		{name: "declared-zero-open", length: "0"},
+		{name: "declared-zero-ended", length: "0", endStream: true},
+		{name: "declared-body-open", length: "3"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			b := pacingBudget(t, 20, 0)
-			b.Close()
+			b := pacingBudget(t, downloadbudget.MaxChunk, 0)
+			defer b.Close()
 			selections := make(chan DownloadPacingSelection, 1)
 			framing := make(chan pacingRequestFraming, 1)
+			writes := make(chan error, 1)
 			mw, err := DownloadPacing(b, DownloadPacingOptions{WaitTimeout: 2 * time.Second,
 				WriteTimeout: time.Second,
 				OnSelection:  func(s DownloadPacingSelection) { selections <- s },
@@ -2711,7 +2724,8 @@ func TestDownloadPacingHTTP2UnverifiedFramingBypasses(t *testing.T) {
 			}
 			server := httptest.NewUnstartedServer(mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				framing <- pacingFraming(r)
-				_, _ = w.Write([]byte("ok"))
+				_, err := w.Write([]byte("ok"))
+				writes <- err
 			})))
 			server.EnableHTTP2 = true
 			server.StartTLS()
@@ -2737,8 +2751,8 @@ func TestDownloadPacingHTTP2UnverifiedFramingBypasses(t *testing.T) {
 			encoder := hpack.NewEncoder(&headers)
 			fields := []hpack.HeaderField{{Name: ":method", Value: "GET"}, {Name: ":scheme", Value: "https"},
 				{Name: ":authority", Value: "test"}, {Name: ":path", Value: "/"}}
-			if tc.zeroLength {
-				fields = append(fields, hpack.HeaderField{Name: "content-length", Value: "0"})
+			if tc.length != "" {
+				fields = append(fields, hpack.HeaderField{Name: "content-length", Value: tc.length})
 			}
 			for _, field := range fields {
 				if err := encoder.WriteField(field); err != nil {
@@ -2752,12 +2766,20 @@ func TestDownloadPacingHTTP2UnverifiedFramingBypasses(t *testing.T) {
 			}
 			select {
 			case got := <-selections:
-				f := <-framing
-				wantLength := int64(-1)
-				if tc.zeroLength {
-					wantLength = 0
+				var f pacingRequestFraming
+				select {
+				case f = <-framing:
+				case <-time.After(2 * time.Second):
+					t.Fatal("request did not reach the handler")
 				}
-				if got != DownloadPacingBypassedUnverifiedFraming || f.proto != 2 || f.length != wantLength || !f.stream || f.hasLength != tc.zeroLength {
+				wantLength := int64(-1)
+				if tc.length != "" {
+					wantLength, err = strconv.ParseInt(tc.length, 10, 64)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				if got != DownloadPacingSelected || f.proto != 2 || f.length != wantLength || !f.stream || f.hasLength != (tc.length != "") {
 					t.Fatalf("selection %v, framing %+v", got, f)
 				}
 			case <-time.After(2 * time.Second):
@@ -2777,9 +2799,232 @@ func TestDownloadPacingHTTP2UnverifiedFramingBypasses(t *testing.T) {
 				}
 			}
 			if string(body) != "ok" {
-				t.Fatalf("unpaced response = %q", body)
+				t.Fatalf("response = %q", body)
+			}
+			select {
+			case err := <-writes:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("response write did not finish")
+			}
+			if snapshot := b.Snapshot(); snapshot.Outstanding != 0 || snapshot.AvailableBytes >= downloadbudget.MaxChunk {
+				t.Fatalf("response did not spend the shared budget: %+v", snapshot)
 			}
 		})
+	}
+}
+
+func TestDownloadPacingHTTP2ExpectContinue(t *testing.T) {
+	b := pacingBudget(t, downloadbudget.MaxChunk, 1)
+	defer b.Close()
+	selections := make(chan DownloadPacingSelection, 1)
+	result := make(chan error, 1)
+	mw, err := DownloadPacing(b, DownloadPacingOptions{WaitTimeout: 2 * time.Second,
+		WriteTimeout: time.Second, OnSelection: func(s DownloadPacingSelection) { selections <- s },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewUnstartedServer(mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err == nil && string(body) != "hello" {
+			err = fmt.Errorf("request body = %q", body)
+		}
+		if err == nil {
+			_, err = w.Write([]byte("done"))
+		}
+		result <- err
+	})))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	cfg := server.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	cfg.NextProtos = []string{"h2"}
+	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp", server.Listener.Addr().String(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(conn, http2.ClientPreface); err != nil {
+		t.Fatal(err)
+	}
+	framer := http2.NewFramer(conn, conn)
+	framer.ReadMetaHeaders = hpack.NewDecoder(4096, nil)
+	if err := framer.WriteSettings(); err != nil {
+		t.Fatal(err)
+	}
+	var headers bytes.Buffer
+	encoder := hpack.NewEncoder(&headers)
+	for _, field := range []hpack.HeaderField{
+		{Name: ":method", Value: "POST"}, {Name: ":scheme", Value: "https"},
+		{Name: ":authority", Value: "test"}, {Name: ":path", Value: "/"},
+		{Name: "content-length", Value: "5"}, {Name: "expect", Value: "100-continue"},
+	} {
+		if err := encoder.WriteField(field); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := framer.WriteHeaders(http2.HeadersFrameParam{
+		StreamID: 1, BlockFragment: headers.Bytes(), EndHeaders: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var interim, final bool
+	var body []byte
+	for {
+		frame, err := framer.ReadFrame()
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch f := frame.(type) {
+		case *http2.MetaHeadersFrame:
+			if f.StreamID != 1 {
+				continue
+			}
+			switch f.PseudoValue("status") {
+			case "100":
+				if interim || final {
+					t.Fatal("unexpected duplicate or late 100 response")
+				}
+				interim = true
+				if err := framer.WriteData(1, true, []byte("hello")); err != nil {
+					t.Fatal(err)
+				}
+			case "200":
+				final = true
+			default:
+				t.Fatalf("unexpected status %q", f.PseudoValue("status"))
+			}
+		case *http2.DataFrame:
+			if f.StreamID != 1 {
+				continue
+			}
+			body = append(body, f.Data()...)
+			if f.StreamEnded() {
+				if !interim || !final || string(body) != "done" {
+					t.Fatalf("interim %t, final %t, body %q", interim, final, body)
+				}
+				select {
+				case selection := <-selections:
+					if selection != DownloadPacingSelected {
+						t.Fatalf("selection = %v", selection)
+					}
+				case <-time.After(time.Second):
+					t.Fatal("selection was not reported")
+				}
+				select {
+				case err := <-result:
+					if err != nil {
+						t.Fatal(err)
+					}
+				case <-time.After(time.Second):
+					t.Fatal("handler did not finish")
+				}
+				if snapshot := b.Snapshot(); snapshot.Outstanding != 0 || snapshot.AvailableBytes >= downloadbudget.MaxChunk {
+					t.Fatalf("response was not charged: %+v", snapshot)
+				}
+				return
+			}
+		}
+	}
+}
+
+func TestDownloadPacingHTTP2ExpectEarlyCompressedResponse(t *testing.T) {
+	start := time.Now()
+	b := pacingBudget(t, downloadbudget.MaxChunk, 1)
+	defer b.Close()
+	selections := make(chan DownloadPacingSelection, 1)
+	finished := make(chan struct{})
+	compress, err := NewCompression(CompressionOptions{Encoders: []string{"gzip"}, Types: []string{"*"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mw, err := DownloadPacing(b, DownloadPacingOptions{WaitTimeout: 2 * time.Second,
+		WriteTimeout: time.Second, OnSelection: func(s DownloadPacingSelection) { selections <- s },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Repeat("early response ", 100)
+	handler := mw(compress(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, text)
+	})))
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(finished)
+		handler.ServeHTTP(w, r)
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	reader, writer := io.Pipe()
+	defer writer.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	continued := make(chan struct{}, 1)
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		Got100Continue: func() {
+			select {
+			case continued <- struct{}{}:
+			default:
+			}
+		},
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL, reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Expect", "100-continue")
+	req.Header.Set("Accept-Encoding", "gzip")
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	encoded, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.ProtoMajor != 2 || resp.StatusCode != http.StatusUnauthorized || resp.Header.Get("Content-Encoding") != "gzip" {
+		t.Fatalf("response: %s %d encoding %q", resp.Proto, resp.StatusCode, resp.Header.Get("Content-Encoding"))
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(encoded))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := zr.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if string(decoded) != text {
+		t.Fatalf("decoded body = %q", decoded)
+	}
+	select {
+	case <-finished:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	select {
+	case <-continued:
+		t.Fatal("received 100 Continue for an unread request body")
+	default:
+	}
+	if selection := <-selections; selection != DownloadPacingSelected {
+		t.Fatalf("selection = %v", selection)
+	}
+	expected := downloadbudget.MaxChunk - int64(len(encoded))
+	allowance := int64(time.Since(start)/time.Second) + 1
+	if snapshot := b.Snapshot(); snapshot.Outstanding != 0 || snapshot.AvailableBytes < expected || snapshot.AvailableBytes > expected+allowance {
+		t.Fatalf("encoded response was not charged: %d bytes, %+v", len(encoded), snapshot)
 	}
 }
 

@@ -6,6 +6,7 @@ package middleware
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,15 @@ import (
 )
 
 func TestDownloadPacingHTTP2BlockedWriteDeadlineIsStreamLocal(t *testing.T) {
+	testDownloadPacingHTTP2BlockedWriteDeadlineIsStreamLocal(t, false)
+}
+
+func TestDownloadPacingHTTP2BlockedWriteWithOpenRequestBody(t *testing.T) {
+	testDownloadPacingHTTP2BlockedWriteDeadlineIsStreamLocal(t, true)
+}
+
+func testDownloadPacingHTTP2BlockedWriteDeadlineIsStreamLocal(t *testing.T, openBody bool) {
+	t.Helper()
 	budget, err := downloadbudget.New(downloadbudget.Policy{Rate: downloadbudget.MaxRate, Burst: downloadbudget.MaxBurst}, 1, 2)
 	if err != nil {
 		t.Fatal(err)
@@ -61,7 +71,19 @@ func TestDownloadPacingHTTP2BlockedWriteDeadlineIsStreamLocal(t *testing.T) {
 	defer server.Close()
 	client := server.Client()
 	client.Timeout = 10 * time.Second
-	response, err := client.Get(server.URL)
+	request, err := http.NewRequest(http.MethodGet, server.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if openBody {
+		reader, writer := io.Pipe()
+		defer reader.Close()
+		defer writer.Close()
+		request.Method = http.MethodPost
+		request.Body = reader
+		request.ContentLength = -1
+	}
+	response, err := client.Do(request)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -95,18 +95,21 @@ const (
 // must implement working write deadlines; unsupported deadlines fail closed.
 // Flush also requires an error-reporting FlushError on the first flush-capable
 // underlying writer; a void-only Flusher cannot report a failed stream.
-// HTTP/1 and HTTP/2 require a bodyless request. HTTP/3 is disabled unless
-// HTTP3Eligible opts in a verified ordinary route; request bodies are allowed
-// there because the pinned quic-go server does not drain them during writes.
+// HTTP/1 requires a bodyless request because net/http may drain an unread
+// request body while writing the response. HTTP/2 supports request bodies:
+// Go's HTTP/2 server writes responses independently of request-body reads.
+// HTTP/3 is disabled unless HTTP3Eligible opts in a verified ordinary route;
+// its pinned quic-go server also writes independently of request-body reads.
 // HEAD bypasses the wrapper because an HTTP server sends no response body.
-// Expect, upgrades and gRPC Content-Types bypass pacing. Ambiguous framing
-// also bypasses it. Integrators must exclude gRPC routes even for missing or
+// Requests whose Expect header remains visible, upgrades and gRPC Content-Types
+// bypass pacing. Go's HTTP/2 server consumes Expect: 100-continue before the
+// handler sees it, so those requests can be selected. Ambiguous framing also
+// bypasses pacing. Integrators must exclude gRPC routes even for missing or
 // malformed Content-Types; request headers alone cannot identify such routes.
 // Selection must run on the original server request, before any middleware can
-// change its body or framing. HTTP/2 selection assumes Go's net/http server:
-// without Content-Length, it sets ContentLength to zero only for an END_STREAM
-// request. HTTP/3 selection relies on quic-go v0.66.0's independent
-// stream-read and stream-write behavior, not on request-body identity.
+// change its body or framing. HTTP/2 selection assumes Go's net/http server.
+// HTTP/3 selection relies on quic-go v0.66.0's independent stream-read and
+// stream-write behavior, not on request-body identity.
 // The underlying Header map and trailer behavior are unchanged. Explicit
 // final statuses are forwarded immediately; failure before any final header
 // can produce 503, while failure after commitment aborts the stream.
@@ -284,37 +287,26 @@ func downloadPacingSelection(r *http.Request, h3Eligible func(*http.Request) boo
 		}
 		return DownloadPacingSelected
 	}
+	if r.ProtoMajor == 2 {
+		return DownloadPacingSelected
+	}
 	if r.ContentLength > 0 || len(r.TransferEncoding) != 0 {
 		return DownloadPacingBypassedRequestBody
 	}
 	if r.ContentLength < 0 {
-		if r.ProtoMajor == 2 {
-			return DownloadPacingBypassedUnverifiedFraming
-		}
 		return DownloadPacingBypassedRequestBody
 	}
-	hasLength := false
 	for key, values := range r.Header {
 		if strings.EqualFold(key, "Transfer-Encoding") {
 			return DownloadPacingBypassedRequestBody
 		}
 		if strings.EqualFold(key, "Content-Length") {
-			hasLength = true
 			if len(values) != 1 || strings.TrimSpace(values[0]) != "0" {
 				return DownloadPacingBypassedRequestBody
 			}
 		}
 	}
 	if r.Body != nil && r.Body != http.NoBody {
-		// In Go's HTTP/2 server, absent Content-Length distinguishes a
-		// HEADERS frame with END_STREAM (zero) from an open stream (-1).
-		// An explicit zero length leaves those two cases indistinguishable.
-		if r.ProtoMajor == 2 && !hasLength {
-			return DownloadPacingSelected
-		}
-		if r.ProtoMajor == 2 {
-			return DownloadPacingBypassedUnverifiedFraming
-		}
 		return DownloadPacingBypassedRequestBody
 	}
 	return DownloadPacingSelected
