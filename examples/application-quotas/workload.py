@@ -18,6 +18,11 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 
+class RejectRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def percentile(values: list[float], fraction: float) -> float:
     if not values:
         return 0
@@ -52,6 +57,7 @@ def main() -> None:
     counts: dict[str, int] = {}
     latencies: dict[str, list[float]] = {"account": [], "export": []}
     failures: list[str] = []
+    opener = urllib.request.build_opener(RejectRedirects())
 
     def send(user: str, path: str, kind: str) -> None:
         token = base64.b64encode(f"{user}:{password}".encode()).decode("ascii")
@@ -61,12 +67,13 @@ def main() -> None:
         )
         started = time.monotonic()
         try:
-            with urllib.request.urlopen(request, timeout=30) as response:
+            with opener.open(request, timeout=30) as response:
                 status = response.status
                 response.read()
         except urllib.error.HTTPError as error:
-            status = error.code
-            error.read()
+            with error:
+                status = error.code
+                error.read()
         except (OSError, TimeoutError) as error:
             with lock:
                 failures.append(f"{kind}: {type(error).__name__}: {error}")
@@ -129,6 +136,8 @@ def main() -> None:
         "statuses": counts,
         "transport_failures": failures,
     }, sort_keys=True))
+    if any(300 <= int(key.rsplit(":", 1)[1]) < 400 for key in counts):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
