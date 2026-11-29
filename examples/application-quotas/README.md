@@ -79,6 +79,9 @@ offers slow SQLite exports for `alice` while `bob` and `carol` perform indexed
 account reads. It reports the actual ordinary-account set, request status counts
 and p50/p95/p99 client latency;
 the backend diagnostic endpoint reports observed database/export concurrency.
+Redirects are not followed: the original 3xx status is recorded, and the driver
+exits nonzero after printing its summary if any redirect occurs. A redirected
+account or export response invalidates the run.
 The export query and SQLite file are real local database work, but this fixture
 is not a substitute for testing the deployment's database, storage, identity
 provider, network, or hardware. Use the same workload against a representative
@@ -95,6 +98,7 @@ actions/second each, and a five-minute baseline and flood interval. Run the
 baseline without exports:
 
 ```bash
+set -o pipefail
 python3 workload.py --accounts bob carol --skip-export-flood \
   --duration-seconds 300 --action-interval-seconds 0.5 | tee baseline.json
 ```
