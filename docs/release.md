@@ -331,10 +331,16 @@ four-step sequence before replacing or starting `jul`:
 - **Windows:** PowerShell 5.1+ or PowerShell 7+ (`Get-FileHash`,
   `ConvertFrom-Json`, `System.IO.Compression.FileSystem`).
 
-A missing or incompatible tool, unavailable evidence, policy mismatch, absent
-matching subject, or failed `jul check` is a hard stop: do not extract,
-install, or restart. The workflow's keyless identity is trusted to produce the
-claimed subject; a compromised release workflow can sign malicious bytes.
+Complete archive authentication before extraction. Stop on missing tools,
+unavailable evidence, or an identity mismatch. A failed binary or SBOM check
+stops execution. A failed `jul check` stops installation and restart. The
+workflow's keyless identity is trusted to produce the claimed subject. A
+compromised release workflow can sign malicious bytes.
+
+The published v2.3.1 binary predates the read-only preflight fix. Its WAF
+preflight can create configured audit files, and its diagnostics can contain
+sensitive values. Review the configured paths before checking a deployment
+configuration and review the output before sharing it.
 
 ### Linux and macOS (Bash — prefilled for `v2.3.1`)
 
@@ -404,7 +410,7 @@ with tarfile.open(archive, "r:gz") as tf:
         if m.name.startswith("/") or "\\" in m.name or ".." in pathlib.PurePosixPath(m.name).parts:
             raise SystemExit(f"unsafe archive member path: {m.name}")
         target = (dest / m.name).resolve()
-        if target != pkg_root and not target.is_relative_to(pkg_root):
+        if target != pkg_root and pkg_root not in target.parents:
             raise SystemExit(f"unsafe archive path outside package root: {m.name}")
         m.uid = m.gid = 0
         m.uname = m.gname = ""
