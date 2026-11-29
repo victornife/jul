@@ -424,6 +424,8 @@ func buildResilience(in upstreamResilience) (*config.ResilienceConfig, error) {
 		MaxConnectionsPerBackend: in.MaxConnectionsPerBackend,
 		RetryAttempts:            in.RetryAttempts,
 		RetryBudgetPercent:       in.RetryBudgetPercent,
+		RetryOn:                  append([]string(nil), in.RetryOn...),
+		CircuitOn:                append([]string(nil), in.CircuitOn...),
 		CircuitHalfOpenProbes:    in.CircuitHalfOpenProbes,
 	}
 	durations := []struct {
@@ -456,6 +458,8 @@ func buildResilience(in upstreamResilience) (*config.ResilienceConfig, error) {
 		RetryBackoffInitial:      out.RetryBackoffInitial.Std(),
 		RetryBackoffMax:          out.RetryBackoffMax.Std(),
 		RetryBudgetPercent:       out.RetryBudgetPercent,
+		RetryOn:                  out.RetryOn,
+		CircuitOn:                out.CircuitOn,
 	}); err != nil {
 		return nil, fmt.Errorf("upstream_set_resilience: %w", err)
 	}
@@ -492,6 +496,8 @@ func resilienceSummary(r *config.ResilienceConfig) string {
 	add("retry_backoff_initial", r.RetryBackoffInitial > 0, r.RetryBackoffInitial.Std().String())
 	add("retry_backoff_max", r.RetryBackoffMax > 0, r.RetryBackoffMax.Std().String())
 	add("retry_budget_percent", r.RetryBudgetPercent > 0, strconv.Itoa(r.RetryBudgetPercent))
+	add("retry_on", len(r.RetryOn) > 0, "["+strings.Join(r.RetryOn, ",")+"]")
+	add("circuit_on", len(r.CircuitOn) > 0, "["+strings.Join(r.CircuitOn, ",")+"]")
 	if r.CircuitHalfOpenProbes != nil {
 		parts = append(parts, "circuit_half_open_probes="+strconv.Itoa(*r.CircuitHalfOpenProbes))
 	}

@@ -159,6 +159,21 @@ func applyQuotaPolicySet(c *config.Config, patch *quotaPolicyPatch) (string, err
 					return "", fmt.Errorf("quota_policy_set: operation %q per_caller: %w", operationName, err)
 				}
 			}
+			if operationPatch.MaxInFlight != nil {
+				if *operationPatch.MaxInFlight < 0 || *operationPatch.MaxInFlight > 1_000_000 {
+					return "", fmt.Errorf("quota_policy_set: operation %q max_in_flight must be between 0 and 1000000", operationName)
+				}
+				operation.MaxInFlight = *operationPatch.MaxInFlight
+			}
+			if operationPatch.MaxInFlightPerCaller != nil {
+				if *operationPatch.MaxInFlightPerCaller < 0 {
+					return "", fmt.Errorf("quota_policy_set: operation %q max_in_flight_per_caller cannot be negative", operationName)
+				}
+				operation.MaxInFlightPerCaller = *operationPatch.MaxInFlightPerCaller
+			}
+			if operation.MaxInFlightPerCaller > operation.MaxInFlight {
+				return "", fmt.Errorf("quota_policy_set: operation %q max_in_flight_per_caller cannot exceed max_in_flight", operationName)
+			}
 			policy.Operations[operationName] = operation
 		}
 	}

@@ -517,10 +517,10 @@ The active trace id is added to the access log as `trace_id`.
 Two spans cover the resilience path. `upstream.admission` wraps the wait for an
 admission slot — without it a request parked in the pending queue is a gap in
 the trace with nothing accounting for it. Each `upstream.request` attempt span
-carries `retry.attempt` and, from the second attempt on, `retry.backoff_ms`, so
-a trace shows which wait preceded which try rather than a single total that
-explains nothing. Both are numeric attributes: a number recorded as a string
-cannot be filtered or aggregated, which is the only reason to record it.
+carries `retry.attempt` and, from the second attempt on, `retry.backoff_ms`
+(numeric) plus `retry.trigger` (`transport` or `application`), so a trace shows
+both which wait preceded which try and whether failover came from a transport
+fault or an opt-in `retry_on` application status.
 
 **`jul_http_requests_in_flight` and `jul_upstream_active_requests{pool}`
 legitimately differ**, and the first operator to compare them will otherwise

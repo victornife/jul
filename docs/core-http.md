@@ -772,8 +772,9 @@ are restart-classified and retired inventory is pruned after publication. See
   `strategy = "consistent_hash"` with the `client_ip` hash key
   ([upstreams.md](upstreams.md#consistent-hash-affinity)).
 - **No `try_files` at the FastCGI level** (`try_files` is static-only).
-- **No outlier ejection** — the circuit breaker is consecutive-failure based, so a
-  backend failing intermittently while its peers succeed is not ejected.
+- **No outlier ejection** — the circuit breaker counts consecutive attributed
+  failures (transport/protocol faults plus any statuses opted into `circuit_on`),
+  so a backend failing intermittently while its peers succeed is not ejected.
 - **No per-backend rate limiting** (rate limiting is per-listener).
 - `read_timeout` / `write_timeout` are **unset by default** (no slow-client
   protection until configured; `jul lint` warns on exposed listeners, see

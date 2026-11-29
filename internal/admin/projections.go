@@ -63,6 +63,7 @@ func projectRoutes(c *config.Config) []RouteProjection {
 				RateLimit:         loc.RateLimit != nil && loc.RateLimit.Enabled,
 				QuotaPolicy:       loc.QuotaPolicy,
 				QuotaOperation:    loc.QuotaOperation,
+				AdmissionPolicy:   loc.AdmissionPolicy,
 				Compression:       c.Compression.IsEnabled(),
 				Secure:            srv.TLS != nil && srv.TLS.Enabled,
 				RequireClientCert: loc.RequireClientCert,
@@ -957,7 +958,8 @@ func wafDistribution(c *config.Config) wafDist {
 
 func projectTrafficControls(c *config.Config) TrafficControlsProjection {
 	tcp := TrafficControlsProjection{
-		QuotaPolicies: projectQuotaPolicies(c),
+		QuotaPolicies:     projectQuotaPolicies(c),
+		AdmissionPolicies: projectAdmissionPolicies(c),
 	}
 	if c.Compression.IsEnabled() {
 		tcp.Compression = &CompressionProjection{}
@@ -1065,7 +1067,9 @@ func projectQuotaPolicies(c *config.Config) []QuotaPolicyProjection {
 		for _, operationName := range operationNames {
 			operation := policy.Operations[operationName]
 			projected.Operations = append(projected.Operations, QuotaOperationProjection{
-				Name: operationName,
+				Name:                 operationName,
+				MaxInFlight:          operation.MaxInFlight,
+				MaxInFlightPerCaller: operation.MaxInFlightPerCaller,
 				Shared: QuotaLimitProjection{
 					Rate:  operation.Shared.Rate,
 					Burst: operation.Shared.Burst,
@@ -1074,6 +1078,67 @@ func projectQuotaPolicies(c *config.Config) []QuotaPolicyProjection {
 					Rate:  operation.PerCaller.Rate,
 					Burst: operation.PerCaller.Burst,
 				},
+			})
+		}
+		out = append(out, projected)
+	}
+	return out
+}
+
+func projectAdmissionPolicies(c *config.Config) []AdmissionPolicyProjection {
+	if c == nil || len(c.AdmissionPolicies) == 0 {
+		return []AdmissionPolicyProjection{}
+	}
+	names := make([]string, 0, len(c.AdmissionPolicies))
+	for name := range c.AdmissionPolicies {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	out := make([]AdmissionPolicyProjection, 0, len(names))
+	for _, name := range names {
+		policy := c.AdmissionPolicies[name]
+		projected := AdmissionPolicyProjection{
+			Name:       name,
+			MaxCallers: policy.MaxCallers,
+		}
+		classNames := make([]string, 0, len(policy.Classes))
+		for class := range policy.Classes {
+			classNames = append(classNames, class)
+		}
+		sort.Strings(classNames)
+		projected.Classes = make([]AdmissionClassProjection, 0, len(classNames))
+		for _, className := range classNames {
+			class := policy.Classes[className]
+			item := AdmissionClassProjection{
+				Name: className,
+				Attempts: QuotaLimitProjection{
+					Rate:  class.Attempts.Rate,
+					Burst: class.Attempts.Burst,
+				},
+				MaxActive:          class.MaxActive,
+				MaxActivePerCaller: class.MaxActivePerCaller,
+			}
+			if class.PerCallerAttempts != nil {
+				item.PerCallerAttempts = &QuotaLimitProjection{
+					Rate:  class.PerCallerAttempts.Rate,
+					Burst: class.PerCallerAttempts.Burst,
+				}
+			}
+			projected.Classes = append(projected.Classes, item)
+		}
+		certificates := append([]config.AdmissionCertificateMatch(nil), policy.Certificates...)
+		sort.Slice(certificates, func(i, j int) bool {
+			if certificates[i].SHA256 != certificates[j].SHA256 {
+				return certificates[i].SHA256 < certificates[j].SHA256
+			}
+			return certificates[i].Class < certificates[j].Class
+		})
+		projected.Certificates = make([]AdmissionCertificateProjection, 0, len(certificates))
+		for _, certificate := range certificates {
+			projected.Certificates = append(projected.Certificates, AdmissionCertificateProjection{
+				SHA256: certificate.SHA256,
+				Class:  certificate.Class,
 			})
 		}
 		out = append(out, projected)

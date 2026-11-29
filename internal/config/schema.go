@@ -33,7 +33,11 @@ type Config struct {
 	// QuotaPolicies declares named process-local request budgets. Routes opt in
 	// explicitly; omission leaves the existing rate-limit behavior unchanged.
 	QuotaPolicies map[string]QuotaPolicyConfig `toml:"quota_policies,omitempty"`
-	Observability ObservabilityConfig          `toml:"observability"`
+	// AdmissionPolicies declares named early-attempt and in-flight budgets.
+	// Routes opt in explicitly; omission leaves the existing request pipeline
+	// unchanged.
+	AdmissionPolicies map[string]AdmissionPolicyConfig `toml:"admission_policies,omitempty"`
+	Observability     ObservabilityConfig              `toml:"observability"`
 
 	// Egress is the optional outbound-destination allow-list ([egress]). When
 	// enabled it constrains the server's config-driven auxiliary fetches (JWKS,
@@ -716,6 +720,9 @@ type LocationConfig struct {
 	QuotaPolicy string `toml:"quota_policy,omitempty"`
 	// QuotaOperation adds the named operation's shared and per-caller ceilings.
 	QuotaOperation string `toml:"quota_operation,omitempty"`
+	// AdmissionPolicy opts this location into an early attempt and in-flight
+	// policy. Routes naming the same policy share its process-local state.
+	AdmissionPolicy string `toml:"admission_policy,omitempty"`
 
 	// Auth, when set, applies per-location access control (CIDR allow/deny,
 	// HTTP Basic, JWT, forward-auth) as a modifier composed around the
@@ -962,6 +969,15 @@ type ResilienceConfig struct {
 	// a trailing window. 0 is unbudgeted. It owns a window, so unlike the other
 	// retry controls it is pool-scoped and no location may override it.
 	RetryBudgetPercent int `toml:"retry_budget_percent"`
+	// RetryOn lists opt-in application outcome tokens eligible for bounded
+	// retry ("http_500", "http_502", "http_503", "http_504", "http_429").
+	// Omission or [] disables application-status retries.
+	RetryOn []string `toml:"retry_on,omitempty"`
+	// CircuitOn lists opt-in application outcome tokens counted against passive
+	// backend circuit health ("http_500", "http_502", "http_503", "http_504",
+	// "http_429"). Pool-scoped only; omission or [] disables application-status
+	// circuit accounting.
+	CircuitOn []string `toml:"circuit_on,omitempty"`
 
 	// CircuitHalfOpenProbes bounds how many requests may test a recovering
 	// backend at once. It defaults to 1; an explicit 0 means unbounded, which
@@ -1003,6 +1019,11 @@ type LocationResilienceConfig struct {
 	RetryBackoffInitial Duration `toml:"retry_backoff_initial"`
 	// RetryBackoffMax overrides the pool's clamp on backoff growth. 0 inherits.
 	RetryBackoffMax Duration `toml:"retry_backoff_max"`
+	// RetryOn overrides the pool's application-status retry list for this
+	// location. Omission inherits the pool's retry_on list; an explicit []
+	// disables application-status retries for this location; a non-empty list
+	// replaces the pool's list.
+	RetryOn *[]string `toml:"retry_on"`
 }
 
 // Options converts the location block into the shape internal/resilience
@@ -1011,12 +1032,17 @@ func (r *LocationResilienceConfig) Options() resilience.Options {
 	if r == nil {
 		return resilience.Options{}
 	}
+	var retryOn []string
+	if r.RetryOn != nil {
+		retryOn = *r.RetryOn
+	}
 	return resilience.Options{
 		MaxConnectionsPerBackend: r.MaxConnectionsPerBackend,
 		RetryAttempts:            r.RetryAttempts,
 		RetryDeadline:            r.RetryDeadline.Std(),
 		RetryBackoffInitial:      r.RetryBackoffInitial.Std(),
 		RetryBackoffMax:          r.RetryBackoffMax.Std(),
+		RetryOn:                  retryOn,
 	}
 }
 
@@ -1039,6 +1065,8 @@ func (r *ResilienceConfig) Options() resilience.Options {
 		RetryBackoffInitial: r.RetryBackoffInitial.Std(),
 		RetryBackoffMax:     r.RetryBackoffMax.Std(),
 		RetryBudgetPercent:  r.RetryBudgetPercent,
+		RetryOn:             r.RetryOn,
+		CircuitOn:           r.CircuitOn,
 	}
 }
 
@@ -1612,6 +1640,47 @@ type QuotaOperationConfig struct {
 	Shared QuotaLimitConfig `toml:"shared"`
 	// PerCaller is the operation's additional per-caller ceiling.
 	PerCaller QuotaLimitConfig `toml:"per_caller"`
+	// MaxInFlight is an optional hard cap on concurrent requests admitted to
+	// this operation. Zero leaves concurrency to the upstream/app controls.
+	MaxInFlight int `toml:"max_in_flight,omitempty"`
+	// MaxInFlightPerCaller optionally bounds concurrent operation work for one
+	// verified principal or canonical client address. It requires MaxInFlight.
+	MaxInFlightPerCaller int `toml:"max_in_flight_per_caller,omitempty"`
+}
+
+// AdmissionPolicyConfig defines early attempt limits and reserved in-flight
+// capacity shared by every route that attaches the policy.
+type AdmissionPolicyConfig struct {
+	// MaxCallers bounds each class's early-attempt caller store.
+	MaxCallers int `toml:"max_callers"`
+	// Classes allocates independent attempt budgets and hard active slots.
+	Classes map[string]AdmissionClassConfig `toml:"classes"`
+	// Certificates maps exact lowercase SHA-256 certificate fingerprints to
+	// explicitly authorized non-public classes.
+	Certificates []AdmissionCertificateMatch `toml:"certificates,omitempty"`
+}
+
+// AdmissionClassConfig defines one early-attempt and in-flight allocation.
+type AdmissionClassConfig struct {
+	// Attempts is the shared sustained attempt rate and burst for this class.
+	Attempts QuotaLimitConfig `toml:"attempts"`
+	// PerCallerAttempts optionally limits attempts by canonical address or
+	// verified certificate fingerprint.
+	PerCallerAttempts *QuotaLimitConfig `toml:"per_caller_attempts,omitempty"`
+	// MaxActive is the hard in-flight slot allocation reserved for this class.
+	MaxActive int `toml:"max_active"`
+	// MaxActivePerCaller optionally limits a single address or certificate
+	// identity's simultaneous requests.
+	MaxActivePerCaller int `toml:"max_active_per_caller,omitempty"`
+}
+
+// AdmissionCertificateMatch authorizes one exact verified client certificate
+// fingerprint for an admission class.
+type AdmissionCertificateMatch struct {
+	// SHA256 is the lowercase hexadecimal SHA-256 fingerprint of the leaf DER.
+	SHA256 string `toml:"sha256"`
+	// Class is the non-public class selected for this verified certificate.
+	Class string `toml:"class"`
 }
 
 // AuthConfig configures per-location access control. The configured methods are

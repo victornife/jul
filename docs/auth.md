@@ -183,35 +183,43 @@ Both resolve through the shared upstream primitives:
 
 > [!IMPORTANT]
 > **Every failure denies.** An admission rejection, an exhausted retry budget, a
-> pool with no available backend and — when the circuit breaker lands — an open
-> circuit all deny the request with `503`. A request is **never** allowed through
-> unauthenticated because a resilience control fired.
+> pool with no available backend and an open circuit all deny the request (`503`,
+> or the auth service's own terminal `5xx`/`429` denial when a response was
+> retained without retry). A request is **never** allowed through unauthenticated
+> because a resilience control fired or a `2xx` body read failed mid-stream.
 >
 > "Fail open on dependency failure" is a defensible-sounding default in other
 > systems and is a critical vulnerability here, so it is asserted by test rather
 > than assumed. The shape helps: every one of those conditions reaches the caller
-> as an error, and the caller denies on error, so the property is a consequence
-> of the structure rather than a rule each call site has to remember.
+> as an error or non-`2xx` denial, and the caller denies on all of them, so the
+> property is a consequence of the structure rather than a rule each call site
+> has to remember.
 
-#### Scope: transport only
+#### Scope: transport by default, explicit outcome opt-in
 
-Resilience here covers **transport and TLS failures only**. An HTTP response is
-an answer, whatever its status:
+By default (`retry_on` and `circuit_on` omitted or `[]`), resilience covers
+**transport and TLS failures**, while `[upstreams.resilience]` can opt specific
+transient statuses (`http_500`, `http_502`, `http_503`, `http_504`, `http_429`)
+into retry and/or circuit accounting:
 
-| Outcome | Retried? | Trips passive health? | Client sees |
+| Outcome | Default (`retry_on` / `circuit_on` empty) | With opt-in `retry_on` / `circuit_on` | Client sees |
 | --- | --- | --- | --- |
-| Connection refused, reset, timeout | yes | yes | `503` if no replica answers |
-| `2xx` | no | no | request allowed |
-| `401` / `403` | no | no | the auth service's own response |
-| `500` forever | **no** | **no** | the auth service's own `500` |
+| Connection refused, reset, timeout | retried; trips passive health | retried; trips passive health | `503` if no replica answers |
+| `2xx` (complete body `<= 64 KiB`) | not retried; healthy (`> 64 KiB` fails closed neutrally) | not retried; healthy (`> 64 KiB` fails closed neutrally) | request allowed (truncated or `> 64 KiB` `2xx` body fails closed) |
+| `401` / `403` | not retried; healthy (`<= 64 KiB`; neutral if capped) | **never retried; never trips circuit** | the auth service's own denial |
+| `500`/`502`/`503`/`504`/`429` | not retried; healthy on forward-auth, neutral on JWKS | retried across peers when in `retry_on` (honouring `Retry-After`/budget/deadline; neutral unless also in `circuit_on`); counts toward `max_fails` when in `circuit_on` | healthy peer's decision, retained `5xx`/`429` denial, or `503` if abandoned before a later transport/pool error |
 
-An auth service returning `500` forever is a received response, so it neither
-fails over nor removes a healthy replica from rotation. The two dependencies do
-not even agree on what failure means — JWKS treats any non-`200` as a refresh
-failure, while forward-auth treats a non-2xx as a legitimate application result,
-since `401` and `403` *are* the answer. Making `5xx` or `429` trip a breaker
-needs a generic outcome-classification seam, which is one deferred extension
-with two consumers rather than an auth special case.
+Both forward-auth and JWKS consume the shared `Pool.Do` and outcome-classification
+contract ([upstreams.md](upstreams.md#retry)). Valid `401`/`403` denials are
+outside the failure vocabulary and never become retryable or circuit failures.
+Dependency failures always **fail closed** — an open circuit, admission refusal,
+timeout or exhausted retry never reaches the protected handler. For JWKS,
+`HealthSuccess` requires a `200` response whose bounded (`<= 1 MiB`) key set
+parses cleanly; `500`/`502`/`503`/`504`/`429` follow the pool's `retry_on` and
+`circuit_on` policy, while unselected non-`200` statuses and invalid/oversized
+`200` payloads fail the refresh and record `HealthNeutral` (preserving cached
+keys within the 1h stale grace without closing a `HALF_OPEN` circuit on a broken
+key response).
 
 A named upstream with several backends means the subrequest is sent to a
 selected backend's address. For an `https` auth service that is the address TLS

@@ -6,6 +6,7 @@
 /examples/alerting/security/secrets/metrics-bearer-token.local
 /examples/alerting/security/secrets/external_webhook_url
 /examples/application-quotas/users.htpasswd
+/examples/application-quotas/workload.sqlite3
 
 # Go test binaries (`go test -c` / ad-hoc test builds)
 *.test

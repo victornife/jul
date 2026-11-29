@@ -6,7 +6,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { fetchCurrentConfigVersion, fetchRoutes, type RouteProjection, type LocationProjection } from "@/api/client.ts";
+import {
+  fetchCurrentConfigVersion,
+  fetchRoutes,
+  type RouteProjection,
+  type LocationProjection,
+} from "@/api/client.ts";
 import { RouteDetail } from "@/features/routes/RouteDetail.tsx";
 import { RouteEditor, type RouteEditorInitial } from "@/features/routes/RouteEditor.tsx";
 import { RouteTester } from "@/features/routes/RouteTester.tsx";
@@ -77,6 +82,14 @@ function LocationRow({
           >
             quota: {loc.quota_policy}
             {loc.quota_operation ? ` · ${loc.quota_operation}` : ""}
+          </span>
+        )}
+        {loc.admission_policy && (
+          <span
+            title={`Early admission policy ${loc.admission_policy}: attempt limits and class-isolated active slots run before route work`}
+            className="ml-2 inline-block rounded-full border border-jul-border bg-jul-bg px-2 py-0.5 text-xs text-jul-warning"
+          >
+            early: {loc.admission_policy}
           </span>
         )}
         {loc.warnings && loc.warnings.length > 0 && (

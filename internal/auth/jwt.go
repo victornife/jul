@@ -153,12 +153,27 @@ func newJWKSCache(url string, client *http.Client, pool *upstream.Pool) *jwksCac
 }
 
 // jwksHTTPClient builds the default JWKS HTTP client. When dial is non-nil its
-// transport enforces the egress allow-list at connect time.
+// transport enforces the egress allow-list at connect time; redirects never
+// downgrade an HTTPS JWKS fetch to cleartext HTTP.
 func jwksHTTPClient(dial DialFunc, timeout time.Duration) *http.Client {
 	if timeout <= 0 {
 		timeout = DefaultDependencyTimeout
 	}
-	c := &http.Client{Timeout: timeout}
+	c := &http.Client{
+		Timeout: timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return authPolicyError{msg: "stopped after 10 redirects"}
+			}
+			if len(via) > 0 {
+				if strings.EqualFold(via[0].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+					return authPolicyError{msg: "jwks: refusing redirect from https to non-https"}
+				}
+				setCrossHostRedirect(req.Context(), !strings.EqualFold(via[0].URL.Host, req.URL.Host))
+			}
+			return nil
+		},
+	}
 	if dial != nil {
 		c.Transport = guardedTransport(dial)
 	}
@@ -222,27 +237,63 @@ func (c *jwksCache) refreshContext(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	resp, err := c.dep.do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("status %d", resp.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxJWKSBytes+1))
-	if err != nil {
-		return err
-	}
-	if len(body) > maxJWKSBytes {
-		return fmt.Errorf("JWKS response exceeds %d bytes", maxJWKSBytes)
-	}
-	keys, err := parseJWKS(body)
+	var parsedKeys map[string]crypto.PublicKey
+	err = c.dep.doEvaluated(req, func(_ context.Context, attemptHost string, resp *http.Response, retryOn, circuitOn upstream.OutcomeMask) (authAttemptEvaluation, error) {
+		crossHostRedirect := resp.Request != nil && resp.Request.URL != nil && !strings.EqualFold(resp.Request.URL.Host, attemptHost)
+		if resp.StatusCode != http.StatusOK {
+			_ = resp.Body.Close()
+			decision := upstream.ClassifyApplicationOutcome(upstream.HTTPOutcomeClass(resp.StatusCode), retryOn, circuitOn)
+			cls := decision.Classification
+			if cls.Health() == upstream.HealthSuccess || crossHostRedirect {
+				// A non-200 JWKS response never refreshes verification keys, so
+				// it must never credit HealthSuccess (which would close a
+				// half-open circuit on a failed refresh), and a cross-host
+				// redirect target's failure must not open the original peer's
+				// circuit.
+				cls = upstream.ApplicationNeutral()
+			}
+			var hint upstream.RetryAfterHint
+			if decision.Retryable {
+				hint = upstream.ParseRetryAfter(resp.Header.Values("Retry-After"), c.dep.nowTime())
+			}
+			return authAttemptEvaluation{
+				classification: cls,
+				retryOutcome:   decision.Retryable,
+				retryAfter:     hint,
+			}, fmt.Errorf("status %d", resp.StatusCode)
+		}
+
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxJWKSBytes+1))
+		_ = resp.Body.Close()
+		if readErr != nil {
+			if crossHostRedirect {
+				return authAttemptEvaluation{
+					classification: upstream.ApplicationNeutral(),
+				}, readErr
+			}
+			return authAttemptEvaluation{transportErr: readErr}, readErr
+		}
+		if len(body) > maxJWKSBytes {
+			return authAttemptEvaluation{
+				classification: upstream.ApplicationNeutral(),
+			}, fmt.Errorf("JWKS response exceeds %d bytes", maxJWKSBytes)
+		}
+		keys, parseErr := parseJWKS(body)
+		if parseErr != nil {
+			return authAttemptEvaluation{
+				classification: upstream.ApplicationNeutral(),
+			}, parseErr
+		}
+		parsedKeys = keys
+		return authAttemptEvaluation{
+			classification: upstream.SuccessfulAttempt(),
+		}, nil
+	})
 	if err != nil {
 		return err
 	}
 	c.mu.Lock()
-	c.keys = keys
+	c.keys = parsedKeys
 	c.fetchedAt = time.Now()
 	c.mu.Unlock()
 	return nil

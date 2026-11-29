@@ -20,6 +20,8 @@ max_callers = 4096
   per_caller = { rate = 3, burst = 6 }
   principals = [
     { method = "basic", domain = "local-accounts", subject = "alice" },
+    { method = "basic", domain = "local-accounts", subject = "bob" },
+    { method = "basic", domain = "local-accounts", subject = "carol" },
   ]
 
   [quota_policies.api.classes.integration]
@@ -32,6 +34,8 @@ max_callers = 4096
   [quota_policies.api.operations.export]
   shared = { rate = 2, burst = 4 }
   per_caller = { rate = 1, burst = 2 }
+  max_in_flight = 4
+  max_in_flight_per_caller = 1
 
 [[servers]]
 listen = "127.0.0.1:8080"

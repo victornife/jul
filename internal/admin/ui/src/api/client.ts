@@ -443,6 +443,43 @@ export const StatsSnapshotSchema = z.object({
   methods: z.record(z.string(), z.number()).optional(),
   rateLimited: z.record(z.string(), z.number()).optional(),
   quotaDecisions: z.record(z.string(), z.record(z.string(), z.number())).optional(),
+  quotaCapacity: z
+    .record(
+      z.string(),
+      z.record(
+        z.string(),
+        z.object({
+          active: z.number().nonnegative(),
+          limit: z.number().nonnegative(),
+          perCallerLimit: z.number().nonnegative().optional(),
+        }),
+      ),
+    )
+    .optional(),
+  admissionDecisions: z.record(z.string(), z.record(z.string(), z.number())).optional(),
+  admissionPolicyCapacity: z
+    .record(
+      z.string(),
+      z.object({
+        active: z.number().nonnegative(),
+        limit: z.number().nonnegative(),
+        drainingClasses: z.record(z.string(), z.number().nonnegative()).optional(),
+      }),
+    )
+    .optional(),
+  admissionCapacity: z
+    .record(
+      z.string(),
+      z.record(
+        z.string(),
+        z.object({
+          active: z.number().nonnegative(),
+          limit: z.number().nonnegative(),
+          perCallerLimit: z.number().nonnegative().optional(),
+        }),
+      ),
+    )
+    .optional(),
   // ── Runtime resources and capacity (#431) ──────────────────────────────
   // A missing/undefined field means unavailable (the platform or collector
   // could not report it) — distinct from a true zero. Never rendered as 0 or
@@ -878,6 +915,7 @@ export const LocationProjectionSchema = z.object({
   rate_limit: z.boolean().default(false),
   quota_policy: z.string().optional(),
   quota_operation: z.string().optional(),
+  admission_policy: z.string().optional(),
   rate_limit_detail: z
     .object({
       enabled: z.boolean(),
@@ -1422,11 +1460,29 @@ const QuotaPolicyProjectionSchema = z.object({
         name: z.string(),
         shared: QuotaLimitProjectionSchema,
         per_caller: QuotaLimitProjectionSchema,
+        max_in_flight: z.number().optional(),
+        max_in_flight_per_caller: z.number().optional(),
       }),
     )
     .optional(),
 });
 export type QuotaPolicyProjection = z.infer<typeof QuotaPolicyProjectionSchema>;
+
+const AdmissionPolicyProjectionSchema = z.object({
+  name: z.string(),
+  max_callers: z.number(),
+  classes: z.array(
+    z.object({
+      name: z.string(),
+      attempts: QuotaLimitProjectionSchema,
+      per_caller_attempts: QuotaLimitProjectionSchema.optional(),
+      max_active: z.number(),
+      max_active_per_caller: z.number().optional(),
+    }),
+  ),
+  certificates: z.array(z.object({ sha256: z.string(), class: z.string() })).optional(),
+});
+export type AdmissionPolicyProjection = z.infer<typeof AdmissionPolicyProjectionSchema>;
 
 export const TrafficControlsSchema = z.object({
   inspection_only: z.boolean().optional(),
@@ -1436,6 +1492,7 @@ export const TrafficControlsSchema = z.object({
   compression: CompressionProjectionSchema.optional(),
   rate_limit: GlobalRateLimitProjectionSchema.optional(),
   quota_policies: z.array(QuotaPolicyProjectionSchema).optional(),
+  admission_policies: z.array(AdmissionPolicyProjectionSchema).optional(),
   cache: CacheProjectionSchema.optional(),
   servers: z.array(ServerLimitsProjectionSchema).default([]),
   tracing: TracingProjectionSchema.optional(),
@@ -1592,6 +1649,8 @@ export const PoolResilienceSchema = z.object({
     pending_timeout: z.string().optional(),
     retry_attempts: z.number().nonnegative(),
     retry_budget_percent: z.number().nonnegative(),
+    retry_on: z.array(z.string()).optional(),
+    circuit_on: z.array(z.string()).optional(),
     circuit_max_fails: z.number().nonnegative(),
     circuit_fail_timeout: z.string().optional(),
     circuit_half_open_probes: z.number().nonnegative(),
@@ -2680,6 +2739,8 @@ export type QuotaPoolPatch = { class?: string; cidrs?: string[] };
 export type QuotaOperationPatch = {
   shared?: QuotaLimitPatch;
   per_caller?: QuotaLimitPatch;
+  max_in_flight?: number;
+  max_in_flight_per_caller?: number;
 };
 export type QuotaPolicyPatch = {
   name: string;
@@ -2695,6 +2756,20 @@ export type QuotaPolicyPatch = {
   remove_operations?: string[];
 };
 export type RouteQuotaPatch = { policy: string; operation?: string };
+export type AdmissionClassPatch = {
+  attempts: QuotaLimitPatch;
+  per_caller_attempts?: QuotaLimitPatch;
+  max_active: number;
+  max_active_per_caller?: number;
+};
+export type AdmissionCertificatePatch = { sha256: string; class: string };
+export type AdmissionPolicyPatch = {
+  name: string;
+  max_callers: number;
+  classes: Record<string, AdmissionClassPatch>;
+  certificates?: AdmissionCertificatePatch[];
+};
+export type RouteAdmissionPatch = { policy: string };
 
 export type LocationCachePolicyPatch = {
   default_ttl?: string;
@@ -2714,6 +2789,9 @@ export type ConfigPatch =
   | ({ op: "route_toggle_rate_limit"; enabled: boolean } & RouteTarget)
   | ({ op: "route_set_rate_limit"; rate_limit: RateLimitPatch } & RouteTarget)
   | ({ op: "route_set_quota_policy"; route_quota: RouteQuotaPatch } & RouteTarget)
+  | { op: "admission_policy_set"; admission_policy: AdmissionPolicyPatch }
+  | { op: "admission_policy_remove"; admission_policy_name: string }
+  | ({ op: "route_set_admission_policy"; route_admission: RouteAdmissionPatch } & RouteTarget)
   | ({ op: "location_waf_set"; waf: LocationWAFPatch } & RouteTarget)
   | ({ op: "location_waf_clear" } & RouteTarget)
   | ({ op: "location_set_auth"; auth: LocationAuthPatch } & RouteTarget)

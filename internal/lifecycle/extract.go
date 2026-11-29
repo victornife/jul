@@ -232,6 +232,23 @@ func sortedCopy(xs []string) []string {
 	return cp
 }
 
+func perLocationResilience(fn func(*config.LocationResilienceConfig) any) func(*config.Config) any {
+	zero := &config.LocationResilienceConfig{}
+	return func(cfg *config.Config) any {
+		return perServer(cfg, func(s *config.ServerConfig) any {
+			locs := make(map[string]any, len(s.Locations))
+			for j := range s.Locations {
+				r := s.Locations[j].Resilience
+				if r == nil {
+					r = zero
+				}
+				locs[strconv.Itoa(j)] = fn(r)
+			}
+			return locs
+		})
+	}
+}
+
 // digestValues replaces every string in a normalized value with its digest so a
 // secret-bearing path can be compared without the value leaving the process.
 func digestValues(v any) any {
@@ -646,6 +663,61 @@ func specialExtractor(path string) (func(*config.Config) any, bool) {
 		}, true
 
 	// ── Order-insensitive lists ────────────────────────────────────────────
+	case "upstreams.*.resilience.retry_on":
+		return func(cfg *config.Config) any {
+			out := make(map[string]any, len(cfg.Upstreams))
+			for i := range cfg.Upstreams {
+				up := &cfg.Upstreams[i]
+				if up.Resilience == nil || len(up.Resilience.RetryOn) == 0 {
+					out[up.Name] = []string(nil)
+					continue
+				}
+				out[up.Name] = sortedCopy(up.Resilience.RetryOn)
+			}
+			return out
+		}, true
+	case "upstreams.*.resilience.circuit_on":
+		return func(cfg *config.Config) any {
+			out := make(map[string]any, len(cfg.Upstreams))
+			for i := range cfg.Upstreams {
+				up := &cfg.Upstreams[i]
+				if up.Resilience == nil || len(up.Resilience.CircuitOn) == 0 {
+					out[up.Name] = []string(nil)
+					continue
+				}
+				out[up.Name] = sortedCopy(up.Resilience.CircuitOn)
+			}
+			return out
+		}, true
+	case "servers.*.locations.*.resilience.max_connections_per_backend":
+		return perLocationResilience(func(r *config.LocationResilienceConfig) any { return r.MaxConnectionsPerBackend }), true
+	case "servers.*.locations.*.resilience.retry_attempts":
+		return perLocationResilience(func(r *config.LocationResilienceConfig) any { return r.RetryAttempts }), true
+	case "servers.*.locations.*.resilience.retry_deadline":
+		return perLocationResilience(func(r *config.LocationResilienceConfig) any { return int(r.RetryDeadline) }), true
+	case "servers.*.locations.*.resilience.retry_backoff_initial":
+		return perLocationResilience(func(r *config.LocationResilienceConfig) any { return int(r.RetryBackoffInitial) }), true
+	case "servers.*.locations.*.resilience.retry_backoff_max":
+		return perLocationResilience(func(r *config.LocationResilienceConfig) any { return int(r.RetryBackoffMax) }), true
+	case "servers.*.locations.*.resilience.retry_on":
+		return func(cfg *config.Config) any {
+			return perServer(cfg, func(s *config.ServerConfig) any {
+				locs := make(map[string]any, len(s.Locations))
+				for j := range s.Locations {
+					l := &s.Locations[j]
+					if l.Resilience == nil || l.Resilience.RetryOn == nil {
+						locs[strconv.Itoa(j)] = nil
+						continue
+					}
+					if len(*l.Resilience.RetryOn) == 0 {
+						locs[strconv.Itoa(j)] = []string{}
+						continue
+					}
+					locs[strconv.Itoa(j)] = sortedCopy(*l.Resilience.RetryOn)
+				}
+				return locs
+			})
+		}, true
 	case "observability.access_log.sinks":
 		return func(cfg *config.Config) any { return sortedCopy(cfg.Observability.AccessLog.Sinks) }, true
 	case "egress.allow":

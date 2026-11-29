@@ -193,6 +193,46 @@
       ]
     },
     {
+      "go_field": "AdmissionCertificateMatch.Class",
+      "path": "admission_policies.<name>.certificates[].class",
+      "kind": "name",
+      "constraint": "must name a configured non-public admission class",
+      "zero_semantics": "required; public cannot be certificate-selected",
+      "active_when": "a certificate mapping is configured"
+    },
+    {
+      "go_field": "AdmissionCertificateMatch.SHA256",
+      "path": "admission_policies.<name>.certificates[].sha256",
+      "kind": "hexadecimal fingerprint",
+      "constraint": "exactly 64 lowercase hexadecimal characters",
+      "zero_semantics": "required; no implicit certificate identity",
+      "active_when": "a certificate mapping is configured"
+    },
+    {
+      "go_field": "AdmissionClassConfig.MaxActive",
+      "path": "admission_policies.<name>.classes.*.max_active",
+      "kind": "integer",
+      "constraint": "1..10000000 in-flight requests; sum across classes must not exceed 10000000",
+      "zero_semantics": "required; zero is invalid",
+      "active_when": "an admission class is configured"
+    },
+    {
+      "go_field": "AdmissionClassConfig.MaxActivePerCaller",
+      "path": "admission_policies.<name>.classes.*.max_active_per_caller",
+      "kind": "integer",
+      "constraint": "0..max_active",
+      "zero_semantics": "omitted/zero disables the per-caller in-flight cap",
+      "active_when": "an admission class is configured"
+    },
+    {
+      "go_field": "AdmissionPolicyConfig.MaxCallers",
+      "path": "admission_policies.<name>.max_callers",
+      "kind": "integer",
+      "constraint": "1..4096 callers per class; combined class caller stores are capped at 16384 entries per policy",
+      "zero_semantics": "required; zero is invalid",
+      "active_when": "admission policy is configured"
+    },
+    {
       "go_field": "BackendTLSConfig.CAMode",
       "path": "upstreams[].backend_tls.ca_mode / servers[].locations[].backend_tls.ca_mode",
       "kind": "enum",
@@ -908,6 +948,21 @@
       "active_when": "always"
     },
     {
+      "go_field": "LocationResilienceConfig.RetryOn",
+      "path": "servers[].locations[].resilience.retry_on",
+      "kind": "enum_list",
+      "constraint": "exact lowercase enum; no duplicate values",
+      "zero_semantics": "omitted inherits the pool retry_on list; an explicit empty list [] disables application-status retries for this location",
+      "active_when": "HTTP proxy routes",
+      "allowed": [
+        "http_500",
+        "http_502",
+        "http_503",
+        "http_504",
+        "http_429"
+      ]
+    },
+    {
       "go_field": "MIMEConfig.DefaultType",
       "path": "mime.default_type / servers[].mime.default_type / servers[].locations[].mime.default_type",
       "kind": "grammar",
@@ -1078,7 +1133,7 @@
     },
     {
       "go_field": "QuotaLimitConfig.Burst",
-      "path": "quota_policies.<name>.classes.*.shared.burst / quota_policies.<name>.classes.*.per_caller.burst / quota_policies.<name>.operations.*.shared.burst / quota_policies.<name>.operations.*.per_caller.burst",
+      "path": "quota_policies.<name>.classes.*.shared.burst / quota_policies.<name>.classes.*.per_caller.burst / quota_policies.<name>.operations.*.shared.burst / quota_policies.<name>.operations.*.per_caller.burst / admission_policies.<name>.classes.*.attempts.burst / admission_policies.<name>.classes.*.per_caller_attempts.burst",
       "kind": "integer",
       "constraint": "1..1000000000 requests",
       "zero_semantics": "required; zero is invalid",
@@ -1086,11 +1141,27 @@
     },
     {
       "go_field": "QuotaLimitConfig.Rate",
-      "path": "quota_policies.<name>.classes.*.shared.rate / quota_policies.<name>.classes.*.per_caller.rate / quota_policies.<name>.operations.*.shared.rate / quota_policies.<name>.operations.*.per_caller.rate",
+      "path": "quota_policies.<name>.classes.*.shared.rate / quota_policies.<name>.classes.*.per_caller.rate / quota_policies.<name>.operations.*.shared.rate / quota_policies.<name>.operations.*.per_caller.rate / admission_policies.<name>.classes.*.attempts.rate / admission_policies.<name>.classes.*.per_caller_attempts.rate",
       "kind": "integer",
       "constraint": "1..1000000000 requests per second",
       "zero_semantics": "required; zero is invalid",
       "active_when": "a quota class or operation is configured"
+    },
+    {
+      "go_field": "QuotaOperationConfig.MaxInFlight",
+      "path": "quota_policies.<name>.operations.*.max_in_flight",
+      "kind": "integer",
+      "constraint": "0..1000000 concurrent HTTP operations; total configured operation capacity per policy must not exceed 10000000",
+      "zero_semantics": "omitted/zero disables the operation in-flight cap",
+      "active_when": "an operation is configured"
+    },
+    {
+      "go_field": "QuotaOperationConfig.MaxInFlightPerCaller",
+      "path": "quota_policies.<name>.operations.*.max_in_flight_per_caller",
+      "kind": "integer",
+      "constraint": "0..max_in_flight",
+      "zero_semantics": "omitted/zero disables the per-caller operation in-flight cap",
+      "active_when": "an operation is configured"
     },
     {
       "go_field": "QuotaPolicyConfig.Burst",
@@ -1198,6 +1269,21 @@
       "active_when": "always"
     },
     {
+      "go_field": "ResilienceConfig.CircuitOn",
+      "path": "upstreams[].resilience.circuit_on",
+      "kind": "enum_list",
+      "constraint": "exact lowercase enum; no duplicate values",
+      "zero_semantics": "omitted or [] disables application-status circuit accounting",
+      "active_when": "HTTP proxy, forward-auth and JWKS consumers",
+      "allowed": [
+        "http_500",
+        "http_502",
+        "http_503",
+        "http_504",
+        "http_429"
+      ]
+    },
+    {
       "go_field": "ResilienceConfig.FailTimeout",
       "path": "upstreams[].resilience.fail_timeout",
       "kind": "duration",
@@ -1292,6 +1378,21 @@
       "constraint": "0s to 5m",
       "zero_semantics": "omitted/zero means the request context is the only bound",
       "active_when": "always"
+    },
+    {
+      "go_field": "ResilienceConfig.RetryOn",
+      "path": "upstreams[].resilience.retry_on",
+      "kind": "enum_list",
+      "constraint": "exact lowercase enum; no duplicate values",
+      "zero_semantics": "omitted or [] disables application-status retries",
+      "active_when": "HTTP proxy, forward-auth and JWKS consumers",
+      "allowed": [
+        "http_500",
+        "http_502",
+        "http_503",
+        "http_504",
+        "http_429"
+      ]
     },
     {
       "go_field": "ResponseHeaderOp.Name",

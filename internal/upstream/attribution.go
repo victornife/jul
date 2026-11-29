@@ -7,8 +7,47 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/http"
 	"time"
+
+	"jul/internal/resilience"
 )
+
+// OutcomeClass and OutcomeMask expose the protocol-neutral application-outcome
+// vocabulary to upstream adapters without requiring a second import.
+type (
+	OutcomeClass = resilience.OutcomeClass
+	OutcomeMask  = resilience.OutcomeMask
+)
+
+const (
+	OutcomeNone            = resilience.OutcomeNone
+	OutcomeServerError     = resilience.OutcomeServerError
+	OutcomeBadGateway      = resilience.OutcomeBadGateway
+	OutcomeUnavailable     = resilience.OutcomeUnavailable
+	OutcomeGatewayTimeout  = resilience.OutcomeGatewayTimeout
+	OutcomeTooManyRequests = resilience.OutcomeTooManyRequests
+)
+
+// HTTPOutcomeClass maps a wire HTTP status code into the closed protocol-neutral
+// dependency-failure vocabulary. Any status outside the supported set returns
+// OutcomeNone.
+func HTTPOutcomeClass(statusCode int) OutcomeClass {
+	switch statusCode {
+	case http.StatusInternalServerError:
+		return OutcomeServerError
+	case http.StatusBadGateway:
+		return OutcomeBadGateway
+	case http.StatusServiceUnavailable:
+		return OutcomeUnavailable
+	case http.StatusGatewayTimeout:
+		return OutcomeGatewayTimeout
+	case http.StatusTooManyRequests:
+		return OutcomeTooManyRequests
+	default:
+		return OutcomeNone
+	}
+}
 
 // FailureOrigin is the closed set of owners for one upstream attempt result.
 //
@@ -73,6 +112,59 @@ func SuccessfulAttempt() AttemptClassification {
 // transport/protocol exchange; the application's status is not a health fault.
 func BackendApplicationResult() AttemptClassification {
 	return AttemptClassification{origin: OriginBackendApplication, health: HealthSuccess}
+}
+
+// BackendApplicationFailure reports an application-level answer whose status
+// class is configured in circuit_on to count against passive backend health.
+func BackendApplicationFailure() AttemptClassification {
+	return AttemptClassification{
+		origin: OriginBackendApplication,
+		reason: ReasonUpstreamApplicationFailure,
+		health: HealthFailure,
+	}
+}
+
+// ApplicationNeutral reports an application response that failed consumer-level
+// validation (for example an invalid or non-200 JWKS payload not selected by
+// circuit_on): it returns any half-open probe allowance without closing a
+// recovering circuit and without blaming a shared pool backend.
+func ApplicationNeutral() AttemptClassification {
+	return AttemptClassification{
+		origin: OriginBackendApplication,
+		health: HealthNeutral,
+	}
+}
+
+// ApplicationDecision resolves an application outcome class independently
+// against retry_on and circuit_on so retry eligibility and passive-health
+// accounting never imply each other.
+type ApplicationDecision struct {
+	Class          OutcomeClass
+	Retryable      bool
+	Classification AttemptClassification
+}
+
+// ClassifyApplicationOutcome evaluates class against the frozen retryOn and
+// circuitOn masks for one attempt.
+//
+// When a status matches retryOn without matching circuitOn, its passive-health
+// verdict is HealthNeutral rather than HealthSuccess: it does not blame a
+// CLOSED backend or increment fails, and it releases any HALF_OPEN probe slot
+// without falsely closing a recovering circuit on an unhealthy status.
+func ClassifyApplicationOutcome(class OutcomeClass, retryOn, circuitOn OutcomeMask) ApplicationDecision {
+	retryable := class != OutcomeNone && retryOn.Contains(class)
+	cls := BackendApplicationResult()
+	switch {
+	case class != OutcomeNone && circuitOn.Contains(class):
+		cls = BackendApplicationFailure()
+	case retryable:
+		cls = ApplicationNeutral()
+	}
+	return ApplicationDecision{
+		Class:          class,
+		Retryable:      retryable,
+		Classification: cls,
+	}
 }
 
 // ClientCancellationResult reports a downstream write/stream termination that

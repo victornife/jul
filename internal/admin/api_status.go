@@ -146,8 +146,10 @@ func (s *Server) runtimeStatus(c *config.Config) []FeatureStatus {
 		pluginLocs           int
 		totalLocs            int
 		quotaRoutes          int
+		admissionRoutes      int
 	)
 	quotaPolicies := len(c.QuotaPolicies)
+	admissionPolicies := len(c.AdmissionPolicies)
 	trustedAddrs := map[string]bool{}
 	for i := range c.Servers {
 		srv := &c.Servers[i]
@@ -193,6 +195,9 @@ func (s *Server) runtimeStatus(c *config.Config) []FeatureStatus {
 			loc := &srv.Locations[j]
 			if loc.QuotaPolicy != "" {
 				quotaRoutes++
+			}
+			if loc.AdmissionPolicy != "" {
+				admissionRoutes++
 			}
 			if loc.Expires != nil {
 				expiresLocs++
@@ -243,11 +248,34 @@ func (s *Server) runtimeStatus(c *config.Config) []FeatureStatus {
 		}
 	}
 
-	var healthPools, healthRequestPools, discoveryPools, affinityPools int
+	var (
+		healthPools, healthRequestPools, discoveryPools, affinityPools int
+		outcomeRetryPools, outcomeCircuitPools                         int
+		outcomeRouteOverrides, outcomeRouteDisables                    int
+	)
+	for i := range c.Servers {
+		for j := range c.Servers[i].Locations {
+			if r := c.Servers[i].Locations[j].Resilience; r != nil && r.RetryOn != nil {
+				if len(*r.RetryOn) == 0 {
+					outcomeRouteDisables++
+				} else {
+					outcomeRouteOverrides++
+				}
+			}
+		}
+	}
 	affinityKeys := map[string]bool{}
 	discoveryKinds := map[string]bool{}
 	for i := range c.Upstreams {
 		up := &c.Upstreams[i]
+		if up.Resilience != nil {
+			if len(up.Resilience.RetryOn) > 0 {
+				outcomeRetryPools++
+			}
+			if len(up.Resilience.CircuitOn) > 0 {
+				outcomeCircuitPools++
+			}
+		}
 		if strings.TrimSpace(up.WebSocketUpstreamProtocol) == "http3" {
 			websocketH3Upstreams++
 		}
@@ -443,6 +471,16 @@ func (s *Server) runtimeStatus(c *config.Config) []FeatureStatus {
 		}
 		quotaDetail += countUnit(quotaRoutes, "attached route")
 	}
+	admissionDetail := ""
+	if admissionPolicies > 0 {
+		admissionDetail = countUnit(admissionPolicies, "policy")
+	}
+	if admissionRoutes > 0 {
+		if admissionDetail != "" {
+			admissionDetail += "; "
+		}
+		admissionDetail += countUnit(admissionRoutes, "attached route")
+	}
 
 	return []FeatureStatus{
 		{Group: "Traffic", Name: "Virtual hosts", Active: len(c.Servers) > 0, Detail: vhostDetail},
@@ -456,6 +494,7 @@ func (s *Server) runtimeStatus(c *config.Config) []FeatureStatus {
 		{Group: "Traffic", Name: "Response cache", Active: c.Cache.Enabled, Detail: cacheDetail},
 		{Group: "Traffic", Name: "Compression", Active: c.Compression.IsEnabled(), Detail: comprDetail},
 		{Group: "Traffic", Name: "Rate limiting", Active: c.RateLimit.Enabled, Detail: rlDetail},
+		{Group: "Traffic", Name: "Early admission", Active: admissionRoutes > 0, Detail: admissionDetail},
 		{Group: "Traffic", Name: "Application quotas", Active: quotaRoutes > 0, Detail: quotaDetail},
 
 		{Group: "Security", Name: "TLS", Active: tlsServers > 0, Detail: countDetailIf(tlsServers, "server block")},
@@ -484,6 +523,7 @@ func (s *Server) runtimeStatus(c *config.Config) []FeatureStatus {
 		{Group: "Upstreams", Name: "Backend TLS trust", Active: backendTLSPools+backendTLSRoutes > 0, Detail: backendTLSDetail},
 		{Group: "Upstreams", Name: "Service discovery", Active: discoveryPools > 0, Detail: discDetail},
 		{Group: "Upstreams", Name: "Consistent-hash affinity", Active: affinityPools > 0, Detail: affinityDetail(affinityPools, affinityKeys)},
+		{Group: "Upstreams", Name: "Application outcome policy", Active: outcomeRetryPools+outcomeCircuitPools+outcomeRouteOverrides > 0, Detail: outcomePolicyDetail(outcomeRetryPools, outcomeCircuitPools, outcomeRouteOverrides, outcomeRouteDisables)},
 
 		{Group: "Observability", Name: "Prometheus metrics", Active: s.deps.Metrics != nil, Detail: metricsDetail(s.deps.Metrics != nil)},
 		{Group: "Observability", Name: "Per-route HTTP metrics", Active: s.deps.Metrics != nil && c.Observability.Metrics.RouteLabel, Detail: "Opt-in route IDs; restart required for collector dimensions"},
@@ -501,6 +541,23 @@ func countDetailIf(n int, unit string) string {
 		return ""
 	}
 	return countUnit(n, unit)
+}
+
+func outcomePolicyDetail(retryPools, circuitPools, routeOverrides, routeDisables int) string {
+	var parts []string
+	if retryPools > 0 {
+		parts = append(parts, countUnit(retryPools, "retry_on pool"))
+	}
+	if circuitPools > 0 {
+		parts = append(parts, countUnit(circuitPools, "circuit_on pool"))
+	}
+	if routeOverrides > 0 {
+		parts = append(parts, countUnit(routeOverrides, "route retry_on override"))
+	}
+	if routeDisables > 0 {
+		parts = append(parts, countUnit(routeDisables, "route retry_on disable"))
+	}
+	return strings.Join(parts, "; ")
 }
 
 func websocketH2Detail(enabled bool, listeners int) string {

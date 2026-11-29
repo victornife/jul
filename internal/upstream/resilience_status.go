@@ -34,6 +34,8 @@ type ResilienceLimits struct {
 	RetryBackoffInitial      time.Duration
 	RetryBackoffMax          time.Duration
 	RetryBudgetPercent       int
+	RetryOn                  []string
+	CircuitOn                []string
 	CircuitMaxFails          int
 	CircuitFailTimeout       time.Duration
 	CircuitHalfOpenProbes    int
@@ -85,6 +87,8 @@ func (p *Pool) Resilience() PoolResilience {
 		RetryBackoffInitial:      pol.RetryBackoffInitial(),
 		RetryBackoffMax:          pol.RetryBackoffMax(),
 		RetryBudgetPercent:       pol.RetryBudgetPercent(),
+		RetryOn:                  pol.RetryOn().Tokens(),
+		CircuitOn:                pol.CircuitOn().Tokens(),
 	}
 	// Circuit limits are not on the policy: they are swapped separately so a
 	// discovery refresh can rebuild backends without racing a reload.

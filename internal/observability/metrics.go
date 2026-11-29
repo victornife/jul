@@ -77,6 +77,10 @@ type Metrics struct {
 	ratelimited           *prometheus.CounterVec
 	quotaDecisions        *prometheus.CounterVec
 	quotaDecisionSource   atomic.Pointer[QuotaDecisionSource]
+	quotaCapacitySource   atomic.Pointer[QuotaCapacitySource]
+	admissionDecisions    *prometheus.CounterVec
+	admissionSource       atomic.Pointer[AdmissionDecisionSource]
+	admissionCapacity     atomic.Pointer[AdmissionCapacitySource]
 	clientAddrDerived     *prometheus.CounterVec
 	authDecisions         *prometheus.CounterVec
 	upstreamUp            *prometheus.GaugeVec
@@ -261,6 +265,76 @@ func (m *Metrics) SetQuotaDecisionSource(source QuotaDecisionSource) {
 	m.quotaDecisionSource.Store(&source)
 }
 
+// QuotaOperationCapacity reports live HTTP operation slots without caller data.
+type QuotaOperationCapacity struct {
+	Active         int `json:"active"`
+	Limit          int `json:"limit"`
+	PerCallerLimit int `json:"perCallerLimit,omitempty"`
+}
+
+// QuotaCapacitySource returns utilization by configured policy and operation.
+type QuotaCapacitySource func() map[string]map[string]QuotaOperationCapacity
+
+// SetQuotaCapacitySource wires operation-slot utilization into the stats API.
+func (m *Metrics) SetQuotaCapacitySource(source QuotaCapacitySource) {
+	if m == nil {
+		return
+	}
+	if source == nil {
+		m.quotaCapacitySource.Store(nil)
+		return
+	}
+	m.quotaCapacitySource.Store(&source)
+}
+
+// AdmissionDecisionSource returns per-policy counts keyed by a bounded
+// admission outcome. Policy names are configuration-bounded and caller data is
+// never retained.
+type AdmissionDecisionSource func() map[string]map[string]float64
+
+// SetAdmissionDecisionSource wires the process-owned early-admission
+// projection into the admin stats API.
+func (m *Metrics) SetAdmissionDecisionSource(source AdmissionDecisionSource) {
+	if m == nil {
+		return
+	}
+	if source == nil {
+		m.admissionSource.Store(nil)
+		return
+	}
+	m.admissionSource.Store(&source)
+}
+
+// AdmissionClassCapacity is the bounded live utilization of one configured
+// admission class.
+type AdmissionClassCapacity struct {
+	Active         int `json:"active"`
+	Limit          int `json:"limit"`
+	PerCallerLimit int `json:"perCallerLimit,omitempty"`
+}
+
+type AdmissionPolicyCapacity struct {
+	Active          int                               `json:"active"`
+	Limit           int                               `json:"limit"`
+	DrainingClasses map[string]int                    `json:"drainingClasses,omitempty"`
+	Classes         map[string]AdmissionClassCapacity `json:"-"`
+}
+
+// AdmissionCapacitySource returns an atomic snapshot of policy and class slots.
+type AdmissionCapacitySource func() map[string]AdmissionPolicyCapacity
+
+// SetAdmissionCapacitySource wires live reserved-slot utilization into stats.
+func (m *Metrics) SetAdmissionCapacitySource(source AdmissionCapacitySource) {
+	if m == nil {
+		return
+	}
+	if source == nil {
+		m.admissionCapacity.Store(nil)
+		return
+	}
+	m.admissionCapacity.Store(&source)
+}
+
 // MetricsOption customises a Metrics at construction time.
 type MetricsOption func(*Metrics)
 
@@ -391,6 +465,10 @@ func NewMetrics(opts ...MetricsOption) *Metrics {
 			Name: "jul_quota_decisions_total",
 			Help: "Application quota decisions, labeled by mode (enforce/observe) and bounded reason.",
 		}, []string{"mode", "reason"}),
+		admissionDecisions: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "jul_early_admission_decisions_total",
+			Help: "Early attempt and in-flight admission decisions, labeled by bounded outcome.",
+		}, []string{"outcome"}),
 		clientAddrDerived: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "jul_client_addr_derivations_total",
 			Help: "Canonical client-address derivations, labeled by source (peer/forwarded/xff) and result (accepted/untrusted_peer/malformed/too_many_hops).",
@@ -692,6 +770,7 @@ func NewMetrics(opts ...MetricsOption) *Metrics {
 		m.compressed,
 		m.ratelimited,
 		m.quotaDecisions,
+		m.admissionDecisions,
 		m.clientAddrDerived,
 		m.authDecisions,
 		m.upstreamUp,
@@ -1031,11 +1110,22 @@ func (m *Metrics) ObserveQuotaDecision(mode, reason string) {
 	}
 	switch reason {
 	case "admitted", "application", "class", "caller", "caller_capacity",
-		"operation", "operation_caller", "stale_authorization":
+		"operation", "operation_caller", "operation_capacity", "stale_authorization":
 	default:
 		reason = "unknown"
 	}
 	m.quotaDecisions.WithLabelValues(mode, reason).Inc()
+}
+
+// ObserveAdmissionDecision records an early admission outcome using a closed
+// label set so caller identities and policy values cannot create cardinality.
+func (m *Metrics) ObserveAdmissionDecision(outcome string) {
+	switch outcome {
+	case "admitted", "attempt_limited", "overloaded", "stale", "internal_error":
+	default:
+		outcome = "unknown"
+	}
+	m.admissionDecisions.WithLabelValues(outcome).Inc()
 }
 
 // ObserveClientAddrDerivation records how one request's canonical client address

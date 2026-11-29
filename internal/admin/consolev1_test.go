@@ -130,6 +130,7 @@ func TestWizardGeneratesValidConfig(t *testing.T) {
 
 func TestStatusAPI(t *testing.T) {
 	cfg := &config.Config{
+		AdmissionPolicies: map[string]config.AdmissionPolicyConfig{"edge": {}},
 		QuotaPolicies: map[string]config.QuotaPolicyConfig{
 			"app": {
 				Mode: "enforce", Rate: 100, Burst: 100, MaxCallers: 100,
@@ -152,7 +153,7 @@ func TestStatusAPI(t *testing.T) {
 			ClientAddress: &config.ClientAddressConfig{TrustedProxies: []string{"10.0.0.0/8"}},
 			SendTimeout:   config.Duration(time.Minute),
 			Locations: []config.LocationConfig{
-				{Root: "./public", Cache: true, QuotaPolicy: "app"},
+				{Root: "./public", Cache: true, QuotaPolicy: "app", AdmissionPolicy: "edge"},
 				{ProxyPass: "https://127.0.0.1:9000", Auth: &config.AuthConfig{}, RequireClientCert: true},
 				{GRPCTranscode: &config.GRPCTranscodeConfig{Target: "127.0.0.1:50051"}},
 			},
@@ -162,6 +163,10 @@ func TestStatusAPI(t *testing.T) {
 			Name:                      "api",
 			HealthCheck:               &config.HealthCheckConfig{Enabled: true},
 			Discovery:                 &config.DiscoveryConfig{Type: "dns"},
+			Resilience: &config.ResilienceConfig{
+				RetryOn:   []string{"http_503"},
+				CircuitOn: []string{"http_500", "http_503"},
+			},
 		}, {
 			Name:     "sessions",
 			Strategy: "consistent_hash",
@@ -198,12 +203,12 @@ func TestStatusAPI(t *testing.T) {
 	wantActive := []string{
 		"Virtual hosts", "Static file serving", "Reverse proxy", "Response cache",
 		"Downstream send timeout",
-		"Compression", "Rate limiting", "Application quotas", "TLS", "Mutual TLS (client certs)", "ACME DNS-01 (RFC 2136)",
+		"Compression", "Rate limiting", "Early admission", "Application quotas", "TLS", "Mutual TLS (client certs)", "ACME DNS-01 (RFC 2136)",
 		"Access control (auth)", "Trusted client address", "HTTP/3 (QUIC)",
 		"WebSocket Extended CONNECT (HTTP/2)", "WebSocket Extended CONNECT (HTTP/3)",
 		"WebSocket upstream HTTP/3",
 		"gRPC transcoding", "Upstream pools", "Active health checks", "Service discovery",
-		"Consistent-hash affinity",
+		"Consistent-hash affinity", "Application outcome policy",
 		"Prometheus metrics", "Access log", "Backend dial-failure accounting",
 		"Per-route HTTP metrics",
 		"Admin transport security", "Supported external admin API",
@@ -218,11 +223,37 @@ func TestStatusAPI(t *testing.T) {
 	if got := statusRows["Application quotas"].Detail; got != "1 policy; 1 attached route" {
 		t.Errorf("application quota status detail = %q, want bounded policy and route counts", got)
 	}
+	if got := statusRows["Early admission"].Detail; got != "1 policy; 1 attached route" {
+		t.Errorf("early admission status detail = %q, want bounded policy and route counts", got)
+	}
 	wantInactive := []string{"FastCGI / uWSGI", "gRPC passthrough", "L4 stream proxy", "WASM plugins", "Secret references", "Web application firewall (WAF)"}
 	for _, name := range wantInactive {
 		if active[name] {
 			t.Errorf("capability %q = active, want inactive", name)
 		}
+	}
+}
+
+func TestStatusAPIEarlyAdmissionRequiresAttachedRoute(t *testing.T) {
+	tests := []struct {
+		name   string
+		config *config.Config
+		detail string
+	}{
+		{name: "unconfigured", config: &config.Config{}, detail: ""},
+		{
+			name:   "configured but unattached",
+			config: &config.Config{AdmissionPolicies: map[string]config.AdmissionPolicyConfig{"edge": {}}},
+			detail: "1 policy",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			row, ok := statusRows(t, tt.config)["Early admission"]
+			if !ok || row.Active || row.Detail != tt.detail {
+				t.Fatalf("early admission status = %+v, exists=%v; want inactive detail %q", row, ok, tt.detail)
+			}
+		})
 	}
 }
 

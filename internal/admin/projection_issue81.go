@@ -106,16 +106,17 @@ type ServerLimitsProjection struct {
 // Global & Traffic Controls area. Keeping it separate from the legacy internal
 // projection avoids widening the per-location rate-limit contract.
 type issue81TrafficControlsProjection struct {
-	ConfigAuthority string                         `json:"config_authority,omitempty"`
-	BaseVersion     string                         `json:"base_version,omitempty"`
-	Global          *GlobalSettingsProjection      `json:"global"`
-	Compression     *CompleteCompressionProjection `json:"compression"`
-	RateLimit       *GlobalRateLimitProjection     `json:"rate_limit"`
-	QuotaPolicies   []QuotaPolicyProjection        `json:"quota_policies"`
-	Cache           *CompleteCacheProjection       `json:"cache"`
-	Servers         []ServerLimitsProjection       `json:"servers"`
-	Tracing         *TracingProjection             `json:"tracing,omitempty"`
-	AccessLog       *AccessLogProjection           `json:"access_log,omitempty"`
+	ConfigAuthority   string                         `json:"config_authority,omitempty"`
+	BaseVersion       string                         `json:"base_version,omitempty"`
+	Global            *GlobalSettingsProjection      `json:"global"`
+	Compression       *CompleteCompressionProjection `json:"compression"`
+	RateLimit         *GlobalRateLimitProjection     `json:"rate_limit"`
+	QuotaPolicies     []QuotaPolicyProjection        `json:"quota_policies"`
+	AdmissionPolicies []AdmissionPolicyProjection    `json:"admission_policies"`
+	Cache             *CompleteCacheProjection       `json:"cache"`
+	Servers           []ServerLimitsProjection       `json:"servers"`
+	Tracing           *TracingProjection             `json:"tracing,omitempty"`
+	AccessLog         *AccessLogProjection           `json:"access_log,omitempty"`
 }
 
 func lifecycleFieldProjection(path string) LifecycleFieldProjection {
@@ -236,13 +237,14 @@ func projectServerLimits(c *config.Config) []ServerLimitsProjection {
 func projectIssue81TrafficControls(c *config.Config) issue81TrafficControlsProjection {
 	legacy := projectTrafficControls(c)
 	return issue81TrafficControlsProjection{
-		Global:        projectGlobalSettings(c),
-		Compression:   projectCompressionSettings(c),
-		RateLimit:     projectGlobalRateLimit(c),
-		QuotaPolicies: projectQuotaPolicies(c),
-		Cache:         projectCacheSettings(c),
-		Servers:       projectServerLimits(c),
-		Tracing:       legacy.Tracing,
-		AccessLog:     legacy.AccessLog,
+		Global:            projectGlobalSettings(c),
+		Compression:       projectCompressionSettings(c),
+		RateLimit:         projectGlobalRateLimit(c),
+		QuotaPolicies:     projectQuotaPolicies(c),
+		AdmissionPolicies: projectAdmissionPolicies(c),
+		Cache:             projectCacheSettings(c),
+		Servers:           projectServerLimits(c),
+		Tracing:           legacy.Tracing,
+		AccessLog:         legacy.AccessLog,
 	}
 }

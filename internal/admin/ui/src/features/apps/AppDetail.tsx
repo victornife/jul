@@ -85,6 +85,10 @@ export function AppResilience({ name }: { readonly name: string }) {
                   ? "disabled"
                   : `${String(pool.retry_budget.remaining)} remaining (${String(pool.retry_budget.percent)}%)`}
               </dd>
+              <dt>Application retry statuses (pool default)</dt>
+              <dd>{pool.limits.retry_on?.length ? pool.limits.retry_on.join(", ") : "none (transport only)"}</dd>
+              <dt>Application circuit statuses</dt>
+              <dd>{pool.limits.circuit_on?.length ? pool.limits.circuit_on.join(", ") : "none (transport only)"}</dd>
               <dt>Circuit threshold</dt>
               <dd>{pool.limits.circuit_max_fails} failures</dd>
               <dt>Circuit cooldown</dt>

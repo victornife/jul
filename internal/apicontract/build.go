@@ -13,6 +13,7 @@ import (
 	"jul/internal/admin"
 	"jul/internal/adminapi"
 	"jul/internal/configcontract"
+	"jul/internal/resilience"
 )
 
 const bearerSchemeName = "adminToken"
@@ -115,6 +116,10 @@ func addSchemas(doc *Document) error {
 	if body, ok := doc.Components.Schemas["ErrorBody"]; ok {
 		body.Properties["code"] = &Schema{Ref: "#/components/schemas/ErrorCode"}
 	}
+	outcomeTokens := resilience.OutcomeTokens()
+	for _, sch := range doc.Components.Schemas {
+		annotateOutcomeArrays(sch, outcomeTokens)
+	}
 	for name, ns := range adminapi.NonJSONSchemas {
 		doc.Components.Schemas[name] = &Schema{Type: "string", Description: ns.Description}
 	}
@@ -123,6 +128,37 @@ func addSchemas(doc *Document) error {
 		Description: "Exact candidate TOML bytes. The server hashes and processes the received bytes; clients retrying under Idempotency-Key must resend byte-identical content.",
 	}
 	return nil
+}
+
+func annotateOutcomeArrays(s *Schema, tokens []string) {
+	if s == nil {
+		return
+	}
+	if _, hasMaxFails := s.Properties["max_fails"]; hasMaxFails {
+		for _, prop := range []string{"retry_on", "circuit_on"} {
+			if arr := s.Properties[prop]; arr != nil && arr.Items != nil {
+				arr.UniqueItems = true
+				arr.Items.Enum = append([]string(nil), tokens...)
+			}
+		}
+	}
+	if _, hasCircuitMaxFails := s.Properties["circuit_max_fails"]; hasCircuitMaxFails {
+		for _, prop := range []string{"retry_on", "circuit_on"} {
+			if arr := s.Properties[prop]; arr != nil && arr.Items != nil {
+				arr.UniqueItems = true
+				arr.Items.Enum = append([]string(nil), tokens...)
+			}
+		}
+	}
+	if s.Items != nil {
+		annotateOutcomeArrays(s.Items, tokens)
+	}
+	if s.AdditionalPropertiesSchema != nil {
+		annotateOutcomeArrays(s.AdditionalPropertiesSchema, tokens)
+	}
+	for _, child := range s.Properties {
+		annotateOutcomeArrays(child, tokens)
+	}
 }
 
 func addErrorResponses(doc *Document) {

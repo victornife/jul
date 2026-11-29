@@ -1,0 +1,23 @@
+# Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+# SPDX-License-Identifier: agpl
+
+[global]
+log_level = "info"
+
+[admission_policies.demo]
+max_callers = 128
+
+  [admission_policies.demo.classes.public]
+  attempts = { rate = 1, burst = 2 }
+  per_caller_attempts = { rate = 1, burst = 2 }
+  max_active = 4
+  max_active_per_caller = 2
+
+[[servers]]
+listen = "127.0.0.1:8088"
+server_names = ["localhost"]
+
+  [[servers.locations]]
+  match = { type = "prefix", path = "/" }
+  admission_policy = "demo"
+  return = 204
