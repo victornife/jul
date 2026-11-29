@@ -1,0 +1,417 @@
+// Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+// SPDX-License-Identifier: agpl
+
+package downloadbudget
+
+import (
+	"context"
+	"errors"
+	"math"
+	"sync"
+	"testing"
+	"time"
+)
+
+type clock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *clock) read() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *clock) advance(d time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	c.mu.Unlock()
+}
+
+func makeBudget(t *testing.T, p Policy, waiters, outstanding int) (*Budget, *clock) {
+	t.Helper()
+	c := &clock{now: time.Unix(1, 0)}
+	b, err := newBudget(p, waiters, outstanding, c.read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b, c
+}
+
+func acquire(t *testing.T, b *Budget, n int64) *Grant {
+	t.Helper()
+	g, err := b.Acquire(context.Background(), n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return g
+}
+
+func settle(t *testing.T, g *Grant, n int64) {
+	t.Helper()
+	if err := g.Settle(n); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func waitFor(t *testing.T, condition func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for !condition() {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for state")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestVirtualClockEnvelopeAndReconfigure(t *testing.T) {
+	b, c := makeBudget(t, Policy{Rate: 10, Burst: 10}, 0, 2)
+	g := acquire(t, b, 100)
+	if g.Size() != 10 {
+		t.Fatalf("initial grant = %d", g.Size())
+	}
+	settle(t, g, 10)
+	c.advance(250 * time.Millisecond)
+	g = acquire(t, b, 10)
+	if g.Size() != 2 {
+		t.Fatalf("fractional refill = %d", g.Size())
+	}
+	settle(t, g, 2)
+	c.advance(50 * time.Millisecond)
+	g = acquire(t, b, 1)
+	settle(t, g, 1)
+	if b.Snapshot().AvailableBytes != 0 {
+		t.Fatal("expected exactly 13 bytes over 300ms")
+	}
+	// Lowering, raising and rolling back cannot mint credit.
+	for _, p := range []Policy{{20, 2}, {100, 100}, {10, 10}, {100, 100}} {
+		if err := b.Reconfigure(p); err != nil {
+			t.Fatal(err)
+		}
+		if got := b.Snapshot().AvailableBytes; got != 0 {
+			t.Fatalf("reconfigure minted %d bytes", got)
+		}
+	}
+	c.advance(time.Second)
+	if got := b.Snapshot().AvailableBytes; got != 100 {
+		t.Fatalf("new rate refill = %d", got)
+	}
+	if err := b.Reconfigure(Policy{10, 3}); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.Snapshot().AvailableBytes; got != 3 {
+		t.Fatalf("clamped burst = %d", got)
+	}
+	c.advance(-time.Second)
+	if got := b.Snapshot().AvailableBytes; got != 3 {
+		t.Fatalf("backwards clock = %d", got)
+	}
+	c.advance(time.Duration(math.MaxInt64))
+	if got := b.Snapshot().AvailableBytes; got != 3 {
+		t.Fatalf("long idle = %d", got)
+	}
+}
+
+func TestRefundsAndOutstandingAcrossPolicyChanges(t *testing.T) {
+	b, c := makeBudget(t, Policy{Rate: 1, Burst: 8}, 0, 2)
+	g := acquire(t, b, 8)
+	if got := b.Snapshot(); got.Outstanding != 1 || got.ReservedBytes != 8 || got.AvailableBytes != 0 {
+		t.Fatalf("reservation = %+v", got)
+	}
+	if err := g.Settle(9); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("invalid settle = %v", err)
+	}
+	c.advance(2 * time.Second)
+	if err := b.Reconfigure(Policy{Rate: 1, Burst: 3}); err != nil {
+		t.Fatal(err)
+	}
+	settle(t, g, 2)
+	if got := b.Snapshot(); got.AvailableBytes != 3 || got.Outstanding != 0 || got.ReservedBytes != 0 {
+		t.Fatalf("clamped refund = %+v", got)
+	}
+	if err := g.Settle(0); !errors.Is(err, ErrSettled) {
+		t.Fatalf("double settle = %v", err)
+	}
+	g = acquire(t, b, 2)
+	settle(t, g, 1)
+	if got := b.Snapshot().AvailableBytes; got != 2 {
+		t.Fatalf("partial refund = %d", got)
+	}
+}
+
+type result struct {
+	grant *Grant
+	err   error
+}
+
+func start(b *Budget, ctx context.Context, n int64) <-chan result {
+	ch := make(chan result, 1)
+	go func() {
+		g, err := b.Acquire(ctx, n)
+		ch <- result{g, err}
+	}()
+	return ch
+}
+
+func TestFIFOQueueCancellationAndStalledHolder(t *testing.T) {
+	b, _ := makeBudget(t, Policy{Rate: 1, Burst: 10}, 2, 1)
+	held := acquire(t, b, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	first := start(b, ctx, 1)
+	waitFor(t, func() bool { return b.Snapshot().Waiters == 1 })
+	second := start(b, context.Background(), 1)
+	waitFor(t, func() bool { return b.Snapshot().Waiters == 2 })
+	if _, err := b.Acquire(context.Background(), 1); !errors.Is(err, ErrQueueFull) {
+		t.Fatalf("full queue = %v", err)
+	}
+	select {
+	case <-first:
+		t.Fatal("stalled holder must prevent grant")
+	default:
+	}
+	cancel()
+	if r := <-first; !errors.Is(r.err, context.Canceled) {
+		t.Fatalf("cancel = %v", r.err)
+	}
+	waitFor(t, func() bool { return b.Snapshot().Waiters == 1 })
+	settle(t, held, 1)
+	r := <-second
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	settle(t, r.grant, 1)
+	if got := b.Snapshot(); got.Waiters != 0 || got.Outstanding != 0 {
+		t.Fatalf("not drained: %+v", got)
+	}
+}
+
+func TestFIFORequeueAndClose(t *testing.T) {
+	b, _ := makeBudget(t, Policy{Rate: 1, Burst: 8}, 3, 1)
+	held := acquire(t, b, 1)
+	first := start(b, context.Background(), 1)
+	waitFor(t, func() bool { return b.Snapshot().Waiters == 1 })
+	second := start(b, context.Background(), 1)
+	waitFor(t, func() bool { return b.Snapshot().Waiters == 2 })
+	settle(t, held, 1)
+	r1 := <-first
+	if r1.err != nil {
+		t.Fatal(r1.err)
+	}
+	requeue := start(b, context.Background(), 1)
+	waitFor(t, func() bool { return b.Snapshot().Waiters == 2 })
+	settle(t, r1.grant, 1)
+	r2 := <-second
+	if r2.err != nil {
+		t.Fatal(r2.err)
+	}
+	select {
+	case <-requeue:
+		t.Fatal("new request bypassed older waiter")
+	default:
+	}
+	b.Close()
+	b.Close()
+	if r := <-requeue; !errors.Is(r.err, ErrClosed) {
+		t.Fatalf("close waiter = %v", r.err)
+	}
+	if _, err := b.Acquire(context.Background(), 1); !errors.Is(err, ErrClosed) {
+		t.Fatalf("close acquire = %v", err)
+	}
+	if err := b.Reconfigure(Policy{1, 1}); !errors.Is(err, ErrClosed) {
+		t.Fatalf("close reconfigure = %v", err)
+	}
+	settle(t, r2.grant, 0)
+	if got := b.Snapshot(); !got.Closed || got.Waiters != 0 || got.Outstanding != 0 {
+		t.Fatalf("close drain = %+v", got)
+	}
+}
+
+func TestRealTimerAndValidation(t *testing.T) {
+	for _, p := range []Policy{{0, 1}, {-1, 1}, {MaxRate + 1, 1}, {1, 0}, {1, MaxBurst + 1}} {
+		if _, err := New(p, 1, 1); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("policy %+v: %v", p, err)
+		}
+	}
+	for _, limits := range [][2]int{{-1, 1}, {MaxWaiters + 1, 1}, {0, 0}, {0, MaxOutstanding + 1}} {
+		if _, err := New(Policy{1, 1}, limits[0], limits[1]); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("limits %+v: %v", limits, err)
+		}
+	}
+	b, err := New(Policy{Rate: 100, Burst: 1}, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := acquire(t, b, 1)
+	settle(t, g, 1)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	g, err = b.Acquire(ctx, 1)
+	if err != nil || g.Size() != 1 {
+		t.Fatalf("timer refill: %v", err)
+	}
+	settle(t, g, 1)
+	if _, err := b.Acquire(nil, 1); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("nil context = %v", err)
+	}
+	if _, err := b.Acquire(ctx, 0); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("zero want = %v", err)
+	}
+	if err := b.Reconfigure(Policy{}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("invalid policy = %v", err)
+	}
+}
+
+func TestVirtualClockWakesWaitingHeadOnReconfigure(t *testing.T) {
+	p := Policy{Rate: 1, Burst: 2}
+	b, c := makeBudget(t, p, 1, 1)
+	g := acquire(t, b, 2)
+	settle(t, g, 2)
+	waiting := start(b, context.Background(), 1)
+	waitFor(t, func() bool { return b.Snapshot().Waiters == 1 })
+	c.advance(time.Second)
+	if err := b.Reconfigure(p); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-waiting:
+		if r.err != nil || r.grant.Size() != 1 {
+			t.Fatalf("waiting grant: %+v", r)
+		}
+		settle(t, r.grant, 1)
+	case <-time.After(3 * time.Second):
+		t.Fatal("reconfigure failed to wake head")
+	}
+}
+
+func TestEmissionCanLagReservation(t *testing.T) {
+	b, c := makeBudget(t, Policy{Rate: 10, Burst: 10}, 0, 2)
+	// This reservation may be written after a full refill, so it remains
+	// additional to the next interval's burst even though it was charged.
+	stalled := acquire(t, b, 10)
+	c.advance(time.Second)
+	current := acquire(t, b, 10)
+	if got := b.Snapshot(); got.Outstanding != 2 || got.ReservedBytes != 20 {
+		t.Fatalf("late emission exposure = %+v", got)
+	}
+	settle(t, stalled, 10)
+	settle(t, current, 10)
+}
+
+func TestChunkAndConcurrentSettlement(t *testing.T) {
+	b, _ := makeBudget(t, Policy{MaxRate, MaxBurst}, 1, 1)
+	g := acquire(t, b, math.MaxInt64)
+	if g.Size() != MaxChunk {
+		t.Fatalf("chunk = %d", g.Size())
+	}
+	const n = 32
+	results := make(chan error, n)
+	for range n {
+		go func() { results <- g.Settle(1) }()
+	}
+	var success, duplicate int
+	for range n {
+		switch err := <-results; {
+		case err == nil:
+			success++
+		case errors.Is(err, ErrSettled):
+			duplicate++
+		default:
+			t.Fatal(err)
+		}
+	}
+	if success != 1 || duplicate != n-1 {
+		t.Fatalf("settlements %d/%d", success, duplicate)
+	}
+	if got := b.Snapshot(); got.AvailableBytes != MaxBurst-1 || got.ReservedBytes != 0 {
+		t.Fatalf("settlement = %+v", got)
+	}
+}
+
+func TestVirtualClockConservationWithOutstandingAndRollback(t *testing.T) {
+	p := Policy{Rate: 37, Burst: 19}
+	b, c := makeBudget(t, p, 0, 4)
+	allowance := p.Burst * scale
+	var written int64
+	var grants []*Grant
+	for step := 0; step < 1000; step++ {
+		d := time.Duration((step%7)+1) * time.Millisecond
+		c.advance(d)
+		allowance += int64(d) * p.Rate
+		if step%13 == 0 {
+			// Includes both lower limits and rollback to an earlier policy.
+			p = []Policy{{37, 19}, {11, 5}, {73, 31}, {37, 19}}[(step/13)%4]
+			if err := b.Reconfigure(p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(grants) > 0 && step%3 == 0 {
+			g := grants[0]
+			grants = grants[1:]
+			n := g.Size() / 2
+			settle(t, g, n)
+			written += n
+		}
+		g, err := b.Acquire(context.Background(), 7)
+		if err == nil {
+			grants = append(grants, g)
+		} else if !errors.Is(err, ErrQueueFull) {
+			t.Fatal(err)
+		}
+		s := b.Snapshot()
+		if s.Outstanding != len(grants) || s.Outstanding > 4 ||
+			(written+s.ReservedBytes)*scale > allowance {
+			t.Fatalf("step %d: written=%d snapshot=%+v allowance=%d", step, written, s, allowance)
+		}
+	}
+	for _, g := range grants {
+		settle(t, g, 0)
+	}
+}
+
+func TestCancellationReconfigurationAndShutdownRace(t *testing.T) {
+	b, _ := makeBudget(t, Policy{Rate: 100, Burst: 100}, 128, 1)
+	held := acquire(t, b, 1)
+	const count = 64
+	contexts := make([]context.CancelFunc, count)
+	results := make([]<-chan result, count)
+	for i := range count {
+		ctx, cancel := context.WithCancel(context.Background())
+		contexts[i] = cancel
+		results[i] = start(b, ctx, 1)
+	}
+	waitFor(t, func() bool { return b.Snapshot().Waiters == count })
+	var workers sync.WaitGroup
+	workers.Add(3)
+	go func() {
+		defer workers.Done()
+		for _, cancel := range contexts {
+			cancel()
+		}
+	}()
+	go func() {
+		defer workers.Done()
+		for i := 0; i < 100; i++ {
+			err := b.Reconfigure(Policy{int64(i%100 + 1), int64(i%100 + 1)})
+			if err != nil && !errors.Is(err, ErrClosed) {
+				t.Errorf("reconfigure: %v", err)
+			}
+		}
+	}()
+	go func() {
+		defer workers.Done()
+		b.Close()
+	}()
+	workers.Wait()
+	settle(t, held, 0)
+	for _, ch := range results {
+		r := <-ch
+		if !errors.Is(r.err, context.Canceled) && !errors.Is(r.err, ErrClosed) {
+			t.Fatalf("unexpected result: %v", r.err)
+		}
+	}
+	if s := b.Snapshot(); s.Waiters != 0 || s.Outstanding != 0 || s.ReservedBytes != 0 {
+		t.Fatalf("not drained: %+v", s)
+	}
+}

@@ -1,0 +1,301 @@
+// Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+// SPDX-License-Identifier: agpl
+
+// Package downloadbudget provides a bounded, process-owned byte grant budget.
+// It is not connected to HTTP serving or configuration.
+//
+// A budget starts with one burst of credit and accrues at its current rate.
+// Reconfiguration accrues at the previous rate and clamps, but never tops up,
+// credit. Settled grants refund only bytes not written, capped at the current
+// burst. Existing reservations remain charged across policy changes and Close.
+// Delayed writes mean grants alone cannot enforce an exact emission-time
+// envelope: in addition to the credit and refill available during an interval,
+// bytes reserved before that interval may be emitted during it. That exposure
+// is bounded by MaxChunk times the configured outstanding grant limit.
+//
+// FIFO applies to acquisition requests, with no barging and no goroutine
+// spawned by the budget. A chunk holder must settle before requesting another
+// chunk for response-level round-robin behavior. Progress is conditional on
+// holders settling and the clock advancing; stalled holders cannot safely be
+// revoked and can occupy every slot indefinitely. Callers must bound their
+// write operations and settle all grants. No connection or application-wide
+// lock is held while a grant holder performs I/O.
+//
+// An acquisition that cannot immediately proceed returns ErrQueueFull when
+// the bounded queue is full, or waits until granted, its context is cancelled,
+// or Close is called. Cancellation removes the waiter but does not revoke a
+// grant already returned to its caller. Close wakes all queued callers, rejects
+// new acquisitions and reconfiguration, and still accepts grant settlements.
+package downloadbudget
+
+import (
+	"container/list"
+	"context"
+	"errors"
+	"sync"
+	"time"
+)
+
+const (
+	// Limits bound arithmetic and per-grant and queue resource consumption.
+	MaxRate        int64 = 1 << 30
+	MaxBurst       int64 = 16 << 20
+	MaxChunk       int64 = 16 << 10
+	MaxWaiters           = 1024
+	MaxOutstanding       = 1024
+	scale          int64 = int64(time.Second)
+)
+
+var (
+	ErrInvalid   = errors.New("download budget: invalid argument")
+	ErrQueueFull = errors.New("download budget: waiter queue full")
+	ErrClosed    = errors.New("download budget: closed")
+	ErrSettled   = errors.New("download budget: grant already settled")
+)
+
+// Policy specifies whole body bytes per second and burst bytes.
+type Policy struct {
+	Rate  int64
+	Burst int64
+}
+
+func (p Policy) valid() bool {
+	return p.Rate > 0 && p.Rate <= MaxRate && p.Burst > 0 && p.Burst <= MaxBurst
+}
+
+// Budget is one stable process-owned bucket. It must not be copied.
+//
+// Grants are reservations, not evidence that bytes were emitted. A caller
+// must settle every grant, including on cancellation and write errors. A
+// stalled holder retains its slot indefinitely; if all slots are held,
+// waiters cannot progress until a holder settles. The owner must bound write
+// duration and settle grants; this package never revokes in-flight writes.
+type Budget struct {
+	mu             sync.Mutex
+	policy         Policy
+	credit         int64 // bytes scaled by one second, including fractions
+	last           time.Time
+	now            func() time.Time
+	waiters        list.List
+	maxWaiters     int
+	maxOutstanding int
+	outstanding    int
+	reserved       int64
+	closed         bool
+}
+
+type waiter struct {
+	wake chan struct{}
+	elem *list.Element
+}
+
+// New starts with one full burst. Limits cannot be changed after creation.
+func New(policy Policy, maxWaiters, maxOutstanding int) (*Budget, error) {
+	return newBudget(policy, maxWaiters, maxOutstanding, time.Now)
+}
+
+func newBudget(policy Policy, maxWaiters, maxOutstanding int, now func() time.Time) (*Budget, error) {
+	if !policy.valid() || maxWaiters < 0 || maxWaiters > MaxWaiters ||
+		maxOutstanding < 1 || maxOutstanding > MaxOutstanding {
+		return nil, ErrInvalid
+	}
+	return &Budget{
+		policy: policy, credit: policy.Burst * scale, last: now(), now: now,
+		maxWaiters: maxWaiters, maxOutstanding: maxOutstanding,
+	}, nil
+}
+
+// refill holds mu. It caps elapsed time before multiplying, avoiding overflow
+// even after a very long idle period or with a clock that moves backwards.
+func (b *Budget) refill(now time.Time) {
+	if !now.After(b.last) {
+		return
+	}
+	elapsed := now.Sub(b.last)
+	b.last = now
+	capacity := b.policy.Burst * scale
+	missing := capacity - b.credit
+	if missing <= 0 {
+		return
+	}
+	untilFull := (missing-1)/b.policy.Rate + 1
+	if int64(elapsed) >= untilFull {
+		b.credit = capacity
+	} else {
+		b.credit += int64(elapsed) * b.policy.Rate
+	}
+}
+
+func (b *Budget) wakeHead() {
+	if e := b.waiters.Front(); e != nil {
+		select {
+		case e.Value.(*waiter).wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// Reconfigure accrues at the old rate, then clamps credit to the new burst.
+// Increasing the burst or rolling back never adds credit. Outstanding grants
+// remain valid and continue to count against the same budget.
+func (b *Budget) Reconfigure(policy Policy) error {
+	if !policy.valid() {
+		return ErrInvalid
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return ErrClosed
+	}
+	b.refill(b.now())
+	b.policy = policy
+	if capacity := policy.Burst * scale; b.credit > capacity {
+		b.credit = capacity
+	}
+	b.wakeHead()
+	return nil
+}
+
+// Acquire reserves up to want bytes, at most MaxChunk and the current burst.
+// FIFO applies to grant requests, not responses: callers rejoin at the tail
+// for each chunk. Available whole bytes may yield a short grant. An already
+// cancelled context is never admitted; after return the caller owns the grant
+// even if the context subsequently expires.
+func (b *Budget) Acquire(ctx context.Context, want int64) (*Grant, error) {
+	if ctx == nil || want <= 0 {
+		return nil, ErrInvalid
+	}
+	if want > MaxChunk {
+		want = MaxChunk
+	}
+	b.mu.Lock()
+	var w *waiter
+	for {
+		if err := ctx.Err(); err != nil {
+			b.remove(w)
+			b.mu.Unlock()
+			return nil, err
+		}
+		if b.closed {
+			b.remove(w)
+			b.mu.Unlock()
+			return nil, ErrClosed
+		}
+		b.refill(b.now())
+		head := b.waiters.Front()
+		if (head == nil || (w != nil && head == w.elem)) && b.outstanding < b.maxOutstanding && b.credit >= scale {
+			n := min(want, b.credit/scale)
+			b.credit -= n * scale
+			b.outstanding++
+			b.reserved += n
+			b.remove(w)
+			b.mu.Unlock()
+			return &Grant{budget: b, size: n}, nil
+		}
+		if w == nil {
+			if b.waiters.Len() >= b.maxWaiters {
+				b.mu.Unlock()
+				return nil, ErrQueueFull
+			}
+			w = &waiter{wake: make(chan struct{}, 1)}
+			w.elem = b.waiters.PushBack(w)
+		}
+		// Only the head needs a timer; capacity changes wake it explicitly.
+		var timer *time.Timer
+		var tick <-chan time.Time
+		if b.waiters.Front() == w.elem && b.outstanding < b.maxOutstanding && b.credit < scale {
+			missing := scale - b.credit
+			delay := time.Duration((missing-1)/b.policy.Rate + 1)
+			timer = time.NewTimer(delay)
+			tick = timer.C
+		}
+		b.mu.Unlock()
+		select {
+		case <-ctx.Done():
+		case <-w.wake:
+		case <-tick:
+		}
+		if timer != nil {
+			timer.Stop()
+		}
+		b.mu.Lock()
+	}
+}
+
+// remove wakes the next waiter only when removing the head.
+func (b *Budget) remove(w *waiter) {
+	if w == nil || w.elem == nil {
+		return
+	}
+	wasHead := b.waiters.Front() == w.elem
+	b.waiters.Remove(w.elem)
+	w.elem = nil
+	if wasHead {
+		b.wakeHead()
+	}
+}
+
+// Close rejects future acquisitions and wakes all queued callers. Existing
+// grants remain settleable; Close never assumes an in-progress write stopped.
+func (b *Budget) Close() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return
+	}
+	b.closed = true
+	for e := b.waiters.Front(); e != nil; e = e.Next() {
+		select {
+		case e.Value.(*waiter).wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// Snapshot exposes bounded internal accounting, not an HTTP traffic metric.
+type Snapshot struct {
+	AvailableBytes int64
+	Waiters        int
+	Outstanding    int
+	ReservedBytes  int64
+	Closed         bool
+}
+
+func (b *Budget) Snapshot() Snapshot {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.refill(b.now())
+	return Snapshot{b.credit / scale, b.waiters.Len(), b.outstanding, b.reserved, b.closed}
+}
+
+// Grant represents a single exclusive reservation. It must not be copied.
+type Grant struct {
+	budget  *Budget
+	size    int64
+	settled bool // guarded by budget.mu
+}
+
+func (g *Grant) Size() int64 { return g.size }
+
+// Settle records bytes actually written and refunds only the unwritten part.
+// Refunds are clamped to the current burst. Invalid counts do not settle the
+// grant, allowing the caller to correct the mistake. Concurrent calls settle
+// exactly once.
+func (g *Grant) Settle(written int64) error {
+	if written < 0 || written > g.size {
+		return ErrInvalid
+	}
+	b := g.budget
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if g.settled {
+		return ErrSettled
+	}
+	g.settled = true
+	b.refill(b.now())
+	b.credit = min(b.policy.Burst*scale, b.credit+(g.size-written)*scale)
+	b.outstanding--
+	b.reserved -= g.size
+	b.wakeHead()
+	return nil
+}
