@@ -268,12 +268,12 @@
     }
   ],
   "counts": {
-    "schema_paths": 531,
-    "schema_leaves": 443,
-    "registry_entries": 443,
+    "schema_paths": 534,
+    "schema_leaves": 446,
+    "registry_entries": 446,
     "startup_consumed": 39,
     "by_class": {
-      "hot_reload": 391,
+      "hot_reload": 394,
       "ignored_deprecated": 4,
       "new_listener_only": 7,
       "restart_required": 39,
@@ -3728,6 +3728,19 @@
       "secret_digested": false
     },
     {
+      "path": "servers.*.locations.*.resilience.retry_on",
+      "class": "hot_reload",
+      "subsystem": "resilience",
+      "reason": "the retry settings are read from the live policy at the start of each request, so a changed value governs the next request; a sequence already in flight keeps the values it started under, because changing an attempt budget underneath a running retry would make the deadline arithmetic incoherent",
+      "startup_consumed": false,
+      "address_keyed": false,
+      "conditional": false,
+      "deprecated": false,
+      "ignored": false,
+      "reserved": false,
+      "secret_digested": false
+    },
+    {
       "path": "servers.*.locations.*.response_headers.*.name",
       "class": "hot_reload",
       "subsystem": "headers",
@@ -5561,6 +5574,19 @@
       "secret_digested": false
     },
     {
+      "path": "upstreams.*.resilience.circuit_on",
+      "class": "hot_reload",
+      "subsystem": "resilience",
+      "reason": "the resolved resilience policy is swapped into the live pool as an atomic pointer at commit, deliberately without rebuilding it: admission counters, parked requests and per-backend state all survive, a raised limit wakes waiters immediately, and a lowered one lets the excess drain instead of failing requests that are already in flight",
+      "startup_consumed": false,
+      "address_keyed": false,
+      "conditional": false,
+      "deprecated": false,
+      "ignored": false,
+      "reserved": false,
+      "secret_digested": false
+    },
+    {
       "path": "upstreams.*.resilience.fail_timeout",
       "class": "hot_reload",
       "subsystem": "resilience",
@@ -5705,6 +5731,19 @@
     },
     {
       "path": "upstreams.*.resilience.retry_deadline",
+      "class": "hot_reload",
+      "subsystem": "resilience",
+      "reason": "the retry settings are read from the live policy at the start of each request, so a changed value governs the next request; a sequence already in flight keeps the values it started under, because changing an attempt budget underneath a running retry would make the deadline arithmetic incoherent",
+      "startup_consumed": false,
+      "address_keyed": false,
+      "conditional": false,
+      "deprecated": false,
+      "ignored": false,
+      "reserved": false,
+      "secret_digested": false
+    },
+    {
+      "path": "upstreams.*.resilience.retry_on",
       "class": "hot_reload",
       "subsystem": "resilience",
       "reason": "the retry settings are read from the live policy at the start of each request, so a changed value governs the next request; a sequence already in flight keeps the values it started under, because changing an attempt budget underneath a running retry would make the deadline arithmetic incoherent",

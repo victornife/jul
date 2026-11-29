@@ -106,36 +106,71 @@ func (f *forwardAuth) decide(ctx context.Context, r *http.Request) (forwardResul
 		req.Header.Del("X-Forwarded-Host")
 	}
 
-	resp, err := f.dep.do(req)
+	var res forwardResult
+	err = f.dep.doEvaluated(req, func(actx context.Context, _ string, resp *http.Response, retryOn, circuitOn upstream.OutcomeMask) (authAttemptEvaluation, error) {
+		decision := upstream.ClassifyApplicationOutcome(upstream.HTTPOutcomeClass(resp.StatusCode), retryOn, circuitOn)
+		var hint upstream.RetryAfterHint
+		if decision.Retryable {
+			hint = upstream.ParseRetryAfter(resp.Header.Values("Retry-After"), f.dep.nowTime())
+		}
+		return authAttemptEvaluation{
+			classification: decision.Classification,
+			retryOutcome:   decision.Retryable,
+			retryAfter:     hint,
+			onRetain: func() (upstream.AttemptClassification, error) {
+				body, complete, bodyErr := readLimited(resp.Body, 64<<10)
+				_ = resp.Body.Close()
+				cls := decision.Classification
+				if bodyErr != nil {
+					if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+						// Never authorize a request on a truncated 2xx auth response.
+						return cls, bodyErr
+					}
+					body = nil
+					if cls.Health() != upstream.HealthFailure {
+						cls = upstream.ClassifyAttemptError(bodyErr, ctx, actx)
+					}
+				} else if !complete {
+					if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+						// A 2xx auth response exceeding 64 KiB cannot be proven complete
+						// within the bounded read; fail closed neutrally instead of
+						// authorizing an unverified stream.
+						return upstream.ApplicationNeutral(), authPolicyError{msg: "forward_auth: 2xx response body exceeds 64 KiB limit"}
+					}
+					if cls.Health() == upstream.HealthSuccess {
+						// A capped (>64 KiB) denial body closed early without reaching
+						// EOF, so it must not credit a half-open probe with recovery.
+						cls = upstream.ApplicationNeutral()
+					}
+				}
+
+				cur := forwardResult{
+					statusCode: resp.StatusCode,
+					body:       body,
+					header:     resp.Header.Clone(),
+				}
+				if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+					cur.ok = true
+					cur.copyHeaders = make(http.Header)
+					hop := connectionScopedHeaders(resp.Header)
+					for _, name := range f.headers {
+						if hop[http.CanonicalHeaderKey(name)] {
+							continue
+						}
+						if v := resp.Header.Values(name); len(v) > 0 {
+							for _, vv := range v {
+								cur.copyHeaders.Add(name, vv)
+							}
+						}
+					}
+				}
+				res = cur
+				return cls, nil
+			},
+		}, nil
+	})
 	if err != nil {
 		return forwardResult{}, err
-	}
-	defer resp.Body.Close()
-	body, bodyErr := readLimited(resp.Body, 64<<10)
-	if bodyErr != nil {
-		// Do not relay a partially-read body to the client.
-		body = nil
-	}
-
-	res := forwardResult{
-		statusCode: resp.StatusCode,
-		body:       body,
-		header:     resp.Header.Clone(),
-	}
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		res.ok = true
-		res.copyHeaders = make(http.Header)
-		hop := connectionScopedHeaders(resp.Header)
-		for _, name := range f.headers {
-			if hop[http.CanonicalHeaderKey(name)] {
-				continue
-			}
-			if v := resp.Header.Values(name); len(v) > 0 {
-				for _, vv := range v {
-					res.copyHeaders.Add(name, vv)
-				}
-			}
-		}
 	}
 	return res, nil
 }

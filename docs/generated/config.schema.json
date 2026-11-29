@@ -2050,6 +2050,22 @@
                       "pattern": "^-?([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",
                       "type": "string",
                       "x-jul-constraint": "0s to 5m"
+                    },
+                    "retry_on": {
+                      "description": "RetryOn overrides the pool's application-status retry list for this location",
+                      "items": {
+                        "enum": [
+                          "http_500",
+                          "http_502",
+                          "http_503",
+                          "http_504",
+                          "http_429"
+                        ],
+                        "type": "string"
+                      },
+                      "type": "array",
+                      "uniqueItems": true,
+                      "x-jul-constraint": "exact lowercase enum; no duplicate values"
                     }
                   },
                   "type": "object"
@@ -3300,6 +3316,22 @@
                 "type": "integer",
                 "x-jul-constraint": "0 or greater"
               },
+              "circuit_on": {
+                "description": "CircuitOn lists opt-in application outcome tokens counted against passive backend circuit health (\"http_500\", \"http_502\", \"http_503\", \"http_504\", \"http_429\")",
+                "items": {
+                  "enum": [
+                    "http_500",
+                    "http_502",
+                    "http_503",
+                    "http_504",
+                    "http_429"
+                  ],
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true,
+                "x-jul-constraint": "exact lowercase enum; no duplicate values"
+              },
               "fail_timeout": {
                 "default": "10s",
                 "description": "FailTimeout is how long a backend stays out of rotation before it is probed",
@@ -3379,6 +3411,22 @@
                 "pattern": "^-?([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",
                 "type": "string",
                 "x-jul-constraint": "0s to 5m"
+              },
+              "retry_on": {
+                "description": "RetryOn lists opt-in application outcome tokens eligible for bounded retry (\"http_500\", \"http_502\", \"http_503\", \"http_504\", \"http_429\")",
+                "items": {
+                  "enum": [
+                    "http_500",
+                    "http_502",
+                    "http_503",
+                    "http_504",
+                    "http_429"
+                  ],
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true,
+                "x-jul-constraint": "exact lowercase enum; no duplicate values"
               }
             },
             "type": "object"

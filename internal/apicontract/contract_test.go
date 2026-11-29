@@ -354,6 +354,37 @@ func TestDocumentIsValidJSONAndDeclaresOpenAPI31(t *testing.T) {
 	}
 }
 
+func TestOutcomeListsPublishClosedEnumAndUniqueItems(t *testing.T) {
+	doc := build(t)
+	found := 0
+	var walk func(s *Schema)
+	walk = func(s *Schema) {
+		if s == nil {
+			return
+		}
+		if res := s.Properties["resilience"]; res != nil {
+			for _, field := range []string{"retry_on", "circuit_on"} {
+				prop := res.Properties[field]
+				if prop == nil || !prop.UniqueItems || prop.Items == nil || len(prop.Items.Enum) != 5 {
+					t.Fatalf("inline resilience.%s missing uniqueItems/enum: %+v", field, prop)
+				}
+				found++
+			}
+		}
+		walk(s.Items)
+		walk(s.AdditionalPropertiesSchema)
+		for _, child := range s.Properties {
+			walk(child)
+		}
+	}
+	for _, sch := range doc.Components.Schemas {
+		walk(sch)
+	}
+	if found < 2 {
+		t.Fatalf("expected retry_on and circuit_on schemas in OpenAPI, found %d", found)
+	}
+}
+
 // TestEveryRefResolves. A dangling $ref makes a generated client fail to build
 // with an error that points at the client generator rather than at the source.
 func TestEveryRefResolves(t *testing.T) {

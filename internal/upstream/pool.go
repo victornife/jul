@@ -33,6 +33,20 @@ const dialFailureLogInterval = 10 * time.Second
 
 // Pool is a named set of backends fronted by a load-balancing strategy and
 // passive health checking.
+type poolMetricGate struct {
+	mu      sync.RWMutex
+	retired bool
+}
+
+func (g *poolMetricGate) retire() {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	g.retired = true
+	g.mu.Unlock()
+}
+
 type Pool struct {
 	name     string
 	scheme   string
@@ -115,6 +129,12 @@ type Pool struct {
 	// once and never replaced: a policy swap changes the percentage and leaves
 	// the accumulated window alone, so a reload cannot grant a fresh retry burst.
 	budget *Budget
+
+	metricGate          *poolMetricGate
+	onRetryAttempt      atomic.Pointer[func(pool string, stop StopReason)]
+	onRetryBudgetDenied atomic.Pointer[func(pool string)]
+	// jitter overrides fullJitter in deterministic tests; nil in production.
+	jitter func(time.Duration) time.Duration
 }
 
 // NewPool builds a Pool from an upstream config. scheme is the proxy scheme
@@ -128,13 +148,14 @@ func NewPool(cfg config.UpstreamConfig, scheme string) (*Pool, error) {
 		return nil, fmt.Errorf("upstream %q: %w", cfg.Name, err)
 	}
 	p := &Pool{
-		name:      cfg.Name,
-		scheme:    scheme,
-		strategy:  cfg.Strategy,
-		dynamic:   discoveryEnabled(cfg.Discovery),
-		done:      make(chan struct{}),
-		admission: NewAdmission(policy),
-		budget:    NewBudget(policy.RetryBudgetPercent()),
+		name:       cfg.Name,
+		scheme:     scheme,
+		strategy:   cfg.Strategy,
+		dynamic:    discoveryEnabled(cfg.Discovery),
+		done:       make(chan struct{}),
+		admission:  NewAdmission(policy),
+		budget:     NewBudget(policy.RetryBudgetPercent()),
+		metricGate: &poolMetricGate{},
 	}
 	if cfg.Strategy == "consistent_hash" && cfg.Hash != nil {
 		p.hash = affinity.NewSource(cfg.Hash.Key, cfg.Hash.Name)
@@ -219,6 +240,10 @@ func (p *Pool) ForceClose(b *Backend) bool { return b.circuit.forceClose() }
 
 // Name returns the pool name.
 func (p *Pool) Name() string { return p.name }
+
+// Dynamic reports whether this pool's backend set is driven by dynamic service
+// discovery rather than a static server list.
+func (p *Pool) Dynamic() bool { return p != nil && p.dynamic }
 
 // Admission returns the pool's admission owner. Callers admit before doing any
 // upstream work and release exactly once when that work ends.
@@ -341,6 +366,76 @@ func (p *Pool) applyCircuitHook(backends []*Backend) {
 // checker (RegistryOptions.OnHealth), so passive and active transitions feed
 // one gauge and one Console health-history entry per backend.
 func (p *Pool) SetHealthHook(h HealthHook) { p.healthHook = h }
+
+// SetRetryHooks wires bounded retry-attempt and budget-denial metric callbacks.
+// Late completions after pool-name retirement are fenced under metricGate so
+// retired pool series are never recreated after DeletePartialMatch across any
+// number of draining pool generations.
+func (p *Pool) SetRetryHooks(onAttempt func(pool string, stop StopReason), onBudgetDenied func(pool string)) {
+	if p == nil {
+		return
+	}
+	if onAttempt != nil {
+		p.onRetryAttempt.Store(&onAttempt)
+	} else {
+		p.onRetryAttempt.Store(nil)
+	}
+	if onBudgetDenied != nil {
+		p.onRetryBudgetDenied.Store(&onBudgetDenied)
+	} else {
+		p.onRetryBudgetDenied.Store(nil)
+	}
+}
+
+// retireMetrics permanently silences retry and budget metric callbacks on this
+// pool's metric gate strictly before OnPoolRetired deletes Prometheus series.
+func (p *Pool) retireMetrics() {
+	if p == nil || p.metricGate == nil {
+		return
+	}
+	p.metricGate.retire()
+}
+
+func (p *Pool) observeRetryAttempts(retriesMade int, stop StopReason) {
+	if retriesMade <= 0 || p == nil || p.metricGate == nil {
+		return
+	}
+	fn := p.onRetryAttempt.Load()
+	if fn == nil {
+		return
+	}
+	p.metricGate.mu.RLock()
+	defer p.metricGate.mu.RUnlock()
+	if p.metricGate.retired {
+		return
+	}
+	for range retriesMade {
+		(*fn)(p.name, stop)
+	}
+}
+
+func (p *Pool) observeRetryBudgetDenied() {
+	if p == nil || p.metricGate == nil {
+		return
+	}
+	fn := p.onRetryBudgetDenied.Load()
+	if fn == nil {
+		return
+	}
+	p.metricGate.mu.RLock()
+	defer p.metricGate.mu.RUnlock()
+	if p.metricGate.retired {
+		return
+	}
+	(*fn)(p.name)
+}
+
+func (p *Pool) jitterFn() func(time.Duration) time.Duration {
+	if p != nil && p.jitter != nil {
+		return p.jitter
+	}
+	return fullJitter
+}
 
 // AllowDialFailureLog reports whether a throttled dial-failure heartbeat may be
 // logged now for this pool. Callers still count every failure regardless of

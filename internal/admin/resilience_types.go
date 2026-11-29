@@ -46,11 +46,13 @@ type ResilienceLimits struct {
 	PendingTimeout           string `json:"pending_timeout,omitempty"`
 	MaxConnectionsPerBackend int    `json:"max_connections_per_backend"`
 
-	RetryAttempts       int    `json:"retry_attempts"`
-	RetryDeadline       string `json:"retry_deadline,omitempty"`
-	RetryBackoffInitial string `json:"retry_backoff_initial,omitempty"`
-	RetryBackoffMax     string `json:"retry_backoff_max,omitempty"`
-	RetryBudgetPercent  int    `json:"retry_budget_percent"`
+	RetryAttempts       int      `json:"retry_attempts"`
+	RetryDeadline       string   `json:"retry_deadline,omitempty"`
+	RetryBackoffInitial string   `json:"retry_backoff_initial,omitempty"`
+	RetryBackoffMax     string   `json:"retry_backoff_max,omitempty"`
+	RetryBudgetPercent  int      `json:"retry_budget_percent"`
+	RetryOn             []string `json:"retry_on,omitempty"`
+	CircuitOn           []string `json:"circuit_on,omitempty"`
 
 	CircuitMaxFails       int    `json:"circuit_max_fails"`
 	CircuitFailTimeout    string `json:"circuit_fail_timeout,omitempty"`

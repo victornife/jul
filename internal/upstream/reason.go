@@ -50,9 +50,17 @@ const (
 	// ReasonUpstreamTLSIdentity means the backend failed to prove its identity.
 	// It is deterministic and therefore never retried.
 	ReasonUpstreamTLSIdentity Reason = "upstream_tls_identity"
+	// ReasonUpstreamApplicationFailure means the backend returned an
+	// application-level failure status selected by policy (circuit_on or
+	// exhausted retry_on). The client sees the backend's own status.
+	ReasonUpstreamApplicationFailure Reason = "upstream_application_failure"
 	// ReasonRetryBudgetExhausted means retries were suppressed by the pool's
 	// budget. The client sees the last attempt's own status.
 	ReasonRetryBudgetExhausted Reason = "retry_budget_exhausted"
+	// ReasonRetryAfterExceeded means an accepted upstream Retry-After hint
+	// exceeded the configured backoff or remaining deadline envelope, so retry
+	// was suppressed and the last attempt's status stands.
+	ReasonRetryAfterExceeded Reason = "retry_after_exceeded"
 	// ReasonRetryDeadlineExhausted means the overall retry deadline was consumed.
 	ReasonRetryDeadlineExhausted Reason = "retry_deadline_exhausted"
 	// ReasonRequestNotReplayable means the method, body or an already-started
@@ -114,7 +122,9 @@ var reasonTable = []struct {
 	{ReasonUpstreamConnectFailed, http.StatusBadGateway, GRPCCodeUnavailable},
 	{ReasonUpstreamTimeout, http.StatusGatewayTimeout, GRPCCodeDeadlineExceeded},
 	{ReasonUpstreamTLSIdentity, http.StatusBadGateway, GRPCCodeUnavailable},
+	{ReasonUpstreamApplicationFailure, StatusFromLastAttempt, grpcCodeFromLastAttempt},
 	{ReasonRetryBudgetExhausted, StatusFromLastAttempt, grpcCodeFromLastAttempt},
+	{ReasonRetryAfterExceeded, StatusFromLastAttempt, grpcCodeFromLastAttempt},
 	{ReasonRetryDeadlineExhausted, http.StatusGatewayTimeout, GRPCCodeDeadlineExceeded},
 	{ReasonRequestNotReplayable, StatusFromLastAttempt, grpcCodeFromLastAttempt},
 	{ReasonClientCancelled, StatusClientClosedRequest, GRPCCodeCancelled},
@@ -173,6 +183,18 @@ func (r Reason) GRPCCode() uint32 {
 // is transient and load-shaped.
 func (r Reason) RetryAfter() bool { return r == ReasonProxyOverloaded }
 
+// ErrRetryDeadlineExhausted marks an operation terminated because Jul's own
+// retry_deadline elapsed after abandoning a prior attempt (for example during
+// backoff). It wraps context.DeadlineExceeded so errors.Is callers see a
+// standard deadline sentinel while ReasonFor distinguishes it from a single
+// backend socket timeout.
+var ErrRetryDeadlineExhausted = retryDeadlineError{}
+
+type retryDeadlineError struct{}
+
+func (retryDeadlineError) Error() string { return "upstream retry deadline exhausted" }
+func (retryDeadlineError) Unwrap() error { return context.DeadlineExceeded }
+
 // ReasonFor classifies a failure.
 //
 // inbound is the *client's* request context, and it is the only way to tell a
@@ -204,6 +226,9 @@ func ReasonFor(err error, inbound context.Context) Reason {
 			return ReasonClientDeadline
 		}
 	}
+	if errors.Is(err, ErrRetryDeadlineExhausted) {
+		return ReasonRetryDeadlineExhausted
+	}
 	var bodyErr *ClientBodyError
 	if errors.As(err, &bodyErr) {
 		return ReasonClientRequestBody
@@ -233,6 +258,8 @@ func ReasonForStop(stop StopReason, err error, inbound context.Context) Reason {
 	switch stop {
 	case StopBudget:
 		return ReasonRetryBudgetExhausted
+	case StopRetryAfter:
+		return ReasonRetryAfterExceeded
 	case StopNotRetryable, StopResponseStarted:
 		return ReasonRequestNotReplayable
 	case StopDeadline:
@@ -250,6 +277,34 @@ func ReasonForStop(stop StopReason, err error, inbound context.Context) Reason {
 		return ReasonUpstreamUnavailable
 	}
 	return ReasonFor(err, inbound)
+}
+
+// ReasonForApplicationStop resolves the bounded operator-facing Reason when an
+// exchange ended with a retained HTTP application response rather than a
+// transport error. It returns "" on ordinary healthy/unselected responses so
+// access logs omit upstream_reason on normal traffic.
+func ReasonForApplicationStop(stop StopReason, decision ApplicationDecision, inbound context.Context) Reason {
+	switch stop {
+	case StopSuccess:
+		if decision.Classification.Health() == HealthFailure {
+			return ReasonUpstreamApplicationFailure
+		}
+		return ""
+	case StopBudget:
+		return ReasonRetryBudgetExhausted
+	case StopRetryAfter:
+		return ReasonRetryAfterExceeded
+	case StopNotRetryable, StopResponseStarted:
+		return ReasonRequestNotReplayable
+	case StopDeadline:
+		return ReasonRetryDeadlineExhausted
+	case StopCancelled:
+		return ReasonFor(context.Canceled, inbound)
+	case StopAttempts, StopNoBackend, StopTerminalError:
+		return ReasonUpstreamApplicationFailure
+	default:
+		return ""
+	}
 }
 
 // tlsIdentityFailure reports whether err is a backend failing to prove its

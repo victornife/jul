@@ -600,11 +600,13 @@ type upstreamResilience struct {
 	PendingTimeout           string `json:"pending_timeout,omitempty"`
 	MaxConnectionsPerBackend int    `json:"max_connections_per_backend,omitempty"`
 
-	RetryAttempts       int    `json:"retry_attempts,omitempty"`
-	RetryDeadline       string `json:"retry_deadline,omitempty"`
-	RetryBackoffInitial string `json:"retry_backoff_initial,omitempty"`
-	RetryBackoffMax     string `json:"retry_backoff_max,omitempty"`
-	RetryBudgetPercent  int    `json:"retry_budget_percent,omitempty"`
+	RetryAttempts       int      `json:"retry_attempts,omitempty"`
+	RetryDeadline       string   `json:"retry_deadline,omitempty"`
+	RetryBackoffInitial string   `json:"retry_backoff_initial,omitempty"`
+	RetryBackoffMax     string   `json:"retry_backoff_max,omitempty"`
+	RetryBudgetPercent  int      `json:"retry_budget_percent,omitempty"`
+	RetryOn             []string `json:"retry_on,omitempty"`
+	CircuitOn           []string `json:"circuit_on,omitempty"`
 
 	CircuitHalfOpenProbes *int `json:"circuit_half_open_probes,omitempty"`
 }

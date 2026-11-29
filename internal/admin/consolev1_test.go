@@ -163,6 +163,10 @@ func TestStatusAPI(t *testing.T) {
 			Name:                      "api",
 			HealthCheck:               &config.HealthCheckConfig{Enabled: true},
 			Discovery:                 &config.DiscoveryConfig{Type: "dns"},
+			Resilience: &config.ResilienceConfig{
+				RetryOn:   []string{"http_503"},
+				CircuitOn: []string{"http_500", "http_503"},
+			},
 		}, {
 			Name:     "sessions",
 			Strategy: "consistent_hash",
@@ -204,7 +208,7 @@ func TestStatusAPI(t *testing.T) {
 		"WebSocket Extended CONNECT (HTTP/2)", "WebSocket Extended CONNECT (HTTP/3)",
 		"WebSocket upstream HTTP/3",
 		"gRPC transcoding", "Upstream pools", "Active health checks", "Service discovery",
-		"Consistent-hash affinity",
+		"Consistent-hash affinity", "Application outcome policy",
 		"Prometheus metrics", "Access log", "Backend dial-failure accounting",
 		"Per-route HTTP metrics",
 		"Admin transport security", "Supported external admin API",

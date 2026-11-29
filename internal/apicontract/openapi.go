@@ -116,6 +116,7 @@ type Schema struct {
 	Format                     string             `json:"format,omitempty"`
 	Description                string             `json:"description,omitempty"`
 	Enum                       []string           `json:"enum,omitempty"`
+	UniqueItems                bool               `json:"uniqueItems,omitempty"`
 	Default                    any                `json:"default,omitempty"`
 	Items                      *Schema            `json:"items,omitempty"`
 	Properties                 map[string]*Schema `json:"properties,omitempty"`

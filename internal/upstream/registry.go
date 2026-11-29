@@ -46,9 +46,12 @@ type Registry struct {
 	// production. The plain seam above is kept for tests that replace it.
 	startHealthChecksTLS func(*Pool, config.HealthCheckConfig, *backendtls.Policy, HealthHook, ProbeHook)
 
-	mu     sync.Mutex
-	live   map[poolKey]*poolEntry // committed pools currently serving, keyed by (name, scheme)
-	staged map[poolKey]*poolEntry // pools assembled by the in-progress build
+	commitMu    sync.Mutex
+	mu          sync.Mutex
+	live        map[poolKey]*poolEntry // committed pools currently serving, keyed by (name, scheme)
+	staged      map[poolKey]*poolEntry // pools assembled by the in-progress build
+	metricGates map[string]*poolMetricGate
+	stagedGates map[string]*poolMetricGate
 
 	// stagedDial/stagedEgressID belong to the in-progress handler generation.
 	// HandlerFactory sets them immediately after Begin. A discovery pool can be
@@ -78,6 +81,12 @@ type RegistryOptions struct {
 	// backend is deliberately not an argument: the counter is per pool and
 	// destination state, and a backend address is an unbounded label.
 	OnCircuitTransition func(pool string, to BackendState)
+	// OnRetryAttempt reports one retry attempt and the bounded StopReason that
+	// ended its sequence.
+	OnRetryAttempt func(pool string, stop StopReason)
+	// OnRetryBudgetDenied reports a retry suppressed because the pool's retry
+	// budget was spent.
+	OnRetryBudgetDenied func(pool string)
 	// OnPoolRetired reports a pool identity leaving the live set, so its series
 	// can be deleted. Without it a pool name churned by admin patches keeps its
 	// series until the process restarts.
@@ -212,7 +221,23 @@ func NewRegistry(opts RegistryOptions) *Registry {
 		startHealthChecksTLS: (*Pool).StartHealthChecksWithTLS,
 		live:                 make(map[poolKey]*poolEntry),
 		staged:               make(map[poolKey]*poolEntry),
+		metricGates:          make(map[string]*poolMetricGate),
 	}
+}
+
+func (r *Registry) stagedMetricGateLocked(name string) *poolMetricGate {
+	if g, ok := r.metricGates[name]; ok {
+		return g
+	}
+	if r.stagedGates == nil {
+		r.stagedGates = make(map[string]*poolMetricGate)
+	}
+	g, ok := r.stagedGates[name]
+	if !ok {
+		g = &poolMetricGate{}
+		r.stagedGates[name] = g
+	}
+	return g
 }
 
 // Begin starts a new build. It must be paired with exactly one of Commit or
@@ -221,6 +246,7 @@ func (r *Registry) Begin() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.staged = make(map[poolKey]*poolEntry)
+	r.stagedGates = nil
 	r.stagedDial = r.opts.DialContext
 	r.stagedEgressID = 0
 }
@@ -332,8 +358,10 @@ func (r *Registry) For(ctx context.Context, up config.UpstreamConfig, scheme str
 	// Wired unconditionally, not only when health_check is enabled: a passive
 	// (dial-triggered) transition deserves the same gauge/history entry as an
 	// active-checker one even on a pool with no active checks configured.
+	pool.metricGate = r.stagedMetricGateLocked(up.Name)
 	pool.SetHealthHook(r.healthHookFor(up.Name, pool))
 	pool.SetCircuitHook(r.opts.OnCircuitTransition)
+	pool.SetRetryHooks(r.opts.OnRetryAttempt, r.opts.OnRetryBudgetDenied)
 	pool.SetAffinityHook(r.opts.OnAffinityKey)
 	var d Discoverer
 	if disco {
@@ -420,9 +448,19 @@ func discoveryCfgOrZero(cfg *config.DiscoveryConfig) config.DiscoveryConfig {
 // (removed upstreams and replaced pools), stopping their goroutines. It is
 // called only after a successful build.
 func (r *Registry) Commit() {
+	r.commitMu.Lock()
+	defer r.commitMu.Unlock()
+
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, e := range r.staged {
+	if r.metricGates == nil {
+		r.metricGates = make(map[string]*poolMetricGate)
+	}
+	for key, e := range r.staged {
+		if !e.reused {
+			if _, ok := r.metricGates[key.name]; !ok {
+				r.metricGates[key.name] = e.pool.metricGate
+			}
+		}
 		// Retuned before the backend set is replaced, so a backend built by this
 		// same reload starts on the new thresholds rather than the old ones.
 		if e.reused {
@@ -465,14 +503,35 @@ func (r *Registry) Commit() {
 		}
 	}
 	r.live = r.staged
-	if r.opts.OnPoolRetired != nil {
-		for name := range wasLive {
-			if !r.hasLiveName(name) {
-				r.opts.OnPoolRetired(name)
-			}
+	type retiredGate struct {
+		name string
+		gate *poolMetricGate
+	}
+	var retired []retiredGate
+	for name := range wasLive {
+		if !r.hasLiveName(name) {
+			gate := r.metricGates[name]
+			delete(r.metricGates, name)
+			retired = append(retired, retiredGate{name: name, gate: gate})
 		}
 	}
 	r.staged = make(map[poolKey]*poolEntry)
+	r.stagedGates = nil
+	r.mu.Unlock()
+
+	// Retire metric gates and invoke OnPoolRetired outside r.mu (still serialized
+	// by commitMu) so a retry callback querying Registry.Stats cannot deadlock.
+	for _, rg := range retired {
+		if rg.gate != nil {
+			rg.gate.retire()
+		}
+		if r.opts.OnPoolRetired != nil {
+			r.opts.OnPoolRetired(rg.name)
+		}
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	// Seed the backend-count gauge for every live pool (discovery pools also
 	// update it from their refresher).
 	for key, e := range r.live {
@@ -646,7 +705,6 @@ func (r *Registry) Activate() {
 // untouched and keep serving the previous configuration.
 func (r *Registry) Abort() {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	for _, e := range r.staged {
 		if e.replaceDiscovery {
 			// The candidate worker never became live; close its candidate HTTP
@@ -662,7 +720,17 @@ func (r *Registry) Abort() {
 			e.pool.Close()
 		}
 	}
+	var stagedOnlyGates []*poolMetricGate
+	for _, g := range r.stagedGates {
+		stagedOnlyGates = append(stagedOnlyGates, g)
+	}
 	r.staged = make(map[poolKey]*poolEntry)
+	r.stagedGates = nil
+	r.mu.Unlock()
+
+	for _, g := range stagedOnlyGates {
+		g.retire()
+	}
 }
 
 // CandidateSnapshot returns a static snapshot of the staged pool for name and

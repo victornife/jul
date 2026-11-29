@@ -329,6 +329,7 @@ func (t *translator) translateLocation(d ngx.IDirective, serverRoot string, serv
 	scope := t.resolveIdioms(children(d), parent)
 	loc := config.LocationConfig{Match: match, Expires: scope.expires, MIME: scope.mime}
 	webSocket := exactWebSocket(children(d))
+	hasProxyPass := locationHasProxyPass(children(d))
 	root := serverRoot
 	index := serverIndex
 
@@ -415,6 +416,18 @@ func (t *translator) translateLocation(d ngx.IDirective, serverRoot string, serv
 				} else {
 					t.report.skip(c, "proxy_next_upstream_tries is only translated for an explicit bound of 2 or more; 0 (unlimited) and 1 (no retry) cannot be distinguished from Jul's retry_attempts=0, which means \"inherit the pool default\"")
 				}
+			}
+		case "proxy_next_upstream":
+			if !hasProxyPass {
+				t.report.skip(c, "proxy_next_upstream requires proxy_pass in the same location; non-HTTP-proxy locations do not apply HTTP retry_on")
+			} else if statuses, reason, ok := parseProxyNextUpstream(cp); ok {
+				if loc.Resilience == nil {
+					loc.Resilience = &config.LocationResilienceConfig{}
+				}
+				retryOn := append([]string(nil), statuses...)
+				loc.Resilience.RetryOn = &retryOn
+			} else {
+				t.report.skip(c, reason)
 			}
 		case "fastcgi_pass":
 			if len(cp) > 0 {

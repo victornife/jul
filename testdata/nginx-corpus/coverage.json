@@ -147,6 +147,7 @@
         "upstream-hash-affinity",
         "upstream-hash-affinity-runtime",
         "upstream-hash-blocking",
+        "upstream-next-upstream-runtime",
         "upstream-weighted",
         "upstream-weighted-runtime"
       ],
@@ -155,6 +156,7 @@
         "issue #365 real-Jul passive-failover/circuit-breaker E2E",
         "issue #365 real-Jul proxy_connect_timeout/proxy_read_timeout enforcement E2E",
         "issue #367 real-Jul stream passive-failover/circuit-breaker E2E",
+        "issue #406 NGX_LOCATION_PROXY_NEXT_UPSTREAM approximated translation -> servers[].locations[].resilience.retry_on with real-Jul HTTP 503 failover and POST non-replay E2E",
         "issue #432 NGX_UPSTREAM_HASH/NGX_UPSTREAM_IP_HASH -> consistent_hash translation and NGX_UPSTREAM_HASH_KEY blocking",
         "issue #432 real NGINX-vs-Jul hash-affinity E2E (per-tenant stickiness, keyless round robin, placement differences recorded as expected differences)"
       ],

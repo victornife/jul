@@ -22,19 +22,21 @@ func TestReasonMappingIsExhaustive(t *testing.T) {
 		status int
 		code   uint32
 	}{
-		ReasonUpstreamUnavailable:    {http.StatusServiceUnavailable, GRPCCodeUnavailable},
-		ReasonCircuitOpen:            {http.StatusServiceUnavailable, GRPCCodeUnavailable},
-		ReasonProxyOverloaded:        {http.StatusServiceUnavailable, GRPCCodeUnavailable},
-		ReasonBackendAtCapacity:      {http.StatusServiceUnavailable, GRPCCodeUnavailable},
-		ReasonUpstreamConnectFailed:  {http.StatusBadGateway, GRPCCodeUnavailable},
-		ReasonUpstreamTimeout:        {http.StatusGatewayTimeout, GRPCCodeDeadlineExceeded},
-		ReasonUpstreamTLSIdentity:    {http.StatusBadGateway, GRPCCodeUnavailable},
-		ReasonRetryBudgetExhausted:   {StatusFromLastAttempt, 0},
-		ReasonRetryDeadlineExhausted: {http.StatusGatewayTimeout, GRPCCodeDeadlineExceeded},
-		ReasonRequestNotReplayable:   {StatusFromLastAttempt, 0},
-		ReasonClientCancelled:        {StatusClientClosedRequest, GRPCCodeCancelled},
-		ReasonClientDeadline:         {http.StatusGatewayTimeout, GRPCCodeDeadlineExceeded},
-		ReasonClientRequestBody:      {http.StatusBadRequest, GRPCCodeInvalidArgument},
+		ReasonUpstreamUnavailable:        {http.StatusServiceUnavailable, GRPCCodeUnavailable},
+		ReasonCircuitOpen:                {http.StatusServiceUnavailable, GRPCCodeUnavailable},
+		ReasonProxyOverloaded:            {http.StatusServiceUnavailable, GRPCCodeUnavailable},
+		ReasonBackendAtCapacity:          {http.StatusServiceUnavailable, GRPCCodeUnavailable},
+		ReasonUpstreamConnectFailed:      {http.StatusBadGateway, GRPCCodeUnavailable},
+		ReasonUpstreamTimeout:            {http.StatusGatewayTimeout, GRPCCodeDeadlineExceeded},
+		ReasonUpstreamTLSIdentity:        {http.StatusBadGateway, GRPCCodeUnavailable},
+		ReasonUpstreamApplicationFailure: {StatusFromLastAttempt, 0},
+		ReasonRetryBudgetExhausted:       {StatusFromLastAttempt, 0},
+		ReasonRetryAfterExceeded:         {StatusFromLastAttempt, 0},
+		ReasonRetryDeadlineExhausted:     {http.StatusGatewayTimeout, GRPCCodeDeadlineExceeded},
+		ReasonRequestNotReplayable:       {StatusFromLastAttempt, 0},
+		ReasonClientCancelled:            {StatusClientClosedRequest, GRPCCodeCancelled},
+		ReasonClientDeadline:             {http.StatusGatewayTimeout, GRPCCodeDeadlineExceeded},
+		ReasonClientRequestBody:          {http.StatusBadRequest, GRPCCodeInvalidArgument},
 	}
 
 	reasons := Reasons()

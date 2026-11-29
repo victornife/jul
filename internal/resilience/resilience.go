@@ -42,6 +42,17 @@ const (
 // timeout, so an unstated maximum is a small one.
 const DefaultRetryBackoffMax = 500 * time.Millisecond
 
+// DefaultRetryAfterMax bounds accepted upstream Retry-After hints when
+// retry_backoff_max is not explicitly configured. RFC 9110 integer
+// delay-seconds has whole-second resolution, so 5s allows short upstream
+// shedding hints (1s-5s) while preventing unbounded request-goroutine sleeps.
+const DefaultRetryAfterMax = 5 * time.Second
+
+// MaxRetryAfterHorizon is the outer sanity bound on parsed Retry-After values;
+// anything larger is treated as malformed/out-of-range and falls back to local
+// backoff policy.
+const MaxRetryAfterHorizon = 24 * time.Hour
+
 // Options is the public [upstreams.resilience] block in the shape this package
 // consumes. config converts to it, so this package never imports config.
 //
@@ -81,6 +92,28 @@ type Options struct {
 	// a trailing window. 0 is unbudgeted. It owns a window, so unlike the other
 	// retry controls it is pool-scoped and a location may not override it.
 	RetryBudgetPercent int
+	// RetryOn lists opt-in application outcome tokens eligible for bounded
+	// retry. Empty/nil disables application-status retries.
+	RetryOn []string
+	// CircuitOn lists opt-in application outcome tokens counted as passive
+	// circuit-breaker failures. Pool-scoped only; empty/nil disables
+	// application-status circuit accounting.
+	CircuitOn []string
+}
+
+func (o Options) isZero() bool {
+	return o.MaxActiveRequests == 0 &&
+		o.MaxActivePerBackend == 0 &&
+		o.MaxPendingRequests == 0 &&
+		o.PendingTimeout == 0 &&
+		o.MaxConnectionsPerBackend == 0 &&
+		o.RetryAttempts == 0 &&
+		o.RetryDeadline == 0 &&
+		o.RetryBackoffInitial == 0 &&
+		o.RetryBackoffMax == 0 &&
+		o.RetryBudgetPercent == 0 &&
+		len(o.RetryOn) == 0 &&
+		len(o.CircuitOn) == 0
 }
 
 // Policy is the resolved, immutable resilience policy. Consumers receive only
@@ -96,7 +129,10 @@ type Policy struct {
 	retryDeadline            time.Duration
 	retryBackoffInitial      time.Duration
 	retryBackoffMax          time.Duration
+	explicitBackoffMax       bool
 	retryBudgetPercent       int
+	retryOn                  OutcomeMask
+	circuitOn                OutcomeMask
 }
 
 // Default is the policy every zero-valued configuration resolves to: no
@@ -108,10 +144,18 @@ var Default = &Policy{}
 // error only for values that validation should already have rejected; callers
 // in the data path never see one.
 func Resolve(o Options) (*Policy, error) {
-	if o == (Options{}) {
+	if o.isZero() {
 		return Default, nil
 	}
 	if err := check(o); err != nil {
+		return nil, err
+	}
+	retryOn, err := ParseOutcomes("retry_on", o.RetryOn)
+	if err != nil {
+		return nil, err
+	}
+	circuitOn, err := ParseOutcomes("circuit_on", o.CircuitOn)
+	if err != nil {
 		return nil, err
 	}
 	backoffMax := o.RetryBackoffMax
@@ -128,7 +172,10 @@ func Resolve(o Options) (*Policy, error) {
 		retryDeadline:            o.RetryDeadline,
 		retryBackoffInitial:      o.RetryBackoffInitial,
 		retryBackoffMax:          backoffMax,
+		explicitBackoffMax:       o.RetryBackoffMax > 0,
 		retryBudgetPercent:       o.RetryBudgetPercent,
+		retryOn:                  retryOn,
+		circuitOn:                circuitOn,
 	}, nil
 }
 
@@ -200,6 +247,23 @@ func (p *Policy) RetryBackoffMax() time.Duration { return p.retryBackoffMax }
 // RetryBudgetPercent returns the retry allowance as a percentage of primary
 // attempts over a trailing window; 0 is unbudgeted.
 func (p *Policy) RetryBudgetPercent() int { return p.retryBudgetPercent }
+
+// RetryOn returns the resolved mask of application outcomes eligible for retry.
+func (p *Policy) RetryOn() OutcomeMask { return p.retryOn }
+
+// CircuitOn returns the resolved mask of application outcomes counted against
+// passive backend health.
+func (p *Policy) CircuitOn() OutcomeMask { return p.circuitOn }
+
+// RetryAfterMax returns the policy ceiling on accepted upstream Retry-After
+// hints: an explicit retry_backoff_max when configured, or
+// DefaultRetryAfterMax otherwise.
+func (p *Policy) RetryAfterMax() time.Duration {
+	if p.explicitBackoffMax {
+		return p.retryBackoffMax
+	}
+	return DefaultRetryAfterMax
+}
 
 // Bounded reports whether the policy constrains anything at all. Consumers use
 // it to keep the completely-unconfigured path free of even a counter update.

@@ -948,6 +948,21 @@
       "active_when": "always"
     },
     {
+      "go_field": "LocationResilienceConfig.RetryOn",
+      "path": "servers[].locations[].resilience.retry_on",
+      "kind": "enum_list",
+      "constraint": "exact lowercase enum; no duplicate values",
+      "zero_semantics": "omitted inherits the pool retry_on list; an explicit empty list [] disables application-status retries for this location",
+      "active_when": "HTTP proxy routes",
+      "allowed": [
+        "http_500",
+        "http_502",
+        "http_503",
+        "http_504",
+        "http_429"
+      ]
+    },
+    {
       "go_field": "MIMEConfig.DefaultType",
       "path": "mime.default_type / servers[].mime.default_type / servers[].locations[].mime.default_type",
       "kind": "grammar",
@@ -1254,6 +1269,21 @@
       "active_when": "always"
     },
     {
+      "go_field": "ResilienceConfig.CircuitOn",
+      "path": "upstreams[].resilience.circuit_on",
+      "kind": "enum_list",
+      "constraint": "exact lowercase enum; no duplicate values",
+      "zero_semantics": "omitted or [] disables application-status circuit accounting",
+      "active_when": "HTTP proxy, forward-auth and JWKS consumers",
+      "allowed": [
+        "http_500",
+        "http_502",
+        "http_503",
+        "http_504",
+        "http_429"
+      ]
+    },
+    {
       "go_field": "ResilienceConfig.FailTimeout",
       "path": "upstreams[].resilience.fail_timeout",
       "kind": "duration",
@@ -1348,6 +1378,21 @@
       "constraint": "0s to 5m",
       "zero_semantics": "omitted/zero means the request context is the only bound",
       "active_when": "always"
+    },
+    {
+      "go_field": "ResilienceConfig.RetryOn",
+      "path": "upstreams[].resilience.retry_on",
+      "kind": "enum_list",
+      "constraint": "exact lowercase enum; no duplicate values",
+      "zero_semantics": "omitted or [] disables application-status retries",
+      "active_when": "HTTP proxy, forward-auth and JWKS consumers",
+      "allowed": [
+        "http_500",
+        "http_502",
+        "http_503",
+        "http_504",
+        "http_429"
+      ]
     },
     {
       "go_field": "ResponseHeaderOp.Name",

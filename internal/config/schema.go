@@ -969,6 +969,15 @@ type ResilienceConfig struct {
 	// a trailing window. 0 is unbudgeted. It owns a window, so unlike the other
 	// retry controls it is pool-scoped and no location may override it.
 	RetryBudgetPercent int `toml:"retry_budget_percent"`
+	// RetryOn lists opt-in application outcome tokens eligible for bounded
+	// retry ("http_500", "http_502", "http_503", "http_504", "http_429").
+	// Omission or [] disables application-status retries.
+	RetryOn []string `toml:"retry_on,omitempty"`
+	// CircuitOn lists opt-in application outcome tokens counted against passive
+	// backend circuit health ("http_500", "http_502", "http_503", "http_504",
+	// "http_429"). Pool-scoped only; omission or [] disables application-status
+	// circuit accounting.
+	CircuitOn []string `toml:"circuit_on,omitempty"`
 
 	// CircuitHalfOpenProbes bounds how many requests may test a recovering
 	// backend at once. It defaults to 1; an explicit 0 means unbounded, which
@@ -1010,6 +1019,11 @@ type LocationResilienceConfig struct {
 	RetryBackoffInitial Duration `toml:"retry_backoff_initial"`
 	// RetryBackoffMax overrides the pool's clamp on backoff growth. 0 inherits.
 	RetryBackoffMax Duration `toml:"retry_backoff_max"`
+	// RetryOn overrides the pool's application-status retry list for this
+	// location. Omission inherits the pool's retry_on list; an explicit []
+	// disables application-status retries for this location; a non-empty list
+	// replaces the pool's list.
+	RetryOn *[]string `toml:"retry_on"`
 }
 
 // Options converts the location block into the shape internal/resilience
@@ -1018,12 +1032,17 @@ func (r *LocationResilienceConfig) Options() resilience.Options {
 	if r == nil {
 		return resilience.Options{}
 	}
+	var retryOn []string
+	if r.RetryOn != nil {
+		retryOn = *r.RetryOn
+	}
 	return resilience.Options{
 		MaxConnectionsPerBackend: r.MaxConnectionsPerBackend,
 		RetryAttempts:            r.RetryAttempts,
 		RetryDeadline:            r.RetryDeadline.Std(),
 		RetryBackoffInitial:      r.RetryBackoffInitial.Std(),
 		RetryBackoffMax:          r.RetryBackoffMax.Std(),
+		RetryOn:                  retryOn,
 	}
 }
 
@@ -1046,6 +1065,8 @@ func (r *ResilienceConfig) Options() resilience.Options {
 		RetryBackoffInitial: r.RetryBackoffInitial.Std(),
 		RetryBackoffMax:     r.RetryBackoffMax.Std(),
 		RetryBudgetPercent:  r.RetryBudgetPercent,
+		RetryOn:             r.RetryOn,
+		CircuitOn:           r.CircuitOn,
 	}
 }
 
