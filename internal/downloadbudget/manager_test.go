@@ -11,6 +11,18 @@ import (
 	"time"
 )
 
+func enableManager(t *testing.T, m *Manager, p Policy) {
+	t.Helper()
+	guard, err := m.PrepareEnable(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guard.Release()
+	if err := guard.Activate(p); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestManagerPreservesCreditAcrossDisableAndReenable(t *testing.T) {
 	c := &clock{now: time.Unix(1, 0)}
 	m, err := newManager(2, 2, c.read)
@@ -22,8 +34,12 @@ func TestManagerPreservesCreditAcrossDisableAndReenable(t *testing.T) {
 		t.Fatal("new manager must be disabled")
 	}
 	first := Policy{Rate: 10, Burst: 10}
+	if err := m.Configure(&first); !errors.Is(err, ErrTransition) {
+		t.Fatalf("unguarded initial enable: %v", err)
+	}
+	enableManager(t, m, first)
 	if err := m.Configure(&first); err != nil {
-		t.Fatal(err)
+		t.Fatalf("active policy update: %v", err)
 	}
 	old := m.Current()
 	grant := acquire(t, old, 10)
@@ -33,9 +49,7 @@ func TestManagerPreservesCreditAcrossDisableAndReenable(t *testing.T) {
 	}
 	c.advance(200 * time.Millisecond)
 	second := Policy{Rate: 20, Burst: 20}
-	if err := m.Configure(&second); err != nil {
-		t.Fatal(err)
-	}
+	enableManager(t, m, second)
 	if m.Current() != old {
 		t.Fatal("re-enable replaced a budget retained by an old response")
 	}
@@ -47,9 +61,7 @@ func TestManagerPreservesCreditAcrossDisableAndReenable(t *testing.T) {
 		if err := m.Configure(nil); err != nil {
 			t.Fatal(err)
 		}
-		if err := m.Configure(&second); err != nil {
-			t.Fatal(err)
-		}
+		enableManager(t, m, second)
 	}
 	if got := old.Snapshot().AvailableBytes; got != 0 {
 		t.Fatalf("toggles minted %d bytes", got)
@@ -68,9 +80,7 @@ func TestManagerDisablePreservesWaitersAndCloseWakesThem(t *testing.T) {
 	}
 	defer m.Close()
 	p := Policy{Rate: 1, Burst: 1}
-	if err := m.Configure(&p); err != nil {
-		t.Fatal(err)
-	}
+	enableManager(t, m, p)
 	old := m.Current()
 	grant := acquire(t, old, 1)
 	result := make(chan error, 1)
@@ -104,9 +114,7 @@ func TestManagerDisabledWaiterContinuesOnSameBudget(t *testing.T) {
 	}
 	defer m.Close()
 	p := Policy{Rate: 1, Burst: 1}
-	if err := m.Configure(&p); err != nil {
-		t.Fatal(err)
-	}
+	enableManager(t, m, p)
 	old := m.Current()
 	held := acquire(t, old, 1)
 	result := make(chan *Grant, 1)
@@ -132,9 +140,7 @@ func TestManagerDisabledWaiterContinuesOnSameBudget(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("disabled waiter did not resume")
 	}
-	if err := m.Configure(&p); err != nil {
-		t.Fatal(err)
-	}
+	enableManager(t, m, p)
 	if m.Current() != old || old.Snapshot().Outstanding != 1 || old.Snapshot().AvailableBytes != 0 {
 		t.Fatalf("re-enable lost outstanding grant: %+v", old.Snapshot())
 	}
@@ -149,18 +155,14 @@ func TestManagerReenableClampsRefundFromOldGrant(t *testing.T) {
 	}
 	defer m.Close()
 	p := Policy{Rate: 1, Burst: 10}
-	if err := m.Configure(&p); err != nil {
-		t.Fatal(err)
-	}
+	enableManager(t, m, p)
 	old := m.Current()
 	grant := acquire(t, old, 10)
 	if err := m.Configure(nil); err != nil {
 		t.Fatal(err)
 	}
 	reduced := Policy{Rate: 1, Burst: 3}
-	if err := m.Configure(&reduced); err != nil {
-		t.Fatal(err)
-	}
+	enableManager(t, m, reduced)
 	settle(t, grant, 0)
 	if m.Current() != old || old.Snapshot().AvailableBytes != 3 {
 		t.Fatalf("refund across re-enable = %+v, want three bytes", old.Snapshot())
@@ -186,9 +188,7 @@ func TestManagerRejectsInvalidConfigurationWithoutChangingState(t *testing.T) {
 		t.Fatalf("invalid initial update: error %v, current %p", err, m.Current())
 	}
 	p := Policy{Rate: 1, Burst: 2}
-	if err := m.Configure(&p); err != nil {
-		t.Fatal(err)
-	}
+	enableManager(t, m, p)
 	old := m.Current()
 	if err := m.Configure(&invalid); !errors.Is(err, ErrInvalid) || m.Current() != old {
 		t.Fatalf("invalid update: error %v, current %p", err, m.Current())
@@ -205,9 +205,7 @@ func TestManagerConcurrentSelectionsAndReconfiguration(t *testing.T) {
 	}
 	defer m.Close()
 	p := Policy{Rate: MaxRate, Burst: 1024}
-	if err := m.Configure(&p); err != nil {
-		t.Fatal(err)
-	}
+	enableManager(t, m, p)
 	var workers sync.WaitGroup
 	for range 8 {
 		workers.Go(func() {
@@ -231,9 +229,273 @@ func TestManagerConcurrentSelectionsAndReconfiguration(t *testing.T) {
 		if err := m.Configure(nil); err != nil {
 			t.Fatal(err)
 		}
-		if err := m.Configure(&p); err != nil {
+		enableManager(t, m, p)
+	}
+	workers.Wait()
+}
+
+func TestManagerEnableDrainsUnpacedSelections(t *testing.T) {
+	c := &clock{now: time.Unix(1, 0)}
+	m, err := newManager(1, 1, c.read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	budget, lease, err := m.Select()
+	if err != nil || budget != nil || lease == nil {
+		t.Fatalf("disabled selection: budget %p lease %p error %v", budget, lease, err)
+	}
+	_, secondLease, err := m.Select()
+	if err != nil || secondLease == nil {
+		t.Fatalf("second disabled selection: %v", err)
+	}
+	p := Policy{Rate: 1, Burst: 10}
+	if err := m.Configure(&p); !errors.Is(err, ErrTransition) {
+		t.Fatalf("unguarded enable with unpaced response: %v", err)
+	}
+	result := make(chan *EnableGuard, 1)
+	errs := make(chan error, 1)
+	go func() {
+		guard, err := m.PrepareEnable(context.Background())
+		if err != nil {
+			errs <- err
+			return
+		}
+		result <- guard
+	}()
+	waitFor(t, func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.enabling
+	})
+	if _, _, err := m.Select(); !errors.Is(err, ErrTransition) {
+		t.Fatalf("selection during drain: %v", err)
+	}
+	if _, err := m.PrepareEnable(context.Background()); !errors.Is(err, ErrTransition) {
+		t.Fatalf("concurrent prepare: %v", err)
+	}
+	if err := m.Configure(nil); !errors.Is(err, ErrTransition) {
+		t.Fatalf("configuration during drain: %v", err)
+	}
+	select {
+	case <-result:
+		t.Fatal("enable prepared before the unpaced response finished")
+	default:
+	}
+	lease.Done()
+	lease.Done()
+	m.mu.Lock()
+	select {
+	case <-m.drained:
+		m.mu.Unlock()
+		t.Fatal("drain completed with another unpaced response still active")
+	default:
+	}
+	m.mu.Unlock()
+	secondLease.Done()
+	var guard *EnableGuard
+	select {
+	case guard = <-result:
+	case err := <-errs:
+		t.Fatal(err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("enable did not finish draining")
+	}
+	if _, _, err := m.Select(); !errors.Is(err, ErrTransition) {
+		t.Fatalf("selection before publication: %v", err)
+	}
+	if err := guard.Activate(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := guard.Activate(p); !errors.Is(err, ErrSettled) {
+		t.Fatalf("second activation: %v", err)
+	}
+	if _, _, err := m.Select(); !errors.Is(err, ErrTransition) {
+		t.Fatalf("selection during publication: %v", err)
+	}
+	guard.Release()
+	guard.Release()
+	budget, lease, err = m.Select()
+	if err != nil || budget == nil || lease != nil {
+		t.Fatalf("enabled selection: budget %p lease %p error %v", budget, lease, err)
+	}
+	settle(t, acquire(t, budget, 7), 7)
+	if err := m.Configure(nil); err != nil {
+		t.Fatal(err)
+	}
+	_, lease, err = m.Select()
+	if err != nil || lease == nil {
+		t.Fatalf("disabled selection after disable: %v", err)
+	}
+	if err := m.Configure(&p); !errors.Is(err, ErrTransition) {
+		t.Fatalf("re-enable ignored active unpaced response: %v", err)
+	}
+	lease.Done()
+	guard, err = m.PrepareEnable(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guard.Release()
+	if err := guard.Activate(p); err != nil || m.Current() != budget {
+		t.Fatalf("re-enable lost previous budget: %v", err)
+	}
+	if got := budget.Snapshot().AvailableBytes; got != 3 {
+		t.Fatalf("re-enable changed existing credit: got %d, want 3", got)
+	}
+}
+
+func TestManagerEnableCancellationAndClose(t *testing.T) {
+	for _, action := range []string{"cancel", "close"} {
+		t.Run(action, func(t *testing.T) {
+			m, err := NewManager(1, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer m.Close()
+			_, lease, err := m.Select()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lease.Done()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			result := make(chan error, 1)
+			go func() {
+				guard, err := m.PrepareEnable(ctx)
+				if guard != nil {
+					guard.Release()
+				}
+				result <- err
+			}()
+			waitFor(t, func() bool {
+				m.mu.Lock()
+				defer m.mu.Unlock()
+				return m.enabling
+			})
+			want := context.Canceled
+			if action == "cancel" {
+				cancel()
+			} else {
+				m.Close()
+				want = ErrClosed
+			}
+			select {
+			case err := <-result:
+				if !errors.Is(err, want) {
+					t.Fatalf("prepare error = %v, want %v", err, want)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("prepare did not wake")
+			}
+			if m.Current() != nil {
+				t.Fatal("failed enable changed current budget")
+			}
+			if action == "cancel" {
+				_, next, err := m.Select()
+				if err != nil || next == nil {
+					t.Fatalf("selection after cancellation: %v", err)
+				}
+				next.Done()
+			}
+		})
+	}
+}
+
+func TestManagerEnableGuardRejectsCanceledAndInvalidActivation(t *testing.T) {
+	m, err := NewManager(0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	guard, err := m.PrepareEnable(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := guard.Activate(Policy{}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("invalid activation: %v", err)
+	}
+	cancel()
+	if err := guard.Activate(Policy{Rate: 1, Burst: 1}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled activation: %v", err)
+	}
+	guard.Release()
+	if m.Current() != nil {
+		t.Fatal("failed activation changed current budget")
+	}
+	if err := guard.Activate(Policy{Rate: 1, Burst: 1}); !errors.Is(err, ErrSettled) {
+		t.Fatalf("released guard activation: %v", err)
+	}
+	if _, err := m.PrepareEnable(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("prepare with canceled context: %v", err)
+	}
+	guard, err = m.PrepareEnable(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Close()
+	if err := guard.Activate(Policy{Rate: 1, Burst: 1}); !errors.Is(err, ErrClosed) {
+		t.Fatalf("activation after close: %v", err)
+	}
+	guard.Release()
+	if _, _, err := m.Select(); !errors.Is(err, ErrClosed) {
+		t.Fatalf("selection after close: %v", err)
+	}
+}
+
+func TestManagerEnableConcurrentSelections(t *testing.T) {
+	m, err := NewManager(1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	var workers sync.WaitGroup
+	stop := make(chan struct{})
+	for range 4 {
+		workers.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				budget, lease, err := m.Select()
+				if err != nil {
+					if !errors.Is(err, ErrTransition) {
+						t.Errorf("selection: %v", err)
+					}
+					continue
+				}
+				if (budget == nil) == (lease == nil) {
+					t.Errorf("selection budget %p lease %p", budget, lease)
+				}
+				if lease != nil {
+					lease.Done()
+				}
+			}
+		})
+	}
+	defer func() {
+		close(stop)
+		workers.Wait()
+	}()
+	p := Policy{Rate: 1, Burst: 1}
+	for range 20 {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		guard, err := m.PrepareEnable(ctx)
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		if err := guard.Activate(p); err != nil {
+			guard.Release()
+			cancel()
+			t.Fatal(err)
+		}
+		guard.Release()
+		cancel()
+		if err := m.Configure(nil); err != nil {
 			t.Fatal(err)
 		}
 	}
-	workers.Wait()
 }
