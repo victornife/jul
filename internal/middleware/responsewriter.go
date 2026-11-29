@@ -154,15 +154,17 @@ func (r *Recorder) Write(b []byte) (int, error) {
 // Flush forwards to the underlying writer. respwriter.Wrap exposes it only when
 // the underlying writer is a Flusher, so a handler's assertion stays truthful.
 func (r *Recorder) Flush() {
+	_ = r.FlushError()
+}
+
+func (r *Recorder) FlushError() error {
 	if r.hijacked {
-		return
+		return http.ErrHijacked
 	}
 	if !r.wroteHeader {
 		r.WriteHeader(http.StatusOK)
 	}
-	if f, ok := r.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
-	}
+	return http.NewResponseController(r.ResponseWriter).Flush()
 }
 
 // Hijack hands the connection to the caller and stops recording: after a

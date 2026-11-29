@@ -6,6 +6,7 @@ package middleware
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -159,6 +160,26 @@ func TestRecorderFlushDelegates(t *testing.T) {
 	// Should not panic
 }
 
+type failedFlushWriter struct {
+	*httptest.ResponseRecorder
+	err error
+}
+
+func (w *failedFlushWriter) FlushError() error { return w.err }
+
+func TestRecorderPropagatesFlushError(t *testing.T) {
+	want := errors.New("flush failed")
+	under := &failedFlushWriter{ResponseRecorder: httptest.NewRecorder(), err: want}
+	outer := NewRecorder(under)
+	inner := NewRecorder(outer.Writer())
+	if err := http.NewResponseController(inner.Writer()).Flush(); !errors.Is(err, want) {
+		t.Fatalf("flush error = %v, want %v", err, want)
+	}
+	if inner.Status() != http.StatusOK || outer.Status() != http.StatusOK {
+		t.Fatalf("flush statuses: inner=%d outer=%d", inner.Status(), outer.Status())
+	}
+}
+
 func TestRecorderFlushCommitsStatusBeforeLateHeader(t *testing.T) {
 	rec := httptest.NewRecorder()
 	rw := NewRecorder(rec)
@@ -189,6 +210,9 @@ func TestRecorderHijackDelegates(t *testing.T) {
 	}
 	if conn != nil || brw != nil {
 		t.Fatal("expected nil conn and bufio from our stub")
+	}
+	if err := rw.FlushError(); !errors.Is(err, http.ErrHijacked) {
+		t.Fatalf("flush after hijack = %v, want ErrHijacked", err)
 	}
 }
 
