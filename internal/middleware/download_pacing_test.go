@@ -2687,9 +2687,17 @@ func TestDownloadPacingHTTP2BodylessSelected(t *testing.T) {
 	}
 }
 
-func TestDownloadPacingHTTP2OpenStreamBypasses(t *testing.T) {
-	for _, zeroLength := range []bool{false, true} {
-		t.Run(map[bool]string{false: "unknown-length", true: "declared-zero"}[zeroLength], func(t *testing.T) {
+func TestDownloadPacingHTTP2UnverifiedFramingBypasses(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		zeroLength bool
+		endStream  bool
+	}{
+		{name: "unknown-length-open"},
+		{name: "declared-zero-open", zeroLength: true},
+		{name: "declared-zero-ended", zeroLength: true, endStream: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			b := pacingBudget(t, 20, 0)
 			b.Close()
 			selections := make(chan DownloadPacingSelection, 1)
@@ -2729,7 +2737,7 @@ func TestDownloadPacingHTTP2OpenStreamBypasses(t *testing.T) {
 			encoder := hpack.NewEncoder(&headers)
 			fields := []hpack.HeaderField{{Name: ":method", Value: "GET"}, {Name: ":scheme", Value: "https"},
 				{Name: ":authority", Value: "test"}, {Name: ":path", Value: "/"}}
-			if zeroLength {
+			if tc.zeroLength {
 				fields = append(fields, hpack.HeaderField{Name: "content-length", Value: "0"})
 			}
 			for _, field := range fields {
@@ -2738,7 +2746,7 @@ func TestDownloadPacingHTTP2OpenStreamBypasses(t *testing.T) {
 				}
 			}
 			if err := framer.WriteHeaders(http2.HeadersFrameParam{
-				StreamID: 1, BlockFragment: headers.Bytes(), EndHeaders: true, EndStream: false,
+				StreamID: 1, BlockFragment: headers.Bytes(), EndHeaders: true, EndStream: tc.endStream,
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -2746,14 +2754,30 @@ func TestDownloadPacingHTTP2OpenStreamBypasses(t *testing.T) {
 			case got := <-selections:
 				f := <-framing
 				wantLength := int64(-1)
-				if zeroLength {
+				if tc.zeroLength {
 					wantLength = 0
 				}
-				if got != DownloadPacingBypassedUnverifiedFraming || f.proto != 2 || f.length != wantLength || !f.stream || f.hasLength != zeroLength {
+				if got != DownloadPacingBypassedUnverifiedFraming || f.proto != 2 || f.length != wantLength || !f.stream || f.hasLength != tc.zeroLength {
 					t.Fatalf("selection %v, framing %+v", got, f)
 				}
 			case <-time.After(2 * time.Second):
 				t.Fatal("HTTP/2 request was not handled")
+			}
+			var body []byte
+			for {
+				frame, err := framer.ReadFrame()
+				if err != nil {
+					t.Fatalf("read response: %v", err)
+				}
+				if data, ok := frame.(*http2.DataFrame); ok && data.StreamID == 1 {
+					body = append(body, data.Data()...)
+					if data.StreamEnded() {
+						break
+					}
+				}
+			}
+			if string(body) != "ok" {
+				t.Fatalf("unpaced response = %q", body)
 			}
 		})
 	}
