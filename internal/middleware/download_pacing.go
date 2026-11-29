@@ -141,6 +141,8 @@ const (
 // each eligible handler's largest write, which must not exceed MaxChunk.
 // The request carries that limit for cooperating body producers; the caller
 // must still exclude routes and transforms that can issue larger writes.
+// Splitting a cooperating producer's write can also change truncation behavior
+// if a request-phase plugin has set an incorrect Content-Length.
 // Bypassed requests retain all existing downstream behavior, including any
 // compression/Expect interaction.
 // Hijack requires a deadline-aware writer whose successful hijack clears the
