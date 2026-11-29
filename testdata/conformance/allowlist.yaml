@@ -89,18 +89,11 @@ autobahn: []
 # conformance-h3 artifact from Actions run 42463413045, job 128677386516:
 # same seven exact failures (42/49), no unexpected/stale cases, unchanged
 # qpack and h3spec identities. See docs/security-testing.md for review limits.
+# Reverified 2026-11-29 with quic-go v0.66.0 using the conformance-h3 artifact
+# from Actions run 46243140736, job 141284235744: 43/49 passed, the
+# PATH_CHALLENGE case now passes, and the same six HTTP/3 cases still fail.
+# qpack and h3spec identities are unchanged.
 h3:
-  - id: "h3spec QUIC servers: MUST send PROTOCOL_VIOLATION if PATH_CHALLENGE in Handshake is received [Transport 17.2.4]"
-    rationale: >-
-      quic-go v0.65.0 rejects the prohibited Handshake frame with
-      FRAME_ENCODING_ERROR instead of RFC 9000 section 12.4's
-      PROTOCOL_VIOLATION. No exact active upstream issue found on 2026-10-10.
-    issue: https://github.com/victornife/jul/issues/569
-    temporary: true
-    verified_with: &h3_versions
-      github.com/quic-go/quic-go: v0.65.0
-      github.com/quic-go/qpack: v0.6.0
-      h3spec_sha256: b5f8eddd968cb195d1e3e7698d33fa141d6b2ad56153089d89928ac0fdee28bf
   - id: "h3spec HTTP/3 servers: MUST send H3_MISSING_SETTINGS if the first control frame is not SETTINGS [HTTP/3 6.2.1]"
     rationale: >-
       quic-go skips MAX_PUSH_ID preceding SETTINGS instead of closing with
@@ -109,7 +102,10 @@ h3:
       for this exact control-stream case.
     issue: https://github.com/victornife/jul/issues/569
     temporary: true
-    verified_with: *h3_versions
+    verified_with: &h3_versions
+      github.com/quic-go/quic-go: v0.66.0
+      github.com/quic-go/qpack: v0.6.0
+      h3spec_sha256: b5f8eddd968cb195d1e3e7698d33fa141d6b2ad56153089d89928ac0fdee28bf
   - id: "h3spec HTTP/3 servers: MUST send H3_SETTINGS_ERROR if HTTP/2 settings are included [HTTP/3 7.2.4.1]"
     rationale: >-
       quic-go accepts reserved HTTP/2 setting 0x2 as unknown instead of
