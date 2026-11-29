@@ -337,7 +337,7 @@ export function AdmissionPolicyEditor({
             const capacity = capacities[item.name];
             return (
               <div
-                key={`${item.name}-${String(index)}`}
+                key={String(index)}
                 className="space-y-3 rounded-md border border-jul-border p-3"
               >
                 <div className="flex items-end gap-2">
