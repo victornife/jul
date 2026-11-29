@@ -4,7 +4,7 @@ This guide composes Jul's request controls without requiring a bot provider.
 It is a **candidate**, not a production qualification or GA claim. The
 application quotas in the examples require the #745 implementation; early
 admission and operation concurrency limits require the #746 candidate in
-`33d0d907` or a reviewed successor. They are not promised by earlier releases.
+`afe75fde` or a reviewed successor. They are not promised by earlier releases.
 The Console workflow additionally requires a build with the `console` tag and
 an enabled, authenticated admin server.
 
@@ -57,8 +57,9 @@ authorization. Provision credentials privately and use TLS.
 
 For the pre-auth guard independently, run the
 [early-admission example](../examples/early-admission/README.md): it validates
-its TOML and demonstrates a public attempt limit. It does not configure a
-verified ingress or prove that protected authentication capacity is available.
+its TOML and demonstrates a public attempt limit. Its separate local TLS
+exercise generates a verified ingress and checks spoofed headers and an
+untrusted certificate; it is not a managed-edge deployment qualification.
 
 ### Exports sharing a database with ordinary actions
 
