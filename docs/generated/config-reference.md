@@ -21,7 +21,7 @@ it. Conceptual explanations, operating guidance and examples stay in
 > may pass `jul check` while `jul lint` reports an error-severity finding —
 > lint policy is never converted into structural invalidity.
 
-Coverage: 443 configurable leaves.
+Coverage: 446 configurable leaves.
 
 ## `admin.audit_log_file` {#admin-audit_log_file}
 
@@ -3555,6 +3555,22 @@ RetryDeadline overrides the pool's bound on the whole retry sequence.
 | Zero/empty semantics | omitted/zero inherits the pool value |
 | Active when | always |
 
+## `servers.*.locations.*.resilience.retry_on` {#servers-x-locations-x-resilience-retry_on}
+
+RetryOn overrides the pool's application-status retry list for this location.
+
+| | |
+| --- | --- |
+| Type | list of `string` |
+| Optional | yes |
+| Lifecycle | `hot_reload` |
+| Subsystem | `resilience` |
+| Why | the retry settings are read from the live policy at the start of each request, so a changed value governs the next request; a sequence already in flight keeps the values it started under, because changing an attempt budget underneath a running retry would make the deadline arithmetic incoherent |
+| Allowed values | `http_500`, `http_502`, `http_503`, `http_504`, `http_429` |
+| Constraint | exact lowercase enum; no duplicate values |
+| Zero/empty semantics | omitted inherits the pool retry_on list; an explicit empty list [] disables application-status retries for this location |
+| Active when | HTTP proxy routes |
+
 ## `servers.*.locations.*.response_headers.*.name` {#servers-x-locations-x-response_headers-x-name}
 
 Name is the response header field name the operation applies to.
@@ -5469,6 +5485,22 @@ CircuitHalfOpenProbes bounds how many requests may test a recovering backend at 
 | Zero/empty semantics | omitted means 1; an explicit zero means unbounded probing |
 | Active when | always |
 
+## `upstreams.*.resilience.circuit_on` {#upstreams-x-resilience-circuit_on}
+
+CircuitOn lists opt-in application outcome tokens counted against passive backend circuit health ("http_500", "http_502", "http_503", "http_504", "http_429").
+
+| | |
+| --- | --- |
+| Type | list of `string` |
+| Optional | yes |
+| Lifecycle | `hot_reload` |
+| Subsystem | `resilience` |
+| Why | the resolved resilience policy is swapped into the live pool as an atomic pointer at commit, deliberately without rebuilding it: admission counters, parked requests and per-backend state all survive, a raised limit wakes waiters immediately, and a lowered one lets the excess drain instead of failing requests that are already in flight |
+| Allowed values | `http_500`, `http_502`, `http_503`, `http_504`, `http_429` |
+| Constraint | exact lowercase enum; no duplicate values |
+| Zero/empty semantics | omitted or [] disables application-status circuit accounting |
+| Active when | HTTP proxy, forward-auth and JWKS consumers |
+
 ## `upstreams.*.resilience.fail_timeout` {#upstreams-x-resilience-fail_timeout}
 
 FailTimeout is how long a backend stays out of rotation before it is probed.
@@ -5638,6 +5670,22 @@ RetryDeadline bounds the whole retry sequence, attempts and backoff sleeps alike
 | Constraint | 0s to 5m |
 | Zero/empty semantics | omitted/zero means the request context is the only bound |
 | Active when | always |
+
+## `upstreams.*.resilience.retry_on` {#upstreams-x-resilience-retry_on}
+
+RetryOn lists opt-in application outcome tokens eligible for bounded retry ("http_500", "http_502", "http_503", "http_504", "http_429").
+
+| | |
+| --- | --- |
+| Type | list of `string` |
+| Optional | yes |
+| Lifecycle | `hot_reload` |
+| Subsystem | `resilience` |
+| Why | the retry settings are read from the live policy at the start of each request, so a changed value governs the next request; a sequence already in flight keeps the values it started under, because changing an attempt budget underneath a running retry would make the deadline arithmetic incoherent |
+| Allowed values | `http_500`, `http_502`, `http_503`, `http_504`, `http_429` |
+| Constraint | exact lowercase enum; no duplicate values |
+| Zero/empty semantics | omitted or [] disables application-status retries |
+| Active when | HTTP proxy, forward-auth and JWKS consumers |
 
 ## `upstreams.*.servers.*.address` {#upstreams-x-servers-x-address}
 

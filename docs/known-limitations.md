@@ -90,7 +90,11 @@ the WAF section below. On v2.2.0 or an older package, apply the interim measures
 - **Remaining operational boundaries:** Unix-domain upstreams support named
   plaintext HTTP/1.1 pools, not TLS, HTTP/2 or direct Unix `proxy_pass`.
   Resilience keeps client/Jul-owned cancellation neutral while backend
-  transport/protocol faults affect the circuit. Scoped cache invalidation (#621)
+  transport/protocol faults and any status tokens opted into `circuit_on`
+  affect the consecutive-failure circuit; application-status retries (`retry_on`)
+  are default-off, closed over `http_500`/`http_502`/`http_503`/`http_504`/`http_429`,
+  and never replay unsafe methods (`POST`/`PATCH`), WebSocket upgrades, or
+  exchanges that already exposed downstream `1xx`/response bytes (#406). Scoped cache invalidation (#621)
   is local to one Jul instance, uses bounded selectors (no arbitrary regex or
   unauthenticated data-plane `PURGE`), and leaves already-admitted downstream
   readers to finish streaming while new requests miss and refetch. Selected hot

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"math/rand/v2"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -42,10 +43,39 @@ const (
 	// StopDeadline means the overall retry deadline left no room for another
 	// attempt.
 	StopDeadline StopReason = "deadline_exceeded"
+	// StopRetryAfter means an accepted upstream Retry-After hint exceeded the
+	// configured backoff or remaining deadline envelope.
+	StopRetryAfter StopReason = "retry_after_exceeded"
 	// StopBudget means the pool's retry budget is spent.
 	StopBudget StopReason = "budget_exhausted"
 	// StopNoBackend means no untried eligible backend remains.
 	StopNoBackend StopReason = "no_untried_backend"
+)
+
+// StopReasons returns every non-empty StopReason outcome in canonical order, so
+// metric cardinality tests can assert exact label-set equality.
+func StopReasons() []StopReason {
+	return []StopReason{
+		StopSuccess,
+		StopAttempts,
+		StopNotRetryable,
+		StopResponseStarted,
+		StopTerminalError,
+		StopCancelled,
+		StopDeadline,
+		StopRetryAfter,
+		StopBudget,
+		StopNoBackend,
+	}
+}
+
+// RetryTrigger identifies why a retry attempt was scheduled, for bounded trace
+// annotation without exposing raw errors or status codes.
+type RetryTrigger string
+
+const (
+	RetryTriggerTransport   RetryTrigger = "transport"
+	RetryTriggerApplication RetryTrigger = "application"
 )
 
 // Decision is everything the retry rule needs, gathered by the adapter. It is a
@@ -55,6 +85,9 @@ const (
 type Decision struct {
 	// Err is the failure that ended the attempt.
 	Err error
+	// ApplicationRetry records an opt-in retryable application outcome when Err
+	// is nil.
+	ApplicationRetry bool
 	// Attempts counts attempts already made, including the one that just failed.
 	Attempts int
 	// MaxAttempts caps them. 0 means "every distinct backend once", which the
@@ -88,7 +121,7 @@ type Decision struct {
 // send an operator to tune the wrong control.
 func Retryable(d Decision) StopReason {
 	switch {
-	case d.Err == nil:
+	case d.Err == nil && !d.ApplicationRetry:
 		return StopSuccess
 	case d.ResponseStarted:
 		return StopResponseStarted
@@ -163,9 +196,9 @@ const retryBudgetWindow = 10 * time.Second
 // when a stale connection is most likely.
 const minFreeRetries = 3
 
-// budgetWindow is one immutable-epoch accounting bucket. The previous window's
-// totals are copied in at rotation, so a reader needs one pointer load to see
-// both.
+// budgetWindow is one immutable-epoch accounting bucket. Rotation acquires the
+// budget's write lock once per window so the previous bucket's final totals are
+// copied atomically with respect to concurrent RLock primary/retry updates.
 type budgetWindow struct {
 	epoch         int64
 	prevPrimaries int64
@@ -205,6 +238,7 @@ type budgetWindow struct {
 // operator reloading during an incident is the least appropriate moment to
 // forgive the retry load that helped cause it.
 type Budget struct {
+	mu      sync.RWMutex
 	percent atomic.Int64
 	win     atomic.Pointer[budgetWindow]
 	// now is the clock seam. Tests substitute it to make window rotation
@@ -226,31 +260,30 @@ func (b *Budget) SetPercent(percent int) { b.percent.Store(int64(percent)) }
 // Percent returns the current allowance; 0 is unbudgeted.
 func (b *Budget) Percent() int { return int(b.percent.Load()) }
 
-// window returns the live bucket, rotating first if the epoch advanced. The
-// rotation is a CAS, so concurrent rotators agree on one winner and the losers
-// simply retry the load.
+// window returns the live bucket, rotating first under mu.Lock if the epoch
+// advanced so no concurrent Primary/Allow can mutate the outgoing bucket after
+// its totals are copied into next.
 func (b *Budget) window() *budgetWindow {
-	epoch := b.now().UnixNano() / int64(retryBudgetWindow)
-	for {
-		w := b.win.Load()
-		if w.epoch >= epoch {
-			// Equal is the common case. Greater means the clock moved backwards,
-			// where keeping the newer window is the conservative choice: it
-			// preserves accounting rather than granting an unearned reset.
-			return w
-		}
-		next := &budgetWindow{epoch: epoch}
-		if epoch == w.epoch+1 {
-			next.prevPrimaries = w.primaries.Load()
-			next.prevRetries = w.retries.Load()
-		}
-		// A gap of more than one window means the pool was idle; carrying
-		// nothing forward is correct, because there is no recent load to take a
-		// ratio of.
-		if b.win.CompareAndSwap(w, next) {
-			return next
-		}
+	return b.windowAt(b.now().UnixNano() / int64(retryBudgetWindow))
+}
+
+func (b *Budget) windowAt(epoch int64) *budgetWindow {
+	if w := b.win.Load(); w.epoch >= epoch {
+		return w
 	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	w := b.win.Load()
+	if w.epoch >= epoch {
+		return w
+	}
+	next := &budgetWindow{epoch: epoch}
+	if epoch == w.epoch+1 {
+		next.prevPrimaries = w.primaries.Load()
+		next.prevRetries = w.retries.Load()
+	}
+	b.win.Store(next)
+	return next
 }
 
 // Primary records a first attempt. Primaries accrue automatically, so the
@@ -259,27 +292,50 @@ func (b *Budget) Primary() {
 	if b.percent.Load() <= 0 {
 		return
 	}
-	b.window().primaries.Add(1)
+	epoch := b.now().UnixNano() / int64(retryBudgetWindow)
+	for {
+		b.mu.RLock()
+		w := b.win.Load()
+		if w.epoch >= epoch {
+			w.primaries.Add(1)
+			b.mu.RUnlock()
+			return
+		}
+		b.mu.RUnlock()
+		b.windowAt(epoch)
+	}
 }
 
 // Allow consumes one retry if the budget permits it. It is exact under
-// concurrency: the allowance is claimed by CAS, so two goroutines cannot both
-// spend the last one.
+// concurrency: the allowance is claimed by CAS under RLock, and epoch rotation
+// takes the write lock so two goroutines cannot spend the same allowance across
+// a window boundary.
 func (b *Budget) Allow() bool {
 	percent := b.percent.Load()
 	if percent <= 0 {
 		return true
 	}
-	w := b.window()
+	epoch := b.now().UnixNano() / int64(retryBudgetWindow)
 	for {
-		cur := w.retries.Load()
-		total := cur + w.prevRetries
-		primaries := w.primaries.Load() + w.prevPrimaries
-		if total >= primaries*percent/100+minFreeRetries {
-			return false
+		b.mu.RLock()
+		w := b.win.Load()
+		if w.epoch < epoch {
+			b.mu.RUnlock()
+			b.windowAt(epoch)
+			continue
 		}
-		if w.retries.CompareAndSwap(cur, cur+1) {
-			return true
+		for {
+			cur := w.retries.Load()
+			total := cur + w.prevRetries
+			primaries := w.primaries.Load() + w.prevPrimaries
+			if total >= primaries*percent/100+minFreeRetries {
+				b.mu.RUnlock()
+				return false
+			}
+			if w.retries.CompareAndSwap(cur, cur+1) {
+				b.mu.RUnlock()
+				return true
+			}
 		}
 	}
 }
@@ -339,6 +395,12 @@ type RetryRequest struct {
 	BackoffInitial time.Duration
 	// BackoffMax clamps the doubling.
 	BackoffMax time.Duration
+	// RetryAfterMax bounds accepted upstream Retry-After hints. 0 uses
+	// resilience.DefaultRetryAfterMax.
+	RetryAfterMax time.Duration
+	// RetryOn is the frozen mask of application outcome classes eligible for
+	// retry on this logical operation.
+	RetryOn OutcomeMask
 	// Replayable records that this request may be sent again at all.
 	Replayable bool
 
@@ -354,12 +416,31 @@ type RetryRequest struct {
 	// no explanation in a trace. It is called on the request goroutine, before
 	// sleeping, and must not block.
 	OnBackoff func(next int, d time.Duration)
+	// OnRetry reports why attempt next (2-based) was scheduled so traces can
+	// distinguish transport retries from application-outcome retries.
+	OnRetry func(next int, trigger RetryTrigger)
 }
 
 // AttemptResult is what an adapter reports after one attempt.
 type AttemptResult struct {
-	// Err is the failure, nil on success.
+	// Err is the failure, nil on success or application response.
 	Err error
+	// RetryOutcome requests a bounded retry for an application-level outcome
+	// when Err is nil. If Do cannot proceed with a retry (commitment,
+	// non-replayable, attempt cap, deadline, untried peer, Retry-After envelope
+	// or retry budget), RetainOnStop runs and the received response is kept
+	// intact. If Do commits to retrying, Abandon runs and the backend slot is
+	// released before backoff or selecting the next backend.
+	RetryOutcome bool
+	// RetryAfter carries any parsed HTTP Retry-After hint when RetryOutcome is
+	// true.
+	RetryAfter RetryAfterHint
+	// Abandon discards an application response and records its single health
+	// verdict once Do commits to retrying.
+	Abandon func()
+	// RetainOnStop finalizes ownership of a kept application response when
+	// RetryOutcome was true and Do declined to retry.
+	RetainOnStop func()
 	// ResponseStarted records that a byte may already have reached the client.
 	// Setting it makes the failure terminal regardless of everything else.
 	ResponseStarted bool
@@ -409,9 +490,12 @@ func (p *Pool) Do(ctx context.Context, rr RetryRequest, fn AttemptFunc) (StopRea
 
 	var tried map[BackendIdentity]struct{}
 	var lastErr error
+	retriesMade := 0
+	jitter := p.jitterFn()
 	for n := 1; ; n++ {
 		b, err := p.PickKeyed(deadline, rr.Key, tried)
 		if err != nil {
+			p.observeRetryAttempts(retriesMade, StopNoBackend)
 			if lastErr != nil {
 				// The reason the request failed is the upstream failure that
 				// started the sequence, not the exhaustion that ended it.
@@ -421,10 +505,12 @@ func (p *Pool) Do(ctx context.Context, rr RetryRequest, fn AttemptFunc) (StopRea
 		}
 		if n == 1 {
 			p.budget.Primary()
+		} else {
+			retriesMade++
 		}
 
 		res := fn(deadline, b, n)
-		if res.Err == nil {
+		if res.Err == nil && !res.RetryOutcome {
 			if res.Retain {
 				if res.RetainContext != nil && ownedCancel != nil {
 					*res.RetainContext = ownedCancel
@@ -433,8 +519,110 @@ func (p *Pool) Do(ctx context.Context, rr RetryRequest, fn AttemptFunc) (StopRea
 			} else {
 				p.Release(b.Backend)
 			}
+			p.observeRetryAttempts(retriesMade, StopSuccess)
 			return StopSuccess, nil
 		}
+
+		if res.Err == nil && res.RetryOutcome {
+			var decisionErr error
+			if errors.Is(deadline.Err(), context.Canceled) {
+				decisionErr = context.Canceled
+			}
+			remaining := remainingFor(deadline)
+			d := Decision{
+				Err:              decisionErr,
+				ApplicationRetry: true,
+				Attempts:         n,
+				MaxAttempts:      rr.MaxAttempts,
+				ResponseStarted:  res.ResponseStarted,
+				Replayable:       rr.Replayable,
+				Terminal:         res.Terminal,
+				Remaining:        remaining,
+				UntriedBackend:   p.hasUntriedExcluding(deadline, tried, b.Identity()),
+				BudgetAllows:     true,
+			}
+			if stop := Retryable(d); stop != StopNone {
+				if res.RetainOnStop != nil {
+					res.RetainOnStop()
+				}
+				if res.Retain {
+					if res.RetainContext != nil && ownedCancel != nil {
+						*res.RetainContext = ownedCancel
+						ownedCancel = nil
+					}
+				} else {
+					p.Release(b.Backend)
+				}
+				p.observeRetryAttempts(retriesMade, stop)
+				return stop, nil
+			}
+			delay, delayStop := backoffWithHint(n, rr.BackoffInitial, rr.BackoffMax, rr.RetryAfterMax, remaining, res.RetryAfter, jitter)
+			if delayStop != StopNone {
+				if res.RetainOnStop != nil {
+					res.RetainOnStop()
+				}
+				if res.Retain {
+					if res.RetainContext != nil && ownedCancel != nil {
+						*res.RetainContext = ownedCancel
+						ownedCancel = nil
+					}
+				} else {
+					p.Release(b.Backend)
+				}
+				p.observeRetryAttempts(retriesMade, delayStop)
+				return delayStop, nil
+			}
+			if !p.budget.Allow() {
+				p.observeRetryBudgetDenied()
+				if res.RetainOnStop != nil {
+					res.RetainOnStop()
+				}
+				if res.Retain {
+					if res.RetainContext != nil && ownedCancel != nil {
+						*res.RetainContext = ownedCancel
+						ownedCancel = nil
+					}
+				} else {
+					p.Release(b.Backend)
+				}
+				p.observeRetryAttempts(retriesMade, StopBudget)
+				return StopBudget, nil
+			}
+
+			// Explicit abandonment point: record the attempt's single verdict,
+			// discard its response and release the backend slot before backoff
+			// or acquiring another backend. Clear any earlier transport error so
+			// a subsequent selection/deadline stop reflects this newer attempt.
+			if res.Abandon != nil {
+				res.Abandon()
+			}
+			lastErr = nil
+			p.Release(b.Backend)
+			if tried == nil {
+				tried = make(map[BackendIdentity]struct{}, 2)
+			}
+			tried[b.Identity()] = struct{}{}
+
+			if rr.OnRetry != nil {
+				rr.OnRetry(n+1, RetryTriggerApplication)
+			}
+			if rr.OnBackoff != nil {
+				rr.OnBackoff(n+1, delay)
+			}
+			if delay > 0 {
+				timer := time.NewTimer(delay)
+				select {
+				case <-deadline.Done():
+					timer.Stop()
+					stop := stopForExpiredContext(ctx, deadline)
+					p.observeRetryAttempts(retriesMade, stop)
+					return stop, errForExpiredBackoff(ctx, deadline, lastErr)
+				case <-timer.C:
+				}
+			}
+			continue
+		}
+
 		p.Release(b.Backend)
 		lastErr = res.Err
 		if tried == nil {
@@ -458,15 +646,22 @@ func (p *Pool) Do(ctx context.Context, rr RetryRequest, fn AttemptFunc) (StopRea
 			BudgetAllows: true,
 		}
 		if reason := Retryable(d); reason != StopNone {
+			p.observeRetryAttempts(retriesMade, reason)
 			return reason, lastErr
 		}
+		delay, delayStop := backoffWithHint(n, rr.BackoffInitial, rr.BackoffMax, rr.RetryAfterMax, remaining, RetryAfterHint{}, jitter)
+		if delayStop != StopNone {
+			p.observeRetryAttempts(retriesMade, delayStop)
+			return delayStop, lastErr
+		}
 		if !p.budget.Allow() {
+			p.observeRetryBudgetDenied()
+			p.observeRetryAttempts(retriesMade, StopBudget)
 			return StopBudget, lastErr
 		}
 
-		delay, ok := backoffFor(n, rr.BackoffInitial, rr.BackoffMax, remaining, fullJitter)
-		if !ok {
-			return StopDeadline, lastErr
+		if rr.OnRetry != nil {
+			rr.OnRetry(n+1, RetryTriggerTransport)
 		}
 		if rr.OnBackoff != nil {
 			rr.OnBackoff(n+1, delay)
@@ -476,11 +671,33 @@ func (p *Pool) Do(ctx context.Context, rr RetryRequest, fn AttemptFunc) (StopRea
 			select {
 			case <-deadline.Done():
 				timer.Stop()
-				return StopDeadline, lastErr
+				stop := stopForExpiredContext(ctx, deadline)
+				p.observeRetryAttempts(retriesMade, stop)
+				return stop, errForExpiredBackoff(ctx, deadline, lastErr)
 			case <-timer.C:
 			}
 		}
 	}
+}
+
+func stopForExpiredContext(inbound, deadline context.Context) StopReason {
+	if inbound != nil && errors.Is(inbound.Err(), context.Canceled) {
+		return StopCancelled
+	}
+	return StopDeadline
+}
+
+func errForExpiredBackoff(inbound, deadline context.Context, lastErr error) error {
+	if lastErr != nil {
+		return lastErr
+	}
+	if inbound != nil && inbound.Err() != nil {
+		return inbound.Err()
+	}
+	if errors.Is(deadline.Err(), context.DeadlineExceeded) {
+		return ErrRetryDeadlineExhausted
+	}
+	return deadline.Err()
 }
 
 // noDeadline is the sentinel Remaining for a sequence bounded only by the
@@ -504,9 +721,22 @@ func remainingFor(ctx context.Context) time.Duration {
 // the next iteration, and a backend that becomes ineligible in between simply
 // ends the sequence there.
 func (p *Pool) hasUntried(ctx context.Context, excluded map[BackendIdentity]struct{}) bool {
+	return p.hasUntriedExcluding(ctx, excluded, BackendIdentity{})
+}
+
+func (p *Pool) hasUntriedExcluding(ctx context.Context, excluded map[BackendIdentity]struct{}, current BackendIdentity) bool {
 	now := time.Now().UnixNano()
+	perBackend := p.Policy().MaxActivePerBackend()
+	hasCurrent := current != (BackendIdentity{})
 	for _, b := range p.candidates(ctx) {
-		if _, ok := excluded[b.Identity()]; ok {
+		id := b.Identity()
+		if hasCurrent && id == current {
+			continue
+		}
+		if _, ok := excluded[id]; ok {
+			continue
+		}
+		if perBackend > 0 && b.inflight.Load() >= perBackend {
 			continue
 		}
 		if b.available(now) {
@@ -519,11 +749,17 @@ func (p *Pool) hasUntried(ctx context.Context, excluded map[BackendIdentity]stru
 // RetryOverride is the location-scoped half of the retry configuration. A zero
 // field inherits the pool policy rather than meaning "unlimited", matching every
 // other override in the resilience block.
+//
+// RetryOnSet distinguishes a location that omitted retry_on (inherits pool
+// RetryOn) from a location that explicitly wrote retry_on = [] (disables
+// application-status retries on that route).
 type RetryOverride struct {
 	Attempts       int
 	Deadline       time.Duration
 	BackoffInitial time.Duration
 	BackoffMax     time.Duration
+	RetryOn        OutcomeMask
+	RetryOnSet     bool
 }
 
 // RetryRequestFor merges a location's overrides with the pool's live policy.
@@ -532,6 +768,17 @@ type RetryOverride struct {
 // so the policy is read per request: a resilience reload swaps a pointer, and
 // nothing needs rebuilding for it to take effect.
 func (p *Pool) RetryRequestFor(o RetryOverride, replayable bool) RetryRequest {
+	var policy *resilience.Policy
+	if p != nil {
+		policy = p.Policy()
+	}
+	return RetryRequestFromPolicy(policy, o, replayable)
+}
+
+// RetryRequestFromPolicy resolves a RetryRequest from an already-loaded
+// immutable Policy snapshot so callers that also read Policy.CircuitOn()
+// evaluate one consistent policy generation across the logical operation.
+func RetryRequestFromPolicy(policy *resilience.Policy, o RetryOverride, replayable bool) RetryRequest {
 	rr := RetryRequest{
 		MaxAttempts:    o.Attempts,
 		Deadline:       o.Deadline,
@@ -539,10 +786,15 @@ func (p *Pool) RetryRequestFor(o RetryOverride, replayable bool) RetryRequest {
 		BackoffMax:     o.BackoffMax,
 		Replayable:     replayable,
 	}
-	if p == nil {
+	if o.BackoffMax > 0 {
+		rr.RetryAfterMax = o.BackoffMax
+	}
+	if o.RetryOnSet {
+		rr.RetryOn = o.RetryOn
+	}
+	if policy == nil {
 		return rr
 	}
-	policy := p.Policy()
 	if rr.MaxAttempts == 0 {
 		rr.MaxAttempts = policy.RetryAttempts()
 	}
@@ -554,6 +806,12 @@ func (p *Pool) RetryRequestFor(o RetryOverride, replayable bool) RetryRequest {
 		rr.BackoffMax = policy.RetryBackoffMax()
 	} else if rr.BackoffMax == 0 {
 		rr.BackoffMax = resilience.DefaultRetryBackoffMax
+	}
+	if rr.RetryAfterMax == 0 {
+		rr.RetryAfterMax = policy.RetryAfterMax()
+	}
+	if !o.RetryOnSet {
+		rr.RetryOn = policy.RetryOn()
 	}
 	return rr
 }

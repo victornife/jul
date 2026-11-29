@@ -264,9 +264,17 @@ func forwardLoginRedirect(status int, location string) bool {
 }
 
 // readLimited reads at most max bytes from r, guarding against an unbounded
-// response body from an auth service.
-func readLimited(r io.Reader, max int64) ([]byte, error) {
-	return io.ReadAll(io.LimitReader(r, max))
+// response body from an auth service, and reports whether EOF was reached
+// within max.
+func readLimited(r io.Reader, max int64) ([]byte, bool, error) {
+	b, err := io.ReadAll(io.LimitReader(r, max+1))
+	if err != nil {
+		return nil, false, err
+	}
+	if int64(len(b)) > max {
+		return b[:max], false, nil
+	}
+	return b, true, nil
 }
 
 // guardedTransport clones the default transport and installs dial. With an

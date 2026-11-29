@@ -404,6 +404,109 @@ func TestNGINXCorpusUpstreamFailoverRealE2E(t *testing.T) {
 	}
 }
 
+func TestNGINXCorpusProxyNextUpstreamStatusFailoverRealE2E(t *testing.T) {
+	cfg := loadCorpusRuntimeCandidate(t, "upstream-next-upstream-runtime")
+	if len(cfg.Upstreams) != 1 || len(cfg.Upstreams[0].Servers) != 2 {
+		t.Fatalf("upstream-next-upstream-runtime: want 1 upstream with 2 servers, got %+v", cfg.Upstreams)
+	}
+	locRes := cfg.Servers[0].Locations[0].Resilience
+	if locRes == nil || locRes.RetryOn == nil || len(*locRes.RetryOn) != 2 {
+		t.Fatalf("upstream-next-upstream-runtime: translated location resilience = %+v, want retry_on=[http_502 http_503]", locRes)
+	}
+
+	var failingHits, healthyHits atomic.Int64
+	failingLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("reserve failing backend port: %v", err)
+	}
+	failingSrv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		failingHits.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, "shedding")
+	})}
+	go func() { _ = failingSrv.Serve(failingLn) }()
+	defer failingSrv.Close()
+
+	healthyLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("reserve healthy backend port: %v", err)
+	}
+	healthySrv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		healthyHits.Add(1)
+		_, _ = io.WriteString(w, "ok")
+	})}
+	go func() { _ = healthySrv.Serve(healthyLn) }()
+	defer healthySrv.Close()
+
+	cfg.Upstreams[0].Servers[0].Address = failingLn.Addr().String()
+	cfg.Upstreams[0].Servers[1].Address = healthyLn.Addr().String()
+	cfg.Servers[0].Listen = reserveLoopbackAddress(t)
+
+	if err := app.ValidateRuntimeConfig(context.Background(), cfg); err != nil {
+		t.Fatalf("runtime preflight: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	reload := make(chan struct{})
+	var logs corpusLogBuffer
+	done := make(chan int, 1)
+	go func() {
+		done <- app.Serve(ctx, reload, memorySource{name: "<nginx-corpus:upstream-next-upstream-runtime>", cfg: cfg}, cfg, productName, version, app.WithLogOutput(&logs))
+	}()
+	defer func() {
+		cancel()
+		select {
+		case code := <-done:
+			if code != 0 {
+				t.Errorf("upstream-next-upstream-runtime: Jul exit code = %d\nlogs:\n%s", code, logs.String())
+			}
+		case <-time.After(5 * time.Second):
+			t.Errorf("upstream-next-upstream-runtime: Jul did not shut down\nlogs:\n%s", logs.String())
+		}
+	}()
+
+	client := &http.Client{Timeout: 2 * time.Second}
+	baseURL := "http://" + cfg.Servers[0].Listen
+	waitForCorpusServer(t, ctx, client, baseURL, corpus.Scenario{Request: corpus.RequestSpec{Method: "GET", Path: "/"}}, done, &logs)
+	failingHits.Store(0)
+	healthyHits.Store(0)
+
+	// Idempotent GET requests transparently fail over past the 503 backend, while
+	// circuit_on remains decoupled (failing backend stays in round-robin rotation).
+	for i := range 6 {
+		resp, err := client.Get(baseURL + "/")
+		if err != nil {
+			t.Fatalf("GET %d: %v", i, err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %d status = %d, want 200", i, resp.StatusCode)
+		}
+	}
+	if healthyHits.Load() != 6 || failingHits.Load() == 0 {
+		t.Fatalf("GET failover hits: failing=%d healthy=%d, want healthy=6 and failing>0 (circuit_on decoupled)", failingHits.Load(), healthyHits.Load())
+	}
+
+	// Unsafe POST hitting the 503 backend is never retried.
+	saw503OnPost := false
+	for range 4 {
+		resp, err := client.Post(baseURL+"/", "text/plain", strings.NewReader("payload"))
+		if err != nil {
+			t.Fatalf("POST: %v", err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusServiceUnavailable {
+			saw503OnPost = true
+		}
+	}
+	client.CloseIdleConnections()
+	if !saw503OnPost {
+		t.Fatal("unsafe POST never surfaced the 503 backend's terminal response")
+	}
+}
+
 // TestNGINXCorpusProxyPassURIRealE2E proves the precise, previously
 // undocumented difference between nginx's and Jul's proxy_pass URI-rewriting
 // semantics through a real Jul instance: nginx strips the matched location

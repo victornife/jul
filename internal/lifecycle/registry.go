@@ -770,6 +770,7 @@ func locationEntries() []Entry {
 		loc+"resilience.retry_backoff_initial",
 		loc+"resilience.retry_backoff_max",
 		loc+"resilience.retry_deadline",
+		loc+"resilience.retry_on",
 	)...)
 	return out
 }
@@ -825,6 +826,7 @@ func upstreamEntries() []Entry {
 		"upstreams.*.resilience.max_fails",
 	)...)
 	out = append(out, hotGroup(SubResilience, reasonResiliencePolicy,
+		"upstreams.*.resilience.circuit_on",
 		"upstreams.*.resilience.max_active_per_backend",
 		"upstreams.*.resilience.max_active_requests",
 		"upstreams.*.resilience.max_pending_requests",
@@ -836,6 +838,7 @@ func upstreamEntries() []Entry {
 		"upstreams.*.resilience.retry_backoff_initial",
 		"upstreams.*.resilience.retry_backoff_max",
 		"upstreams.*.resilience.retry_deadline",
+		"upstreams.*.resilience.retry_on",
 	)...)
 	out = append(out, hot("upstreams.*.resilience.retry_budget_percent", SubResilience, reasonResilienceRetryBudget))
 	out = append(out, hot("upstreams.*.resilience.circuit_half_open_probes", SubResilience, reasonResilienceCircuit))

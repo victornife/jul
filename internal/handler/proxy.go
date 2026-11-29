@@ -4,6 +4,7 @@
 package handler
 
 import (
+	"bufio"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -12,8 +13,10 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/http/httputil"
 	"net/netip"
+	"net/textproto"
 	"net/url"
 	"sort"
 	"strings"
@@ -25,6 +28,7 @@ import (
 	"jul/internal/clientaddr"
 	"jul/internal/config"
 	"jul/internal/middleware"
+	"jul/internal/resilience"
 	"jul/internal/respwriter"
 	"jul/internal/tracing"
 	"jul/internal/upstream"
@@ -90,6 +94,11 @@ func NewProxy(ctx context.Context, _ config.ServerConfig, loc config.LocationCon
 	target := &url.URL{Scheme: scheme, Path: basePath}
 	compiledHeaders := compileProxyHeaders(loc.Headers)
 
+	retryOverride, err := parseLocationRetry(loc)
+	if err != nil {
+		return nil, err
+	}
+
 	rp := &httputil.ReverseProxy{
 		FlushInterval: proxyFlushInterval(loc),
 		BufferPool:    defaultProxyBufferPool,
@@ -97,7 +106,7 @@ func NewProxy(ctx context.Context, _ config.ServerConfig, loc config.LocationCon
 			pool:          pool,
 			base:          baseTransport,
 			log:           log,
-			retryOverride: newLocationRetry(loc),
+			retryOverride: retryOverride,
 			tlsBackend:    scheme == "https",
 			dialFailure:   dialFailure,
 			websocketH3:   websocketTransport != nil,
@@ -147,13 +156,15 @@ func NewProxy(ctx context.Context, _ config.ServerConfig, loc config.LocationCon
 		},
 	}
 	return &proxyHandler{
-		ReverseProxy: rp,
-		transport:    transport,
-		websocket:    websocketTransport,
-		websocketH3:  websocketTransport != nil,
-		admission:    pool.Admission(),
-		retire:       make(chan struct{}),
-		logger:       log,
+		ReverseProxy:  rp,
+		pool:          pool,
+		retryOverride: retryOverride,
+		transport:     transport,
+		websocket:     websocketTransport,
+		websocketH3:   websocketTransport != nil,
+		admission:     pool.Admission(),
+		retire:        make(chan struct{}),
+		logger:        log,
 	}, nil
 }
 
@@ -163,9 +174,11 @@ func NewProxy(ctx context.Context, _ config.ServerConfig, loc config.LocationCon
 // when that generation retires.
 type proxyHandler struct {
 	*httputil.ReverseProxy
-	transport   *http.Transport
-	websocket   websocketUpstreamTransport
-	websocketH3 bool
+	pool          *upstream.Pool
+	retryOverride upstream.RetryOverride
+	transport     *http.Transport
+	websocket     websocketUpstreamTransport
+	websocketH3   bool
 
 	// admission bounds the pool's in-flight work. It is the pool's own admission
 	// owner, so it is shared with every other route pointing at the same upstream
@@ -216,7 +229,55 @@ func (h *proxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.serveExtendedWebSocket(w, r)
 		return
 	}
+	if h.needsCommitTracking(r) {
+		var committed atomic.Bool
+		w = respwriter.Wrap(&proxyCommitWriter{ResponseWriter: w, committed: &committed}, w)
+		r = r.WithContext(context.WithValue(r.Context(), proxyCommitCtxKey{}, &committed))
+	}
 	h.ReverseProxy.ServeHTTP(w, r)
+}
+
+func (h *proxyHandler) needsCommitTracking(r *http.Request) bool {
+	if !isIdempotent(r.Method) || h.pool == nil {
+		return false
+	}
+	if h.pool.Dynamic() || len(h.pool.BackendsCtx(r.Context())) > 1 {
+		return true
+	}
+	if h.retryOverride.RetryOnSet {
+		return !h.retryOverride.RetryOn.Empty()
+	}
+	return !h.pool.Policy().RetryOn().Empty()
+}
+
+type proxyCommitCtxKey struct{}
+
+func proxyCommitFrom(ctx context.Context) *atomic.Bool {
+	c, _ := ctx.Value(proxyCommitCtxKey{}).(*atomic.Bool)
+	return c
+}
+
+type proxyCommitWriter struct {
+	http.ResponseWriter
+	committed *atomic.Bool
+}
+
+func (w *proxyCommitWriter) WriteHeader(code int) {
+	w.committed.Store(true)
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *proxyCommitWriter) Write(p []byte) (int, error) {
+	w.committed.Store(true)
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *proxyCommitWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	c, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	if err == nil {
+		w.committed.Store(true)
+	}
+	return c, rw, err
 }
 
 // writeAdmissionError maps an admission rejection to a client-facing status.
@@ -316,15 +377,30 @@ type balancingTransport struct {
 	// dialFailure, when non-nil, counts a backend dial/connect failure by a
 	// bounded reason. It may be nil (for example in tests).
 	dialFailure func(reason string)
+	// now, when non-nil, supplies the clock for Retry-After HTTP-date parsing
+	// in deterministic tests.
+	now func() time.Time
+}
+
+func (t *balancingTransport) nowTime() time.Time {
+	if t.now != nil {
+		return t.now()
+	}
+	return time.Now()
 }
 
 // newLocationRetry reads the location's retry overrides, accepting the
 // deprecated proxy_retries spelling. Validation has already rejected setting
 // both, so preferring either here cannot mask a conflict.
 func newLocationRetry(loc config.LocationConfig) upstream.RetryOverride {
+	lr, _ := parseLocationRetry(loc)
+	return lr
+}
+
+func parseLocationRetry(loc config.LocationConfig) (upstream.RetryOverride, error) {
 	lr := upstream.RetryOverride{Attempts: loc.ProxyRetries}
 	if loc.Resilience == nil {
-		return lr
+		return lr, nil
 	}
 	if loc.Resilience.RetryAttempts > 0 {
 		lr.Attempts = loc.Resilience.RetryAttempts
@@ -332,7 +408,15 @@ func newLocationRetry(loc config.LocationConfig) upstream.RetryOverride {
 	lr.Deadline = loc.Resilience.RetryDeadline.Std()
 	lr.BackoffInitial = loc.Resilience.RetryBackoffInitial.Std()
 	lr.BackoffMax = loc.Resilience.RetryBackoffMax.Std()
-	return lr
+	if loc.Resilience.RetryOn != nil {
+		mask, err := resilience.ParseOutcomes("retry_on", *loc.Resilience.RetryOn)
+		if err != nil {
+			return upstream.RetryOverride{}, err
+		}
+		lr.RetryOn = mask
+		lr.RetryOnSet = true
+	}
+	return lr, nil
 }
 
 // retryRequest resolves the effective retry settings for one request: the
@@ -351,44 +435,82 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 	defer span.End()
 	span.SetString("upstream.name", t.pool.Name())
 
-	websocketHandshake := t.websocketH3 && (websocketx.IsExtendedRequest(req) || isHTTP1WebSocketUpgrade(req))
-	replayable := !websocketHandshake && isIdempotent(req.Method) && (req.Body == nil || req.GetBody != nil)
+	isUpgrade := websocketx.IsExtendedRequest(req) || isHTTP1WebSocketUpgrade(req)
+	websocketHandshake := t.websocketH3 && isUpgrade
+	replayable := !websocketHandshake && isIdempotent(req.Method) && (req.Body == nil || req.Body == http.NoBody || req.GetBody != nil)
 	// A transport error caused by the client's own body (malformed framing, over
 	// client_max_body_size, cut off) is the client's failure, not the backend's.
 	inbound := upstream.WatchInboundBody(req)
 
 	var resp *http.Response
+	var lastDecision upstream.ApplicationDecision
+	var rewindStopped bool
+	var nextAttemptBody io.ReadCloser
+	defer func() {
+		if nextAttemptBody != nil {
+			_ = nextAttemptBody.Close()
+		}
+	}()
+
+	committed := proxyCommitFrom(req.Context())
 	attempts := 0
 	finishRetryContext := context.CancelFunc(func() {})
-	// The driver computes the backoff; the span to annotate is this one. Recorded
-	// per attempt so a trace shows which wait preceded which try, rather than a
-	// single total that explains nothing.
-	var backoff atomic.Int64
-	rr := t.retryRequest(replayable)
+	var lastBackoffMS int64
+	var lastTrigger upstream.RetryTrigger
+	policy := t.pool.Policy()
+	rr := upstream.RetryRequestFromPolicy(policy, t.retryOverride, replayable)
+	if isUpgrade {
+		// WebSocket upgrade handshakes never retry on application HTTP status;
+		// pre-response HTTP/1.1 transport failover remains governed by replayable.
+		rr.RetryOn = 0
+	}
+	circuitOn := policy.CircuitOn()
+	track1xx := replayable && (!rr.RetryOn.Empty() || t.pool.Dynamic() || len(t.pool.BackendsCtx(req.Context())) > 1)
+	if track1xx && committed == nil {
+		committed = &atomic.Bool{}
+	}
 	// Read from the request as forwarded, so the backend a key selects is the
 	// one that receives that value.
 	rr.Key = t.pool.AffinityKey(req)
-	rr.OnBackoff = func(_ int, d time.Duration) { backoff.Store(int64(d / time.Millisecond)) }
-	_, err := t.pool.Do(req.Context(), rr, func(actx context.Context, b upstream.Attempt, n int) upstream.AttemptResult {
+	rr.OnBackoff = func(_ int, d time.Duration) { lastBackoffMS = int64(d / time.Millisecond) }
+	rr.OnRetry = func(_ int, trig upstream.RetryTrigger) { lastTrigger = trig }
+	stop, err := t.pool.Do(req.Context(), rr, func(actx context.Context, b upstream.Attempt, n int) upstream.AttemptResult {
 		attempts++
+		attemptCtx := actx
+		if track1xx {
+			attemptCtx = httptrace.WithClientTrace(actx, &httptrace.ClientTrace{
+				Got1xxResponse: func(_ int, _ textproto.MIMEHeader) error {
+					committed.Store(true)
+					return nil
+				},
+			})
+		}
 		out := req
 		if n > 1 && req.GetBody != nil {
-			body, berr := req.GetBody()
-			if berr != nil {
-				// A body that cannot be rewound is not a backend failure and
-				// retrying cannot fix it, so the sequence ends here — but the
-				// error the client deserves is the upstream failure that
-				// triggered the retry, which Do already carries as lastErr.
-				t.pool.RecordAttempt(b, upstream.JulPolicyFailure(upstream.ReasonRequestNotReplayable))
-				return upstream.AttemptResult{Err: berr, Terminal: true}
+			body := nextAttemptBody
+			nextAttemptBody = nil
+			if body == nil {
+				var berr error
+				body, berr = req.GetBody()
+				if berr != nil {
+					// A body that cannot be rewound is not a backend failure and
+					// retrying cannot fix it, so the sequence ends here — but the
+					// error the client deserves is the upstream failure that
+					// triggered the retry, which Do already carries as lastErr.
+					t.pool.RecordAttempt(b, upstream.JulPolicyFailure(upstream.ReasonRequestNotReplayable))
+					return upstream.AttemptResult{Err: berr, Terminal: true}
+				}
 			}
-			out = req.Clone(actx)
+			out = req.Clone(attemptCtx)
 			out.Body = body
-		} else if actx != req.Context() {
-			out = req.Clone(actx)
+		} else if attemptCtx != req.Context() {
+			out = req.Clone(attemptCtx)
 		}
 		prepared, backendLabel, prepErr := prepareProxyAttempt(out, b, t.tlsBackend)
 		if prepErr != nil {
+			if n > 1 && out != req && out.Body != nil {
+				_ = out.Body.Close()
+			}
 			t.pool.RecordAttempt(b, upstream.JulPolicyFailure(""))
 			return upstream.AttemptResult{Err: prepErr, Terminal: true}
 		}
@@ -401,7 +523,10 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 		aspan.SetString("upstream.network", b.Network)
 		aspan.SetInt("retry.attempt", int64(n))
 		if n > 1 {
-			aspan.SetInt("retry.backoff_ms", backoff.Load())
+			aspan.SetInt("retry.backoff_ms", lastBackoffMS)
+			if lastTrigger != "" {
+				aspan.SetString("retry.trigger", string(lastTrigger))
+			}
 		}
 		tr.Inject(sctx, out.Header)
 
@@ -410,38 +535,50 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 			aspan.SetStatus(r.StatusCode)
 			aspan.End()
 			span.SetStatus(r.StatusCode)
-			// Hold the in-flight slot until the response body is closed so
-			// least-conn balancing reflects the full request lifetime. For a
-			// protocol upgrade (101) the body is also writable and ReverseProxy
-			// splices it bidirectionally, so the wrapper preserves
-			// io.ReadWriteCloser (WebSocket / raw stream passthrough).
 			if r.Body == nil {
 				r.Body = http.NoBody
 			}
-			r.Body = upstream.WrapAttemptBody(r.Body, upstream.OwedBodyLength(r), req.Context(), actx,
-				func(classification upstream.AttemptClassification, bodyErr error) {
-					switch classification.Health() {
-					case upstream.HealthFailure:
-						t.recordFailure(b, bodyErr, classification)
-					case upstream.HealthSuccess:
-						if t.pool.RecordAttempt(b, classification) && t.log != nil {
-							t.log.Info("proxy backend recovered", "upstream", t.pool.Name(), "backend", backendLabel)
-						}
-					default:
-						t.pool.RecordAttempt(b, classification)
-					}
-					t.pool.Release(b.Backend)
-					finishRetryContext()
-				})
-			if r.StatusCode == http.StatusSwitchingProtocols {
-				if rwc, ok := r.Body.(io.ReadWriteCloser); ok {
-					isWebSocket := strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket")
-					r.Body = respwriter.AttachUpgradedBackend(req.Context(), rwc, isWebSocket)
-				}
+			decision := upstream.ClassifyApplicationOutcome(upstream.HTTPOutcomeClass(r.StatusCode), rr.RetryOn, circuitOn)
+			if !decision.Retryable {
+				t.wrapRetainedResponse(req.Context(), actx, b, r, decision, backendLabel, &finishRetryContext)
+				resp = r
+				lastDecision = decision
+				return upstream.AttemptResult{Retain: true, RetainContext: &finishRetryContext}
 			}
-			r.Header.Del("X-Jul-WAF-Event")
-			resp = r
-			return upstream.AttemptResult{Retain: true, RetainContext: &finishRetryContext}
+
+			started := committed != nil && committed.Load()
+			if !started && rr.Replayable && req.GetBody != nil {
+				rewound, berr := req.GetBody()
+				if berr != nil {
+					t.wrapRetainedResponse(req.Context(), actx, b, r, decision, backendLabel, &finishRetryContext)
+					resp = r
+					lastDecision = decision
+					rewindStopped = true
+					return upstream.AttemptResult{Retain: true, RetainContext: &finishRetryContext}
+				}
+				nextAttemptBody = rewound
+			}
+			hint := upstream.ParseRetryAfter(r.Header.Values("Retry-After"), t.nowTime())
+			return upstream.AttemptResult{
+				RetryOutcome:    true,
+				RetryAfter:      hint,
+				ResponseStarted: started,
+				Retain:          true,
+				RetainContext:   &finishRetryContext,
+				RetainOnStop: func() {
+					if nextAttemptBody != nil {
+						_ = nextAttemptBody.Close()
+						nextAttemptBody = nil
+					}
+					t.wrapRetainedResponse(req.Context(), actx, b, r, decision, backendLabel, &finishRetryContext)
+					resp = r
+					lastDecision = decision
+				},
+				Abandon: func() {
+					_ = r.Body.Close()
+					t.recordApplicationOutcome(b, r.StatusCode, decision.Classification, backendLabel)
+				},
+			}
 		}
 		aspan.RecordError(err)
 		aspan.End()
@@ -459,7 +596,11 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 		// A deterministic backend-identity failure is the same failure against
 		// every backend, so retrying it is amplification with no chance of a
 		// different answer.
-		return upstream.AttemptResult{Err: err, Terminal: tlsFailureCategory(err) != ""}
+		return upstream.AttemptResult{
+			Err:             err,
+			ResponseStarted: committed != nil && committed.Load(),
+			Terminal:        tlsFailureCategory(err) != "",
+		}
 	})
 	if err != nil {
 		if attempts == 0 && t.dialFailure != nil && req.Context().Err() == nil {
@@ -472,7 +613,65 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 		span.RecordError(err)
 		return nil, err
 	}
+	if rewindStopped {
+		middleware.SetUpstreamReason(req.Context(), string(upstream.ReasonRequestNotReplayable))
+	} else if reason := upstream.ReasonForApplicationStop(stop, lastDecision, req.Context()); reason != "" {
+		middleware.SetUpstreamReason(req.Context(), string(reason))
+	}
 	return resp, nil
+}
+
+func (t *balancingTransport) wrapRetainedResponse(
+	inbound, actx context.Context,
+	b upstream.Attempt,
+	r *http.Response,
+	decision upstream.ApplicationDecision,
+	backendLabel string,
+	finishRetryContext *context.CancelFunc,
+) {
+	initialClass := decision.Classification
+	status := r.StatusCode
+	r.Body = upstream.WrapAttemptBodyWithClassification(r.Body, upstream.OwedBodyLength(r), initialClass, inbound, actx,
+		func(classification upstream.AttemptClassification, bodyErr error) {
+			switch {
+			case classification.Health() == upstream.HealthFailure && classification.Origin() == upstream.OriginBackendApplication:
+				t.recordApplicationOutcome(b, status, classification, backendLabel)
+			case classification.Health() == upstream.HealthFailure:
+				t.recordFailure(b, bodyErr, classification)
+			case classification.Health() == upstream.HealthSuccess:
+				if t.pool.RecordAttempt(b, classification) && t.log != nil {
+					t.log.Info("proxy backend recovered", "upstream", t.pool.Name(), "backend", backendLabel)
+				}
+			default:
+				t.pool.RecordAttempt(b, classification)
+			}
+			t.pool.Release(b.Backend)
+			(*finishRetryContext)()
+		})
+	if status == http.StatusSwitchingProtocols {
+		if rwc, ok := r.Body.(io.ReadWriteCloser); ok {
+			isWebSocket := strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket")
+			r.Body = respwriter.AttachUpgradedBackend(inbound, rwc, isWebSocket)
+		}
+	}
+	r.Header.Del("X-Jul-WAF-Event")
+}
+
+func (t *balancingTransport) recordApplicationOutcome(b upstream.Attempt, status int, classification upstream.AttemptClassification, backendLabel string) {
+	changed := t.pool.RecordAttempt(b, classification)
+	if t.log == nil {
+		return
+	}
+	switch classification.Health() {
+	case upstream.HealthFailure:
+		if changed {
+			t.log.Warn("proxy backend marked down", "upstream", t.pool.Name(), "backend", b.Address, "reason", classification.Reason(), "status", status)
+		}
+	case upstream.HealthSuccess:
+		if changed {
+			t.log.Info("proxy backend recovered", "upstream", t.pool.Name(), "backend", backendLabel)
+		}
+	}
 }
 
 // noteFailure records a failed attempt against passive health and the bounded

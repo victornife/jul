@@ -11,6 +11,14 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ### Added
 
+- Add opt-in generic application-outcome classification (`retry_on` and
+  pool-scoped `circuit_on` over `http_500`, `http_502`, `http_503`, `http_504`,
+  `http_429`) across HTTP reverse proxy, forward-auth, and JWKS, with bounded
+  `Retry-After` floor clamping, `1xx`/upgrade commitment guards, location
+  `retry_on` inheritance vs explicit `[]` disable, `retry.trigger` trace
+  attributes, Console Status/App Detail visibility, and approximated NGINX
+  `proxy_next_upstream` translation (#406). Defaults preserve transport-only
+  behaviour; passive outlier ejection (#522) is evaluated separately.
 - Add opt-in early attempt and reserved-slot policies, plus hard per-operation
   HTTP concurrency ceilings and Console utilization (#746 candidate). The
   application remains responsible for bounding database work after HTTP

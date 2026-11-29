@@ -5,6 +5,7 @@ package server
 
 import (
 	"reflect"
+	"sort"
 	"strings"
 
 	"jul/internal/config"
@@ -164,14 +165,45 @@ func servingServersEqual(current, candidate *config.Config) bool {
 		return false
 	}
 	for i := range current.Servers {
-		normalized := candidate.Servers[i]
-		normalized.AccessLog = current.Servers[i].AccessLog
-		normalized.ErrorLog = current.Servers[i].ErrorLog
-		if !reflect.DeepEqual(current.Servers[i], normalized) {
+		before := normalizeServerForServingCompare(current.Servers[i])
+		normalized := normalizeServerForServingCompare(candidate.Servers[i])
+		normalized.AccessLog = before.AccessLog
+		normalized.ErrorLog = before.ErrorLog
+		if !reflect.DeepEqual(before, normalized) {
 			return false
 		}
 	}
 	return true
+}
+
+func normalizeServerForServingCompare(srv config.ServerConfig) config.ServerConfig {
+	if len(srv.Locations) == 0 {
+		return srv
+	}
+	locs := make([]config.LocationConfig, len(srv.Locations))
+	copy(locs, srv.Locations)
+	for i := range locs {
+		locs[i].Resilience = normalizeLocationResilience(locs[i].Resilience)
+	}
+	srv.Locations = locs
+	return srv
+}
+
+func normalizeLocationResilience(res *config.LocationResilienceConfig) *config.LocationResilienceConfig {
+	if res == nil {
+		return nil
+	}
+	cp := *res
+	if cp.RetryOn != nil {
+		tokens := make([]string, len(*cp.RetryOn))
+		copy(tokens, *cp.RetryOn)
+		sort.Strings(tokens)
+		cp.RetryOn = &tokens
+	}
+	if cp.MaxConnectionsPerBackend == 0 && cp.RetryAttempts == 0 && cp.RetryDeadline == 0 && cp.RetryBackoffInitial == 0 && cp.RetryBackoffMax == 0 && cp.RetryOn == nil {
+		return nil
+	}
+	return &cp
 }
 
 func servingBackendsEqual(current, candidate *config.Config) bool {

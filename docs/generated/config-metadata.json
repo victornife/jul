@@ -4,8 +4,8 @@
   "generated_by": "internal/configcontract",
   "regenerate_command": "make config-contract-generate",
   "counts": {
-    "schema_paths": 531,
-    "schema_leaves": 443,
+    "schema_paths": 534,
+    "schema_leaves": 446,
     "resources": 9
   },
   "capability_build_tags": {
@@ -4090,6 +4090,29 @@
       "description": "RetryDeadline overrides the pool's bound on the whole retry sequence",
       "anchor": "servers-x-locations-x-resilience-retry_deadline"
     },
+    "servers.*.locations.*.resilience.retry_on": {
+      "kind": "list",
+      "scalar": "string",
+      "go_type": "*[]string",
+      "optional": true,
+      "dynamic": true,
+      "subsystem": "resilience",
+      "lifecycle_class": "hot_reload",
+      "lifecycle_reason": "the retry settings are read from the live policy at the start of each request, so a changed value governs the next request; a sequence already in flight keeps the values it started under, because changing an attempt budget underneath a running retry would make the deadline arithmetic incoherent",
+      "value_kind": "enum_list",
+      "constraint": "exact lowercase enum; no duplicate values",
+      "zero_semantics": "omitted inherits the pool retry_on list; an explicit empty list [] disables application-status retries for this location",
+      "active_when": "HTTP proxy routes",
+      "allowed": [
+        "http_500",
+        "http_502",
+        "http_503",
+        "http_504",
+        "http_429"
+      ],
+      "description": "RetryOn overrides the pool's application-status retry list for this location",
+      "anchor": "servers-x-locations-x-resilience-retry_on"
+    },
     "servers.*.locations.*.response_headers.*.name": {
       "kind": "scalar",
       "scalar": "string",
@@ -6431,6 +6454,29 @@
       "description": "CircuitHalfOpenProbes bounds how many requests may test a recovering backend at once",
       "anchor": "upstreams-x-resilience-circuit_half_open_probes"
     },
+    "upstreams.*.resilience.circuit_on": {
+      "kind": "list",
+      "scalar": "string",
+      "go_type": "[]string",
+      "optional": true,
+      "dynamic": true,
+      "subsystem": "resilience",
+      "lifecycle_class": "hot_reload",
+      "lifecycle_reason": "the resolved resilience policy is swapped into the live pool as an atomic pointer at commit, deliberately without rebuilding it: admission counters, parked requests and per-backend state all survive, a raised limit wakes waiters immediately, and a lowered one lets the excess drain instead of failing requests that are already in flight",
+      "value_kind": "enum_list",
+      "constraint": "exact lowercase enum; no duplicate values",
+      "zero_semantics": "omitted or [] disables application-status circuit accounting",
+      "active_when": "HTTP proxy, forward-auth and JWKS consumers",
+      "allowed": [
+        "http_500",
+        "http_502",
+        "http_503",
+        "http_504",
+        "http_429"
+      ],
+      "description": "CircuitOn lists opt-in application outcome tokens counted against passive backend circuit health (\"http_500\", \"http_502\", \"http_503\", \"http_504\", \"http_429\")",
+      "anchor": "upstreams-x-resilience-circuit_on"
+    },
     "upstreams.*.resilience.fail_timeout": {
       "kind": "scalar",
       "scalar": "duration",
@@ -6624,6 +6670,29 @@
       "active_when": "always",
       "description": "RetryDeadline bounds the whole retry sequence, attempts and backoff sleeps alike",
       "anchor": "upstreams-x-resilience-retry_deadline"
+    },
+    "upstreams.*.resilience.retry_on": {
+      "kind": "list",
+      "scalar": "string",
+      "go_type": "[]string",
+      "optional": true,
+      "dynamic": true,
+      "subsystem": "resilience",
+      "lifecycle_class": "hot_reload",
+      "lifecycle_reason": "the retry settings are read from the live policy at the start of each request, so a changed value governs the next request; a sequence already in flight keeps the values it started under, because changing an attempt budget underneath a running retry would make the deadline arithmetic incoherent",
+      "value_kind": "enum_list",
+      "constraint": "exact lowercase enum; no duplicate values",
+      "zero_semantics": "omitted or [] disables application-status retries",
+      "active_when": "HTTP proxy, forward-auth and JWKS consumers",
+      "allowed": [
+        "http_500",
+        "http_502",
+        "http_503",
+        "http_504",
+        "http_429"
+      ],
+      "description": "RetryOn lists opt-in application outcome tokens eligible for bounded retry (\"http_500\", \"http_502\", \"http_503\", \"http_504\", \"http_429\")",
+      "anchor": "upstreams-x-resilience-retry_on"
     },
     "upstreams.*.servers.*.address": {
       "kind": "scalar",

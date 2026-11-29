@@ -582,7 +582,7 @@ func diffLocationFields(server, key string, b, a *config.LocationConfig, beforeG
 	name := server + " " + key
 
 	explainLocationBackendTLS(name, beforeConfig, afterConfig, b, a, d)
-	if !reflect.DeepEqual(b.Resilience, a.Resilience) {
+	if diffLocationResilience(server, key, b.Resilience, a.Resilience, d) {
 		d.explain(candidateExplanation(
 			"resilience.location_override",
 			"tradeoff",
@@ -592,6 +592,7 @@ func diffLocationFields(server, key string, b, a *config.LocationConfig, beforeG
 			"docs/upstreams.md",
 		))
 	}
+	d.cover("servers.*.locations.*.resilience")
 
 	if locationAction(b) != locationAction(a) {
 		d.mod(DiffEntry{Kind: "location", Name: name, Before: locationAction(b), After: locationAction(a), Detail: "Change action of route " + key}, "route "+name+" action")
@@ -1722,6 +1723,23 @@ func diffResilienceFields(name string, b, a *config.ResilienceConfig, d *ConfigD
 			}
 		}
 	}
+	if beforeRetry, afterRetry := canonicalOutcomeList(b.RetryOn), canonicalOutcomeList(a.RetryOn); beforeRetry != afterRetry {
+		d.mod(DiffEntry{Kind: "resilience", Name: name, Before: beforeRetry, After: afterRetry, Detail: "Change retry_on of " + name}, "upstream "+name+" retry_on")
+		retryChanged = true
+	}
+	if beforeCircuit, afterCircuit := canonicalOutcomeList(b.CircuitOn), canonicalOutcomeList(a.CircuitOn); beforeCircuit != afterCircuit {
+		d.mod(DiffEntry{Kind: "resilience", Name: name, Before: beforeCircuit, After: afterCircuit, Detail: "Change circuit_on of " + name}, "upstream "+name+" circuit_on")
+		if slices.Contains(a.CircuitOn, "http_429") && !slices.Contains(b.CircuitOn, "http_429") {
+			d.explain(candidateExplanation(
+				"resilience.circuit_on_429",
+				"warning",
+				name,
+				"Counting http_429 in circuit_on opens backend circuits on rate-limited responses, which can reflect caller or shared service quotas rather than an unhealthy replica.",
+				"Include http_429 in circuit_on only when workload evidence confirms 429 indicates replica unhealthiness.",
+				"docs/upstreams.md#retry",
+			))
+		}
+	}
 	if retryChanged {
 		d.explain(candidateExplanation(
 			"resilience.retry_repeats_work",
@@ -1760,6 +1778,65 @@ func diffResilienceFields(name string, b, a *config.ResilienceConfig, d *ConfigD
 			d.warn("Setting circuit_half_open_probes to 0 on %s makes half-open probing unbounded; a recovering backend takes the full waiting load the instant its cooldown ends.", name)
 		}
 	}
+}
+
+func canonicalOutcomeList(tokens []string) string {
+	if len(tokens) == 0 {
+		return "[]"
+	}
+	cp := append([]string(nil), tokens...)
+	sort.Strings(cp)
+	return "[" + strings.Join(cp, ", ") + "]"
+}
+
+func locationRetryOnStr(res *config.LocationResilienceConfig) string {
+	if res == nil || res.RetryOn == nil {
+		return "inherit"
+	}
+	if len(*res.RetryOn) == 0 {
+		return "[] (disabled)"
+	}
+	return canonicalOutcomeList(*res.RetryOn)
+}
+
+func diffLocationResilience(server, key string, b, a *config.LocationResilienceConfig, d *ConfigDiff) bool {
+	name := server + " " + key
+	bVal := config.LocationResilienceConfig{}
+	if b != nil {
+		bVal = *b
+	}
+	aVal := config.LocationResilienceConfig{}
+	if a != nil {
+		aVal = *a
+	}
+	changed := false
+	if bVal.MaxConnectionsPerBackend != aVal.MaxConnectionsPerBackend {
+		d.mod(DiffEntry{Kind: "resilience", Name: name, Before: fmt.Sprintf("%d", bVal.MaxConnectionsPerBackend), After: fmt.Sprintf("%d", aVal.MaxConnectionsPerBackend), Detail: "Change max_connections_per_backend on route " + key}, "route "+name+" max_connections_per_backend")
+		changed = true
+	}
+	if bVal.RetryAttempts != aVal.RetryAttempts {
+		d.mod(DiffEntry{Kind: "resilience", Name: name, Before: fmt.Sprintf("%d", bVal.RetryAttempts), After: fmt.Sprintf("%d", aVal.RetryAttempts), Detail: "Change retry_attempts on route " + key}, "route "+name+" retry_attempts")
+		changed = true
+	}
+	for _, f := range []struct {
+		field  string
+		before config.Duration
+		after  config.Duration
+	}{
+		{"retry_deadline", bVal.RetryDeadline, aVal.RetryDeadline},
+		{"retry_backoff_initial", bVal.RetryBackoffInitial, aVal.RetryBackoffInitial},
+		{"retry_backoff_max", bVal.RetryBackoffMax, aVal.RetryBackoffMax},
+	} {
+		if f.before != f.after {
+			d.mod(DiffEntry{Kind: "resilience", Name: name, Before: durStr(f.before), After: durStr(f.after), Detail: "Change " + f.field + " on route " + key}, "route "+name+" "+f.field)
+			changed = true
+		}
+	}
+	if beforeRetry, afterRetry := locationRetryOnStr(b), locationRetryOnStr(a); beforeRetry != afterRetry {
+		d.mod(DiffEntry{Kind: "resilience", Name: name, Before: beforeRetry, After: afterRetry, Detail: "Change retry_on on route " + key}, "route "+name+" retry_on")
+		changed = true
+	}
+	return changed
 }
 
 func effectiveLocationBackendTLS(c *config.Config, loc *config.LocationConfig) *config.BackendTLSConfig {

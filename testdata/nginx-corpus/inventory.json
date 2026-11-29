@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "fixture_schema_version": 1,
-  "fixture_count": 38,
-  "core_fixtures": 36,
+  "fixture_count": 39,
+  "core_fixtures": 37,
   "full_fixtures": 2,
   "categories": [
     {
@@ -75,7 +75,7 @@
     },
     {
       "name": "upstreams-resiliency",
-      "count": 6
+      "count": 7
     },
     {
       "name": "variables",
@@ -85,7 +85,7 @@
   "classes": [
     {
       "name": "approximated",
-      "count": 15
+      "count": 16
     },
     {
       "name": "blocking",
@@ -97,17 +97,17 @@
     },
     {
       "name": "informational",
-      "count": 40
+      "count": 41
     },
     {
       "name": "supported",
-      "count": 388
+      "count": 397
     }
   ],
   "risks": [
     {
       "name": "availability",
-      "count": 92
+      "count": 96
     },
     {
       "name": "observability",
@@ -115,7 +115,7 @@
     },
     {
       "name": "operational",
-      "count": 92
+      "count": 94
     },
     {
       "name": "performance",
@@ -123,7 +123,7 @@
     },
     {
       "name": "routing",
-      "count": 240
+      "count": 245
     },
     {
       "name": "security",
@@ -181,7 +181,7 @@
     },
     {
       "name": "NGX_HTTP_SERVER",
-      "count": 38
+      "count": 39
     },
     {
       "name": "NGX_HTTP_TYPES",
@@ -189,7 +189,7 @@
     },
     {
       "name": "NGX_HTTP_UPSTREAM",
-      "count": 14
+      "count": 15
     },
     {
       "name": "NGX_INCLUDE_RESOLVED",
@@ -260,8 +260,12 @@
       "count": 1
     },
     {
+      "name": "NGX_LOCATION_PROXY_NEXT_UPSTREAM",
+      "count": 1
+    },
+    {
       "name": "NGX_LOCATION_PROXY_PASS",
-      "count": 14
+      "count": 15
     },
     {
       "name": "NGX_LOCATION_PROXY_PASS_DYNAMIC",
@@ -317,11 +321,11 @@
     },
     {
       "name": "NGX_MAIN_EVENTS",
-      "count": 36
+      "count": 37
     },
     {
       "name": "NGX_MAIN_HTTP",
-      "count": 38
+      "count": 39
     },
     {
       "name": "NGX_MAIN_MAIL",
@@ -381,7 +385,7 @@
     },
     {
       "name": "NGX_SERVER_LISTEN",
-      "count": 37
+      "count": 38
     },
     {
       "name": "NGX_SERVER_LISTEN_HTTP2_CLEARTEXT",
@@ -389,11 +393,11 @@
     },
     {
       "name": "NGX_SERVER_LOCATION",
-      "count": 51
+      "count": 52
     },
     {
       "name": "NGX_SERVER_NAME",
-      "count": 26
+      "count": 27
     },
     {
       "name": "NGX_SERVER_SEND_TIMEOUT",
@@ -501,7 +505,7 @@
     },
     {
       "name": "NGX_UPSTREAM_SERVER",
-      "count": 28
+      "count": 30
     },
     {
       "name": "NGX_UPSTREAM_SERVER_DOWN",
@@ -622,6 +626,7 @@
         "upstream-hash-affinity",
         "upstream-hash-affinity-runtime",
         "upstream-hash-blocking",
+        "upstream-next-upstream-runtime",
         "upstream-weighted",
         "upstream-weighted-runtime"
       ],

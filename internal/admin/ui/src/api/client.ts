@@ -1649,6 +1649,8 @@ export const PoolResilienceSchema = z.object({
     pending_timeout: z.string().optional(),
     retry_attempts: z.number().nonnegative(),
     retry_budget_percent: z.number().nonnegative(),
+    retry_on: z.array(z.string()).optional(),
+    circuit_on: z.array(z.string()).optional(),
     circuit_max_fails: z.number().nonnegative(),
     circuit_fail_timeout: z.string().optional(),
     circuit_half_open_probes: z.number().nonnegative(),

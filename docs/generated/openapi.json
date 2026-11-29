@@ -9588,6 +9588,20 @@
                       "type": "integer",
                       "format": "int64"
                     },
+                    "circuit_on": {
+                      "type": "array",
+                      "uniqueItems": true,
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "http_500",
+                          "http_502",
+                          "http_503",
+                          "http_504",
+                          "http_429"
+                        ]
+                      }
+                    },
                     "fail_timeout": {
                       "type": "string"
                     },
@@ -9630,6 +9644,20 @@
                     },
                     "retry_deadline": {
                       "type": "string"
+                    },
+                    "retry_on": {
+                      "type": "array",
+                      "uniqueItems": true,
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "http_500",
+                          "http_502",
+                          "http_503",
+                          "http_504",
+                          "http_429"
+                        ]
+                      }
                     }
                   },
                   "additionalProperties": false

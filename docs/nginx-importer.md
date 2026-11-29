@@ -169,7 +169,7 @@ the Jul request path.
 | `expires`, `types`, `default_type` | ✅ (bounded) | See [common idioms](#common-idioms-expiration-and-mime-523); unsupported expiration forms block. |
 | Exact WebSocket upgrade trio | informational | `proxy_http_version 1.1`, `proxy_set_header Upgrade $http_upgrade`, and `proxy_set_header Connection upgrade` together with a usable `proxy_pass` use native HTTP/1.1 upgrades. Missing/changed/duplicated elements and arbitrary headers remain blocking. |
 | `proxy_buffering off` | ✅ | Sets `proxy_buffering = false`, forcing immediate flush per proxy write. `on` is blocking. |
-| `proxy_next_upstream` | ❌ | Deferred application-outcome retry (#406) capability. |
+| `proxy_next_upstream` | ⚠️ (`error timeout` + supported statuses on `proxy_pass`) / ❌ (`off`, `non_idempotent`, `http_403`/`http_404`, missing `error`/`timeout`, non-`proxy_pass`, `http`/`server` scope) | Location-scoped `proxy_next_upstream` alongside `proxy_pass` containing `error`, `timeout`, optional `invalid_header` and zero or more of `http_500`, `http_502`, `http_503`, `http_504`, `http_429` translates as `approximated` (`NGX_LOCATION_PROXY_NEXT_UPSTREAM`) to `servers[].locations[].resilience.retry_on` (`[]` when only transport tokens are present). Approximated because Go's HTTP transport always classifies malformed response headers as retryable transport errors regardless of `invalid_header`, Jul keeps passive circuit accounting (`upstreams[].resilience.circuit_on`) separate from `retry_on`, and upstream `Retry-After` is honoured as a bounded backoff floor. Variants that disable transport failover (`off`, omitting `error` or `timeout`), request unsafe retries (`non_idempotent`), name unsupported statuses (`http_403`, `http_404`), appear in non-`proxy_pass` locations, or rely on `http`/`server` inheritance stay blocking with a specific reason. |
 | `proxy_cache_lock`, `proxy_cache_lock_timeout` | ⚠️ (`on` / positive duration) / ignored (`off`) / ❌ (conflict or `proxy_cache_lock_age`) | Valid in `http`, `server`, and `location`. Effective values are resolved via `http → server → location` inheritance (including NGINX defaults `off` and `5s`) across all cache-enabled locations: when compatible, `on` and `<time>` map to process-wide `[cache].lock` and `[cache].lock_timeout` (`NGX_{HTTP,SERVER,LOCATION}_CACHE_LOCK`, `NGX_{HTTP,SERVER,LOCATION}_CACHE_LOCK_TIMEOUT`); `off` is ignored (`NGX_*_CACHE_LOCK_OFF`); mixed effective values across cache-enabled locations emit a blocking `NGX_CACHE_LOCK_CONFLICT`; `proxy_cache_lock_age` is blocking (`NGX_*_CACHE_LOCK_AGE`). |
 | `slice`, `proxy_cache_max_range_offset` | ❌ | Blocking across `http`, `server`, and `location` (`NGX_{HTTP,SERVER,LOCATION}_SLICE`, `NGX_{HTTP,SERVER,LOCATION}_CACHE_MAX_RANGE_OFFSET`). Jul implements opt-in Option A complete-object range caching (`[cache].range_enabled`), not NGINX fixed-size `slice` fragment caching or offset-threshold range fill gating. |
 | `alias` | ⚠️ | Maps to `root`; NGINX prefix-stripping semantics differ. |
@@ -226,10 +226,11 @@ the same `upstream` block agrees on the same value:
 | A malformed value (negative `max_fails`, unparseable `fail_timeout`) | ❌ |
 
 The two knobs are resolved independently — one can translate while the other
-falls back to Jul's default. Only a genuine *connect* failure (refused
-connection, reset, read/write failure, or timeout) counts against the circuit;
-an in-band 5xx from a live backend does not, matching nginx's own default
-`proxy_next_upstream` scope.
+falls back to Jul's default. By default only a genuine *connect* or transport
+failure (refused connection, reset, read/write failure, or timeout) counts
+against the circuit, matching nginx's default `proxy_next_upstream` scope;
+translating location `proxy_next_upstream` sets `retry_on` without implicitly
+enabling pool-wide `circuit_on`.
 
 ### `stream` block
 

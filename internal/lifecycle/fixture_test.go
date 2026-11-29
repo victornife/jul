@@ -236,6 +236,7 @@ func fullConfig() *config.Config {
 				},
 				Resilience: &config.LocationResilienceConfig{
 					MaxConnectionsPerBackend: 64,
+					RetryOn:                  &[]string{"http_503"},
 				},
 				FastCGIPass:   "127.0.0.1:9000",
 				FastCGIParams: map[string]string{"SCRIPT_FILENAME": "/srv/index.php"},
@@ -366,6 +367,8 @@ func fullConfig() *config.Config {
 				PendingTimeout:      config.Duration(2 * time.Second),
 
 				MaxConnectionsPerBackend: 128,
+				RetryOn:                  []string{"http_503", "http_429"},
+				CircuitOn:                []string{"http_500", "http_502", "http_503", "http_504"},
 
 				CircuitHalfOpenProbes: config.Int(2),
 			},

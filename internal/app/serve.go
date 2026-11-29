@@ -270,6 +270,8 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 		OnBackends:          metrics.ObserveUpstreamBackends,
 		OnBackendsHealthy:   metrics.ObserveBackendsHealthy,
 		OnCircuitTransition: func(pool string, to upstream.BackendState) { metrics.ObserveCircuitTransition(pool, string(to)) },
+		OnRetryAttempt:      func(pool string, stop upstream.StopReason) { metrics.ObserveRetryAttempt(pool, string(stop)) },
+		OnRetryBudgetDenied: metrics.ObserveRetryBudgetDenied,
 		OnAffinityKey:       metrics.ObserveAffinityKey,
 		OnPoolRetired:       metrics.RetirePool,
 		OnDiscoveryError:    metrics.ObserveDiscoveryError,

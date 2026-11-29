@@ -561,6 +561,59 @@ func TestReloadDoesNotHideDuplicateUpstreamWeightChange(t *testing.T) {
 	}
 }
 
+func TestServingServersEqualNormalizesLocationRetryOnOrderPreservingEmptyVsNil(t *testing.T) {
+	aTokens := []string{"http_503", "http_502"}
+	bTokens := []string{"http_502", "http_503"}
+	empty := []string{}
+
+	c1 := &config.Config{Servers: []config.ServerConfig{{
+		Listen: ":8080",
+		Locations: []config.LocationConfig{{
+			ProxyPass:  "http://127.0.0.1:9000",
+			Resilience: &config.LocationResilienceConfig{RetryOn: &aTokens},
+		}},
+	}}}
+	c2 := &config.Config{Servers: []config.ServerConfig{{
+		Listen: ":8080",
+		Locations: []config.LocationConfig{{
+			ProxyPass:  "http://127.0.0.1:9000",
+			Resilience: &config.LocationResilienceConfig{RetryOn: &bTokens},
+		}},
+	}}}
+	if !servingServersEqual(c1, c2) {
+		t.Fatal("reordered location retry_on should be equal for serving comparison")
+	}
+
+	cInheritNil := &config.Config{Servers: []config.ServerConfig{{
+		Listen:    ":8080",
+		Locations: []config.LocationConfig{{ProxyPass: "http://127.0.0.1:9000"}},
+	}}}
+	cInheritZeroBlock := &config.Config{Servers: []config.ServerConfig{{
+		Listen: ":8080",
+		Locations: []config.LocationConfig{{
+			ProxyPass:  "http://127.0.0.1:9000",
+			Resilience: &config.LocationResilienceConfig{},
+		}},
+	}}}
+	cDisabled := &config.Config{Servers: []config.ServerConfig{{
+		Listen: ":8080",
+		Locations: []config.LocationConfig{{
+			ProxyPass:  "http://127.0.0.1:9000",
+			Resilience: &config.LocationResilienceConfig{RetryOn: &empty},
+		}},
+	}}}
+	if !servingServersEqual(cInheritNil, cInheritZeroBlock) {
+		t.Fatal("nil and empty zero-value LocationResilienceConfig should be equal")
+	}
+	classified, err := lifecycle.Classify(cInheritNil, cInheritZeroBlock, lifecycle.Live{})
+	if err != nil || len(classified.Changes) != 0 {
+		t.Fatalf("lifecycle.Classify(nil vs zero LocationResilienceConfig) changes=%+v err=%v, want none", classified.Changes, err)
+	}
+	if servingServersEqual(cInheritNil, cDisabled) {
+		t.Fatal("inherit (nil RetryOn) and explicit [] (disabled RetryOn) must NOT compare equal")
+	}
+}
+
 func TestReloadPublishesLeastConnBackendOrder(t *testing.T) {
 	addr := freePort(t)
 	raw := cfgWithReturn(addr, http.StatusOK)

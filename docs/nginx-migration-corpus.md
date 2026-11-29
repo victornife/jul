@@ -145,7 +145,12 @@ Issue #365 expands the #154 real-Jul runtime evidence with eight more fixtures:
   `0`/`1` forms collide with Jul's `retry_attempts = 0` "inherit" sentinel
   and stay blocking), unit-tested but not separately E2E'd since
   `upstream-failover-runtime` already proves Jul's retry mechanism works end
-  to end.
+  to end;
+- `upstream-next-upstream-runtime` — proves location `proxy_next_upstream` with
+  `error timeout invalid_header http_502 http_503` translates as `approximated`
+  (`NGX_LOCATION_PROXY_NEXT_UPSTREAM`) onto `servers[].locations[].resilience.retry_on`
+  and transparently fails over idempotent `GET` requests past an HTTP `503`
+  backend while leaving unsafe `POST` terminal and `circuit_on` decoupled (#406).
 
 The weighted-upstream, compression, WebSocket, cache, upstream-failover,
 proxy_pass-URI, and timeout scenarios live in `cmd/jul/corpus_runtime_test.go`
