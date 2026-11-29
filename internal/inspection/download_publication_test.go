@@ -41,8 +41,8 @@ func TestTryPublicationDoesNotWaitWhileBudgetLocked(t *testing.T) {
 	defer unlock.Do(g.mu.Unlock)
 	result := make(chan error, 1)
 	go func() {
-		result <- m.ConfigureWith(&policy, func() error {
-			return g.TryPublishLimitsIfVersion(version, candidate)
+		result <- m.ConfigureWithFinalizer(&policy, func() (func(), error) {
+			return g.TryPublishLimitsWithFinalizer(version, candidate)
 		})
 	}()
 	select {
@@ -60,26 +60,26 @@ func TestTryPublicationDoesNotWaitWhileBudgetLocked(t *testing.T) {
 	if g.Snapshot().Limits != limits {
 		t.Fatal("busy publication changed inspection limits")
 	}
-	if err := m.ConfigureWith(&policy, func() error {
-		return g.TryPublishLimitsIfVersion(version, candidate)
+	if err := m.ConfigureWithFinalizer(&policy, func() (func(), error) {
+		return g.TryPublishLimitsWithFinalizer(version, candidate)
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if b.Snapshot().AvailableBytes != 50 || g.Snapshot().Limits != candidate {
 		t.Fatal("retry did not publish both policies")
 	}
-	if err := g.TryPublishLimitsIfVersion(version, candidate); !errors.Is(err, ErrLimitsVersionConflict) {
+	if finalize, err := g.TryPublishLimitsWithFinalizer(version, candidate); !errors.Is(err, ErrLimitsVersionConflict) || finalize != nil {
 		t.Fatalf("stale publication = %v", err)
 	}
-	if err := g.TryPublishLimitsIfVersion(version, Limits{}); !errors.Is(err, ErrInvalidLimits) {
+	if finalize, err := g.TryPublishLimitsWithFinalizer(version, Limits{}); !errors.Is(err, ErrInvalidLimits) || finalize != nil {
 		t.Fatalf("invalid publication = %v", err)
 	}
 	g.mu.Lock()
 	g.limitsVersion = math.MaxUint64
 	g.mu.Unlock()
 	policy.Burst = 25
-	if err := m.ConfigureWith(&policy, func() error {
-		return g.TryPublishLimitsIfVersion(math.MaxUint64, limits)
+	if err := m.ConfigureWithFinalizer(&policy, func() (func(), error) {
+		return g.TryPublishLimitsWithFinalizer(math.MaxUint64, limits)
 	}); !errors.Is(err, ErrLimitsVersionExhausted) {
 		t.Fatalf("exhausted publication = %v", err)
 	}
@@ -167,8 +167,8 @@ func TestTryPublicationWithLiveWaitersAndCancellation(t *testing.T) {
 	close(start)
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		err = m.ConfigureWith(&policy, func() error {
-			return g.TryPublishLimitsIfVersion(1, candidate)
+		err = m.ConfigureWithFinalizer(&policy, func() (func(), error) {
+			return g.TryPublishLimitsWithFinalizer(1, candidate)
 		})
 		if !errors.Is(err, ErrLimitsBusy) {
 			break
@@ -211,6 +211,89 @@ func TestTryPublicationWithLiveWaitersAndCancellation(t *testing.T) {
 	if snapshot := budget.Snapshot(); snapshot.AvailableBytes > policy.Burst ||
 		snapshot.Waiters != 0 || snapshot.Outstanding != 0 {
 		t.Fatalf("unexpected budget state after publication: %+v", snapshot)
+	}
+}
+
+func TestPublicationFinalizesOutsideDownloadLocks(t *testing.T) {
+	limits := testLimits(Enforce, 1, 0, 100, 1)
+	g := newTestGovernor(t, limits, Hooks{})
+	m, err := downloadbudget.NewManager(0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	guard, err := m.PrepareEnable(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := guard.Activate(downloadbudget.Policy{Rate: 1, Burst: 100}); err != nil {
+		t.Fatal(err)
+	}
+	guard.Release()
+	budget := m.Current()
+	policy := downloadbudget.Policy{Rate: 1, Burst: 50}
+	candidate := limits
+	candidate.Mode = Observe
+	entered, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(release) })
+	result := make(chan error, 1)
+	go func() {
+		result <- m.ConfigureWithFinalizer(&policy, func() (func(), error) {
+			finalize, err := g.TryPublishLimitsWithFinalizer(1, candidate)
+			if err != nil {
+				return nil, err
+			}
+			return func() {
+				close(entered)
+				<-release
+				finalize()
+			}, nil
+		})
+	}()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("publication did not reach finalization")
+	}
+	available := make(chan int64, 1)
+	go func() {
+		current, lease, err := m.Select()
+		if err != nil || lease != nil || current != budget {
+			if lease != nil {
+				lease.Done()
+			}
+			available <- 0
+			return
+		}
+		available <- budget.Snapshot().AvailableBytes
+	}()
+	select {
+	case got := <-available:
+		if got != 50 {
+			t.Fatalf("committed budget credit = %d, want 50", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("download locks remained held during finalization")
+	}
+	if _, err := g.TryPublishLimitsWithFinalizer(2, limits); !errors.Is(err, ErrLimitsBusy) {
+		t.Fatalf("concurrent inspection publication = %v, want busy", err)
+	}
+	releaseOnce.Do(func() { close(release) })
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("publication did not finish")
+	}
+	if snapshot := g.Snapshot(); snapshot.Limits != candidate || snapshot.LimitsVersion != 2 {
+		t.Fatalf("inspection publication = %+v", snapshot)
+	}
+	finalize, err := g.TryPublishLimitsWithFinalizer(2, candidate)
+	if err != nil || finalize != nil {
+		t.Fatalf("no-op publication: finalizer present %t, error %v", finalize != nil, err)
 	}
 }
 
@@ -276,8 +359,10 @@ func BenchmarkTryPublicationQueuedWaiters(b *testing.B) {
 			g.waiters[i] = &evaluationWaiter{ready: make(chan struct{}), lease: lease}
 		}
 		b.StartTimer()
-		if err := g.TryPublishLimitsIfVersion(1, candidate); err != nil {
+		finalize, err := g.TryPublishLimitsWithFinalizer(1, candidate)
+		if err != nil {
 			b.Fatal(err)
 		}
+		finalize()
 	}
 }

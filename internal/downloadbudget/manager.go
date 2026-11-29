@@ -149,12 +149,30 @@ func (g *EnableGuard) Activate(policy Policy) error {
 // Publish must be bounded and non-panicking, must not wait on another lock or
 // perform I/O, and must not call this manager or its budget.
 func (g *EnableGuard) ActivateWith(policy Policy, publish func() error) error {
+	if publish == nil {
+		return ErrInvalid
+	}
+	return g.ActivateWithFinalizer(policy, func() (func(), error) {
+		return nil, publish()
+	})
+}
+
+// ActivateWithFinalizer runs the publication's finalizer after releasing the
+// manager and budget locks. A non-nil finalizer is called once even when
+// publish returns an error. Publish must meet ActivateWith's requirements.
+func (g *EnableGuard) ActivateWithFinalizer(policy Policy, publish func() (func(), error)) error {
 	if !policy.valid() || publish == nil {
 		return ErrInvalid
 	}
+	var finalize func()
 	m := g.manager
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer func() {
+		m.mu.Unlock()
+		if finalize != nil {
+			finalize()
+		}
+	}()
 	if m.closed {
 		return ErrClosed
 	}
@@ -168,7 +186,9 @@ func (g *EnableGuard) ActivateWith(policy Policy, publish func() error) error {
 		if err := g.ctx.Err(); err != nil {
 			return err
 		}
-		return publish()
+		var err error
+		finalize, err = publish()
+		return err
 	}); err != nil {
 		return err
 	}
@@ -228,6 +248,18 @@ func (m *Manager) ConfigureWith(policy *Policy, publish func() error) error {
 	if publish == nil {
 		return ErrInvalid
 	}
+	return m.ConfigureWithFinalizer(policy, func() (func(), error) {
+		return nil, publish()
+	})
+}
+
+// ConfigureWithFinalizer runs the publication's finalizer after releasing the
+// manager and budget locks. A non-nil finalizer is called once even when
+// publish returns an error. Publish must meet ConfigureWith's requirements.
+func (m *Manager) ConfigureWithFinalizer(policy *Policy, publish func() (func(), error)) error {
+	if publish == nil {
+		return ErrInvalid
+	}
 	if policy != nil {
 		candidate := *policy
 		if !candidate.valid() {
@@ -235,15 +267,25 @@ func (m *Manager) ConfigureWith(policy *Policy, publish func() error) error {
 		}
 		policy = &candidate
 	}
+	var finalize func()
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer func() {
+		m.mu.Unlock()
+		if finalize != nil {
+			finalize()
+		}
+	}()
 	if m.closed {
 		return ErrClosed
 	}
 	if m.enabling || (policy != nil && m.current.Load() == nil) {
 		return ErrTransition
 	}
-	return m.configureWithLocked(policy, publish)
+	return m.configureWithLocked(policy, func() error {
+		var err error
+		finalize, err = publish()
+		return err
+	})
 }
 
 // configureWithLocked holds the manager mutex.

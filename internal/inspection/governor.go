@@ -186,41 +186,49 @@ func (g *Governor) PublishLimitsIfVersion(expected uint64, limits Limits) error 
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.publishLimitsIfVersionLocked(expected, limits)
+	changed, err := g.setLimitsIfVersionLocked(expected, limits)
+	if changed {
+		g.grantWaitersLocked()
+	}
+	return err
 }
 
-// TryPublishLimitsIfVersion does not wait for the governor mutex; a successful
-// publication still processes queued evaluations. ErrLimitsBusy leaves
-// inspection state unchanged.
-func (g *Governor) TryPublishLimitsIfVersion(expected uint64, limits Limits) error {
+// TryPublishLimitsWithFinalizer does not wait for the governor mutex. It
+// leaves the governor locked after committing a changed candidate. The caller
+// must invoke the returned finalizer exactly once after releasing any other
+// locks; it grants queued evaluations and unlocks the governor. Failure,
+// including ErrLimitsBusy, and no-op publication return no finalizer.
+func (g *Governor) TryPublishLimitsWithFinalizer(expected uint64, limits Limits) (func(), error) {
 	if err := limits.validate(); err != nil {
-		return err
+		return nil, err
 	}
 	if !g.mu.TryLock() {
-		return ErrLimitsBusy
+		return nil, ErrLimitsBusy
 	}
-	defer g.mu.Unlock()
-	return g.publishLimitsIfVersionLocked(expected, limits)
+	changed, err := g.setLimitsIfVersionLocked(expected, limits)
+	if err != nil || !changed {
+		g.mu.Unlock()
+		return nil, err
+	}
+	return func() {
+		defer g.mu.Unlock()
+		g.grantWaitersLocked()
+	}, nil
 }
 
-func (g *Governor) publishLimitsIfVersionLocked(expected uint64, limits Limits) error {
+func (g *Governor) setLimitsIfVersionLocked(expected uint64, limits Limits) (bool, error) {
 	if g.limitsVersion != expected {
-		return fmt.Errorf("%w: expected %d, current %d", ErrLimitsVersionConflict, expected, g.limitsVersion)
+		return false, fmt.Errorf("%w: expected %d, current %d", ErrLimitsVersionConflict, expected, g.limitsVersion)
 	}
-	return g.publishLimitsLocked(limits)
-}
-
-func (g *Governor) publishLimitsLocked(limits Limits) error {
 	if g.limits == limits {
-		return nil
+		return false, nil
 	}
 	if g.limitsVersion == math.MaxUint64 {
-		return ErrLimitsVersionExhausted
+		return false, ErrLimitsVersionExhausted
 	}
 	g.limits = limits
 	g.limitsVersion++
-	g.grantWaitersLocked()
-	return nil
+	return true, nil
 }
 
 // Limits returns the published limits that govern new decisions.

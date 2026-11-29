@@ -49,8 +49,8 @@ func TestDownloadPacingActivationWithInspectionPublication(t *testing.T) {
 	policy := downloadbudget.Policy{Rate: 1, Burst: 10}
 	candidate := newer
 	candidate.Mode = inspection.Observe
-	if err := guard.ActivateWith(policy, func() error {
-		return governor.TryPublishLimitsIfVersion(staleVersion, candidate)
+	if err := guard.ActivateWithFinalizer(policy, func() (func(), error) {
+		return governor.TryPublishLimitsWithFinalizer(staleVersion, candidate)
 	}); !errors.Is(err, inspection.ErrLimitsVersionConflict) {
 		t.Fatalf("stale publication: %v", err)
 	}
@@ -58,8 +58,8 @@ func TestDownloadPacingActivationWithInspectionPublication(t *testing.T) {
 		t.Fatal("failed publication changed live state")
 	}
 	version := governor.Snapshot().LimitsVersion
-	if err := guard.ActivateWith(policy, func() error {
-		return governor.TryPublishLimitsIfVersion(version, candidate)
+	if err := guard.ActivateWithFinalizer(policy, func() (func(), error) {
+		return governor.TryPublishLimitsWithFinalizer(version, candidate)
 	}); err != nil {
 		t.Fatalf("valid publication: %v", err)
 	}

@@ -161,6 +161,103 @@ func TestManagerPublicationFailureDoesNotChangeBudget(t *testing.T) {
 	}
 }
 
+func TestManagerActivationFinalizesAfterUnlockOnSuccessAndFailure(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		t.Run(map[bool]string{false: "success", true: "failure"}[fail], func(t *testing.T) {
+			m, err := NewManager(0, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer m.Close()
+			guard, err := m.PrepareEnable(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer guard.Release()
+			failure := errors.New("publication failed")
+			finished := make(chan error, 1)
+			result := make(chan error, 1)
+			go func() {
+				result <- guard.ActivateWithFinalizer(Policy{Rate: 1, Burst: 10}, func() (func(), error) {
+					finalize := func() {
+						_, lease, err := m.Select()
+						if lease != nil {
+							lease.Done()
+						}
+						finished <- err
+					}
+					if fail {
+						return finalize, failure
+					}
+					return finalize, nil
+				})
+			}()
+			select {
+			case err := <-result:
+				if fail && !errors.Is(err, failure) || !fail && err != nil {
+					t.Fatalf("activation error = %v", err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("activation finalizer could not acquire the manager lock")
+			}
+			select {
+			case err := <-finished:
+				if !errors.Is(err, ErrTransition) {
+					t.Fatalf("finalizer selection = %v, want transition", err)
+				}
+			default:
+				t.Fatal("activation did not run finalizer")
+			}
+			if (m.Current() == nil) != fail {
+				t.Fatalf("current budget after activation = %p, failure = %t", m.Current(), fail)
+			}
+		})
+	}
+}
+
+func TestManagerConfigurationFailureRunsFinalizerAfterUnlock(t *testing.T) {
+	m, err := NewManager(0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	policy := Policy{Rate: 1, Burst: 10}
+	enableManager(t, m, policy)
+	budget := m.Current()
+	if err := m.ConfigureWithFinalizer(&policy, nil); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("nil publication = %v", err)
+	}
+	failure := errors.New("publication failed")
+	finalized := make(chan *Budget, 1)
+	result := make(chan error, 1)
+	go func() {
+		result <- m.ConfigureWithFinalizer(nil, func() (func(), error) {
+			return func() {
+				current, lease, err := m.Select()
+				if err != nil || lease != nil {
+					if lease != nil {
+						lease.Done()
+					}
+					finalized <- nil
+					return
+				}
+				finalized <- current
+			}, failure
+		})
+	}()
+	select {
+	case err := <-result:
+		if !errors.Is(err, failure) {
+			t.Fatalf("configuration error = %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("configuration finalizer could not acquire the manager lock")
+	}
+	if got := <-finalized; got != budget || m.Current() != budget {
+		t.Fatal("failed publication disabled the existing budget")
+	}
+}
+
 func TestManagerPublicationSerializesBurstProtection(t *testing.T) {
 	m, err := NewManager(1, 1)
 	if err != nil {
