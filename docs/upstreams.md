@@ -1,5 +1,8 @@
 # Upstreams and backend trust
 
+For a traffic-protection walkthrough combining admission, quotas and application
+limits, see [Single-node traffic protection](traffic-protection.md).
+
 > **Maturity and delivery:** the pool/balancing/health foundation and `backend_tls` are GA/soaked in published v2.0.0. The existing admission/retry/circuit contract is independently GA/soaked for v2.2.0 under [the #527 decision](reviews/2026-10-12-ga-220.md) and [source-bound eight-hour #590 review](reviews/2026-10-14-ga-soak-590-results.md), including the retained collector failure and authorised supplement. Consistent-hash affinity remains Beta and shipped in v2.1.0. See [status.md](status.md) and [Reload behaviour](#reload-behaviour).
 
 An `[[upstreams]]` block is a named pool of backends with a balancing strategy,

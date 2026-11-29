@@ -349,6 +349,9 @@ history_dir = ${JSON.stringify(resolve(dir, "history"))}
       await expect(
         adminPage.getByRole("heading", { name: "Global & Traffic Controls" }),
       ).toBeVisible();
+      await expect(
+        adminPage.getByRole("link", { name: "Single-node traffic protection guide" }),
+      ).toBeVisible();
       const admissionCard = adminPage
         .getByText("Early admission", { exact: true })
         .first()

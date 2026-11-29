@@ -118,6 +118,14 @@ export function TrafficControlsPanel() {
           Every action is chosen from the server lifecycle assessment and finalized through the
           correlated Config workflow.
         </p>
+        <a
+          href="https://github.com/victornife/jul/blob/main/docs/traffic-protection.md"
+          target="_blank"
+          rel="noreferrer"
+          className="text-sm text-jul-accent underline"
+        >
+          Single-node traffic protection guide
+        </a>
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">

@@ -21,7 +21,8 @@ one account use the same caller bucket.
 ## Run
 
 From this directory, create local credentials. The password hashes stay in an
-ignored local file and no demo password is committed:
+ignored local file and no demo password is committed. Choose the same fixture
+password for these four accounts if you intend to run the mixed workload:
 
 ```bash
 htpasswd -B -c users.htpasswd alice
@@ -40,6 +41,9 @@ python3 db_backend.py --database ./workload.sqlite3 --rows 50000 \
 In another terminal, validate and start Jul from this directory:
 
 ```bash
+demo_dir=$(mktemp -d)
+export JUL_EFFECTIVE_VERSION_KEY_FILE="$demo_dir/version-key"
+go run ../../cmd/jul version-key init -file "$JUL_EFFECTIVE_VERSION_KEY_FILE"
 go run ../../cmd/jul -check -config jul.toml
 go run ../../cmd/jul -config jul.toml
 ```
@@ -72,11 +76,18 @@ curl -s http://127.0.0.1:3000/diag
 
 The driver prompts for the shared local fixture password. It continuously
 offers slow SQLite exports for `alice` while `bob` and `carol` perform indexed
-account reads. It reports request status counts and p50/p95/p99 client latency;
+account reads. It reports the actual ordinary-account set, requested duration,
+elapsed time including in-flight drain, request status counts and p50/p95/p99 client latency;
 the backend diagnostic endpoint reports observed database/export concurrency.
-Redirects are not followed: the original 3xx status is recorded, and the driver
-exits nonzero after printing its summary if any redirect occurs. A redirected
-account or export response invalidates the run.
+Redirects are not followed. After printing its summary, the driver exits
+nonzero on transport failures, missing ordinary samples, no successful export
+during a flood, an ordinary response other than `200`, or an export response
+other than `200`, `429`, or `503`.
+The `200` responses must also contain the fixture's account JSON or export CSV;
+an HTML sign-in page is not a successful action. No response bodies are
+retained in the summary. Allowed export overload responses still require inspection of the Jul reason
+and backend health; the driver does not prove that every `503` was a quota
+decision.
 The export query and SQLite file are real local database work, but this fixture
 is not a substitute for testing the deployment's database, storage, identity
 provider, network, or hardware. Use the same workload against a representative
@@ -88,8 +99,10 @@ real authentication and transport stack; accounts and session mix; normal
 request rate and export concurrency; duration; baseline; p95/p99 objectives
 from the service SLO; and error/latency abort thresholds. This fixture's
 example profile is three Basic accounts, one export flood account with eight
-HTTP workers offering eight exports/second, two ordinary accounts at two
-actions/second each, and a five-minute baseline and flood interval. Run the
+HTTP workers offering eight exports/second, two ordinary accounts using a
+closed loop with a 0.5-second pause after each response, and a five-minute
+baseline and flood interval. The ordinary rate is at most two actions/second
+per account and falls as response latency rises. Run the
 baseline without exports:
 
 ```bash
@@ -118,6 +131,8 @@ operation-slot utilization. Stop immediately if an abort threshold is crossed.
 After the run, stop new traffic, allow in-flight work to drain, inspect the
 final diagnostics, stop Jul and the fixture backend, and remove the local
 SQLite file and generated credentials.
+Remove the temporary effective-version key directory after stopping Jul. Real
+deployments must provision and retain that protected key securely.
 
 When the managed Admin API is enabled, use the same complete TOML candidate
 with `jul plan --endpoint <admin-endpoint> --config jul.toml` and then the
