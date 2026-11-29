@@ -96,10 +96,11 @@ type operationSlots struct {
 }
 
 type callerState struct {
-	key     [sha256.Size]byte
-	limiter *rate.Limiter
-	element *list.Element
-	active  int
+	key       [sha256.Size]byte
+	limiter   *rate.Limiter
+	element   *list.Element
+	active    int
+	untracked bool
 }
 
 // Coordinator serializes admissions against an application and its classes.
@@ -932,21 +933,25 @@ func (c *Coordinator) admitWithLease(class, operation, caller string, version ui
 		}
 	}
 	slotsLocked := false
-	if operationState != nil && holdOperation != nil {
+	if operationState != nil && (holdOperation != nil || len(operationEvict) > 0) {
 		slots := operationState.slots
 		slots.mu.Lock()
 		slotsLocked = true
-		if !slots.available(key) {
+		if len(operationEvict) > 0 {
+			operationEvict = operationState.refilledCallersLocked(now, len(operationEvict))
+			if len(operationEvict) == 0 {
+				slots.mu.Unlock()
+				return callerCapacityDecision(operationState, key, acquireOnDenied, holdOperation), nil
+			}
+		}
+		if holdOperation != nil && !slots.available(key) {
 			slots.mu.Unlock()
 			return Decision{Reason: ReasonOperationCapacity}, nil
 		}
 	}
 	if decision.Reason != "" {
 		if operationState != nil && holdOperation != nil && acquireOnDenied {
-			for _, caller := range operationEvict {
-				delete(operationState.callers, caller.key)
-				operationState.order.Remove(caller.element)
-			}
+			operationState.evictCallers(operationEvict)
 			if operationEntry.element == nil {
 				operationEntry.element = operationState.order.PushBack(operationEntry)
 				operationState.callers[key] = operationEntry
@@ -975,10 +980,7 @@ func (c *Coordinator) admitWithLease(class, operation, caller string, version ui
 		state.order.MoveToBack(entry.element)
 	}
 	if operationState != nil {
-		for _, caller := range operationEvict {
-			delete(operationState.callers, caller.key)
-			operationState.order.Remove(caller.element)
-		}
+		operationState.evictCallers(operationEvict)
 		if operationEntry.element == nil {
 			operationEntry.element = operationState.order.PushBack(operationEntry)
 			operationState.callers[key] = operationEntry
@@ -1059,9 +1061,13 @@ func acquireOperationSlot(state *classState, caller *callerState, hold func(func
 			state.active--
 			caller.active--
 			state.slots.active--
-			state.slots.callers[caller.key]--
-			if state.slots.callers[caller.key] == 0 {
-				delete(state.slots.callers, caller.key)
+			if caller.untracked {
+				state.slots.untracked--
+			} else {
+				state.slots.callers[caller.key]--
+				if state.slots.callers[caller.key] == 0 {
+					delete(state.slots.callers, caller.key)
+				}
 			}
 			state.slots.mu.Unlock()
 			state.mu.Unlock()
@@ -1070,14 +1076,25 @@ func acquireOperationSlot(state *classState, caller *callerState, hold func(func
 }
 
 func (s *classState) refilledCallers(now time.Time, count int) []*callerState {
+	if s.slots != nil {
+		s.slots.mu.Lock()
+		defer s.slots.mu.Unlock()
+	}
+	return s.refilledCallersLocked(now, count)
+}
+
+// For operation states, the slot lock protects both the eligibility decision
+// and the transfer of live leases to the conservative untracked count.
+func (s *classState) refilledCallersLocked(now time.Time, count int) []*callerState {
 	candidates := make([]*callerState, 0, count)
 	for element := s.order.Front(); element != nil; element = element.Next() {
 		candidate := element.Value.(*callerState)
 		active := candidate.active > 0
 		if s.slots != nil {
-			s.slots.mu.Lock()
 			active = active || s.slots.callers[candidate.key] > 0
-			s.slots.mu.Unlock()
+			if s.slots.maxInFlight == 0 && s.slots.maxInFlightCaller == 0 {
+				active = false
+			}
 		}
 		if !active && candidate.limiter.TokensAt(now) >= float64(candidate.limiter.Burst()) {
 			candidates = append(candidates, candidate)
@@ -1087,4 +1104,23 @@ func (s *classState) refilledCallers(now time.Time, count int) []*callerState {
 		}
 	}
 	return nil
+}
+
+// The operation state and its slot counter are locked by the caller.
+func (s *classState) evictCallers(callers []*callerState) {
+	for _, caller := range callers {
+		delete(s.callers, caller.key)
+		s.order.Remove(caller.element)
+		if caller.active > 0 {
+			s.slots.callers[caller.key] -= caller.active
+			if s.slots.callers[caller.key] == 0 {
+				delete(s.slots.callers, caller.key)
+			}
+			s.slots.untracked += caller.active
+			caller.untracked = true
+		}
+		caller.key = [sha256.Size]byte{}
+		caller.limiter = nil
+		caller.element = nil
+	}
 }
