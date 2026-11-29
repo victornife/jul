@@ -211,6 +211,10 @@ Before reloading, lint your config:
 
 Exit codes: `0` = clean, `1` = errors, `2` = warnings (with `-strict`).
 
+`jul check` also runs local runtime preflight. WAF preflight can create audit
+files configured by the policy. Review text and JSON diagnostics for sensitive
+values before sharing them.
+
 To rewrite a config into canonical TOML:
 
 ```bash
@@ -236,6 +240,9 @@ subcommand without needing a `server.toml`:
 ./jul help check            # same page as ./jul check --help
 ./jul help cache purge      # nested subcommand help
 ```
+
+Use `jul help <command>` for help without supplying options. In the
+`jul <command> --help` form, options before `--help` must parse successfully.
 
 Check what you are running — human-readable, or `-json` for scripts and CI
 (keys: `product`, `version`, `commit`, `build_date`, `dirty`, `go_version`,

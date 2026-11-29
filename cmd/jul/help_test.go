@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"jul/internal/buildcaps"
 )
@@ -207,6 +209,42 @@ func TestHelpBuildProfileReporting(t *testing.T) {
 	}
 }
 
+func TestCheckHelpDescribesPreflightLimits(t *testing.T) {
+	_, overview, _ := runWithArgs(t, "help")
+	for _, line := range strings.Split(overview, "\n") {
+		if strings.HasPrefix(line, "  jul check ") && strings.Contains(line, "read-only") {
+			t.Fatalf("overview describes the runtime preflight as read-only: %s", line)
+		}
+	}
+
+	_, checkHelp, _ := runWithArgs(t, "help", "check")
+	if !strings.Contains(checkHelp, "can create audit files") || !strings.Contains(checkHelp, "sensitive values before sharing") {
+		t.Fatalf("check help omits preflight limits:\n%s", checkHelp)
+	}
+}
+
+func TestInvalidFlagsBeforeHelp(t *testing.T) {
+	for _, tc := range []struct {
+		args    []string
+		message string
+	}{
+		{[]string{"check", "--definitely-invalid", "--help"}, "flag provided but not defined"},
+		{[]string{"healthcheck", "--timeout=invalid", "--help"}, "invalid value"},
+		{[]string{"stage", "--cache-cutover=retain", "--help"}, "flag provided but not defined"},
+		{[]string{"waf", "--definitely-invalid", "--help"}, "flag provided but not defined"},
+		{[]string{"--definitely-invalid", "--help"}, "flag provided but not defined"},
+	} {
+		code, out, errOut := runWithArgs(t, tc.args...)
+		if code != 2 || out != "" || !strings.Contains(errOut, tc.message) {
+			t.Errorf("jul %v: exit=%d stdout=%q stderr=%q", tc.args, code, out, errOut)
+		}
+	}
+	code, out, errOut := runWithArgs(t, "stage", "--json", "--cache-cutover=retain", "--help")
+	if code != 2 || errOut != "" || !json.Valid([]byte(out)) || !strings.Contains(out, "invalid_request") {
+		t.Fatalf("JSON usage error: exit=%d stdout=%q stderr=%q", code, out, errOut)
+	}
+}
+
 func TestHelpEdgeCasesAndFlagBoundaries(t *testing.T) {
 	t.Chdir(t.TempDir())
 
@@ -324,18 +362,19 @@ func TestHelpEdgeCasesAndFlagBoundaries(t *testing.T) {
 		t.Fatalf("jul --version ignored: code=%d, want 0 (out=%q)", code, out)
 	}
 
-	// 2d. `jul stage` shares its actual FlagSet with `jul help stage` and rejects
-	// live-apply-only flags (--adopt-external, --cache-cutover) with exit code 2.
+	// 2d. Stage help lists the actual stage flags. Apply-only flags are rejected
+	// by the stage parser before it resolves remote credentials.
 	_, stageHelp, _ := runWithArgs(t, "help", "stage")
-	if !strings.Contains(stageHelp, "--adopt-mode") || !strings.Contains(stageHelp, "-h, --help") {
+	if !strings.Contains(stageHelp, "--poll-timeout") || !strings.Contains(stageHelp, "-h, --help") {
 		t.Errorf("jul help stage missing shared flags or -h, --help:\n%s", stageHelp)
 	}
-	for _, applyOnlyArgv := range [][]string{
-		{"stage", "--endpoint", "http://127.0.0.1:1", "--adopt-external"},
-		{"stage", "--endpoint", "http://127.0.0.1:1", "--cache-cutover", "retain"},
-	} {
-		if code, _, _ := runWithArgs(t, applyOnlyArgv...); code != 2 {
-			t.Fatalf("jul %v exit = %d, want 2", applyOnlyArgv, code)
+	for _, option := range []string{"--adopt-external", "--adopt-mode", "--cache-cutover"} {
+		if strings.Contains(stageHelp, option) {
+			t.Errorf("jul help stage advertises apply-only option %s", option)
+		}
+		code, _, errOut := runWithArgs(t, "stage", option)
+		if code != 2 || !strings.Contains(errOut, "flag provided but not defined") {
+			t.Errorf("jul stage %s: exit=%d stderr=%q", option, code, errOut)
 		}
 	}
 
@@ -379,9 +418,14 @@ func TestHelpEdgeCasesAndFlagBoundaries(t *testing.T) {
 	// 4. `jul cache --endpoint x --help` resolves to `cache` group help, while
 	// `jul cache --preview --help` resolves to `cache purge` help.
 	_, wantCacheGroup, _ := runWithArgs(t, "help", "cache")
-	code, gotCacheGroup, errOut := runWithArgs(t, "cache", "--endpoint", "http://127.0.0.1:1", "--help")
-	if code != 0 || errOut != "" || gotCacheGroup != wantCacheGroup {
-		t.Fatalf("cache --endpoint ... --help mismatch: code=%d stderr=%q", code, errOut)
+	for _, args := range [][]string{
+		{"cache", "--endpoint", "http://127.0.0.1:1", "--help"},
+		{"cache", "--help", "--preview"},
+	} {
+		code, gotCacheGroup, errOut := runWithArgs(t, args...)
+		if code != 0 || errOut != "" || gotCacheGroup != wantCacheGroup {
+			t.Fatalf("cache group help mismatch for %v: code=%d stderr=%q", args, code, errOut)
+		}
 	}
 	var wantPurge string
 	_, wantPurge, _ = runWithArgs(t, "help", "cache", "purge")
@@ -506,4 +550,26 @@ func TestHelpSubprocessEmptyDirNoConfig(t *testing.T) {
 	if code3 != 0 || code4 != 0 || err3 != "" || err4 != "" || out3 != out4 {
 		t.Fatalf("subprocess cache purge help mismatch: code3=%d code4=%d err3=%q err4=%q", code3, code4, err3, err4)
 	}
+
+	t.Run("invalid rollback does not read stdin", func(t *testing.T) {
+		reader, writer, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reader.Close()
+		defer writer.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, bin, "rollback", "--endpoint", "http://127.0.0.1:1",
+			"--token-file", "-", "--history-id", "hist_1", "--json", "unexpected")
+		cmd.Dir = emptyDir
+		cmd.Stdin = reader
+		out, err := cmd.Output()
+		exitErr, ok := err.(*exec.ExitError)
+		if ctx.Err() != nil || !ok || exitErr.ExitCode() != 2 || len(exitErr.Stderr) != 0 ||
+			!json.Valid(out) || !strings.Contains(string(out), "unexpected positional arguments") {
+			t.Fatalf("rollback attempted credential resolution or returned the wrong error: context=%v exit=%v stdout=%q", ctx.Err(), err, out)
+		}
+	})
 }

@@ -105,18 +105,22 @@ func parseRemote(fs *flag.FlagSet, args []string, common *remoteCommon) (*adminc
 	if fs.Lookup("endpoint") == nil {
 		common.bind(fs)
 	}
-	topicKey := fs.Name()
-	if topicKey == "cache" {
-		topicKey = "cache purge"
+	command := fs.Name()
+	topicKey := command
+	if command == "cache purge" {
+		command = "cache" // preserve the legacy error envelope
 	}
 	if helpReq, helpErr := scanArgsForHelp(fs, args); helpErr != nil {
 		if jsonRequested {
-			return nil, renderUsageError(true, fs.Name(), helpErr.Error()), false
+			return nil, renderUsageError(true, command, helpErr.Error()), false
 		}
 		fmt.Fprintln(stderr, helpErr)
 		fmt.Fprintf(stderr, "Run 'jul help %s' for usage.\n", topicKey)
 		return nil, 2, false
 	} else if helpReq {
+		if topicKey == "cache" && hasCommandSpecificFlag(fs) {
+			topicKey = "cache purge"
+		}
 		if !renderHelpTopic(stdout, topicKey) {
 			writeOverviewHelp(stdout)
 		}
@@ -124,7 +128,7 @@ func parseRemote(fs *flag.FlagSet, args []string, common *remoteCommon) (*adminc
 	}
 	if err := fs.Parse(args); err != nil {
 		if jsonRequested {
-			return nil, renderUsageError(true, fs.Name(), err.Error()), false
+			return nil, renderUsageError(true, command, err.Error()), false
 		}
 		msg := strings.TrimSpace(errBuf.String())
 		if msg == "" {
@@ -134,9 +138,12 @@ func parseRemote(fs *flag.FlagSet, args []string, common *remoteCommon) (*adminc
 		fmt.Fprintf(stderr, "Run 'jul help %s' for usage.\n", topicKey)
 		return nil, 2, false
 	}
+	if fs.NArg() != 0 {
+		return nil, renderUsageError(common.json, command, "unexpected positional arguments"), false
+	}
 	client, warnings, err := common.client()
 	if err != nil {
-		return nil, renderRemoteError(common.json, fs.Name(), err, ""), false
+		return nil, renderRemoteError(common.json, command, err, ""), false
 	}
 	if !common.json {
 		for _, w := range warnings {
@@ -180,9 +187,6 @@ func cmdRemotePlan(args []string) int {
 	common := *commonPtr
 	configFile := &opts.configFile
 	base := &opts.base
-	if fs.NArg() != 0 {
-		return renderUsageError(common.json, "plan", "unexpected positional arguments")
-	}
 	candidate, err := readCandidate(*configFile)
 	if err != nil {
 		return renderUsageError(common.json, "plan", err.Error())
@@ -223,9 +227,6 @@ func cmdRemoteDiff(args []string) int {
 	configFile := &opts.configFile
 	historyID := &opts.historyID
 	base := &opts.base
-	if fs.NArg() != 0 {
-		return renderUsageError(common.json, "diff", "unexpected positional arguments")
-	}
 	if (*configFile == "") == (*historyID == "") {
 		return renderUsageError(common.json, "diff", "exactly one of --config or --history-id is required")
 	}
@@ -263,9 +264,6 @@ func cmdRemoteStatus(args []string) int {
 		return code
 	}
 	common := *commonPtr
-	if fs.NArg() != 0 {
-		return renderUsageError(common.json, "status", "unexpected positional arguments")
-	}
 	ctx, cancel := remoteContext()
 	defer cancel()
 	if *applyID != "" {
@@ -428,9 +426,11 @@ func newRemoteMutationFlagSet(command string) (*flag.FlagSet, *remoteCommon, *re
 	fs.StringVar(&opts.base, "base-version", "", "reviewed canonical base version (required)")
 	fs.StringVar(&opts.idem, "idempotency-key", "", "stable 8-128 byte [A-Za-z0-9_-] automation key")
 	fs.BoolVar(&opts.confirmAdmin, "confirm-admin", false, "explicitly confirm a control-plane reachability change")
-	fs.BoolVar(&opts.adoptExternal, "adopt-external", false, "preview and adopt the current external configuration (apply only)")
-	fs.StringVar(&opts.cacheCutover, "cache-cutover", "", "one-change cache behavior: retain or invalidate (live apply only)")
-	fs.StringVar(&opts.adoptMode, "adopt-mode", "hot", "adoption mode when --adopt-external is set: hot or stage_restart")
+	if command == "apply" {
+		fs.BoolVar(&opts.adoptExternal, "adopt-external", false, "preview and adopt the current external configuration")
+		fs.StringVar(&opts.cacheCutover, "cache-cutover", "", "one-change cache behavior: retain or invalidate (live apply only)")
+		fs.StringVar(&opts.adoptMode, "adopt-mode", "hot", "adoption mode when --adopt-external is set: hot or stage_restart")
+	}
 	fs.DurationVar(&opts.pollTimeout, "poll-timeout", adminclient.DefaultPollTimeout, "maximum local wait for a terminal transaction")
 	common.bind(fs)
 	return fs, common, opts
@@ -451,19 +451,13 @@ func cmdRemoteMutation(args []string, command, fixedMode string) int {
 	cacheCutover := &opts.cacheCutover
 	adoptMode := &opts.adoptMode
 	pollTimeout := &opts.pollTimeout
-	if fs.NArg() != 0 {
-		return renderUsageError(common.json, command, "unexpected positional arguments")
-	}
 	if *pollTimeout <= 0 {
 		return renderUsageError(common.json, command, "--poll-timeout must be positive")
 	}
-	if *cacheCutover != "" && (*adoptExternal || fixedMode != "hot") {
+	if *cacheCutover != "" && *adoptExternal {
 		return renderUsageError(common.json, command, "--cache-cutover is available only for a live configuration apply; use reload_policy for a staged restart")
 	}
 	if *adoptExternal {
-		if command != "apply" {
-			return renderUsageError(common.json, command, "--adopt-external is available only under jul apply")
-		}
 		if *configFile != "" {
 			return renderUsageError(common.json, command, "--config cannot be used with --adopt-external")
 		}
@@ -555,9 +549,6 @@ func cmdRemoteRollback(args []string) int {
 	confirmAdmin := &opts.confirmAdmin
 	cacheCutover := &opts.cacheCutover
 	pollTimeout := &opts.pollTimeout
-	if fs.NArg() != 0 {
-		return renderUsageError(common.json, "rollback", "unexpected positional arguments")
-	}
 	if *historyID == "" {
 		return renderUsageError(common.json, "rollback", "--history-id is required")
 	}
@@ -639,9 +630,6 @@ func cmdRemoteExport(args []string) int {
 		return code
 	}
 	common := *commonPtr
-	if fs.NArg() != 0 {
-		return renderUsageError(common.json, "export", "unexpected positional arguments")
-	}
 	ctx, cancel := remoteContext()
 	defer cancel()
 	r, err := client.Export(ctx)
@@ -672,9 +660,6 @@ func cmdRemoteDiagnostics(args []string) int {
 		return code
 	}
 	common := *commonPtr
-	if fs.NArg() != 0 {
-		return renderUsageError(common.json, "diagnostics", "unexpected positional arguments")
-	}
 	ctx, cancel := remoteContext()
 	defer cancel()
 	status, sr, err := client.Status(ctx)
@@ -710,9 +695,6 @@ func cmdRemotePostcondition(args []string) int {
 		return code
 	}
 	common := *commonPtr
-	if fs.NArg() != 0 {
-		return renderUsageError(common.json, "postcondition", "unexpected positional arguments")
-	}
 	if strings.TrimSpace(*file) == "" {
 		return renderUsageError(common.json, "postcondition", "--file is required (use - for stdin)")
 	}
@@ -1008,18 +990,12 @@ func cmdRemoteCache(args []string) int {
 	if len(args) > 0 && args[0] == "inspect" {
 		return cmdRemoteCacheInspect(args[1:])
 	}
-	explicitPurge := false
+	command := "cache"
 	if len(args) > 0 && args[0] == "purge" {
-		explicitPurge = true
+		command = "cache purge"
 		args = args[1:]
 	}
-	fs, commonPtr, opts := newRemoteCachePurgeFlagSet("cache")
-	if !explicitPurge {
-		if helpReq, helpErr := scanArgsForHelp(fs, args); helpErr == nil && helpReq && !hasCommandSpecificFlag(fs, args) {
-			renderHelpTopic(stdout, "cache")
-			return 0
-		}
-	}
+	fs, commonPtr, opts := newRemoteCachePurgeFlagSet(command)
 	client, code, ok := parseRemote(fs, args, commonPtr)
 	if !ok {
 		return code
@@ -1045,9 +1021,6 @@ func cmdRemoteCache(args []string) int {
 	includeSamples := &opts.includeSamples
 	maxScan := &opts.maxScan
 	timeoutMS := &opts.timeoutMS
-	if fs.NArg() != 0 {
-		return renderUsageError(common.json, "cache", "unexpected positional arguments")
-	}
 
 	ctx, cancel := remoteContext()
 	defer cancel()

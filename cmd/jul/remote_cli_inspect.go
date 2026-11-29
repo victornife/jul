@@ -57,9 +57,6 @@ func cmdRemoteCacheInspect(args []string) int {
 	key := &opts.key
 	cursor := &opts.cursor
 	page := &opts.page
-	if fs.NArg() != 0 {
-		return renderUsageError(common.json, "cache inspect", "unexpected positional arguments")
-	}
 	selectors := 0
 	for _, v := range []string{*url, *uri, *prefix, *glob, *tag, *key} {
 		if v != "" {

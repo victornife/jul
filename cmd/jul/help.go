@@ -88,10 +88,10 @@ type helpTopic struct {
 
 // scanArgsForHelp inspects args before "--" using fs's flag definitions (when
 // non-nil) so flag values such as `-config --help` or `pos --output --help` are
-// consumed as values rather than mistaken for help flags, while standalone `-h`,
-// `-help`, `--help` (and `=true`/`=1`) anywhere before `--` trigger help and
-// valued negations such as `--help=false` return a usage error.
+// consumed as values rather than mistaken for help flags. Standalone help
+// flags work after positionals, but preceding options must still parse.
 func scanArgsForHelp(fs *flag.FlagSet, args []string) (bool, error) {
+	var precedingFlags []string
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
@@ -101,60 +101,53 @@ func scanArgsForHelp(fs *flag.FlagSet, args []string) (bool, error) {
 			continue
 		}
 		trimmed := strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-")
-		if trimmed == "" {
-			continue
-		}
 		name, val, hasEq := strings.Cut(trimmed, "=")
 		var defined *flag.Flag
 		if fs != nil {
 			defined = fs.Lookup(name)
 		}
 		if defined == nil && (name == "h" || name == "help") {
+			if len(precedingFlags) > 0 {
+				if fs == nil {
+					fs = flag.NewFlagSet("", flag.ContinueOnError)
+				}
+				output := fs.Output()
+				fs.SetOutput(io.Discard)
+				err := fs.Parse(precedingFlags)
+				fs.SetOutput(output)
+				if err != nil {
+					return false, err
+				}
+			}
 			if !hasEq || strings.EqualFold(val, "true") || val == "1" {
 				return true, nil
 			}
 			return false, fmt.Errorf("invalid boolean value %q for -%s", val, name)
 		}
+		precedingFlags = append(precedingFlags, arg)
 		if defined != nil {
 			if bf, ok := defined.Value.(boolFlagValue); ok && bf.IsBoolFlag() {
 				continue
 			}
-			if !hasEq {
+			if !hasEq && i+1 < len(args) {
 				i++ // consume next token as this flag's value
+				precedingFlags = append(precedingFlags, args[i])
 			}
 		}
 	}
 	return false, nil
 }
 
-// hasCommandSpecificFlag reports whether args before "--" contain any flag
-// defined on fs outside remoteCommonFlagNames (used by `jul cache` to tell
-// `jul cache --endpoint x --help` apart from `jul cache --preview --help`).
-func hasCommandSpecificFlag(fs *flag.FlagSet, args []string) bool {
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if arg == "--" {
-			return false
+// hasCommandSpecificFlag reports whether the parsed help prefix contains
+// a cache option beyond the shared remote connection flags.
+func hasCommandSpecificFlag(fs *flag.FlagSet) bool {
+	hasSpecific := false
+	fs.Visit(func(f *flag.Flag) {
+		if !remoteCommonFlagNames[f.Name] {
+			hasSpecific = true
 		}
-		if !strings.HasPrefix(arg, "-") || arg == "-" {
-			continue
-		}
-		trimmed := strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-")
-		name, _, hasEq := strings.Cut(trimmed, "=")
-		defined := fs.Lookup(name)
-		if defined == nil {
-			continue
-		}
-		if !remoteCommonFlagNames[name] {
-			return true
-		}
-		if bf, ok := defined.Value.(boolFlagValue); !ok || !bf.IsBoolFlag() {
-			if !hasEq {
-				i++
-			}
-		}
-	}
-	return false
+	})
+	return hasSpecific
 }
 
 // parseCommandFlags parses args with fs, suppressing automatic stderr flag
@@ -243,7 +236,7 @@ Serve an app (local server process; run 'jul version-key init' once on a new hos
   jul serve             Start the server from a TOML config file (explicit form of bare jul)
 
 Validate, format, and migrate config (local; does not contact an admin endpoint):
-  jul check             Validate structure, runtime preflight, and static roots (read-only)
+  jul check             Validate structure, runtime preflight, and static roots
   jul lint              Report validation errors, deprecations, and best-practice warnings
   jul fmt               Format config into canonical TOML (-w rewrites local file; --diff checks)
   jul posture           Evaluate the 7-area gateway security posture offline
@@ -251,7 +244,7 @@ Validate, format, and migrate config (local; does not contact an admin endpoint)
   jul version-key init  Create a protected 32-byte key file for effective-version HMACs
 
 Diagnose a problem and inspect binary capabilities:
-  jul doctor            Run deterministic local checks (--check-network adds local bind probes)
+  jul doctor            Diagnose locally (--check-network adds runtime preflight and bind probes)
   jul support-bundle    Write a bounded, secret-safe local .tar.gz diagnostic archive
   jul healthcheck       Probe /healthz or /readyz on an admin listener (container/service probe)
   jul waf <subcmd>      Evaluate policies, build manifests, or verify assets [requires -tags waf]
@@ -511,13 +504,14 @@ func allHelpTopics() []helpTopic {
 		},
 		{
 			Key:     "check",
-			Summary: "validate configuration structure, stateless runtime preflight, and static roots",
+			Summary: "validate configuration structure, runtime preflight, and static roots",
 			Usage: []string{
 				"jul check [--config server.toml] [--json] [--quiet] [--skip-static-roots]",
 			},
-			Scope: "Local · read-only preflight (does not bind listeners, create audit files, contact backends, or call an admin endpoint).",
+			Scope: "Local · validates configuration without starting the server or contacting an admin endpoint.",
 			Details: []string{
-				"Resolves ${env:...} and ${file:...} references while redacting resolved secret values from diagnostics.",
+				"On WAF builds, preflight can create audit files configured by the policy.",
+				"Preflight resolves secret references. Review text and JSON diagnostics for sensitive values before sharing.",
 				"Exit codes: 0 valid, 1 validation or runtime preflight failure, 2 flag usage error.",
 			},
 			FlagSet: func() *flag.FlagSet { fs, _ := newCheckFlagSet(); return fs },
@@ -651,12 +645,13 @@ func allHelpTopics() []helpTopic {
 		},
 		{
 			Key:     "doctor",
-			Summary: "run deterministic read-only checks on config, build capabilities, and environment",
+			Summary: "diagnose configuration, build capabilities, and the local environment",
 			Usage: []string{
 				"jul doctor [--config server.toml] [--json] [--strict] [--check-network]",
 			},
-			Scope: "Local · read-only diagnostics (pass --check-network to enable secret resolution, runtime preflight, and local bind probes; does not mutate live state).",
+			Scope: "Local · diagnostics run without network checks by default. --check-network enables secret resolution, runtime preflight, and local bind probes.",
 			Details: []string{
+				"On WAF builds, runtime preflight can create audit files configured by the policy.",
 				"Exit codes: 0 healthy, 1 failed checks, 2 usage error or warnings with --strict.",
 			},
 			FlagSet: func() *flag.FlagSet { fs, _ := newDoctorFlagSet(); return fs },
@@ -972,7 +967,6 @@ func allHelpTopics() []helpTopic {
 			RemoteCommon: true,
 			Details: []string{
 				"Used when listener, TLS, or process-lifetime changes require restart convergence instead of hot reload.",
-				"Live-apply flags (--adopt-external, --cache-cutover) are rejected by 'jul stage'; --adopt-mode applies only with --adopt-external.",
 			},
 			FlagSet: func() *flag.FlagSet { fs, _, _ := newRemoteMutationFlagSet("stage"); return fs },
 			Examples: []string{
