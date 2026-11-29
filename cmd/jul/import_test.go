@@ -12,7 +12,22 @@ import (
 	"testing"
 
 	"jul/internal/config"
+	"jul/internal/migrate/nginx"
 )
+
+func TestImportNginxDefaultIncludeLimitsMatchPackage(t *testing.T) {
+	want := nginx.DefaultIncludeLimits()
+	got := nginx.IncludeLimits{
+		MaxDepth:       importDefaultMaxIncludeDepth,
+		MaxFiles:       importDefaultMaxIncludeFiles,
+		MaxFileBytes:   importDefaultMaxIncludeFileBytes,
+		MaxTotalBytes:  importDefaultMaxIncludeTotalBytes,
+		MaxGlobMatches: importDefaultMaxIncludeGlobMatches,
+	}
+	if got != want {
+		t.Fatalf("help.go include-limit defaults %+v != nginx.DefaultIncludeLimits() %+v", got, want)
+	}
+}
 
 func writeNginx(t *testing.T, content string) string {
 	t.Helper()

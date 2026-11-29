@@ -78,13 +78,22 @@ func (m buildMetadata) writeText(w io.Writer) {
 	fmt.Fprintf(w, "  platform:  %s/%s\n", m.OS, m.Arch)
 }
 
+func newVersionFlagSet() (*flag.FlagSet, *bool) {
+	fs := flag.NewFlagSet("version", flag.ContinueOnError)
+	jsonOut := fs.Bool("json", false, "emit the version report as JSON")
+	return fs, jsonOut
+}
+
 // cmdVersion prints the version and build metadata. With -json it emits the
 // machine-readable form for scripts and CI. Exit codes: 0 = ok, 2 = usage error.
 func cmdVersion(args []string) int {
-	fs := flag.NewFlagSet("version", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	jsonOut := fs.Bool("json", false, "emit the version report as JSON")
-	if err := fs.Parse(args); err != nil {
+	fs, jsonOut := newVersionFlagSet()
+	if code, ok := parseCommandFlags(fs, "version", args); !ok {
+		return code
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprintln(stderr, "error: unexpected positional arguments")
+		fmt.Fprintln(stderr, "Run 'jul help version' for usage.")
 		return 2
 	}
 

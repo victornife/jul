@@ -10,10 +10,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 
 	"jul/internal/app"
 	"jul/internal/config"
@@ -36,6 +38,9 @@ func main() {
 }
 
 func run() int {
+	if len(os.Args) > 1 && os.Args[1] == "help" {
+		return cmdHelp(os.Args[2:])
+	}
 	// AUTO-04 remote automation commands are isolated behind their own dispatch
 	// seam. They are additive and never fall through into the local file-based
 	// command/legacy flag paths.
@@ -60,11 +65,35 @@ func run() int {
 		showVersion    bool
 	)
 	flag.Usage = remoteExtendedUsage
-	flag.StringVar(&configPath, "config", "server.toml", "path to the TOML configuration file")
-	flag.StringVar(&versionKeyPath, "effective-version-key-file", "", "startup protected effective-version key file")
-	flag.BoolVar(&checkOnly, "check", false, "validate the configuration and exit")
-	flag.BoolVar(&showVersion, "version", false, "print version and exit")
-	flag.Parse()
+	srvFS := flag.NewFlagSet("jul", flag.ContinueOnError)
+	var parseErr bytes.Buffer
+	srvFS.SetOutput(&parseErr)
+	srvFS.Usage = func() {}
+	srvFS.StringVar(&configPath, "config", "server.toml", "path to the TOML configuration file")
+	srvFS.StringVar(&versionKeyPath, "effective-version-key-file", "", "startup protected effective-version key file")
+	srvFS.BoolVar(&checkOnly, "check", false, "validate the configuration and exit")
+	srvFS.BoolVar(&showVersion, "version", false, "print version and exit")
+	if helpReq, helpErr := scanArgsForHelp(srvFS, os.Args[1:]); helpErr != nil {
+		fmt.Fprintln(stderr, helpErr)
+		fmt.Fprintln(stderr, "Run 'jul help' for usage.")
+		return 2
+	} else if helpReq {
+		writeOverviewHelp(stdout)
+		return 0
+	}
+	if err := srvFS.Parse(os.Args[1:]); err != nil {
+		msg := strings.TrimSpace(parseErr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		fmt.Fprintln(stderr, msg)
+		fmt.Fprintln(stderr, "Run 'jul help' for usage.")
+		return 2
+	}
+	if !showVersion && srvFS.NArg() > 0 {
+		fmt.Fprintf(stderr, "error: unknown command %q\nRun 'jul help' to list available commands.\n", srvFS.Arg(0))
+		return 2
+	}
 
 	if showVersion {
 		// Legacy flag: prefer `jul version` (see usage).
