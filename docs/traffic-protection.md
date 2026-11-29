@@ -4,7 +4,7 @@ This guide composes Jul's request controls without requiring a bot provider.
 It is a **candidate**, not a production qualification or GA claim. The
 application quotas in the examples require the #745 implementation; early
 admission and operation concurrency limits require the #746 candidate in
-`afe75fde` or a reviewed successor. They are not promised by earlier releases.
+`88706411` or a reviewed successor. They are not promised by earlier releases.
 The Console workflow additionally requires a build with the `console` tag and
 an enabled, authenticated admin server.
 

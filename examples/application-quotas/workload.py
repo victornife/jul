@@ -122,6 +122,7 @@ def main() -> None:
     print(json.dumps({
         "duration_seconds": args.duration_seconds,
         "accounts": args.accounts,
+        "ordinary_accounts": users,
         "flood_account": None if args.skip_export_flood else args.flood_account,
         "export_workers": 0 if args.skip_export_flood else args.export_workers,
         "export_rate_per_second": 0 if args.skip_export_flood else args.export_rate_per_second,

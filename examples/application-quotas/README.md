@@ -76,7 +76,8 @@ curl -s http://127.0.0.1:3000/diag
 
 The driver prompts for the shared local fixture password. It continuously
 offers slow SQLite exports for `alice` while `bob` and `carol` perform indexed
-account reads. It reports request status counts and p50/p95/p99 client latency;
+account reads. It reports the actual ordinary-account set, request status counts
+and p50/p95/p99 client latency;
 the backend diagnostic endpoint reports observed database/export concurrency.
 The export query and SQLite file are real local database work, but this fixture
 is not a substitute for testing the deployment's database, storage, identity
@@ -94,7 +95,7 @@ actions/second each, and a five-minute baseline and flood interval. Run the
 baseline without exports:
 
 ```bash
-python3 workload.py --accounts alice bob carol --skip-export-flood \
+python3 workload.py --accounts bob carol --skip-export-flood \
   --duration-seconds 300 --action-interval-seconds 0.5 | tee baseline.json
 ```
 
