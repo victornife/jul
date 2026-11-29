@@ -20,13 +20,22 @@ type capabilitiesOutput struct {
 	ExitCodes []adminapi.ExitCode `json:"exit_codes"`
 }
 
+func newCapabilitiesFlagSet() (*flag.FlagSet, *bool) {
+	fs := flag.NewFlagSet("capabilities", flag.ContinueOnError)
+	jsonOut := fs.Bool("json", false, "emit output as JSON (default when stdout is not a TTY)")
+	return fs, jsonOut
+}
+
 // cmdCapabilities reports which optional features are compiled into this binary
 // and the canonical ADR 0019 §33 exit-code contract.
 func cmdCapabilities(args []string) int {
-	fs := flag.NewFlagSet("capabilities", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	jsonOut := fs.Bool("json", false, "emit output as JSON (default when stdout is not a TTY)")
-	if err := fs.Parse(args); err != nil {
+	fs, jsonOut := newCapabilitiesFlagSet()
+	if code, ok := parseCommandFlags(fs, "capabilities", args); !ok {
+		return code
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprintln(stderr, "error: unexpected positional arguments")
+		fmt.Fprintln(stderr, "Run 'jul help capabilities' for usage.")
 		return 2
 	}
 

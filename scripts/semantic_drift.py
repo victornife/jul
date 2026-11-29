@@ -500,7 +500,12 @@ def load_cli_authority(root: Path) -> tuple[str, dict[str, Any]]:
 
 
 def _remote_help_commands(help_text: str) -> set[str]:
-    m = re.search(r"Remote automation \(stable /api/v1\):\n(.*?)(?:\nRemote connection flags:|\Z)", help_text, re.S)
+    m = re.search(
+        r"(?:Remote automation \(stable /api/v1\):|Inspect or preview a running deployment \(remote[^\n]*\):)\n"
+        r"(.*?)(?:\nRemote connection flags|\Z)",
+        help_text,
+        re.S,
+    )
     if not m:
         return set()
     return {x.group(1) for x in re.finditer(r"(?m)^\s+jul\s+([a-z][a-z0-9-]+)\b", m.group(1))}

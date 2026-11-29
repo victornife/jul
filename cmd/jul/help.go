@@ -1,0 +1,1054 @@
+// Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+// SPDX-License-Identifier: agpl
+
+package main
+
+import (
+	"bytes"
+	"flag"
+	"fmt"
+	"io"
+	"strings"
+
+	"jul/internal/buildcaps"
+)
+
+// Default NGINX include traversal limits mirrored for `jul import nginx` flag
+// definitions so `jul help import nginx` and `jul import nginx --help` render
+// identical flags and defaults in both lean (!importer) and full (importer)
+// builds without pulling the NGINX parser into lean binaries. A build-tagged
+// test in import_test.go asserts equality with nginx.DefaultIncludeLimits().
+const (
+	importDefaultMaxIncludeDepth       = 16
+	importDefaultMaxIncludeFiles       = 256
+	importDefaultMaxIncludeFileBytes   = 4 << 20
+	importDefaultMaxIncludeTotalBytes  = 32 << 20
+	importDefaultMaxIncludeGlobMatches = 1024
+)
+
+type importNginxFlags struct {
+	outPath               string
+	inputPath             string
+	strict                bool
+	assess                bool
+	reportPath            string
+	jsonOut               bool
+	pathStyleRaw          string
+	sourceOrder           bool
+	followIncludes        bool
+	rootPath              string
+	includeRootPath       string
+	maxIncludeDepth       int
+	maxIncludeFiles       int
+	maxIncludeFileBytes   int64
+	maxIncludeTotalBytes  int64
+	maxIncludeGlobMatches int
+}
+
+func newImportNginxFlagSet() (*flag.FlagSet, *importNginxFlags) {
+	fs := flag.NewFlagSet("import nginx", flag.ContinueOnError)
+	opts := &importNginxFlags{}
+	fs.StringVar(&opts.outPath, "o", "", "write the generated config to this file (default: stdout)")
+	fs.StringVar(&opts.outPath, "output", "", "write the generated config to this file (alias of -o)")
+	fs.StringVar(&opts.inputPath, "input", "", "path to the NGINX configuration file (alternative to the positional argument)")
+	fs.BoolVar(&opts.strict, "strict", false, "exit 3 when approximated, ignored, blocking, or Jul lint findings exist")
+	fs.BoolVar(&opts.assess, "assess", false, "emit a human migration assessment without writing generated config")
+	fs.StringVar(&opts.reportPath, "report", "", "write the versioned JSON assessment to this file")
+	fs.BoolVar(&opts.jsonOut, "json", false, "emit only the versioned JSON assessment to stdout")
+	fs.StringVar(&opts.pathStyleRaw, "path-style", "relative", "render assessment source paths as relative or absolute")
+	fs.BoolVar(&opts.sourceOrder, "source-order", false, "render the human assessment in source order (requires --assess)")
+	fs.BoolVar(&opts.followIncludes, "follow-includes", false, "resolve includes under a bounded assessment root")
+	fs.StringVar(&opts.rootPath, "root", "", "confine include traversal to this directory (default: input file directory)")
+	fs.StringVar(&opts.includeRootPath, "include-root", "", "alias of --root")
+	fs.IntVar(&opts.maxIncludeDepth, "max-include-depth", importDefaultMaxIncludeDepth, "maximum nested include depth")
+	fs.IntVar(&opts.maxIncludeFiles, "max-include-files", importDefaultMaxIncludeFiles, "maximum source files, including the root file")
+	fs.Int64Var(&opts.maxIncludeFileBytes, "max-include-file-bytes", importDefaultMaxIncludeFileBytes, "maximum bytes read from one source file")
+	fs.Int64Var(&opts.maxIncludeTotalBytes, "max-include-total-bytes", importDefaultMaxIncludeTotalBytes, "maximum bytes read across the source tree")
+	fs.IntVar(&opts.maxIncludeGlobMatches, "max-include-glob-matches", importDefaultMaxIncludeGlobMatches, "maximum files matched by one include glob")
+	return fs, opts
+}
+
+type helpSubcommand struct {
+	Name    string
+	Summary string
+}
+
+type helpTopic struct {
+	Key          string
+	Summary      string
+	Usage        []string
+	Scope        string
+	BuildProfile func(buildcaps.Flags) string
+	Details      []string
+	Subcommands  []helpSubcommand
+	FlagSet      func() *flag.FlagSet
+	RemoteCommon bool
+	Examples     []string
+}
+
+// scanArgsForHelp inspects args before "--" using fs's flag definitions (when
+// non-nil) so flag values such as `-config --help` or `pos --output --help` are
+// consumed as values rather than mistaken for help flags, while standalone `-h`,
+// `-help`, `--help` (and `=true`/`=1`) anywhere before `--` trigger help and
+// valued negations such as `--help=false` return a usage error.
+func scanArgsForHelp(fs *flag.FlagSet, args []string) (bool, error) {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			return false, nil
+		}
+		if !strings.HasPrefix(arg, "-") || arg == "-" {
+			continue
+		}
+		trimmed := strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-")
+		if trimmed == "" {
+			continue
+		}
+		name, val, hasEq := strings.Cut(trimmed, "=")
+		var defined *flag.Flag
+		if fs != nil {
+			defined = fs.Lookup(name)
+		}
+		if defined == nil && (name == "h" || name == "help") {
+			if !hasEq || strings.EqualFold(val, "true") || val == "1" {
+				return true, nil
+			}
+			return false, fmt.Errorf("invalid boolean value %q for -%s", val, name)
+		}
+		if defined != nil {
+			if bf, ok := defined.Value.(boolFlagValue); ok && bf.IsBoolFlag() {
+				continue
+			}
+			if !hasEq {
+				i++ // consume next token as this flag's value
+			}
+		}
+	}
+	return false, nil
+}
+
+// hasCommandSpecificFlag reports whether args before "--" contain any flag
+// defined on fs outside remoteCommonFlagNames (used by `jul cache` to tell
+// `jul cache --endpoint x --help` apart from `jul cache --preview --help`).
+func hasCommandSpecificFlag(fs *flag.FlagSet, args []string) bool {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			return false
+		}
+		if !strings.HasPrefix(arg, "-") || arg == "-" {
+			continue
+		}
+		trimmed := strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-")
+		name, _, hasEq := strings.Cut(trimmed, "=")
+		defined := fs.Lookup(name)
+		if defined == nil {
+			continue
+		}
+		if !remoteCommonFlagNames[name] {
+			return true
+		}
+		if bf, ok := defined.Value.(boolFlagValue); !ok || !bf.IsBoolFlag() {
+			if !hasEq {
+				i++
+			}
+		}
+	}
+	return false
+}
+
+// parseCommandFlags parses args with fs, suppressing automatic stderr flag
+// chatter so `--help` renders the canonical focused page to stdout and exits 0
+// while invalid flags emit a concise error and hint to stderr with exit code 2.
+func parseCommandFlags(fs *flag.FlagSet, topicKey string, args []string) (code int, ok bool) {
+	if helpReq, helpErr := scanArgsForHelp(fs, args); helpErr != nil {
+		fmt.Fprintln(stderr, helpErr)
+		fmt.Fprintf(stderr, "Run 'jul help %s' for usage.\n", topicKey)
+		return 2, false
+	} else if helpReq {
+		renderHelpTopic(stdout, topicKey)
+		return 0, false
+	}
+	var errBuf bytes.Buffer
+	fs.SetOutput(&errBuf)
+	fs.Usage = func() {}
+	if err := fs.Parse(args); err != nil {
+		msg := strings.TrimSpace(errBuf.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		fmt.Fprintln(stderr, msg)
+		fmt.Fprintf(stderr, "Run 'jul help %s' for usage.\n", topicKey)
+		return 2, false
+	}
+	return 0, true
+}
+
+// cmdHelp implements `jul help [<command> [subcommand]]`. It never reads
+// configuration files, credentials, or network endpoints.
+func cmdHelp(args []string) int {
+	if len(args) == 0 {
+		writeOverviewHelp(stdout)
+		return 0
+	}
+
+	var parts []string
+	sawHelpFlag := false
+	for _, arg := range args {
+		if strings.HasPrefix(arg, "-") {
+			if helpReq, helpErr := scanArgsForHelp(nil, []string{arg}); helpErr != nil {
+				fmt.Fprintln(stderr, helpErr)
+				fmt.Fprintln(stderr, "Run 'jul help' for usage.")
+				return 2
+			} else if helpReq {
+				sawHelpFlag = true
+				continue
+			}
+			fmt.Fprintf(stderr, "error: unknown help flag %q\nRun 'jul help' for usage.\n", arg)
+			return 2
+		}
+		parts = append(parts, arg)
+	}
+	if len(parts) == 0 && sawHelpFlag {
+		renderHelpTopic(stdout, "help")
+		return 0
+	}
+
+	key := strings.Join(parts, " ")
+	if !renderHelpTopic(stdout, key) {
+		fmt.Fprintf(stderr, "error: unknown help topic %q\nRun 'jul help' to list available commands.\n", key)
+		return 2
+	}
+	return 0
+}
+
+// writeOverviewHelp writes the shared Level-1 overview used by `jul help`,
+// `jul --help`, `jul -h`, and the legacy usage helpers.
+func writeOverviewHelp(w io.Writer) {
+	fmt.Fprintf(w, `%s %s — HTTP/HTTPS reverse proxy and static/application server
+
+Usage:
+  jul [--config server.toml] [--effective-version-key-file path]   Start server from TOML
+  jul <command> [flags]                                            Run a CLI command
+  jul help [<command> [subcommand]]                                Show command help
+  (Deprecated root flags --check and --version remain supported; prefer 'jul check' and 'jul version'.)
+
+Quick examples:
+  jul run --serve ./public --listen 127.0.0.1:8080   Serve static files without a config file
+  jul check --config server.toml                     Validate config and runtime preflight locally
+  jul doctor --config server.toml                    Diagnose config, capabilities, and environment
+
+Serve an app (local server process; run 'jul version-key init' once on a new host):
+  jul run               Start a zero-config static file or reverse-proxy server
+  jul serve             Start the server from a TOML config file (explicit form of bare jul)
+
+Validate, format, and migrate config (local; does not contact an admin endpoint):
+  jul check             Validate structure, runtime preflight, and static roots (read-only)
+  jul lint              Report validation errors, deprecations, and best-practice warnings
+  jul fmt               Format config into canonical TOML (-w rewrites local file; --diff checks)
+  jul posture           Evaluate the 7-area gateway security posture offline
+  jul import nginx      Translate or assess an NGINX config tree [requires -tags importer]
+  jul version-key init  Create a protected 32-byte key file for effective-version HMACs
+
+Diagnose a problem and inspect binary capabilities:
+  jul doctor            Run deterministic local checks (--check-network adds local bind probes)
+  jul support-bundle    Write a bounded, secret-safe local .tar.gz diagnostic archive
+  jul healthcheck       Probe /healthz or /readyz on an admin listener (container/service probe)
+  jul waf <subcmd>      Evaluate policies, build manifests, or verify assets [requires -tags waf]
+  jul capabilities      Report compiled build features and the automation exit-code contract
+  jul version           Print version, VCS commit, Go toolchain, and target platform
+  jul completion        Print shell tab-completion script (bash, zsh, fish, powershell)
+  jul help              Show this overview or detailed help for any command
+
+Inspect or preview a running deployment (remote — requires admin endpoint; read-only):
+  jul status            Show active/persisted config version, drift, reload state, and budget
+  jul plan              Dry-run a candidate TOML against the live server (/api/v1/config/plan)
+  jul diff              Compare a candidate TOML or history revision against active state
+  jul export            Export the redacted structured configuration from the live server
+  jul diagnostics       Fetch live remote status and capabilities (/api/v1)
+  jul cache inspect     Inspect cached HTTP resources without mutating cache state
+  jul waf events        Query bounded runtime WAF events (/api/v1/waf/events; --url/--token-file)
+  jul postcondition     Evaluate a sharing postcondition (/api/sharing/postcondition/evaluate)
+
+Change a running deployment (remote /api/v1 — requires admin endpoint; mutates live state):
+  jul apply             Validate and activate a candidate config live (or --adopt-external)
+  jul stage             Validate and stage a candidate config for next restart (stage_restart)
+  jul rollback          Preview and roll back active config to a prior history revision
+  jul cache purge       Purge cached HTTP responses (pass --preview for a read-only dry run)
+
+Remote connection flags (shared by remote commands except 'jul waf events'):
+  --endpoint URL | --profile NAME | JUL_ENDPOINT   --token-file PATH|- | JUL_TOKEN_FILE
+  --ca-file PATH   --client-cert PATH   --client-key PATH   --timeout 15s   --json   --verbose
+
+Remote automation exit contract:
+  0  successful live/read/ordinary operation
+  1  validation/configuration failure
+  2  usage/request error
+  3  successful operation requiring restart/convergence
+  4  successful degraded outcome
+  5  conflict or uncertain state after failed restoration
+  6  configuration-authority denial
+  7  authentication/authorization/insecure-transport refusal
+  8  connectivity/TLS/rate-limit failure
+  9  server/capability/storage/operation-timeout/internal failure
+
+Run 'jul help <command>' (for example 'jul help check' or 'jul help cache purge') for flags and examples.
+`, productName, version)
+}
+
+func buildTagStatus(tag string, compiled bool) string {
+	if compiled {
+		return fmt.Sprintf("Requires build tag %q (-tags %s) — compiled in this binary.", tag, tag)
+	}
+	return fmt.Sprintf("Requires build tag %q (-tags %s) — NOT compiled in this binary (use the full release profile or rebuild with -tags %s).", tag, tag, tag)
+}
+
+var remoteCommonFlagNames = map[string]bool{
+	"endpoint":    true,
+	"profile":     true,
+	"token-file":  true,
+	"ca-file":     true,
+	"client-cert": true,
+	"client-key":  true,
+	"timeout":     true,
+	"json":        true,
+	"verbose":     true,
+}
+
+type boolFlagValue interface {
+	flag.Value
+	IsBoolFlag() bool
+}
+
+func formatFlagSpec(f *flag.Flag) (spec, desc string) {
+	prefix := "--"
+	if len(f.Name) == 1 {
+		prefix = "-"
+	}
+	argName, usage := flag.UnquoteUsage(f)
+	if bf, ok := f.Value.(boolFlagValue); ok && bf.IsBoolFlag() {
+		spec = prefix + f.Name
+		usage += fmt.Sprintf(" (default: %s)", f.DefValue)
+		return spec, usage
+	}
+	if argName == "" {
+		argName = "value"
+	}
+	spec = fmt.Sprintf("%s%s <%s>", prefix, f.Name, argName)
+	if f.DefValue != "" {
+		usage += fmt.Sprintf(" (default: %s)", f.DefValue)
+	}
+	return spec, usage
+}
+
+type renderedFlagRow struct {
+	spec string
+	desc string
+}
+
+func writeFlagList(w io.Writer, heading string, flags []*flag.Flag, includeHelpRow bool) {
+	if len(flags) == 0 && !includeHelpRow {
+		return
+	}
+	rows := make([]renderedFlagRow, 0, len(flags)+1)
+	maxSpec := 0
+	for _, f := range flags {
+		spec, desc := formatFlagSpec(f)
+		if len(spec) > maxSpec {
+			maxSpec = len(spec)
+		}
+		rows = append(rows, renderedFlagRow{spec: spec, desc: desc})
+	}
+	if includeHelpRow {
+		const helpSpec = "-h, --help"
+		if len(helpSpec) > maxSpec {
+			maxSpec = len(helpSpec)
+		}
+		rows = append(rows, renderedFlagRow{spec: helpSpec, desc: "show help for this command and exit"})
+	}
+	if maxSpec > 30 {
+		maxSpec = 30
+	}
+	fmt.Fprintf(w, "\n%s:\n", heading)
+	for _, r := range rows {
+		if len(r.spec) > maxSpec {
+			fmt.Fprintf(w, "  %s\n  %s  %s\n", r.spec, strings.Repeat(" ", maxSpec), r.desc)
+			continue
+		}
+		fmt.Fprintf(w, "  %-*s  %s\n", maxSpec, r.spec, r.desc)
+	}
+}
+
+func renderHelpTopic(w io.Writer, key string) bool {
+	topic, ok := lookupHelpTopic(key)
+	if !ok {
+		return false
+	}
+	fmt.Fprintf(w, "jul %s — %s\n", topic.Key, topic.Summary)
+	fmt.Fprintf(w, "\nUsage:\n")
+	for _, u := range topic.Usage {
+		fmt.Fprintf(w, "  %s\n", u)
+	}
+	fmt.Fprintf(w, "\nExecution:\n  %s\n", topic.Scope)
+	if topic.BuildProfile != nil {
+		if note := topic.BuildProfile(buildcaps.Compiled()); note != "" {
+			fmt.Fprintf(w, "\nBuild profile:\n  %s\n", note)
+		}
+	}
+	if len(topic.Details) > 0 {
+		fmt.Fprintln(w)
+		for _, line := range topic.Details {
+			fmt.Fprintf(w, "  %s\n", line)
+		}
+	}
+	if len(topic.Subcommands) > 0 {
+		maxName := 0
+		for _, sub := range topic.Subcommands {
+			if len(sub.Name) > maxName {
+				maxName = len(sub.Name)
+			}
+		}
+		fmt.Fprintf(w, "\nSubcommands:\n")
+		for _, sub := range topic.Subcommands {
+			fmt.Fprintf(w, "  %-*s  %s\n", maxName, sub.Name, sub.Summary)
+		}
+		fmt.Fprintf(w, "\nRun 'jul help %s <subcommand>' for subcommand flags and examples.\n", topic.Key)
+	}
+	if topic.FlagSet != nil {
+		fs := topic.FlagSet()
+		var cmdFlags, remoteFlags []*flag.Flag
+		fs.VisitAll(func(f *flag.Flag) {
+			if topic.RemoteCommon && remoteCommonFlagNames[f.Name] {
+				remoteFlags = append(remoteFlags, f)
+				return
+			}
+			cmdFlags = append(cmdFlags, f)
+		})
+		if topic.RemoteCommon {
+			writeFlagList(w, "Command flags", cmdFlags, false)
+			writeFlagList(w, "Remote connection flags", remoteFlags, true)
+		} else {
+			writeFlagList(w, "Flags", cmdFlags, true)
+		}
+	} else {
+		writeFlagList(w, "Flags", nil, true)
+	}
+	if len(topic.Examples) > 0 {
+		fmt.Fprintf(w, "\nExamples:\n")
+		for _, ex := range topic.Examples {
+			fmt.Fprintf(w, "  %s\n", ex)
+		}
+	}
+	return true
+}
+
+func lookupHelpTopic(key string) (helpTopic, bool) {
+	for _, t := range allHelpTopics() {
+		if t.Key == key {
+			return t, true
+		}
+	}
+	return helpTopic{}, false
+}
+
+func allHelpTopics() []helpTopic {
+	return []helpTopic{
+		{
+			Key:     "help",
+			Summary: "show the CLI overview or focused help for a command",
+			Usage: []string{
+				"jul help",
+				"jul help <command> [subcommand]",
+			},
+			Scope: "Local · read-only help output (never loads server.toml, credentials, or endpoints).",
+			Details: []string{
+				"'jul help' and 'jul --help' print the same command overview.",
+				"'jul help <command>' and 'jul <command> --help' print the same command page (both --flag and -flag forms are accepted).",
+			},
+			Examples: []string{
+				"jul help",
+				"jul help check",
+				"jul help cache purge",
+				"jul help waf evaluate",
+			},
+		},
+		{
+			Key:     "run",
+			Summary: "start a zero-config static file or reverse-proxy server",
+			Usage: []string{
+				"jul run --serve <dir> [--listen addr] [--effective-version-key-file path]",
+				"jul run --proxy <target> [--listen addr] [--effective-version-key-file path]",
+			},
+			Scope: "Local · starts a foreground server process without reading a TOML config file (does not contact an admin endpoint).",
+			Details: []string{
+				"Exactly one of --serve or --proxy is required.",
+				"Pass --listen 127.0.0.1:8080 to keep the zero-config listener local-only.",
+				"Requires a protected effective-version key (provision once with 'jul version-key init', or restore an existing deployment's key).",
+			},
+			FlagSet: func() *flag.FlagSet { fs, _ := newRunFlagSet(); return fs },
+			Examples: []string{
+				"jul run --serve ./public --listen 127.0.0.1:8080",
+				"jul run --proxy http://127.0.0.1:3000 --listen 127.0.0.1:8080",
+			},
+		},
+		{
+			Key:     "serve",
+			Summary: "start the server from a TOML configuration file",
+			Usage: []string{
+				"jul serve [--config server.toml] [--effective-version-key-file path]",
+				"jul [--config server.toml] [--effective-version-key-file path]",
+			},
+			Scope: "Local · starts the foreground server process (equivalent to bare 'jul'; does not contact a remote admin endpoint).",
+			Details: []string{
+				"Requires a protected effective-version key (provision once with 'jul version-key init', or restore an existing deployment's key).",
+				"Exit codes: 0 clean shutdown, 1 configuration or startup error, 2 flag usage error.",
+			},
+			FlagSet: func() *flag.FlagSet { fs, _ := newServeFlagSet(); return fs },
+			Examples: []string{
+				"jul serve --config server.toml",
+				"jul serve --config /etc/jul/server.toml --effective-version-key-file /etc/jul/version.key",
+			},
+		},
+		{
+			Key:     "check",
+			Summary: "validate configuration structure, stateless runtime preflight, and static roots",
+			Usage: []string{
+				"jul check [--config server.toml] [--json] [--quiet] [--skip-static-roots]",
+			},
+			Scope: "Local · read-only preflight (does not bind listeners, create audit files, contact backends, or call an admin endpoint).",
+			Details: []string{
+				"Resolves ${env:...} and ${file:...} references while redacting resolved secret values from diagnostics.",
+				"Exit codes: 0 valid, 1 validation or runtime preflight failure, 2 flag usage error.",
+			},
+			FlagSet: func() *flag.FlagSet { fs, _ := newCheckFlagSet(); return fs },
+			Examples: []string{
+				"jul check --config server.toml",
+				"jul check --config server.toml --json",
+				"jul check --config candidate.toml --skip-static-roots",
+			},
+		},
+		{
+			Key:     "lint",
+			Summary: "validate configuration and report deprecations and best-practice warnings",
+			Usage: []string{
+				"jul lint [--config server.toml] [--strict] [--json] [--quiet]",
+			},
+			Scope: "Local · read-only static analysis and managed-filesystem checks (does not contact an admin endpoint).",
+			Details: []string{
+				"Exit codes: 0 clean, 1 validation or error-severity finding, 2 flag usage error or warnings with --strict.",
+			},
+			FlagSet: func() *flag.FlagSet { fs, _ := newLintFlagSet(); return fs },
+			Examples: []string{
+				"jul lint --config server.toml",
+				"jul lint --config server.toml --strict --json",
+			},
+		},
+		{
+			Key:     "fmt",
+			Summary: "format a configuration file into canonical TOML",
+			Usage: []string{
+				"jul fmt [--config server.toml] [-w | --diff]",
+			},
+			Scope: "Local · prints canonical TOML to stdout by default; -w atomically rewrites the local config file (does not contact an admin endpoint).",
+			Details: []string{
+				"Runs semantic validation before formatting so invalid configs are never persisted with -w.",
+				"Comments and original whitespace are not preserved. Exit codes: 0 ok, 1 validation/IO error or --diff found changes, 2 usage error.",
+			},
+			FlagSet: func() *flag.FlagSet { fs, _ := newFmtFlagSet(); return fs },
+			Examples: []string{
+				"jul fmt --config server.toml --diff",
+				"jul fmt --config server.toml -w",
+			},
+		},
+		{
+			Key:     "posture",
+			Summary: "evaluate the 7-area gateway security posture for a local configuration",
+			Usage: []string{
+				"jul posture [--config server.toml] [--json] [--timeout 30s]",
+			},
+			Scope: "Local · read-only offline security posture evaluation (does not contact an admin endpoint).",
+			Details: []string{
+				"Redacts resolved secrets before rendering text or JSON findings.",
+				"Exit codes: 0 no error-severity posture findings, 1 error-severity findings or invalid config, 2 usage error.",
+			},
+			FlagSet: func() *flag.FlagSet { fs, _ := newPostureFlagSet(); return fs },
+			Examples: []string{
+				"jul posture --config server.toml",
+				"jul posture --config server.toml --json",
+			},
+		},
+		{
+			Key:     "import",
+			Summary: "translate or assess foreign proxy configurations into Jul TOML",
+			Usage: []string{
+				"jul import nginx [flags] (<nginx.conf> | --input <nginx.conf>)",
+			},
+			Scope: "Local · reads local source configs; writes TOML/report files only when -o/--output or --report is given.",
+			BuildProfile: func(f buildcaps.Flags) string {
+				return buildTagStatus("importer", f.Importer)
+			},
+			Subcommands: []helpSubcommand{
+				{Name: "nginx", Summary: "Translate an NGINX configuration or emit a migration assessment"},
+			},
+			Examples: []string{
+				"jul import nginx --assess /etc/nginx/nginx.conf",
+				"jul import nginx -o server.toml /etc/nginx/nginx.conf",
+			},
+		},
+		{
+			Key:     "import nginx",
+			Summary: "translate an NGINX configuration into Jul TOML or assess migration fidelity",
+			Usage: []string{
+				"jul import nginx [-o server.toml] [--strict] (<nginx.conf> | --input <nginx.conf>)",
+				"jul import nginx --assess [--follow-includes] [--root dir] (<nginx.conf> | --input <nginx.conf>)",
+				"jul import nginx --json [--path-style relative|absolute] (<nginx.conf> | --input <nginx.conf>)",
+			},
+			Scope: "Local · prints generated TOML or assessment to stdout unless -o/--output or --report writes a local file (does not contact an admin endpoint).",
+			BuildProfile: func(f buildcaps.Flags) string {
+				return buildTagStatus("importer", f.Importer)
+			},
+			Details: []string{
+				"Exit codes: 0 ok, 1 internal/missing-tag error, 2 usage, 3 blocking/strict findings, 4 NGINX parse error, 5 candidate validation error, 6 file I/O error.",
+			},
+			FlagSet: func() *flag.FlagSet { fs, _ := newImportNginxFlagSet(); return fs },
+			Examples: []string{
+				"jul import nginx --assess --follow-includes --root /etc/nginx /etc/nginx/nginx.conf",
+				"jul import nginx -o server.toml --strict /etc/nginx/nginx.conf",
+				"jul import nginx -o server.toml --report migration-report.json /etc/nginx/nginx.conf",
+			},
+		},
+		{
+			Key:     "version-key",
+			Summary: "manage the protected key file used for HMAC-scoped effective configuration versions",
+			Usage: []string{
+				"jul version-key init [--file path]",
+			},
+			Scope: "Local · creates or verifies a local 0600 key file (does not contact an admin endpoint).",
+			Subcommands: []helpSubcommand{
+				{Name: "init", Summary: "Create or verify the 32-byte effective-version key file"},
+			},
+			Examples: []string{
+				"jul version-key init",
+				"jul version-key init --file /etc/jul/version.key",
+			},
+		},
+		{
+			Key:     "version-key init",
+			Summary: "create or verify the protected 32-byte effective-version key file",
+			Usage: []string{
+				"jul version-key init [--file path]",
+			},
+			Scope: "Local · creates the key file with 0600 permissions if absent; preserves an existing valid key (does not contact an admin endpoint).",
+			Details: []string{
+				"Defaults to JUL_EFFECTIVE_VERSION_KEY_FILE when set; otherwise $XDG_STATE_HOME/jul/effective-version.key (~/.local/state/jul/effective-version.key) on Linux/Unix, or <UserConfigDir>/jul/effective-version.key on macOS and Windows.",
+				"Back up this key file alongside server state so effective-version IDs stay stable across restarts.",
+			},
+			FlagSet: func() *flag.FlagSet { fs, _ := newVersionKeyInitFlagSet(); return fs },
+			Examples: []string{
+				"jul version-key init",
+				"jul version-key init --file /etc/jul/version.key",
+			},
+		},
+		{
+			Key:     "doctor",
+			Summary: "run deterministic read-only checks on config, build capabilities, and environment",
+			Usage: []string{
+				"jul doctor [--config server.toml] [--json] [--strict] [--check-network]",
+			},
+			Scope: "Local · read-only diagnostics (pass --check-network to enable secret resolution, runtime preflight, and local bind probes; does not mutate live state).",
+			Details: []string{
+				"Exit codes: 0 healthy, 1 failed checks, 2 usage error or warnings with --strict.",
+			},
+			FlagSet: func() *flag.FlagSet { fs, _ := newDoctorFlagSet(); return fs },
+			Examples: []string{
+				"jul doctor --config server.toml",
+				"jul doctor --config server.toml --check-network --strict",
+				"jul doctor --config server.toml --json",
+			},
+		},
+		{
+			Key:     "support-bundle",
+			Summary: "collect a bounded, redacted local diagnostic archive (.tar.gz)",
+			Usage: []string{
+				"jul support-bundle [--config server.toml] [--output bundle.tar.gz] [--include-logs] [--json]",
+			},
+			Scope: "Local · writes a secret-redacted .tar.gz archive on disk without contacting a remote control plane.",
+			Details: []string{
+				"Enforces strict artifact, uncompressed, and compressed byte ceilings.",
+			},
+			FlagSet: func() *flag.FlagSet { fs, _ := newSupportBundleFlagSet(); return fs },
+			Examples: []string{
+				"jul support-bundle --config server.toml",
+				"jul support-bundle --config server.toml --include-logs --output /tmp/jul-bundle.tar.gz",
+			},
+		},
+		{
+			Key:     "healthcheck",
+			Summary: "probe /healthz or /readyz on a running Jul admin listener",
+			Usage: []string{
+				"jul healthcheck [--config server.toml | --addr 127.0.0.1:9090] [--ready] [--timeout 3s]",
+				"jul healthcheck --url https://host:9090/readyz [--ca-file ca.pem] [--timeout 3s]",
+			},
+			Scope: "Network · read-only HTTP GET to /healthz or /readyz on an admin listener (does not mutate server state).",
+			Details: []string{
+				"--config and --addr select /healthz by default or /readyz with --ready; --url probes the exact URL given (ignoring --ready).",
+				"Exit codes: 0 HTTP 2xx healthy, 1 unhealthy or unreachable, 2 invalid flags or missing admin address.",
+			},
+			FlagSet: func() *flag.FlagSet { fs, _ := newHealthcheckFlagSet(); return fs },
+			Examples: []string{
+				"jul healthcheck --config server.toml",
+				"jul healthcheck --addr 127.0.0.1:9090 --ready --quiet",
+				"jul healthcheck --url https://jul-admin.internal:9090/readyz --ca-file /etc/jul/ca.pem",
+			},
+		},
+		{
+			Key:     "waf",
+			Summary: "evaluate WAF policies, manage policy asset manifests, or query runtime WAF events",
+			Usage: []string{
+				"jul waf <evaluate|manifest|verify-assets|events> [flags]",
+			},
+			Scope: "Mixed · 'evaluate', 'manifest', and 'verify-assets' run locally; 'events' queries a running admin endpoint.",
+			BuildProfile: func(f buildcaps.Flags) string {
+				return "Local policy subcommands (evaluate, manifest, verify-assets): " + buildTagStatus("waf", f.WAF) + " Subcommand 'events' works in all CLI builds against a WAF-enabled server."
+			},
+			Subcommands: []helpSubcommand{
+				{Name: "evaluate", Summary: "Evaluate a WAF policy offline against built-in or custom fixtures [requires -tags waf]"},
+				{Name: "manifest", Summary: "Build a WAF policy and external-asset integrity manifest [requires -tags waf]"},
+				{Name: "verify-assets", Summary: "Verify external WAF rule files against a saved manifest [requires -tags waf]"},
+				{Name: "events", Summary: "Query recent runtime WAF events from an admin endpoint (GET /api/v1/waf/events)"},
+			},
+			Examples: []string{
+				"jul waf evaluate --config server.toml",
+				"jul waf manifest --config server.toml --out waf-manifest.json",
+				"jul waf verify-assets --config server.toml --manifest waf-manifest.json",
+				"jul waf events --url http://127.0.0.1:9090 --token-file /etc/jul/admin.token",
+			},
+		},
+		{
+			Key:     "waf evaluate",
+			Summary: "evaluate a configured WAF policy offline against attack and benign fixtures",
+			Usage: []string{
+				"jul waf evaluate [--config server.toml] [--baseline prev.toml] [--fixtures pack.json] [--scope global|route_id] [--json]",
+			},
+			Scope: "Local · read-only offline Coraza/CRS policy evaluation (does not contact an admin endpoint or mutate live state).",
+			BuildProfile: func(f buildcaps.Flags) string {
+				return buildTagStatus("waf", f.WAF)
+			},
+			Details: []string{
+				"Exit codes: 0 all fixture expectations passed, 1 failed expectations or config/build error, 2 usage error.",
+			},
+			FlagSet: func() *flag.FlagSet { fs, _ := newWAFEvaluateFlagSet(); return fs },
+			Examples: []string{
+				"jul waf evaluate --config server.toml",
+				"jul waf evaluate --config candidate.toml --baseline current.toml --scope api-route --json",
+			},
+		},
+		{
+			Key:     "waf manifest",
+			Summary: "build a manifest of effective WAF policy and external rule asset hashes",
+			Usage: []string{
+				"jul waf manifest [--config server.toml] [--scope global|route_id] [--out manifest.json] [--json]",
+			},
+			Scope: "Local · prints JSON manifest to stdout or writes atomically to --out (does not contact an admin endpoint).",
+			BuildProfile: func(f buildcaps.Flags) string {
+				return buildTagStatus("waf", f.WAF)
+			},
+			FlagSet: func() *flag.FlagSet { fs, _ := newWAFManifestFlagSet(); return fs },
+			Examples: []string{
+				"jul waf manifest --config server.toml --out waf-manifest.json",
+				"jul waf manifest --config server.toml --scope global --json",
+			},
+		},
+		{
+			Key:     "waf verify-assets",
+			Summary: "verify external WAF rule/data files on disk against a saved policy manifest",
+			Usage: []string{
+				"jul waf verify-assets [--config server.toml] --manifest waf-manifest.json [--json]",
+			},
+			Scope: "Local · read-only integrity check of local WAF policy assets (does not contact an admin endpoint).",
+			BuildProfile: func(f buildcaps.Flags) string {
+				return buildTagStatus("waf", f.WAF)
+			},
+			Details: []string{
+				"--manifest is required. Exit codes: 0 verified, 1 mismatch or error, 2 usage error.",
+			},
+			FlagSet: func() *flag.FlagSet { fs, _ := newWAFVerifyAssetsFlagSet(); return fs },
+			Examples: []string{
+				"jul waf verify-assets --config server.toml --manifest waf-manifest.json",
+				"jul waf verify-assets --config server.toml --manifest waf-manifest.json --json",
+			},
+		},
+		{
+			Key:     "waf events",
+			Summary: "query bounded runtime WAF security events from a running admin endpoint",
+			Usage: []string{
+				"jul waf events [--url http://127.0.0.1:9090] [--token-file path] [--outcome interrupted_request] [--rule-id n] [--route-id id] [--limit 50] [--json]",
+			},
+			Scope: "Remote · read-only GET /api/v1/waf/events against an admin endpoint (does not mutate live state).",
+			BuildProfile: func(f buildcaps.Flags) string {
+				if f.WAF {
+					return "CLI query works in all builds; target server requires -tags waf (compiled in this binary)."
+				}
+				return "CLI query works in all builds; target server requires -tags waf to record WAF events."
+			},
+			Details: []string{
+				"Uses --url and --token-file / JUL_ADMIN_TOKEN (rather than --profile); prefer --token-file over --token so credentials stay off argv.",
+			},
+			FlagSet: func() *flag.FlagSet { fs, _ := newWAFEventsFlagSet(); return fs },
+			Examples: []string{
+				"jul waf events --url http://127.0.0.1:9090 --token-file /etc/jul/admin.token",
+				"jul waf events --url http://127.0.0.1:9090 --token-file /etc/jul/admin.token --outcome interrupted_request --limit 20 --json",
+			},
+		},
+		{
+			Key:     "capabilities",
+			Summary: "report compiled optional build features and the CLI exit-code contract",
+			Usage: []string{
+				"jul capabilities [--json]",
+			},
+			Scope: "Local · inspects only the running binary (never loads server.toml or contacts an endpoint).",
+			Details: []string{
+				"Emits JSON automatically when stdout is not a TTY, or explicitly with --json.",
+			},
+			FlagSet: func() *flag.FlagSet { fs, _ := newCapabilitiesFlagSet(); return fs },
+			Examples: []string{
+				"jul capabilities",
+				"jul capabilities --json",
+			},
+		},
+		{
+			Key:     "version",
+			Summary: "print product version, VCS commit, Go toolchain, and platform metadata",
+			Usage: []string{
+				"jul version [--json]",
+			},
+			Scope:   "Local · inspects only embedded build metadata (never loads server.toml or contacts an endpoint).",
+			FlagSet: func() *flag.FlagSet { fs, _ := newVersionFlagSet(); return fs },
+			Examples: []string{
+				"jul version",
+				"jul version --json",
+			},
+		},
+		{
+			Key:     "completion",
+			Summary: "print a shell tab-completion script",
+			Usage: []string{
+				"jul completion <bash|zsh|fish|powershell>",
+			},
+			Scope:   "Local · writes completion script text to stdout (never loads server.toml or contacts an endpoint).",
+			FlagSet: newCompletionFlagSet,
+			Examples: []string{
+				"source <(jul completion bash)",
+				"source <(jul completion zsh)",
+				"jul completion fish > ~/.config/fish/completions/jul.fish",
+				"jul completion powershell | Out-String | Invoke-Expression",
+			},
+		},
+		{
+			Key:     "status",
+			Summary: "inspect remote configuration authority, active version, drift, and inspection budget",
+			Usage: []string{
+				"jul status [--endpoint <url> | --profile <name>] [--apply-id id] [--token-file path] [--json]",
+			},
+			Scope:        "Remote (/api/v1) · requires admin endpoint · read-only (does not change a running deployment).",
+			RemoteCommon: true,
+			Details: []string{
+				"Endpoint resolves from --endpoint, --profile, or JUL_ENDPOINT.",
+				"Without --apply-id, queries GET /api/v1/status. With --apply-id, inspects one transaction via GET /api/v1/config/applies/{id}.",
+			},
+			FlagSet: func() *flag.FlagSet { fs, _, _ := newRemoteStatusFlagSet(); return fs },
+			Examples: []string{
+				"jul status --endpoint http://127.0.0.1:9090 --token-file /etc/jul/admin.token",
+				"jul status --profile prod --apply-id ap_01JXYZ --json",
+			},
+		},
+		{
+			Key:     "plan",
+			Summary: "dry-run a candidate TOML against a live server without applying it",
+			Usage: []string{
+				"jul plan [--endpoint <url> | --profile <name>] --config <candidate.toml|-> [--base-version v] [--token-file path] [--json]",
+			},
+			Scope:        "Remote (/api/v1) · requires admin endpoint · read-only dry run (does not mutate live or staged config).",
+			RemoteCommon: true,
+			Details: []string{
+				"Submits candidate TOML to POST /api/v1/config/plan for server-authoritative validation, lifecycle classification, and diff preview.",
+			},
+			FlagSet: func() *flag.FlagSet { fs, _, _ := newRemotePlanFlagSet(); return fs },
+			Examples: []string{
+				"jul plan --endpoint http://127.0.0.1:9090 --token-file /etc/jul/admin.token --config candidate.toml",
+				"jul plan --profile prod --config candidate.toml --json",
+			},
+		},
+		{
+			Key:     "diff",
+			Summary: "compare a candidate TOML or historical revision against the live server configuration",
+			Usage: []string{
+				"jul diff [--endpoint <url> | --profile <name>] --config <candidate.toml|-> [--base-version v] [--json]",
+				"jul diff [--endpoint <url> | --profile <name>] --history-id <id> [--json]",
+			},
+			Scope:        "Remote (/api/v1) · requires admin endpoint · read-only (does not mutate live state).",
+			RemoteCommon: true,
+			Details: []string{
+				"Provide exactly one of --config (candidate diff) or --history-id (historical revision diff).",
+			},
+			FlagSet: func() *flag.FlagSet { fs, _, _ := newRemoteDiffFlagSet(); return fs },
+			Examples: []string{
+				"jul diff --endpoint http://127.0.0.1:9090 --token-file /etc/jul/admin.token --config candidate.toml",
+				"jul diff --profile prod --history-id hist_01JXYZ --json",
+			},
+		},
+		{
+			Key:     "export",
+			Summary: "export the redacted structured configuration from a running server",
+			Usage: []string{
+				"jul export [--endpoint <url> | --profile <name>] [--token-file path] [--json]",
+			},
+			Scope:        "Remote (/api/v1) · requires admin endpoint · read-only (secrets are redacted by the server).",
+			RemoteCommon: true,
+			FlagSet:      func() *flag.FlagSet { fs, _ := newRemoteExportFlagSet(); return fs },
+			Examples: []string{
+				"jul export --endpoint http://127.0.0.1:9090 --token-file /etc/jul/admin.token",
+				"jul export --profile prod --json",
+			},
+		},
+		{
+			Key:     "diagnostics",
+			Summary: "fetch live remote control-plane status and compiled capabilities",
+			Usage: []string{
+				"jul diagnostics [--endpoint <url> | --profile <name>] [--token-file path] [--json]",
+			},
+			Scope:        "Remote (/api/v1) · requires admin endpoint · read-only (for local host checks, use 'jul doctor' or 'jul support-bundle').",
+			RemoteCommon: true,
+			FlagSet:      func() *flag.FlagSet { fs, _ := newRemoteDiagnosticsFlagSet(); return fs },
+			Examples: []string{
+				"jul diagnostics --endpoint http://127.0.0.1:9090 --token-file /etc/jul/admin.token",
+				"jul diagnostics --profile prod --json",
+			},
+		},
+		{
+			Key:     "postcondition",
+			Summary: "evaluate a sharing postcondition artifact against the live server",
+			Usage: []string{
+				"jul postcondition [--endpoint <url> | --profile <name>] --file <postcondition.json|plan.json|-> [--token-file path] [--json]",
+			},
+			Scope:        "Remote (/api/sharing/postcondition/evaluate) · requires admin endpoint · read-only.",
+			RemoteCommon: true,
+			Details: []string{
+				"Accepts either a standalone postcondition JSON object or 'jul plan --json' output containing .sharing.postcondition.",
+			},
+			FlagSet: func() *flag.FlagSet { fs, _, _ := newRemotePostconditionFlagSet(); return fs },
+			Examples: []string{
+				"jul postcondition --endpoint http://127.0.0.1:9090 --token-file /etc/jul/admin.token --file plan.json",
+				"jul postcondition --profile prod --file postcondition.json --json",
+			},
+		},
+		{
+			Key:     "apply",
+			Summary: "validate and activate a candidate configuration live on a running server",
+			Usage: []string{
+				"jul apply [--endpoint <url> | --profile <name>] --config <candidate.toml|-> --base-version <ver> [--idempotency-key key] [--json]",
+				"jul apply [--endpoint <url> | --profile <name>] --adopt-external [--base-version ver] [--adopt-mode hot|stage_restart] [--json]",
+			},
+			Scope:        "Remote (/api/v1) · requires admin endpoint · MUTATES RUNNING DEPLOYMENT (hot-applies and persists config).",
+			RemoteCommon: true,
+			Details: []string{
+				"--base-version is required for candidate apply (discover via 'jul status' or 'jul plan') to prevent lost updates.",
+				"Run 'jul plan' first to preview lifecycle and diff without mutating the deployment.",
+			},
+			FlagSet: func() *flag.FlagSet { fs, _, _ := newRemoteMutationFlagSet("apply"); return fs },
+			Examples: []string{
+				"jul apply --endpoint http://127.0.0.1:9090 --token-file /etc/jul/admin.token --config candidate.toml --base-version ver_01JXYZ",
+				"jul apply --profile prod --config candidate.toml --base-version ver_01JXYZ --idempotency-key deploy-20260420 --json",
+				"jul apply --profile prod --adopt-external --adopt-mode hot",
+			},
+		},
+		{
+			Key:     "stage",
+			Summary: "validate and persist a candidate configuration for activation on next restart",
+			Usage: []string{
+				"jul stage [--endpoint <url> | --profile <name>] --config <candidate.toml|-> --base-version <ver> [--idempotency-key key] [--json]",
+			},
+			Scope:        "Remote (/api/v1) · requires admin endpoint · MUTATES PERSISTED DEPLOYMENT CONFIG (serves after restart; exits 3, or 4 if degraded).",
+			RemoteCommon: true,
+			Details: []string{
+				"Used when listener, TLS, or process-lifetime changes require restart convergence instead of hot reload.",
+				"Live-apply flags (--adopt-external, --cache-cutover) are rejected by 'jul stage'; --adopt-mode applies only with --adopt-external.",
+			},
+			FlagSet: func() *flag.FlagSet { fs, _, _ := newRemoteMutationFlagSet("stage"); return fs },
+			Examples: []string{
+				"jul stage --endpoint http://127.0.0.1:9090 --token-file /etc/jul/admin.token --config candidate.toml --base-version ver_01JXYZ",
+				"jul stage --profile prod --config candidate.toml --base-version ver_01JXYZ --idempotency-key stage-20260420 --json",
+			},
+		},
+		{
+			Key:     "rollback",
+			Summary: "preview and roll back a running server to a previous configuration history revision",
+			Usage: []string{
+				"jul rollback [--endpoint <url> | --profile <name>] --history-id <id> [--base-version ver] [--idempotency-key key] [--json]",
+			},
+			Scope:        "Remote (/api/v1) · requires admin endpoint · MUTATES RUNNING DEPLOYMENT.",
+			RemoteCommon: true,
+			Details: []string{
+				"Fetches the history diff preview first, verifies --base-version when provided, and polls until terminal state.",
+			},
+			FlagSet: func() *flag.FlagSet { fs, _, _ := newRemoteRollbackFlagSet(); return fs },
+			Examples: []string{
+				"jul rollback --endpoint http://127.0.0.1:9090 --token-file /etc/jul/admin.token --history-id hist_01JXYZ",
+				"jul rollback --profile prod --history-id hist_01JXYZ --idempotency-key rb-20260420 --json",
+			},
+		},
+		{
+			Key:     "cache",
+			Summary: "inspect or purge entries in a running server's HTTP response cache",
+			Usage: []string{
+				"jul cache inspect [--endpoint <url> | --profile <name>] [selector flags] [--json]",
+				"jul cache purge [--endpoint <url> | --profile <name>] [selector flags] [--preview] [--confirm-broad] [--json]",
+			},
+			Scope: "Remote (/api/v1) · requires admin endpoint · 'cache inspect' and 'cache purge --preview' are read-only; 'cache purge' mutates live cache state.",
+			Subcommands: []helpSubcommand{
+				{Name: "inspect", Summary: "List cached resources matching a host, URL, prefix, glob, tag, or route (read-only)"},
+				{Name: "purge", Summary: "Preview (--preview) or invalidate cached HTTP responses on a live node"},
+			},
+			Examples: []string{
+				"jul cache inspect --endpoint http://127.0.0.1:9090 --token-file /etc/jul/admin.token --host example.com --prefix /assets/",
+				"jul cache purge --endpoint http://127.0.0.1:9090 --token-file /etc/jul/admin.token --url https://example.com/index.html --preview",
+				"jul cache purge --profile prod --host example.com --tag release-42",
+			},
+		},
+		{
+			Key:     "cache inspect",
+			Summary: "inspect cached HTTP resources on a running server without mutating cache state",
+			Usage: []string{
+				"jul cache inspect [--endpoint <url> | --profile <name>] (--url u | --key k | --host h [--uri u | --prefix p | --glob g | --tag t] | --route-id id) [--route-id id] [--cursor c] [--page-size 50] [--json]",
+			},
+			Scope:        "Remote (/api/v1/cache/inspect) · requires admin endpoint · read-only (query string values are redacted).",
+			RemoteCommon: true,
+			FlagSet:      func() *flag.FlagSet { fs, _, _ := newRemoteCacheInspectFlagSet(); return fs },
+			Examples: []string{
+				"jul cache inspect --endpoint http://127.0.0.1:9090 --token-file /etc/jul/admin.token --host example.com",
+				"jul cache inspect --profile prod --host example.com --prefix /static/ --page-size 25 --json",
+			},
+		},
+		{
+			Key:     "cache purge",
+			Summary: "preview or execute scoped HTTP response-cache invalidation on a running server",
+			Usage: []string{
+				"jul cache purge [--endpoint <url> | --profile <name>] (--url u | --host h [--uri u | --prefix p | --glob g | --tag t] | --route-id id | --key k | --all) [--route-id id] [--preview] [--confirm-broad] [--json]",
+				"jul cache purge [--endpoint <url> | --profile <name>] --operation-id <op_id> [--json]",
+			},
+			Scope:        "Remote (/api/v1/cache/purge) · requires admin endpoint · MUTATES LIVE CACHE unless --preview or --operation-id is used.",
+			RemoteCommon: true,
+			Details: []string{
+				"Use --preview first to count matched entries and obtain a --preview-token without evicting cached responses.",
+				"--route-id alone resolves to a broad host-level purge for the route's host; combine with --host and --prefix/--glob/--tag to narrow scope, and always verify with --preview first.",
+				"Broad purges (host, route-only host resolution, all, truncated scans, or >= 100 matched resources) require --confirm-broad.",
+			},
+			FlagSet: func() *flag.FlagSet { fs, _, _ := newRemoteCachePurgeFlagSet("cache purge"); return fs },
+			Examples: []string{
+				"jul cache purge --endpoint http://127.0.0.1:9090 --token-file /etc/jul/admin.token --url https://example.com/app.js --preview",
+				"jul cache purge --profile prod --url https://example.com/app.js --idempotency-key purge-appjs-1",
+				"jul cache purge --profile prod --host example.com --prefix /docs/ --confirm-broad --json",
+			},
+		},
+	}
+}

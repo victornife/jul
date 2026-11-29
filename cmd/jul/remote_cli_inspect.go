@@ -9,23 +9,54 @@ import (
 	"jul/internal/adminapi"
 )
 
-func cmdRemoteCacheInspect(args []string) int {
+type remoteCacheInspectFlags struct {
+	host   string
+	url    string
+	uri    string
+	prefix string
+	glob   string
+	tag    string
+	route  string
+	key    string
+	cursor string
+	page   int
+}
+
+func newRemoteCacheInspectFlagSet() (*flag.FlagSet, *remoteCommon, *remoteCacheInspectFlags) {
 	fs := flag.NewFlagSet("cache inspect", flag.ContinueOnError)
-	var common remoteCommon
-	host := fs.String("host", "", "configured host authority")
-	url := fs.String("url", "", "exact URL; query values are never returned")
-	uri := fs.String("uri", "", "exact request URI, with --host")
-	prefix := fs.String("prefix", "", "segment-bounded prefix, with --host")
-	glob := fs.String("glob", "", "anchored glob, with --host")
-	tag := fs.String("tag", "", "origin tag, with --host")
-	route := fs.String("route-id", "", "configured route identity")
-	key := fs.String("key", "", "exact internal cache key")
-	cursor := fs.String("cursor", "", "opaque next cursor; repeat the same selector")
-	page := fs.Int("page-size", 50, "resources per page (1..50)")
-	client, code, ok := parseRemote(fs, args, &common)
+	common := &remoteCommon{}
+	opts := &remoteCacheInspectFlags{}
+	fs.StringVar(&opts.host, "host", "", "configured host authority")
+	fs.StringVar(&opts.url, "url", "", "exact URL; query values are never returned")
+	fs.StringVar(&opts.uri, "uri", "", "exact request URI, with --host")
+	fs.StringVar(&opts.prefix, "prefix", "", "segment-bounded prefix, with --host")
+	fs.StringVar(&opts.glob, "glob", "", "anchored glob, with --host")
+	fs.StringVar(&opts.tag, "tag", "", "origin tag, with --host")
+	fs.StringVar(&opts.route, "route-id", "", "configured route identity")
+	fs.StringVar(&opts.key, "key", "", "exact internal cache key")
+	fs.StringVar(&opts.cursor, "cursor", "", "opaque next cursor; repeat the same selector")
+	fs.IntVar(&opts.page, "page-size", 50, "resources per page (1..50)")
+	common.bind(fs)
+	return fs, common, opts
+}
+
+func cmdRemoteCacheInspect(args []string) int {
+	fs, commonPtr, opts := newRemoteCacheInspectFlagSet()
+	client, code, ok := parseRemote(fs, args, commonPtr)
 	if !ok {
 		return code
 	}
+	common := *commonPtr
+	host := &opts.host
+	url := &opts.url
+	uri := &opts.uri
+	prefix := &opts.prefix
+	glob := &opts.glob
+	tag := &opts.tag
+	route := &opts.route
+	key := &opts.key
+	cursor := &opts.cursor
+	page := &opts.page
 	if fs.NArg() != 0 {
 		return renderUsageError(common.json, "cache inspect", "unexpected positional arguments")
 	}

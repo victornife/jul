@@ -225,7 +225,17 @@ unknown key or invalid known value is rejected and `-w` never persists it. The
 files — it exits 0 when nothing would change, 1 when changes are needed. Comments
 and original formatting are not preserved.
 
-## Version and shell completion
+## CLI help, version, and shell completion
+
+Inspect the intent-grouped CLI overview or open a focused page (syntax, flags,
+defaults, build-profile notes, and examples) for any command or nested
+subcommand without needing a `server.toml`:
+
+```bash
+./jul help                  # same overview as ./jul --help
+./jul help check            # same page as ./jul check --help
+./jul help cache purge      # nested subcommand help
+```
 
 Check what you are running — human-readable, or `-json` for scripts and CI
 (keys: `product`, `version`, `commit`, `build_date`, `dirty`, `go_version`,

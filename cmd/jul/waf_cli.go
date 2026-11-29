@@ -41,6 +41,14 @@ func cmdWAF(args []string) int {
 	case "events":
 		return cmdWAFEvents(args[1:])
 	default:
+		if helpReq, helpErr := scanArgsForHelp(nil, args); helpErr != nil {
+			fmt.Fprintln(stderr, helpErr)
+			fmt.Fprintln(stderr, "Run 'jul help waf' for usage.")
+			return 2
+		} else if helpReq {
+			renderHelpTopic(stdout, "waf")
+			return 0
+		}
 		printWAFUsage()
 		return 2
 	}
@@ -157,19 +165,41 @@ func appEffectiveWAF(c *config.Config, loc config.LocationConfig) (config.WAFCon
 	return c.WAF, c.WAF.Enabled
 }
 
-func cmdWAFEvaluate(args []string) int {
+type wafEvaluateFlags struct {
+	configPath     string
+	baselinePath   string
+	fixturesPath   string
+	scope          string
+	versionKeyFile string
+	jsonOut        bool
+	timeout        time.Duration
+}
+
+func newWAFEvaluateFlagSet() (*flag.FlagSet, *wafEvaluateFlags) {
 	fs := flag.NewFlagSet("waf evaluate", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	configPath := fs.String("config", "server.toml", "path to the candidate TOML configuration file")
-	baselinePath := fs.String("baseline", "", "optional path to the baseline TOML configuration file")
-	fixturesPath := fs.String("fixtures", "", "optional path to a custom JSON fixture pack (default: built-in pack)")
-	scope := fs.String("scope", "global", "policy scope: 'global', route_id, or location path")
-	versionKeyFile := fs.String("version-key-file", "", "optional path to the server's protected effective-version key file")
-	jsonOut := fs.Bool("json", false, "emit machine-readable JSON evaluation report")
-	timeout := fs.Duration("timeout", 30*time.Second, "evaluation timeout")
-	if err := fs.Parse(args); err != nil {
-		return 2
+	opts := &wafEvaluateFlags{}
+	fs.StringVar(&opts.configPath, "config", "server.toml", "path to the candidate TOML configuration file")
+	fs.StringVar(&opts.baselinePath, "baseline", "", "optional path to the baseline TOML configuration file")
+	fs.StringVar(&opts.fixturesPath, "fixtures", "", "optional path to a custom JSON fixture pack (default: built-in pack)")
+	fs.StringVar(&opts.scope, "scope", "global", "policy scope: 'global', route_id, or location path")
+	fs.StringVar(&opts.versionKeyFile, "version-key-file", "", "optional path to the server's protected effective-version key file")
+	fs.BoolVar(&opts.jsonOut, "json", false, "emit machine-readable JSON evaluation report")
+	fs.DurationVar(&opts.timeout, "timeout", 30*time.Second, "evaluation timeout")
+	return fs, opts
+}
+
+func cmdWAFEvaluate(args []string) int {
+	fs, opts := newWAFEvaluateFlagSet()
+	if code, ok := parseCommandFlags(fs, "waf evaluate", args); !ok {
+		return code
 	}
+	configPath := &opts.configPath
+	baselinePath := &opts.baselinePath
+	fixturesPath := &opts.fixturesPath
+	scope := &opts.scope
+	versionKeyFile := &opts.versionKeyFile
+	jsonOut := &opts.jsonOut
+	timeout := &opts.timeout
 	if fs.NArg() != 0 {
 		printWAFUsage()
 		return 2
@@ -264,18 +294,38 @@ func cmdWAFEvaluate(args []string) int {
 	return 0
 }
 
-func cmdWAFManifest(args []string) int {
+type wafManifestFlags struct {
+	configPath     string
+	scope          string
+	outPath        string
+	versionKeyFile string
+	jsonOut        bool
+	timeout        time.Duration
+}
+
+func newWAFManifestFlagSet() (*flag.FlagSet, *wafManifestFlags) {
 	fs := flag.NewFlagSet("waf manifest", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	configPath := fs.String("config", "server.toml", "path to the TOML configuration file")
-	scope := fs.String("scope", "global", "policy scope: 'global', route_id, or location path")
-	outPath := fs.String("out", "", "optional file path to write the JSON manifest atomically")
-	versionKeyFile := fs.String("version-key-file", "", "optional path to the server's protected effective-version key file")
-	jsonOut := fs.Bool("json", false, "emit manifest as JSON to stdout")
-	timeout := fs.Duration("timeout", 30*time.Second, "manifest build timeout")
-	if err := fs.Parse(args); err != nil {
-		return 2
+	opts := &wafManifestFlags{}
+	fs.StringVar(&opts.configPath, "config", "server.toml", "path to the TOML configuration file")
+	fs.StringVar(&opts.scope, "scope", "global", "policy scope: 'global', route_id, or location path")
+	fs.StringVar(&opts.outPath, "out", "", "optional file path to write the JSON manifest atomically")
+	fs.StringVar(&opts.versionKeyFile, "version-key-file", "", "optional path to the server's protected effective-version key file")
+	fs.BoolVar(&opts.jsonOut, "json", false, "emit manifest as JSON to stdout")
+	fs.DurationVar(&opts.timeout, "timeout", 30*time.Second, "manifest build timeout")
+	return fs, opts
+}
+
+func cmdWAFManifest(args []string) int {
+	fs, opts := newWAFManifestFlagSet()
+	if code, ok := parseCommandFlags(fs, "waf manifest", args); !ok {
+		return code
 	}
+	configPath := &opts.configPath
+	scope := &opts.scope
+	outPath := &opts.outPath
+	versionKeyFile := &opts.versionKeyFile
+	jsonOut := &opts.jsonOut
+	timeout := &opts.timeout
 	if fs.NArg() != 0 {
 		printWAFUsage()
 		return 2
@@ -330,17 +380,35 @@ func cmdWAFManifest(args []string) int {
 	return 0
 }
 
-func cmdWAFVerifyAssets(args []string) int {
+type wafVerifyAssetsFlags struct {
+	configPath     string
+	manifestPath   string
+	versionKeyFile string
+	jsonOut        bool
+	timeout        time.Duration
+}
+
+func newWAFVerifyAssetsFlagSet() (*flag.FlagSet, *wafVerifyAssetsFlags) {
 	fs := flag.NewFlagSet("waf verify-assets", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	configPath := fs.String("config", "server.toml", "path to the TOML configuration file")
-	manifestPath := fs.String("manifest", "", "path to the saved WAF policy manifest JSON file")
-	versionKeyFile := fs.String("version-key-file", "", "optional path to the server's protected effective-version key file")
-	jsonOut := fs.Bool("json", false, "emit verification result as JSON")
-	timeout := fs.Duration("timeout", 30*time.Second, "asset verification timeout")
-	if err := fs.Parse(args); err != nil {
-		return 2
+	opts := &wafVerifyAssetsFlags{}
+	fs.StringVar(&opts.configPath, "config", "server.toml", "path to the TOML configuration file")
+	fs.StringVar(&opts.manifestPath, "manifest", "", "path to the saved WAF policy manifest JSON file")
+	fs.StringVar(&opts.versionKeyFile, "version-key-file", "", "optional path to the server's protected effective-version key file")
+	fs.BoolVar(&opts.jsonOut, "json", false, "emit verification result as JSON")
+	fs.DurationVar(&opts.timeout, "timeout", 30*time.Second, "asset verification timeout")
+	return fs, opts
+}
+
+func cmdWAFVerifyAssets(args []string) int {
+	fs, opts := newWAFVerifyAssetsFlagSet()
+	if code, ok := parseCommandFlags(fs, "waf verify-assets", args); !ok {
+		return code
 	}
+	configPath := &opts.configPath
+	manifestPath := &opts.manifestPath
+	versionKeyFile := &opts.versionKeyFile
+	jsonOut := &opts.jsonOut
+	timeout := &opts.timeout
 	if fs.NArg() != 0 || strings.TrimSpace(*manifestPath) == "" {
 		printWAFUsage()
 		return 2
@@ -401,21 +469,47 @@ func cmdWAFVerifyAssets(args []string) int {
 	return 0
 }
 
-func cmdWAFEvents(args []string) int {
+type wafEventsFlags struct {
+	adminURL  string
+	token     string
+	tokenFile string
+	eventID   string
+	outcome   string
+	ruleID    int
+	routeID   string
+	limit     int
+	jsonOut   bool
+}
+
+func newWAFEventsFlagSet() (*flag.FlagSet, *wafEventsFlags) {
 	fs := flag.NewFlagSet("waf events", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	adminURL := fs.String("url", "http://127.0.0.1:9090", "admin API base URL")
-	token := fs.String("token", "", "admin bearer token (or set JUL_ADMIN_TOKEN or -token-file)")
-	tokenFile := fs.String("token-file", "", "path to file containing admin bearer token")
-	eventID := fs.String("event-id", "", "filter by server-owned event_id (wev_...)")
-	outcome := fs.String("outcome", "", "filter by transaction outcome")
-	ruleID := fs.Int("rule-id", 0, "filter by matched or interrupting rule_id")
-	routeID := fs.String("route-id", "", "filter by durable route_id")
-	limit := fs.Int("limit", 50, "maximum number of events to return (1..256)")
-	jsonOut := fs.Bool("json", false, "emit events response as JSON")
-	if err := fs.Parse(args); err != nil {
-		return 2
+	opts := &wafEventsFlags{}
+	fs.StringVar(&opts.adminURL, "url", "http://127.0.0.1:9090", "admin API base URL")
+	fs.StringVar(&opts.token, "token", "", "admin bearer token (or set JUL_ADMIN_TOKEN or -token-file)")
+	fs.StringVar(&opts.tokenFile, "token-file", "", "path to file containing admin bearer token")
+	fs.StringVar(&opts.eventID, "event-id", "", "filter by server-owned event_id (wev_...)")
+	fs.StringVar(&opts.outcome, "outcome", "", "filter by transaction outcome")
+	fs.IntVar(&opts.ruleID, "rule-id", 0, "filter by matched or interrupting rule_id (default: all rules)")
+	fs.StringVar(&opts.routeID, "route-id", "", "filter by durable route_id")
+	fs.IntVar(&opts.limit, "limit", 50, "maximum number of events to return (1..256)")
+	fs.BoolVar(&opts.jsonOut, "json", false, "emit events response as JSON")
+	return fs, opts
+}
+
+func cmdWAFEvents(args []string) int {
+	fs, opts := newWAFEventsFlagSet()
+	if code, ok := parseCommandFlags(fs, "waf events", args); !ok {
+		return code
 	}
+	adminURL := &opts.adminURL
+	token := &opts.token
+	tokenFile := &opts.tokenFile
+	eventID := &opts.eventID
+	outcome := &opts.outcome
+	ruleID := &opts.ruleID
+	routeID := &opts.routeID
+	limit := &opts.limit
+	jsonOut := &opts.jsonOut
 	if fs.NArg() != 0 {
 		printWAFUsage()
 		return 2
@@ -504,15 +598,29 @@ func cmdWAFEvents(args []string) int {
 	return 0
 }
 
-func cmdPosture(args []string) int {
+type postureFlags struct {
+	configPath string
+	jsonOut    bool
+	timeout    time.Duration
+}
+
+func newPostureFlagSet() (*flag.FlagSet, *postureFlags) {
 	fs := flag.NewFlagSet("posture", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	configPath := fs.String("config", "server.toml", "path to the TOML configuration file")
-	jsonOut := fs.Bool("json", false, "emit posture report as JSON")
-	timeout := fs.Duration("timeout", 30*time.Second, "posture evaluation timeout")
-	if err := fs.Parse(args); err != nil {
-		return 2
+	opts := &postureFlags{}
+	fs.StringVar(&opts.configPath, "config", "server.toml", "path to the TOML configuration file")
+	fs.BoolVar(&opts.jsonOut, "json", false, "emit posture report as JSON")
+	fs.DurationVar(&opts.timeout, "timeout", 30*time.Second, "posture evaluation timeout")
+	return fs, opts
+}
+
+func cmdPosture(args []string) int {
+	fs, opts := newPostureFlagSet()
+	if code, ok := parseCommandFlags(fs, "posture", args); !ok {
+		return code
 	}
+	configPath := &opts.configPath
+	jsonOut := &opts.jsonOut
+	timeout := &opts.timeout
 	if fs.NArg() != 0 {
 		fmt.Fprintln(stderr, "usage: jul posture [-config f] [-json]")
 		return 2

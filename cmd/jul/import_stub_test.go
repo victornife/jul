@@ -11,13 +11,31 @@ import (
 )
 
 func TestCmdImportStubMessage(t *testing.T) {
-	code, _, errOut := capture(t, func() int {
-		return cmdImport([]string{"nginx", "x.conf"})
-	})
-	if code != 1 {
-		t.Errorf("stub exit = %d, want 1", code)
+	for _, argv := range [][]string{
+		nil,
+		{"unknown"},
+		{"nginx", "x.conf"},
+		{"nginx", "--not-a-flag"},
+	} {
+		code, _, errOut := capture(t, func() int {
+			return cmdImport(argv)
+		})
+		if code != 1 {
+			t.Errorf("cmdImport(%v) stub exit = %d, want 1", argv, code)
+		}
+		if !strings.Contains(errOut, "importer tag") {
+			t.Errorf("cmdImport(%v) expected stub to mention importer tag:\n%s", argv, errOut)
+		}
 	}
-	if !strings.Contains(errOut, "importer tag") {
-		t.Errorf("expected the stub to mention the importer tag:\n%s", errOut)
+	for _, argv := range [][]string{
+		{"--help"},
+		{"nginx", "--help"},
+	} {
+		code, out, errOut := capture(t, func() int {
+			return cmdImport(argv)
+		})
+		if code != 0 || errOut != "" || !strings.Contains(out, "Requires build tag \"importer\"") {
+			t.Errorf("cmdImport(%v) help: code=%d stderr=%q out=%q", argv, code, errOut, out)
+		}
 	}
 }
