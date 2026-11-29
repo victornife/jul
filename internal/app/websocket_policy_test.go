@@ -57,7 +57,8 @@ type webSocketPolicyCase struct {
 func testWebSocketProductionPolicyHandshake(t *testing.T, configure func(*config.Config), cases []webSocketPolicyCase) {
 	t.Helper()
 	if !strings.Contains(os.Getenv("GODEBUG"), "http2xconnect=1") {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		// Race-enabled WASM and WAF handshake matrices can take over a minute.
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		args := []string{"-test.run=^" + regexp.QuoteMeta(t.Name()) + "$"}
 		if dir := flag.Lookup("test.gocoverdir"); dir != nil && dir.Value.String() != "" {

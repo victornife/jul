@@ -75,7 +75,8 @@ jobs:
       - name: Full configured-consumer matrix
         run: go test -count=1 -tags "${FULL_TAGS}" ./internal/egress ./internal/auth ./internal/upstream ./internal/plugins ./internal/server ./internal/app
       - name: Race matrix
-        run: go test -race -count=1 -p 2 -tags "${FULL_TAGS}" ./internal/egress ./internal/auth ./internal/upstream ./internal/plugins ./internal/server ./internal/app
+        # Full-tag plugin and app suites approach or exceed Go's default 10-minute timeout under -race.
+        run: go test -race -count=1 -p 2 -timeout=20m -tags "${FULL_TAGS}" ./internal/egress ./internal/auth ./internal/upstream ./internal/plugins ./internal/server ./internal/app
       - name: Explicit H1/H2 generation isolation and churn
         run: |
           go test -count=1 ./internal/egress -run 'TestDynamicClientTighteningCannotReuseOldKeepAlive|TestDynamicClientRedirectHopUsesPublishedGeneration|TestManagerConcurrentReadsAndPolicyChurnRaceClean'
