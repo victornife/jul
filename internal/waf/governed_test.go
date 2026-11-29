@@ -1142,7 +1142,7 @@ func TestMetadataOnlyWAFIsReadOnlyAndEnforcesGovernedAuditContract(t *testing.T)
 	debugExternal := filepath.Join(dir, "external-debug.log")
 	auditGlob := filepath.Join(dir, "glob-audit.log")
 
-	pmFile := filepath.Join(rulesDir, "words.data")
+	pmFile := filepath.Join(rulesDir, "nested", "words.data")
 	if err := os.WriteFile(pmFile, []byte("SecAuditLog\nSecDebugLog\ncanaryword\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1152,7 +1152,7 @@ func TestMetadataOnlyWAFIsReadOnlyAndEnforcesGovernedAuditContract(t *testing.T)
 			"SecAuditLog \\\n# comment inside continuation\n\""+filepath.ToSlash(auditExternal)+"\"\n"+
 			"SecDebugLog \""+filepath.ToSlash(debugExternal)+"\"\n"+
 			"SecDataset \\\nds_sample `\nSecAuditLog /should/remain/dataset/entry\n`\n"+
-			`SecRule ARGS:word "@pmFromFile ../words.data" "id:47581,phase:2,deny,status:403"`+"\n",
+			`SecRule ARGS:word "@pmFromFile words.data" "id:47581,phase:2,deny,status:403"`+"\n",
 	), 0o600); err != nil {
 		t.Fatal(err)
 	}

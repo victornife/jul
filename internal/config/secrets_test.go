@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -427,10 +428,13 @@ func TestRedactErrorAndPreflightCloneMaskResolvedSecrets(t *testing.T) {
 	if _, _, _, err := Resolve(badUTF8Cfg); err == nil || strings.Contains(err.Error(), "secret758") {
 		t.Fatalf("invalid UTF-8 file secret accepted or leaked: %v", err)
 	}
-	t.Setenv("JUL_BAD_UTF8_758", "bad\xffenvsecret758")
-	badUTF8EnvCfg := &Config{Admin: AdminConfig{Token: "${env:JUL_BAD_UTF8_758}"}}
-	if _, _, _, err := Resolve(badUTF8EnvCfg); err == nil || strings.Contains(err.Error(), "envsecret758") {
-		t.Fatalf("invalid UTF-8 env secret accepted or leaked: %v", err)
+	if runtime.GOOS != "windows" {
+		// Windows UTF-16 environment APIs coerce invalid UTF-8 bytes to U+FFFD on Setenv.
+		t.Setenv("JUL_BAD_UTF8_758", "bad\xffenvsecret758")
+		badUTF8EnvCfg := &Config{Admin: AdminConfig{Token: "${env:JUL_BAD_UTF8_758}"}}
+		if _, _, _, err := Resolve(badUTF8EnvCfg); err == nil || strings.Contains(err.Error(), "envsecret758") {
+			t.Fatalf("invalid UTF-8 env secret accepted or leaked: %v", err)
+		}
 	}
 
 	// validateWAF rejects newline, trailing backslash, and trailing backtick in directives_files.

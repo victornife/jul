@@ -775,7 +775,7 @@ listen = "127.0.0.1:8080"
 	}
 
 	// Secret containing quotes and backslashes must remain redacted even in %q-formatted errors.
-	const quotedEnvSecret = `qtok"slash\tab` + "\t758"
+	const quotedEnvSecret = `qtok"slash\tab` + "\tcanary-tail"
 	t.Setenv("JUL_CHECK_QUOTED_SECRET_758", quotedEnvSecret)
 	quotedInvalid := writeTemp(t, `
 [[servers]]
@@ -786,7 +786,7 @@ listen = "127.0.0.1:8080"
 `)
 	for _, args := range [][]string{{"-config", quotedInvalid}, {"-config", quotedInvalid, "-json"}} {
 		code, out, errOut := capture(t, func() int { return cmdCheck(args) })
-		if code != 1 || strings.Contains(out+errOut, "qtok") || strings.Contains(out+errOut, "758") {
+		if code != 1 || strings.Contains(out+errOut, "qtok") || strings.Contains(out+errOut, "canary-tail") {
 			t.Fatalf("quoted secret leaked for %v: code=%d out=%q err=%q", args, code, out, errOut)
 		}
 	}
