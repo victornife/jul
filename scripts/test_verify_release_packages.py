@@ -17,7 +17,10 @@ from unittest.mock import patch
 
 import yaml
 
-from release_runbook_tests import RunbookTests as RunbookTests
+if __package__:
+    from .release_runbook_tests import RunbookTests as RunbookTests
+else:
+    from release_runbook_tests import RunbookTests as RunbookTests
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("release_verifier", ROOT / "scripts/verify-release-packages.py")
