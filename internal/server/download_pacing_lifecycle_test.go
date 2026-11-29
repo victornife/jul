@@ -176,7 +176,15 @@ func testDownloadPacingHTTP2ConnIdleCanPrecedeSocketFlush(t *testing.T, explicit
 }
 
 func TestDownloadPacingHTTP2AcceptedBytesCanRemainBuffered(t *testing.T) {
-	const requests = 250
+	testDownloadPacingHTTP2AcceptedBytesCanRemainBuffered(t, 250, 1)
+}
+
+func TestDownloadPacingHTTP2BufferedBytesAccumulateAcrossConnections(t *testing.T) {
+	testDownloadPacingHTTP2AcceptedBytesCanRemainBuffered(t, 32, 4)
+}
+
+func testDownloadPacingHTTP2AcceptedBytesCanRemainBuffered(t *testing.T, requests, connections int) {
+	t.Helper()
 	const size = 4 << 10
 	budget, err := downloadbudget.New(downloadbudget.Policy{Rate: downloadbudget.MaxRate, Burst: size}, 0, 1)
 	if err != nil {
@@ -186,7 +194,11 @@ func TestDownloadPacingHTTP2AcceptedBytesCanRemainBuffered(t *testing.T) {
 	payload := bytes.Repeat([]byte("x"), size)
 	proceed := make(chan struct{})
 	turn := make(chan struct{}, requests)
-	writes := make(chan error, requests)
+	type writeResult struct {
+		remote string
+		err    error
+	}
+	writes := make(chan writeResult, requests)
 	s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		w.(http.Flusher).Flush()
@@ -194,16 +206,16 @@ func TestDownloadPacingHTTP2AcceptedBytesCanRemainBuffered(t *testing.T) {
 		<-turn
 		grant, err := budget.AcquireAtLeast(r.Context(), size, size)
 		if err != nil {
-			writes <- err
+			writes <- writeResult{r.RemoteAddr, err}
 			return
 		}
 		n, writeErr := w.Write(payload)
 		settleErr := grant.Settle(int64(n))
 		if writeErr != nil || settleErr != nil || n != size {
-			writes <- fmt.Errorf("write %d: %v; settle: %v", n, writeErr, settleErr)
+			writes <- writeResult{r.RemoteAddr, fmt.Errorf("write %d: %v; settle: %v", n, writeErr, settleErr)}
 			return
 		}
-		writes <- nil
+		writes <- writeResult{r.RemoteAddr, nil}
 	}))
 	listener := &pacingGateListener{Listener: s.Listener, started: make(chan struct{}), release: make(chan struct{})}
 	s.Listener = listener
@@ -214,12 +226,17 @@ func TestDownloadPacingHTTP2AcceptedBytesCanRemainBuffered(t *testing.T) {
 	defer release.Do(func() { close(listener.release) })
 	defer start.Do(func() { close(proceed) })
 	defer close(turn)
-	client := s.Client()
-	client.Timeout = 10 * time.Second
-	client.Transport.(*http.Transport).MaxConnsPerHost = 1
+	clients := make([]*http.Client, connections)
+	for i := range clients {
+		transport := s.Client().Transport.(*http.Transport).Clone()
+		transport.MaxConnsPerHost = 1
+		t.Cleanup(transport.CloseIdleConnections)
+		clients[i] = &http.Client{Transport: transport, Timeout: 10 * time.Second}
+	}
 	headers := make(chan struct{}, requests)
 	results := make(chan error, requests)
-	for range requests {
+	for i := range requests {
+		client := clients[i%len(clients)]
 		go func() {
 			response, err := client.Get(s.URL)
 			if err != nil {
@@ -240,6 +257,7 @@ func TestDownloadPacingHTTP2AcceptedBytesCanRemainBuffered(t *testing.T) {
 			results <- err
 		}()
 	}
+	remotes := make(map[string]bool)
 	for range requests {
 		select {
 		case <-headers:
@@ -255,13 +273,17 @@ func TestDownloadPacingHTTP2AcceptedBytesCanRemainBuffered(t *testing.T) {
 		time.Sleep(time.Millisecond)
 		turn <- struct{}{}
 		select {
-		case err := <-writes:
-			if err != nil {
-				t.Fatal(err)
+		case result := <-writes:
+			if result.err != nil {
+				t.Fatal(result.err)
 			}
+			remotes[result.remote] = true
 		case <-time.After(5 * time.Second):
 			t.Fatal("handler writes did not complete")
 		}
+	}
+	if len(remotes) != connections {
+		t.Fatalf("used %d connections, want %d", len(remotes), connections)
 	}
 	select {
 	case <-listener.started:
