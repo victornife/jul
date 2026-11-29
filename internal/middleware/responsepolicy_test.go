@@ -96,6 +96,10 @@ func TestResponsePolicyPropagatesFlushError(t *testing.T) {
 	if got := under.Header().Get("X-Test"); got != "v" {
 		t.Fatalf("flush did not apply response policy: %q", got)
 	}
+	hijacked := &policyWriter{ResponseWriter: under, hijacked: true}
+	if err := hijacked.FlushError(); !errors.Is(err, http.ErrHijacked) {
+		t.Fatalf("flush after hijack = %v, want ErrHijacked", err)
+	}
 }
 
 func TestResponsePolicyAppliesCORSToOrdinaryResponses(t *testing.T) {
