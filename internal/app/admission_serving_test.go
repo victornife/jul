@@ -27,6 +27,15 @@ import (
 )
 
 func TestAdmissionServingReloadLargeExactRouteTable(t *testing.T) {
+	testAdmissionServingReloadLargeRouteTable(t, "exact")
+}
+
+func TestAdmissionServingReloadLargeRegexRouteTable(t *testing.T) {
+	testAdmissionServingReloadLargeRouteTable(t, "regex")
+}
+
+func testAdmissionServingReloadLargeRouteTable(t *testing.T, matchType string) {
+	t.Helper()
 	if raceTimeScale != 1 {
 		t.Skip("race instrumentation can exhaust the production deadline in lifecycle assessment before admission preparation")
 	}
@@ -39,8 +48,12 @@ func TestAdmissionServingReloadLargeExactRouteTable(t *testing.T) {
 	const routeCount = 4096
 	locations := make([]config.LocationConfig, routeCount)
 	for i := range locations {
+		path := fmt.Sprintf("/route/%04d", i)
+		if matchType == "regex" {
+			path = "^" + path + "$"
+		}
 		locations[i] = config.LocationConfig{
-			Match:           config.MatchConfig{Type: "exact", Path: fmt.Sprintf("/route/%04d", i)},
+			Match:           config.MatchConfig{Type: matchType, Path: path},
 			AdmissionPolicy: "edge", Return: http.StatusOK,
 		}
 	}
@@ -93,7 +106,7 @@ func TestAdmissionServingReloadLargeExactRouteTable(t *testing.T) {
 	client := &http.Client{Timeout: 5 * time.Second}
 	assertStatus := func(index, want int) {
 		t.Helper()
-		path := locations[index].Match.Path
+		path := fmt.Sprintf("/route/%04d", index)
 		resp, err := client.Get("http://" + listen + path)
 		if err != nil {
 			t.Fatal(err)
@@ -113,7 +126,7 @@ func TestAdmissionServingReloadLargeExactRouteTable(t *testing.T) {
 	select {
 	case result := <-results:
 		elapsed := time.Since(start)
-		t.Logf("%d-route reload completed in %s (budget %s, prepare %d ms)", routeCount, elapsed, budget, result.PhaseDurations["prepare"])
+		t.Logf("%d %s-route reload completed in %s (budget %s, prepare %d ms)", routeCount, matchType, elapsed, budget, result.PhaseDurations["prepare"])
 		if result.Outcome != server.ReloadAppliedLive || elapsed > budget {
 			t.Fatalf("reload did not apply within the default budget: %+v", result)
 		}

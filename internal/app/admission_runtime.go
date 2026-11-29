@@ -394,15 +394,23 @@ type admissionIndexedRoute struct {
 	group    string
 }
 
+type admissionRegexSelection struct {
+	// Order distinguishes a selected route from identical competing matchers.
+	Order    int
+	Location *config.LocationConfig
+}
+
 type admissionServerIndex struct {
-	scope    quotaScopeKey
-	config   config.ServerConfig
-	names    []string
-	forward  string
-	routes   []admissionIndexedRoute
-	exact    map[string][]*admissionIndexedRoute
-	literals []*admissionIndexedRoute
-	attached map[string]map[string]bool
+	scope         quotaScopeKey
+	config        config.ServerConfig
+	names         []string
+	forward       string
+	routes        []admissionIndexedRoute
+	exact         map[string][]*admissionIndexedRoute
+	literals      []*admissionIndexedRoute
+	attached      map[string]map[string]bool
+	regexMatchers [sha256.Size]byte
+	regexSelected map[string]map[string][]admissionRegexSelection
 }
 
 type admissionListenerIndex struct {
@@ -444,6 +452,9 @@ func indexAdmissionRouting(servers []config.ServerConfig) (map[string]*admission
 				listener.trust = append(listener.trust, string(raw))
 			}
 		}
+		// All regex targets share these matcher groups; only selected actions differ.
+		regexMatchers := make(map[string][]json.RawMessage)
+		regexOrder := 0
 		for j := range server.Locations {
 			location := &server.Locations[j]
 			match, err := json.Marshal(location.Match)
@@ -453,6 +464,22 @@ func indexAdmissionRouting(servers []config.ServerConfig) (map[string]*admission
 			route := &indexed.routes[j]
 			*route = admissionIndexedRoute{location: location, key: string(match), match: match,
 				group: router.LocationDeclarationOrderGroup(location.Match)}
+			if router.LocationMayCompete(config.MatchConfig{Type: "regex"}, location.Match) {
+				regexMatchers[route.group] = append(regexMatchers[route.group], route.match)
+			}
+			if location.Match.Type == "regex" {
+				if name := location.AdmissionPolicy; name != "" {
+					if indexed.regexSelected == nil {
+						indexed.regexSelected = make(map[string]map[string][]admissionRegexSelection)
+					}
+					if indexed.regexSelected[name] == nil {
+						indexed.regexSelected[name] = make(map[string][]admissionRegexSelection)
+					}
+					indexed.regexSelected[name][route.key] = append(indexed.regexSelected[name][route.key],
+						admissionRegexSelection{Order: regexOrder, Location: location})
+				}
+				regexOrder++
+			}
 			switch location.Match.Type {
 			case "exact":
 				indexed.exact[location.Match.Path] = append(indexed.exact[location.Match.Path], route)
@@ -468,6 +495,11 @@ func indexAdmissionRouting(servers []config.ServerConfig) (map[string]*admission
 				indexed.attached[name][route.key] = true
 			}
 		}
+		raw, err := json.Marshal(regexMatchers)
+		if err != nil {
+			return nil, fmt.Errorf("servers[%d] admission regex competitors: %w", i, err)
+		}
+		indexed.regexMatchers = sha256.Sum256(raw)
 		sort.SliceStable(indexed.literals, func(i, j int) bool {
 			return indexed.literals[i].location.Match.Path < indexed.literals[j].location.Match.Path
 		})
@@ -526,10 +558,12 @@ func (l *admissionListenerIndex) scopeFingerprint(name string, scope admissionSc
 		Selected *config.LocationConfig
 	}
 	type selection struct {
-		Server    config.ServerConfig
-		Locations map[string][]route
-		Default   bool
-		Forward   string
+		Server        config.ServerConfig
+		Locations     map[string][]route
+		RegexMatchers *[sha256.Size]byte
+		RegexSelected []admissionRegexSelection
+		Default       bool
+		Forward       string
 	}
 	input := struct {
 		Selection   []selection
@@ -552,16 +586,20 @@ func (l *admissionListenerIndex) scopeFingerprint(name string, scope admissionSc
 	for i, server := range l.servers {
 		if server.scope == scope.quotaScopeKey {
 			locations := make(map[string][]route)
-			for indexed := range server.competingRoutes(target) {
-				entry := route{Match: indexed.match}
-				if indexed.location.AdmissionPolicy == name && indexed.key == scope.match {
-					entry.Selected = indexed.location
+			selection := selection{Server: server.config, Locations: locations, Default: i == 0, Forward: server.forward}
+			if target.Type == "regex" {
+				selection.RegexMatchers = &server.regexMatchers
+				selection.RegexSelected = server.regexSelected[name][scope.match]
+			} else {
+				for indexed := range server.competingRoutes(target) {
+					entry := route{Match: indexed.match}
+					if indexed.location.AdmissionPolicy == name && indexed.key == scope.match {
+						entry.Selected = indexed.location
+					}
+					locations[indexed.group] = append(locations[indexed.group], entry)
 				}
-				locations[indexed.group] = append(locations[indexed.group], entry)
 			}
-			input.Selection = append(input.Selection, selection{
-				Server: server.config, Locations: locations, Default: i == 0, Forward: server.forward,
-			})
+			input.Selection = append(input.Selection, selection)
 			scopeSeen++
 			continue
 		}
