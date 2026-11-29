@@ -67,16 +67,19 @@ type patchRequest struct {
 	WebSocketUpstreamProtocol *string `json:"websocket_upstream_protocol,omitempty"`
 
 	// Operation payloads (only the field relevant to Op is read).
-	Target          string            `json:"target,omitempty"`            // route_set_target: new proxy_pass
-	Enabled         *bool             `json:"enabled,omitempty"`           // route_toggle_cache / route_toggle_rate_limit / server_toggle_http3 / server_toggle_h2c / location_toggle_require_client_cert
-	Withdrawn       *bool             `json:"withdrawn,omitempty"`         // location_set_withdrawn: stage-0 withdrawal gate
-	RateLimit       *rateLimitPatch   `json:"rate_limit,omitempty"`        // route_set_rate_limit
-	QuotaPolicyName string            `json:"quota_policy_name,omitempty"` // quota_policy_remove
-	QuotaPolicy     *quotaPolicyPatch `json:"quota_policy,omitempty"`      // quota_policy_set
-	RouteQuota      *routeQuotaPatch  `json:"route_quota,omitempty"`       // route_set_quota_policy
-	Address         string            `json:"address,omitempty"`           // upstream_add_backend / upstream_remove_backend
-	Weight          int               `json:"weight,omitempty"`            // upstream_add_backend (defaults to 1)
-	Strategy        string            `json:"strategy,omitempty"`          // upstream_set_strategy
+	Target              string                `json:"target,omitempty"`                // route_set_target: new proxy_pass
+	Enabled             *bool                 `json:"enabled,omitempty"`               // route_toggle_cache / route_toggle_rate_limit / server_toggle_http3 / server_toggle_h2c / location_toggle_require_client_cert
+	Withdrawn           *bool                 `json:"withdrawn,omitempty"`             // location_set_withdrawn: stage-0 withdrawal gate
+	RateLimit           *rateLimitPatch       `json:"rate_limit,omitempty"`            // route_set_rate_limit
+	QuotaPolicyName     string                `json:"quota_policy_name,omitempty"`     // quota_policy_remove
+	QuotaPolicy         *quotaPolicyPatch     `json:"quota_policy,omitempty"`          // quota_policy_set
+	RouteQuota          *routeQuotaPatch      `json:"route_quota,omitempty"`           // route_set_quota_policy
+	AdmissionPolicyName string                `json:"admission_policy_name,omitempty"` // admission_policy_remove
+	AdmissionPolicy     *admissionPolicyPatch `json:"admission_policy,omitempty"`      // admission_policy_set
+	RouteAdmission      *routeAdmissionPatch  `json:"route_admission,omitempty"`       // route_set_admission_policy
+	Address             string                `json:"address,omitempty"`               // upstream_add_backend / upstream_remove_backend
+	Weight              int                   `json:"weight,omitempty"`                // upstream_add_backend (defaults to 1)
+	Strategy            string                `json:"strategy,omitempty"`              // upstream_set_strategy
 	// Hash is the [upstreams.hash] block for upstream_set_strategy and
 	// upstream_add with strategy consistent_hash. It is required by that
 	// strategy and rejected with any other.
@@ -443,13 +446,43 @@ type quotaPoolPatch struct {
 }
 
 type quotaOperationPatch struct {
-	Shared    *quotaLimitPatch `json:"shared,omitempty"`
-	PerCaller *quotaLimitPatch `json:"per_caller,omitempty"`
+	Shared               *quotaLimitPatch `json:"shared,omitempty"`
+	PerCaller            *quotaLimitPatch `json:"per_caller,omitempty"`
+	MaxInFlight          *int             `json:"max_in_flight,omitempty"`
+	MaxInFlightPerCaller *int             `json:"max_in_flight_per_caller,omitempty"`
 }
 
 type routeQuotaPatch struct {
 	Policy    string `json:"policy"`
 	Operation string `json:"operation,omitempty"`
+}
+
+type admissionPolicyPatch struct {
+	Name         string                         `json:"name"`
+	MaxCallers   int                            `json:"max_callers"`
+	Classes      map[string]admissionClassPatch `json:"classes"`
+	Certificates []admissionCertificatePatch    `json:"certificates,omitempty"`
+}
+
+type admissionClassPatch struct {
+	Attempts           admissionLimitPatch  `json:"attempts"`
+	PerCallerAttempts  *admissionLimitPatch `json:"per_caller_attempts,omitempty"`
+	MaxActive          int                  `json:"max_active"`
+	MaxActivePerCaller int                  `json:"max_active_per_caller,omitempty"`
+}
+
+type admissionLimitPatch struct {
+	Rate  int `json:"rate"`
+	Burst int `json:"burst"`
+}
+
+type admissionCertificatePatch struct {
+	SHA256 string `json:"sha256"`
+	Class  string `json:"class"`
+}
+
+type routeAdmissionPatch struct {
+	Policy string `json:"policy"`
 }
 
 // locationAuth carries the per-location access-control fields the guided auth

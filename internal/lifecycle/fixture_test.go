@@ -54,6 +54,29 @@ func fullConfig() *config.Config {
 				BodyTimeout:              durationPtr(60 * time.Second),
 			},
 		},
+		AdmissionPolicies: map[string]config.AdmissionPolicyConfig{
+			"edge": {
+				MaxCallers: 64,
+				Classes: map[string]config.AdmissionClassConfig{
+					"public": {
+						Attempts:           config.QuotaLimitConfig{Rate: 60, Burst: 100},
+						PerCallerAttempts:  &config.QuotaLimitConfig{Rate: 10, Burst: 20},
+						MaxActive:          80,
+						MaxActivePerCaller: 8,
+					},
+					"ingress": {
+						Attempts:           config.QuotaLimitConfig{Rate: 40, Burst: 80},
+						PerCallerAttempts:  &config.QuotaLimitConfig{Rate: 20, Burst: 40},
+						MaxActive:          40,
+						MaxActivePerCaller: 4,
+					},
+				},
+				Certificates: []config.AdmissionCertificateMatch{{
+					SHA256: strings.Repeat("a", 64),
+					Class:  "ingress",
+				}},
+			},
+		},
 		Admin: config.AdminConfig{
 			Enabled:              true,
 			Listen:               "127.0.0.1:2019",
@@ -240,9 +263,10 @@ func fullConfig() *config.Config {
 				ClientMaxBodySize: config.Size(2048),
 				RequireClientCert: true,
 
-				RateLimit:      &config.RateLimitConfig{Enabled: true, Rate: 10, Burst: 20, Key: "ip"},
-				QuotaPolicy:    "api",
-				QuotaOperation: "export",
+				RateLimit:       &config.RateLimitConfig{Enabled: true, Rate: 10, Burst: 20, Key: "ip"},
+				QuotaPolicy:     "api",
+				QuotaOperation:  "export",
+				AdmissionPolicy: "edge",
 				Auth: &config.AuthConfig{
 					Allow: []string{"10.0.0.0/8"},
 					Deny:  []string{"10.0.0.1/32"},

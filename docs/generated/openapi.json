@@ -8692,6 +8692,103 @@
                   },
                   "additionalProperties": false
                 },
+                "admission_policy": {
+                  "type": "object",
+                  "properties": {
+                    "certificates": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "class": {
+                            "type": "string"
+                          },
+                          "sha256": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "class",
+                          "sha256"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "classes": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "object",
+                        "properties": {
+                          "attempts": {
+                            "type": "object",
+                            "properties": {
+                              "burst": {
+                                "type": "integer",
+                                "format": "int64"
+                              },
+                              "rate": {
+                                "type": "integer",
+                                "format": "int64"
+                              }
+                            },
+                            "required": [
+                              "burst",
+                              "rate"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "max_active": {
+                            "type": "integer",
+                            "format": "int64"
+                          },
+                          "max_active_per_caller": {
+                            "type": "integer",
+                            "format": "int64"
+                          },
+                          "per_caller_attempts": {
+                            "type": "object",
+                            "properties": {
+                              "burst": {
+                                "type": "integer",
+                                "format": "int64"
+                              },
+                              "rate": {
+                                "type": "integer",
+                                "format": "int64"
+                              }
+                            },
+                            "required": [
+                              "burst",
+                              "rate"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "attempts",
+                          "max_active"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "max_callers": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "name": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "classes",
+                    "max_callers",
+                    "name"
+                  ],
+                  "additionalProperties": false
+                },
+                "admission_policy_name": {
+                  "type": "string"
+                },
                 "audit_sink": {
                   "type": "object",
                   "properties": {
@@ -9371,6 +9468,14 @@
                       "additionalProperties": {
                         "type": "object",
                         "properties": {
+                          "max_in_flight": {
+                            "type": "integer",
+                            "format": "int64"
+                          },
+                          "max_in_flight_per_caller": {
+                            "type": "integer",
+                            "format": "int64"
+                          },
                           "per_caller": {
                             "type": "object",
                             "properties": {
@@ -9550,6 +9655,18 @@
                     ],
                     "additionalProperties": false
                   }
+                },
+                "route_admission": {
+                  "type": "object",
+                  "properties": {
+                    "policy": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "policy"
+                  ],
+                  "additionalProperties": false
                 },
                 "route_id": {
                   "type": "string"

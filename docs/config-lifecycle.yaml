@@ -21,6 +21,7 @@ subsystems:
   access_log: "Access-record emission and its sinks."
   acme: "Automatic certificate management (ACME) for a TLS listener."
   admin: "The admin/observability listener and its startup-owned resources."
+  admission: "Pre-authentication request-attempt budgets and class-isolated in-flight capacity."
   auth: "Per-location credential checks (CIDR, Basic, JWT, forward-auth)."
   backend_tls: "Outbound TLS trust for backend connections: roots, client certificate, verified name and peer identities."
   cache: "The two-tier response cache backend."
@@ -78,12 +79,12 @@ subsystems:
   worker_threads: "The GOMAXPROCS cap applied to the process."
 
 counts:
-  schema_paths: 514
-  schema_leaves: 431
-  registry_entries: 431
+  schema_paths: 531
+  schema_leaves: 443
+  registry_entries: 443
   startup_consumed: 39
   by_class:
-    hot_reload: 379
+    hot_reload: 391
     restart_required: 39
     new_listener_only: 7
     ignored_deprecated: 4
@@ -327,6 +328,42 @@ fields:
     subsystem: admin
     reason: "the shared bearer token is resolved into the same immutable authentication snapshot the RBAC fields below install atomically at Publish; the prior token is rejected for every request after the swap"
     secret_digested: true
+  - path: "admission_policies.*.certificates.*.class"
+    class: hot_reload
+    subsystem: admission
+    reason: "the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state"
+  - path: "admission_policies.*.certificates.*.sha256"
+    class: hot_reload
+    subsystem: admission
+    reason: "the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state"
+  - path: "admission_policies.*.classes.*.attempts.burst"
+    class: hot_reload
+    subsystem: admission
+    reason: "the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state"
+  - path: "admission_policies.*.classes.*.attempts.rate"
+    class: hot_reload
+    subsystem: admission
+    reason: "the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state"
+  - path: "admission_policies.*.classes.*.max_active"
+    class: hot_reload
+    subsystem: admission
+    reason: "the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state"
+  - path: "admission_policies.*.classes.*.max_active_per_caller"
+    class: hot_reload
+    subsystem: admission
+    reason: "the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state"
+  - path: "admission_policies.*.classes.*.per_caller_attempts.burst"
+    class: hot_reload
+    subsystem: admission
+    reason: "the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state"
+  - path: "admission_policies.*.classes.*.per_caller_attempts.rate"
+    class: hot_reload
+    subsystem: admission
+    reason: "the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state"
+  - path: "admission_policies.*.max_callers"
+    class: hot_reload
+    subsystem: admission
+    reason: "the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state"
   - path: "cache.decision_samples"
     class: hot_reload
     subsystem: cache
@@ -643,75 +680,83 @@ fields:
   - path: "quota_policies.*.burst"
     class: hot_reload
     subsystem: quota
-    reason: "the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state"
+    reason: "the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work"
   - path: "quota_policies.*.classes.*.per_caller.burst"
     class: hot_reload
     subsystem: quota
-    reason: "the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state"
+    reason: "the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work"
   - path: "quota_policies.*.classes.*.per_caller.rate"
     class: hot_reload
     subsystem: quota
-    reason: "the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state"
+    reason: "the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work"
   - path: "quota_policies.*.classes.*.principals.*.domain"
     class: hot_reload
     subsystem: quota
-    reason: "the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state"
+    reason: "the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work"
   - path: "quota_policies.*.classes.*.principals.*.issuer"
     class: hot_reload
     subsystem: quota
-    reason: "the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state"
+    reason: "the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work"
   - path: "quota_policies.*.classes.*.principals.*.method"
     class: hot_reload
     subsystem: quota
-    reason: "the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state"
+    reason: "the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work"
   - path: "quota_policies.*.classes.*.principals.*.subject"
     class: hot_reload
     subsystem: quota
-    reason: "the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state"
+    reason: "the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work"
   - path: "quota_policies.*.classes.*.shared.burst"
     class: hot_reload
     subsystem: quota
-    reason: "the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state"
+    reason: "the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work"
   - path: "quota_policies.*.classes.*.shared.rate"
     class: hot_reload
     subsystem: quota
-    reason: "the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state"
+    reason: "the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work"
   - path: "quota_policies.*.max_callers"
     class: hot_reload
     subsystem: quota
-    reason: "the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state"
+    reason: "the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work"
   - path: "quota_policies.*.mode"
     class: hot_reload
     subsystem: quota
-    reason: "the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state"
+    reason: "the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work"
+  - path: "quota_policies.*.operations.*.max_in_flight"
+    class: hot_reload
+    subsystem: quota
+    reason: "the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work"
+  - path: "quota_policies.*.operations.*.max_in_flight_per_caller"
+    class: hot_reload
+    subsystem: quota
+    reason: "the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work"
   - path: "quota_policies.*.operations.*.per_caller.burst"
     class: hot_reload
     subsystem: quota
-    reason: "the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state"
+    reason: "the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work"
   - path: "quota_policies.*.operations.*.per_caller.rate"
     class: hot_reload
     subsystem: quota
-    reason: "the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state"
+    reason: "the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work"
   - path: "quota_policies.*.operations.*.shared.burst"
     class: hot_reload
     subsystem: quota
-    reason: "the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state"
+    reason: "the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work"
   - path: "quota_policies.*.operations.*.shared.rate"
     class: hot_reload
     subsystem: quota
-    reason: "the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state"
+    reason: "the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work"
   - path: "quota_policies.*.pools.*.cidrs"
     class: hot_reload
     subsystem: quota
-    reason: "the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state"
+    reason: "the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work"
   - path: "quota_policies.*.pools.*.class"
     class: hot_reload
     subsystem: quota
-    reason: "the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state"
+    reason: "the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work"
   - path: "quota_policies.*.rate"
     class: hot_reload
     subsystem: quota
-    reason: "the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state"
+    reason: "the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work"
   - path: "rate_limit.burst"
     class: hot_reload
     subsystem: rate_limit
@@ -792,6 +837,10 @@ fields:
     subsystem: listener
     reason: "moving to a different address binds a new socket; the old address is drained"
     conditional: true
+  - path: "servers.*.locations.*.admission_policy"
+    class: hot_reload
+    subsystem: admission
+    reason: "the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state"
   - path: "servers.*.locations.*.allow_hidden"
     class: hot_reload
     subsystem: static_files
@@ -1098,11 +1147,11 @@ fields:
   - path: "servers.*.locations.*.quota_operation"
     class: hot_reload
     subsystem: quota
-    reason: "the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state"
+    reason: "the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work"
   - path: "servers.*.locations.*.quota_policy"
     class: hot_reload
     subsystem: quota
-    reason: "the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state"
+    reason: "the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work"
   - path: "servers.*.locations.*.rate_limit.burst"
     class: hot_reload
     subsystem: rate_limit

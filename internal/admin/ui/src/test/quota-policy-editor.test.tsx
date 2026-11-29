@@ -73,6 +73,8 @@ const policy: NonNullable<TrafficControls["quota_policies"]>[number] = {
       name: "export",
       shared: { rate: 5, burst: 8 },
       per_caller: { rate: 2, burst: 3 },
+      max_in_flight: 5,
+      max_in_flight_per_caller: 2,
     },
   ],
 };
@@ -99,6 +101,7 @@ describe("application quota editor", () => {
     mocks.clearError.mockReset();
     mocks.fetchStats.mockResolvedValue({
       quotaDecisions: { api: { "enforce:admitted": 8, "enforce:application": 3, "observe:class": 2 } },
+      quotaCapacity: { api: { export: { active: 3, limit: 5, perCallerLimit: 2 } } },
     });
   });
 
@@ -139,6 +142,10 @@ describe("application quota editor", () => {
     expect(screen.getByText(/office → network \(192\.0\.2\.0\/24\)/)).toBeInTheDocument();
     expect(screen.queryByText(/private-account-id/)).not.toBeInTheDocument();
     expect(await screen.findByText(/enforce:admitted 8, enforce:application 3, observe:class 2/)).toBeInTheDocument();
+    expect(await screen.findByText(/api \/ export: 3 active \/ 5; per caller 2/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Maximum in-flight operations")).toHaveValue(5);
+    fireEvent.change(screen.getByLabelText("Maximum in-flight operations"), { target: { value: "7" } });
+    fireEvent.change(screen.getByLabelText("Maximum in-flight per caller"), { target: { value: "3" } });
 
     const sharedRate = screen.getAllByLabelText("Shared rate").at(0);
     if (sharedRate === undefined) throw new Error("account shared rate field was not rendered");
@@ -159,6 +166,7 @@ describe("application quota editor", () => {
       quota_policy: {
         name: "api",
         classes: { account: { shared: { rate: 55, burst: 70 } } },
+        operations: { export: { max_in_flight: 7, max_in_flight_per_caller: 3 } },
       },
     });
     expect(operations[1]).toMatchObject({

@@ -90,6 +90,15 @@ func applyPatch(c *config.Config, req patchRequest) (string, error) {
 	case "route_set_quota_policy":
 		return applyRouteQuotaPolicy(c, req)
 
+	case "admission_policy_set":
+		return applyAdmissionPolicySet(c, req.AdmissionPolicy)
+
+	case "admission_policy_remove":
+		return applyAdmissionPolicyRemove(c, req.AdmissionPolicyName)
+
+	case "route_set_admission_policy":
+		return applyRouteAdmissionPolicy(c, req)
+
 	case "location_waf_set":
 		loc, err := findLocation(c, req.locationTarget())
 		if err != nil {

@@ -38,8 +38,10 @@ type Policy struct {
 
 // Operation adds a shared and per-caller ceiling to one named route operation.
 type Operation struct {
-	Shared    Limit
-	PerCaller Limit
+	Shared               Limit
+	PerCaller            Limit
+	MaxInFlight          int
+	MaxInFlightPerCaller int
 }
 
 // Reason identifies the first budget preventing admission.
@@ -52,6 +54,7 @@ const (
 	ReasonCallerCapacity     Reason = "caller_capacity"
 	ReasonOperation          Reason = "operation"
 	ReasonOperationCaller    Reason = "operation_caller"
+	ReasonOperationCapacity  Reason = "operation_capacity"
 	ReasonStaleAuthorization Reason = "stale_authorization"
 )
 
@@ -77,14 +80,26 @@ type classState struct {
 	mu        sync.Mutex
 	shared    *rate.Limiter
 	perCaller Limit
+	slots     *operationSlots
+	active    int
 	callers   map[[sha256.Size]byte]*callerState
 	order     list.List
+}
+
+type operationSlots struct {
+	mu                sync.Mutex
+	maxInFlight       int
+	maxInFlightCaller int
+	active            int
+	untracked         int
+	callers           map[[sha256.Size]byte]int
 }
 
 type callerState struct {
 	key     [sha256.Size]byte
 	limiter *rate.Limiter
 	element *list.Element
+	active  int
 }
 
 // Coordinator serializes admissions against an application and its classes.
@@ -159,10 +174,22 @@ func NewCoordinator(policy Policy, maxCallers int) (*Coordinator, error) {
 		if err := validateLimit(operation.PerCaller); err != nil {
 			return nil, fmt.Errorf("operation %q caller limit: %w", name, err)
 		}
+		if operation.MaxInFlight < 0 || operation.MaxInFlight > 1_000_000 {
+			return nil, fmt.Errorf("operation %q max in-flight must be between 0 and 1000000", name)
+		}
+		if operation.MaxInFlightPerCaller < 0 ||
+			operation.MaxInFlightPerCaller > operation.MaxInFlight {
+			return nil, fmt.Errorf("operation %q max in-flight per caller must be between 0 and max in-flight", name)
+		}
 		operations[name] = &classState{
 			shared:    newLimiter(operation.Shared),
 			perCaller: operation.PerCaller,
-			callers:   make(map[[sha256.Size]byte]*callerState),
+			slots: &operationSlots{
+				maxInFlight:       operation.MaxInFlight,
+				maxInFlightCaller: operation.MaxInFlightPerCaller,
+				callers:           make(map[[sha256.Size]byte]int),
+			},
+			callers: make(map[[sha256.Size]byte]*callerState),
 		}
 	}
 	c := &Coordinator{
@@ -176,6 +203,52 @@ func NewCoordinator(policy Policy, maxCallers int) (*Coordinator, error) {
 	}
 	c.authorizationVersion.Store(1)
 	return c, nil
+}
+
+// ShareOperationCapacityFrom makes matching operations use the same live-slot
+// counters. Call while both coordinators are unpublished or admission-paused.
+func (c *Coordinator) ShareOperationCapacityFrom(other *Coordinator) error {
+	if c == nil || other == nil {
+		return fmt.Errorf("operation capacity coordinators must not be nil")
+	}
+	if c == other {
+		return nil
+	}
+	c.mu.Lock()
+	other.mu.Lock()
+	defer other.mu.Unlock()
+	defer c.mu.Unlock()
+	for name, state := range c.operations {
+		shared := other.operations[name]
+		if shared == nil {
+			shared = other.retiredOperations[name]
+		}
+		if shared == nil {
+			return fmt.Errorf("operation %q is missing from the paired coordinator", name)
+		}
+		state.mu.Lock()
+		slots := state.slots
+		state.mu.Unlock()
+		shared.mu.Lock()
+		shared.slots = slots
+		shared.mu.Unlock()
+	}
+	for name, state := range c.retiredOperations {
+		shared := other.operations[name]
+		if shared == nil {
+			shared = other.retiredOperations[name]
+		}
+		if shared == nil {
+			continue
+		}
+		state.mu.Lock()
+		slots := state.slots
+		state.mu.Unlock()
+		shared.mu.Lock()
+		shared.slots = slots
+		shared.mu.Unlock()
+	}
+	return nil
 }
 
 func validateLimit(limit Limit) error {
@@ -208,6 +281,40 @@ func (c *Coordinator) AdmitOperation(class, operation, caller string) (Decision,
 // AuthorizationVersion identifies the currently published authorization.
 func (c *Coordinator) AuthorizationVersion() uint64 {
 	return c.authorizationVersion.Load()
+}
+
+// OperationCapacity is the current aggregate usage and configured ceiling.
+// Zero limits mean the corresponding ceiling is disabled.
+type OperationCapacity struct {
+	Active         int
+	Limit          int
+	PerCallerLimit int
+}
+
+// OperationCapacities returns a bounded snapshot of active operations.
+func (c *Coordinator) OperationCapacities() map[string]OperationCapacity {
+	c.admissionGate.RLock()
+	defer c.admissionGate.RUnlock()
+	c.mu.Lock()
+	operations := make(map[string]*classState, len(c.operations))
+	for name, state := range c.operations {
+		operations[name] = state
+	}
+	c.mu.Unlock()
+	out := make(map[string]OperationCapacity, len(operations))
+	for name, state := range operations {
+		state.mu.Lock()
+		slots := state.slots
+		slots.mu.Lock()
+		out[name] = OperationCapacity{
+			Active:         slots.active,
+			Limit:          slots.maxInFlight,
+			PerCallerLimit: slots.maxInFlightCaller,
+		}
+		slots.mu.Unlock()
+		state.mu.Unlock()
+	}
+	return out
 }
 
 // AdvanceAuthorization fences admissions prepared against earlier versions.
@@ -400,9 +507,11 @@ func (c *Coordinator) reconfigureAt(policy Policy, maxCallers int, apply, securi
 	for name, next := range prepared.operations {
 		if current := c.operations[name]; current != nil {
 			updateStateLimit(current, next.shared, next.perCaller, now)
+			updateOperationSlots(current.slots, next.slots)
 			prepared.operations[name] = current
 		} else if current := c.retiredOperations[name]; current != nil {
 			updateStateLimit(current, next.shared, next.perCaller, now)
+			updateOperationSlots(current.slots, next.slots)
 			prepared.operations[name] = current
 		}
 	}
@@ -416,6 +525,13 @@ func (c *Coordinator) reconfigureAt(policy Policy, maxCallers int, apply, securi
 		c.authorizationVersion.Store(version)
 	}
 	return version, nil
+}
+
+func updateOperationSlots(current, prepared *operationSlots) {
+	current.mu.Lock()
+	current.maxInFlight = prepared.maxInFlight
+	current.maxInFlightCaller = prepared.maxInFlightCaller
+	current.mu.Unlock()
 }
 
 type namedClassState struct {
@@ -502,11 +618,22 @@ func earliestCallerEviction(classes, operations, activeClasses, activeOperations
 }
 
 func (s *classState) fullyRefilled(now time.Time) bool {
+	if s.active > 0 {
+		return false
+	}
+	if s.slots != nil {
+		s.slots.mu.Lock()
+		active := s.slots.active > 0
+		s.slots.mu.Unlock()
+		if active {
+			return false
+		}
+	}
 	if !limiterFull(s.shared, now) {
 		return false
 	}
 	for _, caller := range s.callers {
-		if !limiterFull(caller.limiter, now) {
+		if caller.active > 0 || !limiterFull(caller.limiter, now) {
 			return false
 		}
 	}
@@ -631,7 +758,21 @@ func (c *Coordinator) AdmitOperationForScope(class, operation, caller string, ve
 	return c.admit(class, operation, caller, version, true, scope)
 }
 
+// AdmitOperationAndAcquireForScope holds an operation slot until release is
+// called. The returned release function is safe to invoke more than once.
+func (c *Coordinator) AdmitOperationAndAcquireForScope(class, operation, caller string, version uint64, scope *atomic.Bool, acquireOnDenied bool) (Decision, func(), error) {
+	var release func()
+	decision, err := c.admitWithLease(class, operation, caller, version, true, scope, acquireOnDenied, func(fn func()) {
+		release = fn
+	})
+	return decision, release, err
+}
+
 func (c *Coordinator) admit(class, operation, caller string, version uint64, fenced bool, scope *atomic.Bool) (Decision, error) {
+	return c.admitWithLease(class, operation, caller, version, fenced, scope, false, nil)
+}
+
+func (c *Coordinator) admitWithLease(class, operation, caller string, version uint64, fenced bool, scope *atomic.Bool, acquireOnDenied bool, holdOperation func(func())) (Decision, error) {
 	c.admissionGate.RLock()
 	defer c.admissionGate.RUnlock()
 	stale := func() bool {
@@ -689,7 +830,7 @@ func (c *Coordinator) admit(class, operation, caller string, version uint64, fen
 				if stale() {
 					return Decision{Reason: ReasonStaleAuthorization}, nil
 				}
-				return Decision{Reason: ReasonCallerCapacity}, nil
+				return callerCapacityDecision(operationState, acquireOnDenied, holdOperation), nil
 			}
 		}
 		entry = &callerState{key: key, limiter: newLimiter(state.perCaller)}
@@ -708,7 +849,7 @@ func (c *Coordinator) admit(class, operation, caller string, version uint64, fen
 					if stale() {
 						return Decision{Reason: ReasonStaleAuthorization}, nil
 					}
-					return Decision{Reason: ReasonCallerCapacity}, nil
+					return callerCapacityDecision(operationState, acquireOnDenied, holdOperation), nil
 				}
 			}
 			operationEntry = &callerState{key: key, limiter: newLimiter(operationState.perCaller)}
@@ -730,7 +871,7 @@ func (c *Coordinator) admit(class, operation, caller string, version uint64, fen
 				evict = state.refilledCallers(now, evictionsNeeded)
 			}
 			if len(evict) != evictionsNeeded {
-				return Decision{Reason: ReasonCallerCapacity}, nil
+				return callerCapacityDecision(operationState, acquireOnDenied, holdOperation), nil
 			}
 		} else {
 			evict = nil
@@ -743,13 +884,12 @@ func (c *Coordinator) admit(class, operation, caller string, version uint64, fen
 				operationEvict = operationState.refilledCallers(now, evictionsNeeded)
 			}
 			if len(operationEvict) != evictionsNeeded {
-				return Decision{Reason: ReasonCallerCapacity}, nil
+				return callerCapacityDecision(operationState, acquireOnDenied, holdOperation), nil
 			}
 		} else {
 			operationEvict = nil
 		}
 	}
-
 	var limiters [5]struct {
 		limiter *rate.Limiter
 		reason  Reason
@@ -791,7 +931,38 @@ func (c *Coordinator) admit(class, operation, caller string, version uint64, fen
 			}
 		}
 	}
+	slotsLocked := false
+	if operationState != nil && holdOperation != nil {
+		slots := operationState.slots
+		slots.mu.Lock()
+		slotsLocked = true
+		if slots.maxInFlight > 0 && slots.active >= slots.maxInFlight {
+			slots.mu.Unlock()
+			return Decision{Reason: ReasonOperationCapacity}, nil
+		}
+		if slots.maxInFlightCaller > 0 &&
+			(slots.untracked > 0 || slots.callers[key] >= slots.maxInFlightCaller) {
+			slots.mu.Unlock()
+			return Decision{Reason: ReasonOperationCapacity}, nil
+		}
+	}
 	if decision.Reason != "" {
+		if operationState != nil && holdOperation != nil && acquireOnDenied {
+			for _, caller := range operationEvict {
+				delete(operationState.callers, caller.key)
+				operationState.order.Remove(caller.element)
+			}
+			if operationEntry.element == nil {
+				operationEntry.element = operationState.order.PushBack(operationEntry)
+				operationState.callers[key] = operationEntry
+			} else {
+				operationState.order.MoveToBack(operationEntry.element)
+			}
+			acquireOperationSlot(operationState, operationEntry, holdOperation)
+		}
+		if slotsLocked {
+			operationState.slots.mu.Unlock()
+		}
 		return decision, nil
 	}
 	// Class state and the application budget remain locked through all charges.
@@ -820,14 +991,81 @@ func (c *Coordinator) admit(class, operation, caller string, version uint64, fen
 			operationState.order.MoveToBack(operationEntry.element)
 		}
 	}
+	if operationState != nil && holdOperation != nil {
+		acquireOperationSlot(operationState, operationEntry, holdOperation)
+	}
+	if slotsLocked {
+		operationState.slots.mu.Unlock()
+	}
 	return Decision{Allowed: true}, nil
+}
+
+// Observe mode may dispatch when the bounded caller store is full. Remember
+// that work without retaining its identity, so later capacity changes cannot
+// overlook requests that were already running.
+func callerCapacityDecision(state *classState, acquireOnDenied bool, hold func(func())) Decision {
+	if state == nil || !acquireOnDenied || hold == nil {
+		return Decision{Reason: ReasonCallerCapacity}
+	}
+	slots := state.slots
+	slots.mu.Lock()
+	if slots.maxInFlight > 0 || slots.maxInFlightCaller > 0 {
+		slots.mu.Unlock()
+		return Decision{Reason: ReasonOperationCapacity}
+	}
+	state.active++
+	slots.active++
+	slots.untracked++
+	slots.mu.Unlock()
+	var once sync.Once
+	hold(func() {
+		once.Do(func() {
+			state.mu.Lock()
+			slots.mu.Lock()
+			state.active--
+			slots.active--
+			slots.untracked--
+			slots.mu.Unlock()
+			state.mu.Unlock()
+		})
+	})
+	return Decision{Reason: ReasonCallerCapacity}
+}
+
+func acquireOperationSlot(state *classState, caller *callerState, hold func(func())) {
+	state.active++
+	caller.active++
+	state.slots.active++
+	state.slots.callers[caller.key]++
+	var once sync.Once
+	hold(func() {
+		once.Do(func() {
+			state.mu.Lock()
+			state.slots.mu.Lock()
+			state.active--
+			caller.active--
+			state.slots.active--
+			state.slots.callers[caller.key]--
+			if state.slots.callers[caller.key] == 0 {
+				delete(state.slots.callers, caller.key)
+			}
+			state.slots.mu.Unlock()
+			state.mu.Unlock()
+		})
+	})
 }
 
 func (s *classState) refilledCallers(now time.Time, count int) []*callerState {
 	candidates := make([]*callerState, 0, count)
 	for element := s.order.Front(); element != nil; element = element.Next() {
 		candidate := element.Value.(*callerState)
-		if candidate.limiter.TokensAt(now) >= float64(candidate.limiter.Burst()) {
+		active := candidate.active > 0
+		if s.slots != nil {
+			s.slots.mu.Lock()
+			active = active || s.slots.callers[candidate.key] > 0
+			s.slots.mu.Unlock()
+		}
+		if !active && candidate.limiter.TokensAt(now) >= float64(candidate.limiter.Burst()) {
 			candidates = append(candidates, candidate)
 			if len(candidates) == count {
 				return candidates

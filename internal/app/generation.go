@@ -95,6 +95,7 @@ type Generation struct {
 	basicByLoc         map[[2]int][]byte
 	cacheRoutePolicies []cache.RouteCacheConfig
 	quotaCandidate     *quotaCandidate
+	admissionCandidate *admissionCandidate
 	publishedGenID     atomic.Uint64
 }
 
@@ -153,6 +154,9 @@ func (g *Generation) Commit() func() {
 	if g.quotaCandidate != nil {
 		g.quotaCandidate.Commit()
 	}
+	if g.admissionCandidate != nil {
+		g.admissionCandidate.Commit()
+	}
 	prev := g.parent.live
 	g.parent.live = g.staged
 	g.committed = true
@@ -177,6 +181,9 @@ func (g *Generation) Abort() {
 	g.aborted = true
 	if g.quotaCandidate != nil {
 		g.quotaCandidate.Abort()
+	}
+	if g.admissionCandidate != nil {
+		g.admissionCandidate.Abort()
 	}
 	g.parent.pools.Abort()
 	for _, c := range g.staged {

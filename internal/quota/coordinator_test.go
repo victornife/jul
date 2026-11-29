@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/time/rate"
 )
 
 func testPolicy() Policy {
@@ -72,6 +74,153 @@ func TestPolicyValidation(t *testing.T) {
 				t.Fatalf("NewCoordinator error = %v", err)
 			}
 		})
+	}
+}
+
+func TestOperationCapacityConfigurationBounds(t *testing.T) {
+	tests := []struct {
+		name string
+		edit func(*Policy)
+	}{
+		{
+			name: "negative shared capacity",
+			edit: func(policy *Policy) {
+				policy.Operations["export"] = Operation{
+					Shared: Limit{Rate: 1, Burst: 1}, PerCaller: Limit{Rate: 1, Burst: 1},
+					MaxInFlight: -1,
+				}
+			},
+		},
+		{
+			name: "per-caller exceeds shared capacity",
+			edit: func(policy *Policy) {
+				policy.Operations["export"] = Operation{
+					Shared: Limit{Rate: 1, Burst: 1}, PerCaller: Limit{Rate: 1, Burst: 1},
+					MaxInFlight: 1, MaxInFlightPerCaller: 2,
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			policy := testPolicy()
+			policy.Operations = make(map[string]Operation)
+			tt.edit(&policy)
+			if _, err := NewCoordinator(policy, 10); err == nil {
+				t.Fatal("invalid operation capacity was accepted")
+			}
+		})
+	}
+}
+
+func TestShareOperationCapacityFromHandlesMissingAndRetiredStates(t *testing.T) {
+	now := time.Unix(100, 0)
+	policy := testPolicy()
+	policy.Operations = map[string]Operation{
+		"export": {Shared: Limit{Rate: 1, Burst: 1}, PerCaller: Limit{Rate: 1, Burst: 1}},
+	}
+	active := testCoordinator(t, policy, 10, &now)
+	empty := testCoordinator(t, testPolicy(), 10, &now)
+	if err := active.ShareOperationCapacityFrom(nil); err == nil {
+		t.Fatal("nil peer coordinator was accepted")
+	}
+	var unavailable *Coordinator
+	if err := unavailable.ShareOperationCapacityFrom(active); err == nil {
+		t.Fatal("nil receiver coordinator was accepted")
+	}
+	if err := active.ShareOperationCapacityFrom(active); err != nil {
+		t.Fatalf("self-sharing failed: %v", err)
+	}
+	if err := active.ShareOperationCapacityFrom(empty); err == nil {
+		t.Fatal("missing active operation was accepted")
+	}
+
+	retiredPeer := testCoordinator(t, testPolicy(), 10, &now)
+	retiredSlots := &operationSlots{callers: make(map[[sha256.Size]byte]int)}
+	retiredPeer.retiredOperations["export"] = &classState{slots: retiredSlots}
+	if err := active.ShareOperationCapacityFrom(retiredPeer); err != nil {
+		t.Fatalf("active operation did not match retired peer operation: %v", err)
+	}
+	if got := retiredPeer.retiredOperations["export"].slots; got != active.operations["export"].slots {
+		t.Fatal("active operation did not share the retired peer slot counter")
+	}
+
+	retiredOnly := testCoordinator(t, testPolicy(), 10, &now)
+	retiredOnly.retiredOperations["removed"] = &classState{
+		slots: &operationSlots{callers: make(map[[sha256.Size]byte]int)},
+	}
+	if err := retiredOnly.ShareOperationCapacityFrom(empty); err != nil {
+		t.Fatalf("unpaired retired operation should be ignored: %v", err)
+	}
+}
+
+func TestClassStateFullyRefilledRequiresAllBudgetsAndSlotsIdle(t *testing.T) {
+	now := time.Now()
+	limit := Limit{Rate: 1, Burst: 1}
+	state := &classState{
+		shared:  newLimiter(limit),
+		callers: make(map[[sha256.Size]byte]*callerState),
+	}
+	if !state.fullyRefilled(now) {
+		t.Fatal("empty class state should be fully refilled")
+	}
+	state.active = 1
+	if state.fullyRefilled(now) {
+		t.Fatal("active class was considered reclaimable")
+	}
+	state.active = 0
+	state.slots = &operationSlots{active: 1, callers: make(map[[sha256.Size]byte]int)}
+	if state.fullyRefilled(now) {
+		t.Fatal("active operation slot was considered reclaimable")
+	}
+	state.slots.active = 0
+	state.shared.AllowN(now, 1)
+	if state.fullyRefilled(now) {
+		t.Fatal("depleted shared budget was considered reclaimable")
+	}
+	state.shared = newLimiter(limit)
+	key := sha256.Sum256([]byte("alice"))
+	caller := &callerState{key: key, limiter: newLimiter(limit)}
+	state.callers[key] = caller
+	caller.active = 1
+	if state.fullyRefilled(now) {
+		t.Fatal("active caller was considered reclaimable")
+	}
+	caller.active = 0
+	caller.limiter.AllowN(now, 1)
+	if state.fullyRefilled(now) {
+		t.Fatal("depleted caller budget was considered reclaimable")
+	}
+}
+
+func TestCallerCapacityDecisionObserveTrackingEdges(t *testing.T) {
+	if got := callerCapacityDecision(nil, true, func(func()) {}); got.Reason != ReasonCallerCapacity {
+		t.Fatalf("nil class state decision = %+v", got)
+	}
+	state := &classState{
+		slots: &operationSlots{callers: make(map[[sha256.Size]byte]int), maxInFlight: 1},
+	}
+	if got := callerCapacityDecision(state, true, func(func()) {}); got.Reason != ReasonOperationCapacity {
+		t.Fatalf("operation capacity decision = %+v", got)
+	}
+	state.slots.maxInFlight = 0
+	if got := callerCapacityDecision(state, false, func(func()) {}); got.Reason != ReasonCallerCapacity {
+		t.Fatalf("enforcement capacity decision = %+v", got)
+	}
+	if got := callerCapacityDecision(state, true, nil); got.Reason != ReasonCallerCapacity {
+		t.Fatalf("missing observe hold decision = %+v", got)
+	}
+	var release func()
+	if got := callerCapacityDecision(state, true, func(done func()) { release = done }); got.Reason != ReasonCallerCapacity {
+		t.Fatalf("observe caller-capacity decision = %+v", got)
+	}
+	if release == nil || state.active != 1 || state.slots.active != 1 || state.slots.untracked != 1 {
+		t.Fatalf("observe work was not tracked: release=%v state=%+v slots=%+v", release != nil, state, state.slots)
+	}
+	release()
+	release()
+	if state.active != 0 || state.slots.active != 0 || state.slots.untracked != 0 {
+		t.Fatalf("observe work was not released exactly once: state=%+v slots=%+v", state, state.slots)
 	}
 }
 
@@ -214,6 +363,165 @@ func TestOperationDenialDoesNotSpendOtherBudgets(t *testing.T) {
 	if got, err := c.AdmitOperation("trusted", "unknown", "carol"); err == nil || got.Allowed {
 		t.Fatalf("unknown operation did not fail explicitly: %+v, %v", got, err)
 	}
+}
+
+func TestOperationInFlightCapacityIsSharedAndLeaseReleaseIsIdempotent(t *testing.T) {
+	now := time.Unix(100, 0)
+	policy := Policy{
+		Application: Limit{Rate: 10, Burst: 10},
+		Classes: map[string]Class{
+			"public": {Shared: Limit{Rate: 10, Burst: 10}, PerCaller: Limit{Rate: 10, Burst: 10}},
+		},
+	}
+	policy.Operations = map[string]Operation{
+		"export": {
+			Shared:               Limit{Rate: 10, Burst: 10},
+			PerCaller:            Limit{Rate: 10, Burst: 10},
+			MaxInFlight:          2,
+			MaxInFlightPerCaller: 1,
+		},
+	}
+	c := testCoordinator(t, policy, 10, &now)
+	version := c.AuthorizationVersion()
+
+	first, releaseFirst, err := c.AdmitOperationAndAcquireForScope("public", "export", "alice", version, nil, false)
+	if err != nil || !first.Allowed || releaseFirst == nil {
+		t.Fatalf("first leased admission = %+v, release=%v, err=%v", first, releaseFirst != nil, err)
+	}
+	snapshot := []float64{
+		c.application.TokensAt(now),
+		c.classes["public"].shared.TokensAt(now),
+		c.classes["public"].callers[sha256.Sum256([]byte("alice"))].limiter.TokensAt(now),
+		c.operations["export"].shared.TokensAt(now),
+		c.operations["export"].callers[sha256.Sum256([]byte("alice"))].limiter.TokensAt(now),
+	}
+
+	perCaller, release, err := c.AdmitOperationAndAcquireForScope("public", "export", "alice", version, nil, false)
+	if err != nil || perCaller.Allowed || perCaller.Reason != ReasonOperationCapacity || release != nil {
+		t.Fatalf("per-caller saturation = %+v, release=%v, err=%v", perCaller, release != nil, err)
+	}
+	for i, limiter := range []*rate.Limiter{
+		c.application,
+		c.classes["public"].shared,
+		c.classes["public"].callers[sha256.Sum256([]byte("alice"))].limiter,
+		c.operations["export"].shared,
+		c.operations["export"].callers[sha256.Sum256([]byte("alice"))].limiter,
+	} {
+		if got := limiter.TokensAt(now); got != snapshot[i] {
+			t.Fatalf("capacity rejection changed budget %d from %v to %v tokens", i, snapshot[i], got)
+		}
+	}
+
+	second, releaseSecond, err := c.AdmitOperationAndAcquireForScope("public", "export", "bob", version, nil, false)
+	if err != nil || !second.Allowed || releaseSecond == nil {
+		t.Fatalf("second caller admission = %+v, release=%v, err=%v", second, releaseSecond != nil, err)
+	}
+	global, release, err := c.AdmitOperationAndAcquireForScope("public", "export", "carol", version, nil, false)
+	if err != nil || global.Allowed || global.Reason != ReasonOperationCapacity || release != nil {
+		t.Fatalf("shared saturation = %+v, release=%v, err=%v", global, release != nil, err)
+	}
+
+	releaseFirst()
+	releaseFirst()
+	third, releaseThird, err := c.AdmitOperationAndAcquireForScope("public", "export", "alice", version, nil, false)
+	if err != nil || !third.Allowed || releaseThird == nil {
+		t.Fatalf("capacity after idempotent release = %+v, release=%v, err=%v", third, releaseThird != nil, err)
+	}
+	releaseSecond()
+	releaseThird()
+}
+
+func TestOperationCapacityIsSharedBetweenPolicyModes(t *testing.T) {
+	now := time.Unix(100, 0)
+	policy := Policy{
+		Application: Limit{Rate: 10, Burst: 10},
+		Classes: map[string]Class{
+			"public": {Shared: Limit{Rate: 10, Burst: 10}, PerCaller: Limit{Rate: 10, Burst: 10}},
+		},
+		Operations: map[string]Operation{
+			"export": {
+				Shared:      Limit{Rate: 10, Burst: 10},
+				PerCaller:   Limit{Rate: 10, Burst: 10},
+				MaxInFlight: 1,
+			},
+		},
+	}
+	enforce := testCoordinator(t, policy, 10, &now)
+	observe := testCoordinator(t, policy, 10, &now)
+	if err := enforce.ShareOperationCapacityFrom(observe); err != nil {
+		t.Fatal(err)
+	}
+	_, release, err := enforce.AdmitOperationAndAcquireForScope(
+		"public", "export", "alice", enforce.AuthorizationVersion(), nil, false,
+	)
+	if err != nil || release == nil {
+		t.Fatalf("enforcement lease: release=%v, err=%v", release != nil, err)
+	}
+	decision, observeRelease, err := observe.AdmitOperationAndAcquireForScope(
+		"public", "export", "bob", observe.AuthorizationVersion(), nil, true,
+	)
+	if err != nil || decision.Allowed || decision.Reason != ReasonOperationCapacity || observeRelease != nil {
+		t.Fatalf("observe mode exceeded shared operation capacity: %+v, release=%v, err=%v", decision, observeRelease != nil, err)
+	}
+	release()
+	decision, observeRelease, err = observe.AdmitOperationAndAcquireForScope(
+		"public", "export", "bob", observe.AuthorizationVersion(), nil, true,
+	)
+	if err != nil || !decision.Allowed || observeRelease == nil {
+		t.Fatalf("observe mode after release: %+v, release=%v, err=%v", decision, observeRelease != nil, err)
+	}
+	observeRelease()
+}
+
+func TestObserveCallerCapacityTracksWorkBeforeEnablingOperationCaps(t *testing.T) {
+	now := time.Unix(100, 0)
+	policy := Policy{
+		Application: Limit{Rate: 10, Burst: 10},
+		Classes: map[string]Class{
+			"public": {Shared: Limit{Rate: 10, Burst: 10}, PerCaller: Limit{Rate: 10, Burst: 10}},
+		},
+		Operations: map[string]Operation{
+			"export": {Shared: Limit{Rate: 10, Burst: 10}, PerCaller: Limit{Rate: 10, Burst: 10}},
+		},
+	}
+	c := testCoordinator(t, policy, 1, &now)
+	first, firstRelease, err := c.AdmitOperationAndAcquireForScope(
+		"public", "export", "alice", c.AuthorizationVersion(), nil, true,
+	)
+	if err != nil || !first.Allowed || firstRelease == nil {
+		t.Fatalf("first request = %+v, release=%v, error=%v", first, firstRelease != nil, err)
+	}
+	firstRelease()
+	second, secondRelease, err := c.AdmitOperationAndAcquireForScope(
+		"public", "export", "bob", c.AuthorizationVersion(), nil, true,
+	)
+	if err != nil || second.Reason != ReasonCallerCapacity || secondRelease == nil {
+		t.Fatalf("untracked observe request = %+v, release=%v, error=%v", second, secondRelease != nil, err)
+	}
+	if got := c.OperationCapacities()["export"].Active; got != 1 {
+		t.Fatalf("untracked observe work missing from capacity: %d", got)
+	}
+	operation := policy.Operations["export"]
+	operation.MaxInFlight = 2
+	operation.MaxInFlightPerCaller = 1
+	policy.Operations["export"] = operation
+	if _, err := c.Reconfigure(policy, 1, false); err != nil {
+		t.Fatal(err)
+	}
+	decision, release, err := c.AdmitOperationAndAcquireForScope(
+		"public", "export", "alice", c.AuthorizationVersion(), nil, true,
+	)
+	if err != nil || decision.Reason != ReasonOperationCapacity || release != nil {
+		t.Fatalf("per-caller cap overlooked untracked work: %+v, release=%v, error=%v", decision, release != nil, err)
+	}
+	secondRelease()
+	decision, release, err = c.AdmitOperationAndAcquireForScope(
+		"public", "export", "alice", c.AuthorizationVersion(), nil, true,
+	)
+	if err != nil || !decision.Allowed || release == nil {
+		t.Fatalf("operation did not resume after untracked work: %+v, release=%v, error=%v", decision, release != nil, err)
+	}
+	release()
 }
 
 func TestRefillAndRetry(t *testing.T) {

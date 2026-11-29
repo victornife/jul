@@ -1,0 +1,266 @@
+// Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+// SPDX-License-Identifier: agpl
+
+package app
+
+import (
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"jul/internal/config"
+)
+
+func TestAdmissionServingRejectsSaturatedPublicSlotsBeforeBackend(t *testing.T) {
+	entered := make(chan struct{})
+	releaseBackend := make(chan struct{})
+	var released atomic.Bool
+	var backendCalls atomic.Int32
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if backendCalls.Add(1) == 1 {
+			close(entered)
+			<-releaseBackend
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer backend.Close()
+	defer func() {
+		if released.CompareAndSwap(false, true) {
+			close(releaseBackend)
+		}
+	}()
+
+	cfg := config.ProxyTarget(backend.URL, "127.0.0.1:0")
+	cfg.AdmissionPolicies = map[string]config.AdmissionPolicyConfig{
+		"edge": {
+			MaxCallers: 16,
+			Classes: map[string]config.AdmissionClassConfig{
+				"public": {
+					Attempts:  config.QuotaLimitConfig{Rate: 100, Burst: 100},
+					MaxActive: 1,
+				},
+			},
+		},
+	}
+	cfg.Servers[0].Locations[0].AdmissionPolicy = "edge"
+	proxy := startQuotaHTTPServer(t, cfg)
+
+	type result struct {
+		status int
+		err    error
+	}
+	first := make(chan result, 1)
+	go func() {
+		response, err := proxy.Client().Get(proxy.URL + "/")
+		if err != nil {
+			first <- result{err: err}
+			return
+		}
+		_, readErr := io.Copy(io.Discard, response.Body)
+		_ = response.Body.Close()
+		if readErr != nil {
+			first <- result{err: readErr}
+			return
+		}
+		first <- result{status: response.StatusCode}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first request did not reach the backend")
+	}
+
+	second, err := proxy.Client().Get(proxy.URL + "/")
+	if err != nil {
+		t.Fatalf("second request: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, second.Body)
+	_ = second.Body.Close()
+	if second.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("second request status = %d, want 503", second.StatusCode)
+	}
+	if second.ProtoMajor != 1 {
+		t.Fatalf("second request protocol = %s, want HTTP/1.x", second.Proto)
+	}
+
+	if released.CompareAndSwap(false, true) {
+		close(releaseBackend)
+	}
+	if got := <-first; got.err != nil || got.status != http.StatusNoContent {
+		t.Fatalf("first request result = %+v, want 204", got)
+	}
+}
+
+func TestAdmissionServingProtectsVerifiedIngressWhenPublicSlotsAreFull(t *testing.T) {
+	entered := make(chan struct{})
+	releaseBackend := make(chan struct{})
+	var released atomic.Bool
+	var backendCalls atomic.Int32
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if backendCalls.Add(1) == 1 {
+			close(entered)
+			<-releaseBackend
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer backend.Close()
+	defer func() {
+		if released.CompareAndSwap(false, true) {
+			close(releaseBackend)
+		}
+	}()
+
+	caFile, certFile, keyFile, roots, clientCert, _ := generateTestPKI(t, t.TempDir())
+	serverCert, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		t.Fatalf("load test server certificate: %v", err)
+	}
+	fingerprint := sha256.Sum256(clientCert.Certificate[0])
+	cfg := config.ProxyTarget(backend.URL, "127.0.0.1:0")
+	cfg.Servers[0].TLS = &config.TLSConfig{
+		Enabled: true,
+		Cert:    certFile,
+		Key:     keyFile,
+		ClientAuth: &config.ClientAuthConfig{
+			Mode:   "request",
+			CAFile: caFile,
+		},
+	}
+	cfg.AdmissionPolicies = map[string]config.AdmissionPolicyConfig{
+		"edge": {
+			MaxCallers: 16,
+			Certificates: []config.AdmissionCertificateMatch{
+				{SHA256: hex.EncodeToString(fingerprint[:]), Class: "ingress"},
+			},
+			Classes: map[string]config.AdmissionClassConfig{
+				"public": {
+					Attempts:  config.QuotaLimitConfig{Rate: 100, Burst: 100},
+					MaxActive: 1,
+				},
+				"ingress": {
+					Attempts:  config.QuotaLimitConfig{Rate: 100, Burst: 100},
+					MaxActive: 1,
+				},
+			},
+		},
+	}
+	cfg.Servers[0].Locations[0].AdmissionPolicy = "edge"
+	if err := config.Validate(cfg); err != nil {
+		t.Fatalf("validate mTLS admission config: %v", err)
+	}
+	factory, cleanup := minimalFactory(t)
+	factory.AdmissionRuntime = newAdmissionRuntime()
+	handlers, retire, err := factory.Build(t.Context(), cfg, true)
+	if err != nil {
+		cleanup()
+		t.Fatalf("build mTLS admission handler: %v", err)
+	}
+	handler := handlers[cfg.Servers[0].Listen]
+	if handler == nil {
+		cleanup()
+		t.Fatalf("handler for %q was not built", cfg.Servers[0].Listen)
+	}
+	server := httptest.NewUnstartedServer(handler)
+	server.TLS = &tls.Config{
+		Certificates: []tls.Certificate{serverCert},
+		ClientAuth:   tls.RequestClientCert,
+		ClientCAs:    roots,
+		MinVersion:   tls.VersionTLS12,
+	}
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	t.Cleanup(func() {
+		server.Close()
+		if retire != nil {
+			retire()
+		}
+		cleanup()
+	})
+
+	publicTransport := &http.Transport{
+		TLSClientConfig:   &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+		ForceAttemptHTTP2: true,
+	}
+	defer publicTransport.CloseIdleConnections()
+	publicClient := &http.Client{Transport: publicTransport, Timeout: 5 * time.Second}
+	first := make(chan error, 1)
+	go func() {
+		response, err := publicClient.Get(server.URL + "/")
+		if err != nil {
+			first <- err
+			return
+		}
+		_, readErr := io.Copy(io.Discard, response.Body)
+		_ = response.Body.Close()
+		if readErr != nil {
+			first <- readErr
+			return
+		}
+		if response.StatusCode != http.StatusNoContent {
+			first <- fmt.Errorf("first public response status = %d, want 204", response.StatusCode)
+			return
+		}
+		if response.ProtoMajor != 2 {
+			first <- fmt.Errorf("first public protocol = %s, want HTTP/2", response.Proto)
+			return
+		}
+		first <- nil
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first public request did not reach the backend")
+	}
+
+	second, err := publicClient.Get(server.URL + "/")
+	if err != nil {
+		t.Fatalf("second public request: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, second.Body)
+	_ = second.Body.Close()
+	if second.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("second public request status = %d, want 503", second.StatusCode)
+	}
+	if second.ProtoMajor != 2 {
+		t.Fatalf("second public protocol = %s, want HTTP/2", second.Proto)
+	}
+
+	protectedTransport := &http.Transport{
+		TLSClientConfig: &tls.Config{
+			RootCAs:      roots,
+			Certificates: []tls.Certificate{clientCert},
+			MinVersion:   tls.VersionTLS12,
+		},
+		ForceAttemptHTTP2: true,
+	}
+	defer protectedTransport.CloseIdleConnections()
+	protectedClient := &http.Client{Transport: protectedTransport, Timeout: 5 * time.Second}
+	protected, err := protectedClient.Get(server.URL + "/")
+	if err != nil {
+		t.Fatalf("verified ingress request while public slots are full: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, protected.Body)
+	_ = protected.Body.Close()
+	if protected.StatusCode != http.StatusNoContent {
+		t.Fatalf("verified ingress status = %d, want 204", protected.StatusCode)
+	}
+	if protected.ProtoMajor != 2 {
+		t.Fatalf("verified ingress protocol = %s, want HTTP/2", protected.Proto)
+	}
+	if released.CompareAndSwap(false, true) {
+		close(releaseBackend)
+	}
+	if err := <-first; err != nil {
+		t.Fatalf("first public request: %v", err)
+	}
+	if got := backendCalls.Load(); got != 2 {
+		t.Fatalf("backend calls = %d, want 2 (one public and one protected)", got)
+	}
+}

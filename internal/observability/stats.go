@@ -59,6 +59,15 @@ type StatsSnapshot struct {
 	// QuotaDecisions holds per-configured-policy decision counts keyed by mode
 	// and bounded reason. Caller identities and request data are never keys.
 	QuotaDecisions map[string]map[string]float64 `json:"quotaDecisions,omitempty"`
+	// QuotaCapacity holds live operation-slot utilization by policy and operation.
+	QuotaCapacity map[string]map[string]QuotaOperationCapacity `json:"quotaCapacity,omitempty"`
+	// AdmissionDecisions holds per-configured-policy early admission outcomes.
+	// Policy names are bounded by configuration and caller identities are never
+	// keys.
+	AdmissionDecisions map[string]map[string]float64 `json:"admissionDecisions,omitempty"`
+	// AdmissionCapacity reports live active and configured slots by policy and
+	// class; both dimensions are configuration-bounded.
+	AdmissionCapacity map[string]map[string]AdmissionClassCapacity `json:"admissionCapacity,omitempty"`
 
 	// ── Runtime resources and capacity (#431) ──────────────────────────────
 	//
@@ -239,6 +248,15 @@ func (m *Metrics) Snapshot() StatsSnapshot {
 	}
 	if source := m.quotaDecisionSource.Load(); source != nil && *source != nil {
 		snap.QuotaDecisions = (*source)()
+	}
+	if source := m.quotaCapacitySource.Load(); source != nil && *source != nil {
+		snap.QuotaCapacity = (*source)()
+	}
+	if source := m.admissionSource.Load(); source != nil && *source != nil {
+		snap.AdmissionDecisions = (*source)()
+	}
+	if source := m.admissionCapacity.Load(); source != nil && *source != nil {
+		snap.AdmissionCapacity = (*source)()
 	}
 	if err == nil && m.transportRetired != nil {
 		snap.GenerationRetirements = &GenerationRetirementStats{}

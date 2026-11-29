@@ -1162,6 +1162,336 @@ func TestQuotaObserveUsesCounterfactualStateAndStillServes(t *testing.T) {
 	}
 }
 
+func TestQuotaOperationCapacityIsHardInObserveModeAndReleasedAfterHandler(t *testing.T) {
+	runtime := newQuotaRuntime()
+	cfg := quotaRuntimeConfig("observe")
+	policy := cfg.QuotaPolicies["app"]
+	policy.Operations = map[string]config.QuotaOperationConfig{
+		"export": {
+			Shared:      config.QuotaLimitConfig{Rate: 10, Burst: 10},
+			PerCaller:   config.QuotaLimitConfig{Rate: 10, Burst: 10},
+			MaxInFlight: 2,
+		},
+	}
+	cfg.QuotaPolicies["app"] = policy
+	candidate := prepareQuotaCandidate(t, runtime, cfg)
+	binding := candidate.Binding("app")
+	candidate.Commit()
+
+	entered := make(chan struct{}, 2)
+	unblock := make(chan struct{})
+	var dispatched atomic.Int32
+	handler := quotaMiddleware(binding, "export", nil, nil)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		if dispatched.Add(1) <= 2 {
+			entered <- struct{}{}
+			<-unblock
+		}
+	}))
+	startRequest := func() (<-chan struct{}, *httptest.ResponseRecorder) {
+		done := make(chan struct{})
+		recorder := httptest.NewRecorder()
+		go func() {
+			defer close(done)
+			handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "http://example.test/", nil))
+		}()
+		return done, recorder
+	}
+	waitEntered := func() {
+		t.Helper()
+		select {
+		case <-entered:
+		case <-time.After(time.Second):
+			t.Fatal("operation did not reach the handler")
+		}
+	}
+
+	firstDone, _ := startRequest()
+	waitEntered()
+	secondDone, second := startRequest()
+	waitEntered()
+	if second.Code != http.StatusOK || dispatched.Load() != 2 {
+		t.Fatalf("rate-limited observe-mode operation did not run: status=%d dispatches=%d", second.Code, dispatched.Load())
+	}
+	saturated := httptest.NewRecorder()
+	handler.ServeHTTP(saturated, httptest.NewRequest(http.MethodGet, "http://example.test/", nil))
+	if saturated.Code != http.StatusServiceUnavailable || dispatched.Load() != 2 {
+		t.Fatalf("saturated observe-mode operation: status=%d dispatches=%d", saturated.Code, dispatched.Load())
+	}
+
+	close(unblock)
+	for _, done := range []<-chan struct{}{firstDone, secondDone} {
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Fatal("operation did not return")
+		}
+	}
+
+	third := httptest.NewRecorder()
+	handler.ServeHTTP(third, httptest.NewRequest(http.MethodGet, "http://example.test/", nil))
+	if third.Code != http.StatusOK || dispatched.Load() != 3 {
+		t.Fatalf("operation capacity was not released: status=%d dispatches=%d", third.Code, dispatched.Load())
+	}
+}
+
+func TestQuotaOperationCapacityFailsClosedWhenCallerStoreIsFull(t *testing.T) {
+	runtime := newQuotaRuntime()
+	cfg := quotaRuntimeConfig("observe")
+	policy := cfg.QuotaPolicies["app"]
+	policy.MaxCallers = 1
+	policy.Operations = map[string]config.QuotaOperationConfig{
+		"export": {
+			Shared:      config.QuotaLimitConfig{Rate: 10, Burst: 10},
+			PerCaller:   config.QuotaLimitConfig{Rate: 10, Burst: 10},
+			MaxInFlight: 1,
+		},
+	}
+	cfg.QuotaPolicies["app"] = policy
+	candidate := prepareQuotaCandidate(t, runtime, cfg)
+	binding := candidate.Binding("app")
+	candidate.Commit()
+
+	entered := make(chan struct{})
+	unblock := make(chan struct{})
+	var dispatched atomic.Int32
+	handler := quotaMiddleware(binding, "export", nil, nil)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		if dispatched.Add(1) == 1 {
+			close(entered)
+		}
+		<-unblock
+	}))
+	firstDone := make(chan struct{})
+	go func() {
+		defer close(firstDone)
+		request := httptest.NewRequest(http.MethodGet, "http://example.test/", nil)
+		request.RemoteAddr = "192.0.2.1:1234"
+		handler.ServeHTTP(httptest.NewRecorder(), request)
+	}()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		close(unblock)
+		t.Fatal("first operation did not reach the handler")
+	}
+
+	second := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "http://example.test/", nil)
+	request.RemoteAddr = "192.0.2.2:1234"
+	handler.ServeHTTP(second, request)
+	if second.Code != http.StatusServiceUnavailable || dispatched.Load() != 1 {
+		t.Fatalf("caller-store saturation bypassed operation cap: status=%d dispatches=%d", second.Code, dispatched.Load())
+	}
+	close(unblock)
+	select {
+	case <-firstDone:
+	case <-time.After(time.Second):
+		t.Fatal("first operation did not return")
+	}
+}
+
+func TestQuotaOperationCapacitySurvivesModeReload(t *testing.T) {
+	runtime := newQuotaRuntime()
+	withOperation := func(mode string) *config.Config {
+		cfg := quotaRuntimeConfig(mode)
+		policy := cfg.QuotaPolicies["app"]
+		policy.Operations = map[string]config.QuotaOperationConfig{
+			"export": {
+				Shared:      config.QuotaLimitConfig{Rate: 10, Burst: 10},
+				PerCaller:   config.QuotaLimitConfig{Rate: 10, Burst: 10},
+				MaxInFlight: 1,
+			},
+		}
+		cfg.QuotaPolicies["app"] = policy
+		return cfg
+	}
+	initial := prepareQuotaCandidate(t, runtime, withOperation("enforce"))
+	enforceBinding := initial.Binding("app")
+	initial.Commit()
+
+	entered := make(chan struct{})
+	unblock := make(chan struct{})
+	var dispatched atomic.Int32
+	enforceHandler := quotaMiddleware(enforceBinding, "export", nil, nil)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		if dispatched.Add(1) == 1 {
+			close(entered)
+		}
+		<-unblock
+	}))
+	firstDone := make(chan struct{})
+	go func() {
+		defer close(firstDone)
+		enforceHandler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "http://example.test/", nil))
+	}()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		close(unblock)
+		t.Fatal("enforced operation did not reach the handler")
+	}
+	if usage := runtime.capacitySnapshot()["app"]["export"]; usage.Active != 1 || usage.Limit != 1 {
+		t.Fatalf("operation capacity while active: %+v", usage)
+	}
+
+	observeCandidate := prepareQuotaCandidate(t, runtime, withOperation("observe"))
+	observeBinding := observeCandidate.Binding("app")
+	observeCandidate.Commit()
+	observeHandler := quotaMiddleware(observeBinding, "export", nil, nil)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		dispatched.Add(1)
+	}))
+	recorder := httptest.NewRecorder()
+	observeHandler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "http://example.test/", nil))
+	if recorder.Code != http.StatusServiceUnavailable || dispatched.Load() != 1 {
+		t.Fatalf("mode reload exceeded operation capacity: status=%d dispatches=%d", recorder.Code, dispatched.Load())
+	}
+	close(unblock)
+	select {
+	case <-firstDone:
+	case <-time.After(time.Second):
+		t.Fatal("enforced operation did not return")
+	}
+	if usage := runtime.capacitySnapshot()["app"]["export"]; usage.Active != 0 || usage.Limit != 1 {
+		t.Fatalf("operation capacity after release: %+v", usage)
+	}
+
+	recorder = httptest.NewRecorder()
+	observeHandler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "http://example.test/", nil))
+	if recorder.Code != http.StatusOK || dispatched.Load() != 2 {
+		t.Fatalf("operation capacity remained occupied after reload request completed: status=%d dispatches=%d", recorder.Code, dispatched.Load())
+	}
+}
+
+func TestQuotaOperationRemovalWithDifferentModeBalances(t *testing.T) {
+	runtime := newQuotaRuntime()
+	cfg := quotaRuntimeConfig("enforce")
+	policy := cfg.QuotaPolicies["app"]
+	policy.Operations = map[string]config.QuotaOperationConfig{
+		"export": {
+			Shared:      config.QuotaLimitConfig{Rate: 1, Burst: 1},
+			PerCaller:   config.QuotaLimitConfig{Rate: 1, Burst: 1},
+			MaxInFlight: 1,
+		},
+	}
+	cfg.QuotaPolicies["app"] = policy
+	first := prepareQuotaCandidate(t, runtime, cfg)
+	binding := first.Binding("app")
+	first.Commit()
+	handler := quotaMiddleware(binding, "export", nil, nil)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "http://example.test/", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("initial operation returned %d", recorder.Code)
+	}
+
+	withoutOperation := quotaRuntimeConfig("enforce")
+	removed := prepareQuotaCandidate(t, runtime, withoutOperation)
+	removed.Commit()
+	restored := prepareQuotaCandidate(t, runtime, cfg)
+	restoredBinding := restored.Binding("app")
+	restored.Commit()
+	handler = quotaMiddleware(restoredBinding, "export", nil, nil)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	recorder = httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "http://example.test/", nil))
+	if recorder.Code != http.StatusTooManyRequests {
+		t.Fatalf("restoring depleted operation returned %d, want 429", recorder.Code)
+	}
+}
+
+func TestQuotaOperationSlotHeldUntilCanceledHandlerReturns(t *testing.T) {
+	runtime := newQuotaRuntime()
+	cfg := quotaRuntimeConfig("observe")
+	policy := cfg.QuotaPolicies["app"]
+	policy.Operations = map[string]config.QuotaOperationConfig{
+		"export": {
+			Shared:      config.QuotaLimitConfig{Rate: 10, Burst: 10},
+			PerCaller:   config.QuotaLimitConfig{Rate: 10, Burst: 10},
+			MaxInFlight: 1,
+		},
+	}
+	cfg.QuotaPolicies["app"] = policy
+	candidate := prepareQuotaCandidate(t, runtime, cfg)
+	binding := candidate.Binding("app")
+	candidate.Commit()
+	started := make(chan struct{})
+	canceled := make(chan struct{})
+	finish := make(chan struct{})
+	var finishOnce sync.Once
+	defer finishOnce.Do(func() { close(finish) })
+	var count atomic.Int32
+	handler := quotaMiddleware(binding, "export", nil, nil)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if count.Add(1) == 1 {
+			close(started)
+			<-r.Context().Done()
+			close(canceled)
+			<-finish
+		}
+	}))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "http://example.test/", nil).WithContext(ctx))
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("operation did not start")
+	}
+	cancel()
+	select {
+	case <-canceled:
+	case <-time.After(time.Second):
+		t.Fatal("handler did not receive cancellation")
+	}
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "http://example.test/", nil))
+	if recorder.Code != http.StatusServiceUnavailable || count.Load() != 1 {
+		t.Fatalf("canceled but running handler lost its slot: status=%d dispatches=%d", recorder.Code, count.Load())
+	}
+	finishOnce.Do(func() { close(finish) })
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("canceled handler did not return")
+	}
+	recorder = httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "http://example.test/", nil))
+	if recorder.Code != http.StatusOK || count.Load() != 2 {
+		t.Fatalf("capacity was not released after cleanup: status=%d dispatches=%d", recorder.Code, count.Load())
+	}
+}
+
+func TestQuotaOperationSlotReleasedOnPanic(t *testing.T) {
+	runtime := newQuotaRuntime()
+	cfg := quotaRuntimeConfig("observe")
+	policy := cfg.QuotaPolicies["app"]
+	policy.Operations = map[string]config.QuotaOperationConfig{
+		"export": {
+			Shared:      config.QuotaLimitConfig{Rate: 10, Burst: 10},
+			PerCaller:   config.QuotaLimitConfig{Rate: 10, Burst: 10},
+			MaxInFlight: 1,
+		},
+	}
+	cfg.QuotaPolicies["app"] = policy
+	candidate := prepareQuotaCandidate(t, runtime, cfg)
+	binding := candidate.Binding("app")
+	candidate.Commit()
+	handler := quotaMiddleware(binding, "export", nil, nil)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		panic("handler panic")
+	}))
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("handler did not panic")
+			}
+		}()
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "http://example.test/", nil))
+	}()
+	if usage := runtime.capacitySnapshot()["app"]["export"]; usage.Active != 0 {
+		t.Fatalf("operation slot leaked after panic: %+v", usage)
+	}
+}
+
 func TestQuotaClassificationUsesLongestAttributedPool(t *testing.T) {
 	binding := &quotaBinding{
 		principals: map[quotaPrincipalKey]string{},

@@ -53,6 +53,7 @@ func startQuotaHTTPServer(t *testing.T, cfg *config.Config) *httptest.Server {
 	}
 	factory, cleanup := minimalFactory(t)
 	factory.QuotaRuntime = newQuotaRuntime()
+	factory.AdmissionRuntime = newAdmissionRuntime()
 	handlers, retire, err := factory.Build(context.Background(), cfg, true)
 	if err != nil {
 		cleanup()

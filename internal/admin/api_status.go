@@ -146,8 +146,10 @@ func (s *Server) runtimeStatus(c *config.Config) []FeatureStatus {
 		pluginLocs           int
 		totalLocs            int
 		quotaRoutes          int
+		admissionRoutes      int
 	)
 	quotaPolicies := len(c.QuotaPolicies)
+	admissionPolicies := len(c.AdmissionPolicies)
 	trustedAddrs := map[string]bool{}
 	for i := range c.Servers {
 		srv := &c.Servers[i]
@@ -193,6 +195,9 @@ func (s *Server) runtimeStatus(c *config.Config) []FeatureStatus {
 			loc := &srv.Locations[j]
 			if loc.QuotaPolicy != "" {
 				quotaRoutes++
+			}
+			if loc.AdmissionPolicy != "" {
+				admissionRoutes++
 			}
 			if loc.Expires != nil {
 				expiresLocs++
@@ -443,6 +448,16 @@ func (s *Server) runtimeStatus(c *config.Config) []FeatureStatus {
 		}
 		quotaDetail += countUnit(quotaRoutes, "attached route")
 	}
+	admissionDetail := ""
+	if admissionPolicies > 0 {
+		admissionDetail = countUnit(admissionPolicies, "policy")
+	}
+	if admissionRoutes > 0 {
+		if admissionDetail != "" {
+			admissionDetail += "; "
+		}
+		admissionDetail += countUnit(admissionRoutes, "attached route")
+	}
 
 	return []FeatureStatus{
 		{Group: "Traffic", Name: "Virtual hosts", Active: len(c.Servers) > 0, Detail: vhostDetail},
@@ -456,6 +471,7 @@ func (s *Server) runtimeStatus(c *config.Config) []FeatureStatus {
 		{Group: "Traffic", Name: "Response cache", Active: c.Cache.Enabled, Detail: cacheDetail},
 		{Group: "Traffic", Name: "Compression", Active: c.Compression.IsEnabled(), Detail: comprDetail},
 		{Group: "Traffic", Name: "Rate limiting", Active: c.RateLimit.Enabled, Detail: rlDetail},
+		{Group: "Traffic", Name: "Early admission", Active: admissionRoutes > 0, Detail: admissionDetail},
 		{Group: "Traffic", Name: "Application quotas", Active: quotaRoutes > 0, Detail: quotaDetail},
 
 		{Group: "Security", Name: "TLS", Active: tlsServers > 0, Detail: countDetailIf(tlsServers, "server block")},

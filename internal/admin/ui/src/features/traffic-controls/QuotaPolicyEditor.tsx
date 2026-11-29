@@ -36,6 +36,8 @@ interface QuotaOperationDraft {
   name: string;
   shared: QuotaLimitDraft;
   perCaller: QuotaLimitDraft;
+  maxInFlight: number;
+  maxInFlightPerCaller: number;
 }
 
 interface QuotaPolicyDraft {
@@ -91,6 +93,8 @@ function seedPolicy(policy?: QuotaPolicyProjection): QuotaPolicyDraft {
       name: item.name,
       shared: { ...item.shared },
       perCaller: { ...item.per_caller },
+      maxInFlight: item.max_in_flight ?? 0,
+      maxInFlightPerCaller: item.max_in_flight_per_caller ?? 0,
     })),
   };
 }
@@ -145,6 +149,8 @@ function policyPatch(draft: QuotaPolicyDraft, previous?: QuotaPolicyProjection):
       {
         shared: item.shared,
         per_caller: item.perCaller,
+        max_in_flight: item.maxInFlight,
+        max_in_flight_per_caller: item.maxInFlightPerCaller,
       },
     ]),
   );
@@ -201,7 +207,13 @@ function positiveDraft(draft: QuotaPolicyDraft): boolean {
         item.shared.rate > 0 &&
         item.shared.burst > 0 &&
         item.perCaller.rate > 0 &&
-        item.perCaller.burst > 0,
+        item.perCaller.burst > 0 &&
+        Number.isInteger(item.maxInFlight) &&
+        item.maxInFlight >= 0 &&
+        item.maxInFlight <= 1_000_000 &&
+        Number.isInteger(item.maxInFlightPerCaller) &&
+        item.maxInFlightPerCaller >= 0 &&
+        item.maxInFlightPerCaller <= item.maxInFlight,
     )
   );
 }
@@ -509,7 +521,10 @@ export function QuotaPolicyEditor({
                   ...value,
                   operations: [
                     ...value.operations,
-                    { name: "", shared: { rate: 5, burst: 5 }, perCaller: { rate: 2, burst: 2 } },
+                    {
+                      name: "", shared: { rate: 5, burst: 5 }, perCaller: { rate: 2, burst: 2 },
+                      maxInFlight: 0, maxInFlightPerCaller: 0,
+                    },
                   ],
                 }));
               }}
@@ -611,9 +626,37 @@ export function QuotaPolicyEditor({
                     }));
                   }}
                 />
+                <NumberField
+                  label="Maximum in-flight operations"
+                  value={item.maxInFlight}
+                  onChange={(maxInFlight) => {
+                    setDraft((value) => ({
+                      ...value,
+                      operations: value.operations.map((operation, operationIndex) =>
+                        operationIndex === index ? { ...operation, maxInFlight } : operation,
+                      ),
+                    }));
+                  }}
+                />
+                <NumberField
+                  label="Maximum in-flight per caller"
+                  value={item.maxInFlightPerCaller}
+                  onChange={(maxInFlightPerCaller) => {
+                    setDraft((value) => ({
+                      ...value,
+                      operations: value.operations.map((operation, operationIndex) =>
+                        operationIndex === index ? { ...operation, maxInFlightPerCaller } : operation,
+                      ),
+                    }));
+                  }}
+                />
               </div>
             </div>
           ))}
+          <p className="text-xs text-jul-muted">
+            Zero disables a ceiling. In-flight ceilings are enforced even when quota mode is observe.
+            Slots count HTTP handler work, not application or database work after the handler returns.
+          </p>
         </section>
 
         <section className="space-y-3 rounded-md border border-jul-border p-3">
@@ -698,6 +741,21 @@ export function QuotaPolicyEditor({
           </section>
         )}
 
+        {stats.data?.quotaCapacity && Object.keys(stats.data.quotaCapacity).length > 0 && (
+          <section className="space-y-1 rounded-md border border-jul-border p-3">
+            <h2 className="text-sm font-semibold text-jul-text">Operation HTTP capacity</h2>
+            {Object.entries(stats.data.quotaCapacity).flatMap(([name, operations]) =>
+              Object.entries(operations).map(([operation, capacity]) => (
+                <p key={`${name}:${operation}`} className="text-xs text-jul-muted">
+                  {name} / {operation}: {String(capacity.active)} active /{" "}
+                  {capacity.limit === 0 ? "unlimited" : String(capacity.limit)}
+                  {capacity.perCallerLimit ? `; per caller ${String(capacity.perCallerLimit)}` : ""}
+                </p>
+              )),
+            )}
+          </section>
+        )}
+
         {previous !== undefined && (
           <p className="text-xs text-jul-muted">
             Address pools:{" "}
@@ -737,7 +795,8 @@ export function QuotaPolicyEditor({
         {!valid && (
           <p className="text-xs text-jul-warning">
             Policy/class/operation names must be unique, rates and bursts positive, and a public class
-            is required. A new policy name cannot duplicate an existing policy.
+            is required. Operation caps must be nonnegative integers and the per-caller cap cannot
+            exceed the shared cap. A new policy name cannot duplicate an existing policy.
           </p>
         )}
         {(batch.error !== null) && (

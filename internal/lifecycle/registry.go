@@ -25,6 +25,7 @@ import "sort"
 const (
 	SubAccessControl   Subsystem = "access_control"
 	SubAccessLog       Subsystem = "access_log"
+	SubAdmission       Subsystem = "admission"
 	SubACME            Subsystem = "acme"
 	SubAdmin           Subsystem = "admin"
 	SubAuth            Subsystem = "auth"
@@ -89,6 +90,7 @@ const (
 var subsystemDescriptions = map[Subsystem]string{
 	SubAccessControl:   "Per-location allow/deny gates evaluated by the handler tree.",
 	SubAccessLog:       "Access-record emission and its sinks.",
+	SubAdmission:       "Pre-authentication request-attempt budgets and class-isolated in-flight capacity.",
 	SubACME:            "Automatic certificate management (ACME) for a TLS listener.",
 	SubAdmin:           "The admin/observability listener and its startup-owned resources.",
 	SubAuth:            "Per-location credential checks (CIDR, Basic, JWT, forward-auth).",
@@ -163,7 +165,8 @@ const (
 	reasonUpstreamStaged        = "the upstream registry stages and swaps pools on each successful reload"
 	reasonWAFRebuild            = "the WAF policy is rebuilt on each successful reload"
 	reasonRateLimitPolicy       = "the rate-limiter store accepts a new policy on each successful reload"
-	reasonQuotaPolicy           = "the process-owned quota registry reconfigures retained buckets at successful handler publication, preserving their accumulated tokens and caller state"
+	reasonQuotaPolicy           = "the process-owned quota registry reconfigures retained budgets and operation slots at successful handler publication, preserving accumulated tokens, caller state and active work"
+	reasonAdmissionPolicy       = "the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state"
 	reasonStreamRoute           = "the stream listener swaps its route pointer atomically on each successful reload"
 	reasonRBACSwap              = "the admin RBAC policy is rebuilt and atomically swapped after each successful reload"
 	reasonAdminStartup          = "the admin listener and its resources are created once at startup"
@@ -197,6 +200,7 @@ var Registry = assemble(
 	globalEntries(),
 	observabilityEntries(),
 	pluginEntries(),
+	admissionEntries(),
 	quotaEntries(),
 	rateLimitEntries(),
 	serverEntries(),
@@ -206,6 +210,20 @@ var Registry = assemble(
 	upstreamEntries(),
 	wafEntries(),
 )
+
+func admissionEntries() []Entry {
+	return hotGroup(SubAdmission, reasonAdmissionPolicy,
+		"admission_policies.*.certificates.*.class",
+		"admission_policies.*.certificates.*.sha256",
+		"admission_policies.*.classes.*.attempts.burst",
+		"admission_policies.*.classes.*.attempts.rate",
+		"admission_policies.*.classes.*.max_active",
+		"admission_policies.*.classes.*.max_active_per_caller",
+		"admission_policies.*.classes.*.per_caller_attempts.burst",
+		"admission_policies.*.classes.*.per_caller_attempts.rate",
+		"admission_policies.*.max_callers",
+	)
+}
 
 func quotaEntries() []Entry {
 	return hotGroup(SubQuota, reasonQuotaPolicy,
@@ -222,6 +240,8 @@ func quotaEntries() []Entry {
 		"quota_policies.*.mode",
 		"quota_policies.*.operations.*.per_caller.burst",
 		"quota_policies.*.operations.*.per_caller.rate",
+		"quota_policies.*.operations.*.max_in_flight",
+		"quota_policies.*.operations.*.max_in_flight_per_caller",
 		"quota_policies.*.operations.*.shared.burst",
 		"quota_policies.*.operations.*.shared.rate",
 		"quota_policies.*.pools.*.cidrs",
@@ -698,6 +718,9 @@ func locationEntries() []Entry {
 	out = append(out, hotGroup(SubQuota, reasonQuotaPolicy,
 		loc+"quota_operation",
 		loc+"quota_policy",
+	)...)
+	out = append(out, hotGroup(SubAdmission, reasonAdmissionPolicy,
+		loc+"admission_policy",
 	)...)
 	out = append(out, reserved(loc+"rate_limit.max_conns", SubRateLimit,
 		"connection caps are listener-global; Validate rejects max_conns on a location override, so no running process can have consumed it"))

@@ -36,6 +36,7 @@ func Validate(c *Config) error {
 	errs = append(errs, validateGlobalValues(c.Global)...)
 	errs = append(errs, validateMIME(c.MIME, "config")...)
 	errs = append(errs, validateQuotaPolicies(c)...)
+	errs = append(errs, validateAdmissionPolicies(c)...)
 
 	errs = append(errs, validateEgress(c.Egress)...)
 

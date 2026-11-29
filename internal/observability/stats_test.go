@@ -89,6 +89,70 @@ func TestSnapshotIncludesQuotaDecisionSource(t *testing.T) {
 	}
 }
 
+func TestSnapshotIncludesQuotaCapacitySource(t *testing.T) {
+	metrics := NewMetrics()
+	metrics.SetQuotaCapacitySource(func() map[string]map[string]QuotaOperationCapacity {
+		return map[string]map[string]QuotaOperationCapacity{
+			"api": {"export": {Active: 2, Limit: 5, PerCallerLimit: 1}},
+		}
+	})
+	got := metrics.Snapshot().QuotaCapacity["api"]["export"]
+	if got.Active != 2 || got.Limit != 5 || got.PerCallerLimit != 1 {
+		t.Fatalf("quota capacity snapshot = %+v", got)
+	}
+}
+
+func TestSnapshotIncludesAdmissionDecisionSource(t *testing.T) {
+	metrics := NewMetrics()
+	metrics.SetAdmissionDecisionSource(func() map[string]map[string]float64 {
+		return map[string]map[string]float64{
+			"edge": {"attempt_limited": 4},
+		}
+	})
+	if got := metrics.Snapshot().AdmissionDecisions["edge"]["attempt_limited"]; got != 4 {
+		t.Fatalf("admission decision snapshot = %v, want 4", got)
+	}
+}
+
+func TestSnapshotIncludesAdmissionCapacitySource(t *testing.T) {
+	metrics := NewMetrics()
+	metrics.SetAdmissionCapacitySource(func() map[string]map[string]AdmissionClassCapacity {
+		return map[string]map[string]AdmissionClassCapacity{
+			"edge": {"ingress": {Active: 1, Limit: 4, PerCallerLimit: 2}},
+		}
+	})
+	got := metrics.Snapshot().AdmissionCapacity["edge"]["ingress"]
+	if got.Active != 1 || got.Limit != 4 || got.PerCallerLimit != 2 {
+		t.Fatalf("admission capacity snapshot = %+v", got)
+	}
+}
+
+func TestCapacityAndAdmissionSourcesCanBeCleared(t *testing.T) {
+	var unavailable *Metrics
+	unavailable.SetQuotaCapacitySource(nil)
+	unavailable.SetAdmissionDecisionSource(nil)
+	unavailable.SetAdmissionCapacitySource(nil)
+
+	metrics := NewMetrics()
+	metrics.SetQuotaCapacitySource(func() map[string]map[string]QuotaOperationCapacity {
+		return map[string]map[string]QuotaOperationCapacity{"api": {"export": {Active: 1, Limit: 2}}}
+	})
+	metrics.SetAdmissionDecisionSource(func() map[string]map[string]float64 {
+		return map[string]map[string]float64{"edge": {"admitted": 1}}
+	})
+	metrics.SetAdmissionCapacitySource(func() map[string]map[string]AdmissionClassCapacity {
+		return map[string]map[string]AdmissionClassCapacity{"edge": {"public": {Active: 1, Limit: 2}}}
+	})
+	metrics.SetQuotaCapacitySource(nil)
+	metrics.SetAdmissionDecisionSource(nil)
+	metrics.SetAdmissionCapacitySource(nil)
+
+	snapshot := metrics.Snapshot()
+	if snapshot.QuotaCapacity != nil || snapshot.AdmissionDecisions != nil || snapshot.AdmissionCapacity != nil {
+		t.Fatalf("cleared sources remained in snapshot: %+v", snapshot)
+	}
+}
+
 // drive sends one request through the metrics middleware with the given status
 // and optional X-Cache state, sleeping briefly so an observable latency is
 // recorded (Windows' coarse clock makes a no-op handler record a zero sample).

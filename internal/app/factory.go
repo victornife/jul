@@ -69,6 +69,7 @@ type HandlerFactory struct {
 	Versions         *versionid.Context      // private effective-version context (#649)
 	WAFInvestigation *waf.InvestigationStore // bounded WAF transaction investigation buffer (#632)
 	QuotaRuntime     *quotaRuntime           // process-owned admission state for named application quotas
+	AdmissionRuntime *admissionRuntime       // process-owned early-attempt and reserved-slot state
 
 	mu sync.Mutex // serialises every build (startup, reload, preflight)
 
@@ -757,6 +758,18 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 			})
 		})
 	}
+	admissionCandidate, err := f.AdmissionRuntime.prepare(c, gen)
+	if err != nil {
+		return nil, err
+	}
+	gen.admissionCandidate = admissionCandidate
+	if admissionCandidate != nil {
+		server.RegisterPublishCheck(ctx, func() (func(), error) {
+			return admissionCandidate.pauseAndCheckClientAuth(func(addr string) bool {
+				return server.ClientAuthChanged(ctx, addr)
+			})
+		})
+	}
 
 	// Firewalls are built once per reload. The effective policy for a location
 	// is its own [waf] override when set, otherwise the global [waf] policy;
@@ -898,6 +911,21 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 		})
 	}
 
+	fallbackVerifiers := make(map[string]middleware.ClientCertVerifier)
+	for _, srv := range c.Servers {
+		if !AddrServesTLS(c.Servers, srv.Listen) && (srv.TLS == nil || !srv.TLS.ClientAuth.Active()) {
+			continue
+		}
+		if _, exists := fallbackVerifiers[srv.Listen]; exists {
+			continue
+		}
+		verifier, err := server.BuildClientCertVerifier(c.Servers, srv.Listen)
+		if err != nil {
+			return nil, fmt.Errorf("listen %s client_auth verifier: %w", srv.Listen, err)
+		}
+		fallbackVerifiers[srv.Listen] = verifier
+	}
+
 	// Compose the per-location modifiers. WASM middleware plugins run
 	// OUTERMOST (edge position) so they can inspect or block a request before
 	// authentication; server-level plugins wrap location-level ones. Inside
@@ -935,12 +963,16 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 		// and rejects a request that lacks a required valid certificate with 403
 		// without closing shared H2/H3 connections.
 		var cc middleware.Middleware
+		fallbackVerifier := fallbackVerifiers[srv.Listen]
 		listenerTLS := AddrServesTLS(c.Servers, srv.Listen)
 		if listenerTLS || (srv.TLS != nil && srv.TLS.ClientAuth.Active()) || loc.RequireClientCert {
 			forward := listenerClientCertForward(c.Servers, srv.Listen, srv)
 			locReqCert := loc.RequireClientCert || listenerClientAuthRequired(c.Servers, srv.Listen)
-			fallbackVerifier, _ := server.BuildClientCertVerifier(c.Servers, srv.Listen)
 			cc = middleware.ClientCertWithVerifier(locReqCert, forward, fallbackVerifier)
+		}
+		var ab *admissionBinding
+		if admissionCandidate != nil {
+			ab = admissionCandidate.Binding(loc.AdmissionPolicy)
 		}
 		var pluginMW []middleware.Middleware
 		for _, name := range srv.Plugins {
@@ -959,7 +991,7 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 		// and the cache, so every served response (hit or miss) is presented and
 		// the cache stores the origin representation.
 		respPoint := pluginSet.ResponsePoint(append(append([]string(nil), srv.Plugins...), loc.Plugins...)...)
-		if au == nil && rl == nil && qm == nil && cc == nil && wf == nil && pf == nil && len(pluginMW) == 0 {
+		if au == nil && rl == nil && qm == nil && cc == nil && wf == nil && pf == nil && len(pluginMW) == 0 && ab == nil {
 			return nil
 		}
 		return func(next http.Handler) http.Handler {
@@ -999,6 +1031,15 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 			// outermost (server plugins before location plugins).
 			for i := len(pluginMW) - 1; i >= 0; i-- {
 				h = pluginMW[i](h)
+			}
+			if ab != nil {
+				// Keep the low-cost guard outermost so saturated public
+				// traffic is rejected before plugins, client auth or inspection.
+				var observeAdmission func(string)
+				if f.Metrics != nil {
+					observeAdmission = f.Metrics.ObserveAdmissionDecision
+				}
+				h = admissionMiddleware(ab, fallbackVerifier, f.Log, observeAdmission)(h)
 			}
 			return h
 		}
