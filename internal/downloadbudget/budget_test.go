@@ -243,6 +243,305 @@ func TestLowRateBatchRefillsWithinOneTenthSecond(t *testing.T) {
 	}
 }
 
+func TestMinimumGrantAccumulatesWithoutBlockingSmallWaiters(t *testing.T) {
+	p := Policy{Rate: 1, Burst: 8192}
+	b, c := makeBudget(t, p, 2, 1)
+	defer b.Close()
+	settle(t, acquire(t, b, 8192), 8192)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	large := make(chan result, 1)
+	go func() {
+		grant, err := b.AcquireAtLeast(ctx, 8192, 64)
+		large <- result{grant, err}
+	}()
+	waitFor(t, func() bool { return b.Snapshot().Waiters == 1 })
+	for range shortStreakMax {
+		small := start(b, ctx, 1)
+		waitFor(t, func() bool { return b.Snapshot().Waiters == 2 })
+		c.advance(time.Second)
+		if err := b.Reconfigure(p); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case result := <-small:
+			if result.err != nil || result.grant == nil {
+				t.Fatalf("small grant: %+v", result)
+			}
+			settle(t, result.grant, 1)
+		case <-time.After(time.Second):
+			t.Fatal("small grant did not progress")
+		}
+	}
+	small := start(b, ctx, 1)
+	waitFor(t, func() bool { return b.Snapshot().Waiters == 2 })
+	c.advance(time.Second)
+	if err := b.Reconfigure(p); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return b.Snapshot().ReservedBytes == 1 })
+	c.advance(time.Second)
+	if err := b.Reconfigure(p); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case result := <-small:
+		if result.err != nil || result.grant == nil {
+			t.Fatalf("small grant after partial reservation: %+v", result)
+		}
+		settle(t, result.grant, 1)
+	case <-time.After(time.Second):
+		t.Fatal("small grant blocked behind minimum-grant accumulation")
+	}
+	cancel()
+	if result := <-large; !errors.Is(result.err, context.Canceled) || result.grant != nil {
+		t.Fatalf("cancelled minimum grant: %+v", result)
+	}
+	if snapshot := b.Snapshot(); snapshot.Waiters != 0 || snapshot.ReservedBytes != 0 || snapshot.AvailableBytes != 1 {
+		t.Fatalf("cancelled partial reservation not refunded: %+v", snapshot)
+	}
+}
+
+func TestMinimumGrantPartialReservationRefundOnCloseOrShrink(t *testing.T) {
+	for _, shrink := range []bool{false, true} {
+		t.Run(map[bool]string{false: "close", true: "shrink"}[shrink], func(t *testing.T) {
+			p := Policy{Rate: 100, Burst: 128}
+			b, c := makeBudget(t, p, 1, 1)
+			defer b.Close()
+			settle(t, acquire(t, b, 128), 128)
+			waiting := make(chan result, 1)
+			go func() {
+				grant, err := b.AcquireAtLeast(context.Background(), 128, 64)
+				waiting <- result{grant, err}
+			}()
+			waitFor(t, func() bool { return b.Snapshot().Waiters == 1 })
+			c.advance(200 * time.Millisecond)
+			if err := b.Reconfigure(p); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, func() bool { return b.Snapshot().ReservedBytes == 20 })
+			wantErr, wantCredit := ErrClosed, int64(20)
+			if shrink {
+				wantErr, wantCredit = ErrInvalid, 10
+				if err := b.Reconfigure(Policy{Rate: 100, Burst: 10}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				b.Close()
+			}
+			r := <-waiting
+			if !errors.Is(r.err, wantErr) || r.grant != nil {
+				t.Fatalf("interrupted grant: %+v", r)
+			}
+			if snapshot := b.Snapshot(); snapshot.Waiters != 0 || snapshot.ReservedBytes != 0 || snapshot.AvailableBytes != wantCredit {
+				t.Fatalf("partial refund: %+v, want credit %d", snapshot, wantCredit)
+			}
+		})
+	}
+}
+
+func TestMinimumGrantRotatesWithinItsWaiterClass(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		policy      Policy
+		minimum     int64
+		other       int64
+		refill      time.Duration
+		reservation int64
+	}{
+		{"tiny", Policy{Rate: 1, Burst: 64}, 64, 1, time.Second, 1},
+		{"short", Policy{Rate: 1000, Burst: 1024}, 512, 65, 64 * time.Millisecond, 64},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, c := makeBudget(t, tc.policy, 2, 1)
+			defer b.Close()
+			settle(t, acquire(t, b, tc.policy.Burst), tc.policy.Burst)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			waiting := make(chan result, 1)
+			go func() {
+				grant, err := b.AcquireAtLeast(ctx, tc.minimum, tc.minimum)
+				waiting <- result{grant, err}
+			}()
+			waitFor(t, func() bool { return b.Snapshot().Waiters == 1 })
+			other := start(b, ctx, tc.other)
+			waitFor(t, func() bool { return b.Snapshot().Waiters == 2 })
+			c.advance(tc.refill)
+			if err := b.Reconfigure(tc.policy); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, func() bool { return b.Snapshot().ReservedBytes == tc.reservation })
+			c.advance(tc.refill)
+			if err := b.Reconfigure(tc.policy); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case r := <-other:
+				if r.err != nil || r.grant == nil {
+					t.Fatalf("same-class grant: %+v", r)
+				}
+				settle(t, r.grant, r.grant.Size())
+			case <-time.After(time.Second):
+				t.Fatal("minimum reservation did not rotate within its class")
+			}
+			cancel()
+			if r := <-waiting; !errors.Is(r.err, context.Canceled) {
+				t.Fatalf("cancelled minimum grant: %+v", r)
+			}
+		})
+	}
+}
+
+func TestMinimumGrantRespectsBurstReducedDuringAccumulation(t *testing.T) {
+	p := Policy{Rate: 100, Burst: 128}
+	b, c := makeBudget(t, p, 1, 1)
+	defer b.Close()
+	settle(t, acquire(t, b, 128), 128)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	waiting := make(chan result, 1)
+	go func() {
+		grant, err := b.AcquireAtLeast(ctx, 128, 64)
+		waiting <- result{grant, err}
+	}()
+	waitFor(t, func() bool { return b.Snapshot().Waiters == 1 })
+	c.advance(200 * time.Millisecond)
+	if err := b.Reconfigure(p); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return b.Snapshot().ReservedBytes == 20 })
+	c.advance(2 * time.Second)
+	if err := b.Reconfigure(Policy{Rate: 100, Burst: 64}); err != nil {
+		t.Fatal(err)
+	}
+	r := <-waiting
+	if r.err != nil || r.grant == nil || r.grant.Size() != 64 {
+		t.Fatalf("grant after burst reduction: %+v", r)
+	}
+	settle(t, r.grant, 64)
+}
+
+func TestMinimumReservationsShareCredit(t *testing.T) {
+	p := Policy{Rate: 1000, Burst: 100}
+	b, c := makeBudget(t, p, 3, 1)
+	defer b.Close()
+	settle(t, acquire(t, b, 100), 100)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	results := make([]<-chan result, 3)
+	for i := range results {
+		resultCh := make(chan result, 1)
+		results[i] = resultCh
+		go func() {
+			grant, err := b.AcquireAtLeast(ctx, 100, 100)
+			resultCh <- result{grant, err}
+		}()
+		waitFor(t, func() bool { return b.Snapshot().Waiters == i+1 })
+	}
+	for i := range results {
+		c.advance(64 * time.Millisecond)
+		if err := b.Reconfigure(p); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, func() bool { return b.Snapshot().ReservedBytes == int64(i+1)*64 })
+	}
+	for _, resultCh := range results {
+		c.advance(36 * time.Millisecond)
+		if err := b.Reconfigure(p); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case r := <-resultCh:
+			if r.err != nil || r.grant == nil || r.grant.Size() != 100 {
+				t.Fatalf("minimum grant: %+v", r)
+			}
+			settle(t, r.grant, 100)
+		case <-time.After(time.Second):
+			t.Fatal("minimum grants failed to progress in FIFO batch order")
+		}
+	}
+	if snapshot := b.Snapshot(); snapshot.Waiters != 0 || snapshot.Outstanding != 0 || snapshot.ReservedBytes != 0 || snapshot.AvailableBytes != 0 {
+		t.Fatalf("credit conservation after grants: %+v", snapshot)
+	}
+}
+
+func TestMinimumReservationProgressesOnTimers(t *testing.T) {
+	b, err := New(Policy{Rate: 100000, Burst: 8192}, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	settle(t, acquire(t, b, 8192), 8192)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	g, err := b.AcquireAtLeast(ctx, 8192, 4096)
+	if err != nil || g == nil || g.Size() < 4096 {
+		t.Fatalf("timer-driven minimum grant: %v, %v", g, err)
+	}
+	settle(t, g, g.Size())
+}
+
+func TestMinimumReservationCancellationReconfigureCloseRace(t *testing.T) {
+	p := Policy{Rate: 1000, Burst: 100}
+	b, c := makeBudget(t, p, 16, 1)
+	settle(t, acquire(t, b, 100), 100)
+	const count = 8
+	cancels := make([]context.CancelFunc, count)
+	results := make([]<-chan result, count)
+	for i := range count {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancels[i] = cancel
+		ch := make(chan result, 1)
+		results[i] = ch
+		go func() {
+			grant, err := b.AcquireAtLeast(ctx, 100, 100)
+			ch <- result{grant, err}
+		}()
+	}
+	waitFor(t, func() bool { return b.Snapshot().Waiters == count })
+	c.advance(64 * time.Millisecond)
+	if err := b.Reconfigure(p); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return b.Snapshot().ReservedBytes == 64 })
+
+	var workers sync.WaitGroup
+	workers.Add(3)
+	go func() {
+		defer workers.Done()
+		for _, cancel := range cancels {
+			cancel()
+		}
+	}()
+	go func() {
+		defer workers.Done()
+		for i := range 100 {
+			err := b.Reconfigure(Policy{Rate: 1000, Burst: int64(i%100 + 1)})
+			if err != nil && !errors.Is(err, ErrClosed) {
+				t.Errorf("reconfigure: %v", err)
+			}
+		}
+	}()
+	go func() {
+		defer workers.Done()
+		b.Close()
+	}()
+	workers.Wait()
+	for _, ch := range results {
+		r := <-ch
+		if r.grant != nil {
+			settle(t, r.grant, 0)
+			t.Fatalf("unexpected grant: %+v", r)
+		}
+		if !errors.Is(r.err, context.Canceled) && !errors.Is(r.err, ErrClosed) && !errors.Is(r.err, ErrInvalid) {
+			t.Fatalf("unexpected result: %v", r.err)
+		}
+	}
+	if snapshot := b.Snapshot(); snapshot.Waiters != 0 || snapshot.Outstanding != 0 || snapshot.ReservedBytes != 0 {
+		t.Fatalf("minimum reservations not drained: %+v", snapshot)
+	}
+}
+
 func TestShortRequestsProgressWithoutStarvingLargeRequests(t *testing.T) {
 	p := Policy{Rate: 1000000, Burst: 20000}
 	b, c := makeBudget(t, p, 16, 1)
