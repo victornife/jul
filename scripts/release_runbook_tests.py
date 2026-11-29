@@ -168,6 +168,13 @@ def _write_zip_fixture(archive: Path, pkg_name: str, mode: str, ps_recipe: str) 
         return ps_recipe
 
 
+def _bash_executable() -> str:
+    bash = shutil.which("bash")
+    if not bash:
+        raise RuntimeError("bash is required for release verification recipe tests")
+    return str(Path(bash).resolve())
+
+
 def _discover_powershells() -> list[str]:
     found: list[str] = []
     candidates = ("pwsh", "powershell.exe") if os.name == "nt" else ("pwsh",)
@@ -236,7 +243,7 @@ class RunbookTests(unittest.TestCase):
             tmp_home = root / "tmp"
             tmp_home.mkdir()
             res = subprocess.run(
-                ["bash", "-c", wrapped],
+                [_bash_executable(), "-c", wrapped],
                 cwd=root,
                 env={
                     **os.environ,
@@ -347,7 +354,7 @@ print(json.dumps([{"verificationResult": {"statement": {
                 gh = tool_dir / "gh"
                 gh.write_text(f"#!{sys.executable}\n" + mock_gh)
                 gh.chmod(0o755)
-                result = subprocess.run(["bash", "-c", script], cwd=root,
+                result = subprocess.run([_bash_executable(), "-c", script], cwd=root,
                                         env={**os.environ, "PATH": f"{tool_dir}{os.pathsep}{os.environ['PATH']}",
                                              "tag": QUALIFICATION_TAG, "commit": QUALIFICATION_COMMIT, "MOCK_MODE": mode},
                                         capture_output=True, text=True)
@@ -384,10 +391,10 @@ print(json.dumps([{"verificationResult": {"statement": {
 
         if os.name != "nt":
             for mode in RECIPE_MODES:
-                with self.subTest(shell="bash", mode=mode):
+                with self.subTest(runner="bash", mode=mode):
                     self._run_bash_recipe_mode(bash_recipe, mode)
 
         for pwsh in _discover_powershells():
             for mode in RECIPE_MODES:
-                with self.subTest(shell=Path(pwsh).name, mode=mode):
+                with self.subTest(runner=Path(pwsh).name, mode=mode):
                     self._run_powershell_recipe_mode(pwsh, ps_recipe, mode)
