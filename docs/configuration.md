@@ -226,7 +226,11 @@ only with the meaning documented for the specific field.
 
 Run `jul check -config server.toml` before deployment for structural validation,
 stateless runtime preflight, and an immediate-close check of configured static
-roots. The `-skip-static-roots` option is for validating templates whose content
+roots. WAF policies compile in read-only dry-run mode without creating or
+opening `SecAuditLog`, `SecDebugLog`, or `SecUploadDir` files on disk, while
+enforcing the governed audit-writer and formatter contract, and resolved
+`${env:...}` / `${file:...}` secret values are redacted from both text and
+`-json` preflight diagnostics. The `-skip-static-roots` option is for validating templates whose content
 directories have not been provisioned; it weakens the deployment check. Neither
 form binds listeners or probes live backends. `jul lint` adds advisory
 best-practice findings; it never

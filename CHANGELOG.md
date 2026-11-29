@@ -27,6 +27,15 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   (#433). A real-provider staging run and independent release/soak evidence
   remain outstanding.
 
+### Fixed
+
+- Make `jul check`, `jul --check`, and offline WAF policy compilation strictly
+  read-only on disk (`SecAuditLog`, `SecDebugLog`, and `SecUploadDir` no longer
+  create or touch files during preflight while still enforcing governed
+  audit-writer and formatter rules), close transient preflight WAF/auth
+  instances, and redact resolved `${env:...}` / `${file:...}` secret values in
+  both text and `-json` preflight diagnostics (#758).
+
 ## [2.3.1] - 2026-11-24
 
 ### Security

@@ -82,6 +82,8 @@ func classifyFormatter(f plugintypes.AuditLogFormatter) formatterKind {
 }
 
 func (w *auditWriter) Init(c plugintypes.AuditLogConfig) error {
+	w.formatter = c.Formatter
+	w.kind = classifyFormatter(c.Formatter)
 	if c.Target == "" {
 		return nil
 	}
@@ -99,8 +101,6 @@ func (w *auditWriter) Init(c plugintypes.AuditLogConfig) error {
 		out, w.closer = f, f
 	}
 	w.out = out
-	w.formatter = c.Formatter
-	w.kind = classifyFormatter(c.Formatter)
 	return nil
 }
 
@@ -238,8 +238,10 @@ type auditConfig struct {
 
 // compiledAuditConfig reads the compiled audit writer and relevant-status
 // pattern. A writer that is not Jul's adapter, or a formatter other than
-// Native or JSON, is unsupported (ADR 0032 writer contract).
-func compiledAuditConfig(w coraza.WAF) (auditConfig, error) {
+// Native or JSON, is unsupported (ADR 0032 writer contract). hadAuditTarget
+// preserves formatter validation in MetadataOnly compilations where the
+// SecAuditLog path was neutralized to avoid creating files on disk.
+func compiledAuditConfig(w coraza.WAF, hadAuditTarget bool) (auditConfig, error) {
 	ptr, err := addressableEngine(w)
 	if err != nil {
 		return auditConfig{}, err
@@ -259,7 +261,7 @@ func compiledAuditConfig(w coraza.WAF) (auditConfig, error) {
 	if !ok {
 		return cfg, fmt.Errorf("waf: SecAuditLogType selects an unsupported audit writer (%s); only the Jul serial adapter is supported under the inspection governor", out.Elem().Type())
 	}
-	if aw.hasOutput() && aw.kind == formatterUnsupported {
+	if (aw.hasOutput() || hadAuditTarget) && aw.kind == formatterUnsupported {
 		return cfg, fmt.Errorf("waf: SecAuditLogFormat selects an unsupported audit formatter (%T); use Native or JSON", aw.formatter)
 	}
 	cfg.writer = aw
@@ -291,7 +293,25 @@ func closeAuditWriter(w coraza.WAF) error {
 	if !getter.IsValid() || getter.Type().NumIn() != 0 || getter.Type().NumOut() != 1 {
 		return nil
 	}
-	if out, ok := getter.Call(nil)[0].Interface().(io.Closer); ok && out != nil {
+	val := getter.Call(nil)[0]
+	if !val.IsValid() || val.IsNil() {
+		return nil
+	}
+	// Coraza's httpsWriter embeds an uninitialized nil io.Closer interface that
+	// panics if Close() is invoked on it; skip Close when an embedded Closer is nil.
+	elem := val
+	for elem.Kind() == reflect.Interface || elem.Kind() == reflect.Pointer {
+		if elem.IsNil() {
+			return nil
+		}
+		elem = elem.Elem()
+	}
+	if elem.Kind() == reflect.Struct {
+		if closerField := elem.FieldByName("Closer"); closerField.IsValid() && closerField.Kind() == reflect.Interface && closerField.IsNil() {
+			return nil
+		}
+	}
+	if out, ok := val.Interface().(io.Closer); ok && out != nil {
 		return out.Close()
 	}
 	return nil

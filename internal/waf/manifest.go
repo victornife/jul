@@ -94,7 +94,7 @@ func BuildPolicyManifest(ctx context.Context, scope string, cfg config.WAFConfig
 	if cfg.RequestBodyLimit == 0 {
 		cfg.RequestBodyLimit = config.Size(128 << 10)
 	}
-	fw, err := New(ctx, cfg, Options{Versions: versions})
+	fw, err := New(ctx, cfg, Options{Versions: versions, MetadataOnly: true})
 	if err != nil {
 		return nil, nil, err
 	}

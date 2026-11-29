@@ -5,7 +5,10 @@ package redact
 
 import (
 	"io"
+	"net/url"
+	"path"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -43,7 +46,12 @@ func sortedLongestFirst(m map[string]struct{}) []string {
 	for v := range m {
 		vals = append(vals, v)
 	}
-	sort.Slice(vals, func(i, j int) bool { return len(vals[i]) > len(vals[j]) })
+	sort.Slice(vals, func(i, j int) bool {
+		if len(vals[i]) != len(vals[j]) {
+			return len(vals[i]) > len(vals[j])
+		}
+		return vals[i] < vals[j]
+	})
 	return vals
 }
 
@@ -69,7 +77,12 @@ func (s State) WithValue(value string) State {
 	out := s.Clone()
 	out.values[value] = struct{}{}
 	out.sorted = append(out.sorted, value)
-	sort.Slice(out.sorted, func(i, j int) bool { return len(out.sorted[i]) > len(out.sorted[j]) })
+	sort.Slice(out.sorted, func(i, j int) bool {
+		if len(out.sorted[i]) != len(out.sorted[j]) {
+			return len(out.sorted[i]) > len(out.sorted[j])
+		}
+		return out.sorted[i] < out.sorted[j]
+	})
 	return out
 }
 
@@ -100,6 +113,153 @@ func (s State) Apply(input string) string {
 		}
 	}
 	return input
+}
+
+// ApplyQuoted returns input with every registered secret value and its Go
+// %q / QuoteToASCII interior form replaced by Mask, longest-first. It is used
+// on formatted error strings where %q escaping would otherwise leave quotes,
+// backslashes, tabs, or newlines in a secret unmasked without altering Count.
+func (s State) ApplyQuoted(input string) string {
+	if len(s.values) == 0 {
+		return input
+	}
+	expanded := s
+	addVariant := func(cand string) {
+		if cand == "" {
+			return
+		}
+		expanded = expanded.WithValue(cand)
+		if q := strconvQuoteInterior(cand, false); q != cand {
+			expanded = expanded.WithValue(q)
+		}
+		if qa := strconvQuoteInterior(cand, true); qa != cand {
+			expanded = expanded.WithValue(qa)
+		}
+	}
+	addURLVariants := func(rawURL string) {
+		u, err := url.Parse(rawURL)
+		if err != nil || u.Scheme == "" || u.Host == "" {
+			return
+		}
+		if !isStandardURLScheme(u.Scheme) {
+			addVariant(u.Scheme)
+		}
+		addVariant(u.Host)
+		addVariant(u.Hostname())
+		if u.User != nil {
+			addVariant(u.User.Username())
+			if pw, ok := u.User.Password(); ok {
+				addVariant(pw)
+			}
+		}
+	}
+	var seeds []string
+	pushSeed := func(val string) {
+		if val == "" {
+			return
+		}
+		seeds = append(seeds, val)
+		if trimmed := strings.TrimSpace(val); trimmed != val && trimmed != "" {
+			seeds = append(seeds, trimmed)
+		}
+	}
+	for _, v := range s.sorted {
+		pushSeed(v)
+		if strings.ContainsAny(v, "\r\n") {
+			for _, line := range strings.FieldsFunc(v, func(r rune) bool { return r == '\r' || r == '\n' }) {
+				pushSeed(line)
+			}
+		}
+	}
+	for _, seed := range seeds {
+		addVariant(seed)
+		unq := strings.Trim(seed, `"`)
+		addVariant(unq)
+		slashed := strings.ReplaceAll(unq, "\\", "/")
+		addVariant(slashed)
+		if strings.Contains(slashed, "/") {
+			cleaned := path.Clean(slashed)
+			if cleaned != "." && cleaned != "/" {
+				addVariant(cleaned)
+			}
+		}
+		if strings.Contains(unq, "://") {
+			addURLVariants(unq)
+		} else {
+			addURLVariants("http://" + strings.TrimLeft(slashed, "/"))
+			if lhs, rhs, ok := strings.Cut(unq, ":"); ok {
+				if !isStandardURLScheme(lhs) && !isStandardWAFCollection(lhs) {
+					addVariant(strings.TrimSpace(lhs))
+				}
+				addVariant(strings.TrimSpace(rhs))
+			}
+		}
+	}
+	out := expanded.Apply(input)
+	return applyFoldASCII(out, expanded.sortedValues())
+}
+
+func isStandardURLScheme(scheme string) bool {
+	switch strings.ToLower(strings.TrimSpace(scheme)) {
+	case "http", "https", "ws", "wss", "grpc", "grpcs", "unix", "tcp", "udp", "file", "env", "secret":
+		return true
+	default:
+		return false
+	}
+}
+
+func isStandardWAFCollection(col string) bool {
+	switch strings.ToUpper(strings.TrimSpace(col)) {
+	case "ARGS", "ARGS_GET", "ARGS_POST", "ARGS_NAMES", "REQUEST_HEADERS", "REQUEST_COOKIES", "REQUEST_COOKIES_NAMES", "XML":
+		return true
+	default:
+		return false
+	}
+}
+
+func applyFoldASCII(input string, sorted []string) string {
+	if input == "" || len(sorted) == 0 {
+		return input
+	}
+	lowerInput := strings.ToLower(input)
+	for _, needle := range sorted {
+		if needle == "" {
+			continue
+		}
+		lowerNeedle := strings.ToLower(needle)
+		if len(lowerNeedle) != len(needle) || !strings.Contains(lowerInput, lowerNeedle) {
+			continue
+		}
+		var b strings.Builder
+		b.Grow(len(input))
+		pos := 0
+		for {
+			idx := strings.Index(lowerInput[pos:], lowerNeedle)
+			if idx < 0 {
+				b.WriteString(input[pos:])
+				break
+			}
+			b.WriteString(input[pos : pos+idx])
+			b.WriteString(Mask)
+			pos += idx + len(needle)
+		}
+		input = b.String()
+		lowerInput = strings.ToLower(input)
+	}
+	return input
+}
+
+func strconvQuoteInterior(s string, asciiOnly bool) string {
+	var q string
+	if asciiOnly {
+		q = strconv.QuoteToASCII(s)
+	} else {
+		q = strconv.Quote(s)
+	}
+	if len(q) >= 2 && q[0] == '"' && q[len(q)-1] == '"' {
+		return q[1 : len(q)-1]
+	}
+	return s
 }
 
 // Writer returns an io.Writer that masks registered secrets before forwarding

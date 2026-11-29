@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -1046,7 +1045,7 @@ func (s *Server) evaluateSecurityPostureWithPersisted(rawCfg, effCfg, persistedC
 			Remediation:    "Trigger a configuration reload or inspect the last reload error.",
 		})
 	}
-	if persistedCfg != nil && rawCfg != nil && !reflect.DeepEqual(persistedCfg, rawCfg) {
+	if persistedCfg != nil && rawCfg != nil && !config.SameValues(persistedCfg, rawCfg) {
 		addFinding(adminapi.SecurityPostureFinding{
 			Code:           "maintenance_serving_differs_from_persisted",
 			Area:           "maintenance",

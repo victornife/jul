@@ -5,10 +5,12 @@ package config
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"strings"
 	"time"
 
@@ -707,6 +709,10 @@ func (c *Config) Clone() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	clone.secretsResolved = c.secretsResolved
+	if c.redaction.Count() > 0 {
+		clone.redaction = c.redaction.Clone()
+	}
 	for i := range c.Servers {
 		src, dst := c.Servers[i].TLS, clone.Servers[i].TLS
 		if src != nil && dst != nil && src.ACME != nil && dst.ACME != nil &&
@@ -717,23 +723,41 @@ func (c *Config) Clone() (*Config, error) {
 	return clone, nil
 }
 
+// SameValues reports whether a and b carry identical configuration values,
+// ignoring transient secret-resolution bookkeeping stored on Config.
+func SameValues(a, b *Config) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	aa, bb := *a, *b
+	aa.secretsResolved, aa.redaction = false, StateAlias{}
+	bb.secretsResolved, bb.redaction = false, StateAlias{}
+	return reflect.DeepEqual(&aa, &bb)
+}
+
 // PreflightClone clones the config, resolves secret references on the clone if
 // needed, and runs structural validation so that checks which inspect files or
 // URLs (e.g. ca_file, jwks_url) work correctly when the value comes from a
 // secret reference. Optional extra validators (e.g. a dry-run WAF build) are
-// run against the expanded clone. The original config is never modified and
-// the live redaction registry is untouched.
+// run against the expanded clone. Returned errors have resolved secrets
+// redacted. The original config is never modified and the live redaction
+// registry is untouched.
 func PreflightClone(c *Config, extra ...func(*Config) error) error {
-	expanded, _, _, err := Resolve(c)
+	return PreflightCloneContext(context.Background(), c, extra...)
+}
+
+// PreflightCloneContext is PreflightClone bounded by ctx.
+func PreflightCloneContext(ctx context.Context, c *Config, extra ...func(*Config) error) error {
+	expanded, state, _, err := ResolveContext(ctx, c)
 	if err != nil {
 		return err
 	}
 	if err := Validate(expanded); err != nil {
-		return err
+		return RedactError(state, err)
 	}
 	for _, fn := range extra {
 		if err := fn(expanded); err != nil {
-			return err
+			return RedactError(state, err)
 		}
 	}
 	return nil

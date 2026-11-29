@@ -5,6 +5,7 @@ package redact
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 )
 
@@ -244,5 +245,62 @@ func TestStateSortedPrecomputed(t *testing.T) {
 	wantUnion := []string{"mmmmmmmm", "cccccc", "bbbbb", "aaaa"}
 	if got := union.sortedValues(); !equal(got, wantUnion) {
 		t.Fatalf("Union sortedValues = %v, want %v", got, wantUnion)
+	}
+}
+
+func TestStateApplyQuotedAndEqualLengthOrder(t *testing.T) {
+	if got := EmptyState().ApplyQuoted("unchanged"); got != "unchanged" {
+		t.Fatalf("EmptyState.ApplyQuoted = %q", got)
+	}
+
+	// Deterministic equal-length tie-breaker across NewState and WithValue.
+	s := NewState([]string{"bbbb", "aaaa"}, DefaultMinLen).WithValue("cccc").WithValue("0000")
+	want := []string{"0000", "aaaa", "bbbb", "cccc"}
+	for i := range want {
+		if s.sortedValues()[i] != want[i] {
+			t.Fatalf("sortedValues = %v, want %v", s.sortedValues(), want)
+		}
+	}
+
+	rich := NewState([]string{
+		"  \"./missing\\\\secret-dir-758/../secret-leaf-758/rules.conf\"  ",
+		"tok\"quote\\tab\tunicode-π-758",
+		"https://secuser758:secpass758@secret-upstream-758.internal:8443/api",
+		"schemeless-upstream-758.internal:9443/v1",
+		"SecretScheme758://custom-host-758/v1",
+		"ARGS:secret bad key 758",
+		"CustomCol758:customval758",
+		"# header\nSecRule ARGS:x \"@streq multiline-line2-758\" bad_action\n",
+		"MixedCaseCanary758",
+	}, DefaultMinLen)
+
+	samples := []string{
+		`open missing/secret-leaf-758/rules.conf: no such file`,
+		`bad "tok\"quote\\tab\tunicode-π-758"`,
+		`ascii "tok\"quote\\tab\tunicode-\u03c0-758"`,
+		`unknown upstream "secret-upstream-758.internal:8443"`,
+		`dial secret-upstream-758.internal failed for secuser758 / secpass758`,
+		`unknown upstream "schemeless-upstream-758.internal:9443"`,
+		`scheme "secretscheme758" is invalid for custom-host-758`,
+		`invalid exception key "secret bad key 758" in ARGS`,
+		`unknown collection "customcol758" value "customval758"`,
+		`failed to compile rule: SecRule ARGS:x "@streq multiline-line2-758" bad_action`,
+		`unknown directive "mixedcasecanary758" and header "X-Mixedcasecanary758"`,
+	}
+	for _, sample := range samples {
+		masked := rich.ApplyQuoted(sample)
+		for _, canary := range []string{
+			"secret-leaf-758", "quote", "758", "secuser758", "secpass758",
+			"secret-upstream-758", "schemeless-upstream", "secretscheme",
+			"multiline-line2", "mixedcasecanary", "Mixedcasecanary",
+		} {
+			if strings.Contains(masked, canary) {
+				t.Fatalf("ApplyQuoted(%q) = %q still contains %q", sample, masked, canary)
+			}
+		}
+	}
+	// Ensure standard collection/scheme words were not over-masked.
+	if got := rich.ApplyQuoted("scheme must be https and collection ARGS"); got != "scheme must be https and collection ARGS" {
+		t.Fatalf("standard tokens over-masked: %q", got)
 	}
 }

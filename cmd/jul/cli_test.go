@@ -666,3 +666,144 @@ func TestCmdLintJSONCarriesInsecureBackendSeverity(t *testing.T) {
 		t.Fatalf("no backend_tls finding in JSON output:\n%s", out)
 	}
 }
+
+func TestCmdCheckRedactsResolvedSecretsInTextAndJSON(t *testing.T) {
+	const envSecret = "env-secret-canary-758"
+	const fileSecret = "file-secret-canary-758"
+	t.Setenv("JUL_CHECK_ENV_SECRET_758", envSecret)
+	secretFile := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(secretFile, []byte(fileSecret+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fileRef := "${file:" + filepath.ToSlash(secretFile) + "}"
+
+	cases := []struct {
+		name string
+		toml string
+	}{
+		{
+			name: "structural_validate_after_resolve",
+			toml: `
+[[servers]]
+listen = "127.0.0.1:8080"
+  [servers.tls]
+  enabled = true
+  cert = "/nonexistent/cert.pem"
+  key = "/nonexistent/key.pem"
+  [servers.tls.client_auth]
+  mode = "require"
+  ca_file = "/nonexistent/${env:JUL_CHECK_ENV_SECRET_758}/ca.pem"
+  [[servers.locations]]
+  match = { type = "prefix", path = "/" }
+  return = 200
+`,
+		},
+		{
+			name: "runtime_auth_basic_after_resolve",
+			toml: `
+[[servers]]
+listen = "127.0.0.1:8080"
+  [[servers.locations]]
+  match = { type = "prefix", path = "/" }
+  return = 200
+    [servers.locations.auth.basic]
+    file = "/nonexistent/` + fileRef + `/htpasswd"
+`,
+		},
+		{
+			name: "static_root_open_after_resolve",
+			toml: `
+[[servers]]
+listen = "127.0.0.1:8080"
+  [[servers.locations]]
+  match = { type = "prefix", path = "/" }
+  root = "/nonexistent/${env:JUL_CHECK_ENV_SECRET_758}/public"
+`,
+		},
+		{
+			name: "missing_secret_ref",
+			toml: `
+[admin]
+enabled = true
+token = "${env:JUL_CHECK_MISSING_SECRET_758}"
+[[servers]]
+listen = "127.0.0.1:8080"
+  [[servers.locations]]
+  match = { type = "prefix", path = "/" }
+  return = 200
+`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfgPath := writeTemp(t, tc.toml)
+			for _, jsonMode := range []bool{false, true} {
+				args := []string{"-config", cfgPath}
+				if jsonMode {
+					args = append(args, "-json")
+				}
+				code, out, errOut := capture(t, func() int { return cmdCheck(args) })
+				if code != 1 {
+					t.Fatalf("json=%v: exit=%d, want 1 (stdout=%q stderr=%q)", jsonMode, code, out, errOut)
+				}
+				combined := out + "\n" + errOut
+				if strings.Contains(combined, envSecret) || strings.Contains(combined, fileSecret) {
+					t.Fatalf("json=%v: secret leaked in output: %s", jsonMode, combined)
+				}
+			}
+		})
+	}
+
+	// Resolved secret containing "${...}" must pass jul check without second-order expansion or partial leak.
+	const braceSecret = "tok-${notascheme:inner}-end"
+	t.Setenv("JUL_CHECK_BRACE_SECRET_758", braceSecret)
+	validDir := filepath.ToSlash(t.TempDir())
+	braceValid := writeTemp(t, `
+[admin]
+enabled = true
+listen = "127.0.0.1:9090"
+token = "${env:JUL_CHECK_BRACE_SECRET_758}"
+[[servers]]
+listen = "127.0.0.1:8080"
+  [[servers.locations]]
+  match = { type = "prefix", path = "/" }
+  root = "`+validDir+`"
+`)
+	if code, out, errOut := capture(t, func() int { return cmdCheck([]string{"-config", braceValid}) }); code != 0 {
+		t.Fatalf("brace secret valid config failed: code=%d stdout=%q stderr=%q", code, out, errOut)
+	}
+
+	// Secret containing quotes and backslashes must remain redacted even in %q-formatted errors.
+	const quotedEnvSecret = `qtok"slash\tab` + "\t758"
+	t.Setenv("JUL_CHECK_QUOTED_SECRET_758", quotedEnvSecret)
+	quotedInvalid := writeTemp(t, `
+[[servers]]
+listen = "127.0.0.1:8080"
+  [[servers.locations]]
+  match = { type = "prefix", path = "/" }
+  root = "/nonexistent/${env:JUL_CHECK_QUOTED_SECRET_758}/public"
+`)
+	for _, args := range [][]string{{"-config", quotedInvalid}, {"-config", quotedInvalid, "-json"}} {
+		code, out, errOut := capture(t, func() int { return cmdCheck(args) })
+		if code != 1 || strings.Contains(out+errOut, "qtok") || strings.Contains(out+errOut, "758") {
+			t.Fatalf("quoted secret leaked for %v: code=%d out=%q err=%q", args, code, out, errOut)
+		}
+	}
+
+	// Regression (Pass 5 #3): URL host extracted by proxy_pass validator must remain redacted.
+	t.Setenv("JUL_CHECK_URL_SECRET_758", "http://secret-upstream-host-758/v1")
+	urlInvalid := writeTemp(t, `
+[[servers]]
+listen = "127.0.0.1:8080"
+  [[servers.locations]]
+  match = { type = "prefix", path = "/" }
+  proxy_pass = "${env:JUL_CHECK_URL_SECRET_758}"
+`)
+	for _, args := range [][]string{{"-config", urlInvalid}, {"-config", urlInvalid, "-json"}} {
+		code, out, errOut := capture(t, func() int { return cmdCheck(args) })
+		if code != 1 || strings.Contains(out+errOut, "secret-upstream-host-758") {
+			t.Fatalf("URL host secret leaked for %v: code=%d out=%q err=%q", args, code, out, errOut)
+		}
+	}
+}

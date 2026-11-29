@@ -4,8 +4,12 @@
 package config
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -238,3 +242,211 @@ func TestSecretFileRejectsOversizedAndNonregularSources(t *testing.T) {
 		t.Fatal("oversized secret file accepted")
 	}
 }
+
+func TestRedactErrorAndPreflightCloneMaskResolvedSecrets(t *testing.T) {
+	const secret = "canary-secret-token-758"
+	state := redact.NewState([]string{secret}, 4)
+
+	if RedactError(state, nil) != nil {
+		t.Fatal("RedactError(nil) != nil")
+	}
+	plain := errors.New("plain failure")
+	if got := RedactError(state, plain); got != plain {
+		t.Fatalf("unchanged error was wrapped: %v", got)
+	}
+	if got := RedactError(redact.EmptyState(), errors.New(secret)); got.Error() != secret {
+		t.Fatalf("empty state masked secret: %v", got)
+	}
+
+	joinedUnchanged := errors.Join(errors.New("first"), errors.New("second"))
+	if got := RedactError(state, joinedUnchanged); got != joinedUnchanged {
+		t.Fatal("unchanged joined error was rebuilt")
+	}
+
+	joinedSecret := errors.Join(errors.New("ok"), fmt.Errorf("bad %s", secret))
+	redactedJoined := RedactError(state, joinedSecret)
+	if strings.Contains(redactedJoined.Error(), secret) || !strings.Contains(redactedJoined.Error(), redact.Mask) {
+		t.Fatalf("joined secret was not masked: %v", redactedJoined)
+	}
+
+	for _, sentinel := range []error{context.Canceled, context.DeadlineExceeded} {
+		wrapped := fmt.Errorf("provider %s: %w", secret, sentinel)
+		got := RedactError(state, wrapped)
+		if strings.Contains(got.Error(), secret) || !errors.Is(got, sentinel) {
+			t.Fatalf("sentinel %v lost or unmasked: %v", sentinel, got)
+		}
+	}
+
+	t.Setenv("JUL_PREFLIGHT_SECRET_758", secret)
+	badValidate := &Config{
+		Servers: []ServerConfig{{
+			Listen: "127.0.0.1:8080",
+			TLS: &TLSConfig{
+				Enabled:    true,
+				Cert:       "/nonexistent/cert.pem",
+				Key:        "/nonexistent/key.pem",
+				ClientAuth: &ClientAuthConfig{Mode: "require", CAFile: "/nonexistent/${env:JUL_PREFLIGHT_SECRET_758}/ca.pem"},
+			},
+			Locations: []LocationConfig{{Match: MatchConfig{Type: "prefix", Path: "/"}, Return: 200}},
+		}},
+	}
+	err := PreflightClone(badValidate)
+	if err == nil || strings.Contains(err.Error(), secret) || !strings.Contains(err.Error(), redact.Mask) {
+		t.Fatalf("PreflightClone Validate error leaked secret: %v", err)
+	}
+
+	goodValidate := &Config{
+		Admin:   AdminConfig{Token: "${env:JUL_PREFLIGHT_SECRET_758}"},
+		Servers: []ServerConfig{{Listen: "127.0.0.1:8080", Locations: []LocationConfig{{Match: MatchConfig{Type: "prefix", Path: "/"}, Return: 200}}}},
+	}
+	err = PreflightClone(goodValidate, func(expanded *Config) error {
+		return fmt.Errorf("runtime check failed for %s", expanded.Admin.Token)
+	})
+	if err == nil || strings.Contains(err.Error(), secret) || !strings.Contains(err.Error(), redact.Mask) {
+		t.Fatalf("PreflightClone extra validator leaked secret: %v", err)
+	}
+
+	// Regression (Pass 1 #6): fmt.Errorf("%s: %w: %w", secret, e1, e2) carries secret in outer text,
+	// and non-comparable error types must not panic during RedactError.
+	multiWrap := fmt.Errorf("outer %s: %w: %w", secret, errors.New("child1"), errors.New("child2"))
+	gotMulti := RedactError(state, multiWrap)
+	if strings.Contains(gotMulti.Error(), secret) || !strings.Contains(gotMulti.Error(), redact.Mask) {
+		t.Fatalf("fmt multi-wrap outer secret leaked: %v", gotMulti)
+	}
+	nonCmp := errors.Join(nonComparableErr{parts: []string{"ok"}}, nonComparableErr{parts: []string{secret}})
+	gotNonCmp := RedactError(state, nonCmp)
+	if strings.Contains(gotNonCmp.Error(), secret) {
+		t.Fatalf("non-comparable error leaked secret: %v", gotNonCmp)
+	}
+
+	// Regression (Pass 1 #4): resolved secret containing "${...}" must not undergo second-order expansion.
+	const dollarSecret = "p@ss${foo:bar}123"
+	t.Setenv("JUL_DOLLAR_SECRET_758", dollarSecret)
+	dollarCfg := &Config{
+		Admin:   AdminConfig{Enabled: true, Listen: "127.0.0.1:9090", Token: "${env:JUL_DOLLAR_SECRET_758}"},
+		Servers: []ServerConfig{{Listen: "127.0.0.1:8080", Locations: []LocationConfig{{Match: MatchConfig{Type: "prefix", Path: "/"}, Return: 200}}}},
+	}
+	resolvedOnce, _, _, err := Resolve(dollarCfg)
+	if err != nil {
+		t.Fatalf("first Resolve failed on dollar-brace secret: %v", err)
+	}
+	if err := PreflightClone(resolvedOnce); err != nil {
+		t.Fatalf("PreflightClone re-evaluated resolved dollar-brace secret: %v", err)
+	}
+	// Regression (Pass 2 #2): passing an already-resolved *Config to PreflightClone must still redact errors.
+	err = PreflightClone(resolvedOnce, func(expanded *Config) error {
+		return fmt.Errorf("already-resolved check failed for %q", expanded.Admin.Token)
+	})
+	if err == nil || strings.Contains(err.Error(), dollarSecret) || !strings.Contains(err.Error(), redact.Mask) {
+		t.Fatalf("PreflightClone on already-resolved config leaked secret: %v", err)
+	}
+
+	// Regression (Pass 2 #3): secrets containing quotes, backslashes, or tabs formatted via %q must be masked.
+	const quotedSecret = "tok\"sec\\ret\t758"
+	quotedState := redact.NewState([]string{quotedSecret}, 4)
+	if quotedState.Count() != 1 {
+		t.Fatalf("Count = %d, want 1", quotedState.Count())
+	}
+	qErr := fmt.Errorf("static root %q: open %s: no such file", "/missing/"+quotedSecret+"/pub", "/missing/"+quotedSecret+"/pub")
+	gotQ := RedactError(quotedState, qErr)
+	if strings.Contains(gotQ.Error(), "tok") || strings.Contains(gotQ.Error(), "758") {
+		t.Fatalf("%%q-formatted secret leaked in RedactError: %v", gotQ)
+	}
+
+	// Regression (Pass 3 #1): raw parsed vs cloned Config must satisfy both reflect.DeepEqual and SameValues,
+	// and SameValues must also equate resolved configs regardless of equal-length secret map ordering.
+	rawParsed, err := Parse([]byte("[global]\nlog_level = \"info\"\n[[servers]]\nlisten = \"127.0.0.1:8080\"\n[[servers.locations]]\nmatch = { type = \"prefix\", path = \"/\" }\nreturn = 200\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	marshaled, err := Marshal(rawParsed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reparsed, err := Parse(marshaled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawCloned, err := rawParsed.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(reparsed, rawCloned) || !SameValues(reparsed, rawCloned) {
+		t.Fatalf("reparsed and cloned Configs are not DeepEqual / SameValues:\nreparsed=%#v\ncloned=%#v", reparsed, rawCloned)
+	}
+	t.Setenv("JUL_EQ_SEC_A", "equal-len-aaaa")
+	t.Setenv("JUL_EQ_SEC_B", "equal-len-bbbb")
+	eqCfg := &Config{
+		Admin: AdminConfig{Enabled: true, Listen: "127.0.0.1:9090", Token: "${env:JUL_EQ_SEC_A}"},
+		Servers: []ServerConfig{{
+			Listen:    "127.0.0.1:8080",
+			Locations: []LocationConfig{{Match: MatchConfig{Type: "prefix", Path: "/"}, Headers: map[string]string{"X-Sec": "${env:JUL_EQ_SEC_B}"}, Return: 200}},
+		}},
+	}
+	eq1, _, _, err := Resolve(eqCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq2, _, _, err := Resolve(eqCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(eq1, eq2) || !SameValues(eq1, eq2) {
+		t.Fatal("resolved configs with equal-length secrets differed in redaction ordering")
+	}
+	if SameValues(nil, rawParsed) || !SameValues(nil, nil) {
+		t.Fatal("SameValues nil handling broken")
+	}
+
+	// Regression (Pass 3 #4): whitespace-padded secret trimmed by validators must remain masked.
+	const paddedSecret = "  padded-canary-758  "
+	t.Setenv("JUL_PADDED_SECRET_758", paddedSecret)
+	paddedCfg := &Config{
+		Servers: []ServerConfig{{
+			Listen:    "127.0.0.1:8080",
+			Locations: []LocationConfig{{Match: MatchConfig{Type: "prefix", Path: "/"}, ProxyPass: "https://up"}},
+		}},
+		Upstreams: []UpstreamConfig{{
+			Name:    "up",
+			Servers: []UpstreamServer{{Address: "127.0.0.1:9000", Weight: 1}},
+			BackendTLS: &BackendTLSConfig{
+				CAFile: "${env:JUL_PADDED_SECRET_758}",
+			},
+		}},
+	}
+	if err := PreflightClone(paddedCfg); err == nil || strings.Contains(err.Error(), "padded-canary-758") {
+		t.Fatalf("whitespace-trimmed secret leaked in PreflightClone: %v", err)
+	}
+
+	// Regression (Pass 3 #5): invalid UTF-8 secret bytes are rejected without leaking raw bytes.
+	badUTF8File := filepath.Join(t.TempDir(), "bad-utf8.sec")
+	if err := os.WriteFile(badUTF8File, []byte("bad\xffsecret758\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badUTF8Cfg := &Config{Admin: AdminConfig{Token: "${file:" + badUTF8File + "}"}}
+	if _, _, _, err := Resolve(badUTF8Cfg); err == nil || strings.Contains(err.Error(), "secret758") {
+		t.Fatalf("invalid UTF-8 file secret accepted or leaked: %v", err)
+	}
+	t.Setenv("JUL_BAD_UTF8_758", "bad\xffenvsecret758")
+	badUTF8EnvCfg := &Config{Admin: AdminConfig{Token: "${env:JUL_BAD_UTF8_758}"}}
+	if _, _, _, err := Resolve(badUTF8EnvCfg); err == nil || strings.Contains(err.Error(), "envsecret758") {
+		t.Fatalf("invalid UTF-8 env secret accepted or leaked: %v", err)
+	}
+
+	// validateWAF rejects newline, trailing backslash, and trailing backtick in directives_files.
+	for _, df := range []string{"rules.conf\nSecAuditLog /tmp/x", `rules.conf\`, "rules.conf`"} {
+		badWAF := &Config{
+			WAF:     WAFConfig{Enabled: true, DirectivesFiles: []string{df}},
+			Servers: []ServerConfig{{Listen: "127.0.0.1:8080", Locations: []LocationConfig{{Match: MatchConfig{Type: "prefix", Path: "/"}, Return: 200}}}},
+		}
+		if err := Validate(badWAF); err == nil {
+			t.Fatalf("Validate accepted unsafe directives_files %q", df)
+		}
+	}
+}
+
+type nonComparableErr struct {
+	parts []string
+}
+
+func (e nonComparableErr) Error() string { return strings.Join(e.parts, ":") }
