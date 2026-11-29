@@ -243,6 +243,9 @@ peer in the public class; public traffic cannot consume protected slots.
 
 Slots last until the downstream HTTP handler returns. A lower limit allows
 already admitted work to drain and refuses new work until there is capacity.
+On reload, the admission guard keeps the existing fence for a route when its
+policy, listener trust, and routing inputs are unchanged. Editing a disjoint
+exact route on the same virtual host does not invalidate pending admissions.
 The Console shows early-admission outcomes, policy-wide active slots and class
 slot usage separately from application quotas and upstream overload. Slots held
 by removed classes are identified as draining until their requests finish; they
