@@ -211,9 +211,11 @@ Before reloading, lint your config:
 
 Exit codes: `0` = clean, `1` = errors, `2` = warnings (with `-strict`).
 
-`jul check` also runs local runtime preflight. WAF preflight can create audit
-files configured by the policy. Review text and JSON diagnostics for sensitive
-values before sharing them.
+`jul check` also runs local runtime preflight. Published versions such as
+v2.3.1 can create configured WAF audit files during preflight. Review text and
+JSON diagnostics before sharing them. See the
+[release verification guide](release.md#verifying-a-download) when checking a
+downloaded binary.
 
 To rewrite a config into canonical TOML:
 

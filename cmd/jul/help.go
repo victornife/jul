@@ -510,7 +510,7 @@ func allHelpTopics() []helpTopic {
 			},
 			Scope: "Local · validates configuration without starting the server or contacting an admin endpoint.",
 			Details: []string{
-				"On WAF builds, preflight can create audit files configured by the policy.",
+				"Published versions such as v2.3.1 can create configured WAF audit files during preflight.",
 				"Preflight resolves secret references. Review text and JSON diagnostics for sensitive values before sharing.",
 				"Exit codes: 0 valid, 1 validation or runtime preflight failure, 2 flag usage error.",
 			},
@@ -651,7 +651,7 @@ func allHelpTopics() []helpTopic {
 			},
 			Scope: "Local · diagnostics run without network checks by default. --check-network enables secret resolution, runtime preflight, and local bind probes.",
 			Details: []string{
-				"On WAF builds, runtime preflight can create audit files configured by the policy.",
+				"Published versions such as v2.3.1 can create configured WAF audit files during runtime preflight.",
 				"Exit codes: 0 healthy, 1 failed checks, 2 usage error or warnings with --strict.",
 			},
 			FlagSet: func() *flag.FlagSet { fs, _ := newDoctorFlagSet(); return fs },

@@ -218,8 +218,9 @@ func TestCheckHelpDescribesPreflightLimits(t *testing.T) {
 	}
 
 	_, checkHelp, _ := runWithArgs(t, "help", "check")
-	if !strings.Contains(checkHelp, "can create audit files") || !strings.Contains(checkHelp, "sensitive values before sharing") {
-		t.Fatalf("check help omits preflight limits:\n%s", checkHelp)
+	if !strings.Contains(checkHelp, "Published versions such as v2.3.1 can create configured WAF audit files") ||
+		!strings.Contains(checkHelp, "sensitive values before sharing") {
+		t.Fatalf("check help omits version-specific preflight limits:\n%s", checkHelp)
 	}
 }
 
