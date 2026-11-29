@@ -221,13 +221,13 @@ func applyFoldASCII(input string, sorted []string) string {
 	if input == "" || len(sorted) == 0 {
 		return input
 	}
-	lowerInput := strings.ToLower(input)
+	lowerInput := lowerASCII(input)
 	for _, needle := range sorted {
 		if needle == "" {
 			continue
 		}
-		lowerNeedle := strings.ToLower(needle)
-		if len(lowerNeedle) != len(needle) || !strings.Contains(lowerInput, lowerNeedle) {
+		lowerNeedle := lowerASCII(needle)
+		if !strings.Contains(lowerInput, lowerNeedle) {
 			continue
 		}
 		var b strings.Builder
@@ -244,9 +244,27 @@ func applyFoldASCII(input string, sorted []string) string {
 			pos += idx + len(needle)
 		}
 		input = b.String()
-		lowerInput = strings.ToLower(input)
+		lowerInput = lowerASCII(input)
 	}
 	return input
+}
+
+// lowerASCII preserves every byte offset, including offsets after Unicode
+// characters whose lowercase representation has a different UTF-8 length.
+func lowerASCII(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 'A' || s[i] > 'Z' {
+			continue
+		}
+		out := []byte(s)
+		for j := i; j < len(out); j++ {
+			if out[j] >= 'A' && out[j] <= 'Z' {
+				out[j] += 'a' - 'A'
+			}
+		}
+		return string(out)
+	}
+	return s
 }
 
 func strconvQuoteInterior(s string, asciiOnly bool) string {

@@ -14,7 +14,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"os/signal"
 
 	"jul/internal/app"
 	"jul/internal/config"
@@ -91,7 +90,7 @@ func run() int {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		return 1
 	}
-	preflightCtx, stopPreflight := signal.NotifyContext(context.Background(), os.Interrupt)
+	preflightCtx, stopPreflight := preflightContext()
 	targetCfg := cfg
 	var redaction config.StateAlias
 	if !config.IsResolved(cfg) {

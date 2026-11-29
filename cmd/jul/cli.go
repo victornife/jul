@@ -499,7 +499,7 @@ func cmdServe(args []string) int {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
-	preflightCtx, stopPreflight := signal.NotifyContext(context.Background(), os.Interrupt)
+	preflightCtx, stopPreflight := preflightContext()
 	err = app.ValidateRuntimeConfig(preflightCtx, cfg)
 	stopPreflight()
 	if err != nil {
@@ -515,6 +515,10 @@ func cmdServe(args []string) int {
 // configured static roots with immediate-close directory handles. It does not
 // prepare handlers, probe listeners or check live backends; startup can still
 // fail after a successful check. Exit codes: 0 = ok, 1 = validation error.
+func preflightContext() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt)
+}
+
 func cmdCheck(args []string) int {
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -537,7 +541,7 @@ func cmdCheck(args []string) int {
 		return 1
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := preflightContext()
 	defer stop()
 
 	targetCfg := cfg

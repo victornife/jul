@@ -304,3 +304,14 @@ func TestStateApplyQuotedAndEqualLengthOrder(t *testing.T) {
 		t.Fatalf("standard tokens over-masked: %q", got)
 	}
 }
+
+func TestStateApplyQuotedPreservesUnicodeDiagnosticOffsets(t *testing.T) {
+	state := NewState([]string{"sample-marker"}, DefaultMinLen)
+	for _, prefix := range []string{"Résumé ", "İ/O ", "Ⱥudit "} {
+		input := prefix + "SAMPLE-MARKER and sample-MARKER"
+		want := prefix + Mask + " and " + Mask
+		if got := state.ApplyQuoted(input); got != want {
+			t.Errorf("ApplyQuoted(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
