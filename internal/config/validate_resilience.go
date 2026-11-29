@@ -55,6 +55,23 @@ func validateCircuitThresholds(up UpstreamConfig, where string) []error {
 	return errs
 }
 
+// LocationUsesHTTPProxy reports whether loc exclusively dispatches requests
+// through the HTTP reverse-proxy handler where location-scoped retry_on
+// applies. Withdrawn remains permitted so temporary route withdrawal preserves
+// retry_on in place per ADR 0026.
+func LocationUsesHTTPProxy(loc LocationConfig) bool {
+	return strings.TrimSpace(loc.ProxyPass) != "" &&
+		!loc.GRPC &&
+		!loc.Deny &&
+		loc.Redirect == "" &&
+		loc.Return == 0 &&
+		strings.TrimSpace(loc.Root) == "" &&
+		strings.TrimSpace(loc.FastCGIPass) == "" &&
+		strings.TrimSpace(loc.UWSGIPass) == "" &&
+		loc.GRPCTranscode == nil &&
+		strings.TrimSpace(loc.Plugin) == ""
+}
+
 // validateLocationResilience checks a location's stateless resilience block.
 //
 // proxyRetries is the location's deprecated proxy_retries value. Setting both

@@ -238,28 +238,28 @@ func (c *jwksCache) refreshContext(ctx context.Context) error {
 		return err
 	}
 	var parsedKeys map[string]crypto.PublicKey
-	err = c.dep.doEvaluated(req, func(_ context.Context, attemptHost string, resp *http.Response, retryOn, circuitOn upstream.OutcomeMask) (authAttemptEvaluation, error) {
+	err = c.dep.doEvaluated(req, func(_ context.Context, attemptHost string, resp *http.Response, retryOn upstream.OutcomeMask) (authAttemptEvaluation, error) {
 		crossHostRedirect := resp.Request != nil && resp.Request.URL != nil && !strings.EqualFold(resp.Request.URL.Host, attemptHost)
 		if resp.StatusCode != http.StatusOK {
-			_ = resp.Body.Close()
-			decision := upstream.ClassifyApplicationOutcome(upstream.HTTPOutcomeClass(resp.StatusCode), retryOn, circuitOn)
-			cls := decision.Classification
-			if cls.Health() == upstream.HealthSuccess || crossHostRedirect {
-				// A non-200 JWKS response never refreshes verification keys, so
-				// it must never credit HealthSuccess (which would close a
-				// half-open circuit on a failed refresh), and a cross-host
-				// redirect target's failure must not open the original peer's
-				// circuit.
-				cls = upstream.ApplicationNeutral()
+			outClass := upstream.HTTPOutcomeClass(resp.StatusCode)
+			retryable := outClass != upstream.OutcomeNone && retryOn.Contains(outClass)
+			recordedClass := outClass
+			if crossHostRedirect {
+				recordedClass = upstream.OutcomeNone
 			}
 			var hint upstream.RetryAfterHint
-			if decision.Retryable {
+			if retryable {
 				hint = upstream.ParseRetryAfter(resp.Header.Values("Retry-After"), c.dep.nowTime())
 			}
 			return authAttemptEvaluation{
-				classification: cls,
-				retryOutcome:   decision.Retryable,
-				retryAfter:     hint,
+				outcomeClass: recordedClass,
+				fallback:     upstream.ApplicationNeutral(),
+				retryOutcome: retryable,
+				retryAfter:   hint,
+				onRetain: func() (upstream.OutcomeClass, upstream.AttemptClassification, error) {
+					_ = resp.Body.Close()
+					return recordedClass, upstream.ApplicationNeutral(), nil
+				},
 			}, fmt.Errorf("status %d", resp.StatusCode)
 		}
 
@@ -268,25 +268,25 @@ func (c *jwksCache) refreshContext(ctx context.Context) error {
 		if readErr != nil {
 			if crossHostRedirect {
 				return authAttemptEvaluation{
-					classification: upstream.ApplicationNeutral(),
+					fallback: upstream.ApplicationNeutral(),
 				}, readErr
 			}
 			return authAttemptEvaluation{transportErr: readErr}, readErr
 		}
 		if len(body) > maxJWKSBytes {
 			return authAttemptEvaluation{
-				classification: upstream.ApplicationNeutral(),
+				fallback: upstream.ApplicationNeutral(),
 			}, fmt.Errorf("JWKS response exceeds %d bytes", maxJWKSBytes)
 		}
 		keys, parseErr := parseJWKS(body)
 		if parseErr != nil {
 			return authAttemptEvaluation{
-				classification: upstream.ApplicationNeutral(),
+				fallback: upstream.ApplicationNeutral(),
 			}, parseErr
 		}
 		parsedKeys = keys
 		return authAttemptEvaluation{
-			classification: upstream.SuccessfulAttempt(),
+			fallback: upstream.SuccessfulAttempt(),
 		}, nil
 	})
 	if err != nil {

@@ -8,14 +8,17 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"jul/internal/config"
+	"jul/internal/resilience"
 	"jul/internal/upstream"
 )
 
@@ -611,11 +614,12 @@ func TestJWKSApplicationOutcomesCacheAndHalfOpenProbeSafety(t *testing.T) {
 			t.Fatalf("stalled 503 failover took %s res=%+v err=%v", time.Since(start), resStall, err)
 		}
 
-		// 3. Oversized (>64 KiB) 200 body fails closed neutrally (cannot prove body completion),
-		// while oversized (>64 KiB) 401 denial relays capped denial neutrally without closing HALF_OPEN.
+		// 3. Complete (>64 KiB) 200 body authorizes under default-off (preserving pre-#406 behaviour)
+		// while leaving HALF_OPEN neutral, and (>64 KiB) 401 denial relays capped denial neutrally.
 		big200 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("X-Auth-User", "bob")
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(bytes.Repeat([]byte("x"), (64<<10)+128))
+			_, _ = w.Write(bytes.Repeat([]byte("x"), (64<<10)+4096))
 		}))
 		defer big200.Close()
 		pBig, err := upstream.NewPool(config.UpstreamConfig{
@@ -635,9 +639,10 @@ func TestJWKSApplicationOutcomesCacheAndHalfOpenProbeSafety(t *testing.T) {
 		pBig.MarkFailure(at)
 		pBig.Release(at.Backend)
 		time.Sleep(20 * time.Millisecond)
-		faBig := newForwardAuth("http://fa-big/verify", nil, forwardHTTPClient(nil, time.Second), pBig)
-		if _, err := faBig.decide(context.Background(), httptest.NewRequest(http.MethodGet, "http://app.example/", nil)); err == nil || pBig.Backends()[0].State() != upstream.StateCircuitHalfOpen {
-			t.Fatalf("oversized >64KiB 200 err=%v state=%s, want fail-closed error and circuit_half_open", err, pBig.Backends()[0].State())
+		faBig := newForwardAuth("http://fa-big/verify", []string{"X-Auth-User"}, forwardHTTPClient(nil, time.Second), pBig)
+		resBig, err := faBig.decide(context.Background(), httptest.NewRequest(http.MethodGet, "http://app.example/", nil))
+		if err != nil || !resBig.ok || resBig.copyHeaders.Get("X-Auth-User") != "bob" || pBig.Backends()[0].State() != upstream.StateCircuitHalfOpen {
+			t.Fatalf("complete >64KiB 200 res=%+v err=%v state=%s, want ok=true X-Auth-User=bob and circuit_half_open", resBig, err, pBig.Backends()[0].State())
 		}
 
 		big401 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -820,4 +825,215 @@ func TestJWKSApplicationOutcomesCacheAndHalfOpenProbeSafety(t *testing.T) {
 			t.Fatalf("cumulative Retry-After exceeded timeout budget: elapsed=%s res=%+v err=%v", time.Since(tCum), resCum, err)
 		}
 	})
+
+	t.Run("JWKS closes discarded and retained bodies exactly once and late auth 503 after circuit_on rollback does not open circuit", func(t *testing.T) {
+		goodJWKS := newJWKSServer(t, rsaJWK("kid-live", &privKey.PublicKey))
+		srv503 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte("jwks-down"))
+		}))
+		defer srv503.Close()
+
+		var closeCounts []*atomic.Int64
+		var mu sync.Mutex
+		wrapRT := roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			resp, err := http.DefaultTransport.RoundTrip(req)
+			if err != nil {
+				return nil, err
+			}
+			c := &atomic.Int64{}
+			mu.Lock()
+			closeCounts = append(closeCounts, c)
+			mu.Unlock()
+			resp.Body = &countingBody{ReadCloser: resp.Body, closes: c}
+			return resp, nil
+		})
+		countClient := &http.Client{Timeout: time.Second, Transport: wrapRT}
+
+		pJWKS, err := upstream.NewPool(config.UpstreamConfig{
+			Name:     "jwks-close-once",
+			Strategy: "round_robin",
+			Servers: []config.UpstreamServer{
+				{Address: strings.TrimPrefix(srv503.URL, "http://"), Weight: 1},
+				{Address: strings.TrimPrefix(goodJWKS.URL, "http://"), Weight: 1},
+			},
+			Resilience: &config.ResilienceConfig{RetryOn: []string{"http_503"}},
+		}, "http")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pJWKS.Close()
+		cache := newJWKSCache("http://jwks-close-once/jwks.json", countClient, pJWKS)
+		if err := cache.refresh(); err != nil {
+			t.Fatalf("refresh after 503 failover: %v", err)
+		}
+		mu.Lock()
+		if len(closeCounts) != 2 || closeCounts[0].Load() != 1 || closeCounts[1].Load() != 1 {
+			t.Fatalf("JWKS body close counts = [%d, %d], want [1, 1]", closeCounts[0].Load(), closeCounts[1].Load())
+		}
+		mu.Unlock()
+
+		// Late forward-auth 503 arriving after circuit_on rollback must NOT open live circuit.
+		enteredAuth := make(chan struct{})
+		releaseAuth := make(chan struct{})
+		lateAuth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			close(enteredAuth)
+			<-releaseAuth
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		defer lateAuth.Close()
+		pLateAuth, err := upstream.NewPool(config.UpstreamConfig{
+			Name:     "fa-rollback",
+			Strategy: "round_robin",
+			Servers:  []config.UpstreamServer{{Address: strings.TrimPrefix(lateAuth.URL, "http://"), Weight: 1}},
+			Resilience: &config.ResilienceConfig{
+				MaxFails:    1,
+				FailTimeout: config.Duration(time.Hour),
+				CircuitOn:   []string{"http_503"},
+			},
+		}, "http")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pLateAuth.Close()
+		faLate := newForwardAuth("http://fa-rollback/verify", nil, forwardHTTPClient(nil, time.Second), pLateAuth)
+		doneLate := make(chan forwardResult, 1)
+		go func() {
+			r, _ := faLate.decide(context.Background(), httptest.NewRequest(http.MethodGet, "http://app.example/", nil))
+			doneLate <- r
+		}()
+		<-enteredAuth
+		emptyPol, err := resilience.Resolve(resilience.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pLateAuth.SetPolicy(emptyPol)
+		close(releaseAuth)
+		if got := <-doneLate; got.statusCode != http.StatusServiceUnavailable {
+			t.Fatalf("late auth status = %d, want 503", got.statusCode)
+		}
+		if !pLateAuth.Backends()[0].Available() {
+			t.Fatal("late forward-auth 503 opened live circuit after circuit_on rollback")
+		}
+
+		// Rollback DURING slow retained forward-auth 503 body read also leaves live circuit available.
+		authHdrSent := make(chan struct{})
+		releaseAuthBody := make(chan struct{})
+		slowAuth503 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte("err-"))
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			close(authHdrSent)
+			<-releaseAuthBody
+			_, _ = w.Write([]byte("tail"))
+		}))
+		defer slowAuth503.Close()
+		pSlowBodyAuth, err := upstream.NewPool(config.UpstreamConfig{
+			Name:     "fa-rollback-body",
+			Strategy: "round_robin",
+			Servers:  []config.UpstreamServer{{Address: strings.TrimPrefix(slowAuth503.URL, "http://"), Weight: 1}},
+			Resilience: &config.ResilienceConfig{
+				MaxFails:    1,
+				FailTimeout: config.Duration(time.Hour),
+				CircuitOn:   []string{"http_503"},
+			},
+		}, "http")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pSlowBodyAuth.Close()
+		faSlowBody := newForwardAuth("http://fa-rollback-body/verify", nil, forwardHTTPClient(nil, time.Second), pSlowBodyAuth)
+		doneSlowBody := make(chan forwardResult, 1)
+		go func() {
+			r, _ := faSlowBody.decide(context.Background(), httptest.NewRequest(http.MethodGet, "http://app.example/", nil))
+			doneSlowBody <- r
+		}()
+		<-authHdrSent
+		pSlowBodyAuth.SetPolicy(emptyPol)
+		close(releaseAuthBody)
+		if got := <-doneSlowBody; got.statusCode != http.StatusServiceUnavailable || !pSlowBodyAuth.Backends()[0].Available() {
+			t.Fatalf("rollback during auth 503 body read: res=%+v avail=%t", got, pSlowBodyAuth.Backends()[0].Available())
+		}
+
+		// Oversized Content-Length (128 KiB) flushing 64 KiB and stalling authorizes immediately without waiting for byte 65,537.
+		relStall64 := make(chan struct{})
+		stallAfter64K := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "131072")
+			w.Header().Set("X-Auth-User", "carol")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(bytes.Repeat([]byte("z"), 64<<10))
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			<-relStall64
+		}))
+		defer stallAfter64K.Close()
+		defer close(relStall64)
+		fa64 := newForwardAuth(stallAfter64K.URL, []string{"X-Auth-User"}, forwardHTTPClient(nil, 2*time.Second), nil)
+		t64 := time.Now()
+		res64, err := fa64.decide(context.Background(), httptest.NewRequest(http.MethodGet, "http://app.example/", nil))
+		if err != nil || !res64.ok || res64.copyHeaders.Get("X-Auth-User") != "carol" || time.Since(t64) > 500*time.Millisecond {
+			t.Fatalf("64KiB prefix of 128KiB 200 stalled: elapsed=%s res=%+v err=%v", time.Since(t64), res64, err)
+		}
+
+		// 3-replica failover: replica 1 times out (60ms), replica 2 returns 503 (no Retry-After), replica 3 returns 200 OK.
+		relSlow1 := make(chan struct{})
+		rep1Slow := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) { <-relSlow1 }))
+		defer rep1Slow.Close()
+		defer close(relSlow1)
+		rep2503 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
+		defer rep2503.Close()
+		rep3200 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+		defer rep3200.Close()
+		p3Rep, err := upstream.NewPool(config.UpstreamConfig{
+			Name:     "fa-3rep",
+			Strategy: "round_robin",
+			Servers: []config.UpstreamServer{
+				{Address: strings.TrimPrefix(rep1Slow.URL, "http://"), Weight: 1},
+				{Address: strings.TrimPrefix(rep2503.URL, "http://"), Weight: 1},
+				{Address: strings.TrimPrefix(rep3200.URL, "http://"), Weight: 1},
+			},
+			Resilience: &config.ResilienceConfig{
+				RetryAttempts:       3,
+				RetryBackoffInitial: config.Duration(5 * time.Millisecond),
+				RetryBackoffMax:     config.Duration(10 * time.Millisecond),
+				RetryOn:             []string{"http_503"},
+			},
+		}, "http")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer p3Rep.Close()
+		fa3Rep := newForwardAuth("http://fa-3rep/verify", nil, forwardHTTPClient(nil, 60*time.Millisecond), p3Rep)
+		res3Rep, err := fa3Rep.decide(context.Background(), httptest.NewRequest(http.MethodGet, "http://app.example/", nil))
+		if err != nil || !res3Rep.ok {
+			t.Fatalf("3-replica timeout->503->200 failover failed: res=%+v err=%v", res3Rep, err)
+		}
+
+		// 204 No Content forward-auth authorizes cleanly; exact Retry-After == SleepBudget (1s) succeeds.
+		srv204 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		defer srv204.Close()
+		fa204 := newForwardAuth(srv204.URL, nil, forwardHTTPClient(nil, time.Second), nil)
+		if r204, err := fa204.decide(context.Background(), httptest.NewRequest(http.MethodGet, "http://app.example/", nil)); err != nil || !r204.ok {
+			t.Fatalf("204 forward-auth failed: res=%+v err=%v", r204, err)
+		}
+	})
+}
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type countingBody struct {
+	io.ReadCloser
+	closes *atomic.Int64
+}
+
+func (b *countingBody) Close() error {
+	b.closes.Add(1)
+	return b.ReadCloser.Close()
 }

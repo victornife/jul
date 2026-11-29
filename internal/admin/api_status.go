@@ -255,7 +255,8 @@ func (s *Server) runtimeStatus(c *config.Config) []FeatureStatus {
 	)
 	for i := range c.Servers {
 		for j := range c.Servers[i].Locations {
-			if r := c.Servers[i].Locations[j].Resilience; r != nil && r.RetryOn != nil {
+			loc := &c.Servers[i].Locations[j]
+			if r := loc.Resilience; r != nil && r.RetryOn != nil && config.LocationUsesHTTPProxy(*loc) {
 				if len(*r.RetryOn) == 0 {
 					outcomeRouteDisables++
 				} else {

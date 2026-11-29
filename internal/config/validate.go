@@ -133,6 +133,9 @@ func Validate(c *Config) error {
 				errs = append(errs, fmt.Errorf("%s.backend_tls: the backend is not reached over TLS; use an https:// proxy_pass, or grpc_transcode.tls = true", locWhere))
 			}
 			errs = append(errs, validateLocationResilience(loc.Resilience, loc.ProxyRetries, locWhere+".resilience")...)
+			if loc.Resilience != nil && loc.Resilience.RetryOn != nil && !LocationUsesHTTPProxy(loc) {
+				errs = append(errs, fmt.Errorf("%s.resilience.retry_on: retry_on applies only to HTTP proxy_pass routes (not static, return, redirect, deny, fastcgi_pass, uwsgi_pass, grpc = true, or grpc_transcode locations)", locWhere))
+			}
 			errs = append(errs, validateResponsePolicy(loc, locWhere)...)
 			errs = append(errs, validateLocation(loc, locWhere, upstreamNames, c.Plugins)...)
 		}

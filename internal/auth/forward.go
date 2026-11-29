@@ -107,41 +107,38 @@ func (f *forwardAuth) decide(ctx context.Context, r *http.Request) (forwardResul
 	}
 
 	var res forwardResult
-	err = f.dep.doEvaluated(req, func(actx context.Context, _ string, resp *http.Response, retryOn, circuitOn upstream.OutcomeMask) (authAttemptEvaluation, error) {
-		decision := upstream.ClassifyApplicationOutcome(upstream.HTTPOutcomeClass(resp.StatusCode), retryOn, circuitOn)
+	err = f.dep.doEvaluated(req, func(actx context.Context, _ string, resp *http.Response, retryOn upstream.OutcomeMask) (authAttemptEvaluation, error) {
+		outClass := upstream.HTTPOutcomeClass(resp.StatusCode)
+		retryable := outClass != upstream.OutcomeNone && retryOn.Contains(outClass)
+		fallback := upstream.BackendApplicationResult()
+		if retryable {
+			fallback = upstream.ApplicationNeutral()
+		}
 		var hint upstream.RetryAfterHint
-		if decision.Retryable {
+		if retryable {
 			hint = upstream.ParseRetryAfter(resp.Header.Values("Retry-After"), f.dep.nowTime())
 		}
 		return authAttemptEvaluation{
-			classification: decision.Classification,
-			retryOutcome:   decision.Retryable,
-			retryAfter:     hint,
-			onRetain: func() (upstream.AttemptClassification, error) {
-				body, complete, bodyErr := readLimited(resp.Body, 64<<10)
+			outcomeClass: outClass,
+			fallback:     fallback,
+			retryOutcome: retryable,
+			retryAfter:   hint,
+			onRetain: func() (upstream.OutcomeClass, upstream.AttemptClassification, error) {
+				body, complete, bodyErr := readBoundedBody(resp, 64<<10)
 				_ = resp.Body.Close()
-				cls := decision.Classification
+				fb := fallback
 				if bodyErr != nil {
 					if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-						// Never authorize a request on a truncated 2xx auth response.
-						return cls, bodyErr
+						// Never authorize a request on a mid-stream read error.
+						return outClass, fb, bodyErr
 					}
 					body = nil
-					if cls.Health() != upstream.HealthFailure {
-						cls = upstream.ClassifyAttemptError(bodyErr, ctx, actx)
-					}
-				} else if !complete {
-					if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-						// A 2xx auth response exceeding 64 KiB cannot be proven complete
-						// within the bounded read; fail closed neutrally instead of
-						// authorizing an unverified stream.
-						return upstream.ApplicationNeutral(), authPolicyError{msg: "forward_auth: 2xx response body exceeds 64 KiB limit"}
-					}
-					if cls.Health() == upstream.HealthSuccess {
-						// A capped (>64 KiB) denial body closed early without reaching
-						// EOF, so it must not credit a half-open probe with recovery.
-						cls = upstream.ApplicationNeutral()
-					}
+					fb = upstream.ClassifyAttemptError(bodyErr, ctx, actx)
+				} else if !complete && fb.Health() == upstream.HealthSuccess {
+					// Preserves default-off authorization for complete >64 KiB 2xx
+					// bodies without waiting on byte 65,537 while keeping capped
+					// early-closed bodies neutral on half-open probes.
+					fb = upstream.ApplicationNeutral()
 				}
 
 				cur := forwardResult{
@@ -165,7 +162,7 @@ func (f *forwardAuth) decide(ctx context.Context, r *http.Request) (forwardResul
 					}
 				}
 				res = cur
-				return cls, nil
+				return outClass, fb, nil
 			},
 		}, nil
 	})

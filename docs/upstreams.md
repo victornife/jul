@@ -530,9 +530,12 @@ discarding the response, returning the backend's status and headers intact.
 
 **Keep-versus-abandon ownership.** When retry cannot proceed while an application response is in hand
 (for example `POST`, forwarded `103 Early Hints`, attempt cap, no untried peer, `Retry-After`
-exceeded, rewind failure or spent budget), Jul retains and streams that response intact. Only after
-every retry gate passes does Jul record that attempt's single health verdict, close the discarded body
-synchronously and release the backend slot before sleeping or selecting the next peer.
+exceeded, rewind failure or spent budget), Jul retains and streams that response intact. After the
+scheduling checks pass and Jul reserves budget, it records the attempt's health verdict, closes the
+discarded body synchronously and releases the backend slot. Just before dispatch, Jul checks the
+current budget window and percentage again. If an expired window or a tighter policy removes the
+allowance after the response was discarded, Jul returns a gateway error with
+`retry_budget_exhausted` and releases any acquired peer and probe slots.
 
 **Failover never downgrades.** A backend whose scheme does not match an `https` route is refused
 rather than dialled, and the refusal is terminal — retrying into the next plaintext backend would be
@@ -681,19 +684,20 @@ Both keys are default-off. Enable them on a single canary replica first, always 
 
 1. **Canary enablement:** add `retry_on = ["http_503"]` (and, where sustained replica-local `5xx`
    warrants ejection, `circuit_on = ["http_500", "http_502", "http_503", "http_504"]`) and hot-reload.
-   In-flight requests keep the retry/circuit policy snapshot they started under; new requests pick up
-   the updated `resilience.Policy` pointer immediately without rebuilding the pool or resetting the
-   retry-budget window.
+   In-flight requests keep their frozen request-local `retry_on` snapshot, while shared circuit-breaker
+   updates check the live `resilience.Policy` when results arrive without rebuilding the pool or
+   resetting the retry-budget window.
 2. **Abort thresholds:** roll back immediately if `jul_upstream_retry_attempts_total` exceeds the
    configured `(retry_budget_percent / 100)×` primary rate plus floor, `jul_upstream_backends_eligible`
    drops below required serving capacity, route p99 (`jul_http_request_duration_seconds`) regresses
    past the route's latency budget, or route `5xx` (`jul_http_requests_total`) rises relative to peers.
 3. **Hot rollback:** set `retry_on = []` and `circuit_on = []` on the upstream pool and remove or set
    `retry_on = []` on any `[servers.locations.resilience]` blocks that overrode `retry_on`, then reload.
-   New requests revert immediately to transport-only classification. Any backend whose circuit already
-   opened under the previous policy completes its bounded `fail_timeout` cooldown and `HALF_OPEN`
-   probe recovery (`circuit_half_open_probes`) without stranding slots or resetting ordinary transport
-   circuit and retry-budget counters.
+   New requests revert immediately to transport-only classification, and late responses from requests
+   that started before rollback no longer trip `circuit_on`. Any backend whose circuit already opened
+   under the previous policy completes its bounded `fail_timeout` cooldown and `HALF_OPEN` probe
+   recovery (`circuit_half_open_probes`) without stranding slots or resetting ordinary transport circuit
+   and retry-budget counters.
 
 ## backend_tls
 

@@ -190,6 +190,10 @@ func (r Reason) RetryAfter() bool { return r == ReasonProxyOverloaded }
 // backend socket timeout.
 var ErrRetryDeadlineExhausted = retryDeadlineError{}
 
+// errRetryBudgetExhausted marks a dispatch refusal when the last application
+// response was already abandoned and there is no upstream error to return.
+var errRetryBudgetExhausted = errors.New("upstream retry budget exhausted")
+
 type retryDeadlineError struct{}
 
 func (retryDeadlineError) Error() string { return "upstream retry deadline exhausted" }
@@ -228,6 +232,9 @@ func ReasonFor(err error, inbound context.Context) Reason {
 	}
 	if errors.Is(err, ErrRetryDeadlineExhausted) {
 		return ReasonRetryDeadlineExhausted
+	}
+	if errors.Is(err, errRetryBudgetExhausted) {
+		return ReasonRetryBudgetExhausted
 	}
 	var bodyErr *ClientBodyError
 	if errors.As(err, &bodyErr) {

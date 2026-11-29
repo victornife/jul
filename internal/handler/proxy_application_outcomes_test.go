@@ -509,9 +509,10 @@ func TestWebSocketUpgradeStatus503IsNeverRetriedWhileCircuitOnStillCounts(t *tes
 }
 
 type recordedAttemptSpan struct {
-	name    string
-	strings map[string]string
-	ints    map[string]int64
+	name     string
+	strings  map[string]string
+	ints     map[string]int64
+	statuses []int
 }
 
 type recordingTracer struct {
@@ -533,7 +534,7 @@ type spanRecorder struct{ s *recordedAttemptSpan }
 
 func (spanRecorder) End()                       {}
 func (spanRecorder) RecordError(error)          {}
-func (spanRecorder) SetStatus(int)              {}
+func (r spanRecorder) SetStatus(code int)       { r.s.statuses = append(r.s.statuses, code) }
 func (r spanRecorder) SetString(k, v string)    { r.s.strings[k] = v }
 func (r spanRecorder) SetInt(k string, v int64) { r.s.ints[k] = v }
 
@@ -587,15 +588,22 @@ func TestTracesDistinguishTransportAndApplicationRetries(t *testing.T) {
 	}
 
 	var triggers []string
+	var parentStatuses [][]int
 	recTracer.mu.Lock()
 	for _, s := range recTracer.spans {
 		if s.name == "upstream.request" && s.ints["retry.attempt"] == 2 {
 			triggers = append(triggers, s.strings["retry.trigger"])
 		}
+		if s.name == "proxy.roundtrip" {
+			parentStatuses = append(parentStatuses, append([]int(nil), s.statuses...))
+		}
 	}
 	recTracer.mu.Unlock()
 	if len(triggers) != 2 || triggers[0] != "application" || triggers[1] != "transport" {
 		t.Fatalf("attempt-2 retry.trigger spans = %v, want [application transport]", triggers)
+	}
+	if len(parentStatuses) != 2 || len(parentStatuses[0]) != 1 || parentStatuses[0][0] != http.StatusOK {
+		t.Fatalf("parent proxy.roundtrip statuses on 503->200 failover = %v, want [[200] [200]]", parentStatuses)
 	}
 }
 
@@ -660,9 +668,225 @@ func TestSimultaneousPolicySwapMidAttemptKeepsFrozenOperationSemantics(t *testin
 	if code := <-done; code != http.StatusOK {
 		t.Fatalf("in-flight operation lost its frozen retry_on policy: status=%d want 200", code)
 	}
-	// Because circuit_on was frozen empty when the logical operation started, attempt 1 did not trip b0.
-	if !pool.Backends()[0].Available() {
-		t.Fatal("mid-attempt SetPolicy mutated frozen circuit_on of an already-running operation")
+	// Shared breaker updates consult the live policy when the result arrives:
+	// enabling circuit_on=[http_503] before attempt 1's 503 returned trips b0.
+	if pool.Backends()[0].Available() {
+		t.Fatal("expected live circuit_on=[http_503] active at response arrival to trip b0")
+	}
+}
+
+func TestLateResponseAfterCircuitOnRollbackDoesNotOpenLiveCircuit(t *testing.T) {
+	// Subcase A: retained 503 response arriving after circuit_on rollback.
+	enteredA := make(chan struct{})
+	releaseA := make(chan struct{})
+	srvA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(enteredA)
+		<-releaseA
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte("late-503"))
+	}))
+	defer srvA.Close()
+
+	poolA, err := upstream.NewPool(config.UpstreamConfig{
+		Name:     "rollback-retained",
+		Strategy: "round_robin",
+		Servers:  []config.UpstreamServer{{Address: strings.TrimPrefix(srvA.URL, "http://"), Weight: 1}},
+		Resilience: &config.ResilienceConfig{
+			MaxFails:    1,
+			FailTimeout: config.Duration(time.Hour),
+			CircuitOn:   []string{"http_503"},
+		},
+	}, "http")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer poolA.Close()
+
+	trA := &balancingTransport{
+		pool: poolA,
+		base: http.DefaultTransport.(*http.Transport).Clone(),
+	}
+	doneA := make(chan int, 1)
+	go func() {
+		resp, rerr := trA.RoundTrip(httptest.NewRequest(http.MethodGet, "http://edge/", nil))
+		if rerr != nil {
+			doneA <- 0
+			return
+		}
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		doneA <- resp.StatusCode
+	}()
+
+	<-enteredA
+	rolledBack, err := resilience.Resolve(resilience.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	poolA.SetPolicy(rolledBack)
+	close(releaseA)
+
+	if code := <-doneA; code != http.StatusServiceUnavailable {
+		t.Fatalf("retained late 503 status = %d, want 503", code)
+	}
+	if !poolA.Backends()[0].Available() {
+		t.Fatal("late retained 503 opened live circuit after circuit_on rollback")
+	}
+
+	// Subcase B: abandoned retryable 503 arriving after circuit_on rollback (request-local retry_on stays frozen).
+	enteredB := make(chan struct{})
+	releaseB := make(chan struct{})
+	srvB1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(enteredB)
+		<-releaseB
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srvB1.Close()
+	srvB2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srvB2.Close()
+
+	poolB, err := upstream.NewPool(config.UpstreamConfig{
+		Name:     "rollback-abandoned",
+		Strategy: "round_robin",
+		Servers: []config.UpstreamServer{
+			{Address: strings.TrimPrefix(srvB1.URL, "http://"), Weight: 1},
+			{Address: strings.TrimPrefix(srvB2.URL, "http://"), Weight: 1},
+		},
+		Resilience: &config.ResilienceConfig{
+			MaxFails:    1,
+			FailTimeout: config.Duration(time.Hour),
+			RetryOn:     []string{"http_503"},
+			CircuitOn:   []string{"http_503"},
+		},
+	}, "http")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer poolB.Close()
+
+	trB := &balancingTransport{
+		pool: poolB,
+		base: http.DefaultTransport.(*http.Transport).Clone(),
+	}
+	doneB := make(chan int, 1)
+	go func() {
+		resp, rerr := trB.RoundTrip(httptest.NewRequest(http.MethodGet, "http://edge/", nil))
+		if rerr != nil {
+			doneB <- 0
+			return
+		}
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		doneB <- resp.StatusCode
+	}()
+
+	<-enteredB
+	poolB.SetPolicy(rolledBack)
+	close(releaseB)
+
+	if code := <-doneB; code != http.StatusOK {
+		t.Fatalf("frozen retry_on status = %d, want 200", code)
+	}
+	if !poolB.Backends()[0].Available() {
+		t.Fatal("late abandoned 503 opened live circuit after circuit_on rollback")
+	}
+
+	// Subcase C: 503 headers arrive BEFORE rollback, then circuit_on rolls back while retained 503 body streams.
+	headersSentC := make(chan struct{})
+	releaseBodyC := make(chan struct{})
+	srvC := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte("part1-"))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		close(headersSentC)
+		<-releaseBodyC
+		_, _ = w.Write([]byte("part2"))
+	}))
+	defer srvC.Close()
+
+	poolC, err := upstream.NewPool(config.UpstreamConfig{
+		Name:     "rollback-mid-body",
+		Strategy: "round_robin",
+		Servers:  []config.UpstreamServer{{Address: strings.TrimPrefix(srvC.URL, "http://"), Weight: 1}},
+		Resilience: &config.ResilienceConfig{
+			MaxFails:    1,
+			FailTimeout: config.Duration(time.Hour),
+			CircuitOn:   []string{"http_503"},
+		},
+	}, "http")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer poolC.Close()
+
+	trC := &balancingTransport{
+		pool: poolC,
+		base: http.DefaultTransport.(*http.Transport).Clone(),
+	}
+	doneC := make(chan string, 1)
+	go func() {
+		resp, rerr := trC.RoundTrip(httptest.NewRequest(http.MethodGet, "http://edge/", nil))
+		if rerr != nil {
+			doneC <- ""
+			return
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		doneC <- string(b)
+	}()
+
+	<-headersSentC
+	poolC.SetPolicy(rolledBack)
+	close(releaseBodyC)
+
+	if body := <-doneC; body != "part1-part2" {
+		t.Fatalf("streaming 503 body = %q, want part1-part2", body)
+	}
+	if !poolC.Backends()[0].Available() {
+		t.Fatal("retained 503 body finishing after circuit_on rollback opened live circuit")
+	}
+
+	// Subcase D: retained 503 with circuit_on empty whose body truncates mid-stream records transport failure.
+	srvD := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte("cut"))
+		if conn, _, herr := http.NewResponseController(w).Hijack(); herr == nil {
+			_ = conn.Close()
+		}
+	}))
+	defer srvD.Close()
+	poolD, err := upstream.NewPool(config.UpstreamConfig{
+		Name:     "retained-503-trunc",
+		Strategy: "round_robin",
+		Servers:  []config.UpstreamServer{{Address: strings.TrimPrefix(srvD.URL, "http://"), Weight: 1}},
+		Resilience: &config.ResilienceConfig{
+			MaxFails:    1,
+			FailTimeout: config.Duration(time.Hour),
+		},
+	}, "http")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer poolD.Close()
+	var dialFails atomic.Int64
+	trD := &balancingTransport{
+		pool:        poolD,
+		base:        http.DefaultTransport.(*http.Transport).Clone(),
+		dialFailure: func(string) { dialFails.Add(1) },
+	}
+	respD, err := trD.RoundTrip(httptest.NewRequest(http.MethodGet, "http://edge/", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(respD.Body)
+	_ = respD.Body.Close()
+	if poolD.Backends()[0].Available() || dialFails.Load() != 1 {
+		t.Fatalf("truncated retained 503 body: avail=%t dialFails=%d, want false/1", poolD.Backends()[0].Available(), dialFails.Load())
 	}
 }
 
