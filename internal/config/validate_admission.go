@@ -14,7 +14,7 @@ const (
 	maxAdmissionClasses      = 8
 	maxAdmissionCertificates = 256
 	maxAdmissionCallers      = 4_096
-	maxAdmissionCallerState  = 32_768
+	maxAdmissionCallerState  = 16_384
 	maxAdmissionActive       = 10_000_000
 )
 

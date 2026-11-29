@@ -241,4 +241,38 @@ describe("application quota editor", () => {
     expect(screen.getByText("export", { exact: true })).toBeInTheDocument();
     expect(screen.queryByText(/private-account-id/)).not.toBeInTheDocument();
   });
+
+  it.each([undefined, "missing", "api"])(
+    "shows early admission independently of quota %s",
+    async (quotaName) => {
+      mocks.fetchTrafficControls.mockResolvedValue({
+        quota_policies: [policy],
+        admission_policies: [{
+          name: "edge",
+          max_callers: 64,
+          classes: [{ name: "public", attempts: { rate: 10, burst: 10 }, max_active: 8 }],
+        }],
+      });
+      const location: RouteProjection["locations"][number] = {
+        index: 0, match: "/api", type: "prefix", action: "proxy", auth: true,
+        cache: false, compression: false, rate_limit: false, secure: false,
+        require_client_cert: false, admission_policy: "edge", quota_policy: quotaName,
+      };
+      const route: RouteProjection = {
+        listen: ":8080", http3: false, h2c: false, locations: [location],
+      };
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false, refetchInterval: false } },
+      });
+      render(
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <RouteDetail route={route} loc={location} onClose={() => undefined} onEdit={() => undefined} />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      expect(await screen.findByText("Early admission")).toBeInTheDocument();
+      expect(await screen.findByText(/Class slots: public 8/)).toBeInTheDocument();
+    },
+  );
 });

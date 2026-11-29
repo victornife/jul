@@ -435,7 +435,7 @@
           "max_callers": {
             "description": "MaxCallers bounds each class's early-attempt caller store",
             "type": "integer",
-            "x-jul-constraint": "1..4096 callers per class; combined class caller stores are capped at 32768 entries per policy"
+            "x-jul-constraint": "1..4096 callers per class; combined class caller stores are capped at 16384 entries per policy"
           }
         },
         "type": "object"
