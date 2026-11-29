@@ -88,6 +88,132 @@ func TestTryPublicationDoesNotWaitWhileBudgetLocked(t *testing.T) {
 	}
 }
 
+func TestTryPublicationWithLiveWaitersAndCancellation(t *testing.T) {
+	const waiters = 32
+	limits := testLimits(Enforce, 2, 10*time.Second, 1000, 1)
+	g := newTestGovernor(t, limits, Hooks{})
+	m, err := downloadbudget.NewManager(0, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	guard, err := m.PrepareEnable(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := downloadbudget.Policy{Rate: downloadbudget.MaxRate, Burst: 1024}
+	if err := guard.Activate(policy); err != nil {
+		t.Fatal(err)
+	}
+	guard.Release()
+	budget := m.Current()
+
+	heldLeases := make([]*Lease, 2)
+	held := make([]*Evaluation, 2)
+	for i := range held {
+		heldLeases[i] = acquireTestLease(t, g)
+		held[i], _, err = g.AcquireEvaluation(context.Background(), heldLeases[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	leases := make([]*Lease, waiters)
+	results := make(chan error, waiters)
+	for i := range leases {
+		leases[i] = acquireTestLease(t, g)
+		waitCtx := ctx
+		if i%2 == 0 {
+			waitCtx = context.Background()
+		}
+		go func(ctx context.Context, lease *Lease) {
+			evaluation, outcome, err := g.AcquireEvaluation(ctx, lease)
+			if err != nil {
+				if outcome == Cancelled {
+					results <- nil
+				} else {
+					results <- err
+				}
+				return
+			}
+			results <- evaluation.Release()
+		}(waitCtx, leases[i])
+	}
+	waitForWaiters(t, g, waiters)
+
+	start := make(chan struct{})
+	cancelled := make(chan struct{})
+	go func() {
+		<-start
+		cancel()
+		close(cancelled)
+	}()
+	budgetResults := make(chan error, 8)
+	for range 8 {
+		go func() {
+			<-start
+			grant, err := budget.Acquire(context.Background(), 1)
+			if err == nil {
+				err = grant.Settle(1)
+			}
+			budgetResults <- err
+		}()
+	}
+	candidate := limits
+	candidate.Mode = Observe
+	policy.Burst = 512
+	close(start)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		err = m.ConfigureWith(&policy, func() error {
+			return g.TryPublishLimitsIfVersion(1, candidate)
+		})
+		if !errors.Is(err, ErrLimitsBusy) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("publication remained busy under live contention")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-cancelled
+	for range waiters {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 8 {
+		if err := <-budgetResults; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, evaluation := range held {
+		if err := evaluation.Release(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, lease := range append(heldLeases, leases...) {
+		if err := lease.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snapshot := g.Snapshot()
+	if snapshot.Limits != candidate || snapshot.LimitsVersion != 2 ||
+		snapshot.WaitingEvaluations != 0 || snapshot.ActiveEvaluations != 0 ||
+		snapshot.ActiveLeases != 0 {
+		t.Fatalf("unexpected inspection state after publication: %+v", snapshot)
+	}
+	if snapshot := budget.Snapshot(); snapshot.AvailableBytes > policy.Burst ||
+		snapshot.Waiters != 0 || snapshot.Outstanding != 0 {
+		t.Fatalf("unexpected budget state after publication: %+v", snapshot)
+	}
+}
+
 func TestGrantWaitersRetainsUnservedFIFO(t *testing.T) {
 	g := newTestGovernor(t, testLimits(Enforce, 1, 0, 100, 1), Hooks{})
 	firstLease := acquireTestLease(t, g)
