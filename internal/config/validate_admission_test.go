@@ -53,6 +53,21 @@ func admissionValidationErrors(c *Config) string {
 	return strings.Join(messages, "\n")
 }
 
+func TestAdmissionPolicyValidationUsesListenerClientAuth(t *testing.T) {
+	cfg := validAdmissionConfig()
+	cfg.Servers[0].Listen = ":8443"
+	sibling := ServerConfig{Listen: ":8443", Locations: cfg.Servers[0].Locations}
+	cfg.Servers[0].Locations = nil
+	cfg.Servers = append(cfg.Servers, sibling)
+	if got := admissionValidationErrors(cfg); got != "" {
+		t.Fatalf("shared listener rejected: %s", got)
+	}
+	cfg.Servers[0].Listen = ":9443"
+	if got := admissionValidationErrors(cfg); !strings.Contains(got, "TLS listener with client_auth") {
+		t.Fatalf("different listener accepted: %s", got)
+	}
+}
+
 func TestAdmissionPolicyValidation(t *testing.T) {
 	if got := admissionValidationErrors(validAdmissionConfig()); got != "" {
 		t.Fatalf("valid admission config rejected: %s", got)

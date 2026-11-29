@@ -138,7 +138,8 @@ func validateAdmissionPolicies(c *Config) []error {
 				errs = append(errs, fmt.Errorf("%s: unknown policy %q", where, location.AdmissionPolicy))
 				continue
 			}
-			if len(policy.Certificates) > 0 && server.TLS != nil && server.TLS.Enabled && server.TLS.ClientAuth.Active() {
+			listener, _ := SummarizeListenerAccessInputs(c, server.Listen)
+			if len(policy.Certificates) > 0 && listener.TLSEnabled && listener.ClientAuthMode != "none" {
 				usedTLS[location.AdmissionPolicy] = true
 			}
 		}

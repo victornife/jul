@@ -217,6 +217,7 @@ export function AdmissionPolicyEditor({
   const counts = stats.data?.admissionDecisions?.[selectedPolicy?.name ?? draft.name] ?? {};
   const decisionSnapshot = stats.data?.admissionDecisions?.[selectedPolicy?.name ?? draft.name];
   const capacities = stats.data?.admissionCapacity?.[selectedPolicy?.name ?? draft.name] ?? {};
+  const policyCapacity = stats.data?.admissionPolicyCapacity?.[selectedPolicy?.name ?? draft.name];
 
   function choosePolicy(name: string): void {
     setSelectedPolicyName(name);
@@ -306,6 +307,19 @@ export function AdmissionPolicyEditor({
         </section>
 
         <section className="space-y-3">
+          {policyCapacity && (
+            <div className="text-xs text-jul-muted">
+              <p>
+                Policy active slots: {String(policyCapacity.active)} /{" "}
+                {String(policyCapacity.limit)}
+              </p>
+              {Object.entries(policyCapacity.drainingClasses ?? {}).map(([name, active]) => (
+                <p key={name}>
+                  Draining removed class {name}: {String(active)} active
+                </p>
+              ))}
+            </div>
+          )}
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold">Class allocations</h2>
             <button

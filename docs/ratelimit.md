@@ -241,8 +241,10 @@ peer in the public class; public traffic cannot consume protected slots.
 
 Slots last until the downstream HTTP handler returns. A lower limit allows
 already admitted work to drain and refuses new work until there is capacity.
-The Console shows early-admission outcomes and class slot usage separately
-from application quotas and upstream overload. Its Status overview reports
+The Console shows early-admission outcomes, policy-wide active slots and class
+slot usage separately from application quotas and upstream overload. Slots held
+by removed classes are identified as draining until their requests finish; they
+continue to count against the current policy-wide limit. Its Status overview reports
 whether any route has early admission attached, with policy and route counts.
 Configured policies and
 operations bound the displayed dimensions; caller identities are not metric

@@ -68,6 +68,8 @@ type StatsSnapshot struct {
 	// AdmissionCapacity reports live active and configured slots by policy and
 	// class; both dimensions are configuration-bounded.
 	AdmissionCapacity map[string]map[string]AdmissionClassCapacity `json:"admissionCapacity,omitempty"`
+	// AdmissionPolicyCapacity includes slots held by removed classes.
+	AdmissionPolicyCapacity map[string]AdmissionPolicyCapacity `json:"admissionPolicyCapacity,omitempty"`
 
 	// ── Runtime resources and capacity (#431) ──────────────────────────────
 	//
@@ -256,7 +258,12 @@ func (m *Metrics) Snapshot() StatsSnapshot {
 		snap.AdmissionDecisions = (*source)()
 	}
 	if source := m.admissionCapacity.Load(); source != nil && *source != nil {
-		snap.AdmissionCapacity = (*source)()
+		policies := (*source)()
+		snap.AdmissionCapacity = make(map[string]map[string]AdmissionClassCapacity, len(policies))
+		snap.AdmissionPolicyCapacity = policies
+		for name, policy := range policies {
+			snap.AdmissionCapacity[name] = policy.Classes
+		}
 	}
 	if err == nil && m.transportRetired != nil {
 		snap.GenerationRetirements = &GenerationRetirementStats{}

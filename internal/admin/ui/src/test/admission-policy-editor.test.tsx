@@ -75,6 +75,7 @@ describe("early admission policy editor", () => {
       available: true,
       admissionDecisions: { edge: { admitted: 8, attempt_limited: 3, overloaded: 2 } },
       admissionCapacity: { edge: { public: { active: 3, limit: 8 } } },
+      admissionPolicyCapacity: { edge: { active: 4, limit: 8, drainingClasses: { ingress: 1 } } },
     });
   });
 
@@ -124,6 +125,8 @@ describe("early admission policy editor", () => {
     renderEditor({ base_version: "base-1", admission_policies: [policy] });
 
     expect(await screen.findByText("Live active slots: 3 / 8")).toBeInTheDocument();
+    expect(screen.getByText("Policy active slots: 4 / 8")).toBeInTheDocument();
+    expect(screen.getByText("Draining removed class ingress: 1 active")).toBeInTheDocument();
     expect(screen.getByText("Early attempt limit · 429: 3")).toBeInTheDocument();
     expect(screen.getByText("Capacity saturation · 503: 2")).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Shared attempts / second"), {
