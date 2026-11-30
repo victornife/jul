@@ -12,8 +12,8 @@ if [ "${1:-}" != "--inside" ]; then
     source=${2:-static}
     [ "$#" -le 2 ] || { echo "too many arguments" >&2; exit 2; }
     case "$mode" in
-        baseline|downloads|flood|limits) ;;
-        *) echo "usage: $0 baseline|downloads|flood|limits [static|proxy|cache]" >&2; exit 2 ;;
+        baseline|downloads|flood|limits|range) ;;
+        *) echo "usage: $0 baseline|downloads|flood|limits|range [static|proxy|cache]" >&2; exit 2 ;;
     esac
     case "$source" in
         static|proxy|cache) ;;
@@ -59,7 +59,9 @@ trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 umask 077
 mkdir "$tmpdir/content"
-dd if=/dev/zero of="$tmpdir/content/sample.bin" bs=1048576 count=2 2>/dev/null
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$example_dir" python3 -c \
+    'import pathlib, sys; from workload import sample_body; pathlib.Path(sys.argv[1]).write_bytes(sample_body())' \
+    "$tmpdir/content/sample.bin"
 
 if [ -n "${JUL_BINARY:-}" ]; then
     cp "$(realpath "$JUL_BINARY")" "$tmpdir/jul"
@@ -81,6 +83,8 @@ enabled = true
 memory_max_size = "16m"
 max_entry_size = "4m"
 default_ttl = "5m"
+range_enabled = true
+max_ranges = 1
 
 [[upstreams]]
 name = "api"
@@ -134,7 +138,7 @@ ip addr add 10.77.0.1/24 dev server-veth
 ip link set server-veth up
 tc qdisc add dev server-veth root tbf rate 4mbit burst 64kb latency 300ms
 
-python3 "$example_dir/backend.py" "$tmpdir/slow-ready" >"$tmpdir/backend.log" 2>&1 &
+PYTHONDONTWRITEBYTECODE=1 python3 "$example_dir/backend.py" "$tmpdir/slow-ready" >"$tmpdir/backend.log" 2>&1 &
 backend_pid=$!
 chroot "$tmpdir" /jul -config /jul.toml >"$tmpdir/jul.log" 2>&1 &
 server_pid=$!
@@ -235,6 +239,43 @@ unshare -n -- sh -c '
                 "$first" "$second" "$overload" "$slow_status"
             [ "$first" = 204 ] && [ "$second" = 429 ] && [ "$overload" = 503 ] &&
                 [ "$slow_status" = 200 ] && printf "ok\n" | cmp -s - "$dir/slow-body" || status=1
+            ;;
+        range)
+            case "$source" in
+                static) path=/sample.bin ;;
+                proxy) path=/proxy.bin ;;
+                cache) path=/cached.bin ;;
+            esac
+            code=$(curl --noproxy "*" --max-time 10 -sS -r 1024-2047 \
+                -D "$dir/range-headers" -o "$dir/range-body" -w "%{http_code}" \
+                "http://10.77.0.1:18080$path")
+            python3 -c "import pathlib, sys; pathlib.Path(sys.argv[1]).write_bytes(bytes((0, 1)) * 512)" "$dir/range-expected"
+            printf "range_source=%s status=%s\n" "$source" "$code"
+            [ "$code" = 206 ] &&
+                tr -d "\r" < "$dir/range-headers" | grep -iq "^content-range: bytes 1024-2047/2097152$" &&
+                cmp -s "$dir/range-expected" "$dir/range-body" || status=1
+            etag=$(tr -d "\r" < "$dir/range-headers" | sed -n "s/^[Ee][Tt][Aa][Gg]: //p")
+            [ -n "$etag" ] || { echo "range response did not include an ETag" >&2; exit 1; }
+            matching=$(curl --noproxy "*" --max-time 10 -sS -r 1024-2047 \
+                -H "If-Range: $etag" -D "$dir/matching-headers" -o "$dir/matching-body" -w "%{http_code}" \
+                "http://10.77.0.1:18080$path")
+            stale=$(curl --noproxy "*" --max-time 15 -sS -r 1024-2047 \
+                -H "If-Range: \"not-current\"" -D "$dir/stale-headers" -o "$dir/stale-body" -w "%{http_code}" \
+                "http://10.77.0.1:18080$path")
+            [ "$matching" = 206 ] &&
+                tr -d "\r" < "$dir/matching-headers" | grep -iq "^content-range: bytes 1024-2047/2097152$" &&
+                cmp -s "$dir/range-expected" "$dir/matching-body" &&
+                [ "$stale" = 200 ] && cmp -s "$dir/content/sample.bin" "$dir/stale-body" || status=1
+            if tr -d "\r" < "$dir/stale-headers" | grep -iq "^content-range:"; then
+                status=1
+            fi
+            if [ "$source" = cache ]; then
+                for headers in "$dir/range-headers" "$dir/matching-headers" "$dir/stale-headers"; do
+                    tr -d "\r" < "$headers" | grep -iq "^x-cache: HIT$" || status=1
+                done
+            fi
+            printf "if_range_match=%s if_range_stale=%s\n" "$matching" "$stale"
+            [ "$status" = 0 ] || echo "Range response integrity or cache-hit check failed" >&2
             ;;
     esac
     : > "$dir/client-done"

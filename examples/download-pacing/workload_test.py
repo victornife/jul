@@ -6,6 +6,7 @@ import importlib.util
 import concurrent.futures
 import contextlib
 import hashlib
+import http.client
 import http.server
 import io
 import itertools
@@ -14,6 +15,8 @@ import pathlib
 import threading
 import unittest
 from unittest import mock
+
+import backend
 
 
 path = pathlib.Path(__file__).with_name("workload.py")
@@ -102,7 +105,7 @@ class EnvelopeTests(unittest.TestCase):
                 if self.path != "/sample.bin":
                     self.send_error(500)
                     return
-                body = bytes(2 * 1024 * 1024)
+                body = workload.sample_body()
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -143,7 +146,7 @@ class EnvelopeTests(unittest.TestCase):
                 if self.path not in ("/proxy.bin", "/cached.bin"):
                     self.send_error(404)
                     return
-                body = bytes(2 * 1024 * 1024)
+                body = workload.sample_body()
                 self.send_response(200)
                 if self.path == "/cached.bin":
                     self.send_header("X-Cache", self.cache_status)
@@ -182,12 +185,45 @@ class EnvelopeTests(unittest.TestCase):
             thread.join()
             server.server_close()
 
+    def test_backend_only_serves_the_documented_range(self):
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), backend.Handler)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            for requested, validator, status in (
+                ("bytes=1024-2047", None, 206),
+                ("bytes=1024-2047", backend.DOWNLOAD_ETAG, 206),
+                ("bytes=1024-2047", '"stale"', 200),
+                ("bytes=0-9", None, 200),
+            ):
+                connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+                try:
+                    headers = {"Range": requested, "Connection": "close"}
+                    if validator is not None:
+                        headers["If-Range"] = validator
+                    connection.request("GET", "/proxy.bin", headers=headers)
+                    response = connection.getresponse()
+                    body = response.read()
+                    self.assertEqual(response.status, status)
+                    if status == 206:
+                        self.assertEqual(response.getheader("Content-Range"), "bytes 1024-2047/2097152")
+                        self.assertEqual(body, bytes((0, 1)) * 512)
+                    else:
+                        self.assertIsNone(response.getheader("Content-Range"))
+                        self.assertEqual(body, workload.sample_body())
+                finally:
+                    connection.close()
+        finally:
+            server.shutdown()
+            thread.join()
+            server.server_close()
+
     def test_driver_enforces_receiver_window_limit(self):
         class Handler(http.server.BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
 
             def do_GET(self):
-                body = bytes(2 * 1024 * 1024) if self.path == "/sample.bin" else b"ok\n"
+                body = workload.sample_body() if self.path == "/sample.bin" else b"ok\n"
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -256,7 +292,7 @@ class EnvelopeTests(unittest.TestCase):
                         if counts["download"] == 2:
                             two_downloads.set()
                     release.wait(5)
-                    body = bytes(2 * 1024 * 1024) if kind == "download" else b"ok\n"
+                    body = workload.sample_body() if kind == "download" else b"ok\n"
                     self.send_response(200)
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers()

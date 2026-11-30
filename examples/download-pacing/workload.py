@@ -18,9 +18,13 @@ HOST = "10.77.0.1"
 PORT = 18080
 COUNT = 50
 INTERVAL = 0.2
-EXPECTED = "5647f05ec18958947d32874eeb788fa396a05d0bab7c1b71f112ceb7e9b31eee"
+EXPECTED = "de92fade8fa07e8ebcb9cf9dacb387fee40947a0d94a9cb9e36504dd469823ed"
 EXPECTED_API = "dc51b8c96c2d745df3bd5590d990230a482fd247123599548e0632fdbf97fc22"
 MAX_SAMPLES = 262144
+
+
+def sample_body():
+    return b"".join(i.to_bytes(2, "big") * 512 for i in range(2048))
 
 
 class ByteSamples:

@@ -7,8 +7,11 @@ import pathlib
 import sys
 import time
 
+from workload import sample_body
 
-DOWNLOAD = bytes(2 * 1024 * 1024)
+
+DOWNLOAD = sample_body()
+DOWNLOAD_ETAG = '"fixture-v1"'
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -22,7 +25,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             pathlib.Path(sys.argv[1]).touch()
             time.sleep(4)
         body = DOWNLOAD if self.path in ("/proxy.bin", "/cached.bin") else b"ok\n"
-        self.send_response(200)
+        range_header = self.headers.get("Range")
+        if (range_header == "bytes=1024-2047" and self.path in ("/proxy.bin", "/cached.bin")
+                and self.headers.get("If-Range") in (None, DOWNLOAD_ETAG)):
+            body = body[1024:2048]
+            self.send_response(206)
+            self.send_header("Content-Range", "bytes 1024-2047/2097152")
+        else:
+            self.send_response(200)
+        if self.path in ("/proxy.bin", "/cached.bin"):
+            self.send_header("ETag", DOWNLOAD_ETAG)
         if self.path == "/cached.bin":
             self.send_header("Cache-Control", "public, max-age=60")
         self.send_header("Content-Length", str(len(body)))

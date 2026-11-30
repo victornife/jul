@@ -9,10 +9,10 @@ yet test enabled pacing, HTTP/2, HTTP/3, reload, or the Console.
 The script uses disposable Linux user and network namespaces and a private
 chroot for Jul; it does not change host interfaces or qdiscs. It requires
 unprivileged user namespaces, `unshare`, `ip`, `tc`, `chroot`, `curl`, `cmp`,
-`grep`, the core utilities, Python 3 and Go. The default build is a lean Linux
-binary with `CGO_ENABLED=0`; this is the tested build profile, not a full-featured
-deployment. Some systems disable user namespaces; the script fails instead of
-modifying host networking.
+`grep`, `sed`, the core utilities, Python 3 and Go. The default build is a lean
+Linux binary with `CGO_ENABLED=0`; this is the tested build profile, not a
+full-featured deployment. Some systems disable user namespaces; the script
+fails instead of modifying host networking.
 
 From the repository root, build one static binary and use it for all runs:
 
@@ -24,6 +24,9 @@ JUL_BINARY="$fixture_dir/jul" sh examples/download-pacing/run.sh baseline > base
 JUL_BINARY="$fixture_dir/jul" sh examples/download-pacing/run.sh downloads > downloads.json
 JUL_BINARY="$fixture_dir/jul" sh examples/download-pacing/run.sh downloads proxy > proxy-downloads.json
 JUL_BINARY="$fixture_dir/jul" sh examples/download-pacing/run.sh downloads cache > cached-downloads.json
+JUL_BINARY="$fixture_dir/jul" sh examples/download-pacing/run.sh range static
+JUL_BINARY="$fixture_dir/jul" sh examples/download-pacing/run.sh range proxy
+JUL_BINARY="$fixture_dir/jul" sh examples/download-pacing/run.sh range cache
 if ! JUL_BINARY="$fixture_dir/jul" sh examples/download-pacing/run.sh flood > flood.json; then
   echo "Flood run failed; inspect flood.json and stderr."
 fi
@@ -44,8 +47,12 @@ the mode to select the download source; use the same source for a matched
 baseline and flood. The fixture enables a 16 MiB memory cache with a 4 MiB
 entry limit; the cached origin response has a 60-second lifetime. The cache
 source is warmed before the workload and each download must report
-`X-Cache: HIT`. Every request uses a fresh HTTP/1 connection with
-`Connection: close`. The backend is a local Python HTTP server.
+`X-Cache: HIT`. The Python workload uses a fresh HTTP/1 connection with
+`Connection: close` for each request. The backend is a local Python HTTP server.
+`range` verifies a single 1 KiB partial response, its `Content-Range`, and
+matching and stale `If-Range` validators. The mock backend implements that
+one range only. The sample has distinct 1 KiB blocks so the returned data
+distinguishes the requested offset.
 
 Each workload response's HTTP status, version, byte count and SHA-256 are
 checked. The API p95 and p99 limits are 150 ms and 250 ms, measured from
