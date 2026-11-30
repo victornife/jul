@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -90,6 +91,71 @@ func TestDownloadPacingSendTimeoutAcrossProtocols(t *testing.T) {
 			}
 			<-done
 		})
+	}
+}
+
+func TestDownloadPacingHTTP2LargeRewriteRedirect(t *testing.T) {
+	cfg := &config.Config{Servers: []config.ServerConfig{{
+		Listen: "test",
+		Locations: []config.LocationConfig{{
+			Match:    config.MatchConfig{Type: "prefix", Path: "/"},
+			Root:     ".",
+			Rewrites: []config.RewriteConfig{{Pattern: "^/(.*)$", Replacement: "/new/$1", Flag: "redirect"}},
+		}},
+	}}}
+	router, err := New(cfg, map[string]Builder{ActionStatic: func(config.ServerConfig, config.LocationConfig) (http.Handler, error) {
+		return http.NotFoundHandler(), nil
+	}}, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	budget, err := downloadbudget.New(downloadbudget.Policy{Rate: 1 << 20, Burst: downloadbudget.MaxChunk}, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer budget.Close()
+	pacing, err := middleware.DownloadPacing(budget, middleware.DownloadPacingOptions{
+		WaitTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second,
+		RouteEligible: func(req *http.Request) bool {
+			_, _, ok := PreselectedLocation(req)
+			return ok
+		},
+		RouteSupported: preselectedWithoutPlugins,
+		OnSelection:    func(middleware.DownloadPacingSelection) {},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/" + strings.Repeat("x", int(downloadbudget.MaxChunk)+1000)
+	var bodies [][]byte
+	for _, handler := range []http.Handler{
+		router.For("test"),
+		router.PreselectFor("test")(pacing(router.ForPreselected("test"))),
+	} {
+		server := httptest.NewUnstartedServer(handler)
+		server.EnableHTTP2 = true
+		server.StartTLS()
+		client := server.Client()
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		response, err := client.Get(server.URL + path)
+		if err != nil {
+			server.Close()
+			var requestErr *url.Error
+			if errors.As(err, &requestErr) {
+				err = requestErr.Err
+			}
+			t.Fatal(err)
+		}
+		body, readErr := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		server.Close()
+		if readErr != nil || response.ProtoMajor != 2 || response.StatusCode != http.StatusFound || response.Header.Get("Location") != "/new"+path {
+			t.Fatalf("response: %s %d, location length %d, read error %v", response.Proto, response.StatusCode, len(response.Header.Get("Location")), readErr)
+		}
+		bodies = append(bodies, body)
+	}
+	if len(bodies[0]) <= int(downloadbudget.MaxChunk) || !bytes.Equal(bodies[0], bodies[1]) {
+		t.Fatalf("redirect bodies differ: baseline=%d paced=%d", len(bodies[0]), len(bodies[1]))
 	}
 }
 
