@@ -170,22 +170,26 @@ func run() error {
 	defer closeTransport()
 	client := &http.Client{Transport: transport, Timeout: 30 * time.Second}
 	const base = "https://10.77.0.1:18080"
+	return runWorkload(client, base, *protocol, *mode, *source, *rate, *burst, *tolerance, os.Stdout)
+}
+
+func runWorkload(client *http.Client, base, protocol, mode, source string, rate, burst, tolerance int64, output io.Writer) error {
 	major := 2
-	if *protocol == "h3" {
+	if protocol == "h3" {
 		major = 3
 	}
 	warm := request(client, base+"/tiny.txt", time.Now(), nil)
 	if warm.Error != "" || warm.Status != 200 || warm.Protocol != major || warm.SHA256 != apiHash {
 		return fmt.Errorf("protocol warmup failed: %+v", warm)
 	}
-	path := map[string]string{"static": "/sample.bin", "proxy": "/proxy.bin", "cache": "/cached.bin"}[*source]
+	path := map[string]string{"static": "/sample.bin", "proxy": "/proxy.bin", "cache": "/cached.bin"}[source]
 	var samples collector
 	downloads := make([]result, 0, 2)
 	api := make([]result, 0, 50)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	start := time.Now()
-	if *mode != "baseline" {
+	if mode != "baseline" {
 		for i := 0; i < 2; i++ {
 			wg.Add(1)
 			go func() {
@@ -197,7 +201,7 @@ func run() error {
 			}()
 		}
 	}
-	if *mode != "downloads" {
+	if mode != "downloads" {
 		for i := 0; i < 50; i++ {
 			scheduled := start.Add(time.Duration(i) * 200 * time.Millisecond)
 			time.Sleep(time.Until(scheduled))
@@ -219,7 +223,7 @@ func run() error {
 	for _, res := range downloads {
 		reused = reused && res.Reused && res.LocalAddr == warm.LocalAddr
 		integrity = integrity && res.Error == "" && res.Status == 200 && res.Protocol == major && res.Bytes == 2<<20 &&
-			res.SHA256 == bodyHash && (*source != "cache" || res.Cache == "HIT")
+			res.SHA256 == bodyHash && (source != "cache" || res.Cache == "HIT")
 	}
 	for _, res := range api {
 		reused = reused && res.Reused && res.LocalAddr == warm.LocalAddr
@@ -234,7 +238,7 @@ func run() error {
 		}
 	}
 	summary := map[string]any{
-		"protocol": *protocol, "mode": *mode, "download_source": *source,
+		"protocol": protocol, "mode": mode, "download_source": source,
 		"downloads": downloads, "api": api, "overlapping_api_count": overlap,
 		"connection_reused": reused, "elapsed_seconds": time.Since(start).Seconds(),
 	}
@@ -245,28 +249,28 @@ func run() error {
 		summary["api_p95_seconds"], summary["api_p99_seconds"] = p95, p99
 		latencyOK = p95 <= 0.150 && p99 <= 0.250
 	}
-	overlapOK := *mode != "flood" || overlap >= 20
+	overlapOK := mode != "flood" || overlap >= 20
 	envelopeOK := true
-	if *rate > 0 && *mode != "baseline" {
-		excess := samples.excess(*rate)
+	if rate > 0 && mode != "baseline" {
+		excess := samples.excess(rate)
 		events := make([][2]int64, len(samples.samples))
 		for i, s := range samples.samples {
 			events[i] = [2]int64{s.at.Sub(samples.samples[0].at).Nanoseconds(), s.bytes}
 		}
 		summary["receiver_envelope"] = map[string]any{
-			"max_excess_bytes": excess, "burst_bytes": *burst, "tolerance_bytes": *tolerance,
-			"sample_count": len(samples.samples), "passed": excess <= float64(*burst+*tolerance),
+			"max_excess_bytes": excess, "burst_bytes": burst, "tolerance_bytes": tolerance,
+			"sample_count": len(samples.samples), "passed": excess <= float64(burst+tolerance),
 			"scope": "downloads and API responses", "limitation": "receiver timing does not prove a server emission bound",
 			"sample_fields": []string{"recorded_ns", "bytes"}, "samples": events,
 		}
-		envelopeOK = excess <= float64(*burst+*tolerance)
+		envelopeOK = excess <= float64(burst+tolerance)
 	}
 	ok := integrity && latencyOK && overlapOK && envelopeOK
 	summary["integrity_passed"] = integrity
 	summary["latency_passed"] = latencyOK
 	summary["overlap_passed"] = overlapOK
 	summary["passed"] = ok
-	if err := json.NewEncoder(os.Stdout).Encode(summary); err != nil {
+	if err := json.NewEncoder(output).Encode(summary); err != nil {
 		return err
 	}
 	if !ok {
