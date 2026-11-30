@@ -88,6 +88,7 @@ type ReloadPlan struct {
 	inspectionLimitsVersion uint64
 	inspectionGeneration    uint64
 	inspectionLimits        *inspectionLimitsComponent
+	pacingPublication       *downloadbudget.Publication
 
 	// Handlers is the per-listen-address handler tree built by the factory.
 	Handlers map[string]http.Handler
@@ -373,6 +374,26 @@ func (p *ReloadPlan) StageListeners() error {
 	})
 }
 
+// PreparePacingPublication holds the selection fence until publication or abort.
+func (p *ReloadPlan) PreparePacingPublication() error {
+	if p.pacingPublication != nil || p.s == nil || p.Candidate == nil {
+		return nil
+	}
+	before, after := downloadPolicy(p.s.cfg), downloadPolicy(p.Candidate.Effective)
+	if sameDownloadPolicy(before, after) {
+		return nil
+	}
+	if p.s.DownloadBudget == nil {
+		return fmt.Errorf("download pacing: manager unavailable")
+	}
+	publication, err := p.s.DownloadBudget.PreparePublication(p.ctx, after)
+	if err != nil {
+		return fmt.Errorf("prepare download pacing publication: %w", err)
+	}
+	p.pacingPublication = publication
+	return nil
+}
+
 // Publish promotes the prepared generation to live, installs the new redaction
 // state, and atomically publishes the new handler generation and configs. It
 // must be called only after Prepare and StageListeners have succeeded. The
@@ -382,19 +403,12 @@ func (p *ReloadPlan) Publish() (retirePrev func(), err error) {
 	if err := p.ctx.Err(); err != nil {
 		return nil, fmt.Errorf("publish: %w", err)
 	}
-	var pacingPublication *downloadbudget.Publication
-	if p.s != nil && p.Candidate != nil {
-		before, after := downloadPolicy(p.s.cfg), downloadPolicy(p.Candidate.Effective)
-		if !sameDownloadPolicy(before, after) {
-			if p.s.DownloadBudget == nil {
-				return nil, fmt.Errorf("download pacing: manager unavailable")
-			}
-			pacingPublication, err = p.s.DownloadBudget.PreparePublication(p.ctx, after)
-			if err != nil {
-				return nil, fmt.Errorf("prepare download pacing publication: %w", err)
-			}
-			defer pacingPublication.Release()
-		}
+	if err := p.PreparePacingPublication(); err != nil {
+		return nil, err
+	}
+	pacingPublication := p.pacingPublication
+	if pacingPublication != nil {
+		defer pacingPublication.Release()
 	}
 	releaseGuard, err := p.publishGuard.PauseAndCheck()
 	if err != nil {
@@ -653,6 +667,10 @@ func (p *ReloadPlan) PostCommit() (adminErr, streamErr error) {
 func (p *ReloadPlan) Abort() {
 	if p.published {
 		return
+	}
+	if p.pacingPublication != nil {
+		p.pacingPublication.Release()
+		p.pacingPublication = nil
 	}
 	if p.handlerAbort != nil {
 		p.handlerAbort()

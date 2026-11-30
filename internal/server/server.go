@@ -1674,37 +1674,59 @@ func (s *Server) doReload(req ReloadRequest) {
 		}
 	}
 
+	managedConflict := func() (string, string) {
+		if req.Candidate != nil && !s.candidateStillValid(req) {
+			return "persisted_cas", "persisted configuration changed while the managed candidate was preparing"
+		}
+		if req.Candidate != nil && req.ExpectedGeneration != 0 && s.LiveSnapshot().Generation != req.ExpectedGeneration {
+			return "runtime_cas", "live runtime changed while the managed candidate was preparing"
+		}
+		if req.Candidate != nil && req.AuthGeneration != "" && req.ValidateAuthGeneration != nil && !req.ValidateAuthGeneration(req.AuthGeneration) {
+			return "auth_cas", "admin authentication changed while the managed candidate was preparing"
+		}
+		return "", ""
+	}
+	rejectManagedConflict := func() bool {
+		phase, message := managedConflict()
+		if phase == "" {
+			return false
+		}
+		plan.Abort()
+		result.CompletedAt = time.Now()
+		result.DurationMS = time.Since(plan.start).Milliseconds()
+		result.Outcome = ReloadNotApplied
+		result.FailedPhase = phase
+		result.ServingVersion = s.LiveSnapshot().EffectiveVersion
+		result.Error = message
+		if phase == "persisted_cas" {
+			s.log.Warn("reload: managed candidate changed during preparation; aborting before publish", "source", s.source.Name(), "reload_id", req.ID)
+		}
+		return true
+	}
+	if rejectManagedConflict() {
+		return
+	}
+
+	// Drain unpaced work before the final managed checks, holding the selection
+	// fence until publication or abort.
+	if err := plan.PreparePacingPublication(); err != nil {
+		plan.Abort()
+		result.CompletedAt = time.Now()
+		result.DurationMS = time.Since(plan.start).Milliseconds()
+		result.Outcome = ReloadNotApplied
+		result.FailedPhase = "publish"
+		if errors.Is(reloadCtx.Err(), context.DeadlineExceeded) {
+			result.TimedOut = true
+			result.TimedOutPhase = "publish"
+		}
+		result.Error = "publish: " + err.Error()
+		s.log.Error("reload aborted", "stage", "publish", "error", err, "reload_id", req.ID)
+		return
+	}
+
 	// Preparation may be expensive. Repeat the exact CAS checks at the Publish
 	// boundary so work performed after assessment cannot publish stale state.
-	if req.Candidate != nil && !s.candidateStillValid(req) {
-		plan.Abort()
-		result.CompletedAt = time.Now()
-		result.DurationMS = time.Since(plan.start).Milliseconds()
-		result.Outcome = ReloadNotApplied
-		result.FailedPhase = "persisted_cas"
-		result.ServingVersion = s.LiveSnapshot().EffectiveVersion
-		result.Error = "persisted configuration changed while the managed candidate was preparing"
-		s.log.Warn("reload: managed candidate changed during preparation; aborting before publish", "source", s.source.Name(), "reload_id", req.ID)
-		return
-	}
-	if req.Candidate != nil && req.ExpectedGeneration != 0 && s.LiveSnapshot().Generation != req.ExpectedGeneration {
-		plan.Abort()
-		result.CompletedAt = time.Now()
-		result.DurationMS = time.Since(plan.start).Milliseconds()
-		result.Outcome = ReloadNotApplied
-		result.FailedPhase = "runtime_cas"
-		result.ServingVersion = s.LiveSnapshot().EffectiveVersion
-		result.Error = "live runtime changed while the managed candidate was preparing"
-		return
-	}
-	if req.Candidate != nil && req.AuthGeneration != "" && req.ValidateAuthGeneration != nil && !req.ValidateAuthGeneration(req.AuthGeneration) {
-		plan.Abort()
-		result.CompletedAt = time.Now()
-		result.DurationMS = time.Since(plan.start).Milliseconds()
-		result.Outcome = ReloadNotApplied
-		result.FailedPhase = "auth_cas"
-		result.ServingVersion = s.LiveSnapshot().EffectiveVersion
-		result.Error = "admin authentication changed while the managed candidate was preparing"
+	if rejectManagedConflict() {
 		return
 	}
 

@@ -186,8 +186,7 @@ func DownloadPacing(budget *downloadbudget.Budget, opts DownloadPacingOptions) (
 				selection = downloadPacingSelectionWithWebSocket(r, opts.HTTP3Eligible, opts.AllowHTTP1WebSocket, allowExtended)
 				if opts.RouteEligible != nil && !pacingKnownProtocol(r) && !allowExtended {
 					opts.OnSelection(DownloadPacingRejectedUnsupportedRequest)
-					clear(w.Header())
-					w.WriteHeader(http.StatusServiceUnavailable)
+					writePacingRefusal(w)
 					return
 				}
 				if opts.RouteEligible != nil && r.Method == http.MethodHead && !pacingUpgradeRequest(r) {
@@ -195,21 +194,18 @@ func DownloadPacing(budget *downloadbudget.Budget, opts DownloadPacingOptions) (
 				}
 				if opts.RouteEligible != nil && selection != DownloadPacingSelected && selection != DownloadPacingBypassedHEAD {
 					opts.OnSelection(DownloadPacingRejectedUnsupportedRequest)
-					clear(w.Header())
-					w.WriteHeader(http.StatusServiceUnavailable)
+					writePacingRefusal(w)
 					return
 				}
 				if selection == DownloadPacingSelected && opts.RouteSupported != nil && !opts.RouteSupported(r) {
 					opts.OnSelection(DownloadPacingRejectedUnsupportedRoute)
-					clear(w.Header())
-					w.WriteHeader(http.StatusServiceUnavailable)
+					writePacingRefusal(w)
 					return
 				}
 			}
 			if selection == DownloadPacingSelected && opts.PreserveServerDeadline && !pacingCanSetWriteDeadline(w) {
 				opts.OnSelection(DownloadPacingRejectedUnsupportedDeadline)
-				clear(w.Header())
-				w.WriteHeader(http.StatusServiceUnavailable)
+				writePacingRefusal(w)
 				return
 			}
 			if selection == DownloadPacingSelected && (r.ProtoMajor == 2 || r.ProtoMajor == 3) {
@@ -222,8 +218,7 @@ func DownloadPacing(budget *downloadbudget.Budget, opts DownloadPacingOptions) (
 				lease, err := budget.ProtectMinimumBurst(minimum)
 				if err != nil && !errors.Is(err, downloadbudget.ErrClosed) {
 					opts.OnSelection(DownloadPacingRejectedUnavailableBudget)
-					clear(w.Header())
-					w.WriteHeader(http.StatusServiceUnavailable)
+					writePacingRefusal(w)
 					return
 				}
 				if lease != nil {
@@ -235,6 +230,7 @@ func DownloadPacing(budget *downloadbudget.Budget, opts DownloadPacingOptions) (
 				next.ServeHTTP(w, r)
 				return
 			}
+			serverHeaders := w.Header().Clone()
 			pw := &downloadPacingWriter{
 				ResponseWriter: w, ctx: r.Context(), budget: budget, opts: opts,
 				controller: http.NewResponseController(w), h3: r.ProtoMajor == 3,
@@ -275,11 +271,32 @@ func DownloadPacing(budget *downloadbudget.Budget, opts DownloadPacingOptions) (
 					panic(http.ErrAbortHandler)
 				}
 				clear(w.Header())
-				w.WriteHeader(http.StatusServiceUnavailable)
+				for key, values := range serverHeaders {
+					w.Header()[key] = values
+				}
+				writePacingRefusal(w)
 				return
 			}
 		})
 	}, nil
+}
+
+func writePacingRefusal(w http.ResponseWriter) {
+	header := w.Header()
+	for _, value := range header.Values("Trailer") {
+		for _, name := range strings.Split(value, ",") {
+			header.Del(strings.TrimSpace(name))
+		}
+	}
+	for key := range header {
+		if strings.HasPrefix(key, http.TrailerPrefix) {
+			delete(header, key)
+		}
+	}
+	for _, key := range []string{"Content-Length", "Content-Encoding", "Content-Range", "ETag", "Last-Modified", "Trailer", "Transfer-Encoding"} {
+		header.Del(key)
+	}
+	w.WriteHeader(http.StatusServiceUnavailable)
 }
 
 type downloadPacingWriter struct {

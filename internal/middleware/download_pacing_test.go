@@ -602,6 +602,8 @@ func TestDownloadPacingCancellationAndSaturation(t *testing.T) {
 			}
 			defer grant.Settle(0)
 			w := pacingWriter()
+			w.Header().Set("X-Request-ID", "outer-id")
+			w.Header().Set("Connection", "close")
 			ctx, cancel := context.WithCancel(context.Background())
 			if cancelled {
 				cancel()
@@ -609,6 +611,10 @@ func TestDownloadPacingCancellationAndSaturation(t *testing.T) {
 			defer cancel()
 			h := pacingHandler(t, b, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Length", "7")
+				w.Header().Set("Content-Encoding", "gzip")
+				w.Header().Set("ETag", `"stale"`)
+				w.Header().Set("Trailer", "X-Digest")
+				w.Header().Set("X-Request-ID", "handler-id")
 				_, err := w.Write([]byte("payload"))
 				want := error(downloadbudget.ErrQueueFull)
 				if cancelled {
@@ -621,6 +627,9 @@ func TestDownloadPacingCancellationAndSaturation(t *testing.T) {
 			h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil).WithContext(ctx))
 			if len(w.statuses) != 1 || w.statuses[0] != 503 || w.headers[0].Get("Content-Length") != "" || w.body.Len() != 0 {
 				t.Fatalf("failure response: statuses %v headers %v body %q", w.statuses, w.headers, w.body.String())
+			}
+			if h := w.headers[0]; h.Get("X-Request-ID") != "outer-id" || h.Get("Connection") != "close" || h.Get("Content-Encoding") != "" || h.Get("ETag") != "" || h.Get("Trailer") != "" {
+				t.Fatalf("failure headers: %v", h)
 			}
 		})
 	}
@@ -1955,9 +1964,11 @@ func TestDownloadPacingPreservedDeadlineRejectsUnsupportedWriter(t *testing.T) {
 	h := mw(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true }))
 	w := httptest.NewRecorder()
 	w.Header().Set("Content-Length", "10")
+	w.Header().Set("X-Request-ID", "outer-id")
+	w.Header().Set("Connection", "close")
 	h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
 	if called || selected != DownloadPacingRejectedUnsupportedDeadline ||
-		w.Code != http.StatusServiceUnavailable || w.Header().Get("Content-Length") != "" {
+		w.Code != http.StatusServiceUnavailable || w.Header().Get("Content-Length") != "" || w.Header().Get("X-Request-ID") != "outer-id" || w.Header().Get("Connection") != "close" {
 		t.Fatalf("called %v, selection %v, status %d, headers %v", called, selected, w.Code, w.Header())
 	}
 	reporting := pacingUnsupportedDeadlineWriter{pacingWriter()}
@@ -1965,6 +1976,45 @@ func TestDownloadPacingPreservedDeadlineRejectsUnsupportedWriter(t *testing.T) {
 	if called || selected != DownloadPacingRejectedUnsupportedDeadline ||
 		len(reporting.statuses) != 1 || reporting.statuses[0] != http.StatusServiceUnavailable {
 		t.Fatalf("unsupported forwarding writer: called %v, selection %v, statuses %v", called, selected, reporting.statuses)
+	}
+}
+
+func TestDownloadPacingRefusalPreservesRequestIDOnServer(t *testing.T) {
+	b := pacingBudget(t, 65536, 1)
+	mw, err := DownloadPacing(b, DownloadPacingOptions{
+		WriteTimeout: time.Second, WaitTimeout: time.Second, OnSelection: ignorePacingSelection,
+		RouteEligible:  func(*http.Request) bool { return true },
+		RouteSupported: func(*http.Request) bool { return true },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	}))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Request-ID", r.Header.Get("X-Request-ID"))
+		handler.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	for _, tc := range []struct {
+		contentType string
+		status      int
+	}{{"text/plain", http.StatusOK}, {"application/grpc", http.StatusServiceUnavailable}} {
+		req, err := http.NewRequest(http.MethodGet, server.URL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Request-ID", "request-123")
+		req.Header.Set("Content-Type", tc.contentType)
+		resp, err := server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != tc.status || resp.Header.Get("X-Request-ID") != "request-123" {
+			t.Fatalf("status %d headers %v, want %d and request ID", resp.StatusCode, resp.Header, tc.status)
+		}
 	}
 }
 

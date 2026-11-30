@@ -12,6 +12,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,6 +27,121 @@ import (
 	"jul/internal/redact"
 	"jul/internal/upstream"
 )
+
+func TestDownloadPacingManagedEnableRechecksAfterDrain(t *testing.T) {
+	for _, mode := range []string{"stable", "stale-during-drain", "stale-before-drain"} {
+		t.Run(mode, func(t *testing.T) {
+			addr := freePort(t)
+			initial := cfgWithReturn(addr, 200)
+			path := filepath.Join(t.TempDir(), "jul.toml")
+			write := func(cfg *config.Config) []byte {
+				t.Helper()
+				raw, err := config.Marshal(cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, raw, 0600); err != nil {
+					t.Fatal(err)
+				}
+				return raw
+			}
+			initialRaw := write(initial)
+			var generation atomic.Uint64
+			factory := func(_ context.Context, _ *config.Config) (map[string]http.Handler, uint64, func() (upstream.SnapshotMap, func()), func(), error) {
+				gen := generation.Add(1)
+				if gen > 1 && mode == "stale-before-drain" {
+					if err := os.WriteFile(path, initialRaw, 0600); err != nil {
+						return nil, 0, nil, nil, err
+					}
+				}
+				return map[string]http.Handler{addr: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					_, _ = io.WriteString(w, "ok")
+				})}, gen, func() (upstream.SnapshotMap, func()) { return nil, nil }, func() {}, nil
+			}
+			manager, err := downloadbudget.NewManager(4, 4)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer manager.Close()
+			srv := New(initial, initial, lifecycle.ComputeFingerprint(initial), quietLogger(), factory, config.NewTOMLSource(path), nil)
+			srv.DownloadBudget = manager
+			ctx, cancel := context.WithCancel(context.Background())
+			reloads := make(chan ReloadRequest, 1)
+			done := make(chan error, 1)
+			go func() { done <- srv.Run(ctx, reloads, redact.EmptyState()) }()
+			t.Cleanup(func() { cancel(); <-done })
+			waitForServe(t, "http://"+addr+"/", "ok")
+			before := srv.LiveSnapshot().Generation
+			_, lease, err := manager.Select()
+			if err != nil || lease == nil {
+				t.Fatalf("unpaced selection: %v", err)
+			}
+			defer lease.Done()
+			enabled, err := initial.Clone()
+			if err != nil {
+				t.Fatal(err)
+			}
+			enabled.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 262144, BurstBytes: 65536}
+			candidate, err := config.NewCandidate(enabled)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw := write(enabled)
+			result := make(chan ReloadResult, 1)
+			reloads <- ReloadRequest{Source: ReloadSourceAdmin, Candidate: candidate, RawDigest: sha256Digest(raw), ExpectedGeneration: before, Result: result}
+			if mode == "stale-before-drain" {
+				select {
+				case got := <-result:
+					if got.Outcome != ReloadNotApplied || got.FailedPhase != "persisted_cas" || got.Published || manager.Current() != nil {
+						t.Fatalf("stale result before drain: %+v", got)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("stale candidate waited for the unpaced lease")
+				}
+				_, probe, err := manager.Select()
+				if err != nil {
+					t.Fatalf("selection after stale preparation: %v", err)
+				}
+				probe.Done()
+				return
+			}
+			deadline := time.Now().Add(5 * time.Second)
+			for {
+				_, probe, err := manager.Select()
+				if errors.Is(err, downloadbudget.ErrTransition) {
+					break
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				probe.Done()
+				if time.Now().After(deadline) {
+					t.Fatal("pacing transition did not begin")
+				}
+				time.Sleep(time.Millisecond)
+			}
+			if mode == "stale-during-drain" {
+				write(initial)
+			}
+			lease.Done()
+			got := <-result
+			if mode == "stale-during-drain" {
+				if got.Outcome != ReloadNotApplied || got.FailedPhase != "persisted_cas" || got.Published || srv.LiveSnapshot().Generation != before || manager.Current() != nil {
+					t.Fatalf("stale result: %+v", got)
+				}
+			} else if !got.Published || got.Outcome != ReloadAppliedLive || manager.Current() == nil {
+				t.Fatalf("stable result: %+v", got)
+			}
+			_, nextLease, err := manager.Select()
+			if err != nil {
+				t.Fatalf("selection after reload: %v", err)
+			}
+			if nextLease != nil {
+				nextLease.Done()
+			}
+		})
+	}
+}
 
 func TestDownloadPacingReloadPublishPreservesBudgetAcrossRollback(t *testing.T) {
 	addr := freePort(t)
