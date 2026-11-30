@@ -66,8 +66,8 @@ Overview shows current waiters and outstanding grants, plus process-lifetime
 wait and queue-rejection counts. The
 [pacing metrics](observability.md) are separate from request-quota and upstream
 admission metrics. A held grant alone does not prove a slow client.
-Transition refusals are logged as 503 responses and counted separately as
-`rejected_transition` selections.
+Transition refusals that pass listener client-certificate checks are logged as
+503 responses and counted separately as `rejected_transition` selections.
 
 Use the [constrained-link example](../examples/download-pacing/README.md)
 for configuration, commands, declared latency and integrity targets, and

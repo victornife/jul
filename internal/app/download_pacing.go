@@ -56,6 +56,12 @@ func downloadPacingFence(manager *downloadbudget.Manager, metrics *observability
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			budget, unpaced, err := manager.Select()
 			if err != nil {
+				if verifier := middleware.ClientCertVerifierFrom(r.Context()); verifier != nil {
+					if _, err := verifier(r.TLS, false); err != nil {
+						http.Error(w, "client certificate required", http.StatusForbidden)
+						return
+					}
+				}
 				message := "download pacing unavailable"
 				if metrics != nil {
 					outcome := "rejected_budget"

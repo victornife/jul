@@ -515,6 +515,59 @@ func TestDownloadPacingFenceRefusalsAreObservable(t *testing.T) {
 	}
 }
 
+func TestDownloadPacingFenceRefusalChecksClientCertificate(t *testing.T) {
+	factory, cleanup := minimalFactory(t)
+	defer cleanup()
+	manager, err := downloadbudget.NewManager(4, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	factory.DownloadBudget = manager
+	guard, err := manager.PrepareEnable(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guard.Release()
+	policy, err := clientaddr.NewPolicy(nil, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink := &recordingSink{}
+	handler := middleware.Chain(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Fatal("transition refusal reached the handler")
+	}), factory.globalChain(policy, nil, []middleware.AccessSink{sink})...)
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	checked := false
+	req = req.WithContext(middleware.WithClientCertVerifier(req.Context(), func(_ *tls.ConnectionState, required bool) (bool, error) {
+		if required {
+			t.Fatal("transition applied a location-specific certificate requirement")
+		}
+		checked = true
+		return false, errors.New("certificate revoked")
+	}))
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if !checked || rr.Code != http.StatusForbidden || rr.Header().Get("Retry-After") != "" {
+		t.Fatalf("checked = %v, status = %d, Retry-After = %q", checked, rr.Code, rr.Header().Get("Retry-After"))
+	}
+	if len(sink.records) != 1 || sink.records[0].Status != http.StatusForbidden {
+		t.Fatalf("access records = %+v", sink.records)
+	}
+	if snapshot := factory.Metrics.Snapshot(); snapshot.RequestsTotal != 1 || snapshot.StatusClasses["4xx"] != 1 {
+		t.Fatalf("request metrics = %+v", snapshot)
+	}
+	req = httptest.NewRequest(http.MethodGet, "/", nil)
+	req = req.WithContext(middleware.WithClientCertVerifier(req.Context(), func(_ *tls.ConnectionState, _ bool) (bool, error) {
+		return false, nil
+	}))
+	rr = httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusServiceUnavailable || rr.Header().Get("Retry-After") != "1" {
+		t.Fatalf("optional client certificate: status = %d, Retry-After = %q", rr.Code, rr.Header().Get("Retry-After"))
+	}
+}
+
 func TestDownloadPacingLiveConfigurationTransitions(t *testing.T) {
 	unpacedEntered, pacedEntered := make(chan struct{}), make(chan struct{})
 	unpacedRelease, pacedRelease := make(chan struct{}), make(chan struct{})
