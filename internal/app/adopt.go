@@ -156,12 +156,9 @@ func (c *ConfigApplyCoordinator) AssessAdoptExternal() (AdoptExternalAssessment,
 		}, nil
 	}
 
-	// PreflightStageRestart classifies restart-required changes instead of
-	// rejecting them, which is what a preview needs: it never returns
-	// admin.ErrRestartRequired (that error is only raised by the hot-apply
-	// gates in another mode), so restart-required-ness has to be read back
-	// from the classified lifecycle changeset, not from the error.
-	pfResult, err := c.Preflight.Apply(context.Background(), cfg, prevCfg, PreflightStageRestart)
+	// Preview classifies restart-required changes and validates startup
+	// resources while permitting the hot path's tuning-only resource reuse.
+	pfResult, err := c.Preflight.Apply(context.Background(), cfg, prevCfg, PreflightAdoptPreview)
 	if err != nil {
 		return AdoptExternalAssessment{
 			Origin:             origin,

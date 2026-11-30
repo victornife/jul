@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"jul/internal/admin"
 	"jul/internal/config"
 	"jul/internal/downloadbudget"
 	"jul/internal/inspection"
@@ -257,5 +258,59 @@ func TestDownloadPacingTuningAtPluginCapacity(t *testing.T) {
 	_ = response.Body.Close()
 	if readErr != nil || response.StatusCode != http.StatusOK || string(body) != "paced" {
 		t.Fatalf("paced response = %d %q, error %v", response.StatusCode, body, readErr)
+	}
+
+	baselineRaw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline := NewManagedBaselineStore(path)
+	if err := baseline.CommitMark(baselineRaw, server.CanonicalVersion(next)); err != nil {
+		t.Fatal(err)
+	}
+	coordinator := &ConfigApplyCoordinator{
+		BaseCtx: context.Background(), Path: path, Preflight: &preflight,
+		Authority: AuthorityManaged, ManagedBaseline: baseline, LiveSnapshot: live.LiveSnapshot,
+		SubmitReload: func(req server.ReloadRequest) error {
+			reloads <- req
+			return nil
+		},
+	}
+	adopted, err := next.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	adopted.DownloadPacing.RateBytesPerSecond++
+	write(adopted)
+	assessment, err := coordinator.AssessAdoptExternal()
+	if err != nil || !assessment.OK || assessment.RestartRequired {
+		t.Fatalf("adoption preview at capacity: %+v, error %v", assessment, err)
+	}
+	preview := toAdminAdoptPreviewResult(assessment)
+	foundPacing := false
+	if preview.Diff != nil {
+		for _, change := range preview.Diff.Modifications {
+			foundPacing = foundPacing || change.Kind == "download_pacing"
+		}
+	}
+	if !foundPacing {
+		t.Fatalf("adoption preview omitted pacing change: %+v", preview.Diff)
+	}
+	req := admin.AdoptExternalRequest{
+		ObservedDigest: assessment.ObservedDigest, BaseVersion: assessment.BaselineVersion,
+		Mode: "stage_restart", Confirm: true,
+	}
+	staged, err := coordinator.AdoptExternal(admin.ApplyRequestContext{}, req)
+	if err != nil || staged.OK || !strings.Contains(strings.Join(staged.ValidationErrors, " "), "guest_capacity") {
+		t.Fatalf("stage-restart adoption should retain full validation: %+v, error %v", staged, err)
+	}
+	budget := manager.Current()
+	req.Mode = "hot"
+	result, err := coordinator.AdoptExternal(admin.ApplyRequestContext{}, req)
+	if err != nil || !result.OK || result.Reload == nil {
+		t.Fatalf("hot adoption at capacity: %+v, error %v", result, err)
+	}
+	if manager.Current() != budget || live.LiveSnapshot().EffectiveConfig.DownloadPacing.RateBytesPerSecond != adopted.DownloadPacing.RateBytesPerSecond {
+		t.Fatal("hot adoption did not update the existing pacing budget")
 	}
 }

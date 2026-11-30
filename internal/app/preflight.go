@@ -67,6 +67,9 @@ const (
 	// preflights, but classifies lifecycle differences instead of rejecting
 	// them. It is the mode used by the stage_restart apply path.
 	PreflightStageRestart
+	// PreflightAdoptPreview keeps restart-stage validation while allowing
+	// tuning-only preview builds to borrow unchanged live resources.
+	PreflightAdoptPreview
 )
 
 // PreflightResult is the structured output of a successful Preflight.Apply.
@@ -231,7 +234,7 @@ func (p *Preflight) applyCandidate(ctx context.Context, candidate *config.Candid
 		}
 		beforeEffective = prevCandidate.Effective
 	}
-	if mode == PreflightHot && live.EffectiveConfig != nil &&
+	if (mode == PreflightHot || mode == PreflightAdoptPreview) && live.EffectiveConfig != nil &&
 		server.DownloadPacingTuningOnly(live.EffectiveConfig, candidate.Effective) {
 		ctx = server.WithPacingTuningProof(ctx)
 	}
@@ -254,7 +257,7 @@ func (p *Preflight) applyCandidate(ctx context.Context, candidate *config.Candid
 
 	result := &PreflightResult{Candidate: candidate, PreparedAdmin: preparedAdmin}
 
-	if mode == PreflightStageRestart {
+	if mode == PreflightStageRestart || mode == PreflightAdoptPreview {
 		// Classify lifecycle changes; do not reject them.
 		if beforeEffective != nil {
 			result.Lifecycle = lifecycle.DiffConfig(beforeEffective, candidate.Effective)
