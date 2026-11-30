@@ -14,7 +14,15 @@ burst_bytes = 65536
 The sustained rate must be between 1 and 1,073,741,824 bytes/s and the burst
 between 65,536 and 16,777,216 bytes. Pacing is disabled by default; disabled
 settings may be retained. Every Jul process has its own budget, not a
-fleet-wide allocation.
+fleet-wide allocation. Account for the sum of rates and bursts across all
+replicas sharing an uplink, including capacity needed by replicas still
+serving traffic during maintenance.
+
+If a hard aggregate link cap is required, pair these per-process budgets with
+operator-managed shaping at the actual shared egress bottleneck, such as a
+host or router. Reserve headroom there for framing, retransmissions, queued
+bytes and traffic outside Jul's budget. Jul does not configure host or router
+QoS, adapt the rate, or guarantee a physical wire-rate ceiling.
 
 ## Accounting and supported traffic
 
@@ -25,9 +33,11 @@ the budget. It therefore cannot guarantee a wire-rate ceiling.
 
 Eligible responses are GETs on static and non-gRPC proxy routes, including
 cache hits and ranges, over supported HTTP/1, HTTP/2 and HTTP/3 paths. HEAD
-has no body; other methods are unshaped. Accepted WebSocket tunnel frames are
-excluded, although handshake refusal bodies can be paced. Eligible
-plugin-bearing routes are rejected when pacing is enabled.
+has no body; POST, PUT, PATCH and other methods are unshaped. Accepted
+WebSocket tunnel frames are excluded, although handshake refusal bodies can be
+paced. Eligible plugin-bearing routes are rejected when pacing is enabled.
+POST response pacing and a separate inbound upload budget are tracked in
+[#768](https://github.com/victornife/jul/issues/768).
 
 To avoid bypassing the budget, eligible requests with unsupported framing or
 without a supported per-stream write deadline are rejected. In particular,
@@ -51,14 +61,39 @@ emission delay. Pacing waits and writes have a 24-hour upper bound, subject to
 shorter configured downstream write and send deadlines. A disconnect cancels
 waiting; failure after headers have been committed aborts the response.
 
-Rate and burst edits reuse the existing budget without replenishing its
-credit. Disabling affects new selections; already-paced responses keep their
-budget. Enabling waits for unpaced requests to finish; a long-lived response
-can cause the reload to exceed its configured timeout. Publishing an enable,
-disable, or enabled rate or burst change temporarily fences selections and may
-return 503 to any new serving-listener request, including requests outside the
-paced route or method scope. Editing retained values while disabled does not
-fence selections.
+An enabled rate and/or burst-only edit keeps admission open and reuses the
+existing budget. At commit, elapsed credit accrues at the previous rate and is
+clamped to the new burst; raising the burst or rolling back does not replenish
+credit. Existing grants remain valid. Requests can still fail for independent
+reasons, such as a full pacing queue or a deadline.
+
+Disabling affects new selections; already-paced responses keep their budget.
+Enabling waits for unpaced requests to finish; a long-lived response can cause
+the reload to exceed its configured timeout. An enable, disable, or a pacing
+edit combined with another serving change temporarily fences selections and
+may return 503 to any new serving-listener request, including requests outside
+the paced route or method scope. A simultaneous change to externally loaded
+inputs, such as a static root, a backend trust policy or a certificate, or an
+input that cannot be proven unchanged, can also make a reload mixed. Editing
+retained values while disabled does not fence selections. A tuning reload keeps
+the current handlers, authentication caches, and their resources; a later
+scope-changing reload or process shutdown uses the normal bounded retirement
+grace period. Existing upstream TLS connections are also retained: a tuning
+edit does not trigger a new backend certificate handshake. New connections
+continue to validate the configured backend trust policy. If immediate
+revalidation after a backend certificate rotation is required, drain backend
+connections or plan a separate serving change that replaces the handler
+generation, accounting for its transition and retirement behavior.
+
+For an HA fleet with spare capacity, remove one replica from load balancing,
+drain it, enable pacing and verify its effective policy before returning it to
+service; repeat for the remaining replicas. Size the remaining replicas and
+their shared uplink for the temporary redistribution. On a single node, plan
+for the enable fence and allow existing unpaced work to finish within the
+current reload timeout. A timed-out or rejected enable leaves the live policy
+unchanged and releases the fence. Rolling back to disabled also fences new
+selections briefly; already-paced downloads continue on the retained budget.
+Re-enabling uses that budget rather than granting a fresh burst.
 
 ## Operate and verify
 

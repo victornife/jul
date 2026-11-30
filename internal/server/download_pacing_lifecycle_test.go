@@ -6,6 +6,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,8 +30,325 @@ import (
 	"jul/internal/upstream"
 )
 
+func TestDownloadPacingTuningOnlyUsesServingComparison(t *testing.T) {
+	initial := cfgWithReturn("127.0.0.1:8080", http.StatusOK)
+	initial.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}
+	initial.Servers[0].Locations = append(initial.Servers[0].Locations, initial.Servers[0].Locations[0])
+	var err error
+	initial, err = initial.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name   string
+		change func(*config.Config)
+		want   bool
+	}{
+		{"rate", func(c *config.Config) { c.DownloadPacing.RateBytesPerSecond++ }, true},
+		{"burst", func(c *config.Config) { c.DownloadPacing.BurstBytes *= 2 }, true},
+		{"both", func(c *config.Config) { c.DownloadPacing.RateBytesPerSecond++; c.DownloadPacing.BurstBytes *= 2 }, true},
+		{"unchanged", func(*config.Config) {}, false},
+		{"disable", func(c *config.Config) { c.DownloadPacing.Enabled = false }, false},
+		{"mixed-global", func(c *config.Config) { c.DownloadPacing.RateBytesPerSecond++; c.Global.LogLevel = "debug" }, false},
+		{"mixed-duplicate-route", func(c *config.Config) {
+			c.DownloadPacing.RateBytesPerSecond++
+			c.Servers[0].Locations[0].Return = http.StatusForbidden
+		}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			candidate, err := initial.Clone()
+			if err != nil {
+				t.Fatal(err)
+			}
+			tt.change(candidate)
+			if got := DownloadPacingTuningOnly(initial, candidate); got != tt.want {
+				normalized := *candidate
+				normalized.DownloadPacing = initial.DownloadPacing
+				changes, err := lifecycle.Classify(initial, &normalized, lifecycle.Live{})
+				t.Fatalf("tuning-only = %v, want %v; servers equal %v, backends equal %v, changes %+v, error %v",
+					got, tt.want, servingServersEqual(initial, &normalized), servingBackendsEqual(initial, &normalized), changes.Changes, err)
+			}
+		})
+	}
+	if DownloadPacingTuningOnly(nil, initial) || DownloadPacingTuningOnly(initial, nil) {
+		t.Fatal("missing policy was classified as tuning")
+	}
+}
+
+func TestDownloadPacingTuningWithChangedLoadedInputKeepsFence(t *testing.T) {
+	for _, mode := range []string{"unchanged", "waf", "prepared-certificate", "prepared-client-auth", "prepared-admin", "prepared-egress", "raw-route-transition"} {
+		t.Run(mode, func(t *testing.T) {
+			initial := cfgWithReturn("127.0.0.1:8080", http.StatusOK)
+			initial.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}
+			candidate, err := config.NewCandidate(initial)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := New(candidate.Effective, candidate.Raw, lifecycle.ComputeFingerprint(candidate.Effective), quietLogger(), nil, nil, nil)
+			s.baseCtx = context.Background()
+			s.handlers.Store(newHandlerGen(s.baseCtx, time.Second, nil, nil, 1))
+			s.loadedAccessFiles = newEmptyLoadedAccessFiles()
+			s.loadedAccessFiles.servingInputsKnown = true
+			manager, err := downloadbudget.NewManager(1, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer manager.Close()
+			s.DownloadBudget = manager
+			publication, err := manager.PreparePublication(context.Background(), downloadPolicy(candidate.Effective))
+			if err != nil {
+				t.Fatal(err)
+			}
+			publication.Commit()
+			publication.Release()
+			next, err := candidate.Effective.Clone()
+			if err != nil {
+				t.Fatal(err)
+			}
+			next.DownloadPacing.RateBytesPerSecond++
+			nextCandidate, err := config.NewCandidate(next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan := s.newReloadPlan(context.Background(), nextCandidate.Raw, nextCandidate, nil)
+			if err := plan.Resolve(); err != nil {
+				t.Fatal(err)
+			}
+			if err := plan.AssessServingChange(); err != nil {
+				t.Fatal(err)
+			}
+			if !plan.pacingTuningOnly {
+				t.Fatal("effective configuration was not initially classified as tuning")
+			}
+			plan.nextAccessFiles = newEmptyLoadedAccessFiles()
+			plan.nextAccessFiles.servingInputsKnown = true
+			plan.nextAccessFiles.poolsUnchanged = true
+			switch mode {
+			case "waf":
+				plan.nextAccessFiles.globalWAFDigest = "changed"
+			case "prepared-certificate":
+				plan.Runtime.add(&certRotationComponent{})
+			case "prepared-client-auth":
+				plan.Runtime.add(&clientAuthRotationComponent{})
+			case "prepared-admin":
+				plan.PreparedAdmin = &PreparedCommit{ExternalInputsChanged: true}
+			case "prepared-egress":
+				plan.nextAccessFiles.egressChanged = true
+			case "raw-route-transition":
+				raw, err := plan.Candidate.Raw.Clone()
+				if err != nil {
+					t.Fatal(err)
+				}
+				id := "new-route-identity"
+				raw.Servers[0].Locations[0].RouteID = &id
+				plan.Candidate.Raw = raw
+			}
+			if err := plan.PreparePacingPublication(); err != nil {
+				t.Fatal(err)
+			}
+			selected, _, err := manager.Select()
+			if mode == "unchanged" {
+				if err != nil || selected != manager.Current() {
+					t.Fatalf("unchanged inputs fenced selection: %v", err)
+				}
+			} else if !errors.Is(err, downloadbudget.ErrTransition) {
+				t.Fatalf("changed loaded input did not fence selection: %v", err)
+			}
+			plan.Abort()
+			if selected, _, err := manager.Select(); err != nil || selected != manager.Current() {
+				t.Fatalf("selection after abort: budget %p, error %v", selected, err)
+			}
+		})
+	}
+}
+
+func TestDownloadPacingBorrowedPreparationRebuildsChangedInputs(t *testing.T) {
+	for _, failRebuild := range []bool{false, true} {
+		t.Run(fmt.Sprintf("rebuild_failure=%t", failRebuild), func(t *testing.T) {
+			initial := cfgWithReturn("127.0.0.1:8080", http.StatusOK)
+			initial.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}
+			startup, err := config.NewCandidate(initial)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rebuildErr := errors.New("full generation could not be prepared")
+			var builds, commits int
+			var aborted []string
+			factory := func(ctx context.Context, _ *config.Config) (map[string]http.Handler, uint64, func() (upstream.SnapshotMap, func()), func(), error) {
+				builds++
+				name := "full"
+				if PacingTuningProof(ctx) {
+					name = "borrowed"
+					MarkPacingTuningBorrowed(ctx)
+				} else if failRebuild {
+					return nil, 0, nil, nil, rebuildErr
+				}
+				handlers := WrapHandlersWithLoadedAccess(
+					map[string]http.Handler{initial.Servers[0].Listen: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})},
+					nil, "new-waf-input", nil, nil, &LoadedServingInputs{UpstreamPoolsUnchanged: true},
+				)
+				return handlers, uint64(builds + 1), func() (upstream.SnapshotMap, func()) {
+					commits++
+					return nil, nil
+				}, func() { aborted = append(aborted, name) }, nil
+			}
+			s := New(startup.Effective, startup.Raw, lifecycle.ComputeFingerprint(startup.Effective), quietLogger(), factory, nil, nil)
+			s.baseCtx = context.Background()
+			s.handlers.Store(newHandlerGen(s.baseCtx, time.Second, nil, nil, 1))
+			s.loadedAccessFiles = newEmptyLoadedAccessFiles()
+			s.loadedAccessFiles.servingInputsKnown = true
+			s.loadedAccessFiles.globalWAFDigest = "old-waf-input"
+			manager, err := downloadbudget.NewManager(1, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer manager.Close()
+			s.DownloadBudget = manager
+			publication, err := manager.PreparePublication(context.Background(), downloadPolicy(startup.Effective))
+			if err != nil {
+				t.Fatal(err)
+			}
+			publication.Commit()
+			publication.Release()
+			next, err := initial.Clone()
+			if err != nil {
+				t.Fatal(err)
+			}
+			next.DownloadPacing.RateBytesPerSecond++
+			candidate, err := config.NewCandidate(next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan := s.newReloadPlan(context.Background(), candidate.Raw, candidate, nil)
+			planAborted := false
+			defer func() {
+				if !planAborted {
+					plan.Abort()
+				}
+			}()
+			if err := plan.Resolve(); err != nil {
+				t.Fatal(err)
+			}
+			if err := plan.AssessServingChange(); err != nil {
+				t.Fatal(err)
+			}
+			if err := plan.Prepare(); err != nil {
+				t.Fatal(err)
+			}
+			err = plan.PreparePacingPublication()
+			if failRebuild {
+				if !errors.Is(err, rebuildErr) {
+					t.Fatalf("rebuild error = %v", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			_, _, selectErr := manager.Select()
+			if failRebuild && selectErr != nil {
+				t.Fatalf("failed rebuild interrupted traffic: %v", selectErr)
+			}
+			if !failRebuild && !errors.Is(selectErr, downloadbudget.ErrTransition) {
+				t.Fatalf("changed input did not use the normal fence: %v", selectErr)
+			}
+			plan.Abort()
+			planAborted = true
+			wantAborts := []string{"borrowed"}
+			if !failRebuild {
+				wantAborts = append(wantAborts, "full")
+			}
+			if builds != 2 || commits != 0 || !slices.Equal(aborted, wantAborts) {
+				t.Fatalf("builds=%d commits=%d aborts=%v, want %v", builds, commits, aborted, wantAborts)
+			}
+			if selected, _, err := manager.Select(); err != nil || selected != manager.Current() {
+				t.Fatalf("selection after abort: budget %p, error %v", selected, err)
+			}
+		})
+	}
+}
+
+func TestDownloadPacingFencedPublicationReleasesCoherentState(t *testing.T) {
+	initial := cfgWithReturn("127.0.0.1:8080", http.StatusOK)
+	next, err := initial.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}
+	candidate, err := config.NewCandidate(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := downloadbudget.NewManager(1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	var live *Server
+	var checked bool
+	factory := func(ctx context.Context, _ *config.Config) (map[string]http.Handler, uint64, func() (upstream.SnapshotMap, func()), func(), error) {
+		RegisterPublishCheck(ctx, func() (func(), error) {
+			return func() {
+				snapshot := live.LiveSnapshot()
+				budget := manager.Current()
+				checked = snapshot.EffectiveConfig.DownloadPacing != nil &&
+					snapshot.EffectiveConfig.DownloadPacing.Enabled && budget != nil &&
+					budget.Snapshot().Policy == *downloadPolicy(snapshot.EffectiveConfig)
+			}, nil
+		})
+		return map[string]http.Handler{"127.0.0.1:8080": http.NotFoundHandler()}, 2,
+			func() (upstream.SnapshotMap, func()) { return nil, func() {} }, func() {}, nil
+	}
+	live = New(initial, initial, lifecycle.ComputeFingerprint(initial), quietLogger(), factory, nil, nil)
+	live.baseCtx = context.Background()
+	live.DownloadBudget = manager
+	live.handlers.Store(newHandlerGen(live.baseCtx, time.Second, nil, nil, 1))
+	live.loadedAccessFiles = newEmptyLoadedAccessFiles()
+	live.publishRuntimeStateDirect(1)
+	plan := live.newReloadPlan(context.Background(), candidate.Raw, candidate, nil)
+	for _, phase := range []func() error{plan.Resolve, plan.AssessServingChange, plan.Prepare, plan.StageListeners} {
+		if err := phase(); err != nil {
+			plan.Abort()
+			t.Fatal(err)
+		}
+	}
+	if _, err := plan.Publish(); err != nil {
+		plan.Abort()
+		t.Fatal(err)
+	}
+	if !checked {
+		t.Fatal("publication guard released before the policy and runtime snapshot agreed")
+	}
+}
+
+func TestDownloadPacingTuningComparesLoadedRootPools(t *testing.T) {
+	before, after := newEmptyLoadedAccessFiles(), newEmptyLoadedAccessFiles()
+	before.servingInputsKnown, after.servingInputsKnown = true, true
+	after.poolsUnchanged = true
+	before.handlerInputs = []LoadedHandlerInput{{Identity: "tls:same"}}
+	after.handlerInputs = []LoadedHandlerInput{{Identity: "tls:same"}}
+	cfg := &config.Config{Servers: []config.ServerConfig{{
+		Locations: []config.LocationConfig{{ProxyPass: "https://example.test"}},
+	}}}
+	if !before.samePacingInputs(after, cfg) {
+		t.Fatal("identical default trust was reported as changed")
+	}
+	roots := x509.NewCertPool()
+	before.handlerInputs[0].RootCAs = roots
+	after.handlerInputs[0].RootCAs = roots.Clone()
+	if !before.samePacingInputs(after, cfg) {
+		t.Fatal("identical loaded root pools were reported as changed")
+	}
+	cert, err := x509.ParseCertificate(makeCertDER(t, "changed-root", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	after.handlerInputs[0].RootCAs.AddCert(cert)
+	if before.samePacingInputs(after, cfg) {
+		t.Fatal("different loaded root pools were treated as unchanged")
+	}
+}
+
 func TestDownloadPacingManagedEnableRechecksAfterDrain(t *testing.T) {
-	for _, mode := range []string{"stable", "stale-during-drain", "stale-before-drain", "auth-during-drain", "runtime-during-drain", "timeout-during-drain"} {
+	for _, mode := range []string{"stable", "stale-during-drain", "stale-before-drain", "auth-during-drain", "runtime-during-drain", "version-during-drain", "timeout-during-drain"} {
 		t.Run(mode, func(t *testing.T) {
 			addr := freePort(t)
 			initial := cfgWithReturn(addr, 200)
@@ -72,6 +391,7 @@ func TestDownloadPacingManagedEnableRechecksAfterDrain(t *testing.T) {
 			t.Cleanup(func() { cancel(); <-done })
 			waitForServe(t, "http://"+addr+"/", "ok")
 			before := waitForInitialGeneration(t, srv).Generation
+			beforeVersion := srv.LiveSnapshot().EffectiveVersion
 			_, lease, err := manager.Select()
 			if err != nil || lease == nil {
 				t.Fatalf("unpaced selection: %v", err)
@@ -89,7 +409,7 @@ func TestDownloadPacingManagedEnableRechecksAfterDrain(t *testing.T) {
 			raw := write(enabled)
 			result := make(chan ReloadResult, 1)
 			var authChanged atomic.Bool
-			request := ReloadRequest{Source: ReloadSourceAdmin, Candidate: candidate, RawDigest: sha256Digest(raw), ExpectedGeneration: before,
+			request := ReloadRequest{Source: ReloadSourceAdmin, Candidate: candidate, RawDigest: sha256Digest(raw), ExpectedGeneration: before, ExpectedServingVersion: beforeVersion,
 				AuthGeneration: "authorized", ValidateAuthGeneration: func(string) bool { return !authChanged.Load() }, Result: result}
 			if mode == "timeout-during-drain" {
 				request.Deadline = time.Now().Add(time.Second)
@@ -139,6 +459,11 @@ func TestDownloadPacingManagedEnableRechecksAfterDrain(t *testing.T) {
 				expectedGeneration = snapshot.Generation
 				srv.runtimeState.Store(&snapshot)
 			}
+			if mode == "version-during-drain" {
+				snapshot := *srv.runtimeState.Load()
+				snapshot.EffectiveVersion = "updated-policy"
+				srv.runtimeState.Store(&snapshot)
+			}
 			if mode == "timeout-during-drain" {
 				select {
 				case got := <-result:
@@ -158,7 +483,7 @@ func TestDownloadPacingManagedEnableRechecksAfterDrain(t *testing.T) {
 			lease.Done()
 			got := <-result
 			if mode != "stable" {
-				phase := map[string]string{"stale-during-drain": "persisted_cas", "auth-during-drain": "auth_cas", "runtime-during-drain": "runtime_cas"}[mode]
+				phase := map[string]string{"stale-during-drain": "persisted_cas", "auth-during-drain": "auth_cas", "runtime-during-drain": "runtime_cas", "version-during-drain": "runtime_cas"}[mode]
 				if got.Outcome != ReloadNotApplied || got.FailedPhase != phase || got.Published || srv.LiveSnapshot().Generation != expectedGeneration || manager.Current() != nil {
 					t.Fatalf("conflict result: %+v, generation %d (want %d), budget %v", got, srv.LiveSnapshot().Generation, expectedGeneration, manager.Current())
 				}

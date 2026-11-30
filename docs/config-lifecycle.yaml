@@ -458,7 +458,7 @@ fields:
   - path: "download_pacing.burst_bytes"
     class: hot_reload
     subsystem: download_pacing
-    reason: "the process-owned budget publishes burst edits without minting burst credit; disabled values are stored"
+    reason: "enabled rate/burst-only tuning keeps admission open and preserves budget credit; mixed changes may fence selections and disabled values are stored"
   - path: "download_pacing.enabled"
     class: hot_reload
     subsystem: download_pacing
@@ -466,7 +466,7 @@ fields:
   - path: "download_pacing.rate_bytes_per_second"
     class: hot_reload
     subsystem: download_pacing
-    reason: "the process-owned budget publishes rate edits without minting burst credit; disabled values are stored"
+    reason: "enabled rate/burst-only tuning keeps admission open and preserves budget credit; mixed changes may fence selections and disabled values are stored"
   - path: "egress.allow"
     class: hot_reload
     subsystem: egress

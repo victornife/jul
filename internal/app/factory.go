@@ -5,6 +5,7 @@ package app
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -101,6 +104,9 @@ type HandlerFactory struct {
 	lastWAFEvalByScope    map[string]*waf.WAFEvaluationReport
 	liveRawConfig         *config.Config
 	liveConfig            *config.Config
+	livePluginSet         *plugins.Set
+	servingSnapshot       func() server.LiveSnapshot
+	servingRawConfig      func(uint64) *config.Config
 	onBeforeEvalCommit    func(scope string)
 	auditHealth           func() (uint64, bool, bool)
 	refreshPosture        func()
@@ -271,6 +277,7 @@ func (f *HandlerFactory) Build(ctx context.Context, c *config.Config, commit boo
 		return nil, nil, err
 	}
 	gen := f.GenRes.Begin()
+	gen.egressChanged = egressChanged
 	f.stageEgress(candidateEgress)
 	if f.Cache != nil {
 		f.Cache.BeginRouteCandidate()
@@ -294,8 +301,12 @@ func (f *HandlerFactory) Build(ctx context.Context, c *config.Config, commit boo
 	}
 	var retirePrev func()
 	if commit {
+		if gen.borrowedPluginSet {
+			return nil, nil, fmt.Errorf("cannot publish handler generation with borrowed plugins")
+		}
 		gen.SetPublishedGeneration(1)
 		retireHandlers := gen.Commit()
+		f.livePluginSet = gen.pluginSet
 		if f.Cache != nil {
 			commitErr := f.Cache.CommitRoutePoliciesWithCutover(gen.cacheRoutePolicies, config.CacheCutoverMode(ctx))
 			f.recordCacheCutover(0, nil, commitErr)
@@ -352,6 +363,7 @@ func (f *HandlerFactory) Prepare(ctx context.Context, c *config.Config) (handler
 		return nil, 0, nil, nil, prepErr
 	}
 	gen := f.GenRes.Begin()
+	gen.egressChanged = egressChanged
 	f.stageEgress(candidateEgress)
 	if f.Cache != nil {
 		f.Cache.BeginRouteCandidate()
@@ -377,6 +389,9 @@ func (f *HandlerFactory) Prepare(ctx context.Context, c *config.Config) (handler
 	}
 	genID = f.genCounter.Add(1)
 	gen.SetPublishedGeneration(genID)
+	f.moduleMu.Lock()
+	previousInspectionReq := f.inspectionReq
+	f.moduleMu.Unlock()
 	f.publishInspectionRequirement(genID, gen.inspectionReq)
 
 	committed := false
@@ -384,8 +399,12 @@ func (f *HandlerFactory) Prepare(ctx context.Context, c *config.Config) (handler
 		if committed {
 			return nil, func() {}
 		}
+		if gen.borrowedPluginSet {
+			panic("cannot publish handler generation with borrowed plugins")
+		}
 		committed = true
 		retireHandlers := gen.Commit()
+		f.livePluginSet = gen.pluginSet
 		if f.Cache != nil {
 			commitErr := f.Cache.CommitRoutePoliciesWithCutover(gen.cacheRoutePolicies, config.CacheCutoverMode(ctx))
 			f.recordCacheCutover(genID, nil, commitErr)
@@ -437,6 +456,9 @@ func (f *HandlerFactory) Prepare(ctx context.Context, c *config.Config) (handler
 		if egressChanged && candidateEgress != nil {
 			candidateEgress.CloseIdleConnections()
 		}
+		f.moduleMu.Lock()
+		f.inspectionReq = previousInspectionReq
+		f.moduleMu.Unlock()
 		f.mu.Unlock()
 	}
 	return handlers, genID, commitFn, abortFn, nil
@@ -520,11 +542,21 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 	if egressGeneration != nil && egressGeneration.Enabled() {
 		pluginEgressWrap = egressGeneration.For(egress.SubsystemPlugin).DialContextWith
 	}
-	pluginSet, err := f.PluginMgr.BuildWithEgress(ctx, c.Plugins, pluginEgressWrap)
-	if err != nil {
-		return nil, fmt.Errorf("plugins: %w", err)
+	var pluginSet *plugins.Set
+	if server.PacingTuningProof(ctx) && len(c.Plugins) != 0 && f.livePluginSet != nil && f.liveConfig != nil &&
+		reflect.DeepEqual(f.liveConfig.Plugins, c.Plugins) && !gen.egressChanged &&
+		f.PluginModulesUnchanged(c.Plugins) {
+		pluginSet = f.livePluginSet
+		gen.borrowedPluginSet = true
+		server.MarkPacingTuningBorrowed(ctx)
+	} else {
+		pluginSet, err = f.PluginMgr.BuildWithEgress(ctx, c.Plugins, pluginEgressWrap)
+		if err != nil {
+			return nil, fmt.Errorf("plugins: %w", err)
+		}
+		gen.Stage(pluginSet)
 	}
-	gen.Stage(pluginSet)
+	gen.pluginSet = pluginSet
 	gen.pluginModules = pluginSet.Identities()
 	compiledPluginDigests := cachePluginModuleDigests(gen.pluginModules)
 	gen.pluginResponse = make(map[string]bool, len(c.Plugins))
@@ -582,6 +614,21 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 		staticOpts.Encoders = c.Compression.Encoders
 	}
 
+	recordHandlerInput := func(h http.Handler) error {
+		source, ok := h.(interface {
+			ReloadInputIdentity() (string, *x509.CertPool)
+		})
+		if !ok {
+			return fmt.Errorf("handler reload input identity unavailable")
+		}
+		identity, roots := source.ReloadInputIdentity()
+		if identity == "" {
+			return fmt.Errorf("handler reload input identity unavailable")
+		}
+		gen.handlerInputs = append(gen.handlerInputs, server.LoadedHandlerInput{Identity: identity, RootCAs: roots})
+		return nil
+	}
+
 	builders := map[string]router.Builder{
 		router.ActionStatic: func(srv config.ServerConfig, loc config.LocationConfig) (http.Handler, error) {
 			h, err := handler.NewStaticWithOptions(srv, loc, staticOpts)
@@ -595,6 +642,20 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 			if c, ok := h.(io.Closer); ok {
 				gen.Stage(c)
 			}
+			if gen.staticRoots == nil {
+				gen.staticRoots = make(map[string][]os.FileInfo)
+			}
+			identitySource, ok := h.(interface {
+				RootIdentity() (os.FileInfo, error)
+			})
+			if !ok {
+				return nil, fmt.Errorf("static root identity unavailable")
+			}
+			identity, err := identitySource.RootIdentity()
+			if err != nil && f.Log != nil {
+				f.Log.Warn("cannot establish static root identity for reload", "error", err)
+			}
+			gen.staticRoots[loc.Root] = append(gen.staticRoots[loc.Root], identity)
 			return h, nil
 		},
 		router.ActionProxy: func(srv config.ServerConfig, loc config.LocationConfig) (http.Handler, error) {
@@ -609,6 +670,9 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 				if c, ok := h.(io.Closer); ok {
 					gen.Stage(c)
 				}
+				if err := recordHandlerInput(h); err != nil {
+					return nil, err
+				}
 				return h, nil
 			}
 			h, err := handler.NewProxy(ctx, srv, loc, upstreams, f.PoolReg, f.Log, f.Metrics.ObserveHTTPDialFailure)
@@ -622,6 +686,9 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 			// wrapper, which would otherwise hide the io.Closer.
 			if c, ok := h.(io.Closer); ok {
 				gen.Stage(c)
+			}
+			if err := recordHandlerInput(h); err != nil {
+				return nil, err
 			}
 			return withCache(srv, loc, h, router.ActionProxy), nil
 		},
@@ -646,6 +713,9 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 			// teardown when this configuration is replaced.
 			if c, ok := h.(io.Closer); ok {
 				gen.Stage(c)
+			}
+			if err := recordHandlerInput(h); err != nil {
+				return nil, err
 			}
 			return h, nil
 		},
@@ -884,7 +954,9 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 		if fw == nil {
 			return nil
 		}
-		return fw.RouteMiddleware(wafRouteAttrByLocation[location], gen.PublishedGeneration)
+		route := wafRouteAttrByLocation[location]
+		source := f.wafRouteAttributionSource(route, rawWAFConfig, c.Servers[i].Locations[j].Match, i, j, gen.PublishedGeneration)
+		return fw.RouteMiddlewareSource(source, gen.PublishedGeneration)
 	}
 
 	// locPreflightRateLimit is the CORS preflight terminator's own rate guard
@@ -1103,7 +1175,12 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 		pluginDigests[name] = strings.TrimPrefix(id.Digest, "sha256:")
 	}
 
-	return server.WrapHandlersWithLoadedAccess(handlers, gen.basicByLoc, gen.wafGlobalDigest, gen.wafDigestByLoc, pluginDigests), nil
+	inputs := &server.LoadedServingInputs{
+		StaticRoots: gen.staticRoots, HandlerInputs: gen.handlerInputs,
+		UpstreamPoolsUnchanged: f.PoolReg.StagedPoolsUnchanged(),
+		EgressChanged:          gen.egressChanged,
+	}
+	return server.WrapHandlersWithLoadedAccess(handlers, gen.basicByLoc, gen.wafGlobalDigest, gen.wafDigestByLoc, pluginDigests, inputs), nil
 }
 
 // globalChain returns the per-listen-address middleware chain, outermost to

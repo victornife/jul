@@ -204,9 +204,6 @@ func (p *Preflight) applyCandidate(ctx context.Context, candidate *config.Candid
 	if err := server.PreflightTLS(candidate.Effective.Servers); err != nil {
 		return nil, err
 	}
-	if err := p.dryRun(ctx, candidate.Effective); err != nil {
-		return nil, err
-	}
 
 	// Use the live runtime snapshot as the authoritative baseline for
 	// listener-related gates. If unavailable, fall back to the on-disk prev
@@ -233,6 +230,13 @@ func (p *Preflight) applyCandidate(ctx context.Context, candidate *config.Candid
 			return nil, err
 		}
 		beforeEffective = prevCandidate.Effective
+	}
+	if mode == PreflightHot && live.EffectiveConfig != nil &&
+		server.DownloadPacingTuningOnly(live.EffectiveConfig, candidate.Effective) {
+		ctx = server.WithPacingTuningProof(ctx)
+	}
+	if err := p.dryRun(ctx, candidate.Effective); err != nil {
+		return nil, err
 	}
 	streamBound := streamBoundKeys(p.Stream)
 

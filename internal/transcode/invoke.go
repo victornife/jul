@@ -66,10 +66,11 @@ type Options struct {
 // http.Handler and io.Closer; closing it releases all backend connections when
 // the configuration is replaced.
 type Transcoder struct {
-	routes    []*route
-	pool      *upstream.Pool
-	useTLS    bool
-	tlsPolicy *backendtls.Policy
+	routes             []*route
+	descriptorIdentity string
+	pool               *upstream.Pool
+	useTLS             bool
+	tlsPolicy          *backendtls.Policy
 	// connMu makes each active/retired lifecycle transition atomic. sync.Map
 	// still supplies safe observability to package tests, but production never
 	// composes multiple map operations without this lock.
@@ -176,6 +177,7 @@ var retiredConnGrace = 30 * time.Second
 // nil, the pool's current snapshot is used as a fallback (test convenience).
 func New(ctx context.Context, cfg config.GRPCTranscodeConfig, pool *upstream.Pool, reflectSnap *upstream.PoolSnapshot, opts Options) (*Transcoder, error) {
 	var routes []*route
+	var descriptorIdentity string
 	var err error
 
 	if err := ctx.Err(); err != nil {
@@ -207,7 +209,7 @@ func New(ctx context.Context, cfg config.GRPCTranscodeConfig, pool *upstream.Poo
 		if derr != nil {
 			return nil, fmt.Errorf("grpc_transcode %s: dial %s for reflection: %w", cfg.Target, b.Address, derr)
 		}
-		routes, err = loadRoutesViaReflection(reflectCtx, conn)
+		routes, descriptorIdentity, err = loadRoutesViaReflection(reflectCtx, conn)
 		_ = conn.Close()
 		if err != nil {
 			return nil, fmt.Errorf("grpc_transcode %s: %w", cfg.Target, err)
@@ -216,30 +218,34 @@ func New(ctx context.Context, cfg config.GRPCTranscodeConfig, pool *upstream.Poo
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("grpc_transcode %s: %w", cfg.Target, err)
 		}
-		routes, err = loadRoutesFromFile(cfg.DescriptorSet)
+		routes, descriptorIdentity, err = loadRoutesFromFile(cfg.DescriptorSet)
 		if err != nil {
 			return nil, fmt.Errorf("grpc_transcode %s: %w", cfg.Target, err)
 		}
 	}
 
 	tr := &Transcoder{
-		routes:        routes,
-		pool:          pool,
-		useTLS:        cfg.TLS,
-		tlsPolicy:     opts.BackendTLS,
-		retry:         opts.Retry,
-		preserveNames: cfg.PreserveNames,
-		streaming:     cfg.Streaming,
-		streamMode:    normalizeStreamMode(cfg.StreamMode),
-		maxMsg:        maxMessageBytes(cfg.MaxMessageSize),
-		log:           opts.Logger,
-		onResult:      opts.OnResult,
-		onStreamMsg:   opts.OnStreamMsg,
-		evictStop:     make(chan struct{}),
+		routes:             routes,
+		descriptorIdentity: descriptorIdentity,
+		pool:               pool,
+		useTLS:             cfg.TLS,
+		tlsPolicy:          opts.BackendTLS,
+		retry:              opts.Retry,
+		preserveNames:      cfg.PreserveNames,
+		streaming:          cfg.Streaming,
+		streamMode:         normalizeStreamMode(cfg.StreamMode),
+		maxMsg:             maxMessageBytes(cfg.MaxMessageSize),
+		log:                opts.Logger,
+		onResult:           opts.OnResult,
+		onStreamMsg:        opts.OnStreamMsg,
+		evictStop:          make(chan struct{}),
 	}
 	go tr.evictLoop()
 	return tr, nil
 }
+
+// DescriptorIdentity identifies the descriptors loaded for this transcoder.
+func (t *Transcoder) DescriptorIdentity() string { return t.descriptorIdentity }
 
 // evictLoop periodically removes cached connections whose backend address is no
 // longer in the pool. This matters for dynamic upstreams (service discovery),

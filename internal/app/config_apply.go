@@ -361,8 +361,12 @@ func (c *ConfigApplyCoordinator) ApplyRaw(ctx admin.ApplyRequestContext, data []
 			Message: "A previous apply is still in flight; wait for it to complete or check the runtime overview for status.",
 		}, nil
 	}
-	if ctx.LiveGeneration != 0 && c.LiveSnapshot != nil && c.LiveSnapshot().Generation != ctx.LiveGeneration {
-		return ApplyResult{OK: false, Mode: mode, Conflict: true, Message: "The live runtime changed since this edit was authorized; reload and try again."}, nil
+	if (ctx.LiveGeneration != 0 || ctx.LiveVersion != "") && c.LiveSnapshot != nil {
+		live := c.LiveSnapshot()
+		if (ctx.LiveGeneration != 0 && live.Generation != ctx.LiveGeneration) ||
+			(ctx.LiveVersion != "" && live.EffectiveVersion != ctx.LiveVersion) {
+			return ApplyResult{OK: false, Mode: mode, Conflict: true, Message: "The live runtime changed since this edit was authorized; reload and try again."}, nil
+		}
 	}
 	if ctx.AuthGeneration != "" && c.AuthGeneration != nil && c.AuthGeneration() != ctx.AuthGeneration {
 		return ApplyResult{OK: false, Mode: mode, Conflict: true, Message: "Admin authentication changed since this edit was authorized; reload and try again."}, nil
@@ -757,14 +761,15 @@ func (c *ConfigApplyCoordinator) applyCandidate(reqCtx admin.ApplyRequestContext
 	c.suppressWatcher(rawDigest)
 
 	req := server.ReloadRequest{
-		ID:                 id,
-		Source:             server.ReloadSourceAdmin,
-		Candidate:          candidate,
-		PreparedAdmin:      preparedAdmin,
-		ExpectedGeneration: reqCtx.LiveGeneration,
-		KeepOpenEntries:    reqCtx.KeepOpenEntries,
-		CacheCutover:       reqCtx.CacheCutover,
-		AuthGeneration:     reqCtx.AuthGeneration,
+		ID:                     id,
+		Source:                 server.ReloadSourceAdmin,
+		Candidate:              candidate,
+		PreparedAdmin:          preparedAdmin,
+		ExpectedGeneration:     reqCtx.LiveGeneration,
+		ExpectedServingVersion: reqCtx.LiveVersion,
+		KeepOpenEntries:        reqCtx.KeepOpenEntries,
+		CacheCutover:           reqCtx.CacheCutover,
+		AuthGeneration:         reqCtx.AuthGeneration,
 		ValidateAuthGeneration: func(expected string) bool {
 			return c.AuthGeneration == nil || c.AuthGeneration() == expected
 		},

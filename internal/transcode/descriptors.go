@@ -7,6 +7,7 @@ package transcode
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"os"
@@ -45,41 +46,67 @@ type httpBinding struct {
 // from the google.api.http annotations it carries.
 const maxDescriptorSetBytes = 16 << 20
 
-func loadRoutesFromFile(path string) ([]*route, error) {
+func loadRoutesFromFile(path string) ([]*route, string, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, fmt.Errorf("read descriptor_set: %w", err)
+		return nil, "", fmt.Errorf("read descriptor_set: %w", err)
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return nil, fmt.Errorf("stat descriptor_set: %w", err)
+		return nil, "", fmt.Errorf("stat descriptor_set: %w", err)
 	}
 	if !info.Mode().IsRegular() || info.Size() > maxDescriptorSetBytes {
-		return nil, fmt.Errorf("descriptor_set must be a regular file of at most %d bytes", maxDescriptorSetBytes)
+		return nil, "", fmt.Errorf("descriptor_set must be a regular file of at most %d bytes", maxDescriptorSetBytes)
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, maxDescriptorSetBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("read descriptor_set: %w", err)
+		return nil, "", fmt.Errorf("read descriptor_set: %w", err)
 	}
 	if len(raw) > maxDescriptorSetBytes {
-		return nil, fmt.Errorf("descriptor_set exceeds %d bytes", maxDescriptorSetBytes)
+		return nil, "", fmt.Errorf("descriptor_set exceeds %d bytes", maxDescriptorSetBytes)
 	}
 	var set descriptorpb.FileDescriptorSet
 	if err := proto.Unmarshal(raw, &set); err != nil {
-		return nil, fmt.Errorf("parse descriptor_set: %w", err)
+		return nil, "", fmt.Errorf("parse descriptor_set: %w", err)
 	}
-	return routesFromSet(&set)
+	return routesAndIdentity(&set)
 }
 
 // loadRoutesViaReflection fetches descriptors from a backend over gRPC server
 // reflection and builds the route table.
-func loadRoutesViaReflection(ctx context.Context, conn *grpc.ClientConn) ([]*route, error) {
+func loadRoutesViaReflection(ctx context.Context, conn *grpc.ClientConn) ([]*route, string, error) {
 	set, err := fetchDescriptorSet(ctx, conn)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return routesFromSet(set)
+	return routesAndIdentity(set)
+}
+
+func routesAndIdentity(set *descriptorpb.FileDescriptorSet) ([]*route, string, error) {
+	routes, err := routesFromSet(set)
+	if err != nil {
+		return nil, "", err
+	}
+	identity, err := descriptorIdentity(set)
+	if err != nil {
+		return nil, "", err
+	}
+	return routes, identity, nil
+}
+
+func descriptorIdentity(set *descriptorpb.FileDescriptorSet) (string, error) {
+	files := append([]*descriptorpb.FileDescriptorProto(nil), set.File...)
+	// filesFromSet uses the last declaration of a duplicate name.
+	sort.SliceStable(files, func(i, j int) bool { return files[i].GetName() < files[j].GetName() })
+	normalized := &descriptorpb.FileDescriptorSet{File: files}
+	normalized.ProtoReflect().SetUnknown(set.ProtoReflect().GetUnknown())
+	raw, err := (proto.MarshalOptions{Deterministic: true}).Marshal(normalized)
+	if err != nil {
+		return "", fmt.Errorf("fingerprint descriptor_set: %w", err)
+	}
+	digest := sha256.Sum256(raw)
+	return fmt.Sprintf("%x", digest), nil
 }
 
 func routesFromSet(set *descriptorpb.FileDescriptorSet) ([]*route, error) {

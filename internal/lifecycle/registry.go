@@ -543,8 +543,8 @@ func rateLimitEntries() []Entry {
 func downloadPacingEntries() []Entry {
 	return []Entry{
 		hot("download_pacing.enabled", SubDownloadPacing, "the process-owned budget is published with the handler generation; enable waits for existing unpaced requests to finish"),
-		hot("download_pacing.rate_bytes_per_second", SubDownloadPacing, "the process-owned budget publishes rate edits without minting burst credit; disabled values are stored"),
-		hot("download_pacing.burst_bytes", SubDownloadPacing, "the process-owned budget publishes burst edits without minting burst credit; disabled values are stored"),
+		hot("download_pacing.rate_bytes_per_second", SubDownloadPacing, "enabled rate/burst-only tuning keeps admission open and preserves budget credit; mixed changes may fence selections and disabled values are stored"),
+		hot("download_pacing.burst_bytes", SubDownloadPacing, "enabled rate/burst-only tuning keeps admission open and preserves budget credit; mixed changes may fence selections and disabled values are stored"),
 	}
 }
 

@@ -1132,7 +1132,7 @@ BurstBytes is the aggregate bucket capacity in body bytes.
 | Type | `integer` |
 | Lifecycle | `hot_reload` |
 | Subsystem | `download_pacing` |
-| Why | the process-owned budget publishes burst edits without minting burst credit; disabled values are stored |
+| Why | enabled rate/burst-only tuning keeps admission open and preserves budget credit; mixed changes may fence selections and disabled values are stored |
 | Constraint | 0 or 65536..16777216 |
 | Zero/empty semantics | omitted/zero is allowed only while disabled |
 | Active when | validated when set; used when pacing is enabled |
@@ -1160,7 +1160,7 @@ RateBytesPerSecond is the sustained aggregate body-byte rate.
 | Type | `integer` |
 | Lifecycle | `hot_reload` |
 | Subsystem | `download_pacing` |
-| Why | the process-owned budget publishes rate edits without minting burst credit; disabled values are stored |
+| Why | enabled rate/burst-only tuning keeps admission open and preserves budget credit; mixed changes may fence selections and disabled values are stored |
 | Constraint | 0..1073741824 |
 | Zero/empty semantics | omitted/zero is allowed only while disabled |
 | Active when | validated when set; used when pacing is enabled |

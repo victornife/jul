@@ -5,8 +5,8 @@ package downloadbudget
 
 import "context"
 
-// Publication fences selections and reserves the candidate policy without
-// changing the live budget. Release must be called on every path.
+// Publication reserves a candidate policy without changing the live budget.
+// Scope changes also fence selections. Release must be called on every path.
 type Publication struct {
 	manager   *Manager
 	budget    *Budget
@@ -20,6 +20,16 @@ type Publication struct {
 // reserves the budget against conflicting changes and closure. No live policy
 // changes until Commit. The caller must serialize configuration publications.
 func (m *Manager) PreparePublication(ctx context.Context, policy *Policy) (*Publication, error) {
+	return m.preparePublication(ctx, policy, true)
+}
+
+// PrepareTuning reserves an enabled policy update without fencing selections.
+// The caller must prove that the publication does not change serving scope.
+func (m *Manager) PrepareTuning(ctx context.Context, policy Policy) (*Publication, error) {
+	return m.preparePublication(ctx, &policy, false)
+}
+
+func (m *Manager) preparePublication(ctx context.Context, policy *Policy, fence bool) (*Publication, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -35,24 +45,26 @@ func (m *Manager) PreparePublication(ctx context.Context, policy *Policy) (*Publ
 		m.mu.Unlock()
 		return nil, ErrClosed
 	}
-	if m.enabling {
+	if m.enabling || m.publicationDone != nil || (!fence && m.current.Load() == nil) {
 		m.mu.Unlock()
 		return nil, ErrTransition
 	}
-	m.enabling = true
-	m.drained = make(chan struct{})
-	drained := m.drained
-	mustDrain := policy != nil && m.current.Load() == nil
-	if !mustDrain || m.unpaced == 0 {
-		m.signalDrained()
-	}
-	m.mu.Unlock()
+	if fence {
+		m.enabling = true
+		m.drained = make(chan struct{})
+		drained := m.drained
+		mustDrain := policy != nil && m.current.Load() == nil
+		if !mustDrain || m.unpaced == 0 {
+			m.signalDrained()
+		}
+		m.mu.Unlock()
 
-	select {
-	case <-ctx.Done():
-	case <-drained:
+		select {
+		case <-ctx.Done():
+		case <-drained:
+		}
+		m.mu.Lock()
 	}
-	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
 		m.enabling = false
@@ -98,25 +110,37 @@ func (m *Manager) PreparePublication(ctx context.Context, policy *Policy) (*Publ
 }
 
 // Commit is the no-fail policy publication. Call only once, after all fallible
-// publication steps, and before releasing the selection fence.
+// publication steps and before Release.
 func (p *Publication) Commit() {
+	p.CommitWith(nil)
+}
+
+// CommitWith publishes related state while budget selections and accounting
+// are locked. publish must not block, perform I/O, fail, or call the manager
+// or budget.
+func (p *Publication) CommitWith(publish func()) {
 	m := p.manager
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if p.released || p.committed {
 		panic("download budget: invalid publication commit")
 	}
+	if p.budget != nil {
+		p.budget.mu.Lock()
+		defer p.budget.mu.Unlock()
+	}
 	if p.policy == nil {
 		m.current.Store(nil)
 	} else {
-		p.budget.mu.Lock()
 		if m.budget == nil {
 			m.budget = p.budget
 		} else {
 			p.budget.reconfigureLocked(*p.policy)
 		}
 		m.current.Store(p.budget)
-		p.budget.mu.Unlock()
+	}
+	if publish != nil {
+		publish()
 	}
 	p.committed = true
 }

@@ -17,8 +17,8 @@ import (
 // Disabling removes the budget from new selections but does not close it:
 // already-selected responses can finish using it. Re-enabling reuses that same
 // budget, so active generations share credit and configuration changes do not
-// create another burst. Select and PreparePublication fence unpaced responses
-// while a configuration change is published.
+// create another burst. Scope-changing publications fence selections;
+// enabled-to-enabled tuning can reserve a policy without fencing them.
 // Manager, UnpacedLease and EnableGuard must not be copied.
 type Manager struct {
 	mu              sync.Mutex
@@ -109,7 +109,7 @@ func (m *Manager) PrepareEnable(ctx context.Context) (*EnableGuard, error) {
 		m.mu.Unlock()
 		return nil, ErrClosed
 	}
-	if m.enabling || m.current.Load() != nil {
+	if m.enabling || m.publicationDone != nil || m.current.Load() != nil {
 		m.mu.Unlock()
 		return nil, ErrTransition
 	}
@@ -292,7 +292,7 @@ func (m *Manager) ConfigureWithFinalizer(policy *Policy, publish func() (func(),
 	if m.closed {
 		return ErrClosed
 	}
-	if m.enabling || (policy != nil && m.current.Load() == nil) {
+	if m.enabling || m.publicationDone != nil || (policy != nil && m.current.Load() == nil) {
 		return ErrTransition
 	}
 	return m.configureWithLocked(policy, func() error {

@@ -55,6 +55,12 @@ type PreparedAuth struct {
 	historyNeedsPrune bool
 }
 
+// ExternalInputsChanged reports whether preparation staged a replacement for
+// an admin resource whose identity can change without a configuration edit.
+func (p *PreparedAuth) ExternalInputsChanged() bool {
+	return p != nil && p.audit != nil
+}
+
 func PrepareAuth(cfg config.AdminConfig, p *rbac.Policy) *PreparedAuth {
 	return &PreparedAuth{snapshot: deriveAuthSnapshot(cfg, p, authGeneration(cfg, p))}
 }

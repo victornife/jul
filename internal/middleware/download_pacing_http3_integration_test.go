@@ -26,6 +26,40 @@ import (
 	"jul/internal/middleware"
 )
 
+func TestDownloadPacingHTTP3TakeoverRejectsInvalidInputs(t *testing.T) {
+	budget, err := downloadbudget.New(downloadbudget.Policy{Rate: 1, Burst: 1}, 0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer budget.Close()
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	stream := new(http3.Stream)
+	for _, tc := range []struct {
+		name    string
+		ctx     context.Context
+		stream  *http3.Stream
+		budget  *downloadbudget.Budget
+		timeout time.Duration
+		length  int64
+		want    error
+	}{
+		{"nil context", nil, stream, budget, time.Second, -1, downloadbudget.ErrInvalid},
+		{"nil stream", context.Background(), nil, budget, time.Second, -1, downloadbudget.ErrInvalid},
+		{"nil budget", context.Background(), stream, nil, time.Second, -1, downloadbudget.ErrInvalid},
+		{"invalid timeout", context.Background(), stream, budget, 0, -1, downloadbudget.ErrInvalid},
+		{"invalid length", context.Background(), stream, budget, time.Second, -2, downloadbudget.ErrInvalid},
+		{"canceled", canceled, stream, budget, time.Second, -1, context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writer, err := middleware.NewHTTP3PacedBody(tc.ctx, tc.stream, tc.budget, tc.timeout, tc.length)
+			if writer != nil || !errors.Is(err, tc.want) {
+				t.Fatalf("writer=%v, error=%v, want %v", writer, err, tc.want)
+			}
+		})
+	}
+}
+
 // This characterizes packetization control, not a wire-emission guarantee.
 func TestDownloadPacingHTTP3TakeoverLimiterKeepsSiblingIndependent(t *testing.T) {
 	const initial = 16 << 10
@@ -95,7 +129,20 @@ func TestDownloadPacingHTTP3TakeoverLimiterKeepsSiblingIndependent(t *testing.T)
 						err = io.ErrShortWrite
 					}
 					if err == nil {
-						err = writer.Finish(http.Header{"X-Paced-Trailer": {"complete"}, "X-Paced-Other": {"second"}})
+						err = writer.Finish(http.Header{
+							"X-Paced-Trailer": {"complete", "invalid\r\nvalue"},
+							"X-Paced-Other":   {"second"},
+							"Content-Length":  {"123"},
+							"Bad Header":      {"invalid"},
+							"Upgrade":         {"websocket"},
+						})
+					}
+					if err == nil {
+						if _, writeErr := writer.Write(body); !errors.Is(writeErr, io.ErrClosedPipe) {
+							err = fmt.Errorf("write after finish: %v", writeErr)
+						} else if finishErr := writer.Finish(nil); !errors.Is(finishErr, io.ErrClosedPipe) {
+							err = fmt.Errorf("second finish: %v", finishErr)
+						}
 					}
 				}
 				smallDone <- err
@@ -194,7 +241,7 @@ func TestDownloadPacingHTTP3TakeoverLimiterKeepsSiblingIndependent(t *testing.T)
 	if readErr != nil || small.ProtoMajor != 3 || small.StatusCode != http.StatusOK || string(body) != "small" {
 		t.Fatalf("sibling response: %s %d %q, error %v", small.Proto, small.StatusCode, body, readErr)
 	}
-	if got := small.Trailer.Get("X-Paced-Trailer"); got != "complete" {
+	if got := small.Trailer.Values("X-Paced-Trailer"); len(got) != 1 || got[0] != "complete" {
 		t.Fatalf("sibling trailer = %q", got)
 	}
 	if got := small.Trailer.Get("X-Paced-Other"); got != "second" {

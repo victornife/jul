@@ -35,7 +35,7 @@ test("Download pacing can be enabled, disabled and rolled back through the Conso
 }) => {
   test.setTimeout(120_000);
 
-  async function editPacing(enable: boolean, rate = 262144): Promise<void> {
+  async function editPacing(enable: boolean, rate = 262144, tuning = false): Promise<void> {
     await page.goto("/traffic");
     const heading = page.getByText("Download pacing", { exact: true }).first();
     await heading.locator("..").getByRole("button", { name: "Edit" }).click();
@@ -54,14 +54,28 @@ test("Download pacing can be enabled, disabled and rolled back through the Conso
     await expect(page).toHaveURL(/\/config$/);
     if (enable) {
       const consequences = page.getByRole("region", { name: "Configuration consequences" });
+      await expect(consequences).toBeVisible();
       const estimate = consequences.getByText(
         `1 GiB of eligible response body uses about ${((1 << 30) / rate).toFixed(1)} seconds`,
         { exact: false },
       );
-      if (!(await estimate.isVisible())) {
-        await consequences.getByText(/^More consequences/).click();
+      const more = consequences.getByText(/^More consequences/);
+      if (await more.isVisible()) {
+        await more.click();
       }
       await expect(estimate).toBeVisible();
+      if (tuning) {
+        await expect(
+          consequences.getByText("An enabled rate or burst-only edit keeps request admission open", {
+            exact: false,
+          }),
+        ).toBeVisible();
+        await expect(
+          page.getByText("Publishing this download pacing change may temporarily return 503", {
+            exact: false,
+          }),
+        ).toHaveCount(0);
+      }
     }
     await page.getByRole("button", { name: "Apply live", exact: true }).click();
     const confirm = page.getByRole("dialog", { name: "Apply live?" });
@@ -102,13 +116,16 @@ test("Download pacing can be enabled, disabled and rolled back through the Conso
     });
     try {
       await expect(row).toContainText(/waiting: [1-9][0-9]*/, { timeout: 10_000 });
-      await editPacing(true, 196608);
+      await editPacing(true, 196608, true);
       const updated = await request.get("/api/traffic-controls");
       expect(updated.status()).toBe(200);
       expect((await updated.json()).download_pacing).toMatchObject({
         enabled: true,
         rate_bytes_per_second: 196608,
       });
+      await page.goto("/");
+      await expect(row).toContainText("196608 bytes/s");
+      await expect(row).toContainText(/waiting: [1-9][0-9]*/, { timeout: 10_000 });
       await editPacing(false);
       const duringDisable = await request.get("/api/traffic-controls");
       expect(duringDisable.status()).toBe(200);

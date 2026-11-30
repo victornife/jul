@@ -91,6 +91,11 @@ func (h *staticHandler) Close() error {
 	return h.root.Close()
 }
 
+// RootIdentity identifies the directory actually opened for this generation.
+func (h *staticHandler) RootIdentity() (os.FileInfo, error) {
+	return h.root.Stat(".")
+}
+
 func (h *staticHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")

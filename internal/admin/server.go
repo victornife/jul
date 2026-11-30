@@ -107,9 +107,10 @@ type ApplyRequestContext struct {
 	// Candidate is the already-resolved immutable candidate used for effective
 	// authorization and passed unchanged to the coordinator.
 	Candidate *config.Candidate
-	// LiveGeneration and AuthGeneration bind authorization to the exact live
-	// runtime and authentication snapshots observed by the handler.
+	// LiveGeneration, LiveVersion and AuthGeneration bind authorization to the
+	// exact live runtime and authentication snapshots observed by the handler.
 	LiveGeneration uint64
+	LiveVersion    string
 	AuthGeneration string
 
 	// KeepOpenEntries lists the entry route_ids or coordinates the caller
@@ -213,6 +214,7 @@ func (s *Server) bindMutationRuntime(ctx *ApplyRequestContext) *config.Config {
 	if s.deps.LiveSnapshot != nil {
 		snapshot := s.deps.LiveSnapshot()
 		ctx.LiveGeneration = snapshot.Generation
+		ctx.LiveVersion = snapshot.EffectiveVersion
 		ctx.AuthGeneration = s.AuthGeneration()
 		return snapshot.EffectiveConfig
 	}

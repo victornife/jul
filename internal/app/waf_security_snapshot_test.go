@@ -8,6 +8,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -23,10 +24,150 @@ import (
 	"jul/internal/admin"
 	"jul/internal/adminapi"
 	"jul/internal/config"
+	"jul/internal/downloadbudget"
+	"jul/internal/lifecycle"
 	"jul/internal/server"
 	"jul/internal/versionid"
 	"jul/internal/waf"
 )
+
+func TestWAFEventAttributionAfterPacingTuning(t *testing.T) {
+	const secret = "waf-pacing-predicate"
+	t.Setenv("JUL_WAF_PACING_PREDICATE", secret)
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "file"), []byte("paced"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{
+		DownloadPacing: &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536},
+		WAF: config.WAFConfig{Enabled: true, Mode: "block", BlockStatus: 403,
+			InlineRules: `SecRule ARGS:bad "@streq attack" "id:111421,phase:1,deny,status:403,log"`},
+		Servers: []config.ServerConfig{{
+			Listen: freePort(t),
+			Locations: []config.LocationConfig{{
+				Match: config.MatchConfig{Type: "prefix", Path: "/", Headers: []config.HeaderMatch{
+					{Name: "X-App-Key", Op: "exact", Value: config.String("${env:JUL_WAF_PACING_PREDICATE}")},
+				}},
+				Root: root,
+			}},
+		}},
+	}
+	startup, err := config.NewCandidate(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "jul.toml")
+	write := func(c *config.Config) [32]byte {
+		t.Helper()
+		raw, err := config.Marshal(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return sha256.Sum256(raw)
+	}
+	write(cfg)
+	factory, cleanup := minimalFactory(t)
+	defer cleanup()
+	factory.Versions = versionid.Process()
+	manager, err := downloadbudget.NewManager(8, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	factory.DownloadBudget = manager
+	live := server.New(startup.Effective, startup.Raw, lifecycle.ComputeFingerprint(startup.Effective),
+		factory.Log, factory.Prepare, config.NewTOMLSource(path), ValidateRuntimeConfig)
+	factory.servingSnapshot = live.LiveSnapshot
+	factory.servingRawConfig = live.RawConfigForGeneration
+	live.DownloadBudget = manager
+	ready := make(chan struct{})
+	live.OnInitialGenerationReady = func() { close(ready) }
+	ctx, cancel := context.WithCancel(context.Background())
+	reloads := make(chan server.ReloadRequest, 1)
+	done := make(chan error, 1)
+	go func() { done <- live.Run(ctx, reloads, startup.Redaction) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	select {
+	case <-ready:
+	case <-time.After(10 * time.Second):
+		t.Fatal("server did not start")
+	}
+	event := func() waf.TransactionEvent {
+		t.Helper()
+		request, err := http.NewRequest(http.MethodGet, "http://"+cfg.Servers[0].Listen+"/file?bad=attack", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("X-App-Key", secret)
+		response, err := (&http.Client{Timeout: 5 * time.Second}).Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = response.Body.Close()
+		id := response.Header.Get(waf.HeaderWAFEvent)
+		if response.StatusCode != http.StatusForbidden || id == "" {
+			t.Fatalf("WAF response = %d, event ID %q", response.StatusCode, id)
+		}
+		events := factory.WAFInvestigationSnapshot(waf.InvestigationFilter{EventID: id}).Events
+		if len(events) != 1 {
+			t.Fatalf("event %q not retained", id)
+		}
+		return events[0]
+	}
+	old := event()
+	oldIdentity := factory.Versions.RoutePredicates(cfg.Servers[0].Locations[0].Match)
+	if old.Route.CanonicalPredicates != oldIdentity {
+		t.Fatal("initial event did not use the initial declaration")
+	}
+	before := live.LiveSnapshot()
+	next, err := cfg.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.Servers[0].Locations[0].Match.Headers[0].Value = config.String(secret)
+	next.DownloadPacing.RateBytesPerSecond++
+	candidate, err := config.NewCandidate(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	results := make(chan server.ReloadResult, 1)
+	reloads <- server.ReloadRequest{Source: server.ReloadSourceAdmin, Candidate: candidate, RawDigest: write(next), Result: results}
+	select {
+	case result := <-results:
+		if !result.Published || result.Outcome != server.ReloadAppliedLive {
+			t.Fatalf("tuning failed: %+v", result)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("tuning did not complete")
+	}
+	if after := live.LiveSnapshot(); after.Generation != before.Generation {
+		t.Fatalf("tuning replaced the WAF generation: %d -> %d", before.Generation, after.Generation)
+	}
+	want := factory.Versions.RoutePredicates(next.Servers[0].Locations[0].Match)
+	if want == oldIdentity {
+		t.Fatal("test requires distinct raw predicate identities")
+	}
+	current := event()
+	if current.Route.CanonicalPredicates != want {
+		t.Fatalf("new event retained obsolete predicate identity: got %q, want %q", current.Route.CanonicalPredicates, want)
+	}
+	policy := factory.WAFEffective()
+	if len(policy.ServingRoutes) != 1 || policy.ServingRoutes[0].CanonicalPredicates != want {
+		t.Fatalf("serving WAF projection retained obsolete route identity: %+v", policy.ServingRoutes)
+	}
+	retained := factory.WAFInvestigationSnapshot(waf.InvestigationFilter{EventID: old.EventID}).Events
+	if len(retained) != 1 || retained[0].Route.CanonicalPredicates != oldIdentity {
+		t.Fatal("a historical event's declaration was rewritten")
+	}
+}
 
 // TestWAFSecretPredicateSecurityWorkflow uses the production raw loader,
 // resolved Candidate, real routing/Coraza, authenticated admin handler and

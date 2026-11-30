@@ -78,6 +78,191 @@ func TestManagerPreparedPublicationPreservesLiveStateAndCredit(t *testing.T) {
 	}
 }
 
+func TestManagerTuningKeepsSelectionsAndCredit(t *testing.T) {
+	c := &clock{now: time.Unix(1, 0)}
+	m, err := newManager(2, 4, c.read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	initial := Policy{Rate: 10, Burst: 100}
+	enableManager(t, m, initial)
+	b := m.Current()
+	settle(t, acquire(t, b, 80), 60)
+	held := acquire(t, b, 15)
+
+	tune := func(policy Policy, commit bool) {
+		t.Helper()
+		pub, err := m.PrepareTuning(context.Background(), policy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pub.Release()
+		selected, lease, err := m.Select()
+		if err != nil || selected != b || lease != nil {
+			t.Fatalf("selection during tuning: budget %p, lease %v, error %v", selected, lease, err)
+		}
+		if err := m.Configure(nil); !errors.Is(err, ErrTransition) {
+			t.Fatalf("concurrent disable: %v", err)
+		}
+		if _, err := m.PreparePublication(context.Background(), &policy); !errors.Is(err, ErrTransition) {
+			t.Fatalf("concurrent publication: %v", err)
+		}
+		if commit {
+			pub.Commit()
+		}
+	}
+	check := func(policy Policy, credit int64) {
+		t.Helper()
+		got := b.Snapshot()
+		if got.Policy != policy || got.AvailableBytes != credit || m.Current() != b {
+			t.Fatalf("budget = %+v, want policy %+v and %d bytes", got, policy, credit)
+		}
+	}
+
+	rateOnly := Policy{Rate: 20, Burst: 100}
+	pub, err := m.PrepareTuning(context.Background(), rateOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if selected, lease, err := m.Select(); err != nil || selected != b || lease != nil {
+		pub.Release()
+		t.Fatalf("selection during rate edit: %p %v %v", selected, lease, err)
+	}
+	check(initial, 25)
+	c.advance(time.Second)
+	pub.Commit()
+	pub.Release()
+	check(rateOnly, 35)
+	settle(t, held, 10)
+	if err := held.Settle(0); !errors.Is(err, ErrSettled) {
+		t.Fatalf("second settlement: %v", err)
+	}
+	check(rateOnly, 40)
+
+	burstOnly := Policy{Rate: 20, Burst: 30}
+	tune(burstOnly, true)
+	check(burstOnly, 30)
+	raised := Policy{Rate: 20, Burst: 120}
+	tune(raised, true)
+	check(raised, 30)
+	c.advance(time.Second)
+	combined := Policy{Rate: 5, Burst: 35}
+	tune(combined, true)
+	check(combined, 35)
+	tune(Policy{Rate: 100, Burst: 100}, false)
+	check(combined, 35)
+	tune(initial, true)
+	check(initial, 35)
+}
+
+func TestManagerTuningValidationAndReservation(t *testing.T) {
+	m, err := NewManager(1, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	policy := Policy{Rate: 1, Burst: 100}
+	if _, err := m.PrepareTuning(context.Background(), policy); !errors.Is(err, ErrTransition) {
+		t.Fatalf("tuning while disabled: %v", err)
+	}
+	enableManager(t, m, policy)
+	b := m.Current()
+	lease, err := b.ProtectMinimumBurst(80)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.PrepareTuning(context.Background(), Policy{Rate: 1, Burst: 50}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("conflicting active writer: %v", err)
+	}
+	lease.Release()
+	publication, err := m.PrepareTuning(context.Background(), Policy{Rate: 2, Burst: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.ProtectMinimumBurst(80); !errors.Is(err, ErrInvalid) {
+		publication.Release()
+		t.Fatalf("conflicting new writer: %v", err)
+	}
+	if _, _, err := m.Select(); err != nil {
+		publication.Release()
+		t.Fatalf("validation reservation fenced selection: %v", err)
+	}
+	publication.Release()
+	lease, err = b.ProtectMinimumBurst(80)
+	if err != nil {
+		t.Fatalf("abort did not release burst reservation: %v", err)
+	}
+	lease.Release()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := m.PrepareTuning(ctx, policy); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled tuning: %v", err)
+	}
+	if got := b.Snapshot().Policy; got != policy {
+		t.Fatalf("failed tuning changed policy: %+v", got)
+	}
+}
+
+func TestManagerTuningPublishesWholePolicies(t *testing.T) {
+	m, err := NewManager(1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	first, second := Policy{Rate: 10, Burst: 100}, Policy{Rate: 20, Burst: 200}
+	enableManager(t, m, first)
+	b := m.Current()
+	published := first
+	done := make(chan struct{})
+	invalid := make(chan [2]Policy, 1)
+	var readers sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			for {
+				select {
+				case <-done:
+					return
+				default:
+				}
+				b.mu.Lock()
+				p, state := b.policy, published
+				b.mu.Unlock()
+				if p != state || (p != first && p != second) {
+					select {
+					case invalid <- [2]Policy{p, state}:
+					default:
+					}
+					return
+				}
+			}
+		}()
+	}
+	for i := 0; i < 500; i++ {
+		policy := first
+		if i%2 == 0 {
+			policy = second
+		}
+		publication, err := m.PrepareTuning(context.Background(), policy)
+		if err != nil {
+			close(done)
+			readers.Wait()
+			t.Fatal(err)
+		}
+		publication.CommitWith(func() { published = policy })
+		publication.Release()
+	}
+	close(done)
+	readers.Wait()
+	select {
+	case p := <-invalid:
+		t.Fatalf("observed inconsistent budget and published policy: %+v", p)
+	default:
+	}
+}
+
 func TestManagerPreparedPublicationCloseWaitsForRelease(t *testing.T) {
 	m, err := NewManager(1, 1)
 	if err != nil {

@@ -41,10 +41,13 @@ replenish its burst. Active paced responses use that budget through rate
 changes and rollback. Disabling stops pacing newly selected requests; already
 paced responses retain the budget. Enabling waits for unpaced requests to
 finish; long-lived streams can cause the reload to exceed its configured
-timeout. Publishing an enable, disable, or enabled rate or burst change fences
-selections and may temporarily return 503 to any new serving-listener request,
-including requests outside the pacing scope. Editing retained values while
-disabled does not fence selections.
+timeout. An enabled rate or burst-only edit keeps admission open; enable,
+disable, or an edit combined with another serving change fences selections and
+may temporarily return 503 to any new serving-listener request, including
+requests outside the pacing scope. A simultaneous external input change can
+also make the reload mixed. Editing retained values while disabled
+does not fence selections. See the [operator guide](../../docs/download-pacing.md)
+for rolling first enable and shared-uplink shaping.
 
 Pacing waits and writes have a 24-hour upper bound, but configured downstream
 write and send deadlines can be shorter. A disconnect cancels waiting; failures

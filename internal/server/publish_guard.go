@@ -7,9 +7,34 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 )
 
 type publishGuardKey struct{}
+type pacingTuningProofKey struct{}
+
+// WithPacingTuningProof permits a handler build to borrow unchanged live
+// resources for validation. A borrowed build must never be published.
+func WithPacingTuningProof(ctx context.Context) context.Context {
+	return context.WithValue(ctx, pacingTuningProofKey{}, new(atomic.Bool))
+}
+
+func PacingTuningProof(ctx context.Context) bool {
+	proof, _ := ctx.Value(pacingTuningProofKey{}).(*atomic.Bool)
+	return proof != nil
+}
+
+// MarkPacingTuningBorrowed records that a validation build borrowed a live resource.
+func MarkPacingTuningBorrowed(ctx context.Context) {
+	if proof, _ := ctx.Value(pacingTuningProofKey{}).(*atomic.Bool); proof != nil {
+		proof.Store(true)
+	}
+}
+
+func pacingTuningBorrowed(ctx context.Context) bool {
+	proof, _ := ctx.Value(pacingTuningProofKey{}).(*atomic.Bool)
+	return proof != nil && proof.Load()
+}
 
 type PublishGuard struct {
 	mu                sync.Mutex

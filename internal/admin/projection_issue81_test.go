@@ -189,8 +189,8 @@ func TestDownloadPacingPreviewWarnsAboutPublicationFence(t *testing.T) {
 		wantDrain bool
 	}{
 		{"enable", config.DownloadPacingConfig{}, config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}, true, true},
-		{"rate change", config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}, config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 200, BurstBytes: 65536}, true, false},
-		{"burst change", config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}, config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 131072}, true, false},
+		{"rate change", config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}, config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 200, BurstBytes: 65536}, false, false},
+		{"burst change", config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}, config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 131072}, false, false},
 		{"disable", config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}, config.DownloadPacingConfig{RateBytesPerSecond: 100, BurstBytes: 65536}, true, false},
 		{"disabled edit", config.DownloadPacingConfig{RateBytesPerSecond: 100, BurstBytes: 65536}, config.DownloadPacingConfig{RateBytesPerSecond: 200, BurstBytes: 65536}, false, false},
 		{"unchanged", config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}, config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}, false, false},
@@ -207,6 +207,14 @@ func TestDownloadPacingPreviewWarnsAboutPublicationFence(t *testing.T) {
 				t.Fatalf("drain warning = %v, want %v: %s", got, tt.wantDrain, warnings)
 			}
 		})
+	}
+	before, after := issue80BaseConfig(), issue80BaseConfig()
+	before.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}
+	after.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 200, BurstBytes: 65536}
+	after.Servers[0].Locations[0].ProxyPass = "http://127.0.0.1:9001"
+	warnings := strings.Join(diffConfigs(before, after).Warnings, " ")
+	if !strings.Contains(warnings, "serving-listener") {
+		t.Fatalf("mixed policy and route change missed the fence warning: %s", warnings)
 	}
 }
 
@@ -245,6 +253,29 @@ func TestDownloadPacingPreviewUsesServingPolicy(t *testing.T) {
 	unknown := diffConfigsWithEffectiveCutover(source, source, nil, source, "")
 	if warnings := strings.Join(unknown.Warnings, " "); !strings.Contains(warnings, "serving policy is unavailable") {
 		t.Fatalf("missing serving policy was not reported: %s", warnings)
+	}
+	normalized, err := source.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := normalized.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.DownloadPacing.RateBytesPerSecond++
+	differentServing, err := normalized.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	differentServing.Servers[0].Locations[0].ProxyPass = "http://127.0.0.1:9001"
+	mixed := diffConfigsWithEffectiveCutover(normalized, next, differentServing, next, "")
+	if warnings := strings.Join(mixed.Warnings, " "); !strings.Contains(warnings, "serving-listener") {
+		t.Fatalf("effective mixed change missed fence warning: %s", warnings)
+	}
+	for _, explanation := range mixed.Explanations {
+		if explanation.Code == "download_pacing.live_tuning" {
+			t.Fatal("source-only comparison invented a live-tuning explanation")
+		}
 	}
 }
 

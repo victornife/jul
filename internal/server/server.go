@@ -75,9 +75,10 @@ type ReloadRequest struct {
 	// PreparedAdmin is the immutable admin-auth artifact built from Candidate
 	// before persistence. Managed reloads install this exact artifact at Publish.
 	PreparedAdmin *PreparedCommit
-	// ExpectedGeneration is the live generation against which effective auth
-	// authorization was performed.
-	ExpectedGeneration uint64
+	// ExpectedGeneration and ExpectedServingVersion bind effective authorization
+	// to the live handler generation and policy observed by the caller.
+	ExpectedGeneration     uint64
+	ExpectedServingVersion string
 	// AuthGeneration is the effective auth generation observed during handler
 	// authorization. ValidateAuthGeneration rechecks it before Publish.
 	AuthGeneration         string
@@ -111,12 +112,15 @@ type ReloadRequest struct {
 // PreparedCommit is a no-fail commit artifact built before Publish. Commit
 // installs immutable prepared state; Abort releases it when preparation fails.
 type PreparedCommit struct {
-	commitFn   func()
-	abortFn    func()
-	retireFn   func(context.Context)
-	once       sync.Once
-	retireOnce sync.Once
-	committed  atomic.Bool
+	// ExternalInputsChanged marks a prepared resource change not visible in
+	// the effective config, such as a same-path admin certificate rotation.
+	ExternalInputsChanged bool
+	commitFn              func()
+	abortFn               func()
+	retireFn              func(context.Context)
+	once                  sync.Once
+	retireOnce            sync.Once
+	committed             atomic.Bool
 }
 
 // NewPreparedCommit creates an exactly-once prepared artifact without a
@@ -634,6 +638,15 @@ func (s *Server) LiveSnapshot() LiveSnapshot {
 		}
 	}
 	return LiveSnapshot{Listeners: map[string]BoundListenerInfo{}, Exchanges: s.exchanges}
+}
+
+// RawConfigForGeneration returns the current immutable declaration only when
+// it still belongs to the supplied serving handler generation.
+func (s *Server) RawConfigForGeneration(generation uint64) *config.Config {
+	if state := s.runtimeState.Load(); state != nil && state.Generation == generation {
+		return state.RawConfig
+	}
+	return nil
 }
 
 // publishRuntimeStateDirect atomically publishes a runtimeState from the
@@ -1576,7 +1589,15 @@ func (s *Server) doReload(req ReloadRequest) {
 		s.log.Warn("reload: managed candidate changed during preparation; aborting before publish", "source", s.source.Name(), "reload_id", req.ID)
 		return
 	}
-	if req.Candidate != nil && req.ExpectedGeneration != 0 && s.LiveSnapshot().Generation != req.ExpectedGeneration {
+	runtimeChanged := func() bool {
+		if req.Candidate == nil {
+			return false
+		}
+		live := s.LiveSnapshot()
+		return (req.ExpectedGeneration != 0 && live.Generation != req.ExpectedGeneration) ||
+			(req.ExpectedServingVersion != "" && live.EffectiveVersion != req.ExpectedServingVersion)
+	}
+	if runtimeChanged() {
 		plan.Abort()
 		result.CompletedAt = time.Now()
 		result.DurationMS = time.Since(plan.start).Milliseconds()
@@ -1678,7 +1699,7 @@ func (s *Server) doReload(req ReloadRequest) {
 		if req.Candidate != nil && !s.candidateStillValid(req) {
 			return "persisted_cas", "persisted configuration changed while the managed candidate was preparing"
 		}
-		if req.Candidate != nil && req.ExpectedGeneration != 0 && s.LiveSnapshot().Generation != req.ExpectedGeneration {
+		if runtimeChanged() {
 			return "runtime_cas", "live runtime changed while the managed candidate was preparing"
 		}
 		if req.Candidate != nil && req.AuthGeneration != "" && req.ValidateAuthGeneration != nil && !req.ValidateAuthGeneration(req.AuthGeneration) {
@@ -1707,8 +1728,8 @@ func (s *Server) doReload(req ReloadRequest) {
 		return
 	}
 
-	// Drain unpaced work before the final managed checks, holding the selection
-	// fence until publication or abort.
+	// Scope changes drain unpaced work before the final managed checks and hold
+	// the selection fence until publication or abort. Tuning keeps admission open.
 	if err := plan.PreparePacingPublication(); err != nil {
 		plan.Abort()
 		result.CompletedAt = time.Now()

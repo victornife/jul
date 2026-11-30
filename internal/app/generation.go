@@ -5,6 +5,7 @@ package app
 
 import (
 	"io"
+	"os"
 	"sync"
 	"sync/atomic"
 
@@ -12,6 +13,7 @@ import (
 	"jul/internal/cache"
 	"jul/internal/inspection"
 	"jul/internal/plugins"
+	"jul/internal/server"
 	"jul/internal/waf"
 )
 
@@ -73,7 +75,9 @@ type Generation struct {
 	aborted   bool
 	// pluginModules is the content identity of the plugin set built into
 	// this generation (#429).
-	pluginModules map[string]plugins.ModuleIdentity
+	pluginModules     map[string]plugins.ModuleIdentity
+	pluginSet         *plugins.Set
+	borrowedPluginSet bool
 	// pluginResponse reports, per plugin, whether its serving module can
 	// subscribe to the jul-abi/v2 response phase (ADR 0020).
 	pluginResponse map[string]bool
@@ -93,6 +97,9 @@ type Generation struct {
 	// basicByLoc holds the exact htpasswd file bytes loaded by auth.New for
 	// each Basic-authenticated location (srvIdx, locIdx) in this generation (#642, #563).
 	basicByLoc         map[[2]int][]byte
+	staticRoots        map[string][]os.FileInfo
+	handlerInputs      []server.LoadedHandlerInput
+	egressChanged      bool
 	cacheRoutePolicies []cache.RouteCacheConfig
 	quotaCandidate     *quotaCandidate
 	admissionCandidate *admissionCandidate

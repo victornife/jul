@@ -4,6 +4,7 @@
 package handler
 
 import (
+	"crypto/x509"
 	"net/http"
 	"sync"
 
@@ -45,9 +46,11 @@ func maxConnsPerBackend(loc config.LocationConfig, pool *upstream.Pool) int {
 // that is the stream's real lifetime, which is exactly what the accounting model
 // requires and what makes a long-lived stream visible to least-conn balancing.
 type admittedHandler struct {
-	next      http.Handler
-	admission *upstream.Admission
-	closer    func() error
+	next          http.Handler
+	admission     *upstream.Admission
+	closer        func() error
+	inputIdentity string
+	inputRootCAs  *x509.CertPool
 
 	// retire is closed when this generation is torn down, so a request parked in
 	// the pending queue is rejected instead of being admitted onto a transport
@@ -58,6 +61,11 @@ type admittedHandler struct {
 
 func newAdmittedHandler(next http.Handler, adm *upstream.Admission, closer func() error) *admittedHandler {
 	return &admittedHandler{next: next, admission: adm, closer: closer, retire: make(chan struct{})}
+}
+
+// ReloadInputIdentity identifies generation-owned inputs loaded by the handler.
+func (h *admittedHandler) ReloadInputIdentity() (string, *x509.CertPool) {
+	return h.inputIdentity, h.inputRootCAs
 }
 
 func (h *admittedHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {

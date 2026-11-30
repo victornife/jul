@@ -13,6 +13,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"jul/internal/admin"
@@ -31,6 +32,38 @@ func declaredWAFRouteMatch(raw *config.Config, serverIndex, locationIndex int, e
 		return raw.Servers[serverIndex].Locations[locationIndex].Match
 	}
 	return effective
+}
+
+type wafPredicateIdentity struct {
+	raw    *config.Config
+	digest string
+}
+
+func (f *HandlerFactory) wafRouteAttributionSource(
+	route waf.RouteAttribution, raw *config.Config, effective config.MatchConfig,
+	serverIndex, locationIndex int, generation func() uint64,
+) func() waf.RouteAttribution {
+	var cached atomic.Pointer[wafPredicateIdentity]
+	cached.Store(&wafPredicateIdentity{raw: raw, digest: route.CanonicalPredicates})
+	return func() waf.RouteAttribution {
+		current := route
+		if f.servingRawConfig == nil {
+			return current
+		}
+		raw := f.servingRawConfig(generation())
+		if raw == nil {
+			return current
+		}
+		identity := cached.Load()
+		if identity.raw != raw {
+			identity = &wafPredicateIdentity{
+				raw: raw, digest: f.Versions.RoutePredicates(declaredWAFRouteMatch(raw, serverIndex, locationIndex, effective)),
+			}
+			cached.Store(identity)
+		}
+		current.CanonicalPredicates = identity.digest
+		return current
+	}
 }
 
 // wafReport accumulates one generation's compiled WAF policies (#440).
@@ -1070,6 +1103,7 @@ func (f *HandlerFactory) wafEffectiveSnapshot(updateMetrics bool) *admin.WAFEffe
 	globalAssets = append([]waf.ExternalAssetRecord(nil), f.liveGlobalAssets...)
 	liveRawCfg := f.liveRawConfig
 	liveCfg := f.liveConfig
+	servingSnapshot := f.servingSnapshot
 	f.moduleMu.Unlock()
 	out.Compiled = waf.Compiled
 	out.EmbeddedCRSVersion = waf.EmbeddedCRSVersion()
@@ -1078,6 +1112,15 @@ func (f *HandlerFactory) wafEffectiveSnapshot(updateMetrics bool) *admin.WAFEffe
 		out.ServingBaseVersion = server.CanonicalVersion(liveRawCfg)
 	} else if liveCfg != nil {
 		out.ServingBaseVersion = server.CanonicalVersion(liveCfg)
+	}
+	// Pacing-only publications retain this WAF generation while advancing the
+	// serving configuration revision and its raw route declarations.
+	if servingSnapshot != nil && out.Generation != 0 {
+		snapshot := servingSnapshot()
+		if snapshot.Generation == out.Generation && snapshot.RawConfig != nil {
+			out.ServingBaseVersion = server.CanonicalVersion(snapshot.RawConfig)
+			liveRawCfg = snapshot.RawConfig
+		}
 	}
 	if liveCfg != nil {
 		ordinals := computeWAFRouteOrdinals(liveCfg)

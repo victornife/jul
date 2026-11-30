@@ -17,6 +17,7 @@ import (
 	"jul/internal/config"
 	"jul/internal/lifecycle"
 	"jul/internal/rbac"
+	"jul/internal/server"
 )
 
 // diffGlobalSettings compares the [global] block. Every field here is
@@ -364,7 +365,8 @@ func warnDownloadPacingTransition(before, after *config.Config, d *ConfigDiff) {
 	b, a := projectDownloadPacing(before), projectDownloadPacing(after)
 	if !b.Enabled && a.Enabled {
 		d.warn(pacingEnableTransitionWarning)
-	} else if b.Enabled && (!a.Enabled || b.RateBytesPerSecond != a.RateBytesPerSecond || b.BurstBytes != a.BurstBytes) {
+	} else if b.Enabled && (!a.Enabled ||
+		((b.RateBytesPerSecond != a.RateBytesPerSecond || b.BurstBytes != a.BurstBytes) && !server.DownloadPacingTuningOnly(before, after))) {
 		d.warn(pacingChangeTransitionWarning)
 	}
 }
@@ -377,11 +379,34 @@ func setDownloadPacingTransitionWarnings(d *ConfigDiff, before, after *config.Co
 		}
 	}
 	d.Warnings = warnings
+	explanations := d.Explanations[:0]
+	for _, explanation := range d.Explanations {
+		if explanation.Code != "download_pacing.live_tuning" {
+			explanations = append(explanations, explanation)
+		}
+	}
+	d.Explanations = explanations
 	if before == nil || after == nil {
 		d.warn("Download pacing serving policy is unavailable or the candidate could not be resolved; publication may wait for unpaced requests and return 503 to new serving-listener requests. Refresh this preview against the live runtime before applying.")
 		return
 	}
 	warnDownloadPacingTransition(before, after, d)
+	explainDownloadPacingTuning(before, after, d)
+	d.Explanations = finalizeExplanations(d.Explanations)
+}
+
+func explainDownloadPacingTuning(before, after *config.Config, d *ConfigDiff) {
+	if !server.DownloadPacingTuningOnly(before, after) {
+		return
+	}
+	d.explain(candidateExplanation(
+		"download_pacing.live_tuning",
+		"information",
+		"node download pacing",
+		"An enabled rate or burst-only edit keeps request admission open and updates the existing shared budget without replenishing credit.",
+		"Enabling, disabling or mixing this edit with another serving change, including changed externally loaded inputs, can fence requests.",
+		"docs/download-pacing.md",
+	))
 }
 
 // AddDownloadPacingAdoptionWarnings uses the captured serving policy even when
@@ -417,6 +442,7 @@ func diffDownloadPacing(before, after *config.Config, d *ConfigDiff) {
 			"Size the budget below the available uplink and account for download waits and upstream admission slots.",
 			"docs/traffic-protection.md",
 		))
+		explainDownloadPacingTuning(before, after, d)
 		warnDownloadPacingTransition(before, after, d)
 		if a.Enabled {
 			d.warn("Paced downloads can retain upstream admission slots and consume configured write or send deadlines while waiting for the shared budget.")

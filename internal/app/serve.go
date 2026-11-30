@@ -548,6 +548,8 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 	srv := server.New(cfg, startupCand.Raw, startupFP, log, factory, src, func(ctx context.Context, c *config.Config) error {
 		return ValidateRuntimeConfig(ctx, c)
 	}, options.versions)
+	f.servingSnapshot = srv.LiveSnapshot
+	f.servingRawConfig = srv.RawConfigForGeneration
 	srv.Inspection = rt.Inspection
 	srv.DownloadBudget = downloadBudget
 	// Overrides the src.Load()-backed default from BuildAdminDeps: certificate
@@ -1104,14 +1106,16 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 				adminSrv.AbortPreparedAdminRuntime(preparedRuntime)
 				return nil, err
 			}
-			return server.NewPreparedCommitWithRetire(func() {
+			commit := server.NewPreparedCommitWithRetire(func() {
 				adminSrv.CommitPreparedAdminRuntime(preparedRuntime)
 				adminSrv.CommitPreparedTLS(preparedTLS)
 			}, func() {
 				adminSrv.AbortPreparedAdminRuntime(preparedRuntime)
 			}, func(retireCtx context.Context) {
 				adminSrv.RetirePreparedAdminRuntime(retireCtx, preparedRuntime)
-			}), nil
+			})
+			commit.ExternalInputsChanged = preparedTLS != nil || preparedRuntime.ExternalInputsChanged()
+			return commit, nil
 		}
 		pf.PrepareAdmin = prepareAdmin
 		srv.PrepareAdmin = prepareAdmin

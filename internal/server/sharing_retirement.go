@@ -7,12 +7,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"fmt"
 	"maps"
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -24,10 +26,8 @@ import (
 	"jul/internal/waf"
 )
 
-// LoadedAccessFiles holds the content snapshots of file-backed access inputs
-// loaded by a serving generation so Publish can classify content-only changes
-// (htpasswd, CRL, CA bundle, WAF rule files, and plugin modules; spec §9.5,
-// ADR 0026 #642 amendment).
+// LoadedAccessFiles holds identities of generation-owned inputs used to
+// classify reloads, including file-backed access policy and static roots.
 type LoadedAccessFiles struct {
 	htpasswdByPath     map[string]htpasswdSnapshot
 	htpasswdByLoc      map[[2]int]htpasswdSnapshot
@@ -37,6 +37,11 @@ type LoadedAccessFiles struct {
 	wafDigestByLoc     map[[2]int]string
 	globalWAFDigest    string
 	pluginDigestByName map[string]string
+	staticRoots        map[string][]os.FileInfo
+	handlerInputs      []LoadedHandlerInput
+	poolsUnchanged     bool
+	egressChanged      bool
+	servingInputsKnown bool
 }
 
 type htpasswdSnapshot struct {
@@ -216,6 +221,23 @@ type loadedAccessHandler struct {
 	wafGlobal     string
 	wafByLoc      map[[2]int]string
 	pluginDigests map[string]string
+	servingInputs *LoadedServingInputs
+}
+
+// LoadedServingInputs contains identities captured by the prepared handlers
+// and the upstream registry, rather than re-reading their external inputs.
+type LoadedServingInputs struct {
+	StaticRoots            map[string][]os.FileInfo
+	HandlerInputs          []LoadedHandlerInput
+	UpstreamPoolsUnchanged bool
+	EgressChanged          bool
+}
+
+// LoadedHandlerInput identifies a handler's resolved inputs, including the
+// actual root pool, which may contain system roots absent from its fingerprint.
+type LoadedHandlerInput struct {
+	Identity string
+	RootCAs  *x509.CertPool
 }
 
 // WrapHandlersWithLoadedAccess attaches the generation-owned loaded access
@@ -229,6 +251,7 @@ func WrapHandlersWithLoadedAccess(
 	wafGlobal string,
 	wafByLoc map[[2]int]string,
 	pluginDigests map[string]string,
+	servingInputs *LoadedServingInputs,
 ) map[string]http.Handler {
 	if len(handlers) == 0 {
 		return handlers
@@ -245,6 +268,7 @@ func WrapHandlersWithLoadedAccess(
 			wafGlobal:     wafGlobal,
 			wafByLoc:      wafByLoc,
 			pluginDigests: pluginDigests,
+			servingInputs: servingInputs,
 		}
 	}
 	return out
@@ -252,19 +276,88 @@ func WrapHandlersWithLoadedAccess(
 
 func captureLoadedAccessFilesFromHandlers(effCfg *config.Config, handlers map[string]http.Handler) *LoadedAccessFiles {
 	for _, h := range handlers {
-		if lah, ok := h.(*loadedAccessHandler); ok && lah != nil {
-			files := newEmptyLoadedAccessFiles()
-			files.applyBasicAuthByLoc(lah.basicByLoc)
-			files.applyWAFDigests(lah.wafGlobal, lah.wafByLoc)
-			for name, dig := range lah.pluginDigests {
-				if dig != "" {
-					files.pluginDigestByName[name] = dig
+		for depth := 0; h != nil && depth < 8; depth++ {
+			if lah, ok := h.(*loadedAccessHandler); ok && lah != nil {
+				files := newEmptyLoadedAccessFiles()
+				files.applyBasicAuthByLoc(lah.basicByLoc)
+				files.applyWAFDigests(lah.wafGlobal, lah.wafByLoc)
+				for name, dig := range lah.pluginDigests {
+					if dig != "" {
+						files.pluginDigestByName[name] = dig
+					}
 				}
+				if lah.servingInputs != nil {
+					files.staticRoots = lah.servingInputs.StaticRoots
+					files.handlerInputs = lah.servingInputs.HandlerInputs
+					files.poolsUnchanged = lah.servingInputs.UpstreamPoolsUnchanged
+					files.egressChanged = lah.servingInputs.EgressChanged
+					files.servingInputsKnown = true
+				}
+				return files
 			}
-			return files
+			unwrapper, ok := h.(interface{ Unwrap() http.Handler })
+			if !ok {
+				break
+			}
+			h = unwrapper.Unwrap()
 		}
 	}
 	return captureLoadedAccessFilesOpt(effCfg, true)
+}
+
+func (f *LoadedAccessFiles) samePacingInputs(next *LoadedAccessFiles, cfg *config.Config) bool {
+	if f == nil || next == nil || cfg == nil {
+		return false
+	}
+	before, after := *f, *next
+	before.staticRoots, after.staticRoots = nil, nil
+	before.poolsUnchanged, after.poolsUnchanged = false, false
+	before.egressChanged, after.egressChanged = false, false
+	before.handlerInputs, after.handlerInputs = nil, nil
+	if !reflect.DeepEqual(before, after) || len(f.staticRoots) != len(next.staticRoots) ||
+		len(f.handlerInputs) != len(next.handlerInputs) {
+		return false
+	}
+	for i, input := range f.handlerInputs {
+		candidate := next.handlerInputs[i]
+		if input.Identity != candidate.Identity || !input.RootCAs.Equal(candidate.RootCAs) {
+			return false
+		}
+	}
+	rootCounts := make(map[string]int)
+	var handlerCount int
+	for _, srv := range cfg.Servers {
+		for _, loc := range srv.Locations {
+			if loc.Root != "" {
+				rootCounts[loc.Root]++
+			}
+			if loc.ProxyPass != "" || loc.GRPCTranscode != nil {
+				handlerCount++
+			}
+		}
+	}
+	if len(f.handlerInputs) != handlerCount ||
+		(next.servingInputsKnown && (!next.poolsUnchanged || next.egressChanged)) ||
+		(!next.servingInputsKnown && len(cfg.Upstreams) != 0) {
+		return false
+	}
+	for path, count := range rootCounts {
+		if len(f.staticRoots[path]) != count {
+			return false
+		}
+	}
+	for path, roots := range f.staticRoots {
+		candidate, ok := next.staticRoots[path]
+		if !ok || len(roots) != len(candidate) {
+			return false
+		}
+		for i, root := range roots {
+			if root == nil || candidate[i] == nil || !os.SameFile(root, candidate[i]) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // WithCompiledWAF binds engine-owned external source digests from compiled

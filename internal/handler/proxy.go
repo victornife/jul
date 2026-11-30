@@ -6,6 +6,7 @@ package handler
 import (
 	"bufio"
 	"context"
+	"crypto/x509"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -158,6 +159,8 @@ func NewProxy(ctx context.Context, _ config.ServerConfig, loc config.LocationCon
 	return &proxyHandler{
 		ReverseProxy:  rp,
 		pool:          pool,
+		inputIdentity: "tls:" + policy.Fingerprint(),
+		inputRootCAs:  policy.ClientConfig().RootCAs,
 		retryOverride: retryOverride,
 		transport:     transport,
 		websocket:     websocketTransport,
@@ -175,6 +178,8 @@ func NewProxy(ctx context.Context, _ config.ServerConfig, loc config.LocationCon
 type proxyHandler struct {
 	*httputil.ReverseProxy
 	pool          *upstream.Pool
+	inputIdentity string
+	inputRootCAs  *x509.CertPool
 	retryOverride upstream.RetryOverride
 	transport     *http.Transport
 	websocket     websocketUpstreamTransport
@@ -194,6 +199,11 @@ type proxyHandler struct {
 	retire     chan struct{}
 	retireOnce sync.Once
 	logger     *slog.Logger
+}
+
+// ReloadInputIdentity identifies the backend trust loaded for this handler.
+func (h *proxyHandler) ReloadInputIdentity() (string, *x509.CertPool) {
+	return h.inputIdentity, h.inputRootCAs
 }
 
 // ServeHTTP admits the request before any upstream work happens, then delegates

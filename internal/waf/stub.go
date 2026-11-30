@@ -41,6 +41,10 @@ func (f *Firewall) RouteMiddleware(_ RouteAttribution, _ func() uint64) middlewa
 	return nil
 }
 
+func (f *Firewall) RouteMiddlewareSource(_ func() RouteAttribution, _ func() uint64) middleware.Middleware {
+	return nil
+}
+
 // Close is a no-op for the stub.
 func (f *Firewall) Close() error {
 	if f != nil && f.closed != nil {

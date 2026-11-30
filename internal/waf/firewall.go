@@ -396,9 +396,14 @@ func (f *Firewall) Middleware() middleware.Middleware {
 // RouteMiddleware returns a per-location middleware bound to route and genFn
 // while sharing the compiled Coraza engine (#632-A).
 func (f *Firewall) RouteMiddleware(route RouteAttribution, genFn func() uint64) middleware.Middleware {
+	return f.RouteMiddlewareSource(func() RouteAttribution { return route }, genFn)
+}
+
+// RouteMiddlewareSource obtains the declaration identity for each transaction.
+func (f *Firewall) RouteMiddlewareSource(route func() RouteAttribution, genFn func() uint64) middleware.Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			f.serveHTTP(w, r, next, route, genFn)
+			f.serveHTTP(w, r, next, route(), genFn)
 		})
 	}
 }

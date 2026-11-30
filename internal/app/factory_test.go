@@ -14,9 +14,12 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -27,11 +30,16 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
+
+	"jul/internal/auth"
 	"jul/internal/clientaddr"
 	"jul/internal/config"
 	"jul/internal/downloadbudget"
@@ -805,6 +813,610 @@ func TestDownloadPacingEnabledAtStartup(t *testing.T) {
 	budget := manager.Current()
 	if budget == nil || budget.Snapshot().AvailableBytes > 65536-1024+2 {
 		t.Fatal("startup response did not use the configured shared budget")
+	}
+}
+
+type pacingLateHandler struct {
+	next    http.Handler
+	started chan<- string
+	release map[string]chan struct{}
+}
+
+func (h *pacingLateHandler) Unwrap() http.Handler { return h.next }
+
+func (h *pacingLateHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if release, ok := h.release[r.Header.Get("X-Test-Late")]; ok {
+		h.started <- r.Header.Get("X-Test-Late")
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+	}
+	h.next.ServeHTTP(w, r)
+}
+
+func TestDownloadPacingTuningKeepsRealServerAdmitting(t *testing.T) {
+	var retiredBackendCalls atomic.Int64
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Test-Late") == "retired" {
+			retiredBackendCalls.Add(1)
+		}
+		if r.Method == http.MethodPost {
+			_, _ = io.WriteString(w, "control")
+			return
+		}
+		_, _ = io.WriteString(w, strings.Repeat("x", 1024))
+	}))
+	defer backend.Close()
+	tlsBackend := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "secure")
+	}))
+	defer tlsBackend.Close()
+	signingKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var jwksUnavailable atomic.Bool
+	var jwksFetches atomic.Int64
+	jwks := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		jwksFetches.Add(1)
+		if jwksUnavailable.Load() {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]string{{
+			"kty": "EC", "crv": "P-256", "kid": "test-key", "alg": "ES256",
+			"x": base64.RawURLEncoding.EncodeToString(signingKey.X.FillBytes(make([]byte, 32))),
+			"y": base64.RawURLEncoding.EncodeToString(signingKey.Y.FillBytes(make([]byte, 32))),
+		}}})
+	}))
+	defer jwks.Close()
+	originalAuthenticator := newAuthenticator
+	newAuthenticator = func(ctx context.Context, cfg config.AuthConfig, opts auth.Options) (*auth.Authenticator, error) {
+		opts.HTTPClient = jwks.Client()
+		return originalAuthenticator(ctx, cfg, opts)
+	}
+	defer func() { newAuthenticator = originalAuthenticator }()
+	token := jwt.NewWithClaims(jwt.SigningMethodES256, jwt.MapClaims{"sub": "test", "exp": time.Now().Add(time.Hour).Unix()})
+	token.Header["kid"] = "test-key"
+	signedToken, err := token.SignedString(signingKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := freePort(t)
+	cfg := config.ProxyTarget(backend.URL, addr)
+	root := filepath.Join(t.TempDir(), "root")
+	if err := os.MkdirAll(filepath.Join(root, "files"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "files", "test"), []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Servers[0].Locations = append(cfg.Servers[0].Locations, config.LocationConfig{
+		Match: config.MatchConfig{Type: "prefix", Path: "/files/"}, Root: root,
+	})
+	caPath := filepath.Join(t.TempDir(), "backend-ca.pem")
+	trustedCA := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: tlsBackend.Certificate().Raw})
+	if err := os.WriteFile(caPath, trustedCA, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Servers[0].Locations = append(cfg.Servers[0].Locations, config.LocationConfig{
+		Match: config.MatchConfig{Type: "prefix", Path: "/tls/"}, ProxyPass: tlsBackend.URL,
+		BackendTLS: &config.BackendTLSConfig{CAMode: "file_only", CAFile: caPath},
+	})
+	duplicate := config.LocationConfig{Match: config.MatchConfig{Type: "prefix", Path: "/duplicate/"}, ProxyPass: backend.URL}
+	cfg.Servers[0].Locations = append(cfg.Servers[0].Locations, duplicate, duplicate,
+		config.LocationConfig{Match: config.MatchConfig{Type: "prefix", Path: "/withdrawn/"}, ProxyPass: backend.URL, Withdrawn: true},
+		config.LocationConfig{Match: config.MatchConfig{Type: "prefix", Path: "/withdrawn-files/"}, Root: root, Withdrawn: true},
+		config.LocationConfig{Match: config.MatchConfig{Type: "exact", Path: "/protected"}, Return: http.StatusNoContent,
+			Auth: &config.AuthConfig{JWT: &config.JWTAuthConfig{JWKSURL: jwks.URL, Algorithms: []string{"ES256"}}}},
+	)
+	cfg.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 1, BurstBytes: 65536}
+	startup, err := config.NewCandidate(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "jul.toml")
+	write := func(c *config.Config) [32]byte {
+		t.Helper()
+		raw, err := config.Marshal(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return sha256.Sum256(raw)
+	}
+	write(cfg)
+	factory, cleanup := minimalFactory(t)
+	defer cleanup()
+	manager, err := downloadbudget.NewManager(8, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	factory.DownloadBudget = manager
+	factory.Inspection = factory.RT.Inspection
+	lateStarted := make(chan string, 3)
+	lateRelease := map[string]chan struct{}{
+		"survives":  make(chan struct{}),
+		"retired":   make(chan struct{}),
+		"duplicate": make(chan struct{}),
+	}
+	var releaseSurvives, releaseRetired, releaseDuplicate sync.Once
+	unblockLate := func(name string) {
+		switch name {
+		case "survives":
+			releaseSurvives.Do(func() { close(lateRelease[name]) })
+		case "retired":
+			releaseRetired.Do(func() { close(lateRelease[name]) })
+		case "duplicate":
+			releaseDuplicate.Do(func() { close(lateRelease[name]) })
+		}
+	}
+	prepare := func(ctx context.Context, c *config.Config) (map[string]http.Handler, uint64, func() (upstream.SnapshotMap, func()), func(), error) {
+		handlers, gen, commit, abort, err := factory.Prepare(ctx, c)
+		if err != nil {
+			return nil, 0, nil, nil, err
+		}
+		for addr, handler := range handlers {
+			handlers[addr] = &pacingLateHandler{next: handler, started: lateStarted, release: lateRelease}
+		}
+		return handlers, gen, commit, abort, nil
+	}
+	live := server.New(startup.Effective, startup.Raw, lifecycle.ComputeFingerprint(startup.Effective),
+		factory.Log, prepare, config.NewTOMLSource(path),
+		func(_ context.Context, c *config.Config) error { return config.Validate(c) })
+	factory.servingSnapshot = live.LiveSnapshot
+	live.DownloadBudget = manager
+	live.Inspection = factory.RT.Inspection
+	live.InspectionRequirement = factory.InspectionRequirement
+	ready := make(chan struct{})
+	live.OnInitialGenerationReady = func() { close(ready) }
+	ctx, cancel := context.WithCancel(context.Background())
+	reloads := make(chan server.ReloadRequest, 1)
+	done := make(chan error, 1)
+	go func() { done <- live.Run(ctx, reloads, startup.Redaction) }()
+	defer func() {
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("server shutdown: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("server did not shut down")
+		}
+	}()
+	defer unblockLate("survives")
+	defer unblockLate("retired")
+	defer unblockLate("duplicate")
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("server did not start")
+	}
+	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableCompression: true}}
+	defer client.CloseIdleConnections()
+	budget := manager.Current()
+	if budget == nil {
+		t.Fatal("startup budget unavailable")
+	}
+	authorized := live.LiveSnapshot()
+	inspectionBefore := factory.RT.Inspection.Snapshot()
+	unrelatedLimits := inspectionBefore.Limits
+	unrelatedLimits.MaxBytes++
+	if err := factory.RT.Inspection.PublishLimitsIfVersion(inspectionBefore.LimitsVersion, unrelatedLimits); err != nil {
+		t.Fatal(err)
+	}
+	inspectionBefore = factory.RT.Inspection.Snapshot()
+	checkServingProjection := func() {
+		t.Helper()
+		snapshot := live.LiveSnapshot()
+		projected := factory.WAFEffective()
+		if projected.Generation != snapshot.Generation || projected.ServingBaseVersion != server.CanonicalVersion(snapshot.RawConfig) {
+			t.Fatalf("WAF projection does not match serving snapshot: generation=%d version=%s, want generation=%d version=%s",
+				projected.Generation, projected.ServingBaseVersion, snapshot.Generation, server.CanonicalVersion(snapshot.RawConfig))
+		}
+	}
+	checkServingProjection()
+	checkProtected := func() {
+		t.Helper()
+		request, err := http.NewRequest(http.MethodGet, "http://"+addr+"/protected", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer "+signedToken)
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = response.Body.Close()
+		if response.StatusCode != http.StatusNoContent {
+			t.Fatalf("cached JWT request: status %d", response.StatusCode)
+		}
+	}
+	checkProtected()
+	jwksUnavailable.Store(true)
+
+	for _, tc := range []struct {
+		accept bool
+		mixed  bool
+	}{{accept: true}, {accept: false}, {accept: false, mixed: true}} {
+		candidateConfig, err := cfg.Clone()
+		if err != nil {
+			t.Fatal(err)
+		}
+		candidateConfig.DownloadPacing.RateBytesPerSecond += 1
+		candidateConfig.DownloadPacing.BurstBytes += 65536
+		if tc.mixed {
+			candidateConfig.Global.LogLevel = "debug"
+		}
+		candidate, err := config.NewCandidate(candidateConfig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest := write(candidateConfig)
+		entered, release := make(chan struct{}), make(chan struct{})
+		var releaseOnce sync.Once
+		unblock := func() { releaseOnce.Do(func() { close(release) }) }
+		defer unblock()
+		var checks atomic.Int32
+		result := make(chan server.ReloadResult, 1)
+		reloads <- server.ReloadRequest{
+			Source: server.ReloadSourceAdmin, Candidate: candidate, RawDigest: digest,
+			ExpectedGeneration: live.LiveSnapshot().Generation, AuthGeneration: "authorized",
+			ValidateAuthGeneration: func(string) bool {
+				if checks.Add(1) == 4 {
+					close(entered)
+					<-release
+					return tc.accept
+				}
+				return true
+			},
+			Result: result,
+		}
+		select {
+		case <-entered:
+		case got := <-result:
+			t.Fatalf("reload completed before the publication barrier: %+v", got)
+		case <-time.After(5 * time.Second):
+			t.Fatal("reload did not reach the publication barrier")
+		}
+		before := budget.Snapshot().AvailableBytes
+		for _, requestCase := range []struct {
+			method string
+			path   string
+			body   string
+			status int
+		}{
+			{http.MethodGet, "/", strings.Repeat("x", 1024), http.StatusOK},
+			{http.MethodGet, "/files/test", "original", http.StatusOK},
+			{http.MethodGet, "/tls/test", "secure", http.StatusOK},
+			{http.MethodGet, "/withdrawn/", "", http.StatusForbidden},
+			{http.MethodGet, "/withdrawn-files/", "", http.StatusForbidden},
+			{http.MethodPost, "/", "control", http.StatusOK},
+		} {
+			request, err := http.NewRequest(requestCase.method, "http://"+addr+requestCase.path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, err := client.Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, readErr := io.ReadAll(response.Body)
+			_ = response.Body.Close()
+			if tc.mixed {
+				if readErr != nil || response.StatusCode != http.StatusServiceUnavailable {
+					t.Fatalf("%s %s during mixed publication: status %d, error %v", requestCase.method, requestCase.path, response.StatusCode, readErr)
+				}
+			} else if readErr != nil || response.StatusCode != requestCase.status || (requestCase.status == http.StatusOK && string(body) != requestCase.body) {
+				t.Fatalf("%s %s during paused tuning: status %d, body %q, error %v", requestCase.method, requestCase.path, response.StatusCode, body, readErr)
+			}
+		}
+		if !tc.mixed {
+			checkProtected()
+		}
+		if after := budget.Snapshot().AvailableBytes; !tc.mixed && after > before-1024+1 {
+			t.Fatalf("eligible request bypassed the budget: before %d, after %d", before, after)
+		}
+		unblock()
+		select {
+		case got := <-result:
+			if tc.accept {
+				if !got.Published || got.Outcome != server.ReloadAppliedLive {
+					t.Fatalf("accepted tuning: %+v", got)
+				}
+				cfg = candidateConfig
+			} else if got.Published || got.Outcome != server.ReloadNotApplied || got.FailedPhase != "auth_cas" {
+				t.Fatalf("rejected tuning: %+v", got)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("reload did not complete")
+		}
+		if manager.Current() != budget || budget.Snapshot().Policy.Rate != cfg.DownloadPacing.RateBytesPerSecond {
+			t.Fatal("tuning changed budget identity or published a rejected policy")
+		}
+		checkServingProjection()
+		if !tc.mixed {
+			checkProtected()
+		}
+	}
+	if jwksFetches.Load() != 1 {
+		t.Fatalf("tuning replaced the live JWT cache: %d JWKS fetches", jwksFetches.Load())
+	}
+	if after := factory.RT.Inspection.Snapshot(); after.Limits != inspectionBefore.Limits || after.LimitsVersion != inspectionBefore.LimitsVersion {
+		t.Fatal("tuning changed the live inspection limits")
+	}
+	if _, _, ok := factory.InspectionRequirement(authorized.Generation); !ok {
+		t.Fatal("tuning lost the live inspection requirement")
+	}
+	current := live.LiveSnapshot()
+	if current.Generation != authorized.Generation || current.EffectiveVersion == authorized.EffectiveVersion {
+		t.Fatal("tuning did not retain the handlers while advancing the serving version")
+	}
+	stale, err := cfg.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale.DownloadPacing.RateBytesPerSecond += 10
+	staleCandidate, err := config.NewCandidate(stale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleResult := make(chan server.ReloadResult, 1)
+	reloads <- server.ReloadRequest{
+		Source: server.ReloadSourceAdmin, Candidate: staleCandidate, RawDigest: write(stale),
+		ExpectedGeneration: authorized.Generation, ExpectedServingVersion: authorized.EffectiveVersion, Result: staleResult,
+	}
+	select {
+	case got := <-staleResult:
+		if got.Published || got.Outcome != server.ReloadNotApplied || got.FailedPhase != "runtime_cas" ||
+			manager.Current() != budget || budget.Snapshot().Policy.Rate != cfg.DownloadPacing.RateBytesPerSecond {
+			t.Fatalf("stale pre-tuning authorization: %+v", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("stale pre-tuning authorization did not complete")
+	}
+	write(cfg)
+	jwksUnavailable.Store(false)
+
+	applyChangedInput := func(name string, change func()) {
+		t.Helper()
+		change()
+		next, err := cfg.Clone()
+		if err != nil {
+			t.Fatal(err)
+		}
+		next.DownloadPacing.RateBytesPerSecond++
+		candidate, err := config.NewCandidate(next)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entered, release := make(chan struct{}), make(chan struct{})
+		var releaseOnce sync.Once
+		unblock := func() { releaseOnce.Do(func() { close(release) }) }
+		defer unblock()
+		var checks atomic.Int32
+		result := make(chan server.ReloadResult, 1)
+		reloads <- server.ReloadRequest{
+			Source: server.ReloadSourceAdmin, Candidate: candidate, RawDigest: write(next),
+			ExpectedGeneration: live.LiveSnapshot().Generation, AuthGeneration: "authorized",
+			ValidateAuthGeneration: func(string) bool {
+				if checks.Add(1) == 4 {
+					close(entered)
+					<-release
+				}
+				return true
+			},
+			Result: result,
+		}
+		select {
+		case <-entered:
+		case got := <-result:
+			t.Fatalf("changed %s completed before the barrier: %+v", name, got)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("changed %s did not reach the publication barrier", name)
+		}
+		response, err := client.Get("http://" + addr + "/files/test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, readErr := io.Copy(io.Discard, response.Body)
+		_ = response.Body.Close()
+		if readErr != nil || response.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("changed %s was not fenced: status %d, error %v", name, response.StatusCode, readErr)
+		}
+		unblock()
+		select {
+		case got := <-result:
+			if !got.Published || got.Outcome != server.ReloadAppliedLive {
+				t.Fatalf("changed %s publication: %+v", name, got)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("changed %s publication did not complete", name)
+		}
+		cfg = next
+	}
+	if runtime.GOOS != "windows" {
+		applyChangedInput("static root", func() {
+			if err := os.Rename(root, root+"-old"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(root, "files"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, "files", "test"), []byte("replacement"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		})
+		response, err := client.Get("http://" + addr + "/files/test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, readErr := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if readErr != nil || response.StatusCode != http.StatusOK || string(body) != "replacement" {
+			t.Fatalf("published static root: status %d, body %q, error %v", response.StatusCode, body, readErr)
+		}
+	}
+	otherCAPath, _, _, _, _, _ := generateTestPKI(t, t.TempDir())
+	otherCA, err := os.ReadFile(otherCAPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyChangedInput("backend trust", func() {
+		if err := os.WriteFile(caPath, otherCA, 0600); err != nil {
+			t.Fatal(err)
+		}
+	})
+	response, err := client.Get("http://" + addr + "/tls/test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, readErr := io.Copy(io.Discard, response.Body)
+	_ = response.Body.Close()
+	if readErr != nil || response.StatusCode == http.StatusOK {
+		t.Fatalf("changed backend trust was not enforced: status %d, error %v", response.StatusCode, readErr)
+	}
+
+	candidateConfig, err := cfg.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidateConfig.DownloadPacing.RateBytesPerSecond++
+	candidate, err := config.NewCandidate(candidateConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan server.ReloadResult, 1)
+	reloads <- server.ReloadRequest{Source: server.ReloadSourceAdmin, Candidate: candidate, RawDigest: write(candidateConfig), Result: result}
+	select {
+	case got := <-result:
+		if !got.Published || manager.Current() != budget || budget.Snapshot().Policy.Rate != candidateConfig.DownloadPacing.RateBytesPerSecond {
+			t.Fatalf("tuning after rejection: %+v", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("subsequent tuning did not complete")
+	}
+	cfg = candidateConfig
+	checkProtected()
+	jwksUnavailable.Store(true)
+
+	type lateResult struct {
+		status int
+		body   string
+		err    error
+	}
+	client.Timeout = 30 * time.Second
+	lateResults := make(map[string]chan lateResult, 3)
+	for _, name := range []string{"survives", "retired", "duplicate"} {
+		result := make(chan lateResult, 1)
+		lateResults[name] = result
+		go func() {
+			path := "/"
+			if name == "duplicate" {
+				path = "/duplicate/"
+			}
+			request, err := http.NewRequest(http.MethodGet, "http://"+addr+path, nil)
+			if err != nil {
+				result <- lateResult{err: err}
+				return
+			}
+			request.Header.Set("X-Test-Late", name)
+			response, err := client.Do(request)
+			if err != nil {
+				result <- lateResult{err: err}
+				return
+			}
+			body, err := io.ReadAll(response.Body)
+			_ = response.Body.Close()
+			result <- lateResult{status: response.StatusCode, body: string(body), err: err}
+		}()
+	}
+	for range 3 {
+		select {
+		case <-lateStarted:
+		case <-time.After(5 * time.Second):
+			t.Fatal("delayed requests did not reach the old generation")
+		}
+	}
+	generation := live.LiveSnapshot().Generation
+	resources := factory.GenRes.live
+	if len(resources) == 0 {
+		t.Fatal("live generation has no retained resources")
+	}
+	for i := 0; i < 40; i++ {
+		next, err := cfg.Clone()
+		if err != nil {
+			t.Fatal(err)
+		}
+		next.DownloadPacing.RateBytesPerSecond++
+		candidate, err := config.NewCandidate(next)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := make(chan server.ReloadResult, 1)
+		reloads <- server.ReloadRequest{Source: server.ReloadSourceAdmin, Candidate: candidate, RawDigest: write(next), Result: result}
+		select {
+		case got := <-result:
+			if !got.Published || got.Outcome != server.ReloadAppliedLive || manager.Current() != budget {
+				t.Fatalf("successive tuning %d: %+v", i, got)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("successive tuning %d timed out", i)
+		}
+		if live.LiveSnapshot().Generation != generation || len(factory.GenRes.live) != len(resources) || &factory.GenRes.live[0] != &resources[0] {
+			t.Fatalf("successive tuning %d replaced the live generation or resources", i)
+		}
+		cfg = next
+	}
+	checkProtected()
+	for _, name := range []string{"survives", "duplicate"} {
+		unblockLate(name)
+		select {
+		case got := <-lateResults[name]:
+			if got.err != nil || got.status != http.StatusOK || got.body != strings.Repeat("x", 1024) {
+				t.Fatalf("%s request delayed across tuning: %+v", name, got)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s request delayed across tuning did not finish", name)
+		}
+	}
+
+	withdrawn, err := cfg.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	withdrawn.Servers[0].Locations[0].Withdrawn = true
+	candidate, err = config.NewCandidate(withdrawn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result = make(chan server.ReloadResult, 1)
+	reloads <- server.ReloadRequest{Source: server.ReloadSourceAdmin, Candidate: candidate, RawDigest: write(withdrawn), Result: result}
+	select {
+	case got := <-result:
+		if !got.Published {
+			t.Fatalf("withdrawal after tuning: %+v", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("withdrawal after tuning did not complete")
+	}
+	unblockLate("retired")
+	select {
+	case got := <-lateResults["retired"]:
+		if got.err == nil && got.status == http.StatusOK {
+			t.Fatalf("old request escaped the subsequent withdrawal: %+v", got)
+		}
+		if retiredBackendCalls.Load() != 0 {
+			t.Fatal("withdrawn old-generation request reached the backend")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("retired delayed request did not finish")
 	}
 }
 
