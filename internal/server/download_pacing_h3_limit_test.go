@@ -65,6 +65,7 @@ func TestDownloadPacingHTTP3TakeoverLimiterKeepsSiblingIndependent(t *testing.T)
 			small := r.URL.Path == "/small"
 			if small {
 				body = []byte("small")
+				w.Header().Set("Trailer", "X-Paced-Trailer")
 			}
 			reportFailure := func(err error) {
 				if small {
@@ -91,8 +92,7 @@ func TestDownloadPacingHTTP3TakeoverLimiterKeepsSiblingIndependent(t *testing.T)
 						err = io.ErrShortWrite
 					}
 					if err == nil {
-						writer.Release()
-						err = stream.Close()
+						err = writer.Finish(http.Header{"X-Paced-Trailer": {"complete"}})
 					}
 				}
 				smallDone <- err
@@ -106,11 +106,10 @@ func TestDownloadPacingHTTP3TakeoverLimiterKeepsSiblingIndependent(t *testing.T)
 				}
 				defer writer.Release()
 				n, err := writer.Write(body)
-				first <- result{n: n, err: err}
 				if err == nil {
-					writer.Release()
-					_ = stream.Close()
+					err = writer.Finish(nil)
 				}
+				first <- result{n: n, err: err}
 				return
 			}
 			writer, err := middleware.NewHTTP3PacedBody(r.Context(), raw, budget, 5*time.Second)
@@ -139,8 +138,7 @@ func TestDownloadPacingHTTP3TakeoverLimiterKeepsSiblingIndependent(t *testing.T)
 				err = io.ErrShortWrite
 			}
 			if err == nil {
-				writer.Release()
-				err = stream.Close()
+				err = writer.Finish(nil)
 			}
 			done <- err
 		}),
@@ -186,6 +184,9 @@ func TestDownloadPacingHTTP3TakeoverLimiterKeepsSiblingIndependent(t *testing.T)
 	_ = small.Body.Close()
 	if readErr != nil || small.ProtoMajor != 3 || small.StatusCode != http.StatusOK || string(body) != "small" {
 		t.Fatalf("sibling response: %s %d %q, error %v", small.Proto, small.StatusCode, body, readErr)
+	}
+	if got := small.Trailer.Get("X-Paced-Trailer"); got != "complete" {
+		t.Fatalf("sibling trailer = %q", got)
 	}
 	select {
 	case err := <-smallDone:
@@ -252,6 +253,9 @@ func TestDownloadPacingHTTP3TakeoverLimiterKeepsSiblingIndependent(t *testing.T)
 	if readErr != nil || small.ProtoMajor != 3 || small.StatusCode != http.StatusOK || string(body) != "small" {
 		t.Fatalf("sibling after cancellation: %s %d %q, error %v", small.Proto, small.StatusCode, body, readErr)
 	}
+	if got := small.Trailer.Get("X-Paced-Trailer"); got != "complete" {
+		t.Fatalf("sibling trailer after cancellation = %q", got)
+	}
 	select {
 	case err := <-smallDone:
 		if err != nil {
@@ -315,6 +319,9 @@ func TestDownloadPacingHTTP3TakeoverLimiterKeepsSiblingIndependent(t *testing.T)
 	_ = small.Body.Close()
 	if readErr != nil || small.ProtoMajor != 3 || small.StatusCode != http.StatusOK || string(body) != "small" {
 		t.Fatalf("sibling while budget exhausted: %s %d %q, error %v", small.Proto, small.StatusCode, body, readErr)
+	}
+	if got := small.Trailer.Get("X-Paced-Trailer"); got != "complete" {
+		t.Fatalf("sibling trailer while budget exhausted = %q", got)
 	}
 	select {
 	case err := <-smallDone:
