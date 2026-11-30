@@ -30,12 +30,14 @@ import (
 // The owner must send response headers first, enforce status and Content-Length
 // semantics, and call Finish after the last body write. The stream must not be
 // written elsewhere concurrently. The owner must install and maintain
-// appropriate stream write deadlines, and cancel the stream if the enclosing
-// handler panics. Credit is charged at QUIC packetization, not wire emission.
+// appropriate stream write deadlines, and cancel the HTTP/3 stream if the
+// enclosing handler panics. Credit is charged at QUIC packetization, not wire
+// emission.
 // HTTP3PacedBody must not be copied.
 type HTTP3PacedBody struct {
 	ctx         context.Context
-	stream      *quic.Stream
+	stream      *http3.Stream
+	raw         *quic.Stream
 	budget      *downloadbudget.Budget
 	waitTimeout time.Duration
 	stop        func() bool
@@ -46,16 +48,17 @@ type HTTP3PacedBody struct {
 }
 
 // NewHTTP3PacedBody starts cancellation tracking for the supplied stream.
-func NewHTTP3PacedBody(ctx context.Context, stream *quic.Stream, budget *downloadbudget.Budget, waitTimeout time.Duration) (*HTTP3PacedBody, error) {
+func NewHTTP3PacedBody(ctx context.Context, stream *http3.Stream, budget *downloadbudget.Budget, waitTimeout time.Duration) (*HTTP3PacedBody, error) {
 	if ctx == nil || stream == nil || budget == nil || waitTimeout <= 0 {
 		return nil, downloadbudget.ErrInvalid
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	w := &HTTP3PacedBody{ctx: ctx, stream: stream, budget: budget, waitTimeout: waitTimeout, done: make(chan struct{})}
+	w := &HTTP3PacedBody{ctx: ctx, stream: stream, raw: stream.QUICStream(), budget: budget, waitTimeout: waitTimeout, done: make(chan struct{})}
 	w.stop = context.AfterFunc(ctx, func() {
 		defer close(w.done)
+		stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 		stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 	})
 	return w, nil
@@ -107,7 +110,7 @@ func (w *HTTP3PacedBody) Finish(trailers http.Header) error {
 	if encoded.Len() > 0 {
 		frame := quicvarint.Append([]byte{1}, uint64(encoded.Len()))
 		frame = append(frame, encoded.Bytes()...)
-		n, err := w.stream.Write(frame)
+		n, err := w.raw.Write(frame)
 		if err == nil && n != len(frame) {
 			err = io.ErrShortWrite
 		}
@@ -159,6 +162,7 @@ func (w *HTTP3PacedBody) writeGrant(p []byte, grant *downloadbudget.Grant) (n in
 	defer func() {
 		if value := recover(); value != nil {
 			settleErr := grant.Settle(grant.Size())
+			w.stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 			w.stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeInternalError))
 			w.Release()
 			if settleErr != nil {
@@ -170,7 +174,7 @@ func (w *HTTP3PacedBody) writeGrant(p []byte, grant *downloadbudget.Grant) (n in
 	}()
 
 	header := quicvarint.Append([]byte{0}, uint64(len(p)))
-	headerWritten, err := w.stream.Write(header)
+	headerWritten, err := w.raw.Write(header)
 	if err != nil {
 		return 0, err
 	}
@@ -179,7 +183,7 @@ func (w *HTTP3PacedBody) writeGrant(p []byte, grant *downloadbudget.Grant) (n in
 	}
 	var remaining atomic.Int64
 	remaining.Store(grant.Size())
-	n, err = w.stream.WriteWithLimit(p, func(maxBytes int) int {
+	n, err = w.raw.WriteWithLimit(p, func(maxBytes int) int {
 		for {
 			available := remaining.Load()
 			allowed := min(int64(maxBytes), available)
@@ -200,6 +204,7 @@ func (w *HTTP3PacedBody) writeGrant(p []byte, grant *downloadbudget.Grant) (n in
 
 func (w *HTTP3PacedBody) fail(err error) error {
 	w.err = err
+	w.stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 	w.stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeInternalError))
 	w.Release()
 	return err

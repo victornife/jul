@@ -81,9 +81,8 @@ func TestDownloadPacingHTTP3TakeoverLimiterKeepsSiblingIndependent(t *testing.T)
 				return
 			}
 			stream := w.(http3.HTTPStreamer).HTTPStream()
-			raw := stream.QUICStream()
 			if small {
-				writer, err := middleware.NewHTTP3PacedBody(r.Context(), raw, budget, 5*time.Second)
+				writer, err := middleware.NewHTTP3PacedBody(r.Context(), stream, budget, 5*time.Second)
 				n := 0
 				if err == nil {
 					defer writer.Release()
@@ -99,7 +98,7 @@ func TestDownloadPacingHTTP3TakeoverLimiterKeepsSiblingIndependent(t *testing.T)
 				return
 			}
 			if r.URL.Path == "/budget-cancel" {
-				writer, err := middleware.NewHTTP3PacedBody(r.Context(), raw, budget, 5*time.Second)
+				writer, err := middleware.NewHTTP3PacedBody(r.Context(), stream, budget, 5*time.Second)
 				if err != nil {
 					reportFailure(err)
 					return
@@ -118,7 +117,7 @@ func TestDownloadPacingHTTP3TakeoverLimiterKeepsSiblingIndependent(t *testing.T)
 				first <- result{n: n, err: err}
 				return
 			}
-			writer, err := middleware.NewHTTP3PacedBody(r.Context(), raw, budget, 5*time.Second)
+			writer, err := middleware.NewHTTP3PacedBody(r.Context(), stream, budget, 5*time.Second)
 			if err != nil {
 				reportFailure(err)
 				return
