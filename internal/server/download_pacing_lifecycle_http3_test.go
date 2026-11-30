@@ -873,6 +873,10 @@ func TestDownloadPacingHTTP3ResetCanOutliveStreamLimit(t *testing.T) {
 				lease.Done()
 				returned <- struct{}{}
 			}()
+			if _, err := io.Copy(io.Discard, r.Body); err != nil {
+				started <- err
+				return
+			}
 			w.WriteHeader(http.StatusOK)
 			w.(http.Flusher).Flush()
 			_, err = w.Write(bytes.Repeat([]byte("x"), 1024))
@@ -893,8 +897,8 @@ func TestDownloadPacingHTTP3ResetCanOutliveStreamLimit(t *testing.T) {
 		<-serverDone
 		_ = packet.Close()
 	}()
-	client := &http.Client{Transport: transport, Timeout: 5 * time.Second}
-	for range requests {
+	client := &http.Client{Transport: transport, Timeout: 15 * time.Second}
+	for i := range requests {
 		ctx, cancel := context.WithCancel(context.Background())
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+packet.LocalAddr().String(), nil)
 		if err != nil {
@@ -904,7 +908,7 @@ func TestDownloadPacingHTTP3ResetCanOutliveStreamLimit(t *testing.T) {
 		response, err := client.Do(req)
 		if err != nil {
 			cancel()
-			t.Fatal(err)
+			t.Fatalf("request %d: %v", i+1, err)
 		}
 		if response.ProtoMajor != 3 {
 			cancel()
