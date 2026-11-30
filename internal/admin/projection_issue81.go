@@ -68,6 +68,14 @@ type GlobalRateLimitProjection struct {
 	MaxConns int    `json:"max_conns"`
 }
 
+// DownloadPacingProjection reports persisted settings, not measured throughput.
+type DownloadPacingProjection struct {
+	Enabled            bool  `json:"enabled"`
+	Available          bool  `json:"available"`
+	RateBytesPerSecond int64 `json:"rate_bytes_per_second"`
+	BurstBytes         int64 `json:"burst_bytes"`
+}
+
 // CompleteCacheProjection preserves every current [cache] schema field. The
 // memory_max compatibility alias remains for one release while the canonical
 // memory_max_size name is adopted by the guided editor.
@@ -111,6 +119,7 @@ type issue81TrafficControlsProjection struct {
 	Global            *GlobalSettingsProjection      `json:"global"`
 	Compression       *CompleteCompressionProjection `json:"compression"`
 	RateLimit         *GlobalRateLimitProjection     `json:"rate_limit"`
+	DownloadPacing    DownloadPacingProjection       `json:"download_pacing"`
 	QuotaPolicies     []QuotaPolicyProjection        `json:"quota_policies"`
 	AdmissionPolicies []AdmissionPolicyProjection    `json:"admission_policies"`
 	Cache             *CompleteCacheProjection       `json:"cache"`
@@ -196,6 +205,18 @@ func projectGlobalRateLimit(c *config.Config) *GlobalRateLimitProjection {
 	}
 }
 
+func projectDownloadPacing(c *config.Config) DownloadPacingProjection {
+	if c.DownloadPacing == nil {
+		return DownloadPacingProjection{Available: config.DownloadPacingAvailable}
+	}
+	return DownloadPacingProjection{
+		Enabled:            c.DownloadPacing.Enabled,
+		Available:          config.DownloadPacingAvailable,
+		RateBytesPerSecond: c.DownloadPacing.RateBytesPerSecond,
+		BurstBytes:         c.DownloadPacing.BurstBytes,
+	}
+}
+
 func projectCacheSettings(c *config.Config) *CompleteCacheProjection {
 	memory := string(mustMarshal(c.Cache.MemoryMaxSize.MarshalText()))
 	return &CompleteCacheProjection{
@@ -240,6 +261,7 @@ func projectIssue81TrafficControls(c *config.Config) issue81TrafficControlsProje
 		Global:            projectGlobalSettings(c),
 		Compression:       projectCompressionSettings(c),
 		RateLimit:         projectGlobalRateLimit(c),
+		DownloadPacing:    projectDownloadPacing(c),
 		QuotaPolicies:     projectQuotaPolicies(c),
 		AdmissionPolicies: projectAdmissionPolicies(c),
 		Cache:             projectCacheSettings(c),

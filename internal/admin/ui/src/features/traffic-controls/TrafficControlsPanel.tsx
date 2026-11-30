@@ -188,6 +188,27 @@ export function TrafficControlsPanel() {
         </SectionCard>
 
         <SectionCard
+          title="Download pacing"
+          active={data.download_pacing?.enabled}
+          unavailableReason={
+            data.download_pacing === undefined
+              ? "Unavailable on this server; no download-pacing projection was provided."
+              : undefined
+          }
+          onEdit={() => {
+            setEditing("download_pacing");
+          }}
+        >
+          <div className="space-y-1">
+            {!data.download_pacing?.available && data.download_pacing !== undefined && (
+              <p className="text-sm text-jul-muted">Enablement is not available on this server.</p>
+            )}
+            <KV k="bytes per second" v={data.download_pacing?.rate_bytes_per_second} />
+            <KV k="burst bytes" v={data.download_pacing?.burst_bytes} />
+          </div>
+        </SectionCard>
+
+        <SectionCard
           title="Early admission"
           active={data.admission_policies === undefined ? undefined : data.admission_policies.length > 0}
           unavailableReason={

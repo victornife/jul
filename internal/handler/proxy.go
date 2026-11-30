@@ -435,7 +435,7 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 	defer span.End()
 	span.SetString("upstream.name", t.pool.Name())
 
-	isUpgrade := websocketx.IsExtendedRequest(req) || isHTTP1WebSocketUpgrade(req)
+	isUpgrade := websocketx.IsExtendedRequest(req) || websocketx.IsHTTP1Upgrade(req)
 	websocketHandshake := t.websocketH3 && isUpgrade
 	replayable := !websocketHandshake && isIdempotent(req.Method) && (req.Body == nil || req.Body == http.NoBody || req.GetBody != nil)
 	// A transport error caused by the client's own body (malformed framing, over

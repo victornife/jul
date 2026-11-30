@@ -355,6 +355,29 @@ func diffGlobalRateLimit(before, after *config.Config, d *ConfigDiff) {
 	d.cover("rate_limit.max_conns")
 }
 
+func diffDownloadPacing(before, after *config.Config, d *ConfigDiff) {
+	b, a := projectDownloadPacing(before), projectDownloadPacing(after)
+	if b != a {
+		d.mod(DiffEntry{
+			Kind: "download_pacing", Name: "global",
+			Before: fmt.Sprintf("enabled=%t rate=%d bytes/s burst=%d bytes", b.Enabled, b.RateBytesPerSecond, b.BurstBytes),
+			After:  fmt.Sprintf("enabled=%t rate=%d bytes/s burst=%d bytes", a.Enabled, a.RateBytesPerSecond, a.BurstBytes),
+			Detail: "Change shared download pacing",
+		}, "download pacing")
+		d.explain(candidateExplanation(
+			"download_pacing.accounting",
+			"tradeoff",
+			"node download pacing",
+			"The shared budget counts eligible content-encoded response-body bytes accepted by the response writer, not network emission. Transport queues, framing, retransmissions and unrelated traffic need uplink headroom.",
+			"Size the budget below the available uplink and account for download waits and upstream admission slots.",
+			"docs/traffic-protection.md",
+		))
+	}
+	d.cover("download_pacing.enabled")
+	d.cover("download_pacing.rate_bytes_per_second")
+	d.cover("download_pacing.burst_bytes")
+}
+
 // diffGlobalWAF compares the global [waf] block.
 func diffQuotaPolicies(before, after *config.Config, d *ConfigDiff) {
 	names := make(map[string]struct{}, len(before.QuotaPolicies)+len(after.QuotaPolicies))

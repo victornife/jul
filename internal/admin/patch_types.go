@@ -183,6 +183,8 @@ type patchRequest struct {
 	// from omission.
 	Compression *compressionPatch `json:"compression,omitempty"`
 
+	DownloadPacing *downloadPacingPatch `json:"download_pacing,omitempty"`
+
 	// listener_set_client_address payload: the trusted-proxy policy applied to
 	// every server block sharing Listen. nil clears the policy from all of
 	// them, returning the listener to peer-only identity.
@@ -208,6 +210,12 @@ type patchRequest struct {
 	// location_cache_policy_set payload: the route's [cache_policy] block and
 	// optional cache enablement toggle (#623 / CACHE-OPS-03).
 	CachePolicy *locationCachePolicyPatch `json:"cache_policy,omitempty"`
+}
+
+type downloadPacingPatch struct {
+	Enabled            *bool  `json:"enabled,omitempty"`
+	RateBytesPerSecond *int64 `json:"rate_bytes_per_second,omitempty"`
+	BurstBytes         *int64 `json:"burst_bytes,omitempty"`
 }
 
 // locationCachePolicyPatch carries a location's [cache_policy] block and

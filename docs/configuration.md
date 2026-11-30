@@ -255,7 +255,10 @@ The structured patch API supports three process-wide operations:
   candidate, never a sparse hot field);
 - `compression_set` for every field in `[compression]`;
 - `rate_limit_global_set` for `enabled`, `key`, `rate`, `burst`, and
-  listener-global `max_conns`.
+  listener-global `max_conns`;
+- `download_pacing_set` for the reserved `enabled`, `rate_bytes_per_second`,
+  and `burst_bytes` fields. Enabling remains rejected while the serving
+  candidate is incomplete.
 
 Each payload is required and must contain at least one field. Omitted fields
 preserve the current value; explicit false, zero, empty string, and empty arrays

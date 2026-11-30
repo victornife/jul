@@ -15,6 +15,7 @@ import (
 	"jul/internal/middleware"
 	"jul/internal/observability"
 	"jul/internal/router"
+	"jul/internal/websocketx"
 )
 
 type downloadPacingBudgetKey struct{}
@@ -41,6 +42,7 @@ func downloadPacingFence(manager *downloadbudget.Manager) middleware.Middleware 
 
 func downloadPacingHandler(rtr *router.Router, addr string, cfg *config.Config, compression middleware.Middleware, log *slog.Logger, metrics *observability.Metrics) (http.Handler, error) {
 	eligibleRoutes := make(map[[2]int]bool)
+	proxyRoutes := make(map[[2]int]bool)
 	for i, server := range cfg.Servers {
 		for j, loc := range server.Locations {
 			action, err := router.ActionOf(loc)
@@ -48,6 +50,7 @@ func downloadPacingHandler(rtr *router.Router, addr string, cfg *config.Config, 
 				return nil, fmt.Errorf("download pacing route %d/%d: %w", i, j, err)
 			}
 			eligibleRoutes[[2]int{i, j}] = !loc.GRPC && (action == router.ActionStatic || action == router.ActionProxy)
+			proxyRoutes[[2]int{i, j}] = !loc.GRPC && action == router.ActionProxy
 		}
 	}
 	normal := rtr.For(addr)
@@ -57,6 +60,9 @@ func downloadPacingHandler(rtr *router.Router, addr string, cfg *config.Config, 
 		selected = compression(selected)
 	}
 	eligible := func(r *http.Request) bool {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && !websocketx.ValidExtendedRequest(r) {
+			return false
+		}
 		serverIndex, locationIndex, ok := router.PreselectedLocation(r)
 		return ok && eligibleRoutes[[2]int{serverIndex, locationIndex}]
 	}
@@ -69,6 +75,11 @@ func downloadPacingHandler(rtr *router.Router, addr string, cfg *config.Config, 
 		pacing, err := middleware.DownloadPacing(budget, middleware.DownloadPacingOptions{
 			WriteTimeout: 24 * time.Hour, WaitTimeout: 24 * time.Hour,
 			PreserveServerDeadline: true,
+			AllowHTTP1WebSocket:    true,
+			AllowExtendedWebSocket: func(r *http.Request) bool {
+				serverIndex, locationIndex, ok := router.PreselectedLocation(r)
+				return ok && proxyRoutes[[2]int{serverIndex, locationIndex}]
+			},
 			OnSelection: func(selection middleware.DownloadPacingSelection) {
 				outcome := "unknown"
 				switch selection {

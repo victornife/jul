@@ -29,15 +29,18 @@ import {
 } from "@/lib/configDraftHandoff.ts";
 import {
   buildCompressionPatch,
+  buildDownloadPacingPatch,
   buildGlobalRateLimitPatch,
   buildServerLimitsPatch,
   seedCache,
   seedCompression,
+  seedDownloadPacing,
   seedRateLimit,
   seedServerLimits,
   serverTargetKey,
   type CacheDraft,
   type CompressionDraft,
+  type DownloadPacingDraft,
   type RateLimitDraft,
   type ServerLimitsDraft,
 } from "@/lib/trafficPatchBuilders.ts";
@@ -72,7 +75,12 @@ const CacheInvalidationPanel = lazy(() =>
   })),
 );
 
-export type TrafficEditorKind = "compression" | "cache" | "rate_limit" | "limits";
+export type TrafficEditorKind =
+  | "compression"
+  | "cache"
+  | "rate_limit"
+  | "download_pacing"
+  | "limits";
 
 const TITLES: Record<TrafficEditorKind, { title: string; subtitle: string }> = {
   compression: {
@@ -89,6 +97,11 @@ const TITLES: Record<TrafficEditorKind, { title: string; subtitle: string }> = {
     title: "Rate limiting",
     subtitle:
       "The global request policy uses rate_limit_global_set. max_conns hot-applies to the stable listener admission limiter; lowering the cap never terminates connections already admitted.",
+  },
+  download_pacing: {
+    title: "Download pacing",
+    subtitle:
+      "One process-wide budget for eligible download responses, separate from request rate limits.",
   },
   limits: {
     title: "Limits & timeouts",
@@ -191,9 +204,11 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
 
   const compressionInitial = useRef<CompressionDraft>(seedCompression(current));
   const rateLimitInitial = useRef<RateLimitDraft>(seedRateLimit(current));
+  const downloadPacingInitial = useRef<DownloadPacingDraft>(seedDownloadPacing(current));
   const cacheInitial = useRef<CacheDraft>(seedCache(current));
   const [compression, setCompression] = useState(compressionInitial.current);
   const [rateLimit, setRateLimit] = useState(rateLimitInitial.current);
+  const [downloadPacing, setDownloadPacing] = useState(downloadPacingInitial.current);
   const [cache, setCache] = useState(cacheInitial.current);
 
   const [targetServerKey, setTargetServerKey] = useState("");
@@ -233,6 +248,10 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
 
   const compressionOperation = buildCompressionPatch(compressionInitial.current, compression);
   const rateLimitOperation = buildGlobalRateLimitPatch(rateLimitInitial.current, rateLimit);
+  const downloadPacingOperation = buildDownloadPacingPatch(
+    downloadPacingInitial.current,
+    downloadPacing,
+  );
   const limitsOperation =
     selectedRoute !== null && limitBaseline !== null
       ? buildServerLimitsPatch(selectedRoute, limitBaseline, serverLimits)
@@ -249,6 +268,8 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
         return cacheWarnings(cache);
       case "rate_limit":
         return rateLimitWarnings(rateLimit);
+      case "download_pacing":
+        return [];
       case "limits":
         return limitsWarnings(referenceLimits);
     }
@@ -363,9 +384,11 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
       ? compressionOperation
       : kind === "rate_limit"
         ? rateLimitOperation
-        : kind === "limits"
-          ? limitsOperation
-          : null;
+        : kind === "download_pacing"
+          ? downloadPacingOperation
+          : kind === "limits"
+            ? limitsOperation
+            : null;
   const busy = batch.busy || cacheReviewing;
   const reviewDisabled =
     busy ||
@@ -524,6 +547,48 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
                 {Object.values(stats.data.rateLimited).reduce((sum, value) => sum + value, 0)}
               </p>
             )}
+          </div>
+        )}
+
+        {kind === "download_pacing" && (
+          <div className="space-y-4">
+            {!current.download_pacing?.available && (
+              <p role="status" className="text-sm text-jul-warning">
+                Download pacing cannot yet be enabled on this server. You can save disabled
+                settings.
+              </p>
+            )}
+            <Toggle
+              label="Enable download pacing"
+              checked={downloadPacing.enabled}
+              disabled={!current.download_pacing?.available}
+              onChange={(enabled) => {
+                setDownloadPacing((previous) => ({ ...previous, enabled }));
+                clearErrors();
+              }}
+            />
+            <NumberField
+              label="Shared rate (bytes per second)"
+              value={downloadPacing.rateBytesPerSecond}
+              onChange={(rateBytesPerSecond) => {
+                setDownloadPacing((previous) => ({ ...previous, rateBytesPerSecond }));
+                clearErrors();
+              }}
+            />
+            <NumberField
+              label="Shared burst (bytes)"
+              value={downloadPacing.burstBytes}
+              onChange={(burstBytes) => {
+                setDownloadPacing((previous) => ({ ...previous, burstBytes }));
+                clearErrors();
+              }}
+            />
+            <p className="text-xs text-jul-muted">
+              Applies to eligible GET responses, not POST operations or WebSocket tunnel frames.
+              Counts content-encoded body bytes accepted by the response writer, not network
+              emission; leave headroom for transport queues, framing, retransmissions and other
+              traffic. Pacing waits can prolong downloads and hold upstream admission slots.
+            </p>
           </div>
         )}
 
@@ -723,7 +788,6 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
                 authorityMode={overview.data?.authority?.config_authority}
               />
             </Suspense>
-
           </div>
         )}
 

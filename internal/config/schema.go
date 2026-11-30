@@ -1574,6 +1574,9 @@ type RateLimitConfig struct {
 	MaxConns int `toml:"max_conns"`
 }
 
+// DownloadPacingAvailable is false until serving and lifecycle qualification is complete.
+const DownloadPacingAvailable = false
+
 // DownloadPacingConfig describes a shared, process-wide response-body budget.
 // The configuration is reserved and cannot currently be enabled.
 type DownloadPacingConfig struct {

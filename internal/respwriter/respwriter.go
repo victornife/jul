@@ -36,6 +36,7 @@ import (
 type sendTimeoutContextKey struct{}
 type sendTimeoutWaitContextKey struct{}
 type writeChunkLimitContextKey struct{}
+type responseTunnelContextKey struct{}
 
 type sendTimeoutConnection struct {
 	net.Conn
@@ -178,6 +179,21 @@ func WithSendTimeoutWait(request *http.Request, notify func(time.Duration, time.
 // within a response writer's bound. It does not split writes automatically.
 func WithWriteChunkLimit(request *http.Request, limit int) *http.Request {
 	return request.WithContext(context.WithValue(request.Context(), writeChunkLimitContextKey{}, limit))
+}
+
+// WithResponseTunnel notifies response middleware once an extended CONNECT
+// handshake has been accepted and flushed.
+func WithResponseTunnel(request *http.Request, begin func() bool) *http.Request {
+	return request.WithContext(context.WithValue(request.Context(), responseTunnelContextKey{}, begin))
+}
+
+// BeginResponseTunnel switches an accepted extended CONNECT to tunnel traffic.
+// Without a response middleware owner, the existing tunnel path is unchanged.
+func BeginResponseTunnel(request *http.Request) bool {
+	if begin, ok := request.Context().Value(responseTunnelContextKey{}).(func() bool); ok {
+		return begin()
+	}
+	return true
 }
 
 func writeChunkLimit(request *http.Request) int {

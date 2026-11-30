@@ -1,8 +1,8 @@
 # Experimental constrained-link workload
 
 This is an **unpaced HTTP/1 harness**, not a download-pacing example or
-qualification. The #626 prototype is not connected to serving. This fixture
-can establish an unpaced baseline and exercise existing request-rate and
+qualification. The #626 candidate is wired into serving but configuration
+still rejects enablement. This fixture can establish an unpaced baseline and exercise existing request-rate and
 upstream-admission controls while the feature is being developed. It does not
 yet test enabled pacing, HTTP/2, HTTP/3, reload, or the Console.
 
@@ -13,6 +13,14 @@ nonzero rate must not exceed 1,073,741,824 bytes/s and a nonzero burst must
 be between 65,536 and 16,777,216 bytes. Setting `enabled = true` is rejected
 until the serving and transport guarantees are implemented. These fields do
 not shape traffic in this draft.
+
+The candidate selects GET responses from static and non-gRPC proxy routes;
+other methods are unshaped and HEAD has no body. WebSocket refusal bodies can
+be shaped, but accepted tunnel frames are excluded. It accounts for
+content-encoded body bytes accepted by the response writer, not network
+emission; transport queues, framing, retransmissions and unrelated traffic
+require separate uplink headroom. Routes with plugins currently fail closed
+when selected, so this is not yet a complete compatibility guarantee.
 
 The script uses disposable Linux user and network namespaces and a private
 chroot for Jul; it does not change host interfaces or qdiscs. It requires

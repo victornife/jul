@@ -56,9 +56,17 @@ type DownloadPacingOptions struct {
 	// Absence of plugins alone does not establish handler or transform
 	// compatibility.
 	RouteSupported func(*http.Request) bool
+	// AllowHTTP1WebSocket permits an HTTP/1 WebSocket handshake through the
+	// paced writer. A rejected handshake remains paced; a successful hijack
+	// transfers the connection outside the body budget.
+	AllowHTTP1WebSocket bool
+	// AllowExtendedWebSocket identifies proxy routes that support an extended
+	// CONNECT handshake. The handler must signal acceptance after flushing the
+	// 200 response; only subsequent tunnel bytes bypass the budget.
+	AllowExtendedWebSocket func(*http.Request) bool
 	// HTTP3Eligible explicitly opts in requests from the pinned quic-go
 	// HTTP/3 server. It must use authoritative route information to exclude
-	// gRPC, tunnels, stream takeover, and any other incompatible handlers.
+	// gRPC, unsupported tunnels, stream takeover, and incompatible handlers.
 	// It must be concurrency-safe and must not mutate the request. Nil keeps
 	// HTTP/3 disabled; a false result bypasses pacing for that request.
 	HTTP3Eligible func(*http.Request) bool
@@ -71,10 +79,11 @@ type DownloadPacingOptions struct {
 // Between pacing and the pinned quic-go HTTP/3 writer there must be at least
 // one middleware.Recorder and only those recorders; no wrapper may mutate
 // headers, transform or inject body bytes, or commit independently. Routes
-// must never return 101 or take over the stream. ConfiguredBurst must be the
-// actual configured budget burst, at least 4096, on construction and reload.
-// The budget does not expose its policy, so the caller must enforce this
-// relationship; this assertion is not a runtime verification of the chain.
+// must never return 101 or take over the stream, except an explicitly permitted
+// extended WebSocket whose handler signals the successful transition.
+// ConfiguredBurst must be the actual configured budget burst, at least 4096,
+// on construction and reload. The caller must enforce this relationship; this
+// assertion is not a runtime verification of the chain.
 type DownloadPacingHTTP3Contract struct {
 	ConfiguredBurst int64
 }
@@ -118,7 +127,10 @@ const (
 // HEAD bypasses the wrapper because an HTTP server sends no response body.
 // Without RouteEligible, visible Expect headers, upgrades, gRPC Content-Types
 // and ambiguous framing bypass pacing. With RouteEligible, those requests are
-// rejected on an eligible route, except HEAD requests without an upgrade. Go's
+// rejected on an eligible route, except HEAD requests without an upgrade and
+// bodyless HTTP/1 WebSocket and explicitly permitted extended CONNECT
+// handshakes. A successful hijack or signaled extended tunnel leaves the body
+// budget; an ordinary refusal remains paced. Go's
 // HTTP/2 server consumes Expect: 100-continue before the handler sees it, so
 // those requests can be selected. Integrators must exclude gRPC routes even
 // for missing or malformed Content-Types; headers cannot identify such routes.
@@ -171,8 +183,9 @@ func DownloadPacing(budget *downloadbudget.Budget, opts DownloadPacingOptions) (
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			selection := DownloadPacingBypassedScope
 			if opts.RouteEligible == nil || opts.RouteEligible(r) {
-				selection = downloadPacingSelection(r, opts.HTTP3Eligible)
-				if opts.RouteEligible != nil && !pacingKnownProtocol(r) {
+				allowExtended := opts.AllowExtendedWebSocket != nil && opts.AllowExtendedWebSocket(r) && websocketx.ValidExtendedRequest(r)
+				selection = downloadPacingSelectionWithWebSocket(r, opts.HTTP3Eligible, opts.AllowHTTP1WebSocket, allowExtended)
+				if opts.RouteEligible != nil && !pacingKnownProtocol(r) && !allowExtended {
 					opts.OnSelection(DownloadPacingRejectedUnsupportedRequest)
 					clear(w.Header())
 					w.WriteHeader(http.StatusServiceUnavailable)
@@ -245,6 +258,15 @@ func DownloadPacing(budget *downloadbudget.Budget, opts DownloadPacingOptions) (
 			if pw.h2 {
 				r = respwriter.WithWriteChunkLimit(r, int(downloadbudget.MaxChunk))
 			}
+			if websocketx.ValidExtendedRequest(r) && opts.AllowExtendedWebSocket != nil && opts.AllowExtendedWebSocket(r) {
+				r = respwriter.WithResponseTunnel(r, func() bool {
+					if pw.err != nil || pw.status != http.StatusOK || !pw.committed {
+						return false
+					}
+					pw.tunnel = true
+					return true
+				})
+			}
 			next.ServeHTTP(pw.writer(), r)
 			if pw.hijacked {
 				return
@@ -272,6 +294,7 @@ type downloadPacingWriter struct {
 	noBody           bool
 	committed        bool
 	hijacked         bool
+	tunnel           bool
 	err              error
 	interimUncertain bool
 	h1               bool
@@ -286,12 +309,16 @@ type downloadPacingWriter struct {
 }
 
 func downloadPacingSelection(r *http.Request, h3Eligible func(*http.Request) bool) DownloadPacingSelection {
+	return downloadPacingSelectionWithWebSocket(r, h3Eligible, false, false)
+}
+
+func downloadPacingSelectionWithWebSocket(r *http.Request, h3Eligible func(*http.Request) bool, allowHTTP1WebSocket, allowExtendedWebSocket bool) DownloadPacingSelection {
 	for key := range r.Header {
 		if strings.EqualFold(key, "Expect") {
 			return DownloadPacingBypassedExpect
 		}
 	}
-	if pacingUpgradeRequest(r) {
+	if pacingUpgradeRequest(r) && (!allowHTTP1WebSocket || !websocketx.IsHTTP1Upgrade(r)) && !allowExtendedWebSocket {
 		return DownloadPacingBypassedUpgrade
 	}
 	for key, values := range r.Header {
@@ -308,6 +335,13 @@ func downloadPacingSelection(r *http.Request, h3Eligible func(*http.Request) boo
 	}
 	if r.Method == http.MethodHead {
 		return DownloadPacingBypassedHEAD
+	}
+	if allowExtendedWebSocket {
+		if r.Body == nil || r.Body == http.NoBody || len(r.TransferEncoding) != 0 ||
+			(r.ProtoMajor == 3 && (h3Eligible == nil || !h3Eligible(r))) {
+			return DownloadPacingBypassedUnverifiedFraming
+		}
+		return DownloadPacingSelected
 	}
 	if r.ProtoMajor == 3 {
 		if !pacingHTTP3FramingValid(r) {
@@ -668,6 +702,9 @@ func (w *downloadPacingWriter) Write(p []byte) (int, error) {
 	if w.err != nil {
 		return 0, w.err
 	}
+	if w.tunnel {
+		return w.ResponseWriter.Write(p)
+	}
 	if w.noBody {
 		return w.ResponseWriter.Write(p)
 	}
@@ -834,6 +871,9 @@ func (w *downloadPacingWriter) FlushError() error {
 	}
 	if w.err != nil {
 		return w.err
+	}
+	if w.tunnel {
+		return w.controller.Flush()
 	}
 	if w.noBody {
 		return w.controller.Flush()
@@ -1063,6 +1103,9 @@ func (w pacingControlProxy) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return w.pacing.Hijack()
 }
 func (w pacingControlProxy) SetWriteDeadline(deadline time.Time) error {
+	if w.pacing.tunnel {
+		return w.pacing.controller.SetWriteDeadline(deadline)
+	}
 	return w.pacing.deadlines.setHandler(deadline)
 }
 

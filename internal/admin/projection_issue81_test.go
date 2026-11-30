@@ -4,6 +4,7 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -45,6 +46,11 @@ key = "header:X-Tenant"
 rate = 23
 burst = 31
 max_conns = 19
+
+[download_pacing]
+enabled = false
+rate_bytes_per_second = 262144
+burst_bytes = 65536
 
 [cache]
 enabled = false
@@ -89,6 +95,9 @@ path = "/"
 		got.RateLimit.Key != "header:X-Tenant" || got.RateLimit.Rate != 23 || got.RateLimit.Burst != 31 {
 		t.Fatalf("global rate-limit projection dropped dormant values: %#v", got.RateLimit)
 	}
+	if got.DownloadPacing.Enabled || got.DownloadPacing.RateBytesPerSecond != 262144 || got.DownloadPacing.BurstBytes != 65536 {
+		t.Fatalf("download pacing projection dropped dormant values: %#v", got.DownloadPacing)
+	}
 	if got.Cache == nil || got.Cache.Enabled || got.Cache.MemoryMaxSize != "73m" ||
 		got.Cache.MemoryMax != "73m" || got.Cache.DiskPath != "/var/lib/jul/cache" ||
 		got.Cache.DiskMaxSize != "5g" || got.Cache.MaxEntrySize != "256m" || got.Cache.DefaultTTL != "1m11s" ||
@@ -117,6 +126,68 @@ path = "/"
 		if strings.Contains(text, forbidden) {
 			t.Fatalf("projection leaked forbidden field/value %q: %s", forbidden, text)
 		}
+	}
+}
+
+func TestDownloadPacingProjectionAndDiff(t *testing.T) {
+	before := issue80BaseConfig()
+	after := issue80BaseConfig()
+	after.DownloadPacing = &config.DownloadPacingConfig{RateBytesPerSecond: 262144, BurstBytes: 65536}
+	if got := projectIssue81TrafficControls(before).DownloadPacing; got != (DownloadPacingProjection{Available: config.DownloadPacingAvailable}) {
+		t.Fatalf("omitted pacing projection = %#v", got)
+	}
+	diff := diffConfigs(before, after)
+	var found, explained bool
+	for _, change := range diff.Modifications {
+		if change.Kind == "download_pacing" && strings.Contains(change.After, "262144 bytes/s") {
+			found = true
+		}
+	}
+	for _, explanation := range diff.Explanations {
+		if explanation.Code == "download_pacing.accounting" && strings.Contains(explanation.Message, "not network emission") {
+			explained = true
+		}
+	}
+	if !found || !explained {
+		t.Fatalf("missing pacing change or accounting explanation: %#v", diff)
+	}
+}
+
+func TestDownloadPacingPatchPreservesDormantValuesAndValidation(t *testing.T) {
+	c := issue80BaseConfig()
+	op := patchRequest{Op: "download_pacing_set", DownloadPacing: &downloadPacingPatch{
+		RateBytesPerSecond: ptr(int64(262144)), BurstBytes: ptr(int64(65536)),
+	}}
+	preview, err := executePatchBatch(context.Background(), patchBatchBaseline{Config: issue80BaseConfig()}, "", []patchRequest{op})
+	if err != nil || !preview.Valid || preview.CandidateConfig.DownloadPacing == nil ||
+		preview.CandidateConfig.DownloadPacing.RateBytesPerSecond != 262144 {
+		t.Fatalf("disabled pacing preview: result=%+v error=%v", preview, err)
+	}
+	if _, err := applyPatch(c, op); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := applyPatch(c, patchRequest{Op: op.Op, DownloadPacing: &downloadPacingPatch{Enabled: ptr(false)}}); err != nil {
+		t.Fatal(err)
+	}
+	before := *c.DownloadPacing
+	for _, invalid := range []*downloadPacingPatch{
+		nil, {}, {RateBytesPerSecond: ptr(int64(-1))}, {BurstBytes: ptr(int64(1))},
+	} {
+		if _, err := applyPatch(c, patchRequest{Op: op.Op, DownloadPacing: invalid}); err == nil {
+			t.Fatalf("accepted invalid pacing patch: %#v", invalid)
+		}
+		if *c.DownloadPacing != before {
+			t.Fatalf("rejected patch changed config: %#v", c.DownloadPacing)
+		}
+	}
+	result, err := executePatchBatch(context.Background(), patchBatchBaseline{Config: c}, "", []patchRequest{{
+		Op: op.Op, DownloadPacing: &downloadPacingPatch{Enabled: ptr(true)},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Valid {
+		t.Fatal("reserved pacing enablement unexpectedly passed configuration validation")
 	}
 }
 

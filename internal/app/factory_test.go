@@ -93,6 +93,163 @@ func minimalFactory(t *testing.T) (*HandlerFactory, func()) {
 	return f, cleanup
 }
 
+func TestDownloadPacingFactoryLeavesPostRequestsUnshaped(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			body, err := io.ReadAll(r.Body)
+			if err != nil || string(body) != "action" {
+				t.Errorf("backend request body %q: %v", body, err)
+			}
+		}
+		_, _ = io.WriteString(w, "response")
+	}))
+	defer backend.Close()
+	f, cleanup := minimalFactory(t)
+	defer cleanup()
+	manager, err := downloadbudget.NewManager(4, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	publication, err := manager.PreparePublication(context.Background(), &downloadbudget.Policy{Rate: 1, Burst: 65536})
+	if err != nil {
+		t.Fatal(err)
+	}
+	publication.Commit()
+	publication.Release()
+	f.DownloadBudget = manager
+	handlers, _, err := f.Build(context.Background(), config.ProxyTarget(backend.URL, ":0"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h2 := range []bool{false, true} {
+		t.Run(fmt.Sprintf("http2=%t", h2), func(t *testing.T) {
+			frontend := httptest.NewUnstartedServer(handlers[":0"])
+			frontend.EnableHTTP2 = h2
+			if h2 {
+				frontend.StartTLS()
+			} else {
+				frontend.Start()
+			}
+			defer frontend.Close()
+			before := manager.Current().Snapshot().AvailableBytes
+			response, err := frontend.Client().Post(frontend.URL, "text/plain", strings.NewReader("action"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(response.Body)
+			_ = response.Body.Close()
+			if err != nil || response.StatusCode != http.StatusOK || string(body) != "response" {
+				t.Fatalf("POST response: status %d, body %q, error %v", response.StatusCode, body, err)
+			}
+			if h2 && response.ProtoMajor != 2 {
+				t.Fatalf("expected HTTP/2, got %s", response.Proto)
+			}
+			if after := manager.Current().Snapshot().AvailableBytes; after < before {
+				t.Fatalf("POST response was charged: before %d, after %d", before, after)
+			}
+		})
+	}
+}
+
+func TestDownloadPacingFactoryHTTP1WebSocket(t *testing.T) {
+	const refusal = "websocket refused"
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/refuse" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, refusal)
+			return
+		}
+		conn, rw, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+		if err := rw.Flush(); err != nil {
+			t.Error(err)
+			return
+		}
+		data := make([]byte, 5)
+		if _, err := io.ReadFull(rw, data); err != nil || string(data) != "hello" {
+			t.Errorf("tunnel input %q: %v", data, err)
+			return
+		}
+		_, _ = conn.Write([]byte("world"))
+	}))
+	defer backend.Close()
+	f, cleanup := minimalFactory(t)
+	defer cleanup()
+	manager, err := downloadbudget.NewManager(4, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	publication, err := manager.PreparePublication(context.Background(), &downloadbudget.Policy{Rate: 1, Burst: 65536})
+	if err != nil {
+		t.Fatal(err)
+	}
+	publication.Commit()
+	publication.Release()
+	f.DownloadBudget = manager
+	cfg := config.ProxyTarget(backend.URL, ":0")
+	handlers, _, err := f.Build(context.Background(), cfg, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frontend := httptest.NewServer(handlers[":0"])
+	defer frontend.Close()
+
+	request, err := http.NewRequest(http.MethodGet, frontend.URL+"/refuse", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Connection", "Upgrade")
+	request.Header.Set("Upgrade", "websocket")
+	response, err := frontend.Client().Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err != nil || response.StatusCode != http.StatusBadRequest || string(body) != refusal {
+		t.Fatalf("refused handshake: status %d, body %q, error %v", response.StatusCode, body, err)
+	}
+	before := manager.Current().Snapshot().AvailableBytes
+	if before > 65536-int64(len(refusal))+1 {
+		t.Fatalf("refused handshake body was not charged: %d bytes available", before)
+	}
+
+	conn, err := net.DialTimeout("tcp", frontend.Listener.Addr().String(), 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	_, err = fmt.Fprint(conn, "GET / HTTP/1.1\r\nHost: test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(reader, &http.Request{Method: http.MethodGet})
+	if err != nil || resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("upgrade response: %v, %v", resp, err)
+	}
+	if _, err := conn.Write([]byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	data := make([]byte, 5)
+	if _, err := io.ReadFull(reader, data); err != nil || string(data) != "world" {
+		t.Fatalf("tunnel output %q: %v", data, err)
+	}
+	if after := manager.Current().Snapshot().AvailableBytes; after < before {
+		t.Fatalf("tunnel frames were charged: before %d, after %d", before, after)
+	}
+}
+
 func TestDownloadPacingFenceTracksServingRequests(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})

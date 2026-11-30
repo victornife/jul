@@ -9,6 +9,25 @@ import (
 	"strings"
 )
 
+// IsHTTP1Upgrade reports an HTTP/1 WebSocket upgrade request.
+func IsHTTP1Upgrade(req *http.Request) bool {
+	if req == nil || req.Method != http.MethodGet || req.ProtoMajor != 1 {
+		return false
+	}
+	upgrade := req.Header.Values("Upgrade")
+	if len(upgrade) != 1 || !strings.EqualFold(strings.TrimSpace(upgrade[0]), "websocket") {
+		return false
+	}
+	for _, value := range req.Header.Values("Connection") {
+		for _, token := range strings.Split(value, ",") {
+			if strings.EqualFold(strings.TrimSpace(token), "upgrade") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func ExtendedProtocol(r *http.Request) (string, bool) {
 	if r == nil || r.Method != http.MethodConnect {
 		return "", false
