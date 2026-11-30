@@ -11,8 +11,8 @@ import (
 	"time"
 )
 
-// Manager owns one budget for the lifetime of a process. It is not connected
-// to serving or configuration.
+// Manager owns one budget for the lifetime of a process. Serving registers
+// unpaced requests with it; configuration cannot yet activate the budget.
 //
 // Disabling removes the budget from new selections but does not close it:
 // already-selected responses can finish using it. Re-enabling reuses that same
@@ -38,10 +38,9 @@ type Manager struct {
 var ErrTransition = errors.New("download budget: enable transition in progress")
 
 // UnpacedLease tracks one potentially eligible response selected while pacing
-// is disabled. Its owner must release it only after all response writes and
-// server-owned finalization have ended. Those events do not prove that queued
-// transport output has been emitted; the caller must separately drain or
-// conservatively bound that residual output across the transition.
+// is disabled. Its owner must release it only after application body writes
+// and response-middleware finalization have ended. It does not wait for server
+// or transport finalization and does not bound later network emission.
 type UnpacedLease struct {
 	manager *Manager
 	once    sync.Once

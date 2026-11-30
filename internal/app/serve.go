@@ -26,6 +26,7 @@ import (
 	"jul/internal/cache"
 	"jul/internal/cachemeta"
 	"jul/internal/config"
+	"jul/internal/downloadbudget"
 	"jul/internal/egress"
 	"jul/internal/lifecycle"
 	"jul/internal/middleware"
@@ -348,6 +349,12 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 	// factory.go.
 	quotaStore := newQuotaRuntime()
 	admissionStore := newAdmissionRuntime()
+	downloadBudget, err := downloadbudget.NewManager(downloadbudget.MaxWaiters, downloadbudget.MaxOutstanding)
+	if err != nil {
+		log.Error("failed to initialize download pacing", "error", err)
+		return 1
+	}
+	defer downloadBudget.Close()
 	metrics.SetQuotaDecisionSource(quotaStore.decisionSnapshot)
 	metrics.SetQuotaCapacitySource(quotaStore.capacitySnapshot)
 	metrics.SetAdmissionDecisionSource(admissionStore.decisionSnapshot)
@@ -367,6 +374,7 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 		Versions:         options.versions,
 		QuotaRuntime:     quotaStore,
 		AdmissionRuntime: admissionStore,
+		DownloadBudget:   downloadBudget,
 	}
 
 	// factory adapts HandlerFactory.Prepare to the server reload hook: the

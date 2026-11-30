@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: agpl
 
 // Package downloadbudget provides a bounded, process-owned byte grant budget.
-// It is not connected to HTTP serving or configuration.
+// Serving tracks disabled requests, but the budget is not yet activated by
+// configuration or used to pace HTTP responses.
 //
 // A budget starts with one burst of credit and accrues at its current rate.
 // Reconfiguration accrues at the previous rate and clamps, but never tops up,

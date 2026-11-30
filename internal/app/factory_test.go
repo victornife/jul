@@ -17,6 +17,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -31,6 +32,7 @@ import (
 	"time"
 
 	"jul/internal/config"
+	"jul/internal/downloadbudget"
 	"jul/internal/lifecycle"
 	"jul/internal/middleware"
 	"jul/internal/observability"
@@ -88,6 +90,104 @@ func minimalFactory(t *testing.T) (*HandlerFactory, func()) {
 		rt.Close()
 	}
 	return f, cleanup
+}
+
+func TestDownloadPacingFenceTracksServingRequests(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		select {
+		case <-entered:
+		default:
+			close(entered)
+		}
+		<-release
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer backend.Close()
+	defer releaseOnce.Do(func() { close(release) })
+	f, cleanup := minimalFactory(t)
+	defer cleanup()
+	manager, err := downloadbudget.NewManager(4, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	f.DownloadBudget = manager
+	cfg := config.ProxyTarget(backend.URL, ":0")
+	handlers, _, err := f.Build(context.Background(), cfg, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frontend := httptest.NewServer(handlers[":0"])
+	defer frontend.Close()
+	defer releaseOnce.Do(func() { close(release) })
+	client := &http.Client{Timeout: 5 * time.Second}
+	result := make(chan error, 1)
+	go func() {
+		response, err := client.Get(frontend.URL)
+		if err == nil {
+			_, err = io.Copy(io.Discard, response.Body)
+			_ = response.Body.Close()
+		}
+		result <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("proxy request did not reach backend")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if guard, err := manager.PrepareEnable(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		if guard != nil {
+			guard.Release()
+		}
+		t.Fatalf("enable while response active: %v", err)
+	}
+	releaseOnce.Do(func() { close(release) })
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	guard, err := manager.PrepareEnable(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := client.Get(frontend.URL)
+	if err != nil {
+		guard.Release()
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusServiceUnavailable {
+		guard.Release()
+		t.Fatalf("request during transition: %d", response.StatusCode)
+	}
+	if err := guard.Activate(downloadbudget.Policy{Rate: 65536, Burst: 65536}); err != nil {
+		guard.Release()
+		t.Fatal(err)
+	}
+	guard.Release()
+	response, err = client.Get(frontend.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("request with unwired active budget: %d", response.StatusCode)
+	}
+	if err := manager.Configure(nil); err != nil {
+		t.Fatal(err)
+	}
+	response, err = client.Get(frontend.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("request after transition: %d", response.StatusCode)
+	}
 }
 
 func TestHTTPMetricInventoryPublishedBeforeReloadCallback(t *testing.T) {

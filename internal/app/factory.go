@@ -23,6 +23,7 @@ import (
 	"jul/internal/cache"
 	"jul/internal/clientaddr"
 	"jul/internal/config"
+	"jul/internal/downloadbudget"
 	"jul/internal/egress"
 	"jul/internal/handler"
 	"jul/internal/inspection"
@@ -70,6 +71,7 @@ type HandlerFactory struct {
 	WAFInvestigation *waf.InvestigationStore // bounded WAF transaction investigation buffer (#632)
 	QuotaRuntime     *quotaRuntime           // process-owned admission state for named application quotas
 	AdmissionRuntime *admissionRuntime       // process-owned early-attempt and reserved-slot state
+	DownloadBudget   *downloadbudget.Manager // process-owned response-byte budget and transition fence
 
 	mu sync.Mutex // serialises every build (startup, reload, preflight)
 
@@ -1132,6 +1134,9 @@ func (f *HandlerFactory) globalChain(policy *clientaddr.Policy, compress middlew
 		middleware.FramingGuard(),
 		f.RT.Tracer.Middleware,
 		f.Metrics.Middleware,
+	}
+	if f.DownloadBudget != nil {
+		mws = append([]middleware.Middleware{downloadPacingFence(f.DownloadBudget, f.Log)}, mws...)
 	}
 	if len(accessSinks) > 0 {
 		mws = append(mws, middleware.AccessLog(accessSinks...))
