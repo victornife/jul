@@ -128,6 +128,19 @@ func TestDownloadPacingTuningAtPluginCapacity(t *testing.T) {
 	cfg.Servers[0].Locations[0] = config.LocationConfig{
 		Match: config.MatchConfig{Type: "prefix", Path: "/"}, Root: root,
 	}
+	credentials, err := os.ReadFile(filepath.Join("..", "..", "testdata", "htpasswd"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	credentialsPath := filepath.Join(dir, "htpasswd")
+	if err := os.WriteFile(credentialsPath, credentials, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Servers[0].Locations = append(cfg.Servers[0].Locations, config.LocationConfig{
+		Match:  config.MatchConfig{Type: "exact", Path: "/private"},
+		Return: http.StatusNoContent,
+		Auth:   &config.AuthConfig{Basic: &config.BasicAuthConfig{File: credentialsPath}},
+	})
 	cfg.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}
 	startup, err := config.NewCandidate(cfg)
 	if err != nil {
@@ -221,25 +234,13 @@ func TestDownloadPacingTuningAtPluginCapacity(t *testing.T) {
 		t.Fatalf("tuning reload at capacity: %+v", result)
 	}
 	next.DownloadPacing.RateBytesPerSecond++
-	if err := os.Rename(root, filepath.Join(dir, "old-root")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(root, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "file"), []byte("changed"), 0600); err != nil {
+	if err := os.WriteFile(credentialsPath, append([]byte("# changed\n"), credentials...), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if result := tune(next); result.Published || !strings.Contains(result.Error, "guest_capacity") {
-		t.Fatalf("changed root should require a full generation and fail safely: %+v", result)
+		t.Fatalf("changed credentials should require a full generation and fail safely: %+v", result)
 	}
-	if err := os.Remove(filepath.Join(root, "file")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(root); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(filepath.Join(dir, "old-root"), root); err != nil {
+	if err := os.WriteFile(credentialsPath, credentials, 0600); err != nil {
 		t.Fatal(err)
 	}
 	if result := tune(next); !result.Published || result.Outcome != server.ReloadAppliedLive {
