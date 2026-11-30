@@ -261,6 +261,64 @@ func TestStatusAPIEarlyAdmissionRequiresAttachedRoute(t *testing.T) {
 	}
 }
 
+func TestStatusAPIDownloadPacingReportsLiveAndRetainedWaits(t *testing.T) {
+	cfg := &config.Config{DownloadPacing: &config.DownloadPacingConfig{
+		Enabled: true, RateBytesPerSecond: 262144, BurstBytes: 65536,
+	}}
+	snapshot := observability.DownloadPacingMetricsSnapshot{
+		Enabled: true, Waiters: 2, Outstanding: 1, Waits: 9, QueueRejected: 3,
+	}
+	s := newTestServer(t, config.AdminConfig{}, Deps{
+		LoadConfig:             func() (*config.Config, error) { return cfg, nil },
+		DownloadPacingSnapshot: func() observability.DownloadPacingMetricsSnapshot { return snapshot },
+	})
+	for _, path := range []string{"/api/status", "/api/runtime/overview"} {
+		t.Run(path, func(t *testing.T) {
+			rr := httptest.NewRecorder()
+			s.routes().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, path, nil))
+			if rr.Code != http.StatusOK {
+				t.Fatalf("status = %d", rr.Code)
+			}
+			var rows []FeatureStatus
+			if path == "/api/status" {
+				if err := json.Unmarshal(rr.Body.Bytes(), &rows); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				var overview RuntimeOverview
+				if err := json.Unmarshal(rr.Body.Bytes(), &overview); err != nil {
+					t.Fatal(err)
+				}
+				rows = overview.Status
+			}
+			for _, row := range rows {
+				if row.Name == "Download pacing" {
+					if row.Active != cfg.DownloadPacing.Enabled ||
+						!strings.Contains(row.Detail, "waiting: 2, outstanding grants: 1; waits: 9, queue rejections: 3 (since start)") {
+						t.Fatalf("unexpected pacing status: %+v", row)
+					}
+					return
+				}
+			}
+			t.Fatal("download pacing status missing")
+		})
+	}
+	cfg.DownloadPacing.Enabled = false
+	snapshot.Enabled = false
+	for _, row := range s.runtimeStatus(cfg) {
+		if row.Name == "Download pacing" && (row.Active || !strings.Contains(row.Detail, "waiting: 2")) {
+			t.Fatalf("retained wait missing after disable: %+v", row)
+		}
+	}
+	s.deps.DownloadPacingSnapshot = nil
+	cfg.DownloadPacing.Enabled = true
+	for _, row := range s.runtimeStatus(cfg) {
+		if row.Name == "Download pacing" && !strings.Contains(row.Detail, "pacing activity unavailable") {
+			t.Fatalf("unavailable activity not reported: %+v", row)
+		}
+	}
+}
+
 func TestStatusAPIWebSocketCapabilityPrerequisites(t *testing.T) {
 	cfg := &config.Config{Servers: []config.ServerConfig{{
 		Listen: ":8443", TLS: &config.TLSConfig{Enabled: true},

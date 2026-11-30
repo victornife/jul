@@ -488,6 +488,13 @@ func (s *Server) runtimeStatus(c *config.Config) []FeatureStatus {
 		pacingDetail = fmt.Sprintf("%d bytes/s, %d-byte burst; eligible response body, not network emission",
 			c.DownloadPacing.RateBytesPerSecond, c.DownloadPacing.BurstBytes)
 	}
+	if s.deps.DownloadPacingSnapshot != nil {
+		pacing := s.deps.DownloadPacingSnapshot()
+		pacingDetail += fmt.Sprintf("; waiting: %d, outstanding grants: %d; waits: %d, queue rejections: %d (since start)",
+			pacing.Waiters, pacing.Outstanding, pacing.Waits, pacing.QueueRejected)
+	} else if pacingActive {
+		pacingDetail += "; pacing activity unavailable"
+	}
 
 	return []FeatureStatus{
 		{Group: "Traffic", Name: "Virtual hosts", Active: len(c.Servers) > 0, Detail: vhostDetail},

@@ -1402,6 +1402,12 @@ Its preview distinguishes response-writer accepted body bytes from network
 emission, and warns about uplink headroom and upstream slots held by paced
 downloads. Enabling waits for unpaced requests to finish and may reject new
 requests during the transition; eligible routes with plugins are unsupported.
+The Overview's Download pacing status reports current grant waiters and
+outstanding grants, plus process-lifetime wait and queue-rejection counts.
+Waiters indicate budget pressure; a grant held by a slow downstream writer
+does not by itself prove a slow client. Compare these with upstream admission
+and downstream timeout signals. Disabling pacing stops new selections, but
+activity can remain while previously selected responses finish.
 
 Cache intentionally has no `cache_set`. The editor regenerates the complete
 seven-field `[cache]` table from the exact raw fetch and keeps the candidate and

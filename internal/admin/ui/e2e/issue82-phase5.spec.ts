@@ -3,6 +3,9 @@
  * SPDX-License-Identifier: agpl
  */
 
+import { randomUUID } from "node:crypto";
+import { unlink, writeFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 import { z } from "zod";
 import { HistoryEntrySchema, RawConfigSchema } from "../src/api/client.ts";
@@ -74,6 +77,24 @@ test("Download pacing can be enabled, disabled and rolled back through the Conso
     rate_bytes_per_second: 262144,
     burst_bytes: 65536,
   });
+  const fileName = `pacing-${randomUUID()}.bin`;
+  const filePath = fileURLToPath(new URL(`../../../../testdata/www/${fileName}`, import.meta.url));
+  await writeFile(filePath, Buffer.alloc(2 * 1024 * 1024, 120), { flag: "wx" });
+  try {
+    await page.goto("/");
+    const row = page.getByText("Download pacing", { exact: true }).locator("..");
+    await expect(row).toContainText("waiting: 0");
+    const download = request.get(`${trafficURL}${fileName}`, { headers: { Authorization: "" } });
+    try {
+      await expect(row).toContainText(/waiting: [1-9][0-9]*/, { timeout: 10_000 });
+    } finally {
+      const response = await download;
+      expect(response.status()).toBe(200);
+      expect((await response.body()).length).toBe(2 * 1024 * 1024);
+    }
+  } finally {
+    await unlink(filePath);
+  }
   const historyBefore = await request.get("/api/config/history");
   expect(historyBefore.status()).toBe(200);
   const oldIDs = new Set(

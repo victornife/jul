@@ -310,6 +310,27 @@ describe("OverviewPanel", () => {
     generationRetirements: { graceful, forced },
   });
 
+  it("shows the full download pacing activity without truncating it", async () => {
+    const detail =
+      "262144 bytes/s; waiting: 2, outstanding grants: 1; waits: 9, queue rejections: 3 (since start)";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            product: "Jul.IA",
+            version: "test",
+            status: [{ group: "Traffic", name: "Download pacing", active: true, detail }],
+          }),
+      }),
+    );
+    render(<OverviewPanel />, { wrapper: Wrapper });
+    const activity = await screen.findByText(detail);
+    expect(activity).not.toHaveClass("truncate");
+    expect(activity).toHaveClass("break-words");
+  });
+
   it("shows process-lifetime totals with resource-cleanup and attribution limits", async () => {
     vi.stubGlobal(
       "fetch",

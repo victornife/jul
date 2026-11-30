@@ -361,6 +361,8 @@ type Deps struct {
 	// dashboard, polled by the /api/stats endpoint. Nil yields an
 	// "unavailable" snapshot so the console can render an empty state.
 	Stats func() observability.StatsSnapshot
+	// DownloadPacingSnapshot reports bounded process-wide pacing activity.
+	DownloadPacingSnapshot func() observability.DownloadPacingMetricsSnapshot
 	// InspectionSnapshot reports process-wide governor limits and charged
 	// usage.
 	InspectionSnapshot func() inspection.Snapshot

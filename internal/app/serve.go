@@ -355,13 +355,14 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 		return 1
 	}
 	defer downloadBudget.Close()
-	metrics.SetDownloadPacingSource(func() observability.DownloadPacingMetricsSnapshot {
+	pacingSnapshot := func() observability.DownloadPacingMetricsSnapshot {
 		snapshot, enabled := downloadBudget.Snapshot()
 		return observability.DownloadPacingMetricsSnapshot{
 			Enabled: enabled, Waiters: snapshot.Waiters, Outstanding: snapshot.Outstanding,
 			ReservedBytes: snapshot.ReservedBytes, Waits: snapshot.Waits, QueueRejected: snapshot.QueueRejected,
 		}
-	})
+	}
+	metrics.SetDownloadPacingSource(pacingSnapshot)
 	metrics.SetQuotaDecisionSource(quotaStore.decisionSnapshot)
 	metrics.SetQuotaCapacitySource(quotaStore.capacitySnapshot)
 	metrics.SetAdmissionDecisionSource(admissionStore.decisionSnapshot)
@@ -508,6 +509,7 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 		LastStreamReload: &rt.LastStreamReload,
 	}
 	deps := BuildAdminDeps(productName, version, src, subsystems)
+	deps.DownloadPacingSnapshot = pacingSnapshot
 	deps.InspectionPluginGuestCapacity = inspectionPluginGuestCapacitySource(pluginMgr)
 	// Defer the candidate-injecting reload until after the server is created.
 	// For now wire the no-candidate fallback used by the admin /reload button.
