@@ -32,6 +32,7 @@ import (
 	"testing"
 	"time"
 
+	"jul/internal/clientaddr"
 	"jul/internal/config"
 	"jul/internal/downloadbudget"
 	"jul/internal/lifecycle"
@@ -453,6 +454,67 @@ func TestDownloadPacingFenceTracksServingRequests(t *testing.T) {
 	}
 }
 
+func TestDownloadPacingFenceRefusalsAreObservable(t *testing.T) {
+	factory, cleanup := minimalFactory(t)
+	defer cleanup()
+	manager, err := downloadbudget.NewManager(4, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	factory.DownloadBudget = manager
+	guard, err := manager.PrepareEnable(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guard.Release()
+	policy, err := clientaddr.NewPolicy(nil, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink := &recordingSink{}
+	handler := middleware.Chain(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Fatal("transition refusal reached the handler")
+	}), factory.globalChain(policy, nil, []middleware.AccessSink{sink})...)
+	request := func(wantRetry, wantBody string) {
+		t.Helper()
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/", nil))
+		if rr.Code != http.StatusServiceUnavailable || rr.Header().Get("Retry-After") != wantRetry ||
+			rr.Header().Get(middleware.HeaderRequestID) == "" || strings.TrimSpace(rr.Body.String()) != wantBody {
+			t.Fatalf("refusal = %d, Retry-After = %q, body = %q", rr.Code, rr.Header().Get("Retry-After"), rr.Body.String())
+		}
+	}
+	request("1", "download pacing transition unavailable")
+	guard.Release()
+	manager.Close()
+	request("", "download pacing unavailable")
+	if len(sink.records) != 2 || sink.records[0].Status != http.StatusServiceUnavailable ||
+		sink.records[1].Status != http.StatusServiceUnavailable ||
+		sink.records[0].RequestID == "" || sink.records[1].RequestID == "" {
+		t.Fatalf("access records = %+v", sink.records)
+	}
+	if snapshot := factory.Metrics.Snapshot(); snapshot.RequestsTotal != 2 || snapshot.StatusClasses["5xx"] != 2 {
+		t.Fatalf("request metrics = %+v", snapshot)
+	}
+	families, err := factory.Metrics.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	outcomes := map[string]float64{}
+	for _, family := range families {
+		if family.GetName() != "jul_download_pacing_selections_total" {
+			continue
+		}
+		for _, metric := range family.GetMetric() {
+			outcomes[metric.GetLabel()[0].GetValue()] = metric.GetCounter().GetValue()
+		}
+	}
+	if outcomes["rejected_transition"] != 1 || outcomes["rejected_budget"] != 1 {
+		t.Fatalf("pacing refusal outcomes = %v", outcomes)
+	}
+}
+
 func TestDownloadPacingLiveConfigurationTransitions(t *testing.T) {
 	unpacedEntered, pacedEntered := make(chan struct{}), make(chan struct{})
 	unpacedRelease, pacedRelease := make(chan struct{}), make(chan struct{})
@@ -704,7 +766,7 @@ func BenchmarkDownloadPacingFence(b *testing.B) {
 		b.Run(mode, func(b *testing.B) {
 			handler := http.Handler(next)
 			if mode != "without_fence" {
-				handler = downloadPacingFence(manager)(next)
+				handler = downloadPacingFence(manager, nil)(next)
 			}
 			if mode == "enabled" {
 				p, err := manager.PreparePublication(context.Background(), &downloadbudget.Policy{Rate: 1, Burst: 65536})

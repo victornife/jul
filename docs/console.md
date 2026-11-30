@@ -1402,8 +1402,8 @@ Its preview distinguishes response-writer accepted body bytes from network
 emission, and warns about uplink headroom and upstream slots held by paced
 downloads. See the [download pacing reference](download-pacing.md) for the
 supported routes, protocols and limits. Enabling waits for unpaced requests to
-finish and may reject new requests during the transition; eligible routes with
-plugins are unsupported.
+finish and may reject any new serving-listener request during the transition;
+eligible routes with plugins are unsupported.
 The Overview's Download pacing status reports current grant waiters and
 outstanding grants, plus process-lifetime wait and queue-rejection counts.
 Waiters indicate budget pressure; a grant held by a slow downstream writer

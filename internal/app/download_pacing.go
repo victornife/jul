@@ -5,6 +5,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -50,13 +51,26 @@ func validateDownloadPacingRoutes(cfg *config.Config) error {
 	return nil
 }
 
-func downloadPacingFence(manager *downloadbudget.Manager) middleware.Middleware {
+func downloadPacingFence(manager *downloadbudget.Manager, metrics *observability.Metrics) middleware.Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			budget, unpaced, err := manager.Select()
 			if err != nil {
-				w.Header().Set("Retry-After", "1")
-				http.Error(w, "download pacing transition unavailable", http.StatusServiceUnavailable)
+				message := "download pacing unavailable"
+				if metrics != nil {
+					outcome := "rejected_budget"
+					if errors.Is(err, downloadbudget.ErrTransition) {
+						outcome = "rejected_transition"
+					}
+					metrics.ObserveDownloadPacingSelection(outcome)
+				}
+				if errors.Is(err, downloadbudget.ErrTransition) {
+					message = "download pacing transition unavailable"
+				}
+				if !errors.Is(err, downloadbudget.ErrClosed) {
+					w.Header().Set("Retry-After", "1")
+				}
+				http.Error(w, message, http.StatusServiceUnavailable)
 				return
 			}
 			if budget != nil {

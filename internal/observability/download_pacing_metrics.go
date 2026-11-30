@@ -70,7 +70,7 @@ func (m *Metrics) SetDownloadPacingSource(source func() DownloadPacingMetricsSna
 func (m *Metrics) ObserveDownloadPacingSelection(outcome string) {
 	switch outcome {
 	case "selected", "bypassed_scope", "bypassed_head", "bypassed_other",
-		"rejected_request", "rejected_route", "rejected_deadline", "rejected_budget":
+		"rejected_request", "rejected_route", "rejected_deadline", "rejected_budget", "rejected_transition":
 	default:
 		outcome = "unknown"
 	}

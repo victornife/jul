@@ -53,10 +53,11 @@ waiting; failure after headers have been committed aborts the response.
 
 Rate and burst edits reuse the existing budget without replenishing its
 credit. Disabling affects new selections; already-paced responses keep their
-budget. Re-enabling waits for unpaced eligible requests to finish and
-temporarily rejects new eligible requests with 503 while selections are
-fenced. A long-lived unpaced response can cause the reload to exceed its
-configured timeout.
+budget. Re-enabling waits for unpaced requests to finish and temporarily
+rejects new requests on the serving listener with 503 while selections are
+fenced, including requests outside the paced route or method scope. A
+long-lived unpaced response can cause the reload to exceed its configured
+timeout.
 
 ## Operate and verify
 
@@ -65,6 +66,8 @@ Overview shows current waiters and outstanding grants, plus process-lifetime
 wait and queue-rejection counts. The
 [pacing metrics](observability.md) are separate from request-quota and upstream
 admission metrics. A held grant alone does not prove a slow client.
+Transition refusals are logged as 503 responses and counted separately as
+`rejected_transition` selections.
 
 Use the [constrained-link example](../examples/download-pacing/README.md)
 for configuration, commands, declared latency and integrity targets, and

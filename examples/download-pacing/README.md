@@ -40,8 +40,9 @@ An enabled policy change preserves one process-owned budget and does not
 replenish its burst. Active paced responses use that budget through rate
 changes and rollback. Disabling stops pacing newly selected requests; already
 paced responses retain the budget. Re-enabling waits for unpaced requests to
-finish and temporarily returns 503 to new requests while fenced. Long-lived
-streams can cause the reload to exceed its configured timeout.
+finish and temporarily returns 503 to new requests on the serving listener
+while fenced, including requests outside the pacing scope. Long-lived streams
+can cause the reload to exceed its configured timeout.
 
 Pacing waits and writes have a 24-hour upper bound, but configured downstream
 write and send deadlines can be shorter. A disconnect cancels waiting; failures
