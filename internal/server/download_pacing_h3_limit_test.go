@@ -108,6 +108,12 @@ func TestDownloadPacingHTTP3TakeoverLimiterKeepsSiblingIndependent(t *testing.T)
 				n, err := writer.Write(body)
 				if err == nil {
 					err = writer.Finish(nil)
+				} else {
+					_, retryErr := writer.Write(body)
+					finishErr := writer.Finish(nil)
+					if !errors.Is(retryErr, context.Canceled) || !errors.Is(finishErr, context.Canceled) {
+						err = fmt.Errorf("error not retained: write %v, finish %v", retryErr, finishErr)
+					}
 				}
 				first <- result{n: n, err: err}
 				return

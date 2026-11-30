@@ -27,10 +27,11 @@ import (
 )
 
 // HTTP3PacedBody writes DATA frames to an already-taken-over HTTP/3 stream.
-// The owner must send response headers first and call Finish after the last
-// body write. The stream must not be written elsewhere
-// concurrently. The owner must install and maintain appropriate stream write
-// deadlines. Credit is charged at QUIC packetization, not wire emission.
+// The owner must send response headers first, enforce status and Content-Length
+// semantics, and call Finish after the last body write. The stream must not be
+// written elsewhere concurrently. The owner must install and maintain
+// appropriate stream write deadlines, and cancel the stream if the enclosing
+// handler panics. Credit is charged at QUIC packetization, not wire emission.
 // HTTP3PacedBody must not be copied.
 type HTTP3PacedBody struct {
 	ctx         context.Context
@@ -75,11 +76,11 @@ func (w *HTTP3PacedBody) Release() {
 // caller supplies only fields declared as trailers in the response. Invalid
 // fields are omitted, matching the underlying HTTP/3 response writer.
 func (w *HTTP3PacedBody) Finish(trailers http.Header) error {
-	if w.released.Load() {
-		return io.ErrClosedPipe
-	}
 	if w.err != nil {
 		return w.err
+	}
+	if w.released.Load() {
+		return io.ErrClosedPipe
 	}
 	if err := w.ctx.Err(); err != nil {
 		return w.fail(err)
@@ -126,11 +127,11 @@ func (w *HTTP3PacedBody) Finish(trailers http.Header) error {
 }
 
 func (w *HTTP3PacedBody) Write(p []byte) (int, error) {
-	if w.released.Load() {
-		return 0, io.ErrClosedPipe
-	}
 	if w.err != nil {
 		return 0, w.err
+	}
+	if w.released.Load() {
+		return 0, io.ErrClosedPipe
 	}
 	written := 0
 	for written < len(p) {
@@ -159,6 +160,7 @@ func (w *HTTP3PacedBody) writeGrant(p []byte, grant *downloadbudget.Grant) (n in
 		if value := recover(); value != nil {
 			settleErr := grant.Settle(grant.Size())
 			w.stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeInternalError))
+			w.Release()
 			if settleErr != nil {
 				panic(fmt.Errorf("download pacing: settling grant after panic: %w", settleErr))
 			}
@@ -199,5 +201,6 @@ func (w *HTTP3PacedBody) writeGrant(p []byte, grant *downloadbudget.Grant) (n in
 func (w *HTTP3PacedBody) fail(err error) error {
 	w.err = err
 	w.stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeInternalError))
+	w.Release()
 	return err
 }
