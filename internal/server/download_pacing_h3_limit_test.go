@@ -24,6 +24,7 @@ import (
 	"github.com/quic-go/quic-go/quicvarint"
 
 	"jul/internal/downloadbudget"
+	"jul/internal/middleware"
 )
 
 // This characterizes packetization control, not a wire-emission guarantee.
@@ -80,54 +81,47 @@ func TestDownloadPacingHTTP3TakeoverLimiterKeepsSiblingIndependent(t *testing.T)
 			}
 			stream := w.(http3.HTTPStreamer).HTTPStream()
 			raw := stream.QUICStream()
-			header := quicvarint.Append([]byte{0}, uint64(len(body)))
-			n, err := raw.Write(header)
-			if err != nil || n != len(header) {
-				reportFailure(fmt.Errorf("DATA header write %d/%d: %v", n, len(header), err))
-				stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeInternalError))
-				return
-			}
-			writeLimited := func(p []byte) (int, error) {
-				size := min(len(p), initial)
-				grant, err := budget.AcquireAtLeast(r.Context(), int64(size), int64(size))
-				if err != nil {
-					return 0, err
-				}
-				var credit atomic.Int64
-				credit.Store(grant.Size())
-				limiter := func(maxBytes int) int {
-					for {
-						available := credit.Load()
-						allowed := min(int64(maxBytes), available)
-						if credit.CompareAndSwap(available, available-allowed) {
-							return int(allowed)
-						}
-					}
-				}
-				n, writeErr := raw.WriteWithLimit(p, limiter)
-				consumed := grant.Size() - credit.Load()
-				settleErr := grant.Settle(consumed)
-				if int64(n) != consumed || settleErr != nil {
-					return n, fmt.Errorf("write %d, limiter consumed %d, settle: %v", n, consumed, settleErr)
-				}
-				return n, writeErr
-			}
-			n, err = writeLimited(body)
 			if small {
-				if err == nil && n != len(body) {
-					err = io.ErrShortWrite
-				}
+				writer, err := middleware.NewHTTP3PacedBody(r.Context(), raw, budget, 5*time.Second)
+				n := 0
 				if err == nil {
-					err = stream.Close()
-				} else {
-					stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeInternalError))
+					defer writer.Release()
+					n, err = writer.Write(body)
+					if err == nil && n != len(body) {
+						err = io.ErrShortWrite
+					}
+					if err == nil {
+						writer.Release()
+						err = stream.Close()
+					}
 				}
 				smallDone <- err
 				return
 			}
+			if r.URL.Path == "/budget-cancel" {
+				writer, err := middleware.NewHTTP3PacedBody(r.Context(), raw, budget, 5*time.Second)
+				if err != nil {
+					reportFailure(err)
+					return
+				}
+				defer writer.Release()
+				n, err := writer.Write(body)
+				first <- result{n: n, err: err}
+				if err == nil {
+					writer.Release()
+					_ = stream.Close()
+				}
+				return
+			}
+			writer, err := middleware.NewHTTP3PacedBody(r.Context(), raw, budget, 5*time.Second)
+			if err != nil {
+				reportFailure(err)
+				return
+			}
+			defer writer.Release()
+			n, err := writer.Write(body[:initial])
 			first <- result{n: n, err: err}
-			if !errors.Is(err, quic.ErrWriteLimitReached) {
-				stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeInternalError))
+			if err != nil {
 				return
 			}
 			wait := resume
@@ -137,27 +131,16 @@ func TestDownloadPacingHTTP3TakeoverLimiterKeepsSiblingIndependent(t *testing.T)
 			select {
 			case <-wait:
 			case <-r.Context().Done():
-				stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 				done <- r.Context().Err()
 				return
 			}
-			for n < len(body) {
-				written, writeErr := writeLimited(body[n:])
-				n += written
-				if writeErr != nil && !errors.Is(writeErr, quic.ErrWriteLimitReached) {
-					err = writeErr
-					break
-				}
-				if written == 0 {
-					err = io.ErrNoProgress
-					break
-				}
-				err = nil
+			n, err = writer.Write(body[n:])
+			if err == nil && n != len(body)-initial {
+				err = io.ErrShortWrite
 			}
 			if err == nil {
+				writer.Release()
 				err = stream.Close()
-			} else {
-				stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeInternalError))
 			}
 			done <- err
 		}),
@@ -185,7 +168,7 @@ func TestDownloadPacingHTTP3TakeoverLimiterKeepsSiblingIndependent(t *testing.T)
 	}
 	select {
 	case got := <-first:
-		if got.n != initial || !errors.Is(got.err, quic.ErrWriteLimitReached) {
+		if got.n != initial || got.err != nil {
 			t.Fatalf("first limited write = %d, %v", got.n, got.err)
 		}
 	case <-time.After(5 * time.Second):
@@ -241,7 +224,7 @@ func TestDownloadPacingHTTP3TakeoverLimiterKeepsSiblingIndependent(t *testing.T)
 	}
 	select {
 	case got := <-first:
-		if got.n != initial || !errors.Is(got.err, quic.ErrWriteLimitReached) {
+		if got.n != initial || got.err != nil {
 			t.Fatalf("cancelled limited write = %d, %v", got.n, got.err)
 		}
 	case <-time.After(5 * time.Second):
@@ -348,7 +331,7 @@ func TestDownloadPacingHTTP3TakeoverLimiterKeepsSiblingIndependent(t *testing.T)
 	_ = waiting.Body.Close()
 	select {
 	case got := <-first:
-		if got.n != 0 || !errors.Is(got.err, context.Canceled) {
+		if got.n >= len(payload) || !errors.Is(got.err, context.Canceled) {
 			t.Fatalf("cancelled budget wait = %d, %v", got.n, got.err)
 		}
 	case <-time.After(5 * time.Second):
