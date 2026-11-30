@@ -34,6 +34,209 @@ type pacingGatePacketConn struct {
 	once    sync.Once
 }
 
+func TestDownloadPacingHTTP3TransportCapacitySurvivesResponseCompletion(t *testing.T) {
+	tracker, err := downloadbudget.NewTransportTracker(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tracker.Close()
+	certs := httptest.NewTLSServer(http.NotFoundHandler())
+	defer certs.Close()
+	packet, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := make(chan *downloadbudget.TrackedTransport, 16)
+	closed := make(chan *downloadbudget.TrackedTransport, 16)
+	var overflow atomic.Bool
+	server := &http3.Server{
+		TLSConfig: certs.TLS,
+		ConnContext: func(ctx context.Context, conn *quic.Conn) context.Context {
+			transport := tracker.NewTransport()
+			select {
+			case created <- transport:
+			default:
+				overflow.Store(true)
+			}
+			context.AfterFunc(conn.Context(), func() {
+				transport.Close()
+				select {
+				case closed <- transport:
+				default:
+					overflow.Store(true)
+				}
+			})
+			return context.WithValue(ctx, pacingTransportKey{}, transport)
+		},
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/tracked" {
+				transport := r.Context().Value(pacingTransportKey{}).(*downloadbudget.TrackedTransport)
+				if err := transport.Track(); err != nil {
+					if !errors.Is(err, downloadbudget.ErrTransportCapacity) {
+						t.Errorf("track connection: %v", err)
+					}
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+			}
+			_, _ = w.Write([]byte("ok"))
+		}),
+	}
+	serverDone := make(chan struct{})
+	go func() { defer close(serverDone); _ = server.Serve(packet) }()
+	defer func() { _ = server.Close(); <-serverDone; _ = packet.Close() }()
+	tlsConfig := certs.Client().Transport.(*http.Transport).TLSClientConfig
+	first := &http3.Transport{TLSClientConfig: tlsConfig.Clone()}
+	second := &http3.Transport{TLSClientConfig: tlsConfig.Clone()}
+	defer first.Close()
+	defer second.Close()
+	request := func(transport *http3.Transport, path string, status int) {
+		t.Helper()
+		response, err := (&http.Client{Transport: transport, Timeout: 5 * time.Second}).Get("https://" + packet.LocalAddr().String() + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = io.Copy(io.Discard, response.Body)
+		_ = response.Body.Close()
+		if err != nil || response.ProtoMajor != 3 || response.StatusCode != status {
+			t.Fatalf("%s: protocol %s, status %d, body error %v", path, response.Proto, response.StatusCode, err)
+		}
+	}
+	request(first, "/tracked", http.StatusOK)
+	firstHandle := <-created
+	request(second, "/tracked", http.StatusServiceUnavailable)
+	<-created
+	request(second, "/free", http.StatusOK)
+	request(first, "/tracked", http.StatusOK)
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case handle := <-closed:
+		if handle != firstHandle {
+			t.Fatal("wrong connection closed")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("first HTTP/3 connection did not close")
+	}
+	request(second, "/tracked", http.StatusOK)
+	if overflow.Load() {
+		t.Fatal("too many HTTP/3 connection events")
+	}
+}
+
+func TestDownloadPacingHTTP3ParentCancellationIsNotATransportFence(t *testing.T) {
+	tracker, err := downloadbudget.NewTransportTracker(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tracker.Close()
+	certs := httptest.NewTLSServer(http.NotFoundHandler())
+	defer certs.Close()
+	packet, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := &pacingGatePacketConn{PacketConn: packet, started: make(chan struct{}), release: make(chan struct{})}
+	parent, cancel := context.WithCancel(context.Background())
+	quicTransport := &quic.Transport{
+		Conn: gate,
+		ConnContext: func(context.Context, *quic.ClientInfo) (context.Context, error) {
+			return parent, nil
+		},
+	}
+	listener, err := quicTransport.ListenEarly(http3.ConfigureTLSConfig(certs.TLS), &quic.Config{})
+	if err != nil {
+		cancel()
+		_ = quicTransport.Close()
+		_ = packet.Close()
+		t.Fatal(err)
+	}
+	tracked := make(chan error, 1)
+	written := make(chan error, 1)
+	retired := make(chan struct{})
+	var retireOnce sync.Once
+	server := &http3.Server{
+		ConnContext: func(ctx context.Context, conn *quic.Conn) context.Context {
+			handle := tracker.NewTransport()
+			// This deliberately unsafe callback demonstrates why parent
+			// cancellation must not be used as a transport teardown fence.
+			context.AfterFunc(conn.Context(), func() {
+				handle.Close()
+				retireOnce.Do(func() { close(retired) })
+			})
+			return context.WithValue(ctx, pacingTransportKey{}, handle)
+		},
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			handle := r.Context().Value(pacingTransportKey{}).(*downloadbudget.TrackedTransport)
+			tracked <- handle.Track()
+			gate.enabled.Store(true)
+			_, err := w.Write([]byte("buffered response"))
+			written <- err
+		}),
+	}
+	serverDone := make(chan struct{})
+	go func() { defer close(serverDone); _ = server.ServeListener(listener) }()
+	clientTransport := &http3.Transport{TLSClientConfig: certs.Client().Transport.(*http.Transport).TLSClientConfig.Clone()}
+	defer func() {
+		close(gate.release)
+		cancel()
+		_ = clientTransport.Close()
+		_ = server.Close()
+		_ = quicTransport.Close()
+		_ = packet.Close()
+		<-serverDone
+	}()
+	result := make(chan error, 1)
+	go func() {
+		response, err := (&http.Client{Transport: clientTransport, Timeout: 5 * time.Second}).Get("https://" + packet.LocalAddr().String())
+		if err == nil {
+			_, err = io.Copy(io.Discard, response.Body)
+			_ = response.Body.Close()
+		}
+		result <- err
+	}()
+	select {
+	case err := <-tracked:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case err := <-result:
+		t.Fatalf("request failed before tracking: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("request did not reach handler")
+	}
+	select {
+	case err := <-written:
+		if err != nil {
+			t.Fatalf("write response: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("response was not accepted")
+	}
+	select {
+	case <-gate.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("packet write did not block")
+	}
+	cancel()
+	select {
+	case <-retired:
+	case <-time.After(5 * time.Second):
+		t.Fatal("connection context was not cancelled")
+	}
+	other := tracker.NewTransport()
+	defer other.Close()
+	if err := other.Track(); err != nil {
+		t.Fatalf("context callback did not release the claim: %v", err)
+	}
+	select {
+	case <-gate.release:
+		t.Fatal("packet write was unexpectedly released")
+	default:
+	}
+}
+
 func TestDownloadPacingHTTP3LimitedRawStreamRequiresTakeover(t *testing.T) {
 	certs := httptest.NewTLSServer(http.NotFoundHandler())
 	defer certs.Close()

@@ -68,6 +68,173 @@ func TestDownloadPacingActivationWithInspectionPublication(t *testing.T) {
 	}
 }
 
+type pacingTransportKey struct{}
+
+func TestDownloadPacingHTTP2TransportCapacitySurvivesResponseCompletion(t *testing.T) {
+	tracker, err := downloadbudget.NewTransportTracker(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tracker.Close()
+	var handles sync.Map
+	var overflow atomic.Bool
+	created := make(chan *downloadbudget.TrackedTransport, 16)
+	closed := make(chan *downloadbudget.TrackedTransport, 16)
+	s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/tracked" {
+			transport := r.Context().Value(pacingTransportKey{}).(*downloadbudget.TrackedTransport)
+			if err := transport.Track(); err != nil {
+				if !errors.Is(err, downloadbudget.ErrTransportCapacity) {
+					t.Errorf("track connection: %v", err)
+				}
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+		}
+		_, _ = w.Write([]byte("ok"))
+	}))
+	s.EnableHTTP2 = true
+	s.Config.ConnContext = func(ctx context.Context, conn net.Conn) context.Context {
+		transport := tracker.NewTransport()
+		handles.Store(conn, transport)
+		select {
+		case created <- transport:
+		default:
+			overflow.Store(true)
+		}
+		return context.WithValue(ctx, pacingTransportKey{}, transport)
+	}
+	s.Config.ConnState = func(conn net.Conn, state http.ConnState) {
+		if state == http.StateClosed {
+			if value, ok := handles.LoadAndDelete(conn); ok {
+				transport := value.(*downloadbudget.TrackedTransport)
+				transport.Close()
+				select {
+				case closed <- transport:
+				default:
+					overflow.Store(true)
+				}
+			}
+		}
+	}
+	s.StartTLS()
+	defer s.Close()
+	base := s.Client().Transport.(*http.Transport)
+	first, second := base.Clone(), base.Clone()
+	defer first.CloseIdleConnections()
+	defer second.CloseIdleConnections()
+	request := func(transport *http.Transport, path string, status int) {
+		t.Helper()
+		response, err := (&http.Client{Transport: transport, Timeout: 5 * time.Second}).Get(s.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = io.Copy(io.Discard, response.Body)
+		_ = response.Body.Close()
+		if err != nil || response.ProtoMajor != 2 || response.StatusCode != status {
+			t.Fatalf("%s: protocol %s, status %d, body error %v", path, response.Proto, response.StatusCode, err)
+		}
+	}
+	request(first, "/tracked", http.StatusOK)
+	firstHandle := <-created
+	request(second, "/tracked", http.StatusServiceUnavailable)
+	<-created
+	request(second, "/free", http.StatusOK)
+	request(first, "/tracked", http.StatusOK)
+	first.CloseIdleConnections()
+	select {
+	case handle := <-closed:
+		if handle != firstHandle {
+			t.Fatal("wrong connection closed")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("first HTTP/2 connection did not close")
+	}
+	request(second, "/tracked", http.StatusOK)
+	if overflow.Load() {
+		t.Fatal("too many HTTP/2 connection events")
+	}
+}
+
+func TestDownloadPacingHTTP1HijackIsNotTransportTeardown(t *testing.T) {
+	tracker, err := downloadbudget.NewTransportTracker(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tracker.Close()
+	handle := tracker.NewTransport()
+	defer handle.Close()
+	hijacked := make(chan net.Conn, 1)
+	hijackErrors := make(chan error, 1)
+	states := make(chan http.ConnState, 8)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if err := handle.Track(); err != nil {
+			hijackErrors <- err
+			return
+		}
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			hijackErrors <- err
+			return
+		}
+		hijacked <- conn
+	}))
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) { states <- state }
+	server.Start()
+	defer server.Close()
+	client, err := net.Dial("tcp", server.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if err := client.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(client, "GET / HTTP/1.1\r\nHost: test\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	var conn net.Conn
+	select {
+	case conn = <-hijacked:
+		defer conn.Close()
+	case err := <-hijackErrors:
+		t.Fatal(err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("handler did not hijack the connection")
+	}
+	waitHijacked := false
+	for !waitHijacked {
+		select {
+		case state := <-states:
+			if state == http.StateClosed {
+				t.Fatal("connection marked closed before hijack")
+			}
+			waitHijacked = state == http.StateHijacked
+		case <-time.After(5 * time.Second):
+			t.Fatal("missing hijacked state")
+		}
+	}
+	other := tracker.NewTransport()
+	defer other.Close()
+	if err := other.Track(); !errors.Is(err, downloadbudget.ErrTransportCapacity) {
+		t.Fatalf("hijacked connection lost its claim: %v", err)
+	}
+	if _, err := io.WriteString(conn, "still open"); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, len("still open"))
+	if _, err := io.ReadFull(client, buf); err != nil || string(buf) != "still open" {
+		t.Fatalf("hijacked connection read %q: %v", buf, err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	handle.Close()
+	if err := other.Track(); err != nil {
+		t.Fatalf("claim not released after explicit teardown: %v", err)
+	}
+}
+
 type pacingBlockingListener struct {
 	net.Listener
 	started chan struct{}
