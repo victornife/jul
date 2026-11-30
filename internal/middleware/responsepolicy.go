@@ -155,15 +155,17 @@ func (p *policyWriter) Write(b []byte) (int, error) {
 // Flush forwards to the underlying writer. respwriter.Wrap exposes it only
 // when the underlying writer is a Flusher.
 func (p *policyWriter) Flush() {
+	_ = p.FlushError()
+}
+
+func (p *policyWriter) FlushError() error {
 	if p.hijacked {
-		return
+		return http.ErrHijacked
 	}
 	if !p.wroteHeader {
 		p.WriteHeader(http.StatusOK)
 	}
-	if f, ok := p.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
-	}
+	return http.NewResponseController(p.ResponseWriter).Flush()
 }
 
 // Hijack hands the connection to the caller. Once hijacked the response is no

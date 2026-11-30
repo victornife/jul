@@ -4,6 +4,7 @@
 package middleware
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -79,6 +80,25 @@ func TestResponsePolicyAppliesOnceOnImplicitWrite(t *testing.T) {
 	}
 	if got := rec.Header().Get("X-Test"); got != "v" {
 		t.Errorf("X-Test = %q, want the operation applied via the implicit 200", got)
+	}
+}
+
+func TestResponsePolicyPropagatesFlushError(t *testing.T) {
+	want := errors.New("flush failed")
+	under := &failedFlushWriter{ResponseRecorder: httptest.NewRecorder(), err: want}
+	ops := []config.ResponseHeaderOp{{Op: "set", Name: "X-Test", Value: corsStrPtr("v")}}
+	h := ResponsePolicy(ops, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if err := http.NewResponseController(w).Flush(); !errors.Is(err, want) {
+			t.Errorf("flush error = %v, want %v", err, want)
+		}
+	}))
+	h.ServeHTTP(under, httptest.NewRequest(http.MethodGet, "/", nil))
+	if got := under.Header().Get("X-Test"); got != "v" {
+		t.Fatalf("flush did not apply response policy: %q", got)
+	}
+	hijacked := &policyWriter{ResponseWriter: under, hijacked: true}
+	if err := hijacked.FlushError(); !errors.Is(err, http.ErrHijacked) {
+		t.Fatalf("flush after hijack = %v, want ErrHijacked", err)
 	}
 }
 
