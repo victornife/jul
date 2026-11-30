@@ -39,7 +39,9 @@ var ErrTransition = errors.New("download budget: enable transition in progress")
 
 // UnpacedLease tracks one potentially eligible response selected while pacing
 // is disabled. Its owner must release it only after all response writes and
-// server-owned finalization have ended.
+// server-owned finalization have ended. Those events do not prove that queued
+// transport output has been emitted; the caller must separately drain or
+// conservatively bound that residual output across the transition.
 type UnpacedLease struct {
 	manager *Manager
 	once    sync.Once
@@ -91,8 +93,9 @@ type EnableGuard struct {
 }
 
 // PrepareEnable blocks new selections and waits for disabled selections to
-// finish. Cancellation leaves the manager disabled and unblocks selections.
-// The returned guard must be released after publication or its cancellation.
+// finish. It does not account for output still queued after their leases end.
+// Cancellation leaves the manager disabled and unblocks selections. The
+// returned guard must be released after publication or its cancellation.
 func (m *Manager) PrepareEnable(ctx context.Context) (*EnableGuard, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
