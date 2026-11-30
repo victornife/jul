@@ -43,6 +43,7 @@ type locationRoute struct {
 	routeID             string
 	sendTimeout         time.Duration
 	overrideSendTimeout bool
+	hasPlugins          bool
 	// index is the location's position in its server block's declaration order,
 	// which is the only tie-breaker in selection and the coordinate the typed
 	// patch API and the route-test surface address a location by.
@@ -66,6 +67,7 @@ type serverRoute struct {
 	redirectHTTPS   int // status code (301/308) to redirect HTTP->HTTPS, or 0
 	sendTimeout     time.Duration
 	writeTimeout    time.Duration
+	hasPlugins      bool
 	// index is the server block's position in config.Config.Servers, so a
 	// selection can be reported back in the operator's own coordinates.
 	index int
@@ -177,12 +179,16 @@ func buildServerRoute(serverIndex int, srv config.ServerConfig, reg map[string]B
 		redirectHTTPS: srv.RedirectHTTPS,
 		sendTimeout:   srv.SendTimeout.Std(),
 		writeTimeout:  srv.WriteTimeout.Std(),
+		hasPlugins:    len(srv.Plugins) > 0,
 	}
 
 	bodyLimit := srv.ClientMaxBodySize.Bytes()
 	for i, loc := range srv.Locations {
 		loc.MIME = config.ResolveMIME(srv.MIME, loc.MIME)
-		lr := &locationRoute{matchType: loc.Match.Type, path: loc.Match.Path, index: i}
+		lr := &locationRoute{
+			matchType: loc.Match.Type, path: loc.Match.Path, index: i,
+			hasPlugins: len(loc.Plugins) > 0 || loc.Plugin != "",
+		}
 		lr.metricRoute = "_unidentified"
 		if loc.RouteID != nil && *loc.RouteID != "" {
 			lr.metricRoute = *loc.RouteID

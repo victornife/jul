@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -110,6 +111,115 @@ func preselectionTestRouter(t *testing.T) *Router {
 		t.Fatal(err)
 	}
 	return r
+}
+
+func preselectedWithoutPlugins(req *http.Request) bool {
+	hasPlugins, ok := PreselectedRouteHasPlugins(req)
+	return ok && !hasPlugins
+}
+
+func TestPreselectedRouteHasPluginsWithoutSelection(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "http://example.test/", nil)
+	if hasPlugins, ok := PreselectedRouteHasPlugins(req); ok || hasPlugins {
+		t.Fatalf("missing selection: hasPlugins = %t, ok = %t", hasPlugins, ok)
+	}
+	r := preselectionTestRouter(t)
+	h := r.PreselectFor("missing")(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+		if hasPlugins, ok := PreselectedRouteHasPlugins(req); ok || hasPlugins {
+			t.Errorf("unmatched listener: hasPlugins = %t, ok = %t", hasPlugins, ok)
+		}
+	}))
+	h.ServeHTTP(httptest.NewRecorder(), req)
+}
+
+func TestDownloadPacingPreselectedPluginRoutesFailClosed(t *testing.T) {
+	cfg := &config.Config{Servers: []config.ServerConfig{
+		{Listen: "test", ServerNames: []string{"server.test"}, Plugins: []string{"server-plugin"},
+			Locations: []config.LocationConfig{{Match: config.MatchConfig{Type: "prefix", Path: "/"}, Root: "."}}},
+		{Listen: "test", ServerNames: []string{"other.test"}, Locations: []config.LocationConfig{
+			{Match: config.MatchConfig{Type: "exact", Path: "/location"}, Root: ".", Plugins: []string{"location-plugin"}},
+			{Match: config.MatchConfig{Type: "exact", Path: "/action"}, Plugin: "handler-plugin"},
+			{Match: config.MatchConfig{Type: "prefix", Path: "/"}, Root: "."},
+		}},
+	}}
+	var calls atomic.Int32
+	builder := func(config.ServerConfig, config.LocationConfig) (http.Handler, error) {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			calls.Add(1)
+			_, _ = io.WriteString(w, "ok")
+		}), nil
+	}
+	r, err := New(cfg, map[string]Builder{ActionStatic: builder, ActionPlugin: builder}, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Servers[0].Plugins = nil
+	cfg.Servers[1].Locations[0].Plugins = nil
+	cfg.Servers[1].Locations[1].Plugin = ""
+
+	budget, err := downloadbudget.New(downloadbudget.Policy{Rate: 1, Burst: downloadbudget.MaxChunk}, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer budget.Close()
+	selections := make(chan middleware.DownloadPacingSelection, 1)
+	pacing, err := middleware.DownloadPacing(budget, middleware.DownloadPacingOptions{
+		WaitTimeout: time.Second, WriteTimeout: time.Second,
+		RouteEligible: func(req *http.Request) bool {
+			_, _, ok := PreselectedLocation(req)
+			return ok
+		},
+		RouteSupported: preselectedWithoutPlugins,
+		OnSelection:    func(s middleware.DownloadPacingSelection) { selections <- s },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewUnstartedServer(r.PreselectFor("test")(pacing(r.ForPreselected("test"))))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	client := server.Client()
+	client.Timeout = 5 * time.Second
+	for _, tc := range []struct {
+		name, host, path string
+		status           int
+		selection        middleware.DownloadPacingSelection
+		body             string
+	}{
+		{"server-plugin", "server.test", "/", http.StatusServiceUnavailable, middleware.DownloadPacingRejectedUnsupportedRoute, ""},
+		{"location-plugin", "other.test", "/location", http.StatusServiceUnavailable, middleware.DownloadPacingRejectedUnsupportedRoute, ""},
+		{"handler-plugin", "other.test", "/action", http.StatusServiceUnavailable, middleware.DownloadPacingRejectedUnsupportedRoute, ""},
+		{"plugin-free", "other.test", "/safe", http.StatusOK, middleware.DownloadPacingSelected, "ok"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodGet, server.URL+tc.path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Host = tc.host
+			response, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, readErr := io.ReadAll(response.Body)
+			_ = response.Body.Close()
+			if readErr != nil || response.ProtoMajor != 2 || response.StatusCode != tc.status || string(body) != tc.body {
+				t.Fatalf("response: %s %d %q, error %v", response.Proto, response.StatusCode, body, readErr)
+			}
+			select {
+			case got := <-selections:
+				if got != tc.selection {
+					t.Fatalf("selection = %v, want %v", got, tc.selection)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("selection was not reported")
+			}
+		})
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("handlers called %d times, want only the plugin-free route", got)
+	}
 }
 
 func TestDownloadPacingPreselectionUsesActualRoute(t *testing.T) {
@@ -230,7 +340,8 @@ func TestDownloadPacingPreselectedHTTP2Routes(t *testing.T) {
 			server, location, ok := PreselectedLocation(req)
 			return ok && server == 0 && location == 0
 		},
-		OnSelection: func(s middleware.DownloadPacingSelection) { selected <- s },
+		RouteSupported: preselectedWithoutPlugins,
+		OnSelection:    func(s middleware.DownloadPacingSelection) { selected <- s },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -330,7 +441,8 @@ func TestDownloadPacingPreselectedHTTP1BodyFailsClosed(t *testing.T) {
 			server, location, ok := PreselectedLocation(req)
 			return ok && server == 0 && location == 0
 		},
-		OnSelection: func(s middleware.DownloadPacingSelection) { selected <- s },
+		RouteSupported: preselectedWithoutPlugins,
+		OnSelection:    func(s middleware.DownloadPacingSelection) { selected <- s },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -382,7 +494,8 @@ func TestDownloadPacingPreselectsExtendedConnectRoute(t *testing.T) {
 			selectedServer, selectedLocation, matched = server, location, ok
 			return ok && server == 0 && location == 0
 		},
-		OnSelection: func(s middleware.DownloadPacingSelection) { selected = s },
+		RouteSupported: preselectedWithoutPlugins,
+		OnSelection:    func(s middleware.DownloadPacingSelection) { selected = s },
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -44,7 +44,7 @@ func TestDownloadPacingPreselectedHTTP3Routes(t *testing.T) {
 	}
 	pacing, err := middleware.DownloadPacing(budget, middleware.DownloadPacingOptions{
 		WaitTimeout: time.Second, WriteTimeout: time.Second,
-		RouteEligible: eligible, HTTP3Eligible: eligible,
+		RouteEligible: eligible, RouteSupported: preselectedWithoutPlugins, HTTP3Eligible: eligible,
 		HTTP3Contract: &middleware.DownloadPacingHTTP3Contract{ConfiguredBurst: downloadbudget.MaxChunk},
 		OnSelection:   func(s middleware.DownloadPacingSelection) { selected <- s },
 	})

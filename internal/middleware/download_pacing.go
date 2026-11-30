@@ -49,6 +49,13 @@ type DownloadPacingOptions struct {
 	// than passed through unpaced. The callback must be concurrency-safe and
 	// must not mutate the request. Nil retains the experimental selection.
 	RouteEligible func(*http.Request) bool
+	// RouteSupported must be paired with RouteEligible. It rejects an eligible
+	// route whose handlers, plugins, or transforms do not satisfy the writer
+	// contract for body-bearing requests; it must use the same authoritative
+	// routing snapshot, be concurrency-safe, and not mutate the request.
+	// Absence of plugins alone does not establish handler or transform
+	// compatibility.
+	RouteSupported func(*http.Request) bool
 	// HTTP3Eligible explicitly opts in requests from the pinned quic-go
 	// HTTP/3 server. It must use authoritative route information to exclude
 	// gRPC, tunnels, stream takeover, and any other incompatible handlers.
@@ -93,6 +100,7 @@ const (
 	DownloadPacingRejectedUnsupportedDeadline
 	DownloadPacingRejectedUnavailableBudget
 	DownloadPacingRejectedUnsupportedRequest
+	DownloadPacingRejectedUnsupportedRoute
 )
 
 // DownloadPacing returns a dormant middleware for accounting response body
@@ -154,6 +162,7 @@ func DownloadPacing(budget *downloadbudget.Budget, opts DownloadPacingOptions) (
 		return nil, downloadbudget.ErrInvalid
 	}
 	if (opts.HTTP3Eligible == nil) != (opts.HTTP3Contract == nil) ||
+		(opts.RouteEligible == nil) != (opts.RouteSupported == nil) ||
 		(opts.HTTP3Contract != nil && (opts.HTTP3Contract.ConfiguredBurst < pacingHTTP3BufferSize ||
 			opts.HTTP3Contract.ConfiguredBurst > downloadbudget.MaxBurst)) {
 		return nil, downloadbudget.ErrInvalid
@@ -174,6 +183,12 @@ func DownloadPacing(budget *downloadbudget.Budget, opts DownloadPacingOptions) (
 				}
 				if opts.RouteEligible != nil && selection != DownloadPacingSelected && selection != DownloadPacingBypassedHEAD {
 					opts.OnSelection(DownloadPacingRejectedUnsupportedRequest)
+					clear(w.Header())
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				if selection == DownloadPacingSelected && opts.RouteSupported != nil && !opts.RouteSupported(r) {
+					opts.OnSelection(DownloadPacingRejectedUnsupportedRoute)
 					clear(w.Header())
 					w.WriteHeader(http.StatusServiceUnavailable)
 					return

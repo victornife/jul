@@ -3028,14 +3028,42 @@ func TestDownloadPacingHTTP2ExpectEarlyCompressedResponse(t *testing.T) {
 	}
 }
 
+func TestDownloadPacingRouteCompatibilityConfiguration(t *testing.T) {
+	b := pacingBudget(t, downloadbudget.MaxChunk, 1)
+	defer b.Close()
+	callback := func(*http.Request) bool { return true }
+	for _, tc := range []struct {
+		name                string
+		eligible, supported func(*http.Request) bool
+		wantErr             bool
+	}{
+		{"unscoped", nil, nil, false},
+		{"missing-support", callback, nil, true},
+		{"missing-scope", nil, callback, true},
+		{"paired", callback, callback, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := DownloadPacing(b, DownloadPacingOptions{
+				WaitTimeout: time.Second, WriteTimeout: time.Second,
+				OnSelection:   func(DownloadPacingSelection) {},
+				RouteEligible: tc.eligible, RouteSupported: tc.supported,
+			})
+			if (err != nil) != tc.wantErr || (err != nil && !errors.Is(err, downloadbudget.ErrInvalid)) {
+				t.Fatalf("error = %v, want invalid = %t", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestDownloadPacingEligibleRouteFailsClosed(t *testing.T) {
 	b := pacingBudget(t, downloadbudget.MaxChunk, 1)
 	defer b.Close()
 	selections := make(chan DownloadPacingSelection, 1)
 	mw, err := DownloadPacing(b, DownloadPacingOptions{
 		WaitTimeout: 2 * time.Second, WriteTimeout: time.Second,
-		RouteEligible: func(r *http.Request) bool { return r.URL.Path == "/download" },
-		OnSelection:   func(s DownloadPacingSelection) { selections <- s },
+		RouteEligible:  func(r *http.Request) bool { return r.URL.Path == "/download" || r.URL.Path == "/unsupported" },
+		RouteSupported: func(r *http.Request) bool { return r.URL.Path != "/unsupported" && r.URL.Path != "/other" },
+		OnSelection:    func(s DownloadPacingSelection) { selections <- s },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -3060,6 +3088,8 @@ func TestDownloadPacingEligibleRouteFailsClosed(t *testing.T) {
 		{"head-expect", http.MethodHead, "/download", "Expect", "other", http.StatusOK, DownloadPacingBypassedHEAD, ""},
 		{"head-grpc", http.MethodHead, "/download", "Content-Type", "application/grpc", http.StatusOK, DownloadPacingBypassedHEAD, ""},
 		{"excluded-route", http.MethodGet, "/other", "Content-Type", "application/grpc", http.StatusOK, DownloadPacingBypassedScope, "ordinary"},
+		{"unsupported-route", http.MethodGet, "/unsupported", "", "", http.StatusServiceUnavailable, DownloadPacingRejectedUnsupportedRoute, ""},
+		{"unsupported-head", http.MethodHead, "/unsupported", "", "", http.StatusOK, DownloadPacingBypassedHEAD, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req, err := http.NewRequest(tc.method, server.URL+tc.path, nil)
@@ -3096,8 +3126,9 @@ func TestDownloadPacingEligibleHeadUpgradeFailsClosed(t *testing.T) {
 	var selection DownloadPacingSelection
 	mw, err := DownloadPacing(b, DownloadPacingOptions{
 		WaitTimeout: time.Second, WriteTimeout: time.Second,
-		RouteEligible: func(*http.Request) bool { return true },
-		OnSelection:   func(s DownloadPacingSelection) { selection = s },
+		RouteEligible:  func(*http.Request) bool { return true },
+		RouteSupported: func(*http.Request) bool { return true },
+		OnSelection:    func(s DownloadPacingSelection) { selection = s },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -3129,8 +3160,9 @@ func TestDownloadPacingEligibleUnknownProtocolFailsClosed(t *testing.T) {
 			var selection DownloadPacingSelection
 			mw, err := DownloadPacing(b, DownloadPacingOptions{
 				WaitTimeout: time.Second, WriteTimeout: time.Second,
-				RouteEligible: func(*http.Request) bool { return true },
-				OnSelection:   func(s DownloadPacingSelection) { selection = s },
+				RouteEligible:  func(*http.Request) bool { return true },
+				RouteSupported: func(*http.Request) bool { return true },
+				OnSelection:    func(s DownloadPacingSelection) { selection = s },
 			})
 			if err != nil {
 				t.Fatal(err)

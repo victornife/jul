@@ -89,6 +89,16 @@ func PreselectedLocation(req *http.Request) (serverIndex, locationIndex int, ok 
 	return s.server.index, s.location.index, true
 }
 
+// PreselectedRouteHasPlugins reports plugins on the compiled selected route.
+// It is only one part of evaluating compatibility with response middleware.
+func PreselectedRouteHasPlugins(req *http.Request) (hasPlugins, ok bool) {
+	s, _ := req.Context().Value(preselectionKey{}).(*preselection)
+	if s == nil || s.server == nil || s.location == nil {
+		return false, false
+	}
+	return s.server.hasPlugins || s.location.hasPlugins, true
+}
+
 // ForPreselected verifies the earlier selection before dispatch. It must be
 // paired with PreselectFor on the same router and listen address.
 func (r *Router) ForPreselected(addr string) http.Handler {
