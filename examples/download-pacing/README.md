@@ -100,12 +100,12 @@ rmdir "$fixture_dir"
 
 Without `JUL_BINARY`, the script builds its own lean binary per invocation.
 A supplied binary must be statically linked. Each run creates an isolated
-4 Mbit/s TBF link with a 64 KiB burst and 300 ms latency setting. `baseline`
-offers 50 proxied API requests at 200 ms intervals using ten API workers.
-`flood` offers the same API workload using the same worker capacity, alongside
-two separate workers downloading a 2 MiB static body each. `downloads` runs
-only those two downloads. Add `static` (the default), `proxy`, or `cache` after
-the mode to select the download source; use the same source for a matched
+4 Mbit/s TBF link with a 64 KiB burst and 300 ms latency setting. For HTTP/1,
+`baseline` offers 50 proxied API requests at 200 ms intervals using ten API
+workers. `flood` offers the same API workload using the same worker capacity,
+alongside two separate workers downloading a 2 MiB static body each.
+`downloads` runs only those two downloads. Add `static` (the default), `proxy`,
+or `cache` after the mode to select the download source; use the same source for a matched
 baseline and flood. The fixture enables a 16 MiB memory cache with a 4 MiB
 entry limit; the cached origin response has a 60-second lifetime. The cache
 source is warmed before the workload and each download must report
@@ -188,10 +188,12 @@ python3 -m unittest discover -s examples/download-pacing -p 'workload_test.py'
 
 The multiplexed modes use the same 4 Mbit/s link, 64 KiB link burst, two 2 MiB
 downloads, 50 API requests at 200 ms intervals, hashes, at least 20 overlapping
-API requests and the same 150 ms p95 / 250 ms p99 targets. The enabled receiver
-check includes both download and API bodies and uses the same 524,288-byte
-tolerance. Compare at least three enabled and disabled runs per protocol and
-source. As with HTTP/1, receiver samples cannot prove a server-emission bound.
+API requests and the same 150 ms p95 / 250 ms p99 targets. Unlike the HTTP/1
+driver, the multiplexed client starts one goroutine per scheduled API request,
+up to 50. The enabled receiver check includes both download and API bodies and
+uses the same 524,288-byte tolerance. Compare at least three enabled and
+disabled runs per protocol and source. As with HTTP/1, receiver samples
+cannot prove a server-emission bound.
 
 ```sh
 fixture_dir=$(mktemp -d)
