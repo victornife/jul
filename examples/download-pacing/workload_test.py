@@ -12,6 +12,8 @@ import io
 import itertools
 import json
 import pathlib
+import subprocess
+import tempfile
 import threading
 import unittest
 from unittest import mock
@@ -23,6 +25,31 @@ path = pathlib.Path(__file__).with_name("workload.py")
 spec = importlib.util.spec_from_file_location("netns_workload", path)
 workload = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(workload)
+
+
+class HeaderValidationTests(unittest.TestCase):
+    def test_requires_one_exact_header(self):
+        helper = pathlib.Path(__file__).with_name("check-header.sh")
+        for headers, name, value, valid in (
+            ("HTTP/1.1 206 Partial Content\r\ncontent-range: bytes 1024-2047/2097152\r\n",
+             "Content-Range", "bytes 1024-2047/2097152", True),
+            ("Content-Range: bytes 1024-2047/2097152\r\nContent-Range: bytes 0-1023/2097152\r\n",
+             "Content-Range", "bytes 1024-2047/2097152", False),
+            ("Content-Range: bytes 1024-2047/2097152\r\ncontent-range: bytes 1024-2047/2097152\r\n",
+             "Content-Range", "bytes 1024-2047/2097152", False),
+            ("Content-Range: bytes 0-1023/2097152\r\n", "Content-Range", "bytes 1024-2047/2097152", False),
+            ("X-Cache: HIT\r\n", "Content-Range", "bytes 1024-2047/2097152", False),
+            ("x-cache: hit\r\n", "X-Cache", "HIT", True),
+            ("X-Cache: HIT\r\nX-Cache: MISS\r\n", "X-Cache", "HIT", False),
+        ):
+            with self.subTest(headers=headers), tempfile.TemporaryDirectory() as directory:
+                path = pathlib.Path(directory) / "headers"
+                path.write_bytes(headers.encode())
+                result = subprocess.run(
+                    ["sh", str(helper), str(path), name, value],
+                    capture_output=True,
+                )
+                self.assertEqual(result.returncode == 0, valid)
 
 
 class EnvelopeTests(unittest.TestCase):
