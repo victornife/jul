@@ -9066,6 +9066,23 @@
                   ],
                   "additionalProperties": false
                 },
+                "download_pacing": {
+                  "type": "object",
+                  "properties": {
+                    "burst_bytes": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "rate_bytes_per_second": {
+                      "type": "integer",
+                      "format": "int64"
+                    }
+                  },
+                  "additionalProperties": false
+                },
                 "enabled": {
                   "type": "boolean"
                 },
