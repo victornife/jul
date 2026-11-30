@@ -1,11 +1,12 @@
 # Jul.IA — Feature status & GA matrix
 
-> Version 2.25 · Updated 2026-11-24
+> Version 2.26 · Updated 2026-11-30
 >
 > Stable v2.3.1 was published from `ef409c0c7ea0ebabb9b6307352db8ba13e3edf95`.
 > The Beta and Alpha additions recorded below shipped in that release; their
-> maturity and GA criteria are unchanged. This post-tag reconciliation does not
-> modify the immutable packages or extend historical soak evidence.
+> maturity and GA criteria are unchanged. The post-v2.3.1 merges #406, #435,
+> #742, #745 and #746 are recorded as separate Beta rows. This reconciliation
+> does not modify packages or extend historical soak evidence.
 
 The v2.3.1 published source is `ef409c0c7ea0ebabb9b6307352db8ba13e3edf95`,
 with [exact-source release and native package verification](release.md#published-v231-verification).
@@ -114,12 +115,21 @@ not inherit an older GA row merely because it lives in the same package or guide
   package checks verify the tagged artifacts and their startup/upgrade paths,
   not the full sharing workflow or a qualifying long-running GA soak. The
   existing Core HTTP and Console GA records do not certify the additions.
+- **Post-v2.3.1 traffic controls and WebSocket:** #406 application-outcome
+  classification, #745 application quotas, #746 early admission, #435
+  Extended CONNECT and #742 native HTTP/3 WebSocket upstreams are separate
+  Beta capabilities merged on `main`; none is in stable v2.3.1 or inherits
+  older GA evidence. Staging/deployment qualification remains open for #745
+  and #746. Native HTTP/2 WebSocket upstream support remains deferred under
+  #741.
 - **Routing, resilience and auxiliary egress:** the bounded CGC-ROUTE,
   CGC-RES and SEC-EGRESS contracts are independently GA/soaked under
   #527/#590, with eight-hour evidence on unchanged full v2.2.0 source.
   The [reviewed collection deviation](reviews/2026-10-14-ga-soak-590-results.md)
   retains the original count failure and 37 authorised supplemental scrapes;
-  all unchanged gates pass over 2,888 samples. Application-outcome retries #406 remain
+  all unchanged gates pass over 2,888 samples. Application-outcome
+  classification #406 merged after v2.3.1 as a separate default-off Beta
+  capability; it does not inherit CGC-RES soak evidence. Ejection #522 remains
   deferred, and auxiliary egress is not a global firewall.
 - **Configuration authority, generated contracts and NGINX assessment:**
   published in v2.0.0 as separately tracked Beta capabilities; none inherits
@@ -247,6 +257,11 @@ stable release. Publication does not complete the unchecked GA criteria.
 | Bounded cache inspection and observed decisions | CACHE-OPS-02 | core · `console` | `released` | ✅ | ✅ | ✅ | ☐ | ☐ | ✅ | ✅ | ☐ | ✅ | [cache.md](cache.md) |
 | Route-scoped cache policy and conservative reuse guards | CACHE-OPS-03 | core · `console` | `released` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ✅ | ☐ | ✅ | [cache.md](cache.md) |
 | Cache purge recovery and route/backend cutover | CACHE-OPS-04 | core · `console` | `released` | ✅ | ✅ | ✅ | ☐ | ☐ | ✅ | ✅ | ☐ | ✅ | [cache.md](cache.md) |
+| Application-outcome classification for retries and circuits | APP-OUTCOME | core · `console` · `importer` | `merged` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | n/a | ✅ | [upstreams.md](upstreams.md) |
+| Composable application quotas and protected classes | APP-QUOTA | core · `console` | `merged` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | n/a | ✅ | [ratelimit.md](ratelimit.md) |
+| Early traffic admission and operation capacity limits | EARLY-ADMISSION | core · `console` | `merged` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | n/a | ✅ | [ratelimit.md](ratelimit.md) |
+| WebSocket Extended CONNECT on HTTP/2 and HTTP/3 frontends | WS-EXT-CONNECT | core · `http3` | `merged` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | n/a | ✅ | [core-http.md](core-http.md) |
+| Native HTTP/3 WebSocket upstreams | WS-H3-UPSTREAM | `http3` · `console` | `merged` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | n/a | ✅ | [upstreams.md](upstreams.md) |
 | WAF policy evaluation, tuning, and outcome investigation | WAF-OPS | `waf` · `console` | `released` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ✅ | ☐ | ✅ | [waf.md](waf.md) |
 | Security posture review, isolation evidence, and security alerting | SEC-OPS | core · `console` · `waf` | `released` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ✅ | ☐ | ✅ | [security-posture.md](security-posture.md) |
 | Admin listener TLS and client authentication | ADMIN-TLS | core | `released` | ✅ | n/a | ✅ | ✅ | ☐ | ✅ | ✅ | n/a | ✅ | [deployment.md](deployment.md) |
