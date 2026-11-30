@@ -489,6 +489,194 @@ func testDownloadPacingHTTP3ContextCanEndBeforePacketWrite(t *testing.T, explici
 	}
 }
 
+func TestDownloadPacingHTTP3HandlerReturnCanPrecedeServerFinalization(t *testing.T) {
+	for _, streamFence := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stream-fence-%t", streamFence), func(t *testing.T) {
+			testDownloadPacingHTTP3ServerFinalization(t, streamFence)
+		})
+	}
+}
+
+func testDownloadPacingHTTP3ServerFinalization(t *testing.T, streamFence bool) {
+	t.Helper()
+	manager, err := downloadbudget.NewManager(1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	certs := httptest.NewTLSServer(http.NotFoundHandler())
+	defer certs.Close()
+	packet, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := quic.ListenEarly(packet, http3.ConfigureTLSConfig(certs.TLS), &quic.Config{})
+	if err != nil {
+		_ = packet.Close()
+		t.Fatal(err)
+	}
+	smallReturned := make(chan error, 1)
+	server := &http3.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !streamFence {
+			_, lease, err := manager.Select()
+			if err != nil {
+				smallReturned <- err
+				return
+			}
+			defer lease.Done()
+		}
+		_, err := w.Write(bytes.Repeat([]byte("y"), 4095))
+		smallReturned <- err
+	})}
+	handled := make(chan struct{})
+	serverErrors := make(chan error, 1)
+	serverDone := make(chan struct{})
+	go func() {
+		defer close(serverDone)
+		conn, err := listener.Accept(context.Background())
+		if err != nil {
+			serverErrors <- err
+			return
+		}
+		defer conn.CloseWithError(0, "")
+		raw, err := server.NewRawServerConn(conn)
+		if err != nil {
+			serverErrors <- err
+			return
+		}
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				str, err := conn.AcceptUniStream(context.Background())
+				if err != nil {
+					return
+				}
+				go raw.HandleUnidirectionalStream(str)
+			}
+		}()
+		str, err := conn.AcceptStream(context.Background())
+		if err != nil {
+			serverErrors <- err
+		} else {
+			err = func() error {
+				if streamFence {
+					_, lease, err := manager.Select()
+					if err != nil {
+						return err
+					}
+					defer lease.Done()
+				}
+				raw.HandleRequestStream(str)
+				return nil
+			}()
+			if err != nil {
+				serverErrors <- err
+			} else {
+				close(handled)
+			}
+		}
+		wg.Wait()
+	}()
+	// A small receive window keeps Finish blocked until the client reads.
+	transport := &http3.Transport{
+		TLSClientConfig: certs.Client().Transport.(*http.Transport).TLSClientConfig.Clone(),
+		QUICConfig:      &quic.Config{InitialStreamReceiveWindow: 512, MaxStreamReceiveWindow: 512},
+	}
+	defer func() {
+		_ = transport.Close()
+		_ = listener.Close()
+		<-serverDone
+		_ = packet.Close()
+	}()
+	client := &http.Client{Transport: transport, Timeout: 10 * time.Second}
+	response, err := client.Get("https://" + packet.LocalAddr().String() + "/small")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	select {
+	case err := <-smallReturned:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case err := <-serverErrors:
+		t.Fatal(err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("small handler did not return")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	type enableResult struct {
+		guard *downloadbudget.EnableGuard
+		err   error
+	}
+	prepared := make(chan enableResult, 1)
+	go func() {
+		guard, err := manager.PrepareEnable(ctx)
+		prepared <- enableResult{guard, err}
+	}()
+	deadline := time.After(5 * time.Second)
+	for {
+		_, lease, err := manager.Select()
+		if errors.Is(err, downloadbudget.ErrTransition) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		lease.Done()
+		select {
+		case <-deadline:
+			t.Fatal("enable did not fence new selections")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	var result enableResult
+	if !streamFence {
+		select {
+		case result = <-prepared:
+			if result.err != nil {
+				t.Fatal(result.err)
+			}
+			defer result.guard.Release()
+		case <-time.After(5 * time.Second):
+			t.Fatal("handler-scoped lease did not drain")
+		}
+	}
+	select {
+	case <-handled:
+		t.Fatal("stream finalized before the slow client read its body")
+	case result = <-prepared:
+		if result.guard != nil {
+			result.guard.Release()
+		}
+		t.Fatalf("stream-scoped fence completed before finalization: %v", result.err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	body, err := io.ReadAll(response.Body)
+	if err != nil || !bytes.Equal(body, bytes.Repeat([]byte("y"), 4095)) {
+		t.Fatalf("small response body: length %d, error %v", len(body), err)
+	}
+	select {
+	case <-handled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("server finalization did not finish after client read")
+	}
+	if streamFence {
+		select {
+		case result = <-prepared:
+			if result.err != nil {
+				t.Fatal(result.err)
+			}
+			result.guard.Release()
+		case <-time.After(5 * time.Second):
+			t.Fatal("stream-scoped fence did not drain after finalization")
+		}
+	}
+}
+
 func TestDownloadPacingHTTP3AcceptedBytesCanRemainBuffered(t *testing.T) {
 	const requests = 100
 	const size = 1024
