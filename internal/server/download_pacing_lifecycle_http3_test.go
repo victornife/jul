@@ -237,6 +237,144 @@ func TestDownloadPacingHTTP3ParentCancellationIsNotATransportFence(t *testing.T)
 	}
 }
 
+// This experimental fence holds an unpaced lease for the whole connection,
+// including idle time. It does not bound GSO or kernel buffering.
+func TestDownloadPacingHTTP3ServeQUICConnFenceWithDefaultParent(t *testing.T) {
+	manager, err := downloadbudget.NewManager(1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	certs := httptest.NewTLSServer(http.NotFoundHandler())
+	defer certs.Close()
+	packet, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := &pacingGatePacketConn{PacketConn: packet, started: make(chan struct{}), release: make(chan struct{})}
+	listener, err := quic.ListenEarly(gate, http3.ConfigureTLSConfig(certs.TLS), &quic.Config{})
+	if err != nil {
+		_ = packet.Close()
+		t.Fatal(err)
+	}
+	written := make(chan error, 1)
+	server := &http3.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/idle" {
+			_, _ = w.Write([]byte("ok"))
+			return
+		}
+		gate.enabled.Store(true)
+		_, err := w.Write([]byte("buffered response"))
+		written <- err
+	})}
+	served := make(chan error, 1)
+	go func() {
+		conn, err := listener.Accept(context.Background())
+		if err != nil {
+			served <- err
+			return
+		}
+		_, lease, err := manager.Select()
+		if err != nil {
+			served <- err
+			return
+		}
+		defer lease.Done()
+		served <- server.ServeQUICConn(conn)
+	}()
+	client := &http3.Transport{TLSClientConfig: certs.Client().Transport.(*http.Transport).TLSClientConfig.Clone()}
+	var release sync.Once
+	defer func() {
+		release.Do(func() { close(gate.release) })
+		_ = client.Close()
+		_ = listener.Close()
+		_ = server.Close()
+		_ = packet.Close()
+	}()
+	idleResp, err := (&http.Client{Transport: client, Timeout: 5 * time.Second}).Get("https://" + packet.LocalAddr().String() + "/idle")
+	if err != nil {
+		t.Fatal(err)
+	}
+	idleBody, err := io.ReadAll(idleResp.Body)
+	_ = idleResp.Body.Close()
+	if err != nil || idleResp.ProtoMajor != 3 || idleResp.StatusCode != http.StatusOK || string(idleBody) != "ok" {
+		t.Fatalf("idle response: protocol %s, status %d, body %q, error %v",
+			idleResp.Proto, idleResp.StatusCode, idleBody, err)
+	}
+	idleCtx, idleCancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer idleCancel()
+	if guard, err := manager.PrepareEnable(idleCtx); !errors.Is(err, context.DeadlineExceeded) {
+		if guard != nil {
+			guard.Release()
+		}
+		t.Fatalf("enable with an idle connection: %v", err)
+	}
+	requestDone := make(chan error, 1)
+	go func() {
+		resp, err := (&http.Client{Transport: client, Timeout: 5 * time.Second}).Get("https://" + packet.LocalAddr().String())
+		if err == nil {
+			_, err = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+		}
+		requestDone <- err
+	}()
+	select {
+	case err := <-written:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case err := <-requestDone:
+		t.Fatalf("request ended before the handler wrote: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("handler did not write")
+	}
+	select {
+	case <-gate.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("packet write did not block")
+	}
+	clientClosed := make(chan error, 1)
+	go func() { clientClosed <- client.Close() }()
+	select {
+	case err := <-clientClosed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("client did not close")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if guard, err := manager.PrepareEnable(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		if guard != nil {
+			guard.Release()
+		}
+		t.Fatalf("enable while packet write is blocked: %v", err)
+	}
+	select {
+	case err := <-served:
+		t.Fatalf("ServeQUICConn returned while packet write was blocked: %v", err)
+	default:
+	}
+	release.Do(func() { close(gate.release) })
+	select {
+	case <-served:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ServeQUICConn did not finish after packet release")
+	}
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel2()
+	guard, err := manager.PrepareEnable(ctx2)
+	if err != nil {
+		t.Fatalf("enable after connection completion: %v", err)
+	}
+	if err := guard.Activate(downloadbudget.Policy{Rate: 1, Burst: 1}); err != nil {
+		guard.Release()
+		t.Fatal(err)
+	}
+	guard.Release()
+}
+
 func TestDownloadPacingHTTP3LimitedRawStreamRequiresTakeover(t *testing.T) {
 	certs := httptest.NewTLSServer(http.NotFoundHandler())
 	defer certs.Close()
