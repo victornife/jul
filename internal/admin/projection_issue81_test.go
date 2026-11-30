@@ -183,6 +183,44 @@ func TestDownloadPacingPreviewWarnsAboutPublicationFence(t *testing.T) {
 	}
 }
 
+func TestDownloadPacingPreviewUsesServingPolicy(t *testing.T) {
+	source := issue80BaseConfig()
+	source.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}
+	serving := issue80BaseConfig()
+	raw, err := config.Marshal(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assessment, err := previewRawCandidate(context.Background(), source, serving, lifecycle.Live{}, "base", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if warnings := strings.Join(assessment.Diff.Warnings, " "); !strings.Contains(warnings, "existing unpaced requests") {
+		t.Fatalf("raw preview missed enablement from serving policy: %s", warnings)
+	}
+	batch, err := executePatchBatch(context.Background(), patchBatchBaseline{Config: source, Effective: serving}, "", []patchRequest{{
+		Op: "download_pacing_set", DownloadPacing: &downloadPacingPatch{Enabled: ptr(true)},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if warnings := strings.Join(batch.Diff.Warnings, " "); !strings.Contains(warnings, "existing unpaced requests") {
+		t.Fatalf("typed preview missed enablement from serving policy: %s", warnings)
+	}
+	unchanged := diffConfigsWithEffectiveCutover(serving, source, source, source, "")
+	if warnings := strings.Join(unchanged.Warnings, " "); strings.Contains(warnings, "serving-listener") {
+		t.Fatalf("unchanged serving policy invented a fence: %s", warnings)
+	}
+	disabled := diffConfigsWithEffectiveCutover(serving, serving, source, serving, "")
+	if warnings := strings.Join(disabled.Warnings, " "); !strings.Contains(warnings, "serving-listener") {
+		t.Fatalf("preview missed disablement from serving policy: %s", warnings)
+	}
+	unknown := diffConfigsWithEffectiveCutover(source, source, nil, source, "")
+	if warnings := strings.Join(unknown.Warnings, " "); !strings.Contains(warnings, "serving policy is unavailable") {
+		t.Fatalf("missing serving policy was not reported: %s", warnings)
+	}
+}
+
 func TestDownloadPacingPatchPreservesValuesAndValidation(t *testing.T) {
 	c := issue80BaseConfig()
 	op := patchRequest{Op: "download_pacing_set", DownloadPacing: &downloadPacingPatch{

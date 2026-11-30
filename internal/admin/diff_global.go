@@ -355,6 +355,51 @@ func diffGlobalRateLimit(before, after *config.Config, d *ConfigDiff) {
 	d.cover("rate_limit.max_conns")
 }
 
+const (
+	pacingEnableTransitionWarning = "Enabling download pacing waits for existing unpaced requests to finish. During publication, any new serving-listener request may receive 503, including requests outside the pacing scope. Long-lived streams can cause the reload to time out."
+	pacingChangeTransitionWarning = "Publishing this download pacing change may temporarily return 503 to any new serving-listener request, including requests outside the pacing scope."
+)
+
+func warnDownloadPacingTransition(before, after *config.Config, d *ConfigDiff) {
+	b, a := projectDownloadPacing(before), projectDownloadPacing(after)
+	if !b.Enabled && a.Enabled {
+		d.warn(pacingEnableTransitionWarning)
+	} else if b.Enabled && (!a.Enabled || b.RateBytesPerSecond != a.RateBytesPerSecond || b.BurstBytes != a.BurstBytes) {
+		d.warn(pacingChangeTransitionWarning)
+	}
+}
+
+func setDownloadPacingTransitionWarnings(d *ConfigDiff, before, after *config.Config) {
+	warnings := d.Warnings[:0]
+	for _, warning := range d.Warnings {
+		if warning != pacingEnableTransitionWarning && warning != pacingChangeTransitionWarning {
+			warnings = append(warnings, warning)
+		}
+	}
+	d.Warnings = warnings
+	if before == nil || after == nil {
+		d.warn("Download pacing serving policy is unavailable or the candidate could not be resolved; publication may wait for unpaced requests and return 503 to new serving-listener requests. Refresh this preview against the live runtime before applying.")
+		return
+	}
+	warnDownloadPacingTransition(before, after, d)
+}
+
+// AddDownloadPacingAdoptionWarnings uses the captured serving policy even when
+// the previous managed snapshot is unavailable and no source diff can be shown.
+func AddDownloadPacingAdoptionWarnings(out *AdoptPreviewResult, before, after *config.Config) {
+	if out.Diff != nil {
+		setDownloadPacingTransitionWarnings(out.Diff, before, after)
+		return
+	}
+	var d ConfigDiff
+	setDownloadPacingTransitionWarnings(&d, before, after)
+	for _, warning := range d.Warnings {
+		out.Lint = append(out.Lint, validationError{
+			Code: "download_pacing_transition", Path: "download_pacing", Summary: warning, Severity: "warning",
+		})
+	}
+}
+
 func diffDownloadPacing(before, after *config.Config, d *ConfigDiff) {
 	b, a := projectDownloadPacing(before), projectDownloadPacing(after)
 	if b != a {
@@ -372,11 +417,7 @@ func diffDownloadPacing(before, after *config.Config, d *ConfigDiff) {
 			"Size the budget below the available uplink and account for download waits and upstream admission slots.",
 			"docs/traffic-protection.md",
 		))
-		if !b.Enabled && a.Enabled {
-			d.warn("Enabling download pacing waits for existing unpaced requests to finish. During publication, any new serving-listener request may receive 503, including requests outside the pacing scope. Long-lived streams can cause the reload to time out.")
-		} else if b.Enabled {
-			d.warn("Publishing this download pacing change may temporarily return 503 to any new serving-listener request, including requests outside the pacing scope.")
-		}
+		warnDownloadPacingTransition(before, after, d)
 		if a.Enabled {
 			d.warn("Paced downloads can retain upstream admission slots and consume configured write or send deadlines while waiting for the shared budget.")
 		}

@@ -72,6 +72,48 @@ func TestAdoptExternalNoBaseline(t *testing.T) {
 	}
 }
 
+func TestAdoptPreviewWarnsAboutServingPacingTransition(t *testing.T) {
+	c, path := newAuthorityTestCoordinator(t, AuthorityManaged, nil, nil)
+	c.ManagedBaseline = NewManagedBaselineStore(path)
+	serving := config.ProxyTarget("127.0.0.1:9000", ":8080")
+	c.LiveSnapshot = func() server.LiveSnapshot { return server.LiveSnapshot{EffectiveConfig: serving} }
+	candidate := config.ProxyTarget("127.0.0.1:9000", ":8080")
+	candidate.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}
+	raw, err := config.Marshal(candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ManagedBaseline.CommitMark(raw, server.CanonicalVersion(candidate)); err != nil {
+		t.Fatal(err)
+	}
+	assessment, err := c.AssessAdoptExternal()
+	if err != nil || !assessment.OK {
+		t.Fatalf("assessment = %+v, error = %v", assessment, err)
+	}
+	preview := toAdminAdoptPreviewResult(assessment)
+	if preview.Diff == nil || !strings.Contains(strings.Join(preview.Diff.Warnings, " "), "existing unpaced requests") {
+		t.Fatalf("adoption preview missed pacing transition: %+v", preview.Diff)
+	}
+	unadopted, unadoptedPath := newAuthorityTestCoordinator(t, AuthorityManaged, nil, nil)
+	unadopted.ManagedBaseline = NewManagedBaselineStore(unadoptedPath)
+	unadopted.LiveSnapshot = c.LiveSnapshot
+	if err := os.WriteFile(unadoptedPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assessment, err = unadopted.AssessAdoptExternal()
+	if err != nil || !assessment.OK {
+		t.Fatalf("unadopted assessment = %+v, error = %v", assessment, err)
+	}
+	preview = toAdminAdoptPreviewResult(assessment)
+	if preview.Diff != nil || len(preview.Lint) != 1 || preview.Lint[0].Code != "download_pacing_transition" ||
+		!strings.Contains(preview.Lint[0].Summary, "existing unpaced requests") {
+		t.Fatalf("unadopted preview missed pacing warning: %+v", preview)
+	}
+}
+
 // TestAssessAdoptExternalRejectsFileOwned pins that the assessment refuses to
 // run at all outside managed mode, rather than reporting a hollow result.
 func TestAssessAdoptExternalRejectsFileOwned(t *testing.T) {

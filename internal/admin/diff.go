@@ -743,6 +743,7 @@ func diffConfigsWithEffectiveCutover(before, after, beforeEffective, afterEffect
 		}
 	}
 	d.Warnings = warnings
+	setDownloadPacingTransitionWarnings(&d, beforeEffective, afterEffective)
 	d.CacheCutover = nil
 	if beforeEffective != nil && afterEffective != nil {
 		diffCacheCutoverPlan(beforeEffective, afterEffective, &d, mode, modules...)

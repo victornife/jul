@@ -69,6 +69,8 @@ wait and queue-rejection counts. The
 admission metrics. A held grant alone does not prove a slow client.
 Transition refusals that pass listener client-certificate checks are logged as
 503 responses and counted separately as `rejected_transition` selections.
+For external configuration adoption, the CLI prints preview warnings to
+stderr before submitting the adoption, including when `--json` is used.
 
 Use the [constrained-link example](../examples/download-pacing/README.md)
 for configuration, commands, declared latency and integrity targets, and

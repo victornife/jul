@@ -488,12 +488,23 @@ func runAdoption(client *adminclient.Client, common remoteCommon, base, idem, mo
 	if err != nil {
 		return renderRemoteError(common.json, "apply", err, preview.RequestID)
 	}
-	var p map[string]any
+	var p struct {
+		ObservedDigest  string `json:"observed_digest"`
+		BaseVersion     string `json:"base_version"`
+		RestartRequired bool   `json:"restart_required"`
+		Diff            *struct {
+			Warnings []string `json:"warnings"`
+		} `json:"diff"`
+		Lint []struct {
+			Severity string `json:"severity"`
+			Summary  string `json:"summary"`
+		} `json:"lint"`
+	}
 	if err := json.Unmarshal(preview.Body, &p); err != nil {
 		return renderRemoteError(common.json, "apply", err, preview.RequestID)
 	}
-	observed, _ := p["observed_digest"].(string)
-	previewBase, _ := p["base_version"].(string)
+	observed := p.ObservedDigest
+	previewBase := p.BaseVersion
 	if previewBase == "" {
 		previewBase = base
 	}
@@ -504,7 +515,17 @@ func runAdoption(client *adminclient.Client, common remoteCommon, base, idem, mo
 		return renderUsageError(common.json, "apply", "adoption preview base_version differs from --base-version; re-review before applying")
 	}
 	if !common.json {
-		fmt.Fprintf(stdout, "adoption preview: base=%s restart_required=%v\n", previewBase, p["restart_required"])
+		fmt.Fprintf(stdout, "adoption preview: base=%s restart_required=%v\n", previewBase, p.RestartRequired)
+	}
+	if p.Diff != nil {
+		for _, warning := range p.Diff.Warnings {
+			fmt.Fprintf(stderr, "adoption preview warning: %s\n", warning)
+		}
+	}
+	for _, diagnostic := range p.Lint {
+		if diagnostic.Severity == "warning" {
+			fmt.Fprintf(stderr, "adoption preview warning: %s\n", diagnostic.Summary)
+		}
 	}
 	prepared, err := client.PrepareAdopt(adminclient.AdoptRequest{BaseVersion: previewBase, ObservedDigest: observed, Mode: mode, Confirm: true}, idem)
 	if err != nil {

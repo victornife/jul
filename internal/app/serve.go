@@ -1382,6 +1382,7 @@ func toAdminAdoptPreviewResult(a AdoptExternalAssessment) admin.AdoptPreviewResu
 		} else {
 			out.DiffUnavailableReason = "no_prior_managed_state"
 		}
+		admin.AddDownloadPacingAdoptionWarnings(&out, a.servingEffective, a.candidateEffective)
 		return out
 	}
 	prevCfg, perr := config.Parse(a.PreviousRaw)
@@ -1390,6 +1391,7 @@ func toAdminAdoptPreviewResult(a AdoptExternalAssessment) admin.AdoptPreviewResu
 		d := admin.DiffConfigs(prevCfg, candCfg)
 		out.Diff = &d
 	}
+	admin.AddDownloadPacingAdoptionWarnings(&out, a.servingEffective, a.candidateEffective)
 	return out
 }
 

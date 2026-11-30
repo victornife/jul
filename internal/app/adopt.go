@@ -31,6 +31,8 @@ type AdoptExternalAssessment struct {
 	PreviousRaw        []byte
 	RestartRequired    bool
 	ValidationErrors   []string
+	servingEffective   *config.Config
+	candidateEffective *config.Config
 }
 
 // originForBaselineState maps a managed-baseline state to the §11.2.1 origin
@@ -180,6 +182,10 @@ func (c *ConfigApplyCoordinator) AssessAdoptExternal() (AdoptExternalAssessment,
 		pfResult.PreparedAdmin.Abort()
 	}
 
+	var servingEffective *config.Config
+	if c.LiveSnapshot != nil {
+		servingEffective = c.LiveSnapshot().EffectiveConfig
+	}
 	return AdoptExternalAssessment{
 		OK:                 true,
 		Origin:             origin,
@@ -190,6 +196,8 @@ func (c *ConfigApplyCoordinator) AssessAdoptExternal() (AdoptExternalAssessment,
 		CandidateVersion:   server.CanonicalVersion(cfg),
 		PreviousRaw:        prevRaw,
 		RestartRequired:    restartRequired,
+		servingEffective:   servingEffective,
+		candidateEffective: pfResult.Candidate.Effective,
 	}, nil
 }
 
