@@ -68,7 +68,7 @@ func (e *ErrorPages) Render(w http.ResponseWriter, r *http.Request, code int) {
 	if e != nil {
 		if target, ok := e.pages[code]; ok {
 			if isURL(target) {
-				http.Redirect(w, r, target, http.StatusFound)
+				respwriter.Redirect(w, r, target, http.StatusFound)
 				return
 			}
 			if body, err := readErrorPage(target); err == nil {

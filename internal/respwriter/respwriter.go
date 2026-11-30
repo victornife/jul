@@ -207,6 +207,21 @@ func WriteBody(dst io.Writer, request *http.Request, body []byte) (int, error) {
 	return writeBody(dst, writeChunkLimit(request), body)
 }
 
+// Redirect preserves net/http redirect semantics while respecting a requested
+// body write limit.
+func Redirect(dst http.ResponseWriter, request *http.Request, target string, code int) {
+	http.Redirect(redirectWriter{ResponseWriter: dst, request: request}, request, target, code)
+}
+
+type redirectWriter struct {
+	http.ResponseWriter
+	request *http.Request
+}
+
+func (w redirectWriter) Write(body []byte) (int, error) {
+	return WriteBody(w.ResponseWriter, w.request, body)
+}
+
 func writeBody(dst io.Writer, limit int, body []byte) (int, error) {
 	if limit <= 0 || len(body) <= limit {
 		return dst.Write(body)

@@ -47,15 +47,6 @@ type compiledRewrite struct {
 	flag        string // "", "last", "break", "redirect", "permanent"
 }
 
-type rewriteRedirectWriter struct {
-	http.ResponseWriter
-	request *http.Request
-}
-
-func (w rewriteRedirectWriter) Write(body []byte) (int, error) {
-	return respwriter.WriteBody(w.ResponseWriter, w.request, body)
-}
-
 // applyRewrites runs the location's rewrite rules against the request path.
 // It returns true if it already wrote a response (a redirect), in which case
 // the caller must not continue to the handler.
@@ -72,10 +63,10 @@ func applyRewrites(rules []compiledRewrite, w http.ResponseWriter, r *http.Reque
 		target := rw.re.ReplaceAllString(path, rw.replacement)
 		switch rw.flag {
 		case "redirect":
-			http.Redirect(rewriteRedirectWriter{w, r}, r, localRedirectTarget(target), http.StatusFound)
+			respwriter.Redirect(w, r, localRedirectTarget(target), http.StatusFound)
 			return true
 		case "permanent":
-			http.Redirect(rewriteRedirectWriter{w, r}, r, localRedirectTarget(target), http.StatusMovedPermanently)
+			respwriter.Redirect(w, r, localRedirectTarget(target), http.StatusMovedPermanently)
 			return true
 		default: // "", "last", "break"
 			path = target

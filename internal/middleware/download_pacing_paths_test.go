@@ -167,6 +167,48 @@ func TestDownloadPacingHTTP2LargeDirectoryListing(t *testing.T) {
 	}
 }
 
+func TestDownloadPacingHTTP2LargeErrorPageRedirect(t *testing.T) {
+	target := "https://example.test/?" + strings.Repeat("&x=1", 16000)
+	pages, err := handler.NewErrorPages(map[string]string{"404": target})
+	if err != nil {
+		t.Fatal(err)
+	}
+	render := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pages.Render(w, r, http.StatusNotFound)
+	})
+	baseline := httptest.NewRecorder()
+	render.ServeHTTP(baseline, httptest.NewRequest(http.MethodGet, "/", nil))
+	want := baseline.Body.Bytes()
+	if baseline.Code != http.StatusFound || len(want) <= int(downloadbudget.MaxChunk) {
+		t.Fatalf("baseline status %d, body size %d", baseline.Code, len(want))
+	}
+	budget, err := downloadbudget.New(downloadbudget.Policy{Rate: 1 << 20, Burst: downloadbudget.MaxChunk}, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer budget.Close()
+	pacing, err := middleware.DownloadPacing(budget, middleware.DownloadPacingOptions{
+		WaitTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second,
+		OnSelection: func(middleware.DownloadPacingSelection) {},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, serverURL := startPacingHTTP12(true)(t, pacing(render))
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	res, err := client.Get(serverURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, readErr := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if readErr != nil || res.ProtoMajor != 2 || res.StatusCode != http.StatusFound ||
+		res.Header.Get("Location") != target || !bytes.Equal(body, want) {
+		t.Fatalf("protocol %s status %d body %d, location length %d, error %v",
+			res.Proto, res.StatusCode, len(body), len(res.Header.Get("Location")), readErr)
+	}
+}
+
 func TestDownloadPacingHTTP2LargeCacheRevalidation(t *testing.T) {
 	content := bytes.Repeat([]byte("x"), 256<<10)
 	var origins, selected atomic.Int32
