@@ -12,10 +12,13 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"jul/internal/config"
+	"jul/internal/downloadbudget"
+	"jul/internal/middleware"
 	"jul/internal/upstream"
 )
 
@@ -194,6 +197,96 @@ func TestHTTPClientCancellationDuringResponseBodyIsHealthNeutral(t *testing.T) {
 	b := pool.Backends()[0]
 	if !b.Available() || b.FailCount() != 1 || b.Inflight() != 0 {
 		t.Fatalf("mid-body cancellation changed prior health evidence: available=%t fails=%d inflight=%d", b.Available(), b.FailCount(), b.Inflight())
+	}
+}
+
+func TestHTTPPacingWaitFailureIsHealthNeutralAndDoesNotRetry(t *testing.T) {
+	for _, mode := range []string{"timeout", "client_cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			var attempts atomic.Int64
+			origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				attempts.Add(1)
+				w.Header().Set("Content-Length", strconv.Itoa(1<<20))
+				_, _ = io.WriteString(w, strings.Repeat("x", 1<<20))
+			}))
+			defer origin.Close()
+
+			proxy, pool := inspectableHTTPProxyWithLocation(t, strings.TrimPrefix(origin.URL, "http://"), 3, config.LocationConfig{ProxyRetries: 2})
+			prior, err := pool.Pick()
+			if err != nil {
+				t.Fatal(err)
+			}
+			pool.RecordAttempt(prior, upstream.BackendProtocolFailure(upstream.ReasonUpstreamConnectFailed))
+			pool.Release(prior.Backend)
+			budget, err := downloadbudget.New(downloadbudget.Policy{Rate: 1, Burst: 65536}, 4, 4)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer budget.Close()
+			grant, err := budget.Acquire(context.Background(), 65536)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := grant.Settle(grant.Size()); err != nil {
+				t.Fatal(err)
+			}
+			pacing, err := middleware.DownloadPacing(budget, middleware.DownloadPacingOptions{
+				WaitTimeout: time.Second, WriteTimeout: 5 * time.Second,
+				OnSelection: func(middleware.DownloadPacingSelection) {},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan struct{})
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer close(done)
+				pacing(proxy).ServeHTTP(w, r)
+			}))
+			server.EnableHTTP2 = true
+			server.StartTLS()
+			defer server.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			clientDone := make(chan error, 1)
+			go func() {
+				response, err := server.Client().Do(req)
+				if err == nil {
+					_, err = io.Copy(io.Discard, response.Body)
+					_ = response.Body.Close()
+				}
+				clientDone <- err
+			}()
+			deadline := time.Now().Add(5 * time.Second)
+			for budget.Snapshot().Waiters == 0 {
+				if time.Now().After(deadline) {
+					t.Fatal("proxy did not wait for download budget")
+				}
+				time.Sleep(time.Millisecond)
+			}
+			if mode == "client_cancel" {
+				cancel()
+			}
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("proxy did not release a failed paced response")
+			}
+			if err := <-clientDone; err == nil {
+				t.Fatal("client unexpectedly received a complete response")
+			}
+			b := pool.Backends()[0]
+			if !b.Available() || b.FailCount() != 1 || b.Inflight() != 0 || attempts.Load() != 1 {
+				t.Fatalf("pacing failure affected backend: available=%t fails=%d inflight=%d attempts=%d",
+					b.Available(), b.FailCount(), b.Inflight(), attempts.Load())
+			}
+			if snapshot := budget.Snapshot(); snapshot.Waiters != 0 || snapshot.Outstanding != 0 {
+				t.Fatalf("pacing failure leaked budget state: %+v", snapshot)
+			}
+		})
 	}
 }
 

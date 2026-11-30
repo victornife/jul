@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -21,6 +22,7 @@ import (
 	"jul/internal/downloadbudget"
 	"jul/internal/inspection"
 	"jul/internal/lifecycle"
+	"jul/internal/redact"
 	"jul/internal/upstream"
 )
 
@@ -100,6 +102,66 @@ func TestDownloadPacingReloadPublishPreservesBudgetAcrossRollback(t *testing.T) 
 	}
 	if available, maximum := budget.Snapshot().AvailableBytes, before+2*int64(time.Since(start)/time.Second)+2; available > maximum {
 		t.Fatalf("reload minted burst credit: %d bytes available", available)
+	}
+}
+
+func TestDownloadPacingUnavailableManagerAbortsStartupAndReload(t *testing.T) {
+	for _, mode := range []string{"missing", "closed"} {
+		t.Run(mode, func(t *testing.T) {
+			addr := freePort(t)
+			initial := cfgWith(addr)
+			enabled, err := initial.Clone()
+			if err != nil {
+				t.Fatal(err)
+			}
+			enabled.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 1, BurstBytes: 65536}
+			manager, err := downloadbudget.NewManager(4, 4)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode == "closed" {
+				manager.Close()
+			} else {
+				defer manager.Close()
+				manager = nil
+			}
+			var commits, aborts int
+			factory := func(_ context.Context, _ *config.Config) (map[string]http.Handler, uint64, func() (upstream.SnapshotMap, func()), func(), error) {
+				return map[string]http.Handler{addr: http.NotFoundHandler()}, 1,
+					func() (upstream.SnapshotMap, func()) { commits++; return nil, nil },
+					func() { aborts++ }, nil
+			}
+			startup := New(enabled, enabled, lifecycle.ComputeFingerprint(enabled), quietLogger(), factory, nil, nil)
+			startup.DownloadBudget = manager
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			err = startup.Run(ctx, nil, redact.EmptyState())
+			if err == nil || !strings.Contains(err.Error(), "download pacing") || commits != 0 || aborts != 1 {
+				t.Fatalf("startup error %v, commits %d, aborts %d", err, commits, aborts)
+			}
+			aborts = 0
+			live := New(initial, initial, lifecycle.ComputeFingerprint(initial), quietLogger(), factory, nil, nil)
+			live.DownloadBudget = manager
+			candidate, err := config.NewCandidate(enabled)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan := live.newReloadPlan(context.Background(), candidate.Raw, candidate, nil)
+			for _, phase := range []func() error{plan.Resolve, plan.AssessServingChange, plan.Prepare, plan.StageListeners} {
+				if err := phase(); err != nil {
+					plan.Abort()
+					t.Fatal(err)
+				}
+			}
+			_, err = plan.Publish()
+			plan.Abort()
+			if err == nil || !strings.Contains(err.Error(), "download pacing") || commits != 0 || aborts != 1 {
+				t.Fatalf("reload error %v, commits %d, aborts %d", err, commits, aborts)
+			}
+			if live.cfg.DownloadPacing != nil {
+				t.Fatal("failed publication changed the live configuration")
+			}
+		})
 	}
 }
 
