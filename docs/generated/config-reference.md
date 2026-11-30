@@ -1130,26 +1130,24 @@ BurstBytes is the aggregate bucket capacity in body bytes.
 | | |
 | --- | --- |
 | Type | `integer` |
-| Lifecycle | `ignored_deprecated` |
+| Lifecycle | `hot_reload` |
 | Subsystem | `download_pacing` |
-| Why | disabled download pacing stores the burst without applying it |
-| Flags | ignored |
+| Why | the process-owned budget publishes burst edits without minting burst credit; disabled values are stored |
 | Constraint | 0 or 65536..16777216 |
-| Zero/empty semantics | omitted/zero is allowed while disabled; enabling is unavailable |
-| Active when | validated when set; pacing cannot currently be enabled |
+| Zero/empty semantics | omitted/zero is allowed only while disabled |
+| Active when | validated when set; used when pacing is enabled |
 
 ## `download_pacing.enabled` {#download_pacing-enabled}
 
-Enabled requests node-wide download pacing; true is not yet supported.
+Enabled requests node-wide download pacing.
 
 | | |
 | --- | --- |
 | Type | `bool` |
-| Lifecycle | `validation_rejected_reserved` |
+| Lifecycle | `hot_reload` |
 | Subsystem | `download_pacing` |
-| Why | enabling download pacing is rejected until serving integration is available |
-| Flags | reserved |
-| Constraint | false only; true is reserved |
+| Why | the process-owned budget is published with the handler generation; enable waits for existing unpaced requests to finish |
+| Constraint | true requires a positive rate and a burst of at least 65536 bytes |
 | Zero/empty semantics | omitted/false leaves pacing disabled |
 | Active when | always |
 
@@ -1160,13 +1158,12 @@ RateBytesPerSecond is the sustained aggregate body-byte rate.
 | | |
 | --- | --- |
 | Type | `integer` |
-| Lifecycle | `ignored_deprecated` |
+| Lifecycle | `hot_reload` |
 | Subsystem | `download_pacing` |
-| Why | disabled download pacing stores the rate without applying it |
-| Flags | ignored |
+| Why | the process-owned budget publishes rate edits without minting burst credit; disabled values are stored |
 | Constraint | 0..1073741824 |
-| Zero/empty semantics | omitted/zero is allowed while disabled; enabling is unavailable |
-| Active when | validated when set; pacing cannot currently be enabled |
+| Zero/empty semantics | omitted/zero is allowed only while disabled |
+| Active when | validated when set; used when pacing is enabled |
 
 ## `egress.allow` {#egress-allow}
 

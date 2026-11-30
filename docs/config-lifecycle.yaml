@@ -30,7 +30,7 @@ subsystems:
   config_authority: "Which subsystem owns configuration persistence, history and drift: managed or file_owned."
   cors: "Per-location Cross-Origin Resource Sharing policy and the preflight terminator it turns on."
   discovery: "Dynamic backend discovery for an upstream pool."
-  download_pacing: "Reserved process-wide HTTP response-body pacing configuration."
+  download_pacing: "Process-wide HTTP response-body pacing configuration."
   egress: "The outbound-destination allow-list applied to auxiliary fetches."
   error_log: "Legacy error-log destinations kept for v1 compatibility."
   error_pages: "Per-server custom error documents."
@@ -85,11 +85,11 @@ counts:
   registry_entries: 449
   startup_consumed: 39
   by_class:
-    hot_reload: 394
+    hot_reload: 397
     restart_required: 39
     new_listener_only: 7
-    ignored_deprecated: 6
-    validation_rejected_reserved: 3
+    ignored_deprecated: 4
+    validation_rejected_reserved: 2
 
 conditions:
   retained_listener: "at least one listen address kept across this reload changed the value it bound with, so the running listener keeps the old value until the process restarts"
@@ -456,20 +456,17 @@ fields:
     subsystem: compression
     reason: "the compression middleware is rebuilt with the handler tree on each successful reload"
   - path: "download_pacing.burst_bytes"
-    class: ignored_deprecated
+    class: hot_reload
     subsystem: download_pacing
-    reason: "disabled download pacing stores the burst without applying it"
-    ignored: true
+    reason: "the process-owned budget publishes burst edits without minting burst credit; disabled values are stored"
   - path: "download_pacing.enabled"
-    class: validation_rejected_reserved
+    class: hot_reload
     subsystem: download_pacing
-    reason: "enabling download pacing is rejected until serving integration is available"
-    reserved: true
+    reason: "the process-owned budget is published with the handler generation; enable waits for existing unpaced requests to finish"
   - path: "download_pacing.rate_bytes_per_second"
-    class: ignored_deprecated
+    class: hot_reload
     subsystem: download_pacing
-    reason: "disabled download pacing stores the rate without applying it"
-    ignored: true
+    reason: "the process-owned budget publishes rate edits without minting burst credit; disabled values are stored"
   - path: "egress.allow"
     class: hot_reload
     subsystem: egress

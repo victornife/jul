@@ -172,11 +172,12 @@ func TestStatusAPI(t *testing.T) {
 			Strategy: "consistent_hash",
 			Hash:     &config.HashConfig{Key: "cookie", Name: "sid"},
 		}},
-		Compression:   config.CompressionConfig{Enabled: config.Bool(true), Encoders: []string{"gzip", "br"}},
-		Observability: config.ObservabilityConfig{Metrics: config.MetricsConfig{RouteLabel: true}},
-		RateLimit:     config.RateLimitConfig{Enabled: true, Rate: 100},
-		Cache:         config.CacheConfig{Enabled: true, Lock: true, LockTimeout: config.Duration(5 * time.Second)},
-		Admin:         config.AdminConfig{Enabled: true, Listen: "127.0.0.1:9090"},
+		Compression:    config.CompressionConfig{Enabled: config.Bool(true), Encoders: []string{"gzip", "br"}},
+		Observability:  config.ObservabilityConfig{Metrics: config.MetricsConfig{RouteLabel: true}},
+		RateLimit:      config.RateLimitConfig{Enabled: true, Rate: 100},
+		DownloadPacing: &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 262144, BurstBytes: 65536},
+		Cache:          config.CacheConfig{Enabled: true, Lock: true, LockTimeout: config.Duration(5 * time.Second)},
+		Admin:          config.AdminConfig{Enabled: true, Listen: "127.0.0.1:9090"},
 	}
 	s := newTestServer(t, config.AdminConfig{}, Deps{
 		Metrics:                     http.NewServeMux(),
@@ -203,7 +204,7 @@ func TestStatusAPI(t *testing.T) {
 	wantActive := []string{
 		"Virtual hosts", "Static file serving", "Reverse proxy", "Response cache",
 		"Downstream send timeout",
-		"Compression", "Rate limiting", "Early admission", "Application quotas", "TLS", "Mutual TLS (client certs)", "ACME DNS-01 (RFC 2136)",
+		"Compression", "Rate limiting", "Download pacing", "Early admission", "Application quotas", "TLS", "Mutual TLS (client certs)", "ACME DNS-01 (RFC 2136)",
 		"Access control (auth)", "Trusted client address", "HTTP/3 (QUIC)",
 		"WebSocket Extended CONNECT (HTTP/2)", "WebSocket Extended CONNECT (HTTP/3)",
 		"WebSocket upstream HTTP/3",
@@ -225,6 +226,9 @@ func TestStatusAPI(t *testing.T) {
 	}
 	if got := statusRows["Early admission"].Detail; got != "1 policy; 1 attached route" {
 		t.Errorf("early admission status detail = %q, want bounded policy and route counts", got)
+	}
+	if got := statusRows["Download pacing"].Detail; !strings.Contains(got, "262144 bytes/s") || !strings.Contains(got, "not network emission") {
+		t.Errorf("download pacing status detail = %q", got)
 	}
 	wantInactive := []string{"FastCGI / uWSGI", "gRPC passthrough", "L4 stream proxy", "WASM plugins", "Secret references", "Web application firewall (WAF)"}
 	for _, name := range wantInactive {

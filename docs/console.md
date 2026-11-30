@@ -1397,11 +1397,11 @@ new admissions observe the published listener cap while admitted connections
 continue undisturbed. Mixed candidates still stage whole when another changed
 field is restart-bound.
 
-The draft Download pacing card displays the reserved node-wide byte-rate and
-burst settings and can edit them while disabled. Enablement is unavailable
-until the serving candidate is qualified. Its preview distinguishes
-response-writer accepted body bytes from network emission, and warns about
-uplink headroom and upstream slots held by paced downloads.
+The Download pacing card edits the node-wide byte-rate and burst settings.
+Its preview distinguishes response-writer accepted body bytes from network
+emission, and warns about uplink headroom and upstream slots held by paced
+downloads. Enabling waits for unpaced requests to finish and may reject new
+requests during the transition; eligible routes with plugins are unsupported.
 
 Cache intentionally has no `cache_set`. The editor regenerates the complete
 seven-field `[cache]` table from the exact raw fetch and keeps the candidate and

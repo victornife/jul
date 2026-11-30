@@ -11,6 +11,11 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ### Added
 
+- Add opt-in shared HTTP response-body pacing for eligible static and proxy
+  downloads, with bounded waiting, reload-safe budget accounting, Console
+  controls and a constrained-link example (#626 candidate). Writer-accepted
+  body bytes are not a network-emission or NIC bandwidth guarantee; plugin
+  compatibility and broader deployment qualification remain pending.
 - Add a standalone two-level `jul help` CLI command (`jul help` / `jul --help`
   for an intent-grouped overview separating local workflows, read-only admin
   inspection, and live deployment mutations; `jul help <command>` / `jul

@@ -244,7 +244,7 @@ presence and access separately before starting that package.
 
 ### Structured sparse global operations
 
-The structured patch API supports three process-wide operations:
+The structured patch API supports these process-wide operations:
 
 - `global_set` for `worker_threads`, `log_level`, `log_format`,
   `shutdown_timeout`, `reload_timeout`, and `redact_min_secret_length`
@@ -256,9 +256,9 @@ The structured patch API supports three process-wide operations:
 - `compression_set` for every field in `[compression]`;
 - `rate_limit_global_set` for `enabled`, `key`, `rate`, `burst`, and
   listener-global `max_conns`;
-- `download_pacing_set` for the reserved `enabled`, `rate_bytes_per_second`,
-  and `burst_bytes` fields. Enabling remains rejected while the serving
-  candidate is incomplete.
+- `download_pacing_set` for `enabled`, `rate_bytes_per_second`, and
+  `burst_bytes`. See the [download pacing workload](../examples/download-pacing/README.md)
+  for supported traffic, accounting and operational limits.
 
 Each payload is required and must contain at least one field. Omitted fields
 preserve the current value; explicit false, zero, empty string, and empty arrays

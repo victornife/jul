@@ -453,6 +453,279 @@ func TestDownloadPacingFenceTracksServingRequests(t *testing.T) {
 	}
 }
 
+func TestDownloadPacingLiveConfigurationTransitions(t *testing.T) {
+	unpacedEntered, pacedEntered := make(chan struct{}), make(chan struct{})
+	unpacedRelease, pacedRelease := make(chan struct{}), make(chan struct{})
+	releaseUnpaced := sync.OnceFunc(func() { close(unpacedRelease) })
+	releasePaced := sync.OnceFunc(func() { close(pacedRelease) })
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/unpaced":
+			close(unpacedEntered)
+			<-unpacedRelease
+		case "/paced":
+			close(pacedEntered)
+			<-pacedRelease
+		}
+		_, _ = io.WriteString(w, strings.Repeat("x", 1024))
+	}))
+	defer backend.Close()
+	defer releaseUnpaced()
+	defer releasePaced()
+
+	addr := freePort(t)
+	cfg := config.ProxyTarget(backend.URL, addr)
+	startup, err := config.NewCandidate(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	factory, cleanup := minimalFactory(t)
+	defer cleanup()
+	manager, err := downloadbudget.NewManager(4, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	factory.DownloadBudget = manager
+	live := server.New(startup.Effective, startup.Raw, lifecycle.ComputeFingerprint(startup.Effective),
+		factory.Log, factory.Prepare, config.NewTOMLSource(""),
+		func(_ context.Context, c *config.Config) error { return config.Validate(c) })
+	live.DownloadBudget = manager
+	ready := make(chan struct{})
+	live.OnInitialGenerationReady = func() { close(ready) }
+	ctx, cancel := context.WithCancel(context.Background())
+	reloads := make(chan server.ReloadRequest, 1)
+	done := make(chan error, 1)
+	go func() { done <- live.Run(ctx, reloads, startup.Redaction) }()
+	defer func() {
+		releaseUnpaced()
+		releasePaced()
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("server shutdown: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("server did not shut down")
+		}
+	}()
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("server did not start")
+	}
+	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableCompression: true}}
+	request := func(path string) error {
+		response, err := client.Get("http://" + addr + path)
+		if err != nil {
+			return err
+		}
+		body, err := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if err != nil || response.StatusCode != http.StatusOK || string(body) != strings.Repeat("x", 1024) {
+			return fmt.Errorf("status %d, body %d bytes, error %v", response.StatusCode, len(body), err)
+		}
+		return nil
+	}
+	waitEntered := func(entered <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("request did not reach backend")
+		}
+	}
+	reload := func(c *config.Config) <-chan server.ReloadResult {
+		t.Helper()
+		candidate, err := config.NewCandidate(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := make(chan server.ReloadResult, 1)
+		reloads <- server.ReloadRequest{Source: server.ReloadSourceAdmin, Candidate: candidate, Result: result}
+		return result
+	}
+	waitReload := func(result <-chan server.ReloadResult) {
+		t.Helper()
+		select {
+		case r := <-result:
+			if r.Outcome != server.ReloadAppliedLive || !r.Published {
+				t.Fatalf("reload: %+v", r)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("reload did not complete")
+		}
+	}
+	unpacedDone := make(chan error, 1)
+	go func() { unpacedDone <- request("/unpaced") }()
+	waitEntered(unpacedEntered)
+	enabled, err := cfg.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	enabled.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 1, BurstBytes: 65536}
+	enabling := reload(enabled)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		_, lease, selectErr := manager.Select()
+		if errors.Is(selectErr, downloadbudget.ErrTransition) {
+			break
+		}
+		if selectErr != nil {
+			t.Fatal(selectErr)
+		}
+		if lease != nil {
+			lease.Done()
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("enable did not fence selections")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	response, err := client.Get("http://" + addr + "/probe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("request during enable returned %d", response.StatusCode)
+	}
+	releaseUnpaced()
+	if err := <-unpacedDone; err != nil {
+		t.Fatal(err)
+	}
+	waitReload(enabling)
+	budget := manager.Current()
+	if budget == nil {
+		t.Fatal("enable did not publish the budget")
+	}
+	pacedDone := make(chan error, 1)
+	go func() { pacedDone <- request("/paced") }()
+	waitEntered(pacedEntered)
+	updated, err := enabled.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated.DownloadPacing.RateBytesPerSecond = 2
+	waitReload(reload(updated))
+	if manager.Current() != budget || budget.Snapshot().Policy.Rate != 2 {
+		t.Fatal("rate change did not update the existing budget")
+	}
+	waitReload(reload(enabled))
+	waitReload(reload(cfg))
+	if manager.Current() != nil {
+		t.Fatal("disable did not stop new paced selections")
+	}
+	before := budget.Snapshot().AvailableBytes
+	releasePaced()
+	if err := <-pacedDone; err != nil {
+		t.Fatal(err)
+	}
+	if after := budget.Snapshot().AvailableBytes; after > before-1024+10 {
+		t.Fatalf("active response lost its budget after disable: before %d, after %d", before, after)
+	}
+	before = budget.Snapshot().AvailableBytes
+	waitReload(reload(enabled))
+	if manager.Current() != budget || budget.Snapshot().AvailableBytes > before+10 {
+		t.Fatal("re-enable replaced or refilled the existing budget")
+	}
+}
+
+func TestDownloadPacingEnabledAtStartup(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, strings.Repeat("x", 1024))
+	}))
+	defer backend.Close()
+	addr := freePort(t)
+	cfg := config.ProxyTarget(backend.URL, addr)
+	cfg.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 1, BurstBytes: 65536}
+	startup, err := config.NewCandidate(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	factory, cleanup := minimalFactory(t)
+	defer cleanup()
+	manager, err := downloadbudget.NewManager(4, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	factory.DownloadBudget = manager
+	live := server.New(startup.Effective, startup.Raw, lifecycle.ComputeFingerprint(startup.Effective),
+		factory.Log, factory.Prepare, config.NewTOMLSource(""),
+		func(_ context.Context, c *config.Config) error { return config.Validate(c) })
+	live.DownloadBudget = manager
+	ready := make(chan struct{})
+	live.OnInitialGenerationReady = func() { close(ready) }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- live.Run(ctx, nil, startup.Redaction) }()
+	defer func() {
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("server shutdown: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("server did not shut down")
+		}
+	}()
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("server did not start")
+	}
+	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableCompression: true}}
+	response, err := client.Get("http://" + addr + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err != nil || response.StatusCode != http.StatusOK || string(body) != strings.Repeat("x", 1024) {
+		t.Fatalf("startup response: status %d, bytes %d, error %v", response.StatusCode, len(body), err)
+	}
+	budget := manager.Current()
+	if budget == nil || budget.Snapshot().AvailableBytes > 65536-1024+2 {
+		t.Fatal("startup response did not use the configured shared budget")
+	}
+}
+
+func BenchmarkDownloadPacingFence(b *testing.B) {
+	manager, err := downloadbudget.NewManager(4, 4)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer manager.Close()
+	next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
+	for _, mode := range []string{"without_fence", "disabled", "enabled"} {
+		b.Run(mode, func(b *testing.B) {
+			handler := http.Handler(next)
+			if mode != "without_fence" {
+				handler = downloadPacingFence(manager)(next)
+			}
+			if mode == "enabled" {
+				p, err := manager.PreparePublication(context.Background(), &downloadbudget.Policy{Rate: 1, Burst: 65536})
+				if err != nil {
+					b.Fatal(err)
+				}
+				p.Commit()
+				p.Release()
+			}
+			b.ReportAllocs()
+			b.RunParallel(func(pb *testing.PB) {
+				req := httptest.NewRequest(http.MethodGet, "/", nil)
+				w := httptest.NewRecorder()
+				for pb.Next() {
+					handler.ServeHTTP(w, req)
+				}
+			})
+		})
+	}
+}
+
 func TestHTTPMetricInventoryPublishedBeforeReloadCallback(t *testing.T) {
 	backend := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(writer, "body") }))
 	defer backend.Close()

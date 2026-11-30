@@ -255,9 +255,6 @@ func validateDownloadPacing(c *DownloadPacingConfig) []error {
 		if c.RateBytesPerSecond == 0 || c.BurstBytes == 0 {
 			errs = append(errs, errors.New("[download_pacing] enabled requires a positive rate and burst"))
 		}
-		if !DownloadPacingAvailable {
-			errs = append(errs, errors.New("[download_pacing] is not yet available for serving"))
-		}
 	}
 	return errs
 }

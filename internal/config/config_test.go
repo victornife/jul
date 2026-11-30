@@ -798,7 +798,7 @@ func TestRateLimitDefaults(t *testing.T) {
 	}
 }
 
-func TestDownloadPacingReservedConfiguration(t *testing.T) {
+func TestDownloadPacingConfiguration(t *testing.T) {
 	tests := []struct {
 		name   string
 		policy *DownloadPacingConfig
@@ -813,7 +813,7 @@ func TestDownloadPacingReservedConfiguration(t *testing.T) {
 		{"small burst", &DownloadPacingConfig{BurstBytes: 65535}, "burst_bytes"},
 		{"excessive burst", &DownloadPacingConfig{BurstBytes: 16<<20 + 1}, "burst_bytes"},
 		{"enabled missing values", &DownloadPacingConfig{Enabled: true}, "requires a positive rate and burst"},
-		{"enabled valid values", &DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 1, BurstBytes: 65536}, "not yet available for serving"},
+		{"enabled valid values", &DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 1, BurstBytes: 65536}, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -857,8 +857,8 @@ burst_bytes = 65536
 	if cfg.DownloadPacing.Enabled {
 		t.Fatal("clone shares pacing configuration")
 	}
-	if err := PreflightClone(clone); err == nil || !strings.Contains(err.Error(), "not yet available for serving") {
-		t.Fatalf("preflight enabled pacing = %v", err)
+	if err := PreflightClone(clone); err != nil {
+		t.Fatalf("preflight enabled pacing: %v", err)
 	}
 }
 

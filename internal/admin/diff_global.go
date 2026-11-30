@@ -372,6 +372,12 @@ func diffDownloadPacing(before, after *config.Config, d *ConfigDiff) {
 			"Size the budget below the available uplink and account for download waits and upstream admission slots.",
 			"docs/traffic-protection.md",
 		))
+		if !b.Enabled && a.Enabled {
+			d.warn("Enabling download pacing waits for existing unpaced requests to finish and rejects new requests during the transition. Long-lived streams can cause the reload to time out.")
+		}
+		if a.Enabled {
+			d.warn("Paced downloads can retain upstream admission slots and consume configured write or send deadlines while waiting for the shared budget.")
+		}
 	}
 	d.cover("download_pacing.enabled")
 	d.cover("download_pacing.rate_bytes_per_second")

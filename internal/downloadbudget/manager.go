@@ -12,13 +12,13 @@ import (
 )
 
 // Manager owns one budget for the lifetime of a process. Serving registers
-// unpaced requests with it; configuration cannot yet activate the budget.
+// unpaced requests with it before configuration activates the budget.
 //
 // Disabling removes the budget from new selections but does not close it:
 // already-selected responses can finish using it. Re-enabling reuses that same
 // budget, so active generations share credit and configuration changes do not
-// create another burst. Select and PrepareEnable provide a transition protocol
-// for unpaced responses, but serving and publication are not connected to it.
+// create another burst. Select and PreparePublication fence unpaced responses
+// while a configuration change is published.
 // Manager, UnpacedLease and EnableGuard must not be copied.
 type Manager struct {
 	mu              sync.Mutex

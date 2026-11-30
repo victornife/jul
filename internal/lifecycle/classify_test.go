@@ -33,7 +33,7 @@ func TestClassifyNoChangesCanApplyHot(t *testing.T) {
 	}
 }
 
-func TestClassifyReservedDownloadPacing(t *testing.T) {
+func TestClassifyDownloadPacingHot(t *testing.T) {
 	before := fullConfig()
 	before.DownloadPacing = nil
 	after := fullConfig()
@@ -50,8 +50,8 @@ func TestClassifyReservedDownloadPacing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.CanApplyHot || res.CanStageRestart || !contains(res.ValidationRejected, "download_pacing.enabled") {
-		t.Fatalf("enabled configuration must be rejected: %+v", res)
+	if !res.CanApplyHot || len(res.ValidationRejected) != 0 {
+		t.Fatalf("enabled policy must be applicable live: %+v", res)
 	}
 }
 

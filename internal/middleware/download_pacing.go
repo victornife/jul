@@ -112,7 +112,7 @@ const (
 	DownloadPacingRejectedUnsupportedRoute
 )
 
-// DownloadPacing returns a dormant middleware for accounting response body
+// DownloadPacing returns middleware for accounting response body
 // bytes accepted by the underlying writer, not a wire-emission guarantee.
 // It must be outside compression so encoder finalization is also accounted
 // for and observed before this middleware completes. Its underlying writer
@@ -152,9 +152,8 @@ const (
 // that existing unpaced behavior rather than enforcing a new header policy.
 // Count selection separately from bytes actually shaped; hijacks and empty
 // responses may emit no budgeted bytes.
-// This remains unsafe to wire without integration: an arbitrary wrapper can
-// advertise FlushError while suppressing errors, and server-owned post-handler
-// finalization is outside this writer's deadline.
+// An arbitrary wrapper can advertise FlushError while suppressing errors;
+// server-owned post-handler finalization is outside this writer's deadline.
 // HTTP/1 whole-write Content-Length checks assume Go's net/http server and
 // a transparent writer chain below pacing. HTTP/2 writes stay atomic to
 // preserve per-call Content-Length behavior. The configured burst must cover

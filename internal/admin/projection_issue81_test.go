@@ -153,7 +153,7 @@ func TestDownloadPacingProjectionAndDiff(t *testing.T) {
 	}
 }
 
-func TestDownloadPacingPatchPreservesDormantValuesAndValidation(t *testing.T) {
+func TestDownloadPacingPatchPreservesValuesAndValidation(t *testing.T) {
 	c := issue80BaseConfig()
 	op := patchRequest{Op: "download_pacing_set", DownloadPacing: &downloadPacingPatch{
 		RateBytesPerSecond: ptr(int64(262144)), BurstBytes: ptr(int64(65536)),
@@ -186,8 +186,12 @@ func TestDownloadPacingPatchPreservesDormantValuesAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Valid {
-		t.Fatal("reserved pacing enablement unexpectedly passed configuration validation")
+	if !result.Valid || result.CandidateConfig.DownloadPacing == nil || !result.CandidateConfig.DownloadPacing.Enabled {
+		t.Fatal("valid pacing enablement did not pass configuration validation")
+	}
+	diff := diffConfigs(c, result.CandidateConfig)
+	if !strings.Contains(strings.Join(diff.Warnings, " "), "existing unpaced requests") {
+		t.Fatal("enable preview did not warn about draining unpaced requests")
 	}
 }
 

@@ -130,6 +130,15 @@ listen = "10.77.0.1:18080"
   match = { type = "prefix", path = "/" }
   root = "/content"
 EOF
+if [ -n "${JUL_DOWNLOAD_PACING_RATE:-}" ] || [ -n "${JUL_DOWNLOAD_PACING_BURST:-}" ]; then
+    for value in "${JUL_DOWNLOAD_PACING_RATE:-}" "${JUL_DOWNLOAD_PACING_BURST:-}" "${JUL_DOWNLOAD_PACING_TOLERANCE:-524288}"; do
+        case "$value" in
+            ''|*[!0-9]*) echo "pacing rate, burst and tolerance must be non-negative integers" >&2; exit 1 ;;
+        esac
+    done
+    printf '\n[download_pacing]\nenabled = true\nrate_bytes_per_second = %s\nburst_bytes = %s\n' \
+        "$JUL_DOWNLOAD_PACING_RATE" "$JUL_DOWNLOAD_PACING_BURST" >>"$tmpdir/jul.toml"
+fi
 chroot "$tmpdir" /jul check -config /jul.toml >/dev/null
 
 ip link set lo up
@@ -183,6 +192,11 @@ unshare -n -- sh -c '
     example=$2
     mode=$3
     source=$4
+    set --
+    if [ -n "${JUL_DOWNLOAD_PACING_RATE:-}" ]; then
+        set -- --rate "$JUL_DOWNLOAD_PACING_RATE" --burst "$JUL_DOWNLOAD_PACING_BURST" \
+            --tolerance "${JUL_DOWNLOAD_PACING_TOLERANCE:-524288}"
+    fi
     slow_pid=
     workload_pid=
     cleanup_client() {
@@ -209,13 +223,13 @@ unshare -n -- sh -c '
             workload_pid=
             ;;
         downloads)
-            python3 "$example/workload.py" --mode downloads --download-source "$source" &
+            python3 "$example/workload.py" --mode downloads --download-source "$source" "$@" &
             workload_pid=$!
             wait "$workload_pid" || status=$?
             workload_pid=
             ;;
         flood)
-            python3 "$example/workload.py" --mode flood --download-source "$source" --min-overlap 20 --p95-ms 150 --p99-ms 250 &
+            python3 "$example/workload.py" --mode flood --download-source "$source" --min-overlap 20 --p95-ms 150 --p99-ms 250 "$@" &
             workload_pid=$!
             wait "$workload_pid" || status=$?
             workload_pid=

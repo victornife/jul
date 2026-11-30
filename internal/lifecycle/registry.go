@@ -102,7 +102,7 @@ var subsystemDescriptions = map[Subsystem]string{
 	SubConfigAuthority: "Which subsystem owns configuration persistence, history and drift: managed or file_owned.",
 	SubCORS:            "Per-location Cross-Origin Resource Sharing policy and the preflight terminator it turns on.",
 	SubDiscovery:       "Dynamic backend discovery for an upstream pool.",
-	SubDownloadPacing:  "Reserved process-wide HTTP response-body pacing configuration.",
+	SubDownloadPacing:  "Process-wide HTTP response-body pacing configuration.",
 	SubEgress:          "The outbound-destination allow-list applied to auxiliary fetches.",
 	SubErrorLog:        "Legacy error-log destinations kept for v1 compatibility.",
 	SubErrorPages:      "Per-server custom error documents.",
@@ -542,9 +542,9 @@ func rateLimitEntries() []Entry {
 
 func downloadPacingEntries() []Entry {
 	return []Entry{
-		reserved("download_pacing.enabled", SubDownloadPacing, "enabling download pacing is rejected until serving integration is available"),
-		ignored("download_pacing.rate_bytes_per_second", SubDownloadPacing, "disabled download pacing stores the rate without applying it", false),
-		ignored("download_pacing.burst_bytes", SubDownloadPacing, "disabled download pacing stores the burst without applying it", false),
+		hot("download_pacing.enabled", SubDownloadPacing, "the process-owned budget is published with the handler generation; enable waits for existing unpaced requests to finish"),
+		hot("download_pacing.rate_bytes_per_second", SubDownloadPacing, "the process-owned budget publishes rate edits without minting burst credit; disabled values are stored"),
+		hot("download_pacing.burst_bytes", SubDownloadPacing, "the process-owned budget publishes burst edits without minting burst credit; disabled values are stored"),
 	}
 }
 

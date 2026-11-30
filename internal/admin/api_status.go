@@ -482,6 +482,12 @@ func (s *Server) runtimeStatus(c *config.Config) []FeatureStatus {
 		}
 		admissionDetail += countUnit(admissionRoutes, "attached route")
 	}
+	pacingActive := c.DownloadPacing != nil && c.DownloadPacing.Enabled
+	pacingDetail := "Shared eligible response-body budget; not network emission"
+	if pacingActive {
+		pacingDetail = fmt.Sprintf("%d bytes/s, %d-byte burst; eligible response body, not network emission",
+			c.DownloadPacing.RateBytesPerSecond, c.DownloadPacing.BurstBytes)
+	}
 
 	return []FeatureStatus{
 		{Group: "Traffic", Name: "Virtual hosts", Active: len(c.Servers) > 0, Detail: vhostDetail},
@@ -495,6 +501,7 @@ func (s *Server) runtimeStatus(c *config.Config) []FeatureStatus {
 		{Group: "Traffic", Name: "Response cache", Active: c.Cache.Enabled, Detail: cacheDetail},
 		{Group: "Traffic", Name: "Compression", Active: c.Compression.IsEnabled(), Detail: comprDetail},
 		{Group: "Traffic", Name: "Rate limiting", Active: c.RateLimit.Enabled, Detail: rlDetail},
+		{Group: "Traffic", Name: "Download pacing", Active: pacingActive, Detail: pacingDetail},
 		{Group: "Traffic", Name: "Early admission", Active: admissionRoutes > 0, Detail: admissionDetail},
 		{Group: "Traffic", Name: "Application quotas", Active: quotaRoutes > 0, Detail: quotaDetail},
 

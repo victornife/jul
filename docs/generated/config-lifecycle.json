@@ -80,7 +80,7 @@
     },
     {
       "name": "download_pacing",
-      "description": "Reserved process-wide HTTP response-body pacing configuration."
+      "description": "Process-wide HTTP response-body pacing configuration."
     },
     {
       "name": "egress",
@@ -277,11 +277,11 @@
     "registry_entries": 449,
     "startup_consumed": 39,
     "by_class": {
-      "hot_reload": 394,
-      "ignored_deprecated": 6,
+      "hot_reload": 397,
+      "ignored_deprecated": 4,
       "new_listener_only": 7,
       "restart_required": 39,
-      "validation_rejected_reserved": 3
+      "validation_rejected_reserved": 2
     }
   },
   "conditions": [
@@ -1393,40 +1393,40 @@
     },
     {
       "path": "download_pacing.burst_bytes",
-      "class": "ignored_deprecated",
+      "class": "hot_reload",
       "subsystem": "download_pacing",
-      "reason": "disabled download pacing stores the burst without applying it",
-      "startup_consumed": false,
-      "address_keyed": false,
-      "conditional": false,
-      "deprecated": false,
-      "ignored": true,
-      "reserved": false,
-      "secret_digested": false
-    },
-    {
-      "path": "download_pacing.enabled",
-      "class": "validation_rejected_reserved",
-      "subsystem": "download_pacing",
-      "reason": "enabling download pacing is rejected until serving integration is available",
+      "reason": "the process-owned budget publishes burst edits without minting burst credit; disabled values are stored",
       "startup_consumed": false,
       "address_keyed": false,
       "conditional": false,
       "deprecated": false,
       "ignored": false,
-      "reserved": true,
+      "reserved": false,
       "secret_digested": false
     },
     {
-      "path": "download_pacing.rate_bytes_per_second",
-      "class": "ignored_deprecated",
+      "path": "download_pacing.enabled",
+      "class": "hot_reload",
       "subsystem": "download_pacing",
-      "reason": "disabled download pacing stores the rate without applying it",
+      "reason": "the process-owned budget is published with the handler generation; enable waits for existing unpaced requests to finish",
       "startup_consumed": false,
       "address_keyed": false,
       "conditional": false,
       "deprecated": false,
-      "ignored": true,
+      "ignored": false,
+      "reserved": false,
+      "secret_digested": false
+    },
+    {
+      "path": "download_pacing.rate_bytes_per_second",
+      "class": "hot_reload",
+      "subsystem": "download_pacing",
+      "reason": "the process-owned budget publishes rate edits without minting burst credit; disabled values are stored",
+      "startup_consumed": false,
+      "address_keyed": false,
+      "conditional": false,
+      "deprecated": false,
+      "ignored": false,
       "reserved": false,
       "secret_digested": false
     },
