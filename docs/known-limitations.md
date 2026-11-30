@@ -593,16 +593,17 @@ bound. L4 sessions have their separate shutdown owner and timeout policy.
   A dependency/tool change or a recovered case forces exception review;
   passing the allow-listed lane is not full RFC conformance. See
   [conformance evidence](security-testing.md#protocol-conformance-lane).
-- **Native HTTP/2 and HTTP/3 WebSocket upstreams are not supported yet.** HTTP/2
-  and HTTP/3 clients can use Extended CONNECT through Jul to an HTTP/1.1
-  WebSocket backend. Go's HTTP/2 Extended CONNECT advertisement is off by
-  default; set `GODEBUG=http2xconnect=1` before startup to enable it. The
-  process-wide switch affects data and admin HTTP/2 listeners and requires a
-  restart to change. The Status → Protocols panel reports the active state and
-  prerequisite. HTTP/3 advertisement is independent and requires an
-  `-tags http3` build. Native HTTP/2 and HTTP/3 backend support is tracked in
-  [#741](https://github.com/victornife/jul/issues/741) and
-  [#742](https://github.com/victornife/jul/issues/742). Client fallback to
+- **Native HTTP/2 WebSocket upstreams are not supported yet.** HTTP/2 and
+  HTTP/3 clients can use Extended CONNECT through Jul to an HTTP/1.1 backend;
+  an opt-in native HTTP/3 backend is also available through the per-upstream
+  `websocket_upstream_protocol` selector. HTTP/1.1 remains the default. Go's
+  HTTP/2 Extended CONNECT advertisement is off by default; set
+  `GODEBUG=http2xconnect=1` before startup to enable it. The process-wide
+  switch affects data-plane HTTP/2 listeners and requires a restart to change.
+  The Status → Protocols panel reports the active state and prerequisite.
+  HTTP/3 advertisement is independent and requires an `-tags http3` build.
+  Native HTTP/2 backend support remains tracked in
+  [#741](https://github.com/victornife/jul/issues/741). Client fallback to
   HTTP/1.1 is not guaranteed.
 - **HTTP/3 enablement requires a restart.** The QUIC listener is built at bind
   time, so `servers.*.http3.enabled` remains restart-bound. The Alt-Svc
@@ -927,7 +928,9 @@ Modified-time, daily @time, variable, epoch/max and millisecond/fractional
 forms remain blocking. Native expires is a downstream response policy;
 it does not override origin storage-cache eligibility or implement targeted
 CDN/Surrogate/X-Accel cache controls. Generated CORS preflights keep their
-dedicated policy. Application-outcome retries (#406) remain deferred/blocking.
+dedicated policy. Application-outcome classification (#406) is merged on main
+after v2.3.1 as a separate default-off Beta capability; it is not in a published
+release and does not inherit the CGC-RES GA/soak evidence.
 For #525, Part 1 cold-miss fill locking (`[cache].lock` and
 `[cache].lock_timeout`) and Part 2 disk-streamed large-object capture
 (`[cache].max_entry_size`, `JULDCH02` trailer-framed disk store) are
