@@ -153,6 +153,36 @@ func TestDownloadPacingProjectionAndDiff(t *testing.T) {
 	}
 }
 
+func TestDownloadPacingPreviewWarnsAboutPublicationFence(t *testing.T) {
+	tests := []struct {
+		name      string
+		before    config.DownloadPacingConfig
+		after     config.DownloadPacingConfig
+		wantFence bool
+		wantDrain bool
+	}{
+		{"enable", config.DownloadPacingConfig{}, config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}, true, true},
+		{"rate change", config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}, config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 200, BurstBytes: 65536}, true, false},
+		{"burst change", config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}, config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 131072}, true, false},
+		{"disable", config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}, config.DownloadPacingConfig{RateBytesPerSecond: 100, BurstBytes: 65536}, true, false},
+		{"disabled edit", config.DownloadPacingConfig{RateBytesPerSecond: 100, BurstBytes: 65536}, config.DownloadPacingConfig{RateBytesPerSecond: 200, BurstBytes: 65536}, false, false},
+		{"unchanged", config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}, config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}, false, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			before, after := issue80BaseConfig(), issue80BaseConfig()
+			before.DownloadPacing, after.DownloadPacing = &tt.before, &tt.after
+			warnings := strings.Join(diffConfigs(before, after).Warnings, " ")
+			if got := strings.Contains(warnings, "serving-listener"); got != tt.wantFence {
+				t.Fatalf("publication warning = %v, want %v: %s", got, tt.wantFence, warnings)
+			}
+			if got := strings.Contains(warnings, "existing unpaced requests"); got != tt.wantDrain {
+				t.Fatalf("drain warning = %v, want %v: %s", got, tt.wantDrain, warnings)
+			}
+		})
+	}
+}
+
 func TestDownloadPacingPatchPreservesValuesAndValidation(t *testing.T) {
 	c := issue80BaseConfig()
 	op := patchRequest{Op: "download_pacing_set", DownloadPacing: &downloadPacingPatch{

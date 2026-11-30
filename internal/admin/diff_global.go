@@ -373,7 +373,9 @@ func diffDownloadPacing(before, after *config.Config, d *ConfigDiff) {
 			"docs/traffic-protection.md",
 		))
 		if !b.Enabled && a.Enabled {
-			d.warn("Enabling download pacing waits for existing unpaced requests to finish and rejects new requests during the transition. Long-lived streams can cause the reload to time out.")
+			d.warn("Enabling download pacing waits for existing unpaced requests to finish. During publication, any new serving-listener request may receive 503, including requests outside the pacing scope. Long-lived streams can cause the reload to time out.")
+		} else if b.Enabled {
+			d.warn("Publishing this download pacing change may temporarily return 503 to any new serving-listener request, including requests outside the pacing scope.")
 		}
 		if a.Enabled {
 			d.warn("Paced downloads can retain upstream admission slots and consume configured write or send deadlines while waiting for the shared budget.")

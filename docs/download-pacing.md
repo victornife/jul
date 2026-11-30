@@ -53,11 +53,12 @@ waiting; failure after headers have been committed aborts the response.
 
 Rate and burst edits reuse the existing budget without replenishing its
 credit. Disabling affects new selections; already-paced responses keep their
-budget. Re-enabling waits for unpaced requests to finish and temporarily
-rejects new requests on the serving listener with 503 while selections are
-fenced, including requests outside the paced route or method scope. A
-long-lived unpaced response can cause the reload to exceed its configured
-timeout.
+budget. Enabling waits for unpaced requests to finish; a long-lived response
+can cause the reload to exceed its configured timeout. Publishing an enable,
+disable, or enabled rate or burst change temporarily fences selections and may
+return 503 to any new serving-listener request, including requests outside the
+paced route or method scope. Editing retained values while disabled does not
+fence selections.
 
 ## Operate and verify
 
