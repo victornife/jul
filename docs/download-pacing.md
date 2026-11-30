@@ -63,6 +63,9 @@ fence selections.
 ## Operate and verify
 
 The Console Traffic Controls editor supports preview, apply and rollback.
+For an enabled candidate, preview estimates the shared budget time for 1 GiB
+at the sustained rate. Actual download time also depends on the initial burst,
+other downloads and network and client speeds.
 Overview shows current waiters and outstanding grants, plus process-lifetime
 wait and queue-rejection counts. The
 [pacing metrics](observability.md) are separate from request-quota and upstream

@@ -153,6 +153,33 @@ func TestDownloadPacingProjectionAndDiff(t *testing.T) {
 	}
 }
 
+func TestDownloadPacingPreviewTransferTime(t *testing.T) {
+	tests := []struct {
+		name        string
+		policy      config.DownloadPacingConfig
+		wantMessage string
+	}{
+		{"enabled", config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 262144, BurstBytes: 65536}, "4096.0 seconds"},
+		{"disabled", config.DownloadPacingConfig{RateBytesPerSecond: 262144, BurstBytes: 65536}, ""},
+		{"invalid rate", config.DownloadPacingConfig{Enabled: true, BurstBytes: 65536}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			before, after := issue80BaseConfig(), issue80BaseConfig()
+			after.DownloadPacing = &tt.policy
+			var message string
+			for _, explanation := range diffConfigs(before, after).Explanations {
+				if explanation.Code == "download_pacing.transfer_time" {
+					message = explanation.Message
+				}
+			}
+			if tt.wantMessage == "" && message != "" || tt.wantMessage != "" && !strings.Contains(message, tt.wantMessage) {
+				t.Fatalf("transfer time explanation = %q, want %q", message, tt.wantMessage)
+			}
+		})
+	}
+}
+
 func TestDownloadPacingPreviewWarnsAboutPublicationFence(t *testing.T) {
 	tests := []struct {
 		name      string

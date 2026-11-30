@@ -52,6 +52,17 @@ test("Download pacing can be enabled, disabled and rolled back through the Conso
     await waitForConfigQuiescence();
     await dialog.getByRole("button", { name: "Review changes" }).click();
     await expect(page).toHaveURL(/\/config$/);
+    if (enable) {
+      const consequences = page.getByRole("region", { name: "Configuration consequences" });
+      const estimate = consequences.getByText(
+        `1 GiB of eligible response body uses about ${((1 << 30) / rate).toFixed(1)} seconds`,
+        { exact: false },
+      );
+      if (!(await estimate.isVisible())) {
+        await consequences.getByText(/^More consequences/).click();
+      }
+      await expect(estimate).toBeVisible();
+    }
     await page.getByRole("button", { name: "Apply live", exact: true }).click();
     const confirm = page.getByRole("dialog", { name: "Apply live?" });
     await expect(confirm).toBeVisible();

@@ -420,6 +420,16 @@ func diffDownloadPacing(before, after *config.Config, d *ConfigDiff) {
 		warnDownloadPacingTransition(before, after, d)
 		if a.Enabled {
 			d.warn("Paced downloads can retain upstream admission slots and consume configured write or send deadlines while waiting for the shared budget.")
+			if a.RateBytesPerSecond > 0 {
+				d.explain(candidateExplanation(
+					"download_pacing.transfer_time",
+					"tradeoff",
+					"node download pacing",
+					fmt.Sprintf("At the configured sustained rate, 1 GiB of eligible response body uses about %.1f seconds of shared budget time. Initial burst, concurrent downloads, network and client speeds affect actual transfer time.", float64(1<<30)/float64(a.RateBytesPerSecond)),
+					"Allow for longer transfers and shared upstream admission slots when sizing timeouts and the budget.",
+					"docs/download-pacing.md",
+				))
+			}
 		}
 	}
 	d.cover("download_pacing.enabled")
