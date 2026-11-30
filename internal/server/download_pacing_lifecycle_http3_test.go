@@ -52,7 +52,7 @@ func TestDownloadPacingHTTP3TransportCapacitySurvivesResponseCompletion(t *testi
 	server := &http3.Server{
 		TLSConfig: certs.TLS,
 		ConnContext: func(ctx context.Context, conn *quic.Conn) context.Context {
-			transport := tracker.NewTransport()
+			transport := pacingTestTransport(tracker)
 			select {
 			case created <- transport:
 			default:
@@ -158,7 +158,7 @@ func TestDownloadPacingHTTP3ParentCancellationIsNotATransportFence(t *testing.T)
 	var retireOnce sync.Once
 	server := &http3.Server{
 		ConnContext: func(ctx context.Context, conn *quic.Conn) context.Context {
-			handle := tracker.NewTransport()
+			handle := pacingTestTransport(tracker)
 			// This deliberately unsafe callback demonstrates why parent
 			// cancellation must not be used as a transport teardown fence.
 			context.AfterFunc(conn.Context(), func() {
@@ -225,7 +225,7 @@ func TestDownloadPacingHTTP3ParentCancellationIsNotATransportFence(t *testing.T)
 	case <-time.After(5 * time.Second):
 		t.Fatal("connection context was not cancelled")
 	}
-	other := tracker.NewTransport()
+	other := pacingTestTransport(tracker)
 	defer other.Close()
 	if err := other.Track(); err != nil {
 		t.Fatalf("context callback did not release the claim: %v", err)
@@ -740,6 +740,7 @@ func TestDownloadPacingHTTP3RequestContextLifecycle(t *testing.T) {
 					w.WriteHeader(http.StatusOK)
 					w.(http.Flusher).Flush()
 				}
+
 				entered <- r.Context()
 				<-release
 				_, _ = w.Write([]byte("buffered"))
@@ -833,5 +834,157 @@ func TestDownloadPacingHTTP3RequestContextLifecycle(t *testing.T) {
 				t.Fatal("request context not cancelled after completion")
 			}
 		})
+	}
+}
+
+func TestDownloadPacingHTTP3ResetCanOutliveStreamLimit(t *testing.T) {
+	const requests = 3
+	manager, err := downloadbudget.NewManager(1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	certs := httptest.NewTLSServer(http.NotFoundHandler())
+	defer certs.Close()
+	packet, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan error, requests)
+	cancelled := make(chan error, requests)
+	returned := make(chan struct{}, requests)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	var connections atomic.Int64
+	server := &http3.Server{
+		TLSConfig:  certs.TLS,
+		QUICConfig: &quic.Config{MaxIncomingStreams: 1},
+		ConnContext: func(ctx context.Context, _ *quic.Conn) context.Context {
+			connections.Add(1)
+			return ctx
+		},
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, lease, err := manager.Select()
+			if err != nil {
+				started <- err
+				return
+			}
+			defer func() {
+				lease.Done()
+				returned <- struct{}{}
+			}()
+			w.WriteHeader(http.StatusOK)
+			w.(http.Flusher).Flush()
+			_, err = w.Write(bytes.Repeat([]byte("x"), 1024))
+			started <- err
+			<-r.Context().Done()
+			_, err = w.Write([]byte("x"))
+			cancelled <- err
+			<-release
+		}),
+	}
+	serverDone := make(chan struct{})
+	go func() { defer close(serverDone); _ = server.Serve(packet) }()
+	transport := &http3.Transport{TLSClientConfig: certs.Client().Transport.(*http.Transport).TLSClientConfig.Clone()}
+	defer func() {
+		releaseOnce.Do(func() { close(release) })
+		_ = transport.Close()
+		_ = server.Close()
+		<-serverDone
+		_ = packet.Close()
+	}()
+	client := &http.Client{Transport: transport, Timeout: 5 * time.Second}
+	for range requests {
+		ctx, cancel := context.WithCancel(context.Background())
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+packet.LocalAddr().String(), nil)
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		response, err := client.Do(req)
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		if response.ProtoMajor != 3 {
+			cancel()
+			_ = response.Body.Close()
+			t.Fatalf("unexpected protocol: %s", response.Proto)
+		}
+		select {
+		case err := <-started:
+			if err != nil {
+				cancel()
+				_ = response.Body.Close()
+				t.Fatal(err)
+			}
+		case <-time.After(5 * time.Second):
+			cancel()
+			_ = response.Body.Close()
+			t.Fatal("handler did not write")
+		}
+		cancel()
+		_ = response.Body.Close()
+		select {
+		case err := <-cancelled:
+			if err == nil {
+				t.Fatal("write succeeded after cancellation")
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("handler did not observe cancellation")
+		}
+	}
+	if got := connections.Load(); got != 1 {
+		t.Fatalf("requests used %d connections, want one", got)
+	}
+	type result struct {
+		guard *downloadbudget.EnableGuard
+		err   error
+	}
+	prepared := make(chan result, 1)
+	go func() {
+		guard, err := manager.PrepareEnable(context.Background())
+		prepared <- result{guard, err}
+	}()
+	deadline := time.After(5 * time.Second)
+	for {
+		_, lease, err := manager.Select()
+		if errors.Is(err, downloadbudget.ErrTransition) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		lease.Done()
+		select {
+		case <-deadline:
+			t.Fatal("enable did not fence new selections")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	select {
+	case r := <-prepared:
+		if r.guard != nil {
+			r.guard.Release()
+		}
+		t.Fatalf("enable completed before canceled handlers returned: %v", r.err)
+	default:
+	}
+	releaseOnce.Do(func() { close(release) })
+	for range requests {
+		select {
+		case <-returned:
+		case <-time.After(5 * time.Second):
+			t.Fatal("canceled handler did not return")
+		}
+	}
+	select {
+	case r := <-prepared:
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		r.guard.Release()
+	case <-time.After(5 * time.Second):
+		t.Fatal("enable did not complete after handlers returned")
 	}
 }

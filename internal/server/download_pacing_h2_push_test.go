@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -43,6 +44,7 @@ func TestDownloadPacingHTTP2PushExceedsClientStreamLimit(t *testing.T) {
 				return
 			}
 		}
+
 		pushResult <- nil
 		<-release
 	}))
@@ -101,5 +103,96 @@ func TestDownloadPacingHTTP2PushExceedsClientStreamLimit(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("pushed handlers did not write concurrently")
 		}
+	}
+}
+
+func TestDownloadPacingHTTP2ResetHandlerStillCountsAgainstLimit(t *testing.T) {
+	firstWritten := make(chan error, 1)
+	secondStarted := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/first" {
+			_, err := w.Write(bytes.Repeat([]byte("x"), 1024))
+			firstWritten <- err
+			<-release
+			return
+		}
+		close(secondStarted)
+	}))
+	server.Config.HTTP2 = &http.HTTP2Config{MaxConcurrentStreams: 1}
+	enableH2C(server.Config)
+	server.Start()
+	defer server.Close()
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(release) })
+	conn, err := net.DialTimeout("tcp", server.Listener.Addr().String(), 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(conn, http2.ClientPreface); err != nil {
+		t.Fatal(err)
+	}
+	framer := http2.NewFramer(conn, conn)
+	if err := framer.WriteSettings(); err != nil {
+		t.Fatal(err)
+	}
+	request := func(id uint32, path string) {
+		t.Helper()
+		var encoded bytes.Buffer
+		encoder := hpack.NewEncoder(&encoded)
+		for _, field := range []hpack.HeaderField{
+			{Name: ":method", Value: "GET"}, {Name: ":scheme", Value: "http"},
+			{Name: ":authority", Value: "localhost"}, {Name: ":path", Value: path},
+		} {
+			if err := encoder.WriteField(field); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := framer.WriteHeaders(http2.HeadersFrameParam{
+			StreamID: id, EndStream: true, EndHeaders: true, BlockFragment: encoded.Bytes(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	request(1, "/first")
+	select {
+	case err := <-firstWritten:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("first handler did not write")
+	}
+	if err := framer.WriteRSTStream(1, http2.ErrCodeCancel); err != nil {
+		t.Fatal(err)
+	}
+	request(3, "/second")
+	token := [8]byte{1, 2, 3}
+	if err := framer.WritePing(false, token); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		frame, err := framer.ReadFrame()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ping, ok := frame.(*http2.PingFrame); ok && ping.IsAck() && ping.Data == token {
+			break
+		}
+	}
+	select {
+	case <-secondStarted:
+		t.Fatal("replacement handler started before the reset handler finished")
+	default:
+	}
+	releaseOnce.Do(func() { close(release) })
+	select {
+	case <-secondStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("replacement handler did not start after the first handler finished")
 	}
 }

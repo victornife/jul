@@ -41,6 +41,13 @@ func TestDownloadPacingActivationWithInspectionPublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer manager.Close()
+	tracker, err := downloadbudget.NewTransportTracker(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tracker.Close()
+	first := pacingTestTransport(tracker)
+	defer first.Close()
 	guard, err := manager.PrepareEnable(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -50,25 +57,51 @@ func TestDownloadPacingActivationWithInspectionPublication(t *testing.T) {
 	candidate := newer
 	candidate.Mode = inspection.Observe
 	if err := guard.ActivateWithFinalizer(policy, func() (func(), error) {
-		return governor.TryPublishLimitsWithFinalizer(staleVersion, candidate)
+		return tracker.TryAdoptOpenWithFinalizer(1, func() (func(), error) {
+			return governor.TryPublishLimitsWithFinalizer(staleVersion, candidate)
+		})
 	}); !errors.Is(err, inspection.ErrLimitsVersionConflict) {
 		t.Fatalf("stale publication: %v", err)
 	}
 	if manager.Current() != nil || governor.Limits() != newer {
 		t.Fatal("failed publication changed live state")
 	}
+	probe := pacingTestTransport(tracker)
+	if err := probe.Track(); err != nil {
+		t.Fatalf("failed publication adopted existing connection: %v", err)
+	}
+	probe.Close()
 	version := governor.Snapshot().LimitsVersion
 	if err := guard.ActivateWithFinalizer(policy, func() (func(), error) {
-		return governor.TryPublishLimitsWithFinalizer(version, candidate)
+		return tracker.TryAdoptOpenWithFinalizer(1, func() (func(), error) {
+			return governor.TryPublishLimitsWithFinalizer(version, candidate)
+		})
 	}); err != nil {
 		t.Fatalf("valid publication: %v", err)
 	}
 	if manager.Current() == nil || governor.Limits() != candidate {
 		t.Fatal("successful publication did not install both policies")
 	}
+	probe = pacingTestTransport(tracker)
+	defer probe.Close()
+	if err := probe.Track(); !errors.Is(err, downloadbudget.ErrTransportCapacity) {
+		t.Fatalf("successful publication did not adopt existing connection: %v", err)
+	}
+	first.Close()
+	if err := probe.Track(); err != nil {
+		t.Fatalf("capacity not released after transport teardown: %v", err)
+	}
 }
 
 type pacingTransportKey struct{}
+
+func pacingTestTransport(tracker *downloadbudget.TransportTracker) *downloadbudget.TrackedTransport {
+	transport, err := tracker.NewTransport()
+	if err != nil {
+		panic(err)
+	}
+	return transport
+}
 
 func TestDownloadPacingHTTP2TransportCapacitySurvivesResponseCompletion(t *testing.T) {
 	tracker, err := downloadbudget.NewTransportTracker(1)
@@ -95,7 +128,7 @@ func TestDownloadPacingHTTP2TransportCapacitySurvivesResponseCompletion(t *testi
 	}))
 	s.EnableHTTP2 = true
 	s.Config.ConnContext = func(ctx context.Context, conn net.Conn) context.Context {
-		transport := tracker.NewTransport()
+		transport := pacingTestTransport(tracker)
 		handles.Store(conn, transport)
 		select {
 		case created <- transport:
@@ -162,7 +195,7 @@ func TestDownloadPacingHTTP1HijackIsNotTransportTeardown(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tracker.Close()
-	handle := tracker.NewTransport()
+	handle := pacingTestTransport(tracker)
 	defer handle.Close()
 	hijacked := make(chan net.Conn, 1)
 	hijackErrors := make(chan error, 1)
@@ -214,7 +247,7 @@ func TestDownloadPacingHTTP1HijackIsNotTransportTeardown(t *testing.T) {
 			t.Fatal("missing hijacked state")
 		}
 	}
-	other := tracker.NewTransport()
+	other := pacingTestTransport(tracker)
 	defer other.Close()
 	if err := other.Track(); !errors.Is(err, downloadbudget.ErrTransportCapacity) {
 		t.Fatalf("hijacked connection lost its claim: %v", err)
