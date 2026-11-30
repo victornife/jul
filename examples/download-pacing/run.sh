@@ -1,0 +1,232 @@
+#!/bin/sh
+# Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+# SPDX-License-Identifier: agpl
+
+set -eu
+
+example_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+repo_dir=$(CDPATH= cd -- "$example_dir/../.." && pwd)
+
+if [ "${1:-}" != "--inside" ]; then
+    mode=${1:-}
+    case "$mode" in
+        baseline|downloads|flood|limits) ;;
+        *) echo "usage: $0 baseline|downloads|flood|limits" >&2; exit 2 ;;
+    esac
+    parent_netns=$(readlink /proc/self/ns/net)
+    exec unshare -Urn -- env JUL_FIXTURE_PARENT_NETNS="$parent_netns" sh "$0" --inside "$mode"
+fi
+
+mode=$2
+if [ -z "${JUL_FIXTURE_PARENT_NETNS:-}" ] ||
+    [ "$(readlink /proc/self/ns/net)" = "$JUL_FIXTURE_PARENT_NETNS" ]; then
+    echo "fixture requires a private network namespace" >&2
+    exit 1
+fi
+tmpdir=$(mktemp -d /tmp/jul-download-pacing.XXXXXXXX)
+server_pid=
+backend_pid=
+client_pid=
+cleanup() {
+    for pid in "$client_pid" "$server_pid" "$backend_pid"; do
+        if [ -n "$pid" ]; then
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+        fi
+    done
+    python3 - "$tmpdir" <<'PY'
+import pathlib
+import shutil
+import sys
+path = pathlib.Path(sys.argv[1])
+if path.parent != pathlib.Path("/tmp") or not path.name.startswith("jul-download-pacing."):
+    raise SystemExit("refusing to clean unexpected temporary directory")
+shutil.rmtree(path)
+PY
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+umask 077
+mkdir "$tmpdir/content"
+dd if=/dev/zero of="$tmpdir/content/sample.bin" bs=1048576 count=2 2>/dev/null
+
+if [ -n "${JUL_BINARY:-}" ]; then
+    cp "$(realpath "$JUL_BINARY")" "$tmpdir/jul"
+else
+    (cd "$repo_dir" && CGO_ENABLED=0 go build -o "$tmpdir/jul" ./cmd/jul)
+fi
+export JUL_EFFECTIVE_VERSION_KEY_FILE=/version-key
+if ! chroot "$tmpdir" /jul version-key init -file /version-key >/dev/null; then
+    echo "fixture needs a statically linked Linux Jul binary and a private key directory" >&2
+    exit 1
+fi
+
+cat >"$tmpdir/jul.toml" <<EOF
+[global]
+log_level = "warn"
+
+[[upstreams]]
+name = "api"
+servers = ["127.0.0.1:18081"]
+
+[[upstreams]]
+name = "saturation"
+servers = ["127.0.0.1:18081"]
+  [upstreams.resilience]
+  max_active_requests = 1
+  max_pending_requests = 0
+
+[[servers]]
+listen = "10.77.0.1:18080"
+
+  [[servers.locations]]
+  match = { type = "exact", path = "/tiny.txt" }
+  proxy_pass = "http://api"
+
+  [[servers.locations]]
+  match = { type = "exact", path = "/slow" }
+  proxy_pass = "http://saturation"
+
+  [[servers.locations]]
+  match = { type = "exact", path = "/quota" }
+  return = 204
+    [servers.locations.rate_limit]
+    enabled = true
+    key = "ip"
+    rate = 1
+    burst = 1
+
+  [[servers.locations]]
+  match = { type = "prefix", path = "/" }
+  root = "/content"
+EOF
+chroot "$tmpdir" /jul check -config /jul.toml >/dev/null
+
+ip link set lo up
+ip link add server-veth type veth peer name client-veth
+ip addr add 10.77.0.1/24 dev server-veth
+ip link set server-veth up
+tc qdisc add dev server-veth root tbf rate 4mbit burst 64kb latency 300ms
+
+python3 "$example_dir/backend.py" "$tmpdir/slow-ready" >"$tmpdir/backend.log" 2>&1 &
+backend_pid=$!
+chroot "$tmpdir" /jul -config /jul.toml >"$tmpdir/jul.log" 2>&1 &
+server_pid=$!
+for _ in $(seq 1 100); do
+    if curl --noproxy '*' --max-time 1 -sf -r 0-0 -o /dev/null http://10.77.0.1:18080/sample.bin; then
+        break
+    fi
+    if ! kill -0 "$server_pid" 2>/dev/null || ! kill -0 "$backend_pid" 2>/dev/null; then
+        echo "fixture server exited before readiness" >&2
+        cat "$tmpdir/jul.log" "$tmpdir/backend.log" >&2
+        exit 1
+    fi
+    sleep 0.05
+done
+curl --noproxy '*' --max-time 1 -sf -r 0-0 -o /dev/null http://10.77.0.1:18080/sample.bin
+for _ in $(seq 1 100); do
+    if curl --noproxy '*' --max-time 1 -sf -o /dev/null http://10.77.0.1:18080/tiny.txt; then
+        break
+    fi
+    if ! kill -0 "$server_pid" 2>/dev/null || ! kill -0 "$backend_pid" 2>/dev/null; then
+        echo "fixture backend exited before readiness" >&2
+        cat "$tmpdir/jul.log" "$tmpdir/backend.log" >&2
+        exit 1
+    fi
+    sleep 0.05
+done
+curl --noproxy '*' --max-time 1 -sf -o /dev/null http://10.77.0.1:18080/tiny.txt
+
+unshare -n -- sh -c '
+    set -eu
+    dir=$1
+    example=$2
+    mode=$3
+    slow_pid=
+    workload_pid=
+    cleanup_client() {
+        for pid in "$slow_pid" "$workload_pid"; do
+            if [ -n "$pid" ]; then
+                kill "$pid" 2>/dev/null || true
+                wait "$pid" 2>/dev/null || true
+            fi
+        done
+    }
+    trap cleanup_client EXIT
+    trap "exit 1" HUP INT TERM
+    : > "$dir/client-ready"
+    while ! ip link show client-veth >/dev/null 2>&1; do sleep 0.02; done
+    ip link set lo up
+    ip addr add 10.77.0.2/24 dev client-veth
+    ip link set client-veth up
+    status=0
+    case "$mode" in
+        baseline)
+            python3 "$example/workload.py" --mode baseline --p95-ms 150 --p99-ms 250 &
+            workload_pid=$!
+            wait "$workload_pid" || status=$?
+            workload_pid=
+            ;;
+        downloads)
+            python3 "$example/workload.py" --mode downloads &
+            workload_pid=$!
+            wait "$workload_pid" || status=$?
+            workload_pid=
+            ;;
+        flood)
+            python3 "$example/workload.py" --mode flood --min-overlap 20 --p95-ms 150 --p99-ms 250 &
+            workload_pid=$!
+            wait "$workload_pid" || status=$?
+            workload_pid=
+            ;;
+        limits)
+            first=$(curl --noproxy "*" --max-time 3 -sS -o /dev/null -w "%{http_code}" http://10.77.0.1:18080/quota)
+            second=$(curl --noproxy "*" --max-time 3 -sS -o /dev/null -w "%{http_code}" http://10.77.0.1:18080/quota)
+            curl --noproxy "*" --max-time 10 -sS -o "$dir/slow-body" -w "%{http_code}" \
+                http://10.77.0.1:18080/slow > "$dir/slow-status" &
+            slow_pid=$!
+            for attempt in $(seq 1 100); do
+                [ -f "$dir/slow-ready" ] && break
+                sleep 0.05
+            done
+            [ -f "$dir/slow-ready" ] || exit 1
+            overload=$(curl --noproxy "*" --max-time 3 -sS -o /dev/null -w "%{http_code}" http://10.77.0.1:18080/slow)
+            wait "$slow_pid"
+            slow_pid=
+            slow_status=$(cat "$dir/slow-status")
+            printf "quota=%s,%s upstream_saturation=%s admitted_slow=%s\n" \
+                "$first" "$second" "$overload" "$slow_status"
+            [ "$first" = 204 ] && [ "$second" = 429 ] && [ "$overload" = 503 ] &&
+                [ "$slow_status" = 200 ] && printf "ok\n" | cmp -s - "$dir/slow-body" || status=1
+            ;;
+    esac
+    : > "$dir/client-done"
+    while [ ! -f "$dir/client-release" ]; do sleep 0.02; done
+    exit "$status"
+' sh "$tmpdir" "$example_dir" "$mode" &
+client_pid=$!
+for _ in $(seq 1 100); do
+    [ -f "$tmpdir/client-ready" ] && break
+    if ! kill -0 "$client_pid" 2>/dev/null; then
+        echo "client namespace exited before readiness" >&2
+        exit 1
+    fi
+    sleep 0.05
+done
+[ -f "$tmpdir/client-ready" ]
+ip link set client-veth netns "$client_pid"
+for _ in $(seq 1 800); do
+    [ -f "$tmpdir/client-done" ] && break
+    if ! kill -0 "$client_pid" 2>/dev/null; then
+        echo "client namespace exited before completion" >&2
+        exit 1
+    fi
+    sleep 0.05
+done
+[ -f "$tmpdir/client-done" ] || { echo "client workload timed out" >&2; exit 1; }
+tc -s qdisc show dev server-veth >&2
+: > "$tmpdir/client-release"
+status=0
+wait "$client_pid" || status=$?
+client_pid=
+exit "$status"

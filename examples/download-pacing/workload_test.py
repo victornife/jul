@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+# Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+# SPDX-License-Identifier: agpl
+
+import importlib.util
+import concurrent.futures
+import contextlib
+import hashlib
+import http.server
+import io
+import itertools
+import json
+import pathlib
+import threading
+import unittest
+from unittest import mock
+
+
+path = pathlib.Path(__file__).with_name("workload.py")
+spec = importlib.util.spec_from_file_location("netns_workload", path)
+workload = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(workload)
+
+
+class EnvelopeTests(unittest.TestCase):
+    def test_detects_later_burst_hidden_by_long_run_average(self):
+        samples = [(0, 10), (100_000_000_000, 10), (100_000_000_000, 10)]
+        excess = workload.maximum_window_excess(samples, 10)
+        self.assertEqual(excess, 20 * 1_000_000_000)
+
+    def test_matches_all_contiguous_windows(self):
+        for count in range(1, 5):
+            for times in itertools.combinations_with_replacement((0, 100_000_000, 1_000_000_000), count):
+                for sizes in itertools.product((1, 3), repeat=count):
+                    samples = list(zip(times, sizes))
+                    for rate in (1, 10, 100):
+                        expected = max(
+                            sum(size for _, size in samples[i : j + 1]) * 1_000_000_000
+                            - rate * (samples[j][0] - samples[i][0])
+                            for i in range(len(samples))
+                            for j in range(i, len(samples))
+                        )
+                        self.assertEqual(workload.maximum_window_excess(samples, rate), expected)
+
+    def test_rejects_bad_inputs(self):
+        for samples, rate in (
+            ([], 1),
+            ([(0, 1)], 0),
+            ([(0, 0)], 1),
+            ([(2, 1), (1, 1)], 1),
+        ):
+            with self.subTest(samples=samples, rate=rate):
+                with self.assertRaises(ValueError):
+                    workload.maximum_window_excess(samples, rate)
+
+    def test_overlap_uses_client_request_lifetimes(self):
+        def span(start, end):
+            return {"started_monotonic": start, "finished_monotonic": end}
+        actions = [span(0, 1), span(1, 2), span(2, 4), span(6, 8), span(10, 11)]
+        self.assertEqual(workload.overlapping_actions(actions, [span(1, 3), span(8, 10)]), actions[1:3])
+
+    def test_concurrent_http_downloads_count_all_received_bytes(self):
+        body = b"sample" * 10000
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            samples = workload.ByteSamples()
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+                futures = [
+                    executor.submit(workload.request, "/", samples=samples, host="127.0.0.1", port=server.server_port)
+                    for _ in range(2)
+                ]
+                results = [future.result() for future in futures]
+            for result in results:
+                self.assertEqual(result["status"], 200)
+                self.assertEqual(result["bytes"], len(body))
+                self.assertEqual(result["sha256"], hashlib.sha256(body).hexdigest())
+            self.assertEqual(sum(size for _, size in samples.events), 2 * len(body))
+            workload.maximum_window_excess(samples.events, 1_000_000)
+        finally:
+            server.shutdown()
+            thread.join()
+            server.server_close()
+
+    def test_downloads_only_excludes_api_and_checks_hashes(self):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self):
+                if self.path != "/sample.bin":
+                    self.send_error(500)
+                    return
+                body = bytes(2 * 1024 * 1024)
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            args = [
+                "workload", "--mode", "downloads", "--host", "127.0.0.1",
+                "--port", str(server.server_port), "--rate", "1",
+                "--burst", str(4 * 1024 * 1024), "--tolerance", "0",
+            ]
+            output = io.StringIO()
+            with mock.patch("sys.argv", args), contextlib.redirect_stdout(output):
+                workload.main()
+            result = json.loads(output.getvalue())
+            self.assertEqual(result["api_count"], 0)
+            self.assertIsNone(result["api_p95_seconds"])
+            self.assertEqual(result["download_count"], 2)
+            self.assertTrue(result["receiver_envelope"]["passed"])
+            self.assertEqual(result["receiver_envelope"]["sampled_bytes"], 4 * 1024 * 1024)
+        finally:
+            server.shutdown()
+            thread.join()
+            server.server_close()
+
+    def test_driver_enforces_receiver_window_limit(self):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self):
+                body = bytes(2 * 1024 * 1024) if self.path == "/sample.bin" else b"ok\n"
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            for burst, extra_args, expected in (
+                (4 * 1024 * 1024 + 6, [], True),
+                (1, [], False),
+                (4 * 1024 * 1024 + 6, ["--min-overlap", "3"], False),
+                (4 * 1024 * 1024 + 6, ["--p95-ms", "0.000000001"], False),
+            ):
+                args = [
+                    "workload", "--mode", "flood", "--host", "127.0.0.1",
+                    "--port", str(server.server_port), "--rate", "1",
+                    "--burst", str(burst), "--tolerance", "0", "--include-api-bytes",
+                ] + extra_args
+                output = io.StringIO()
+                with mock.patch.object(workload, "COUNT", 2), mock.patch.object(workload, "INTERVAL", 0.01), \
+                        mock.patch("sys.argv", args), contextlib.redirect_stdout(output):
+                    if expected:
+                        workload.main()
+                    else:
+                        with self.assertRaises(SystemExit) as failure:
+                            workload.main()
+                        self.assertEqual(failure.exception.code, 1)
+                result = json.loads(output.getvalue())
+                self.assertEqual(result["api_ok"], 2)
+                self.assertEqual(result["receiver_envelope"]["passed"], burst != 1)
+                self.assertEqual(result["receiver_envelope"]["sampled_bytes"], 4 * 1024 * 1024 + 6)
+                samples = result["receiver_envelope"]["samples"]
+                self.assertEqual({sample[2] for sample in samples}, {"download-0", "download-1", "api"})
+                self.assertTrue(all(sample[3] <= sample[4] <= sample[0] for sample in samples))
+        finally:
+            server.shutdown()
+            thread.join()
+            server.server_close()
+
+    def test_api_worker_capacity_matches_with_downloads(self):
+        for mode in ("baseline", "flood"):
+            release = threading.Event()
+            ten_api = threading.Event()
+            eleven_api = threading.Event()
+            two_downloads = threading.Event()
+            lock = threading.Lock()
+            counts = {"api": 0, "download": 0}
+            failures = []
+
+            class Handler(http.server.BaseHTTPRequestHandler):
+                protocol_version = "HTTP/1.1"
+
+                def do_GET(self):
+                    kind = "download" if self.path == "/sample.bin" else "api"
+                    with lock:
+                        counts[kind] += 1
+                        if counts["api"] == 10:
+                            ten_api.set()
+                        if counts["api"] == 11:
+                            eleven_api.set()
+                        if counts["download"] == 2:
+                            two_downloads.set()
+                    release.wait(5)
+                    body = bytes(2 * 1024 * 1024) if kind == "download" else b"ok\n"
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                def log_message(self, *_):
+                    pass
+
+            class Server(http.server.ThreadingHTTPServer):
+                request_queue_size = 32
+
+            server = Server(("127.0.0.1", 0), Handler)
+            server_thread = threading.Thread(target=server.serve_forever)
+            server_thread.start()
+            args = ["workload", "--mode", mode, "--host", "127.0.0.1", "--port", str(server.server_port)]
+            output = io.StringIO()
+
+            def run():
+                try:
+                    workload.main()
+                except BaseException as exc:
+                    failures.append(exc)
+
+            worker = None
+            try:
+                with mock.patch.object(workload, "COUNT", 12), mock.patch.object(workload, "INTERVAL", 0), \
+                        mock.patch("sys.argv", args), contextlib.redirect_stdout(output):
+                    worker = threading.Thread(target=run)
+                    worker.start()
+                    self.assertTrue(ten_api.wait(5))
+                    if mode == "flood":
+                        self.assertTrue(two_downloads.wait(5))
+                    self.assertFalse(eleven_api.wait(0.2), f"{mode} exceeded the API worker limit")
+                    release.set()
+                    worker.join(10)
+                    self.assertFalse(worker.is_alive())
+                self.assertEqual(failures, [])
+                self.assertEqual(json.loads(output.getvalue())["api_ok"], 12)
+            finally:
+                release.set()
+                if worker is not None:
+                    worker.join(10)
+                server.shutdown()
+                server_thread.join()
+                server.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()
