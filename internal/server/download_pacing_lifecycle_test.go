@@ -449,6 +449,10 @@ func testDownloadPacingHTTP2AcceptedBytesCanRemainBuffered(t *testing.T, request
 	}
 	writes := make(chan writeResult, requests)
 	s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/warmup" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 		w.(http.Flusher).Flush()
 		<-proceed
@@ -469,6 +473,7 @@ func testDownloadPacingHTTP2AcceptedBytesCanRemainBuffered(t *testing.T, request
 	listener := &pacingGateListener{Listener: s.Listener, started: make(chan struct{}), release: make(chan struct{})}
 	s.Listener = listener
 	s.EnableHTTP2 = true
+	s.Config.HTTP2 = &http.HTTP2Config{MaxConcurrentStreams: requests + 1}
 	s.StartTLS()
 	defer s.Close()
 	var release, start sync.Once
@@ -481,6 +486,16 @@ func testDownloadPacingHTTP2AcceptedBytesCanRemainBuffered(t *testing.T, request
 		transport.MaxConnsPerHost = 1
 		t.Cleanup(transport.CloseIdleConnections)
 		clients[i] = &http.Client{Transport: transport, Timeout: 10 * time.Second}
+		response, err := clients[i].Get(s.URL + "/warmup")
+		if err != nil {
+			t.Fatalf("warm up client %d: %v", i, err)
+		}
+		_, readErr := io.Copy(io.Discard, response.Body)
+		closeErr := response.Body.Close()
+		if readErr != nil || closeErr != nil || response.ProtoMajor != 2 || response.StatusCode != http.StatusNoContent {
+			t.Fatalf("warm up client %d: protocol %s, status %d, read %v, close %v",
+				i, response.Proto, response.StatusCode, readErr, closeErr)
+		}
 	}
 	headers := make(chan struct{}, requests)
 	results := make(chan error, requests)
