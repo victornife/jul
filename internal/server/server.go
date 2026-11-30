@@ -21,6 +21,7 @@ import (
 	"jul/internal/background"
 	"jul/internal/cachemeta"
 	"jul/internal/config"
+	"jul/internal/downloadbudget"
 	"jul/internal/inspection"
 	"jul/internal/lifecycle"
 	"jul/internal/logthrottle"
@@ -203,6 +204,8 @@ type Server struct {
 	// Inspection is the process-owned governor whose candidate limits publish
 	// in the same reload transaction as the handler generation.
 	Inspection *inspection.Governor
+	// DownloadBudget is the process-owned response-body pacing manager.
+	DownloadBudget *downloadbudget.Manager
 
 	// HTTP3ConnHook, when set, is invoked with +1 when an HTTP/3 (QUIC)
 	// connection opens and -1 when it closes, so the composition root can track
@@ -745,6 +748,23 @@ func (s *Server) Run(ctx context.Context, reload <-chan ReloadRequest, initialRe
 		}
 		return fmt.Errorf("inspection limits: %w", err)
 	}
+	var pacingPublication *downloadbudget.Publication
+	if policy := downloadPolicy(s.cfg); policy != nil {
+		if s.DownloadBudget == nil {
+			if abort != nil {
+				abort()
+			}
+			return errors.New("download pacing: manager unavailable")
+		}
+		pacingPublication, err = s.DownloadBudget.PreparePublication(ctx, policy)
+		if err != nil {
+			if abort != nil {
+				abort()
+			}
+			return fmt.Errorf("download pacing: %w", err)
+		}
+		defer pacingPublication.Release()
+	}
 	snapshots, _ := commit() // promote the initial generation; retirePrev is nil at startup
 	s.exchanges.SetInitialGeneration(genID)
 	s.loadedAccessFiles = captureLoadedAccessFilesFromHandlers(s.cfg, handlers)
@@ -753,7 +773,13 @@ func (s *Server) Run(ctx context.Context, reload <-chan ReloadRequest, initialRe
 		s.loadedAccessFiles.applyWAFDigests(gDig, byLoc)
 	}
 	s.registerRedactionGen(genID, initialRedaction)
+	if pacingPublication != nil {
+		pacingPublication.Commit()
+	}
 	s.handlers.Store(s.newGeneration(handlers, snapshots, genID))
+	if pacingPublication != nil {
+		pacingPublication.Release()
+	}
 
 	addrs := uniqueListenAddrs(s.cfg.Servers)
 	if len(addrs) == 0 {

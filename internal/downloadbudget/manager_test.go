@@ -23,6 +23,85 @@ func enableManager(t *testing.T, m *Manager, p Policy) {
 	}
 }
 
+func TestManagerPreparedPublicationPreservesLiveStateAndCredit(t *testing.T) {
+	c := &clock{now: time.Unix(1, 0)}
+	m, err := newManager(2, 2, c.read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	initial := Policy{Rate: 10, Burst: 100}
+	enableManager(t, m, initial)
+	b := m.Current()
+	settle(t, acquire(t, b, 100), 75)
+	lower := Policy{Rate: 20, Burst: 50}
+	lease, err := b.ProtectMinimumBurst(80)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if publication, err := m.PreparePublication(context.Background(), &lower); !errors.Is(err, ErrInvalid) {
+		if publication != nil {
+			publication.Release()
+		}
+		t.Fatalf("conflicting active burst lease: %v", err)
+	}
+	lease.Release()
+	publication, err := m.PreparePublication(context.Background(), &lower)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := m.Select(); !errors.Is(err, ErrTransition) {
+		t.Fatalf("selection during publication: %v", err)
+	}
+	if _, err := b.ProtectMinimumBurst(80); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("new conflicting burst lease: %v", err)
+	}
+	if err := b.Reconfigure(lower); !errors.Is(err, ErrTransition) {
+		t.Fatalf("uncoordinated reconfiguration: %v", err)
+	}
+	if got := b.Snapshot(); got.Policy != initial || got.AvailableBytes != 25 {
+		t.Fatalf("prepare changed live budget: %+v", got)
+	}
+	publication.Release()
+	if got := b.Snapshot(); got.Policy != initial || got.AvailableBytes != 25 {
+		t.Fatalf("aborted publication changed live budget: %+v", got)
+	}
+	publication, err = m.PreparePublication(context.Background(), &lower)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.advance(time.Second)
+	publication.Commit()
+	publication.Release()
+	if got := b.Snapshot(); got.Policy != lower || got.AvailableBytes != 35 || m.Current() != b {
+		t.Fatalf("committed publication: %+v", got)
+	}
+}
+
+func TestManagerPreparedPublicationCloseWaitsForRelease(t *testing.T) {
+	m, err := NewManager(1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := Policy{Rate: 1, Burst: 10}
+	publication, err := m.PreparePublication(context.Background(), &policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := make(chan struct{})
+	go func() { m.Close(); close(closed) }()
+	publication.Commit()
+	publication.Release()
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Fatal("close did not finish after publication")
+	}
+	if m.Current() != nil {
+		t.Fatal("close left a budget active")
+	}
+}
+
 func TestManagerPreservesCreditAcrossDisableAndReenable(t *testing.T) {
 	c := &clock{now: time.Unix(1, 0)}
 	m, err := newManager(2, 2, c.read)
@@ -46,6 +125,9 @@ func TestManagerPreservesCreditAcrossDisableAndReenable(t *testing.T) {
 	settle(t, grant, 8)
 	if err := m.Configure(nil); err != nil || m.Current() != nil {
 		t.Fatalf("disable: error %v, current %p", err, m.Current())
+	}
+	if snapshot, enabled := m.Snapshot(); enabled || snapshot.Policy != first || snapshot.AvailableBytes != 2 {
+		t.Fatalf("disabled snapshot lost retained budget: %+v, enabled %t", snapshot, enabled)
 	}
 	c.advance(200 * time.Millisecond)
 	second := Policy{Rate: 20, Burst: 20}

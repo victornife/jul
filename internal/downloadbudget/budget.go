@@ -100,6 +100,10 @@ type Budget struct {
 	maxOutstanding int
 	outstanding    int
 	reserved       int64
+	waits          uint64
+	queueRejected  uint64
+	pendingDone    <-chan struct{}
+	pendingBurst   int64
 	closed         bool
 }
 
@@ -204,6 +208,9 @@ func (b *Budget) Reconfigure(policy Policy) error {
 	if b.closed {
 		return ErrClosed
 	}
+	if b.pendingDone != nil {
+		return ErrTransition
+	}
 	if policy.Burst < b.minimumBurst {
 		return ErrInvalid
 	}
@@ -239,7 +246,7 @@ func (b *Budget) ProtectMinimumBurst(minimum int64) (*BurstLease, error) {
 	if b.closed {
 		return nil, ErrClosed
 	}
-	if b.policy.Burst < minimum {
+	if b.policy.Burst < minimum || (b.pendingBurst != 0 && b.pendingBurst < minimum) {
 		return nil, ErrInvalid
 	}
 	if b.burstHolders == nil {
@@ -375,8 +382,14 @@ func (b *Budget) acquire(ctx context.Context, want, minimum int64) (*Grant, erro
 		}
 		if w == nil {
 			if b.waiterCount() >= b.maxWaiters {
+				if b.queueRejected < ^uint64(0) {
+					b.queueRejected++
+				}
 				b.mu.Unlock()
 				return nil, ErrQueueFull
+			}
+			if b.waits < ^uint64(0) {
+				b.waits++
 			}
 			w = &waiter{wake: make(chan struct{}, 1)}
 			switch {
@@ -470,6 +483,12 @@ func (b *Budget) moveToBack(w *waiter) {
 // grants remain settleable; Close never assumes an in-progress write stopped.
 func (b *Budget) Close() {
 	b.mu.Lock()
+	for b.pendingDone != nil {
+		done := b.pendingDone
+		b.mu.Unlock()
+		<-done
+		b.mu.Lock()
+	}
 	defer b.mu.Unlock()
 	if b.closed {
 		return
@@ -481,10 +500,13 @@ func (b *Budget) Close() {
 // Snapshot exposes bounded internal accounting, not an HTTP traffic metric.
 // ReservedBytes includes credit accumulated by queued minimum-grant waiters.
 type Snapshot struct {
+	Policy         Policy
 	AvailableBytes int64
 	Waiters        int
 	Outstanding    int
 	ReservedBytes  int64
+	Waits          uint64
+	QueueRejected  uint64
 	Closed         bool
 }
 
@@ -492,7 +514,11 @@ func (b *Budget) Snapshot() Snapshot {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.refill(b.now())
-	return Snapshot{b.credit / scale, b.waiterCount(), b.outstanding, b.reserved, b.closed}
+	return Snapshot{
+		Policy: b.policy, AvailableBytes: b.credit / scale, Waiters: b.waiterCount(),
+		Outstanding: b.outstanding, ReservedBytes: b.reserved, Waits: b.waits,
+		QueueRejected: b.queueRejected, Closed: b.closed,
+	}
 }
 
 // Grant represents a single exclusive reservation. It must not be copied.

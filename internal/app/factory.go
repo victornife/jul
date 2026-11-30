@@ -1079,7 +1079,16 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 		if err != nil {
 			return nil, fmt.Errorf("listen %s: client_address: %w", addr, err)
 		}
-		h := middleware.Chain(rtr.For(addr), f.globalChain(policy, compress, accessSinks)...)
+		base := rtr.For(addr)
+		chainCompression := compress
+		if f.DownloadBudget != nil {
+			base, err = downloadPacingHandler(rtr, addr, c, compress, f.Log, f.Metrics)
+			if err != nil {
+				return nil, err
+			}
+			chainCompression = nil
+		}
+		h := middleware.Chain(base, f.globalChain(policy, chainCompression, accessSinks)...)
 		// On plain HTTP listeners, answer ACME HTTP-01 challenges outermost so
 		// certificate issuance/renewal works even when the listener otherwise
 		// redirects to HTTPS. Non-challenge requests fall through to h.
@@ -1136,7 +1145,7 @@ func (f *HandlerFactory) globalChain(policy *clientaddr.Policy, compress middlew
 		f.Metrics.Middleware,
 	}
 	if f.DownloadBudget != nil {
-		mws = append([]middleware.Middleware{downloadPacingFence(f.DownloadBudget, f.Log)}, mws...)
+		mws = append([]middleware.Middleware{downloadPacingFence(f.DownloadBudget)}, mws...)
 	}
 	if len(accessSinks) > 0 {
 		mws = append(mws, middleware.AccessLog(accessSinks...))

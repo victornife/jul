@@ -12,6 +12,7 @@ import (
 
 	"jul/internal/cachemeta"
 	"jul/internal/config"
+	"jul/internal/downloadbudget"
 	"jul/internal/inspection"
 	"jul/internal/lifecycle"
 	"jul/internal/observability"
@@ -381,6 +382,20 @@ func (p *ReloadPlan) Publish() (retirePrev func(), err error) {
 	if err := p.ctx.Err(); err != nil {
 		return nil, fmt.Errorf("publish: %w", err)
 	}
+	var pacingPublication *downloadbudget.Publication
+	if p.s != nil && p.Candidate != nil {
+		before, after := downloadPolicy(p.s.cfg), downloadPolicy(p.Candidate.Effective)
+		if !sameDownloadPolicy(before, after) {
+			if p.s.DownloadBudget == nil {
+				return nil, fmt.Errorf("download pacing: manager unavailable")
+			}
+			pacingPublication, err = p.s.DownloadBudget.PreparePublication(p.ctx, after)
+			if err != nil {
+				return nil, fmt.Errorf("prepare download pacing publication: %w", err)
+			}
+			defer pacingPublication.Release()
+		}
+	}
 	releaseGuard, err := p.publishGuard.PauseAndCheck()
 	if err != nil {
 		return nil, fmt.Errorf("publish preflight: %w", err)
@@ -487,9 +502,15 @@ func (p *ReloadPlan) Publish() (retirePrev func(), err error) {
 	}
 
 	newGen := p.s.newGeneration(p.Handlers, snapshots, p.GenID)
+	if pacingPublication != nil {
+		pacingPublication.Commit()
+	}
 	p.s.handlers.Store(newGen)
 	releaseGuard()
 	guardReleased = true
+	if pacingPublication != nil {
+		pacingPublication.Release()
+	}
 	p.waitEntryRetirements = p.s.exchanges.PublishGeneration(prevGenID, p.GenID, transitions)
 	if p.nextAccessFiles != nil {
 		p.s.loadedAccessFiles = p.nextAccessFiles
@@ -520,6 +541,20 @@ func (p *ReloadPlan) Publish() (retirePrev func(), err error) {
 		retirePrev()
 	}
 	return retirePrev, nil
+}
+
+func downloadPolicy(cfg *config.Config) *downloadbudget.Policy {
+	if cfg == nil || cfg.DownloadPacing == nil || !cfg.DownloadPacing.Enabled {
+		return nil
+	}
+	return &downloadbudget.Policy{Rate: cfg.DownloadPacing.RateBytesPerSecond, Burst: cfg.DownloadPacing.BurstBytes}
+}
+
+func sameDownloadPolicy(a, b *downloadbudget.Policy) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
 }
 
 // FinalizeRuntimeState republishes the runtime snapshot after listener

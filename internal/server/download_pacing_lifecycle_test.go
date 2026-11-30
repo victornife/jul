@@ -17,9 +17,91 @@ import (
 	"testing"
 	"time"
 
+	"jul/internal/config"
 	"jul/internal/downloadbudget"
 	"jul/internal/inspection"
+	"jul/internal/lifecycle"
+	"jul/internal/upstream"
 )
+
+func TestDownloadPacingReloadPublishPreservesBudgetAcrossRollback(t *testing.T) {
+	addr := freePort(t)
+	initial := cfgWith(addr)
+	var generation atomic.Uint64
+	factory := func(_ context.Context, _ *config.Config) (map[string]http.Handler, uint64, func() (upstream.SnapshotMap, func()), func(), error) {
+		return map[string]http.Handler{addr: http.NotFoundHandler()}, generation.Add(1),
+			func() (upstream.SnapshotMap, func()) { return nil, nil }, func() {}, nil
+	}
+	srv := New(initial, initial, lifecycle.ComputeFingerprint(initial), quietLogger(), factory, nil, nil)
+	manager, err := downloadbudget.NewManager(4, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	srv.DownloadBudget = manager
+	publish := func(cfg *config.Config) {
+		t.Helper()
+		candidate, err := config.NewCandidate(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan := srv.newReloadPlan(context.Background(), candidate.Raw, candidate, nil)
+		for _, phase := range []func() error{plan.Resolve, plan.AssessServingChange, plan.Prepare, plan.StageListeners} {
+			if err := phase(); err != nil {
+				plan.Abort()
+				t.Fatal(err)
+			}
+		}
+		if plan.ServingChange.NoChange || plan.ServingChange.Evidence != ServingConfigChanged {
+			plan.Abort()
+			t.Fatalf("budget change was not classified as serving change: %+v", plan.ServingChange)
+		}
+		if _, err := plan.Publish(); err != nil {
+			plan.Abort()
+			t.Fatal(err)
+		}
+	}
+	enabled, err := initial.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	enabled.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 1, BurstBytes: 65536}
+	publish(enabled)
+	budget := manager.Current()
+	if budget == nil {
+		t.Fatal("enabled publication did not activate budget")
+	}
+	grant, err := budget.Acquire(context.Background(), 60000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := grant.Settle(grant.Size()); err != nil {
+		t.Fatal(err)
+	}
+	before := budget.Snapshot().AvailableBytes
+	start := time.Now()
+	updated, err := enabled.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated.DownloadPacing.RateBytesPerSecond = 2
+	publish(updated)
+	if got := budget.Snapshot().Policy.Rate; got != 2 {
+		t.Fatalf("updated rate = %d, want 2", got)
+	}
+	publish(enabled)
+	publish(initial)
+	if manager.Current() != nil {
+		t.Fatal("rollback did not disable new selections")
+	}
+	publish(enabled)
+	if manager.Current() != budget {
+		t.Fatal("reload replaced the process budget")
+	}
+	if available, maximum := budget.Snapshot().AvailableBytes, before+2*int64(time.Since(start)/time.Second)+2; available > maximum {
+		t.Fatalf("reload minted burst credit: %d bytes available", available)
+	}
+}
 
 func TestDownloadPacingActivationWithInspectionPublication(t *testing.T) {
 	limits := inspection.Limits{

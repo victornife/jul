@@ -185,6 +185,7 @@ func exerciseAllMetrics(m *Metrics) {
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/x", nil))
 
 	m.ObserveCompression("gzip")
+	m.ObserveDownloadPacingSelection("selected")
 	m.ObserveCacheRevalidation("stored")
 	m.ObserveCacheCaptureSkipped("budget")
 	m.ObserveCacheFillLock("wait")

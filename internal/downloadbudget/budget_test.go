@@ -878,7 +878,7 @@ func TestFIFOQueueCancellationAndStalledHolder(t *testing.T) {
 		t.Fatal(r.err)
 	}
 	settle(t, r.grant, 1)
-	if got := b.Snapshot(); got.Waiters != 0 || got.Outstanding != 0 {
+	if got := b.Snapshot(); got.Waiters != 0 || got.Outstanding != 0 || got.Waits != 2 || got.QueueRejected != 1 {
 		t.Fatalf("not drained: %+v", got)
 	}
 }

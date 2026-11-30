@@ -4,10 +4,66 @@
 package observability
 
 import (
+	"strings"
 	"testing"
 
 	"jul/internal/inspection"
 )
+
+func TestDownloadPacingMetricsReportBoundedSnapshot(t *testing.T) {
+	m := NewMetrics()
+	m.ObserveDownloadPacingSelection("selected")
+	m.ObserveDownloadPacingSelection("untrusted-route-1")
+	m.ObserveDownloadPacingSelection("untrusted-route-2")
+	m.SetDownloadPacingSource(func() DownloadPacingMetricsSnapshot {
+		return DownloadPacingMetricsSnapshot{Enabled: true, Waiters: 2, Outstanding: 3, ReservedBytes: 40, Waits: 5, QueueRejected: 6}
+	})
+	families, err := m.registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]float64{
+		"jul_download_pacing_enabled": 1, "jul_download_pacing_waiters": 2,
+		"jul_download_pacing_grants": 3, "jul_download_pacing_reserved_bytes": 40,
+		"jul_download_pacing_waits_total": 5, "jul_download_pacing_queue_rejections_total": 6,
+	}
+	for _, family := range families {
+		if family.GetName() == "jul_download_pacing_selections_total" {
+			series := family.GetMetric()
+			if len(series) != 2 {
+				t.Fatalf("unbounded selection series: %v", series)
+			}
+			for _, metric := range series {
+				outcome := metric.GetLabel()[0].GetValue()
+				if outcome == "unknown" && metric.GetCounter().GetValue() != 2 ||
+					outcome == "selected" && metric.GetCounter().GetValue() != 1 ||
+					outcome != "unknown" && outcome != "selected" {
+					t.Fatalf("unexpected selection series: %v", metric)
+				}
+			}
+			continue
+		}
+		if !strings.HasPrefix(family.GetName(), "jul_download_pacing_") {
+			continue
+		}
+		expected, ok := want[family.GetName()]
+		if !ok || len(family.GetMetric()) != 1 || len(family.GetMetric()[0].GetLabel()) != 0 {
+			t.Fatalf("unexpected pacing series: %v", family)
+		}
+		metric := family.GetMetric()[0]
+		value := metric.GetGauge().GetValue()
+		if metric.GetCounter() != nil {
+			value = metric.GetCounter().GetValue()
+		}
+		if value != expected {
+			t.Errorf("%s = %v, want %v", family.GetName(), value, expected)
+		}
+		delete(want, family.GetName())
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing pacing metrics: %v", want)
+	}
+}
 
 func TestGuestReservationMetricsReportManagedCapacity(t *testing.T) {
 	m := NewMetrics()

@@ -355,6 +355,13 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 		return 1
 	}
 	defer downloadBudget.Close()
+	metrics.SetDownloadPacingSource(func() observability.DownloadPacingMetricsSnapshot {
+		snapshot, enabled := downloadBudget.Snapshot()
+		return observability.DownloadPacingMetricsSnapshot{
+			Enabled: enabled, Waiters: snapshot.Waiters, Outstanding: snapshot.Outstanding,
+			ReservedBytes: snapshot.ReservedBytes, Waits: snapshot.Waits, QueueRejected: snapshot.QueueRejected,
+		}
+	})
 	metrics.SetQuotaDecisionSource(quotaStore.decisionSnapshot)
 	metrics.SetQuotaCapacitySource(quotaStore.capacitySnapshot)
 	metrics.SetAdmissionDecisionSource(admissionStore.decisionSnapshot)
@@ -540,6 +547,7 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 		return ValidateRuntimeConfig(ctx, c)
 	}, options.versions)
 	srv.Inspection = rt.Inspection
+	srv.DownloadBudget = downloadBudget
 	// Overrides the src.Load()-backed default from BuildAdminDeps: certificate
 	// status must reflect the server's actually-installed certificate, not
 	// whatever bytes currently sit on disk — a rejected candidate, or an

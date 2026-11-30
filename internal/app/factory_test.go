@@ -9,6 +9,7 @@ package app
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -95,6 +96,7 @@ func minimalFactory(t *testing.T) (*HandlerFactory, func()) {
 func TestDownloadPacingFenceTracksServingRequests(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
+	body := strings.Repeat("x", 1024)
 	var releaseOnce sync.Once
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		select {
@@ -103,7 +105,7 @@ func TestDownloadPacingFenceTracksServingRequests(t *testing.T) {
 			close(entered)
 		}
 		<-release
-		_, _ = io.WriteString(w, "ok")
+		_, _ = io.WriteString(w, body)
 	}))
 	defer backend.Close()
 	defer releaseOnce.Do(func() { close(release) })
@@ -116,6 +118,14 @@ func TestDownloadPacingFenceTracksServingRequests(t *testing.T) {
 	defer manager.Close()
 	f.DownloadBudget = manager
 	cfg := config.ProxyTarget(backend.URL, ":0")
+	staticRoot := t.TempDir()
+	staticBody := strings.Repeat("s", 2048)
+	if err := os.WriteFile(filepath.Join(staticRoot, "file"), []byte(staticBody), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Servers[0].Locations = append(cfg.Servers[0].Locations, config.LocationConfig{
+		Match: config.MatchConfig{Type: "exact", Path: "/file"}, Root: staticRoot,
+	})
 	handlers, _, err := f.Build(context.Background(), cfg, true)
 	if err != nil {
 		t.Fatal(err)
@@ -123,7 +133,7 @@ func TestDownloadPacingFenceTracksServingRequests(t *testing.T) {
 	frontend := httptest.NewServer(handlers[":0"])
 	defer frontend.Close()
 	defer releaseOnce.Do(func() { close(release) })
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableCompression: true}}
 	result := make(chan error, 1)
 	go func() {
 		response, err := client.Get(frontend.URL)
@@ -140,9 +150,10 @@ func TestDownloadPacingFenceTracksServingRequests(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	if guard, err := manager.PrepareEnable(ctx); !errors.Is(err, context.DeadlineExceeded) {
-		if guard != nil {
-			guard.Release()
+	policy := downloadbudget.Policy{Rate: 1, Burst: 65536}
+	if publication, err := manager.PreparePublication(ctx, &policy); !errors.Is(err, context.DeadlineExceeded) {
+		if publication != nil {
+			publication.Release()
 		}
 		t.Fatalf("enable while response active: %v", err)
 	}
@@ -150,32 +161,80 @@ func TestDownloadPacingFenceTracksServingRequests(t *testing.T) {
 	if err := <-result; err != nil {
 		t.Fatal(err)
 	}
-	guard, err := manager.PrepareEnable(context.Background())
+	publication, err := manager.PreparePublication(context.Background(), &policy)
 	if err != nil {
 		t.Fatal(err)
 	}
 	response, err := client.Get(frontend.URL)
 	if err != nil {
-		guard.Release()
+		publication.Release()
 		t.Fatal(err)
 	}
 	_ = response.Body.Close()
 	if response.StatusCode != http.StatusServiceUnavailable {
-		guard.Release()
+		publication.Release()
 		t.Fatalf("request during transition: %d", response.StatusCode)
 	}
-	if err := guard.Activate(downloadbudget.Policy{Rate: 65536, Burst: 65536}); err != nil {
-		guard.Release()
-		t.Fatal(err)
-	}
-	guard.Release()
+	publication.Commit()
+	publication.Release()
 	response, err = client.Get(frontend.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
+	got, err := io.ReadAll(response.Body)
 	_ = response.Body.Close()
-	if response.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("request with unwired active budget: %d", response.StatusCode)
+	if err != nil || response.StatusCode != http.StatusOK || string(got) != body {
+		t.Fatalf("paced response: status %d, bytes %d, error %v", response.StatusCode, len(got), err)
+	}
+	if available := manager.Current().Snapshot().AvailableBytes; available > 65536-int64(len(body))+2 {
+		t.Fatalf("response was not charged to the shared budget: %d bytes available", available)
+	}
+	h2 := httptest.NewUnstartedServer(handlers[":0"])
+	h2.EnableHTTP2 = true
+	h2.StartTLS()
+	defer h2.Close()
+	h2Client := h2.Client()
+	h2Client.Timeout = 5 * time.Second
+	h2Client.Transport.(*http.Transport).DisableCompression = true
+	response, err = h2Client.Get(h2.URL + "/file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err != nil || response.ProtoMajor != 2 || response.StatusCode != http.StatusOK || string(got) != staticBody {
+		t.Fatalf("paced static response: %s %d, bytes %d, error %v", response.Proto, response.StatusCode, len(got), err)
+	}
+	if available := manager.Current().Snapshot().AvailableBytes; available > 65536-int64(len(body)+len(staticBody))+3 {
+		t.Fatalf("static response did not share the proxy budget: %d bytes available", available)
+	}
+	before := manager.Current().Snapshot().AvailableBytes
+	req, err := http.NewRequest(http.MethodGet, frontend.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Accept-Encoding", "gzip")
+	response, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compressed, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err != nil || response.StatusCode != http.StatusOK || response.Header.Get("Content-Encoding") != "gzip" {
+		t.Fatalf("compressed response: status %d, encoding %q, error %v", response.StatusCode, response.Header.Get("Content-Encoding"), err)
+	}
+	decoder, err := gzip.NewReader(bytes.NewReader(compressed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := io.ReadAll(decoder)
+	_ = decoder.Close()
+	if err != nil || string(decoded) != body {
+		t.Fatalf("decoded body: %d bytes, error %v", len(decoded), err)
+	}
+	charged := before - manager.Current().Snapshot().AvailableBytes
+	if charged < int64(len(compressed))-2 || charged > int64(len(compressed)) {
+		t.Fatalf("charged %d bytes for %d encoded bytes", charged, len(compressed))
 	}
 	if err := manager.Configure(nil); err != nil {
 		t.Fatal(err)

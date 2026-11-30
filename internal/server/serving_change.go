@@ -44,6 +44,10 @@ func (p *ReloadPlan) AssessServingChange() error {
 		if live.EffectiveConfig == nil || p.Candidate.Effective == nil {
 			return lifecycle.ErrNilConfig
 		}
+		if !sameDownloadPolicy(downloadPolicy(live.EffectiveConfig), downloadPolicy(p.Candidate.Effective)) {
+			p.ServingChange = ServingChangeAssessment{Evidence: ServingConfigChanged}
+			return nil
+		}
 		// A changed serving server already rules out both a no-op and the
 		// inspection-limits-only path. Full classification is still required
 		// when the server comparison cannot establish that fact.

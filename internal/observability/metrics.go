@@ -74,6 +74,8 @@ type Metrics struct {
 	// configured origin tag metadata failed validation or bounds (#621).
 	cacheTagIngestSkipped *prometheus.CounterVec
 	compressed            *prometheus.CounterVec
+	downloadPacing        *downloadPacingCollector
+	downloadSelections    *prometheus.CounterVec
 	ratelimited           *prometheus.CounterVec
 	quotaDecisions        *prometheus.CounterVec
 	quotaDecisionSource   atomic.Pointer[QuotaDecisionSource]
@@ -457,6 +459,10 @@ func NewMetrics(opts ...MetricsOption) *Metrics {
 			Name: "jul_http_response_compressed_total",
 			Help: "Responses compressed by the edge, labeled by content coding.",
 		}, []string{"encoding"}),
+		downloadSelections: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "jul_download_pacing_selections_total",
+			Help: "Download pacing selection outcomes, labeled by bounded outcome.",
+		}, []string{"outcome"}),
 		ratelimited: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "jul_http_ratelimited_total",
 			Help: "Requests rejected by rate limiting, labeled by key kind (ip/header/jwt).",
@@ -713,7 +719,8 @@ func NewMetrics(opts ...MetricsOption) *Metrics {
 			Name: "jul_managed_apply_terminal_lookup_total",
 			Help: "Exact-ID managed-apply lookups, labeled by bounded result (pending/finalizing/terminal/missing/invalid).",
 		}, []string{"result"}),
-		inspection: newInspectionCollector(),
+		inspection:     newInspectionCollector(),
+		downloadPacing: newDownloadPacingCollector(),
 		reloadPhaseDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name:    "jul_reload_phase_duration_seconds",
 			Help:    "Latency of individual reload phases (resolve/validate/lifecycle/change_assessment/prepare/stage_listeners/publish/activate), labeled by phase and outcome.",
@@ -768,6 +775,7 @@ func NewMetrics(opts ...MetricsOption) *Metrics {
 		m.cacheInvalidationEntries,
 		m.cacheTagIngestSkipped,
 		m.compressed,
+		m.downloadSelections,
 		m.ratelimited,
 		m.quotaDecisions,
 		m.admissionDecisions,
@@ -828,6 +836,7 @@ func NewMetrics(opts ...MetricsOption) *Metrics {
 		m.managedApplyRegistryEntries,
 		m.managedApplyLookup,
 		m.inspection,
+		m.downloadPacing,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)

@@ -21,16 +21,17 @@ import (
 // for unpaced responses, but serving and publication are not connected to it.
 // Manager, UnpacedLease and EnableGuard must not be copied.
 type Manager struct {
-	mu             sync.Mutex
-	current        atomic.Pointer[Budget]
-	budget         *Budget
-	maxWaiters     int
-	maxOutstanding int
-	now            func() time.Time
-	closed         bool
-	unpaced        uint64
-	enabling       bool
-	drained        chan struct{}
+	mu              sync.Mutex
+	current         atomic.Pointer[Budget]
+	budget          *Budget
+	maxWaiters      int
+	maxOutstanding  int
+	now             func() time.Time
+	closed          bool
+	unpaced         uint64
+	enabling        bool
+	drained         chan struct{}
+	publicationDone chan struct{}
 }
 
 // ErrTransition means selection or configuration cannot proceed while an
@@ -238,6 +239,17 @@ func (m *Manager) Current() *Budget {
 	return m.current.Load()
 }
 
+// Snapshot reports the retained budget even while new selections are disabled.
+func (m *Manager) Snapshot() (Snapshot, bool) {
+	m.mu.Lock()
+	budget, enabled := m.budget, m.current.Load() != nil
+	m.mu.Unlock()
+	if budget == nil {
+		return Snapshot{}, enabled
+	}
+	return budget.Snapshot(), enabled
+}
+
 // Configure updates the active budget; nil disables new selections. Enabling
 // requires PrepareEnable and Activate. Invalid policies leave state unchanged.
 func (m *Manager) Configure(policy *Policy) error {
@@ -332,6 +344,12 @@ func (m *Manager) configureWithLocked(policy *Policy, publish func() error) erro
 // already issued remain settleable.
 func (m *Manager) Close() {
 	m.mu.Lock()
+	for m.publicationDone != nil {
+		done := m.publicationDone
+		m.mu.Unlock()
+		<-done
+		m.mu.Lock()
+	}
 	defer m.mu.Unlock()
 	if m.closed {
 		return
