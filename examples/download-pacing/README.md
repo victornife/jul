@@ -1,9 +1,9 @@
 # Experimental constrained-link workload
 
-This HTTP/1 workload can compare disabled and enabled download pacing on an
-isolated constrained link. It also exercises existing request-rate and
-upstream-admission controls. It does not qualify HTTP/2, HTTP/3, reload, or
-the Console.
+This workload compares disabled and enabled download pacing on an isolated
+constrained link. It also exercises existing request-rate and upstream-admission
+controls. HTTP/1 uses independent connections; HTTP/2 and HTTP/3 use concurrent
+streams on one reused connection. It does not qualify reload or the Console.
 
 The `[download_pacing]` table configures one shared node response-body budget.
 Pacing is disabled by default; enabling requires an integer rate of 1 through
@@ -62,6 +62,14 @@ unprivileged user namespaces, `unshare`, `ip`, `tc`, `chroot`, `curl`, `cmp`,
 Linux binary with `CGO_ENABLED=0`; this is the tested build profile, not a
 full-featured deployment. Some systems disable user namespaces; the script
 fails instead of modifying host networking.
+
+For HTTP/2 and HTTP/3, the script additionally requires `openssl` to create a
+temporary, locally trusted certificate and builds a Go workload client. The
+HTTP/3 run builds Jul with the `http3` tag when `JUL_BINARY` is not set; a
+supplied binary must have that tag. The client verifies the negotiated protocol,
+same local connection address and connection reuse for each request. Set
+`JUL_MULTIPLEX_BINARY` to a previously built client to reuse the same client
+binary across comparisons.
 
 From the repository root, build one static binary and use it for all runs:
 
@@ -147,7 +155,7 @@ bytes, including the configured burst. These are HTTP/1 receiver observations
 on this fixture, not a server-emission guarantee or a general deployment
 latency claim. Enabled Range/If-Range checks passed for all three sources;
 the separate limits run returned `204`, `429`, `503`, and `200` as expected.
-HTTP/2, HTTP/3, real network and operator-browser qualification are separate.
+Real-network qualification remains separate.
 
 An isolated two-worker fence benchmark on the same host measured 178–193
 ns/op and 24 B/op with pacing disabled, versus 1.07–1.11 ns/op and zero
@@ -172,3 +180,72 @@ Run the driver tests with:
 ```sh
 python3 -m unittest discover -s examples/download-pacing -p 'workload_test.py'
 ```
+
+### Multiplexed workload
+
+The multiplexed modes use the same 4 Mbit/s link, 64 KiB link burst, two 2 MiB
+downloads, 50 API requests at 200 ms intervals, hashes, at least 20 overlapping
+API requests and the same 150 ms p95 / 250 ms p99 targets. The enabled receiver
+check includes both download and API bodies and uses the same 524,288-byte
+tolerance. Compare at least three enabled and disabled runs per protocol and
+source. As with HTTP/1, receiver samples cannot prove a server-emission bound.
+
+```sh
+fixture_dir=$(mktemp -d)
+CGO_ENABLED=0 go build -tags http3 -o "$fixture_dir/jul-http3" ./cmd/jul
+CGO_ENABLED=0 go build -o "$fixture_dir/multiplex" ./examples/download-pacing/multiplex
+export JUL_BINARY="$fixture_dir/jul-http3" JUL_MULTIPLEX_BINARY="$fixture_dir/multiplex"
+sha256sum "$JUL_BINARY" "$JUL_MULTIPLEX_BINARY"
+sh examples/download-pacing/run.sh baseline static h2
+sh examples/download-pacing/run.sh flood static h2
+JUL_DOWNLOAD_PACING_RATE=262144 JUL_DOWNLOAD_PACING_BURST=65536 \
+  sh examples/download-pacing/run.sh flood static h2
+JUL_DOWNLOAD_PACING_RATE=262144 JUL_DOWNLOAD_PACING_BURST=65536 \
+  sh examples/download-pacing/run.sh flood static h3
+sha256sum "$JUL_BINARY" "$JUL_MULTIPLEX_BINARY"
+rm -f "$JUL_BINARY" "$JUL_MULTIPLEX_BINARY"
+unset JUL_BINARY JUL_MULTIPLEX_BINARY
+rmdir "$fixture_dir"
+```
+
+Replace `static` with `proxy` or `cache`; `downloads` measures transfers without
+the API workload. `range` and `limits` currently run over HTTP/1. Failures are
+reported with a nonzero exit status, including expected unpaced latency misses.
+
+### Multiplexed candidate measurements
+
+On 2026-11-30, the same WSL2 Linux/arm64 host and 4 Mbit/s link used a lean
+Go 1.27.4 `http3`-tagged Jul binary built from `fae1566be151ff83202abc771073f9dea346fa43`
+(SHA-256 `7baa14a7177133dcd16f902c6578231637ddfaeb5dfacf0552b2daca2f712152`)
+and a client with SHA-256
+`b2f91e56b465a947fd8196e129c2427e4d85e9221169e819171a2b4246791aef`.
+There were three runs per protocol, source, mode and state: 72 runs total.
+Console builds, browser tests and other CI checks also ran on the shared host
+during these workloads, so these are not isolated-CPU or production-capacity
+claims.
+Three additional API-only baselines per protocol and state all passed:
+H2 p95 was 2.91-7.00 ms and p99 42.42-47.68 ms; H3 p95 was
+4.24-6.90 ms and p99 43.00-47.78 ms.
+
+| Protocol and workload | Download duration per response | API p95 | API p99 | Result |
+| --- | --- | --- | --- | --- |
+| H2 downloads, disabled | 6.48-8.69 s | — | — | 9/9 passed |
+| H2 downloads, enabled | 15.50-16.00 s | — | — | 9/9 passed |
+| H2 flood, disabled | 6.48-8.70 s | 2,871-8,073 ms | 2,939-8,473 ms | 9/9 missed latency targets |
+| H2 flood, enabled | 15.33-15.95 s | 3.28-9.01 ms | 42.25-48.35 ms | 9/9 passed |
+| H3 downloads, disabled | 8.37-8.73 s | — | — | 9/9 passed |
+| H3 downloads, enabled | 15.54-15.94 s | — | — | 9/9 passed |
+| H3 flood, disabled | 8.41-8.74 s | 388.71-452.55 ms | 437.51-855.95 ms | 9/9 missed latency targets |
+| H3 flood, enabled | 15.38-15.93 s | 3.16-14.77 ms | 41.77-49.76 ms | 9/9 passed |
+
+All runs verified the negotiated protocol, connection reuse, download hashes
+and, for cached downloads, cache hits. Each flood had 50 successful API
+responses and at least 20 overlapped a download. The largest enabled receiver
+sample excess was 106,714 bytes, including the 65,536-byte burst; all 36
+enabled runs met the predeclared tolerance. This is a receiver observation,
+not proof of a server-emission or wire-rate envelope.
+
+The [raw results](../../docs/reviews/evidence/2026-11-30-626/multiplex-runs.tar.gz)
+contain each JSON response and receiver sample, exit status, and qdisc log for
+all 84 runs. The archive SHA-256 is
+`01791fbc74258154a832fbe68ea545625c3c9ea84fcdb1a7f8f2581387928fd5`.

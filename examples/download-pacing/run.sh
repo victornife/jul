@@ -10,25 +10,35 @@ repo_dir=$(CDPATH= cd -- "$example_dir/../.." && pwd)
 if [ "${1:-}" != "--inside" ]; then
     mode=${1:-}
     source=${2:-static}
-    [ "$#" -le 2 ] || { echo "too many arguments" >&2; exit 2; }
+    protocol=${3:-h1}
+    [ "$#" -le 3 ] || { echo "too many arguments" >&2; exit 2; }
     case "$mode" in
         baseline|downloads|flood|limits|range) ;;
-        *) echo "usage: $0 baseline|downloads|flood|limits|range [static|proxy|cache]" >&2; exit 2 ;;
+        *) echo "usage: $0 baseline|downloads|flood|limits|range [static|proxy|cache] [h1|h2|h3]" >&2; exit 2 ;;
     esac
     case "$source" in
         static|proxy|cache) ;;
         *) echo "download source must be static, proxy, or cache" >&2; exit 2 ;;
     esac
+    case "$protocol" in
+        h1|h2|h3) ;;
+        *) echo "protocol must be h1, h2, or h3" >&2; exit 2 ;;
+    esac
+    if [ "$protocol" != h1 ] && { [ "$mode" = limits ] || [ "$mode" = range ]; }; then
+        echo "limits and range modes currently support h1 only" >&2
+        exit 2
+    fi
     if [ "$mode" = limits ] && [ "$source" != static ]; then
         echo "limits mode does not take a download source" >&2
         exit 2
     fi
     parent_netns=$(readlink /proc/self/ns/net)
-    exec unshare -Urn -- env JUL_FIXTURE_PARENT_NETNS="$parent_netns" sh "$0" --inside "$mode" "$source"
+    exec unshare -Urn -- env JUL_FIXTURE_PARENT_NETNS="$parent_netns" sh "$0" --inside "$mode" "$source" "$protocol"
 fi
 
 mode=$2
 source=$3
+protocol=$4
 if [ -z "${JUL_FIXTURE_PARENT_NETNS:-}" ] ||
     [ "$(readlink /proc/self/ns/net)" = "$JUL_FIXTURE_PARENT_NETNS" ]; then
     echo "fixture requires a private network namespace" >&2
@@ -66,7 +76,21 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$example_dir" python3 -c \
 if [ -n "${JUL_BINARY:-}" ]; then
     cp "$(realpath "$JUL_BINARY")" "$tmpdir/jul"
 else
-    (cd "$repo_dir" && CGO_ENABLED=0 go build -o "$tmpdir/jul" ./cmd/jul)
+    if [ "$protocol" = h3 ]; then
+        (cd "$repo_dir" && CGO_ENABLED=0 go build -tags http3 -o "$tmpdir/jul" ./cmd/jul)
+    else
+        (cd "$repo_dir" && CGO_ENABLED=0 go build -o "$tmpdir/jul" ./cmd/jul)
+    fi
+fi
+if [ "$protocol" != h1 ]; then
+    if [ -n "${JUL_MULTIPLEX_BINARY:-}" ]; then
+        cp "$(realpath "$JUL_MULTIPLEX_BINARY")" "$tmpdir/multiplex"
+    else
+        (cd "$repo_dir" && CGO_ENABLED=0 go build -o "$tmpdir/multiplex" ./examples/download-pacing/multiplex)
+    fi
+    openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Jul pacing fixture' \
+        -addext 'subjectAltName=IP:10.77.0.1' -keyout "$tmpdir/server.key" \
+        -out "$tmpdir/server.crt" >/dev/null 2>&1
 fi
 export JUL_EFFECTIVE_VERSION_KEY_FILE=/version-key
 if ! chroot "$tmpdir" /jul version-key init -file /version-key >/dev/null; then
@@ -99,6 +123,19 @@ servers = ["127.0.0.1:18081"]
 
 [[servers]]
 listen = "10.77.0.1:18080"
+EOF
+if [ "$protocol" != h1 ]; then
+    cat >>"$tmpdir/jul.toml" <<EOF
+  [servers.tls]
+  enabled = true
+  cert = "/server.crt"
+  key = "/server.key"
+EOF
+    if [ "$protocol" = h3 ]; then
+        printf '  [servers.http3]\n  enabled = true\n' >>"$tmpdir/jul.toml"
+    fi
+fi
+cat >>"$tmpdir/jul.toml" <<EOF
 
   [[servers.locations]]
   match = { type = "exact", path = "/tiny.txt" }
@@ -151,8 +188,13 @@ PYTHONDONTWRITEBYTECODE=1 python3 "$example_dir/backend.py" "$tmpdir/slow-ready"
 backend_pid=$!
 chroot "$tmpdir" /jul -config /jul.toml >"$tmpdir/jul.log" 2>&1 &
 server_pid=$!
+scheme=http
+if [ "$protocol" != h1 ]; then
+    scheme=https
+    export CURL_CA_BUNDLE="$tmpdir/server.crt"
+fi
 for _ in $(seq 1 100); do
-    if curl --noproxy '*' --max-time 1 -sf -r 0-0 -o /dev/null http://10.77.0.1:18080/sample.bin; then
+    if curl --noproxy '*' --max-time 1 -sf -r 0-0 -o /dev/null "$scheme://10.77.0.1:18080/sample.bin"; then
         break
     fi
     if ! kill -0 "$server_pid" 2>/dev/null || ! kill -0 "$backend_pid" 2>/dev/null; then
@@ -162,9 +204,9 @@ for _ in $(seq 1 100); do
     fi
     sleep 0.05
 done
-curl --noproxy '*' --max-time 1 -sf -r 0-0 -o /dev/null http://10.77.0.1:18080/sample.bin
+curl --noproxy '*' --max-time 1 -sf -r 0-0 -o /dev/null "$scheme://10.77.0.1:18080/sample.bin"
 for _ in $(seq 1 100); do
-    if curl --noproxy '*' --max-time 1 -sf -o /dev/null http://10.77.0.1:18080/tiny.txt; then
+    if curl --noproxy '*' --max-time 1 -sf -o /dev/null "$scheme://10.77.0.1:18080/tiny.txt"; then
         break
     fi
     if ! kill -0 "$server_pid" 2>/dev/null || ! kill -0 "$backend_pid" 2>/dev/null; then
@@ -174,11 +216,11 @@ for _ in $(seq 1 100); do
     fi
     sleep 0.05
 done
-curl --noproxy '*' --max-time 1 -sf -o /dev/null http://10.77.0.1:18080/tiny.txt
+curl --noproxy '*' --max-time 1 -sf -o /dev/null "$scheme://10.77.0.1:18080/tiny.txt"
 
 if [ "$source" = cache ]; then
-    curl --noproxy '*' --max-time 10 -sf -D "$tmpdir/cache-miss-headers" -o /dev/null http://10.77.0.1:18080/cached.bin
-    curl --noproxy '*' --max-time 10 -sf -D "$tmpdir/cache-hit-headers" -o /dev/null http://10.77.0.1:18080/cached.bin
+    curl --noproxy '*' --max-time 30 -sf -D "$tmpdir/cache-miss-headers" -o /dev/null "$scheme://10.77.0.1:18080/cached.bin"
+    curl --noproxy '*' --max-time 30 -sf -D "$tmpdir/cache-hit-headers" -o /dev/null "$scheme://10.77.0.1:18080/cached.bin"
     sh "$example_dir/check-header.sh" "$tmpdir/cache-miss-headers" X-Cache MISS &&
         sh "$example_dir/check-header.sh" "$tmpdir/cache-hit-headers" X-Cache HIT || {
             echo "fixture failed to warm the download cache" >&2
@@ -192,6 +234,7 @@ unshare -n -- sh -c '
     example=$2
     mode=$3
     source=$4
+    protocol=$5
     set --
     if [ -n "${JUL_DOWNLOAD_PACING_RATE:-}" ]; then
         set -- --rate "$JUL_DOWNLOAD_PACING_RATE" --burst "$JUL_DOWNLOAD_PACING_BURST" \
@@ -215,6 +258,12 @@ unshare -n -- sh -c '
     ip addr add 10.77.0.2/24 dev client-veth
     ip link set client-veth up
     status=0
+    if [ "$protocol" != h1 ]; then
+        "$dir/multiplex" --mode "$mode" --source "$source" --protocol "$protocol" --ca "$dir/server.crt" "$@" &
+        workload_pid=$!
+        wait "$workload_pid" || status=$?
+        workload_pid=
+    else
     case "$mode" in
         baseline)
             python3 "$example/workload.py" --mode baseline --download-source "$source" --p95-ms 150 --p99-ms 250 &
@@ -292,10 +341,11 @@ unshare -n -- sh -c '
             [ "$status" = 0 ] || echo "Range response integrity or cache-hit check failed" >&2
             ;;
     esac
+    fi
     : > "$dir/client-done"
     while [ ! -f "$dir/client-release" ]; do sleep 0.02; done
     exit "$status"
-' sh "$tmpdir" "$example_dir" "$mode" "$source" &
+' sh "$tmpdir" "$example_dir" "$mode" "$source" "$protocol" &
 client_pid=$!
 for _ in $(seq 1 100); do
     [ -f "$tmpdir/client-ready" ] && break

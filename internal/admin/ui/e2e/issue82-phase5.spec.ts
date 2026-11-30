@@ -35,7 +35,7 @@ test("Download pacing can be enabled, disabled and rolled back through the Conso
 }) => {
   test.setTimeout(120_000);
 
-  async function editPacing(enable: boolean): Promise<void> {
+  async function editPacing(enable: boolean, rate = 262144): Promise<void> {
     await page.goto("/traffic");
     const heading = page.getByText("Download pacing", { exact: true }).first();
     await heading.locator("..").getByRole("button", { name: "Edit" }).click();
@@ -44,7 +44,7 @@ test("Download pacing can be enabled, disabled and rolled back through the Conso
     await expect(toggle).toBeEnabled();
     if (enable) {
       await toggle.check();
-      await dialog.getByLabel("Shared rate (bytes per second)").fill("262144");
+      await dialog.getByLabel("Shared rate (bytes per second)").fill(String(rate));
       await dialog.getByLabel("Shared burst (bytes)").fill("65536");
     } else {
       await toggle.uncheck();
@@ -79,22 +79,40 @@ test("Download pacing can be enabled, disabled and rolled back through the Conso
   });
   const fileName = `pacing-${randomUUID()}.bin`;
   const filePath = fileURLToPath(new URL(`../../../../testdata/www/${fileName}`, import.meta.url));
-  await writeFile(filePath, Buffer.alloc(2 * 1024 * 1024, 120), { flag: "wx" });
+  const expectedBody = Buffer.alloc(4 * 1024 * 1024, 120);
+  await writeFile(filePath, expectedBody, { flag: "wx" });
   try {
     await page.goto("/");
     const row = page.getByText("Download pacing", { exact: true }).locator("..");
     await expect(row).toContainText("waiting: 0");
-    const download = request.get(`${trafficURL}${fileName}`, { headers: { Authorization: "" } });
+    const download = request.get(`${trafficURL}${fileName}`, {
+      headers: { Authorization: "" },
+      timeout: 60_000,
+    });
     try {
+      await expect(row).toContainText(/waiting: [1-9][0-9]*/, { timeout: 10_000 });
+      await editPacing(true, 196608);
+      const updated = await request.get("/api/traffic-controls");
+      expect(updated.status()).toBe(200);
+      expect((await updated.json()).download_pacing).toMatchObject({
+        enabled: true,
+        rate_bytes_per_second: 196608,
+      });
+      await editPacing(false);
+      const duringDisable = await request.get("/api/traffic-controls");
+      expect(duringDisable.status()).toBe(200);
+      expect((await duringDisable.json()).download_pacing.enabled).toBe(false);
+      await page.goto("/");
       await expect(row).toContainText(/waiting: [1-9][0-9]*/, { timeout: 10_000 });
     } finally {
       const response = await download;
       expect(response.status()).toBe(200);
-      expect((await response.body()).length).toBe(2 * 1024 * 1024);
+      expect(Buffer.compare(await response.body(), expectedBody)).toBe(0);
     }
   } finally {
     await unlink(filePath);
   }
+  await editPacing(true);
   const historyBefore = await request.get("/api/config/history");
   expect(historyBefore.status()).toBe(200);
   const oldIDs = new Set(
