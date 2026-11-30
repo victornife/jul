@@ -65,7 +65,7 @@ func TestDownloadPacingHTTP3TakeoverLimiterKeepsSiblingIndependent(t *testing.T)
 			small := r.URL.Path == "/small"
 			if small {
 				body = []byte("small")
-				w.Header().Set("Trailer", "X-Paced-Trailer")
+				w.Header().Set("Trailer", "X-Paced-Trailer, X-Paced-Other")
 			}
 			reportFailure := func(err error) {
 				if small {
@@ -96,7 +96,7 @@ func TestDownloadPacingHTTP3TakeoverLimiterKeepsSiblingIndependent(t *testing.T)
 						err = io.ErrShortWrite
 					}
 					if err == nil {
-						err = writer.Finish(http.Header{"X-Paced-Trailer": {"complete"}})
+						err = writer.Finish(http.Header{"X-Paced-Trailer": {"complete"}, "X-Paced-Other": {"second"}})
 					}
 				}
 				smallDone <- err
@@ -197,6 +197,9 @@ func TestDownloadPacingHTTP3TakeoverLimiterKeepsSiblingIndependent(t *testing.T)
 	}
 	if got := small.Trailer.Get("X-Paced-Trailer"); got != "complete" {
 		t.Fatalf("sibling trailer = %q", got)
+	}
+	if got := small.Trailer.Get("X-Paced-Other"); got != "second" {
+		t.Fatalf("sibling other trailer = %q", got)
 	}
 	select {
 	case err := <-smallDone:

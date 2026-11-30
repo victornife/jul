@@ -106,9 +106,9 @@ func (w *HTTP3PacedBody) Finish(trailers http.Header) error {
 				return w.fail(err)
 			}
 		}
-		if err := encoder.Close(); err != nil {
-			return w.fail(err)
-		}
+	}
+	if err := encoder.Close(); err != nil {
+		return w.fail(err)
 	}
 	if encoded.Len() > 0 {
 		frame := quicvarint.Append([]byte{1}, uint64(encoded.Len()))
