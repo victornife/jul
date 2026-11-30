@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 15420)
+Total output lines: 969
+
 # Jul.IA — Known limitations
 
 This page separates active defects from deliberate product boundaries,
@@ -450,29 +453,7 @@ is used. Recheck Go upgrades and remove exact stale allow-list entries; see
 - **Objects larger than `max_entry_size` are never cached, in either tier.**
   `[cache].max_entry_size` defaults to `memory_max_size` when unset, and may be
   configured up to `disk_max_size` when `disk_path` is enabled so objects
-  between `memory_max_size` and `max_entry_size` stream directly to and from the
-  disk tier without body-sized heap allocation (#525 Part 2, [ADR 0023](adr/0023-large-object-disk-streamed-cache.md)).
-  Responses exceeding `max_entry_size` are streamed uncaptured and counted in
-  `jul_cache_capture_skipped_total{reason="oversize"}`. In-flight memory
-  captures share a budget equal to `memory_max_size` and in-flight temporary
-  disk captures share a budget equal to `disk_max_size`; a miss that would
-  exceed its tier's capture budget is streamed uncaptured and counted as
-  `reason="budget"` (#505, #525 Part 2). Cold-miss fill coalescing
-  (`[cache].lock = true`, #525 Part 1) is process-local and opt-in; a waiter
-  whose `lock_timeout` expires falls through to an uncached origin fetch so it
-  never competes with the active fill leader.
-- **Disk tier is best-effort.** A disk-write failure does not error the request;
-  the entry serves from memory or the upstream.
-- **No distributed / shared cache.** Cache state is local to the single Jul.IA
-  process. Multi-node setups each maintain independent cache pools.
-- **Backend-cutover invalidation is opt-in.** By default (`reload_policy = "retain"`),
-  path-only routes retain compatible cached entries across reload/restart;
-  route-policy tightening is enforced on reuse and publication, and removal/cache
-  disable advances route ownership.
-  Unchanged predicate routes also remain warm: a separate keyed matcher proof
-  under the existing durable version context establishes compatibility. Changed
-  matching, incomparable key contexts or unverifiable old state cause affected
-  scopes to become cold. Anonymous same-path slot edits can lose reuse; explicit
+  betwee…420 tokens truncated… edits can lose reuse; explicit
   route IDs preserve identity through reordering. Epoch-history compaction can
   make other scoped routes cold. Select `reload_policy = "invalidate"` globally
   or per route, or a `cache_cutover` override of `invalidate` for one live managed
@@ -593,16 +574,17 @@ bound. L4 sessions have their separate shutdown owner and timeout policy.
   A dependency/tool change or a recovered case forces exception review;
   passing the allow-listed lane is not full RFC conformance. See
   [conformance evidence](security-testing.md#protocol-conformance-lane).
-- **Native HTTP/2 and HTTP/3 WebSocket upstreams are not supported yet.** HTTP/2
-  and HTTP/3 clients can use Extended CONNECT through Jul to an HTTP/1.1
-  WebSocket backend. Go's HTTP/2 Extended CONNECT advertisement is off by
-  default; set `GODEBUG=http2xconnect=1` before startup to enable it. The
-  process-wide switch affects data and admin HTTP/2 listeners and requires a
-  restart to change. The Status → Protocols panel reports the active state and
-  prerequisite. HTTP/3 advertisement is independent and requires an
-  `-tags http3` build. Native HTTP/2 and HTTP/3 backend support is tracked in
-  [#741](https://github.com/victornife/jul/issues/741) and
-  [#742](https://github.com/victornife/jul/issues/742). Client fallback to
+- **Native HTTP/2 WebSocket upstreams are not supported yet.** HTTP/2 and
+  HTTP/3 clients can use Extended CONNECT through Jul to an HTTP/1.1 backend;
+  an opt-in native HTTP/3 backend is also available through the per-upstream
+  `websocket_upstream_protocol` selector. HTTP/1.1 remains the default. Go's
+  HTTP/2 Extended CONNECT advertisement is off by default; set
+  `GODEBUG=http2xconnect=1` before startup to enable it. The process-wide
+  switch affects data-plane HTTP/2 listeners and requires a restart to change.
+  The Status → Protocols panel reports the active state and prerequisite.
+  HTTP/3 advertisement is independent and requires an `-tags http3` build.
+  Native HTTP/2 backend support remains tracked in
+  [#741](https://github.com/victornife/jul/issues/741). Client fallback to
   HTTP/1.1 is not guaranteed.
 - **HTTP/3 enablement requires a restart.** The QUIC listener is built at bind
   time, so `servers.*.http3.enabled` remains restart-bound. The Alt-Svc
@@ -927,7 +909,9 @@ Modified-time, daily @time, variable, epoch/max and millisecond/fractional
 forms remain blocking. Native expires is a downstream response policy;
 it does not override origin storage-cache eligibility or implement targeted
 CDN/Surrogate/X-Accel cache controls. Generated CORS preflights keep their
-dedicated policy. Application-outcome retries (#406) remain deferred/blocking.
+dedicated policy. Application-outcome classification (#406) is merged on main
+after v2.3.1 as a separate default-off Beta capability; it is not in a published
+release and does not inherit the CGC-RES GA/soak evidence.
 For #525, Part 1 cold-miss fill locking (`[cache].lock` and
 `[cache].lock_timeout`) and Part 2 disk-streamed large-object capture
 (`[cache].max_entry_size`, `JULDCH02` trailer-framed disk store) are

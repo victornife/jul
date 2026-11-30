@@ -313,8 +313,9 @@ not buffered). WebSocket upgrades use HTTP/1.1 `Upgrade` on HTTP/1.1 frontends
 and RFC 8441/RFC 9220 Extended CONNECT on HTTP/2 and HTTP/3 frontends. For
 Extended CONNECT, Jul routes and authorizes the validated WebSocket request
 with GET semantics while retaining CONNECT on the wire, and reports success
-only after an HTTP/1.1 backend accepts the WebSocket handshake. Native HTTP/2
-and HTTP/3 upstreams are not yet supported. HTTP/2 advertisement is disabled
+only after the selected backend accepts the WebSocket handshake. HTTP/1.1 is
+the default backend; native HTTP/3 is an opt-in per-upstream protocol, while
+native HTTP/2 upstreams remain unsupported. HTTP/2 advertisement is disabled
 unless `GODEBUG=http2xconnect=1` is set before startup; the setting is
 process-wide and requires a restart to change. See
 [HTTP/3 (QUIC)](http3.md#known-limitations). The

@@ -138,6 +138,11 @@ inside the immutable release archives. They do not close the partial-audit ledge
 | Auxiliary egress allow-list | [egress.md](egress.md) | `GA` / `soaked` |
 | Request predicates, response headers, and CORS | [core-http.md](core-http.md) | `GA` / `soaked` |
 | Upstream resilience (admission, retry, circuit) | [upstreams.md](upstreams.md) | `GA` / `soaked` |
+| Application-outcome classification for retries and circuits | [upstreams.md](upstreams.md) | `Beta` / `merged` |
+| Composable application quotas and protected classes | [ratelimit.md](ratelimit.md) | `Beta` / `merged` |
+| Early traffic admission and operation capacity limits | [ratelimit.md](ratelimit.md) | `Beta` / `merged` |
+| WebSocket Extended CONNECT on HTTP/2 and HTTP/3 frontends | [core-http.md](core-http.md) | `Beta` / `merged` |
+| Native HTTP/3 WebSocket upstreams | [upstreams.md](upstreams.md) | `Beta` / `merged` |
 | Configuration authority and managed drift | [reload-semantics.md](reload-semantics.md) | `Beta` / `released` |
 | Generated configuration contracts and route identity | [generated/config-reference.md](generated/config-reference.md) | `Beta` / `released` |
 | NGINX migration assessment, provenance, and includes | [nginx-assessment.md](nginx-assessment.md) | `Beta` / `released` |
