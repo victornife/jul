@@ -1,6 +1,6 @@
 # Jul.IA — Roadmap
 
-> Version 2.25 · Updated 2026-11-24
+> Version 2.26 · Updated 2026-11-30
 >
 > This roadmap owns the **durable portfolio sequence**. It deliberately does
 > not duplicate volatile READY/NEXT/blocked issue state. The current issue-level
@@ -104,7 +104,7 @@ historical `core-cache` GA/soak record or alter published v2.2.0 packages.
 | **2 — Lifecycle and structured configuration** | Closed-world lifecycle authority, transactional apply/stage/rollback, typed workflows | Complete |
 | **3 — Trust boundaries** | Canonical client identity and consistent backend TLS/mTLS identity | Complete; GA with stable v2.0.0 (#409) |
 | **4 — Routing and response policy** | Method/header/query predicates, response headers, CORS and typed operation surfaces | The bounded CGC-ROUTE contract is independently GA/soaked under #527/#590 on full v2.2.0 source; the original collector failure and authorised supplement remain in its review |
-| **5 — Generic resilience** | Admission, queue/connection bounds, retry budget/deadline/backoff, circuit state and bounded operations evidence | The bounded CGC-RES contract is independently GA/soaked under #527/#590 on full v2.2.0 source. Application-outcome classification #406 and ejection #522 remain deferred |
+| **5 — Generic resilience** | Admission, queue/connection bounds, retry budget/deadline/backoff, circuit state and bounded operations evidence | The bounded CGC-RES contract is independently GA/soaked under #527/#590 on full v2.2.0 source. Application-outcome classification #406 is merged after v2.3.1 as a separate default-off Beta capability; ejection #522 remains deferred |
 | **6 — Configuration authority and automation** | Managed/file-owned authority, generated contracts, supported external API, thin remote CLI | #150/#151 closed; authority, versioned external API and remote CLI published in v2.0.0 as separately tracked Beta capabilities |
 | **7 — Selected runtime dynamics** | Value-ranked runtime changes and truthful restart boundaries | Bounded tranche complete (#88); selected changes published as Beta. Further hot reload requires an explicit value trigger |
 | **8 — Migration and diagnostics** | NGINX assessment, evidence, support bundle and `jul doctor` | Base assessment/diagnostics published in v2.0.0 as Beta. #426/#365/#366/#367, the #368 migration-impact rule, #422 and Wave 6 shipped in v2.1.0. Optional full corpus remains #456 CANDIDATE/LATER. #434 is no-go for this release. [#480](https://github.com/victornife/jul/issues/480) records exact-SHA certification. |

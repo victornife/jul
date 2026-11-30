@@ -21,9 +21,10 @@
 # parser" (parsing is done by the standard library or a vetted dependency);
 # any other null carries its rationale in the row's notes.
 #
-# Updated 2026-11-24 after stable v2.3.1 publication from ef409c0c.
-# The remaining post-v2.2.0 merged rows shipped in v2.3.1; maturity and GA
-# criteria are unchanged. This post-tag update does not modify release archives.
+# Updated 2026-11-30 after stable v2.3.1 publication from ef409c0c and the
+# post-release merges of #406 application-outcome classification, #435/#742
+# WebSocket support, and #745/#746 traffic controls. These additive Beta/merged
+# rows do not inherit older GA/soak evidence or modify published archives.
 # Runtime and affected logging evidence retain their exact source identities;
 # docs/soak-evidence.md and #480 record the post-fix impact review and limits.
 
@@ -578,7 +579,103 @@ features:
     7: true
     8: true
     9: true
-  notes: 'Promoted under #527 for v2.2.0; criterion 5 completed under #590 on 2026-10-14 for unchanged full package source b12e051139f652b400cff37d9f063f5637a7d550. Eight continuous hours of bounded HTTP/native-gRPC/TCP admission, retries/deadlines/budget, cancellation, circuit/health and fault/recovery; original count failure and authorised supplemental collection reviewed in reviews/2026-10-14-ga-soak-590-results.md. Outcome-aware retries #406 and ejection #522 remain deferred; no active-stream replay, UDP or transcoding claim.'
+  notes: 'Promoted under #527 for v2.2.0; criterion 5 completed under #590 on 2026-10-14 for unchanged full package source b12e051139f652b400cff37d9f063f5637a7d550. Eight continuous hours of bounded HTTP/native-gRPC/TCP admission, retries/deadlines/budget, cancellation, circuit/health and fault/recovery; original count failure and authorised supplemental collection reviewed in reviews/2026-10-14-ga-soak-590-results.md. Application-outcome classification #406 is a separate default-off Beta capability merged after v2.3.1 and does not inherit this evidence; ejection #522 remains deferred. No active-stream replay, UDP or transcoding claim.'
+- id: APP-OUTCOME
+  name: Application-outcome classification for retries and circuits
+  tags:
+  - core
+  - console
+  - importer
+  maturity: Beta
+  delivery: merged
+  doc: upstreams.md
+  criteria:
+    1: true
+    2: false
+    3: true
+    4: false
+    5: false
+    6: true
+    7: false
+    8: null
+    9: true
+  notes: 'Merged through #761 and follow-up #766 after stable v2.3.1, so it is on main but not in a published release. Default-off closed-vocabulary retry_on and circuit_on classification is documented with runnable examples and Console status coverage. This additive capability remains Beta and does not inherit CGC-RES GA/soak evidence. Criterion 8 is not applicable: the vocabulary uses the existing TOML parser and closed-set validation; ejection #522 remains deferred.'
+- id: APP-QUOTA
+  name: Composable application quotas and protected classes
+  tags:
+  - core
+  - console
+  maturity: Beta
+  delivery: merged
+  doc: ratelimit.md
+  criteria:
+    1: true
+    2: false
+    3: true
+    4: false
+    5: false
+    6: true
+    7: false
+    8: null
+    9: true
+  notes: 'Merged for #745 after stable v2.3.1. The configuration, typed Console surface, provider-free example and Status projection meet the minimum Beta documentation/example/operability items. Deployment and production-upstream qualification remain open; this process-local application capability does not inherit legacy rate-limit or CGC-RES GA evidence. Criterion 8 is not applicable because the feature uses the existing TOML parser and closed-set validation.'
+- id: EARLY-ADMISSION
+  name: Early traffic admission and operation capacity limits
+  tags:
+  - core
+  - console
+  maturity: Beta
+  delivery: merged
+  doc: ratelimit.md
+  criteria:
+    1: true
+    2: false
+    3: true
+    4: false
+    5: false
+    6: true
+    7: false
+    8: null
+    9: true
+  notes: 'Merged for #746 after stable v2.3.1. The guide, runnable examples and Console Status surface meet the minimum Beta documentation/example/operability items. Representative staging and deployment qualification remain open; this candidate does not inherit legacy rate-limit or CGC-RES GA evidence. Criterion 8 is not applicable because the feature uses the existing TOML parser and closed-set validation.'
+- id: WS-EXT-CONNECT
+  name: WebSocket Extended CONNECT on HTTP/2 and HTTP/3 frontends
+  tags:
+  - core
+  - http3
+  maturity: Beta
+  delivery: merged
+  doc: core-http.md
+  criteria:
+    1: true
+    2: false
+    3: true
+    4: false
+    5: false
+    6: true
+    7: false
+    8: null
+    9: true
+  notes: 'Merged for #435 after stable v2.3.1. The behavior guide, runnable configuration and Status prerequisite projection meet the minimum Beta documentation/example/operability items. HTTP/2 advertisement remains a process-wide startup opt-in; native HTTP/2 upstream support remains deferred under #741. This addition does not inherit Core HTTP GA/soak evidence. Criterion 8 is not applicable because protocol parsing is handled by the standard library and protocol dependencies.'
+- id: WS-H3-UPSTREAM
+  name: Native HTTP/3 WebSocket upstreams
+  tags:
+  - http3
+  - console
+  maturity: Beta
+  delivery: merged
+  doc: upstreams.md
+  criteria:
+    1: true
+    2: false
+    3: true
+    4: false
+    5: false
+    6: true
+    7: false
+    8: null
+    9: true
+  notes: 'Merged through #744 after stable v2.3.1 as an opt-in per-upstream protocol selector; HTTP/1.1 remains the default and native HTTP/2 upstreams remain deferred under #741. The guide, runnable example and Console/API surfaces are present. This capability remains Beta and does not inherit HTTP/3 listener or Core HTTP GA/soak evidence. Criterion 8 is not applicable because protocol parsing is handled by the standard library and protocol dependencies.'
 - id: AUTO-AUTH
   name: Configuration authority and managed drift
   tags:
