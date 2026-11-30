@@ -170,7 +170,9 @@ curl --noproxy '*' --max-time 1 -sf -o /dev/null http://10.77.0.1:18080/tiny.txt
 if [ "$source" = cache ]; then
     curl --noproxy '*' --max-time 10 -sf -D "$tmpdir/cache-miss-headers" -o /dev/null http://10.77.0.1:18080/cached.bin
     curl --noproxy '*' --max-time 10 -sf -D "$tmpdir/cache-hit-headers" -o /dev/null http://10.77.0.1:18080/cached.bin
-    tr -d '\r' < "$tmpdir/cache-miss-headers" | grep -iq '^x-cache: MISS$' &&
+    [ "$(tr -d '\r' < "$tmpdir/cache-miss-headers" | grep -ic '^x-cache:')" = 1 ] &&
+        tr -d '\r' < "$tmpdir/cache-miss-headers" | grep -iq '^x-cache: MISS$' &&
+        [ "$(tr -d '\r' < "$tmpdir/cache-hit-headers" | grep -ic '^x-cache:')" = 1 ] &&
         tr -d '\r' < "$tmpdir/cache-hit-headers" | grep -iq '^x-cache: HIT$' || {
             echo "fixture failed to warm the download cache" >&2
             exit 1
@@ -252,6 +254,7 @@ unshare -n -- sh -c '
             python3 -c "import pathlib, sys; pathlib.Path(sys.argv[1]).write_bytes(bytes((0, 1)) * 512)" "$dir/range-expected"
             printf "range_source=%s status=%s\n" "$source" "$code"
             [ "$code" = 206 ] &&
+                [ "$(tr -d "\r" < "$dir/range-headers" | grep -ic "^content-range:")" = 1 ] &&
                 tr -d "\r" < "$dir/range-headers" | grep -iq "^content-range: bytes 1024-2047/2097152$" &&
                 cmp -s "$dir/range-expected" "$dir/range-body" || status=1
             etag=$(tr -d "\r" < "$dir/range-headers" | sed -n "s/^[Ee][Tt][Aa][Gg]: //p")
@@ -263,6 +266,7 @@ unshare -n -- sh -c '
                 -H "If-Range: \"not-current\"" -D "$dir/stale-headers" -o "$dir/stale-body" -w "%{http_code}" \
                 "http://10.77.0.1:18080$path")
             [ "$matching" = 206 ] &&
+                [ "$(tr -d "\r" < "$dir/matching-headers" | grep -ic "^content-range:")" = 1 ] &&
                 tr -d "\r" < "$dir/matching-headers" | grep -iq "^content-range: bytes 1024-2047/2097152$" &&
                 cmp -s "$dir/range-expected" "$dir/matching-body" &&
                 [ "$stale" = 200 ] && cmp -s "$dir/content/sample.bin" "$dir/stale-body" || status=1
@@ -271,7 +275,8 @@ unshare -n -- sh -c '
             fi
             if [ "$source" = cache ]; then
                 for headers in "$dir/range-headers" "$dir/matching-headers" "$dir/stale-headers"; do
-                    tr -d "\r" < "$headers" | grep -iq "^x-cache: HIT$" || status=1
+                    [ "$(tr -d "\r" < "$headers" | grep -ic "^x-cache:")" = 1 ] &&
+                        tr -d "\r" < "$headers" | grep -iq "^x-cache: HIT$" || status=1
                 done
             fi
             printf "if_range_match=%s if_range_stale=%s\n" "$matching" "$stale"
