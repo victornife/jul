@@ -167,10 +167,46 @@ allocation without the fence; enabled selection measured 270–286 ns/op and
 measurements. Reproduce with
 `go test ./internal/app -run '^$' -bench '^BenchmarkDownloadPacingFence$' -benchmem -count=3`.
 
+### Real-server serving cost
+
+On the same shared WSL2 Linux/arm64 host, lean static Go 1.27.4 builds of
+`5ef3c4fd5f9a4f1c9db2e5d94a15ec43e1384347` (baseline) and
+`966c23e2b457728bb7fae7f86f2ace6d8e518683` (candidate) served a 64 KiB static
+file over loopback HTTP/1 keep-alive. Eight concurrent clients verified the
+status and SHA-256 of every body. Three sequential eight-second samples per
+mode were interleaved baseline, candidate disabled, and candidate enabled.
+Both servers used `GOMAXPROCS=2`; CPU is process user plus system time divided
+by successful requests. The enabled budget was 64 MiB/s with a 1 MiB burst.
+The predeclared default-off tolerance was at most 10% lower median throughput
+and 10% higher median server CPU per request than the baseline.
+
+| Mode | Median requests/s | Median MiB/s | Median server CPU ms/request |
+| --- | ---: | ---: | ---: |
+| Baseline | 3,821 | 238.79 | 0.2205 |
+| Candidate, pacing disabled | 3,799 | 237.46 | 0.2231 |
+| Candidate, pacing enabled | 1,025 | 64.05 | 0.4789 |
+
+The disabled median was 0.56% lower in throughput and 1.18% higher in CPU per
+request, within the declared tolerance. The enabled rate reflects the
+configured shared budget, not maximum unpaced capacity. All response checks
+passed. The baseline and candidate binary SHA-256 values were respectively
+`9f217aebd98ea024fe3ed846f7a047b7f49e74928c55ec9477d5dabab7e2ab41` and
+`d02f43d8acd53d7228f4579a72fe28c8fc78d1e9670df8ac6f6f44b151af4022`.
+These short, loopback measurements on a shared host do not establish production
+capacity or substitute for the constrained-link matrix.
+
 `limits` checks a request-rate sequence of `204`, `429`, and a separate
 upstream-admission `503` while one slow backend request occupies its only
 slot; the admitted slow request must finish with `200` and `ok`. It does not
 establish a Console reason or a download-pacing signal.
+
+The real-server Console quota workload also enables pacing, observes a waiting
+download on Overview, and checks a quota `429` reason in the Application quotas
+editor. It then verifies an upstream `503`, its `proxy_overloaded` access-log
+reason, and the full active/empty pending pool in Apps & Upstreams. The pool
+view shows live capacity, not a per-request rejection reason or counter. Run
+it from `internal/admin/ui` with
+`pnpm exec playwright test --project=quota-workload`.
 
 The driver can also calculate a receiver-sample window excess when explicitly
 given a rate, burst and tolerance. Receiver scheduling and buffering can shift

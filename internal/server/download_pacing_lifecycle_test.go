@@ -29,7 +29,7 @@ import (
 )
 
 func TestDownloadPacingManagedEnableRechecksAfterDrain(t *testing.T) {
-	for _, mode := range []string{"stable", "stale-during-drain", "stale-before-drain"} {
+	for _, mode := range []string{"stable", "stale-during-drain", "stale-before-drain", "auth-during-drain", "runtime-during-drain"} {
 		t.Run(mode, func(t *testing.T) {
 			addr := freePort(t)
 			initial := cfgWithReturn(addr, 200)
@@ -71,7 +71,7 @@ func TestDownloadPacingManagedEnableRechecksAfterDrain(t *testing.T) {
 			go func() { done <- srv.Run(ctx, reloads, redact.EmptyState()) }()
 			t.Cleanup(func() { cancel(); <-done })
 			waitForServe(t, "http://"+addr+"/", "ok")
-			before := srv.LiveSnapshot().Generation
+			before := waitForInitialGeneration(t, srv).Generation
 			_, lease, err := manager.Select()
 			if err != nil || lease == nil {
 				t.Fatalf("unpaced selection: %v", err)
@@ -88,7 +88,9 @@ func TestDownloadPacingManagedEnableRechecksAfterDrain(t *testing.T) {
 			}
 			raw := write(enabled)
 			result := make(chan ReloadResult, 1)
-			reloads <- ReloadRequest{Source: ReloadSourceAdmin, Candidate: candidate, RawDigest: sha256Digest(raw), ExpectedGeneration: before, Result: result}
+			var authChanged atomic.Bool
+			reloads <- ReloadRequest{Source: ReloadSourceAdmin, Candidate: candidate, RawDigest: sha256Digest(raw), ExpectedGeneration: before,
+				AuthGeneration: "authorized", ValidateAuthGeneration: func(string) bool { return !authChanged.Load() }, Result: result}
 			if mode == "stale-before-drain" {
 				select {
 				case got := <-result:
@@ -123,11 +125,22 @@ func TestDownloadPacingManagedEnableRechecksAfterDrain(t *testing.T) {
 			if mode == "stale-during-drain" {
 				write(initial)
 			}
+			if mode == "auth-during-drain" {
+				authChanged.Store(true)
+			}
+			expectedGeneration := before
+			if mode == "runtime-during-drain" {
+				snapshot := *srv.runtimeState.Load()
+				snapshot.Generation++
+				expectedGeneration = snapshot.Generation
+				srv.runtimeState.Store(&snapshot)
+			}
 			lease.Done()
 			got := <-result
-			if mode == "stale-during-drain" {
-				if got.Outcome != ReloadNotApplied || got.FailedPhase != "persisted_cas" || got.Published || srv.LiveSnapshot().Generation != before || manager.Current() != nil {
-					t.Fatalf("stale result: %+v", got)
+			if mode != "stable" {
+				phase := map[string]string{"stale-during-drain": "persisted_cas", "auth-during-drain": "auth_cas", "runtime-during-drain": "runtime_cas"}[mode]
+				if got.Outcome != ReloadNotApplied || got.FailedPhase != phase || got.Published || srv.LiveSnapshot().Generation != expectedGeneration || manager.Current() != nil {
+					t.Fatalf("conflict result: %+v, generation %d (want %d), budget %v", got, srv.LiveSnapshot().Generation, expectedGeneration, manager.Current())
 				}
 			} else if !got.Published || got.Outcome != ReloadAppliedLive || manager.Current() == nil {
 				t.Fatalf("stable result: %+v", got)
