@@ -19,10 +19,10 @@ other methods are unshaped and HEAD has no body. WebSocket refusal bodies can
 be shaped, but accepted tunnel frames are excluded. It accounts for
 content-encoded body bytes accepted by the response writer, not network
 emission; transport queues, framing, retransmissions and unrelated traffic
-require separate uplink headroom. The candidate rejects an enabled policy
-during handler construction if an eligible static or proxy route has plugins;
-the request-time guard also fails closed. Plugin compatibility is not yet
-complete.
+require separate uplink headroom. The candidate rejects an enabled policy in
+runtime preflight and handler construction if an eligible static or proxy
+route has plugins; the request-time guard also fails closed. Plugin
+compatibility is not yet complete.
 
 The script uses disposable Linux user and network namespaces and a private
 chroot for Jul; it does not change host interfaces or qdiscs. It requires

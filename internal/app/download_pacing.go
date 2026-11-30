@@ -20,6 +20,36 @@ import (
 
 type downloadPacingBudgetKey struct{}
 
+func validateDownloadPacingRoute(cfg *config.Config, i, j int, action string) error {
+	if cfg.DownloadPacing == nil || !cfg.DownloadPacing.Enabled {
+		return nil
+	}
+	server, loc := cfg.Servers[i], cfg.Servers[i].Locations[j]
+	if !loc.GRPC && (action == router.ActionStatic || action == router.ActionProxy) &&
+		(len(server.Plugins) > 0 || len(loc.Plugins) > 0 || loc.Plugin != "") {
+		return fmt.Errorf("download pacing route %d/%d: plugins are not supported on eligible static or proxy routes", i, j)
+	}
+	return nil
+}
+
+func validateDownloadPacingRoutes(cfg *config.Config) error {
+	if cfg.DownloadPacing == nil || !cfg.DownloadPacing.Enabled {
+		return nil
+	}
+	for i, server := range cfg.Servers {
+		for j, loc := range server.Locations {
+			action, err := router.ActionOf(loc)
+			if err != nil {
+				return fmt.Errorf("download pacing route %d/%d: %w", i, j, err)
+			}
+			if err := validateDownloadPacingRoute(cfg, i, j, action); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func downloadPacingFence(manager *downloadbudget.Manager) middleware.Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -50,9 +80,8 @@ func downloadPacingHandler(rtr *router.Router, addr string, cfg *config.Config, 
 				return nil, fmt.Errorf("download pacing route %d/%d: %w", i, j, err)
 			}
 			eligibleRoutes[[2]int{i, j}] = !loc.GRPC && (action == router.ActionStatic || action == router.ActionProxy)
-			if cfg.DownloadPacing != nil && cfg.DownloadPacing.Enabled && eligibleRoutes[[2]int{i, j}] &&
-				(len(server.Plugins) > 0 || len(loc.Plugins) > 0 || loc.Plugin != "") {
-				return nil, fmt.Errorf("download pacing route %d/%d: plugins are not supported on eligible static or proxy routes", i, j)
+			if err := validateDownloadPacingRoute(cfg, i, j, action); err != nil {
+				return nil, err
 			}
 			proxyRoutes[[2]int{i, j}] = !loc.GRPC && action == router.ActionProxy
 		}

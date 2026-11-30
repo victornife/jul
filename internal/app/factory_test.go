@@ -116,6 +116,7 @@ func TestDownloadPacingRejectsPluginRoutesBeforeServing(t *testing.T) {
 			} else {
 				cfg.Servers[0].Locations[0].Plugins = []string{"example"}
 			}
+			preflightErr := validateDownloadPacingRoutes(cfg)
 			rtr, err := router.New(cfg, map[string]router.Builder{
 				router.ActionProxy: func(config.ServerConfig, config.LocationConfig) (http.Handler, error) {
 					return http.NotFoundHandler(), nil
@@ -126,11 +127,14 @@ func TestDownloadPacingRejectsPluginRoutesBeforeServing(t *testing.T) {
 			}
 			_, err = downloadPacingHandler(rtr, ":0", cfg, nil, nil, nil)
 			if tc.wantFailure {
+				if preflightErr == nil || !strings.Contains(preflightErr.Error(), "plugins are not supported") {
+					t.Fatalf("preflight got %v, want explicit unsupported plugin error", preflightErr)
+				}
 				if err == nil || !strings.Contains(err.Error(), "plugins are not supported") {
 					t.Fatalf("got %v, want explicit unsupported plugin error", err)
 				}
-			} else if err != nil {
-				t.Fatal(err)
+			} else if preflightErr != nil || err != nil {
+				t.Fatalf("preflight %v; preparation %v", preflightErr, err)
 			}
 		})
 	}
