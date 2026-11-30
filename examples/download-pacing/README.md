@@ -202,9 +202,9 @@ establish a Console reason or a download-pacing signal.
 
 The real-server Console quota workload also enables pacing, observes a waiting
 download on Overview, and checks a quota `429` reason in the Application quotas
-editor. It then verifies an upstream `503`, its `proxy_overloaded` access-log
-reason, and the full active/empty pending pool in Apps & Upstreams. The pool
-view shows live capacity, not a per-request rejection reason or counter. Run
+editor. It then verifies an upstream `503` and its `proxy_overloaded` reason in
+the Operations live log, and the full active/empty pending pool in Apps &
+Upstreams. The pool view shows live capacity, not a rejection counter. Run
 it from `internal/admin/ui` with
 `pnpm exec playwright test --project=quota-workload`.
 

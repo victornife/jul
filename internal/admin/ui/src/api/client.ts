@@ -3987,6 +3987,7 @@ export const LogEntrySchema = z.object({
   peer_ip: z.string().optional(),
   request_id: z.string().optional(),
   trace_id: z.string().optional(),
+  upstream_reason: z.string().optional(),
   user_agent: z.string().optional(),
   proto: z.string().optional(),
 });

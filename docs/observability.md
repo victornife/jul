@@ -643,7 +643,9 @@ meant, and the two are now named explicitly. A direct deployment emits
 
 The Console Operations Log tail projects the same record with paths redacted,
 query strings dropped and User-Agents reduced to a coarse family; it carries
-`client_ip` and the conditional `peer_ip` under those names too.
+`client_ip` and the conditional `peer_ip` under those names too. It displays
+and filters the bounded `upstream_reason` when present. A value outside the
+known taxonomy is shown as `unrecognized`, not as raw text.
 
 ### WAF matched-rule logs
 

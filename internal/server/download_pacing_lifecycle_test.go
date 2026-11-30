@@ -29,7 +29,7 @@ import (
 )
 
 func TestDownloadPacingManagedEnableRechecksAfterDrain(t *testing.T) {
-	for _, mode := range []string{"stable", "stale-during-drain", "stale-before-drain", "auth-during-drain", "runtime-during-drain"} {
+	for _, mode := range []string{"stable", "stale-during-drain", "stale-before-drain", "auth-during-drain", "runtime-during-drain", "timeout-during-drain"} {
 		t.Run(mode, func(t *testing.T) {
 			addr := freePort(t)
 			initial := cfgWithReturn(addr, 200)
@@ -89,8 +89,12 @@ func TestDownloadPacingManagedEnableRechecksAfterDrain(t *testing.T) {
 			raw := write(enabled)
 			result := make(chan ReloadResult, 1)
 			var authChanged atomic.Bool
-			reloads <- ReloadRequest{Source: ReloadSourceAdmin, Candidate: candidate, RawDigest: sha256Digest(raw), ExpectedGeneration: before,
+			request := ReloadRequest{Source: ReloadSourceAdmin, Candidate: candidate, RawDigest: sha256Digest(raw), ExpectedGeneration: before,
 				AuthGeneration: "authorized", ValidateAuthGeneration: func(string) bool { return !authChanged.Load() }, Result: result}
+			if mode == "timeout-during-drain" {
+				request.Deadline = time.Now().Add(time.Second)
+			}
+			reloads <- request
 			if mode == "stale-before-drain" {
 				select {
 				case got := <-result:
@@ -134,6 +138,22 @@ func TestDownloadPacingManagedEnableRechecksAfterDrain(t *testing.T) {
 				snapshot.Generation++
 				expectedGeneration = snapshot.Generation
 				srv.runtimeState.Store(&snapshot)
+			}
+			if mode == "timeout-during-drain" {
+				select {
+				case got := <-result:
+					if got.Outcome != ReloadNotApplied || got.FailedPhase != "publish" || !got.TimedOut || got.TimedOutPhase != "publish" || got.Published || srv.LiveSnapshot().Generation != before || manager.Current() != nil {
+						t.Fatalf("timeout result: %+v", got)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("publication did not time out")
+				}
+				_, probe, err := manager.Select()
+				if err != nil || probe == nil {
+					t.Fatalf("selection after timeout: %v", err)
+				}
+				probe.Done()
+				return
 			}
 			lease.Done()
 			got := <-result

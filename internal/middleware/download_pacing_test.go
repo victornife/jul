@@ -558,6 +558,7 @@ func TestDownloadPacingBurstLeaseReleasedOnPanic(t *testing.T) {
 func TestDownloadPacingHTTP3RejectsSwitchingProtocols(t *testing.T) {
 	b := pacingBudget(t, 4096, 1)
 	raw := pacingWriter()
+	raw.Header().Set("X-Request-ID", "outer-id")
 	mw, err := DownloadPacing(b, DownloadPacingOptions{WaitTimeout: 2 * time.Second,
 		WriteTimeout: time.Second, OnSelection: ignorePacingSelection,
 		HTTP3Eligible: func(*http.Request) bool { return true },
@@ -570,12 +571,14 @@ func TestDownloadPacingHTTP3RejectsSwitchingProtocols(t *testing.T) {
 	req.Proto, req.ProtoMajor, req.ProtoMinor = "HTTP/3.0", 3, 0
 	req.Body, req.ContentLength = io.NopCloser(strings.NewReader("")), -1
 	mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
 		w.WriteHeader(http.StatusSwitchingProtocols)
 		if _, err := w.Write([]byte("unbudgeted")); !errors.Is(err, http.ErrNotSupported) {
 			t.Errorf("write after 101: %v", err)
 		}
 	})).ServeHTTP(NewRecorder(raw).Writer(), req)
-	if len(raw.statuses) != 1 || raw.statuses[0] != http.StatusServiceUnavailable || raw.body.Len() != 0 {
+	if len(raw.statuses) != 1 || raw.statuses[0] != http.StatusServiceUnavailable || raw.body.Len() != 0 ||
+		raw.headers[0].Get("X-Request-ID") != "outer-id" || raw.headers[0].Get("Content-Encoding") != "" {
 		t.Fatalf("contract violation response: %v %q", raw.statuses, raw.body.String())
 	}
 }
@@ -632,6 +635,39 @@ func TestDownloadPacingCancellationAndSaturation(t *testing.T) {
 				t.Fatalf("failure headers: %v", h)
 			}
 		})
+	}
+}
+
+func TestDownloadPacingPreservesExpiredServerDeadline(t *testing.T) {
+	server, client := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+	connection := respwriter.WithSendTimeoutConnection(server)
+	if err := connection.SetWriteDeadline(time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	b := pacingBudget(t, 8, 1)
+	w := pacingWriter()
+	w.Header().Set("X-Request-ID", "outer-id")
+	mw, err := DownloadPacing(b, DownloadPacingOptions{
+		WaitTimeout: time.Second, WriteTimeout: time.Second, PreserveServerDeadline: true, OnSelection: ignorePacingSelection,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("GET", "/", nil)
+	req = req.WithContext(respwriter.SendTimeoutContext(req.Context(), connection))
+	mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
+		w = respwriter.WithRequestSendTimeout(w, r, time.Second, time.Now().Add(time.Hour))
+		_, err := w.Write([]byte("payload"))
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("write error = %v", err)
+		}
+	})).ServeHTTP(w, req)
+	if len(w.statuses) != 1 || w.statuses[0] != http.StatusServiceUnavailable ||
+		w.headers[0].Get("X-Request-ID") != "outer-id" || w.headers[0].Get("Content-Encoding") != "" {
+		t.Fatalf("refusal: statuses %v headers %v", w.statuses, w.headers)
 	}
 }
 

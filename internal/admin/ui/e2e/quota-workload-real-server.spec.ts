@@ -512,6 +512,9 @@ history_dir = ${JSON.stringify(resolve(dir, "history"))}
         await expect(page.getByRole("dialog", { name: "Application quotas" })
           .getByText(/enforce:operation [1-9]/)).toBeVisible();
 
+        const logs = await context.newPage();
+        await logs.goto(`${adminURL}/operations/logs`);
+        await expect(logs.getByText("live", { exact: true })).toBeVisible();
         const held = fetch(`${servingURL}/slow`, { signal: AbortSignal.timeout(30_000) });
         try {
           await expect.poll(() => heldResponses.size).toBe(1);
@@ -519,6 +522,8 @@ history_dir = ${JSON.stringify(resolve(dir, "history"))}
           expect(rejected.status).toBe(503);
           expect(rejected.headers.get("retry-after")).toBe("1");
           await expect.poll(() => output).toContain("upstream_reason=proxy_overloaded");
+          await expect(logs.locator("li").filter({ hasText: "/slow" })
+            .filter({ hasText: "503" }).filter({ hasText: "proxy_overloaded" })).toBeVisible();
           await page.goto(`${adminURL}/apps`);
           await page.getByRole("button", { name: "Open App slow-pool" }).press("Enter");
           const resilience = page.getByRole("region", { name: "Upstream resilience" });

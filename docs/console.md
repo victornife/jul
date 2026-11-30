@@ -1366,8 +1366,9 @@ commitments, keyboard-shortcut map, and verification live in
   the Console does not need to be restarted to pick up a new `[admin].token`.
 - The in-console **Operations → Logs** tail is a bounded, privacy-preserving view
   of recent access-log lines (paths redacted, query strings dropped, User-Agents
-  reduced to a coarse family); the configured sinks (server log, file, or syslog)
-  remain the durable, complete record.
+  reduced to a coarse family). It shows and filters bounded upstream failure
+  reasons when present; the configured sinks (server log, file, or syslog) remain
+  the durable, complete record.
 - ACME certificate expiry appears in the cert panel once the certificate has
   been issued and its live metadata is available; the
   `jul_tls_cert_expiry_seconds` metric is the always-on source.

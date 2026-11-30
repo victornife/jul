@@ -102,6 +102,94 @@ func TestManagerPreparedPublicationCloseWaitsForRelease(t *testing.T) {
 	}
 }
 
+func TestManagerPreparedPublicationCancellationAndClose(t *testing.T) {
+	for _, action := range []string{"cancel", "close"} {
+		t.Run(action, func(t *testing.T) {
+			m, err := NewManager(1, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer m.Close()
+			_, lease, err := m.Select()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lease.Done()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			result := make(chan error, 1)
+			go func() {
+				policy := Policy{Rate: 1, Burst: 10}
+				p, err := m.PreparePublication(ctx, &policy)
+				if p != nil {
+					p.Release()
+				}
+				result <- err
+			}()
+			waitFor(t, func() bool {
+				m.mu.Lock()
+				defer m.mu.Unlock()
+				return m.enabling
+			})
+			if _, err := m.PreparePublication(context.Background(), nil); !errors.Is(err, ErrTransition) {
+				t.Fatalf("concurrent publication: %v", err)
+			}
+			want := context.Canceled
+			if action == "cancel" {
+				cancel()
+			} else {
+				m.Close()
+				want = ErrClosed
+			}
+			select {
+			case err := <-result:
+				if !errors.Is(err, want) {
+					t.Fatalf("publication error = %v, want %v", err, want)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("publication did not wake")
+			}
+			if m.Current() != nil {
+				t.Fatal("failed publication changed current budget")
+			}
+			if action == "cancel" {
+				_, next, err := m.Select()
+				if err != nil || next == nil {
+					t.Fatalf("selection after cancellation: %v", err)
+				}
+				next.Done()
+			} else if _, err := m.PreparePublication(context.Background(), nil); !errors.Is(err, ErrClosed) {
+				t.Fatalf("publication after close: %v", err)
+			}
+		})
+	}
+}
+
+func TestManagerPreparedPublicationRejectsInvalidOrClosed(t *testing.T) {
+	m, err := NewManager(1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := m.PreparePublication(ctx, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("already cancelled: %v", err)
+	}
+	if _, err := m.PreparePublication(context.Background(), &Policy{}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("invalid policy: %v", err)
+	}
+	policy := Policy{Rate: 1, Burst: 10}
+	enableManager(t, m, policy)
+	m.Current().Close()
+	if _, err := m.PreparePublication(context.Background(), &policy); !errors.Is(err, ErrClosed) {
+		t.Fatalf("closed budget: %v", err)
+	}
+	if _, _, err := m.Select(); err != nil {
+		t.Fatalf("failed publication left selection fenced: %v", err)
+	}
+}
+
 func TestManagerPreservesCreditAcrossDisableAndReenable(t *testing.T) {
 	c := &clock{now: time.Unix(1, 0)}
 	m, err := newManager(2, 2, c.read)
