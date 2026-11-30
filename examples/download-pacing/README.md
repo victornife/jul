@@ -4,13 +4,13 @@ This is an **unpaced HTTP/1 harness**, not a download-pacing example or
 qualification. The #626 prototype is not connected to serving. This fixture
 can establish an unpaced baseline and exercise existing request-rate and
 upstream-admission controls while the feature is being developed. It does not
-yet test enabled pacing, cache, HTTP/2, HTTP/3, reload, or the Console.
+yet test enabled pacing, HTTP/2, HTTP/3, reload, or the Console.
 
 The script uses disposable Linux user and network namespaces and a private
 chroot for Jul; it does not change host interfaces or qdiscs. It requires
 unprivileged user namespaces, `unshare`, `ip`, `tc`, `chroot`, `curl`, `cmp`,
-the core utilities, Python 3 and Go. The default build is a lean Linux binary
-with `CGO_ENABLED=0`; this is the tested build profile, not a full-featured
+`grep`, the core utilities, Python 3 and Go. The default build is a lean Linux
+binary with `CGO_ENABLED=0`; this is the tested build profile, not a full-featured
 deployment. Some systems disable user namespaces; the script fails instead of
 modifying host networking.
 
@@ -22,6 +22,8 @@ CGO_ENABLED=0 go build -o "$fixture_dir/jul" ./cmd/jul
 sha256sum "$fixture_dir/jul"
 JUL_BINARY="$fixture_dir/jul" sh examples/download-pacing/run.sh baseline > baseline.json
 JUL_BINARY="$fixture_dir/jul" sh examples/download-pacing/run.sh downloads > downloads.json
+JUL_BINARY="$fixture_dir/jul" sh examples/download-pacing/run.sh downloads proxy > proxy-downloads.json
+JUL_BINARY="$fixture_dir/jul" sh examples/download-pacing/run.sh downloads cache > cached-downloads.json
 if ! JUL_BINARY="$fixture_dir/jul" sh examples/download-pacing/run.sh flood > flood.json; then
   echo "Flood run failed; inspect flood.json and stderr."
 fi
@@ -37,13 +39,19 @@ A supplied binary must be statically linked. Each run creates an isolated
 offers 50 proxied API requests at 200 ms intervals using ten API workers.
 `flood` offers the same API workload using the same worker capacity, alongside
 two separate workers downloading a 2 MiB static body each. `downloads` runs
-only those two downloads. Every request uses a fresh HTTP/1 connection with
+only those two downloads. Add `static` (the default), `proxy`, or `cache` after
+the mode to select the download source; use the same source for a matched
+baseline and flood. The fixture enables a 16 MiB memory cache with a 4 MiB
+entry limit; the cached origin response has a 60-second lifetime. The cache
+source is warmed before the workload and each download must report
+`X-Cache: HIT`. Every request uses a fresh HTTP/1 connection with
 `Connection: close`. The backend is a local Python HTTP server.
 
-Each response's HTTP status, version, byte count and SHA-256 are checked. The
-API p95 and p99 limits are 150 ms and 250 ms, measured from scheduled offer to
-completed response. Flood also requires at least 20 API requests overlapping a
-download. The JSON includes every API latency and download result; qdisc
+Each workload response's HTTP status, version, byte count and SHA-256 are
+checked. The API p95 and p99 limits are 150 ms and 250 ms, measured from
+scheduled offer to completed response. Flood also requires at least 20 API
+requests overlapping a download. The JSON includes every API latency and
+download result; qdisc
 statistics are written to stderr. A missed threshold or integrity check returns
 nonzero. **An unpaced flood can legitimately fail these thresholds**, and that
 failure is the baseline the eventual enabled feature must improve.

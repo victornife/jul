@@ -9,15 +9,26 @@ repo_dir=$(CDPATH= cd -- "$example_dir/../.." && pwd)
 
 if [ "${1:-}" != "--inside" ]; then
     mode=${1:-}
+    source=${2:-static}
+    [ "$#" -le 2 ] || { echo "too many arguments" >&2; exit 2; }
     case "$mode" in
         baseline|downloads|flood|limits) ;;
-        *) echo "usage: $0 baseline|downloads|flood|limits" >&2; exit 2 ;;
+        *) echo "usage: $0 baseline|downloads|flood|limits [static|proxy|cache]" >&2; exit 2 ;;
     esac
+    case "$source" in
+        static|proxy|cache) ;;
+        *) echo "download source must be static, proxy, or cache" >&2; exit 2 ;;
+    esac
+    if [ "$mode" = limits ] && [ "$source" != static ]; then
+        echo "limits mode does not take a download source" >&2
+        exit 2
+    fi
     parent_netns=$(readlink /proc/self/ns/net)
-    exec unshare -Urn -- env JUL_FIXTURE_PARENT_NETNS="$parent_netns" sh "$0" --inside "$mode"
+    exec unshare -Urn -- env JUL_FIXTURE_PARENT_NETNS="$parent_netns" sh "$0" --inside "$mode" "$source"
 fi
 
 mode=$2
+source=$3
 if [ -z "${JUL_FIXTURE_PARENT_NETNS:-}" ] ||
     [ "$(readlink /proc/self/ns/net)" = "$JUL_FIXTURE_PARENT_NETNS" ]; then
     echo "fixture requires a private network namespace" >&2
@@ -65,6 +76,12 @@ cat >"$tmpdir/jul.toml" <<EOF
 [global]
 log_level = "warn"
 
+[cache]
+enabled = true
+memory_max_size = "16m"
+max_entry_size = "4m"
+default_ttl = "5m"
+
 [[upstreams]]
 name = "api"
 servers = ["127.0.0.1:18081"]
@@ -86,6 +103,15 @@ listen = "10.77.0.1:18080"
   [[servers.locations]]
   match = { type = "exact", path = "/slow" }
   proxy_pass = "http://saturation"
+
+  [[servers.locations]]
+  match = { type = "exact", path = "/proxy.bin" }
+  proxy_pass = "http://api"
+
+  [[servers.locations]]
+  match = { type = "exact", path = "/cached.bin" }
+  proxy_pass = "http://api"
+  cache = true
 
   [[servers.locations]]
   match = { type = "exact", path = "/quota" }
@@ -137,11 +163,22 @@ for _ in $(seq 1 100); do
 done
 curl --noproxy '*' --max-time 1 -sf -o /dev/null http://10.77.0.1:18080/tiny.txt
 
+if [ "$source" = cache ]; then
+    curl --noproxy '*' --max-time 10 -sf -D "$tmpdir/cache-miss-headers" -o /dev/null http://10.77.0.1:18080/cached.bin
+    curl --noproxy '*' --max-time 10 -sf -D "$tmpdir/cache-hit-headers" -o /dev/null http://10.77.0.1:18080/cached.bin
+    tr -d '\r' < "$tmpdir/cache-miss-headers" | grep -iq '^x-cache: MISS$' &&
+        tr -d '\r' < "$tmpdir/cache-hit-headers" | grep -iq '^x-cache: HIT$' || {
+            echo "fixture failed to warm the download cache" >&2
+            exit 1
+        }
+fi
+
 unshare -n -- sh -c '
     set -eu
     dir=$1
     example=$2
     mode=$3
+    source=$4
     slow_pid=
     workload_pid=
     cleanup_client() {
@@ -162,19 +199,19 @@ unshare -n -- sh -c '
     status=0
     case "$mode" in
         baseline)
-            python3 "$example/workload.py" --mode baseline --p95-ms 150 --p99-ms 250 &
+            python3 "$example/workload.py" --mode baseline --download-source "$source" --p95-ms 150 --p99-ms 250 &
             workload_pid=$!
             wait "$workload_pid" || status=$?
             workload_pid=
             ;;
         downloads)
-            python3 "$example/workload.py" --mode downloads &
+            python3 "$example/workload.py" --mode downloads --download-source "$source" &
             workload_pid=$!
             wait "$workload_pid" || status=$?
             workload_pid=
             ;;
         flood)
-            python3 "$example/workload.py" --mode flood --min-overlap 20 --p95-ms 150 --p99-ms 250 &
+            python3 "$example/workload.py" --mode flood --download-source "$source" --min-overlap 20 --p95-ms 150 --p99-ms 250 &
             workload_pid=$!
             wait "$workload_pid" || status=$?
             workload_pid=
@@ -203,7 +240,7 @@ unshare -n -- sh -c '
     : > "$dir/client-done"
     while [ ! -f "$dir/client-release" ]; do sleep 0.02; done
     exit "$status"
-' sh "$tmpdir" "$example_dir" "$mode" &
+' sh "$tmpdir" "$example_dir" "$mode" "$source" &
 client_pid=$!
 for _ in $(seq 1 100); do
     [ -f "$tmpdir/client-ready" ] && break

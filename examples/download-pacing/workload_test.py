@@ -134,6 +134,54 @@ class EnvelopeTests(unittest.TestCase):
             thread.join()
             server.server_close()
 
+    def test_proxy_and_cached_downloads_require_expected_paths_and_hits(self):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            cache_status = "HIT"
+
+            def do_GET(self):
+                if self.path not in ("/proxy.bin", "/cached.bin"):
+                    self.send_error(404)
+                    return
+                body = bytes(2 * 1024 * 1024)
+                self.send_response(200)
+                if self.path == "/cached.bin":
+                    self.send_header("X-Cache", self.cache_status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            for source, status, expected in (("proxy", "HIT", True), ("cache", "HIT", True), ("cache", "MISS", False)):
+                Handler.cache_status = status
+                args = [
+                    "workload", "--mode", "downloads", "--download-source", source,
+                    "--host", "127.0.0.1", "--port", str(server.server_port),
+                ]
+                output = io.StringIO()
+                with mock.patch("sys.argv", args), contextlib.redirect_stdout(output):
+                    if expected:
+                        workload.main()
+                    else:
+                        with self.assertRaises(SystemExit) as failure:
+                            workload.main()
+                        self.assertEqual(failure.exception.code, 1)
+                result = json.loads(output.getvalue())
+                self.assertEqual(result["download_source"], source)
+                self.assertEqual(result["download_count"], 2)
+                if source == "cache":
+                    self.assertTrue(all(transfer["cache_status"] == status for transfer in result["download_results"]))
+        finally:
+            server.shutdown()
+            thread.join()
+            server.server_close()
+
     def test_driver_enforces_receiver_window_limit(self):
         class Handler(http.server.BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"

@@ -8,18 +8,23 @@ import sys
 import time
 
 
+DOWNLOAD = bytes(2 * 1024 * 1024)
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def do_GET(self):
-        if self.path not in ("/tiny.txt", "/slow"):
+        if self.path not in ("/tiny.txt", "/slow", "/proxy.bin", "/cached.bin"):
             self.send_error(404)
             return
         if self.path == "/slow":
             pathlib.Path(sys.argv[1]).touch()
             time.sleep(4)
-        body = b"ok\n"
+        body = DOWNLOAD if self.path in ("/proxy.bin", "/cached.bin") else b"ok\n"
         self.send_response(200)
+        if self.path == "/cached.bin":
+            self.send_header("Cache-Control", "public, max-age=60")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)

@@ -87,6 +87,7 @@ def request(path, scheduled=None, samples=None, host=HOST, port=PORT, source="do
         return {
             "status": response.status,
             "http_version": response.version,
+            "cache_status": response.getheader("X-Cache"),
             "bytes": size,
             "sha256": digest.hexdigest(),
             "seconds": finished - start,
@@ -116,6 +117,7 @@ def overlapping_actions(actions, downloads):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", choices=("baseline", "downloads", "flood"), required=True)
+    parser.add_argument("--download-source", choices=("static", "proxy", "cache"), default="static")
     parser.add_argument("--host", default=HOST)
     parser.add_argument("--port", type=int, default=PORT)
     parser.add_argument("--rate", type=int, help="expected body bytes per second")
@@ -142,11 +144,12 @@ def main():
         if limit is not None and args.mode == "downloads":
             parser.error("latency limits apply only when API requests are offered")
     samples = ByteSamples() if args.rate is not None else None
+    download_path = {"static": "/sample.bin", "proxy": "/proxy.bin", "cache": "/cached.bin"}[args.download_source]
     start = time.monotonic()
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as download_executor, \
             concurrent.futures.ThreadPoolExecutor(max_workers=10) as api_executor:
         downloads = (
-            [download_executor.submit(request, "/sample.bin", samples=samples, host=args.host, port=args.port, source=f"download-{i}") for i in range(2)]
+            [download_executor.submit(request, download_path, samples=samples, host=args.host, port=args.port, source=f"download-{i}") for i in range(2)]
             if args.mode != "baseline"
             else []
         )
@@ -165,6 +168,7 @@ def main():
     summary = {
         "protocol": "HTTP/1.1",
         "mode": args.mode,
+        "download_source": args.download_source,
         "api_workers": 0 if args.mode == "downloads" else 10,
         "download_workers": 0 if args.mode == "baseline" else 2,
         "api_offer_interval_seconds": None if args.mode == "downloads" else INTERVAL,
@@ -217,6 +221,7 @@ def main():
             summary["api_ok"] != (0 if args.mode == "downloads" else COUNT) or any(
         result["status"] != 200
         or result["http_version"] != 11
+        or (args.download_source == "cache" and result["cache_status"] != "HIT")
         or result["bytes"] != 2 * 1024 * 1024
         or result["sha256"] != EXPECTED
         for result in transfers
