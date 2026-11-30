@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 22879)
-Total output lines: 1224
-
 # ADR 0017 — Upstream resilience and overload control
 
 - **Status:** Accepted — amended 2026-08-17 (explicit circuit state machine), amended 2026-08-20
@@ -440,7 +437,370 @@ admission is decided under `mu`, so the half-open allowance remains exact.
 > `closedEpoch atomic.Uint64`, with zero as the closed-gate sentinel. Ordinary failure accounting moves under
 > `mu`, where it belongs — failures are exceptional, and the same critical section that increments `fails`
 > tests the threshold, so the transition rule holds by construction. `fails` stays atomic only because the
-> success fa…7879 tokens truncated…unchanged | **preserved** (identity key no longer includes weight) | **preserved** | unchanged |
+> success fast path reads it without the lock.
+>
+> This is the fourth correction to the same struct. The first three tried to make the *failing* path
+> lock-free and were wrong three different ways; this one restores the single genuine lock-free requirement —
+> a cheap, sound healthy path — and pays for everything else with a mutex.
+
+`circuit_half_open_probes` **defaults to 1**, not to today's unbounded behavior. An unbounded recovery
+burst is bug-shaped rather than a feature, and there is no adoption to preserve it for.
+
+Thresholds are **consecutive failures, per backend**, never per pool. A rolling window needs a window
+size, a minimum-sample threshold and a low-traffic policy — three knobs and an ambiguity #116 itself
+names — for a benefit no evidence yet demands.
+
+**This breaker is protocol-generic and is shared by the L4 stream proxy**, which already drives
+`MarkFailure`/`MarkSuccess` from TCP and UDP dial outcomes and already honors `available()` at
+selection.
+
+**Eligibility precedence**, with the first failing gate producing the reason:
+
+1. administrative availability
+2. discovery presence
+3. active health
+4. circuit state
+5. admission (per-backend capacity)
+
+A **transition** of an active probe from unhealthy to healthy closes the circuit, preserving today's
+behavior: an out-of-band prover of liveness outranks stale traffic failures. A steady-state probe
+success does **not**, so a backend that answers `/healthz` while failing real traffic cannot keep its
+breaker perpetually reset. A failing probe never touches the circuit; it sets `activeHealthy`, which
+already dominates at level 3.
+
+Operators see one state per backend: `available`, `circuit_open`, `circuit_half_open`,
+`health_unhealthy`, `at_capacity`. "Passively down" ceases to exist as a separate concept.
+
+### 7. State ownership makes incorrect accounting unrepresentable
+
+There is **one** counter object per admission owner and **one** circuit word per backend identity. A
+request's `release` closure decrements the object it incremented. A request from an older generation
+therefore cannot touch a newer generation's accounting, because there is no newer object — the pool was
+reused. If the pool *was* rebuilt, the old request holds the old object, which is collected when the
+last old request finishes. **No generation tags, no reconciliation, no defensive checks.**
+
+Reducing `max_active_requests` from 1000 to 100 with 500 requests active: the policy pointer is
+swapped; `active` remains 500 on the same object; the 500 run to completion, because an admission limit
+is an entry control and turning a configuration edit into an outage is not acceptable; new arrivals are
+queued or rejected; and the direct-handoff rule releases a slot to a waiter only when
+`active-1 < limit`, so recovery below the new limit is monotonic.
+
+**Forced generation retirement must wake and reject parked waiters.** A parked request holds a
+`handlerGen` in-flight reference, so a generation cannot retire *gracefully* while waiters exist — but
+retirement is also bounded by a forced grace timeout, after which the generation's transport is closed.
+Without an explicit wakeup a parked request could be admitted onto a closed transport. Waiters
+belonging to a retiring generation are therefore woken and rejected with `upstream_unavailable`, and
+`pending_timeout` is validated against the retirement grace so the ordinary path never reaches the
+forced one.
+
+### 8. Resilience state is local to the process
+
+Local counters and breakers protect *this* Jul process and *this* process's view of a backend. They do
+not enforce a cluster-wide quota and are not claimed to. Scaling from N to M replicas moves the
+effective cluster ceiling from `N × limit` to `M × limit`; **every limit therefore means "per
+replica"**, and the documentation says so. Operators sizing against a backend capacity `C` set
+`limit = C/M`.
+
+No Redis, lease, CRD or consensus is introduced. The purpose of these limits is process self-protection
+and blast-radius reduction, both inherently per-process; global exactness would place a network round
+trip and a new failure domain on the request hot path in order to make a *safety bound* precise.
+
+The seam, if cluster-wide coordination ever becomes objectively necessary — a named vision-horizon lane
+in [the roadmap](../roadmap/README.md) — is a `Limiter` interface taking a
+`Scope{Pool, Backend, Fairness}`. `Fairness` exists from day one and is always empty, so partitioning
+admission by tenant later is a map-key change rather than a data-plane rewrite. The pending queue is an
+owned FIFO rather than a runtime primitive for the same reason: it can become per-key sub-FIFOs behind
+an unchanged `Admit` contract.
+
+### 9. Every protocol is first-class where the concept applies
+
+| Path | Admission | Retry | Breaker | Connection limit |
+| --- | --- | --- | --- | --- |
+| HTTP/1.1 | yes | yes | yes | yes |
+| HTTP/2 | yes | yes | yes | rarely binds (one socket, many streams) |
+| HTTP/3 | yes | yes | yes | not applicable |
+| h2c | yes | yes | yes | yes |
+| WebSocket / 101 upgrade | yes | no, by protocol | yes | yes |
+| Server-sent events | yes | no after the first byte | yes | yes |
+| Native gRPC (unary and streaming) | yes | no — opaque HTTP/2, cannot frame messages | yes | not applicable |
+| gRPC transcoding, unary | yes | yes, idempotency-gated | yes | not applicable |
+| gRPC transcoding, streaming | yes | no — framing already written | yes | not applicable |
+| FastCGI | yes | yes | yes | yes |
+| uWSGI | yes | yes | yes | yes |
+| L4 TCP | yes, new | not applicable | yes | yes |
+| L4 UDP | yes, **existing `max_udp_sessions`** | not applicable | yes | not applicable |
+| Static, redirect, return, deny, handler plugin | not applicable — no upstream | | | |
+
+**HTTP/3 requires no protocol-specific resilience code.** Jul's HTTP/3 support is inbound only:
+`internal/server/http3.go` runs a quic-go `http3.Server` over a `quic.EarlyListener`, and there is no
+HTTP/3 backend transport in the data plane. HTTP/3 requests are served by the **same handler tree** as
+HTTP/1.1 and HTTP/2, through the same `acquireGen()` and `upstream.WithSnapshot(ctx, g.snapshots)` path,
+so admission, per-backend filtering, retry, the breaker and the reason taxonomy apply unchanged.
+Inbound QUIC connections are counted by the listener's `onConn` hook and are a listener concern.
+`h3Conn.Close(ctx)` performs GOAWAY and drain bounded by `shutdown_timeout`, so a long-lived HTTP/3
+stream holds its admission slot and its `handlerGen` reference exactly as an HTTP/2 stream does.
+Client-side WebSocket over HTTP/3 uses RFC 9220 Extended CONNECT and is supported through the
+HTTP/1.1 backend adapter tracked by #435. This does not add a native HTTP/3 backend transport;
+upstream HTTP/3 WebSocket support remains tracked separately by #742.
+
+**FastCGI and uWSGI become full pool members.** They are currently the least protected path in the data
+plane: `gofast.NewClientPool(factory, 0, 30s)` retains no clients and uWSGI dials per request, so
+concurrent backend connections are unbounded. PHP-FPM's fixed `pm.max_children` makes bounding
+concurrency *more* valuable there than for a typical HTTP backend, and multi-backend FPM pools are
+standard NGINX. This requires one model extension: `Backend` and `BackendIdentity` gain a
+`Network` field (`tcp` or `unix`), `newBackend` derives it from the address form, `Backend.Identity()`
+reads a stored scheme instead of `URL.Scheme`, and `probeTCP` dials `b.Network`. `probeHTTP` is
+unavailable for unix backends, so `health_check.type = "http"` on a unix-socket upstream is a validation
+error. The extension also opens `proxy_pass` to unix sockets later at no additional cost.
+
+**L4 UDP keeps `max_udp_sessions` and gains no second mechanism.** `admitUDPLocked` already enforces a
+per-listener session cap with LRU eviction of idle victims, correct `pool.Release` on eviction,
+per-client singleflight dialing, a rejection metric and soak coverage; session lifetime is already
+defined as created on first datagram, reaped after `idle_timeout` with no traffic in either direction,
+or evicted at the cap. Adding `max_active_requests` for UDP would create exactly the overlapping
+mechanism this record rejects for the breaker. `max_active_requests` is therefore a validation error on
+a UDP-only stream route. The eviction policy stays LRU because dropping a *new* UDP client in favour of
+an idle one is protocol-appropriate: UDP has no client to park and no way to signal 503.
+
+**L4 TCP is where the new admission applies**, because there is no TCP equivalent of
+`max_udp_sessions` today. The resulting asymmetry is deliberate: the UDP cap is per listener because UDP
+sessions are listener-owned state with LRU eviction, while the TCP cap is per pool because TCP
+connections map onto pool backends like any other request.
+
+**Stream routes get their own `upstream.Registry` instance.** `Registry.Begin`/`Commit` is a single
+global staging transaction driven by `HandlerFactory.Prepare` under one mutex, while stream reload is a
+separate fan-in; sharing one registry would mean restructuring the apply transaction. A second registry
+instance gives reuse-on-reload, discovery refresh and pool retirement inside `internal/stream` with no
+change to the apply path, and costs nothing in fidelity because an upstream referenced by both an HTTP
+location and a stream route already has two independent `*Pool` objects. Stream pools get active health
+checks with the **probe type forced to `tcp`**, and UDP-only routes get none: the default probe type is
+`http`, and an HTTP probe against a Postgres or MQTT backend would fail permanently and take the route
+down, while `probeTCP` dials TCP, which a UDP-only backend does not answer.
+
+### 10. Authentication dependencies are protected, and fail closed
+
+The pool-aware RoundTripper — select, admit, retry, mark, release — moves from
+`internal/handler/proxy.go` into `internal/upstream` as `upstream.Transport`. It is a pool concern, not
+a handler concern: it drives passive health, admission, backend selection and the reason taxonomy, all
+of which now live in `internal/upstream`. The relocation is close to free because the retry rewrite
+edits that loop anyway, and it is the enabler for every non-HTTP consumer.
+
+`forward_auth.url` and `jwt.jwks_url` then resolve through the same machinery: a **pool-of-one by
+default**, with an optional named upstream for load balancing, and a policy-driven timeout replacing the
+hardcoded 10s in `forwardHTTPClient`. A hung or failing authentication service is one of the most common
+gateway outage modes, and today it has no breaker at all.
+
+**When the forward-auth circuit is open, or admission rejects the subrequest, Jul fails closed.** The
+request is rejected; it is never allowed through unauthenticated. A resilience control may never become
+an authentication bypass. "Fail open on dependency failure" is a defensible-sounding default elsewhere
+in resilience engineering and is a critical vulnerability here.
+
+WASM plugin outbound fetches (`internal/plugins/fetch.go`) remain outside this subsystem; they are
+already hardened and egress-gated. Egress policy (`internal/egress`, boundary C of ADR 0016) is
+orthogonal throughout: it authorizes *destinations*, while this record bounds *load*.
+
+### 11. Outlier ejection is not built
+
+The activation gate from #116 is recorded: multi-backend pools showing correlated partial failures the
+consecutive-failure breaker does not catch; demonstrated insufficiency of circuit state; and
+fault-injection evidence of material value. Concretely, the evidence that would reopen it is an incident
+or soak report in which a backend's error rate is materially above its peers' while never producing
+`max_fails` consecutive failures, and a per-backend success-rate comparison would have ejected it. The
+design note stays in #143 and no code ships.
+
+### 12. Amendment 5, 2026-11-29 — Generic application-outcome classification (#406)
+
+#### Evidence and activation decision
+
+Baseline measurements on `main` (`aca2a58fc667260d155ca4b818db9f429fee31db`, `go1.27.4 linux/arm64`)
+combining opt-in `#521` per-route RED metrics (`jul_http_requests_total{route,host,method,code}`) with
+per-backend attempt attribution establish three distinct boundaries:
+
+1. **Sustained status-failure run:** against a 3-replica HTTP pool (`max_fails = 3`,
+   `retry_budget_percent = 10`) where 1 replica persistently answers `503` and 2 replicas answer `200`,
+   3,000 logical `GET` requests produce `2,000` `200` and `1,000` `503` in route RED (**33.33% client
+   error rate**), `1.000` attempts/request (`1,000` per replica), and `0` circuit transitions. Against
+   a 2-replica forward-auth pool (`max_fails = 2`) where 1 replica answers `500` and 1 answers `200`,
+   1,000 logical `GET` requests produce **50.00% client auth failures** (`500` `200` / `500` `500`,
+   `0` circuit transitions). Transport-only resilience neither fails over transient `503` blips nor
+   opens a replica stuck returning `5xx`.
+2. **Mixed transport/status/cancellation/deadline run:** across 300 logical `GET` requests against a
+   pool with 1 closed-socket replica, 1 replica returning `502` on 50% of completed requests, 1 healthy
+   replica, caller cancellations (`code = 499`, `9` requests) and `retry_deadline` timeouts
+   (`code = 504`, `20` requests), the dead socket trips (`circuit_open = 1`) with zero client `502`s,
+   caller cancellations and Jul retry deadlines stay `HealthNeutral` (`available = 2`), and the
+   status-failing replica leaks `60` client-visible `502` responses (**20.00%**) into route RED.
+3. **Overload shedding negative control:** when all 3 replicas shed with `503` and `Retry-After: 2`
+   under `retry_deadline = 250ms` and `retry_budget_percent = 10`, transport-only policy performs
+   `1,000` attempts for `1,000` requests (`1.000×`), whereas naive unbudgeted/unclamped `503` retry
+   would amplify upstream load to `3,000` attempts (`3.000×`) for zero client recovery. Acceptance
+   therefore requires both `Retry-After` envelope suppression (`1.000×` when the hint exceeds remaining
+   deadline or policy) and budget capping (`<= (1 + p/100)× inbound + min_free_retries` per window when
+   no hint suppresses retry).
+
+#### One protocol-neutral outcome seam
+
+`internal/resilience` defines a closed bitmask of protocol-neutral dependency-failure classes
+(`OutcomeServerError`, `OutcomeBadGateway`, `OutcomeUnavailable`, `OutcomeGatewayTimeout`,
+`OutcomeTooManyRequests`). HTTP adapters map status codes `500`, `502`, `503`, `504` and `429` into
+those classes; future protocol adapters map typed protocol equivalents without fabricating HTTP status
+codes. Other pooled protocols (native gRPC, transcoding, FastCGI, uWSGI, L4 stream) keep their existing
+mappings unchanged, while sharing pool circuit state when a pool is shared.
+
+Public configuration adds two explicit, default-off keys:
+
+- `retry_on` in `[upstreams.resilience]` and overridable in `[servers.locations.resilience]`: closed
+  tokens `["http_500", "http_502", "http_503", "http_504", "http_429"]`. Pool omission or `[]` disables
+  application-status retries. Location omission inherits the pool list; location `[]` explicitly
+  disables application-status retries on that route; a non-empty location list replaces the pool list.
+- `circuit_on` in `[upstreams.resilience]` only (rejected at location scope because circuit state is
+  pool-owned): same closed token set. Omission or `[]` disables application-status circuit accounting.
+  `http_429` is accepted in the vocabulary, but operators should include it in `circuit_on` only with
+  workload evidence because rate limiting often reflects caller or shared service quotas rather than an
+  unhealthy replica.
+
+#### Normative semantic matrix
+
+| Input | Legacy / default-off (`retry_on` / `circuit_on` empty) | Opt-in enabled mode |
+| --- | --- | --- |
+| Transport/TLS failure, caller cancellation/deadline, local admission, replay or body-source failure | Existing attribution preserved: transport failure is retryable and `HealthFailure`; deterministic TLS identity mismatch is terminal and `HealthNeutral`; caller cancellation/deadline, Jul retry deadline, local FD exhaustion, rewind failure and client body errors are `HealthNeutral`. | Unchanged. Locally rejected, deterministic TLS-identity, or client-caused failures never trip backend health. |
+| HTTP proxy `500`/`502`/`503`/`504` | Valid completed application response; never retried; `OriginBackendApplication` with `HealthSuccess`; returned intact to caller. | Retry eligibility (`retry_on`) and breaker accounting (`circuit_on`) are evaluated independently. A status in `retry_on` retries only when safe-method, replayable-body, pre-commitment, untried-peer, `Retry-After`/deadline and budget gates all hold. A status in `circuit_on` records `HealthFailure` (`upstream_application_failure`) once per attempt even when returned intact to the client; a status in `retry_on` but omitted from `circuit_on` records `HealthNeutral` (returning any half-open probe slot without closing a `HALF_OPEN` circuit or blaming a `CLOSED` backend); unselected statuses remain `HealthSuccess`. |
+| HTTP proxy `429` | Valid completed application response; never retried; `HealthSuccess`; returned intact with upstream headers (`Retry-After`, etc.). | Opt-in `http_429` in `retry_on` honours bounded `Retry-After` and retry budget; `HealthNeutral` when selected only in `retry_on` (`HealthSuccess` when unselected, `HealthFailure` only when `http_429` is also explicitly configured in `circuit_on`). Terminal received `429` is returned intact whenever retry does not proceed. |
+| Forward-auth `2xx` and `401`/`403` (plus non-5xx/non-429 denials and login redirects) | Complete `2xx` authorizes (mid-body read error fails closed; bodies exceeding the 64 KiB read cap authorize while recording `HealthNeutral`); `401`/`403`/redirect denies and relays per auth contract; never retried; `HealthSuccess` (`HealthNeutral` when capped above 64 KiB). | Unchanged. Valid access denials (`401`/`403`) are outside the failure vocabulary, are never retried, and never count as breaker failures. |
+| Forward-auth dependency failure (`500`/`502`/`503`/`504`/`429`, transport/timeout, open circuit, overload) | Transport/timeout retries across untried peers and counts `HealthFailure`; `5xx`/`429` returns once as `HealthSuccess` denial; open circuit/overload rejects `503`. Always fails closed. | Evaluated through the shared `Pool.Do` engine: `500`/`502`/`503`/`504`/`429` retry across untried peers when in `retry_on` (honouring `Retry-After`/budget/deadline) and count `HealthFailure` when in `circuit_on`. Exhausted or refused retries fail closed (relaying the received failure response or `503` if abandoned before a later transport/refusal error); the protected handler is never called and no direct-client fallback exists. |
+| JWKS `200`, non-`200`, invalid payload, and stale cache | `200` with valid keys refreshes cache (`HealthSuccess`). Pre-#406 treated any completed JWKS HTTP response as transport success; #406 intentionally hardens default-off mode so non-`200` or invalid/oversized `200` payloads fail refresh and record `HealthNeutral` (never closing a `HALF_OPEN` circuit on a broken payload while never tripping `CLOSED` without `circuit_on`), serving cached keys within `staleGrace` (1h) or denying `401`. | `200` records `HealthSuccess` only after bounded (`<= 1 MiB`) body read and `parseJWKS` validation succeed. `500`/`502`/`503`/`504`/`429` retry across untried JWKS replicas when in `retry_on` and count `HealthFailure` when in `circuit_on` (except cross-host redirect targets, whose status and body failures stay `HealthNeutral`). Unselected non-`200` and invalid/oversized `200` payloads fail refresh and record `HealthNeutral` (returning any half-open probe slot without closing a `HALF_OPEN` circuit or poisoning a shared pool). Stale-cache grace and fail-closed verification remain unchanged; exactly one verdict is recorded per attempt. |
+
+#### Response commitment, abandonment ownership, `Retry-After`, and reload coexistence
+
+- **Commitment boundary:** no application-status or transport retry may proceed after any upstream
+  response byte or header has been exposed downstream, including forwarded `1xx` informational
+  responses (`100`/`102`/`103` observed via `Got1xxResponse` and downstream `ResponseWriter`
+  commitment), `101 Switching Protocols`, or mid-stream body failures. WebSocket upgrade handshakes
+  keep their existing HTTP/1.1 pre-response transport failover and remain terminal for
+  application-status retries (`retry_on` disabled on upgrade handshakes).
+- **Explicit keep-versus-abandon point:** when an attempt returns an application response whose class
+  is in `retry_on`, `Pool.Do` evaluates commitment, replayability, attempt cap, remaining deadline,
+  untried-peer availability, `Retry-After`/backoff envelope, and a retry-budget reservation *before* abandoning
+  the response. If any gate declines, the received response (status, headers, and unbuffered streaming
+  body) is retained and returned to the caller intact. Once all gates pass, the adapter records that
+  attempt's single health verdict immediately, closes the discarded body synchronously without
+  background drains or buffering, and releases the backend in-flight slot before sleeping in backoff or
+  selecting the next backend. At dispatch, the driver rechecks the current budget window and percentage
+  before charging the retry. It releases the peer and any probe slot if the retry is refused. If
+  dispatch is refused after abandonment, the gateway returns a terminal error with the corresponding
+  bounded reason, including `retry_budget_exhausted` for a budget refusal.
+- **`Retry-After` bounded delay hint:** HTTP adapters parse `Retry-After` (`delay-seconds` or RFC 9110
+  `HTTP-date`) against an injectable clock. Absent headers leave local backoff unchanged. Duplicate
+  lines, malformed text, negative numbers, integer overflow, or values above `MaxRetryAfterHorizon`
+  (`24h`) fall back to Jul's local jittered backoff. Past dates and `0` yield a `0s` floor. A valid
+  accepted hint `d` combines with local jittered backoff as `max(localBackoff, d)`. If `d` exceeds the
+  policy cap (`retry_backoff_max` when explicitly configured, otherwise `DefaultRetryAfterMax = 5s`) or
+  `d >= remaining` deadline, the retry is suppressed (`StopRetryAfter` / `StopDeadline`) before
+  consuming retry budget or abandoning the response, rather than sleeping past the envelope or retrying
+  earlier than instructed.
+- **Single verdict and body/header precedence:** a discarded status-retried response records its one
+  verdict at abandonment without wrapping the body. A retained response wraps its body once via
+  `WrapAttemptBody`: if headers already classified the response as `HealthFailure` (`circuit_on`), that
+  failure verdict stands at completion regardless of clean body `EOF` or later client disconnect; if
+  headers were `HealthSuccess`, existing body-truncation (`HealthFailure`) and client/Jul cancellation
+  (`HealthNeutral`) rules govern.
+- **Reload and breaker-epoch coexistence:** each logical operation snapshots its request-local
+  `RetryRequest` (from location override + pool `Policy`) once at entry so an atomic `SetPolicy` swap
+  mid-operation cannot make attempts within one request disagree on retry rules, while shared pool
+  circuit-breaker updates consult the live `Policy.CircuitOn()` active when the result arrives so a
+  late response arriving after `circuit_on` rollback never opens the live circuit. Per-attempt circuit
+  admission carries `Attempt.adm` (`epoch`, `probe`), so concurrent `setCircuitLimits` updates or
+  breaker state transitions fence stale completions cleanly under `circuit.mu`.
+
+## Accounting model and invariants
+
+Five distinct quantities, never conflated: active logical requests per pool (`A_p`), active logical
+requests per backend (`A_b`), pending requests (`Q_p`), physical backend connections (`C_b`), and
+long-lived streams, which are counted inside `A_p` and `A_b` for their whole lifetime.
+
+```text
+0 <= Q_p <= max_pending_requests
+0 <= A_p <= max_active_requests + delta      (delta >= 0 only after a limit decrease, non-increasing)
+0 <= A_b <= max_active_per_backend           (enforced as a selection filter)
+sum(A_b) <= k * A_p                          (k = 1 today)
+C_b <= max_connections_per_backend           (HTTP/1.1 effective)
+```
+
+`k` is the maximum number of concurrent attempts a single admitted request may hold. It is 1 today: a
+request holds pool admission for its entire life, **including backoff sleeps and backend selection**,
+but holds a backend slot only during an attempt, so the sum is less than or equal to `A_p` rather than
+equal to it. Future request hedging would raise `k`; it would not invert the inequality.
+
+Every decrement is behind a `sync.Once` or a function-scoped `defer` paired one-to-one with a prior
+increment, and no decrement path is reachable without its increment having executed. The existing
+release discipline is preserved unchanged: `wrapReleaseBody` for HTTP success and 101 upgrades,
+explicit `Release` on transport failure, rewind failure and TLS-downgrade refusal, `releaseBody` on
+gRPC streams, and function-scoped `defer` in transcoding.
+
+## State ownership and lifecycle
+
+| State | Identity key | Owner / lifetime | Preserved on reload? | Preserved on discovery update? | Primitive | Reset when |
+| --- | --- | --- | --- | --- | --- | --- |
+| Resolved `resilience.Policy` | pool key | Pool | replaced atomically | not applicable | `atomic.Pointer` | every commit |
+| `admission.active` | pool key, or location for literal FastCGI/uWSGI | Pool (or handler) | yes, on a reused pool | yes | `atomic.Int64` + CAS | pool rebuild only |
+| `admission.pending` | same | same | yes | yes | `atomic.Int64` + `mu` | pool rebuild |
+| Pending waiter FIFO | same | Pool; entries are request-lifetime | yes, waiters keep waiting | yes | `sync.Mutex` + `chan struct{}` cap 1 | pool close, or forced generation retirement |
+| Admission release closure | request | request | not applicable | not applicable | `sync.Once` | request end |
+| `Backend.inflight` | `Target.ID` if present, else address | backend identity | yes | yes if the key matches | `atomic.Int64` | backend replaced |
+| Circuit state (state, `closedEpoch`, `fails`, `epoch`, `openUntil`, `halfOpenUntil`, `probesInFlight`) | same | backend identity | yes | yes if the key matches | `sync.Mutex` on transitions and failures; `atomic.Uint64` closed-gate/epoch word on the healthy path | backend replaced, success, probe success |
+| `Backend.activeHealthy` | same | backend identity | yes | yes if the key matches | `atomic.Bool` | backend replaced, probe threshold |
+| Retry-budget window | pool key | Pool | **yes, deliberately** | yes | two `atomic.Int64` pairs plus an epoch; mutex only on rotation | pool rebuild, window expiry |
+| Active health checker | pool key | Pool | yes if `upstreamMeta` is equal | not applicable | goroutine plus `pool.done` | pool rebuild |
+| Discovery backend set | pool key | Pool | yes if the discovery signature is equal | replaced each refresh | `atomic.Pointer` plus `updateMu` | pool rebuild |
+| HTTP `Transport` (with `MaxConnsPerHost`) | location plus TLS fingerprint | transport generation | no — rebuilt, drained, then closed | not applicable | `Generation.Stage`, `handlerGen.retire` | any generation change |
+| gRPC `http2.Transport` | location plus TLS fingerprint | transport generation | no | not applicable | same | any generation change |
+| Transcoding `*grpc.ClientConn` | `BackendIdentity` | Transcoder (generation-owned) plus an intra-generation reconciler | with the generation | evicted when the identity leaves the pool | `sync.Map` plus a reconcile ticker | identity removed for longer than the grace |
+| Snapshot map in request context | request | request | frozen at capture | dynamic pools delegate live | `context.WithValue` | request end |
+| `handlerGen.inflight` | generation ID | handler generation | no | not applicable | `atomic.Int64` plus `drained` | retire |
+| Metrics collectors | metric name | process | yes | yes | Prometheus internals | never |
+
+**Backend reuse is keyed on identity, not on `(address, weight)`.** `Weight` becomes an unexported
+`atomic.Int64` behind a `Weight()` accessor, which costs nothing: it is read on a hot path only inside
+`weightedRR.pick`, which already holds its own mutex, and `roundRobin` and `leastConn` never read it.
+`weightedRR.updateBackends` clears its current-weight map so smooth weighted round-robin re-converges
+immediately after a weight change. Retuning a weight therefore no longer resets a backend's breaker and
+in-flight accounting — which was the moment an operator is most likely to be watching them.
+
+**The transcoding connection cache is a two-layer ownership model, not an exception to it.** `Transcoder`
+implements `Close` and is generation-staged, so its connections are generation-owned. The eviction loop
+solves a problem generation ownership cannot: discovery churn *within* a generation, which would
+otherwise accumulate one connection per pod address over days. Reconciling the cache against
+`pool.Backends()` on a timer is level-triggered and therefore self-healing, which is strictly more
+robust than an edge-triggered "backend removed" callback that would add an observer mechanism to `Pool`
+for one consumer and leak permanently on a missed event. The cache is re-keyed from a bare address to
+`BackendIdentity`, honors `Target.ID`, and its worst-case reconciliation lag of 60 seconds is a
+documented bound.
+
+## Protocol semantics
+
+`max_active_requests` counts **logical requests, streams and connections**.
+`max_connections_per_backend` counts **backend sockets**. Under HTTP/2, HTTP/3 and gRPC one socket
+carries many streams, so the request limit normally binds first; under HTTP/1.1, WebSocket and L4 TCP
+the two move together. A gRPC stream, a WebSocket and a server-sent-events response each hold their slot
+for their entire lifetime, which follows from the existing body-close release.
+
+Under HTTP/1.1 keep-alive a connection returns to the idle pool while the request slot is already
+released, so `C_b` can bind while `A_b` is low; idle connections count toward
+`max_connections_per_backend` until `IdleConnTimeout`.
+
+## Reload semantics
+
+| Event | Pool object | Policy | Counters | Circuit | Transports |
+| --- | --- | --- | --- | --- | --- |
+| Equivalent configuration | reused | stored anyway | preserved | preserved | reused if the TLS fingerprint is equal |
+| Policy-only change | reused | swapped | **preserved** | preserved | reused |
+| Limit increase | reused | swapped | preserved; waiters woken | preserved | reused |
+| Limit decrease | reused | swapped | preserved; drains down | preserved | reused |
+| Backend added | reused | unchanged | new `Backend`, zeroed | fresh `CLOSED` | reused |
+| Backend removed | reused | unchanged | old object kept alive by in-flight references, then collected | discarded | idle connections closed on retire |
+| Removed then re-added within one `UpdateBackends` | reused | unchanged | preserved | preserved | unchanged |
+| Removed then re-added across two updates | reused | unchanged | reset | reset | unchanged |
+| Weight changed | reused | unchanged | **preserved** (identity key no longer includes weight) | **preserved** | unchanged |
 | `strategy`, health, discovery or backend TLS changed | **rebuilt** | new | reset | reset | new |
 
 Two categories of pool do not get the reuse guarantee and lose their resilience state on reload:

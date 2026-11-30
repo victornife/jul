@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 15420)
-Total output lines: 969
-
 # Jul.IA — Known limitations
 
 This page separates active defects from deliberate product boundaries,
@@ -453,7 +450,29 @@ is used. Recheck Go upgrades and remove exact stale allow-list entries; see
 - **Objects larger than `max_entry_size` are never cached, in either tier.**
   `[cache].max_entry_size` defaults to `memory_max_size` when unset, and may be
   configured up to `disk_max_size` when `disk_path` is enabled so objects
-  betwee…420 tokens truncated… edits can lose reuse; explicit
+  between `memory_max_size` and `max_entry_size` stream directly to and from the
+  disk tier without body-sized heap allocation (#525 Part 2, [ADR 0023](adr/0023-large-object-disk-streamed-cache.md)).
+  Responses exceeding `max_entry_size` are streamed uncaptured and counted in
+  `jul_cache_capture_skipped_total{reason="oversize"}`. In-flight memory
+  captures share a budget equal to `memory_max_size` and in-flight temporary
+  disk captures share a budget equal to `disk_max_size`; a miss that would
+  exceed its tier's capture budget is streamed uncaptured and counted as
+  `reason="budget"` (#505, #525 Part 2). Cold-miss fill coalescing
+  (`[cache].lock = true`, #525 Part 1) is process-local and opt-in; a waiter
+  whose `lock_timeout` expires falls through to an uncached origin fetch so it
+  never competes with the active fill leader.
+- **Disk tier is best-effort.** A disk-write failure does not error the request;
+  the entry serves from memory or the upstream.
+- **No distributed / shared cache.** Cache state is local to the single Jul.IA
+  process. Multi-node setups each maintain independent cache pools.
+- **Backend-cutover invalidation is opt-in.** By default (`reload_policy = "retain"`),
+  path-only routes retain compatible cached entries across reload/restart;
+  route-policy tightening is enforced on reuse and publication, and removal/cache
+  disable advances route ownership.
+  Unchanged predicate routes also remain warm: a separate keyed matcher proof
+  under the existing durable version context establishes compatibility. Changed
+  matching, incomparable key contexts or unverifiable old state cause affected
+  scopes to become cold. Anonymous same-path slot edits can lose reuse; explicit
   route IDs preserve identity through reordering. Epoch-history compaction can
   make other scoped routes cold. Select `reload_policy = "invalidate"` globally
   or per route, or a `cache_cutover` override of `invalidate` for one live managed
