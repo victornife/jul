@@ -604,6 +604,25 @@ func TestManagerConcurrentSelectionsAndReconfiguration(t *testing.T) {
 	workers.Wait()
 }
 
+func BenchmarkManagerDisabledTransitionTracking(b *testing.B) {
+	m, err := NewManager(1, 1)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer m.Close()
+	b.ReportAllocs()
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			budget, lease, err := m.Select()
+			if err != nil || budget != nil || lease == nil {
+				b.Errorf("disabled selection: budget %p lease %p error %v", budget, lease, err)
+				return
+			}
+			lease.Done()
+		}
+	})
+}
+
 func TestManagerEnableDrainsUnpacedSelections(t *testing.T) {
 	c := &clock{now: time.Unix(1, 0)}
 	m, err := newManager(1, 1, c.read)
