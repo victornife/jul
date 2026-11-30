@@ -1,0 +1,73 @@
+# Download pacing
+
+Download pacing is an opt-in, process-wide response-body budget. It is
+independent of request quotas and upstream admission. Set it below the
+available uplink capacity, leaving headroom for traffic outside the budget:
+
+```toml
+[download_pacing]
+enabled = true
+rate_bytes_per_second = 262144
+burst_bytes = 65536
+```
+
+The sustained rate must be between 1 and 1,073,741,824 bytes/s and the burst
+between 65,536 and 16,777,216 bytes. Pacing is disabled by default; disabled
+settings may be retained. Every Jul process has its own budget, not a
+fleet-wide allocation.
+
+## Accounting and supported traffic
+
+The budget counts content-encoded body bytes **accepted by the downstream
+response writer**, not bytes emitted on the network. HTTP/TLS/QUIC framing,
+retransmissions, writer and kernel queues, and unrelated traffic are outside
+the budget. It therefore cannot guarantee a wire-rate ceiling.
+
+Eligible responses are GETs on static and non-gRPC proxy routes, including
+cache hits and ranges, over supported HTTP/1, HTTP/2 and HTTP/3 paths. HEAD
+has no body; other methods are unshaped. Accepted WebSocket tunnel frames are
+excluded, although handshake refusal bodies can be paced. Eligible
+plugin-bearing routes are rejected when pacing is enabled.
+
+To avoid bypassing the budget, eligible requests with unsupported framing or
+without a supported per-stream write deadline are rejected. In particular,
+HTTP/1 GETs with a body, visible `Expect` headers, unrecognized upgrades and
+gRPC content types are rejected with 503. Supported HTTP/2 body producers
+must respect the 65,536-byte atomic write bound.
+
+## Waiting and reloads
+
+Grants are at most 65,536 bytes; the process allows at most 1,024 waiters and
+1,024 outstanding grants. A full wait queue rejects additional grant requests.
+Tiny, short and large requests use bounded-overtaking queues. Progress depends
+on the clock advancing and outstanding writers completing; a slow downstream
+writer can hold a grant and a paced proxy response can hold an upstream
+admission slot.
+
+In addition to rate and burst, delayed use of existing grants can add up to
+65,536 bytes times the sum of the waiter and outstanding limits to a later
+writer-acceptance interval. Transport buffering adds a separate, unbounded
+emission delay. Pacing waits and writes have a 24-hour upper bound, subject to
+shorter configured downstream write and send deadlines. A disconnect cancels
+waiting; failure after headers have been committed aborts the response.
+
+Rate and burst edits reuse the existing budget without replenishing its
+credit. Disabling affects new selections; already-paced responses keep their
+budget. Re-enabling waits for unpaced eligible requests to finish and
+temporarily rejects new eligible requests with 503 while selections are
+fenced. A long-lived unpaced response can cause the reload to exceed its
+configured timeout.
+
+## Operate and verify
+
+The Console Traffic Controls editor supports preview, apply and rollback.
+Overview shows current waiters and outstanding grants, plus process-lifetime
+wait and queue-rejection counts. The
+[pacing metrics](observability.md) are separate from request-quota and upstream
+admission metrics. A held grant alone does not prove a slow client.
+
+Use the [constrained-link example](../examples/download-pacing/README.md)
+for configuration, commands, declared latency and integrity targets, and
+HTTP/1, HTTP/2 and HTTP/3 measurements. Its receiver samples are not a
+network-emission guarantee. See the [traffic protection guide](traffic-protection.md)
+for combining pacing with request and upstream controls.

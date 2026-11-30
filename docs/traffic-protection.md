@@ -76,7 +76,8 @@ database work stopped.
 ### Downloads
 
 Request rates, handler concurrency and response bytes/s are different units.
-The [download pacing workload](../examples/download-pacing/README.md)
+The [download pacing reference](download-pacing.md) and
+[workload](../examples/download-pacing/README.md)
 demonstrates the candidate shared response-body budget independently of these
 quota examples. It accounts for writer-accepted body bytes, not network
 emission, and needs uplink headroom. Broader protocol and deployment
