@@ -798,6 +798,70 @@ func TestRateLimitDefaults(t *testing.T) {
 	}
 }
 
+func TestDownloadPacingReservedConfiguration(t *testing.T) {
+	tests := []struct {
+		name   string
+		policy *DownloadPacingConfig
+		want   string
+	}{
+		{"omitted", nil, ""},
+		{"disabled", &DownloadPacingConfig{RateBytesPerSecond: 1, BurstBytes: 65536}, ""},
+		{"maximum disabled", &DownloadPacingConfig{RateBytesPerSecond: 1 << 30, BurstBytes: 16 << 20}, ""},
+		{"negative rate", &DownloadPacingConfig{RateBytesPerSecond: -1}, "rate_bytes_per_second"},
+		{"excessive rate", &DownloadPacingConfig{RateBytesPerSecond: 1<<30 + 1}, "rate_bytes_per_second"},
+		{"negative burst", &DownloadPacingConfig{BurstBytes: -1}, "burst_bytes"},
+		{"small burst", &DownloadPacingConfig{BurstBytes: 65535}, "burst_bytes"},
+		{"excessive burst", &DownloadPacingConfig{BurstBytes: 16<<20 + 1}, "burst_bytes"},
+		{"enabled missing values", &DownloadPacingConfig{Enabled: true}, "requires a positive rate and burst"},
+		{"enabled valid values", &DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 1, BurstBytes: 65536}, "not yet available for serving"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := validKnownValueConfig()
+			cfg.DownloadPacing = tt.policy
+			err := Validate(cfg)
+			if tt.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("Validate() = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestDownloadPacingTOMLPreflight(t *testing.T) {
+	cfg, err := Parse([]byte(`
+[[servers]]
+listen = ":80"
+[download_pacing]
+enabled = false
+rate_bytes_per_second = 262144
+burst_bytes = 65536
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := PreflightClone(cfg); err != nil {
+		t.Fatalf("preflight disabled pacing: %v", err)
+	}
+	clone, err := cfg.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if clone.DownloadPacing == nil || *clone.DownloadPacing != *cfg.DownloadPacing {
+		t.Fatalf("clone lost pacing configuration: %#v", clone.DownloadPacing)
+	}
+	clone.DownloadPacing.Enabled = true
+	if cfg.DownloadPacing.Enabled {
+		t.Fatal("clone shares pacing configuration")
+	}
+	if err := PreflightClone(clone); err == nil || !strings.Contains(err.Error(), "not yet available for serving") {
+		t.Fatalf("preflight enabled pacing = %v", err)
+	}
+}
+
 func TestRateLimitDefaultsSkippedWhenDisabled(t *testing.T) {
 	cfg, err := Parse([]byte("[rate_limit]\nenabled = false\nrate = 100\n"))
 	if err != nil {

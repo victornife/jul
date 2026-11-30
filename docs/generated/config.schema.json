@@ -598,6 +598,32 @@
       },
       "type": "object"
     },
+    "download_pacing": {
+      "additionalProperties": false,
+      "properties": {
+        "burst_bytes": {
+          "description": "BurstBytes is the aggregate bucket capacity in body bytes",
+          "type": "integer",
+          "x-jul-constraint": "0 or 65536..16777216",
+          "x-jul-ignored": true
+        },
+        "enabled": {
+          "description": "Enabled requests node-wide download pacing; true is not yet supported",
+          "type": "boolean",
+          "x-jul-constraint": "false only; true is reserved",
+          "x-jul-reserved": true
+        },
+        "rate_bytes_per_second": {
+          "description": "RateBytesPerSecond is the sustained aggregate body-byte rate",
+          "maximum": 1073741824,
+          "minimum": 0,
+          "type": "integer",
+          "x-jul-constraint": "0..1073741824",
+          "x-jul-ignored": true
+        }
+      },
+      "type": "object"
+    },
     "egress": {
       "additionalProperties": false,
       "properties": {

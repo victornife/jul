@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"jul/internal/clientaddr"
+	"jul/internal/downloadbudget"
 )
 
 // Validate checks a Config for correctness and rejects features reserved for
@@ -227,6 +228,7 @@ func Validate(c *Config) error {
 
 	errs = append(errs, validateCompression(c.Compression)...)
 	errs = append(errs, validateRateLimit(c.RateLimit, "[rate_limit]", false)...)
+	errs = append(errs, validateDownloadPacing(c.DownloadPacing)...)
 	errs = append(errs, validateWAF(c.WAF, "[waf]")...)
 	errs = append(errs, validateTracing(c.Observability.Tracing)...)
 	errs = append(errs, validateAccessLog(c.Observability.AccessLog)...)
@@ -236,6 +238,26 @@ func Validate(c *Config) error {
 	errs = append(errs, validateStreamHash(c)...)
 
 	return errors.Join(errs...)
+}
+
+func validateDownloadPacing(c *DownloadPacingConfig) []error {
+	if c == nil {
+		return nil
+	}
+	var errs []error
+	if c.RateBytesPerSecond < 0 || c.RateBytesPerSecond > downloadbudget.MaxRate {
+		errs = append(errs, fmt.Errorf("[download_pacing] 'rate_bytes_per_second' must be between 0 and %d", downloadbudget.MaxRate))
+	}
+	if c.BurstBytes < 0 || c.BurstBytes > downloadbudget.MaxBurst || (c.BurstBytes > 0 && c.BurstBytes < downloadbudget.MaxChunk) {
+		errs = append(errs, fmt.Errorf("[download_pacing] 'burst_bytes' must be 0 or between %d and %d", downloadbudget.MaxChunk, downloadbudget.MaxBurst))
+	}
+	if c.Enabled {
+		if c.RateBytesPerSecond == 0 || c.BurstBytes == 0 {
+			errs = append(errs, errors.New("[download_pacing] enabled requires a positive rate and burst"))
+		}
+		errs = append(errs, errors.New("[download_pacing] is not yet available for serving"))
+	}
+	return errs
 }
 
 // validateStreams and validateStreamTarget live in validate_backends.go.

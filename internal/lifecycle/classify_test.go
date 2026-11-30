@@ -33,6 +33,28 @@ func TestClassifyNoChangesCanApplyHot(t *testing.T) {
 	}
 }
 
+func TestClassifyReservedDownloadPacing(t *testing.T) {
+	before := fullConfig()
+	before.DownloadPacing = nil
+	after := fullConfig()
+	after.DownloadPacing.Enabled = false
+	res, err := Classify(before, after, Live{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.CanApplyHot || len(res.ValidationRejected) != 0 {
+		t.Fatalf("disabled configuration must remain applicable: %+v", res)
+	}
+	after.DownloadPacing.Enabled = true
+	res, err = Classify(before, after, Live{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.CanApplyHot || res.CanStageRestart || !contains(res.ValidationRejected, "download_pacing.enabled") {
+		t.Fatalf("enabled configuration must be rejected: %+v", res)
+	}
+}
+
 func TestClassifyHotChange(t *testing.T) {
 	before := fullConfig()
 	after := fullConfig()

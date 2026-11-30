@@ -79,6 +79,10 @@
       "description": "Dynamic backend discovery for an upstream pool."
     },
     {
+      "name": "download_pacing",
+      "description": "Reserved process-wide HTTP response-body pacing configuration."
+    },
+    {
       "name": "egress",
       "description": "The outbound-destination allow-list applied to auxiliary fetches."
     },
@@ -268,16 +272,16 @@
     }
   ],
   "counts": {
-    "schema_paths": 534,
-    "schema_leaves": 446,
-    "registry_entries": 446,
+    "schema_paths": 538,
+    "schema_leaves": 449,
+    "registry_entries": 449,
     "startup_consumed": 39,
     "by_class": {
       "hot_reload": 394,
-      "ignored_deprecated": 4,
+      "ignored_deprecated": 6,
       "new_listener_only": 7,
       "restart_required": 39,
-      "validation_rejected_reserved": 2
+      "validation_rejected_reserved": 3
     }
   },
   "conditions": [
@@ -1384,6 +1388,45 @@
       "conditional": false,
       "deprecated": false,
       "ignored": false,
+      "reserved": false,
+      "secret_digested": false
+    },
+    {
+      "path": "download_pacing.burst_bytes",
+      "class": "ignored_deprecated",
+      "subsystem": "download_pacing",
+      "reason": "disabled download pacing stores the burst without applying it",
+      "startup_consumed": false,
+      "address_keyed": false,
+      "conditional": false,
+      "deprecated": false,
+      "ignored": true,
+      "reserved": false,
+      "secret_digested": false
+    },
+    {
+      "path": "download_pacing.enabled",
+      "class": "validation_rejected_reserved",
+      "subsystem": "download_pacing",
+      "reason": "enabling download pacing is rejected until serving integration is available",
+      "startup_consumed": false,
+      "address_keyed": false,
+      "conditional": false,
+      "deprecated": false,
+      "ignored": false,
+      "reserved": true,
+      "secret_digested": false
+    },
+    {
+      "path": "download_pacing.rate_bytes_per_second",
+      "class": "ignored_deprecated",
+      "subsystem": "download_pacing",
+      "reason": "disabled download pacing stores the rate without applying it",
+      "startup_consumed": false,
+      "address_keyed": false,
+      "conditional": false,
+      "deprecated": false,
+      "ignored": true,
       "reserved": false,
       "secret_digested": false
     },

@@ -4,8 +4,8 @@
   "generated_by": "internal/configcontract",
   "regenerate_command": "make config-contract-generate",
   "counts": {
-    "schema_paths": 534,
-    "schema_leaves": 446,
+    "schema_paths": 538,
+    "schema_leaves": 449,
     "resources": 9
   },
   "capability_build_tags": {
@@ -1254,6 +1254,57 @@
       "lifecycle_reason": "the compression middleware is rebuilt with the handler tree on each successful reload",
       "description": "Types is the MIME allow-list matched against the response Content-Type",
       "anchor": "compression-types"
+    },
+    "download_pacing.burst_bytes": {
+      "kind": "scalar",
+      "scalar": "integer",
+      "go_type": "int64",
+      "optional": false,
+      "dynamic": false,
+      "subsystem": "download_pacing",
+      "lifecycle_class": "ignored_deprecated",
+      "lifecycle_reason": "disabled download pacing stores the burst without applying it",
+      "ignored": true,
+      "value_kind": "integer",
+      "constraint": "0 or 65536..16777216",
+      "zero_semantics": "omitted/zero is allowed while disabled; enabling is unavailable",
+      "active_when": "validated when set; pacing cannot currently be enabled",
+      "description": "BurstBytes is the aggregate bucket capacity in body bytes",
+      "anchor": "download_pacing-burst_bytes"
+    },
+    "download_pacing.enabled": {
+      "kind": "scalar",
+      "scalar": "bool",
+      "go_type": "bool",
+      "optional": false,
+      "dynamic": false,
+      "subsystem": "download_pacing",
+      "lifecycle_class": "validation_rejected_reserved",
+      "lifecycle_reason": "enabling download pacing is rejected until serving integration is available",
+      "reserved": true,
+      "value_kind": "boolean",
+      "constraint": "false only; true is reserved",
+      "zero_semantics": "omitted/false leaves pacing disabled",
+      "active_when": "always",
+      "description": "Enabled requests node-wide download pacing; true is not yet supported",
+      "anchor": "download_pacing-enabled"
+    },
+    "download_pacing.rate_bytes_per_second": {
+      "kind": "scalar",
+      "scalar": "integer",
+      "go_type": "int64",
+      "optional": false,
+      "dynamic": false,
+      "subsystem": "download_pacing",
+      "lifecycle_class": "ignored_deprecated",
+      "lifecycle_reason": "disabled download pacing stores the rate without applying it",
+      "ignored": true,
+      "value_kind": "integer",
+      "constraint": "0..1073741824",
+      "zero_semantics": "omitted/zero is allowed while disabled; enabling is unavailable",
+      "active_when": "validated when set; pacing cannot currently be enabled",
+      "description": "RateBytesPerSecond is the sustained aggregate body-byte rate",
+      "anchor": "download_pacing-rate_bytes_per_second"
     },
     "egress.allow": {
       "kind": "list",

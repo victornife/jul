@@ -17,15 +17,15 @@ are deterministic renderings of it. Conceptual reload behavior is described in
 
 | Measure | Count |
 | --- | --- |
-| Schema paths (containers included) | 534 |
-| Schema leaves (configurable values) | 446 |
-| Registry entries | 446 |
+| Schema paths (containers included) | 538 |
+| Schema leaves (configurable values) | 449 |
+| Registry entries | 449 |
 | Startup-consumed entries | 39 |
 | Class `hot_reload` | 394 |
 | Class `restart_required` | 39 |
 | Class `new_listener_only` | 7 |
-| Class `ignored_deprecated` | 4 |
-| Class `validation_rejected_reserved` | 2 |
+| Class `ignored_deprecated` | 6 |
+| Class `validation_rejected_reserved` | 3 |
 
 ## Classes
 
@@ -65,6 +65,7 @@ set, so preview and apply reach the same verdict.
 | `config_authority` | Which subsystem owns configuration persistence, history and drift: managed or file_owned. |
 | `cors` | Per-location Cross-Origin Resource Sharing policy and the preflight terminator it turns on. |
 | `discovery` | Dynamic backend discovery for an upstream pool. |
+| `download_pacing` | Reserved process-wide HTTP response-body pacing configuration. |
 | `egress` | The outbound-destination allow-list applied to auxiliary fetches. |
 | `error_log` | Legacy error-log destinations kept for v1 compatibility. |
 | `error_pages` | Per-server custom error documents. |
@@ -205,6 +206,9 @@ value is compared as a digest so no secret material leaves the process.
 | `compression.min_size` | `hot_reload` | `compression` | — | the compression middleware is rebuilt with the handler tree on each successful reload |
 | `compression.precompressed` | `hot_reload` | `compression` | — | the compression middleware is rebuilt with the handler tree on each successful reload |
 | `compression.types` | `hot_reload` | `compression` | — | the compression middleware is rebuilt with the handler tree on each successful reload |
+| `download_pacing.burst_bytes` | `ignored_deprecated` | `download_pacing` | ignored | disabled download pacing stores the burst without applying it |
+| `download_pacing.enabled` | `validation_rejected_reserved` | `download_pacing` | reserved | enabling download pacing is rejected until serving integration is available |
+| `download_pacing.rate_bytes_per_second` | `ignored_deprecated` | `download_pacing` | ignored | disabled download pacing stores the rate without applying it |
 | `egress.allow` | `hot_reload` | `egress` | — | the candidate egress policy is compiled during Prepare and published as an immutable generation; auth, plugin, Consul/Kubernetes discovery and process-lifetime PKI clients select that generation without reusing earlier H1/H2 pools, while retired transports/workers drain with their bounded owner generation (#94) |
 | `egress.enabled` | `hot_reload` | `egress` | — | the candidate egress policy is compiled during Prepare and published as an immutable generation; auth, plugin, Consul/Kubernetes discovery and process-lifetime PKI clients select that generation without reusing earlier H1/H2 pools, while retired transports/workers drain with their bounded owner generation (#94) |
 | `global.access_log` | `ignored_deprecated` | `access_log` | deprecated, ignored | superseded by observability.access_log; no runtime consumer reads it |

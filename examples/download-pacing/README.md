@@ -6,6 +6,14 @@ can establish an unpaced baseline and exercise existing request-rate and
 upstream-admission controls while the feature is being developed. It does not
 yet test enabled pacing, HTTP/2, HTTP/3, reload, or the Console.
 
+The draft reserves a `[download_pacing]` table with integer
+`rate_bytes_per_second` and `burst_bytes` fields for one shared node
+response-body budget. Disabled configurations may retain these values; a
+nonzero rate must not exceed 1,073,741,824 bytes/s and a nonzero burst must
+be between 65,536 and 16,777,216 bytes. Setting `enabled = true` is rejected
+until the serving and transport guarantees are implemented. These fields do
+not shape traffic in this draft.
+
 The script uses disposable Linux user and network namespaces and a private
 chroot for Jul; it does not change host interfaces or qdiscs. It requires
 unprivileged user namespaces, `unshare`, `ip`, `tc`, `chroot`, `curl`, `cmp`,

@@ -21,7 +21,7 @@ it. Conceptual explanations, operating guidance and examples stay in
 > may pass `jul check` while `jul lint` reports an error-severity finding —
 > lint policy is never converted into structural invalidity.
 
-Coverage: 446 configurable leaves.
+Coverage: 449 configurable leaves.
 
 ## `admin.audit_log_file` {#admin-audit_log_file}
 
@@ -1122,6 +1122,51 @@ Types is the MIME allow-list matched against the response Content-Type.
 | Lifecycle | `hot_reload` |
 | Subsystem | `compression` |
 | Why | the compression middleware is rebuilt with the handler tree on each successful reload |
+
+## `download_pacing.burst_bytes` {#download_pacing-burst_bytes}
+
+BurstBytes is the aggregate bucket capacity in body bytes.
+
+| | |
+| --- | --- |
+| Type | `integer` |
+| Lifecycle | `ignored_deprecated` |
+| Subsystem | `download_pacing` |
+| Why | disabled download pacing stores the burst without applying it |
+| Flags | ignored |
+| Constraint | 0 or 65536..16777216 |
+| Zero/empty semantics | omitted/zero is allowed while disabled; enabling is unavailable |
+| Active when | validated when set; pacing cannot currently be enabled |
+
+## `download_pacing.enabled` {#download_pacing-enabled}
+
+Enabled requests node-wide download pacing; true is not yet supported.
+
+| | |
+| --- | --- |
+| Type | `bool` |
+| Lifecycle | `validation_rejected_reserved` |
+| Subsystem | `download_pacing` |
+| Why | enabling download pacing is rejected until serving integration is available |
+| Flags | reserved |
+| Constraint | false only; true is reserved |
+| Zero/empty semantics | omitted/false leaves pacing disabled |
+| Active when | always |
+
+## `download_pacing.rate_bytes_per_second` {#download_pacing-rate_bytes_per_second}
+
+RateBytesPerSecond is the sustained aggregate body-byte rate.
+
+| | |
+| --- | --- |
+| Type | `integer` |
+| Lifecycle | `ignored_deprecated` |
+| Subsystem | `download_pacing` |
+| Why | disabled download pacing stores the rate without applying it |
+| Flags | ignored |
+| Constraint | 0..1073741824 |
+| Zero/empty semantics | omitted/zero is allowed while disabled; enabling is unavailable |
+| Active when | validated when set; pacing cannot currently be enabled |
 
 ## `egress.allow` {#egress-allow}
 

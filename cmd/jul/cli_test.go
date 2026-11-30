@@ -495,6 +495,16 @@ func TestCmdCheckValid(t *testing.T) {
 	}
 }
 
+func TestCmdCheckRejectsUnavailableDownloadPacing(t *testing.T) {
+	cfg := strings.Replace(validConfig, "/srv", filepath.ToSlash(t.TempDir()), 1)
+	cfg += "\n[download_pacing]\nenabled = true\nrate_bytes_per_second = 262144\nburst_bytes = 65536\n"
+	path := writeTemp(t, cfg)
+	code, out, errOut := capture(t, func() int { return cmdCheck([]string{"-config", path, "-json"}) })
+	if code != 1 || errOut != "" || !strings.Contains(out, "not yet available for serving") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errOut)
+	}
+}
+
 func TestCmdCheckInvalidNoJSON(t *testing.T) {
 	path := writeTemp(t, invalidConfig)
 	code, out, errOut := capture(t, func() int { return cmdCheck([]string{"-config", path}) })
