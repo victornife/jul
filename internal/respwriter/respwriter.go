@@ -219,7 +219,7 @@ type redirectWriter struct {
 }
 
 func (w redirectWriter) Write(body []byte) (int, error) {
-	return WriteBody(w.ResponseWriter, w.request, body)
+	return WriteBufferedBody(w.ResponseWriter, w.request, body)
 }
 
 func writeBody(dst io.Writer, limit int, body []byte) (int, error) {

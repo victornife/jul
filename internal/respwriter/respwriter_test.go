@@ -125,6 +125,16 @@ func TestWriteBufferedBodyContentLength(t *testing.T) {
 	}
 }
 
+func TestRedirectPreservesOverlongContentLengthWrite(t *testing.T) {
+	request := WithWriteChunkLimit(httptest.NewRequest(http.MethodGet, "/", nil), 4)
+	writer := &recordedBodyWrites{ResponseRecorder: httptest.NewRecorder()}
+	writer.Header().Set("Content-Length", "8")
+	Redirect(writer, request, "/destination", http.StatusFound)
+	if writer.Code != http.StatusFound || len(writer.sizes) != 1 || writer.sizes[0] <= 8 {
+		t.Fatalf("status = %d, write sizes = %v", writer.Code, writer.sizes)
+	}
+}
+
 type deadlineRecorder struct {
 	*httptest.ResponseRecorder
 	deadlines []time.Time
