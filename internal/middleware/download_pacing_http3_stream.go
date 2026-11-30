@@ -27,8 +27,8 @@ import (
 )
 
 // HTTP3PacedBody writes DATA frames to an already-taken-over HTTP/3 stream.
-// The owner must send response headers first, enforce status and Content-Length
-// semantics, and call Finish after the last body write. The stream must not be
+// The owner must send response headers first, enforce status semantics, and
+// call Finish after the last body write. The stream must not be
 // written elsewhere concurrently. The owner must install and maintain
 // appropriate stream write deadlines, and cancel the HTTP/3 stream if the
 // enclosing handler panics. Credit is charged at QUIC packetization, not wire
@@ -40,6 +40,8 @@ type HTTP3PacedBody struct {
 	raw         *quic.Stream
 	budget      *downloadbudget.Budget
 	waitTimeout time.Duration
+	length      int64
+	written     int64
 	stop        func() bool
 	done        chan struct{}
 	once        sync.Once
@@ -48,14 +50,15 @@ type HTTP3PacedBody struct {
 }
 
 // NewHTTP3PacedBody starts cancellation tracking for the supplied stream.
-func NewHTTP3PacedBody(ctx context.Context, stream *http3.Stream, budget *downloadbudget.Budget, waitTimeout time.Duration) (*HTTP3PacedBody, error) {
-	if ctx == nil || stream == nil || budget == nil || waitTimeout <= 0 {
+// length is the response Content-Length, or -1 when none was declared.
+func NewHTTP3PacedBody(ctx context.Context, stream *http3.Stream, budget *downloadbudget.Budget, waitTimeout time.Duration, length int64) (*HTTP3PacedBody, error) {
+	if ctx == nil || stream == nil || budget == nil || waitTimeout <= 0 || length < -1 {
 		return nil, downloadbudget.ErrInvalid
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	w := &HTTP3PacedBody{ctx: ctx, stream: stream, raw: stream.QUICStream(), budget: budget, waitTimeout: waitTimeout, done: make(chan struct{})}
+	w := &HTTP3PacedBody{ctx: ctx, stream: stream, raw: stream.QUICStream(), budget: budget, waitTimeout: waitTimeout, length: length, done: make(chan struct{})}
 	w.stop = context.AfterFunc(ctx, func() {
 		defer close(w.done)
 		stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
@@ -136,6 +139,9 @@ func (w *HTTP3PacedBody) Write(p []byte) (int, error) {
 	if w.released.Load() {
 		return 0, io.ErrClosedPipe
 	}
+	if w.length >= 0 && (w.written > w.length || int64(len(p)) > w.length-w.written) {
+		return 0, http.ErrContentLength
+	}
 	written := 0
 	for written < len(p) {
 		waitCtx, cancel := context.WithTimeoutCause(w.ctx, w.waitTimeout, ErrDownloadPacingWaitTimeout)
@@ -150,6 +156,7 @@ func (w *HTTP3PacedBody) Write(p []byte) (int, error) {
 		}
 		n, writeErr := w.writeGrant(p[written:written+int(grant.Size())], grant)
 		written += n
+		w.written += int64(n)
 		if writeErr != nil {
 			return written, w.fail(errors.Join(writeErr, w.ctx.Err()))
 		}
