@@ -24,7 +24,9 @@ import (
 // HTTP3PacedBody writes DATA frames to an already-taken-over HTTP/3 stream.
 // The owner must send response headers first, serialize trailers after the
 // last write, and close the stream. The stream must not be written elsewhere
-// concurrently. Credit is charged at QUIC packetization, not wire emission.
+// concurrently. The owner must install and maintain appropriate stream write
+// deadlines. Credit is charged at QUIC packetization, not wire emission.
+// HTTP3PacedBody must not be copied.
 type HTTP3PacedBody struct {
 	ctx         context.Context
 	stream      *quic.Stream
@@ -83,40 +85,56 @@ func (w *HTTP3PacedBody) Write(p []byte) (int, error) {
 		if err != nil {
 			return written, w.fail(errors.Join(err, cause))
 		}
-		size := int(grant.Size())
-		header := quicvarint.Append([]byte{0}, uint64(size))
-		n, headerErr := w.stream.Write(header)
-		if headerErr == nil && n != len(header) {
-			headerErr = io.ErrShortWrite
-		}
-		if headerErr != nil {
-			return written, w.fail(errors.Join(headerErr, grant.Settle(0)))
-		}
-		var remaining atomic.Int64
-		remaining.Store(grant.Size())
-		n, writeErr := w.stream.WriteWithLimit(p[written:written+size], func(maxBytes int) int {
-			for {
-				available := remaining.Load()
-				allowed := min(int64(maxBytes), available)
-				if remaining.CompareAndSwap(available, available-allowed) {
-					return int(allowed)
-				}
-			}
-		})
-		charged := grant.Size() - remaining.Load()
-		settleErr := grant.Settle(charged)
+		n, writeErr := w.writeGrant(p[written:written+int(grant.Size())], grant)
 		written += n
-		if int64(n) != charged {
-			writeErr = errors.Join(writeErr, fmt.Errorf("download pacing: QUIC wrote %d bytes but charged %d", n, charged))
-		}
-		if n != size && writeErr == nil {
-			writeErr = io.ErrShortWrite
-		}
-		if err := errors.Join(writeErr, settleErr); err != nil {
-			return written, w.fail(errors.Join(err, w.ctx.Err()))
+		if writeErr != nil {
+			return written, w.fail(errors.Join(writeErr, w.ctx.Err()))
 		}
 	}
 	return written, nil
+}
+
+func (w *HTTP3PacedBody) writeGrant(p []byte, grant *downloadbudget.Grant) (n int, err error) {
+	var charged int64
+	defer func() {
+		if value := recover(); value != nil {
+			settleErr := grant.Settle(grant.Size())
+			w.stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeInternalError))
+			if settleErr != nil {
+				panic(fmt.Errorf("download pacing: settling grant after panic: %w", settleErr))
+			}
+			panic(value)
+		}
+		err = errors.Join(err, grant.Settle(charged))
+	}()
+
+	header := quicvarint.Append([]byte{0}, uint64(len(p)))
+	headerWritten, err := w.stream.Write(header)
+	if err != nil {
+		return 0, err
+	}
+	if headerWritten != len(header) {
+		return 0, io.ErrShortWrite
+	}
+	var remaining atomic.Int64
+	remaining.Store(grant.Size())
+	n, err = w.stream.WriteWithLimit(p, func(maxBytes int) int {
+		for {
+			available := remaining.Load()
+			allowed := min(int64(maxBytes), available)
+			if remaining.CompareAndSwap(available, available-allowed) {
+				return int(allowed)
+			}
+		}
+	})
+	charged = grant.Size() - remaining.Load()
+	if int64(n) != charged {
+		err = errors.Join(err, fmt.Errorf("download pacing: QUIC wrote %d bytes but charged %d", n, charged))
+	}
+	if n != len(p) && err == nil {
+		err = io.ErrShortWrite
+	}
+	return n, err
 }
 
 func (w *HTTP3PacedBody) fail(err error) error {
