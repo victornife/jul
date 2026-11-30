@@ -709,6 +709,11 @@ jobs:
         run: python scripts/test_sharing_f1_lab.py
       - name: run Authelia browser-auth composition tests (#627)
         run: python scripts/test_authelia_browser_auth.py
+      - name: test download pacing development fixture
+        run: |
+          sh -n examples/download-pacing/run.sh
+          sh -n examples/download-pacing/check-header.sh
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s examples/download-pacing -p workload_test.py
 
   config-check:
     name: config-check
