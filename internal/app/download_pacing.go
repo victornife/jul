@@ -50,6 +50,10 @@ func downloadPacingHandler(rtr *router.Router, addr string, cfg *config.Config, 
 				return nil, fmt.Errorf("download pacing route %d/%d: %w", i, j, err)
 			}
 			eligibleRoutes[[2]int{i, j}] = !loc.GRPC && (action == router.ActionStatic || action == router.ActionProxy)
+			if cfg.DownloadPacing != nil && cfg.DownloadPacing.Enabled && eligibleRoutes[[2]int{i, j}] &&
+				(len(server.Plugins) > 0 || len(loc.Plugins) > 0 || loc.Plugin != "") {
+				return nil, fmt.Errorf("download pacing route %d/%d: plugins are not supported on eligible static or proxy routes", i, j)
+			}
 			proxyRoutes[[2]int{i, j}] = !loc.GRPC && action == router.ActionProxy
 		}
 	}

@@ -39,6 +39,7 @@ import (
 	"jul/internal/observability"
 	"jul/internal/plugins"
 	"jul/internal/redact"
+	"jul/internal/router"
 	"jul/internal/server"
 	"jul/internal/upstream"
 )
@@ -91,6 +92,48 @@ func minimalFactory(t *testing.T) (*HandlerFactory, func()) {
 		rt.Close()
 	}
 	return f, cleanup
+}
+
+func TestDownloadPacingRejectsPluginRoutesBeforeServing(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		enabled     bool
+		server      bool
+		grpc        bool
+		wantFailure bool
+	}{
+		{name: "server plugin", enabled: true, server: true, wantFailure: true},
+		{name: "location plugin", enabled: true, wantFailure: true},
+		{name: "disabled", server: true},
+		{name: "grpc excluded", enabled: true, grpc: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.ProxyTarget("127.0.0.1:9001", ":0")
+			cfg.DownloadPacing = &config.DownloadPacingConfig{Enabled: tc.enabled, RateBytesPerSecond: 1, BurstBytes: 65536}
+			cfg.Servers[0].Locations[0].GRPC = tc.grpc
+			if tc.server {
+				cfg.Servers[0].Plugins = []string{"example"}
+			} else {
+				cfg.Servers[0].Locations[0].Plugins = []string{"example"}
+			}
+			rtr, err := router.New(cfg, map[string]router.Builder{
+				router.ActionProxy: func(config.ServerConfig, config.LocationConfig) (http.Handler, error) {
+					return http.NotFoundHandler(), nil
+				},
+			}, nil, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = downloadPacingHandler(rtr, ":0", cfg, nil, nil, nil)
+			if tc.wantFailure {
+				if err == nil || !strings.Contains(err.Error(), "plugins are not supported") {
+					t.Fatalf("got %v, want explicit unsupported plugin error", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 }
 
 func TestDownloadPacingFactoryLeavesPostRequestsUnshaped(t *testing.T) {
