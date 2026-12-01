@@ -30,7 +30,10 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   reported as `access log sink retired`. Sinks are reserved when the request
   pins its generation, syslog writes have a 1-second deadline and are
   interrupted by retirement, and a stalled file write no longer blocks
-  unrelated file sinks.
+  unrelated file sinks. Reservations are discovered through the production
+  handler wrapper and discarded ones are released outside the pacing lock. A
+  reload returning to a path whose old writer is still closing waits for that
+  close, bounded by the reload deadline, so a path never has two writers.
   Upload pacing and broader qualification remain pending.
 - Add opt-in shared HTTP response-body pacing for eligible static and proxy
   downloads, with bounded waiting, uninterrupted enabled rate/burst tuning,

@@ -118,9 +118,11 @@ func TestHTTP1FinalFlushAccessLogDestinationChange(t *testing.T) {
 					logged.ServeHTTP(w, r)
 				})
 			}
-			old := newHandlerGen(srv.baseCtx, time.Second, map[string]http.Handler{
+			// Wrap as HandlerFactory does, so the generation must discover the
+			// sinks through the production loaded-access wrapper.
+			old := newHandlerGen(srv.baseCtx, time.Second, WrapHandlersWithLoadedAccess(map[string]http.Handler{
 				":0": middleware.WithAccessSinks(oldHandler, setA),
-			}, nil, 1)
+			}, nil, "", nil, nil, nil), nil, 1)
 			srv.handlers.Store(old)
 
 			server := httptest.NewUnstartedServer(srv.dynamicHandler(":0"))

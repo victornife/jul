@@ -523,7 +523,7 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 	// generation retires. The permanent Console LogTail is not part of this
 	// candidate build — it is process-lifetime and is appended below, exactly
 	// once per generation, without being closed or recreated.
-	accessSinks, accessClosers, err := observability.BuildAccessSinks(c.Observability.AccessLog, f.Log)
+	accessSinks, accessClosers, err := observability.BuildAccessSinksContext(ctx, c.Observability.AccessLog, f.Log)
 	if err != nil {
 		return nil, fmt.Errorf("access_log: %w", err)
 	}

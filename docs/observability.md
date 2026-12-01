@@ -623,6 +623,14 @@ connection even while a write is blocked, so a syslog daemon that stops reading
 cannot hold retirement open. A file write stalled by the disk delays only the
 release of that file, never sinks for other paths.
 
+A path keeps exactly one writer across reloads. When the last generation using
+a file retires, the path stays registered until its writer has finished
+closing, so a reload that returns to that path (A → B → A) waits for the old
+writer instead of opening a second one with separate rotation state. The wait
+is bounded by the reload deadline (at most 5 seconds); if it expires, the
+candidate is rejected and the serving configuration stays in place. Other paths
+are unaffected.
+
 ### Access-log fields
 
 Each access record carries:

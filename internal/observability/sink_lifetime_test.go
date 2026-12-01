@@ -5,6 +5,7 @@ package observability
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -401,7 +402,7 @@ func TestSyslogConnWriteDeadline(t *testing.T) {
 // lock, which would block building sinks for unrelated paths.
 func TestAccessFileReleaseDoesNotBlockRegistry(t *testing.T) {
 	dir := t.TempDir()
-	lease, err := acquireAccessFile(config.AccessLogConfig{File: filepath.Join(dir, "stalled.log")})
+	lease, err := acquireAccessFile(context.Background(), config.AccessLogConfig{File: filepath.Join(dir, "stalled.log")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -413,7 +414,7 @@ func TestAccessFileReleaseDoesNotBlockRegistry(t *testing.T) {
 	}()
 	acquired := make(chan *accessFileLease)
 	go func() {
-		other, err := acquireAccessFile(config.AccessLogConfig{File: filepath.Join(dir, "other.log")})
+		other, err := acquireAccessFile(context.Background(), config.AccessLogConfig{File: filepath.Join(dir, "other.log")})
 		if err != nil {
 			t.Error(err)
 		}
@@ -428,4 +429,141 @@ func TestAccessFileReleaseDoesNotBlockRegistry(t *testing.T) {
 	}
 	lease.state.mu.Unlock()
 	<-released
+}
+
+// A path whose last writer is still closing keeps a single rotating writer:
+// reacquiring it waits (bounded by the caller's deadline) for that close,
+// while unrelated paths and the serving sink keep working.
+func TestAccessFileReacquireWaitsForClosingWriter(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("descriptor accounting uses /proc/self/fd")
+	}
+	dir := t.TempDir()
+	pathA, pathB, pathC := filepath.Join(dir, "a.log"), filepath.Join(dir, "b.log"), filepath.Join(dir, "c.log")
+	cfgA := config.AccessLogConfig{Sinks: []string{"file"}, File: pathA, Format: "json", RotateMaxMB: 1, RotateKeep: 3}
+
+	// Generation 1 logs to A, filling it close to the 1 MB rotation size.
+	a1, err := acquireAccessFile(context.Background(), cfgA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filler := strings.Repeat("x", 1023) + "\n"
+	// 1023 KiB plus 1012 bytes plus the 8-byte last record leaves A 4 bytes
+	// short of 1 MiB, so the next record must rotate.
+	for i := 0; i < 1023; i++ {
+		if _, err := a1.Write([]byte(filler)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := a1.Write([]byte(filler[1024-1012:])); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a1.Write([]byte("a1-last\n")); err != nil {
+		t.Fatal(err)
+	}
+	// Generation 2 (B) serves while A's writer is stuck closing.
+	sinksB, closersB, err := BuildAccessSinks(config.AccessLogConfig{Sinks: []string{"file"}, File: pathB, Format: "json"}, newBase())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = closersB[0].Close() }()
+	a1.state.mu.Lock()
+	unlocked := false
+	unlock := func() {
+		if !unlocked {
+			unlocked = true
+			a1.state.mu.Unlock()
+		}
+	}
+	defer unlock()
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		_ = a1.Close()
+	}()
+	for deadline := time.Now().Add(2 * time.Second); ; {
+		accessFiles.Lock()
+		st := accessFiles.entries[pathA]
+		closing := st != nil && st.closing != nil
+		accessFiles.Unlock()
+		if closing {
+			break
+		}
+		if time.Now().After(deadline) {
+			unlock()
+			<-closed
+			t.Fatal("A left the registry before its writer closed")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	// Generation 3 returns to A before the old writer closed: its build times
+	// out and leaves the serving generation (B) intact.
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	_, _, err = BuildAccessSinksContext(ctx, cfgA, newBase())
+	cancel()
+	if err == nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("early reacquire err=%v, want deadline", err)
+	}
+	if n := countOpenFile(pathA); n != 1 {
+		t.Fatalf("A has %d open descriptors during close, want only the old writer", n)
+	}
+	sinksB[0].Log(middleware.AccessRecord{Method: "GET", Path: "/b", RequestID: "b"})
+	if ids, _ := readAccessRecords(t, pathB); len(ids) != 1 || ids[0] != "b" {
+		t.Fatalf("serving generation records=%v", ids)
+	}
+
+	// An unrelated path acquires and writes while A is closing.
+	c, err := acquireAccessFile(context.Background(), config.AccessLogConfig{File: pathC})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Write([]byte("c\n")); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Close()
+
+	// A reacquire waits for the close, then reopens the one writer.
+	reacquired := make(chan *accessFileLease, 1)
+	go func() {
+		lease, err := acquireAccessFile(context.Background(), cfgA)
+		if err != nil {
+			t.Error(err)
+		}
+		reacquired <- lease
+	}()
+	select {
+	case <-reacquired:
+		t.Fatal("A reacquired before its previous writer closed")
+	case <-time.After(50 * time.Millisecond):
+	}
+	unlock()
+	<-closed
+	a2 := <-reacquired
+	if a2 == nil {
+		t.FailNow()
+	}
+	defer func() { _ = a2.Close() }()
+	// The first record of the new writer crosses the rotation size.
+	if _, err := a2.Write([]byte("a2-first\n")); err != nil {
+		t.Fatal(err)
+	}
+	if n := countOpenFile(pathA); n != 1 {
+		t.Fatalf("A has %d open descriptors after reopen", n)
+	}
+	active, err := os.ReadFile(pathA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(active) != "a2-first\n" {
+		t.Fatalf("active A has %d bytes, want only the new record", len(active))
+	}
+	backups, _ := filepath.Glob(filepath.Join(dir, "a-*.log"))
+	if len(backups) != 1 {
+		t.Fatalf("backups=%v", backups)
+	}
+	old, _ := os.ReadFile(backups[0])
+	if !strings.HasSuffix(string(old), "a1-last\n") || strings.Contains(string(old), "a2") {
+		t.Fatalf("rotated backup has wrong records (len %d)", len(old))
+	}
 }

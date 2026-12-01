@@ -174,6 +174,11 @@ rows are deliberate structural/startup boundaries, not unfinished #94 work. See
   seconds so teardown stays bounded. Later records, typically from long-lived
   WebSockets, are dropped and reported as `access log sink retired`; stdout and
   the Console access tail are unaffected.
+- **A reload back to an access-log path can fail if that path's old writer
+  cannot close in time.** Jul keeps one writer per path, so the candidate
+  waits for the retiring writer's close (for example, a disk-stalled write) up
+  to the reload deadline or 5 seconds. On expiry the reload is rejected and the
+  current configuration keeps serving.
 
 - **HTTP/3 Alt-Svc is a client-cached hint, not a live capability probe.**
   Once a client has seen `Alt-Svc: h3="..."; ma=<seconds>`, browsers may keep
