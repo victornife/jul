@@ -151,6 +151,100 @@ func TestDownloadPacingRejectsPluginRoutesBeforeServing(t *testing.T) {
 	}
 }
 
+func TestDownloadPacingRuntimeRefusalsAreAttributed(t *testing.T) {
+	cfg := &config.Config{
+		DownloadPacing: &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 1, BurstBytes: 65536},
+		Servers: []config.ServerConfig{{
+			Listen: "test",
+			Locations: []config.LocationConfig{
+				{Match: config.MatchConfig{Type: "exact", Path: "/plugin"}, Root: ".", Plugins: []string{"plugin"}},
+				{Match: config.MatchConfig{Type: "exact", Path: "/safe"}, Root: "."},
+			},
+		}},
+	}
+	var calls atomic.Int32
+	rtr, err := router.New(cfg, map[string]router.Builder{
+		router.ActionStatic: func(config.ServerConfig, config.LocationConfig) (http.Handler, error) {
+			return http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				calls.Add(1)
+			}), nil
+		},
+	}, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate an incompatible compiled route reaching runtime despite preflight.
+	cfg.Servers[0].Locations[0].Plugins = nil
+	metrics := observability.NewMetrics()
+	pacing, err := downloadPacingHandler(rtr, "test", cfg, nil, nil, metrics)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink := &recordingSink{}
+	handler := func(budget *downloadbudget.Budget) http.Handler {
+		return middleware.RequestID()(middleware.AccessLog(sink)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx := context.WithValue(r.Context(), downloadPacingBudgetKey{}, budget)
+			pacing.ServeHTTP(w, r.WithContext(ctx))
+		})))
+	}
+	budget, err := downloadbudget.New(downloadbudget.Policy{Rate: 1, Burst: 65536}, 4, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer budget.Close()
+	for _, tc := range []struct {
+		name, path, contentType, reason string
+		status                          int
+	}{
+		{name: "plugin", path: "/plugin", status: http.StatusServiceUnavailable, reason: "download_unsupported_route"},
+		{name: "grpc header", path: "/safe", contentType: "application/grpc", status: http.StatusServiceUnavailable, reason: "download_unsupported_request"},
+		{name: "unsupported deadline", path: "/safe", status: http.StatusServiceUnavailable, reason: "download_unsupported_deadline"},
+		{name: "unmatched", path: "/missing", status: http.StatusNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "http://example.test"+tc.path, nil)
+			if tc.contentType != "" {
+				req.Header.Set("Content-Type", tc.contentType)
+			}
+			rr := httptest.NewRecorder()
+			handler(budget).ServeHTTP(rr, req)
+			if rr.Code != tc.status {
+				t.Fatalf("status = %d, want %d", rr.Code, tc.status)
+			}
+			record := sink.records[len(sink.records)-1]
+			if record.Status != tc.status || record.PacingReason != tc.reason {
+				t.Fatalf("access record = %+v, want status %d and reason %q", record, tc.status, tc.reason)
+			}
+		})
+	}
+
+	smallBudget, err := downloadbudget.New(downloadbudget.Policy{Rate: 1, Burst: 4096}, 4, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer smallBudget.Close()
+	frontend := httptest.NewUnstartedServer(handler(smallBudget))
+	frontend.EnableHTTP2 = true
+	frontend.StartTLS()
+	defer frontend.Close()
+	response, err := frontend.Client().Get(frontend.URL + "/safe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, readErr := io.Copy(io.Discard, response.Body)
+	_ = response.Body.Close()
+	if readErr != nil || response.ProtoMajor != 2 || response.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("incompatible budget response: %s %d, error %v", response.Proto, response.StatusCode, readErr)
+	}
+	record := sink.records[len(sink.records)-1]
+	if record.Status != http.StatusServiceUnavailable || record.PacingReason != "download_unavailable" {
+		t.Fatalf("incompatible budget access record = %+v", record)
+	}
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("refused or unmatched requests reached a route handler %d times", got)
+	}
+}
+
 func TestDownloadPacingFactoryLeavesPostRequestsUnshaped(t *testing.T) {
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
@@ -1691,6 +1785,44 @@ func TestDownloadPacingFenceBoundsHTTP1RequestCleanup(t *testing.T) {
 		if record.Status != http.StatusServiceUnavailable || record.PacingReason != "download_transition" {
 			t.Fatalf("transition access record = %+v", record)
 		}
+	}
+}
+
+func TestDownloadPacingFenceAbortsWhenRequestCleanupCannotBeBounded(t *testing.T) {
+	factory, cleanup := minimalFactory(t)
+	defer cleanup()
+	manager, err := downloadbudget.NewManager(4, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	guard, err := manager.PrepareEnable(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guard.Release()
+	factory.DownloadBudget = manager
+	policy, err := clientaddr.NewPolicy(nil, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink := &recordingSink{}
+	handler := middleware.Chain(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Fatal("transition refusal reached the handler")
+	}), factory.globalChain(policy, nil, []middleware.AccessSink{sink})...)
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("unread body"))
+	var recovered any
+	func() {
+		defer func() { recovered = recover() }()
+		handler.ServeHTTP(rr, req)
+	}()
+	if recovered != http.ErrAbortHandler {
+		t.Fatalf("panic = %v, want http.ErrAbortHandler", recovered)
+	}
+	if len(sink.records) != 1 || sink.records[0].Status != 0 ||
+		sink.records[0].PacingReason != "download_unsupported_deadline" {
+		t.Fatalf("access records = %+v", sink.records)
 	}
 }
 
