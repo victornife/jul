@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -395,6 +396,56 @@ func TestSyslogConnWriteDeadline(t *testing.T) {
 	_ = conn.Close()
 	if _, err := conn.Write([]byte("late")); !errors.Is(err, errSinkRetired) || pipes.dialCount() != 1 {
 		t.Fatalf("write after close: err=%v dials=%d", err, pipes.dialCount())
+	}
+}
+
+// A dropped (non-timeout) connection is redialed once, like log/syslog; a
+// failed redial is reported, and a failed initial dial builds no writer.
+func TestSyslogConnReconnect(t *testing.T) {
+	dialErr := errors.New("no syslog daemon")
+	if _, err := newSyslogConn(func() (net.Conn, error) { return nil, dialErr }, 134, "jul"); !errors.Is(err, dialErr) {
+		t.Fatalf("initial dial err=%v", err)
+	}
+	peers := make(chan net.Conn, 4)
+	var opened []net.Conn
+	t.Cleanup(func() {
+		for _, p := range opened {
+			_ = p.Close()
+		}
+	})
+	fail := false
+	dial := func() (net.Conn, error) {
+		if fail {
+			return nil, dialErr
+		}
+		local, peer := net.Pipe()
+		opened = append(opened, peer)
+		peers <- peer
+		return local, nil
+	}
+	conn, err := newSyslogConn(dial, 134, "jul")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	_ = (<-peers).Close() // the daemon restarted
+	got := make(chan string, 1)
+	go func() {
+		peer := <-peers
+		buf := make([]byte, 256)
+		n, _ := peer.Read(buf)
+		_ = peer.Close()
+		got <- string(buf[:n])
+	}()
+	if n, err := conn.Write([]byte("record")); err != nil || n != len("record") {
+		t.Fatalf("write after reconnect: n=%d err=%v", n, err)
+	}
+	if line := <-got; !strings.HasPrefix(line, "<134>") || !strings.HasSuffix(line, "jul["+strconv.Itoa(os.Getpid())+"]: record\n") {
+		t.Fatalf("syslog line=%q", line)
+	}
+	fail = true
+	if _, err := conn.Write([]byte("record\n")); !errors.Is(err, dialErr) {
+		t.Fatalf("write with failed redial: err=%v", err)
 	}
 }
 
