@@ -80,17 +80,18 @@ func BuildAccessSinks(cfg config.AccessLogConfig, base *slog.Logger) (sinks []mi
 			}
 			sinks = append(sinks, heldAccessSink{
 				AccessSink: middleware.NewSlogSink(slog.New(accessHandler(&failureReportingWriter{w: lease, log: base, sink: "file", health: &lease.state.health}, cfg.Format))),
-				lease:      lease,
+				lifetime:   &lease.lifetime,
 			})
 			closers = append(closers, lease)
 		case "syslog":
-			w, serr := newSyslogWriter()
+			w, serr := syslogWriterFactory()
 			if serr != nil {
 				err = fmt.Errorf("access_log syslog sink: %w", serr)
 				return
 			}
-			sinks = append(sinks, middleware.NewSlogSink(slog.New(accessHandler(w, cfg.Format))))
-			closers = append(closers, w)
+			retirable := newRetirableWriter(w)
+			sinks = append(sinks, retirable.sink(cfg.Format))
+			closers = append(closers, retirable)
 		default:
 			err = fmt.Errorf("access_log: unknown sink %q", name)
 			return
@@ -135,16 +136,13 @@ func newAccessFileWriter(path string, p accessFilePolicy) *lumberjack.Logger {
 // accessFileLease is one generation's handle on the shared writer. seq orders
 // generations: a lease acquired later belongs to a newer candidate.
 type accessFileLease struct {
-	path      string
-	state     *accessFileState
-	policy    accessFilePolicy
-	seq       uint64
-	closeOnce sync.Once
-	closeErr  error
-	// holds counts pending deferred records; closing defers the shared
-	// reference release until the last one is emitted. Guarded by accessFiles.
-	holds   int
-	closing bool
+	path   string
+	state  *accessFileState
+	policy accessFilePolicy
+	seq    uint64
+	// lifetime defers releasing the shared reference until every request
+	// that held this generation's sink has emitted its record.
+	lifetime sinkLifetime
 }
 
 var accessFiles = struct {
@@ -172,7 +170,9 @@ func acquireAccessFile(cfg config.AccessLogConfig) (*accessFileLease, error) {
 		accessFiles.entries[path] = state
 	}
 	state.refs++
-	return &accessFileLease{path: path, state: state, policy: policy, seq: accessFiles.seq}, nil
+	lease := &accessFileLease{path: path, state: state, policy: policy, seq: accessFiles.seq}
+	lease.lifetime.release = lease.release
+	return lease, nil
 }
 
 // Write appends one record through the shared writer. The first record of a
@@ -198,6 +198,9 @@ func (lease *accessFileLease) WriteWithHealth(p []byte, health *WriteHealth) (in
 
 func (lease *accessFileLease) writeLocked(p []byte) (int, error) {
 	st := lease.state
+	if lease.lifetime.released.Load() {
+		return 0, errSinkRetired
+	}
 	if lease.seq > st.policySeq {
 		if lease.policy != st.policy {
 			// Close before reopening so only one handle ever appends; the
@@ -211,62 +214,23 @@ func (lease *accessFileLease) writeLocked(p []byte) (int, error) {
 	return st.writer.Write(p)
 }
 
-// Close releases this generation's reference. A record still pending from
-// Hold keeps the shared writer open until it is emitted, so forced generation
-// retirement never lets a late record reopen a released file.
-func (lease *accessFileLease) Close() error {
-	var err error
-	lease.closeOnce.Do(func() {
-		accessFiles.Lock()
-		defer accessFiles.Unlock()
-		lease.closing = true
-		if lease.holds == 0 {
-			err = lease.releaseLocked()
-		}
-	})
-	return err
-}
+// Close releases this generation's reference once every request holding its
+// sink has emitted its record, so neither forced retirement nor a late record
+// can reopen a released file.
+func (lease *accessFileLease) Close() error { return lease.lifetime.close() }
 
-// Hold reserves the lease for one deferred record. It returns nil after Close,
-// in which case the caller must not write through the lease.
-func (lease *accessFileLease) Hold() func() {
+func (lease *accessFileLease) release() error {
 	accessFiles.Lock()
 	defer accessFiles.Unlock()
-	if lease.closing {
-		return nil
-	}
-	lease.holds++
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			accessFiles.Lock()
-			defer accessFiles.Unlock()
-			lease.holds--
-			if lease.closing && lease.holds == 0 {
-				_ = lease.releaseLocked()
-			}
-		})
-	}
-}
-
-func (lease *accessFileLease) releaseLocked() error {
 	lease.state.refs--
 	if lease.state.refs == 0 {
 		delete(accessFiles.entries, lease.path)
 		lease.state.mu.Lock()
-		lease.closeErr = lease.state.writer.Close()
-		lease.state.mu.Unlock()
+		defer lease.state.mu.Unlock()
+		return lease.state.writer.Close()
 	}
-	return lease.closeErr
+	return nil
 }
-
-// heldAccessSink lets a deferred access record pin its file lease.
-type heldAccessSink struct {
-	middleware.AccessSink
-	lease *accessFileLease
-}
-
-func (s heldAccessSink) HoldAccessSink() func() { return s.lease.Hold() }
 
 // accessWriteFailureLogInterval is the minimum spacing of access-log write
 // failure reports.
@@ -396,3 +360,6 @@ func probeWritableDir(path string) error {
 	}
 	return nil
 }
+
+// syslogWriterFactory is replaceable in tests.
+var syslogWriterFactory = newSyslogWriter

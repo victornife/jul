@@ -51,6 +51,9 @@ func TestHTTP1FinalFlushAccessLogDestinationChange(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
 		outcome string
+		// duringHandler retires the generation before the handler writes or
+		// returns, rather than while the final flush is blocked.
+		duringHandler bool
 	}{
 		{name: "successful flush", outcome: "flush"},
 		{name: "flush timeout", outcome: "timeout"},
@@ -58,6 +61,8 @@ func TestHTTP1FinalFlushAccessLogDestinationChange(t *testing.T) {
 		// The retirement grace expires and force-closes the old generation's
 		// resources while the final flush is still blocked.
 		{name: "forced retirement then flush", outcome: "forced"},
+		{name: "graceful retirement during handler", outcome: "flush", duringHandler: true},
+		{name: "forced retirement during handler", outcome: "forced", duringHandler: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -87,10 +92,14 @@ func TestHTTP1FinalFlushAccessLogDestinationChange(t *testing.T) {
 			}
 			srv := New(initial, initial, lifecycle.ComputeFingerprint(initial), quietLogger(), nil, nil, nil)
 			srv.baseCtx = context.Background()
-			returned := make(chan struct{})
+			returned, entered, proceed := make(chan struct{}), make(chan struct{}), make(chan struct{})
 			old := newHandlerGen(srv.baseCtx, time.Second, map[string]http.Handler{
 				":0": middleware.AccessLog(sinksA...)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					defer close(returned)
+					close(entered)
+					if tt.duringHandler {
+						<-proceed
+					}
 					_, _ = io.WriteString(w, "buffered-export")
 					_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(flushDeadline))
 					respwriter.ObserveHTTP1Finalization(r, func(error) {})
@@ -112,7 +121,12 @@ func TestHTTP1FinalFlushAccessLogDestinationChange(t *testing.T) {
 			if _, err := io.WriteString(peer, "GET /old HTTP/1.1\r\nHost: test\r\n\r\n"); err != nil {
 				t.Fatal(err)
 			}
-			<-returned
+			if tt.duringHandler {
+				<-entered
+			} else {
+				close(proceed)
+				<-returned
+			}
 
 			// The final flush is blocked: publish a generation logging to B and
 			// retire the old one, whose resources own file A.
@@ -135,6 +149,10 @@ func TestHTTP1FinalFlushAccessLogDestinationChange(t *testing.T) {
 				}
 			}
 			srv.dynamicHandler(":0").ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/new", nil))
+			if tt.duringHandler {
+				close(proceed)
+				<-returned
+			}
 
 			switch tt.outcome {
 			case "flush", "forced":

@@ -61,9 +61,10 @@ type AccessSink interface {
 	Log(AccessRecord)
 }
 
-// HeldAccessSink is implemented by sinks whose resources can be retired before
-// a deferred record is emitted. HoldAccessSink returns a release function, or
-// nil when the sink is already retired and must not be written.
+// HeldAccessSink is implemented by sinks whose resources a generation can
+// retire while requests are in flight. AccessLog holds each one from request
+// start until the record is emitted. HoldAccessSink returns a release
+// function, or nil when the sink is already retired and must not be written.
 type HeldAccessSink interface {
 	AccessSink
 	HoldAccessSink() func()
@@ -131,8 +132,25 @@ func AccessLog(sinks ...AccessSink) Middleware {
 		if len(sinks) == 0 {
 			return next
 		}
+		retirable := false
+		for _, s := range sinks {
+			if _, ok := s.(HeldAccessSink); ok {
+				retirable = true
+			}
+		}
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
+			// Pin retirable sinks before serving, so a generation retired while
+			// this request is in flight cannot release them before its record.
+			var held []func()
+			if retirable {
+				held = make([]func(), len(sinks))
+				for i, s := range sinks {
+					if h, ok := s.(HeldAccessSink); ok {
+						held[i] = h.HoldAccessSink()
+					}
+				}
+			}
 			rec := NewRecorder(w)
 
 			r = enableUpstreamReason(r)
@@ -163,10 +181,14 @@ func AccessLog(sinks ...AccessSink) Middleware {
 				if id, ok := clientaddr.FromContext(r.Context()); ok {
 					record.ClientSource, record.ClientResult = id.Source.String(), id.Result.String()
 				}
-				emit := func(held []func()) {
+				emit := func() {
 					record.PacingReason = PacingReasonFrom(r.Context())
 					for i, s := range sinks {
 						if held == nil {
+							s.Log(record)
+							continue
+						}
+						if _, ok := s.(HeldAccessSink); !ok {
 							s.Log(record)
 						} else if held[i] != nil {
 							s.Log(record)
@@ -174,22 +196,8 @@ func AccessLog(sinks ...AccessSink) Middleware {
 						}
 					}
 				}
-				if !respwriter.HTTP1FinalizationPending(r) {
-					emit(nil)
-					return
-				}
-				// A deferred record pins retirable sinks so a forced generation
-				// retirement cannot release them before it is written.
-				held := make([]func(), len(sinks))
-				for i, s := range sinks {
-					if h, ok := s.(HeldAccessSink); ok {
-						held[i] = h.HoldAccessSink()
-					} else {
-						held[i] = func() {}
-					}
-				}
-				if !respwriter.AfterHTTP1Finalization(r, func() { emit(held) }) {
-					emit(held)
+				if !respwriter.AfterHTTP1Finalization(r, emit) {
+					emit()
 				}
 			}()
 			next.ServeHTTP(rec.Writer(), r)
