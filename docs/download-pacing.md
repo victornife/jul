@@ -136,7 +136,23 @@ the smallest supported burst when appropriate, bound concurrent work and use
 link shaping when a tighter physical burst limit is required. Transport
 buffering adds a separate, unbounded emission delay. Pacing waits and writes
 have a 24-hour upper bound, subject to shorter configured downstream write and
-send deadlines and the HTTP/1.1 POST write cap described above. A disconnect cancels
+send deadlines and the HTTP/1.1 POST write cap described above.
+
+Measured contention (`TestDownloadPacingLowRateContentionMeasurement`): at
+262,144 bytes/s with a 65,536-byte burst, 16 concurrent 64 KiB incompressible
+POST exports plus 20 sequential 1 KiB GETs completed in 3.84 s over both
+HTTP/1.1 and HTTP/2, matching the 3.83 s rate floor. Charged bytes equalled
+received bytes exactly (1,069,056) with zero outstanding grants afterwards, and
+1 KiB responses had a p95 of 5-7 ms. HTTP/1.1 peaked at about 3.8 KB reserved,
+one outstanding grant and 17 waiters, because large waiters refill in ~10 ms
+batches. HTTP/2 peaked at about 450-490 KB reserved: queued 64 KiB atomic
+minimums accumulate partial credit, which delays but never accelerates
+acceptance. The default 64 KiB maximum grant is kept: the measured reservations
+stay well inside the documented bound, throughput stays at the configured rate,
+and smaller response latency is protected by the tiny and short grant
+classes. Reducing it would break HTTP/2 atomic writes without changing the
+aggregate rate. Bound concurrent exports with upstream admission limits and use
+link shaping for tighter physical bursts. A disconnect cancels
 waiting; failure after headers have been committed aborts the response.
 
 An enabled rate and/or burst-only edit keeps admission open and reuses the
