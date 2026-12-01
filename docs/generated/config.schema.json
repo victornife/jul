@@ -1724,6 +1724,11 @@
                   "description": "DirectoryListing serves an auto-generated index when a directory has no index file",
                   "type": "boolean"
                 },
+                "download_pacing_post": {
+                  "description": "Opt POST responses on this static or non-gRPC proxy route into the shared download budget without changing route methods",
+                  "type": "boolean",
+                  "x-jul-constraint": "true or false; true requires a static or non-gRPC proxy route without plugins"
+                },
                 "expires": {
                   "description": "Expires applies a response-time expiration policy to NGINX-compatible successful statuses",
                   "pattern": "^-?([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",

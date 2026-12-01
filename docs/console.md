@@ -1398,7 +1398,10 @@ new admissions observe the published listener cap while admitted connections
 continue undisturbed. Mixed candidates still stage whole when another changed
 field is restart-bound.
 
-The Download pacing card edits the node-wide byte-rate and burst settings.
+The Download pacing card edits the node-wide byte-rate and burst settings and
+can opt a selected static or non-gRPC proxy route's POST responses into that
+same budget. It submits a typed route operation against the projected revision;
+the route's method predicate and handler restrictions still apply.
 Its preview distinguishes response-writer accepted body bytes from network
 emission, and warns about uplink headroom and upstream slots held by paced
 downloads. See the [download pacing reference](download-pacing.md) for the
@@ -1409,7 +1412,8 @@ edit keeps admission open without replenishing budget credit. A simultaneous
 change to externally loaded inputs can make a reload mixed. Eligible
 routes with plugins are unsupported.
 The Overview's Download pacing status reports current grant waiters and
-outstanding grants, plus process-lifetime wait and queue-rejection counts.
+outstanding grants, available credit, plus process-lifetime wait,
+queue-rejection and POST admission-refusal counts.
 Waiters indicate budget pressure; a grant held by a slow downstream writer
 does not by itself prove a slow client. Compare these with upstream admission
 and downstream timeout signals. Disabling pacing stops new selections, but

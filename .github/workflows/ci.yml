@@ -340,6 +340,16 @@ jobs:
           percent=$(cd examples/plugins && go tool cover -func=../../signed-url-policy.cover | awk '/^total:/ {gsub(/%/, "", $3); print $3}')
           awk -v p="$percent" 'BEGIN { if (p < 90) exit 1 }'
           sed -i 's|^juliaplugins/|examples/plugins/|' signed-url-policy.cover
+      - name: Download pacing fixture coverage
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/pacing-coverage"
+          python="$RUNNER_TEMP/pacing-coverage/bin/python"
+          "$python" -m pip install coverage==7.13.3
+          export COVERAGE_FILE="$RUNNER_TEMP/pacing.coverage"
+          "$python" -m coverage run --source=examples/download-pacing -m unittest discover -s examples/download-pacing -p workload_test.py
+          "$python" -m coverage xml --include='examples/download-pacing/backend.py,examples/download-pacing/workload.py,examples/download-pacing/post_export.py' -o pacing-fixture-coverage.xml
       - name: enforce coverage floor
         shell: bash
         run: |
@@ -423,12 +433,13 @@ jobs:
             http-load.cover
             stream-load.diff
             stream-load-coverage.json
+            pacing-fixture-coverage.xml
       - name: upload to Codecov
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5  # v7.1.1
         with:
-          files: ./cover.out,./signed-url-policy.cover,./stream-load.cover,./http-load.cover,./native-coverage/windows-lean.cover,./native-coverage/windows-full.cover
+          files: ./cover.out,./signed-url-policy.cover,./stream-load.cover,./http-load.cover,./native-coverage/windows-lean.cover,./native-coverage/windows-full.cover,./pacing-fixture-coverage.xml
           disable_search: true
-          fail_ci_if_error: false
+          fail_ci_if_error: true
           token: ${{ secrets.CODECOV_TOKEN }}
 
   benchmarks:
@@ -804,6 +815,8 @@ jobs:
             echo "ERROR: coverage ${total}% is below the ${COVERAGE_FLOOR}% floor."
             exit 1
           fi
+      - name: Normalize Console coverage paths for Codecov
+        run: sed 's|^SF:|SF:internal/admin/ui/|' coverage/lcov.info > coverage/codecov.lcov
       - name: upload coverage output
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
@@ -813,6 +826,13 @@ jobs:
             internal/admin/ui/coverage-output.txt
             internal/admin/ui/coverage/
           if-no-files-found: error
+      - name: Upload Console coverage to Codecov
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5  # v7.1.1
+        with:
+          files: ./internal/admin/ui/coverage/codecov.lcov
+          disable_search: true
+          fail_ci_if_error: true
+          token: ${{ secrets.CODECOV_TOKEN }}
 
   console-e2e:
     name: console e2e (browser smoke)

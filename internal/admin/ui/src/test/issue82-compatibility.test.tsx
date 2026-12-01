@@ -3,22 +3,51 @@
  * SPDX-License-Identifier: agpl
  */
 
-import { describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 
-const mocks = vi.hoisted(() => ({ fetchTrafficControls: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  fetchTrafficControls: vi.fn(),
+  fetchRoutes: vi.fn(),
+  runPatchBatch: vi.fn(),
+}));
 
 vi.mock("@/api/client.ts", async () => {
   const actual = await vi.importActual<typeof import("@/api/client.ts")>("@/api/client.ts");
-  return { ...actual, fetchTrafficControls: mocks.fetchTrafficControls };
+  return {
+    ...actual,
+    fetchTrafficControls: mocks.fetchTrafficControls,
+    fetchRoutes: mocks.fetchRoutes,
+  };
+});
+
+vi.mock("@/lib/useRunPatchBatch.ts", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/useRunPatchBatch.ts")>(
+    "@/lib/useRunPatchBatch.ts",
+  );
+  return {
+    ...actual,
+    useRunPatchBatch: () => ({
+      busy: false,
+      error: null,
+      run: mocks.runPatchBatch,
+      clearError: vi.fn(),
+    }),
+  };
 });
 
 import { TrafficControlsPanel } from "@/features/traffic-controls/TrafficControlsPanel.tsx";
 import { TrafficControlEditor } from "@/features/traffic-controls/TrafficControlEditor.tsx";
+import { PermissionContext } from "@/auth/usePermission.ts";
 import { buildDownloadPacingPatch, seedDownloadPacing } from "@/lib/trafficPatchBuilders.ts";
 import { fireEvent } from "@testing-library/react";
+
+beforeEach(() => {
+  mocks.fetchRoutes.mockResolvedValue([]);
+  mocks.runPatchBatch.mockReset();
+});
 
 function renderPanel() {
   const client = new QueryClient({
@@ -103,6 +132,219 @@ describe("issue #82 optional traffic-control projections", () => {
       op: "download_pacing_set",
       download_pacing: { rate_bytes_per_second: 524288 },
     });
+  });
+
+  it("distinguishes the sampled runtime budget from staged editable pacing settings", async () => {
+    mocks.fetchTrafficControls.mockResolvedValue({
+      download_pacing: {
+        enabled: true,
+        available: true,
+        rate_bytes_per_second: 524288,
+        burst_bytes: 131072,
+      },
+      download_pacing_runtime: {
+        enabled: true,
+        post_routes: 4,
+        rate_bytes_per_second: 262144,
+        burst_bytes: 65536,
+        available_bytes: 1234,
+        waiters: 2,
+        outstanding: 3,
+        reserved_bytes: 400,
+        charged_bytes: 500,
+        waits: 6,
+        queue_rejected: 7,
+        post_admission_refusals: 8,
+      },
+    });
+    renderPanel();
+    expect(await screen.findByText(/editable settings above may be staged for restart/)).toBeInTheDocument();
+    for (const value of ["524288", "262144", "1234", "400", "500"]) {
+      expect(screen.getByText(value)).toBeInTheDocument();
+    }
+    for (const label of ["effective scope", "POST routes", "waiting", "outstanding grants", "waits since start", "queue refusals", "POST refusals"]) {
+      expect(screen.getByText(label)).toBeInTheDocument();
+    }
+  });
+
+  it("previews a route POST opt-in against its projected revision with the shared policy", async () => {
+    mocks.fetchRoutes.mockResolvedValue([
+      {
+        base_version: "revision-1",
+        listen: ":443",
+        server_names: ["example.test"],
+        locations: [
+          {
+            index: 2,
+            match: "/export",
+            type: "prefix",
+            match_ordinal: 1,
+            selector_version: "global-v1",
+            route_id: "export-route",
+            action: "proxy",
+            download_pacing_post: false,
+          },
+        ],
+      },
+    ]);
+    const current = {
+      base_version: "revision-1",
+      download_pacing: {
+        enabled: true,
+        available: true,
+        rate_bytes_per_second: 262144,
+        burst_bytes: 65536,
+      },
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <TrafficControlEditor kind="download_pacing" current={current} onClose={() => undefined} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const option = await screen.findByRole("option", { name: /example.test.*\/export/ });
+    fireEvent.change(screen.getByLabelText("POST response route"), {
+      target: { value: option.getAttribute("value") },
+    });
+    fireEvent.click(screen.getByLabelText("Pace this route's POST responses"));
+    fireEvent.change(screen.getByLabelText("Shared rate (bytes per second)"), {
+      target: { value: "524288" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
+    expect(mocks.runPatchBatch).toHaveBeenCalledWith(
+      [
+        { op: "download_pacing_set", download_pacing: { rate_bytes_per_second: 524288 } },
+        {
+          op: "location_set_download_pacing_post",
+          listen: ":443",
+          server_names: ["example.test"],
+          match_type: "prefix",
+          path: "/export",
+          match_ordinal: 1,
+          selector_version: "global-v1",
+          route_id: "export-route",
+          enabled: true,
+        },
+      ],
+      "revision-1",
+    );
+  });
+
+  it("blocks a stale POST route edit instead of pairing it with a refreshed revision", async () => {
+    const route = {
+      base_version: "revision-1",
+      listen: ":443",
+      locations: [{ match: "/export", type: "prefix", action: "proxy", download_pacing_post: false }],
+    };
+    mocks.fetchRoutes.mockResolvedValue([route]);
+    const current = {
+      base_version: "revision-1",
+      download_pacing: {
+        enabled: true, available: true, rate_bytes_per_second: 262144, burst_bytes: 65536,
+      },
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <TrafficControlEditor kind="download_pacing" current={current} onClose={() => undefined} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const option = await screen.findByRole("option", { name: /\/export/ });
+    fireEvent.change(screen.getByLabelText("POST response route"), {
+      target: { value: option.getAttribute("value") },
+    });
+    fireEvent.click(screen.getByLabelText("Pace this route's POST responses"));
+    act(() => {
+      client.setQueryData(["routes"], [{ ...route, base_version: "revision-2" }]);
+    });
+    expect(await screen.findByText(/route revision changed/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
+    expect(mocks.runPatchBatch).not.toHaveBeenCalled();
+  });
+
+  it("requires matching revisions for a combined policy and POST route edit", async () => {
+    mocks.fetchRoutes.mockResolvedValue([{
+      base_version: "revision-2",
+      listen: ":443",
+      locations: [{ match: "/export", type: "prefix", action: "proxy", download_pacing_post: false }],
+    }]);
+    const current = {
+      base_version: "revision-1",
+      download_pacing: {
+        enabled: true, available: true, rate_bytes_per_second: 262144, burst_bytes: 65536,
+      },
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <TrafficControlEditor kind="download_pacing" current={current} onClose={() => undefined} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const option = await screen.findByRole("option", { name: /\/export/ });
+    fireEvent.change(screen.getByLabelText("POST response route"), {
+      target: { value: option.getAttribute("value") },
+    });
+    fireEvent.click(screen.getByLabelText("Pace this route's POST responses"));
+    fireEvent.change(screen.getByLabelText("Shared rate (bytes per second)"), {
+      target: { value: "524288" },
+    });
+    expect(screen.getByText(/policy and route revisions do not match/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Shared rate (bytes per second)"), {
+      target: { value: "262144" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
+    expect(mocks.runPatchBatch).toHaveBeenCalledWith(
+      [expect.objectContaining({ op: "location_set_download_pacing_post" })],
+      "revision-2",
+    );
+  });
+
+  it.each([
+    { baseVersion: undefined, canWrite: true },
+    { baseVersion: "revision-1", canWrite: false },
+  ])("blocks POST route edits without a revision or write permission (%s)", async ({ baseVersion, canWrite }) => {
+    mocks.fetchRoutes.mockResolvedValue([
+      {
+        ...(baseVersion !== undefined ? { base_version: baseVersion } : {}),
+        listen: ":443",
+        locations: [{ match: "/export", type: "prefix", action: "proxy", download_pacing_post: false }],
+      },
+    ]);
+    const current = {
+      download_pacing: {
+        enabled: true,
+        available: true,
+        rate_bytes_per_second: 262144,
+        burst_bytes: 65536,
+      },
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <PermissionContext.Provider value={{ identity: null, isLoading: false, ready: true, has: (permission) => permission !== "config:write" || canWrite }}>
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <TrafficControlEditor kind="download_pacing" current={current} onClose={() => undefined} />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </PermissionContext.Provider>,
+    );
+    const option = await screen.findByRole("option", { name: /\/export/ });
+    fireEvent.change(screen.getByLabelText("POST response route"), {
+      target: { value: option.getAttribute("value") },
+    });
+    fireEvent.click(screen.getByLabelText("Pace this route's POST responses"));
+    if (baseVersion === undefined) {
+      expect(screen.getByText(/route revision is unavailable/i)).toBeInTheDocument();
+    }
+    expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
+    expect(mocks.runPatchBatch).not.toHaveBeenCalled();
   });
 
   it("renders cache tranche summary and edits tranche fields in TrafficControlEditor", async () => {

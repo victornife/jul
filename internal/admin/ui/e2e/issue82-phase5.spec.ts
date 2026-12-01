@@ -71,7 +71,7 @@ test("Download pacing can be enabled, disabled and rolled back through the Conso
           }),
         ).toBeVisible();
         await expect(
-          page.getByText("Publishing this download pacing change may temporarily return 503", {
+          page.getByText("Publishing this serving or download pacing change may temporarily return 503", {
             exact: false,
           }),
         ).toHaveCount(0);
@@ -196,6 +196,104 @@ test("Download pacing can be enabled, disabled and rolled back through the Conso
     .toBe(true);
   await waitForConfigQuiescence();
   await editPacing(false);
+});
+
+test("POST response pacing route preview, apply and rollback use the live revision", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(120_000);
+
+  async function editRoute(enabled: boolean, policy?: boolean): Promise<void> {
+    await page.goto("/traffic");
+    const heading = page.getByText("Download pacing", { exact: true }).first();
+    await heading.locator("..").getByRole("button", { name: "Edit" }).click({ timeout: 15_000 });
+    const dialog = page.getByRole("dialog", { name: "Edit download pacing" });
+    if (policy !== undefined) {
+      const toggle = dialog.getByRole("checkbox", { name: "Enable download pacing" });
+      if (policy) await toggle.check();
+      else await toggle.uncheck();
+      if (policy) {
+        await dialog.getByLabel("Shared rate (bytes per second)").fill("262144");
+        await dialog.getByLabel("Shared burst (bytes)").fill("65536");
+      }
+    }
+    const selector = dialog.getByLabel("POST response route");
+    const option = dialog.getByRole("option", { name: /localhost.*prefix \/$/ });
+    const value = await option.getAttribute("value");
+    if (value === null) throw new Error("static route selector has no value");
+    await selector.selectOption(value);
+    const routeToggle = dialog.getByRole("checkbox", { name: "Pace this route's POST responses" });
+    await routeToggle.focus();
+    await expect(routeToggle).toBeFocused();
+    if ((await routeToggle.isChecked()) !== enabled) await routeToggle.press("Space");
+    await waitForConfigQuiescence();
+    const review = dialog.getByRole("button", { name: "Review changes" });
+    await expect(review).toBeEnabled();
+    await review.click();
+    await expect(page).toHaveURL(/\/config$/);
+    await expect(page.getByText(/POST response pacing on route/i).first()).toBeVisible();
+    await page.getByRole("button", { name: "Apply live", exact: true }).click();
+    const confirm = page.getByRole("dialog", { name: "Apply live?" });
+    const acknowledgement = confirm.getByRole("checkbox");
+    if ((await acknowledgement.count()) > 0) await acknowledgement.check();
+    const applied = page.waitForResponse(
+      (response) =>
+        response.url().includes("/api/config/patch/apply") &&
+        response.request().method() === "POST",
+    );
+    await confirm.getByRole("button", { name: "Apply live", exact: true }).click();
+    expect((await applied).status()).toBe(200);
+    await expect(confirm).not.toBeVisible({ timeout: 20_000 });
+    await waitForConfigQuiescence();
+  }
+
+  await editRoute(true, true);
+  const active = await request.get("/api/traffic-controls");
+  expect(active.status()).toBe(200);
+  expect((await active.json()).download_pacing_runtime).toMatchObject({
+    enabled: true, rate_bytes_per_second: 262144, burst_bytes: 65536, post_routes: 1,
+  });
+  const staticPost = await request.post(trafficURL, {
+    headers: { Authorization: "" }, data: "export",
+  });
+  expect(staticPost.status()).toBe(405);
+  await page.goto("/traffic");
+  const pacingCard = page.getByText("Download pacing", { exact: true }).first().locator("../..");
+  await expect(pacingCard).toContainText("Runtime budget");
+  await expect(pacingCard).toContainText("POST routes");
+
+  const historyBefore = await request.get("/api/config/history");
+  expect(historyBefore.status()).toBe(200);
+  const oldIDs = new Set(
+    z.array(HistoryEntrySchema).parse(await historyBefore.json()).map((entry) => entry.id),
+  );
+  await editRoute(false);
+  let enabledSnapshot = "";
+  await expect.poll(async () => {
+    const response = await request.get("/api/config/history");
+    if (!response.ok()) return "";
+    enabledSnapshot =
+      z.array(HistoryEntrySchema).parse(await response.json()).find((entry) => !oldIDs.has(entry.id))?.id ?? "";
+    return enabledSnapshot;
+  }, { timeout: 20_000 }).not.toBe("");
+
+  await page.goto("/history");
+  await page.getByText(enabledSnapshot, { exact: true }).locator("xpath=ancestor::tr")
+    .getByRole("button", { name: "Rollback" }).click();
+  const rollbackDialog = page.getByRole("dialog", { name: "Roll back to this snapshot?" });
+  const rolledBack = page.waitForResponse(
+    (response) =>
+      response.url().includes("/api/config/rollback") && response.request().method() === "POST",
+  );
+  await rollbackDialog.getByRole("button", { name: "Roll back", exact: true }).click();
+  expect([200, 204]).toContain((await rolledBack).status());
+  await expect.poll(async () => {
+    const response = await request.get("/api/traffic-controls");
+    return response.ok() && (await response.json()).download_pacing_runtime?.post_routes;
+  }, { timeout: 20_000 }).toBe(1);
+  await waitForConfigQuiescence();
+  await editRoute(false, false);
 });
 
 test(

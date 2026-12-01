@@ -17,11 +17,11 @@ are deterministic renderings of it. Conceptual reload behavior is described in
 
 | Measure | Count |
 | --- | --- |
-| Schema paths (containers included) | 538 |
-| Schema leaves (configurable values) | 449 |
-| Registry entries | 449 |
+| Schema paths (containers included) | 539 |
+| Schema leaves (configurable values) | 450 |
+| Registry entries | 450 |
 | Startup-consumed entries | 39 |
-| Class `hot_reload` | 397 |
+| Class `hot_reload` | 398 |
 | Class `restart_required` | 39 |
 | Class `new_listener_only` | 7 |
 | Class `ignored_deprecated` | 4 |
@@ -342,6 +342,7 @@ value is compared as a digest so no secret material leaves the process.
 | `servers.*.locations.*.cors.max_age` | `hot_reload` | `cors` | — | the handler tree is rebuilt from the effective config on each successful reload |
 | `servers.*.locations.*.deny` | `hot_reload` | `access_control` | — | the handler tree is rebuilt from the effective config on each successful reload |
 | `servers.*.locations.*.directory_listing` | `hot_reload` | `static_files` | — | the handler tree is rebuilt from the effective config on each successful reload |
+| `servers.*.locations.*.download_pacing_post` | `hot_reload` | `download_pacing` | — | POST eligibility is published with the handler generation under the download pacing selection fence |
 | `servers.*.locations.*.expires` | `hot_reload` | `headers` | — | the handler tree is rebuilt from the effective config on each successful reload |
 | `servers.*.locations.*.fastcgi_params.*` | `hot_reload` | `fastcgi` | — | the handler tree is rebuilt from the effective config on each successful reload |
 | `servers.*.locations.*.fastcgi_pass` | `hot_reload` | `fastcgi` | — | the handler tree is rebuilt from the effective config on each successful reload |

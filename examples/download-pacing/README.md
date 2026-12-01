@@ -10,8 +10,11 @@ Pacing is disabled by default; enabling requires an integer rate of 1 through
 1,073,741,824 bytes/s and burst of 65,536 through 16,777,216 bytes. Disabled
 configurations may retain these values.
 
-The candidate selects GET responses from static and non-gRPC proxy routes;
-other methods are unshaped and HEAD has no body. WebSocket refusal bodies can
+The candidate selects GET responses from static and non-gRPC proxy routes.
+Locations can also opt their POST responses into the same budget with
+`download_pacing_post = true`; unconfigured POST and other methods are
+unshaped and HEAD has no body. Static method restrictions and HTTP cache
+method rules are unchanged. WebSocket refusal bodies can
 be shaped, but accepted tunnel frames are excluded. It accounts for
 content-encoded body bytes accepted by the response writer, not network
 emission; transport queues, framing, retransmissions and unrelated traffic
@@ -50,7 +53,9 @@ does not fence selections. See the [operator guide](../../docs/download-pacing.m
 for rolling first enable and shared-uplink shaping.
 
 Pacing waits and writes have a 24-hour upper bound, but configured downstream
-write and send deadlines can be shorter. A disconnect cancels waiting; failures
+write and send deadlines can be shorter. HTTP/1.1 POSTs with a body also cap
+each downstream write at 30 seconds and close the connection after the response
+to bound duplex cleanup. A disconnect cancels waiting; failures
 after response headers are committed abort the response. A slow paced proxy
 response can hold its upstream admission slot, so use static/cache paths or
 separately bounded upstream pools when interactive traffic needs capacity.
@@ -60,6 +65,36 @@ NGINX `limit_rate` is a per-response limit and is not equivalent to this
 shared node budget. The importer does not translate it into
 `[download_pacing]`; operators must select and validate a separate aggregate
 policy rather than assuming an automatic migration.
+
+### Runnable POST export
+
+The separate local example uses a deterministic test exporter on loopback:
+
+```sh
+go run ./cmd/jul check -config examples/download-pacing/post-export.toml
+python3 examples/download-pacing/post_export.py
+```
+
+In another terminal:
+
+```sh
+example_dir=$(mktemp -d)
+go run ./cmd/jul version-key init -file "$example_dir/version-key"
+JUL_EFFECTIVE_VERSION_KEY_FILE="$example_dir/version-key" \
+  go run ./cmd/jul -config examples/download-pacing/post-export.toml
+```
+
+Then send a POST from a third terminal:
+
+```sh
+curl -fsS -X POST -d 'demo' http://127.0.0.1:18080/export -o /tmp/jul-export.bin
+wc -c /tmp/jul-export.bin
+```
+
+The response is 1 MiB. The example is not an authentication or production
+deployment template. A failed response does not imply the backend rolled back.
+After stopping the example, remove the disposable key and directory in the
+Jul terminal with `rm -f "$example_dir/version-key"; rmdir "$example_dir"`.
 
 The script uses disposable Linux user and network namespaces and a private
 chroot for Jul; it does not change host interfaces or qdiscs. It requires
@@ -106,9 +141,13 @@ A supplied binary must be statically linked. Each run creates an isolated
 4 Mbit/s TBF link with a 64 KiB burst and 300 ms latency setting. For HTTP/1,
 `baseline` offers 50 proxied API requests at 200 ms intervals using ten API
 workers. `flood` offers the same API workload using the same worker capacity,
-alongside two separate workers downloading a 2 MiB static body each.
+alongside two separate workers downloading a 2 MiB body each.
 `downloads` runs only those two downloads. Add `static` (the default), `proxy`,
-or `cache` after the mode to select the download source; use the same source for a matched
+`cache`, `post`, or `mixed` after the mode to select the download source;
+`post` uses two POST exports, while `mixed` uses one proxy GET and one POST.
+Each POST carries six request bytes and the origin gives each response a unique
+identifier, which verifies that the cache-enabled route actually calls the
+backend and never serves a cached POST. Use the same source for a matched
 baseline and flood. The fixture enables a 16 MiB memory cache with a 4 MiB
 entry limit; the cached origin response has a 60-second lifetime. The cache
 source is warmed before the workload and each download must report
@@ -136,6 +175,37 @@ with a default 524,288-byte tolerance, configurable through
 the targets are intact response hashes, 50 successful API requests, at least
 20 overlapping requests and the p95/p99 thresholds above. The sample tolerance
 is a fixture observation, not a guarantee about network emission.
+
+### Predeclared POST response qualification
+
+Before collecting Milestone 1 results, run three repetitions for each
+combination of HTTP/1, HTTP/2, and HTTP/3; `post` and `mixed` sources;
+`baseline`, `downloads`, and `flood` modes; and pacing disabled or enabled.
+Use the same candidate binary and multiplex client across matched runs.
+The link is 4 Mbit/s (500,000 bytes/s); the enabled shared budget is 262,144
+bytes/s with a 65,536-byte burst, leaving approximately 47.6% nominal
+headroom. The receiver-envelope allowance is 524,288 bytes beyond the burst.
+API requests are 50 offered at 200 ms intervals; downloads are two concurrent
+2 MiB responses. HTTP/1 uses separate connections, and HTTP/2 and HTTP/3 use
+streams on one verified reused connection.
+
+Each enabled `flood` must complete 50 successful API requests, have at least
+20 overlap downloads, and meet p95 <= 150 ms and p99 <= 250 ms. Baselines must
+meet the same latency thresholds; disabled floods are measured controls and
+may fail the thresholds. Every response must have the expected protocol,
+status, length, and SHA-256; each POST must reach the origin and not report
+a cache hit. Enabled download and flood runs must satisfy the receiver
+envelope. A privately authenticated loopback scrape independently checks that
+the settled server charge exactly matches body bytes in the workload, after
+all grants and waiters settle; disabled runs must charge zero. The scrape
+includes the three-byte HTTP/2/HTTP/3 connection warm-up and all three-byte
+API responses. It measures response-writer accounting, not transport emission.
+
+Sample Jul's resident set size and thread count roughly every 250 ms and
+measure total process CPU time per run; fail above 128 MiB RSS, 128 threads, or
+15 CPU seconds. These sampled process limits exclude the mock origin and
+clients. The workload is an isolated fixture, not evidence for arbitrary real
+networks, uploads, resource peaks between samples, reloads, or Console behavior.
 
 ### Candidate measurements
 

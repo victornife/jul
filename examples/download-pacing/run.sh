@@ -14,11 +14,11 @@ if [ "${1:-}" != "--inside" ]; then
     [ "$#" -le 3 ] || { echo "too many arguments" >&2; exit 2; }
     case "$mode" in
         baseline|downloads|flood|limits|range) ;;
-        *) echo "usage: $0 baseline|downloads|flood|limits|range [static|proxy|cache] [h1|h2|h3]" >&2; exit 2 ;;
+        *) echo "usage: $0 baseline|downloads|flood|limits|range [static|proxy|cache|post|mixed] [h1|h2|h3]" >&2; exit 2 ;;
     esac
     case "$source" in
-        static|proxy|cache) ;;
-        *) echo "download source must be static, proxy, or cache" >&2; exit 2 ;;
+        static|proxy|cache|post|mixed) ;;
+        *) echo "download source must be static, proxy, cache, post, or mixed" >&2; exit 2 ;;
     esac
     case "$protocol" in
         h1|h2|h3) ;;
@@ -30,6 +30,10 @@ if [ "${1:-}" != "--inside" ]; then
     fi
     if [ "$mode" = limits ] && [ "$source" != static ]; then
         echo "limits mode does not take a download source" >&2
+        exit 2
+    fi
+    if [ "$mode" = range ] && { [ "$source" = post ] || [ "$source" = mixed ]; }; then
+        echo "range mode supports static, proxy, or cache" >&2
         exit 2
     fi
     parent_netns=$(readlink /proc/self/ns/net)
@@ -69,6 +73,8 @@ trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 umask 077
 mkdir "$tmpdir/content"
+python3 -c 'import secrets; print(secrets.token_hex(32))' > "$tmpdir/admin-token"
+printf 'header = "Authorization: Bearer %s"\n' "$(cat "$tmpdir/admin-token")" > "$tmpdir/admin-curl.conf"
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$example_dir" python3 -c \
     'import pathlib, sys; from workload import sample_body; pathlib.Path(sys.argv[1]).write_bytes(sample_body())' \
     "$tmpdir/content/sample.bin"
@@ -101,6 +107,12 @@ fi
 cat >"$tmpdir/jul.toml" <<EOF
 [global]
 log_level = "warn"
+
+[admin]
+enabled = true
+listen = "127.0.0.1:19090"
+console = false
+token = "\${file:/admin-token}"
 
 [cache]
 enabled = true
@@ -153,6 +165,12 @@ cat >>"$tmpdir/jul.toml" <<EOF
   match = { type = "exact", path = "/cached.bin" }
   proxy_pass = "http://api"
   cache = true
+
+  [[servers.locations]]
+  match = { type = "exact", path = "/post.bin" }
+  proxy_pass = "http://api"
+  cache = true
+  download_pacing_post = true
 
   [[servers.locations]]
   match = { type = "exact", path = "/quota" }
@@ -227,6 +245,53 @@ if [ "$source" = cache ]; then
             exit 1
         }
 fi
+
+scrape_pacing() {
+    curl --noproxy '*' --max-time 2 --config "$tmpdir/admin-curl.conf" \
+        -fsS -o "$tmpdir/metrics" http://127.0.0.1:19090/metrics || return 1
+    awk '
+        $1 == "jul_download_pacing_charged_bytes_total" { charged = $2; found++ }
+        $1 == "jul_download_pacing_grants" { grants = $2; found++ }
+        $1 == "jul_download_pacing_waiters" { waiters = $2; found++ }
+        END {
+            if (found != 3) exit 1
+            printf "%.0f %.0f %.0f\n", charged, grants, waiters
+        }' "$tmpdir/metrics"
+}
+wait_for_settlement() {
+    for _ in $(seq 1 40); do
+        stats=$(scrape_pacing) || return 1
+        set -- $stats
+        if [ "$2" = 0 ] && [ "$3" = 0 ]; then
+            printf '%s\n' "$1"
+            return 0
+        fi
+        sleep 0.05
+    done
+    echo "fixture pacing grants did not settle" >&2
+    return 1
+}
+before_charge=$(wait_for_settlement)
+clock_ticks=$(getconf CLK_TCK)
+start_cpu_ticks=$(awk '{print $14 + $15}' "/proc/$server_pid/stat")
+max_rss_kb=0
+max_threads=0
+sample_server() {
+    sample=$(awk '
+        /^VmRSS:/ { rss = $2 }
+        /^Threads:/ { threads = $2 }
+        END {
+            if (rss == "" || threads == "") exit 1
+            print rss, threads
+        }' "/proc/$server_pid/status") || {
+            echo "could not sample fixture server resources" >&2
+            exit 1
+        }
+    set -- $sample
+    [ "$1" -le "$max_rss_kb" ] || max_rss_kb=$1
+    [ "$2" -le "$max_threads" ] || max_threads=$2
+}
+sample_server
 
 unshare -n -- sh -c '
     set -eu
@@ -357,18 +422,47 @@ for _ in $(seq 1 100); do
 done
 [ -f "$tmpdir/client-ready" ]
 ip link set client-veth netns "$client_pid"
-for _ in $(seq 1 800); do
+for attempt in $(seq 1 800); do
     [ -f "$tmpdir/client-done" ] && break
     if ! kill -0 "$client_pid" 2>/dev/null; then
         echo "client namespace exited before completion" >&2
         exit 1
     fi
+    if [ $((attempt % 5)) = 0 ]; then
+        sample_server
+    fi
     sleep 0.05
 done
 [ -f "$tmpdir/client-done" ] || { echo "client workload timed out" >&2; exit 1; }
+sample_server
+after_charge=$(wait_for_settlement)
+charged=$((after_charge - before_charge))
+end_cpu_ticks=$(awk '{print $14 + $15}' "/proc/$server_pid/stat")
+cpu_ticks=$((end_cpu_ticks - start_cpu_ticks))
+printf 'fixture_resources: peak_sampled_rss_kib=%s peak_sampled_threads=%s cpu_ticks=%s ticks_per_second=%s\n' \
+    "$max_rss_kb" "$max_threads" "$cpu_ticks" "$clock_ticks" >&2
 tc -s qdisc show dev server-veth >&2
 : > "$tmpdir/client-release"
 status=0
 wait "$client_pid" || status=$?
 client_pid=
+case "$mode" in
+    baseline|downloads|flood)
+        expected=0
+        if [ -n "${JUL_DOWNLOAD_PACING_RATE:-}" ]; then
+            if [ "$mode" != baseline ]; then expected=$((2 * 2 * 1024 * 1024)); fi
+            if [ "$mode" != downloads ]; then expected=$((expected + 50 * 3)); fi
+            if [ "$protocol" != h1 ]; then expected=$((expected + 3)); fi
+        fi
+        printf 'fixture_accounting: charged_bytes=%s expected_bytes=%s\n' "$charged" "$expected" >&2
+        if [ "$charged" -ne "$expected" ]; then
+            echo "fixture server accounting did not match delivered body bytes" >&2
+            status=1
+        fi
+        ;;
+esac
+if [ "$max_rss_kb" -gt 131072 ] || [ "$max_threads" -gt 128 ] || [ "$cpu_ticks" -gt $((clock_ticks * 15)) ]; then
+    echo "fixture exceeded the predeclared server resource limits" >&2
+    status=1
+fi
 exit "$status"

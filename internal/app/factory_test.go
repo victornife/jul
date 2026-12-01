@@ -31,6 +31,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -48,6 +49,7 @@ import (
 	"jul/internal/observability"
 	"jul/internal/plugins"
 	"jul/internal/redact"
+	"jul/internal/reqdeadline"
 	"jul/internal/router"
 	"jul/internal/server"
 	"jul/internal/upstream"
@@ -188,7 +190,8 @@ func TestDownloadPacingFactoryLeavesPostRequestsUnshaped(t *testing.T) {
 				frontend.Start()
 			}
 			defer frontend.Close()
-			before := manager.Current().Snapshot().AvailableBytes
+			beforeSnapshot := manager.Current().Snapshot()
+			before := beforeSnapshot.AvailableBytes
 			response, err := frontend.Client().Post(frontend.URL, "text/plain", strings.NewReader("action"))
 			if err != nil {
 				t.Fatal(err)
@@ -203,6 +206,1059 @@ func TestDownloadPacingFactoryLeavesPostRequestsUnshaped(t *testing.T) {
 			}
 			if after := manager.Current().Snapshot().AvailableBytes; after < before {
 				t.Fatalf("POST response was charged: before %d, after %d", before, after)
+			}
+			if after := manager.Current().Snapshot().ChargedBytes; after != beforeSnapshot.ChargedBytes {
+				t.Fatalf("unconfigured POST charged bytes: before %d, after %d", beforeSnapshot.ChargedBytes, after)
+			}
+		})
+	}
+}
+
+func TestDownloadPacingFactoryOptedPostSharesGETBudget(t *testing.T) {
+	var calls atomic.Int64
+	const payload = "export-response"
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method == http.MethodPost {
+			body, err := io.ReadAll(r.Body)
+			if err != nil || (len(body) > 0 && string(body) != "query") {
+				t.Errorf("backend request body=%q error=%v", body, err)
+			}
+		}
+		_, _ = io.WriteString(w, payload)
+	}))
+	defer backend.Close()
+	f, cleanup := minimalFactory(t)
+	defer cleanup()
+	manager, err := downloadbudget.NewManager(8, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	policy := &downloadbudget.Policy{Rate: 1, Burst: 65536}
+	publication, err := manager.PreparePublication(context.Background(), policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publication.Commit()
+	publication.Release()
+	f.DownloadBudget = manager
+	cfg := config.ProxyTarget(backend.URL, ":0")
+	cfg.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: policy.Rate, BurstBytes: policy.Burst}
+	cfg.Servers[0].Locations[0].DownloadPacingPost = true
+	cfg.Servers[0].Locations = append(cfg.Servers[0].Locations, config.LocationConfig{
+		Match: config.MatchConfig{Type: "exact", Path: "/static"}, Root: t.TempDir(), DownloadPacingPost: true,
+	})
+	handlers, _, err := f.Build(context.Background(), cfg, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h1 := httptest.NewUnstartedServer(handlers[":0"])
+	h1.Config.ConnContext = reqdeadline.ConnContext
+	h1.Start()
+	defer h1.Close()
+	h2 := httptest.NewUnstartedServer(handlers[":0"])
+	h2.EnableHTTP2 = true
+	h2.StartTLS()
+	defer h2.Close()
+	request := func(client *http.Client, method, url string, body io.Reader, wantStatus, wantProto int) {
+		t.Helper()
+		req, err := http.NewRequest(method, url, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		beforeSnapshot := manager.Current().Snapshot()
+		before := beforeSnapshot.AvailableBytes
+		response, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if err != nil || response.StatusCode != wantStatus || response.ProtoMajor != wantProto {
+			t.Fatalf("%s %s: status=%d protocol=%s body=%q error=%v", method, url, response.StatusCode, response.Proto, data, err)
+		}
+		deadline := time.Now().Add(time.Second)
+		afterSnapshot := manager.Current().Snapshot()
+		wantCharged := beforeSnapshot.ChargedBytes + uint64(len(data))
+		for afterSnapshot.ChargedBytes < wantCharged && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+			afterSnapshot = manager.Current().Snapshot()
+		}
+		if afterSnapshot.ChargedBytes != wantCharged {
+			t.Fatalf("%s charged bytes=%d, want %d", method, afterSnapshot.ChargedBytes, wantCharged)
+		}
+		after := afterSnapshot.AvailableBytes
+		if wantStatus == http.StatusOK && method != http.MethodHead {
+			if string(data) != payload || after > before-int64(len(payload))+1 {
+				t.Fatalf("%s response=%q credit before=%d after=%d", method, data, before, after)
+			}
+		} else if method == http.MethodHead && after < before {
+			t.Fatalf("HEAD spent body credit: before=%d after=%d", before, after)
+		}
+	}
+	request(h1.Client(), http.MethodGet, h1.URL+"/", nil, http.StatusOK, 1)
+	request(h1.Client(), http.MethodPost, h1.URL+"/", nil, http.StatusOK, 1)
+	request(h2.Client(), http.MethodPost, h2.URL+"/", strings.NewReader("query"), http.StatusOK, 2)
+	request(h1.Client(), http.MethodHead, h1.URL+"/", nil, http.StatusOK, 1)
+	request(h1.Client(), http.MethodPost, h1.URL+"/static", nil, http.StatusMethodNotAllowed, 1)
+	request(h1.Client(), http.MethodPost, h1.URL+"/static", strings.NewReader("query"), http.StatusMethodNotAllowed, 1)
+	before := calls.Load()
+	request(h1.Client(), http.MethodPost, h1.URL+"/", strings.NewReader("query"), http.StatusOK, 1)
+	if calls.Load() != before+1 {
+		t.Fatal("HTTP/1 request did not reach the backend")
+	}
+}
+
+func TestDownloadPacingFactoryPostAdmissionRefusesBeforeProxy(t *testing.T) {
+	var calls atomic.Int64
+	backend := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		calls.Add(1)
+	}))
+	defer backend.Close()
+	f, cleanup := minimalFactory(t)
+	defer cleanup()
+	manager, err := downloadbudget.NewManager(4, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	policy := &downloadbudget.Policy{Rate: 1, Burst: 65536}
+	publication, err := manager.PreparePublication(context.Background(), policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publication.Commit()
+	publication.Release()
+	grant, err := manager.Current().Acquire(context.Background(), 65536)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := grant.Settle(65536); err != nil {
+		t.Fatal(err)
+	}
+	f.DownloadBudget = manager
+	cfg := config.ProxyTarget(backend.URL, ":0")
+	cfg.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 1, BurstBytes: 65536}
+	cfg.Servers[0].Locations[0].DownloadPacingPost = true
+	handlers, _, err := f.Build(context.Background(), cfg, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frontend := httptest.NewUnstartedServer(handlers[":0"])
+	frontend.Config.ConnContext = reqdeadline.ConnContext
+	frontend.Start()
+	defer frontend.Close()
+	response, err := frontend.Client().Post(frontend.URL, "text/plain", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err != nil || response.StatusCode != http.StatusTooManyRequests || response.Header.Get("Retry-After") != "1" ||
+		len(body) != 0 || calls.Load() != 0 || manager.Current().Snapshot().ChargedBytes != 65536 {
+		t.Fatalf("admission refusal: status=%d headers=%v body=%q calls=%d error=%v",
+			response.StatusCode, response.Header, body, calls.Load(), err)
+	}
+	conn, err := net.DialTimeout("tcp", frontend.Listener.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(conn, "POST / HTTP/1.1\r\nHost: test\r\nContent-Length: 8\r\nExpect: 100-continue\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	response, err = http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodPost})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err = io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err != nil || response.StatusCode != http.StatusTooManyRequests || !response.Close ||
+		response.Header.Get("Retry-After") != "1" || len(body) != 0 || calls.Load() != 0 ||
+		manager.Current().Snapshot().ChargedBytes != 65536 {
+		t.Fatalf("Expect admission refusal: status=%d close=%t body=%q calls=%d error=%v",
+			response.StatusCode, response.Close, body, calls.Load(), err)
+	}
+	entries := f.AccessLogTail.Snapshot(0)
+	if len(entries) == 0 || entries[0].PacingReason != "download_admission_timeout" {
+		t.Fatalf("missing admission attribution: %+v", entries)
+	}
+}
+
+func TestDownloadPacingHTTP1PostSecurityPrecedesProxyAdmission(t *testing.T) {
+	var calls atomic.Int64
+	backend := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		calls.Add(1)
+	}))
+	defer backend.Close()
+	for _, tc := range []struct {
+		name string
+		edit func(*config.LocationConfig)
+		want int
+	}{
+		{"route client certificate", func(loc *config.LocationConfig) {
+			loc.RequireClientCert = true
+		}, http.StatusForbidden},
+		{"authentication", func(loc *config.LocationConfig) {
+			loc.Auth = &config.AuthConfig{Deny: []string{"127.0.0.0/8"}}
+		}, http.StatusForbidden},
+		{"declared body limit", func(loc *config.LocationConfig) {
+			loc.ClientMaxBodySize = config.Size(4)
+		}, http.StatusRequestEntityTooLarge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, cleanup := minimalFactory(t)
+			defer cleanup()
+			manager, err := downloadbudget.NewManager(4, 4)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer manager.Close()
+			policy := &downloadbudget.Policy{Rate: 1, Burst: 65536}
+			publication, err := manager.PreparePublication(context.Background(), policy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			publication.Commit()
+			publication.Release()
+			f.DownloadBudget = manager
+			cfg := config.ProxyTarget(backend.URL, ":0")
+			cfg.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: policy.Rate, BurstBytes: policy.Burst}
+			loc := &cfg.Servers[0].Locations[0]
+			loc.DownloadPacingPost = true
+			tc.edit(loc)
+			handlers, _, err := f.Build(context.Background(), cfg, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			frontend := httptest.NewUnstartedServer(handlers[":0"])
+			frontend.Config.ConnContext = reqdeadline.ConnContext
+			frontend.Start()
+			defer frontend.Close()
+			conn, err := net.DialTimeout("tcp", frontend.Listener.Addr().String(), time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.WriteString(conn, "POST / HTTP/1.1\r\nHost: test\r\nContent-Length: 8\r\nExpect: 100-continue\r\n\r\n"); err != nil {
+				t.Fatal(err)
+			}
+			response, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodPost})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = io.Copy(io.Discard, response.Body)
+			_ = response.Body.Close()
+			if err != nil || response.StatusCode != tc.want || !response.Close || calls.Load() != 0 {
+				t.Fatalf("status=%d close=%t backend calls=%d error=%v", response.StatusCode, response.Close, calls.Load(), err)
+			}
+			if refusals := f.Metrics.DownloadPostAdmissionRefusalCount(); refusals != 0 {
+				t.Fatalf("security denial was misattributed to pacing admission: %d", refusals)
+			}
+		})
+	}
+}
+
+func TestDownloadPacingPostRouteClientCertificateTLS(t *testing.T) {
+	caFile, certFile, keyFile, roots, validCert, invalidCert := generateTestPKI(t, t.TempDir())
+	serverCert, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int64
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer backend.Close()
+
+	for _, h2 := range []bool{false, true} {
+		t.Run(fmt.Sprintf("http2=%t", h2), func(t *testing.T) {
+			f, cleanup := minimalFactory(t)
+			defer cleanup()
+			manager, err := downloadbudget.NewManager(4, 4)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer manager.Close()
+			policy := &downloadbudget.Policy{Rate: 1 << 20, Burst: 65536}
+			publication, err := manager.PreparePublication(context.Background(), policy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			publication.Commit()
+			publication.Release()
+			f.DownloadBudget = manager
+			cfg := config.ProxyTarget(backend.URL, ":0")
+			cfg.DownloadPacing = &config.DownloadPacingConfig{
+				Enabled: true, RateBytesPerSecond: policy.Rate, BurstBytes: policy.Burst,
+			}
+			cfg.Servers[0].TLS = &config.TLSConfig{
+				Enabled: true, Cert: certFile, Key: keyFile,
+				ClientAuth: &config.ClientAuthConfig{Mode: "request", CAFile: caFile, VerifySAN: []string{"alice.client.test"}},
+			}
+			cfg.Servers[0].Locations[0].DownloadPacingPost = true
+			cfg.Servers[0].Locations[0].RequireClientCert = true
+			handlers, _, err := f.Build(context.Background(), cfg, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			frontend := httptest.NewUnstartedServer(handlers[":0"])
+			frontend.Config.ConnContext = reqdeadline.ConnContext
+			frontend.EnableHTTP2 = h2
+			frontend.TLS = &tls.Config{Certificates: []tls.Certificate{serverCert}, ClientAuth: tls.RequestClientCert}
+			frontend.StartTLS()
+			defer frontend.Close()
+
+			before := calls.Load()
+			for _, tc := range []struct {
+				name string
+				cert *tls.Certificate
+				want int
+			}{
+				{"missing", nil, http.StatusForbidden},
+				{"untrusted", &invalidCert, http.StatusForbidden},
+				{"trusted", &validCert, http.StatusOK},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					tlsConfig := &tls.Config{RootCAs: roots, ServerName: "app.example.test"}
+					if tc.cert != nil {
+						tlsConfig.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+							return tc.cert, nil
+						}
+					}
+					transport := &http.Transport{TLSClientConfig: tlsConfig, ForceAttemptHTTP2: h2}
+					defer transport.CloseIdleConnections()
+					client := &http.Client{Transport: transport, Timeout: 5 * time.Second}
+					response, err := client.Post(frontend.URL, "text/plain", strings.NewReader("request"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					body, readErr := io.ReadAll(response.Body)
+					_ = response.Body.Close()
+					if readErr != nil || response.StatusCode != tc.want || (response.ProtoMajor == 2) != h2 {
+						t.Fatalf("protocol=%s status=%d body=%q error=%v", response.Proto, response.StatusCode, body, readErr)
+					}
+				})
+			}
+			if got := calls.Load() - before; got != 1 {
+				t.Fatalf("backend calls=%d, want one trusted request", got)
+			}
+			if refusals := f.Metrics.DownloadPostAdmissionRefusalCount(); refusals != 0 {
+				t.Fatalf("certificate denial was misattributed to pacing admission: %d", refusals)
+			}
+		})
+	}
+}
+
+func TestDownloadPacingPostPreservesQuotaAndUpstreamRefusals(t *testing.T) {
+	for _, mode := range []string{"quota", "upstream"} {
+		t.Run(mode, func(t *testing.T) {
+			entered, release := make(chan struct{}), make(chan struct{})
+			var releaseOnce sync.Once
+			var calls atomic.Int64
+			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls.Add(1)
+				if mode == "upstream" {
+					close(entered)
+					<-release
+				}
+				_, _ = io.WriteString(w, "ok")
+			}))
+			defer backend.Close()
+			f, cleanup := minimalFactory(t)
+			defer cleanup()
+			f.QuotaRuntime = newQuotaRuntime()
+			manager, err := downloadbudget.NewManager(8, 8)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer manager.Close()
+			policy := &downloadbudget.Policy{Rate: 1 << 20, Burst: 65536}
+			publication, err := manager.PreparePublication(context.Background(), policy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			publication.Commit()
+			publication.Release()
+			f.DownloadBudget = manager
+			cfg := config.ProxyTarget("http://exporter", ":0")
+			cfg.Upstreams = []config.UpstreamConfig{{
+				Name: "exporter", Strategy: "round_robin",
+				Servers: []config.UpstreamServer{{Address: backend.Listener.Addr().String(), Weight: 1}},
+			}}
+			cfg.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: policy.Rate, BurstBytes: policy.Burst}
+			cfg.Servers[0].Locations[0].DownloadPacingPost = true
+			if mode == "quota" {
+				cfg.QuotaPolicies = map[string]config.QuotaPolicyConfig{
+					"export": quotaServingPolicy(1, 1, map[string]config.QuotaClassConfig{
+						"public": quotaServingClass(1, 1, 1, 1),
+					}),
+				}
+				cfg.Servers[0].Locations[0].QuotaPolicy = "export"
+			} else {
+				cfg.Upstreams[0].Resilience = &config.ResilienceConfig{MaxActiveRequests: 1, MaxPendingRequests: 0}
+			}
+			handlers, _, err := f.Build(context.Background(), cfg, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			frontend := httptest.NewUnstartedServer(handlers[":0"])
+			frontend.Config.ConnContext = reqdeadline.ConnContext
+			frontend.Start()
+			defer func() {
+				releaseOnce.Do(func() { close(release) })
+				frontend.Close()
+			}()
+
+			firstDone := make(chan error, 1)
+			go func() {
+				resp, err := frontend.Client().Post(frontend.URL, "text/plain", nil)
+				if err == nil {
+					_, err = io.Copy(io.Discard, resp.Body)
+					_ = resp.Body.Close()
+					if resp.StatusCode != http.StatusOK {
+						err = fmt.Errorf("first request status = %d", resp.StatusCode)
+					}
+				}
+				firstDone <- err
+			}()
+			if mode == "quota" {
+				if err := <-firstDone; err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				select {
+				case <-entered:
+				case <-time.After(3 * time.Second):
+					t.Fatal("first request did not occupy the upstream slot")
+				}
+			}
+			response, err := frontend.Client().Post(frontend.URL, "text/plain", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(response.Body)
+			_ = response.Body.Close()
+			want := http.StatusTooManyRequests
+			if mode == "upstream" {
+				want = http.StatusServiceUnavailable
+			}
+			if err != nil || response.StatusCode != want || calls.Load() != 1 {
+				t.Fatalf("refusal status=%d body=%q backend calls=%d error=%v", response.StatusCode, body, calls.Load(), err)
+			}
+			if refusals := f.Metrics.DownloadPostAdmissionRefusalCount(); refusals != 0 {
+				t.Fatalf("%s refusal was misattributed to pacing admission: %d", mode, refusals)
+			}
+			if mode == "upstream" {
+				releaseOnce.Do(func() { close(release) })
+				if err := <-firstDone; err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestDownloadPacingFactoryHTTP1EarlyProxyResponse(t *testing.T) {
+	payload := strings.Repeat("an early export result", 6<<10)
+	var calls atomic.Int64
+	releaseBackend := make(chan struct{}, 1)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		if err := http.NewResponseController(w).EnableFullDuplex(); err != nil {
+			t.Errorf("backend full duplex: %v", err)
+			return
+		}
+		w.Header().Set("X-Export", "ready")
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = io.WriteString(w, payload)
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			t.Errorf("backend flush: %v", err)
+		}
+		// Keep the origin open until the client has received the response.
+		// Closing with unread request bytes can reset TCP and truncate it.
+		<-releaseBackend
+	}))
+	defer backend.Close()
+	f, cleanup := minimalFactory(t)
+	defer cleanup()
+	manager, err := downloadbudget.NewManager(8, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	policy := &downloadbudget.Policy{Rate: 128 << 10, Burst: 65536}
+	publication, err := manager.PreparePublication(context.Background(), policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publication.Commit()
+	publication.Release()
+	f.DownloadBudget = manager
+	cfg := config.ProxyTarget(backend.URL, ":0")
+	cfg.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: policy.Rate, BurstBytes: policy.Burst}
+	cfg.Servers[0].Locations[0].DownloadPacingPost = true
+	handlers, _, err := f.Build(context.Background(), cfg, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frontend := httptest.NewUnstartedServer(handlers[":0"])
+	frontend.Config.ConnContext = reqdeadline.ConnContext
+	frontend.Start()
+	defer frontend.Close()
+	for _, tc := range []struct {
+		name, headers, body string
+	}{
+		{"client waits for response", "Content-Length: 1048576\r\nExpect: 100-continue\r\n", ""},
+		{"client sends partial body", "Content-Length: 1048576\r\n", "part"},
+		{"client sends partial chunk", "Transfer-Encoding: chunked\r\n", "4\r\npart\r\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			defer func() { releaseBackend <- struct{}{} }()
+			conn, err := net.DialTimeout("tcp", frontend.Listener.Addr().String(), time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if err := conn.SetDeadline(time.Now().Add(4 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			before := manager.Current().Snapshot().ChargedBytes
+			if _, err := fmt.Fprintf(conn, "POST / HTTP/1.1\r\nHost: test\r\n%s\r\n%s", tc.headers, tc.body); err != nil {
+				t.Fatal(err)
+			}
+			response, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodPost})
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, readErr := io.ReadAll(response.Body)
+			_ = response.Body.Close()
+			if readErr != nil || response.StatusCode != http.StatusAccepted || !response.Close ||
+				response.Header.Get("X-Export") != "ready" || string(body) != payload {
+				t.Fatalf("status=%d close=%t headers=%v body bytes=%d want=%d error=%v",
+					response.StatusCode, response.Close, response.Header, len(body), len(payload), readErr)
+			}
+			deadline := time.Now().Add(time.Second)
+			for {
+				after := manager.Current().Snapshot().ChargedBytes
+				if after-before == uint64(len(payload)) {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("response was not charged: before=%d after=%d", before, after)
+				}
+				time.Sleep(time.Millisecond)
+			}
+		})
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("backend calls=%d, want one per POST", calls.Load())
+	}
+	if snapshot := manager.Current().Snapshot(); snapshot.Outstanding != 0 || snapshot.Waiters != 0 || snapshot.Waits == 0 {
+		t.Fatalf("leaked pacing state: %+v", snapshot)
+	}
+}
+
+func TestDownloadPacingHTTP1PostResponseTrailers(t *testing.T) {
+	payload := strings.Repeat("export", 12<<10)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			t.Errorf("read request: %v", err)
+			return
+		}
+		w.Header().Set("Trailer", "X-Export-Result")
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = io.WriteString(w, payload)
+		w.Header().Set("X-Export-Result", "complete")
+	}))
+	defer backend.Close()
+	f, cleanup := minimalFactory(t)
+	defer cleanup()
+	manager, err := downloadbudget.NewManager(4, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	policy := &downloadbudget.Policy{Rate: 128 << 10, Burst: 65536}
+	publication, err := manager.PreparePublication(context.Background(), policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publication.Commit()
+	publication.Release()
+	f.DownloadBudget = manager
+	cfg := config.ProxyTarget(backend.URL, ":0")
+	cfg.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: policy.Rate, BurstBytes: policy.Burst}
+	cfg.Compression = config.CompressionConfig{Enabled: config.Bool(true), Encoders: []string{"gzip"}, Types: []string{"text/*"}}
+	cfg.Servers[0].Locations[0].DownloadPacingPost = true
+	handlers, _, err := f.Build(context.Background(), cfg, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frontend := httptest.NewUnstartedServer(handlers[":0"])
+	frontend.Config.ConnContext = reqdeadline.ConnContext
+	frontend.Start()
+	defer frontend.Close()
+
+	client := frontend.Client()
+	client.Transport.(*http.Transport).DisableCompression = true
+	for _, compressed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("gzip=%t", compressed), func(t *testing.T) {
+			before := manager.Current().Snapshot().ChargedBytes
+			request, err := http.NewRequest(http.MethodPost, frontend.URL, strings.NewReader("request"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if compressed {
+				request.Header.Set("Accept-Encoding", "gzip")
+			}
+			response, err := client.Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wire, readErr := io.ReadAll(response.Body)
+			_ = response.Body.Close()
+			body := wire
+			if compressed {
+				decoder, err := gzip.NewReader(bytes.NewReader(wire))
+				if err != nil {
+					t.Fatal(err)
+				}
+				body, err = io.ReadAll(decoder)
+				_ = decoder.Close()
+				if err != nil || response.Header.Get("Content-Encoding") != "gzip" {
+					t.Fatalf("compressed response: encoding=%q error=%v", response.Header.Get("Content-Encoding"), err)
+				}
+			}
+			if readErr != nil || response.ProtoMajor != 1 || response.StatusCode != http.StatusAccepted ||
+				string(body) != payload || response.Trailer.Get("X-Export-Result") != "complete" {
+				t.Fatalf("protocol=%s status=%d bytes=%d trailer=%v error=%v",
+					response.Proto, response.StatusCode, len(body), response.Trailer, readErr)
+			}
+			if snapshot := manager.Current().Snapshot(); snapshot.ChargedBytes-before != uint64(len(wire)) ||
+				snapshot.Waiters != 0 || snapshot.Outstanding != 0 {
+				t.Fatalf("response accounting: wire=%d before=%d snapshot=%+v", len(wire), before, snapshot)
+			}
+		})
+	}
+}
+
+type pacingDuplexFrontend struct {
+	client      *http.Client
+	base        string
+	connections *atomic.Int64
+	close       func()
+}
+
+func TestDownloadPacingHTTP2PostDuplexAndSibling(t *testing.T) {
+	start := func(handler http.Handler) pacingDuplexFrontend {
+		var connections atomic.Int64
+		server := httptest.NewUnstartedServer(handler)
+		server.EnableHTTP2 = true
+		server.Config.ConnContext = func(ctx context.Context, conn net.Conn) context.Context {
+			connections.Add(1)
+			return reqdeadline.ConnContext(ctx, conn)
+		}
+		server.StartTLS()
+		client := server.Client()
+		client.Timeout = 10 * time.Second
+		transport := client.Transport.(*http.Transport)
+		transport.MaxConnsPerHost = 1
+		transport.DisableCompression = true
+		return pacingDuplexFrontend{client: client, base: server.URL, connections: &connections, close: server.Close}
+	}
+	testDownloadPacingPostDuplexAndSibling(t, 2, start)
+	testDownloadPacingPostCancellation(t, 2, start)
+	testDownloadPacingPostAdmissionRefusalMultiplex(t, 2, start)
+}
+
+func testDownloadPacingPostAdmissionRefusalMultiplex(t *testing.T, protocol int, start func(http.Handler) pacingDuplexFrontend) {
+	t.Helper()
+	t.Run("admission-refusal", func(t *testing.T) {
+		var postCalls atomic.Int64
+		backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost {
+				postCalls.Add(1)
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		defer backend.Close()
+		f, cleanup := minimalFactory(t)
+		defer cleanup()
+		manager, err := downloadbudget.NewManager(8, 8)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer manager.Close()
+		policy := &downloadbudget.Policy{Rate: 1, Burst: 65536}
+		publication, err := manager.PreparePublication(context.Background(), policy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		publication.Commit()
+		publication.Release()
+		grant, err := manager.Current().Acquire(context.Background(), policy.Burst)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := grant.Settle(policy.Burst); err != nil {
+			t.Fatal(err)
+		}
+		f.DownloadBudget = manager
+		cfg := config.ProxyTarget(backend.URL, ":0")
+		cfg.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: policy.Rate, BurstBytes: policy.Burst}
+		cfg.Compression = config.CompressionConfig{Enabled: config.Bool(true), Encoders: []string{"gzip"}, Types: []string{"text/*"}}
+		cfg.Servers[0].Locations[0].DownloadPacingPost = true
+		handlers, _, err := f.Build(context.Background(), cfg, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		frontend := start(handlers[":0"])
+		defer frontend.close()
+		req, err := http.NewRequest(http.MethodPost, frontend.base+"/export", strings.NewReader("export"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Accept-Encoding", "gzip")
+		response, err := frontend.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if err != nil || response.ProtoMajor != protocol || response.StatusCode != http.StatusTooManyRequests ||
+			response.Header.Get("Retry-After") != "1" || len(body) != 0 || postCalls.Load() != 0 {
+			t.Fatalf("refusal: protocol=%s status=%d headers=%v body=%q backend calls=%d error=%v",
+				response.Proto, response.StatusCode, response.Header, body, postCalls.Load(), err)
+		}
+		sibling, err := frontend.client.Get(frontend.base + "/sibling")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = sibling.Body.Close()
+		snapshot := manager.Current().Snapshot()
+		if sibling.ProtoMajor != protocol || sibling.StatusCode != http.StatusNoContent ||
+			frontend.connections.Load() != 1 || snapshot.ChargedBytes != uint64(policy.Burst) ||
+			snapshot.Waiters != 0 || snapshot.Outstanding != 0 {
+			t.Fatalf("sibling status=%d protocol=%s connections=%d snapshot=%+v",
+				sibling.StatusCode, sibling.Proto, frontend.connections.Load(), snapshot)
+		}
+	})
+}
+
+func testDownloadPacingPostDuplexAndSibling(t *testing.T, protocol int, start func(http.Handler) pacingDuplexFrontend) {
+	t.Helper()
+	for _, fixedLength := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fixed-length=%t", fixedLength), func(t *testing.T) {
+			const chunkSize = 16 << 10
+			input := bytes.Repeat([]byte("u"), 8*chunkSize)
+			output := bytes.Repeat([]byte("d"), 8*chunkSize)
+			inputHash := sha256.Sum256(input)
+			started := make(chan struct{})
+			received := make(chan error, 1)
+			readDone := make(chan struct{})
+			var calls atomic.Int64
+			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.Method == http.MethodGet {
+					_, _ = io.WriteString(w, "ok")
+					return
+				}
+				if err := http.NewResponseController(w).EnableFullDuplex(); err != nil {
+					t.Errorf("backend full duplex: %v", err)
+					return
+				}
+				go func() {
+					hash := sha256.New()
+					buffer := make([]byte, chunkSize)
+					n, err := r.Body.Read(buffer)
+					if n > 0 {
+						_, _ = hash.Write(buffer[:n])
+					}
+					close(started)
+					if err == nil {
+						_, err = io.Copy(hash, r.Body)
+					}
+					if errors.Is(err, io.EOF) {
+						err = nil
+					}
+					if err == nil && !bytes.Equal(hash.Sum(nil), inputHash[:]) {
+						err = errors.New("backend received a different request body")
+					}
+					received <- err
+					close(readDone)
+				}()
+				w.Header().Set("Content-Type", "application/octet-stream")
+				w.Header().Set("Trailer", "X-Export-Result")
+				w.WriteHeader(http.StatusAccepted)
+				if err := http.NewResponseController(w).Flush(); err != nil {
+					t.Errorf("backend flush: %v", err)
+					return
+				}
+				_, _ = w.Write(output)
+				w.Header().Set("X-Export-Result", "complete")
+				<-readDone
+			}))
+			defer backend.Close()
+			f, cleanup := minimalFactory(t)
+			defer cleanup()
+			manager, err := downloadbudget.NewManager(8, 8)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer manager.Close()
+			policy := &downloadbudget.Policy{Rate: 128 << 10, Burst: 65536}
+			publication, err := manager.PreparePublication(context.Background(), policy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			publication.Commit()
+			publication.Release()
+			f.DownloadBudget = manager
+			cfg := config.ProxyTarget(backend.URL, ":0")
+			cfg.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: policy.Rate, BurstBytes: policy.Burst}
+			cfg.Servers[0].Locations[0].DownloadPacingPost = true
+			handlers, _, err := f.Build(context.Background(), cfg, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			frontend := start(handlers[":0"])
+			defer frontend.close()
+
+			reader, writer := io.Pipe()
+			resume, finish := make(chan struct{}), make(chan struct{})
+			var resumeOnce, finishOnce sync.Once
+			defer func() {
+				resumeOnce.Do(func() { close(resume) })
+				finishOnce.Do(func() { close(finish) })
+				_ = writer.CloseWithError(context.Canceled)
+			}()
+			wroteSecond := make(chan struct{})
+			sent := make(chan error, 1)
+			go func() {
+				_, err := writer.Write(input[:chunkSize])
+				if err == nil {
+					<-resume
+					_, err = writer.Write(input[chunkSize : 2*chunkSize])
+					close(wroteSecond)
+				}
+				if err == nil {
+					<-finish
+					_, err = writer.Write(input[2*chunkSize:])
+				}
+				sent <- errors.Join(err, writer.Close())
+			}()
+			req, err := http.NewRequest(http.MethodPost, frontend.base+"/export", reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fixedLength {
+				req.ContentLength = int64(len(input))
+			}
+			begin := time.Now()
+			resp, err := frontend.client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.ProtoMajor != protocol || resp.StatusCode != http.StatusAccepted {
+				t.Fatalf("early response: protocol=%s status=%d", resp.Proto, resp.StatusCode)
+			}
+			select {
+			case <-started:
+			case <-time.After(3 * time.Second):
+				t.Fatal("backend did not start reading the request")
+			}
+			resumeOnce.Do(func() { close(resume) })
+			select {
+			case <-wroteSecond:
+			case <-time.After(3 * time.Second):
+				t.Fatal("client could not continue uploading after the early response")
+			}
+			select {
+			case err := <-sent:
+				t.Fatalf("upload ended before the sibling request: %v", err)
+			default:
+			}
+			first := make([]byte, 4096)
+			if _, err := io.ReadFull(resp.Body, first); err != nil {
+				t.Fatal(err)
+			}
+			sibling, err := frontend.client.Get(frontend.base + "/sibling")
+			if err != nil {
+				t.Fatal(err)
+			}
+			siblingBody, err := io.ReadAll(sibling.Body)
+			_ = sibling.Body.Close()
+			if err != nil || sibling.ProtoMajor != protocol || sibling.StatusCode != http.StatusOK || string(siblingBody) != "ok" {
+				t.Fatalf("sibling: protocol=%s status=%d body=%q error=%v", sibling.Proto, sibling.StatusCode, siblingBody, err)
+			}
+			if frontend.connections.Load() != 1 {
+				t.Fatalf("sibling used %d connections, want one", frontend.connections.Load())
+			}
+			finishOnce.Do(func() { close(finish) })
+			if err := <-sent; err != nil {
+				t.Fatalf("upload: %v", err)
+			}
+			if err := <-received; err != nil {
+				t.Fatalf("backend request body: %v", err)
+			}
+			rest, err := io.ReadAll(resp.Body)
+			if err != nil || !bytes.Equal(append(first, rest...), output) ||
+				resp.Trailer.Get("X-Export-Result") != "complete" {
+				t.Fatalf("response length=%d trailer=%v error=%v", len(first)+len(rest), resp.Trailer, err)
+			}
+			if calls.Load() != 2 {
+				t.Fatalf("backend calls=%d, want one POST and one GET", calls.Load())
+			}
+			snapshot := manager.Current().Snapshot()
+			allowance := policy.Burst + int64(float64(policy.Rate)*time.Since(begin).Seconds()) - int64(len(output)) - 2
+			if snapshot.Waits == 0 || snapshot.AvailableBytes > max(allowance, 0)+1024 {
+				t.Fatalf("POST and sibling did not share the byte budget: allowance=%d snapshot=%+v", allowance, snapshot)
+			}
+			if snapshot.Waiters != 0 || snapshot.Outstanding != 0 {
+				t.Fatalf("leaked pacing state: %+v", snapshot)
+			}
+		})
+	}
+}
+
+func testDownloadPacingPostCancellation(t *testing.T, protocol int, start func(http.Handler) pacingDuplexFrontend) {
+	t.Helper()
+	for _, mode := range []string{"request-context", "response-body"} {
+		t.Run("cancel-"+mode, func(t *testing.T) {
+			backendDone := make(chan struct{})
+			var calls atomic.Int64
+			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.Method == http.MethodGet {
+					_, _ = io.WriteString(w, "ok")
+					return
+				}
+				if err := http.NewResponseController(w).EnableFullDuplex(); err != nil {
+					t.Errorf("backend full duplex: %v", err)
+					return
+				}
+				first := make([]byte, 4096)
+				if _, err := r.Body.Read(first); err != nil {
+					t.Errorf("backend first request read: %v", err)
+					return
+				}
+				go func() { _, _ = io.Copy(io.Discard, r.Body) }()
+				w.WriteHeader(http.StatusAccepted)
+				if err := http.NewResponseController(w).Flush(); err != nil {
+					t.Errorf("backend flush: %v", err)
+					return
+				}
+				<-r.Context().Done()
+				close(backendDone)
+			}))
+			defer backend.Close()
+			f, cleanup := minimalFactory(t)
+			defer cleanup()
+			manager, err := downloadbudget.NewManager(8, 8)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer manager.Close()
+			policy := &downloadbudget.Policy{Rate: 128 << 10, Burst: 65536}
+			publication, err := manager.PreparePublication(context.Background(), policy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			publication.Commit()
+			publication.Release()
+			f.DownloadBudget = manager
+			cfg := config.ProxyTarget("http://exporter", ":0")
+			cfg.Upstreams = []config.UpstreamConfig{{
+				Name: "exporter", Strategy: "round_robin",
+				Servers:  []config.UpstreamServer{{Address: backend.Listener.Addr().String(), Weight: 1}},
+				MaxFails: 1, FailTimeout: config.Duration(10 * time.Second),
+			}}
+			cfg.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: policy.Rate, BurstBytes: policy.Burst}
+			cfg.Servers[0].Locations[0].DownloadPacingPost = true
+			handlers, _, err := f.Build(context.Background(), cfg, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			frontCanceled := make(chan struct{})
+			frontend := start(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					go func() {
+						<-r.Context().Done()
+						close(frontCanceled)
+					}()
+				}
+				handlers[":0"].ServeHTTP(w, r)
+			}))
+			defer frontend.close()
+			reader, writer := io.Pipe()
+			release := make(chan struct{})
+			var releaseOnce sync.Once
+			defer func() {
+				releaseOnce.Do(func() { close(release) })
+				_ = writer.CloseWithError(context.Canceled)
+			}()
+			go func() {
+				_, _ = writer.Write(bytes.Repeat([]byte("u"), 16<<10))
+				<-release
+				_ = writer.Close()
+			}()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, frontend.base+"/export", reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := frontend.client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.ProtoMajor != protocol || resp.StatusCode != http.StatusAccepted {
+				_ = resp.Body.Close()
+				t.Fatalf("early response: protocol=%s status=%d", resp.Proto, resp.StatusCode)
+			}
+			if mode == "request-context" {
+				cancel()
+				// Wake the client transport's blocked request-body reader.
+				_ = writer.CloseWithError(context.Canceled)
+			} else if err := resp.Body.Close(); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-frontCanceled:
+			case <-time.After(3 * time.Second):
+				t.Fatal("cancellation did not reach the frontend")
+			}
+			select {
+			case <-backendDone:
+			case <-time.After(3 * time.Second):
+				t.Fatal("cancellation did not reach the backend")
+			}
+			_ = resp.Body.Close()
+			releaseOnce.Do(func() { close(release) })
+			sibling, err := frontend.client.Get(frontend.base + "/sibling")
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(sibling.Body)
+			_ = sibling.Body.Close()
+			if err != nil || sibling.ProtoMajor != protocol || sibling.StatusCode != http.StatusOK || string(body) != "ok" {
+				t.Fatalf("sibling after cancellation: protocol=%s status=%d body=%q error=%v pools=%+v",
+					sibling.Proto, sibling.StatusCode, body, err, f.PoolReg.Snapshot())
+			}
+			if frontend.connections.Load() != 1 || calls.Load() != 2 {
+				t.Fatalf("connections=%d backend calls=%d, want one connection and one POST plus one GET",
+					frontend.connections.Load(), calls.Load())
 			}
 		})
 	}
@@ -576,6 +1632,68 @@ func TestDownloadPacingFenceRefusalChecksClientCertificate(t *testing.T) {
 	}
 }
 
+func TestDownloadPacingFenceBoundsHTTP1RequestCleanup(t *testing.T) {
+	factory, cleanup := minimalFactory(t)
+	defer cleanup()
+	manager, err := downloadbudget.NewManager(4, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	factory.DownloadBudget = manager
+	guard, err := manager.PrepareEnable(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guard.Release()
+	policy, err := clientaddr.NewPolicy(nil, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink := &recordingSink{}
+	handler := middleware.Chain(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("transition refusal reached the handler")
+	}), factory.globalChain(policy, nil, []middleware.AccessSink{sink})...)
+	frontend := httptest.NewUnstartedServer(handler)
+	frontend.Config.ConnContext = reqdeadline.ConnContext
+	frontend.Start()
+	defer frontend.Close()
+	for _, framing := range []string{
+		"Content-Length: 8\r\n",
+		"Transfer-Encoding: chunked\r\n",
+		"Content-Length: 8\r\nExpect: 100-continue\r\n",
+	} {
+		conn, err := net.DialTimeout("tcp", frontend.Listener.Addr().String(), time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fmt.Fprintf(conn, "POST / HTTP/1.1\r\nHost: test\r\n%s\r\n", framing); err != nil {
+			t.Fatal(err)
+		}
+		response, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodPost})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, readErr := io.Copy(io.Discard, response.Body)
+		_ = response.Body.Close()
+		_ = conn.Close()
+		if readErr != nil || response.StatusCode != http.StatusServiceUnavailable || !response.Close {
+			t.Fatalf("framing %q: status=%d close=%t error=%v", framing, response.StatusCode, response.Close, readErr)
+		}
+	}
+	if len(sink.records) != 3 {
+		t.Fatalf("transition access records = %+v", sink.records)
+	}
+	for _, record := range sink.records {
+		if record.Status != http.StatusServiceUnavailable || record.PacingReason != "download_transition" {
+			t.Fatalf("transition access record = %+v", record)
+		}
+	}
+}
+
 func TestDownloadPacingLiveConfigurationTransitions(t *testing.T) {
 	unpacedEntered, pacedEntered := make(chan struct{}), make(chan struct{})
 	unpacedRelease, pacedRelease := make(chan struct{}), make(chan struct{})
@@ -849,9 +1967,16 @@ func TestDownloadPacingTuningKeepsRealServerAdmitting(t *testing.T) {
 		_, _ = io.WriteString(w, strings.Repeat("x", 1024))
 	}))
 	defer backend.Close()
-	tlsBackend := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	var tlsBackendConnections atomic.Int64
+	tlsBackend := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "secure")
 	}))
+	tlsBackend.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			tlsBackendConnections.Add(1)
+		}
+	}
+	tlsBackend.StartTLS()
 	defer tlsBackend.Close()
 	signingKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -1148,6 +2273,9 @@ func TestDownloadPacingTuningKeepsRealServerAdmitting(t *testing.T) {
 	if jwksFetches.Load() != 1 {
 		t.Fatalf("tuning replaced the live JWT cache: %d JWKS fetches", jwksFetches.Load())
 	}
+	if tlsBackendConnections.Load() != 1 {
+		t.Fatalf("tuning replaced the established upstream TLS connection: %d connections", tlsBackendConnections.Load())
+	}
 	if after := factory.RT.Inspection.Snapshot(); after.Limits != inspectionBefore.Limits || after.LimitsVersion != inspectionBefore.LimitsVersion {
 		t.Fatal("tuning changed the live inspection limits")
 	}
@@ -1431,7 +2559,7 @@ func BenchmarkDownloadPacingFence(b *testing.B) {
 		b.Run(mode, func(b *testing.B) {
 			handler := http.Handler(next)
 			if mode != "without_fence" {
-				handler = downloadPacingFence(manager, nil)(next)
+				handler = downloadPacingFence(manager, nil, nil)(next)
 			}
 			if mode == "enabled" {
 				p, err := manager.PreparePublication(context.Background(), &downloadbudget.Policy{Rate: 1, Burst: 65536})

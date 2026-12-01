@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: agpl
 
 import http.server
+import itertools
 import pathlib
 import sys
 import time
@@ -12,10 +13,25 @@ from workload import sample_body
 
 DOWNLOAD = sample_body()
 DOWNLOAD_ETAG = '"fixture-v1"'
+EXPORT_SEQUENCE = itertools.count(1)
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+
+    def do_POST(self):
+        if self.path != "/post.bin" or self.headers.get("Content-Length") != "6":
+            self.send_error(400)
+            return
+        if self.rfile.read(6) != b"export":
+            self.send_error(400)
+            return
+        self.send_response(200)
+        self.send_header("X-Fixture-Origin", str(next(EXPORT_SEQUENCE)))
+        self.send_header("Cache-Control", "public, max-age=60")
+        self.send_header("Content-Length", str(len(DOWNLOAD)))
+        self.end_headers()
+        self.wfile.write(DOWNLOAD)
 
     def do_GET(self):
         if self.path not in ("/tiny.txt", "/slow", "/proxy.bin", "/cached.bin"):

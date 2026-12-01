@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,10 +27,97 @@ import (
 	"jul/internal/config"
 	"jul/internal/downloadbudget"
 	"jul/internal/lifecycle"
+	"jul/internal/reqdeadline"
 	"jul/internal/server"
 	"jul/internal/versionid"
 	"jul/internal/waf"
 )
+
+func TestDownloadPacingPostWAFInspectionAndReplay(t *testing.T) {
+	var calls atomic.Int64
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_, _ = io.Copy(w, r.Body)
+	}))
+	defer backend.Close()
+	factory, cleanup := minimalFactory(t)
+	defer cleanup()
+	factory.Versions = versionid.Process()
+	manager, err := downloadbudget.NewManager(8, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	policy := &downloadbudget.Policy{Rate: 1 << 20, Burst: 65536}
+	publication, err := manager.PreparePublication(context.Background(), policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publication.Commit()
+	publication.Release()
+	factory.DownloadBudget = manager
+	cfg := config.ProxyTarget(backend.URL, ":0")
+	cfg.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: policy.Rate, BurstBytes: policy.Burst}
+	cfg.Servers[0].Locations[0].DownloadPacingPost = true
+	cfg.WAF = config.WAFConfig{
+		Enabled: true, Mode: "block", BlockStatus: http.StatusForbidden, RequestBodyLimit: 128 << 10,
+		InlineRules: `SecRequestBodyAccess On
+SecRule ARGS:bad "@streq attack" "id:111422,phase:2,deny,status:403,log"`,
+	}
+	handlers, _, err := factory.Build(context.Background(), cfg, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frontend := httptest.NewUnstartedServer(handlers[":0"])
+	frontend.Config.ConnContext = reqdeadline.ConnContext
+	frontend.Start()
+	defer frontend.Close()
+
+	for _, tc := range []struct {
+		body string
+		want int
+	}{
+		{"bad=attack", http.StatusForbidden},
+		{"bad=clean", http.StatusOK},
+	} {
+		response, err := frontend.Client().Post(frontend.URL, "application/x-www-form-urlencoded", strings.NewReader(tc.body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if err != nil || response.StatusCode != tc.want || (tc.want == http.StatusOK && string(body) != tc.body) {
+			t.Fatalf("body=%q status=%d response=%q error=%v", tc.body, response.StatusCode, body, err)
+		}
+	}
+	if calls.Load() != 1 || factory.Metrics.DownloadPostAdmissionRefusalCount() != 0 {
+		t.Fatalf("WAF replay: backend calls=%d pacing refusals=%d", calls.Load(), factory.Metrics.DownloadPostAdmissionRefusalCount())
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := manager.Current().Reconfigure(downloadbudget.Policy{Rate: 1, Burst: policy.Burst}); err != nil {
+		t.Fatal(err)
+	}
+	grant, err := manager.Current().Acquire(ctx, policy.Burst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := grant.Settle(grant.Size()); err != nil {
+		t.Fatal(err)
+	}
+	before := manager.Current().Snapshot().ChargedBytes
+	response, err := frontend.Client().Post(frontend.URL, "application/x-www-form-urlencoded", strings.NewReader("bad=clean"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err != nil || response.StatusCode != http.StatusTooManyRequests || len(body) != 0 ||
+		response.Header.Get("Retry-After") != "1" || calls.Load() != 1 ||
+		factory.Metrics.DownloadPostAdmissionRefusalCount() != 1 || manager.Current().Snapshot().ChargedBytes != before {
+		t.Fatalf("WAF then pacing refusal: status=%d body=%q backend calls=%d error=%v", response.StatusCode, body, calls.Load(), err)
+	}
+}
 
 func TestWAFEventAttributionAfterPacingTuning(t *testing.T) {
 	const secret = "waf-pacing-predicate"

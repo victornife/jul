@@ -38,13 +38,32 @@ type Manager struct {
 // enable transition is being prepared or while unpaced responses are active.
 var ErrTransition = errors.New("download budget: enable transition in progress")
 
-// UnpacedLease tracks one potentially eligible response selected while pacing
-// is disabled. Its owner must release it only after application body writes
-// and response-middleware finalization have ended. It does not wait for server
-// or transport finalization and does not bound later network emission.
+// UnpacedLease tracks one selection until it is known to be paced or its
+// unpaced response finishes. It does not wait for server or transport
+// finalization and does not bound later network emission.
 type UnpacedLease struct {
 	manager *Manager
 	once    sync.Once
+}
+
+// Selection carries a serving decision across the handler-generation boundary.
+type Selection struct {
+	Budget *Budget
+	Lease  *UnpacedLease
+	Err    error
+}
+
+type selectionContextKey struct{}
+
+// WithSelection records a decision made before acquiring a handler generation.
+func WithSelection(ctx context.Context, selection Selection) context.Context {
+	return context.WithValue(ctx, selectionContextKey{}, selection)
+}
+
+// SelectionFromContext returns the decision made at the serving boundary.
+func SelectionFromContext(ctx context.Context) (Selection, bool) {
+	selection, ok := ctx.Value(selectionContextKey{}).(Selection)
+	return selection, ok
 }
 
 // Done releases the response's transition lease. It is safe to call repeatedly.
@@ -65,6 +84,18 @@ func (l *UnpacedLease) Done() {
 // in that case. All potentially eligible responses must select before writing,
 // including while disabled, and release an unpaced lease on every exit path.
 func (m *Manager) Select() (*Budget, *UnpacedLease, error) {
+	return m.selectBudget(false)
+}
+
+// SelectTracked also tracks selections made while the budget is enabled.
+// Release the lease once a selection is known to be paced, or after an
+// unpaced response and its middleware finalization finish. This lets a
+// scope-changing publication drain responses from the previous scope.
+func (m *Manager) SelectTracked() (*Budget, *UnpacedLease, error) {
+	return m.selectBudget(true)
+}
+
+func (m *Manager) selectBudget(trackEnabled bool) (*Budget, *UnpacedLease, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
@@ -73,14 +104,15 @@ func (m *Manager) Select() (*Budget, *UnpacedLease, error) {
 	if m.enabling {
 		return nil, nil, ErrTransition
 	}
-	if budget := m.current.Load(); budget != nil {
+	budget := m.current.Load()
+	if budget != nil && !trackEnabled {
 		return budget, nil, nil
 	}
 	if m.unpaced == ^uint64(0) {
 		return nil, nil, ErrQueueFull
 	}
 	m.unpaced++
-	return nil, &UnpacedLease{manager: m}, nil
+	return budget, &UnpacedLease{manager: m}, nil
 }
 
 // EnableGuard blocks new selections until Release. Publication must be

@@ -228,6 +228,10 @@ func (h *proxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// and for a 101 upgrade only once the spliced connection closes, so the slot
 	// spans the request's real lifetime including WebSocket and SSE streams.
 	defer h.admission.Release()
+	if !middleware.AdmitDownloadPacing(w, r) {
+		return
+	}
+	r = middleware.GuardDownloadPacingProxyBody(r)
 	if respwriter.ActiveExchangeFrom(r.Context()) == nil {
 		if reg, genID := respwriter.ExchangeRegistryFrom(r.Context()); reg != nil {
 			var releaseEx func()
@@ -451,6 +455,10 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 	// A transport error caused by the client's own body (malformed framing, over
 	// client_max_body_size, cut off) is the client's failure, not the backend's.
 	inbound := upstream.WatchInboundBody(req)
+	var responseInbound *upstream.InboundBody
+	if middleware.DownloadPacingPostSelected(req.Context()) {
+		responseInbound = inbound
+	}
 
 	committed := proxyCommitFrom(req.Context())
 	attempts := 0
@@ -564,7 +572,7 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 			}
 			outClass := upstream.HTTPOutcomeClass(r.StatusCode)
 			if outClass == upstream.OutcomeNone || !rr.RetryOn.Contains(outClass) {
-				t.wrapRetainedResponse(req.Context(), actx, b, r, rr.RetryOn, backendLabel, &finishRetryContext)
+				t.wrapRetainedResponse(req.Context(), actx, responseInbound, b, r, rr.RetryOn, backendLabel, &finishRetryContext)
 				resp = r
 				return upstream.AttemptResult{Retain: true, RetainContext: &finishRetryContext}
 			}
@@ -573,7 +581,7 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 			if !started && rr.Replayable && req.GetBody != nil && nextAttemptBody != nil {
 				rewound, berr := req.GetBody()
 				if berr != nil {
-					t.wrapRetainedResponse(req.Context(), actx, b, r, rr.RetryOn, backendLabel, &finishRetryContext)
+					t.wrapRetainedResponse(req.Context(), actx, responseInbound, b, r, rr.RetryOn, backendLabel, &finishRetryContext)
 					resp = r
 					rewindStopped = true
 					return upstream.AttemptResult{Retain: true, RetainContext: &finishRetryContext}
@@ -592,7 +600,7 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 						_ = (*nextAttemptBody).Close()
 						*nextAttemptBody = nil
 					}
-					t.wrapRetainedResponse(req.Context(), actx, b, r, rr.RetryOn, backendLabel, &finishRetryContext)
+					t.wrapRetainedResponse(req.Context(), actx, responseInbound, b, r, rr.RetryOn, backendLabel, &finishRetryContext)
 					if retainedStopResp != nil {
 						*retainedStopResp = r
 					}
@@ -659,6 +667,7 @@ func (t *balancingTransport) liveApplicationDecision(status int, retryOn upstrea
 
 func (t *balancingTransport) wrapRetainedResponse(
 	inbound, actx context.Context,
+	inboundBody *upstream.InboundBody,
 	b upstream.Attempt,
 	r *http.Response,
 	retryOn upstream.OutcomeMask,
@@ -673,6 +682,11 @@ func (t *balancingTransport) wrapRetainedResponse(
 	}
 	r.Body = upstream.WrapAttemptBody(r.Body, upstream.OwedBodyLength(r), inbound, actx,
 		func(classification upstream.AttemptClassification, bodyErr error) {
+			attributed := inboundBody.Attribute(bodyErr)
+			var clientBodyErr *upstream.ClientBodyError
+			if errors.As(attributed, &clientBodyErr) {
+				classification = upstream.ClassifyAttemptError(attributed, inbound, actx)
+			}
 			fallback := classification
 			if classification.Origin() == upstream.OriginSuccess {
 				fallback = nonCircuitClass

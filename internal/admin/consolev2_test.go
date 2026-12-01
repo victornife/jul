@@ -1222,6 +1222,68 @@ func TestTrafficControlsVersionRequiresRawPermission(t *testing.T) {
 	}
 }
 
+func TestTrafficControlsSeparatesRuntimePacingAndChecksStatusPermission(t *testing.T) {
+	cfg := &config.Config{DownloadPacing: &config.DownloadPacingConfig{
+		Enabled: true, RateBytesPerSecond: 524288, BurstBytes: 131072,
+	}}
+	live := &config.Config{Servers: []config.ServerConfig{{
+		Locations: []config.LocationConfig{{DownloadPacingPost: true}},
+	}}}
+	snapshot := observability.DownloadPacingMetricsSnapshot{
+		Enabled: true, RateBytesPerSecond: 262144, BurstBytes: 65536,
+		AvailableBytes: 1234, Waiters: 2, Outstanding: 3, ReservedBytes: 400,
+		ChargedBytes: 500, Waits: 6, QueueRejected: 7, PostAdmissionRefusals: 8,
+	}
+	calls := 0
+	s := newTestServer(t, config.AdminConfig{}, Deps{
+		LoadConfig: func() (*config.Config, error) { return cfg, nil },
+		LiveSnapshot: func() server.LiveSnapshot {
+			return server.LiveSnapshot{RawConfig: live}
+		},
+		DownloadPacingSnapshot: func() observability.DownloadPacingMetricsSnapshot {
+			calls++
+			return snapshot
+		},
+	})
+	for _, tt := range []struct {
+		name        string
+		permissions []rbac.Permission
+		wantRuntime bool
+	}{
+		{"status", []rbac.Permission{rbac.StatusRead}, true},
+		{"config-only", []rbac.Permission{rbac.ConfigRead}, false},
+		{"cache-inspection", []rbac.Permission{rbac.CacheInspect}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			before := calls
+			req := httptest.NewRequest(http.MethodGet, "/api/traffic-controls", nil)
+			req = req.WithContext(rbac.WithIdentity(req.Context(), rbac.Identity{Permissions: tt.permissions}))
+			rr := httptest.NewRecorder()
+			s.handleTrafficControls(rr, req)
+			var body struct {
+				DownloadPacing        DownloadPacingProjection         `json:"download_pacing"`
+				DownloadPacingRuntime *DownloadPacingRuntimeProjection `json:"download_pacing_runtime"`
+			}
+			if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			if (body.DownloadPacingRuntime != nil) != tt.wantRuntime || (calls > before) != tt.wantRuntime {
+				t.Fatalf("runtime = %+v, snapshot calls = %d", body.DownloadPacingRuntime, calls-before)
+			}
+			if tt.wantRuntime {
+				want := DownloadPacingRuntimeProjection{
+					Enabled: true, PostRoutes: 1, RateBytesPerSecond: 262144, BurstBytes: 65536,
+					AvailableBytes: 1234, Waiters: 2, Outstanding: 3, ReservedBytes: 400,
+					ChargedBytes: 500, Waits: 6, QueueRejected: 7, PostAdmissionRefusals: 8,
+				}
+				if *body.DownloadPacingRuntime != want || body.DownloadPacing.RateBytesPerSecond != 524288 {
+					t.Fatalf("editable=%+v runtime=%+v", body.DownloadPacing, body.DownloadPacingRuntime)
+				}
+			}
+		})
+	}
+}
+
 func TestTrafficControlsInspectionPreviewRejectsStaleBaseline(t *testing.T) {
 	s, path := v2WriteServer(t)
 	projection := httptest.NewRecorder()

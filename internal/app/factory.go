@@ -1226,7 +1226,7 @@ func (f *HandlerFactory) globalChain(policy *clientaddr.Policy, compress middlew
 	}
 	if f.DownloadBudget != nil {
 		// Observers must see transition refusals; response finalization stays inside the lease.
-		mws = append(mws, downloadPacingFence(f.DownloadBudget, f.Metrics))
+		mws = append(mws, downloadPacingFence(f.DownloadBudget, f.Metrics, f.Log))
 	}
 	mws = append(mws, middleware.Recover(f.Log))
 	if compress != nil {

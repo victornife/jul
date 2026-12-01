@@ -186,6 +186,8 @@ func exerciseAllMetrics(m *Metrics) {
 
 	m.ObserveCompression("gzip")
 	m.ObserveDownloadPacingSelection("selected")
+	m.ObserveDownloadPostAdmissionRefusal("timeout")
+	m.ObserveDownloadPacingFailure("wait_timeout", "committed")
 	m.ObserveCacheRevalidation("stored")
 	m.ObserveCacheCaptureSkipped("budget")
 	m.ObserveCacheFillLock("wait")

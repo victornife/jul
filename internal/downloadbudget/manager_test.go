@@ -78,6 +78,61 @@ func TestManagerPreparedPublicationPreservesLiveStateAndCredit(t *testing.T) {
 	}
 }
 
+func TestManagerScopePublicationDrainsTrackedUnpacedSelections(t *testing.T) {
+	m, err := NewManager(2, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	policy := Policy{Rate: 1, Burst: 10}
+	enableManager(t, m, policy)
+	budget, unpaced, err := m.SelectTracked()
+	if err != nil || budget != m.Current() || unpaced == nil {
+		t.Fatalf("tracked selection: budget %p lease %p error %v", budget, unpaced, err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		publication, err := m.PreparePublication(ctx, &policy)
+		if publication != nil {
+			publication.Release()
+		}
+		result <- err
+	}()
+	waitFor(t, func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.enabling
+	})
+	if _, _, err := m.SelectTracked(); !errors.Is(err, ErrTransition) {
+		t.Fatalf("selection during scope change: %v", err)
+	}
+	select {
+	case err := <-result:
+		t.Fatalf("publication passed an active unpaced selection: %v", err)
+	default:
+	}
+	unpaced.Done()
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("publication did not finish after the selection drained")
+	}
+	if m.Current() != budget {
+		t.Fatal("aborted scope publication changed the budget")
+	}
+	next, lease, err := m.SelectTracked()
+	if err != nil || next != budget || lease == nil {
+		t.Fatalf("selection after scope publication: budget %p lease %p error %v", next, lease, err)
+	}
+	lease.Done()
+}
+
 func TestManagerTuningKeepsSelectionsAndCredit(t *testing.T) {
 	c := &clock{now: time.Unix(1, 0)}
 	m, err := newManager(2, 4, c.read)

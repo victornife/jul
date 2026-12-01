@@ -100,6 +100,7 @@ type Budget struct {
 	maxOutstanding int
 	outstanding    int
 	reserved       int64
+	chargedBytes   uint64
 	waits          uint64
 	queueRejected  uint64
 	pendingDone    <-chan struct{}
@@ -505,6 +506,7 @@ type Snapshot struct {
 	Waiters        int
 	Outstanding    int
 	ReservedBytes  int64
+	ChargedBytes   uint64
 	Waits          uint64
 	QueueRejected  uint64
 	Closed         bool
@@ -516,7 +518,7 @@ func (b *Budget) Snapshot() Snapshot {
 	b.refill(b.now())
 	return Snapshot{
 		Policy: b.policy, AvailableBytes: b.credit / scale, Waiters: b.waiterCount(),
-		Outstanding: b.outstanding, ReservedBytes: b.reserved, Waits: b.waits,
+		Outstanding: b.outstanding, ReservedBytes: b.reserved, ChargedBytes: b.chargedBytes, Waits: b.waits,
 		QueueRejected: b.queueRejected, Closed: b.closed,
 	}
 }
@@ -546,6 +548,7 @@ func (g *Grant) Settle(written int64) error {
 		return ErrSettled
 	}
 	g.settled = true
+	b.chargedBytes += uint64(written)
 	b.refill(b.now())
 	b.credit = min(b.policy.Burst*scale, b.credit+(g.size-written)*scale)
 	b.outstanding--

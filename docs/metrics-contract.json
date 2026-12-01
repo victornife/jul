@@ -215,6 +215,13 @@
       "state": "merged_release_pending"
     },
     {
+      "name": "jul_download_pacing_charged_bytes_total",
+      "type": "counter",
+      "help": "Body bytes charged to the download budget at grant settlement.",
+      "labels": [],
+      "state": "merged_release_pending"
+    },
+    {
       "name": "jul_download_pacing_enabled",
       "type": "gauge",
       "help": "Whether new eligible responses use the process download budget.",
@@ -222,10 +229,29 @@
       "state": "merged_release_pending"
     },
     {
+      "name": "jul_download_pacing_failures_total",
+      "type": "counter",
+      "help": "Download pacing failures by bounded reason and response commitment phase.",
+      "labels": [
+        "phase",
+        "reason"
+      ],
+      "state": "merged_release_pending"
+    },
+    {
       "name": "jul_download_pacing_grants",
       "type": "gauge",
       "help": "Current outstanding download budget grants.",
       "labels": [],
+      "state": "merged_release_pending"
+    },
+    {
+      "name": "jul_download_pacing_post_admission_refusals_total",
+      "type": "counter",
+      "help": "POST download pacing admission refusals, labeled by bounded reason.",
+      "labels": [
+        "reason"
+      ],
       "state": "merged_release_pending"
     },
     {

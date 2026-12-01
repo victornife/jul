@@ -82,6 +82,7 @@ export function TrafficControlsPanel() {
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ["traffic-controls"],
     queryFn: fetchTrafficControls,
+    refetchInterval: 5_000,
   });
   const [editing, setEditing] = useState<TrafficEditorKind | null>(null);
   const [quotaEditing, setQuotaEditing] = useState(false);
@@ -205,6 +206,33 @@ export function TrafficControlsPanel() {
             )}
             <KV k="bytes per second" v={data.download_pacing?.rate_bytes_per_second} />
             <KV k="burst bytes" v={data.download_pacing?.burst_bytes} />
+            <KV k="scope" v="GET and opted-in POST responses" />
+            {data.download_pacing_runtime !== undefined ? (
+              <>
+                <p className="pt-2 text-xs text-jul-muted">
+                  Runtime budget (sampled; editable settings above may be staged for restart)
+                </p>
+                <KV k="runtime" v={data.download_pacing_runtime.enabled ? "enabled" : "disabled"} />
+                <KV k="effective scope" v="GET and opted-in POST responses" />
+                <KV k="POST routes" v={data.download_pacing_runtime.post_routes} />
+                <KV k="runtime bytes/s" v={data.download_pacing_runtime.rate_bytes_per_second} />
+                <KV k="runtime burst" v={data.download_pacing_runtime.burst_bytes} />
+                <KV k="available bytes" v={data.download_pacing_runtime.available_bytes} />
+                <KV k="waiting" v={data.download_pacing_runtime.waiters} />
+                <KV k="outstanding grants" v={data.download_pacing_runtime.outstanding} />
+                <KV k="reserved bytes" v={data.download_pacing_runtime.reserved_bytes} />
+                <KV k="charged bytes" v={data.download_pacing_runtime.charged_bytes} />
+                <KV k="waits since start" v={data.download_pacing_runtime.waits} />
+                <KV k="queue refusals" v={data.download_pacing_runtime.queue_rejected} />
+                <KV k="POST refusals" v={data.download_pacing_runtime.post_admission_refusals} />
+              </>
+            ) : (
+              data.download_pacing !== undefined && (
+                <p className="pt-2 text-xs text-jul-muted">
+                  Runtime pacing activity is unavailable on this server or without status access.
+                </p>
+              )
+            )}
           </div>
         </SectionCard>
 

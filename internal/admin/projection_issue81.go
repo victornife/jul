@@ -76,6 +76,23 @@ type DownloadPacingProjection struct {
 	BurstBytes         int64 `json:"burst_bytes"`
 }
 
+// DownloadPacingRuntimeProjection is a sampled process-wide budget, separate
+// from the editable configuration, which may be staged for restart.
+type DownloadPacingRuntimeProjection struct {
+	Enabled               bool   `json:"enabled"`
+	PostRoutes            int    `json:"post_routes"`
+	RateBytesPerSecond    int64  `json:"rate_bytes_per_second"`
+	BurstBytes            int64  `json:"burst_bytes"`
+	AvailableBytes        int64  `json:"available_bytes"`
+	Waiters               int    `json:"waiters"`
+	Outstanding           int    `json:"outstanding"`
+	ReservedBytes         int64  `json:"reserved_bytes"`
+	ChargedBytes          uint64 `json:"charged_bytes"`
+	Waits                 uint64 `json:"waits"`
+	QueueRejected         uint64 `json:"queue_rejected"`
+	PostAdmissionRefusals uint64 `json:"post_admission_refusals"`
+}
+
 // CompleteCacheProjection preserves every current [cache] schema field. The
 // memory_max compatibility alias remains for one release while the canonical
 // memory_max_size name is adopted by the guided editor.
@@ -114,18 +131,19 @@ type ServerLimitsProjection struct {
 // Global & Traffic Controls area. Keeping it separate from the legacy internal
 // projection avoids widening the per-location rate-limit contract.
 type issue81TrafficControlsProjection struct {
-	ConfigAuthority   string                         `json:"config_authority,omitempty"`
-	BaseVersion       string                         `json:"base_version,omitempty"`
-	Global            *GlobalSettingsProjection      `json:"global"`
-	Compression       *CompleteCompressionProjection `json:"compression"`
-	RateLimit         *GlobalRateLimitProjection     `json:"rate_limit"`
-	DownloadPacing    DownloadPacingProjection       `json:"download_pacing"`
-	QuotaPolicies     []QuotaPolicyProjection        `json:"quota_policies"`
-	AdmissionPolicies []AdmissionPolicyProjection    `json:"admission_policies"`
-	Cache             *CompleteCacheProjection       `json:"cache"`
-	Servers           []ServerLimitsProjection       `json:"servers"`
-	Tracing           *TracingProjection             `json:"tracing,omitempty"`
-	AccessLog         *AccessLogProjection           `json:"access_log,omitempty"`
+	ConfigAuthority       string                           `json:"config_authority,omitempty"`
+	BaseVersion           string                           `json:"base_version,omitempty"`
+	Global                *GlobalSettingsProjection        `json:"global"`
+	Compression           *CompleteCompressionProjection   `json:"compression"`
+	RateLimit             *GlobalRateLimitProjection       `json:"rate_limit"`
+	DownloadPacing        DownloadPacingProjection         `json:"download_pacing"`
+	DownloadPacingRuntime *DownloadPacingRuntimeProjection `json:"download_pacing_runtime,omitempty"`
+	QuotaPolicies         []QuotaPolicyProjection          `json:"quota_policies"`
+	AdmissionPolicies     []AdmissionPolicyProjection      `json:"admission_policies"`
+	Cache                 *CompleteCacheProjection         `json:"cache"`
+	Servers               []ServerLimitsProjection         `json:"servers"`
+	Tracing               *TracingProjection               `json:"tracing,omitempty"`
+	AccessLog             *AccessLogProjection             `json:"access_log,omitempty"`
 }
 
 func lifecycleFieldProjection(path string) LifecycleFieldProjection {

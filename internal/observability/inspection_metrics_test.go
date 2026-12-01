@@ -16,7 +16,7 @@ func TestDownloadPacingMetricsReportBoundedSnapshot(t *testing.T) {
 	m.ObserveDownloadPacingSelection("untrusted-route-1")
 	m.ObserveDownloadPacingSelection("untrusted-route-2")
 	m.SetDownloadPacingSource(func() DownloadPacingMetricsSnapshot {
-		return DownloadPacingMetricsSnapshot{Enabled: true, Waiters: 2, Outstanding: 3, ReservedBytes: 40, Waits: 5, QueueRejected: 6}
+		return DownloadPacingMetricsSnapshot{Enabled: true, Waiters: 2, Outstanding: 3, ReservedBytes: 40, ChargedBytes: 7, Waits: 5, QueueRejected: 6}
 	})
 	families, err := m.registry.Gather()
 	if err != nil {
@@ -25,7 +25,8 @@ func TestDownloadPacingMetricsReportBoundedSnapshot(t *testing.T) {
 	want := map[string]float64{
 		"jul_download_pacing_enabled": 1, "jul_download_pacing_waiters": 2,
 		"jul_download_pacing_grants": 3, "jul_download_pacing_reserved_bytes": 40,
-		"jul_download_pacing_waits_total": 5, "jul_download_pacing_queue_rejections_total": 6,
+		"jul_download_pacing_charged_bytes_total": 7,
+		"jul_download_pacing_waits_total":         5, "jul_download_pacing_queue_rejections_total": 6,
 	}
 	for _, family := range families {
 		if family.GetName() == "jul_download_pacing_selections_total" {
@@ -63,6 +64,63 @@ func TestDownloadPacingMetricsReportBoundedSnapshot(t *testing.T) {
 	if len(want) != 0 {
 		t.Fatalf("missing pacing metrics: %v", want)
 	}
+}
+
+func TestDownloadPacingPostAdmissionRefusalLabelsAreBounded(t *testing.T) {
+	m := NewMetrics()
+	m.ObserveDownloadPostAdmissionRefusal("queue_full")
+	m.ObserveDownloadPostAdmissionRefusal("route-1")
+	m.ObserveDownloadPostAdmissionRefusal("route-2")
+	if got := m.DownloadPostAdmissionRefusalCount(); got != 3 {
+		t.Fatalf("refusal count = %d, want 3", got)
+	}
+	families, err := m.registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, family := range families {
+		if family.GetName() != "jul_download_pacing_post_admission_refusals_total" {
+			continue
+		}
+		got := make(map[string]float64)
+		for _, metric := range family.GetMetric() {
+			got[metric.GetLabel()[0].GetValue()] = metric.GetCounter().GetValue()
+		}
+		if len(got) != 2 || got["queue_full"] != 1 || got["unknown"] != 2 {
+			t.Fatalf("unexpected refusal series: %v", got)
+		}
+		return
+	}
+	t.Fatal("POST admission refusal metric missing")
+}
+
+func TestDownloadPacingFailureLabelsAreBounded(t *testing.T) {
+	m := NewMetrics()
+	m.ObserveDownloadPacingFailure("wait_timeout", "committed")
+	m.ObserveDownloadPacingFailure("route-1", "client-1")
+	m.ObserveDownloadPacingFailure("route-2", "client-2")
+	families, err := m.registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, family := range families {
+		if family.GetName() != "jul_download_pacing_failures_total" {
+			continue
+		}
+		got := make(map[string]float64)
+		for _, metric := range family.GetMetric() {
+			labels := make(map[string]string)
+			for _, label := range metric.GetLabel() {
+				labels[label.GetName()] = label.GetValue()
+			}
+			got[labels["reason"]+":"+labels["phase"]] = metric.GetCounter().GetValue()
+		}
+		if len(got) != 2 || got["wait_timeout:committed"] != 1 || got["unknown:unknown"] != 2 {
+			t.Fatalf("unexpected failure series: %v", got)
+		}
+		return
+	}
+	t.Fatal("download pacing failure metric missing")
 }
 
 func TestGuestReservationMetricsReportManagedCapacity(t *testing.T) {

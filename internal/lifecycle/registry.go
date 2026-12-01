@@ -649,6 +649,8 @@ func locationEntries() []Entry {
 		loc+"cache_control",
 		loc+"directory_listing",
 	)...)
+	out = append(out, hot(loc+"download_pacing_post", SubDownloadPacing,
+		"POST eligibility is published with the handler generation under the download pacing selection fence"))
 	out = append(out, hotGroup(SubAuth, "auth modifiers are rebuilt around each location action on every successful reload",
 		loc+"auth.allow",
 		loc+"auth.basic.file",

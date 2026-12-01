@@ -11,6 +11,10 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ### Added
 
+- Add explicit route-level POST response opt-in to the shared download
+  pacing budget, with bounded pre-dispatch admission, lifecycle fencing,
+  Console controls and pacing refusal attribution (#768 candidate).
+  Upload pacing and broader qualification remain pending.
 - Add opt-in shared HTTP response-body pacing for eligible static and proxy
   downloads, with bounded waiting, uninterrupted enabled rate/burst tuning,
   reload-safe budget accounting, Console controls and a constrained-link

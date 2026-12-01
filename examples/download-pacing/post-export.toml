@@ -1,0 +1,19 @@
+# Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+# SPDX-License-Identifier: agpl
+
+[download_pacing]
+enabled = true
+rate_bytes_per_second = 262144
+burst_bytes = 65536
+
+[[upstreams]]
+name = "exporter"
+servers = ["127.0.0.1:18081"]
+
+[[servers]]
+listen = "127.0.0.1:18080"
+
+  [[servers.locations]]
+  match = { type = "exact", path = "/export", methods = ["POST"] }
+  proxy_pass = "http://exporter"
+  download_pacing_post = true

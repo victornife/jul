@@ -260,6 +260,11 @@ The structured patch API supports these process-wide operations:
   `burst_bytes`. See the [download pacing workload](../examples/download-pacing/README.md)
   for supported traffic, accounting and operational limits.
 
+For a selected location, `location_set_download_pacing_post` sets its
+`download_pacing_post` boolean using the server-projected route selector or
+durable `route_id`. It can be previewed in the same ordered batch as
+`download_pacing_set`; the opt-in shares the existing download budget.
+
 Each payload is required and must contain at least one field. Omitted fields
 preserve the current value; explicit false, zero, empty string, and empty arrays
 are supplied values. Lists are copied before they enter candidate state. Every

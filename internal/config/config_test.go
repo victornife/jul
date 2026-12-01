@@ -831,6 +831,50 @@ func TestDownloadPacingConfiguration(t *testing.T) {
 	}
 }
 
+func TestDownloadPacingPostRouteValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*Config)
+		want string
+	}{
+		{"proxy", func(*Config) {}, ""},
+		{"static", func(c *Config) {
+			loc := &c.Servers[0].Locations[0]
+			loc.ProxyPass, loc.Root = "", t.TempDir()
+		}, ""},
+		{"grpc", func(c *Config) { c.Servers[0].Locations[0].GRPC = true }, "requires a static or non-gRPC proxy"},
+		{"return", func(c *Config) {
+			loc := &c.Servers[0].Locations[0]
+			loc.ProxyPass, loc.Return = "", 204
+		}, "requires a static or non-gRPC proxy"},
+		{"plugin", func(c *Config) { c.Servers[0].Locations[0].Plugins = []string{"example"} }, "plugins are not supported"},
+		{"server plugin", func(c *Config) { c.Servers[0].Plugins = []string{"example"} }, "plugins are not supported"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := ProxyTarget("http://127.0.0.1:9001", ":8080")
+			cfg.Servers[0].Locations[0].DownloadPacingPost = true
+			tc.edit(cfg)
+			err := Validate(cfg)
+			if tc.want == "" && err != nil {
+				t.Fatal(err)
+			}
+			if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("validation error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+	cfg := ProxyTarget("http://127.0.0.1:9001", ":8080")
+	cfg.Servers[0].Locations[0].DownloadPacingPost = true
+	raw, err := Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := Parse(raw)
+	if err != nil || !parsed.Servers[0].Locations[0].DownloadPacingPost {
+		t.Fatalf("POST opt-in did not round-trip: %v", err)
+	}
+}
+
 func TestDownloadPacingTOMLPreflight(t *testing.T) {
 	cfg, err := Parse([]byte(`
 [[servers]]

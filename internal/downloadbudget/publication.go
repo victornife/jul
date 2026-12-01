@@ -16,7 +16,7 @@ type Publication struct {
 	released  bool
 }
 
-// PreparePublication fences selections, drains unpaced requests on enable and
+// PreparePublication fences selections, drains tracked unpaced requests, and
 // reserves the budget against conflicting changes and closure. No live policy
 // changes until Commit. The caller must serialize configuration publications.
 func (m *Manager) PreparePublication(ctx context.Context, policy *Policy) (*Publication, error) {
@@ -53,8 +53,7 @@ func (m *Manager) preparePublication(ctx context.Context, policy *Policy, fence 
 		m.enabling = true
 		m.drained = make(chan struct{})
 		drained := m.drained
-		mustDrain := policy != nil && m.current.Load() == nil
-		if !mustDrain || m.unpaced == 0 {
+		if m.unpaced == 0 {
 			m.signalDrained()
 		}
 		m.mu.Unlock()

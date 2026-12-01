@@ -1235,6 +1235,14 @@ func (s *Server) retireRedactionForGen(genID uint64) {
 // its generation began (R7-03).
 func (s *Server) dynamicHandler(addr string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.DownloadBudget != nil {
+			budget, lease, err := s.DownloadBudget.SelectTracked()
+			if lease != nil {
+				defer lease.Done()
+			}
+			selection := downloadbudget.Selection{Budget: budget, Lease: lease, Err: err}
+			r = r.WithContext(downloadbudget.WithSelection(r.Context(), selection))
+		}
 		g := s.acquireGen()
 		if g == nil {
 			http.Error(w, "503 Service Unavailable", http.StatusServiceUnavailable)

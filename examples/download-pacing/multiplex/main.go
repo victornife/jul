@@ -20,6 +20,7 @@ import (
 	"net/http/httptrace"
 	"os"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -33,6 +34,7 @@ const (
 
 type result struct {
 	Status    int     `json:"status"`
+	Method    string  `json:"method"`
 	Protocol  int     `json:"http_version"`
 	Cache     string  `json:"cache_status"`
 	Bytes     int64   `json:"bytes"`
@@ -40,7 +42,8 @@ type result struct {
 	Seconds   float64 `json:"seconds"`
 	Offered   float64 `json:"offered_seconds"`
 	Reused    bool    `json:"reused"`
-	LocalAddr string  `json:"local_address"`
+	LocalAddr string  `json:"-"`
+	OriginID  string  `json:"-"`
 	Error     string  `json:"error,omitempty"`
 	start     time.Time
 	end       time.Time
@@ -86,13 +89,17 @@ func (c *collector) excess(rate int64) float64 {
 	return maximum
 }
 
-func request(client *http.Client, url string, scheduled time.Time, samples *collector) result {
-	r := result{start: time.Now()}
+func request(client *http.Client, method, url string, scheduled time.Time, samples *collector) result {
+	r := result{Method: method, start: time.Now()}
 	trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
 		r.Reused = info.Reused
 		r.LocalAddr = info.Conn.LocalAddr().String()
 	}}
-	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(context.Background(), trace), http.MethodGet, url, nil)
+	var body io.Reader
+	if method == http.MethodPost {
+		body = strings.NewReader("export")
+	}
+	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(context.Background(), trace), method, url, body)
 	if err != nil {
 		r.Error = err.Error()
 		return r
@@ -104,6 +111,7 @@ func request(client *http.Client, url string, scheduled time.Time, samples *coll
 	}
 	defer response.Body.Close()
 	r.Status, r.Protocol, r.Cache = response.StatusCode, response.ProtoMajor, response.Header.Get("X-Cache")
+	r.OriginID = response.Header.Get("X-Fixture-Origin")
 	hash := sha256.New()
 	buf := make([]byte, 16*1024)
 	for {
@@ -137,14 +145,14 @@ func percentile(values []float64, numerator int) float64 {
 func run() error {
 	protocol := flag.String("protocol", "", "h2 or h3")
 	mode := flag.String("mode", "", "baseline, downloads or flood")
-	source := flag.String("source", "static", "static, proxy or cache")
+	source := flag.String("source", "static", "static, proxy, cache, post or mixed")
 	certPath := flag.String("ca", "", "fixture CA certificate")
 	rate := flag.Int64("rate", 0, "body-byte rate; zero disables receiver envelope check")
 	burst := flag.Int64("burst", 0, "body-byte burst")
 	tolerance := flag.Int64("tolerance", 0, "receiver tolerance")
 	flag.Parse()
 	if (*protocol != "h2" && *protocol != "h3") || (*mode != "baseline" && *mode != "downloads" && *mode != "flood") ||
-		(*source != "static" && *source != "proxy" && *source != "cache") || *certPath == "" ||
+		(*source != "static" && *source != "proxy" && *source != "cache" && *source != "post" && *source != "mixed") || *certPath == "" ||
 		*rate < 0 || *rate > 1<<30 || *burst < 0 || *burst > 16<<20 || *tolerance < 0 ||
 		*tolerance > 1<<30 || (*rate > 0 && *burst == 0) {
 		return errors.New("invalid workload arguments")
@@ -178,11 +186,11 @@ func runWorkload(client *http.Client, base, protocol, mode, source string, rate,
 	if protocol == "h3" {
 		major = 3
 	}
-	warm := request(client, base+"/tiny.txt", time.Now(), nil)
+	warm := request(client, http.MethodGet, base+"/tiny.txt", time.Now(), nil)
 	if warm.Error != "" || warm.Status != 200 || warm.Protocol != major || warm.SHA256 != apiHash {
 		return fmt.Errorf("protocol warmup failed: %+v", warm)
 	}
-	path := map[string]string{"static": "/sample.bin", "proxy": "/proxy.bin", "cache": "/cached.bin"}[source]
+	paths := map[string]string{"static": "/sample.bin", "proxy": "/proxy.bin", "cache": "/cached.bin", "post": "/post.bin"}
 	var samples collector
 	downloads := make([]result, 0, 2)
 	api := make([]result, 0, 50)
@@ -191,10 +199,21 @@ func runWorkload(client *http.Client, base, protocol, mode, source string, rate,
 	start := time.Now()
 	if mode != "baseline" {
 		for i := 0; i < 2; i++ {
+			downloadSource := source
+			if source == "mixed" {
+				downloadSource = "post"
+				if i == 0 {
+					downloadSource = "proxy"
+				}
+			}
+			method := http.MethodGet
+			if downloadSource == "post" {
+				method = http.MethodPost
+			}
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				res := request(client, base+path, start, &samples)
+				res := request(client, method, base+paths[downloadSource], start, &samples)
 				mu.Lock()
 				downloads = append(downloads, res)
 				mu.Unlock()
@@ -208,7 +227,7 @@ func runWorkload(client *http.Client, base, protocol, mode, source string, rate,
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				res := request(client, base+"/tiny.txt", scheduled, &samples)
+				res := request(client, http.MethodGet, base+"/tiny.txt", scheduled, &samples)
 				mu.Lock()
 				api = append(api, res)
 				mu.Unlock()
@@ -218,12 +237,18 @@ func runWorkload(client *http.Client, base, protocol, mode, source string, rate,
 	wg.Wait()
 	integrity := true
 	reused := true
+	postOrigins := make(map[string]bool)
 	var latencies []float64
 	overlap := 0
 	for _, res := range downloads {
 		reused = reused && res.Reused && res.LocalAddr == warm.LocalAddr
 		integrity = integrity && res.Error == "" && res.Status == 200 && res.Protocol == major && res.Bytes == 2<<20 &&
-			res.SHA256 == bodyHash && (source != "cache" || res.Cache == "HIT")
+			res.SHA256 == bodyHash && (source != "cache" || res.Cache == "HIT") &&
+			(res.Method != http.MethodPost || res.Cache != "HIT")
+		if res.Method == http.MethodPost {
+			integrity = integrity && res.OriginID != "" && !postOrigins[res.OriginID]
+			postOrigins[res.OriginID] = true
+		}
 	}
 	for _, res := range api {
 		reused = reused && res.Reused && res.LocalAddr == warm.LocalAddr

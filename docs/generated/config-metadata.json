@@ -4,8 +4,8 @@
   "generated_by": "internal/configcontract",
   "regenerate_command": "make config-contract-generate",
   "counts": {
-    "schema_paths": 538,
-    "schema_leaves": 449,
+    "schema_paths": 539,
+    "schema_leaves": 450,
     "resources": 9
   },
   "capability_build_tags": {
@@ -3414,6 +3414,22 @@
       "lifecycle_reason": "the handler tree is rebuilt from the effective config on each successful reload",
       "description": "DirectoryListing serves an auto-generated index when a directory has no index file",
       "anchor": "servers-x-locations-x-directory_listing"
+    },
+    "servers.*.locations.*.download_pacing_post": {
+      "kind": "scalar",
+      "scalar": "bool",
+      "go_type": "bool",
+      "optional": true,
+      "dynamic": true,
+      "subsystem": "download_pacing",
+      "lifecycle_class": "hot_reload",
+      "lifecycle_reason": "POST eligibility is published with the handler generation under the download pacing selection fence",
+      "value_kind": "boolean",
+      "constraint": "true or false; true requires a static or non-gRPC proxy route without plugins",
+      "zero_semantics": "omitted defaults to false",
+      "active_when": "download pacing enabled",
+      "description": "Opt POST responses on this static or non-gRPC proxy route into the shared download budget without changing route methods",
+      "anchor": "servers-x-locations-x-download_pacing_post"
     },
     "servers.*.locations.*.expires": {
       "kind": "scalar",

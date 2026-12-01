@@ -6,6 +6,7 @@ package reqdeadline
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -91,6 +92,40 @@ type stubConn struct{ net.Conn }
 
 func (*stubConn) SetReadDeadline(time.Time) error { return nil }
 func (*stubConn) Close() error                    { return nil }
+
+type abortConn struct {
+	net.Conn
+	err       error
+	deadlines int
+	closed    bool
+}
+
+func (c *abortConn) SetReadDeadline(time.Time) error {
+	c.deadlines++
+	return c.err
+}
+
+func (c *abortConn) Close() error {
+	c.closed = true
+	return nil
+}
+
+func TestAbortForConnectionCloseInterruptsOutsideReadWindow(t *testing.T) {
+	for _, deadlineErr := range []error{nil, errors.New("connection deadline refused")} {
+		t.Run(fmt.Sprint(deadlineErr), func(t *testing.T) {
+			conn := &abortConn{err: deadlineErr}
+			owner := build(&fakeWriter{err: http.ErrNotSupported}, ProtoH1, conn)
+			err := owner.AbortForConnectionClose()
+			if !errors.Is(err, ErrUnsupported) || conn.deadlines != 1 || conn.closed != (deadlineErr != nil) {
+				t.Fatalf("abort=%v connection deadlines=%d closed=%t", err, conn.deadlines, conn.closed)
+			}
+			owner.End()
+			if err := owner.AbortForConnectionClose(); !errors.Is(err, ErrEnded) {
+				t.Fatalf("abort after End = %v", err)
+			}
+		})
+	}
+}
 
 // h1Owner returns an HTTP/1 owner on w with a registered connection.
 func h1Owner(w http.ResponseWriter) *Owner { return build(w, ProtoH1, &stubConn{}) }

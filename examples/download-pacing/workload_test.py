@@ -19,6 +19,7 @@ import unittest
 from unittest import mock
 
 import backend
+import post_export
 
 
 path = pathlib.Path(__file__).with_name("workload.py")
@@ -168,6 +169,7 @@ class EnvelopeTests(unittest.TestCase):
         class Handler(http.server.BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
             cache_status = "HIT"
+            post_sequence = itertools.count(1)
 
             def do_GET(self):
                 if self.path not in ("/proxy.bin", "/cached.bin"):
@@ -181,6 +183,19 @@ class EnvelopeTests(unittest.TestCase):
                 self.end_headers()
                 self.wfile.write(body)
 
+            def do_POST(self):
+                if self.path != "/post.bin" or self.rfile.read(6) != b"export":
+                    self.send_error(400)
+                    return
+                body = workload.sample_body()
+                self.send_response(200)
+                self.send_header("X-Fixture-Origin", str(next(self.post_sequence)))
+                if self.cache_status:
+                    self.send_header("X-Cache", self.cache_status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
             def log_message(self, *_):
                 pass
 
@@ -188,7 +203,10 @@ class EnvelopeTests(unittest.TestCase):
         thread = threading.Thread(target=server.serve_forever)
         thread.start()
         try:
-            for source, status, expected in (("proxy", "HIT", True), ("cache", "HIT", True), ("cache", "MISS", False)):
+            for source, status, expected in (
+                ("proxy", "HIT", True), ("cache", "HIT", True), ("cache", "MISS", False),
+                ("post", "", True), ("mixed", "", True), ("post", "HIT", False),
+            ):
                 Handler.cache_status = status
                 args = [
                     "workload", "--mode", "downloads", "--download-source", source,
@@ -207,6 +225,9 @@ class EnvelopeTests(unittest.TestCase):
                 self.assertEqual(result["download_count"], 2)
                 if source == "cache":
                     self.assertTrue(all(transfer["cache_status"] == status for transfer in result["download_results"]))
+                if source in ("post", "mixed"):
+                    methods = [transfer["method"] for transfer in result["download_results"]]
+                    self.assertEqual(methods, ["POST", "POST"] if source == "post" else ["GET", "POST"])
         finally:
             server.shutdown()
             thread.join()
@@ -240,6 +261,57 @@ class EnvelopeTests(unittest.TestCase):
                         self.assertEqual(body, workload.sample_body())
                 finally:
                     connection.close()
+        finally:
+            server.shutdown()
+            thread.join()
+            server.server_close()
+
+    def test_backend_requires_the_export_request_body(self):
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), backend.Handler)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            for path, body, status in (
+                ("/post.bin", b"export", 200),
+                ("/post.bin", b"wrong!", 400),
+                ("/missing", b"export", 400),
+            ):
+                connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+                try:
+                    connection.request("POST", path, body=body, headers={"Connection": "close"})
+                    response = connection.getresponse()
+                    data = response.read()
+                    self.assertEqual(response.status, status)
+                    if status == 200:
+                        self.assertEqual(hashlib.sha256(data).hexdigest(), workload.EXPECTED)
+                finally:
+                    connection.close()
+        finally:
+            server.shutdown()
+            thread.join()
+            server.server_close()
+
+    def test_runnable_export_example_validates_request_and_streams_body(self):
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), post_export.Handler)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            for path, body, status in (
+                ("/export", b"demo", 200),
+                ("/missing", b"demo", 400),
+                ("/export", b"x" * 4097, 400),
+            ):
+                with self.subTest(path=path, size=len(body)):
+                    connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+                    try:
+                        connection.request("POST", path, body=body, headers={"Connection": "close"})
+                        response = connection.getresponse()
+                        data = response.read()
+                        self.assertEqual(response.status, status)
+                        if status == 200:
+                            self.assertEqual(data, b"jul-export-data\n" * 65536)
+                    finally:
+                        connection.close()
         finally:
             server.shutdown()
             thread.join()

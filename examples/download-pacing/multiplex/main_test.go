@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -59,11 +60,17 @@ func TestWorkloadOverHTTP2(t *testing.T) {
 	}{
 		{"flood with cached downloads", "flood", "cache", false, true},
 		{"corrupt download", "downloads", "static", true, false},
+		{"POST exports", "downloads", "post", false, true},
+		{"mixed GET and POST", "downloads", "mixed", false, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var apiRequests atomic.Int32
+			var postRequests atomic.Int32
 			release := make(chan struct{})
 			var releaseOnce sync.Once
+			if tt.mode == "downloads" {
+				releaseOnce.Do(func() { close(release) })
+			}
 			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/tiny.txt" {
 					if apiRequests.Add(1) >= 26 {
@@ -74,6 +81,17 @@ func TestWorkloadOverHTTP2(t *testing.T) {
 				}
 				if r.URL.Path == "/cached.bin" {
 					w.Header().Set("X-Cache", "HIT")
+				}
+				if r.URL.Path == "/post.bin" {
+					requestBody, err := io.ReadAll(r.Body)
+					if err != nil || r.Method != http.MethodPost || string(requestBody) != "export" {
+						http.Error(w, "invalid export", http.StatusBadRequest)
+						return
+					}
+					w.Header().Set("X-Fixture-Origin", fmt.Sprint(postRequests.Add(1)))
+				} else if r.Method != http.MethodGet {
+					http.Error(w, "unexpected method", http.StatusMethodNotAllowed)
+					return
 				}
 				if tt.corrupt {
 					_, _ = io.WriteString(w, "corrupt")
@@ -110,8 +128,17 @@ func TestWorkloadOverHTTP2(t *testing.T) {
 				got.IntegrityPassed != tt.wantSuccess || !got.ConnectionReused || len(got.Downloads) != 2 {
 				t.Fatalf("unexpected result: %+v", got)
 			}
-			if tt.wantSuccess && (len(got.API) != 50 || got.Overlap < 20 || !got.ReceiverEnvelope.Passed) {
+			if tt.wantSuccess && tt.mode == "flood" && (len(got.API) != 50 || got.Overlap < 20 || !got.ReceiverEnvelope.Passed) {
 				t.Fatalf("flood did not satisfy its workload contract: %+v", got)
+			}
+			if tt.source == "post" || tt.source == "mixed" {
+				methods := map[string]int{}
+				for _, download := range got.Downloads {
+					methods[download.Method]++
+				}
+				if methods[http.MethodPost] != map[bool]int{true: 2, false: 1}[tt.source == "post"] {
+					t.Fatalf("unexpected download methods: %v", methods)
+				}
 			}
 		})
 	}
@@ -164,11 +191,11 @@ func (failingRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
 }
 
 func TestRequestReportsFailures(t *testing.T) {
-	invalid := request(http.DefaultClient, "://invalid", time.Now(), nil)
+	invalid := request(http.DefaultClient, http.MethodGet, "://invalid", time.Now(), nil)
 	if invalid.Error == "" {
 		t.Fatal("invalid URL was accepted")
 	}
-	transport := request(&http.Client{Transport: failingRoundTripper{}}, "http://example.test", time.Now(), nil)
+	transport := request(&http.Client{Transport: failingRoundTripper{}}, http.MethodGet, "http://example.test", time.Now(), nil)
 	if !strings.Contains(transport.Error, "transport unavailable") {
 		t.Fatalf("transport error = %q", transport.Error)
 	}
@@ -177,7 +204,7 @@ func TestRequestReportsFailures(t *testing.T) {
 		_, _ = io.WriteString(w, "short")
 	}))
 	defer server.Close()
-	body := request(server.Client(), server.URL, time.Now(), nil)
+	body := request(server.Client(), http.MethodGet, server.URL, time.Now(), nil)
 	if !strings.Contains(body.Error, "unexpected EOF") || body.Bytes != 5 {
 		t.Fatalf("truncated response = %+v", body)
 	}

@@ -61,14 +61,15 @@ type LocationProjection struct {
 	// method name is never operator-sensitive (unlike a header/query
 	// predicate's name or value) — it seeds the guided predicates editor's
 	// method field faithfully instead of leaving it blank on every edit.
-	Methods         []string `json:"methods,omitempty"`
-	Auth            bool     `json:"auth"`
-	Cache           bool     `json:"cache"`
-	Compression     bool     `json:"compression"`
-	RateLimit       bool     `json:"rate_limit"`
-	QuotaPolicy     string   `json:"quota_policy,omitempty"`
-	QuotaOperation  string   `json:"quota_operation,omitempty"`
-	AdmissionPolicy string   `json:"admission_policy,omitempty"`
+	Methods            []string `json:"methods,omitempty"`
+	Auth               bool     `json:"auth"`
+	Cache              bool     `json:"cache"`
+	Compression        bool     `json:"compression"`
+	RateLimit          bool     `json:"rate_limit"`
+	QuotaPolicy        string   `json:"quota_policy,omitempty"`
+	QuotaOperation     string   `json:"quota_operation,omitempty"`
+	AdmissionPolicy    string   `json:"admission_policy,omitempty"`
+	DownloadPacingPost bool     `json:"download_pacing_post"`
 	// RateLimitDetail carries the per-location rate-limit configuration (rate,
 	// burst, key) when the location has a rate_limit block, so the guided editor
 	// can seed the detailed rate-limit form and round-trip values faithfully.

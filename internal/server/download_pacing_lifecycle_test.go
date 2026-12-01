@@ -75,6 +75,292 @@ func TestDownloadPacingTuningOnlyUsesServingComparison(t *testing.T) {
 	}
 }
 
+func TestDownloadPacingSelectionPrecedesHandlerGeneration(t *testing.T) {
+	initial := cfgWithReturn(":0", http.StatusOK)
+	initial.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}
+	manager, err := downloadbudget.NewManager(2, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	policy := downloadPolicy(initial)
+	publication, err := manager.PreparePublication(context.Background(), policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publication.Commit()
+	publication.Release()
+
+	entered, release, served := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(release) })
+	oldHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		selection, ok := downloadbudget.SelectionFromContext(r.Context())
+		if !ok || selection.Budget != manager.Current() || selection.Lease == nil || selection.Err != nil {
+			t.Errorf("selection before dispatch = %+v, present %t", selection, ok)
+		}
+		close(entered)
+		<-release
+		w.WriteHeader(http.StatusNoContent)
+	})
+	srv := New(initial, initial, lifecycle.ComputeFingerprint(initial), quietLogger(), nil, nil, nil)
+	srv.baseCtx = context.Background()
+	srv.DownloadBudget = manager
+	srv.handlers.Store(newHandlerGen(srv.baseCtx, time.Second, map[string]http.Handler{":0": oldHandler}, nil, 1))
+	go func() {
+		defer close(served)
+		srv.dynamicHandler(":0").ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil))
+	}()
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("request did not enter the old handler")
+	}
+
+	prepared := make(chan *downloadbudget.Publication, 1)
+	errs := make(chan error, 1)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	go func() {
+		pub, err := manager.PreparePublication(ctx, policy)
+		if err != nil {
+			errs <- err
+			return
+		}
+		prepared <- pub
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		_, _, err := manager.Select()
+		if errors.Is(err, downloadbudget.ErrTransition) {
+			break
+		}
+		if err != nil || time.Now().After(deadline) {
+			t.Fatalf("publication did not fence selection: %v", err)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	select {
+	case pub := <-prepared:
+		pub.Release()
+		t.Fatal("publication passed a request holding the old generation")
+	default:
+	}
+	releaseOnce.Do(func() { close(release) })
+	<-served
+	select {
+	case pub := <-prepared:
+		pub.Release()
+	case err := <-errs:
+		t.Fatal(err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("publication did not finish after the old request")
+	}
+}
+
+func TestDownloadPacingServingChangeFencesUnchangedPolicy(t *testing.T) {
+	initial := cfgWithReturn(":0", http.StatusOK)
+	initial.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}
+	next, err := initial.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.Servers[0].Locations[0].Match.Path = "/changed"
+	candidate, err := config.NewCandidate(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := New(initial, initial, lifecycle.ComputeFingerprint(initial), quietLogger(), nil, nil, nil)
+	manager, err := downloadbudget.NewManager(2, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	srv.DownloadBudget = manager
+	pub, err := manager.PreparePublication(context.Background(), downloadPolicy(initial))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub.Commit()
+	pub.Release()
+	plan := srv.newReloadPlan(context.Background(), candidate.Raw, candidate, nil)
+	plan.ServingChange = ServingChangeAssessment{Evidence: ServingConfigChanged}
+	if err := plan.PreparePacingPublication(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := manager.SelectTracked(); !errors.Is(err, downloadbudget.ErrTransition) {
+		t.Fatalf("serving change did not fence selection: %v", err)
+	}
+	plan.Abort()
+	if budget, lease, err := manager.SelectTracked(); err != nil || budget == nil || lease == nil {
+		t.Fatalf("selection after abort: budget %p lease %p error %v", budget, lease, err)
+	} else {
+		lease.Done()
+	}
+}
+
+func TestDownloadPacingSamePolicyPublicationFenceDecisions(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		enabled     bool
+		change      func(*config.Config)
+		shouldFence bool
+	}{
+		{
+			name:    "enabled backend change with unchanged eligibility",
+			enabled: true,
+			change: func(c *config.Config) {
+				c.Servers[0].Locations[0].ProxyPass = "http://127.0.0.1:9002"
+			},
+			shouldFence: true,
+		},
+		{
+			name: "disabled POST eligibility change",
+			change: func(c *config.Config) {
+				c.Servers[0].Locations[0].DownloadPacingPost = true
+			},
+			shouldFence: true,
+		},
+		{
+			name: "disabled unrelated backend change",
+			change: func(c *config.Config) {
+				c.Servers[0].Locations[0].ProxyPass = "http://127.0.0.1:9002"
+			},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			initial := config.ProxyTarget("http://127.0.0.1:9001", ":0")
+			initial.DownloadPacing = &config.DownloadPacingConfig{
+				Enabled: tt.enabled, RateBytesPerSecond: 100, BurstBytes: 65536,
+			}
+			initialCandidate, err := config.NewCandidate(initial)
+			if err != nil {
+				t.Fatal(err)
+			}
+			initial = initialCandidate.Effective
+			next, err := initial.Clone()
+			if err != nil {
+				t.Fatal(err)
+			}
+			tt.change(next)
+			candidate, err := config.NewCandidate(next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := New(initial, initialCandidate.Raw, lifecycle.ComputeFingerprint(initial), quietLogger(), nil, nil, nil)
+			manager, err := downloadbudget.NewManager(2, 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer manager.Close()
+			srv.DownloadBudget = manager
+			if tt.enabled {
+				pub, err := manager.PreparePublication(context.Background(), downloadPolicy(initial))
+				if err != nil {
+					t.Fatal(err)
+				}
+				pub.Commit()
+				pub.Release()
+			}
+			plan := srv.newReloadPlan(context.Background(), candidate.Raw, candidate, nil)
+			plan.ServingChange = ServingChangeAssessment{Evidence: ServingConfigChanged}
+			if err := plan.PreparePacingPublication(); err != nil {
+				t.Fatal(err)
+			}
+			defer plan.Abort()
+			_, lease, err := manager.SelectTracked()
+			if lease != nil {
+				lease.Done()
+			}
+			if fenced := errors.Is(err, downloadbudget.ErrTransition); fenced != tt.shouldFence {
+				t.Fatalf("selection fence=%t, want %t (error: %v)", fenced, tt.shouldFence, err)
+			}
+		})
+	}
+}
+
+func TestDownloadPacingPublicationBoundsUnscheduledReload(t *testing.T) {
+	initial := cfgWithReturn(":0", http.StatusOK)
+	initial.Global.ReloadTimeout = config.Duration(40 * time.Millisecond)
+	initial.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}
+	next, err := initial.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.Servers[0].Locations[0].Match.Path = "/changed"
+	candidate, err := config.NewCandidate(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := New(initial, initial, lifecycle.ComputeFingerprint(initial), quietLogger(), nil, nil, nil)
+	manager, err := downloadbudget.NewManager(2, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	srv.DownloadBudget = manager
+	pub, err := manager.PreparePublication(context.Background(), downloadPolicy(initial))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub.Commit()
+	pub.Release()
+	budget, held, err := manager.SelectTracked()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Done()
+	plan := srv.newReloadPlan(context.Background(), candidate.Raw, candidate, nil)
+	plan.ServingChange = ServingChangeAssessment{Evidence: ServingConfigChanged}
+	start := time.Now()
+	err = plan.PreparePacingPublication()
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > time.Second {
+		t.Fatalf("unbounded publication: elapsed=%v error=%v", time.Since(start), err)
+	}
+	selected, lease, err := manager.SelectTracked()
+	if err != nil || selected != budget || lease == nil {
+		t.Fatalf("timed-out publication changed serving state: budget=%p lease=%p error=%v", selected, lease, err)
+	}
+	lease.Done()
+}
+
+func TestDownloadPacingScopeEqualityIncludesOrderedSelection(t *testing.T) {
+	initial := config.ProxyTarget("http://127.0.0.1:9001", ":8080")
+	initial.Servers[0].Locations = append(initial.Servers[0].Locations, initial.Servers[0].Locations[0])
+	var err error
+	initial, err = initial.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name   string
+		change func(*config.Config)
+		equal  bool
+	}{
+		{"unchanged", func(*config.Config) {}, true},
+		{"target-only", func(c *config.Config) { c.Servers[0].Locations[0].ProxyPass = "http://127.0.0.1:9002" }, true},
+		{"post-opt-in", func(c *config.Config) { c.Servers[0].Locations[0].DownloadPacingPost = true }, false},
+		{"match", func(c *config.Config) { c.Servers[0].Locations[0].Match.Path = "/other" }, false},
+		{"redirect", func(c *config.Config) { c.Servers[0].RedirectHTTPS = http.StatusPermanentRedirect }, false},
+		{"action", func(c *config.Config) {
+			loc := &c.Servers[0].Locations[0]
+			loc.ProxyPass, loc.Return = "", http.StatusNoContent
+		}, false},
+		{"grpc", func(c *config.Config) { c.Servers[0].Locations[0].GRPC = true }, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			next, err := initial.Clone()
+			if err != nil {
+				t.Fatal(err)
+			}
+			tt.change(next)
+			if got := DownloadPacingScopeEqual(initial, next); got != tt.equal {
+				t.Fatalf("scope equality = %t, want %t", got, tt.equal)
+			}
+		})
+	}
+}
+
 func TestDownloadPacingTuningWithChangedLoadedInputKeepsFence(t *testing.T) {
 	for _, mode := range []string{"unchanged", "waf", "prepared-certificate", "prepared-client-auth", "prepared-admin", "prepared-egress", "raw-route-transition"} {
 		t.Run(mode, func(t *testing.T) {

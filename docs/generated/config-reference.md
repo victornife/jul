@@ -21,7 +21,7 @@ it. Conceptual explanations, operating guidance and examples stay in
 > may pass `jul check` while `jul lint` reports an error-severity finding —
 > lint policy is never converted into structural invalidity.
 
-Coverage: 449 configurable leaves.
+Coverage: 450 configurable leaves.
 
 ## `admin.audit_log_file` {#admin-audit_log_file}
 
@@ -2974,6 +2974,21 @@ DirectoryListing serves an auto-generated index when a directory has no index fi
 | Lifecycle | `hot_reload` |
 | Subsystem | `static_files` |
 | Why | the handler tree is rebuilt from the effective config on each successful reload |
+
+## `servers.*.locations.*.download_pacing_post` {#servers-x-locations-x-download_pacing_post}
+
+Opt POST responses on this static or non-gRPC proxy route into the shared download budget without changing route methods.
+
+| | |
+| --- | --- |
+| Type | `bool` |
+| Optional | yes |
+| Lifecycle | `hot_reload` |
+| Subsystem | `download_pacing` |
+| Why | POST eligibility is published with the handler generation under the download pacing selection fence |
+| Constraint | true or false; true requires a static or non-gRPC proxy route without plugins |
+| Zero/empty semantics | omitted defaults to false |
+| Active when | download pacing enabled |
 
 ## `servers.*.locations.*.expires` {#servers-x-locations-x-expires}
 

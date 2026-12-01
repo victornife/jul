@@ -80,12 +80,12 @@ subsystems:
   worker_threads: "The GOMAXPROCS cap applied to the process."
 
 counts:
-  schema_paths: 538
-  schema_leaves: 449
-  registry_entries: 449
+  schema_paths: 539
+  schema_leaves: 450
+  registry_entries: 450
   startup_consumed: 39
   by_class:
-    hot_reload: 397
+    hot_reload: 398
     restart_required: 39
     new_listener_only: 7
     ignored_deprecated: 4
@@ -1025,6 +1025,10 @@ fields:
     class: hot_reload
     subsystem: static_files
     reason: "the handler tree is rebuilt from the effective config on each successful reload"
+  - path: "servers.*.locations.*.download_pacing_post"
+    class: hot_reload
+    subsystem: download_pacing
+    reason: "POST eligibility is published with the handler generation under the download pacing selection fence"
   - path: "servers.*.locations.*.expires"
     class: hot_reload
     subsystem: headers

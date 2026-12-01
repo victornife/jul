@@ -115,6 +115,25 @@ func TestVirtualClockEnvelopeAndReconfigure(t *testing.T) {
 	}
 }
 
+func TestChargedBytesCountOnlySettledConsumption(t *testing.T) {
+	b, _ := makeBudget(t, Policy{Rate: 10, Burst: 10}, 0, 1)
+	grant := acquire(t, b, 10)
+	if err := grant.Settle(11); !errors.Is(err, ErrInvalid) || b.Snapshot().ChargedBytes != 0 {
+		t.Fatalf("invalid settlement changed the charge: %v, %+v", err, b.Snapshot())
+	}
+	settle(t, grant, 3)
+	if err := grant.Settle(3); !errors.Is(err, ErrSettled) {
+		t.Fatalf("duplicate settlement = %v", err)
+	}
+	settle(t, acquire(t, b, 5), 0)
+	grant = acquire(t, b, 2)
+	b.Close()
+	settle(t, grant, 2)
+	if got := b.Snapshot().ChargedBytes; got != 5 {
+		t.Fatalf("charged bytes = %d, want 5", got)
+	}
+}
+
 func TestMinimumBurstProtection(t *testing.T) {
 	b, _ := makeBudget(t, Policy{Rate: 10, Burst: 100}, 0, 1)
 	for _, invalid := range []int64{0, MaxChunk + 1, 101} {

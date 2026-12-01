@@ -46,8 +46,10 @@ type AccessRecord struct {
 	// taxonomy in internal/upstream. It is empty for a request that never
 	// reached an upstream or reached one successfully.
 	UpstreamReason string
-	UserAgent      string
-	Proto          string
+	// PacingReason is a bounded download-pacing refusal or termination reason.
+	PacingReason string
+	UserAgent    string
+	Proto        string
 }
 
 // AccessSink consumes completed access-log records. The access-log middleware
@@ -102,6 +104,9 @@ func (s *SlogSink) Log(rec AccessRecord) {
 	if rec.UpstreamReason != "" {
 		attrs = append(attrs, "upstream_reason", rec.UpstreamReason)
 	}
+	if rec.PacingReason != "" {
+		attrs = append(attrs, "pacing_reason", rec.PacingReason)
+	}
 	if rec.TraceID != "" {
 		attrs = append(attrs, "trace_id", rec.TraceID)
 	}
@@ -122,31 +127,39 @@ func AccessLog(sinks ...AccessSink) Middleware {
 			rec := NewRecorder(w)
 
 			r = enableUpstreamReason(r)
+			completed := false
+			defer func() {
+				status := rec.Status()
+				if !completed && !rec.wroteHeader {
+					status = 0
+				}
+				record := AccessRecord{
+					Time:           start,
+					Method:         r.Method,
+					Host:           r.Host,
+					Path:           r.URL.Path,
+					Query:          r.URL.RawQuery,
+					Status:         status,
+					Bytes:          rec.Bytes(),
+					Duration:       time.Since(start),
+					Client:         addrText(clientaddr.Client(r)),
+					Peer:           addrText(clientaddr.Peer(r)),
+					RequestID:      RequestIDFrom(r.Context()),
+					UpstreamReason: UpstreamReasonFrom(r.Context()),
+					PacingReason:   PacingReasonFrom(r.Context()),
+					TraceID:        TraceIDFrom(r.Context()),
+					UserAgent:      r.UserAgent(),
+					Proto:          r.Proto,
+				}
+				if id, ok := clientaddr.FromContext(r.Context()); ok {
+					record.ClientSource, record.ClientResult = id.Source.String(), id.Result.String()
+				}
+				for _, s := range sinks {
+					s.Log(record)
+				}
+			}()
 			next.ServeHTTP(rec.Writer(), r)
-
-			record := AccessRecord{
-				Time:           start,
-				Method:         r.Method,
-				Host:           r.Host,
-				Path:           r.URL.Path,
-				Query:          r.URL.RawQuery,
-				Status:         rec.Status(),
-				Bytes:          rec.Bytes(),
-				Duration:       time.Since(start),
-				Client:         addrText(clientaddr.Client(r)),
-				Peer:           addrText(clientaddr.Peer(r)),
-				RequestID:      RequestIDFrom(r.Context()),
-				UpstreamReason: UpstreamReasonFrom(r.Context()),
-				TraceID:        TraceIDFrom(r.Context()),
-				UserAgent:      r.UserAgent(),
-				Proto:          r.Proto,
-			}
-			if id, ok := clientaddr.FromContext(r.Context()); ok {
-				record.ClientSource, record.ClientResult = id.Source.String(), id.Result.String()
-			}
-			for _, s := range sinks {
-				s.Log(record)
-			}
+			completed = true
 		})
 	}
 }

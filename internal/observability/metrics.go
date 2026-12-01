@@ -76,6 +76,9 @@ type Metrics struct {
 	compressed            *prometheus.CounterVec
 	downloadPacing        *downloadPacingCollector
 	downloadSelections    *prometheus.CounterVec
+	downloadPostAdmission *prometheus.CounterVec
+	downloadFailures      *prometheus.CounterVec
+	downloadPostRefusals  atomic.Uint64
 	ratelimited           *prometheus.CounterVec
 	quotaDecisions        *prometheus.CounterVec
 	quotaDecisionSource   atomic.Pointer[QuotaDecisionSource]
@@ -463,6 +466,14 @@ func NewMetrics(opts ...MetricsOption) *Metrics {
 			Name: "jul_download_pacing_selections_total",
 			Help: "Download pacing selection outcomes, labeled by bounded outcome.",
 		}, []string{"outcome"}),
+		downloadPostAdmission: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "jul_download_pacing_post_admission_refusals_total",
+			Help: "POST download pacing admission refusals, labeled by bounded reason.",
+		}, []string{"reason"}),
+		downloadFailures: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "jul_download_pacing_failures_total",
+			Help: "Download pacing failures by bounded reason and response commitment phase.",
+		}, []string{"reason", "phase"}),
 		ratelimited: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "jul_http_ratelimited_total",
 			Help: "Requests rejected by rate limiting, labeled by key kind (ip/header/jwt).",
@@ -776,6 +787,8 @@ func NewMetrics(opts ...MetricsOption) *Metrics {
 		m.cacheTagIngestSkipped,
 		m.compressed,
 		m.downloadSelections,
+		m.downloadPostAdmission,
+		m.downloadFailures,
 		m.ratelimited,
 		m.quotaDecisions,
 		m.admissionDecisions,
