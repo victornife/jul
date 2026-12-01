@@ -17,8 +17,10 @@ auditConfig:
 
 overrides:
   # minimatch is a build-time dependency of eslint and TypeScript tooling.
-  # Require the globparts-amplification fix (GHSA-g3hv-75wg-m249).
-  minimatch@<11.0.1: 11.0.1
+  # Require the globparts-amplification fix (GHSA-g3hv-75wg-m249), the
+  # wildcard compile-time fix (GHSA-cf2h-pxjq-68xw) and the escape() fix
+  # (GHSA-c859-jr93-m5j4).
+  minimatch@<11.0.10: 11.0.10
   # nanoid is a build-time transitive dependency of the postcss/vite toolchain.
   # Force the patched floor for GHSA-2v37-7h3g-55p8 across every affected 3.x range.
   nanoid@<3.3.18: 3.3.18

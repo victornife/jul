@@ -501,12 +501,14 @@ func TestRelayExtendedWebSocketStopsWhenBackendCloses(t *testing.T) {
 	defer client.Close()
 	backendPeer, backend := net.Pipe()
 	done := make(chan error, 1)
+	// Arm the deadline first: once the backend closes, the relay may close the
+	// frontend pipe, after which SetReadDeadline fails with ErrClosedPipe.
+	if err := client.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
 	go func() { done <- relayExtendedWebSocket(front, backend) }()
 
 	if err := backendPeer.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := client.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	var one [1]byte
