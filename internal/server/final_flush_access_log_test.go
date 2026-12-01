@@ -55,6 +55,9 @@ func TestHTTP1FinalFlushAccessLogDestinationChange(t *testing.T) {
 		{name: "successful flush", outcome: "flush"},
 		{name: "flush timeout", outcome: "timeout"},
 		{name: "connection abort", outcome: "abort"},
+		// The retirement grace expires and force-closes the old generation's
+		// resources while the final flush is still blocked.
+		{name: "forced retirement then flush", outcome: "forced"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -77,6 +80,11 @@ func TestHTTP1FinalFlushAccessLogDestinationChange(t *testing.T) {
 			defer closeB()
 
 			initial := cfgWithReturn(":0", http.StatusOK)
+			flushDeadline := 300 * time.Millisecond
+			if tt.outcome == "forced" {
+				initial.Global.ShutdownTimeout = config.Duration(50 * time.Millisecond)
+				flushDeadline = 5 * time.Second
+			}
 			srv := New(initial, initial, lifecycle.ComputeFingerprint(initial), quietLogger(), nil, nil, nil)
 			srv.baseCtx = context.Background()
 			returned := make(chan struct{})
@@ -84,7 +92,7 @@ func TestHTTP1FinalFlushAccessLogDestinationChange(t *testing.T) {
 				":0": middleware.AccessLog(sinksA...)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					defer close(returned)
 					_, _ = io.WriteString(w, "buffered-export")
-					_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(300 * time.Millisecond))
+					_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(flushDeadline))
 					respwriter.ObserveHTTP1Finalization(r, func(error) {})
 				})),
 			}, nil, 1)
@@ -113,15 +121,23 @@ func TestHTTP1FinalFlushAccessLogDestinationChange(t *testing.T) {
 				":0": middleware.AccessLog(sinksB...)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})),
 			}, nil, 2))
 			srv.retireGen(old, func() { closeA(); close(retired) }, nil, nil)
-			select {
-			case <-retired:
-				t.Fatal("old access-log file closed before its final record")
-			case <-time.After(50 * time.Millisecond):
+			if tt.outcome == "forced" {
+				select {
+				case <-retired:
+				case <-time.After(3 * time.Second):
+					t.Fatal("grace expiry did not force retirement")
+				}
+			} else {
+				select {
+				case <-retired:
+					t.Fatal("old access-log file closed before its final record")
+				case <-time.After(50 * time.Millisecond):
+				}
 			}
 			srv.dynamicHandler(":0").ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/new", nil))
 
 			switch tt.outcome {
-			case "flush":
+			case "flush", "forced":
 				response, err := http.ReadResponse(bufio.NewReader(peer), nil)
 				if err != nil {
 					t.Fatal(err)
@@ -137,6 +153,18 @@ func TestHTTP1FinalFlushAccessLogDestinationChange(t *testing.T) {
 			case <-retired:
 			case <-time.After(3 * time.Second):
 				t.Fatal("old generation did not retire after its record")
+			}
+			if tt.outcome == "forced" {
+				// Retirement already happened; wait for the deferred record and
+				// the release of its held lease.
+				deadline := time.Now().Add(3 * time.Second)
+				for time.Now().Before(deadline) {
+					data, _ := os.ReadFile(pathA)
+					if strings.Contains(string(data), `"path":"/old"`) && openDescriptorsFor(t, pathA) == 0 {
+						break
+					}
+					time.Sleep(time.Millisecond)
+				}
 			}
 
 			dataA, err := os.ReadFile(pathA)

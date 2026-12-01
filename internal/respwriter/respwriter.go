@@ -128,6 +128,19 @@ func AfterHTTP1Finalization(request *http.Request, after func()) bool {
 	return true
 }
 
+// HTTP1FinalizationPending reports whether AfterHTTP1Finalization would
+// currently defer. A true result can become stale; callers must still handle
+// AfterHTTP1Finalization returning false.
+func HTTP1FinalizationPending(request *http.Request) bool {
+	connection, ok := request.Context().Value(sendTimeoutContextKey{}).(*sendTimeoutConnection)
+	if !ok || request.ProtoMajor != 1 {
+		return false
+	}
+	connection.mu.Lock()
+	defer connection.mu.Unlock()
+	return connection.finalize != nil
+}
+
 func FinishRequestSendTimeout(writer http.ResponseWriter, request *http.Request, timeout time.Duration, absolute time.Time) {
 	if _, ok := request.Context().Value(sendTimeoutContextKey{}).(*sendTimeoutConnection); ok && request.ProtoMajor == 1 {
 		_ = http.NewResponseController(writer).Flush()

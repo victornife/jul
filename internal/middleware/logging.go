@@ -61,6 +61,14 @@ type AccessSink interface {
 	Log(AccessRecord)
 }
 
+// HeldAccessSink is implemented by sinks whose resources can be retired before
+// a deferred record is emitted. HoldAccessSink returns a release function, or
+// nil when the sink is already retired and must not be written.
+type HeldAccessSink interface {
+	AccessSink
+	HoldAccessSink() func()
+}
+
 // SlogSink writes access records to an slog.Logger, reproducing the structured
 // "access" line the server has always emitted. It is the default sink.
 type SlogSink struct {
@@ -155,14 +163,33 @@ func AccessLog(sinks ...AccessSink) Middleware {
 				if id, ok := clientaddr.FromContext(r.Context()); ok {
 					record.ClientSource, record.ClientResult = id.Source.String(), id.Result.String()
 				}
-				emit := func() {
+				emit := func(held []func()) {
 					record.PacingReason = PacingReasonFrom(r.Context())
-					for _, s := range sinks {
-						s.Log(record)
+					for i, s := range sinks {
+						if held == nil {
+							s.Log(record)
+						} else if held[i] != nil {
+							s.Log(record)
+							held[i]()
+						}
 					}
 				}
-				if !respwriter.AfterHTTP1Finalization(r, emit) {
-					emit()
+				if !respwriter.HTTP1FinalizationPending(r) {
+					emit(nil)
+					return
+				}
+				// A deferred record pins retirable sinks so a forced generation
+				// retirement cannot release them before it is written.
+				held := make([]func(), len(sinks))
+				for i, s := range sinks {
+					if h, ok := s.(HeldAccessSink); ok {
+						held[i] = h.HoldAccessSink()
+					} else {
+						held[i] = func() {}
+					}
+				}
+				if !respwriter.AfterHTTP1Finalization(r, func() { emit(held) }) {
+					emit(held)
 				}
 			}()
 			next.ServeHTTP(rec.Writer(), r)

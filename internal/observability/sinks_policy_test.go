@@ -154,3 +154,43 @@ func TestAccessFilePolicyChangeRotationDuringDrain(t *testing.T) {
 		t.Fatal("a record written after rotation went to a renamed backup instead of the active file")
 	}
 }
+
+// A held file lease defers its release past Close until the pending record is
+// written; holds after Close are refused; release runs exactly once.
+func TestAccessFileLeaseHoldDefersRelease(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "access.log")
+	sink, lease := fileSinkGeneration(t, path, 0, 0)
+	held, ok := sink.(middleware.HeldAccessSink)
+	if !ok {
+		t.Fatalf("file sink %T does not support holds", sink)
+	}
+	release := held.HoldAccessSink()
+	if release == nil {
+		t.Fatal("open lease refused a hold")
+	}
+	if err := lease.Close(); err != nil {
+		t.Fatal(err)
+	}
+	accessFiles.Lock()
+	_, open := accessFiles.entries[lease.path]
+	accessFiles.Unlock()
+	if !open {
+		t.Fatal("Close released a held lease")
+	}
+	if held.HoldAccessSink() != nil {
+		t.Fatal("closed lease accepted a new hold")
+	}
+	sink.Log(middleware.AccessRecord{Method: "GET", Path: "/held", RequestID: "held"})
+	release()
+	release()
+	accessFiles.Lock()
+	_, open = accessFiles.entries[lease.path]
+	refs := lease.state.refs
+	accessFiles.Unlock()
+	if open || refs != 0 {
+		t.Fatalf("release did not drop the shared writer: open=%t refs=%d", open, refs)
+	}
+	if ids, _ := readAccessRecords(t, path); len(ids) != 1 || ids[0] != "held" {
+		t.Fatalf("records=%v", ids)
+	}
+}
