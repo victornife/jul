@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -226,6 +227,9 @@ func TestAccessSinkRetirementBoundedTeardown(t *testing.T) {
 	t.Cleanup(func() { retiredSinkHoldLimit = previous })
 	for _, probe := range sinkProbes() {
 		t.Run(probe.name, func(t *testing.T) {
+			if probe.name == "file" && runtime.GOOS != "linux" {
+				t.Skip("descriptor accounting uses /proc/self/fd")
+			}
 			sinks, retire, check := probe.build(t)
 			// Emit one earlier record so the file sink holds an open descriptor.
 			middleware.AccessLog(sinks...)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

@@ -98,7 +98,7 @@ func TestHTTP1FinalFlushAccessLogDestinationChange(t *testing.T) {
 			srv.baseCtx = context.Background()
 			returned, entered, proceed := make(chan struct{}), make(chan struct{}), make(chan struct{})
 			setA := middleware.NewAccessSinkSet(sinksA...)
-			var oldHandler http.Handler = middleware.AccessLogSet(setA)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			oldHandler := http.Handler(middleware.AccessLogSet(setA)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				defer close(returned)
 				if !tt.beforeAccessLog {
 					close(entered)
@@ -109,7 +109,7 @@ func TestHTTP1FinalFlushAccessLogDestinationChange(t *testing.T) {
 				_, _ = io.WriteString(w, "buffered-export")
 				_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(flushDeadline))
 				respwriter.ObserveHTTP1Finalization(r, func(error) {})
-			}))
+			})))
 			if tt.beforeAccessLog {
 				logged := oldHandler
 				oldHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
