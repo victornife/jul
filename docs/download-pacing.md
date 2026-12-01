@@ -123,6 +123,9 @@ enabled temporarily fences selections and may return 503 to any new
 serving-listener request, including requests outside the paced route or method
 scope. Externally loaded inputs include static roots, backend trust policies and
 certificates; inputs that cannot be proven unchanged also take the fenced path.
+When the policy and eligible scope are unchanged, the fence does not wait for
+existing selections; normal generation retirement and route revocation still
+apply. Scope changes and enablement instead wait for tracked unpaced work.
 While pacing is disabled, editing retained values or unrelated serving inputs
 without changing eligibility does not fence selections. A tuning reload keeps
 the current handlers, authentication caches, and their resources; a later

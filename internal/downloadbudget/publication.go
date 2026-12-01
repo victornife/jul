@@ -20,16 +20,23 @@ type Publication struct {
 // reserves the budget against conflicting changes and closure. No live policy
 // changes until Commit. The caller must serialize configuration publications.
 func (m *Manager) PreparePublication(ctx context.Context, policy *Policy) (*Publication, error) {
-	return m.preparePublication(ctx, policy, true)
+	return m.preparePublication(ctx, policy, true, true)
 }
 
 // PrepareTuning reserves an enabled policy update without fencing selections.
 // The caller must prove that the publication does not change serving scope.
 func (m *Manager) PrepareTuning(ctx context.Context, policy Policy) (*Publication, error) {
-	return m.preparePublication(ctx, &policy, false)
+	return m.preparePublication(ctx, &policy, false, false)
 }
 
-func (m *Manager) preparePublication(ctx context.Context, policy *Policy, fence bool) (*Publication, error) {
+// PrepareUnchangedScopePublication fences new selections without waiting for
+// existing ones. The caller must prove that eligibility is unchanged; the
+// manager verifies that the enabled budget policy itself is unchanged.
+func (m *Manager) PrepareUnchangedScopePublication(ctx context.Context, policy Policy) (*Publication, error) {
+	return m.preparePublication(ctx, &policy, true, false)
+}
+
+func (m *Manager) preparePublication(ctx context.Context, policy *Policy, fence, drain bool) (*Publication, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -49,11 +56,25 @@ func (m *Manager) preparePublication(ctx context.Context, policy *Policy, fence 
 		m.mu.Unlock()
 		return nil, ErrTransition
 	}
+	if fence && !drain {
+		current := m.current.Load()
+		if current == nil {
+			m.mu.Unlock()
+			return nil, ErrTransition
+		}
+		current.mu.Lock()
+		unchanged := policy != nil && current.policy == *policy
+		current.mu.Unlock()
+		if !unchanged {
+			m.mu.Unlock()
+			return nil, ErrInvalid
+		}
+	}
 	if fence {
 		m.enabling = true
 		m.drained = make(chan struct{})
 		drained := m.drained
-		if m.unpaced == 0 {
+		if !drain || m.unpaced == 0 {
 			m.signalDrained()
 		}
 		m.mu.Unlock()

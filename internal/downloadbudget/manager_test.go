@@ -133,6 +133,42 @@ func TestManagerScopePublicationDrainsTrackedUnpacedSelections(t *testing.T) {
 	lease.Done()
 }
 
+func TestManagerUnchangedScopeFencePreservesTrackedSelections(t *testing.T) {
+	m, err := NewManager(2, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	policy := Policy{Rate: 1, Burst: 10}
+	if _, err := m.PrepareUnchangedScopePublication(context.Background(), policy); !errors.Is(err, ErrTransition) {
+		t.Fatalf("unchanged-scope fence accepted a disabled budget: %v", err)
+	}
+	enableManager(t, m, policy)
+	budget, held, err := m.SelectTracked()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Done()
+	if _, err := m.PrepareUnchangedScopePublication(context.Background(), Policy{Rate: 2, Burst: 10}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("unchanged-scope fence accepted a policy change: %v", err)
+	}
+	publication, err := m.PrepareUnchangedScopePublication(context.Background(), policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := m.SelectTracked(); !errors.Is(err, ErrTransition) {
+		publication.Release()
+		t.Fatalf("selection during unchanged-scope fence: %v", err)
+	}
+	publication.Commit()
+	publication.Release()
+	selected, lease, err := m.SelectTracked()
+	if err != nil || selected != budget || lease == nil {
+		t.Fatalf("selection after fence: budget %p lease %p error %v", selected, lease, err)
+	}
+	lease.Done()
+}
+
 func TestManagerTuningKeepsSelectionsAndCredit(t *testing.T) {
 	c := &clock{now: time.Unix(1, 0)}
 	m, err := newManager(2, 4, c.read)

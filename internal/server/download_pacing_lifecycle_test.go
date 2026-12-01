@@ -279,6 +279,73 @@ func TestDownloadPacingSamePolicyPublicationFenceDecisions(t *testing.T) {
 	}
 }
 
+func TestDownloadPacingSameScopeFenceDoesNotWaitForOldSelection(t *testing.T) {
+	initial := config.ProxyTarget("http://127.0.0.1:9001", ":0")
+	initial.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}
+	initialCandidate, err := config.NewCandidate(initial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial = initialCandidate.Effective
+	next, err := initial.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.Servers[0].Locations[0].ProxyPass = "http://127.0.0.1:9002"
+	candidate, err := config.NewCandidate(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := New(initial, initialCandidate.Raw, lifecycle.ComputeFingerprint(initial), quietLogger(), nil, nil, nil)
+	manager, err := downloadbudget.NewManager(2, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	srv.DownloadBudget = manager
+	publication, err := manager.PreparePublication(context.Background(), downloadPolicy(initial))
+	if err != nil {
+		t.Fatal(err)
+	}
+	publication.Commit()
+	publication.Release()
+	_, held, err := manager.SelectTracked()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Done()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	plan := srv.newReloadPlan(ctx, candidate.Raw, candidate, nil)
+	plan.ServingChange = ServingChangeAssessment{Evidence: ServingConfigChanged}
+	if err := plan.PreparePacingPublication(); err != nil {
+		t.Fatalf("same-scope publication waited for an old selection: %v", err)
+	}
+	defer plan.Abort()
+	if _, _, err := manager.SelectTracked(); !errors.Is(err, downloadbudget.ErrTransition) {
+		t.Fatalf("same-scope publication did not fence new selections: %v", err)
+	}
+}
+
+func TestDownloadPacingDisabledReloadWithoutManager(t *testing.T) {
+	initial := config.ProxyTarget("http://127.0.0.1:9001", ":0")
+	next, err := initial.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.Servers[0].Locations[0].DownloadPacingPost = true
+	candidate, err := config.NewCandidate(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := New(initial, initial, lifecycle.ComputeFingerprint(initial), quietLogger(), nil, nil, nil)
+	plan := srv.newReloadPlan(context.Background(), candidate.Raw, candidate, nil)
+	plan.ServingChange = ServingChangeAssessment{Evidence: ServingConfigChanged}
+	if err := plan.PreparePacingPublication(); err != nil {
+		t.Fatalf("disabled reload unexpectedly required a pacing manager: %v", err)
+	}
+}
+
 func TestDownloadPacingPublicationBoundsUnscheduledReload(t *testing.T) {
 	initial := cfgWithReturn(":0", http.StatusOK)
 	initial.Global.ReloadTimeout = config.Duration(40 * time.Millisecond)

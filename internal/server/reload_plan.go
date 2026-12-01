@@ -387,9 +387,10 @@ func (p *ReloadPlan) PreparePacingPublication() error {
 		return nil
 	}
 	before, after := downloadPolicy(p.s.cfg), downloadPolicy(p.Candidate.Effective)
-	if sameDownloadPolicy(before, after) {
+	samePolicy := sameDownloadPolicy(before, after)
+	if samePolicy {
 		if p.ServingChange.NoChange ||
-			(after == nil && DownloadPacingScopeEqual(p.s.cfg, p.Candidate.Effective)) {
+			(after == nil && (p.s.DownloadBudget == nil || DownloadPacingScopeEqual(p.s.cfg, p.Candidate.Effective))) {
 			return nil
 		}
 	}
@@ -451,7 +452,11 @@ func (p *ReloadPlan) PreparePacingPublication() error {
 			}
 			ctx, cancel = context.WithTimeout(ctx, timeout)
 		}
-		publication, err = p.s.DownloadBudget.PreparePublication(ctx, after)
+		if samePolicy && after != nil && DownloadPacingScopeEqual(p.s.cfg, p.Candidate.Effective) {
+			publication, err = p.s.DownloadBudget.PrepareUnchangedScopePublication(ctx, *after)
+		} else {
+			publication, err = p.s.DownloadBudget.PreparePublication(ctx, after)
+		}
 		cancel()
 	}
 	if err != nil {
