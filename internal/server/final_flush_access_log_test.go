@@ -1,0 +1,161 @@
+// Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+// SPDX-License-Identifier: agpl
+
+package server
+
+import (
+	"bufio"
+	"context"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"jul/internal/config"
+	"jul/internal/lifecycle"
+	"jul/internal/middleware"
+	"jul/internal/observability"
+	"jul/internal/respwriter"
+)
+
+// openDescriptorsFor counts this process's descriptors open on path.
+func openDescriptorsFor(t *testing.T, path string) int {
+	t.Helper()
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, entry := range entries {
+		if target, err := os.Readlink(filepath.Join("/proc/self/fd", entry.Name())); err == nil && target == path {
+			count++
+		}
+	}
+	return count
+}
+
+// A reload that changes the access-log file while net/http is still flushing a
+// buffered HTTP/1 response must write that request's record to the old file
+// exactly once, before the old generation releases its file lease, and must not
+// leave the retired file reopened afterwards.
+func TestHTTP1FinalFlushAccessLogDestinationChange(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("descriptor accounting uses /proc/self/fd")
+	}
+	for _, tt := range []struct {
+		name    string
+		outcome string
+	}{
+		{name: "successful flush", outcome: "flush"},
+		{name: "flush timeout", outcome: "timeout"},
+		{name: "connection abort", outcome: "abort"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			pathA, pathB := filepath.Join(dir, "a", "access.log"), filepath.Join(dir, "b", "access.log")
+			sinks := func(path string) ([]middleware.AccessSink, func()) {
+				sinks, closers, err := observability.BuildAccessSinks(config.AccessLogConfig{
+					Sinks: []string{"file"}, File: path, Format: "json",
+				}, quietLogger())
+				if err != nil {
+					t.Fatal(err)
+				}
+				return sinks, func() {
+					for _, c := range closers {
+						_ = c.Close()
+					}
+				}
+			}
+			sinksA, closeA := sinks(pathA)
+			sinksB, closeB := sinks(pathB)
+			defer closeB()
+
+			initial := cfgWithReturn(":0", http.StatusOK)
+			srv := New(initial, initial, lifecycle.ComputeFingerprint(initial), quietLogger(), nil, nil, nil)
+			srv.baseCtx = context.Background()
+			returned := make(chan struct{})
+			old := newHandlerGen(srv.baseCtx, time.Second, map[string]http.Handler{
+				":0": middleware.AccessLog(sinksA...)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					defer close(returned)
+					_, _ = io.WriteString(w, "buffered-export")
+					_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(300 * time.Millisecond))
+					respwriter.ObserveHTTP1Finalization(r, func(error) {})
+				})),
+			}, nil, 1)
+			srv.handlers.Store(old)
+
+			server := httptest.NewUnstartedServer(srv.dynamicHandler(":0"))
+			server.Config.ConnContext = func(ctx context.Context, conn net.Conn) context.Context {
+				return respwriter.SendTimeoutContext(ctx, conn)
+			}
+			server.Config.ConnState = respwriter.SendTimeoutConnState
+			serverSide, peer := net.Pipe()
+			server.Listener.Close()
+			server.Listener = &finalFlushPipeListener{conn: respwriter.WithSendTimeoutConnection(serverSide), closed: make(chan struct{})}
+			server.Start()
+			defer server.Close()
+			defer peer.Close()
+			if _, err := io.WriteString(peer, "GET /old HTTP/1.1\r\nHost: test\r\n\r\n"); err != nil {
+				t.Fatal(err)
+			}
+			<-returned
+
+			// The final flush is blocked: publish a generation logging to B and
+			// retire the old one, whose resources own file A.
+			retired := make(chan struct{})
+			srv.handlers.Store(newHandlerGen(srv.baseCtx, time.Second, map[string]http.Handler{
+				":0": middleware.AccessLog(sinksB...)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})),
+			}, nil, 2))
+			srv.retireGen(old, func() { closeA(); close(retired) }, nil, nil)
+			select {
+			case <-retired:
+				t.Fatal("old access-log file closed before its final record")
+			case <-time.After(50 * time.Millisecond):
+			}
+			srv.dynamicHandler(":0").ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/new", nil))
+
+			switch tt.outcome {
+			case "flush":
+				response, err := http.ReadResponse(bufio.NewReader(peer), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				body, err := io.ReadAll(io.LimitReader(response.Body, int64(len("buffered-export"))))
+				if err != nil || string(body) != "buffered-export" {
+					t.Fatalf("body=%q error=%v", body, err)
+				}
+			case "abort":
+				_ = peer.Close()
+			}
+			select {
+			case <-retired:
+			case <-time.After(3 * time.Second):
+				t.Fatal("old generation did not retire after its record")
+			}
+
+			dataA, err := os.ReadFile(pathA)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dataB, err := os.ReadFile(pathB)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Count(string(dataA), `"path":"/old"`); got != 1 || strings.Contains(string(dataA), "/new") {
+				t.Fatalf("old destination records=%d content=%s", got, dataA)
+			}
+			if got := strings.Count(string(dataB), `"path":"/new"`); got != 1 || strings.Contains(string(dataB), "/old") {
+				t.Fatalf("new destination records=%d content=%s", got, dataB)
+			}
+			if n := openDescriptorsFor(t, pathA); n != 0 {
+				t.Fatalf("retired access-log file has %d open descriptors", n)
+			}
+		})
+	}
+}
