@@ -91,12 +91,17 @@ without a supported per-stream write deadline are rejected. In particular,
 HTTP/1 GETs with a body, visible `Expect` headers on GET, unrecognized
 upgrades and gRPC content types are rejected with 503. A supported HTTP/1.1
 POST body may be fixed-length or chunked and may use `Expect: 100-continue`.
-Jul enables full duplex and closes that connection after the response instead
-of draining an unbounded unread body. This also closes the connection when the
-body was fully consumed, so the next HTTP/1.1 request needs a new TCP and,
-where applicable, TLS handshake. HTTP/2 or HTTP/3 can reuse a connection with
+Jul enables full duplex. If clean request completion is known before response
+commitment, ordinary HTTP/1.1 framing can retain keep-alive. Otherwise Jul
+closes that connection after the response instead of draining an unbounded
+unread body; the next request needs a new TCP and, where applicable, TLS
+handshake. HTTP/2 or HTTP/3 can reuse a connection with
 independent streams. A blocked downstream write on this path is capped at
-30 seconds, or a shorter configured deadline, to break a
+30 seconds, or a shorter configured deadline, including the server's final
+socket flush of buffered bytes, chunk framing and trailers after handler
+return. The finalization deadline remains installed until the HTTP server
+finishes the response; it does not extend an existing absolute deadline.
+This breaks a
 bidirectional write deadlock. Existing request-read and upstream deadlines
 continue to apply; this is not an absolute upload deadline. HTTP/2 and HTTP/3
 operate per stream so an unrelated stream need not wait for the POST body.
@@ -141,6 +146,9 @@ credit. Existing grants remain valid. Requests can still fail for independent
 reasons, such as a full pacing queue or a deadline.
 
 Disabling affects new selections; already-paced responses keep their budget.
+Disabling does not wait for unrelated unpaced responses. Changes while both
+the current and candidate policy are disabled, including dormant POST opt-ins,
+do not install a pacing publication fence.
 Enabling waits for unpaced requests to finish; a long-lived response can cause
 the reload to exceed its configured timeout. Enablement, disablement, a route
 eligibility change, or a serving or external-input change while pacing is

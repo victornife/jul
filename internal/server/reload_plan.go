@@ -387,12 +387,12 @@ func (p *ReloadPlan) PreparePacingPublication() error {
 		return nil
 	}
 	before, after := downloadPolicy(p.s.cfg), downloadPolicy(p.Candidate.Effective)
+	if before == nil && after == nil {
+		return nil
+	}
 	samePolicy := sameDownloadPolicy(before, after)
-	if samePolicy {
-		if p.ServingChange.NoChange ||
-			(after == nil && (p.s.DownloadBudget == nil || DownloadPacingScopeEqual(p.s.cfg, p.Candidate.Effective))) {
-			return nil
-		}
+	if samePolicy && p.ServingChange.NoChange {
+		return nil
 	}
 	if p.s.DownloadBudget == nil {
 		return fmt.Errorf("download pacing: manager unavailable")

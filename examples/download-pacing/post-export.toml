@@ -9,6 +9,9 @@ burst_bytes = 65536
 [[upstreams]]
 name = "exporter"
 servers = ["127.0.0.1:18081"]
+  [upstreams.resilience]
+  max_active_requests = 16
+  max_pending_requests = 0
 
 [[servers]]
 listen = "127.0.0.1:18080"

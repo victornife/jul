@@ -16,11 +16,12 @@ type Publication struct {
 	released  bool
 }
 
-// PreparePublication fences selections, drains tracked unpaced requests, and
-// reserves the budget against conflicting changes and closure. No live policy
-// changes until Commit. The caller must serialize configuration publications.
+// PreparePublication fences selections and reserves the budget against
+// conflicting changes and closure. Only enabled candidates drain tracked
+// unpaced requests. No live policy changes until Commit. The caller must
+// serialize configuration publications.
 func (m *Manager) PreparePublication(ctx context.Context, policy *Policy) (*Publication, error) {
-	return m.preparePublication(ctx, policy, true, true)
+	return m.preparePublication(ctx, policy, true, policy != nil)
 }
 
 // PrepareTuning reserves an enabled policy update without fencing selections.
@@ -56,7 +57,7 @@ func (m *Manager) preparePublication(ctx context.Context, policy *Policy, fence,
 		m.mu.Unlock()
 		return nil, ErrTransition
 	}
-	if fence && !drain {
+	if fence && !drain && policy != nil {
 		current := m.current.Load()
 		if current == nil {
 			m.mu.Unlock()

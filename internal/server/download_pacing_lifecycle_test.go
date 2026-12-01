@@ -219,7 +219,6 @@ func TestDownloadPacingSamePolicyPublicationFenceDecisions(t *testing.T) {
 			change: func(c *config.Config) {
 				c.Servers[0].Locations[0].DownloadPacingPost = true
 			},
-			shouldFence: true,
 		},
 		{
 			name: "disabled unrelated backend change",
@@ -343,6 +342,80 @@ func TestDownloadPacingDisabledReloadWithoutManager(t *testing.T) {
 	plan.ServingChange = ServingChangeAssessment{Evidence: ServingConfigChanged}
 	if err := plan.PreparePacingPublication(); err != nil {
 		t.Fatalf("disabled reload unexpectedly required a pacing manager: %v", err)
+	}
+}
+
+func TestDownloadPacingDisablePublicationDoesNotDrainUnrelatedRequests(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("initially_enabled=%t", enabled), func(t *testing.T) {
+			initial := config.ProxyTarget("http://127.0.0.1:9001", ":0")
+			initial.DownloadPacing = &config.DownloadPacingConfig{Enabled: enabled, RateBytesPerSecond: 100, BurstBytes: 65536}
+			next, err := initial.Clone()
+			if err != nil {
+				t.Fatal(err)
+			}
+			next.DownloadPacing.Enabled = false
+			next.Servers[0].Locations[0].DownloadPacingPost = true
+			candidate, err := config.NewCandidate(next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			manager, err := downloadbudget.NewManager(2, 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer manager.Close()
+			if enabled {
+				pub, err := manager.PreparePublication(context.Background(), downloadPolicy(initial))
+				if err != nil {
+					t.Fatal(err)
+				}
+				pub.Commit()
+				pub.Release()
+			}
+			oldBudget, held, err := manager.SelectTracked()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer held.Done()
+			srv := New(initial, initial, lifecycle.ComputeFingerprint(initial), quietLogger(), nil, nil, nil)
+			srv.DownloadBudget = manager
+			srv.baseCtx = context.Background()
+			srv.handlers.Store(newHandlerGen(srv.baseCtx, time.Second, map[string]http.Handler{
+				":0": http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }),
+			}, nil, 1))
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			plan := srv.newReloadPlan(ctx, candidate.Raw, candidate, nil)
+			plan.ServingChange = ServingChangeAssessment{Evidence: ServingConfigChanged}
+			if err := plan.PreparePacingPublication(); err != nil {
+				t.Fatalf("publication blocked behind held unpaced request: %v", err)
+			}
+			defer plan.Abort()
+			if enabled {
+				if plan.pacingPublication == nil {
+					t.Fatal("disable did not reserve publication")
+				}
+				plan.pacingPublication.Commit()
+				plan.pacingPublication.Release()
+			} else if plan.pacingPublication != nil {
+				t.Fatal("dormant eligibility edit fenced publication")
+			}
+			response := httptest.NewRecorder()
+			srv.dynamicHandler(":0").ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/unrelated", nil))
+			if response.Code != http.StatusNoContent || manager.Current() != nil {
+				t.Fatalf("unrelated response=%d active budget=%p", response.Code, manager.Current())
+			}
+			if oldBudget != nil {
+				grant, err := oldBudget.Acquire(ctx, 1)
+				if err != nil {
+					t.Fatalf("active paced response lost budget after disable: %v", err)
+				}
+				if err := grant.Settle(1); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
 	}
 }
 

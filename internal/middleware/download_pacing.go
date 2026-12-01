@@ -132,8 +132,8 @@ const (
 // underlying writer; a void-only Flusher cannot report a failed stream.
 // HTTP/1 ordinarily requires a bodyless request because net/http may drain an
 // unread request body while writing the response. Explicitly eligible HTTP/1.1
-// POST bodies use full duplex and close the connection after stopping reads
-// when the response completes. HTTP/2 supports request bodies: Go's HTTP/2
+// POST bodies use full duplex and close the connection unless request EOF is
+// known before response commitment. HTTP/2 supports request bodies: Go's HTTP/2
 // server writes responses independently of request-body reads.
 // HTTP/3 is disabled unless HTTP3Eligible opts in a verified ordinary route;
 // its pinned quic-go server also writes independently of request-body reads.
@@ -166,7 +166,8 @@ const (
 // Count selection separately from bytes actually shaped; hijacks and empty
 // responses may emit no budgeted bytes.
 // An arbitrary wrapper can advertise FlushError while suppressing errors;
-// server-owned post-handler finalization is outside this writer's deadline.
+// HTTP/1 POST body handling leaves a bounded deadline installed for server-owned
+// post-handler finalization, including buffered bytes and trailers.
 // HTTP/1 whole-write Content-Length checks assume Go's net/http server and
 // a transparent writer chain below pacing. HTTP/2 writes stay atomic to
 // preserve per-call Content-Length behavior. The configured burst must cover
@@ -287,6 +288,9 @@ func DownloadPacing(budget *downloadbudget.Budget, opts DownloadPacingOptions) (
 			}
 			pw.deadlines = newPacingDeadlines(pw.ctx, pw.controller, absolute, opts.PreserveServerDeadline)
 			defer pw.deadlines.close()
+			if h1BodyOwner != nil {
+				defer pw.boundHTTP1Finalization()
+			}
 			if r.Method == http.MethodPost && (opts.PostAdmissionTimeout > 0 || h1BodyOwner != nil) {
 				r = r.WithContext(context.WithValue(r.Context(), pacingPostAdmissionKey{}, pw))
 			}
@@ -759,8 +763,27 @@ func (w *downloadPacingWriter) stopHTTP1RequestBody() {
 }
 
 func (w *downloadPacingWriter) closeHTTP1AfterResponse() {
-	if w.h1BodyStop != nil {
+	if w.h1BodyStop != nil && !w.h1BodyStop.complete.Load() {
 		w.Header().Set("Connection", "close")
+	}
+}
+
+func (w *downloadPacingWriter) boundHTTP1Finalization() {
+	if w.hijacked {
+		return
+	}
+	timeout := w.opts.WriteTimeout
+	if w.sendTimeout > 0 {
+		timeout = min(timeout, w.sendTimeout)
+	}
+	w.deadlines.mu.Lock()
+	deadline := earlierPacingDeadline(w.deadlines.persistentLocked(), time.Now().Add(timeout))
+	// net/http clears this only after finishRequest flushes framing and trailers.
+	err := w.controller.SetWriteDeadline(deadline)
+	w.deadlines.mu.Unlock()
+	if err != nil {
+		w.err = errors.Join(w.err, err)
+		panic(http.ErrAbortHandler)
 	}
 }
 

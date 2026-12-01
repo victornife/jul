@@ -1111,12 +1111,14 @@ func TestDownloadPacingHTTP1EarlyResponseWithCompleteSmallBody(t *testing.T) {
 					}
 					got, readErr := io.ReadAll(response.Body)
 					_ = response.Body.Close()
-					if readErr != nil || response.StatusCode != http.StatusOK || !response.Close || !bytes.Equal(got, responseBody) {
+					if readErr != nil || response.StatusCode != http.StatusOK || !bytes.Equal(got, responseBody) {
 						t.Fatalf("status=%d close=%t body bytes=%d want=%d error=%v",
 							response.StatusCode, response.Close, len(got), len(responseBody), readErr)
 					}
-					if _, err := reader.ReadByte(); !errors.Is(err, io.EOF) {
-						t.Fatalf("connection ended with %v, want clean EOF", err)
+					if response.Close {
+						if _, err := reader.ReadByte(); !errors.Is(err, io.EOF) {
+							t.Fatalf("connection ended with %v, want clean EOF", err)
+						}
 					}
 				})
 			}
@@ -1235,6 +1237,184 @@ func TestDownloadPacingHTTP2PostDuplexAndSibling(t *testing.T) {
 	testDownloadPacingPostDuplexAndSibling(t, 2, start)
 	testDownloadPacingPostCancellation(t, 2, start)
 	testDownloadPacingPostAdmissionRefusalMultiplex(t, 2, start)
+	testDownloadPacingPostCappedAdmission(t, 2, start)
+}
+
+func TestDownloadPacingHTTP1PostCappedAdmission(t *testing.T) {
+	testDownloadPacingPostCappedAdmission(t, 1, func(handler http.Handler) pacingDuplexFrontend {
+		s := httptest.NewUnstartedServer(handler)
+		s.Config.ConnContext = reqdeadline.ConnContext
+		s.Start()
+		transport := &http.Transport{DisableCompression: true}
+		return pacingDuplexFrontend{client: &http.Client{Transport: transport, Timeout: 10 * time.Second}, base: s.URL, close: func() {
+			transport.CloseIdleConnections()
+			s.Close()
+		}}
+	})
+}
+
+func testDownloadPacingPostCappedAdmission(t *testing.T, protocol int, start func(http.Handler) pacingDuplexFrontend) {
+	t.Helper()
+	t.Run("capped-admission", func(t *testing.T) {
+		const limit, offered, size = 16, 200, 65536
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		defer releaseOnce.Do(func() { close(release) })
+		var active, peak, calls atomic.Int64
+		entered := make(chan struct{}, limit)
+		payload := strings.Repeat("x", size)
+		backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/tiny" {
+				_, _ = io.WriteString(w, "ok\n")
+				return
+			}
+			n := active.Add(1)
+			defer active.Add(-1)
+			for old := peak.Load(); n > old && !peak.CompareAndSwap(old, n); old = peak.Load() {
+			}
+			calls.Add(1)
+			_, _ = io.Copy(io.Discard, r.Body)
+			entered <- struct{}{}
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+			_, _ = io.WriteString(w, payload)
+		}))
+		defer backend.Close()
+		f, cleanup := minimalFactory(t)
+		defer cleanup()
+		manager, err := downloadbudget.NewManager(1024, 1024)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer manager.Close()
+		policy := &downloadbudget.Policy{Rate: 262144, Burst: 65536}
+		publication, err := manager.PreparePublication(context.Background(), policy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		publication.Commit()
+		publication.Release()
+		f.DownloadBudget = manager
+		cfg := config.ProxyTarget("http://exporter", ":0")
+		cfg.Upstreams = []config.UpstreamConfig{{
+			Name: "exporter", Servers: []config.UpstreamServer{{Address: strings.TrimPrefix(backend.URL, "http://")}},
+			Resilience: &config.ResilienceConfig{MaxActiveRequests: limit},
+		}}
+		cfg.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: policy.Rate, BurstBytes: policy.Burst}
+		cfg.Servers[0].Locations[0].DownloadPacingPost = true
+		cfg.Servers[0].Locations = append([]config.LocationConfig{{
+			Match: config.MatchConfig{Type: "exact", Path: "/tiny"}, ProxyPass: backend.URL,
+		}}, cfg.Servers[0].Locations...)
+		handlers, _, err := f.Build(context.Background(), cfg, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		frontend := start(handlers[":0"])
+		defer frontend.close()
+		defer releaseOnce.Do(func() { close(release) })
+		type result struct {
+			status int
+			err    error
+			body   string
+		}
+		results := make(chan result, offered)
+		fire := make(chan struct{})
+		for range offered {
+			go func() {
+				<-fire
+				response, err := frontend.client.Post(frontend.base+"/export", "text/plain", strings.NewReader("export"))
+				if err != nil {
+					results <- result{err: err}
+					return
+				}
+				body, err := io.ReadAll(response.Body)
+				_ = response.Body.Close()
+				if response.ProtoMajor != protocol {
+					err = fmt.Errorf("protocol=%d, want %d", response.ProtoMajor, protocol)
+				}
+				results <- result{response.StatusCode, err, string(body)}
+			}()
+		}
+		close(fire)
+		for range limit {
+			select {
+			case <-entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("origin did not fill finite admission slots")
+			}
+		}
+		var refusedBytes uint64
+		for range offered - limit {
+			select {
+			case res := <-results:
+				if res.err != nil || res.status != http.StatusServiceUnavailable {
+					t.Fatalf("upstream saturation response=%+v", res)
+				}
+				refusedBytes += uint64(len(res.body))
+			case <-time.After(5 * time.Second):
+				t.Fatal("excess POSTs did not refuse while origin was held")
+			}
+		}
+		refusals := 0
+		for _, entry := range f.AccessLogTail.Snapshot(0) {
+			if entry.Status == http.StatusServiceUnavailable && entry.UpstreamReason != "" && entry.PacingReason == "" {
+				refusals++
+			}
+		}
+		if refusals != offered-limit || f.Metrics.DownloadPostAdmissionRefusalCount() != 0 {
+			t.Fatalf("upstream refusals=%d pacing refusals=%d", refusals, f.Metrics.DownloadPostAdmissionRefusalCount())
+		}
+		releaseOnce.Do(func() { close(release) })
+		var maxWaiters int
+		var maxReserved int64
+		sampleDone, sampled := make(chan struct{}), make(chan struct{})
+		var stopSampling sync.Once
+		stopSample := func() { stopSampling.Do(func() { close(sampleDone); <-sampled }) }
+		defer stopSample()
+		go func() {
+			defer close(sampled)
+			ticker := time.NewTicker(time.Millisecond)
+			defer ticker.Stop()
+			for {
+				snapshot := manager.Current().Snapshot()
+				maxWaiters = max(maxWaiters, snapshot.Waiters)
+				maxReserved = max(maxReserved, snapshot.ReservedBytes)
+				select {
+				case <-sampleDone:
+					return
+				case <-ticker.C:
+				}
+			}
+		}()
+		startTiny := time.Now()
+		tiny, err := frontend.client.Get(frontend.base + "/tiny")
+		if err != nil {
+			t.Fatal(err)
+		}
+		tinyBody, err := io.ReadAll(tiny.Body)
+		_ = tiny.Body.Close()
+		tinyLatency := time.Since(startTiny)
+		if err != nil || tiny.StatusCode != http.StatusOK || string(tinyBody) != "ok\n" || tinyLatency > time.Second {
+			t.Fatalf("ordinary response: status=%d latency=%v body=%q error=%v", tiny.StatusCode, tinyLatency, tinyBody, err)
+		}
+		for range limit {
+			res := <-results
+			if res.err != nil || res.status != http.StatusOK || res.body != payload {
+				t.Fatalf("admitted response=%d bytes=%d error=%v", res.status, len(res.body), res.err)
+			}
+		}
+		stopSample()
+		snapshot := manager.Current().Snapshot()
+		if peak.Load() != limit || calls.Load() != limit || snapshot.ChargedBytes != limit*size+3+refusedBytes ||
+			snapshot.Outstanding != 0 || snapshot.Waiters != 0 || snapshot.Waits == 0 || maxWaiters > limit+1 {
+			t.Fatalf("origin peak=%d calls=%d maxWaiters=%d budget=%+v", peak.Load(), calls.Load(), maxWaiters, snapshot)
+		}
+		t.Logf("HTTP/%d: admitted=%d refused=%d peak_origin=%d waiter_peak=%d reserved_peak_bytes=%d small_response=%v charged=%d",
+			protocol, limit, offered-limit, peak.Load(), maxWaiters, maxReserved, tinyLatency, snapshot.ChargedBytes)
+	})
 }
 
 func testDownloadPacingPostAdmissionRefusalMultiplex(t *testing.T, protocol int, start func(http.Handler) pacingDuplexFrontend) {

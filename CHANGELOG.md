@@ -14,6 +14,10 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 - Add explicit route-level POST response opt-in to the shared download
   pacing budget, with bounded pre-dispatch admission, lifecycle fencing,
   Console controls and pacing refusal attribution (#768 candidate).
+  Disabling does not drain unrelated requests; dormant policy edits do not
+  fence admission. HTTP/1 POST finalization retains a bounded write deadline,
+  and fully consumed requests can retain keep-alive. The runnable export
+  example caps upstream concurrency independently of the pacing credit probe.
   Upload pacing and broader qualification remain pending.
 - Add opt-in shared HTTP response-body pacing for eligible static and proxy
   downloads, with bounded waiting, uninterrupted enabled rate/burst tuning,

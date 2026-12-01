@@ -242,6 +242,7 @@ func TestDownloadPacingHTTP1PostBodiesAndEarlyResponse(t *testing.T) {
 	}
 	readBodies := make(chan string, 8)
 	handler := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = GuardDownloadPacingProxyBody(r)
 		var data []byte
 		var err error
 		switch r.URL.Query().Get("mode") {
@@ -302,11 +303,27 @@ func TestDownloadPacingHTTP1PostBodiesAndEarlyResponse(t *testing.T) {
 			}
 			body, readErr := io.ReadAll(response.Body)
 			_ = response.Body.Close()
-			if readErr != nil || response.StatusCode != http.StatusAccepted || !response.Close || string(body) != "paced-response" {
+			wantClose := tc.mode != "complete"
+			if readErr != nil || response.StatusCode != http.StatusAccepted || response.Close != wantClose || string(body) != "paced-response" {
 				t.Fatalf("status=%d close=%t body=%q error=%v", response.StatusCode, response.Close, body, readErr)
 			}
 			if got := <-readBodies; got != tc.want {
 				t.Fatalf("read request body %q, want %q", got, tc.want)
+			}
+			if !wantClose {
+				if _, err := io.WriteString(conn, "GET /?mode=unread HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n"); err != nil {
+					t.Fatal(err)
+				}
+				reused, err := http.ReadResponse(reader, &http.Request{Method: http.MethodGet})
+				if err != nil {
+					t.Fatalf("reuse after consumed body: %v", err)
+				}
+				data, err := io.ReadAll(reused.Body)
+				_ = reused.Body.Close()
+				if err != nil || reused.StatusCode != http.StatusAccepted || string(data) != "paced-response" {
+					t.Fatalf("reused response=%v body=%q error=%v", reused.StatusCode, data, err)
+				}
+				<-readBodies
 			}
 		})
 	}

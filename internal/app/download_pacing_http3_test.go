@@ -132,6 +132,7 @@ func TestDownloadPacingHTTP3PostDuplexAndSibling(t *testing.T) {
 	testDownloadPacingPostDuplexAndSibling(t, 3, start)
 	testDownloadPacingPostCancellation(t, 3, start)
 	testDownloadPacingPostAdmissionRefusalMultiplex(t, 3, start)
+	testDownloadPacingPostCappedAdmission(t, 3, start)
 }
 
 func TestDownloadPacingHTTP3PostRouteClientCertificateTLS(t *testing.T) {

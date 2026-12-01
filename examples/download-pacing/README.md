@@ -56,8 +56,9 @@ for rolling first enable and shared-uplink shaping.
 
 Pacing waits and writes have a 24-hour upper bound, but configured downstream
 write and send deadlines can be shorter. HTTP/1.1 POSTs with a body also cap
-each downstream write at 30 seconds and close the connection after the response
-to bound duplex cleanup. A disconnect cancels waiting; failures
+each downstream write and post-handler final socket flush at 30 seconds.
+They close the connection unless request completion was known before response
+commitment, to bound duplex cleanup. A disconnect cancels waiting; failures
 after response headers are committed abort the response. A slow paced proxy
 response can hold its upstream admission slot, so use static/cache paths or
 separately bounded upstream pools when interactive traffic needs capacity.
@@ -70,7 +71,10 @@ policy rather than assuming an automatic migration.
 
 ### Runnable POST export
 
-The separate local example uses a deterministic test exporter on loopback:
+The separate local example uses a deterministic test exporter on loopback.
+Its exporter pool admits at most 16 active requests with no pending queue;
+excess work receives an upstream-attributed 503, not a pacing 429. Use a
+separate pool for ordinary traffic so long exports cannot occupy its slots.
 
 ```sh
 go run ./cmd/jul check -config examples/download-pacing/post-export.toml
@@ -246,6 +250,26 @@ JUL_DOWNLOAD_PACING_RATE=262144 JUL_DOWNLOAD_PACING_BURST=65536 \
   JUL_DOWNLOAD_PACING_TOLERANCE=131072 \
   sh examples/download-pacing/run.sh post-burst post "$protocol"
 ```
+
+### Predeclared capped-POST regression and low-rate contention
+
+The focused `capped-admission` integration subtests offer 200 POSTs together
+over HTTP/1, HTTP/2 and HTTP/3. Before collecting results, require the exporter
+pool to admit exactly 16 requests and reject the other 184 with upstream-
+attributed 503s, no pacing-admission refusals, and peak origin concurrency 16.
+Hold those origin calls until all refusals arrive. Then release sixteen
+65,536-byte responses into a 262,144 bytes/s budget with a 65,536-byte burst.
+A concurrent three-byte GET uses a separate upstream pool but the same byte
+budget and must finish within one second with its complete body. Require
+1,048,579 charged bytes plus the accepted upstream-refusal bodies (currently
+4,416 bytes), no residual waiters or grants, at least one pacing
+wait, and at most 17 sampled waiters. Record peak reserved bytes and waiter
+count at 1 ms intervals, plus the small GET's latency; these are sampled
+writer-side observations on loopback, not physical-link or p95/p99 claims.
+The existing deterministic-clock outstanding-grant test separately demonstrates
+the 64 MiB retained-grant ceiling after repeated 250 ms refills. Retain the
+64 KiB grant bound for HTTP/2 atomic writes; bound export concurrency rather
+than treating the refunded one-byte credit probe as a concurrency control.
 
 ### Candidate measurements
 
