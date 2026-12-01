@@ -249,7 +249,6 @@ func TestDownloadPacingPreviewWarnsAboutPublicationFence(t *testing.T) {
 			change: func(c *config.Config) {
 				c.Servers[0].Locations[0].DownloadPacingPost = true
 			},
-			wantFence: true,
 		},
 		{
 			name: "disabled unrelated backend change",

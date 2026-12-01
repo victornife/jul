@@ -101,6 +101,11 @@ independent streams. A blocked downstream write on this path is capped at
 socket flush of buffered bytes, chunk framing and trailers after handler
 return. The finalization deadline remains installed until the HTTP server
 finishes the response; it does not extend an existing absolute deadline.
+The access record for this path waits for finalization: a socket flush timeout
+keeps the committed response status (for example, `200`) and records
+`pacing_reason=download_write_timeout`, with a committed-phase pacing failure
+metric. Normal request-context cancellation after handler return is not
+misreported as the cause of a final socket timeout.
 This breaks a
 bidirectional write deadlock. Existing request-read and upstream deadlines
 continue to apply; this is not an absolute upload deadline. HTTP/2 and HTTP/3
@@ -109,6 +114,12 @@ Supported HTTP/2 body producers
 must respect the 65,536-byte atomic write bound.
 
 ## Waiting and reloads
+
+Serving pins the handler generation and selected budget together. Disabling
+can publish without draining unrelated work: an already selected request keeps
+its old generation and budget, while new disabled-generation requests select no
+budget. Editing a dormant POST opt-in while pacing remains disabled neither
+fences admission nor produces a preview warning about pacing transition `503`s.
 
 Grants are at most 65,536 bytes; the process allows at most 1,024 waiters and
 1,024 outstanding grants. A full wait queue rejects additional grant requests.

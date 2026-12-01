@@ -366,9 +366,8 @@ func warnDownloadPacingTransition(before, after *config.Config, d *ConfigDiff) {
 	b, a := projectDownloadPacing(before), projectDownloadPacing(after)
 	if !b.Enabled && a.Enabled {
 		d.warn(pacingEnableTransitionWarning)
-	} else if (b.Enabled && (!a.Enabled ||
-		(!server.DownloadPacingTuningOnly(before, after) && !server.SameServingConfiguration(before, after)))) ||
-		(!b.Enabled && !a.Enabled && !server.DownloadPacingScopeEqual(before, after)) {
+	} else if b.Enabled && (!a.Enabled ||
+		(!server.DownloadPacingTuningOnly(before, after) && !server.SameServingConfiguration(before, after))) {
 		d.warn(pacingChangeTransitionWarning)
 	}
 }

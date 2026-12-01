@@ -55,7 +55,7 @@ type Selection struct {
 
 type selectionContextKey struct{}
 
-// WithSelection records a decision made before acquiring a handler generation.
+// WithSelection records a decision pinned to the serving handler generation.
 func WithSelection(ctx context.Context, selection Selection) context.Context {
 	return context.WithValue(ctx, selectionContextKey{}, selection)
 }
@@ -84,7 +84,7 @@ func (l *UnpacedLease) Done() {
 // in that case. All potentially eligible responses must select before writing,
 // including while disabled, and release an unpaced lease on every exit path.
 func (m *Manager) Select() (*Budget, *UnpacedLease, error) {
-	return m.selectBudget(false)
+	return m.selectBudget(false, nil)
 }
 
 // SelectTracked also tracks selections made while the budget is enabled.
@@ -92,12 +92,22 @@ func (m *Manager) Select() (*Budget, *UnpacedLease, error) {
 // unpaced response and its middleware finalization finish. This lets a
 // scope-changing publication drain responses from the previous scope.
 func (m *Manager) SelectTracked() (*Budget, *UnpacedLease, error) {
-	return m.selectBudget(true)
+	return m.selectBudget(true, nil)
 }
 
-func (m *Manager) selectBudget(trackEnabled bool) (*Budget, *UnpacedLease, error) {
+// SelectTrackedWith pins related serving state while holding the same lock as
+// Publication.CommitWith. pin runs even on refusal so the serving generation can
+// attribute the refusal. It must not block or call the manager or budget.
+func (m *Manager) SelectTrackedWith(pin func()) (*Budget, *UnpacedLease, error) {
+	return m.selectBudget(true, pin)
+}
+
+func (m *Manager) selectBudget(trackEnabled bool, pin func()) (*Budget, *UnpacedLease, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if pin != nil {
+		defer pin()
+	}
 	if m.closed {
 		return nil, nil, ErrClosed
 	}

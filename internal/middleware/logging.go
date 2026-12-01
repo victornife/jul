@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"jul/internal/clientaddr"
+	"jul/internal/respwriter"
 )
 
 // AccessRecord is the data captured for one completed request. It is the stable
@@ -154,8 +155,14 @@ func AccessLog(sinks ...AccessSink) Middleware {
 				if id, ok := clientaddr.FromContext(r.Context()); ok {
 					record.ClientSource, record.ClientResult = id.Source.String(), id.Result.String()
 				}
-				for _, s := range sinks {
-					s.Log(record)
+				emit := func() {
+					record.PacingReason = PacingReasonFrom(r.Context())
+					for _, s := range sinks {
+						s.Log(record)
+					}
+				}
+				if !respwriter.AfterHTTP1Finalization(r, emit) {
+					emit()
 				}
 			}()
 			next.ServeHTTP(rec.Writer(), r)

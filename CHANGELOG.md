@@ -18,6 +18,9 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   fence admission. HTTP/1 POST finalization retains a bounded write deadline,
   and fully consumed requests can retain keep-alive. The runnable export
   example caps upstream concurrency independently of the pacing credit probe.
+  Requests pin the budget with their handler generation across disable;
+  preview omits dormant opt-in fences, and final HTTP/1 socket timeouts retain
+  their committed status with pacing failure attribution.
   Upload pacing and broader qualification remain pending.
 - Add opt-in shared HTTP response-body pacing for eligible static and proxy
   downloads, with bounded waiting, uninterrupted enabled rate/burst tuning,

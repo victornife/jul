@@ -18,6 +18,7 @@ import (
 
 	"jul/internal/downloadbudget"
 	"jul/internal/reqdeadline"
+	"jul/internal/respwriter"
 )
 
 type pacingFinalFlushConn struct {
@@ -32,6 +33,10 @@ type pacingFinalFlushResult struct {
 	body     string
 	err      error
 }
+
+type pacingAccessSink chan AccessRecord
+
+func (s pacingAccessSink) Log(record AccessRecord) { s <- record }
 
 func (c *pacingFinalFlushConn) SetWriteDeadline(deadline time.Time) error {
 	c.mu.Lock()
@@ -55,18 +60,23 @@ func TestDownloadPacingHTTP1FinalFlushDeadline(t *testing.T) {
 			t.Run(fmt.Sprintf("trailers=%t/preserve=%t", trailers, preserve), func(t *testing.T) {
 				budget := pacingBudget(t, 65536, 4)
 				defer budget.Close()
+				failures := make(chan string, 2)
 				pacing, err := DownloadPacing(budget, DownloadPacingOptions{
 					WriteTimeout: 75 * time.Millisecond, WaitTimeout: time.Second,
 					PreserveServerDeadline: preserve, OnSelection: ignorePacingSelection,
 					RouteEligible:  func(*http.Request) bool { return true },
 					RouteSupported: func(*http.Request) bool { return true },
+					OnFailure: func(reason, phase string) {
+						failures <- reason + "/" + phase
+					},
 				})
 				if err != nil {
 					t.Fatal(err)
 				}
 				result := make(chan pacingFinalFlushResult, 4)
 				returned := make(chan struct{})
-				server := httptest.NewUnstartedServer(pacing(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				records := make(pacingAccessSink, 2)
+				server := httptest.NewUnstartedServer(RequestID()(AccessLog(records)(pacing(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 					defer close(returned)
 					if trailers {
 						w.Header().Set("Trailer", "X-Result")
@@ -75,12 +85,15 @@ func TestDownloadPacingHTTP1FinalFlushDeadline(t *testing.T) {
 					if trailers {
 						w.Header().Set("X-Result", "complete")
 					}
-				})))
-				server.Config.ConnContext = reqdeadline.ConnContext
+				})))))
+				server.Config.ConnContext = func(ctx context.Context, conn net.Conn) context.Context {
+					return reqdeadline.ConnContext(respwriter.SendTimeoutContext(ctx, conn), conn)
+				}
+				server.Config.ConnState = respwriter.SendTimeoutConnState
 				serverSide, peer := net.Pipe()
 				tracked := &pacingFinalFlushConn{Conn: serverSide, result: result}
 				server.Listener.Close()
-				server.Listener = &pacingPipeListener{conn: tracked, closed: make(chan struct{})}
+				server.Listener = &pacingPipeListener{conn: respwriter.WithSendTimeoutConnection(tracked), closed: make(chan struct{})}
 				server.Start()
 				defer server.Close()
 				defer peer.Close()
@@ -105,6 +118,27 @@ func TestDownloadPacingHTTP1FinalFlushDeadline(t *testing.T) {
 					}
 				case <-time.After(2 * time.Second):
 					t.Fatal("post-handler socket flush was not bounded")
+				}
+				select {
+				case record := <-records:
+					if record.Status != http.StatusOK || record.PacingReason != "download_write_timeout" {
+						t.Fatalf("final-flush access record: status=%d reason=%q", record.Status, record.PacingReason)
+					}
+				case <-time.After(time.Second):
+					t.Fatal("missing final-flush access record")
+				}
+				select {
+				case failure := <-failures:
+					if failure != "write_timeout/committed" {
+						t.Fatalf("final-flush failure metric = %q", failure)
+					}
+				case <-time.After(time.Second):
+					t.Fatal("missing final-flush failure metric")
+				}
+				select {
+				case failure := <-failures:
+					t.Fatalf("duplicate failure metric: %q", failure)
+				default:
 				}
 			})
 		}

@@ -289,7 +289,19 @@ func DownloadPacing(budget *downloadbudget.Budget, opts DownloadPacingOptions) (
 			pw.deadlines = newPacingDeadlines(pw.ctx, pw.controller, absolute, opts.PreserveServerDeadline)
 			defer pw.deadlines.close()
 			if h1BodyOwner != nil {
-				defer pw.boundHTTP1Finalization()
+				defer func() {
+					pw.boundHTTP1Finalization()
+					if pw.hijacked {
+						return
+					}
+					respwriter.ObserveHTTP1Finalization(r, func(err error) {
+						if err != nil && pw.err == nil {
+							// net/http cancels the request before its final flush.
+							// That cancellation is not the cause of a socket failure.
+							pw.recordFailureWithError(err, nil)
+						}
+					})
+				}()
 			}
 			if r.Method == http.MethodPost && (opts.PostAdmissionTimeout > 0 || h1BodyOwner != nil) {
 				r = r.WithContext(context.WithValue(r.Context(), pacingPostAdmissionKey{}, pw))
@@ -463,18 +475,22 @@ type downloadPacingWriter struct {
 }
 
 func (w *downloadPacingWriter) recordFailure() {
-	if w.err == nil {
+	w.recordFailureWithError(w.err, w.ctx.Err())
+}
+
+func (w *downloadPacingWriter) recordFailureWithError(err, cancellation error) {
+	if err == nil {
 		return
 	}
 	reason := "stream_failure"
 	var networkError net.Error
 	switch {
-	case w.ctx.Err() != nil:
+	case cancellation != nil:
 		reason = "canceled"
-	case errors.Is(w.err, ErrDownloadPacingWaitTimeout):
+	case errors.Is(err, ErrDownloadPacingWaitTimeout):
 		reason = "wait_timeout"
-	case errors.Is(w.err, context.DeadlineExceeded) ||
-		(errors.As(w.err, &networkError) && networkError.Timeout()):
+	case errors.Is(err, context.DeadlineExceeded) ||
+		(errors.As(err, &networkError) && networkError.Timeout()):
 		reason = "write_timeout"
 	}
 	if PacingReasonFrom(w.ctx) == "" {

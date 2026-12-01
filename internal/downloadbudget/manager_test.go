@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -20,6 +21,66 @@ func enableManager(t *testing.T, m *Manager, p Policy) {
 	defer guard.Release()
 	if err := guard.Activate(p); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestManagerSelectionPinsServingStateThroughDisable(t *testing.T) {
+	m, err := NewManager(2, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	enableManager(t, m, Policy{Rate: 100, Burst: 65536})
+	old := m.Current()
+	pinned, releasePin := make(chan struct{}), make(chan struct{})
+	selected := make(chan Selection, 1)
+	var generation atomic.Int64
+	generation.Store(1)
+	var selectedGeneration int64
+	go func() {
+		budget, lease, err := m.SelectTrackedWith(func() {
+			close(pinned)
+			<-releasePin
+			selectedGeneration = generation.Load()
+		})
+		selected <- Selection{Budget: budget, Lease: lease, Err: err}
+	}()
+	<-pinned
+	started, published := make(chan struct{}), make(chan error, 1)
+	go func() {
+		close(started)
+		pub, err := m.PreparePublication(context.Background(), nil)
+		if err == nil {
+			pub.CommitWith(func() { generation.Store(2) })
+			pub.Release()
+		}
+		published <- err
+	}()
+	<-started
+	close(releasePin)
+	selection := <-selected
+	if selection.Lease != nil {
+		defer selection.Lease.Done()
+	}
+	if selection.Err != nil || selection.Budget != old || selectedGeneration != 1 {
+		t.Fatalf("mixed selection: budget=%p old=%p generation=%d error=%v",
+			selection.Budget, old, selectedGeneration, selection.Err)
+	}
+	// Disable must complete even though the old selection's lease is held.
+	select {
+	case err := <-published:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("disable waited for the pinned old request")
+	}
+	budget, lease, err := m.SelectTrackedWith(func() { selectedGeneration = generation.Load() })
+	if lease != nil {
+		defer lease.Done()
+	}
+	if err != nil || budget != nil || selectedGeneration != 2 {
+		t.Fatalf("disabled selection: budget=%p generation=%d error=%v", budget, selectedGeneration, err)
 	}
 }
 

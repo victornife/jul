@@ -419,6 +419,69 @@ func TestDownloadPacingDisablePublicationDoesNotDrainUnrelatedRequests(t *testin
 	}
 }
 
+func TestDownloadPacingGenerationSelectionStaysCoherent(t *testing.T) {
+	initial := cfgWithReturn(":0", http.StatusOK)
+	srv := New(initial, initial, lifecycle.ComputeFingerprint(initial), quietLogger(), nil, nil, nil)
+	srv.baseCtx = context.Background()
+	manager, err := downloadbudget.NewManager(16, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	srv.DownloadBudget = manager
+	var mismatches atomic.Int64
+	newGeneration := func(enabled bool, id uint64) *handlerGen {
+		return newHandlerGen(srv.baseCtx, time.Second, map[string]http.Handler{
+			":0": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				selection, ok := downloadbudget.SelectionFromContext(r.Context())
+				if !ok || (selection.Err == nil && (selection.Budget != nil) != enabled) {
+					mismatches.Add(1)
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}),
+		}, nil, id)
+	}
+	srv.handlers.Store(newGeneration(false, 0))
+	done := make(chan struct{})
+	var requests sync.WaitGroup
+	for range 4 {
+		requests.Go(func() {
+			handler := srv.dynamicHandler(":0")
+			for {
+				select {
+				case <-done:
+					return
+				default:
+					handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+				}
+			}
+		})
+	}
+	var stopOnce sync.Once
+	stop := func() { stopOnce.Do(func() { close(done) }); requests.Wait() }
+	defer stop()
+	for id := uint64(1); id <= 100; id++ {
+		enabled := id%2 == 1
+		var policy *downloadbudget.Policy
+		if enabled {
+			policy = &downloadbudget.Policy{Rate: 100, Burst: 65536}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		pub, err := manager.PreparePublication(ctx, policy)
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		generation := newGeneration(enabled, id)
+		pub.CommitWith(func() { srv.handlers.Store(generation) })
+		pub.Release()
+	}
+	stop()
+	if got := mismatches.Load(); got != 0 {
+		t.Fatalf("%d requests paired a budget with the wrong handler generation", got)
+	}
+}
+
 func TestDownloadPacingPublicationBoundsUnscheduledReload(t *testing.T) {
 	initial := cfgWithReturn(":0", http.StatusOK)
 	initial.Global.ReloadTimeout = config.Duration(40 * time.Millisecond)
