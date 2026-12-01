@@ -151,13 +151,17 @@ send deadlines and the HTTP/1.1 POST write cap described above.
 
 Measured contention (`TestDownloadPacingLowRateContentionMeasurement`): at
 262,144 bytes/s with a 65,536-byte burst, 16 concurrent 64 KiB incompressible
-POST exports plus 20 sequential 1 KiB GETs completed in 3.84 s over both
-HTTP/1.1 and HTTP/2, matching the 3.83 s rate floor. Charged bytes equalled
-received bytes exactly (1,069,056) with zero outstanding grants afterwards, and
-1 KiB responses had a p95 of 5-7 ms. HTTP/1.1 peaked at about 3.8 KB reserved,
-one outstanding grant and 17 waiters, because large waiters refill in ~10 ms
-batches. HTTP/2 peaked at about 450-490 KB reserved: queued 64 KiB atomic
-minimums accumulate partial credit, which delays but never accelerates
+POST exports plus 40 sequential 1 KiB GETs completed in 3.92-3.93 s over both
+HTTP/1.1 and HTTP/2, against a 3.91 s rate floor. Across three runs per
+protocol, charged bytes equalled received bytes exactly (1,089,536) with zero
+outstanding grants afterwards. Nearest-rank 1 KiB latency was p50 3-5 ms, p95
+6-10 ms and maximum 7-14 ms; the test gates on p95 and reports the maximum
+separately; one run alongside a broader concurrent suite observed a 1.19 s
+HTTP/1.1 maximum.
+HTTP/1.1 peaked at about 3.8 KB reserved, one outstanding grant and 16 waiters,
+because large waiters refill in ~10 ms batches. HTTP/2 peaked at about
+430-490 KB reserved: queued 64 KiB atomic minimums accumulate partial credit,
+which delays but never accelerates
 acceptance. The default 64 KiB maximum grant is kept: the measured reservations
 stay well inside the documented bound, throughput stays at the configured rate,
 and smaller response latency is protected by the tiny and short grant

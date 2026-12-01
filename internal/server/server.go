@@ -1252,7 +1252,14 @@ func (s *Server) dynamicHandler(addr string) http.Handler {
 			http.Error(w, "503 Service Unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		defer g.release()
+		// net/http flushes buffered HTTP/1 output after ServeHTTP returns, and
+		// the access record waits for that flush. Hold the generation, and
+		// with it the access-log sinks, until the record has been emitted.
+		defer func() {
+			if !respwriter.AfterHTTP1Finalization(r, g.release) {
+				g.release()
+			}
+		}()
 		h, ok := g.handlers[addr]
 		if !ok || h == nil {
 			http.Error(w, "503 Service Unavailable", http.StatusServiceUnavailable)

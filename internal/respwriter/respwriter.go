@@ -44,7 +44,7 @@ type sendTimeoutConnection struct {
 	timeout          time.Duration
 	absoluteDeadline time.Time
 	finalize         func(error)
-	afterFinalize    func()
+	afterFinalize    []func()
 	finalizeError    error
 }
 
@@ -110,8 +110,10 @@ func ObserveHTTP1Finalization(request *http.Request, finalize func(error)) bool 
 	return true
 }
 
-// AfterHTTP1Finalization defers the access record until the registered socket
-// observer has run. It returns false when no observer owns finalization.
+// AfterHTTP1Finalization defers after until the registered socket observer has
+// run. Callbacks run once, in registration order, on the final flush, its
+// failure, or the ConnState idle/hijacked/closed fallback. It returns false
+// when no observer owns finalization; the caller must then run after itself.
 func AfterHTTP1Finalization(request *http.Request, after func()) bool {
 	connection, ok := request.Context().Value(sendTimeoutContextKey{}).(*sendTimeoutConnection)
 	if !ok || request.ProtoMajor != 1 {
@@ -122,7 +124,7 @@ func AfterHTTP1Finalization(request *http.Request, after func()) bool {
 	if connection.finalize == nil {
 		return false
 	}
-	connection.afterFinalize = after
+	connection.afterFinalize = append(connection.afterFinalize, after)
 	return true
 }
 
@@ -152,8 +154,8 @@ func (connection *sendTimeoutConnection) finishHTTP1() {
 	if finalize != nil {
 		finalize(err)
 	}
-	if after != nil {
-		after()
+	for _, fn := range after {
+		fn()
 	}
 }
 

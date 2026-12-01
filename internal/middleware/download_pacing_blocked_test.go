@@ -288,3 +288,77 @@ func testDownloadPacingHTTP2BlockedWriteDeadlineIsStreamLocal(t *testing.T, open
 		t.Fatalf("deadline affected sibling connection: %s %d", probe.Proto, probe.StatusCode)
 	}
 }
+
+func TestDownloadPacingHTTP1InHandlerWriteTimeoutIsNotCancellation(t *testing.T) {
+	for _, tt := range []struct {
+		name, reason string
+		closeClient  bool
+	}{
+		{name: "open idle client", reason: "write_timeout"},
+		{name: "client closes", reason: "canceled", closeClient: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			budget := pacingBudget(t, 65536, 4)
+			defer budget.Close()
+			failures := make(chan string, 2)
+			pacing, err := DownloadPacing(budget, DownloadPacingOptions{
+				WriteTimeout: 100 * time.Millisecond, WaitTimeout: time.Second,
+				OnSelection:    ignorePacingSelection,
+				RouteEligible:  func(*http.Request) bool { return true },
+				RouteSupported: func(*http.Request) bool { return true },
+				OnFailure:      func(reason, phase string) { failures <- reason + "/" + phase },
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			writing := make(chan struct{})
+			records := make(pacingAccessSink, 2)
+			payload := strings.Repeat("x", 32<<10)
+			server := httptest.NewUnstartedServer(RequestID()(AccessLog(records)(pacing(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if body, err := io.ReadAll(r.Body); err != nil || string(body) != "complete" {
+					t.Errorf("request body=%q error=%v", body, err)
+				}
+				close(writing)
+				for range 8 {
+					if _, err := io.WriteString(w, payload); err != nil {
+						return
+					}
+				}
+			})))))
+			server.Config.ConnContext = func(ctx context.Context, conn net.Conn) context.Context {
+				return reqdeadline.ConnContext(respwriter.SendTimeoutContext(ctx, conn), conn)
+			}
+			server.Config.ConnState = respwriter.SendTimeoutConnState
+			serverSide, peer := net.Pipe()
+			server.Listener.Close()
+			server.Listener = &pacingPipeListener{conn: respwriter.WithSendTimeoutConnection(serverSide), closed: make(chan struct{})}
+			server.Start()
+			defer server.Close()
+			defer peer.Close()
+			if _, err := io.WriteString(peer, "POST / HTTP/1.1\r\nHost: test\r\nContent-Length: 8\r\n\r\ncomplete"); err != nil {
+				t.Fatal(err)
+			}
+			<-writing
+			if tt.closeClient {
+				time.Sleep(20 * time.Millisecond)
+				_ = peer.Close()
+			}
+			select {
+			case failure := <-failures:
+				if failure != tt.reason+"/committed" {
+					t.Fatalf("failure metric = %q, want %s/committed", failure, tt.reason)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("missing failure metric")
+			}
+			select {
+			case record := <-records:
+				if record.PacingReason != "download_"+tt.reason {
+					t.Fatalf("access record reason=%q status=%d", record.PacingReason, record.Status)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("missing access record")
+			}
+		})
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -485,6 +486,11 @@ func (w *downloadPacingWriter) recordFailureWithError(err, cancellation error) {
 	reason := "stream_failure"
 	var networkError net.Error
 	switch {
+	// net/http cancels the request context after a socket write fails, so a
+	// concrete socket timeout takes precedence over the resulting cancellation.
+	// Context errors also report Timeout and keep cancellation precedence.
+	case pacingSocketTimeout(err):
+		reason = "write_timeout"
 	case cancellation != nil:
 		reason = "canceled"
 	case errors.Is(err, ErrDownloadPacingWaitTimeout):
@@ -503,6 +509,24 @@ func (w *downloadPacingWriter) recordFailureWithError(err, cancellation error) {
 		}
 		w.opts.OnFailure(reason, phase)
 	}
+}
+
+// pacingSocketTimeout reports a non-context timeout anywhere in err's tree,
+// such as a socket timeout joined with the cancellation it caused.
+func pacingSocketTimeout(err error) bool {
+	switch e := err.(type) {
+	case nil:
+		return false
+	case interface{ Unwrap() []error }:
+		return slices.ContainsFunc(e.Unwrap(), pacingSocketTimeout)
+	}
+	if err == context.DeadlineExceeded || err == context.Canceled {
+		return false
+	}
+	if networkError, ok := err.(net.Error); ok && networkError.Timeout() {
+		return true
+	}
+	return pacingSocketTimeout(errors.Unwrap(err))
 }
 
 type pacingHTTP1BodyStop struct {
@@ -770,7 +794,11 @@ func (w *downloadPacingWriter) stopHTTP1RequestBody() {
 	}
 	w.closeHTTP1AfterResponse()
 	if err := w.h1BodyStop.stop(); err != nil {
-		SetPacingReason(w.ctx, "download_unsupported_deadline")
+		// A failed response already owns the attribution; a deadline reset on
+		// its broken connection is a consequence, not the cause.
+		if PacingReasonFrom(w.ctx) == "" {
+			SetPacingReason(w.ctx, "download_unsupported_deadline")
+		}
 		if w.opts.OnRefusalError != nil {
 			w.opts.OnRefusalError(err)
 		}

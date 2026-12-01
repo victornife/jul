@@ -33,7 +33,7 @@ func TestDownloadPacingLowRateContentionMeasurement(t *testing.T) {
 		largeCount = 16
 		largeSize  = 64 << 10
 		smallSize  = 1 << 10
-		smallCount = 20
+		smallCount = 40
 	)
 	// Incompressible payloads make accepted encoded bytes equal body bytes.
 	random := rand.NewChaCha8([32]byte{7, 6, 8})
@@ -170,13 +170,15 @@ func TestDownloadPacingLowRateContentionMeasurement(t *testing.T) {
 				snapshot = manager.Current().Snapshot()
 			}
 			slices.Sort(latencies)
-			p50, p95 := latencies[len(latencies)/2], latencies[len(latencies)*95/100]
+			// Nearest-rank percentiles; the maximum is reported separately.
+			rank := func(p int) time.Duration { return latencies[(len(latencies)*p+99)/100-1] }
+			p50, p95, maxLatency := rank(50), rank(95), latencies[len(latencies)-1]
 			peak.Lock()
 			defer peak.Unlock()
 			t.Logf("rate=%dB/s burst=%dB large=%dx%dB small=%dx%dB elapsed=%s peak_reserved=%dB peak_outstanding=%d peak_waiters=%d small_p50=%s small_p95=%s small_max=%s charged=%dB received=%dB",
 				rate, burst, largeCount, largeSize, smallCount, smallSize, elapsed.Round(time.Millisecond),
 				peak.reserved, peak.outstanding, peak.waiters, p50.Round(time.Millisecond),
-				p95.Round(time.Millisecond), latencies[len(latencies)-1].Round(time.Millisecond),
+				p95.Round(time.Millisecond), maxLatency.Round(time.Millisecond),
 				snapshot.ChargedBytes-before, received)
 
 			if snapshot.ChargedBytes != wantCharged || snapshot.Outstanding != 0 || snapshot.ReservedBytes != 0 {
