@@ -232,6 +232,55 @@ describe("issue #82 optional traffic-control projections", () => {
     );
   });
 
+  it("preserves an unsaved POST route edit until switching is confirmed", async () => {
+    mocks.fetchRoutes.mockResolvedValue([{
+      base_version: "revision-1",
+      listen: ":443",
+      locations: [
+        { match: "/first", type: "prefix", action: "proxy", download_pacing_post: false },
+        { match: "/second", type: "prefix", action: "proxy", download_pacing_post: false },
+      ],
+    }]);
+    const current = {
+      base_version: "revision-1",
+      download_pacing: {
+        enabled: true, available: true, rate_bytes_per_second: 262144, burst_bytes: 65536,
+      },
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    try {
+      render(
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <TrafficControlEditor kind="download_pacing" current={current} onClose={() => undefined} />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      const first = await screen.findByRole("option", { name: /\/first/ });
+      const second = screen.getByRole("option", { name: /\/second/ });
+      const firstValue = first.getAttribute("value");
+      const secondValue = second.getAttribute("value");
+      const selector = screen.getByLabelText("POST response route");
+      fireEvent.change(selector, { target: { value: firstValue } });
+      fireEvent.click(screen.getByLabelText("Pace this route's POST responses"));
+
+      fireEvent.change(selector, { target: { value: secondValue } });
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(selector).toHaveValue(firstValue);
+      expect(screen.getByLabelText("Pace this route's POST responses")).toBeChecked();
+      expect(screen.getByRole("button", { name: "Review changes" })).toBeEnabled();
+
+      fireEvent.change(selector, { target: { value: secondValue } });
+      expect(confirm).toHaveBeenCalledTimes(2);
+      expect(selector).toHaveValue(secondValue);
+      expect(screen.getByLabelText("Pace this route's POST responses")).not.toBeChecked();
+      expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
   it("blocks a stale POST route edit instead of pairing it with a refreshed revision", async () => {
     const route = {
       base_version: "revision-1",

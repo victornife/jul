@@ -315,6 +315,50 @@ func TestDownloadPacingHTTP1PostBodiesAndEarlyResponse(t *testing.T) {
 	}
 }
 
+func TestDownloadPacingHTTP1PostPreCommitFailureClosesConnection(t *testing.T) {
+	budget := pacingBudget(t, 65536, 4)
+	defer budget.Close()
+	mw, err := DownloadPacing(budget, DownloadPacingOptions{
+		WaitTimeout: time.Second, WriteTimeout: time.Second,
+		OnSelection:    ignorePacingSelection,
+		RouteEligible:  func(*http.Request) bool { return true },
+		RouteSupported: func(*http.Request) bool { return true },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewUnstartedServer(mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		budget.Close()
+		if _, err := w.Write([]byte("unsent")); !errors.Is(err, downloadbudget.ErrClosed) {
+			t.Errorf("write error = %v, want closed budget", err)
+		}
+	})))
+	server.Config.ConnContext = reqdeadline.ConnContext
+	server.Start()
+	defer server.Close()
+
+	conn, err := net.DialTimeout("tcp", server.Listener.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(conn, "POST / HTTP/1.1\r\nHost: test\r\nContent-Length: 8\r\n\r\npart"); err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodPost})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, readErr := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if readErr != nil || response.StatusCode != http.StatusServiceUnavailable || !response.Close || len(body) != 0 {
+		t.Fatalf("status=%d close=%t body=%q error=%v", response.StatusCode, response.Close, body, readErr)
+	}
+}
+
 func TestDownloadPacingHTTP1DuplexBreaksBlockedResponseWrite(t *testing.T) {
 	budget, err := downloadbudget.New(downloadbudget.Policy{
 		Rate: downloadbudget.MaxRate, Burst: downloadbudget.MaxBurst,

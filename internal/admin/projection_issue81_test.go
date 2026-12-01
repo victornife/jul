@@ -199,12 +199,25 @@ func TestDownloadPacingPreviewWarnsAboutPublicationFence(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			before, after := issue80BaseConfig(), issue80BaseConfig()
 			before.DownloadPacing, after.DownloadPacing = &tt.before, &tt.after
-			warnings := strings.Join(diffConfigsWithEffectiveCutover(before, after, before, after, "").Warnings, " ")
+			diff := diffConfigsWithEffectiveCutover(before, after, before, after, "")
+			warnings := strings.Join(diff.Warnings, " ")
 			if got := strings.Contains(warnings, "serving-listener"); got != tt.wantFence {
 				t.Fatalf("publication warning = %v, want %v: %s", got, tt.wantFence, warnings)
 			}
 			if got := strings.Contains(warnings, "existing unpaced requests"); got != tt.wantDrain {
 				t.Fatalf("drain warning = %v, want %v: %s", got, tt.wantDrain, warnings)
+			}
+			if tt.name == "rate change" {
+				var tuning ConfigExplanation
+				for _, explanation := range diff.Explanations {
+					if explanation.Code == "download_pacing.live_tuning" {
+						tuning = explanation
+					}
+				}
+				if !strings.Contains(tuning.Message, "externally loaded inputs are unchanged") ||
+					!strings.Contains(tuning.NextAction, "503") {
+					t.Fatalf("tuning preview omitted conditional admission or refusal: %+v", tuning)
+				}
 			}
 		})
 	}

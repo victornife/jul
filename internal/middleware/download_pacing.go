@@ -320,6 +320,7 @@ func DownloadPacing(budget *downloadbudget.Budget, opts DownloadPacingOptions) (
 				for key, values := range serverHeaders {
 					w.Header()[key] = values
 				}
+				pw.closeHTTP1AfterResponse()
 				writePacingRefusal(w)
 				return
 			}

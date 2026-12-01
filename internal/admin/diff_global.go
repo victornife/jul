@@ -405,8 +405,8 @@ func explainDownloadPacingTuning(before, after *config.Config, d *ConfigDiff) {
 		"download_pacing.live_tuning",
 		"information",
 		"node download pacing",
-		"An enabled rate or burst-only edit keeps request admission open and updates the existing shared budget without replenishing credit.",
-		"Enabling, disabling or mixing this edit with another serving change, including changed externally loaded inputs, can fence requests.",
+		"When other serving configuration and externally loaded inputs are unchanged, an enabled rate or burst-only edit keeps request admission open and updates the existing shared budget without replenishing credit.",
+		"Enabling, disabling or mixing this edit with another serving change, including changed or unverified external inputs, can fence requests and temporarily return 503.",
 		"docs/download-pacing.md",
 	))
 }
