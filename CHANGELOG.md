@@ -57,6 +57,8 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ### Fixed
 
+- Update the Console's React Router core and development-only cross-spawn
+  dependencies to patched releases for newly published security advisories.
 - Make `jul check`, `jul --check`, and offline WAF policy compilation strictly
   read-only on disk (`SecAuditLog`, `SecDebugLog`, and `SecUploadDir` no longer
   create or touch files during preflight while still enforcing governed
