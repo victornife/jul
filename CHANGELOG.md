@@ -22,8 +22,12 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   preview omits dormant opt-in fences, and final HTTP/1 socket timeouts retain
   their committed status with pacing failure attribution. In-handler socket
   write timeouts are attributed as write timeouts rather than the resulting
-  cancellation, and a reload keeps the old generation's access-log sinks open
-  until a deferred HTTP/1 access record is emitted.
+  cancellation. Each request reserves its generation's file and syslog
+  access-log sinks, so retirement during the handler or the HTTP/1 final flush
+  records exactly once and never reopens a retired file or reconnects syslog
+  (including late requests, a pre-existing gap). Retired sinks are released at
+  most 5 seconds after generation retirement; later records are dropped and
+  reported as `access log sink retired`.
   Upload pacing and broader qualification remain pending.
 - Add opt-in shared HTTP response-body pacing for eligible static and proxy
   downloads, with bounded waiting, uninterrupted enabled rate/burst tuning,

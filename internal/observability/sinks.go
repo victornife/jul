@@ -90,7 +90,7 @@ func BuildAccessSinks(cfg config.AccessLogConfig, base *slog.Logger) (sinks []mi
 				return
 			}
 			retirable := newRetirableWriter(w)
-			sinks = append(sinks, retirable.sink(cfg.Format))
+			sinks = append(sinks, retirable.sink(cfg.Format, base))
 			closers = append(closers, retirable)
 		default:
 			err = fmt.Errorf("access_log: unknown sink %q", name)
@@ -192,7 +192,11 @@ func (lease *accessFileLease) WriteWithHealth(p []byte, health *WriteHealth) (in
 	if err == nil && n != len(p) {
 		err = io.ErrShortWrite
 	}
-	recordWriteHealth(health, err)
+	// A retired lease's dropped record says nothing about the shared writer,
+	// which a newer generation may still be using.
+	if !errors.Is(err, errSinkRetired) {
+		recordWriteHealth(health, err)
+	}
 	return n, err
 }
 

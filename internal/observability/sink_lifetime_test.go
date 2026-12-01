@@ -215,3 +215,77 @@ func TestAccessSinkRetirementOwnership(t *testing.T) {
 		})
 	}
 }
+
+// A request that outlives the retired-sink hold limit, such as a WebSocket,
+// must not keep the sink open: it is released within the limit while the
+// request is still running, its late record is dropped without reopening the
+// file or reconnecting syslog, and the file's shared write health is unchanged.
+func TestAccessSinkRetirementBoundedTeardown(t *testing.T) {
+	previous := retiredSinkHoldLimit
+	retiredSinkHoldLimit = 50 * time.Millisecond
+	t.Cleanup(func() { retiredSinkHoldLimit = previous })
+	for _, probe := range sinkProbes() {
+		t.Run(probe.name, func(t *testing.T) {
+			sinks, retire, check := probe.build(t)
+			// Emit one earlier record so the file sink holds an open descriptor.
+			middleware.AccessLog(sinks...)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, "first")
+			})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/req", nil))
+			entered, proceed, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			handler := middleware.AccessLog(sinks...)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				close(entered)
+				<-proceed
+				_, _ = io.WriteString(w, "long-lived")
+			}))
+			go func() {
+				defer close(done)
+				handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/req", nil))
+			}()
+			<-entered
+			retired := time.Now()
+			retire()
+			deadline := retired.Add(2 * time.Second)
+			err := check(1)
+			for err != nil && time.Now().Before(deadline) {
+				time.Sleep(time.Millisecond)
+				err = check(1)
+			}
+			if err != nil {
+				t.Fatalf("sink not released while request still running: %v", err)
+			}
+			if elapsed := time.Since(retired); elapsed < retiredSinkHoldLimit {
+				t.Fatalf("sink released after %s, before the %s hold limit", elapsed, retiredSinkHoldLimit)
+			}
+			close(proceed)
+			<-done
+			if err := check(1); err != nil {
+				t.Fatalf("late record reopened or wrote to the retired sink: %v", err)
+			}
+		})
+	}
+	t.Run("file health", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "access.log")
+		cfg := config.AccessLogConfig{Sinks: []string{"file"}, File: path, Format: "json"}
+		oldSinks, oldClosers, err := BuildAccessSinks(cfg, newBase())
+		if err != nil {
+			t.Fatal(err)
+		}
+		newSinks, newClosers, err := BuildAccessSinks(cfg, newBase())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = newClosers[0].Close() }()
+		release := oldSinks[0].(middleware.HeldAccessSink).HoldAccessSink()
+		_ = oldClosers[0].Close()
+		time.Sleep(4 * retiredSinkHoldLimit)
+		oldSinks[0].Log(middleware.AccessRecord{Method: "GET", Path: "/dropped", RequestID: "dropped"})
+		release()
+		newSinks[0].Log(middleware.AccessRecord{Method: "GET", Path: "/kept", RequestID: "kept"})
+		if failures, _, failing := AccessLogWriteHealthForPath(path); failures != 0 || failing {
+			t.Fatalf("retired drop changed shared health: failures=%d failing=%t", failures, failing)
+		}
+		if ids, _ := readAccessRecords(t, path); len(ids) != 1 || ids[0] != "kept" {
+			t.Fatalf("records=%v", ids)
+		}
+	})
+}
