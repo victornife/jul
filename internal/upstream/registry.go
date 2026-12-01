@@ -251,6 +251,23 @@ func (r *Registry) Begin() {
 	r.stagedEgressID = 0
 }
 
+// StagedPoolsUnchanged reports whether the candidate reuses every live pool
+// and discovery worker. It is called after handler preparation, before Commit.
+func (r *Registry) StagedPoolsUnchanged() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.live) != len(r.staged) {
+		return false
+	}
+	for key, staged := range r.staged {
+		live := r.live[key]
+		if live == nil || !staged.reused || staged.replaceDiscovery || staged.pool != live.pool {
+			return false
+		}
+	}
+	return true
+}
+
 // SetEgressGeneration binds the current staged build to one immutable egress
 // generation. It must be called after Begin and before For. ID 0 preserves the
 // legacy RegistryOptions.DialContext behavior for callers that do not use the

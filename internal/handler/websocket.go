@@ -133,6 +133,10 @@ func (h *proxyHandler) serveExtendedWebSocket(w http.ResponseWriter, r *http.Req
 		}
 		return
 	}
+	if !respwriter.BeginResponseTunnel(r) {
+		_ = backend.Close()
+		return
+	}
 	front = respwriter.AttachExtendedStream(r.Context(), front, backend)
 	if err := relayExtendedWebSocket(front, backend); err != nil && h.logger != nil {
 		h.logger.Error("proxy WebSocket tunnel ended with an error", "path", r.URL.Path, "error", err)

@@ -17,6 +17,7 @@ import (
 
 	"jul/internal/egress"
 	"jul/internal/inspection"
+	"jul/internal/respwriter"
 	"jul/internal/websocketx"
 )
 
@@ -138,7 +139,7 @@ func (inv *invocation) flush() {
 	}
 	inv.w.WriteHeader(status)
 	if len(inv.respBody) > 0 {
-		_, _ = inv.w.Write(inv.respBody)
+		_, _ = respwriter.WriteBufferedBody(inv.w, inv.r, inv.respBody)
 	}
 }
 

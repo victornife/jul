@@ -20,7 +20,7 @@ function statusColor(status: number): string {
 }
 
 function haystack(e: LogEntry): string {
-  return [e.method, e.path, e.host, String(e.status), e.client_ip ?? "", e.peer_ip ?? "", e.proto ?? ""]
+  return [e.method, e.path, e.host, String(e.status), e.client_ip ?? "", e.peer_ip ?? "", e.proto ?? "", e.upstream_reason ?? ""]
     .join(" ")
     .toLowerCase();
 }
@@ -32,11 +32,12 @@ function LogRow({ row }: { readonly row: Row }) {
   const addr = row.peer_ip ? `${row.client_ip ?? ""} via ${row.peer_ip}` : (row.client_ip ?? "");
   const meta = [row.host, addr, row.user_agent ?? ""].filter(Boolean).join(" · ");
   return (
-    <li className="flex gap-3 border-b border-jul-border px-4 py-1.5 font-mono text-xs last:border-b-0">
+    <li className="flex flex-wrap gap-3 border-b border-jul-border px-4 py-1.5 font-mono text-xs last:border-b-0">
       <span className="shrink-0 text-jul-muted">{time}</span>
       <span className="w-14 shrink-0 text-jul-text">{row.method}</span>
       <span className={`w-10 shrink-0 font-semibold ${statusColor(row.status)}`}>{row.status}</span>
-      <span className="min-w-0 flex-1 truncate text-jul-text">{row.path}</span>
+      <span className="min-w-40 flex-1 truncate text-jul-text">{row.path}</span>
+      {row.upstream_reason && <span className="shrink-0 text-jul-warning">{row.upstream_reason}</span>}
       <span className="w-16 shrink-0 text-right text-jul-muted">{`${row.duration_ms.toFixed(1)}ms`}</span>
       <span className="hidden w-64 shrink-0 truncate text-jul-muted sm:block">{meta || "—"}</span>
     </li>
@@ -108,7 +109,7 @@ export function LogTailPanel() {
           <span className="text-xs text-jul-muted">{visible.length} lines</span>
         </div>
         <p className="max-w-3xl text-sm text-jul-muted">
-          Live tail of processed requests with method, path, status, and latency.
+          Live tail of processed requests with method, path, status, upstream failure reason, and latency.
           Filter by any field, pause to inspect a pattern, or clear the buffer to start fresh.
         </p>
       </div>

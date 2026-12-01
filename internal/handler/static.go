@@ -16,6 +16,7 @@ import (
 
 	"jul/internal/config"
 	"jul/internal/middleware"
+	"jul/internal/respwriter"
 )
 
 // staticHandler serves files from a directory, confined by os.Root so that no
@@ -88,6 +89,11 @@ func NewStaticWithOptions(srv config.ServerConfig, loc config.LocationConfig, op
 // open for its lifetime; reload (P9) closes superseded handlers.
 func (h *staticHandler) Close() error {
 	return h.root.Close()
+}
+
+// RootIdentity identifies the directory actually opened for this generation.
+func (h *staticHandler) RootIdentity() (os.FileInfo, error) {
+	return h.root.Stat(".")
 }
 
 func (h *staticHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -317,7 +323,7 @@ func (h *staticHandler) listDir(w http.ResponseWriter, r *http.Request, rel stri
 		fmt.Fprintf(&b, "<li><a href=\"%s\">%s</a></li>\n", html.EscapeString(href), html.EscapeString(name))
 	}
 	b.WriteString("</ul>\n</body></html>\n")
-	_, _ = w.Write([]byte(b.String()))
+	_, _ = respwriter.WriteBody(w, r, []byte(b.String()))
 }
 
 // isHidden reports whether any path segment is a dotfile, unless hidden files

@@ -76,9 +76,13 @@ database work stopped.
 ### Downloads
 
 Request rates, handler concurrency and response bytes/s are different units.
-The shared response-body shaper and its independent runnable recipe remain
-pending under [#626](https://github.com/victornife/jul/issues/626). Do not
-interpret these quota examples as bandwidth protection.
+The [download pacing reference](download-pacing.md) and
+[workload](../examples/download-pacing/README.md)
+demonstrates the candidate shared response-body budget independently of these
+quota examples. It accounts for writer-accepted body bytes, not network
+emission, and needs uplink headroom. Broader protocol and deployment
+qualification remains pending under [#626](https://github.com/victornife/jul/issues/626).
+Do not interpret request quotas as bandwidth protection.
 
 ## Size, observe and enforce
 

@@ -79,6 +79,10 @@
       "description": "Dynamic backend discovery for an upstream pool."
     },
     {
+      "name": "download_pacing",
+      "description": "Process-wide HTTP response-body pacing configuration."
+    },
+    {
       "name": "egress",
       "description": "The outbound-destination allow-list applied to auxiliary fetches."
     },
@@ -268,12 +272,12 @@
     }
   ],
   "counts": {
-    "schema_paths": 534,
-    "schema_leaves": 446,
-    "registry_entries": 446,
+    "schema_paths": 538,
+    "schema_leaves": 449,
+    "registry_entries": 449,
     "startup_consumed": 39,
     "by_class": {
-      "hot_reload": 394,
+      "hot_reload": 397,
       "ignored_deprecated": 4,
       "new_listener_only": 7,
       "restart_required": 39,
@@ -1379,6 +1383,45 @@
       "class": "hot_reload",
       "subsystem": "compression",
       "reason": "the compression middleware is rebuilt with the handler tree on each successful reload",
+      "startup_consumed": false,
+      "address_keyed": false,
+      "conditional": false,
+      "deprecated": false,
+      "ignored": false,
+      "reserved": false,
+      "secret_digested": false
+    },
+    {
+      "path": "download_pacing.burst_bytes",
+      "class": "hot_reload",
+      "subsystem": "download_pacing",
+      "reason": "enabled rate/burst-only tuning keeps admission open and preserves budget credit; mixed changes may fence selections and disabled values are stored",
+      "startup_consumed": false,
+      "address_keyed": false,
+      "conditional": false,
+      "deprecated": false,
+      "ignored": false,
+      "reserved": false,
+      "secret_digested": false
+    },
+    {
+      "path": "download_pacing.enabled",
+      "class": "hot_reload",
+      "subsystem": "download_pacing",
+      "reason": "the process-owned budget is published with the handler generation; enable waits for existing unpaced requests to finish",
+      "startup_consumed": false,
+      "address_keyed": false,
+      "conditional": false,
+      "deprecated": false,
+      "ignored": false,
+      "reserved": false,
+      "secret_digested": false
+    },
+    {
+      "path": "download_pacing.rate_bytes_per_second",
+      "class": "hot_reload",
+      "subsystem": "download_pacing",
+      "reason": "enabled rate/burst-only tuning keeps admission open and preserves budget credit; mixed changes may fence selections and disabled values are stored",
       "startup_consumed": false,
       "address_keyed": false,
       "conditional": false,

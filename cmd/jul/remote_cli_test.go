@@ -14,8 +14,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"jul/internal/adminapi"
+	"jul/internal/adminclient"
 )
 
 func writeRemoteCandidate(t *testing.T) string {
@@ -433,6 +435,49 @@ func TestExportDiagnosticsRollbackAndAdoption(t *testing.T) {
 			if code := command(); code != 0 || errOut.Len() != 0 || !json.Valid(out.Bytes()) {
 				t.Fatalf("code=%d out=%s err=%s", code, out, errOut)
 			}
+		})
+	}
+}
+
+func TestAdoptionPrintsPreviewWarningsBeforeSubmitting(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		body string
+		json bool
+	}{
+		{"diff-human", `{"diff":{"warnings":["pacing fence"]}}`, false},
+		{"diff-json", `{"diff":{"warnings":["pacing fence"]}}`, true},
+		{"lint-human", `{"lint":[{"severity":"warning","summary":"pacing fence"}]}`, false},
+		{"lint-json", `{"lint":[{"severity":"warning","summary":"pacing fence"}]}`, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
+				mux := http.NewServeMux()
+				mux.HandleFunc("/api/v1/config/adopt-external/preview", func(w http.ResponseWriter, _ *http.Request) {
+					io.WriteString(w, `{"ok":true,"observed_digest":"digest","base_version":"base",`+tt.body[1:])
+				})
+				mux.HandleFunc("/api/v1/status", func(w http.ResponseWriter, _ *http.Request) {
+					io.WriteString(w, statusJSON("managed", "managed_clean"))
+				})
+				mux.HandleFunc("/api/v1/config/adopt-external", func(w http.ResponseWriter, _ *http.Request) {
+					if !strings.Contains(errOut.String(), "pacing fence") {
+						t.Error("warning was not shown before adoption")
+					}
+					io.WriteString(w, `{"api_version":"v1","apply_id":"ad1","state":"terminal","terminal":true,"ok":true,"outcome":"applied_live","degraded":[],"boot_id":"boot"}`)
+				})
+				ts := httptest.NewServer(mux)
+				defer ts.Close()
+				client, err := adminclient.New(adminclient.Config{Endpoint: ts.URL})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if code := runAdoption(client, remoteCommon{json: tt.json}, "base", "adoption-key-1", "hot", time.Second); code != 0 {
+					t.Fatalf("code=%d out=%s err=%s", code, out, errOut)
+				}
+				if tt.json && !json.Valid(out.Bytes()) {
+					t.Fatalf("invalid JSON output: %s", out)
+				}
+			})
 		})
 	}
 }

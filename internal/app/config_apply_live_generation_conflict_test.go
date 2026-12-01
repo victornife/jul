@@ -66,3 +66,26 @@ func TestCoordinatorLiveGenerationConflictIsNotContentAware(t *testing.T) {
 		t.Errorf("message = %q, want a live-runtime-changed conflict", res.Message)
 	}
 }
+
+func TestCoordinatorRejectsChangedServingVersionWithSameGeneration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.toml")
+	seed := validConfigRaw(t, ":8080")
+	if err := os.WriteFile(path, seed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := &ConfigApplyCoordinator{
+		BaseCtx:        context.Background(),
+		Path:           path,
+		Preflight:      testPreflight(),
+		PlannedRestart: &PlannedRestartStore{},
+		LiveSnapshot:   func() server.LiveSnapshot { return server.LiveSnapshot{Generation: 41, EffectiveVersion: "after"} },
+		SubmitReload: func(server.ReloadRequest) error {
+			t.Fatal("stale policy was submitted")
+			return nil
+		},
+	}
+	result, err := c.ApplyRaw(admin.ApplyRequestContext{LiveGeneration: 41, LiveVersion: "before"}, seed, ApplyHot)
+	if err != nil || result.OK || !result.Conflict || !strings.Contains(result.Message, "live runtime changed") {
+		t.Fatalf("stale policy result = %+v, error %v", result, err)
+	}
+}

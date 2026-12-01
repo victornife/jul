@@ -8,6 +8,7 @@ package waf
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -27,6 +28,7 @@ import (
 	"github.com/corazawaf/coraza/v3/types"
 
 	"jul/internal/config"
+	"jul/internal/downloadbudget"
 	"jul/internal/middleware"
 	"jul/internal/redact"
 	"jul/internal/versionid"
@@ -81,6 +83,119 @@ func (h *outcomeTestHarness) snapshot() ([]string, []string, []string, Investiga
 	ic := append([]string(nil), h.invCollections...)
 	h.mu.Unlock()
 	return ev, tx, ic, h.inv.Snapshot(time.Now().UTC(), InvestigationFilter{})
+}
+
+func TestWAFBufferedResponseWithHTTP2Pacing(t *testing.T) {
+	for _, tc := range []struct {
+		limit      int
+		compressed bool
+	}{
+		{limit: 96 << 10},
+		{limit: 256 << 10},
+		{limit: 96 << 10, compressed: true},
+		{limit: 256 << 10, compressed: true},
+	} {
+		t.Run(fmt.Sprintf("%d/compressed=%t", tc.limit, tc.compressed), func(t *testing.T) {
+			th := newOutcomeTestHarness(t, config.WAFConfig{
+				Enabled: true, Mode: "block", ResponseBodyCheck: true,
+				InlineRules: strings.Join([]string{
+					"SecResponseBodyAccess On",
+					"SecResponseBodyMimeType text/plain",
+					fmt.Sprintf("SecResponseBodyLimit %d", tc.limit),
+					"SecResponseBodyLimitAction ProcessPartial",
+					`SecRule RESPONSE_BODY "@contains xxxxx" "id:1234,phase:4,pass,log,msg:'body inspected'"`,
+				}, "\n"),
+			})
+			body := strings.Repeat("x", 128<<10)
+			origin := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/plain")
+				w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+				for offset := 0; offset < len(body); offset += 32 << 10 {
+					if _, err := io.WriteString(w, body[offset:offset+(32<<10)]); err != nil {
+						return
+					}
+				}
+			})
+			budget, err := downloadbudget.New(downloadbudget.Policy{Rate: 1, Burst: 1 << 20}, 8, 8)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer budget.Close()
+			var selected atomic.Int32
+			pacing, err := middleware.DownloadPacing(budget, middleware.DownloadPacingOptions{
+				WaitTimeout: 2 * time.Second, WriteTimeout: 5 * time.Second,
+				OnSelection: func(selection middleware.DownloadPacingSelection) {
+					if selection == middleware.DownloadPacingSelected {
+						selected.Add(1)
+					}
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			inner := th.fw.Middleware()(origin)
+			if tc.compressed {
+				compress, err := middleware.NewCompression(middleware.CompressionOptions{
+					Encoders: []string{"gzip"}, MinSize: 1, Types: []string{"text/plain"},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				inner = compress(inner)
+			}
+			served := pacing(inner)
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				served.ServeHTTP(middleware.NewRecorder(w).Writer(), r)
+			}))
+			server.EnableHTTP2 = true
+			server.StartTLS()
+			defer server.Close()
+			start := time.Now()
+			request, err := http.NewRequest(http.MethodGet, server.URL, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.compressed {
+				request.Header.Set("Accept-Encoding", "gzip")
+			}
+			response, err := server.Client().Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wire, err := io.ReadAll(response.Body)
+			_ = response.Body.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := wire
+			if tc.compressed {
+				if response.Header.Get("Content-Encoding") != "gzip" {
+					t.Fatalf("content encoding = %q", response.Header.Get("Content-Encoding"))
+				}
+				reader, err := gzip.NewReader(bytes.NewReader(wire))
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err = io.ReadAll(reader)
+				_ = reader.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			charged := int64(1<<20) - budget.Snapshot().AvailableBytes
+			allowance := int64(time.Since(start)/time.Second) + 2
+			if response.ProtoMajor != 2 || response.StatusCode != http.StatusOK ||
+				string(got) != body || selected.Load() != 1 || charged > int64(len(wire)) ||
+				charged < int64(len(wire))-allowance {
+				t.Fatalf("protocol %s status %d body %d wire %d selected %d charged %d",
+					response.Proto, response.StatusCode, len(got), len(wire), selected.Load(), charged)
+			}
+			events, _, _, _ := th.snapshot()
+			if len(events) != 1 || !strings.HasSuffix(events[0], ":1234") {
+				t.Fatalf("response-body inspection events = %v", events)
+			}
+		})
+	}
 }
 
 func TestWAFTransactionOutcomesTable(t *testing.T) {

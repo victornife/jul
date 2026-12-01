@@ -28,11 +28,15 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 )
 
 type sendTimeoutContextKey struct{}
+type sendTimeoutWaitContextKey struct{}
+type writeChunkLimitContextKey struct{}
+type responseTunnelContextKey struct{}
 
 type sendTimeoutConnection struct {
 	net.Conn
@@ -56,6 +60,22 @@ func SendTimeoutContext(ctx context.Context, connection net.Conn) context.Contex
 		}
 		connection = inner.NetConn()
 	}
+}
+
+// RequestWriteDeadline returns the server-owned HTTP/1 connection write
+// deadline captured by the send-timeout listener. The boolean is false when
+// the request is not an HTTP/1 request on a registered connection.
+func RequestWriteDeadline(request *http.Request) (time.Time, bool) {
+	if request == nil || request.ProtoMajor != 1 {
+		return time.Time{}, false
+	}
+	connection, ok := request.Context().Value(sendTimeoutContextKey{}).(*sendTimeoutConnection)
+	if !ok {
+		return time.Time{}, false
+	}
+	connection.mu.Lock()
+	defer connection.mu.Unlock()
+	return connection.absoluteDeadline, true
 }
 
 func SendTimeoutConnState(connection net.Conn, state http.ConnState) {
@@ -137,6 +157,9 @@ func (connection *sendTimeoutConnection) Write(body []byte) (int, error) {
 }
 
 func WithRequestSendTimeout(writer http.ResponseWriter, request *http.Request, timeout time.Duration, absolute time.Time) http.ResponseWriter {
+	if notify, ok := request.Context().Value(sendTimeoutWaitContextKey{}).(func(time.Duration, time.Time)); ok {
+		notify(timeout, absolute)
+	}
 	if connection, ok := request.Context().Value(sendTimeoutContextKey{}).(*sendTimeoutConnection); ok && request.ProtoMajor == 1 {
 		connection.mu.Lock()
 		connection.timeout = timeout
@@ -144,6 +167,114 @@ func WithRequestSendTimeout(writer http.ResponseWriter, request *http.Request, t
 		return writer
 	}
 	return WithSendTimeout(writer, timeout, absolute)
+}
+
+// WithSendTimeoutWait reports selected deadlines to a response writer that
+// waits before socket writes, without changing HTTP/1 inactivity semantics.
+func WithSendTimeoutWait(request *http.Request, notify func(time.Duration, time.Time)) *http.Request {
+	return request.WithContext(context.WithValue(request.Context(), sendTimeoutWaitContextKey{}, notify))
+}
+
+// WithWriteChunkLimit lets cooperating body producers keep individual writes
+// within a response writer's bound. It does not split writes automatically.
+func WithWriteChunkLimit(request *http.Request, limit int) *http.Request {
+	return request.WithContext(context.WithValue(request.Context(), writeChunkLimitContextKey{}, limit))
+}
+
+// WithResponseTunnel notifies response middleware once an extended CONNECT
+// handshake has been accepted and flushed.
+func WithResponseTunnel(request *http.Request, begin func() bool) *http.Request {
+	return request.WithContext(context.WithValue(request.Context(), responseTunnelContextKey{}, begin))
+}
+
+// BeginResponseTunnel switches an accepted extended CONNECT to tunnel traffic.
+// Without a response middleware owner, the existing tunnel path is unchanged.
+func BeginResponseTunnel(request *http.Request) bool {
+	if begin, ok := request.Context().Value(responseTunnelContextKey{}).(func() bool); ok {
+		return begin()
+	}
+	return true
+}
+
+func writeChunkLimit(request *http.Request) int {
+	limit, _ := request.Context().Value(writeChunkLimitContextKey{}).(int)
+	return limit
+}
+
+// WriteBody preserves a single write unless a cooperating response middleware
+// requested a chunk bound. It stops on the first error or short write.
+func WriteBody(dst io.Writer, request *http.Request, body []byte) (int, error) {
+	return writeBody(dst, writeChunkLimit(request), body)
+}
+
+// Redirect preserves net/http redirect semantics while respecting a requested
+// body write limit.
+func Redirect(dst http.ResponseWriter, request *http.Request, target string, code int) {
+	http.Redirect(redirectWriter{ResponseWriter: dst, request: request}, request, target, code)
+}
+
+type redirectWriter struct {
+	http.ResponseWriter
+	request *http.Request
+}
+
+func (w redirectWriter) Write(body []byte) (int, error) {
+	return WriteBufferedBody(w.ResponseWriter, w.request, body)
+}
+
+func writeBody(dst io.Writer, limit int, body []byte) (int, error) {
+	if limit <= 0 || len(body) <= limit {
+		return dst.Write(body)
+	}
+	total := 0
+	for total < len(body) {
+		chunk := body[total : total+min(limit, len(body)-total)]
+		n, err := dst.Write(chunk)
+		if n < 0 || n > len(chunk) {
+			return total, io.ErrShortWrite
+		}
+		total += n
+		if err != nil {
+			return total, err
+		}
+		if n != len(chunk) {
+			return total, io.ErrShortWrite
+		}
+	}
+	return total, nil
+}
+
+// WriteBufferedBody splits a buffered first body write only if its length does
+// not exceed a declared nonzero Content-Length. The caller must not have sent
+// body bytes, and the header must still match the committed header snapshot.
+func WriteBufferedBody(dst http.ResponseWriter, request *http.Request, body []byte) (int, error) {
+	limit := writeChunkLimit(request)
+	if limit > 0 && len(body) > limit {
+		length, err := strconv.ParseUint(dst.Header().Get("Content-Length"), 10, 63)
+		if err != nil || length == 0 || uint64(len(body)) <= length {
+			return writeBody(dst, limit, body)
+		}
+	}
+	return dst.Write(body)
+}
+
+// BoundedBodyWriter applies a requested chunk bound to transformed body bytes.
+// Without a bound, it returns the original writer.
+func BoundedBodyWriter(dst io.Writer, request *http.Request) io.Writer {
+	limit := writeChunkLimit(request)
+	if limit <= 0 {
+		return dst
+	}
+	return chunkedBodyWriter{dst: dst, limit: limit}
+}
+
+type chunkedBodyWriter struct {
+	dst   io.Writer
+	limit int
+}
+
+func (w chunkedBodyWriter) Write(body []byte) (int, error) {
+	return writeBody(w.dst, w.limit, body)
 }
 
 type sendTimeoutListener struct{ net.Listener }

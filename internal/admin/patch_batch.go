@@ -407,6 +407,7 @@ func (s *Server) patchRuntimeBaseline(reqCtx *ApplyRequestContext, _ *config.Con
 	}
 	if reqCtx != nil {
 		reqCtx.LiveGeneration = snapshot.Generation
+		reqCtx.LiveVersion = snapshot.EffectiveVersion
 	}
 	addrs := make([]string, 0, len(snapshot.Listeners))
 	for addr := range snapshot.Listeners {

@@ -347,6 +347,7 @@ func IsPatchOpRepeatable(op patchRequest) bool {
 		"global_set",
 		"compression_set",
 		"rate_limit_global_set",
+		"download_pacing_set",
 		"admin_console_set",
 		"admin_plugin_upload_set",
 		"admin_limits_set",

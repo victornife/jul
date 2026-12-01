@@ -201,6 +201,7 @@ func diffConfigs(before, after *config.Config, cutoverModes ...string) ConfigDif
 	diffGlobalCache(before, after, &d)
 	diffGlobalCompression(before, after, &d)
 	diffGlobalRateLimit(before, after, &d)
+	diffDownloadPacing(before, after, &d)
 	diffQuotaPolicies(before, after, &d)
 	diffGlobalWAF(before, after, &d)
 	diffGlobalTracing(before, after, &d)
@@ -742,6 +743,7 @@ func diffConfigsWithEffectiveCutover(before, after, beforeEffective, afterEffect
 		}
 	}
 	d.Warnings = warnings
+	setDownloadPacingTransitionWarnings(&d, beforeEffective, afterEffective)
 	d.CacheCutover = nil
 	if beforeEffective != nil && afterEffective != nil {
 		diffCacheCutoverPlan(beforeEffective, afterEffective, &d, mode, modules...)

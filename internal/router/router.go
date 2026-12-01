@@ -43,6 +43,7 @@ type locationRoute struct {
 	routeID             string
 	sendTimeout         time.Duration
 	overrideSendTimeout bool
+	hasPlugins          bool
 	// index is the location's position in its server block's declaration order,
 	// which is the only tie-breaker in selection and the coordinate the typed
 	// patch API and the route-test surface address a location by.
@@ -66,6 +67,7 @@ type serverRoute struct {
 	redirectHTTPS   int // status code (301/308) to redirect HTTP->HTTPS, or 0
 	sendTimeout     time.Duration
 	writeTimeout    time.Duration
+	hasPlugins      bool
 	// index is the server block's position in config.Config.Servers, so a
 	// selection can be reported back in the operator's own coordinates.
 	index int
@@ -177,12 +179,16 @@ func buildServerRoute(serverIndex int, srv config.ServerConfig, reg map[string]B
 		redirectHTTPS: srv.RedirectHTTPS,
 		sendTimeout:   srv.SendTimeout.Std(),
 		writeTimeout:  srv.WriteTimeout.Std(),
+		hasPlugins:    len(srv.Plugins) > 0,
 	}
 
 	bodyLimit := srv.ClientMaxBodySize.Bytes()
 	for i, loc := range srv.Locations {
 		loc.MIME = config.ResolveMIME(srv.MIME, loc.MIME)
-		lr := &locationRoute{matchType: loc.Match.Type, path: loc.Match.Path, index: i}
+		lr := &locationRoute{
+			matchType: loc.Match.Type, path: loc.Match.Path, index: i,
+			hasPlugins: len(loc.Plugins) > 0 || loc.Plugin != "",
+		}
 		lr.metricRoute = "_unidentified"
 		if loc.RouteID != nil && *loc.RouteID != "" {
 			lr.metricRoute = *loc.RouteID
@@ -333,8 +339,20 @@ func compileRewrites(rules []config.RewriteConfig) ([]compiledRewrite, error) {
 
 // For returns the http.Handler serving a given listen address.
 func (r *Router) For(addr string) http.Handler {
+	return r.forListener(addr, false)
+}
+
+func (r *Router) forListener(addr string, requirePreselection bool) http.Handler {
 	ar := r.byAddr[addr]
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var selection *preselection
+		if requirePreselection {
+			if !r.preselectionValid(addr, req) {
+				http.Error(w, "routing inputs changed after preselection", http.StatusServiceUnavailable)
+				return
+			}
+			selection, _ = req.Context().Value(preselectionKey{}).(*preselection)
+		}
 		if req.Method == http.MethodConnect {
 			protocol, extended := websocketx.ExtendedProtocol(req)
 			if !extended {
@@ -355,7 +373,13 @@ func (r *Router) For(addr string) http.Handler {
 			http.NotFound(w, req)
 			return
 		}
-		srv, matchedHost := ar.match(req.Host)
+		var srv *serverRoute
+		var matchedHost bool
+		if selection == nil {
+			srv, matchedHost = ar.match(req.Host)
+		} else {
+			srv, matchedHost = selection.server, selection.matchedHost
+		}
 		if srv == nil {
 			http.NotFound(w, req)
 			return
@@ -378,7 +402,12 @@ func (r *Router) For(addr string) http.Handler {
 			return
 		}
 		canonicalizeRequest(req)
-		loc := srv.selectLocation(req)
+		var loc *locationRoute
+		if selection == nil {
+			loc = srv.selectLocation(req)
+		} else {
+			loc = selection.location
+		}
 		if loc == nil {
 			w = respwriter.WithRequestSendTimeout(w, req, srv.sendTimeout, absoluteDeadline)
 			if srv.sendTimeout > 0 {

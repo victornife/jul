@@ -22,6 +22,7 @@ func TestV1ServingVersionPreservesPublicationAndProtectsEmbeddingFallback(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	cfg := config.ProxyTarget("http://127.0.0.1:9000", ":8080")
 	cfg.Servers[0].Name = "synthetic-resolved-value"
 	published := key.Digest("effective-config", []byte("published immutable snapshot"))
@@ -57,5 +58,20 @@ func TestV1ServingVersionPreservesPublicationAndProtectsEmbeddingFallback(t *tes
 				}
 			}
 		})
+	}
+}
+
+func TestMutationBaselinesBindServingVersion(t *testing.T) {
+	cfg := config.ProxyTarget("http://127.0.0.1:9000", ":8080")
+	s := newTestServer(t, config.AdminConfig{}, Deps{LiveSnapshot: func() server.LiveSnapshot {
+		return server.LiveSnapshot{Generation: 7, EffectiveVersion: "policy-version", EffectiveConfig: cfg}
+	}})
+	direct := &ApplyRequestContext{}
+	if got := s.bindMutationRuntime(direct); got != cfg || direct.LiveGeneration != 7 || direct.LiveVersion != "policy-version" {
+		t.Fatalf("direct baseline was not bound: %+v", direct)
+	}
+	patch := &ApplyRequestContext{}
+	if got, _ := s.patchRuntimeBaseline(patch, nil); got != cfg || patch.LiveGeneration != 7 || patch.LiveVersion != "policy-version" {
+		t.Fatalf("patch baseline was not bound: %+v", patch)
 	}
 }

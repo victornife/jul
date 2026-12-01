@@ -60,6 +60,17 @@ func TestUninspectedConfigNeedsNoInspectionBudget(t *testing.T) {
 	if err := limits.Validate(); err != nil {
 		t.Fatalf("1 MiB budget on an uninspected config rejected: %v", err)
 	}
+	_, stagedID, _, abort, err := f.Prepare(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	abort()
+	if _, _, ok := f.InspectionRequirement(genID); !ok {
+		t.Fatal("aborting a staged generation lost the live inspection requirement")
+	}
+	if _, _, ok := f.InspectionRequirement(stagedID); ok {
+		t.Fatal("aborted generation retained the live inspection requirement")
+	}
 }
 
 func TestInspectionRequirementIsPerGeneration(t *testing.T) {

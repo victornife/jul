@@ -200,6 +200,13 @@ or actual-memory measurement. See the
 | `jul_http_backend_dial_failures_total` | Counter | `reason` | Released `v2.0.0` | HTTP reverse-proxy backend dial/connect failures, labeled by a bounded reason (timeout/refused/no_backend/other). Excludes client-cancelled requests and backend-TLS-identity failures, which are accounted separately. The accompanying log line is throttled once a backend is already known to be down; this counter is not. |
 | `jul_http_ratelimited_total` | Counter | `key` | Released `v1.32.0` | Requests rejected by rate limiting, labeled by key kind (ip/header/jwt). |
 | `jul_quota_decisions_total` | Counter | `mode`, `reason` | Merged / release pending | Application quota decisions by mode and bounded reason (including `admitted`); caller, route, policy name and request data are not labels. |
+| `jul_download_pacing_enabled` | Gauge | — | Candidate | Whether new eligible responses use the process budget. Its accounting boundary is content-encoded body bytes accepted by the response writer, not network emission. |
+| `jul_download_pacing_grants` | Gauge | — | Candidate | Outstanding download budget grants. |
+| `jul_download_pacing_queue_rejections_total` | Counter | — | Candidate | Grant requests rejected because the bounded queue was full. |
+| `jul_download_pacing_reserved_bytes` | Gauge | — | Candidate | Body bytes reserved in grants and waiting requests. |
+| `jul_download_pacing_selections_total` | Counter | `outcome` | Candidate | Fixed outcomes `selected`, `bypassed_scope`, `bypassed_head`, `bypassed_other`, `rejected_request`, `rejected_route`, `rejected_deadline`, `rejected_budget`, `rejected_transition`, `unknown`. No route or client labels; this counts selections and transition refusals, not bytes. |
+| `jul_download_pacing_waiters` | Gauge | — | Candidate | Requests currently waiting for budget grants. |
+| `jul_download_pacing_waits_total` | Counter | — | Candidate | Grant acquisitions that entered the wait queue. |
 | `jul_client_addr_derivations_total` | Counter | `result`, `source` | Released `v2.0.0` | Canonical client-address derivations. `source` is `peer`/`forwarded`/`xff`, `result` is `accepted`/`untrusted_peer`/`malformed`/`too_many_hops`. A sustained rate of `malformed` or `too_many_hops` from a trusted peer is a forwarding header being padded past its bounds — the condition access logs record per request but cannot be alerted on. At most twelve series. |
 | `jul_http_request_duration_seconds` | Histogram | `host`, `method` | Released `v1.32.0` | HTTP request latency in seconds. |
 | `jul_http_requests_in_flight` | Gauge | — | Released `v1.32.0` | Number of HTTP requests currently being served. |
@@ -636,7 +643,9 @@ meant, and the two are now named explicitly. A direct deployment emits
 
 The Console Operations Log tail projects the same record with paths redacted,
 query strings dropped and User-Agents reduced to a coarse family; it carries
-`client_ip` and the conditional `peer_ip` under those names too.
+`client_ip` and the conditional `peer_ip` under those names too. It displays
+and filters the bounded `upstream_reason` when present. A value outside the
+known taxonomy is shown as `unrecognized`, not as raw text.
 
 ### WAF matched-rule logs
 

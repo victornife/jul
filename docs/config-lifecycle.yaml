@@ -30,6 +30,7 @@ subsystems:
   config_authority: "Which subsystem owns configuration persistence, history and drift: managed or file_owned."
   cors: "Per-location Cross-Origin Resource Sharing policy and the preflight terminator it turns on."
   discovery: "Dynamic backend discovery for an upstream pool."
+  download_pacing: "Process-wide HTTP response-body pacing configuration."
   egress: "The outbound-destination allow-list applied to auxiliary fetches."
   error_log: "Legacy error-log destinations kept for v1 compatibility."
   error_pages: "Per-server custom error documents."
@@ -79,12 +80,12 @@ subsystems:
   worker_threads: "The GOMAXPROCS cap applied to the process."
 
 counts:
-  schema_paths: 534
-  schema_leaves: 446
-  registry_entries: 446
+  schema_paths: 538
+  schema_leaves: 449
+  registry_entries: 449
   startup_consumed: 39
   by_class:
-    hot_reload: 394
+    hot_reload: 397
     restart_required: 39
     new_listener_only: 7
     ignored_deprecated: 4
@@ -454,6 +455,18 @@ fields:
     class: hot_reload
     subsystem: compression
     reason: "the compression middleware is rebuilt with the handler tree on each successful reload"
+  - path: "download_pacing.burst_bytes"
+    class: hot_reload
+    subsystem: download_pacing
+    reason: "enabled rate/burst-only tuning keeps admission open and preserves budget credit; mixed changes may fence selections and disabled values are stored"
+  - path: "download_pacing.enabled"
+    class: hot_reload
+    subsystem: download_pacing
+    reason: "the process-owned budget is published with the handler generation; enable waits for existing unpaced requests to finish"
+  - path: "download_pacing.rate_bytes_per_second"
+    class: hot_reload
+    subsystem: download_pacing
+    reason: "enabled rate/burst-only tuning keeps admission open and preserves budget credit; mixed changes may fence selections and disabled values are stored"
   - path: "egress.allow"
     class: hot_reload
     subsystem: egress

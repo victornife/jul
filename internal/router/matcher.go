@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"jul/internal/config"
+	"jul/internal/respwriter"
 )
 
 // LocationMayCompete reports whether competitor can win for a request that
@@ -62,10 +63,10 @@ func applyRewrites(rules []compiledRewrite, w http.ResponseWriter, r *http.Reque
 		target := rw.re.ReplaceAllString(path, rw.replacement)
 		switch rw.flag {
 		case "redirect":
-			http.Redirect(w, r, localRedirectTarget(target), http.StatusFound)
+			respwriter.Redirect(w, r, localRedirectTarget(target), http.StatusFound)
 			return true
 		case "permanent":
-			http.Redirect(w, r, localRedirectTarget(target), http.StatusMovedPermanently)
+			respwriter.Redirect(w, r, localRedirectTarget(target), http.StatusMovedPermanently)
 			return true
 		default: // "", "last", "break"
 			path = target

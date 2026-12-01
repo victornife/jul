@@ -412,6 +412,9 @@ func driftOnlyFileConsumer(ctx context.Context, in <-chan [32]byte, assessReques
 // (R6-16).
 func ValidateRuntimeConfig(ctx context.Context, c *config.Config) error {
 	wafExtra := func(clone *config.Config) error {
+		if err := validateDownloadPacingRoutes(clone); err != nil {
+			return err
+		}
 		if err := waf.Check(clone); err != nil {
 			return err
 		}

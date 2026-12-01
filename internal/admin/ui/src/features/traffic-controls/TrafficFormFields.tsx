@@ -71,16 +71,19 @@ export function Toggle({
   label,
   checked,
   onChange,
+  disabled,
 }: {
   readonly label: string;
   readonly checked: boolean;
   readonly onChange: (v: boolean) => void;
+  readonly disabled?: boolean;
 }) {
   return (
     <label className="flex cursor-pointer items-center gap-2">
       <input
         type="checkbox"
         checked={checked}
+        disabled={disabled}
         onChange={(e) => {
           onChange(e.target.checked);
         }}

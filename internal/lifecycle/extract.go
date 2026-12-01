@@ -492,6 +492,10 @@ func adminClientAuthValue(fn func(*config.ClientAuthConfig) any) func(*config.Co
 // runtime meaning.
 func specialExtractor(path string) (func(*config.Config) any, bool) {
 	switch path {
+	case "download_pacing.enabled":
+		return func(c *config.Config) any {
+			return c.DownloadPacing != nil && c.DownloadPacing.Enabled
+		}, true
 
 	// ── Listener-bound TLS material ────────────────────────────────────────
 	case "servers.*.tls.enabled":

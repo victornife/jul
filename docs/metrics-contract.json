@@ -215,6 +215,57 @@
       "state": "merged_release_pending"
     },
     {
+      "name": "jul_download_pacing_enabled",
+      "type": "gauge",
+      "help": "Whether new eligible responses use the process download budget.",
+      "labels": [],
+      "state": "merged_release_pending"
+    },
+    {
+      "name": "jul_download_pacing_grants",
+      "type": "gauge",
+      "help": "Current outstanding download budget grants.",
+      "labels": [],
+      "state": "merged_release_pending"
+    },
+    {
+      "name": "jul_download_pacing_queue_rejections_total",
+      "type": "counter",
+      "help": "Download budget acquisitions refused because the wait queue was full.",
+      "labels": [],
+      "state": "merged_release_pending"
+    },
+    {
+      "name": "jul_download_pacing_reserved_bytes",
+      "type": "gauge",
+      "help": "Body bytes reserved by download budget grants and waiters.",
+      "labels": [],
+      "state": "merged_release_pending"
+    },
+    {
+      "name": "jul_download_pacing_selections_total",
+      "type": "counter",
+      "help": "Download pacing selection outcomes, labeled by bounded outcome.",
+      "labels": [
+        "outcome"
+      ],
+      "state": "merged_release_pending"
+    },
+    {
+      "name": "jul_download_pacing_waiters",
+      "type": "gauge",
+      "help": "Current requests waiting for download budget grants.",
+      "labels": [],
+      "state": "merged_release_pending"
+    },
+    {
+      "name": "jul_download_pacing_waits_total",
+      "type": "counter",
+      "help": "Download budget acquisitions that entered the bounded wait queue.",
+      "labels": [],
+      "state": "merged_release_pending"
+    },
+    {
       "name": "jul_egress_decisions_total",
       "type": "counter",
       "help": "Outbound egress allow-list decisions, labeled by subsystem, result (allow/block), and reason (empty on allow).",

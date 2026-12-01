@@ -88,6 +88,19 @@ func TestLogTailLogRedactsAndNormalizes(t *testing.T) {
 	}
 }
 
+func TestLogTailUpstreamReasonIsBounded(t *testing.T) {
+	lt := NewLogTail(4)
+	for _, reason := range []string{"proxy_overloaded", "private backend data", ""} {
+		lt.Log(middleware.AccessRecord{UpstreamReason: reason})
+	}
+	got := lt.Snapshot(0)
+	for i, want := range []string{"", "unrecognized", "proxy_overloaded"} {
+		if got[i].UpstreamReason != want {
+			t.Errorf("reason %d = %q, want %q", i, got[i].UpstreamReason, want)
+		}
+	}
+}
+
 func TestLogTailSubscribeDeliversAndUnsubscribe(t *testing.T) {
 	lt := NewLogTail(4)
 	ch, cancel := lt.Subscribe()

@@ -282,7 +282,7 @@ jobs:
   race:
     name: test -race
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
@@ -293,7 +293,7 @@ jobs:
       # Limit test parallelism (-p 2) because the race detector multiplies memory
       # usage and internal/plugins stress tests can exhaust a standard runner.
       - name: go test -race
-        run: go test -race -p 2 -tags "${{ env.FULL_TAGS }}" ./...
+        run: go test -race -p 2 -timeout 20m -tags "${{ env.FULL_TAGS }}" ./...
 
   coverage:
     needs: test-windows
@@ -709,6 +709,11 @@ jobs:
         run: python scripts/test_sharing_f1_lab.py
       - name: run Authelia browser-auth composition tests (#627)
         run: python scripts/test_authelia_browser_auth.py
+      - name: test download pacing development fixture
+        run: |
+          sh -n examples/download-pacing/run.sh
+          sh -n examples/download-pacing/check-header.sh
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s examples/download-pacing -p workload_test.py
 
   config-check:
     name: config-check

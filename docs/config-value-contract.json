@@ -467,6 +467,30 @@
       ]
     },
     {
+      "go_field": "DownloadPacingConfig.BurstBytes",
+      "path": "download_pacing.burst_bytes",
+      "kind": "integer",
+      "constraint": "0 or 65536..16777216",
+      "zero_semantics": "omitted/zero is allowed only while disabled",
+      "active_when": "validated when set; used when pacing is enabled"
+    },
+    {
+      "go_field": "DownloadPacingConfig.Enabled",
+      "path": "download_pacing.enabled",
+      "kind": "boolean",
+      "constraint": "true requires a positive rate and a burst of at least 65536 bytes",
+      "zero_semantics": "omitted/false leaves pacing disabled",
+      "active_when": "always"
+    },
+    {
+      "go_field": "DownloadPacingConfig.RateBytesPerSecond",
+      "path": "download_pacing.rate_bytes_per_second",
+      "kind": "integer",
+      "constraint": "0..1073741824",
+      "zero_semantics": "omitted/zero is allowed only while disabled",
+      "active_when": "validated when set; used when pacing is enabled"
+    },
+    {
       "go_field": "ForwardAuthConfig.Timeout",
       "path": "servers[].locations[].auth.forward_auth.timeout",
       "kind": "duration",

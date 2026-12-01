@@ -1491,6 +1491,14 @@ export const TrafficControlsSchema = z.object({
   global: GlobalSettingsProjectionSchema.optional(),
   compression: CompressionProjectionSchema.optional(),
   rate_limit: GlobalRateLimitProjectionSchema.optional(),
+  download_pacing: z
+    .object({
+      enabled: z.boolean(),
+      available: z.boolean(),
+      rate_bytes_per_second: z.number(),
+      burst_bytes: z.number(),
+    })
+    .optional(),
   quota_policies: z.array(QuotaPolicyProjectionSchema).optional(),
   admission_policies: z.array(AdmissionPolicyProjectionSchema).optional(),
   cache: CacheProjectionSchema.optional(),
@@ -2906,6 +2914,10 @@ export type ConfigPatch =
     }
   | { op: "compression_set"; compression: CompressionPatch }
   | { op: "rate_limit_global_set"; rate_limit: GlobalRateLimitPatch }
+  | {
+      op: "download_pacing_set";
+      download_pacing: { enabled?: boolean; rate_bytes_per_second?: number; burst_bytes?: number };
+    }
   | { op: "quota_policy_set"; quota_policy: QuotaPolicyPatch }
   | { op: "quota_policy_remove"; quota_policy_name: string }
   | ({ op: "location_toggle_require_client_cert"; enabled: boolean } & RouteTarget);
@@ -3975,6 +3987,7 @@ export const LogEntrySchema = z.object({
   peer_ip: z.string().optional(),
   request_id: z.string().optional(),
   trace_id: z.string().optional(),
+  upstream_reason: z.string().optional(),
   user_agent: z.string().optional(),
   proto: z.string().optional(),
 });

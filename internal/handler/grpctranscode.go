@@ -59,7 +59,10 @@ func NewGRPCTranscode(ctx context.Context, _ config.ServerConfig, loc config.Loc
 	// Admission wraps the transcoder rather than living inside it: a transcoded
 	// call holds its slot for the whole call, and for a streaming method that is
 	// the stream's lifetime, which is exactly ServeHTTP's duration.
-	return newAdmittedHandler(tc, pool.Admission(), tc.Close), nil
+	h := newAdmittedHandler(tc, pool.Admission(), tc.Close)
+	h.inputIdentity = "tls:" + policy.Fingerprint() + ";descriptors:" + tc.DescriptorIdentity()
+	h.inputRootCAs = policy.ClientConfig().RootCAs
+	return h, nil
 }
 
 // resolveGRPCTranscodePool maps a grpc_transcode target to an upstream.Pool.

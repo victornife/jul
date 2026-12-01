@@ -67,7 +67,17 @@ func TestIssue160CoverageAdminRuntimeLifecycleWrappers(t *testing.T) {
 	if err := s.prepareAuditRuntime(cfgA, preparedA); err != nil {
 		t.Fatal(err)
 	}
+	if !preparedA.ExternalInputsChanged() {
+		t.Fatal("prepared audit sink replacement not reported as an external input change")
+	}
 	s.CommitPreparedAdminRuntime(preparedA)
+	unchanged := PrepareAuth(cfgA, nil)
+	if err := s.prepareAuditRuntime(cfgA, unchanged); err != nil {
+		t.Fatal(err)
+	}
+	if unchanged.ExternalInputsChanged() {
+		t.Fatal("unchanged audit sink reported as an external input change")
+	}
 
 	cfgB := cfgA
 	cfgB.AuditLogFile = filepath.Join(d, "b.jsonl")

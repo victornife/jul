@@ -754,7 +754,12 @@ function ActionableStatusGroup({
               )}
               <span className="min-w-0 flex-1 text-sm text-jul-text">{row.name}</span>
               {row.detail !== undefined && (
-                <span className="max-w-[12rem] truncate text-xs text-jul-muted" title={row.detail}>
+                <span
+                  className={`max-w-[12rem] text-xs text-jul-muted ${
+                    row.name === "Download pacing" ? "break-words" : "truncate"
+                  }`}
+                  title={row.detail}
+                >
                   {row.detail}
                 </span>
               )}

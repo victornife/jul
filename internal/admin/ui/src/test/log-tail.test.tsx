@@ -106,6 +106,19 @@ describe("LogTailPanel", () => {
     expect(screen.queryByText("/alpha")).not.toBeInTheDocument();
   });
 
+  it("shows and filters the upstream refusal reason", () => {
+    render(<LogTailPanel />);
+    open();
+    emit(entry({ path: "/slow", status: 503, upstream_reason: "proxy_overloaded" }));
+    emit(entry({ path: "/other", status: 200 }));
+    expect(screen.getByText("proxy_overloaded")).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText("Filter by method, path, status, host…"), {
+      target: { value: "proxy_overloaded" },
+    });
+    expect(screen.getByText("/slow")).toBeInTheDocument();
+    expect(screen.queryByText("/other")).not.toBeInTheDocument();
+  });
+
   it("clear empties the tail", () => {
     render(<LogTailPanel />);
     open();

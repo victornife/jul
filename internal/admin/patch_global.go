@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"jul/internal/config"
+	"jul/internal/downloadbudget"
 )
 
 func applyRouteRateLimit(c *config.Config, req patchRequest) (string, error) {
@@ -402,6 +403,50 @@ func applyGlobalRateLimitSet(c *config.Config, p *rateLimitPatch) (string, error
 
 	c.RateLimit = next
 	return summarizeChangedFields("rate limit", changed), nil
+}
+
+func applyDownloadPacingSet(c *config.Config, p *downloadPacingPatch) (string, error) {
+	if p == nil || (p.Enabled == nil && p.RateBytesPerSecond == nil && p.BurstBytes == nil) {
+		return "", fmt.Errorf("download_pacing_set: at least one field is required")
+	}
+	var before config.DownloadPacingConfig
+	if c.DownloadPacing != nil {
+		before = *c.DownloadPacing
+	}
+	next := before
+	if p.Enabled != nil {
+		next.Enabled = *p.Enabled
+	}
+	if p.RateBytesPerSecond != nil {
+		next.RateBytesPerSecond = *p.RateBytesPerSecond
+	}
+	if p.BurstBytes != nil {
+		next.BurstBytes = *p.BurstBytes
+	}
+	if next.RateBytesPerSecond < 0 || next.RateBytesPerSecond > downloadbudget.MaxRate {
+		return "", fmt.Errorf("download_pacing_set: rate_bytes_per_second must be between 0 and %d", downloadbudget.MaxRate)
+	}
+	if next.BurstBytes < 0 || next.BurstBytes > downloadbudget.MaxBurst ||
+		(next.BurstBytes > 0 && next.BurstBytes < downloadbudget.MaxChunk) {
+		return "", fmt.Errorf("download_pacing_set: burst_bytes must be 0 or between %d and %d", downloadbudget.MaxChunk, downloadbudget.MaxBurst)
+	}
+	if next.Enabled && (next.RateBytesPerSecond == 0 || next.BurstBytes == 0) {
+		return "", fmt.Errorf("download_pacing_set: enabled policy requires a positive rate and burst")
+	}
+	var changed []string
+	if before.Enabled != next.Enabled {
+		changed = append(changed, "enabled")
+	}
+	if before.RateBytesPerSecond != next.RateBytesPerSecond {
+		changed = append(changed, "rate_bytes_per_second")
+	}
+	if before.BurstBytes != next.BurstBytes {
+		changed = append(changed, "burst_bytes")
+	}
+	if c.DownloadPacing != nil || len(changed) != 0 {
+		c.DownloadPacing = &next
+	}
+	return summarizeChangedFields("download pacing", changed), nil
 }
 
 func hasGlobalFields(p *globalPatch) bool {

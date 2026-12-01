@@ -30,6 +30,8 @@ type Config struct {
 	Admin       AdminConfig       `toml:"admin"`
 	Compression CompressionConfig `toml:"compression"`
 	RateLimit   RateLimitConfig   `toml:"rate_limit"`
+	// DownloadPacing configures the optional node-wide HTTP response-body budget.
+	DownloadPacing *DownloadPacingConfig `toml:"download_pacing,omitempty"`
 	// QuotaPolicies declares named process-local request budgets. Routes opt in
 	// explicitly; omission leaves the existing rate-limit behavior unchanged.
 	QuotaPolicies map[string]QuotaPolicyConfig `toml:"quota_policies,omitempty"`
@@ -1569,6 +1571,20 @@ type RateLimitConfig struct {
 	// MaxConns caps concurrent connections per listener (0 = unlimited). Only
 	// meaningful at global scope; ignored on a per-location override.
 	MaxConns int `toml:"max_conns"`
+}
+
+// DownloadPacingAvailable indicates that the shared body-byte budget can be enabled.
+const DownloadPacingAvailable = true
+
+// DownloadPacingConfig describes a shared, process-wide response-body budget.
+// The policy is disabled by default.
+type DownloadPacingConfig struct {
+	// Enabled requests node-wide download pacing.
+	Enabled bool `toml:"enabled"`
+	// RateBytesPerSecond is the sustained aggregate body-byte rate.
+	RateBytesPerSecond int64 `toml:"rate_bytes_per_second"`
+	// BurstBytes is the aggregate bucket capacity in body bytes.
+	BurstBytes int64 `toml:"burst_bytes"`
 }
 
 // QuotaPolicyConfig defines one fixed process-local request budget. Class

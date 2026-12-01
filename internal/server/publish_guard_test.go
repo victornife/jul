@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"jul/internal/config"
+	"jul/internal/downloadbudget"
 	"jul/internal/upstream"
 )
 
@@ -22,8 +24,17 @@ func TestReloadPublishCancellationDuringPreflightPreventsCommit(t *testing.T) {
 		cancel()
 		return func() { releases++ }, nil
 	})
+	budget, err := downloadbudget.NewManager(1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer budget.Close()
 	plan := &ReloadPlan{
 		ctx: ctx, publishGuard: guard, phaseDurations: make(map[string]time.Duration),
+		s: &Server{cfg: &config.Config{}, DownloadBudget: budget},
+		Candidate: &config.Candidate{Effective: &config.Config{DownloadPacing: &config.DownloadPacingConfig{
+			Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536,
+		}}},
 		handlerCommit: func() (upstream.SnapshotMap, func()) {
 			t.Fatal("cancelled publication reached the first live commit")
 			return nil, nil
@@ -35,6 +46,14 @@ func TestReloadPublishCancellationDuringPreflightPreventsCommit(t *testing.T) {
 	if releases != 1 || plan.published {
 		t.Fatalf("cancelled publication releases=%d published=%v", releases, plan.published)
 	}
+	if budget.Current() != nil {
+		t.Fatal("cancelled publication activated download pacing")
+	}
+	_, unpaced, err := budget.Select()
+	if err != nil {
+		t.Fatalf("selection remained fenced after cancellation: %v", err)
+	}
+	unpaced.Done()
 }
 
 func TestPublishGuardReleasesChecksInReverseOrderOnFailure(t *testing.T) {

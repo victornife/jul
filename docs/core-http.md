@@ -476,6 +476,13 @@ Labels fall into three classes by what bounds them:
 | `jul_http_request_duration_seconds` | `method`, `host` | as above (buckets fixed) |
 | `jul_http_requests_in_flight` | — | single series |
 | `jul_http_response_bytes_total` | — | single series (#431: HTTP response-body bytes, post-compression; excludes bytes after a hijack) |
+| `jul_download_pacing_enabled` | — | single series (accounting is content-encoded bytes accepted by the response writer, not network emission) |
+| `jul_download_pacing_grants` | — | single series |
+| `jul_download_pacing_queue_rejections_total` | — | single series |
+| `jul_download_pacing_reserved_bytes` | — | single series |
+| `jul_download_pacing_selections_total` | `outcome` | fixed selection, bypass and rejection outcomes |
+| `jul_download_pacing_waiters` | — | single series |
+| `jul_download_pacing_waits_total` | — | single series |
 | `jul_cache_events_total` | `state` | fixed (`HIT`/`MISS`/`STALE`/`REVALIDATED`/`BYPASS`) |
 | `jul_cache_revalidations_total` | `outcome` | fixed (`stored`/`not_modified`/`uncacheable`/`origin_error`/`canceled`/`panic`/`no_lease`/`deduplicated`) |
 | `jul_cache_capture_skipped_total` | `reason` | fixed (`oversize`/`budget`) |

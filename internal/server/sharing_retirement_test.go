@@ -36,6 +36,58 @@ import (
 	"jul/internal/upstream"
 )
 
+func TestPacingInputProofRejectsChangedResources(t *testing.T) {
+	first, err := os.Stat(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := os.Stat(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{Servers: []config.ServerConfig{{Locations: []config.LocationConfig{
+		{Root: "/static"}, {ProxyPass: "http://example.test"},
+	}}}}
+	makeInputs := func() *LoadedAccessFiles {
+		files := newEmptyLoadedAccessFiles()
+		files.servingInputsKnown = true
+		files.poolsUnchanged = true
+		files.staticRoots = map[string][]os.FileInfo{"/static": {first}}
+		files.handlerInputs = []LoadedHandlerInput{{Identity: "proxy"}}
+		return files
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(before, after *LoadedAccessFiles, cfg *config.Config)
+		want   bool
+	}{
+		{name: "unchanged", change: func(_, _ *LoadedAccessFiles, _ *config.Config) {}, want: true},
+		{name: "different root", change: func(_, after *LoadedAccessFiles, _ *config.Config) { after.staticRoots["/static"][0] = second }},
+		{name: "missing root", change: func(_, after *LoadedAccessFiles, _ *config.Config) { delete(after.staticRoots, "/static") }},
+		{name: "unknown root", change: func(_, after *LoadedAccessFiles, _ *config.Config) { after.staticRoots["/static"][0] = nil }},
+		{name: "different handler", change: func(_, after *LoadedAccessFiles, _ *config.Config) { after.handlerInputs[0].Identity = "different" }},
+		{name: "different trust", change: func(_, after *LoadedAccessFiles, _ *config.Config) {
+			after.handlerInputs[0].RootCAs = x509.NewCertPool()
+		}},
+		{name: "new pools", change: func(_, after *LoadedAccessFiles, _ *config.Config) { after.poolsUnchanged = false }},
+		{name: "new egress", change: func(_, after *LoadedAccessFiles, _ *config.Config) { after.egressChanged = true }},
+		{name: "unknown upstreams", change: func(before, after *LoadedAccessFiles, cfg *config.Config) {
+			before.servingInputsKnown = false
+			after.servingInputsKnown = false
+			cfg.Upstreams = []config.UpstreamConfig{{Name: "unknown"}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before, after := makeInputs(), makeInputs()
+			candidate := *cfg
+			tc.change(before, after, &candidate)
+			if got := before.samePacingInputs(after, &candidate); got != tc.want {
+				t.Fatalf("unchanged proof = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func buildTestRouterFactory(t *testing.T, streamHold <-chan struct{}, portalRelease <-chan struct{}) HandlerFactory {
 	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -1707,7 +1759,7 @@ func TestFifth653PublishTransitionGaps(t *testing.T) {
 	})
 
 	t.Run("wrap-handlers-and-coordinate-fallback-correlation", func(t *testing.T) {
-		if got := WrapHandlersWithLoadedAccess(nil, nil, "", nil, nil); got != nil {
+		if got := WrapHandlersWithLoadedAccess(nil, nil, "", nil, nil, nil); got != nil {
 			t.Fatalf("expected nil map, got %v", got)
 		}
 		wrapped := WrapHandlersWithLoadedAccess(
@@ -1719,6 +1771,7 @@ func TestFifth653PublishTransitionGaps(t *testing.T) {
 			"global-waf-dig",
 			map[[2]int]string{{0, 0}: "loc-waf-dig"},
 			map[string]string{"plug": "plug-dig"},
+			nil,
 		)
 		files := captureLoadedAccessFilesFromHandlers(nil, wrapped)
 		if files.globalWAFDigest != "global-waf-dig" || files.wafDigestByLoc[[2]int{0, 0}] != "loc-waf-dig" || files.pluginDigestByName["plug"] != "plug-dig" {

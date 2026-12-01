@@ -21,6 +21,7 @@ import (
 	"jul/internal/background"
 	"jul/internal/cachemeta"
 	"jul/internal/config"
+	"jul/internal/downloadbudget"
 	"jul/internal/inspection"
 	"jul/internal/lifecycle"
 	"jul/internal/logthrottle"
@@ -74,9 +75,10 @@ type ReloadRequest struct {
 	// PreparedAdmin is the immutable admin-auth artifact built from Candidate
 	// before persistence. Managed reloads install this exact artifact at Publish.
 	PreparedAdmin *PreparedCommit
-	// ExpectedGeneration is the live generation against which effective auth
-	// authorization was performed.
-	ExpectedGeneration uint64
+	// ExpectedGeneration and ExpectedServingVersion bind effective authorization
+	// to the live handler generation and policy observed by the caller.
+	ExpectedGeneration     uint64
+	ExpectedServingVersion string
 	// AuthGeneration is the effective auth generation observed during handler
 	// authorization. ValidateAuthGeneration rechecks it before Publish.
 	AuthGeneration         string
@@ -110,12 +112,15 @@ type ReloadRequest struct {
 // PreparedCommit is a no-fail commit artifact built before Publish. Commit
 // installs immutable prepared state; Abort releases it when preparation fails.
 type PreparedCommit struct {
-	commitFn   func()
-	abortFn    func()
-	retireFn   func(context.Context)
-	once       sync.Once
-	retireOnce sync.Once
-	committed  atomic.Bool
+	// ExternalInputsChanged marks a prepared resource change not visible in
+	// the effective config, such as a same-path admin certificate rotation.
+	ExternalInputsChanged bool
+	commitFn              func()
+	abortFn               func()
+	retireFn              func(context.Context)
+	once                  sync.Once
+	retireOnce            sync.Once
+	committed             atomic.Bool
 }
 
 // NewPreparedCommit creates an exactly-once prepared artifact without a
@@ -203,6 +208,8 @@ type Server struct {
 	// Inspection is the process-owned governor whose candidate limits publish
 	// in the same reload transaction as the handler generation.
 	Inspection *inspection.Governor
+	// DownloadBudget is the process-owned response-body pacing manager.
+	DownloadBudget *downloadbudget.Manager
 
 	// HTTP3ConnHook, when set, is invoked with +1 when an HTTP/3 (QUIC)
 	// connection opens and -1 when it closes, so the composition root can track
@@ -633,6 +640,15 @@ func (s *Server) LiveSnapshot() LiveSnapshot {
 	return LiveSnapshot{Listeners: map[string]BoundListenerInfo{}, Exchanges: s.exchanges}
 }
 
+// RawConfigForGeneration returns the current immutable declaration only when
+// it still belongs to the supplied serving handler generation.
+func (s *Server) RawConfigForGeneration(generation uint64) *config.Config {
+	if state := s.runtimeState.Load(); state != nil && state.Generation == generation {
+		return state.RawConfig
+	}
+	return nil
+}
+
 // publishRuntimeStateDirect atomically publishes a runtimeState from the
 // server's current fields. It is used by Run before serving begins.
 func (s *Server) publishRuntimeStateDirect(gen uint64) {
@@ -745,6 +761,23 @@ func (s *Server) Run(ctx context.Context, reload <-chan ReloadRequest, initialRe
 		}
 		return fmt.Errorf("inspection limits: %w", err)
 	}
+	var pacingPublication *downloadbudget.Publication
+	if policy := downloadPolicy(s.cfg); policy != nil {
+		if s.DownloadBudget == nil {
+			if abort != nil {
+				abort()
+			}
+			return errors.New("download pacing: manager unavailable")
+		}
+		pacingPublication, err = s.DownloadBudget.PreparePublication(ctx, policy)
+		if err != nil {
+			if abort != nil {
+				abort()
+			}
+			return fmt.Errorf("download pacing: %w", err)
+		}
+		defer pacingPublication.Release()
+	}
 	snapshots, _ := commit() // promote the initial generation; retirePrev is nil at startup
 	s.exchanges.SetInitialGeneration(genID)
 	s.loadedAccessFiles = captureLoadedAccessFilesFromHandlers(s.cfg, handlers)
@@ -753,7 +786,13 @@ func (s *Server) Run(ctx context.Context, reload <-chan ReloadRequest, initialRe
 		s.loadedAccessFiles.applyWAFDigests(gDig, byLoc)
 	}
 	s.registerRedactionGen(genID, initialRedaction)
+	if pacingPublication != nil {
+		pacingPublication.Commit()
+	}
 	s.handlers.Store(s.newGeneration(handlers, snapshots, genID))
+	if pacingPublication != nil {
+		pacingPublication.Release()
+	}
 
 	addrs := uniqueListenAddrs(s.cfg.Servers)
 	if len(addrs) == 0 {
@@ -1550,7 +1589,15 @@ func (s *Server) doReload(req ReloadRequest) {
 		s.log.Warn("reload: managed candidate changed during preparation; aborting before publish", "source", s.source.Name(), "reload_id", req.ID)
 		return
 	}
-	if req.Candidate != nil && req.ExpectedGeneration != 0 && s.LiveSnapshot().Generation != req.ExpectedGeneration {
+	runtimeChanged := func() bool {
+		if req.Candidate == nil {
+			return false
+		}
+		live := s.LiveSnapshot()
+		return (req.ExpectedGeneration != 0 && live.Generation != req.ExpectedGeneration) ||
+			(req.ExpectedServingVersion != "" && live.EffectiveVersion != req.ExpectedServingVersion)
+	}
+	if runtimeChanged() {
 		plan.Abort()
 		result.CompletedAt = time.Now()
 		result.DurationMS = time.Since(plan.start).Milliseconds()
@@ -1648,37 +1695,59 @@ func (s *Server) doReload(req ReloadRequest) {
 		}
 	}
 
+	managedConflict := func() (string, string) {
+		if req.Candidate != nil && !s.candidateStillValid(req) {
+			return "persisted_cas", "persisted configuration changed while the managed candidate was preparing"
+		}
+		if runtimeChanged() {
+			return "runtime_cas", "live runtime changed while the managed candidate was preparing"
+		}
+		if req.Candidate != nil && req.AuthGeneration != "" && req.ValidateAuthGeneration != nil && !req.ValidateAuthGeneration(req.AuthGeneration) {
+			return "auth_cas", "admin authentication changed while the managed candidate was preparing"
+		}
+		return "", ""
+	}
+	rejectManagedConflict := func() bool {
+		phase, message := managedConflict()
+		if phase == "" {
+			return false
+		}
+		plan.Abort()
+		result.CompletedAt = time.Now()
+		result.DurationMS = time.Since(plan.start).Milliseconds()
+		result.Outcome = ReloadNotApplied
+		result.FailedPhase = phase
+		result.ServingVersion = s.LiveSnapshot().EffectiveVersion
+		result.Error = message
+		if phase == "persisted_cas" {
+			s.log.Warn("reload: managed candidate changed during preparation; aborting before publish", "source", s.source.Name(), "reload_id", req.ID)
+		}
+		return true
+	}
+	if rejectManagedConflict() {
+		return
+	}
+
+	// Scope changes drain unpaced work before the final managed checks and hold
+	// the selection fence until publication or abort. Tuning keeps admission open.
+	if err := plan.PreparePacingPublication(); err != nil {
+		plan.Abort()
+		result.CompletedAt = time.Now()
+		result.DurationMS = time.Since(plan.start).Milliseconds()
+		result.Outcome = ReloadNotApplied
+		result.FailedPhase = "publish"
+		if errors.Is(reloadCtx.Err(), context.DeadlineExceeded) {
+			result.TimedOut = true
+			result.TimedOutPhase = "publish"
+		}
+		result.Error = "publish: " + err.Error()
+		s.log.Error("reload aborted", "stage", "publish", "error", err, "reload_id", req.ID)
+		return
+	}
+
 	// Preparation may be expensive. Repeat the exact CAS checks at the Publish
 	// boundary so work performed after assessment cannot publish stale state.
-	if req.Candidate != nil && !s.candidateStillValid(req) {
-		plan.Abort()
-		result.CompletedAt = time.Now()
-		result.DurationMS = time.Since(plan.start).Milliseconds()
-		result.Outcome = ReloadNotApplied
-		result.FailedPhase = "persisted_cas"
-		result.ServingVersion = s.LiveSnapshot().EffectiveVersion
-		result.Error = "persisted configuration changed while the managed candidate was preparing"
-		s.log.Warn("reload: managed candidate changed during preparation; aborting before publish", "source", s.source.Name(), "reload_id", req.ID)
-		return
-	}
-	if req.Candidate != nil && req.ExpectedGeneration != 0 && s.LiveSnapshot().Generation != req.ExpectedGeneration {
-		plan.Abort()
-		result.CompletedAt = time.Now()
-		result.DurationMS = time.Since(plan.start).Milliseconds()
-		result.Outcome = ReloadNotApplied
-		result.FailedPhase = "runtime_cas"
-		result.ServingVersion = s.LiveSnapshot().EffectiveVersion
-		result.Error = "live runtime changed while the managed candidate was preparing"
-		return
-	}
-	if req.Candidate != nil && req.AuthGeneration != "" && req.ValidateAuthGeneration != nil && !req.ValidateAuthGeneration(req.AuthGeneration) {
-		plan.Abort()
-		result.CompletedAt = time.Now()
-		result.DurationMS = time.Since(plan.start).Milliseconds()
-		result.Outcome = ReloadNotApplied
-		result.FailedPhase = "auth_cas"
-		result.ServingVersion = s.LiveSnapshot().EffectiveVersion
-		result.Error = "admin authentication changed while the managed candidate was preparing"
+	if rejectManagedConflict() {
 		return
 	}
 

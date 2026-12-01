@@ -4,6 +4,7 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -45,6 +46,11 @@ key = "header:X-Tenant"
 rate = 23
 burst = 31
 max_conns = 19
+
+[download_pacing]
+enabled = false
+rate_bytes_per_second = 262144
+burst_bytes = 65536
 
 [cache]
 enabled = false
@@ -89,6 +95,9 @@ path = "/"
 		got.RateLimit.Key != "header:X-Tenant" || got.RateLimit.Rate != 23 || got.RateLimit.Burst != 31 {
 		t.Fatalf("global rate-limit projection dropped dormant values: %#v", got.RateLimit)
 	}
+	if got.DownloadPacing.Enabled || got.DownloadPacing.RateBytesPerSecond != 262144 || got.DownloadPacing.BurstBytes != 65536 {
+		t.Fatalf("download pacing projection dropped dormant values: %#v", got.DownloadPacing)
+	}
 	if got.Cache == nil || got.Cache.Enabled || got.Cache.MemoryMaxSize != "73m" ||
 		got.Cache.MemoryMax != "73m" || got.Cache.DiskPath != "/var/lib/jul/cache" ||
 		got.Cache.DiskMaxSize != "5g" || got.Cache.MaxEntrySize != "256m" || got.Cache.DefaultTTL != "1m11s" ||
@@ -117,6 +126,198 @@ path = "/"
 		if strings.Contains(text, forbidden) {
 			t.Fatalf("projection leaked forbidden field/value %q: %s", forbidden, text)
 		}
+	}
+}
+
+func TestDownloadPacingProjectionAndDiff(t *testing.T) {
+	before := issue80BaseConfig()
+	after := issue80BaseConfig()
+	after.DownloadPacing = &config.DownloadPacingConfig{RateBytesPerSecond: 262144, BurstBytes: 65536}
+	if got := projectIssue81TrafficControls(before).DownloadPacing; got != (DownloadPacingProjection{Available: config.DownloadPacingAvailable}) {
+		t.Fatalf("omitted pacing projection = %#v", got)
+	}
+	diff := diffConfigs(before, after)
+	var found, explained bool
+	for _, change := range diff.Modifications {
+		if change.Kind == "download_pacing" && strings.Contains(change.After, "262144 bytes/s") {
+			found = true
+		}
+	}
+	for _, explanation := range diff.Explanations {
+		if explanation.Code == "download_pacing.accounting" && strings.Contains(explanation.Message, "not network emission") {
+			explained = true
+		}
+	}
+	if !found || !explained {
+		t.Fatalf("missing pacing change or accounting explanation: %#v", diff)
+	}
+}
+
+func TestDownloadPacingPreviewTransferTime(t *testing.T) {
+	tests := []struct {
+		name        string
+		policy      config.DownloadPacingConfig
+		wantMessage string
+	}{
+		{"enabled", config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 262144, BurstBytes: 65536}, "4096.0 seconds"},
+		{"disabled", config.DownloadPacingConfig{RateBytesPerSecond: 262144, BurstBytes: 65536}, ""},
+		{"invalid rate", config.DownloadPacingConfig{Enabled: true, BurstBytes: 65536}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			before, after := issue80BaseConfig(), issue80BaseConfig()
+			after.DownloadPacing = &tt.policy
+			var message string
+			for _, explanation := range diffConfigs(before, after).Explanations {
+				if explanation.Code == "download_pacing.transfer_time" {
+					message = explanation.Message
+				}
+			}
+			if tt.wantMessage == "" && message != "" || tt.wantMessage != "" && !strings.Contains(message, tt.wantMessage) {
+				t.Fatalf("transfer time explanation = %q, want %q", message, tt.wantMessage)
+			}
+		})
+	}
+}
+
+func TestDownloadPacingPreviewWarnsAboutPublicationFence(t *testing.T) {
+	tests := []struct {
+		name      string
+		before    config.DownloadPacingConfig
+		after     config.DownloadPacingConfig
+		wantFence bool
+		wantDrain bool
+	}{
+		{"enable", config.DownloadPacingConfig{}, config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}, true, true},
+		{"rate change", config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}, config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 200, BurstBytes: 65536}, false, false},
+		{"burst change", config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}, config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 131072}, false, false},
+		{"disable", config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}, config.DownloadPacingConfig{RateBytesPerSecond: 100, BurstBytes: 65536}, true, false},
+		{"disabled edit", config.DownloadPacingConfig{RateBytesPerSecond: 100, BurstBytes: 65536}, config.DownloadPacingConfig{RateBytesPerSecond: 200, BurstBytes: 65536}, false, false},
+		{"unchanged", config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}, config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}, false, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			before, after := issue80BaseConfig(), issue80BaseConfig()
+			before.DownloadPacing, after.DownloadPacing = &tt.before, &tt.after
+			warnings := strings.Join(diffConfigs(before, after).Warnings, " ")
+			if got := strings.Contains(warnings, "serving-listener"); got != tt.wantFence {
+				t.Fatalf("publication warning = %v, want %v: %s", got, tt.wantFence, warnings)
+			}
+			if got := strings.Contains(warnings, "existing unpaced requests"); got != tt.wantDrain {
+				t.Fatalf("drain warning = %v, want %v: %s", got, tt.wantDrain, warnings)
+			}
+		})
+	}
+	before, after := issue80BaseConfig(), issue80BaseConfig()
+	before.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}
+	after.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 200, BurstBytes: 65536}
+	after.Servers[0].Locations[0].ProxyPass = "http://127.0.0.1:9001"
+	warnings := strings.Join(diffConfigs(before, after).Warnings, " ")
+	if !strings.Contains(warnings, "serving-listener") {
+		t.Fatalf("mixed policy and route change missed the fence warning: %s", warnings)
+	}
+}
+
+func TestDownloadPacingPreviewUsesServingPolicy(t *testing.T) {
+	source := issue80BaseConfig()
+	source.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}
+	serving := issue80BaseConfig()
+	raw, err := config.Marshal(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assessment, err := previewRawCandidate(context.Background(), source, serving, lifecycle.Live{}, "base", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if warnings := strings.Join(assessment.Diff.Warnings, " "); !strings.Contains(warnings, "existing unpaced requests") {
+		t.Fatalf("raw preview missed enablement from serving policy: %s", warnings)
+	}
+	batch, err := executePatchBatch(context.Background(), patchBatchBaseline{Config: source, Effective: serving}, "", []patchRequest{{
+		Op: "download_pacing_set", DownloadPacing: &downloadPacingPatch{Enabled: ptr(true)},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if warnings := strings.Join(batch.Diff.Warnings, " "); !strings.Contains(warnings, "existing unpaced requests") {
+		t.Fatalf("typed preview missed enablement from serving policy: %s", warnings)
+	}
+	unchanged := diffConfigsWithEffectiveCutover(serving, source, source, source, "")
+	if warnings := strings.Join(unchanged.Warnings, " "); strings.Contains(warnings, "serving-listener") {
+		t.Fatalf("unchanged serving policy invented a fence: %s", warnings)
+	}
+	disabled := diffConfigsWithEffectiveCutover(serving, serving, source, serving, "")
+	if warnings := strings.Join(disabled.Warnings, " "); !strings.Contains(warnings, "serving-listener") {
+		t.Fatalf("preview missed disablement from serving policy: %s", warnings)
+	}
+	unknown := diffConfigsWithEffectiveCutover(source, source, nil, source, "")
+	if warnings := strings.Join(unknown.Warnings, " "); !strings.Contains(warnings, "serving policy is unavailable") {
+		t.Fatalf("missing serving policy was not reported: %s", warnings)
+	}
+	normalized, err := source.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := normalized.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.DownloadPacing.RateBytesPerSecond++
+	differentServing, err := normalized.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	differentServing.Servers[0].Locations[0].ProxyPass = "http://127.0.0.1:9001"
+	mixed := diffConfigsWithEffectiveCutover(normalized, next, differentServing, next, "")
+	if warnings := strings.Join(mixed.Warnings, " "); !strings.Contains(warnings, "serving-listener") {
+		t.Fatalf("effective mixed change missed fence warning: %s", warnings)
+	}
+	for _, explanation := range mixed.Explanations {
+		if explanation.Code == "download_pacing.live_tuning" {
+			t.Fatal("source-only comparison invented a live-tuning explanation")
+		}
+	}
+}
+
+func TestDownloadPacingPatchPreservesValuesAndValidation(t *testing.T) {
+	c := issue80BaseConfig()
+	op := patchRequest{Op: "download_pacing_set", DownloadPacing: &downloadPacingPatch{
+		RateBytesPerSecond: ptr(int64(262144)), BurstBytes: ptr(int64(65536)),
+	}}
+	preview, err := executePatchBatch(context.Background(), patchBatchBaseline{Config: issue80BaseConfig()}, "", []patchRequest{op})
+	if err != nil || !preview.Valid || preview.CandidateConfig.DownloadPacing == nil ||
+		preview.CandidateConfig.DownloadPacing.RateBytesPerSecond != 262144 {
+		t.Fatalf("disabled pacing preview: result=%+v error=%v", preview, err)
+	}
+	if _, err := applyPatch(c, op); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := applyPatch(c, patchRequest{Op: op.Op, DownloadPacing: &downloadPacingPatch{Enabled: ptr(false)}}); err != nil {
+		t.Fatal(err)
+	}
+	before := *c.DownloadPacing
+	for _, invalid := range []*downloadPacingPatch{
+		nil, {}, {RateBytesPerSecond: ptr(int64(-1))}, {BurstBytes: ptr(int64(1))},
+	} {
+		if _, err := applyPatch(c, patchRequest{Op: op.Op, DownloadPacing: invalid}); err == nil {
+			t.Fatalf("accepted invalid pacing patch: %#v", invalid)
+		}
+		if *c.DownloadPacing != before {
+			t.Fatalf("rejected patch changed config: %#v", c.DownloadPacing)
+		}
+	}
+	result, err := executePatchBatch(context.Background(), patchBatchBaseline{Config: c}, "", []patchRequest{{
+		Op: op.Op, DownloadPacing: &downloadPacingPatch{Enabled: ptr(true)},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Valid || result.CandidateConfig.DownloadPacing == nil || !result.CandidateConfig.DownloadPacing.Enabled {
+		t.Fatal("valid pacing enablement did not pass configuration validation")
+	}
+	diff := diffConfigs(c, result.CandidateConfig)
+	if !strings.Contains(strings.Join(diff.Warnings, " "), "existing unpaced requests") {
+		t.Fatal("enable preview did not warn about draining unpaced requests")
 	}
 }
 

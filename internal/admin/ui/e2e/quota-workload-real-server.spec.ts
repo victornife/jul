@@ -6,6 +6,7 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { createServer as createHTTPServer, type ServerResponse } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -46,6 +47,14 @@ test("operation caps preserve account progress during an authenticated export fl
   const servingURL = `http://127.0.0.1:${servingPort}`;
   const adminURL = `http://127.0.0.1:${adminPort}`;
   const adminToken = `quota-workload-${randomUUID()}`;
+  const heldResponses = new Set<ServerResponse>();
+  const slowBackend = createHTTPServer((_req, res) => {
+    heldResponses.add(res);
+    res.on("close", () => heldResponses.delete(res));
+  });
+  await new Promise<void>((ok) => slowBackend.listen(0, "127.0.0.1", ok));
+  const slowAddress = slowBackend.address();
+  if (!slowAddress || typeof slowAddress === "string") throw new Error("backend has no TCP address");
   let backend: ChildProcess | undefined;
   let jul: ChildProcess | undefined;
   let adminAPI: APIRequestContext | undefined;
@@ -122,12 +131,21 @@ test("operation caps preserve account progress during an authenticated export fl
       .toBe(200);
 
     const configPath = resolve(dir, "jul.toml");
+    const sample = Buffer.alloc(4 * 1024 * 1024, 120);
+    await writeFile(resolve(dir, "sample.bin"), sample);
     await writeFile(
       configPath,
       `
 [global]
 config_authority = "managed"
 shutdown_timeout = "3s"
+
+[[upstreams]]
+name = "slow-pool"
+servers = ["127.0.0.1:${slowAddress.port}"]
+  [upstreams.resilience]
+  max_active_requests = 1
+  max_pending_requests = 0
 
 [quota_policies.workload]
 mode = "enforce"
@@ -165,6 +183,20 @@ max_callers = 4096
 [[servers]]
 listen = "127.0.0.1:${servingPort}"
 server_names = ["localhost"]
+
+  [[servers.locations]]
+  match = { type = "exact", path = "/sample.bin" }
+  root = ${JSON.stringify(dir)}
+
+  [[servers.locations]]
+  match = { type = "exact", path = "/slow" }
+  proxy_pass = "http://slow-pool"
+
+  [[servers.locations]]
+  match = { type = "exact", path = "/quota-probe" }
+  return = 204
+  quota_policy = "workload"
+  quota_operation = "export"
 
   [[servers.locations]]
   match = { type = "prefix", path = "/account" }
@@ -395,7 +427,9 @@ history_dir = ${JSON.stringify(resolve(dir, "history"))}
       await editor.getByRole("button", { name: "Review changes" }).press("Enter");
       expect((await previewResponse).status()).toBe(200);
       await expect(adminPage).toHaveURL(/\/config$/);
-      await adminPage.getByRole("button", { name: "Apply live", exact: true }).press("Enter");
+      const applyButton = adminPage.getByRole("button", { name: "Apply live", exact: true });
+      await expect(applyButton).toBeEnabled();
+      await applyButton.press("Enter");
       const confirm = adminPage.getByRole("dialog", { name: "Apply live?" });
       await expect(confirm).toBeVisible();
       const applyResponse = adminPage.waitForResponse(
@@ -434,11 +468,86 @@ history_dir = ${JSON.stringify(resolve(dir, "history"))}
         }),
       ).toBeVisible();
     });
+
+    await test.step("distinguish pacing, quota rejection and upstream saturation in Console", async () => {
+      const context = await browser.newContext({
+        extraHTTPHeaders: { Authorization: `Bearer ${adminToken}` },
+      });
+      contexts.push(context);
+      const page = await context.newPage();
+      page.setDefaultTimeout(10_000);
+      page.setDefaultNavigationTimeout(15_000);
+      await page.goto(`${adminURL}/traffic`);
+      await page.getByText("Download pacing", { exact: true }).first().locator("..")
+        .getByRole("button", { name: "Edit" }).press("Enter");
+      const editor = page.getByRole("dialog", { name: "Edit download pacing" });
+      await editor.getByRole("checkbox", { name: "Enable download pacing" }).press("Space");
+      await editor.getByLabel("Shared rate (bytes per second)").fill("262144");
+      await editor.getByLabel("Shared burst (bytes)").fill("65536");
+      await editor.getByRole("button", { name: "Review changes" }).press("Enter");
+      const applyPacing = page.getByRole("button", { name: "Apply live", exact: true });
+      await expect(applyPacing).toBeEnabled();
+      await applyPacing.press("Enter");
+      const confirm = page.getByRole("dialog", { name: "Apply live?" });
+      if (await confirm.getByRole("checkbox").count()) await confirm.getByRole("checkbox").press("Space");
+      const applied = page.waitForResponse((response) =>
+        response.url().includes("/api/config/patch/apply") && response.request().method() === "POST",
+      );
+      await confirm.getByRole("button", { name: "Apply live", exact: true }).press("Enter");
+      expect((await applied).status()).toBe(200);
+      await expect(confirm).not.toBeVisible();
+
+      await page.goto(`${adminURL}/`);
+      const pacingRow = page.getByText("Download pacing", { exact: true }).locator("..");
+      const download = fetch(`${servingURL}/sample.bin`, { signal: AbortSignal.timeout(60_000) });
+      try {
+        await expect(pacingRow).toContainText(/waiting: [1-9][0-9]*/, { timeout: 10_000 });
+
+        await new Promise((ok) => setTimeout(ok, 1100));
+        expect((await fetch(`${servingURL}/quota-probe`)).status).toBe(204);
+        expect((await fetch(`${servingURL}/quota-probe`)).status).toBe(429);
+        await page.goto(`${adminURL}/traffic`);
+        await page.getByText("Application quotas", { exact: true }).first().locator("..")
+          .getByRole("button", { name: "Edit" }).press("Enter");
+        await expect(page.getByRole("dialog", { name: "Application quotas" })
+          .getByText(/enforce:operation [1-9]/)).toBeVisible();
+
+        const logs = await context.newPage();
+        await logs.goto(`${adminURL}/operations/logs`);
+        await expect(logs.getByText("live", { exact: true })).toBeVisible();
+        const held = fetch(`${servingURL}/slow`, { signal: AbortSignal.timeout(30_000) });
+        try {
+          await expect.poll(() => heldResponses.size).toBe(1);
+          const rejected = await fetch(`${servingURL}/slow`, { signal: AbortSignal.timeout(10_000) });
+          expect(rejected.status).toBe(503);
+          expect(rejected.headers.get("retry-after")).toBe("1");
+          await expect.poll(() => output).toContain("upstream_reason=proxy_overloaded");
+          await expect(logs.locator("li").filter({ hasText: "/slow" })
+            .filter({ hasText: "503" }).filter({ hasText: "proxy_overloaded" })).toBeVisible();
+          await page.goto(`${adminURL}/apps`);
+          await page.getByRole("button", { name: "Open App slow-pool" }).press("Enter");
+          const resilience = page.getByRole("region", { name: "Upstream resilience" });
+          await expect(resilience).toContainText("Active / pool limit");
+          await expect(resilience).toContainText("1 / 1");
+          await expect(resilience).toContainText("Pending / queue limit");
+          await expect(resilience).toContainText("0 / 0");
+        } finally {
+          for (const response of heldResponses) response.end("ok");
+          expect((await held).status).toBe(200);
+        }
+      } finally {
+        const response = await download;
+        expect(response.status).toBe(200);
+        expect(Buffer.compare(Buffer.from(await response.arrayBuffer()), sample)).toBe(0);
+      }
+    });
   } finally {
-    for (const context of contexts) await context.close();
-    await adminAPI?.dispose();
+    for (const response of heldResponses) response.end();
     await stop(jul);
     await stop(backend);
+    await new Promise<void>((ok, fail) => slowBackend.close((err) => (err ? fail(err) : ok())));
+    for (const context of contexts) await context.close();
+    await adminAPI?.dispose();
     await rm(dir, { recursive: true, force: true });
   }
 });

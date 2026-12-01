@@ -1,6 +1,9 @@
 # Rate limiting
 
 For a composition walkthrough, see [Single-node traffic protection](traffic-protection.md).
+Request-rate limits do not bound download bytes per second. For the separate
+shared response-body budget and its limitations, see the
+[download pacing workload](../examples/download-pacing/README.md).
 
 Jul.IA applies a **token-bucket** rate limit to every request, keyed by client
 identity.  The policy can be set globally and overridden per-location; a

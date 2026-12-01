@@ -17,6 +17,7 @@ vi.mock("@/api/client.ts", async () => {
 
 import { TrafficControlsPanel } from "@/features/traffic-controls/TrafficControlsPanel.tsx";
 import { TrafficControlEditor } from "@/features/traffic-controls/TrafficControlEditor.tsx";
+import { buildDownloadPacingPatch, seedDownloadPacing } from "@/lib/trafficPatchBuilders.ts";
 import { fireEvent } from "@testing-library/react";
 
 function renderPanel() {
@@ -41,6 +42,7 @@ describe("issue #82 optional traffic-control projections", () => {
       "Global settings",
       "Compression",
       "Rate limiting",
+      "Download pacing",
       "Early admission",
       "Application quotas",
       "Cache",
@@ -52,14 +54,55 @@ describe("issue #82 optional traffic-control projections", () => {
     }
 
     const edits = await screen.findAllByRole("button", { name: "Edit" });
-    expect(edits).toHaveLength(9);
+    expect(edits).toHaveLength(10);
     for (const edit of edits) {
       expect(edit).toBeDisabled();
       expect(edit).toHaveAttribute("aria-describedby");
     }
-    expect(screen.getAllByText(/Unavailable on this server/)).toHaveLength(9);
+    expect(screen.getAllByText(/Unavailable on this server/)).toHaveLength(10);
     expect(screen.queryByText(/^enabled$/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/^disabled$/i)).not.toBeInTheDocument();
+  });
+
+  it("shows reserved pacing and builds a sparse change without enabling it", async () => {
+    const current = {
+      download_pacing: {
+        enabled: false,
+        available: false,
+        rate_bytes_per_second: 262144,
+        burst_bytes: 65536,
+      },
+    };
+    mocks.fetchTrafficControls.mockResolvedValue(current);
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, refetchInterval: false } },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <TrafficControlsPanel />
+          <TrafficControlEditor
+            kind="download_pacing"
+            current={current}
+            onClose={() => undefined}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(
+      await screen.findByText("Enablement is not available on this server."),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("Enable download pacing")).toBeDisabled();
+    expect(screen.getByText(/not network emission/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Shared rate (bytes per second)"), {
+      target: { value: "524288" },
+    });
+    expect(screen.getByLabelText("Shared rate (bytes per second)")).toHaveValue(524288);
+    const initial = seedDownloadPacing(current);
+    expect(buildDownloadPacingPatch(initial, { ...initial, rateBytesPerSecond: 524288 })).toEqual({
+      op: "download_pacing_set",
+      download_pacing: { rate_bytes_per_second: 524288 },
+    });
   });
 
   it("renders cache tranche summary and edits tranche fields in TrafficControlEditor", async () => {

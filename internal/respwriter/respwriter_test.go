@@ -5,6 +5,7 @@ package respwriter
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -16,6 +17,123 @@ import (
 	"testing/synctest"
 	"time"
 )
+
+type writeBodyFunc func([]byte) (int, error)
+
+func (f writeBodyFunc) Write(p []byte) (int, error) { return f(p) }
+
+func TestWriteBodyChunkBoundAndShortWrite(t *testing.T) {
+	body := []byte("abcdefghij")
+	sentinel := errors.New("write failure")
+	for _, tc := range []struct {
+		name        string
+		limit       int
+		short       bool
+		failure     bool
+		wantWrites  int
+		wantContent string
+		wantErr     error
+	}{
+		{name: "unlimited", limit: 0, wantWrites: 1, wantContent: "abcdefghij"},
+		{name: "bounded", limit: 4, wantWrites: 3, wantContent: "abcdefghij"},
+		{name: "short", limit: 4, short: true, wantWrites: 2, wantContent: "abcdef", wantErr: io.ErrShortWrite},
+		{name: "error", limit: 4, failure: true, wantWrites: 2, wantContent: "abcdef", wantErr: sentinel},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "/", nil)
+			if tc.limit > 0 {
+				request = WithWriteChunkLimit(request, tc.limit)
+			}
+			var content bytes.Buffer
+			writes := 0
+			n, err := WriteBody(writeBodyFunc(func(p []byte) (int, error) {
+				writes++
+				if tc.limit > 0 && len(p) > tc.limit {
+					t.Errorf("write size %d exceeds limit %d", len(p), tc.limit)
+				}
+				if (tc.short || tc.failure) && writes == 2 {
+					_, _ = content.Write(p[:2])
+					if tc.failure {
+						return 2, sentinel
+					}
+					return 2, nil
+				}
+				return content.Write(p)
+			}), request, body)
+			if writes != tc.wantWrites || content.String() != tc.wantContent || n != len(tc.wantContent) || !errors.Is(err, tc.wantErr) {
+				t.Fatalf("writes = %d, content = %q, n = %d, err = %v; want %d, %q, %d, %v",
+					writes, content.String(), n, err, tc.wantWrites, tc.wantContent, len(tc.wantContent), tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestBoundedBodyWriter(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	var chunks []string
+	dst := writeBodyFunc(func(p []byte) (int, error) {
+		chunks = append(chunks, string(p))
+		if len(chunks) == 2 {
+			return 1, io.ErrClosedPipe
+		}
+		return len(p), nil
+	})
+	request = WithWriteChunkLimit(request, 3)
+	n, err := BoundedBodyWriter(dst, request).Write([]byte("abcdefg"))
+	if n != 4 || !errors.Is(err, io.ErrClosedPipe) || len(chunks) != 2 || chunks[0] != "abc" || chunks[1] != "def" {
+		t.Fatalf("n = %d, err = %v, chunks = %v", n, err, chunks)
+	}
+}
+
+type recordedBodyWrites struct {
+	*httptest.ResponseRecorder
+	sizes []int
+}
+
+func (w *recordedBodyWrites) Write(p []byte) (int, error) {
+	w.sizes = append(w.sizes, len(p))
+	return w.ResponseRecorder.Write(p)
+}
+
+func TestWriteBufferedBodyContentLength(t *testing.T) {
+	for _, tc := range []struct {
+		name, length string
+		bounded      bool
+		wantWrites   int
+	}{
+		{name: "unbounded", length: "10", wantWrites: 1},
+		{name: "no length", bounded: true, wantWrites: 3},
+		{name: "exact length", length: "10", bounded: true, wantWrites: 3},
+		{name: "zero length", length: "0", bounded: true, wantWrites: 3},
+		{name: "invalid length", length: "invalid", bounded: true, wantWrites: 3},
+		{name: "overlong", length: "5", bounded: true, wantWrites: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "/", nil)
+			if tc.bounded {
+				request = WithWriteChunkLimit(request, 4)
+			}
+			writer := &recordedBodyWrites{ResponseRecorder: httptest.NewRecorder()}
+			if tc.length != "" {
+				writer.Header().Set("Content-Length", tc.length)
+			}
+			n, err := WriteBufferedBody(writer, request, []byte("abcdefghij"))
+			if err != nil || n != 10 || writer.Body.String() != "abcdefghij" || len(writer.sizes) != tc.wantWrites {
+				t.Fatalf("n = %d, err = %v, body = %q, write sizes = %v", n, err, writer.Body.String(), writer.sizes)
+			}
+		})
+	}
+}
+
+func TestRedirectPreservesOverlongContentLengthWrite(t *testing.T) {
+	request := WithWriteChunkLimit(httptest.NewRequest(http.MethodGet, "/", nil), 4)
+	writer := &recordedBodyWrites{ResponseRecorder: httptest.NewRecorder()}
+	writer.Header().Set("Content-Length", "8")
+	Redirect(writer, request, "/destination", http.StatusFound)
+	if writer.Code != http.StatusFound || len(writer.sizes) != 1 || writer.sizes[0] <= 8 {
+		t.Fatalf("status = %d, write sizes = %v", writer.Code, writer.sizes)
+	}
+}
 
 type deadlineRecorder struct {
 	*httptest.ResponseRecorder
@@ -84,6 +202,35 @@ func TestSendTimeoutConnectionStateAndExplicitDisable(t *testing.T) {
 	SendTimeoutConnState(connection, http.StateActive)
 	if connection.timeout != time.Second {
 		t.Fatal("active request lost its policy")
+	}
+}
+
+func TestRequestWriteDeadline(t *testing.T) {
+	server, client := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+	connection := WithSendTimeoutConnection(server)
+	request := httptest.NewRequest(http.MethodGet, "http://example.test/", nil)
+	if _, ok := RequestWriteDeadline(nil); ok {
+		t.Fatal("nil request reported a deadline")
+	}
+	if _, ok := RequestWriteDeadline(request); ok {
+		t.Fatal("unregistered request reported a deadline")
+	}
+	request = request.WithContext(SendTimeoutContext(request.Context(), connection))
+	if deadline, ok := RequestWriteDeadline(request); !ok || !deadline.IsZero() {
+		t.Fatalf("registered request deadline = %v, tracked %v", deadline, ok)
+	}
+	want := time.Now().Add(time.Minute)
+	if err := connection.SetWriteDeadline(want); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := RequestWriteDeadline(request); !ok || !got.Equal(want) {
+		t.Fatalf("deadline = %v, tracked %v; want %v", got, ok, want)
+	}
+	request.ProtoMajor = 2
+	if _, ok := RequestWriteDeadline(request); ok {
+		t.Fatal("multiplexed request exposed a connection-wide deadline")
 	}
 }
 

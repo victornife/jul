@@ -1366,8 +1366,9 @@ commitments, keyboard-shortcut map, and verification live in
   the Console does not need to be restarted to pick up a new `[admin].token`.
 - The in-console **Operations → Logs** tail is a bounded, privacy-preserving view
   of recent access-log lines (paths redacted, query strings dropped, User-Agents
-  reduced to a coarse family); the configured sinks (server log, file, or syslog)
-  remain the durable, complete record.
+  reduced to a coarse family). It shows and filters bounded upstream failure
+  reasons when present; the configured sinks (server log, file, or syslog) remain
+  the durable, complete record.
 - ACME certificate expiry appears in the cert panel once the certificate has
   been issued and its live metadata is available; the
   `jul_tls_cert_expiry_seconds` metric is the always-on source.
@@ -1396,6 +1397,23 @@ staged configuration**. `log_format` is hot-reloadable (#91). `max_conns` is hot
 new admissions observe the published listener cap while admitted connections
 continue undisturbed. Mixed candidates still stage whole when another changed
 field is restart-bound.
+
+The Download pacing card edits the node-wide byte-rate and burst settings.
+Its preview distinguishes response-writer accepted body bytes from network
+emission, and warns about uplink headroom and upstream slots held by paced
+downloads. See the [download pacing reference](download-pacing.md) for the
+supported routes, protocols and limits. Enabling waits for unpaced requests to
+finish; an enable, disable, or pacing edit mixed with another serving change
+may reject any new serving-listener request. An enabled rate or burst-only
+edit keeps admission open without replenishing budget credit. A simultaneous
+change to externally loaded inputs can make a reload mixed. Eligible
+routes with plugins are unsupported.
+The Overview's Download pacing status reports current grant waiters and
+outstanding grants, plus process-lifetime wait and queue-rejection counts.
+Waiters indicate budget pressure; a grant held by a slow downstream writer
+does not by itself prove a slow client. Compare these with upstream admission
+and downstream timeout signals. Disabling pacing stops new selections, but
+activity can remain while previously selected responses finish.
 
 Cache intentionally has no `cache_set`. The editor regenerates the complete
 seven-field `[cache]` table from the exact raw fetch and keeps the candidate and

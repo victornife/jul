@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: agpl
 
 // Package downloadbudget provides a bounded, process-owned byte grant budget.
-// It is not connected to HTTP serving or configuration.
+// Serving tracks unpaced requests and uses the configured budget to pace
+// eligible HTTP response bodies.
 //
 // A budget starts with one burst of credit and accrues at its current rate.
 // Reconfiguration accrues at the previous rate and clamps, but never tops up,
@@ -49,7 +50,7 @@ const (
 	// Limits bound arithmetic and per-grant and queue resource consumption.
 	MaxRate        int64 = 1 << 30
 	MaxBurst       int64 = 16 << 20
-	MaxChunk       int64 = 16 << 10
+	MaxChunk       int64 = 64 << 10
 	MaxWaiters           = 1024
 	MaxOutstanding       = 1024
 	minBatch       int64 = 64
@@ -85,6 +86,8 @@ func (p Policy) valid() bool {
 type Budget struct {
 	mu             sync.Mutex
 	policy         Policy
+	minimumBurst   int64
+	burstHolders   map[int64]uint64
 	credit         int64 // bytes scaled by one second, including fractions
 	last           time.Time
 	now            func() time.Time
@@ -97,6 +100,10 @@ type Budget struct {
 	maxOutstanding int
 	outstanding    int
 	reserved       int64
+	waits          uint64
+	queueRejected  uint64
+	pendingDone    <-chan struct{}
+	pendingBurst   int64
 	closed         bool
 }
 
@@ -201,13 +208,75 @@ func (b *Budget) Reconfigure(policy Policy) error {
 	if b.closed {
 		return ErrClosed
 	}
+	if b.pendingDone != nil {
+		return ErrTransition
+	}
+	if policy.Burst < b.minimumBurst {
+		return ErrInvalid
+	}
+	b.reconfigureLocked(policy)
+	return nil
+}
+
+func (b *Budget) reconfigureLocked(policy Policy) {
 	b.refill(b.now())
 	b.policy = policy
 	if capacity := policy.Burst * scale; b.credit > capacity {
 		b.credit = capacity
 	}
 	b.wakeAll()
-	return nil
+}
+
+// BurstLease protects an active writer's minimum burst until Release. It must
+// not be copied.
+type BurstLease struct {
+	budget  *Budget
+	minimum int64
+	once    sync.Once
+}
+
+// ProtectMinimumBurst prevents reconfiguration below minimum while the lease
+// is held. Selection and policy changes are serialized by the budget lock.
+func (b *Budget) ProtectMinimumBurst(minimum int64) (*BurstLease, error) {
+	if minimum <= 0 || minimum > MaxChunk {
+		return nil, ErrInvalid
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return nil, ErrClosed
+	}
+	if b.policy.Burst < minimum || (b.pendingBurst != 0 && b.pendingBurst < minimum) {
+		return nil, ErrInvalid
+	}
+	if b.burstHolders == nil {
+		b.burstHolders = make(map[int64]uint64)
+	}
+	if b.burstHolders[minimum] == ^uint64(0) {
+		return nil, ErrQueueFull
+	}
+	b.burstHolders[minimum]++
+	b.minimumBurst = max(b.minimumBurst, minimum)
+	return &BurstLease{budget: b, minimum: minimum}, nil
+}
+
+// Release is idempotent and remains valid after the budget is closed.
+func (l *BurstLease) Release() {
+	l.once.Do(func() {
+		b := l.budget
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		b.burstHolders[l.minimum]--
+		if b.burstHolders[l.minimum] == 0 {
+			delete(b.burstHolders, l.minimum)
+			if b.minimumBurst == l.minimum {
+				b.minimumBurst = 0
+				for minimum := range b.burstHolders {
+					b.minimumBurst = max(b.minimumBurst, minimum)
+				}
+			}
+		}
+	})
 }
 
 // Acquire reserves up to want bytes, at most MaxChunk and the current burst.
@@ -313,8 +382,14 @@ func (b *Budget) acquire(ctx context.Context, want, minimum int64) (*Grant, erro
 		}
 		if w == nil {
 			if b.waiterCount() >= b.maxWaiters {
+				if b.queueRejected < ^uint64(0) {
+					b.queueRejected++
+				}
 				b.mu.Unlock()
 				return nil, ErrQueueFull
+			}
+			if b.waits < ^uint64(0) {
+				b.waits++
 			}
 			w = &waiter{wake: make(chan struct{}, 1)}
 			switch {
@@ -408,6 +483,12 @@ func (b *Budget) moveToBack(w *waiter) {
 // grants remain settleable; Close never assumes an in-progress write stopped.
 func (b *Budget) Close() {
 	b.mu.Lock()
+	for b.pendingDone != nil {
+		done := b.pendingDone
+		b.mu.Unlock()
+		<-done
+		b.mu.Lock()
+	}
 	defer b.mu.Unlock()
 	if b.closed {
 		return
@@ -419,10 +500,13 @@ func (b *Budget) Close() {
 // Snapshot exposes bounded internal accounting, not an HTTP traffic metric.
 // ReservedBytes includes credit accumulated by queued minimum-grant waiters.
 type Snapshot struct {
+	Policy         Policy
 	AvailableBytes int64
 	Waiters        int
 	Outstanding    int
 	ReservedBytes  int64
+	Waits          uint64
+	QueueRejected  uint64
 	Closed         bool
 }
 
@@ -430,7 +514,11 @@ func (b *Budget) Snapshot() Snapshot {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.refill(b.now())
-	return Snapshot{b.credit / scale, b.waiterCount(), b.outstanding, b.reserved, b.closed}
+	return Snapshot{
+		Policy: b.policy, AvailableBytes: b.credit / scale, Waiters: b.waiterCount(),
+		Outstanding: b.outstanding, ReservedBytes: b.reserved, Waits: b.waits,
+		QueueRejected: b.queueRejected, Closed: b.closed,
+	}
 }
 
 // Grant represents a single exclusive reservation. It must not be copied.

@@ -32,12 +32,12 @@ type websocketUpstreamSelector struct {
 }
 
 func (t *websocketUpstreamSelector) RoundTrip(req *http.Request) (*http.Response, error) {
-	if !websocketx.IsExtendedRequest(req) && !isHTTP1WebSocketUpgrade(req) {
+	if !websocketx.IsExtendedRequest(req) && !websocketx.IsHTTP1Upgrade(req) {
 		return t.http1.RoundTrip(req)
 	}
 
 	out := req
-	http1Upgrade := isHTTP1WebSocketUpgrade(req)
+	http1Upgrade := websocketx.IsHTTP1Upgrade(req)
 	if http1Upgrade {
 		out = req.Clone(req.Context())
 		out.Header = req.Header.Clone()
@@ -103,24 +103,6 @@ func newWebSocketUpstreamTransport(protocol string, loc config.LocationConfig, p
 	default:
 		return nil, fmt.Errorf("unsupported WebSocket upstream protocol %q", protocol)
 	}
-}
-
-func isHTTP1WebSocketUpgrade(req *http.Request) bool {
-	if req == nil || req.Method != http.MethodGet || req.ProtoMajor != 1 {
-		return false
-	}
-	upgrade := req.Header.Values("Upgrade")
-	if len(upgrade) != 1 || !strings.EqualFold(strings.TrimSpace(upgrade[0]), "websocket") {
-		return false
-	}
-	for _, value := range req.Header.Values("Connection") {
-		for _, token := range strings.Split(value, ",") {
-			if strings.EqualFold(strings.TrimSpace(token), "upgrade") {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func isExtendedWebSocketUpstreamRequest(req *http.Request) bool {

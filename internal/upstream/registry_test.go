@@ -47,12 +47,18 @@ func TestRegistryReusesUnchangedPool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("For: %v", err)
 	}
+	if r.StagedPoolsUnchanged() {
+		t.Fatal("new pool was reported as unchanged")
+	}
 	r.Commit()
 
 	r.Begin()
 	p2, err := r.For(context.Background(), upstreamCfg("api", "round_robin", "10.0.0.1:80", "10.0.0.2:80"), "http")
 	if err != nil {
 		t.Fatalf("For: %v", err)
+	}
+	if !r.StagedPoolsUnchanged() {
+		t.Fatal("reused pool was reported as changed")
 	}
 	r.Commit()
 
@@ -65,6 +71,14 @@ func TestRegistryReusesUnchangedPool(t *testing.T) {
 	if got := len(p1.Backends()); got != 2 {
 		t.Fatalf("reused pool backends = %d, want 2 (UpdateBackends applied)", got)
 	}
+	r.Begin()
+	if _, err := r.For(context.Background(), upstreamCfg("api", "least_conn", "10.0.0.1:80"), "http"); err != nil {
+		t.Fatal(err)
+	}
+	if r.StagedPoolsUnchanged() {
+		t.Fatal("replacement pool was reported as unchanged")
+	}
+	r.Abort()
 }
 
 func TestRegistryNoopReloadRetainsDiscoveryFreshness(t *testing.T) {

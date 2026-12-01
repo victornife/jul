@@ -36,6 +36,7 @@ const (
 	SubConfigAuthority Subsystem = "config_authority"
 	SubCORS            Subsystem = "cors"
 	SubDiscovery       Subsystem = "discovery"
+	SubDownloadPacing  Subsystem = "download_pacing"
 	SubEgress          Subsystem = "egress"
 	SubErrorLog        Subsystem = "error_log"
 	SubErrorPages      Subsystem = "error_pages"
@@ -101,6 +102,7 @@ var subsystemDescriptions = map[Subsystem]string{
 	SubConfigAuthority: "Which subsystem owns configuration persistence, history and drift: managed or file_owned.",
 	SubCORS:            "Per-location Cross-Origin Resource Sharing policy and the preflight terminator it turns on.",
 	SubDiscovery:       "Dynamic backend discovery for an upstream pool.",
+	SubDownloadPacing:  "Process-wide HTTP response-body pacing configuration.",
 	SubEgress:          "The outbound-destination allow-list applied to auxiliary fetches.",
 	SubErrorLog:        "Legacy error-log destinations kept for v1 compatibility.",
 	SubErrorPages:      "Per-server custom error documents.",
@@ -196,6 +198,7 @@ var Registry = assemble(
 	adminEntries(),
 	cacheEntries(),
 	compressionEntries(),
+	downloadPacingEntries(),
 	egressEntries(),
 	globalEntries(),
 	observabilityEntries(),
@@ -535,6 +538,14 @@ func rateLimitEntries() []Entry {
 	out = append(out, hot("rate_limit.max_conns", SubRateLimit,
 		"the stable listener-owned connection admission limiter publishes the effective cap at reload Publish; admitted connections are never terminated (#106)"))
 	return out
+}
+
+func downloadPacingEntries() []Entry {
+	return []Entry{
+		hot("download_pacing.enabled", SubDownloadPacing, "the process-owned budget is published with the handler generation; enable waits for existing unpaced requests to finish"),
+		hot("download_pacing.rate_bytes_per_second", SubDownloadPacing, "enabled rate/burst-only tuning keeps admission open and preserves budget credit; mixed changes may fence selections and disabled values are stored"),
+		hot("download_pacing.burst_bytes", SubDownloadPacing, "enabled rate/burst-only tuning keeps admission open and preserves budget credit; mixed changes may fence selections and disabled values are stored"),
+	}
 }
 
 func serverEntries() []Entry {

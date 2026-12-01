@@ -97,10 +97,13 @@ func NewGRPCProxy(ctx context.Context, _ config.ServerConfig, loc config.Locatio
 	// or bidirectional stream is the stream's real lifetime. Closing the handler
 	// also drops the transport's idle HTTP/2 connections, so a retired
 	// generation stops holding sockets open.
-	return newAdmittedHandler(rp, pool.Admission(), func() error {
+	h := newAdmittedHandler(rp, pool.Admission(), func() error {
 		transport.CloseIdleConnections()
 		return nil
-	}), nil
+	})
+	h.inputIdentity = "tls:" + policy.Fingerprint()
+	h.inputRootCAs = policy.ClientConfig().RootCAs
+	return h, nil
 }
 
 // grpcBalancingTransport selects a backend per call and forwards it over an

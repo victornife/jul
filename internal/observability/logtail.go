@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"jul/internal/middleware"
+	"jul/internal/upstream"
 )
 
 // logTailCap bounds the number of recent access-log entries retained in the
@@ -23,19 +24,20 @@ const logTailCap = 512
 // kept because the log tail is the operator's access log — they need it to
 // diagnose — and the admin surface is loopback- and token-gated.
 type LogEntry struct {
-	Time       time.Time `json:"time"`
-	Method     string    `json:"method"`
-	Host       string    `json:"host"`
-	Path       string    `json:"path"`
-	Status     int       `json:"status"`
-	Bytes      int64     `json:"bytes"`
-	DurationMs float64   `json:"duration_ms"`
-	ClientIP   string    `json:"client_ip,omitempty"`
-	PeerIP     string    `json:"peer_ip,omitempty"`
-	RequestID  string    `json:"request_id,omitempty"`
-	TraceID    string    `json:"trace_id,omitempty"`
-	UserAgent  string    `json:"user_agent,omitempty"` // coarse family only
-	Proto      string    `json:"proto,omitempty"`
+	Time           time.Time `json:"time"`
+	Method         string    `json:"method"`
+	Host           string    `json:"host"`
+	Path           string    `json:"path"`
+	Status         int       `json:"status"`
+	Bytes          int64     `json:"bytes"`
+	DurationMs     float64   `json:"duration_ms"`
+	ClientIP       string    `json:"client_ip,omitempty"`
+	PeerIP         string    `json:"peer_ip,omitempty"`
+	RequestID      string    `json:"request_id,omitempty"`
+	TraceID        string    `json:"trace_id,omitempty"`
+	UpstreamReason string    `json:"upstream_reason,omitempty"`
+	UserAgent      string    `json:"user_agent,omitempty"` // coarse family only
+	Proto          string    `json:"proto,omitempty"`
 }
 
 // LogTail is a fixed-size circular buffer of the most recent access-log entries
@@ -68,20 +70,25 @@ func NewLogTail(capacity int) *LogTail {
 // before the entry ever enters the buffer or reaches a follower. It satisfies
 // middleware.AccessSink.
 func (t *LogTail) Log(rec middleware.AccessRecord) {
+	reason := rec.UpstreamReason
+	if reason != "" && !upstream.Reason(reason).Valid() {
+		reason = "unrecognized"
+	}
 	t.record(LogEntry{
-		Time:       rec.Time.UTC(),
-		Method:     rec.Method,
-		Host:       hostLabel(rec.Host),
-		Path:       SanitizePath(rec.Path),
-		Status:     rec.Status,
-		Bytes:      rec.Bytes,
-		DurationMs: float64(rec.Duration.Microseconds()) / 1000.0,
-		ClientIP:   rec.Client,
-		PeerIP:     peerIfDifferent(rec),
-		RequestID:  rec.RequestID,
-		TraceID:    rec.TraceID,
-		UserAgent:  userAgentFamily(rec.UserAgent),
-		Proto:      rec.Proto,
+		Time:           rec.Time.UTC(),
+		Method:         rec.Method,
+		Host:           hostLabel(rec.Host),
+		Path:           SanitizePath(rec.Path),
+		Status:         rec.Status,
+		Bytes:          rec.Bytes,
+		DurationMs:     float64(rec.Duration.Microseconds()) / 1000.0,
+		ClientIP:       rec.Client,
+		PeerIP:         peerIfDifferent(rec),
+		RequestID:      rec.RequestID,
+		TraceID:        rec.TraceID,
+		UpstreamReason: reason,
+		UserAgent:      userAgentFamily(rec.UserAgent),
+		Proto:          rec.Proto,
 	})
 }
 

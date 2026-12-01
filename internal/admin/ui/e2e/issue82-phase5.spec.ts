@@ -3,6 +3,9 @@
  * SPDX-License-Identifier: agpl
  */
 
+import { randomUUID } from "node:crypto";
+import { unlink, writeFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 import { z } from "zod";
 import { HistoryEntrySchema, RawConfigSchema } from "../src/api/client.ts";
@@ -25,6 +28,175 @@ async function expectStaticOK(request: any, expected: string): Promise<void> {
 async function waitForConfigQuiescence(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 500));
 }
+
+test("Download pacing can be enabled, disabled and rolled back through the Console", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(120_000);
+
+  async function editPacing(enable: boolean, rate = 262144, tuning = false): Promise<void> {
+    await page.goto("/traffic");
+    const heading = page.getByText("Download pacing", { exact: true }).first();
+    await heading.locator("..").getByRole("button", { name: "Edit" }).click();
+    const dialog = page.getByRole("dialog", { name: "Edit download pacing" });
+    const toggle = dialog.getByRole("checkbox", { name: "Enable download pacing" });
+    await expect(toggle).toBeEnabled();
+    if (enable) {
+      await toggle.check();
+      await dialog.getByLabel("Shared rate (bytes per second)").fill(String(rate));
+      await dialog.getByLabel("Shared burst (bytes)").fill("65536");
+    } else {
+      await toggle.uncheck();
+    }
+    await waitForConfigQuiescence();
+    await dialog.getByRole("button", { name: "Review changes" }).click();
+    await expect(page).toHaveURL(/\/config$/);
+    if (enable) {
+      const consequences = page.getByRole("region", { name: "Configuration consequences" });
+      await expect(consequences).toBeVisible();
+      const estimate = consequences.getByText(
+        `1 GiB of eligible response body uses about ${((1 << 30) / rate).toFixed(1)} seconds`,
+        { exact: false },
+      );
+      const more = consequences.getByText(/^More consequences/);
+      if (await more.isVisible()) {
+        await more.click();
+      }
+      await expect(estimate).toBeVisible();
+      if (tuning) {
+        await expect(
+          consequences.getByText("An enabled rate or burst-only edit keeps request admission open", {
+            exact: false,
+          }),
+        ).toBeVisible();
+        await expect(
+          page.getByText("Publishing this download pacing change may temporarily return 503", {
+            exact: false,
+          }),
+        ).toHaveCount(0);
+      }
+    }
+    await page.getByRole("button", { name: "Apply live", exact: true }).click();
+    const confirm = page.getByRole("dialog", { name: "Apply live?" });
+    await expect(confirm).toBeVisible();
+    const acknowledgement = confirm.getByRole("checkbox");
+    if ((await acknowledgement.count()) > 0) await acknowledgement.check();
+    const applied = page.waitForResponse(
+      (response) =>
+        response.url().includes("/api/config/patch/apply") &&
+        response.request().method() === "POST",
+    );
+    await confirm.getByRole("button", { name: "Apply live", exact: true }).click();
+    expect((await applied).status()).toBe(200);
+    await expect(confirm).not.toBeVisible({ timeout: 20_000 });
+    await waitForConfigQuiescence();
+  }
+
+  await editPacing(true);
+  const enabled = await request.get("/api/traffic-controls");
+  expect(enabled.status()).toBe(200);
+  expect((await enabled.json()).download_pacing).toMatchObject({
+    available: true,
+    enabled: true,
+    rate_bytes_per_second: 262144,
+    burst_bytes: 65536,
+  });
+  const fileName = `pacing-${randomUUID()}.bin`;
+  const filePath = fileURLToPath(new URL(`../../../../testdata/www/${fileName}`, import.meta.url));
+  const expectedBody = Buffer.alloc(4 * 1024 * 1024, 120);
+  await writeFile(filePath, expectedBody, { flag: "wx" });
+  try {
+    await page.goto("/");
+    const row = page.getByText("Download pacing", { exact: true }).locator("..");
+    await expect(row).toContainText("waiting: 0");
+    const download = request.get(`${trafficURL}${fileName}`, {
+      headers: { Authorization: "" },
+      timeout: 60_000,
+    });
+    try {
+      await expect(row).toContainText(/waiting: [1-9][0-9]*/, { timeout: 10_000 });
+      await editPacing(true, 196608, true);
+      const updated = await request.get("/api/traffic-controls");
+      expect(updated.status()).toBe(200);
+      expect((await updated.json()).download_pacing).toMatchObject({
+        enabled: true,
+        rate_bytes_per_second: 196608,
+      });
+      await page.goto("/");
+      await expect(row).toContainText("196608 bytes/s");
+      await expect(row).toContainText(/waiting: [1-9][0-9]*/, { timeout: 10_000 });
+      await editPacing(false);
+      const duringDisable = await request.get("/api/traffic-controls");
+      expect(duringDisable.status()).toBe(200);
+      expect((await duringDisable.json()).download_pacing.enabled).toBe(false);
+      await page.goto("/");
+      await expect(row).toContainText(/waiting: [1-9][0-9]*/, { timeout: 10_000 });
+    } finally {
+      const response = await download;
+      expect(response.status()).toBe(200);
+      expect(Buffer.compare(await response.body(), expectedBody)).toBe(0);
+    }
+  } finally {
+    await unlink(filePath);
+  }
+  await editPacing(true);
+  const historyBefore = await request.get("/api/config/history");
+  expect(historyBefore.status()).toBe(200);
+  const oldIDs = new Set(
+    z
+      .array(HistoryEntrySchema)
+      .parse(await historyBefore.json())
+      .map((entry) => entry.id),
+  );
+  await expectStaticOK(request, "Jul static OK");
+  await editPacing(false);
+  const disabled = await request.get("/api/traffic-controls");
+  expect(disabled.status()).toBe(200);
+  expect((await disabled.json()).download_pacing.enabled).toBe(false);
+  let enabledSnapshot = "";
+  await expect
+    .poll(
+      async () => {
+        const response = await request.get("/api/config/history");
+        if (response.status() !== 200) return "";
+        enabledSnapshot =
+          z
+            .array(HistoryEntrySchema)
+            .parse(await response.json())
+            .find((entry) => !oldIDs.has(entry.id))?.id ?? "";
+        return enabledSnapshot;
+      },
+      { timeout: 20_000 },
+    )
+    .not.toBe("");
+  await page.goto("/history");
+  await page
+    .getByText(enabledSnapshot, { exact: true })
+    .locator("xpath=ancestor::tr")
+    .getByRole("button", { name: "Rollback" })
+    .click();
+  const rollbackDialog = page.getByRole("dialog", { name: "Roll back to this snapshot?" });
+  const rollback = rollbackDialog.getByRole("button", { name: "Roll back", exact: true });
+  await expect(rollback).toBeEnabled({ timeout: 20_000 });
+  const rolledBack = page.waitForResponse(
+    (response) =>
+      response.url().includes("/api/config/rollback") && response.request().method() === "POST",
+  );
+  await rollback.click();
+  expect([200, 204]).toContain((await rolledBack).status());
+  await expect
+    .poll(
+      async () => {
+        const response = await request.get("/api/traffic-controls");
+        return response.ok() && (await response.json()).download_pacing.enabled;
+      },
+      { timeout: 20_000 },
+    )
+    .toBe(true);
+  await waitForConfigQuiescence();
+  await editPacing(false);
+});
 
 test(
   "Phase 5 typed Console closure: create, prove data plane, stage/update/discard, delete, rollback",

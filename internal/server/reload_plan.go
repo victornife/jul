@@ -12,6 +12,7 @@ import (
 
 	"jul/internal/cachemeta"
 	"jul/internal/config"
+	"jul/internal/downloadbudget"
 	"jul/internal/inspection"
 	"jul/internal/lifecycle"
 	"jul/internal/observability"
@@ -87,6 +88,9 @@ type ReloadPlan struct {
 	inspectionLimitsVersion uint64
 	inspectionGeneration    uint64
 	inspectionLimits        *inspectionLimitsComponent
+	pacingPublication       *downloadbudget.Publication
+	pacingTuningOnly        bool
+	pacingBorrowed          bool
 
 	// Handlers is the per-listen-address handler tree built by the factory.
 	Handlers map[string]http.Handler
@@ -296,10 +300,14 @@ func (p *ReloadPlan) Prepare() error {
 			p.PreparedAdmin = prepared
 		}
 		ctx := WithPublishGuard(p.ctx, p.publishGuard)
+		if p.pacingTuningOnly {
+			ctx = WithPacingTuningProof(ctx)
+		}
 		handlers, genID, commit, abort, err := p.s.factory(config.WithRawConfig(ctx, p.Candidate.Raw), p.Candidate.Effective)
 		if err != nil {
 			return fmt.Errorf("build: %w", err)
 		}
+		p.pacingBorrowed = pacingTuningBorrowed(ctx)
 		p.Handlers = handlers
 		p.GenID = genID
 		p.handlerCommit = commit
@@ -372,6 +380,107 @@ func (p *ReloadPlan) StageListeners() error {
 	})
 }
 
+// PreparePacingPublication reserves the policy until publication or abort.
+// Scope-changing publications also hold the selection fence.
+func (p *ReloadPlan) PreparePacingPublication() error {
+	if p.pacingPublication != nil || p.s == nil || p.Candidate == nil {
+		return nil
+	}
+	before, after := downloadPolicy(p.s.cfg), downloadPolicy(p.Candidate.Effective)
+	if sameDownloadPolicy(before, after) {
+		return nil
+	}
+	if p.s.DownloadBudget == nil {
+		return fmt.Errorf("download pacing: manager unavailable")
+	}
+	if p.pacingTuningOnly && !p.pacingInputsUnchanged() {
+		p.pacingTuningOnly = false
+		if p.pacingBorrowed {
+			if p.handlerAbort != nil {
+				p.handlerAbort()
+				p.handlerAbort = nil
+				p.handlerCommit = nil
+			}
+			p.Runtime.Abort()
+			p.Runtime = &PreparedRuntime{}
+			p.publishGuard = NewPublishGuard()
+			p.nextAccessFiles = nil
+			if err := p.Prepare(); err != nil {
+				return fmt.Errorf("prepare full reload after pacing input change: %w", err)
+			}
+		}
+	}
+	var publication *downloadbudget.Publication
+	var err error
+	if p.pacingTuningOnly {
+		release, checkErr := p.publishGuard.PauseAndCheck()
+		if checkErr != nil {
+			return fmt.Errorf("publish preflight: %w", checkErr)
+		}
+		release()
+		// Keep the live handlers and their caches; the prepared tree was needed
+		// only to prove that no external serving inputs changed.
+		if p.handlerAbort != nil {
+			p.handlerAbort()
+			p.handlerAbort = nil
+			p.handlerCommit = nil
+		}
+		p.PreparedAdmin.Abort()
+		p.Runtime.Abort()
+		if p.inspectionLimits != nil {
+			// Validate against the retained generation without republishing its limits.
+			limits, limitsErr := inspection.LimitsFromConfig(p.Candidate.Effective, lifecycle.InitialGOMAXPROCS())
+			if limitsErr != nil {
+				return fmt.Errorf("prepare inspection limits: %w", limitsErr)
+			}
+			if _, limitsErr = p.s.withRouteMinimum(limits, p.s.handlers.Load().genID); limitsErr != nil {
+				return fmt.Errorf("prepare inspection limits: %w", limitsErr)
+			}
+		}
+		publication, err = p.s.DownloadBudget.PrepareTuning(p.ctx, *after)
+	} else {
+		publication, err = p.s.DownloadBudget.PreparePublication(p.ctx, after)
+	}
+	if err != nil {
+		return fmt.Errorf("prepare download pacing publication: %w", err)
+	}
+	p.pacingPublication = publication
+	return nil
+}
+
+func (p *ReloadPlan) pacingInputsUnchanged() bool {
+	if p.s.handlers.Load() == nil || p.nextAccessFiles == nil ||
+		!p.s.loadedAccessFiles.samePacingInputs(p.nextAccessFiles, p.Candidate.Effective) {
+		return false
+	}
+	if (p.Runtime != nil && len(p.Runtime.components) != 0) ||
+		(p.PreparedAdmin != nil && p.PreparedAdmin.ExternalInputsChanged) {
+		return false
+	}
+	cfg := p.Candidate.Effective
+	if !p.s.staticCertificatesUnchanged(cfg) || !p.s.clientAuthUnchanged(cfg) ||
+		!p.s.adminTLSInputsUnchanged(cfg.Admin) || !p.s.adminRuntimeHealthy(cfg.Admin) {
+		return false
+	}
+	_, unchanged := p.s.pluginModulesUnchanged(cfg.Plugins)
+	if !unchanged {
+		return false
+	}
+	if !servingServersEqual(p.s.rawCfg, p.Candidate.Raw) {
+		for _, tr := range ComputePublishEntryTransitions(
+			p.s.rawCfg, p.s.cfg, p.s.loadedAccessFiles,
+			p.Candidate.Raw, cfg, p.nextAccessFiles, nil, p.keepOpenEntries,
+		) {
+			if tr.Retire || tr.Removed || tr.KeepOpen ||
+				tr.FromServerIndex != tr.ToServerIndex || tr.FromLocationIndex != tr.ToLocationIndex ||
+				tr.FromRouteID != tr.ToRouteID {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // Publish promotes the prepared generation to live, installs the new redaction
 // state, and atomically publishes the new handler generation and configs. It
 // must be called only after Prepare and StageListeners have succeeded. The
@@ -380,6 +489,34 @@ func (p *ReloadPlan) StageListeners() error {
 func (p *ReloadPlan) Publish() (retirePrev func(), err error) {
 	if err := p.ctx.Err(); err != nil {
 		return nil, fmt.Errorf("publish: %w", err)
+	}
+	if err := p.PreparePacingPublication(); err != nil {
+		return nil, err
+	}
+	pacingPublication := p.pacingPublication
+	if pacingPublication != nil {
+		defer pacingPublication.Release()
+	}
+	start := time.Now()
+	defer func() {
+		p.phaseDurations["publish"] = time.Since(start)
+		if err == nil {
+			p.published = true
+		}
+	}()
+	if p.pacingTuningOnly && pacingPublication != nil {
+		if err := p.ctx.Err(); err != nil {
+			return nil, fmt.Errorf("publish: %w", err)
+		}
+		current := p.s.handlers.Load()
+		p.s.mergeRedactionGen(current.genID, p.Candidate.Redaction, p.Candidate.Effective)
+		p.s.cfg = p.Candidate.Effective
+		p.s.rawCfg = p.Candidate.Raw
+		state := p.runtimeState(current.genID)
+		pacingPublication.CommitWith(func() {
+			p.s.runtimeState.Store(state)
+		})
+		return nil, nil
 	}
 	releaseGuard, err := p.publishGuard.PauseAndCheck()
 	if err != nil {
@@ -394,13 +531,6 @@ func (p *ReloadPlan) Publish() (retirePrev func(), err error) {
 	if err := p.ctx.Err(); err != nil {
 		return nil, fmt.Errorf("publish: %w", err)
 	}
-	start := time.Now()
-	defer func() {
-		p.phaseDurations["publish"] = time.Since(start)
-		if err == nil {
-			p.published = true
-		}
-	}()
 	// Commit the staged upstream pools first, then capture the generation-scoped
 	// snapshots from the now-live registry. This guarantees that the published
 	// handler generation carries the backend view of the configuration it
@@ -487,23 +617,26 @@ func (p *ReloadPlan) Publish() (retirePrev func(), err error) {
 	}
 
 	newGen := p.s.newGeneration(p.Handlers, snapshots, p.GenID)
-	p.s.handlers.Store(newGen)
+	if pacingPublication != nil {
+		p.adoptPublishedConfig()
+		state := p.runtimeState(p.GenID)
+		pacingPublication.CommitWith(func() {
+			p.s.handlers.Store(newGen)
+			p.s.runtimeState.Store(state)
+		})
+	} else {
+		p.s.handlers.Store(newGen)
+	}
 	releaseGuard()
 	guardReleased = true
-	p.waitEntryRetirements = p.s.exchanges.PublishGeneration(prevGenID, p.GenID, transitions)
-	if p.nextAccessFiles != nil {
-		p.s.loadedAccessFiles = p.nextAccessFiles
+	if pacingPublication != nil {
+		pacingPublication.Release()
 	}
-
-	// Update the authoritative config pointers so code that still reads s.cfg
-	// directly sees the new effective config. Then publish the coherent runtime
-	// snapshot with the listener set that exists right now; Activate and
-	// RetireRemovedListeners will update it again once listener changes settle
-	// (R10-02).
-	p.s.cfg = p.Candidate.Effective
-	p.s.rawCfg = p.Candidate.Raw
-	p.PreparedAdmin.Commit()
-	p.publishRuntimeState()
+	p.waitEntryRetirements = p.s.exchanges.PublishGeneration(prevGenID, p.GenID, transitions)
+	if pacingPublication == nil {
+		p.adoptPublishedConfig()
+		p.publishRuntimeState()
+	}
 
 	if prevGen != nil {
 		genID := prevGen.genID
@@ -520,6 +653,29 @@ func (p *ReloadPlan) Publish() (retirePrev func(), err error) {
 		retirePrev()
 	}
 	return retirePrev, nil
+}
+
+func (p *ReloadPlan) adoptPublishedConfig() {
+	if p.nextAccessFiles != nil {
+		p.s.loadedAccessFiles = p.nextAccessFiles
+	}
+	p.s.cfg = p.Candidate.Effective
+	p.s.rawCfg = p.Candidate.Raw
+	p.PreparedAdmin.Commit()
+}
+
+func downloadPolicy(cfg *config.Config) *downloadbudget.Policy {
+	if cfg == nil || cfg.DownloadPacing == nil || !cfg.DownloadPacing.Enabled {
+		return nil
+	}
+	return &downloadbudget.Policy{Rate: cfg.DownloadPacing.RateBytesPerSecond, Burst: cfg.DownloadPacing.BurstBytes}
+}
+
+func sameDownloadPolicy(a, b *downloadbudget.Policy) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
 }
 
 // FinalizeRuntimeState republishes the runtime snapshot after listener
@@ -560,10 +716,14 @@ func (p *ReloadPlan) publishRuntimeState() {
 	if g := p.s.handlers.Load(); g != nil {
 		gen = g.genID
 	}
+	p.s.runtimeState.Store(p.runtimeState(gen))
+}
+
+func (p *ReloadPlan) runtimeState(gen uint64) *runtimeState {
 	if p.EffectiveVersion == "" {
 		p.EffectiveVersion = p.s.versions.Config(p.s.cfg)
 	}
-	rs := &runtimeState{
+	return &runtimeState{
 		PluginModules:    p.s.loadedPluginModuleDigests(),
 		EffectiveVersion: p.EffectiveVersion,
 		EffectiveConfig:  p.s.cfg,
@@ -571,7 +731,6 @@ func (p *ReloadPlan) publishRuntimeState() {
 		Listeners:        p.s.boundListenerSnapshot(),
 		Generation:       gen,
 	}
-	p.s.runtimeState.Store(rs)
 }
 
 // Activate releases the staged TCP listeners to accept connections. It must be
@@ -618,6 +777,10 @@ func (p *ReloadPlan) PostCommit() (adminErr, streamErr error) {
 func (p *ReloadPlan) Abort() {
 	if p.published {
 		return
+	}
+	if p.pacingPublication != nil {
+		p.pacingPublication.Release()
+		p.pacingPublication = nil
 	}
 	if p.handlerAbort != nil {
 		p.handlerAbort()

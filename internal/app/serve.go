@@ -26,6 +26,7 @@ import (
 	"jul/internal/cache"
 	"jul/internal/cachemeta"
 	"jul/internal/config"
+	"jul/internal/downloadbudget"
 	"jul/internal/egress"
 	"jul/internal/lifecycle"
 	"jul/internal/middleware"
@@ -348,6 +349,20 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 	// factory.go.
 	quotaStore := newQuotaRuntime()
 	admissionStore := newAdmissionRuntime()
+	downloadBudget, err := downloadbudget.NewManager(downloadbudget.MaxWaiters, downloadbudget.MaxOutstanding)
+	if err != nil {
+		log.Error("failed to initialize download pacing", "error", err)
+		return 1
+	}
+	defer downloadBudget.Close()
+	pacingSnapshot := func() observability.DownloadPacingMetricsSnapshot {
+		snapshot, enabled := downloadBudget.Snapshot()
+		return observability.DownloadPacingMetricsSnapshot{
+			Enabled: enabled, Waiters: snapshot.Waiters, Outstanding: snapshot.Outstanding,
+			ReservedBytes: snapshot.ReservedBytes, Waits: snapshot.Waits, QueueRejected: snapshot.QueueRejected,
+		}
+	}
+	metrics.SetDownloadPacingSource(pacingSnapshot)
 	metrics.SetQuotaDecisionSource(quotaStore.decisionSnapshot)
 	metrics.SetQuotaCapacitySource(quotaStore.capacitySnapshot)
 	metrics.SetAdmissionDecisionSource(admissionStore.decisionSnapshot)
@@ -367,6 +382,7 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 		Versions:         options.versions,
 		QuotaRuntime:     quotaStore,
 		AdmissionRuntime: admissionStore,
+		DownloadBudget:   downloadBudget,
 	}
 
 	// factory adapts HandlerFactory.Prepare to the server reload hook: the
@@ -493,6 +509,7 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 		LastStreamReload: &rt.LastStreamReload,
 	}
 	deps := BuildAdminDeps(productName, version, src, subsystems)
+	deps.DownloadPacingSnapshot = pacingSnapshot
 	deps.InspectionPluginGuestCapacity = inspectionPluginGuestCapacitySource(pluginMgr)
 	// Defer the candidate-injecting reload until after the server is created.
 	// For now wire the no-candidate fallback used by the admin /reload button.
@@ -531,7 +548,10 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 	srv := server.New(cfg, startupCand.Raw, startupFP, log, factory, src, func(ctx context.Context, c *config.Config) error {
 		return ValidateRuntimeConfig(ctx, c)
 	}, options.versions)
+	f.servingSnapshot = srv.LiveSnapshot
+	f.servingRawConfig = srv.RawConfigForGeneration
 	srv.Inspection = rt.Inspection
+	srv.DownloadBudget = downloadBudget
 	// Overrides the src.Load()-backed default from BuildAdminDeps: certificate
 	// status must reflect the server's actually-installed certificate, not
 	// whatever bytes currently sit on disk — a rejected candidate, or an
@@ -1086,14 +1106,16 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 				adminSrv.AbortPreparedAdminRuntime(preparedRuntime)
 				return nil, err
 			}
-			return server.NewPreparedCommitWithRetire(func() {
+			commit := server.NewPreparedCommitWithRetire(func() {
 				adminSrv.CommitPreparedAdminRuntime(preparedRuntime)
 				adminSrv.CommitPreparedTLS(preparedTLS)
 			}, func() {
 				adminSrv.AbortPreparedAdminRuntime(preparedRuntime)
 			}, func(retireCtx context.Context) {
 				adminSrv.RetirePreparedAdminRuntime(retireCtx, preparedRuntime)
-			}), nil
+			})
+			commit.ExternalInputsChanged = preparedTLS != nil || preparedRuntime.ExternalInputsChanged()
+			return commit, nil
 		}
 		pf.PrepareAdmin = prepareAdmin
 		srv.PrepareAdmin = prepareAdmin
@@ -1364,6 +1386,7 @@ func toAdminAdoptPreviewResult(a AdoptExternalAssessment) admin.AdoptPreviewResu
 		} else {
 			out.DiffUnavailableReason = "no_prior_managed_state"
 		}
+		admin.AddDownloadPacingAdoptionWarnings(&out, a.servingEffective, a.candidateEffective)
 		return out
 	}
 	prevCfg, perr := config.Parse(a.PreviousRaw)
@@ -1372,6 +1395,7 @@ func toAdminAdoptPreviewResult(a AdoptExternalAssessment) admin.AdoptPreviewResu
 		d := admin.DiffConfigs(prevCfg, candCfg)
 		out.Diff = &d
 	}
+	admin.AddDownloadPacingAdoptionWarnings(&out, a.servingEffective, a.candidateEffective)
 	return out
 }
 

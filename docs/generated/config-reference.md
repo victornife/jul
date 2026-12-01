@@ -21,7 +21,7 @@ it. Conceptual explanations, operating guidance and examples stay in
 > may pass `jul check` while `jul lint` reports an error-severity finding —
 > lint policy is never converted into structural invalidity.
 
-Coverage: 446 configurable leaves.
+Coverage: 449 configurable leaves.
 
 ## `admin.audit_log_file` {#admin-audit_log_file}
 
@@ -1122,6 +1122,48 @@ Types is the MIME allow-list matched against the response Content-Type.
 | Lifecycle | `hot_reload` |
 | Subsystem | `compression` |
 | Why | the compression middleware is rebuilt with the handler tree on each successful reload |
+
+## `download_pacing.burst_bytes` {#download_pacing-burst_bytes}
+
+BurstBytes is the aggregate bucket capacity in body bytes.
+
+| | |
+| --- | --- |
+| Type | `integer` |
+| Lifecycle | `hot_reload` |
+| Subsystem | `download_pacing` |
+| Why | enabled rate/burst-only tuning keeps admission open and preserves budget credit; mixed changes may fence selections and disabled values are stored |
+| Constraint | 0 or 65536..16777216 |
+| Zero/empty semantics | omitted/zero is allowed only while disabled |
+| Active when | validated when set; used when pacing is enabled |
+
+## `download_pacing.enabled` {#download_pacing-enabled}
+
+Enabled requests node-wide download pacing.
+
+| | |
+| --- | --- |
+| Type | `bool` |
+| Lifecycle | `hot_reload` |
+| Subsystem | `download_pacing` |
+| Why | the process-owned budget is published with the handler generation; enable waits for existing unpaced requests to finish |
+| Constraint | true requires a positive rate and a burst of at least 65536 bytes |
+| Zero/empty semantics | omitted/false leaves pacing disabled |
+| Active when | always |
+
+## `download_pacing.rate_bytes_per_second` {#download_pacing-rate_bytes_per_second}
+
+RateBytesPerSecond is the sustained aggregate body-byte rate.
+
+| | |
+| --- | --- |
+| Type | `integer` |
+| Lifecycle | `hot_reload` |
+| Subsystem | `download_pacing` |
+| Why | enabled rate/burst-only tuning keeps admission open and preserves budget credit; mixed changes may fence selections and disabled values are stored |
+| Constraint | 0..1073741824 |
+| Zero/empty semantics | omitted/zero is allowed only while disabled |
+| Active when | validated when set; used when pacing is enabled |
 
 ## `egress.allow` {#egress-allow}
 

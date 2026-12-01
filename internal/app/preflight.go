@@ -67,6 +67,9 @@ const (
 	// preflights, but classifies lifecycle differences instead of rejecting
 	// them. It is the mode used by the stage_restart apply path.
 	PreflightStageRestart
+	// PreflightAdoptPreview keeps restart-stage validation while allowing
+	// tuning-only preview builds to borrow unchanged live resources.
+	PreflightAdoptPreview
 )
 
 // PreflightResult is the structured output of a successful Preflight.Apply.
@@ -204,9 +207,6 @@ func (p *Preflight) applyCandidate(ctx context.Context, candidate *config.Candid
 	if err := server.PreflightTLS(candidate.Effective.Servers); err != nil {
 		return nil, err
 	}
-	if err := p.dryRun(ctx, candidate.Effective); err != nil {
-		return nil, err
-	}
 
 	// Use the live runtime snapshot as the authoritative baseline for
 	// listener-related gates. If unavailable, fall back to the on-disk prev
@@ -234,6 +234,13 @@ func (p *Preflight) applyCandidate(ctx context.Context, candidate *config.Candid
 		}
 		beforeEffective = prevCandidate.Effective
 	}
+	if (mode == PreflightHot || mode == PreflightAdoptPreview) && live.EffectiveConfig != nil &&
+		server.DownloadPacingTuningOnly(live.EffectiveConfig, candidate.Effective) {
+		ctx = server.WithPacingTuningProof(ctx)
+	}
+	if err := p.dryRun(ctx, candidate.Effective); err != nil {
+		return nil, err
+	}
 	streamBound := streamBoundKeys(p.Stream)
 
 	// Probe only addresses NOT currently bound (new listeners). Occupied
@@ -250,7 +257,7 @@ func (p *Preflight) applyCandidate(ctx context.Context, candidate *config.Candid
 
 	result := &PreflightResult{Candidate: candidate, PreparedAdmin: preparedAdmin}
 
-	if mode == PreflightStageRestart {
+	if mode == PreflightStageRestart || mode == PreflightAdoptPreview {
 		// Classify lifecycle changes; do not reject them.
 		if beforeEffective != nil {
 			result.Lifecycle = lifecycle.DiffConfig(beforeEffective, candidate.Effective)

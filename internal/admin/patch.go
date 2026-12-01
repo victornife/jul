@@ -810,6 +810,9 @@ func applyPatch(c *config.Config, req patchRequest) (string, error) {
 	case "rate_limit_global_set":
 		return applyGlobalRateLimitSet(c, req.RateLimit)
 
+	case "download_pacing_set":
+		return applyDownloadPacingSet(c, req.DownloadPacing)
+
 	case "location_set_predicates":
 		loc, err := findLocation(c, req.locationTarget())
 		if err != nil {

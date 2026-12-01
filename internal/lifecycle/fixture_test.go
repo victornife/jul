@@ -34,6 +34,9 @@ func fullConfig() *config.Config {
 	policy := &config.MIMEConfig{Types: &types, DefaultType: "application/octet-stream"}
 	return &config.Config{
 		MIME: policy,
+		DownloadPacing: &config.DownloadPacingConfig{
+			Enabled: true, RateBytesPerSecond: 262144, BurstBytes: 65536,
+		},
 		Global: config.GlobalConfig{
 			WorkerThreads:         "4",
 			AccessLog:             "stdout",

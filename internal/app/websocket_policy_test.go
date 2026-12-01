@@ -35,6 +35,7 @@ import (
 	"golang.org/x/net/http2/hpack"
 
 	"jul/internal/config"
+	"jul/internal/downloadbudget"
 )
 
 func TestWebSocketProductionPolicyHandshake(t *testing.T) {
@@ -46,6 +47,29 @@ func TestWebSocketProductionPolicyHandshake(t *testing.T) {
 	})
 }
 
+func TestDownloadPacingExtendedWebSocketProductionHandshake(t *testing.T) {
+	testWebSocketProductionPolicyHandshake(t, nil, []webSocketPolicyCase{
+		{probe: "clean", status: http.StatusOK, backend: true},
+		{probe: "attack", status: http.StatusForbidden},
+		{probe: "response-deny", status: http.StatusForbidden, backend: true},
+		{probe: "backend-deny", status: http.StatusBadGateway, backend: true},
+	}, func(t *testing.T, factory *HandlerFactory) {
+		t.Helper()
+		manager, err := downloadbudget.NewManager(8, 8)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(manager.Close)
+		publication, err := manager.PreparePublication(context.Background(), &downloadbudget.Policy{Rate: 1, Burst: 65536})
+		if err != nil {
+			t.Fatal(err)
+		}
+		publication.Commit()
+		publication.Release()
+		factory.DownloadBudget = manager
+	})
+}
+
 type webSocketPolicyCase struct {
 	probe           string
 	status          int
@@ -54,10 +78,11 @@ type webSocketPolicyCase struct {
 	responseHeaders http.Header
 }
 
-func testWebSocketProductionPolicyHandshake(t *testing.T, configure func(*config.Config), cases []webSocketPolicyCase) {
+func testWebSocketProductionPolicyHandshake(t *testing.T, configure func(*config.Config), cases []webSocketPolicyCase, setup ...func(*testing.T, *HandlerFactory)) {
 	t.Helper()
 	if !strings.Contains(os.Getenv("GODEBUG"), "http2xconnect=1") {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		// Race-enabled WASM and WAF handshake matrices can take over a minute.
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		args := []string{"-test.run=^" + regexp.QuoteMeta(t.Name()) + "$"}
 		if dir := flag.Lookup("test.gocoverdir"); dir != nil && dir.Value.String() != "" {
@@ -164,6 +189,9 @@ SecRule RESPONSE_BODY "@contains ok" "id:43503,phase:4,deny,status:403"`,
 				}
 				factory, cleanup := minimalFactory(t)
 				defer cleanup()
+				for _, apply := range setup {
+					apply(t, factory)
+				}
 				handlers, _, commit, _, err := factory.Prepare(context.Background(), cfg)
 				if err != nil {
 					t.Fatal(err)
@@ -223,6 +251,11 @@ SecRule RESPONSE_BODY "@contains ok" "id:43503,phase:4,deny,status:403"`,
 				defer closeTransport()
 				for _, tc := range cases {
 					probe := tc.probe
+					var budgetBefore int64
+					budgetStart := time.Now()
+					if factory.DownloadBudget != nil {
+						budgetBefore = factory.DownloadBudget.Current().Snapshot().AvailableBytes
+					}
 					ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 					pr, pw := io.Pipe()
 					req, _ := http.NewRequestWithContext(ctx, http.MethodConnect, endpoint+"/?probe="+probe, pr)
@@ -270,6 +303,20 @@ SecRule RESPONSE_BODY "@contains ok" "id:43503,phase:4,deny,status:403"`,
 						frame := make([]byte, 4)
 						if _, err := io.ReadFull(resp.Body, frame); err != nil || !bytes.Equal(frame, []byte{0x82, 2, 'o', 'k'}) {
 							t.Errorf("uninspected tunnel frame=%x error=%v", frame, err)
+						}
+						if factory.DownloadBudget != nil && factory.DownloadBudget.Current().Snapshot().AvailableBytes < budgetBefore {
+							t.Error("extended WebSocket frames were charged to the download budget")
+						}
+					} else if probe == "backend-deny" && factory.DownloadBudget != nil {
+						_ = pw.Close()
+						body, err := io.ReadAll(resp.Body)
+						if err != nil {
+							t.Fatalf("read refused handshake body: %v", err)
+						}
+						after := factory.DownloadBudget.Current().Snapshot().AvailableBytes
+						refill := int64(time.Since(budgetStart)/time.Second) + 1
+						if len(body) == 0 || after > budgetBefore-int64(len(body))+refill {
+							t.Errorf("refused handshake body not charged: %d bytes, before %d, after %d", len(body), budgetBefore, after)
 						}
 					}
 					cancel()
@@ -384,6 +431,7 @@ func (c *websocketPolicyHTTP2Client) RoundTrip(req *http.Request) (*http.Respons
 		return nil, err
 	}
 	response := &http.Response{Header: make(http.Header), ProtoMajor: 2, Proto: "HTTP/2.0", Request: req}
+	ended := false
 	for response.StatusCode == 0 {
 		frame, err := c.framer.ReadFrame()
 		if err != nil {
@@ -403,6 +451,7 @@ func (c *websocketPolicyHTTP2Client) RoundTrip(req *http.Request) (*http.Respons
 			if !f.HeadersEnded() {
 				return nil, fmt.Errorf("unexpected continued handshake headers")
 			}
+			ended = f.StreamEnded()
 			headers, err := c.decoder.DecodeFull(f.HeaderBlockFragment())
 			if err != nil {
 				return nil, err
@@ -423,7 +472,7 @@ func (c *websocketPolicyHTTP2Client) RoundTrip(req *http.Request) (*http.Respons
 			}
 		}
 	}
-	body := &websocketPolicyHTTP2Body{client: c, streamID: streamID, requestBody: req.Body, uploadDone: make(chan struct{})}
+	body := &websocketPolicyHTTP2Body{client: c, streamID: streamID, requestBody: req.Body, uploadDone: make(chan struct{}), ended: ended}
 	go func() {
 		defer close(body.uploadDone)
 		if req.Body == nil {
@@ -452,19 +501,21 @@ type websocketPolicyHTTP2Body struct {
 	requestBody io.ReadCloser
 	uploadDone  chan struct{}
 	pending     []byte
+	ended       bool
 }
 
 func (b *websocketPolicyHTTP2Body) Read(p []byte) (int, error) {
 	for len(b.pending) == 0 {
+		if b.ended {
+			return 0, io.EOF
+		}
 		frame, err := b.client.framer.ReadFrame()
 		if err != nil {
 			return 0, err
 		}
 		if data, ok := frame.(*http2.DataFrame); ok && data.StreamID == b.streamID {
 			b.pending = append(b.pending, data.Data()...)
-			if len(b.pending) == 0 && data.StreamEnded() {
-				return 0, io.EOF
-			}
+			b.ended = data.StreamEnded()
 		}
 	}
 	n := copy(p, b.pending)

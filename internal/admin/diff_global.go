@@ -17,6 +17,7 @@ import (
 	"jul/internal/config"
 	"jul/internal/lifecycle"
 	"jul/internal/rbac"
+	"jul/internal/server"
 )
 
 // diffGlobalSettings compares the [global] block. Every field here is
@@ -353,6 +354,113 @@ func diffGlobalRateLimit(before, after *config.Config, d *ConfigDiff) {
 	d.cover("rate_limit.rate")
 	d.cover("rate_limit.burst")
 	d.cover("rate_limit.max_conns")
+}
+
+const (
+	pacingEnableTransitionWarning = "Enabling download pacing waits for existing unpaced requests to finish. During publication, any new serving-listener request may receive 503, including requests outside the pacing scope. Long-lived streams can cause the reload to time out."
+	pacingChangeTransitionWarning = "Publishing this download pacing change may temporarily return 503 to any new serving-listener request, including requests outside the pacing scope."
+)
+
+func warnDownloadPacingTransition(before, after *config.Config, d *ConfigDiff) {
+	b, a := projectDownloadPacing(before), projectDownloadPacing(after)
+	if !b.Enabled && a.Enabled {
+		d.warn(pacingEnableTransitionWarning)
+	} else if b.Enabled && (!a.Enabled ||
+		((b.RateBytesPerSecond != a.RateBytesPerSecond || b.BurstBytes != a.BurstBytes) && !server.DownloadPacingTuningOnly(before, after))) {
+		d.warn(pacingChangeTransitionWarning)
+	}
+}
+
+func setDownloadPacingTransitionWarnings(d *ConfigDiff, before, after *config.Config) {
+	warnings := d.Warnings[:0]
+	for _, warning := range d.Warnings {
+		if warning != pacingEnableTransitionWarning && warning != pacingChangeTransitionWarning {
+			warnings = append(warnings, warning)
+		}
+	}
+	d.Warnings = warnings
+	explanations := d.Explanations[:0]
+	for _, explanation := range d.Explanations {
+		if explanation.Code != "download_pacing.live_tuning" {
+			explanations = append(explanations, explanation)
+		}
+	}
+	d.Explanations = explanations
+	if before == nil || after == nil {
+		d.warn("Download pacing serving policy is unavailable or the candidate could not be resolved; publication may wait for unpaced requests and return 503 to new serving-listener requests. Refresh this preview against the live runtime before applying.")
+		return
+	}
+	warnDownloadPacingTransition(before, after, d)
+	explainDownloadPacingTuning(before, after, d)
+	d.Explanations = finalizeExplanations(d.Explanations)
+}
+
+func explainDownloadPacingTuning(before, after *config.Config, d *ConfigDiff) {
+	if !server.DownloadPacingTuningOnly(before, after) {
+		return
+	}
+	d.explain(candidateExplanation(
+		"download_pacing.live_tuning",
+		"information",
+		"node download pacing",
+		"An enabled rate or burst-only edit keeps request admission open and updates the existing shared budget without replenishing credit.",
+		"Enabling, disabling or mixing this edit with another serving change, including changed externally loaded inputs, can fence requests.",
+		"docs/download-pacing.md",
+	))
+}
+
+// AddDownloadPacingAdoptionWarnings uses the captured serving policy even when
+// the previous managed snapshot is unavailable and no source diff can be shown.
+func AddDownloadPacingAdoptionWarnings(out *AdoptPreviewResult, before, after *config.Config) {
+	if out.Diff != nil {
+		setDownloadPacingTransitionWarnings(out.Diff, before, after)
+		return
+	}
+	var d ConfigDiff
+	setDownloadPacingTransitionWarnings(&d, before, after)
+	for _, warning := range d.Warnings {
+		out.Lint = append(out.Lint, validationError{
+			Code: "download_pacing_transition", Path: "download_pacing", Summary: warning, Severity: "warning",
+		})
+	}
+}
+
+func diffDownloadPacing(before, after *config.Config, d *ConfigDiff) {
+	b, a := projectDownloadPacing(before), projectDownloadPacing(after)
+	if b != a {
+		d.mod(DiffEntry{
+			Kind: "download_pacing", Name: "global",
+			Before: fmt.Sprintf("enabled=%t rate=%d bytes/s burst=%d bytes", b.Enabled, b.RateBytesPerSecond, b.BurstBytes),
+			After:  fmt.Sprintf("enabled=%t rate=%d bytes/s burst=%d bytes", a.Enabled, a.RateBytesPerSecond, a.BurstBytes),
+			Detail: "Change shared download pacing",
+		}, "download pacing")
+		d.explain(candidateExplanation(
+			"download_pacing.accounting",
+			"tradeoff",
+			"node download pacing",
+			"The shared budget counts eligible content-encoded response-body bytes accepted by the response writer, not network emission. Transport queues, framing, retransmissions and unrelated traffic need uplink headroom.",
+			"Size the budget below the available uplink and account for download waits and upstream admission slots.",
+			"docs/traffic-protection.md",
+		))
+		explainDownloadPacingTuning(before, after, d)
+		warnDownloadPacingTransition(before, after, d)
+		if a.Enabled {
+			d.warn("Paced downloads can retain upstream admission slots and consume configured write or send deadlines while waiting for the shared budget.")
+			if a.RateBytesPerSecond > 0 {
+				d.explain(candidateExplanation(
+					"download_pacing.transfer_time",
+					"tradeoff",
+					"node download pacing",
+					fmt.Sprintf("At the configured sustained rate, 1 GiB of eligible response body uses about %.1f seconds of shared budget time. Initial burst, concurrent downloads, network and client speeds affect actual transfer time.", float64(1<<30)/float64(a.RateBytesPerSecond)),
+					"Allow for longer transfers and shared upstream admission slots when sizing timeouts and the budget.",
+					"docs/download-pacing.md",
+				))
+			}
+		}
+	}
+	d.cover("download_pacing.enabled")
+	d.cover("download_pacing.rate_bytes_per_second")
+	d.cover("download_pacing.burst_bytes")
 }
 
 // diffGlobalWAF compares the global [waf] block.

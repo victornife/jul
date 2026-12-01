@@ -72,6 +72,7 @@ var (
 	ErrForeignLease           = errors.New("inspection: foreign lease in context")
 	ErrLimitsVersionConflict  = errors.New("inspection: limits publication version conflict")
 	ErrLimitsVersionExhausted = errors.New("inspection: limits publication version exhausted")
+	ErrLimitsBusy             = errors.New("inspection: limits publication busy")
 )
 
 // Limits is an immutable candidate for the process-wide governor. Configured
@@ -185,23 +186,49 @@ func (g *Governor) PublishLimitsIfVersion(expected uint64, limits Limits) error 
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.limitsVersion != expected {
-		return fmt.Errorf("%w: expected %d, current %d", ErrLimitsVersionConflict, expected, g.limitsVersion)
+	changed, err := g.setLimitsIfVersionLocked(expected, limits)
+	if changed {
+		g.grantWaitersLocked()
 	}
-	return g.publishLimitsLocked(limits)
+	return err
 }
 
-func (g *Governor) publishLimitsLocked(limits Limits) error {
+// TryPublishLimitsWithFinalizer does not wait for the governor mutex. It
+// leaves the governor locked after committing a changed candidate. The caller
+// must invoke the returned finalizer exactly once after releasing any other
+// locks; it grants queued evaluations and unlocks the governor. Failure,
+// including ErrLimitsBusy, and no-op publication return no finalizer.
+func (g *Governor) TryPublishLimitsWithFinalizer(expected uint64, limits Limits) (func(), error) {
+	if err := limits.validate(); err != nil {
+		return nil, err
+	}
+	if !g.mu.TryLock() {
+		return nil, ErrLimitsBusy
+	}
+	changed, err := g.setLimitsIfVersionLocked(expected, limits)
+	if err != nil || !changed {
+		g.mu.Unlock()
+		return nil, err
+	}
+	return func() {
+		defer g.mu.Unlock()
+		g.grantWaitersLocked()
+	}, nil
+}
+
+func (g *Governor) setLimitsIfVersionLocked(expected uint64, limits Limits) (bool, error) {
+	if g.limitsVersion != expected {
+		return false, fmt.Errorf("%w: expected %d, current %d", ErrLimitsVersionConflict, expected, g.limitsVersion)
+	}
 	if g.limits == limits {
-		return nil
+		return false, nil
 	}
 	if g.limitsVersion == math.MaxUint64 {
-		return ErrLimitsVersionExhausted
+		return false, ErrLimitsVersionExhausted
 	}
 	g.limits = limits
 	g.limitsVersion++
-	g.grantWaitersLocked()
-	return nil
+	return true, nil
 }
 
 // Limits returns the published limits that govern new decisions.
@@ -940,22 +967,19 @@ func (g *Governor) releaseEvaluationLocked(e *Evaluation) bool {
 }
 
 func (g *Governor) grantWaitersLocked() {
-	for len(g.waiters) > 0 {
-		w := g.waiters[0]
+	consumed := 0
+	for consumed < len(g.waiters) {
+		w := g.waiters[consumed]
 		if w.lease != nil && w.lease.closed {
-			copy(g.waiters, g.waiters[1:])
-			g.waiters[len(g.waiters)-1] = nil
-			g.waiters = g.waiters[:len(g.waiters)-1]
+			consumed++
 			w.outcome = LeaseClosed
 			close(w.ready)
 			continue
 		}
 		if g.limits.Mode == Enforce && g.active >= uint64(g.limits.EvaluationSlots) {
-			return
+			break
 		}
-		copy(g.waiters, g.waiters[1:])
-		g.waiters[len(g.waiters)-1] = nil
-		g.waiters = g.waiters[:len(g.waiters)-1]
+		consumed++
 		if g.active == math.MaxUint64 {
 			w.outcome = InvalidAccounting
 			close(w.ready)
@@ -971,6 +995,12 @@ func (g *Governor) grantWaitersLocked() {
 		w.granted = &Evaluation{g: g, lease: w.lease}
 		close(w.ready)
 	}
+	if consumed == 0 {
+		return
+	}
+	copy(g.waiters, g.waiters[consumed:])
+	clear(g.waiters[len(g.waiters)-consumed:])
+	g.waiters = g.waiters[:len(g.waiters)-consumed]
 }
 
 func (g *Governor) canChargeLocked(amount uint64) bool {

@@ -65,6 +65,35 @@ export interface RateLimitDraft {
   maxConns: number;
 }
 
+export interface DownloadPacingDraft {
+  enabled: boolean;
+  rateBytesPerSecond: number;
+  burstBytes: number;
+}
+
+export function seedDownloadPacing(current: TrafficControls): DownloadPacingDraft {
+  return {
+    enabled: current.download_pacing?.enabled ?? false,
+    rateBytesPerSecond: current.download_pacing?.rate_bytes_per_second ?? 0,
+    burstBytes: current.download_pacing?.burst_bytes ?? 0,
+  };
+}
+
+export function buildDownloadPacingPatch(
+  initial: DownloadPacingDraft,
+  current: DownloadPacingDraft,
+): ConfigPatch | null {
+  const download_pacing: Extract<ConfigPatch, { op: "download_pacing_set" }>["download_pacing"] =
+    {};
+  if (current.enabled !== initial.enabled) download_pacing.enabled = current.enabled;
+  if (current.rateBytesPerSecond !== initial.rateBytesPerSecond)
+    download_pacing.rate_bytes_per_second = current.rateBytesPerSecond;
+  if (current.burstBytes !== initial.burstBytes) download_pacing.burst_bytes = current.burstBytes;
+  return Object.keys(download_pacing).length === 0
+    ? null
+    : { op: "download_pacing_set", download_pacing };
+}
+
 export interface ServerLimitsDraft {
   bodyLimit: string;
   readTimeout: string;

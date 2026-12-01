@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"jul/internal/background"
+	"jul/internal/respwriter"
 )
 
 // validateAndServeWithPolicy is mandatory synchronous validation: the stored entry may
@@ -343,7 +344,7 @@ func writeRecorded(w http.ResponseWriter, r *http.Request, rec *recorder, publis
 		// upstream application, which is responsible for sanitizing any output it
 		// generates. Buffering it to decide whether a 304 could be served instead
 		// does not make the cache the origin of the bytes.
-		_, _ = w.Write(rec.body.Bytes())
+		_, _ = respwriter.WriteBufferedBody(w, r, rec.body.Bytes())
 	}
 	return true
 }

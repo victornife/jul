@@ -11,26 +11,27 @@ import (
 	"time"
 )
 
-// Manager owns one budget for the lifetime of a process. It is not connected
-// to serving or configuration.
+// Manager owns one budget for the lifetime of a process. Serving registers
+// unpaced requests with it before configuration activates the budget.
 //
 // Disabling removes the budget from new selections but does not close it:
 // already-selected responses can finish using it. Re-enabling reuses that same
 // budget, so active generations share credit and configuration changes do not
-// create another burst. Select and PrepareEnable provide a transition protocol
-// for unpaced responses, but serving and publication are not connected to it.
+// create another burst. Scope-changing publications fence selections;
+// enabled-to-enabled tuning can reserve a policy without fencing them.
 // Manager, UnpacedLease and EnableGuard must not be copied.
 type Manager struct {
-	mu             sync.Mutex
-	current        atomic.Pointer[Budget]
-	budget         *Budget
-	maxWaiters     int
-	maxOutstanding int
-	now            func() time.Time
-	closed         bool
-	unpaced        uint64
-	enabling       bool
-	drained        chan struct{}
+	mu              sync.Mutex
+	current         atomic.Pointer[Budget]
+	budget          *Budget
+	maxWaiters      int
+	maxOutstanding  int
+	now             func() time.Time
+	closed          bool
+	unpaced         uint64
+	enabling        bool
+	drained         chan struct{}
+	publicationDone chan struct{}
 }
 
 // ErrTransition means selection or configuration cannot proceed while an
@@ -38,8 +39,9 @@ type Manager struct {
 var ErrTransition = errors.New("download budget: enable transition in progress")
 
 // UnpacedLease tracks one potentially eligible response selected while pacing
-// is disabled. Its owner must release it only after all response writes and
-// server-owned finalization have ended.
+// is disabled. Its owner must release it only after application body writes
+// and response-middleware finalization have ended. It does not wait for server
+// or transport finalization and does not bound later network emission.
 type UnpacedLease struct {
 	manager *Manager
 	once    sync.Once
@@ -91,8 +93,9 @@ type EnableGuard struct {
 }
 
 // PrepareEnable blocks new selections and waits for disabled selections to
-// finish. Cancellation leaves the manager disabled and unblocks selections.
-// The returned guard must be released after publication or its cancellation.
+// finish. It does not account for output still queued after their leases end.
+// Cancellation leaves the manager disabled and unblocks selections. The
+// returned guard must be released after publication or its cancellation.
 func (m *Manager) PrepareEnable(ctx context.Context) (*EnableGuard, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -106,7 +109,7 @@ func (m *Manager) PrepareEnable(ctx context.Context) (*EnableGuard, error) {
 		m.mu.Unlock()
 		return nil, ErrClosed
 	}
-	if m.enabling || m.current.Load() != nil {
+	if m.enabling || m.publicationDone != nil || m.current.Load() != nil {
 		m.mu.Unlock()
 		return nil, ErrTransition
 	}
@@ -140,12 +143,39 @@ func (m *Manager) PrepareEnable(ctx context.Context) (*EnableGuard, error) {
 // Activate installs a policy while selections remain fenced. It is the first
 // live commit: no fallible step or cancellation check may follow it.
 func (g *EnableGuard) Activate(policy Policy) error {
-	if !policy.valid() {
+	return g.ActivateWith(policy, func() error { return nil })
+}
+
+// ActivateWith validates and locks the budget before invoking publish. A
+// failing publish must leave its own live state unchanged. After publish
+// succeeds, activation cannot fail, even if the guard's context is cancelled.
+// Publish must be bounded and non-panicking, must not wait on another lock or
+// perform I/O, and must not call this manager or its budget.
+func (g *EnableGuard) ActivateWith(policy Policy, publish func() error) error {
+	if publish == nil {
 		return ErrInvalid
 	}
+	return g.ActivateWithFinalizer(policy, func() (func(), error) {
+		return nil, publish()
+	})
+}
+
+// ActivateWithFinalizer runs the publication's finalizer after releasing the
+// manager and budget locks. A non-nil finalizer is called once even when
+// publish returns an error. Publish must meet ActivateWith's requirements.
+func (g *EnableGuard) ActivateWithFinalizer(policy Policy, publish func() (func(), error)) error {
+	if !policy.valid() || publish == nil {
+		return ErrInvalid
+	}
+	var finalize func()
 	m := g.manager
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer func() {
+		m.mu.Unlock()
+		if finalize != nil {
+			finalize()
+		}
+	}()
 	if m.closed {
 		return ErrClosed
 	}
@@ -155,7 +185,14 @@ func (g *EnableGuard) Activate(policy Policy) error {
 	if err := g.ctx.Err(); err != nil {
 		return err
 	}
-	if err := m.configureLocked(&policy); err != nil {
+	if err := m.configureWithLocked(&policy, func() error {
+		if err := g.ctx.Err(); err != nil {
+			return err
+		}
+		var err error
+		finalize, err = publish()
+		return err
+	}); err != nil {
 		return err
 	}
 	g.activated = true
@@ -202,39 +239,104 @@ func (m *Manager) Current() *Budget {
 	return m.current.Load()
 }
 
+// Snapshot reports the retained budget even while new selections are disabled.
+func (m *Manager) Snapshot() (Snapshot, bool) {
+	m.mu.Lock()
+	budget, enabled := m.budget, m.current.Load() != nil
+	m.mu.Unlock()
+	if budget == nil {
+		return Snapshot{}, enabled
+	}
+	return budget.Snapshot(), enabled
+}
+
 // Configure updates the active budget; nil disables new selections. Enabling
 // requires PrepareEnable and Activate. Invalid policies leave state unchanged.
 func (m *Manager) Configure(policy *Policy) error {
-	if policy != nil && !policy.valid() {
+	return m.ConfigureWith(policy, func() error { return nil })
+}
+
+// ConfigureWith checks the new policy before invoking publish. Publish has the
+// same failure, boundedness and non-reentrancy requirements as ActivateWith.
+func (m *Manager) ConfigureWith(policy *Policy, publish func() error) error {
+	if publish == nil {
 		return ErrInvalid
 	}
+	return m.ConfigureWithFinalizer(policy, func() (func(), error) {
+		return nil, publish()
+	})
+}
+
+// ConfigureWithFinalizer runs the publication's finalizer after releasing the
+// manager and budget locks. A non-nil finalizer is called once even when
+// publish returns an error. Publish must meet ConfigureWith's requirements.
+func (m *Manager) ConfigureWithFinalizer(policy *Policy, publish func() (func(), error)) error {
+	if publish == nil {
+		return ErrInvalid
+	}
+	if policy != nil {
+		candidate := *policy
+		if !candidate.valid() {
+			return ErrInvalid
+		}
+		policy = &candidate
+	}
+	var finalize func()
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer func() {
+		m.mu.Unlock()
+		if finalize != nil {
+			finalize()
+		}
+	}()
 	if m.closed {
 		return ErrClosed
 	}
-	if m.enabling || (policy != nil && m.current.Load() == nil) {
+	if m.enabling || m.publicationDone != nil || (policy != nil && m.current.Load() == nil) {
 		return ErrTransition
 	}
-	return m.configureLocked(policy)
+	return m.configureWithLocked(policy, func() error {
+		var err error
+		finalize, err = publish()
+		return err
+	})
 }
 
-// configureLocked holds mu.
-func (m *Manager) configureLocked(policy *Policy) error {
+// configureWithLocked holds the manager mutex.
+func (m *Manager) configureWithLocked(policy *Policy, publish func() error) error {
 	if policy == nil {
+		if err := publish(); err != nil {
+			return err
+		}
 		m.current.Store(nil)
 		return nil
 	}
-	if m.budget == nil {
-		budget, err := newBudget(*policy, m.maxWaiters, m.maxOutstanding, m.now)
+	budget := m.budget
+	created := budget == nil
+	if created {
+		var err error
+		budget, err = newBudget(*policy, m.maxWaiters, m.maxOutstanding, m.now)
 		if err != nil {
 			return err
 		}
-		m.budget = budget
-	} else if err := m.budget.Reconfigure(*policy); err != nil {
+	}
+	budget.mu.Lock()
+	defer budget.mu.Unlock()
+	if budget.closed {
+		return ErrClosed
+	}
+	if policy.Burst < budget.minimumBurst {
+		return ErrInvalid
+	}
+	if err := publish(); err != nil {
 		return err
 	}
-	m.current.Store(m.budget)
+	if created {
+		m.budget = budget
+	} else {
+		budget.reconfigureLocked(*policy)
+	}
+	m.current.Store(budget)
 	return nil
 }
 
@@ -242,6 +344,12 @@ func (m *Manager) configureLocked(policy *Policy) error {
 // already issued remain settleable.
 func (m *Manager) Close() {
 	m.mu.Lock()
+	for m.publicationDone != nil {
+		done := m.publicationDone
+		m.mu.Unlock()
+		<-done
+		m.mu.Lock()
+	}
 	defer m.mu.Unlock()
 	if m.closed {
 		return
