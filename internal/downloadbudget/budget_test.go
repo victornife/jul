@@ -1011,6 +1011,30 @@ func TestEmissionCanLagReservation(t *testing.T) {
 	settle(t, current, 10)
 }
 
+func TestLowRateOutstandingGrantsAccumulateOverRefills(t *testing.T) {
+	const rate = 256 << 10
+	b, c := makeBudget(t, Policy{Rate: rate, Burst: MaxChunk}, 0, MaxOutstanding)
+	grants := make([]*Grant, 0, MaxOutstanding)
+	for range MaxOutstanding {
+		grants = append(grants, acquire(t, b, MaxChunk))
+		c.advance(250 * time.Millisecond)
+	}
+	snapshot := b.Snapshot()
+	if snapshot.Outstanding != MaxOutstanding || snapshot.ReservedBytes != 64<<20 {
+		t.Fatalf("accumulated reservations = %+v, want 1024 grants and 64 MiB", snapshot)
+	}
+	if _, err := b.Acquire(context.Background(), 1); !errors.Is(err, ErrQueueFull) {
+		t.Fatalf("acquire while all grant slots are held = %v, want queue full", err)
+	}
+	for _, grant := range grants {
+		settle(t, grant, grant.Size())
+	}
+	if snapshot = b.Snapshot(); snapshot.Outstanding != 0 || snapshot.ReservedBytes != 0 ||
+		snapshot.ChargedBytes != 64<<20 {
+		t.Fatalf("settled reservations = %+v", snapshot)
+	}
+}
+
 func TestChunkAndConcurrentSettlement(t *testing.T) {
 	b, _ := makeBudget(t, Policy{MaxRate, MaxBurst}, 1, 1)
 	g := acquire(t, b, math.MaxInt64)

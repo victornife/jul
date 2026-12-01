@@ -761,6 +761,140 @@ func TestDownloadPacingPostPreservesQuotaAndUpstreamRefusals(t *testing.T) {
 	}
 }
 
+func TestDownloadPacingConcurrentPostsRespectUpstreamLimit(t *testing.T) {
+	const active, total = 16, 48
+	entered := make(chan struct{}, active)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	var calls atomic.Int64
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		entered <- struct{}{}
+		<-release
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer backend.Close()
+
+	f, cleanup := minimalFactory(t)
+	defer cleanup()
+	manager, err := downloadbudget.NewManager(128, 128)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	policy := &downloadbudget.Policy{Rate: 1 << 20, Burst: 65536}
+	publication, err := manager.PreparePublication(context.Background(), policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publication.Commit()
+	publication.Release()
+	f.DownloadBudget = manager
+	cfg := config.ProxyTarget("http://exporter", ":0")
+	cfg.Upstreams = []config.UpstreamConfig{{
+		Name: "exporter", Strategy: "round_robin",
+		Servers:    []config.UpstreamServer{{Address: backend.Listener.Addr().String(), Weight: 1}},
+		Resilience: &config.ResilienceConfig{MaxActiveRequests: active, MaxPendingRequests: 0},
+	}}
+	cfg.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: policy.Rate, BurstBytes: policy.Burst}
+	cfg.Servers[0].Locations[0].DownloadPacingPost = true
+	handlers, _, err := f.Build(context.Background(), cfg, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frontend := httptest.NewUnstartedServer(handlers[":0"])
+	frontend.Config.ConnContext = reqdeadline.ConnContext
+	frontend.Start()
+	defer func() {
+		releaseOnce.Do(func() { close(release) })
+		frontend.Close()
+	}()
+
+	type outcome struct {
+		status     int
+		retryAfter string
+		err        error
+	}
+	start := make(chan struct{})
+	results := make(chan outcome, total)
+	client := frontend.Client()
+	client.Timeout = 10 * time.Second
+	var ready sync.WaitGroup
+	ready.Add(total)
+	for range total {
+		go func() {
+			ready.Done()
+			<-start
+			response, err := client.Post(frontend.URL, "text/plain", nil)
+			if err != nil {
+				results <- outcome{err: err}
+				return
+			}
+			_, err = io.Copy(io.Discard, response.Body)
+			_ = response.Body.Close()
+			results <- outcome{status: response.StatusCode, retryAfter: response.Header.Get("Retry-After"), err: err}
+		}()
+	}
+	ready.Wait()
+	close(start)
+	for range active {
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("upstream slots did not fill")
+		}
+	}
+	for range total - active {
+		select {
+		case result := <-results:
+			if result.err != nil || result.status != http.StatusServiceUnavailable || result.retryAfter != "1" {
+				t.Fatalf("upstream refusal = %+v", result)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("excess POSTs did not receive upstream refusals")
+		}
+	}
+	if got := calls.Load(); got != active {
+		t.Fatalf("origin calls while held = %d, want %d", got, active)
+	}
+	releaseOnce.Do(func() { close(release) })
+	for range active {
+		select {
+		case result := <-results:
+			if result.err != nil || result.status != http.StatusOK {
+				t.Fatalf("admitted response = %+v", result)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("admitted POSTs did not finish")
+		}
+	}
+	if refusals := f.Metrics.DownloadPostAdmissionRefusalCount(); refusals != 0 {
+		t.Fatalf("upstream refusals were misattributed to pacing admission: %d", refusals)
+	}
+	if rejected := manager.Current().Snapshot().QueueRejected; rejected != 0 {
+		t.Fatalf("unexpected pacing queue rejections: %d", rejected)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	var entries []observability.LogEntry
+	for time.Now().Before(deadline) {
+		entries = f.AccessLogTail.Snapshot(0)
+		if len(entries) == total {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	refused := 0
+	for _, entry := range entries {
+		if entry.Status == http.StatusServiceUnavailable && entry.UpstreamReason == "proxy_overloaded" && entry.PacingReason == "" {
+			refused++
+		}
+	}
+	if len(entries) != total || refused != total-active {
+		t.Fatalf("access-log entries=%d correctly attributed upstream refusals=%d, want %d and %d",
+			len(entries), refused, total, total-active)
+	}
+}
+
 func TestDownloadPacingFactoryHTTP1EarlyProxyResponse(t *testing.T) {
 	payload := strings.Repeat("an early export result", 6<<10)
 	var calls atomic.Int64
@@ -859,6 +993,134 @@ func TestDownloadPacingFactoryHTTP1EarlyProxyResponse(t *testing.T) {
 	}
 	if snapshot := manager.Current().Snapshot(); snapshot.Outstanding != 0 || snapshot.Waiters != 0 || snapshot.Waits == 0 {
 		t.Fatalf("leaked pacing state: %+v", snapshot)
+	}
+}
+
+func TestDownloadPacingHTTP1EarlyResponseWithCompleteSmallBody(t *testing.T) {
+	responseBody := bytes.Repeat([]byte("export"), 24<<10)
+	for _, size := range []int{1 << 10, 64 << 10} {
+		for _, timing := range []string{"before", "overlap"} {
+			for _, useTLS := range []bool{false, true} {
+				t.Run(fmt.Sprintf("bytes=%d/%s/tls=%t", size, timing, useTLS), func(t *testing.T) {
+					backendReady := make(chan struct{})
+					startResponse := make(chan struct{})
+					responseStarted := make(chan struct{})
+					clientDone := make(chan struct{})
+					var startOnce sync.Once
+					backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+						if err := http.NewResponseController(w).EnableFullDuplex(); err != nil {
+							t.Errorf("backend full duplex: %v", err)
+							return
+						}
+						close(backendReady)
+						<-startResponse
+						w.Header().Set("Content-Length", strconv.Itoa(len(responseBody)))
+						w.WriteHeader(http.StatusOK)
+						if err := http.NewResponseController(w).Flush(); err != nil {
+							t.Errorf("backend flush: %v", err)
+							return
+						}
+						close(responseStarted)
+						if _, err := w.Write(responseBody); err != nil {
+							t.Errorf("backend response: %v", err)
+						}
+						<-clientDone
+					}))
+					defer backend.Close()
+
+					f, cleanup := minimalFactory(t)
+					defer cleanup()
+					manager, err := downloadbudget.NewManager(8, 8)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer manager.Close()
+					policy := &downloadbudget.Policy{Rate: 256 << 10, Burst: 65536}
+					publication, err := manager.PreparePublication(context.Background(), policy)
+					if err != nil {
+						t.Fatal(err)
+					}
+					publication.Commit()
+					publication.Release()
+					f.DownloadBudget = manager
+					cfg := config.ProxyTarget(backend.URL, ":0")
+					cfg.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: policy.Rate, BurstBytes: policy.Burst}
+					cfg.Servers[0].Locations[0].DownloadPacingPost = true
+					handlers, _, err := f.Build(context.Background(), cfg, true)
+					if err != nil {
+						t.Fatal(err)
+					}
+					frontend := httptest.NewUnstartedServer(handlers[":0"])
+					frontend.Config.ConnContext = reqdeadline.ConnContext
+					if useTLS {
+						frontend.StartTLS()
+					} else {
+						frontend.Start()
+					}
+					defer frontend.Close()
+					defer func() {
+						startOnce.Do(func() { close(startResponse) })
+						close(clientDone)
+					}()
+
+					var conn net.Conn
+					if useTLS {
+						tlsConfig := frontend.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+						conn, err = tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp", frontend.Listener.Addr().String(), tlsConfig)
+					} else {
+						conn, err = net.DialTimeout("tcp", frontend.Listener.Addr().String(), time.Second)
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer conn.Close()
+					if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := fmt.Fprintf(conn, "POST / HTTP/1.1\r\nHost: test\r\nContent-Length: %d\r\n\r\n", size); err != nil {
+						t.Fatal(err)
+					}
+					body := bytes.Repeat([]byte("u"), size)
+					if timing == "before" {
+						if _, err := conn.Write(body); err != nil {
+							t.Fatal(err)
+						}
+					} else if _, err := conn.Write(body[:1]); err != nil {
+						t.Fatal(err)
+					}
+					select {
+					case <-backendReady:
+					case <-time.After(3 * time.Second):
+						t.Fatal("backend did not receive request")
+					}
+					startOnce.Do(func() { close(startResponse) })
+					if timing == "overlap" {
+						select {
+						case <-responseStarted:
+						case <-time.After(3 * time.Second):
+							t.Fatal("backend did not start its response")
+						}
+						if _, err := conn.Write(body[1:]); err != nil {
+							t.Fatalf("finish small request body: %v", err)
+						}
+					}
+					reader := bufio.NewReader(conn)
+					response, err := http.ReadResponse(reader, &http.Request{Method: http.MethodPost})
+					if err != nil {
+						t.Fatal(err)
+					}
+					got, readErr := io.ReadAll(response.Body)
+					_ = response.Body.Close()
+					if readErr != nil || response.StatusCode != http.StatusOK || !response.Close || !bytes.Equal(got, responseBody) {
+						t.Fatalf("status=%d close=%t body bytes=%d want=%d error=%v",
+							response.StatusCode, response.Close, len(got), len(responseBody), readErr)
+					}
+					if _, err := reader.ReadByte(); !errors.Is(err, io.EOF) {
+						t.Fatalf("connection ended with %v, want clean EOF", err)
+					}
+				})
+			}
+		}
 	}
 }
 

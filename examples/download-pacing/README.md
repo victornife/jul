@@ -2,8 +2,10 @@
 
 This workload compares disabled and enabled download pacing on an isolated
 constrained link. It also exercises existing request-rate and upstream-admission
-controls. HTTP/1 uses independent connections; HTTP/2 and HTTP/3 use concurrent
-streams on one reused connection. It does not qualify reload or the Console.
+controls. HTTP/1 uses independent connections; HTTP/2 and HTTP/3 normally use
+concurrent streams on one reused connection. The simultaneous-POST workload
+uses four reused multiplexed connections. It does not qualify reload or the
+Console.
 
 The `[download_pacing]` table configures one shared node response-body budget.
 Pacing is disabled by default; enabling requires an integer rate of 1 through
@@ -206,6 +208,44 @@ measure total process CPU time per run; fail above 128 MiB RSS, 128 threads, or
 15 CPU seconds. These sampled process limits exclude the mock origin and
 clients. The workload is an isolated fixture, not evidence for arbitrary real
 networks, uploads, resource peaks between samples, reloads, or Console behavior.
+
+### Predeclared simultaneous POST burst
+
+Separately, run `post-burst post` once each with HTTP/1, HTTP/2 and HTTP/3,
+with pacing disabled and enabled: six runs total. Use the same candidate and
+client binaries for all six. This specifically tests simultaneous dispatch,
+not the staggered API workload above; one repetition cannot establish a
+production capacity or tail-latency claim.
+
+Release 200 POSTs together, each with a six-byte body. The backend holds every
+request until all 200 arrive, then gives each a uniquely identified 1,024-byte
+response. HTTP/1 uses independent connections; HTTP/2 and HTTP/3 use four
+warmed, verified reused connections with 50 streams each. The upstream active
+and pending limits are disabled for this test. Require 200 simultaneous origin
+calls, 200 complete responses with distinct origin identifiers and correct
+SHA-256, no 429/503 or transport errors, and p95 <= 10 s and p99 <= 15 s from
+release to completion. The backend barrier times out after 20 s.
+
+Use the same 4 Mbit/s link with 64 KiB link burst. Enabled runs use 262,144
+bytes/s and a 65,536-byte pacing burst. Receiver samples have a 131,072-byte
+tolerance beyond that burst; this small workload is not by itself proof of a
+wire or writer emission bound. The settled server charge must be exactly
+204,812 bytes (200 responses plus four three-byte warm-ups), versus zero when
+disabled. Require at least one pacing wait when enabled and no pacing queue,
+POST-admission, or upstream-admission refusals. Record sampled waiter and
+grant peaks and qdisc statistics. Apply the same 128 MiB RSS, 128 thread and
+15 CPU-second Jul limits as above; these exclude the mock origin and clients.
+The 200-request burst does not establish behavior at the 1,024-waiter limit.
+
+With the previously built `JUL_BINARY` and `JUL_MULTIPLEX_BINARY`, run for
+each `protocol` in `h1 h2 h3`:
+
+```sh
+sh examples/download-pacing/run.sh post-burst post "$protocol"
+JUL_DOWNLOAD_PACING_RATE=262144 JUL_DOWNLOAD_PACING_BURST=65536 \
+  JUL_DOWNLOAD_PACING_TOLERANCE=131072 \
+  sh examples/download-pacing/run.sh post-burst post "$protocol"
+```
 
 ### Candidate measurements
 

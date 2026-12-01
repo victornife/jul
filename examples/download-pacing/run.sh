@@ -13,8 +13,8 @@ if [ "${1:-}" != "--inside" ]; then
     protocol=${3:-h1}
     [ "$#" -le 3 ] || { echo "too many arguments" >&2; exit 2; }
     case "$mode" in
-        baseline|downloads|flood|limits|range) ;;
-        *) echo "usage: $0 baseline|downloads|flood|limits|range [static|proxy|cache|post|mixed] [h1|h2|h3]" >&2; exit 2 ;;
+        baseline|downloads|flood|post-burst|limits|range) ;;
+        *) echo "usage: $0 baseline|downloads|flood|post-burst|limits|range [static|proxy|cache|post|mixed] [h1|h2|h3]" >&2; exit 2 ;;
     esac
     case "$source" in
         static|proxy|cache|post|mixed) ;;
@@ -34,6 +34,10 @@ if [ "${1:-}" != "--inside" ]; then
     fi
     if [ "$mode" = range ] && { [ "$source" = post ] || [ "$source" = mixed ]; }; then
         echo "range mode supports static, proxy, or cache" >&2
+        exit 2
+    fi
+    if [ "$mode" = post-burst ] && [ "$source" != post ]; then
+        echo "post-burst mode requires the post source" >&2
         exit 2
     fi
     parent_netns=$(readlink /proc/self/ns/net)
@@ -88,12 +92,14 @@ else
         (cd "$repo_dir" && CGO_ENABLED=0 go build -o "$tmpdir/jul" ./cmd/jul)
     fi
 fi
-if [ "$protocol" != h1 ]; then
+if [ "$protocol" != h1 ] || [ "$mode" = post-burst ]; then
     if [ -n "${JUL_MULTIPLEX_BINARY:-}" ]; then
         cp "$(realpath "$JUL_MULTIPLEX_BINARY")" "$tmpdir/multiplex"
     else
         (cd "$repo_dir" && CGO_ENABLED=0 go build -o "$tmpdir/multiplex" ./examples/download-pacing/multiplex)
     fi
+fi
+if [ "$protocol" != h1 ]; then
     openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Jul pacing fixture' \
         -addext 'subjectAltName=IP:10.77.0.1' -keyout "$tmpdir/server.key" \
         -out "$tmpdir/server.crt" >/dev/null 2>&1
@@ -171,6 +177,17 @@ cat >>"$tmpdir/jul.toml" <<EOF
   proxy_pass = "http://api"
   cache = true
   download_pacing_post = true
+EOF
+if [ "$mode" = post-burst ]; then
+    cat >>"$tmpdir/jul.toml" <<EOF
+
+  [[servers.locations]]
+  match = { type = "exact", path = "/post-burst" }
+  proxy_pass = "http://api"
+  download_pacing_post = true
+EOF
+fi
+cat >>"$tmpdir/jul.toml" <<EOF
 
   [[servers.locations]]
   match = { type = "exact", path = "/quota" }
@@ -202,7 +219,7 @@ ip addr add 10.77.0.1/24 dev server-veth
 ip link set server-veth up
 tc qdisc add dev server-veth root tbf rate 4mbit burst 64kb latency 300ms
 
-PYTHONDONTWRITEBYTECODE=1 python3 "$example_dir/backend.py" "$tmpdir/slow-ready" >"$tmpdir/backend.log" 2>&1 &
+PYTHONDONTWRITEBYTECODE=1 python3 "$example_dir/backend.py" "$tmpdir/slow-ready" "$mode" >"$tmpdir/backend.log" 2>&1 &
 backend_pid=$!
 chroot "$tmpdir" /jul -config /jul.toml >"$tmpdir/jul.log" 2>&1 &
 server_pid=$!
@@ -271,11 +288,20 @@ wait_for_settlement() {
     echo "fixture pacing grants did not settle" >&2
     return 1
 }
+pacing_counter() {
+    awk -v metric="$1" 'index($1, metric) == 1 { total += $2 } END { printf "%.0f\n", total }' "$tmpdir/metrics"
+}
 before_charge=$(wait_for_settlement)
+before_waits=$(pacing_counter jul_download_pacing_waits_total)
+before_queue_rejections=$(pacing_counter jul_download_pacing_queue_rejections_total)
+before_post_refusals=$(pacing_counter jul_download_pacing_post_admission_refusals_total)
+before_upstream_refusals=$(pacing_counter jul_upstream_admission_rejected_total)
 clock_ticks=$(getconf CLK_TCK)
 start_cpu_ticks=$(awk '{print $14 + $15}' "/proc/$server_pid/stat")
 max_rss_kb=0
 max_threads=0
+max_waiters=0
+max_grants=0
 sample_server() {
     sample=$(awk '
         /^VmRSS:/ { rss = $2 }
@@ -290,6 +316,12 @@ sample_server() {
     set -- $sample
     [ "$1" -le "$max_rss_kb" ] || max_rss_kb=$1
     [ "$2" -le "$max_threads" ] || max_threads=$2
+    if [ "$mode" = post-burst ]; then
+        stats=$(scrape_pacing) || return 1
+        set -- $stats
+        [ "$2" -le "$max_grants" ] || max_grants=$2
+        [ "$3" -le "$max_waiters" ] || max_waiters=$3
+    fi
 }
 sample_server
 
@@ -323,8 +355,11 @@ unshare -n -- sh -c '
     ip addr add 10.77.0.2/24 dev client-veth
     ip link set client-veth up
     status=0
-    if [ "$protocol" != h1 ]; then
-        "$dir/multiplex" --mode "$mode" --source "$source" --protocol "$protocol" --ca "$dir/server.crt" "$@" &
+    if [ "$protocol" != h1 ] || [ "$mode" = post-burst ]; then
+        if [ "$protocol" != h1 ]; then
+            set -- --ca "$dir/server.crt" "$@"
+        fi
+        "$dir/multiplex" --mode "$mode" --source "$source" --protocol "$protocol" "$@" &
         workload_pid=$!
         wait "$workload_pid" || status=$?
         workload_pid=
@@ -457,6 +492,45 @@ case "$mode" in
         printf 'fixture_accounting: charged_bytes=%s expected_bytes=%s\n' "$charged" "$expected" >&2
         if [ "$charged" -ne "$expected" ]; then
             echo "fixture server accounting did not match delivered body bytes" >&2
+            status=1
+        fi
+        ;;
+    post-burst)
+        expected=0
+        if [ -n "${JUL_DOWNLOAD_PACING_RATE:-}" ]; then
+            expected=$((200 * 1024 + 4 * 3))
+        fi
+        printf 'fixture_accounting: charged_bytes=%s expected_bytes=%s\n' "$charged" "$expected" >&2
+        if [ "$charged" -ne "$expected" ]; then
+            echo "POST burst accounting did not match delivered body bytes" >&2
+            status=1
+        fi
+        waits=$(($(pacing_counter jul_download_pacing_waits_total) - before_waits))
+        queue_rejections=$(($(pacing_counter jul_download_pacing_queue_rejections_total) - before_queue_rejections))
+        post_refusals=$(($(pacing_counter jul_download_pacing_post_admission_refusals_total) - before_post_refusals))
+        upstream_refusals=$(($(pacing_counter jul_upstream_admission_rejected_total) - before_upstream_refusals))
+        printf 'fixture_post_burst: waits=%s peak_sampled_waiters=%s peak_sampled_grants=%s queue_rejections=%s post_refusals=%s upstream_refusals=%s\n' \
+            "$waits" "$max_waiters" "$max_grants" "$queue_rejections" "$post_refusals" "$upstream_refusals" >&2
+        if [ "$queue_rejections" -ne 0 ] || [ "$post_refusals" -ne 0 ] || [ "$upstream_refusals" -ne 0 ]; then
+            echo "POST burst encountered an admission or queue refusal" >&2
+            status=1
+        fi
+        if [ -n "${JUL_DOWNLOAD_PACING_RATE:-}" ] && [ "$waits" -eq 0 ]; then
+            echo "POST burst did not exercise a pacing wait" >&2
+            status=1
+        fi
+        curl --noproxy '*' --max-time 2 -fsS -o "$tmpdir/burst-stats" \
+            http://127.0.0.1:18081/post-burst-stats
+        if ! python3 - "$tmpdir/burst-stats" <<'PY'
+import json
+import sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    stats = json.load(f)
+print(f"fixture_origin: {json.dumps(stats, sort_keys=True)}", file=sys.stderr)
+if stats["arrivals"] != 200 or stats["peak_active"] != 200 or stats["active"] != 0:
+    raise SystemExit("POST burst did not reach and release 200 simultaneous origin calls")
+PY
+        then
             status=1
         fi
         ;;

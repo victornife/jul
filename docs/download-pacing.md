@@ -57,8 +57,15 @@ route security and upstream admission, before dispatch. A full pacing queue or
 timed-out probe returns a bodyless 429 with `Retry-After: 1`; an unavailable
 budget returns a bodyless 503. Refusal headers are not body-byte charges. The
 probe refunds its grant immediately: it checks admission but
-does not reserve the first response byte. Later waits can still occur after a
-backend starts work. A failure after response commitment keeps the original
+does not reserve the first response byte or a concurrency slot. A simultaneous
+burst can therefore dispatch many expensive POSTs while credit is still
+available, then leave their responses waiting for the same budget. The 100 ms
+probe timeout is fixed, not a transfer timeout or a promise of backend
+capacity. Use independently configured upstream `max_active_requests`,
+`max_pending_requests` and `pending_timeout` to bound backend work and its
+queue; a zero active limit is unlimited. Size these controls for the time a
+paced response can hold a slot. Later waits can still occur after a backend
+starts work. A failure after response commitment keeps the original
 status and terminates the stream. POSTs are not automatically retried; a
 backend may have completed a mutation even when its response was interrupted,
 so clients need application-specific idempotency or reconciliation.
@@ -85,8 +92,11 @@ HTTP/1 GETs with a body, visible `Expect` headers on GET, unrecognized
 upgrades and gRPC content types are rejected with 503. A supported HTTP/1.1
 POST body may be fixed-length or chunked and may use `Expect: 100-continue`.
 Jul enables full duplex and closes that connection after the response instead
-of draining an unbounded unread body. A blocked downstream write on this path
-is capped at 30 seconds, or a shorter configured deadline, to break a
+of draining an unbounded unread body. This also closes the connection when the
+body was fully consumed, so the next HTTP/1.1 request needs a new TCP and,
+where applicable, TLS handshake. HTTP/2 or HTTP/3 can reuse a connection with
+independent streams. A blocked downstream write on this path is capped at
+30 seconds, or a shorter configured deadline, to break a
 bidirectional write deadlock. Existing request-read and upstream deadlines
 continue to apply; this is not an absolute upload deadline. HTTP/2 and HTTP/3
 operate per stream so an unrelated stream need not wait for the POST body.
@@ -104,9 +114,24 @@ admission slot.
 
 In addition to rate and burst, delayed use of existing grants can add up to
 65,536 bytes times the sum of the waiter and outstanding limits to a later
-writer-acceptance interval. Transport buffering adds a separate, unbounded
-emission delay. Pacing waits and writes have a 24-hour upper bound, subject to
-shorter configured downstream write and send deadlines and the HTTP/1.1 POST write cap described above. A disconnect cancels
+writer-acceptance interval. The 1,024 outstanding grants alone can reserve
+64 MiB (1,024 x 65,536 bytes); queued minimum-grant waiters can conservatively
+add up to another 64 MiB. At 10 Mbit/s (1,250,000 bytes/s), 64 MiB represents
+about 53.7 seconds of link capacity, and 128 MiB about 107.4 seconds. These
+are upper bounds, not an instantaneous initial allocation: credit has to
+accumulate at the configured rate, and held reservations occupy slots. The
+30-second cap applies to each blocked HTTP/1.1 POST write, not to all
+protocols, queued reservations or network emission.
+
+At 262,144 bytes/s, one 65,536-byte grant represents 250 ms of refill; at
+1 byte/s it represents over 18 hours. The configured minimum burst is also
+65,536 bytes to preserve supported HTTP/2 atomic writes. Very low rates can
+therefore have a large burst relative to the link and very long waits. Choose
+the smallest supported burst when appropriate, bound concurrent work and use
+link shaping when a tighter physical burst limit is required. Transport
+buffering adds a separate, unbounded emission delay. Pacing waits and writes
+have a 24-hour upper bound, subject to shorter configured downstream write and
+send deadlines and the HTTP/1.1 POST write cap described above. A disconnect cancels
 waiting; failure after headers have been committed aborts the response.
 
 An enabled rate and/or burst-only edit keeps admission open and reuses the

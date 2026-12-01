@@ -1,8 +1,8 @@
 // Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
 // SPDX-License-Identifier: agpl
 
-// The multiplex client drives the same constrained-link workload over one
-// HTTP/2 or HTTP/3 connection. Receiver observations are not an emission bound.
+// The client drives constrained-link workloads over HTTP/1, HTTP/2 or HTTP/3.
+// Receiver observations are not an emission bound.
 package main
 
 import (
@@ -28,8 +28,11 @@ import (
 )
 
 const (
-	bodyHash = "de92fade8fa07e8ebcb9cf9dacb387fee40947a0d94a9cb9e36504dd469823ed"
-	apiHash  = "dc51b8c96c2d745df3bd5590d990230a482fd247123599548e0632fdbf97fc22"
+	bodyHash          = "de92fade8fa07e8ebcb9cf9dacb387fee40947a0d94a9cb9e36504dd469823ed"
+	apiHash           = "dc51b8c96c2d745df3bd5590d990230a482fd247123599548e0632fdbf97fc22"
+	burstPostCount    = 200
+	burstClientCount  = 4
+	burstResponseSize = 1024
 )
 
 type result struct {
@@ -143,42 +146,155 @@ func percentile(values []float64, numerator int) float64 {
 }
 
 func run() error {
-	protocol := flag.String("protocol", "", "h2 or h3")
-	mode := flag.String("mode", "", "baseline, downloads or flood")
+	protocol := flag.String("protocol", "", "h1, h2 or h3")
+	mode := flag.String("mode", "", "baseline, downloads, flood or post-burst")
 	source := flag.String("source", "static", "static, proxy, cache, post or mixed")
 	certPath := flag.String("ca", "", "fixture CA certificate")
 	rate := flag.Int64("rate", 0, "body-byte rate; zero disables receiver envelope check")
 	burst := flag.Int64("burst", 0, "body-byte burst")
 	tolerance := flag.Int64("tolerance", 0, "receiver tolerance")
 	flag.Parse()
-	if (*protocol != "h2" && *protocol != "h3") || (*mode != "baseline" && *mode != "downloads" && *mode != "flood") ||
-		(*source != "static" && *source != "proxy" && *source != "cache" && *source != "post" && *source != "mixed") || *certPath == "" ||
+	if (*protocol != "h1" && *protocol != "h2" && *protocol != "h3") ||
+		(*mode != "baseline" && *mode != "downloads" && *mode != "flood" && *mode != "post-burst") ||
+		(*protocol == "h1" && *mode != "post-burst") ||
+		(*mode == "post-burst" && *source != "post") ||
+		(*source != "static" && *source != "proxy" && *source != "cache" && *source != "post" && *source != "mixed") ||
+		(*protocol != "h1" && *certPath == "") ||
 		*rate < 0 || *rate > 1<<30 || *burst < 0 || *burst > 16<<20 || *tolerance < 0 ||
 		*tolerance > 1<<30 || (*rate > 0 && *burst == 0) {
 		return errors.New("invalid workload arguments")
 	}
-	cert, err := os.ReadFile(*certPath)
-	if err != nil {
-		return err
+	var tlsConfig *tls.Config
+	base := "http://10.77.0.1:18080"
+	if *protocol != "h1" {
+		cert, err := os.ReadFile(*certPath)
+		if err != nil {
+			return err
+		}
+		roots := x509.NewCertPool()
+		if !roots.AppendCertsFromPEM(cert) {
+			return errors.New("invalid fixture certificate")
+		}
+		tlsConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+		base = "https://10.77.0.1:18080"
 	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(cert) {
-		return errors.New("invalid fixture certificate")
+	if *mode == "post-burst" {
+		clients := make([]*http.Client, 0, burstClientCount)
+		for range burstClientCount {
+			client, closeTransport := fixtureClient(*protocol, tlsConfig)
+			defer closeTransport()
+			clients = append(clients, client)
+		}
+		return runPostBurst(clients, base, *protocol, *rate, *burst, *tolerance, os.Stdout)
 	}
-	tlsConfig := &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+	client, closeTransport := fixtureClient(*protocol, tlsConfig)
+	defer closeTransport()
+	return runWorkload(client, base, *protocol, *mode, *source, *rate, *burst, *tolerance, os.Stdout)
+}
+
+func fixtureClient(protocol string, tlsConfig *tls.Config) (*http.Client, func()) {
 	var transport http.RoundTripper
 	var closeTransport func()
-	if *protocol == "h2" {
+	switch protocol {
+	case "h1":
+		t := &http.Transport{DisableCompression: true, MaxIdleConns: burstPostCount}
+		transport, closeTransport = t, t.CloseIdleConnections
+	case "h2":
 		t := &http.Transport{TLSClientConfig: tlsConfig, ForceAttemptHTTP2: true, MaxConnsPerHost: 1, DisableCompression: true}
 		transport, closeTransport = t, t.CloseIdleConnections
-	} else {
+	default:
 		t := &http3.Transport{TLSClientConfig: tlsConfig, DisableCompression: true}
 		transport, closeTransport = t, func() { _ = t.Close() }
 	}
-	defer closeTransport()
-	client := &http.Client{Transport: transport, Timeout: 30 * time.Second}
-	const base = "https://10.77.0.1:18080"
-	return runWorkload(client, base, *protocol, *mode, *source, *rate, *burst, *tolerance, os.Stdout)
+	return &http.Client{Transport: transport, Timeout: 30 * time.Second}, closeTransport
+}
+
+func runPostBurst(clients []*http.Client, base, protocol string, rate, burst, tolerance int64, output io.Writer) error {
+	if len(clients) != burstClientCount {
+		return errors.New("POST burst requires four client pools")
+	}
+	major := map[string]int{"h1": 1, "h2": 2, "h3": 3}[protocol]
+	connections := make([]string, len(clients))
+	for i, client := range clients {
+		warm := request(client, http.MethodGet, base+"/tiny.txt", time.Now(), nil)
+		if warm.Error != "" || warm.Status != http.StatusOK || warm.Protocol != major || warm.SHA256 != apiHash {
+			return fmt.Errorf("protocol warmup failed: %+v", warm)
+		}
+		connections[i] = warm.LocalAddr
+	}
+	type burstResult struct {
+		client int
+		result result
+	}
+	var ready sync.WaitGroup
+	ready.Add(burstPostCount)
+	start := make(chan struct{})
+	results := make(chan burstResult, burstPostCount)
+	var samples collector
+	var scheduled time.Time
+	for i := range burstPostCount {
+		go func() {
+			ready.Done()
+			<-start
+			client := i % len(clients)
+			results <- burstResult{client, request(clients[client], http.MethodPost, base+"/post-burst", scheduled, &samples)}
+		}()
+	}
+	ready.Wait()
+	scheduled = time.Now()
+	close(start)
+
+	wantHash := sha256.Sum256([]byte(strings.Repeat("x", burstResponseSize)))
+	wantSHA := hex.EncodeToString(wantHash[:])
+	statuses := make(map[int]int)
+	origins := make(map[string]bool)
+	latencies := make([]float64, 0, burstPostCount)
+	integrity, reused := true, true
+	for range burstPostCount {
+		entry := <-results
+		res := entry.result
+		statuses[res.Status]++
+		integrity = integrity && res.Error == "" && res.Status == http.StatusOK && res.Protocol == major &&
+			res.Bytes == burstResponseSize && res.SHA256 == wantSHA && res.OriginID != "" && !origins[res.OriginID]
+		if res.OriginID != "" {
+			origins[res.OriginID] = true
+		}
+		if protocol != "h1" {
+			reused = reused && res.Reused && res.LocalAddr == connections[entry.client]
+		}
+		latencies = append(latencies, res.Offered)
+	}
+	p95, p99 := percentile(latencies, 95), percentile(latencies, 99)
+	latencyOK := p95 <= 10 && p99 <= 15
+	envelopeOK := true
+	summary := map[string]any{
+		"protocol": protocol, "mode": "post-burst", "offered": burstPostCount,
+		"client_pools": burstClientCount, "statuses": statuses,
+		"unique_origin_responses": len(origins),
+		"p95_seconds":             p95, "p99_seconds": p99,
+		"integrity_passed": integrity && !samples.full, "latency_passed": latencyOK,
+	}
+	if protocol != "h1" {
+		summary["connection_reused"] = reused
+	}
+	if rate > 0 {
+		excess := samples.excess(rate)
+		envelopeOK = excess <= float64(burst+tolerance)
+		summary["receiver_envelope"] = map[string]any{
+			"max_excess_bytes": excess, "burst_bytes": burst, "tolerance_bytes": tolerance,
+			"sample_count": len(samples.samples), "passed": envelopeOK,
+			"limitation": "receiver timing does not prove a server emission bound",
+		}
+	}
+	ok := integrity && reused && !samples.full && latencyOK && envelopeOK
+	summary["passed"] = ok
+	if err := json.NewEncoder(output).Encode(summary); err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("POST burst failed integrity, protocol, connection, envelope or latency checks")
+	}
+	return nil
 }
 
 func runWorkload(client *http.Client, base, protocol, mode, source string, rate, burst, tolerance int64, output io.Writer) error {

@@ -291,6 +291,51 @@ class EnvelopeTests(unittest.TestCase):
             thread.join()
             server.server_close()
 
+    def test_backend_burst_barrier_reports_arrivals_and_timeout(self):
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), backend.Handler)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+
+        def post():
+            connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+            try:
+                connection.request("POST", "/post-burst", b"export")
+                response = connection.getresponse()
+                return response.status, response.getheader("X-Fixture-Origin"), response.read()
+            finally:
+                connection.close()
+
+        def stats():
+            connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+            try:
+                connection.request("GET", "/post-burst-stats")
+                response = connection.getresponse()
+                self.assertEqual(response.status, 200)
+                return json.loads(response.read())
+            finally:
+                connection.close()
+
+        try:
+            with mock.patch.object(backend, "BURST_GATE", threading.Barrier(2, timeout=2)), \
+                    mock.patch.object(backend, "BURST_ARRIVALS", 0), \
+                    mock.patch.object(backend, "BURST_ACTIVE", 0), \
+                    mock.patch.object(backend, "BURST_PEAK", 0):
+                with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                    first, second = [future.result() for future in (pool.submit(post), pool.submit(post))]
+                self.assertEqual((first[0], second[0]), (200, 200))
+                self.assertNotEqual(first[1], second[1])
+                self.assertEqual((first[2], second[2]), (b"x" * 1024, b"x" * 1024))
+                self.assertEqual(stats(), {"arrivals": 2, "active": 0, "peak_active": 2})
+
+                backend.BURST_GATE = threading.Barrier(2, timeout=0.1)
+                status, _, _ = post()
+                self.assertEqual(status, 503)
+                self.assertEqual(stats(), {"arrivals": 3, "active": 0, "peak_active": 2})
+        finally:
+            server.shutdown()
+            thread.join()
+            server.server_close()
+
     def test_runnable_export_example_validates_request_and_streams_body(self):
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), post_export.Handler)
         thread = threading.Thread(target=server.serve_forever)
