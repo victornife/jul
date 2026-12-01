@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"jul/internal/config"
+	"jul/internal/middleware"
 )
 
 // accessLogTarget is config.ProxyTarget plus an [observability.access_log]
@@ -76,6 +77,29 @@ func TestAccessLogHotAppliesFileSink(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "method=GET") {
 		t.Errorf("file sink missing the served request: %q", data)
+	}
+}
+
+// The server pins access sinks with the handler generation, so the prepared
+// (production-wrapped) handlers must expose the generation's sink set.
+func TestAccessLogPreparedHandlersExposeSinkSet(t *testing.T) {
+	f, cleanup := minimalFactory(t)
+	defer cleanup()
+
+	path := filepath.Join(t.TempDir(), "access.log")
+	cfg := accessLogTarget(t, config.AccessLogConfig{Sinks: []string{"file"}, File: path, Format: "text"})
+	handlers, _, _, abortFn, err := f.Prepare(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	defer abortFn()
+	for addr, h := range handlers {
+		r, ok := h.(middleware.AccessReserver)
+		if !ok || r.AccessSinks() == nil {
+			t.Fatalf("handler %s (%T) hides its access sink set", addr, h)
+		}
+		holds := r.AccessSinks().Reserve()
+		holds.Release()
 	}
 }
 

@@ -40,6 +40,17 @@ func applyPatch(c *config.Config, req patchRequest) (string, error) {
 		loc.ProxyPass = req.Target
 		return fmt.Sprintf("route %s%s proxy_pass set to %s", req.Listen, req.Path, req.Target), nil
 
+	case "location_set_download_pacing_post":
+		if req.Enabled == nil {
+			return "", fmt.Errorf("location_set_download_pacing_post: enabled is required")
+		}
+		srv, loc, err := resolveLocationMutationTarget(c, req)
+		if err != nil {
+			return "", err
+		}
+		loc.DownloadPacingPost = *req.Enabled
+		return fmt.Sprintf("route %s%s POST response pacing %s", srv.Listen, loc.Match.Path, onOff(*req.Enabled)), nil
+
 	case "route_toggle_cache":
 		loc, err := findLocation(c, req.locationTarget())
 		if err != nil {

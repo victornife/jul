@@ -4,12 +4,15 @@
 package middleware
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"sync/atomic"
 	"time"
 
 	"jul/internal/clientaddr"
+	"jul/internal/respwriter"
 )
 
 // AccessRecord is the data captured for one completed request. It is the stable
@@ -46,8 +49,10 @@ type AccessRecord struct {
 	// taxonomy in internal/upstream. It is empty for a request that never
 	// reached an upstream or reached one successfully.
 	UpstreamReason string
-	UserAgent      string
-	Proto          string
+	// PacingReason is a bounded download-pacing refusal or termination reason.
+	PacingReason string
+	UserAgent    string
+	Proto        string
 }
 
 // AccessSink consumes completed access-log records. The access-log middleware
@@ -56,6 +61,123 @@ type AccessRecord struct {
 // otherwise backs up request handling.
 type AccessSink interface {
 	Log(AccessRecord)
+}
+
+// HeldAccessSink is implemented by sinks whose resources a generation can
+// retire while requests are in flight. AccessLog holds each one from request
+// start until the record is emitted. HoldAccessSink returns a release
+// function, or nil when the sink is already retired and must not be written.
+type HeldAccessSink interface {
+	AccessSink
+	HoldAccessSink() func()
+}
+
+// AccessSinkSet is one generation's access sinks. The server reserves its
+// retirable sinks atomically with pinning the serving generation, so a forced
+// retirement between dispatch and AccessLog cannot skip the record.
+type AccessSinkSet struct {
+	sinks     []AccessSink
+	retirable bool
+}
+
+// NewAccessSinkSet groups the sinks AccessLogSet fans records out to.
+func NewAccessSinkSet(sinks ...AccessSink) *AccessSinkSet {
+	set := &AccessSinkSet{sinks: sinks}
+	for _, s := range sinks {
+		if _, ok := s.(HeldAccessSink); ok {
+			set.retirable = true
+		}
+	}
+	return set
+}
+
+// AccessHolds is one request's reservation of a set's retirable sinks.
+// AccessLogSet claims it; a reservation nobody claims, such as one for a
+// request answered before reaching AccessLog, is released by Release.
+type AccessHolds struct {
+	set     *AccessSinkSet
+	held    []func()
+	claimed atomic.Bool
+}
+
+// Reserve holds every retirable sink of the set, or returns nil when the set
+// has none. A nil entry means that sink is already retired.
+func (s *AccessSinkSet) Reserve() *AccessHolds {
+	if s == nil || !s.retirable {
+		return nil
+	}
+	h := &AccessHolds{set: s, held: make([]func(), len(s.sinks))}
+	for i, sink := range s.sinks {
+		if held, ok := sink.(HeldAccessSink); ok {
+			h.held[i] = held.HoldAccessSink()
+		}
+	}
+	return h
+}
+
+// Release drops an unclaimed reservation. It is a no-op once AccessLogSet has
+// claimed it, because the claimer releases each hold after its record.
+func (h *AccessHolds) Release() {
+	if h == nil || !h.claimed.CompareAndSwap(false, true) {
+		return
+	}
+	for _, release := range h.held {
+		if release != nil {
+			release()
+		}
+	}
+}
+
+type accessHoldsKey struct{}
+
+// WithAccessHolds carries reservations made before dispatch to AccessLogSet.
+func WithAccessHolds(ctx context.Context, holds ...*AccessHolds) context.Context {
+	var all []*AccessHolds
+	if prev, ok := ctx.Value(accessHoldsKey{}).([]*AccessHolds); ok {
+		all = append(all, prev...)
+	}
+	for _, h := range holds {
+		if h != nil {
+			all = append(all, h)
+		}
+	}
+	if len(all) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, accessHoldsKey{}, all)
+}
+
+// claimAccessHolds claims the pre-dispatch reservation of set, if any.
+func claimAccessHolds(ctx context.Context, set *AccessSinkSet) *AccessHolds {
+	all, _ := ctx.Value(accessHoldsKey{}).([]*AccessHolds)
+	for _, h := range all {
+		if h.set == set && h.claimed.CompareAndSwap(false, true) {
+			return h
+		}
+	}
+	return nil
+}
+
+// AccessReserver is implemented by a listener handler whose access sinks the
+// server reserves when it pins the handler's generation.
+type AccessReserver interface {
+	http.Handler
+	AccessSinks() *AccessSinkSet
+}
+
+type accessReservingHandler struct {
+	http.Handler
+	set *AccessSinkSet
+}
+
+func (h accessReservingHandler) AccessSinks() *AccessSinkSet { return h.set }
+
+// WithAccessSinks marks h as served through set, so the server can reserve it.
+func WithAccessSinks(h http.Handler, set *AccessSinkSet) http.Handler {
+	if set == nil || !set.retirable {
+		return h
+	}
+	return accessReservingHandler{Handler: h, set: set}
 }
 
 // SlogSink writes access records to an slog.Logger, reproducing the structured
@@ -102,6 +224,9 @@ func (s *SlogSink) Log(rec AccessRecord) {
 	if rec.UpstreamReason != "" {
 		attrs = append(attrs, "upstream_reason", rec.UpstreamReason)
 	}
+	if rec.PacingReason != "" {
+		attrs = append(attrs, "pacing_reason", rec.PacingReason)
+	}
 	if rec.TraceID != "" {
 		attrs = append(attrs, "trace_id", rec.TraceID)
 	}
@@ -113,40 +238,81 @@ func (s *SlogSink) Log(rec AccessRecord) {
 // composition root assembles the set (slog today; Console ring and audit mirror
 // later) and passes it here. With no sinks the middleware is a pass-through.
 func AccessLog(sinks ...AccessSink) Middleware {
+	return AccessLogSet(NewAccessSinkSet(sinks...))
+}
+
+// AccessLogSet is AccessLog over a set the server may have reserved before
+// dispatch.
+func AccessLogSet(set *AccessSinkSet) Middleware {
 	return func(next http.Handler) http.Handler {
-		if len(sinks) == 0 {
+		if set == nil || len(set.sinks) == 0 {
 			return next
 		}
+		sinks := set.sinks
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
+			// Retirable sinks stay held until the record is emitted. The server
+			// normally reserved them with the generation; otherwise reserve now.
+			var held []func()
+			if set.retirable {
+				holds := claimAccessHolds(r.Context(), set)
+				if holds == nil {
+					holds = set.Reserve()
+					holds.claimed.Store(true)
+				}
+				held = holds.held
+			}
 			rec := NewRecorder(w)
 
 			r = enableUpstreamReason(r)
+			completed := false
+			defer func() {
+				status := rec.Status()
+				if !completed && !rec.wroteHeader {
+					status = 0
+				}
+				record := AccessRecord{
+					Time:           start,
+					Method:         r.Method,
+					Host:           r.Host,
+					Path:           r.URL.Path,
+					Query:          r.URL.RawQuery,
+					Status:         status,
+					Bytes:          rec.Bytes(),
+					Duration:       time.Since(start),
+					Client:         addrText(clientaddr.Client(r)),
+					Peer:           addrText(clientaddr.Peer(r)),
+					RequestID:      RequestIDFrom(r.Context()),
+					UpstreamReason: UpstreamReasonFrom(r.Context()),
+					PacingReason:   PacingReasonFrom(r.Context()),
+					TraceID:        TraceIDFrom(r.Context()),
+					UserAgent:      r.UserAgent(),
+					Proto:          r.Proto,
+				}
+				if id, ok := clientaddr.FromContext(r.Context()); ok {
+					record.ClientSource, record.ClientResult = id.Source.String(), id.Result.String()
+				}
+				emit := func() {
+					record.PacingReason = PacingReasonFrom(r.Context())
+					for i, s := range sinks {
+						if held == nil {
+							s.Log(record)
+							continue
+						}
+						if _, ok := s.(HeldAccessSink); !ok {
+							s.Log(record)
+						} else if held[i] != nil {
+							s.Log(record)
+							held[i]()
+						}
+					}
+				}
+				if !respwriter.AfterHTTP1Finalization(r, emit) {
+					emit()
+				}
+			}()
 			next.ServeHTTP(rec.Writer(), r)
-
-			record := AccessRecord{
-				Time:           start,
-				Method:         r.Method,
-				Host:           r.Host,
-				Path:           r.URL.Path,
-				Query:          r.URL.RawQuery,
-				Status:         rec.Status(),
-				Bytes:          rec.Bytes(),
-				Duration:       time.Since(start),
-				Client:         addrText(clientaddr.Client(r)),
-				Peer:           addrText(clientaddr.Peer(r)),
-				RequestID:      RequestIDFrom(r.Context()),
-				UpstreamReason: UpstreamReasonFrom(r.Context()),
-				TraceID:        TraceIDFrom(r.Context()),
-				UserAgent:      r.UserAgent(),
-				Proto:          r.Proto,
-			}
-			if id, ok := clientaddr.FromContext(r.Context()); ok {
-				record.ClientSource, record.ClientResult = id.Source.String(), id.Result.String()
-			}
-			for _, s := range sinks {
-				s.Log(record)
-			}
+			completed = true
 		})
 	}
 }

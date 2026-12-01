@@ -43,6 +43,9 @@ type sendTimeoutConnection struct {
 	mu               sync.Mutex
 	timeout          time.Duration
 	absoluteDeadline time.Time
+	finalize         func(error)
+	afterFinalize    []func()
+	finalizeError    error
 }
 
 func WithSendTimeoutConnection(connection net.Conn) net.Conn {
@@ -87,7 +90,42 @@ func SendTimeoutConnState(connection net.Conn, state http.ConnState) {
 		tracked.mu.Lock()
 		tracked.timeout = 0
 		tracked.mu.Unlock()
+		tracked.finishHTTP1()
 	}
+}
+
+// ObserveHTTP1Finalization reports socket write failures through net/http's final
+// framing/trailer flush. Register only after the handler's final write deadline
+// is installed. net/http clears that deadline after finishRequest, before TLS
+// closure; ConnState is the fallback for aborted requests. No writer or
+// handler-owned resources may be touched by the callback.
+func ObserveHTTP1Finalization(request *http.Request, finalize func(error)) bool {
+	connection, ok := request.Context().Value(sendTimeoutContextKey{}).(*sendTimeoutConnection)
+	if !ok || request.ProtoMajor != 1 {
+		return false
+	}
+	connection.mu.Lock()
+	connection.finalize = finalize
+	connection.mu.Unlock()
+	return true
+}
+
+// AfterHTTP1Finalization defers after until the registered socket observer has
+// run. Callbacks run once, in registration order, on the final flush, its
+// failure, or the ConnState idle/hijacked/closed fallback. It returns false
+// when no observer owns finalization; the caller must then run after itself.
+func AfterHTTP1Finalization(request *http.Request, after func()) bool {
+	connection, ok := request.Context().Value(sendTimeoutContextKey{}).(*sendTimeoutConnection)
+	if !ok || request.ProtoMajor != 1 {
+		return false
+	}
+	connection.mu.Lock()
+	defer connection.mu.Unlock()
+	if connection.finalize == nil {
+		return false
+	}
+	connection.afterFinalize = append(connection.afterFinalize, after)
+	return true
 }
 
 func FinishRequestSendTimeout(writer http.ResponseWriter, request *http.Request, timeout time.Duration, absolute time.Time) {
@@ -102,10 +140,35 @@ func (connection *sendTimeoutConnection) SetWriteDeadline(deadline time.Time) er
 	connection.mu.Lock()
 	connection.absoluteDeadline = deadline
 	connection.mu.Unlock()
+	if deadline.IsZero() {
+		connection.finishHTTP1()
+	}
 	return connection.Conn.SetWriteDeadline(deadline)
 }
 
-func (connection *sendTimeoutConnection) Write(body []byte) (int, error) {
+func (connection *sendTimeoutConnection) finishHTTP1() {
+	connection.mu.Lock()
+	finalize, after, err := connection.finalize, connection.afterFinalize, connection.finalizeError
+	connection.finalize, connection.afterFinalize, connection.finalizeError = nil, nil, nil
+	connection.mu.Unlock()
+	if finalize != nil {
+		finalize(err)
+	}
+	for _, fn := range after {
+		fn()
+	}
+}
+
+func (connection *sendTimeoutConnection) Write(body []byte) (n int, writeErr error) {
+	defer func() {
+		if writeErr != nil {
+			connection.mu.Lock()
+			if connection.finalize != nil && connection.finalizeError == nil {
+				connection.finalizeError = writeErr
+			}
+			connection.mu.Unlock()
+		}
+	}()
 	connection.mu.Lock()
 	timeout, absolute := connection.timeout, connection.absoluteDeadline
 	connection.mu.Unlock()

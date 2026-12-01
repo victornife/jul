@@ -30,9 +30,11 @@ type requestScope struct {
 	requestID      string
 	labels         *HTTPMetricLabels
 	upstreamReason *upstreamReasonHolder
+	pacingReason   *upstreamReasonHolder
 	policyWriter   *policyWriter
 	labelsBuf      HTTPMetricLabels
 	reasonBuf      upstreamReasonHolder
+	pacingBuf      upstreamReasonHolder
 }
 
 func requestScopeFrom(ctx context.Context) *requestScope {
@@ -46,6 +48,7 @@ func cloneRequestScope(ctx context.Context) *requestScope {
 			requestID:      prev.requestID,
 			labels:         prev.labels,
 			upstreamReason: prev.upstreamReason,
+			pacingReason:   prev.pacingReason,
 			policyWriter:   prev.policyWriter,
 		}
 	}
@@ -72,6 +75,7 @@ func RequestID() Middleware {
 			r.Header.Set(HeaderRequestID, id)
 			w.Header().Set(HeaderRequestID, id)
 			scope := &requestScope{requestID: id}
+			scope.pacingReason = &scope.pacingBuf
 			ctx := context.WithValue(r.Context(), requestScopeKey{}, scope)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})

@@ -57,6 +57,7 @@ import {
   type LimitsDraft,
 } from "@/lib/trafficToml.ts";
 import { describePatchBatchError, useRunPatchBatch } from "@/lib/useRunPatchBatch.ts";
+import { routeTargetFromProjection } from "@/lib/routePatch.ts";
 import {
   AffectedRoutes,
   CheckboxGroup,
@@ -205,10 +206,17 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
   const compressionInitial = useRef<CompressionDraft>(seedCompression(current));
   const rateLimitInitial = useRef<RateLimitDraft>(seedRateLimit(current));
   const downloadPacingInitial = useRef<DownloadPacingDraft>(seedDownloadPacing(current));
+  const downloadPacingBaseVersion = useRef(current.base_version);
   const cacheInitial = useRef<CacheDraft>(seedCache(current));
   const [compression, setCompression] = useState(compressionInitial.current);
   const [rateLimit, setRateLimit] = useState(rateLimitInitial.current);
   const [downloadPacing, setDownloadPacing] = useState(downloadPacingInitial.current);
+  const [postRouteKey, setPostRouteKey] = useState("");
+  const [postRouteEnabled, setPostRouteEnabled] = useState(false);
+  const [postRouteBaseline, setPostRouteBaseline] = useState<{
+    enabled: boolean;
+    version: string | undefined;
+  } | null>(null);
   const [cache, setCache] = useState(cacheInitial.current);
 
   const [targetServerKey, setTargetServerKey] = useState("");
@@ -252,6 +260,41 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
     downloadPacingInitial.current,
     downloadPacing,
   );
+  const postRoutes = (routes.data ?? []).flatMap((route) =>
+    route.locations
+      .filter(
+        (loc) =>
+          loc.download_pacing_post !== undefined &&
+          (loc.action === "proxy" || loc.action === "static"),
+      )
+      .map((loc) => ({
+        key: JSON.stringify(routeTargetFromProjection(route, loc)),
+        route,
+        loc,
+      })),
+  );
+  const selectedPostRoute = postRoutes.find((item) => item.key === postRouteKey);
+  const postRouteDirty =
+    postRouteKey !== "" && postRouteBaseline !== null && postRouteBaseline.enabled !== postRouteEnabled;
+  const postRouteStale =
+    postRouteBaseline !== null &&
+    (selectedPostRoute === undefined || selectedPostRoute.route.base_version !== postRouteBaseline.version);
+  const pacingBasesMismatch =
+    postRouteDirty &&
+    downloadPacingOperation !== null &&
+    (!downloadPacingBaseVersion.current ||
+      downloadPacingBaseVersion.current !== postRouteBaseline.version);
+  const postRouteOperation: ConfigPatch | null =
+    selectedPostRoute !== undefined && postRouteDirty
+      ? {
+          op: "location_set_download_pacing_post",
+          ...routeTargetFromProjection(selectedPostRoute.route, selectedPostRoute.loc),
+          ...(selectedPostRoute.loc.route_id !== undefined
+            ? { route_id: selectedPostRoute.loc.route_id }
+            : {}),
+          enabled: postRouteEnabled,
+        }
+      : null;
   const limitsOperation =
     selectedRoute !== null && limitBaseline !== null
       ? buildServerLimitsPatch(selectedRoute, limitBaseline, serverLimits)
@@ -290,10 +333,10 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
     batch.clearError();
   };
 
-  const runTyped = (operation: ConfigPatch | null): void => {
+  const runTyped = (operations: ConfigPatch[], baseVersion?: string): void => {
     clearErrors();
-    if (operation === null) return;
-    void batch.run([operation]);
+    if (operations.length === 0) return;
+    void batch.run(operations, baseVersion);
   };
 
   const reviewCache = async (): Promise<void> => {
@@ -389,6 +432,10 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
           : kind === "limits"
             ? limitsOperation
             : null;
+  const typedOperations = [
+    ...(typedOperation !== null ? [typedOperation] : []),
+    ...(kind === "download_pacing" && postRouteOperation !== null ? [postRouteOperation] : []),
+  ];
   const busy = batch.busy || cacheReviewing;
   const reviewDisabled =
     busy ||
@@ -401,7 +448,10 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
         cacheBase.isLoading ||
         cacheBase.isFetching ||
         cacheBase.isError
-      : typedOperation === null);
+      : typedOperations.length === 0 ||
+        (kind === "download_pacing" &&
+          ((postRouteDirty && (!postRouteBaseline.version || postRouteStale)) ||
+            pacingBasesMismatch)));
 
   const toggleListValue = (values: readonly string[], value: string, on: boolean): string[] =>
     on ? [...values, value] : values.filter((item) => item !== value);
@@ -584,10 +634,100 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
               }}
             />
             <p className="text-xs text-jul-muted">
-              Applies to eligible GET responses, not POST operations or WebSocket tunnel frames.
+              Applies to eligible GET responses and explicitly opted-in POST responses, not
+              WebSocket tunnel frames.
               Counts content-encoded body bytes accepted by the response writer, not network
               emission; leave headroom for transport queues, framing, retransmissions and other
               traffic. Pacing waits can prolong downloads and hold upstream admission slots.
+              Static handlers still return 405 for POST; route method matching and cache rules do
+              not change.
+            </p>
+            <label className="block space-y-1">
+              <span className="text-sm font-medium text-jul-text">POST response route</span>
+              <select
+                value={postRouteKey}
+                onChange={(event) => {
+                  if (
+                    postRouteDirty &&
+                    !window.confirm("Changing route will discard the unsaved POST pacing edit. Continue?")
+                  ) {
+                    return;
+                  }
+                  const key = event.target.value;
+                  const choice = postRoutes.find((item) => item.key === key);
+                  setPostRouteKey(key);
+                  setPostRouteEnabled(choice?.loc.download_pacing_post ?? false);
+                  setPostRouteBaseline(
+                    choice === undefined
+                      ? null
+                      : {
+                          enabled: choice.loc.download_pacing_post ?? false,
+                          version: choice.route.base_version,
+                        },
+                  );
+                  clearErrors();
+                }}
+                className="w-full rounded-md border border-jul-border bg-jul-surface px-3 py-1.5 text-sm text-jul-text"
+              >
+                <option value="">Select a route</option>
+                {postRoutes.map(({ key, route, loc }) => (
+                  <option key={key} value={key}>
+                    {route.listen} — {(route.server_names ?? []).join(", ") || "(any host)"} —{" "}
+                    {loc.type} {loc.match}
+                    {loc.predicates ? ` — ${loc.predicates}` : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {routes.isError && (
+              <p role="alert" className="text-xs text-jul-warning">
+                Routes could not be loaded; POST route editing is unavailable.
+              </p>
+            )}
+            {!routes.isLoading && postRoutes.length === 0 && !routes.isError && (
+              <p className="text-xs text-jul-muted">
+                No eligible routes with a POST pacing projection are available.
+              </p>
+            )}
+            {selectedPostRoute !== undefined && (
+              <>
+                <Toggle
+                  label="Pace this route's POST responses"
+                  checked={postRouteEnabled}
+                  onChange={(enabled) => {
+                    setPostRouteEnabled(enabled);
+                    clearErrors();
+                  }}
+                />
+                {!postRouteBaseline?.version && (
+                  <p role="alert" className="text-xs text-jul-warning">
+                    The route revision is unavailable. Reload before editing this route.
+                  </p>
+                )}
+              </>
+            )}
+            {postRouteStale && (
+              <p role="alert" className="text-xs text-jul-warning">
+                The route revision changed. Reopen the editor or reselect the route before review.
+              </p>
+            )}
+            {pacingBasesMismatch && (
+              <p role="alert" className="text-xs text-jul-warning">
+                The policy and route revisions do not match or are unavailable. Reopen the editor,
+                or review the policy and route separately.
+              </p>
+            )}
+            <p className="text-xs text-jul-muted">
+              As an initial ceiling, try 80–85% of measured ISP or NIC capacity: divide bits/s by
+              eight for bytes/s. Size each direction separately and sum the budgets of replicas
+              sharing a bottleneck. Validate latency under load. A 1 GiB response takes approximately{" "}
+              {downloadPacing.rateBytesPerSecond > 0
+                ? `${(1073741824 / downloadPacing.rateBytesPerSecond).toFixed(1)} seconds`
+                : "a configured positive rate"}{" "}
+              at the sustained rate before sharing and burst effects. Changes to scope or
+              enablement can temporarily refuse requests during publication. A POST admission
+              shortage can return 429 before dispatch; after dispatch an interrupted response
+              does not prove that the backend mutation failed.
             </p>
           </div>
         )}
@@ -928,7 +1068,14 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
             disabled={reviewDisabled}
             onClick={() => {
               if (kind === "cache") void reviewCache();
-              else runTyped(typedOperation);
+              else runTyped(
+                typedOperations,
+                kind === "download_pacing"
+                  ? postRouteDirty
+                    ? postRouteBaseline.version
+                    : downloadPacingBaseVersion.current
+                  : undefined,
+              );
             }}
             className="rounded-md bg-jul-accent px-3 py-1.5 text-sm font-medium text-jul-bg disabled:opacity-40"
           >

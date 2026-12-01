@@ -11,12 +11,15 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"jul/internal/downloadbudget"
+	"jul/internal/reqdeadline"
 	"jul/internal/respwriter"
 	"jul/internal/websocketx"
 )
@@ -36,6 +39,12 @@ type DownloadPacingOptions struct {
 	WriteTimeout     time.Duration
 	WaitTimeout      time.Duration
 	AbsoluteDeadline time.Time
+	// PostAdmissionTimeout bounds the pre-dispatch credit probe for opted-in
+	// POST proxies. Zero leaves admission to the caller.
+	PostAdmissionTimeout   time.Duration
+	OnPostAdmissionRefusal func(reason string)
+	OnFailure              func(reason, phase string)
+	OnRefusalError         func(error)
 	// PreserveServerDeadline avoids replacing an opaque server-owned deadline
 	// during successful operations. It requires a verified underlying writer
 	// that supports per-stream write deadlines and reports deadline errors.
@@ -88,7 +97,10 @@ type DownloadPacingHTTP3Contract struct {
 	ConfiguredBurst int64
 }
 
-const pacingHTTP3BufferSize int64 = 4096
+const (
+	pacingHTTP3BufferSize         int64 = 4096
+	pacingHTTP1DuplexWriteTimeout       = 30 * time.Second
+)
 
 // ErrDownloadPacingWaitTimeout distinguishes grant exhaustion from I/O timeouts.
 var ErrDownloadPacingWaitTimeout = errors.New("download pacing: grant wait timed out")
@@ -119,9 +131,11 @@ const (
 // must implement working write deadlines; unsupported deadlines fail closed.
 // Flush also requires an error-reporting FlushError on the first flush-capable
 // underlying writer; a void-only Flusher cannot report a failed stream.
-// HTTP/1 requires a bodyless request because net/http may drain an unread
-// request body while writing the response. HTTP/2 supports request bodies:
-// Go's HTTP/2 server writes responses independently of request-body reads.
+// HTTP/1 ordinarily requires a bodyless request because net/http may drain an
+// unread request body while writing the response. Explicitly eligible HTTP/1.1
+// POST bodies use full duplex and close the connection unless request EOF is
+// known before response commitment. HTTP/2 supports request bodies: Go's HTTP/2
+// server writes responses independently of request-body reads.
 // HTTP/3 is disabled unless HTTP3Eligible opts in a verified ordinary route;
 // its pinned quic-go server also writes independently of request-body reads.
 // HEAD bypasses the wrapper because an HTTP server sends no response body.
@@ -153,7 +167,8 @@ const (
 // Count selection separately from bytes actually shaped; hijacks and empty
 // responses may emit no budgeted bytes.
 // An arbitrary wrapper can advertise FlushError while suppressing errors;
-// server-owned post-handler finalization is outside this writer's deadline.
+// HTTP/1 POST body handling leaves a bounded deadline installed for server-owned
+// post-handler finalization, including buffered bytes and trailers.
 // HTTP/1 whole-write Content-Length checks assume Go's net/http server and
 // a transparent writer chain below pacing. HTTP/2 writes stay atomic to
 // preserve per-call Content-Length behavior. The configured burst must cover
@@ -181,12 +196,14 @@ func DownloadPacing(budget *downloadbudget.Budget, opts DownloadPacingOptions) (
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			selection := DownloadPacingBypassedScope
+			var h1BodyOwner *reqdeadline.Owner
 			if opts.RouteEligible == nil || opts.RouteEligible(r) {
 				allowExtended := opts.AllowExtendedWebSocket != nil && opts.AllowExtendedWebSocket(r) && websocketx.ValidExtendedRequest(r)
-				selection = downloadPacingSelectionWithWebSocket(r, opts.HTTP3Eligible, opts.AllowHTTP1WebSocket, allowExtended)
+				allowH1PostBody := opts.RouteEligible != nil && r.Method == http.MethodPost && pacingHTTP1PostBodySupported(r)
+				selection = downloadPacingSelectionWithWebSocket(r, opts.HTTP3Eligible, opts.AllowHTTP1WebSocket, allowExtended, allowH1PostBody)
 				if opts.RouteEligible != nil && !pacingKnownProtocol(r) && !allowExtended {
 					opts.OnSelection(DownloadPacingRejectedUnsupportedRequest)
-					writePacingRefusal(w)
+					refuseDownloadPacingRequest(w, r, opts)
 					return
 				}
 				if opts.RouteEligible != nil && r.Method == http.MethodHead && !pacingUpgradeRequest(r) {
@@ -194,18 +211,38 @@ func DownloadPacing(budget *downloadbudget.Budget, opts DownloadPacingOptions) (
 				}
 				if opts.RouteEligible != nil && selection != DownloadPacingSelected && selection != DownloadPacingBypassedHEAD {
 					opts.OnSelection(DownloadPacingRejectedUnsupportedRequest)
-					writePacingRefusal(w)
+					refuseDownloadPacingRequest(w, r, opts)
 					return
 				}
 				if selection == DownloadPacingSelected && opts.RouteSupported != nil && !opts.RouteSupported(r) {
 					opts.OnSelection(DownloadPacingRejectedUnsupportedRoute)
-					writePacingRefusal(w)
+					refuseDownloadPacingRequest(w, r, opts)
 					return
+				}
+				if selection == DownloadPacingSelected && allowH1PostBody {
+					h1BodyOwner = reqdeadline.From(r.Context())
+					if h1BodyOwner == nil {
+						h1BodyOwner = reqdeadline.NewForRequest(w, r)
+						defer h1BodyOwner.End()
+					}
+					if !h1BodyOwner.Supported() {
+						opts.OnSelection(DownloadPacingRejectedUnsupportedDeadline)
+						refuseDownloadPacingRequest(w, r, opts)
+						return
+					}
+					if err := http.NewResponseController(w).EnableFullDuplex(); err != nil {
+						opts.OnSelection(DownloadPacingRejectedUnsupportedRequest)
+						if opts.OnRefusalError != nil {
+							opts.OnRefusalError(fmt.Errorf("enable HTTP/1 full duplex: %w", err))
+						}
+						refuseDownloadPacingRequest(w, r, opts)
+						return
+					}
 				}
 			}
 			if selection == DownloadPacingSelected && opts.PreserveServerDeadline && !pacingCanSetWriteDeadline(w) {
 				opts.OnSelection(DownloadPacingRejectedUnsupportedDeadline)
-				writePacingRefusal(w)
+				refuseDownloadPacingRequest(w, r, opts)
 				return
 			}
 			if selection == DownloadPacingSelected && (r.ProtoMajor == 2 || r.ProtoMajor == 3) {
@@ -218,7 +255,7 @@ func DownloadPacing(budget *downloadbudget.Budget, opts DownloadPacingOptions) (
 				lease, err := budget.ProtectMinimumBurst(minimum)
 				if err != nil && !errors.Is(err, downloadbudget.ErrClosed) {
 					opts.OnSelection(DownloadPacingRejectedUnavailableBudget)
-					writePacingRefusal(w)
+					refuseDownloadPacingRequest(w, r, opts)
 					return
 				}
 				if lease != nil {
@@ -236,6 +273,14 @@ func DownloadPacing(budget *downloadbudget.Budget, opts DownloadPacingOptions) (
 				controller: http.NewResponseController(w), h3: r.ProtoMajor == 3,
 				h1: r.ProtoMajor == 1, h2: r.ProtoMajor == 2, h1Length: -1, h3Length: -1,
 			}
+			if h1BodyOwner != nil {
+				pw.h1BodyStop = &pacingHTTP1BodyStop{owner: h1BodyOwner}
+				pw.opts.WriteTimeout = min(pw.opts.WriteTimeout, pacingHTTP1DuplexWriteTimeout)
+			}
+			if h1BodyOwner != nil {
+				defer pw.stopHTTP1RequestBody()
+			}
+			defer pw.recordFailure()
 			absolute := opts.AbsoluteDeadline
 			if opts.PreserveServerDeadline {
 				if deadline, ok := respwriter.RequestWriteDeadline(r); ok {
@@ -244,6 +289,24 @@ func DownloadPacing(budget *downloadbudget.Budget, opts DownloadPacingOptions) (
 			}
 			pw.deadlines = newPacingDeadlines(pw.ctx, pw.controller, absolute, opts.PreserveServerDeadline)
 			defer pw.deadlines.close()
+			if h1BodyOwner != nil {
+				defer func() {
+					pw.boundHTTP1Finalization()
+					if pw.hijacked {
+						return
+					}
+					respwriter.ObserveHTTP1Finalization(r, func(err error) {
+						if err != nil && pw.err == nil {
+							// net/http cancels the request before its final flush.
+							// That cancellation is not the cause of a socket failure.
+							pw.recordFailureWithError(err, nil)
+						}
+					})
+				}()
+			}
+			if r.Method == http.MethodPost && (opts.PostAdmissionTimeout > 0 || h1BodyOwner != nil) {
+				r = r.WithContext(context.WithValue(r.Context(), pacingPostAdmissionKey{}, pw))
+			}
 			r = respwriter.WithSendTimeoutWait(r, func(timeout time.Duration, absolute time.Time) {
 				pw.deadlines.capAbsolute(absolute)
 				if pw.h1 {
@@ -274,6 +337,7 @@ func DownloadPacing(budget *downloadbudget.Budget, opts DownloadPacingOptions) (
 				for key, values := range serverHeaders {
 					w.Header()[key] = values
 				}
+				pw.closeHTTP1AfterResponse()
 				writePacingRefusal(w)
 				return
 			}
@@ -281,8 +345,95 @@ func DownloadPacing(budget *downloadbudget.Budget, opts DownloadPacingOptions) (
 	}, nil
 }
 
+func refuseDownloadPacingRequest(w http.ResponseWriter, r *http.Request, opts DownloadPacingOptions) {
+	if err := BoundPacingRefusalCleanup(w, r); err != nil {
+		SetPacingReason(r.Context(), "download_unsupported_deadline")
+		if opts.OnRefusalError != nil {
+			opts.OnRefusalError(err)
+		}
+		panic(http.ErrAbortHandler)
+	}
+	writePacingRefusal(w)
+}
+
+// BoundPacingRefusalCleanup stops HTTP/1 request-body cleanup from waiting for
+// a client that continues to send after a pacing refusal.
+func BoundPacingRefusalCleanup(w http.ResponseWriter, r *http.Request) error {
+	if r.ProtoMajor != 1 ||
+		(r.ContentLength == 0 && len(r.TransferEncoding) == 0 && (r.Body == nil || r.Body == http.NoBody)) {
+		return nil
+	}
+	w.Header().Set("Connection", "close")
+	owner := reqdeadline.From(r.Context())
+	if owner == nil {
+		owner = reqdeadline.NewForRequest(w, r)
+		defer owner.End()
+	}
+	return owner.AbortForConnectionClose()
+}
+
+type pacingPostAdmissionKey struct{}
+
+// DownloadPacingPostSelected reports whether this request uses the POST
+// response pacing path, including its body-cleanup behavior.
+func DownloadPacingPostSelected(ctx context.Context) bool {
+	_, ok := ctx.Value(pacingPostAdmissionKey{}).(*downloadPacingWriter)
+	return ok
+}
+
+// AdmitDownloadPacing performs the bounded POST credit probe after the
+// caller's security and upstream admission checks, but before dispatch.
+func AdmitDownloadPacing(w http.ResponseWriter, r *http.Request) bool {
+	pw, ok := r.Context().Value(pacingPostAdmissionKey{}).(*downloadPacingWriter)
+	if !ok || pw.opts.PostAdmissionTimeout <= 0 {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), pw.opts.PostAdmissionTimeout)
+	grant, err := pw.budget.Acquire(ctx, 1)
+	if grant != nil {
+		err = errors.Join(err, grant.Settle(0))
+	}
+	if err == nil {
+		err = ctx.Err()
+	}
+	cancel()
+	if err == nil {
+		return true
+	}
+	if r.Context().Err() != nil {
+		SetPacingReason(r.Context(), "download_canceled")
+		return false
+	}
+	if pw.committed {
+		pw.err = err
+		return false
+	}
+	reason, status := "unavailable", http.StatusServiceUnavailable
+	switch {
+	case errors.Is(err, downloadbudget.ErrQueueFull):
+		reason, status = "queue_full", http.StatusTooManyRequests
+	case errors.Is(err, context.DeadlineExceeded):
+		reason, status = "timeout", http.StatusTooManyRequests
+	}
+	SetPacingReason(r.Context(), "download_admission_"+reason)
+	if pw.opts.OnPostAdmissionRefusal != nil {
+		pw.opts.OnPostAdmissionRefusal(reason)
+	}
+	if status == http.StatusTooManyRequests {
+		w.Header().Set("Retry-After", "1")
+	}
+	clearPacingBodyHeaders(w.Header())
+	w.Header().Set("Content-Length", "0")
+	w.WriteHeader(status)
+	return false
+}
+
 func writePacingRefusal(w http.ResponseWriter) {
-	header := w.Header()
+	clearPacingBodyHeaders(w.Header())
+	w.WriteHeader(http.StatusServiceUnavailable)
+}
+
+func clearPacingBodyHeaders(header http.Header) {
 	for _, value := range header.Values("Trailer") {
 		for _, name := range strings.Split(value, ",") {
 			header.Del(strings.TrimSpace(name))
@@ -296,7 +447,6 @@ func writePacingRefusal(w http.ResponseWriter) {
 	for _, key := range []string{"Content-Length", "Content-Encoding", "Content-Range", "ETag", "Last-Modified", "Trailer", "Transfer-Encoding"} {
 		header.Del(key)
 	}
-	w.WriteHeader(http.StatusServiceUnavailable)
 }
 
 type downloadPacingWriter struct {
@@ -322,15 +472,123 @@ type downloadPacingWriter struct {
 	h3Written        int64
 	h3Serialized     bool
 	sendTimeout      time.Duration
+	h1BodyStop       *pacingHTTP1BodyStop
+}
+
+func (w *downloadPacingWriter) recordFailure() {
+	w.recordFailureWithError(w.err, w.ctx.Err())
+}
+
+func (w *downloadPacingWriter) recordFailureWithError(err, cancellation error) {
+	if err == nil {
+		return
+	}
+	reason := "stream_failure"
+	var networkError net.Error
+	switch {
+	// net/http cancels the request context after a socket write fails, so a
+	// concrete socket timeout takes precedence over the resulting cancellation.
+	// Context errors also report Timeout and keep cancellation precedence.
+	case pacingSocketTimeout(err):
+		reason = "write_timeout"
+	case cancellation != nil:
+		reason = "canceled"
+	case errors.Is(err, ErrDownloadPacingWaitTimeout):
+		reason = "wait_timeout"
+	case errors.Is(err, context.DeadlineExceeded) ||
+		(errors.As(err, &networkError) && networkError.Timeout()):
+		reason = "write_timeout"
+	}
+	if PacingReasonFrom(w.ctx) == "" {
+		SetPacingReason(w.ctx, "download_"+reason)
+	}
+	if w.opts.OnFailure != nil {
+		phase := "pre_commit"
+		if w.committed || w.interimUncertain {
+			phase = "committed"
+		}
+		w.opts.OnFailure(reason, phase)
+	}
+}
+
+// pacingSocketTimeout reports a non-context timeout anywhere in err's tree,
+// such as a socket timeout joined with the cancellation it caused.
+func pacingSocketTimeout(err error) bool {
+	switch e := err.(type) {
+	case nil:
+		return false
+	case interface{ Unwrap() []error }:
+		return slices.ContainsFunc(e.Unwrap(), pacingSocketTimeout)
+	}
+	if err == context.DeadlineExceeded || err == context.Canceled {
+		return false
+	}
+	if networkError, ok := err.(net.Error); ok && networkError.Timeout() {
+		return true
+	}
+	return pacingSocketTimeout(errors.Unwrap(err))
+}
+
+type pacingHTTP1BodyStop struct {
+	owner    *reqdeadline.Owner
+	complete atomic.Bool
+	once     sync.Once
+	err      error
+}
+
+func (s *pacingHTTP1BodyStop) stop() error {
+	s.once.Do(func() {
+		if !s.complete.Load() {
+			s.err = s.owner.AbortForConnectionClose()
+		}
+	})
+	return s.err
+}
+
+type pacingHTTP1ProxyBody struct {
+	io.ReadCloser
+	stop     *pacingHTTP1BodyStop
+	expected int64
+	read     atomic.Int64
+	once     sync.Once
+	err      error
+}
+
+func (b *pacingHTTP1ProxyBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	total := b.read.Add(int64(n))
+	if errors.Is(err, io.EOF) || (b.expected > 0 && total >= b.expected) {
+		b.stop.complete.Store(true)
+	}
+	return n, err
+}
+
+func (b *pacingHTTP1ProxyBody) Close() error {
+	b.once.Do(func() {
+		b.err = errors.Join(b.stop.stop(), b.ReadCloser.Close())
+	})
+	return b.err
+}
+
+// GuardDownloadPacingProxyBody ensures proxy-owned body cleanup interrupts a
+// concurrent HTTP/1 read before closing the body.
+func GuardDownloadPacingProxyBody(r *http.Request) *http.Request {
+	pw, ok := r.Context().Value(pacingPostAdmissionKey{}).(*downloadPacingWriter)
+	if !ok || pw.h1BodyStop == nil || r.Body == nil || r.Body == http.NoBody {
+		return r
+	}
+	clone := *r
+	clone.Body = &pacingHTTP1ProxyBody{ReadCloser: r.Body, stop: pw.h1BodyStop, expected: r.ContentLength}
+	return &clone
 }
 
 func downloadPacingSelection(r *http.Request, h3Eligible func(*http.Request) bool) DownloadPacingSelection {
-	return downloadPacingSelectionWithWebSocket(r, h3Eligible, false, false)
+	return downloadPacingSelectionWithWebSocket(r, h3Eligible, false, false, false)
 }
 
-func downloadPacingSelectionWithWebSocket(r *http.Request, h3Eligible func(*http.Request) bool, allowHTTP1WebSocket, allowExtendedWebSocket bool) DownloadPacingSelection {
+func downloadPacingSelectionWithWebSocket(r *http.Request, h3Eligible func(*http.Request) bool, allowHTTP1WebSocket, allowExtendedWebSocket, allowHTTP1PostBody bool) DownloadPacingSelection {
 	for key := range r.Header {
-		if strings.EqualFold(key, "Expect") {
+		if strings.EqualFold(key, "Expect") && !allowHTTP1PostBody {
 			return DownloadPacingBypassedExpect
 		}
 	}
@@ -371,6 +629,9 @@ func downloadPacingSelectionWithWebSocket(r *http.Request, h3Eligible func(*http
 	if r.ProtoMajor == 2 {
 		return DownloadPacingSelected
 	}
+	if allowHTTP1PostBody {
+		return DownloadPacingSelected
+	}
 	if r.ContentLength > 0 || len(r.TransferEncoding) != 0 {
 		return DownloadPacingBypassedRequestBody
 	}
@@ -391,6 +652,35 @@ func downloadPacingSelectionWithWebSocket(r *http.Request, h3Eligible func(*http
 		return DownloadPacingBypassedRequestBody
 	}
 	return DownloadPacingSelected
+}
+
+func pacingHTTP1PostBodySupported(r *http.Request) bool {
+	if r.Proto != "HTTP/1.1" || r.ProtoMajor != 1 || r.ProtoMinor != 1 || r.Body == nil || r.Body == http.NoBody {
+		return false
+	}
+	chunked := len(r.TransferEncoding) == 1 && strings.EqualFold(r.TransferEncoding[0], "chunked") && r.ContentLength == -1
+	if !chunked && (len(r.TransferEncoding) != 0 || r.ContentLength <= 0) {
+		return false
+	}
+	for key, values := range r.Header {
+		switch {
+		case strings.EqualFold(key, "Transfer-Encoding"):
+			return false
+		case strings.EqualFold(key, "Content-Length"):
+			if chunked || len(values) != 1 {
+				return false
+			}
+			length, err := strconv.ParseInt(strings.TrimSpace(values[0]), 10, 64)
+			if err != nil || length != r.ContentLength {
+				return false
+			}
+		case strings.EqualFold(key, "Expect"):
+			if len(values) != 1 || !strings.EqualFold(strings.TrimSpace(values[0]), "100-continue") {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func pacingKnownProtocol(r *http.Request) bool {
@@ -464,12 +754,15 @@ func (w *downloadPacingWriter) WriteHeader(status int) {
 		w.err = fmt.Errorf("download pacing: HTTP/3 101 violates the integration contract: %w", http.ErrNotSupported)
 		return
 	}
+	final := status >= 200 || status == http.StatusSwitchingProtocols
+	if final {
+		w.closeHTTP1AfterResponse()
+	}
 	if status == http.StatusNoContent || status == http.StatusNotModified {
 		w.status, w.committed, w.noBody = status, true, true
 		w.ResponseWriter.WriteHeader(status)
 		return
 	}
-	final := status >= 200 || status == http.StatusSwitchingProtocols
 	attempted := false
 	defer func() {
 		if value := recover(); value != nil {
@@ -492,6 +785,49 @@ func (w *downloadPacingWriter) WriteHeader(status int) {
 	if err != nil {
 		w.err = err
 		w.interimUncertain = attempted && !final
+	}
+}
+
+func (w *downloadPacingWriter) stopHTTP1RequestBody() {
+	if w.h1BodyStop == nil {
+		return
+	}
+	w.closeHTTP1AfterResponse()
+	if err := w.h1BodyStop.stop(); err != nil {
+		// A failed response already owns the attribution; a deadline reset on
+		// its broken connection is a consequence, not the cause.
+		if PacingReasonFrom(w.ctx) == "" {
+			SetPacingReason(w.ctx, "download_unsupported_deadline")
+		}
+		if w.opts.OnRefusalError != nil {
+			w.opts.OnRefusalError(err)
+		}
+		panic(http.ErrAbortHandler)
+	}
+}
+
+func (w *downloadPacingWriter) closeHTTP1AfterResponse() {
+	if w.h1BodyStop != nil && !w.h1BodyStop.complete.Load() {
+		w.Header().Set("Connection", "close")
+	}
+}
+
+func (w *downloadPacingWriter) boundHTTP1Finalization() {
+	if w.hijacked {
+		return
+	}
+	timeout := w.opts.WriteTimeout
+	if w.sendTimeout > 0 {
+		timeout = min(timeout, w.sendTimeout)
+	}
+	w.deadlines.mu.Lock()
+	deadline := earlierPacingDeadline(w.deadlines.persistentLocked(), time.Now().Add(timeout))
+	// net/http clears this only after finishRequest flushes framing and trailers.
+	err := w.controller.SetWriteDeadline(deadline)
+	w.deadlines.mu.Unlock()
+	if err != nil {
+		w.err = errors.Join(w.err, err)
+		panic(http.ErrAbortHandler)
 	}
 }
 
@@ -724,6 +1060,9 @@ func (w *downloadPacingWriter) Write(p []byte) (int, error) {
 	if w.noBody {
 		return w.ResponseWriter.Write(p)
 	}
+	if w.status == 0 {
+		w.closeHTTP1AfterResponse()
+	}
 	if w.h1 && len(p) > 0 && (w.status == 0 || bodyAllowed(w.status)) {
 		if w.status == 0 {
 			w.captureHTTP1Length()
@@ -893,6 +1232,9 @@ func (w *downloadPacingWriter) FlushError() error {
 	}
 	if w.noBody {
 		return w.controller.Flush()
+	}
+	if w.status == 0 {
+		w.closeHTTP1AfterResponse()
 	}
 	canFlush, reportsError := pacingFlushCapability(w.ResponseWriter)
 	if !canFlush {

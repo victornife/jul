@@ -82,6 +82,10 @@ demonstrates the candidate shared response-body budget independently of these
 quota examples. It accounts for writer-accepted body bytes, not network
 emission, and needs uplink headroom. Broader protocol and deployment
 qualification remains pending under [#626](https://github.com/victornife/jul/issues/626).
+Selected POST response bodies can share that budget, independently of request
+quotas; uploads are not paced. Plan for longer upstream-slot holds and
+application-level reconciliation if a mutation completes before a response
+fails.
 Do not interpret request quotas as bandwidth protection.
 
 ## Size, observe and enforce

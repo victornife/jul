@@ -347,7 +347,7 @@ func mustPolicyChain(t *testing.T, f *HandlerFactory, trusted []string, sink mid
 	if err != nil {
 		t.Fatalf("NewPolicy: %v", err)
 	}
-	return f.globalChain(policy, nil, []middleware.AccessSink{sink})
+	return f.globalChain(policy, nil, middleware.NewAccessSinkSet(sink))
 }
 
 type recordingSink struct{ records []middleware.AccessRecord }

@@ -16,7 +16,9 @@ import (
 // goleak retries with backoff before failing, which gives net/http's connection
 // goroutines time to exit after their listeners close; combined with the
 // keep-alive-free test client in reload_test.go, no client connection is pooled
-// past a request, so a surviving goroutine indicates a real leak.
+// past a request, so a surviving goroutine indicates a real leak. Lumberjack's
+// rotation mill goroutine is process-lifetime by design (it has no stop) and is
+// started by real access-log file sinks.
 func TestMain(m *testing.M) {
-	goleak.VerifyTestMain(m)
+	goleak.VerifyTestMain(m, goleak.IgnoreTopFunction("gopkg.in/natefinch/lumberjack%2ev2.(*Logger).millRun"))
 }

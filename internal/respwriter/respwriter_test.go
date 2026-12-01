@@ -234,6 +234,73 @@ func TestRequestWriteDeadline(t *testing.T) {
 	}
 }
 
+func TestHTTP1FinalizationOutcomeAndRequestIsolation(t *testing.T) {
+	failure := errors.New("final socket write failed")
+	probe := &timeoutTransportProbe{count: -1}
+	connection := WithSendTimeoutConnection(probe)
+	request := httptest.NewRequest(http.MethodPost, "/", nil)
+	if ObserveHTTP1Finalization(request, func(error) {}) || AfterHTTP1Finalization(request, func() {}) {
+		t.Fatal("unregistered request claimed finalization")
+	}
+	request = request.WithContext(SendTimeoutContext(request.Context(), connection))
+	for _, terminal := range []string{"deadline_reset", "closed", "hijacked", "idle"} {
+		t.Run(terminal, func(t *testing.T) {
+			// A later request on the same connection must not inherit an
+			// earlier observer, callback or socket failure.
+			for _, fail := range []bool{true, false} {
+				if AfterHTTP1Finalization(request, func() { t.Error("stale callback") }) {
+					t.Fatal("previous request retained its observer")
+				}
+				if err := connection.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
+					t.Fatal(err)
+				}
+				var events []string
+				var gotError error
+				if !ObserveHTTP1Finalization(request, func(err error) {
+					gotError = err
+					events = append(events, "socket")
+					// Observers run outside the connection lock.
+					RequestWriteDeadline(request)
+				}) || !AfterHTTP1Finalization(request, func() { events = append(events, "access") }) {
+					t.Fatal("registered HTTP/1 request lost finalization")
+				}
+				probe.err = nil
+				if fail {
+					probe.err = failure
+				}
+				_, _ = connection.Write([]byte("buffered response"))
+				SendTimeoutConnState(connection, http.StateActive)
+				if len(events) != 0 {
+					t.Fatal("access emitted before finalization")
+				}
+				switch terminal {
+				case "deadline_reset":
+					if err := connection.SetWriteDeadline(time.Time{}); err != nil {
+						t.Fatal(err)
+					}
+					// Errors during TLS closure are not response failures.
+					probe.err = failure
+					_, _ = connection.Write([]byte("close notify"))
+				case "closed":
+					SendTimeoutConnState(connection, http.StateClosed)
+				case "hijacked":
+					SendTimeoutConnState(connection, http.StateHijacked)
+				case "idle":
+					SendTimeoutConnState(connection, http.StateIdle)
+				}
+				SendTimeoutConnState(connection, http.StateClosed)
+				if strings.Join(events, ",") != "socket,access" || (fail && !errors.Is(gotError, failure)) || (!fail && gotError != nil) {
+					t.Fatalf("finalization events=%v error=%v fail=%t", events, gotError, fail)
+				}
+			}
+		})
+	}
+	request.ProtoMajor = 2
+	if ObserveHTTP1Finalization(request, func(error) {}) || AfterHTTP1Finalization(request, func() {}) {
+		t.Fatal("HTTP/2 registered a connection-wide finalization callback")
+	}
+}
+
 type timeoutTransportProbe struct {
 	net.Conn
 	count         int

@@ -29,9 +29,13 @@ overrides:
   # the served bundle; force the path-traversal patch (GHSA-r28c-9q8g-f849).
   postcss@<8.5.18: ">=8.5.18"
   # react-router-dom 7.x transitively depends on a vulnerable react-router
-  # range (>=7.12.0 <8.3.0, GHSA-qwww-vcr4-c8h2). Force the patched v8 core
+  # range. Require the v8 fixes for GHSA-qwww-vcr4-c8h2,
+  # GHSA-2rq8-3rm6-2w8f, GHSA-qhgm-jj2j-75wj, and GHSA-mjj8-rxh9-q8f5
   # while the UI remains on the react-router-dom 7 API surface.
-  react-router@>=7.12.0 <8.3.0: ">=8.3.0"
+  react-router@>=7.12.0 <8.5.1: ">=8.5.1"
+  # eslint's development-only process launcher needs the Windows fix for
+  # GHSA-ghv9-86vm-4v8m.
+  cross-spawn@>=7.0.0 <7.1.0: 7.1.0
   # browserslist is a build-time transitive dep of autoprefixer. Force the
   # patched floor for GHSA-c83g-rgw3-j3cx / GHSA-73wf-gq98-2v4g.
   browserslist@<=4.28.6: ">=4.28.7"

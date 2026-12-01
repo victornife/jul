@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -17,6 +18,9 @@ import (
 	"time"
 
 	"jul/internal/config"
+	"jul/internal/downloadbudget"
+	"jul/internal/middleware"
+	"jul/internal/upstream"
 )
 
 // failingBody stands in for a client upload whose framing breaks mid-stream.
@@ -101,6 +105,7 @@ func TestProxyMalformedChunkedUploadOverTheWire(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+
 		_, _ = io.WriteString(conn, "POST /x HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\nhello\r\n0\r\n\r\n")
 		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
@@ -120,5 +125,86 @@ func TestProxyMalformedChunkedUploadOverTheWire(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "ok") || gets.Load() != 1 {
 		t.Fatalf("GET after malformed chunked uploads: status %d body %q", resp.StatusCode, body)
+	}
+}
+
+type responseReadFailure struct{}
+
+func (*responseReadFailure) Read([]byte) (int, error) { return 0, net.ErrClosed }
+func (*responseReadFailure) Close() error             { return nil }
+
+type responseAfterRequestBody struct{}
+
+func (responseAfterRequestBody) RoundTrip(req *http.Request) (*http.Response, error) {
+	_, _ = io.Copy(io.Discard, req.Body)
+	return &http.Response{
+		StatusCode: http.StatusOK, Header: make(http.Header),
+		Body: &responseReadFailure{}, ContentLength: -1,
+	}, nil
+}
+
+type pacingDeadlineRecorder struct{ *httptest.ResponseRecorder }
+
+func (*pacingDeadlineRecorder) SetWriteDeadline(time.Time) error { return nil }
+
+func TestProxyResponseReadFailureAttributesConcurrentClientBodyError(t *testing.T) {
+	for _, paced := range []bool{false, true} {
+		for _, clientFails := range []bool{false, true} {
+			t.Run(fmt.Sprintf("paced=%t/client-fails=%t", paced, clientFails), func(t *testing.T) {
+				pool, err := upstream.NewPool(config.UpstreamConfig{
+					Name: "app", Servers: []config.UpstreamServer{{Address: "127.0.0.1:8080", Weight: 1}}, MaxFails: 1,
+				}, "http")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer pool.Close()
+				transport := &balancingTransport{pool: pool, base: responseAfterRequestBody{}}
+				req := httptest.NewRequest(http.MethodPost, "http://app/export", nil)
+				if clientFails {
+					req.Body = &failingBody{}
+				} else {
+					req.Body = io.NopCloser(strings.NewReader("complete"))
+				}
+				req.Proto, req.ProtoMajor, req.ProtoMinor = "HTTP/2.0", 2, 0
+				next := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+					if got := middleware.DownloadPacingPostSelected(r.Context()); got != paced {
+						t.Fatalf("pacing selection = %t, want %t", got, paced)
+					}
+					resp, err := transport.RoundTrip(r)
+					if err != nil {
+						t.Fatal(err)
+					}
+					_, err = io.ReadAll(resp.Body)
+					_ = resp.Body.Close()
+					if !errors.Is(err, net.ErrClosed) {
+						t.Fatalf("response read error = %v, want closed connection", err)
+					}
+				})
+				var handler http.Handler = next
+				if paced {
+					budget, err := downloadbudget.New(downloadbudget.Policy{Rate: 1, Burst: 65536}, 2, 2)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer budget.Close()
+					pacing, err := middleware.DownloadPacing(budget, middleware.DownloadPacingOptions{
+						WaitTimeout: time.Second, WriteTimeout: time.Second, PostAdmissionTimeout: time.Second,
+						OnSelection: func(middleware.DownloadPacingSelection) {},
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					handler = pacing(next)
+				}
+				handler.ServeHTTP(&pacingDeadlineRecorder{httptest.NewRecorder()}, req)
+				wantState := upstream.StateCircuitOpen
+				if paced && clientFails {
+					wantState = upstream.StateAvailable
+				}
+				if got := pool.Backends()[0].State(); got != wantState {
+					t.Fatalf("backend state = %s, want %s", got, wantState)
+				}
+			})
+		}
 	}
 }

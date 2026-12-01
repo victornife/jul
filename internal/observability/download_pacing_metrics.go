@@ -10,12 +10,17 @@ import (
 )
 
 type DownloadPacingMetricsSnapshot struct {
-	Enabled       bool
-	Waiters       int
-	Outstanding   int
-	ReservedBytes int64
-	Waits         uint64
-	QueueRejected uint64
+	Enabled               bool
+	RateBytesPerSecond    int64
+	BurstBytes            int64
+	Waiters               int
+	Outstanding           int
+	ReservedBytes         int64
+	AvailableBytes        int64
+	ChargedBytes          uint64
+	Waits                 uint64
+	QueueRejected         uint64
+	PostAdmissionRefusals uint64
 }
 
 type downloadPacingCollector struct {
@@ -24,6 +29,7 @@ type downloadPacingCollector struct {
 	waiters       *prometheus.Desc
 	outstanding   *prometheus.Desc
 	reservedBytes *prometheus.Desc
+	chargedBytes  *prometheus.Desc
 	waits         *prometheus.Desc
 	queueRejected *prometheus.Desc
 }
@@ -34,13 +40,14 @@ func newDownloadPacingCollector() *downloadPacingCollector {
 		waiters:       prometheus.NewDesc("jul_download_pacing_waiters", "Current requests waiting for download budget grants.", nil, nil),
 		outstanding:   prometheus.NewDesc("jul_download_pacing_grants", "Current outstanding download budget grants.", nil, nil),
 		reservedBytes: prometheus.NewDesc("jul_download_pacing_reserved_bytes", "Body bytes reserved by download budget grants and waiters.", nil, nil),
+		chargedBytes:  prometheus.NewDesc("jul_download_pacing_charged_bytes_total", "Body bytes charged to the download budget at grant settlement.", nil, nil),
 		waits:         prometheus.NewDesc("jul_download_pacing_waits_total", "Download budget acquisitions that entered the bounded wait queue.", nil, nil),
 		queueRejected: prometheus.NewDesc("jul_download_pacing_queue_rejections_total", "Download budget acquisitions refused because the wait queue was full.", nil, nil),
 	}
 }
 
 func (c *downloadPacingCollector) Describe(ch chan<- *prometheus.Desc) {
-	for _, desc := range []*prometheus.Desc{c.enabled, c.waiters, c.outstanding, c.reservedBytes, c.waits, c.queueRejected} {
+	for _, desc := range []*prometheus.Desc{c.enabled, c.waiters, c.outstanding, c.reservedBytes, c.chargedBytes, c.waits, c.queueRejected} {
 		ch <- desc
 	}
 }
@@ -58,6 +65,7 @@ func (c *downloadPacingCollector) Collect(ch chan<- prometheus.Metric) {
 	ch <- prometheus.MustNewConstMetric(c.waiters, prometheus.GaugeValue, float64(s.Waiters))
 	ch <- prometheus.MustNewConstMetric(c.outstanding, prometheus.GaugeValue, float64(s.Outstanding))
 	ch <- prometheus.MustNewConstMetric(c.reservedBytes, prometheus.GaugeValue, float64(s.ReservedBytes))
+	ch <- prometheus.MustNewConstMetric(c.chargedBytes, prometheus.CounterValue, float64(s.ChargedBytes))
 	ch <- prometheus.MustNewConstMetric(c.waits, prometheus.CounterValue, float64(s.Waits))
 	ch <- prometheus.MustNewConstMetric(c.queueRejected, prometheus.CounterValue, float64(s.QueueRejected))
 }
@@ -75,4 +83,35 @@ func (m *Metrics) ObserveDownloadPacingSelection(outcome string) {
 		outcome = "unknown"
 	}
 	m.downloadSelections.WithLabelValues(outcome).Inc()
+}
+
+// ObserveDownloadPostAdmissionRefusal records a bounded pre-dispatch refusal.
+func (m *Metrics) ObserveDownloadPostAdmissionRefusal(reason string) {
+	switch reason {
+	case "timeout", "queue_full", "unavailable":
+	default:
+		reason = "unknown"
+	}
+	m.downloadPostAdmission.WithLabelValues(reason).Inc()
+	m.downloadPostRefusals.Add(1)
+}
+
+// ObserveDownloadPacingFailure records a bounded paced response termination.
+func (m *Metrics) ObserveDownloadPacingFailure(reason, phase string) {
+	switch reason {
+	case "canceled", "wait_timeout", "write_timeout", "stream_failure":
+	default:
+		reason = "unknown"
+	}
+	switch phase {
+	case "pre_commit", "committed":
+	default:
+		phase = "unknown"
+	}
+	m.downloadFailures.WithLabelValues(reason, phase).Inc()
+}
+
+// DownloadPostAdmissionRefusalCount returns the process-lifetime total.
+func (m *Metrics) DownloadPostAdmissionRefusalCount() uint64 {
+	return m.downloadPostRefusals.Load()
 }

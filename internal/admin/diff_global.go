@@ -10,6 +10,7 @@ package admin
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -358,7 +359,7 @@ func diffGlobalRateLimit(before, after *config.Config, d *ConfigDiff) {
 
 const (
 	pacingEnableTransitionWarning = "Enabling download pacing waits for existing unpaced requests to finish. During publication, any new serving-listener request may receive 503, including requests outside the pacing scope. Long-lived streams can cause the reload to time out."
-	pacingChangeTransitionWarning = "Publishing this download pacing change may temporarily return 503 to any new serving-listener request, including requests outside the pacing scope."
+	pacingChangeTransitionWarning = "Publishing this serving or download pacing change may temporarily return 503 to any new serving-listener request, including requests outside the pacing scope."
 )
 
 func warnDownloadPacingTransition(before, after *config.Config, d *ConfigDiff) {
@@ -366,7 +367,7 @@ func warnDownloadPacingTransition(before, after *config.Config, d *ConfigDiff) {
 	if !b.Enabled && a.Enabled {
 		d.warn(pacingEnableTransitionWarning)
 	} else if b.Enabled && (!a.Enabled ||
-		((b.RateBytesPerSecond != a.RateBytesPerSecond || b.BurstBytes != a.BurstBytes) && !server.DownloadPacingTuningOnly(before, after))) {
+		(!server.DownloadPacingTuningOnly(before, after) && !server.SameServingConfiguration(before, after))) {
 		d.warn(pacingChangeTransitionWarning)
 	}
 }
@@ -403,8 +404,8 @@ func explainDownloadPacingTuning(before, after *config.Config, d *ConfigDiff) {
 		"download_pacing.live_tuning",
 		"information",
 		"node download pacing",
-		"An enabled rate or burst-only edit keeps request admission open and updates the existing shared budget without replenishing credit.",
-		"Enabling, disabling or mixing this edit with another serving change, including changed externally loaded inputs, can fence requests.",
+		"When other serving configuration and externally loaded inputs are unchanged, an enabled rate or burst-only edit keeps request admission open and updates the existing shared budget without replenishing credit.",
+		"Enabling, disabling or mixing this edit with another serving change, including changed or unverified external inputs, can fence requests and temporarily return 503.",
 		"docs/download-pacing.md",
 	))
 }
@@ -444,23 +445,31 @@ func diffDownloadPacing(before, after *config.Config, d *ConfigDiff) {
 		))
 		explainDownloadPacingTuning(before, after, d)
 		warnDownloadPacingTransition(before, after, d)
-		if a.Enabled {
-			d.warn("Paced downloads can retain upstream admission slots and consume configured write or send deadlines while waiting for the shared budget.")
-			if a.RateBytesPerSecond > 0 {
-				d.explain(candidateExplanation(
-					"download_pacing.transfer_time",
-					"tradeoff",
-					"node download pacing",
-					fmt.Sprintf("At the configured sustained rate, 1 GiB of eligible response body uses about %.1f seconds of shared budget time. Initial burst, concurrent downloads, network and client speeds affect actual transfer time.", float64(1<<30)/float64(a.RateBytesPerSecond)),
-					"Allow for longer transfers and shared upstream admission slots when sizing timeouts and the budget.",
-					"docs/download-pacing.md",
-				))
-			}
-		}
+		explainDownloadPacingTransfer(a, d)
 	}
 	d.cover("download_pacing.enabled")
 	d.cover("download_pacing.rate_bytes_per_second")
 	d.cover("download_pacing.burst_bytes")
+}
+
+func explainDownloadPacingTransfer(policy DownloadPacingProjection, d *ConfigDiff) {
+	if !policy.Enabled {
+		return
+	}
+	const warning = "Paced downloads can retain upstream admission slots and consume configured write or send deadlines while waiting for the shared budget."
+	if !slices.Contains(d.Warnings, warning) {
+		d.warn("%s", warning)
+	}
+	if policy.RateBytesPerSecond > 0 {
+		d.explain(candidateExplanation(
+			"download_pacing.transfer_time",
+			"tradeoff",
+			"node download pacing",
+			fmt.Sprintf("At the configured sustained rate, 1 GiB of eligible response body uses about %.1f seconds of shared budget time. Initial burst, concurrent downloads, network and client speeds affect actual transfer time.", float64(1<<30)/float64(policy.RateBytesPerSecond)),
+			"Allow for longer transfers and shared upstream admission slots when sizing timeouts and the budget.",
+			"docs/download-pacing.md",
+		))
+	}
 }
 
 // diffGlobalWAF compares the global [waf] block.

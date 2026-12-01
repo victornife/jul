@@ -11,6 +11,12 @@ rate_bytes_per_second = 262144
 burst_bytes = 65536
 ```
 
+As an initial estimate, try 80–85% of measured raw ISP/NIC capacity, then
+validate against the actual bottleneck and latency under load. Convert bits/s
+to bytes/s by dividing by eight: 100 Mbit/s is 12,500,000 bytes/s, so an
+80–85% starting range is 10,000,000–10,625,000 bytes/s. Size directions
+separately. This policy controls responses only; it does not pace uploads.
+
 The sustained rate must be between 1 and 1,073,741,824 bytes/s and the burst
 between 65,536 and 16,777,216 bytes. Pacing is disabled by default; disabled
 settings may be retained. Every Jul process has its own budget, not a
@@ -29,23 +35,91 @@ QoS, adapt the rate, or guarantee a physical wire-rate ceiling.
 The budget counts content-encoded body bytes **accepted by the downstream
 response writer**, not bytes emitted on the network. HTTP/TLS/QUIC framing,
 retransmissions, writer and kernel queues, and unrelated traffic are outside
-the budget. It therefore cannot guarantee a wire-rate ceiling.
+the budget. It therefore cannot guarantee a wire-rate ceiling. The
+`jul_download_pacing_charged_bytes_total` counter records settled charges;
+if a writer panics during a grant, its entire grant is conservatively charged.
 
 Eligible responses are GETs on static and non-gRPC proxy routes, including
-cache hits and ranges, over supported HTTP/1, HTTP/2 and HTTP/3 paths. HEAD
-has no body; POST, PUT, PATCH and other methods are unshaped. Accepted
+cache hits and ranges, over supported HTTP/1, HTTP/2 and HTTP/3 paths. To add
+POST responses from a selected route to the **same** budget, set
+`download_pacing_post = true` on that location. The flag defaults to false;
+route method predicates still decide whether the location matches. Static
+handlers keep their normal method restrictions, including 405 for POST, and
+POST opt-in does not make POST responses cacheable. HEAD has no body; PUT,
+PATCH and other methods are unshaped. Accepted
 WebSocket tunnel frames are excluded, although handshake refusal bodies can be
 paced. Eligible plugin-bearing routes are rejected when pacing is enabled.
-POST response pacing and a separate inbound upload budget are tracked in
+A separate inbound upload budget remains tracked in
 [#768](https://github.com/victornife/jul/issues/768).
+
+An opted-in proxy POST performs a bounded 100 ms credit probe after normal
+route security and upstream admission, before dispatch. A full pacing queue or
+timed-out probe returns a bodyless 429 with `Retry-After: 1`; an unavailable
+budget returns a bodyless 503. Refusal headers are not body-byte charges. The
+probe refunds its grant immediately: it checks admission but
+does not reserve the first response byte or a concurrency slot. A simultaneous
+burst can therefore dispatch many expensive POSTs while credit is still
+available, then leave their responses waiting for the same budget. The 100 ms
+probe timeout is fixed, not a transfer timeout or a promise of backend
+capacity. Use independently configured upstream `max_active_requests`,
+`max_pending_requests` and `pending_timeout` to bound backend work and its
+queue; a zero active limit is unlimited. Size these controls for the time a
+paced response can hold a slot. Later waits can still occur after a backend
+starts work. A failure after response commitment keeps the original
+status and terminates the stream. POSTs are not automatically retried; a
+backend may have completed a mutation even when its response was interrupted,
+so clients need application-specific idempotency or reconciliation.
+The access-log `pacing_reason` and `jul_download_pacing_failures_total`
+distinguish cancellation, budget-wait timeout, write timeout, and other stream
+failures; the metric also records whether commitment had occurred.
+
+For an ordinary selected proxy route, the existing early admission, route
+certificate, authentication, rate/quota, WAF and declared-length body-limit
+checks precede upstream admission and the POST credit probe. Streaming
+body-limit failures can instead occur while the body is read. These checks
+retain their own status and attribution. A publication fence rejects before
+route selection: it rechecks the listener certificate policy, but precedes
+route-specific certificate checks, authentication, WAF, quotas and upstream
+admission. Unsupported framing, deadlines or runtime plugin conflicts are
+also rejected before route middleware. These exceptional 503 paths do not
+dispatch the request; they can take precedence over a route's usual 4xx
+refusal. Fence and listener-certificate refusal bodies are outside the
+selected response budget.
 
 To avoid bypassing the budget, eligible requests with unsupported framing or
 without a supported per-stream write deadline are rejected. In particular,
-HTTP/1 GETs with a body, visible `Expect` headers, unrecognized upgrades and
-gRPC content types are rejected with 503. Supported HTTP/2 body producers
+HTTP/1 GETs with a body, visible `Expect` headers on GET, unrecognized
+upgrades and gRPC content types are rejected with 503. A supported HTTP/1.1
+POST body may be fixed-length or chunked and may use `Expect: 100-continue`.
+Jul enables full duplex. If clean request completion is known before response
+commitment, ordinary HTTP/1.1 framing can retain keep-alive. Otherwise Jul
+closes that connection after the response instead of draining an unbounded
+unread body; the next request needs a new TCP and, where applicable, TLS
+handshake. HTTP/2 or HTTP/3 can reuse a connection with
+independent streams. A blocked downstream write on this path is capped at
+30 seconds, or a shorter configured deadline, including the server's final
+socket flush of buffered bytes, chunk framing and trailers after handler
+return. The finalization deadline remains installed until the HTTP server
+finishes the response; it does not extend an existing absolute deadline.
+The access record for this path waits for finalization: a socket flush timeout
+keeps the committed response status (for example, `200`) and records
+`pacing_reason=download_write_timeout`, with a committed-phase pacing failure
+metric. Normal request-context cancellation after handler return is not
+misreported as the cause of a final socket timeout.
+This breaks a
+bidirectional write deadlock. Existing request-read and upstream deadlines
+continue to apply; this is not an absolute upload deadline. HTTP/2 and HTTP/3
+operate per stream so an unrelated stream need not wait for the POST body.
+Supported HTTP/2 body producers
 must respect the 65,536-byte atomic write bound.
 
 ## Waiting and reloads
+
+Serving pins the handler generation and selected budget together. Disabling
+can publish without draining unrelated work: an already selected request keeps
+its old generation and budget, while new disabled-generation requests select no
+budget. Editing a dormant POST opt-in while pacing remains disabled neither
+fences admission nor produces a preview warning about pacing transition `503`s.
 
 Grants are at most 65,536 bytes; the process allows at most 1,024 waiters and
 1,024 outstanding grants. A full wait queue rejects additional grant requests.
@@ -56,9 +130,44 @@ admission slot.
 
 In addition to rate and burst, delayed use of existing grants can add up to
 65,536 bytes times the sum of the waiter and outstanding limits to a later
-writer-acceptance interval. Transport buffering adds a separate, unbounded
-emission delay. Pacing waits and writes have a 24-hour upper bound, subject to
-shorter configured downstream write and send deadlines. A disconnect cancels
+writer-acceptance interval. The 1,024 outstanding grants alone can reserve
+64 MiB (1,024 x 65,536 bytes); queued minimum-grant waiters can conservatively
+add up to another 64 MiB. At 10 Mbit/s (1,250,000 bytes/s), 64 MiB represents
+about 53.7 seconds of link capacity, and 128 MiB about 107.4 seconds. These
+are upper bounds, not an instantaneous initial allocation: credit has to
+accumulate at the configured rate, and held reservations occupy slots. The
+30-second cap applies to each blocked HTTP/1.1 POST write, not to all
+protocols, queued reservations or network emission.
+
+At 262,144 bytes/s, one 65,536-byte grant represents 250 ms of refill; at
+1 byte/s it represents over 18 hours. The configured minimum burst is also
+65,536 bytes to preserve supported HTTP/2 atomic writes. Very low rates can
+therefore have a large burst relative to the link and very long waits. Choose
+the smallest supported burst when appropriate, bound concurrent work and use
+link shaping when a tighter physical burst limit is required. Transport
+buffering adds a separate, unbounded emission delay. Pacing waits and writes
+have a 24-hour upper bound, subject to shorter configured downstream write and
+send deadlines and the HTTP/1.1 POST write cap described above.
+
+Measured contention (`TestDownloadPacingLowRateContentionMeasurement`): at
+262,144 bytes/s with a 65,536-byte burst, 16 concurrent 64 KiB incompressible
+POST exports plus 40 sequential 1 KiB GETs completed in 3.92-3.93 s over both
+HTTP/1.1 and HTTP/2, against a 3.91 s rate floor. Across three runs per
+protocol, charged bytes equalled received bytes exactly (1,089,536) with zero
+outstanding grants afterwards. Nearest-rank 1 KiB latency was p50 3-5 ms, p95
+6-10 ms and maximum 7-14 ms; the test gates on p95 and reports the maximum
+separately; one run alongside a broader concurrent suite observed a 1.19 s
+HTTP/1.1 maximum.
+HTTP/1.1 peaked at about 3.8 KB reserved, one outstanding grant and 16 waiters,
+because large waiters refill in ~10 ms batches. HTTP/2 peaked at about
+430-490 KB reserved: queued 64 KiB atomic minimums accumulate partial credit,
+which delays but never accelerates
+acceptance. The default 64 KiB maximum grant is kept: the measured reservations
+stay well inside the documented bound, throughput stays at the configured rate,
+and smaller response latency is protected by the tiny and short grant
+classes. Reducing it would break HTTP/2 atomic writes without changing the
+aggregate rate. Bound concurrent exports with upstream admission limits and use
+link shaping for tighter physical bursts. A disconnect cancels
 waiting; failure after headers have been committed aborts the response.
 
 An enabled rate and/or burst-only edit keeps admission open and reuses the
@@ -68,14 +177,21 @@ credit. Existing grants remain valid. Requests can still fail for independent
 reasons, such as a full pacing queue or a deadline.
 
 Disabling affects new selections; already-paced responses keep their budget.
+Disabling does not wait for unrelated unpaced responses. Changes while both
+the current and candidate policy are disabled, including dormant POST opt-ins,
+do not install a pacing publication fence.
 Enabling waits for unpaced requests to finish; a long-lived response can cause
-the reload to exceed its configured timeout. An enable, disable, or a pacing
-edit combined with another serving change temporarily fences selections and
-may return 503 to any new serving-listener request, including requests outside
-the paced route or method scope. A simultaneous change to externally loaded
-inputs, such as a static root, a backend trust policy or a certificate, or an
-input that cannot be proven unchanged, can also make a reload mixed. Editing
-retained values while disabled does not fence selections. A tuning reload keeps
+the reload to exceed its configured timeout. Enablement, disablement, a route
+eligibility change, or a serving or external-input change while pacing is
+enabled temporarily fences selections and may return 503 to any new
+serving-listener request, including requests outside the paced route or method
+scope. Externally loaded inputs include static roots, backend trust policies and
+certificates; inputs that cannot be proven unchanged also take the fenced path.
+When the policy and eligible scope are unchanged, the fence does not wait for
+existing selections; normal generation retirement and route revocation still
+apply. Scope changes and enablement instead wait for tracked unpaced work.
+While pacing is disabled, editing retained values or unrelated serving inputs
+without changing eligibility does not fence selections. A tuning reload keeps
 the current handlers, authentication caches, and their resources; a later
 scope-changing reload or process shutdown uses the normal bounded retirement
 grace period. Existing upstream TLS connections are also retained: a tuning
@@ -97,12 +213,18 @@ Re-enabling uses that budget rather than granting a fresh burst.
 
 ## Operate and verify
 
-The Console Traffic Controls editor supports preview, apply and rollback.
+The Console Traffic Controls editor supports preview, apply and rollback,
+including the route POST opt-in. The typed API operation is
+`location_set_download_pacing_post` with an `enabled` boolean and a
+server-owned route selector (or durable `route_id`). It can be batched with
+`download_pacing_set`; preview against the projected configuration revision.
 For an enabled candidate, preview estimates the shared budget time for 1 GiB
 at the sustained rate. Actual download time also depends on the initial burst,
 other downloads and network and client speeds.
 Overview shows current waiters and outstanding grants, plus process-lifetime
-wait and queue-rejection counts. The
+wait, queue-rejection and POST admission-refusal counts, plus available credit.
+Access-log `pacing_reason` distinguishes admission, transition, unsupported-mode
+and stream-failure outcomes from quota and upstream reasons. The
 [pacing metrics](observability.md) are separate from request-quota and upstream
 admission metrics. A held grant alone does not prove a slow client.
 Transition refusals that pass listener client-certificate checks are logged as

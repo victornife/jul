@@ -17,17 +17,50 @@ import (
 	"jul/internal/server"
 )
 
+const handlerPreflightTimeout = 30 * time.Millisecond
+
 // blockingPreflight returns a Preflight whose handler dry-run blocks until the
 // bounded context expires, simulating a wedged handler build. It reports the
 // preflight_handlers phase (via the normal dryRun path) before blocking so a
 // deadline breach is attributed to that phase.
-func blockingPreflight() *Preflight {
+func blockingPreflight(entered chan<- struct{}) *Preflight {
 	return &Preflight{
 		BuildHandlers: func(ctx context.Context, _ *config.Config, _ bool) (map[string]http.Handler, func(), error) {
+			close(entered)
 			<-ctx.Done()
 			return nil, nil, ctx.Err()
 		},
 		Stream: &mockStreamPreflighter{},
+	}
+}
+
+func applyWithHandlerTimeout(t *testing.T, c *ConfigApplyCoordinator, clock *fakeClock, entered <-chan struct{}, raw []byte, mode ApplyMode) (ApplyResult, error) {
+	t.Helper()
+	type outcome struct {
+		result ApplyResult
+		err    error
+	}
+	done := make(chan outcome, 1)
+	before := clock.timerCount()
+	go func() {
+		result, err := c.ApplyRaw(admin.ApplyRequestContext{}, raw, mode)
+		done <- outcome{result, err}
+	}()
+	select {
+	case <-entered:
+	case got := <-done:
+		t.Fatalf("apply returned before entering handler preflight: %+v, %v", got.result, got.err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("apply did not enter handler preflight")
+	}
+	waitForFakeTimerCount(t, clock, before+1)
+	clock.Advance(handlerPreflightTimeout + time.Nanosecond)
+	select {
+	case got := <-done:
+		return got.result, got.err
+	case <-time.After(5 * time.Second):
+		t.Fatal("apply did not return after handler preflight timed out")
+		return ApplyResult{}, nil
 	}
 }
 
@@ -52,17 +85,22 @@ func TestCoordinatorHotApplyTimesOutPhaseHandlers(t *testing.T) {
 	}
 
 	var submitted atomic.Bool
+	clock := newFakeClock(time.Unix(0, 0).UTC())
+	entered := make(chan struct{})
+	baseCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	c := &ConfigApplyCoordinator{
-		BaseCtx:        context.Background(),
+		BaseCtx:        baseCtx,
 		Path:           path,
-		Preflight:      blockingPreflight(),
+		Preflight:      blockingPreflight(entered),
 		SubmitReload:   func(server.ReloadRequest) error { submitted.Store(true); return nil },
-		LiveSnapshot:   servingSnapshot(t, 30*time.Millisecond),
+		LiveSnapshot:   servingSnapshot(t, handlerPreflightTimeout),
 		PlannedRestart: &PlannedRestartStore{},
+		clock:          clock,
 	}
 
 	newRaw := validConfigRaw(t, ":8081")
-	res, err := c.ApplyRaw(admin.ApplyRequestContext{}, newRaw, ApplyHot)
+	res, err := applyWithHandlerTimeout(t, c, clock, entered, newRaw, ApplyHot)
 	if err != nil {
 		t.Fatalf("apply error: %v", err)
 	}
@@ -99,17 +137,22 @@ func TestCoordinatorStageRestartTimesOutPhaseHandlers(t *testing.T) {
 		t.Fatalf("write seed: %v", err)
 	}
 
+	clock := newFakeClock(time.Unix(0, 0).UTC())
+	entered := make(chan struct{})
+	baseCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	c := &ConfigApplyCoordinator{
-		BaseCtx:        context.Background(),
+		BaseCtx:        baseCtx,
 		Path:           path,
-		Preflight:      blockingPreflight(),
+		Preflight:      blockingPreflight(entered),
 		SubmitReload:   func(server.ReloadRequest) error { return nil },
-		LiveSnapshot:   servingSnapshot(t, 30*time.Millisecond),
+		LiveSnapshot:   servingSnapshot(t, handlerPreflightTimeout),
 		PlannedRestart: &PlannedRestartStore{ConfigPath: path},
+		clock:          clock,
 	}
 
 	newRaw := restartRequiredConfigRaw(t, ":8080")
-	res, err := c.ApplyRaw(admin.ApplyRequestContext{}, newRaw, ApplyStageRestart)
+	res, err := applyWithHandlerTimeout(t, c, clock, entered, newRaw, ApplyStageRestart)
 	if err != nil {
 		t.Fatalf("apply error: %v", err)
 	}

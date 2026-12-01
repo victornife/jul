@@ -101,6 +101,19 @@ func TestLogTailUpstreamReasonIsBounded(t *testing.T) {
 	}
 }
 
+func TestLogTailPacingReasonIsBounded(t *testing.T) {
+	lt := NewLogTail(4)
+	for _, reason := range []string{"download_admission_timeout", "private data", ""} {
+		lt.Log(middleware.AccessRecord{PacingReason: reason})
+	}
+	got := lt.Snapshot(0)
+	for i, want := range []string{"", "unrecognized", "download_admission_timeout"} {
+		if got[i].PacingReason != want {
+			t.Errorf("reason %d = %q, want %q", i, got[i].PacingReason, want)
+		}
+	}
+}
+
 func TestLogTailSubscribeDeliversAndUnsubscribe(t *testing.T) {
 	lt := NewLogTail(4)
 	ch, cancel := lt.Subscribe()

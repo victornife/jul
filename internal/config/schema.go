@@ -634,6 +634,10 @@ type LocationConfig struct {
 	// MIME overrides the inherited static-file MIME policy for this location.
 	MIME *MIMEConfig `toml:"mime,omitempty"`
 
+	// DownloadPacingPost opts POST responses into the process-wide download
+	// budget. It does not change the methods accepted by this location.
+	DownloadPacingPost bool `toml:"download_pacing_post,omitempty"`
+
 	// Reverse proxy. ProxyPass is either an upstream reference
 	// ("http://name") or a concrete URL ("http://127.0.0.1:3000").
 	// ProxyBuffering accepts explicit false to flush every proxy write immediately.

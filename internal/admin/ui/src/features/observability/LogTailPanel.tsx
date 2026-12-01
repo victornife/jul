@@ -20,7 +20,7 @@ function statusColor(status: number): string {
 }
 
 function haystack(e: LogEntry): string {
-  return [e.method, e.path, e.host, String(e.status), e.client_ip ?? "", e.peer_ip ?? "", e.proto ?? "", e.upstream_reason ?? ""]
+  return [e.method, e.path, e.host, String(e.status), e.client_ip ?? "", e.peer_ip ?? "", e.proto ?? "", e.upstream_reason ?? "", e.pacing_reason ?? ""]
     .join(" ")
     .toLowerCase();
 }
@@ -38,6 +38,7 @@ function LogRow({ row }: { readonly row: Row }) {
       <span className={`w-10 shrink-0 font-semibold ${statusColor(row.status)}`}>{row.status}</span>
       <span className="min-w-40 flex-1 truncate text-jul-text">{row.path}</span>
       {row.upstream_reason && <span className="shrink-0 text-jul-warning">{row.upstream_reason}</span>}
+      {row.pacing_reason && <span className="shrink-0 text-jul-warning">{row.pacing_reason}</span>}
       <span className="w-16 shrink-0 text-right text-jul-muted">{`${row.duration_ms.toFixed(1)}ms`}</span>
       <span className="hidden w-64 shrink-0 truncate text-jul-muted sm:block">{meta || "—"}</span>
     </li>

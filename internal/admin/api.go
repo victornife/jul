@@ -359,6 +359,16 @@ func (s *Server) handleTrafficControls(w http.ResponseWriter, r *http.Request) {
 	}
 	projection := projectIssue81TrafficControls(state.Config)
 	projection.ConfigAuthority = s.currentAuthority().Mode
+	if id, ok := rbac.IdentityFromContext(r.Context()); (!ok || id.Has(rbac.StatusRead)) && s.deps.DownloadPacingSnapshot != nil {
+		pacing := s.deps.DownloadPacingSnapshot()
+		projection.DownloadPacingRuntime = &DownloadPacingRuntimeProjection{
+			Enabled: pacing.Enabled, PostRoutes: downloadPacingPostRouteCount(s.servingStatusConfig(state.Config)),
+			RateBytesPerSecond: pacing.RateBytesPerSecond, BurstBytes: pacing.BurstBytes,
+			AvailableBytes: pacing.AvailableBytes, Waiters: pacing.Waiters, Outstanding: pacing.Outstanding,
+			ReservedBytes: pacing.ReservedBytes, ChargedBytes: pacing.ChargedBytes, Waits: pacing.Waits,
+			QueueRejected: pacing.QueueRejected, PostAdmissionRefusals: pacing.PostAdmissionRefusals,
+		}
+	}
 	if id, ok := rbac.IdentityFromContext(r.Context()); !ok || id.Has(rbac.ConfigRaw) {
 		projection.BaseVersion = state.Version
 	}

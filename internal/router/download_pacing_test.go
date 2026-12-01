@@ -493,7 +493,7 @@ func TestDownloadPacingPreselectedHTTP2Routes(t *testing.T) {
 	}
 }
 
-func TestDownloadPacingPreselectedHTTP1BodyFailsClosed(t *testing.T) {
+func TestDownloadPacingPreselectedHTTP1PostWithoutDeadlineOwnerFailsClosed(t *testing.T) {
 	r := preselectionTestRouter(t)
 	budget, err := downloadbudget.New(downloadbudget.Policy{Rate: 1, Burst: downloadbudget.MaxChunk}, 1, 1)
 	if err != nil {
@@ -532,7 +532,7 @@ func TestDownloadPacingPreselectedHTTP1BodyFailsClosed(t *testing.T) {
 	}
 	select {
 	case got := <-selected:
-		if got != middleware.DownloadPacingRejectedUnsupportedRequest {
+		if got != middleware.DownloadPacingRejectedUnsupportedDeadline {
 			t.Fatalf("selection = %v", got)
 		}
 	case <-time.After(time.Second):

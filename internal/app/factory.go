@@ -523,7 +523,7 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 	// generation retires. The permanent Console LogTail is not part of this
 	// candidate build — it is process-lifetime and is appended below, exactly
 	// once per generation, without being closed or recreated.
-	accessSinks, accessClosers, err := observability.BuildAccessSinks(c.Observability.AccessLog, f.Log)
+	accessSinks, accessClosers, err := observability.BuildAccessSinksContext(ctx, c.Observability.AccessLog, f.Log)
 	if err != nil {
 		return nil, fmt.Errorf("access_log: %w", err)
 	}
@@ -532,6 +532,10 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 	}
 	if c.Observability.AccessLog.IsEnabled() && f.AccessLogTail != nil {
 		accessSinks = append(accessSinks, f.AccessLogTail)
+	}
+	var accessSet *middleware.AccessSinkSet
+	if len(accessSinks) > 0 {
+		accessSet = middleware.NewAccessSinkSet(accessSinks...)
 	}
 
 	// Build this generation's WASM plugin set. A lean build (or a malformed
@@ -1160,14 +1164,14 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 			}
 			chainCompression = nil
 		}
-		h := middleware.Chain(base, f.globalChain(policy, chainCompression, accessSinks)...)
+		h := middleware.Chain(base, f.globalChain(policy, chainCompression, accessSet)...)
 		// On plain HTTP listeners, answer ACME HTTP-01 challenges outermost so
 		// certificate issuance/renewal works even when the listener otherwise
 		// redirects to HTTPS. Non-challenge requests fall through to h.
 		if f.RT.ACME != nil && !AddrServesTLS(c.Servers, addr) {
 			h = f.RT.ACME.ChallengeHandler(h)
 		}
-		handlers[addr] = h
+		handlers[addr] = middleware.WithAccessSinks(h, accessSet)
 	}
 
 	pluginDigests := make(map[string]string, len(gen.pluginModules))
@@ -1213,7 +1217,7 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 //
 // Per-location concerns (rate limiting, body limit) are applied inside the
 // router via LocationModifier, closer to the handler.
-func (f *HandlerFactory) globalChain(policy *clientaddr.Policy, compress middleware.Middleware, accessSinks []middleware.AccessSink) []middleware.Middleware {
+func (f *HandlerFactory) globalChain(policy *clientaddr.Policy, compress middleware.Middleware, accessSet *middleware.AccessSinkSet) []middleware.Middleware {
 	mws := []middleware.Middleware{
 		middleware.RequestID(),
 		middleware.ClientAddress(policy, f.Log, f.Metrics.ObserveClientAddrDerivation),
@@ -1221,12 +1225,12 @@ func (f *HandlerFactory) globalChain(policy *clientaddr.Policy, compress middlew
 		f.RT.Tracer.Middleware,
 		f.Metrics.Middleware,
 	}
-	if len(accessSinks) > 0 {
-		mws = append(mws, middleware.AccessLog(accessSinks...))
+	if accessSet != nil {
+		mws = append(mws, middleware.AccessLogSet(accessSet))
 	}
 	if f.DownloadBudget != nil {
 		// Observers must see transition refusals; response finalization stays inside the lease.
-		mws = append(mws, downloadPacingFence(f.DownloadBudget, f.Metrics))
+		mws = append(mws, downloadPacingFence(f.DownloadBudget, f.Metrics, f.Log))
 	}
 	mws = append(mws, middleware.Recover(f.Log))
 	if compress != nil {

@@ -230,6 +230,18 @@ func (o *Owner) Protocol() string { return o.proto }
 // the closer given to InterruptWith instead. After End it does nothing and
 // returns ErrEnded.
 func (o *Owner) Abort() error {
+	return o.abort(false)
+}
+
+// AbortForConnectionClose aborts an HTTP/1 body read when the caller has
+// already committed to closing the connection. If the writer refuses the
+// deadline, it also interrupts the connection even outside an inspection
+// read window.
+func (o *Owner) AbortForConnectionClose() error {
+	return o.abort(true)
+}
+
+func (o *Owner) abort(closingConnection bool) error {
 	o.mu.Lock()
 	if o.ended {
 		o.mu.Unlock()
@@ -237,6 +249,12 @@ func (o *Owner) Abort() error {
 	}
 	err := o.abortLocked()
 	c := o.takeInterruptLocked(err)
+	if closingConnection && err != nil && o.proto == ProtoH1 && !o.interrupted && o.conn != nil {
+		o.interrupted = true
+		if o.conn.SetReadDeadline(pastDeadline) != nil {
+			c = o.conn
+		}
+	}
 	o.mu.Unlock()
 	closeInterrupt(c)
 	return err

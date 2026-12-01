@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -20,6 +21,66 @@ func enableManager(t *testing.T, m *Manager, p Policy) {
 	defer guard.Release()
 	if err := guard.Activate(p); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestManagerSelectionPinsServingStateThroughDisable(t *testing.T) {
+	m, err := NewManager(2, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	enableManager(t, m, Policy{Rate: 100, Burst: 65536})
+	old := m.Current()
+	pinned, releasePin := make(chan struct{}), make(chan struct{})
+	selected := make(chan Selection, 1)
+	var generation atomic.Int64
+	generation.Store(1)
+	var selectedGeneration int64
+	go func() {
+		budget, lease, err := m.SelectTrackedWith(func() {
+			close(pinned)
+			<-releasePin
+			selectedGeneration = generation.Load()
+		})
+		selected <- Selection{Budget: budget, Lease: lease, Err: err}
+	}()
+	<-pinned
+	started, published := make(chan struct{}), make(chan error, 1)
+	go func() {
+		close(started)
+		pub, err := m.PreparePublication(context.Background(), nil)
+		if err == nil {
+			pub.CommitWith(func() { generation.Store(2) })
+			pub.Release()
+		}
+		published <- err
+	}()
+	<-started
+	close(releasePin)
+	selection := <-selected
+	if selection.Lease != nil {
+		defer selection.Lease.Done()
+	}
+	if selection.Err != nil || selection.Budget != old || selectedGeneration != 1 {
+		t.Fatalf("mixed selection: budget=%p old=%p generation=%d error=%v",
+			selection.Budget, old, selectedGeneration, selection.Err)
+	}
+	// Disable must complete even though the old selection's lease is held.
+	select {
+	case err := <-published:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("disable waited for the pinned old request")
+	}
+	budget, lease, err := m.SelectTrackedWith(func() { selectedGeneration = generation.Load() })
+	if lease != nil {
+		defer lease.Done()
+	}
+	if err != nil || budget != nil || selectedGeneration != 2 {
+		t.Fatalf("disabled selection: budget=%p generation=%d error=%v", budget, selectedGeneration, err)
 	}
 }
 
@@ -76,6 +137,97 @@ func TestManagerPreparedPublicationPreservesLiveStateAndCredit(t *testing.T) {
 	if got := b.Snapshot(); got.Policy != lower || got.AvailableBytes != 35 || m.Current() != b {
 		t.Fatalf("committed publication: %+v", got)
 	}
+}
+
+func TestManagerScopePublicationDrainsTrackedUnpacedSelections(t *testing.T) {
+	m, err := NewManager(2, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	policy := Policy{Rate: 1, Burst: 10}
+	enableManager(t, m, policy)
+	budget, unpaced, err := m.SelectTracked()
+	if err != nil || budget != m.Current() || unpaced == nil {
+		t.Fatalf("tracked selection: budget %p lease %p error %v", budget, unpaced, err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		publication, err := m.PreparePublication(ctx, &policy)
+		if publication != nil {
+			publication.Release()
+		}
+		result <- err
+	}()
+	waitFor(t, func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.enabling
+	})
+	if _, _, err := m.SelectTracked(); !errors.Is(err, ErrTransition) {
+		t.Fatalf("selection during scope change: %v", err)
+	}
+	select {
+	case err := <-result:
+		t.Fatalf("publication passed an active unpaced selection: %v", err)
+	default:
+	}
+	unpaced.Done()
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("publication did not finish after the selection drained")
+	}
+	if m.Current() != budget {
+		t.Fatal("aborted scope publication changed the budget")
+	}
+	next, lease, err := m.SelectTracked()
+	if err != nil || next != budget || lease == nil {
+		t.Fatalf("selection after scope publication: budget %p lease %p error %v", next, lease, err)
+	}
+	lease.Done()
+}
+
+func TestManagerUnchangedScopeFencePreservesTrackedSelections(t *testing.T) {
+	m, err := NewManager(2, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	policy := Policy{Rate: 1, Burst: 10}
+	if _, err := m.PrepareUnchangedScopePublication(context.Background(), policy); !errors.Is(err, ErrTransition) {
+		t.Fatalf("unchanged-scope fence accepted a disabled budget: %v", err)
+	}
+	enableManager(t, m, policy)
+	budget, held, err := m.SelectTracked()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Done()
+	if _, err := m.PrepareUnchangedScopePublication(context.Background(), Policy{Rate: 2, Burst: 10}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("unchanged-scope fence accepted a policy change: %v", err)
+	}
+	publication, err := m.PrepareUnchangedScopePublication(context.Background(), policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := m.SelectTracked(); !errors.Is(err, ErrTransition) {
+		publication.Release()
+		t.Fatalf("selection during unchanged-scope fence: %v", err)
+	}
+	publication.Commit()
+	publication.Release()
+	selected, lease, err := m.SelectTracked()
+	if err != nil || selected != budget || lease == nil {
+		t.Fatalf("selection after fence: budget %p lease %p error %v", selected, lease, err)
+	}
+	lease.Done()
 }
 
 func TestManagerTuningKeepsSelectionsAndCredit(t *testing.T) {

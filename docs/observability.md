@@ -200,8 +200,11 @@ or actual-memory measurement. See the
 | `jul_http_backend_dial_failures_total` | Counter | `reason` | Released `v2.0.0` | HTTP reverse-proxy backend dial/connect failures, labeled by a bounded reason (timeout/refused/no_backend/other). Excludes client-cancelled requests and backend-TLS-identity failures, which are accounted separately. The accompanying log line is throttled once a backend is already known to be down; this counter is not. |
 | `jul_http_ratelimited_total` | Counter | `key` | Released `v1.32.0` | Requests rejected by rate limiting, labeled by key kind (ip/header/jwt). |
 | `jul_quota_decisions_total` | Counter | `mode`, `reason` | Merged / release pending | Application quota decisions by mode and bounded reason (including `admitted`); caller, route, policy name and request data are not labels. |
+| `jul_download_pacing_charged_bytes_total` | Counter | — | Candidate | Bytes charged at grant settlement; normally content-encoded bytes accepted by the response writer. If a writer panics during a grant, the entire grant is conservatively charged. This is not a network-emission count. |
 | `jul_download_pacing_enabled` | Gauge | — | Candidate | Whether new eligible responses use the process budget. Its accounting boundary is content-encoded body bytes accepted by the response writer, not network emission. |
+| `jul_download_pacing_failures_total` | Counter | `phase`, `reason` | Candidate | Paced response failures by bounded reason (`canceled`, `wait_timeout`, `write_timeout`, `stream_failure`, `unknown`) and commitment phase (`pre_commit`, `committed`, `unknown`). A committed response retains its original status. |
 | `jul_download_pacing_grants` | Gauge | — | Candidate | Outstanding download budget grants. |
+| `jul_download_pacing_post_admission_refusals_total` | Counter | `reason` | Candidate | POST pre-dispatch refusals with fixed reasons `timeout`, `queue_full`, `unavailable`, or `unknown`. The first two return 429; unavailable returns 503. |
 | `jul_download_pacing_queue_rejections_total` | Counter | — | Candidate | Grant requests rejected because the bounded queue was full. |
 | `jul_download_pacing_reserved_bytes` | Gauge | — | Candidate | Body bytes reserved in grants and waiting requests. |
 | `jul_download_pacing_selections_total` | Counter | `outcome` | Candidate | Fixed outcomes `selected`, `bypassed_scope`, `bypassed_head`, `bypassed_other`, `rejected_request`, `rejected_route`, `rejected_deadline`, `rejected_budget`, `rejected_transition`, `unknown`. No route or client labels; this counts selections and transition refusals, not bytes. |
@@ -602,6 +605,32 @@ and aborted never writes, so it cannot change the serving policy or prune
 backups, and a draining older generation does not switch the policy back.
 Lowering `rotate_keep` prunes surplus backups at the next rotation (#502).
 
+Each request reserves its generation's `file` and `syslog` sinks at the same
+moment it pins the serving generation, before any middleware runs. A request
+that is still in its handler or in the HTTP/1.1 final socket flush
+when its generation retires therefore writes exactly one record to the sink
+that was active when it began. A retired sink never reopens its file or
+reconnects to syslog: requests arriving after retirement are recorded by the
+new generation. The reservation is bounded: a retired generation's sink is
+released once its last request records, or 5 seconds after its resources
+retire (on drain, or when `[global].shutdown_timeout` forces retirement),
+whichever comes first. A record from a request that outlives that bound, such
+as a long-lived WebSocket, is dropped and reported by the throttled
+`access log write failed` error with `error="access log sink retired"`. That
+drop does not change the shared file's write health. Each syslog record write
+has a 1-second deadline, and releasing a retired syslog sink closes its
+connection even while a write is blocked, so a syslog daemon that stops reading
+cannot hold retirement open. A file write stalled by the disk delays only the
+release of that file, never sinks for other paths.
+
+A path keeps exactly one writer across reloads. When the last generation using
+a file retires, the path stays registered until its writer has finished
+closing, so a reload that returns to that path (A → B → A) waits for the old
+writer instead of opening a second one with separate rotation state. The wait
+is bounded by the reload deadline (at most 5 seconds); if it expires, the
+candidate is rejected and the serving configuration stays in place. Other paths
+are unaffected.
+
 ### Access-log fields
 
 Each access record carries:
@@ -626,6 +655,9 @@ Each access record carries:
   rule. **This is a format-contract addition**: a consumer that rejects unknown
   fields needs updating, and the value set is closed, so a backend address or
   raw error text will never appear here
+- `pacing_reason` — a bounded download admission, transition, unsupported-mode,
+  cancellation or stream-termination reason, emitted only when applicable.
+  A stream failure after commitment keeps the already-sent status.
 - `trace_id` — when tracing is active
 
 **Why the two derivation fields matter.** When a trusted proxy asserts a chain
@@ -644,7 +676,7 @@ meant, and the two are now named explicitly. A direct deployment emits
 The Console Operations Log tail projects the same record with paths redacted,
 query strings dropped and User-Agents reduced to a coarse family; it carries
 `client_ip` and the conditional `peer_ip` under those names too. It displays
-and filters the bounded `upstream_reason` when present. A value outside the
+and filters the bounded `upstream_reason` and `pacing_reason` when present. A value outside the
 known taxonomy is shown as `unrecognized`, not as raw text.
 
 ### WAF matched-rule logs

@@ -139,6 +139,17 @@ func Validate(c *Config) error {
 			}
 			errs = append(errs, validateResponsePolicy(loc, locWhere)...)
 			errs = append(errs, validateLocation(loc, locWhere, upstreamNames, c.Plugins)...)
+			if loc.DownloadPacingPost {
+				static := loc.Root != "" && loc.ProxyPass == "" && !loc.GRPC &&
+					!loc.Deny && loc.Redirect == "" && loc.Return == 0 &&
+					loc.FastCGIPass == "" && loc.UWSGIPass == "" && loc.GRPCTranscode == nil && loc.Plugin == ""
+				if !static && !LocationUsesHTTPProxy(loc) {
+					errs = append(errs, fmt.Errorf("%s.download_pacing_post: requires a static or non-gRPC proxy route", locWhere))
+				}
+				if len(srv.Plugins) > 0 || len(loc.Plugins) > 0 || loc.Plugin != "" {
+					errs = append(errs, fmt.Errorf("%s.download_pacing_post: plugins are not supported", locWhere))
+				}
+			}
 		}
 
 		// Server-level middleware plugins must name middleware plugins.

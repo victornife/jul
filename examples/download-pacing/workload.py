@@ -66,11 +66,12 @@ def maximum_window_excess(events, rate):
     return maximum
 
 
-def request(path, scheduled=None, samples=None, host=HOST, port=PORT, source="download"):
+def request(path, scheduled=None, samples=None, host=HOST, port=PORT, source="download", method="GET"):
     start = time.monotonic()
     connection = http.client.HTTPConnection(host, port, timeout=20)
     try:
-        connection.request("GET", path, headers={"Connection": "close"})
+        connection.request(method, path, body=b"export" if method == "POST" else None,
+                           headers={"Connection": "close"})
         response = connection.getresponse()
         digest = hashlib.sha256()
         size = 0
@@ -90,6 +91,8 @@ def request(path, scheduled=None, samples=None, host=HOST, port=PORT, source="do
         finished = time.monotonic()
         return {
             "status": response.status,
+            "method": method,
+            "_origin_serial": response.getheader("X-Fixture-Origin") if method == "POST" else None,
             "http_version": response.version,
             "cache_status": response.getheader("X-Cache"),
             "bytes": size,
@@ -121,7 +124,7 @@ def overlapping_actions(actions, downloads):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", choices=("baseline", "downloads", "flood"), required=True)
-    parser.add_argument("--download-source", choices=("static", "proxy", "cache"), default="static")
+    parser.add_argument("--download-source", choices=("static", "proxy", "cache", "post", "mixed"), default="static")
     parser.add_argument("--host", default=HOST)
     parser.add_argument("--port", type=int, default=PORT)
     parser.add_argument("--rate", type=int, help="expected body bytes per second")
@@ -148,15 +151,18 @@ def main():
         if limit is not None and args.mode == "downloads":
             parser.error("latency limits apply only when API requests are offered")
     samples = ByteSamples() if args.rate is not None else None
-    download_path = {"static": "/sample.bin", "proxy": "/proxy.bin", "cache": "/cached.bin"}[args.download_source]
+    paths = {"static": "/sample.bin", "proxy": "/proxy.bin", "cache": "/cached.bin", "post": "/post.bin"}
     start = time.monotonic()
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as download_executor, \
             concurrent.futures.ThreadPoolExecutor(max_workers=10) as api_executor:
-        downloads = (
-            [download_executor.submit(request, download_path, samples=samples, host=args.host, port=args.port, source=f"download-{i}") for i in range(2)]
-            if args.mode != "baseline"
-            else []
-        )
+        downloads = []
+        if args.mode != "baseline":
+            for i in range(2):
+                source = ("proxy" if i == 0 else "post") if args.download_source == "mixed" else args.download_source
+                downloads.append(download_executor.submit(
+                    request, paths[source], samples=samples, host=args.host, port=args.port,
+                    source=f"download-{i}", method="POST" if source == "post" else "GET",
+                ))
         api = []
         for i in range(0 if args.mode == "downloads" else COUNT):
             scheduled = start + i * INTERVAL
@@ -167,6 +173,10 @@ def main():
             ))
         results = [future.result() for future in api]
         transfers = [future.result() for future in downloads]
+    post_serials = [result["_origin_serial"] for result in transfers if result["method"] == "POST"]
+    origins_ok = all(post_serials) and len(set(post_serials)) == len(post_serials)
+    for result in results + transfers:
+        result.pop("_origin_serial", None)
     latencies = [result["offered_seconds"] for result in results]
     overlapping = overlapping_actions(results, transfers)
     summary = {
@@ -177,6 +187,7 @@ def main():
         "download_workers": 0 if args.mode == "baseline" else 2,
         "api_offer_interval_seconds": None if args.mode == "downloads" else INTERVAL,
         "download_count": len(transfers),
+        "post_origin_calls_verified": origins_ok,
         "download_results": transfers,
         "api_count": len(results),
         "api_ok": sum(
@@ -222,10 +233,11 @@ def main():
             (args.p99_ms is not None and summary["api_p99_seconds"] * 1000 > args.p99_ms) or \
             (overlapping and args.p95_ms is not None and summary["overlapping_api_p95_seconds"] * 1000 > args.p95_ms) or \
             (overlapping and args.p99_ms is not None and summary["overlapping_api_p99_seconds"] * 1000 > args.p99_ms) or \
-            summary["api_ok"] != (0 if args.mode == "downloads" else COUNT) or any(
+            not origins_ok or summary["api_ok"] != (0 if args.mode == "downloads" else COUNT) or any(
         result["status"] != 200
         or result["http_version"] != 11
         or (args.download_source == "cache" and result["cache_status"] != "HIT")
+        or (result["method"] == "POST" and result["cache_status"] == "HIT")
         or result["bytes"] != 2 * 1024 * 1024
         or result["sha256"] != EXPECTED
         for result in transfers

@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 
 	"jul/internal/config"
@@ -93,6 +94,142 @@ func TestDownloadPacingFactoryHTTP3(t *testing.T) {
 	}
 }
 
+func TestDownloadPacingHTTP3PostDuplexAndSibling(t *testing.T) {
+	start := func(handler http.Handler) pacingDuplexFrontend {
+		certs := httptest.NewTLSServer(http.NotFoundHandler())
+		packet, err := net.ListenPacket("udp", "127.0.0.1:0")
+		if err != nil {
+			certs.Close()
+			t.Fatal(err)
+		}
+		var connections atomic.Int64
+		server := &http3.Server{
+			TLSConfig: certs.TLS,
+			Handler:   handler,
+			ConnContext: func(ctx context.Context, _ *quic.Conn) context.Context {
+				connections.Add(1)
+				return ctx
+			},
+		}
+		done := make(chan struct{})
+		go func() { defer close(done); _ = server.Serve(packet) }()
+		transport := &http3.Transport{
+			TLSClientConfig:    certs.Client().Transport.(*http.Transport).TLSClientConfig.Clone(),
+			DisableCompression: true,
+		}
+		return pacingDuplexFrontend{
+			client: &http.Client{Transport: transport, Timeout: 10 * time.Second},
+			base:   "https://" + packet.LocalAddr().String(), connections: &connections,
+			close: func() {
+				_ = transport.Close()
+				_ = server.Close()
+				<-done
+				_ = packet.Close()
+				certs.Close()
+			},
+		}
+	}
+	testDownloadPacingPostDuplexAndSibling(t, 3, start)
+	testDownloadPacingPostCancellation(t, 3, start)
+	testDownloadPacingPostAdmissionRefusalMultiplex(t, 3, start)
+	testDownloadPacingPostCappedAdmission(t, 3, start)
+}
+
+func TestDownloadPacingHTTP3PostRouteClientCertificateTLS(t *testing.T) {
+	caFile, certFile, keyFile, roots, validCert, invalidCert := generateTestPKI(t, t.TempDir())
+	serverCert, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int64
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer backend.Close()
+
+	f, cleanup := minimalFactory(t)
+	defer cleanup()
+	manager, err := downloadbudget.NewManager(4, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	policy := &downloadbudget.Policy{Rate: 1 << 20, Burst: 65536}
+	publication, err := manager.PreparePublication(context.Background(), policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publication.Commit()
+	publication.Release()
+	f.DownloadBudget = manager
+	cfg := config.ProxyTarget(backend.URL, ":0")
+	cfg.DownloadPacing = &config.DownloadPacingConfig{
+		Enabled: true, RateBytesPerSecond: policy.Rate, BurstBytes: policy.Burst,
+	}
+	cfg.Servers[0].TLS = &config.TLSConfig{
+		Enabled: true, Cert: certFile, Key: keyFile,
+		ClientAuth: &config.ClientAuthConfig{Mode: "request", CAFile: caFile, VerifySAN: []string{"alice.client.test"}},
+	}
+	cfg.Servers[0].Locations[0].DownloadPacingPost = true
+	cfg.Servers[0].Locations[0].RequireClientCert = true
+	handlers, _, err := f.Build(context.Background(), cfg, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	packet, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	frontend := &http3.Server{
+		TLSConfig: &tls.Config{Certificates: []tls.Certificate{serverCert}, ClientAuth: tls.RequestClientCert},
+		Handler:   handlers[":0"],
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); _ = frontend.Serve(packet) }()
+	defer func() {
+		_ = frontend.Close()
+		<-done
+		_ = packet.Close()
+	}()
+	for _, tt := range []struct {
+		name string
+		cert *tls.Certificate
+		want int
+	}{
+		{"missing", nil, http.StatusForbidden},
+		{"untrusted", &invalidCert, http.StatusForbidden},
+		{"trusted", &validCert, http.StatusOK},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tlsConfig := &tls.Config{RootCAs: roots, ServerName: "app.example.test"}
+			if tt.cert != nil {
+				tlsConfig.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+					return tt.cert, nil
+				}
+			}
+			transport := &http3.Transport{TLSClientConfig: tlsConfig}
+			defer transport.Close()
+			client := &http.Client{Transport: transport, Timeout: 5 * time.Second}
+			response, err := client.Post("https://"+packet.LocalAddr().String(), "text/plain", strings.NewReader("request"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, readErr := io.ReadAll(response.Body)
+			_ = response.Body.Close()
+			if readErr != nil || response.ProtoMajor != 3 || response.StatusCode != tt.want {
+				t.Fatalf("protocol=%s status=%d body=%q error=%v", response.Proto, response.StatusCode, body, readErr)
+			}
+		})
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("backend calls=%d, want one trusted request", got)
+	}
+	if refusals := f.Metrics.DownloadPostAdmissionRefusalCount(); refusals != 0 {
+		t.Fatalf("certificate denial was misattributed to pacing admission: %d", refusals)
+	}
+}
+
 type pacingAcceptance struct {
 	mu    sync.Mutex
 	bytes int64
@@ -112,7 +249,7 @@ type pacingAcceptanceHandler struct {
 func (h *pacingAcceptanceHandler) Unwrap() http.Handler { return h.next }
 
 func (h *pacingAcceptanceHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodGet {
+	if r.Method == http.MethodGet || (r.Method == http.MethodPost && r.URL.Path == "/export") {
 		w = &pacingAcceptanceWriter{ResponseWriter: w, acceptance: h.acceptance}
 	}
 	h.next.ServeHTTP(w, r)
@@ -140,10 +277,16 @@ func (w *pacingAcceptanceWriter) Write(p []byte) (int, error) {
 func TestDownloadPacingConcurrentTuningHTTP123(t *testing.T) {
 	longBody := bytes.Repeat([]byte("l"), 256<<10)
 	shortBody := bytes.Repeat([]byte("s"), 1024)
+	exportStarted, exportRelease := make(chan struct{}, 3), make(chan struct{})
+	var exportReleaseOnce sync.Once
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost {
+		if r.Method == http.MethodPost && r.URL.Path == "/control" {
 			_, _ = io.WriteString(w, "control")
 			return
+		}
+		if r.Method == http.MethodPost {
+			exportStarted <- struct{}{}
+			<-exportRelease
 		}
 		_, _ = w.Write(longBody)
 	}))
@@ -166,6 +309,8 @@ func TestDownloadPacingConcurrentTuningHTTP123(t *testing.T) {
 	cfg.Servers[0].HTTP3 = &config.HTTP3Config{Enabled: true}
 	cfg.Servers[0].Locations = append(cfg.Servers[0].Locations, config.LocationConfig{
 		Match: config.MatchConfig{Type: "prefix", Path: "/static/"}, Root: root,
+	}, config.LocationConfig{
+		Match: config.MatchConfig{Type: "exact", Path: "/export"}, ProxyPass: backend.URL, DownloadPacingPost: true,
 	})
 	cfg.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 262144, BurstBytes: 65536}
 	startup, err := config.NewCandidate(cfg)
@@ -238,8 +383,12 @@ func TestDownloadPacingConcurrentTuningHTTP123(t *testing.T) {
 	defer h3.Close()
 	clients := []*http.Client{{Transport: h1, Timeout: 20 * time.Second}, {Transport: h2, Timeout: 20 * time.Second}, {Transport: h3, Timeout: 20 * time.Second}}
 	var controls atomic.Int64
-	results := make(chan error, 9)
+	results := make(chan error, 12)
 	var workers sync.WaitGroup
+	defer func() {
+		exportReleaseOnce.Do(func() { close(exportRelease) })
+		workers.Wait()
+	}()
 	doRequest := func(client *http.Client, proto int, method, path string, want []byte) error {
 		req, err := http.NewRequest(method, "https://"+addr+path, nil)
 		if err != nil {
@@ -261,6 +410,21 @@ func TestDownloadPacingConcurrentTuningHTTP123(t *testing.T) {
 		t.Fatal("expected an active budget with no grants before the workload")
 	}
 	start := time.Now()
+	for i, client := range clients {
+		proto := i + 1
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			results <- doRequest(client, proto, http.MethodPost, "/export", longBody)
+		}()
+	}
+	for range clients {
+		select {
+		case <-exportStarted:
+		case <-time.After(5 * time.Second):
+			t.Fatal("POST export did not pass initial pacing admission")
+		}
+	}
 	for i, client := range clients {
 		proto := i + 1
 		path := "/proxy"
@@ -295,7 +459,7 @@ func TestDownloadPacingConcurrentTuningHTTP123(t *testing.T) {
 			results <- nil
 		}()
 	}
-	defer workers.Wait()
+	exportReleaseOnce.Do(func() { close(exportRelease) })
 	deadline := time.Now().Add(5 * time.Second)
 	for budget.Snapshot().Waiters == 0 {
 		if time.Now().After(deadline) {
@@ -348,7 +512,7 @@ func TestDownloadPacingConcurrentTuningHTTP123(t *testing.T) {
 	acceptance.mu.Lock()
 	accepted, last := acceptance.bytes, acceptance.last
 	acceptance.mu.Unlock()
-	want := int64(3*len(longBody) + 12*len(shortBody))
+	want := int64(6*len(longBody) + 12*len(shortBody))
 	if accepted != want {
 		t.Fatalf("accepted %d bytes, want %d", accepted, want)
 	}
@@ -357,5 +521,16 @@ func TestDownloadPacingConcurrentTuningHTTP123(t *testing.T) {
 	allowed := int64(65536) + int64(262144*last.Sub(start).Seconds()) + 1024
 	if accepted > allowed {
 		t.Fatalf("accepted %d bytes in %s, exceeding conservative budget envelope %d", accepted, last.Sub(start), allowed)
+	}
+	deadline = time.Now().Add(time.Second)
+	for {
+		snapshot := budget.Snapshot()
+		if snapshot.ChargedBytes == uint64(want) && snapshot.Waiters == 0 && snapshot.Outstanding == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("GET/POST accounting did not settle to %d bytes: %+v", want, snapshot)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }

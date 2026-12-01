@@ -267,6 +267,7 @@ func TestStatusAPIDownloadPacingReportsLiveAndRetainedWaits(t *testing.T) {
 	}}
 	snapshot := observability.DownloadPacingMetricsSnapshot{
 		Enabled: true, Waiters: 2, Outstanding: 1, Waits: 9, QueueRejected: 3,
+		AvailableBytes: 1234, PostAdmissionRefusals: 4,
 	}
 	s := newTestServer(t, config.AdminConfig{}, Deps{
 		LoadConfig:             func() (*config.Config, error) { return cfg, nil },
@@ -294,7 +295,9 @@ func TestStatusAPIDownloadPacingReportsLiveAndRetainedWaits(t *testing.T) {
 			for _, row := range rows {
 				if row.Name == "Download pacing" {
 					if row.Active != cfg.DownloadPacing.Enabled ||
-						!strings.Contains(row.Detail, "waiting: 2, outstanding grants: 1; waits: 9, queue rejections: 3 (since start)") {
+						!strings.Contains(row.Detail, "waiting: 2, outstanding grants: 1; waits: 9, queue rejections: 3 (since start)") ||
+						!strings.Contains(row.Detail, "available credit: 1234 bytes; POST admission refusals: 4") ||
+						!strings.Contains(row.Detail, "eligible GET and POST on 0 opted-in routes") {
 						t.Fatalf("unexpected pacing status: %+v", row)
 					}
 					return

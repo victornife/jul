@@ -36,6 +36,7 @@ type LogEntry struct {
 	RequestID      string    `json:"request_id,omitempty"`
 	TraceID        string    `json:"trace_id,omitempty"`
 	UpstreamReason string    `json:"upstream_reason,omitempty"`
+	PacingReason   string    `json:"pacing_reason,omitempty"`
 	UserAgent      string    `json:"user_agent,omitempty"` // coarse family only
 	Proto          string    `json:"proto,omitempty"`
 }
@@ -74,6 +75,10 @@ func (t *LogTail) Log(rec middleware.AccessRecord) {
 	if reason != "" && !upstream.Reason(reason).Valid() {
 		reason = "unrecognized"
 	}
+	pacingReason := rec.PacingReason
+	if pacingReason != "" && !middleware.ValidPacingReason(pacingReason) {
+		pacingReason = "unrecognized"
+	}
 	t.record(LogEntry{
 		Time:           rec.Time.UTC(),
 		Method:         rec.Method,
@@ -87,6 +92,7 @@ func (t *LogTail) Log(rec middleware.AccessRecord) {
 		RequestID:      rec.RequestID,
 		TraceID:        rec.TraceID,
 		UpstreamReason: reason,
+		PacingReason:   pacingReason,
 		UserAgent:      userAgentFamily(rec.UserAgent),
 		Proto:          rec.Proto,
 	})

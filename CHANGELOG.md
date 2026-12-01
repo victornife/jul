@@ -11,6 +11,30 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ### Added
 
+- Add explicit route-level POST response opt-in to the shared download
+  pacing budget, with bounded pre-dispatch admission, lifecycle fencing,
+  Console controls and pacing refusal attribution (#768 candidate).
+  Disabling does not drain unrelated requests; dormant policy edits do not
+  fence admission. HTTP/1 POST finalization retains a bounded write deadline,
+  and fully consumed requests can retain keep-alive. The runnable export
+  example caps upstream concurrency independently of the pacing credit probe.
+  Requests pin the budget with their handler generation across disable;
+  preview omits dormant opt-in fences, and final HTTP/1 socket timeouts retain
+  their committed status with pacing failure attribution. In-handler socket
+  write timeouts are attributed as write timeouts rather than the resulting
+  cancellation. Each request reserves its generation's file and syslog
+  access-log sinks, so retirement during the handler or the HTTP/1 final flush
+  records exactly once and never reopens a retired file or reconnects syslog
+  (including late requests, a pre-existing gap). Retired sinks are released at
+  most 5 seconds after generation retirement; later records are dropped and
+  reported as `access log sink retired`. Sinks are reserved when the request
+  pins its generation, syslog writes have a 1-second deadline and are
+  interrupted by retirement, and a stalled file write no longer blocks
+  unrelated file sinks. Reservations are discovered through the production
+  handler wrapper and discarded ones are released outside the pacing lock. A
+  reload returning to a path whose old writer is still closing waits for that
+  close, bounded by the reload deadline, so a path never has two writers.
+  Upload pacing and broader qualification remain pending.
 - Add opt-in shared HTTP response-body pacing for eligible static and proxy
   downloads, with bounded waiting, uninterrupted enabled rate/burst tuning,
   reload-safe budget accounting, Console controls and a constrained-link
@@ -53,6 +77,8 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ### Fixed
 
+- Update the Console's React Router core and development-only cross-spawn
+  dependencies to patched releases for newly published security advisories.
 - Make `jul check`, `jul --check`, and offline WAF policy compilation strictly
   read-only on disk (`SecAuditLog`, `SecDebugLog`, and `SecUploadDir` no longer
   create or touch files during preflight while still enforcing governed

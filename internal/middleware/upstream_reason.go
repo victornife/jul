@@ -59,3 +59,35 @@ func UpstreamReasonFrom(ctx context.Context) string {
 	}
 	return ""
 }
+
+// SetPacingReason records a bounded pacing refusal or termination reason.
+func SetPacingReason(ctx context.Context, reason string) {
+	if !ValidPacingReason(reason) {
+		return
+	}
+	if scope := requestScopeFrom(ctx); scope != nil && scope.pacingReason != nil {
+		scope.pacingReason.v.Store(&reason)
+	}
+}
+
+// ValidPacingReason reports whether reason belongs to the bounded taxonomy.
+func ValidPacingReason(reason string) bool {
+	switch reason {
+	case "download_admission_timeout", "download_admission_queue_full", "download_admission_unavailable",
+		"download_transition", "download_unavailable", "download_unsupported_request",
+		"download_unsupported_route", "download_unsupported_deadline", "download_stream_failure", "download_canceled",
+		"download_wait_timeout", "download_write_timeout":
+		return true
+	}
+	return false
+}
+
+// PacingReasonFrom returns the pacing reason recorded for this request, or "".
+func PacingReasonFrom(ctx context.Context) string {
+	if scope := requestScopeFrom(ctx); scope != nil && scope.pacingReason != nil {
+		if reason := scope.pacingReason.v.Load(); reason != nil {
+			return *reason
+		}
+	}
+	return ""
+}

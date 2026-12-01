@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,6 +26,7 @@ import (
 	"jul/internal/inspection"
 	"jul/internal/lifecycle"
 	"jul/internal/logthrottle"
+	"jul/internal/middleware"
 	"jul/internal/redact"
 	"jul/internal/reqdeadline"
 	"jul/internal/respwriter"
@@ -448,6 +450,10 @@ type handlerGen struct {
 	retire     func()
 	retireOnce sync.Once
 
+	// accessSets are the listener handlers' retirable access sinks, reserved
+	// together with each request's pin on this generation.
+	accessSets []*middleware.AccessSinkSet
+
 	// bg leases this generation's background operations. Its contexts descend
 	// from the process context, so shutdown cancels them; each operation is
 	// additionally bounded by the retirement grace so it can never outlive the
@@ -457,6 +463,13 @@ type handlerGen struct {
 
 func newHandlerGen(parent context.Context, grace time.Duration, handlers map[string]http.Handler, snapshots upstream.SnapshotMap, genID uint64) *handlerGen {
 	g := &handlerGen{handlers: handlers, snapshots: snapshots, genID: genID, drained: make(chan struct{})}
+	for _, h := range handlers {
+		if r, ok := h.(middleware.AccessReserver); ok {
+			if set := r.AccessSinks(); set != nil && !slices.Contains(g.accessSets, set) {
+				g.accessSets = append(g.accessSets, set)
+			}
+		}
+	}
 	g.bg = background.NewGroup(parent, background.GroupOptions{
 		Generation:   genID,
 		MaxOperation: grace,
@@ -1100,18 +1113,58 @@ func (s *Server) listenerBoundRebindRequired(next *config.Config) (string, bool)
 // closes resources, any request whose increment it missed is guaranteed to
 // observe retiring == true here and retry on the live generation instead of
 // touching the closed resources.
-func (s *Server) acquireGen() *handlerGen {
+// Reservations discarded on retry are appended to discarded rather than
+// released: releasing may close a retired sink, and acquireGen can run under
+// the download-budget selection lock.
+func (s *Server) acquireGen(discarded *[]*genAccessHolds) (*handlerGen, *genAccessHolds) {
 	for {
 		g := s.handlers.Load()
 		if g == nil {
-			return nil
+			return nil, nil
 		}
 		g.inflight.Add(1)
+		// Reserve access sinks before the retiring check: retirement closes
+		// them only after setting retiring, so a reservation that passes the
+		// check is held before any forced close can begin.
+		holds := g.reserveAccess()
 		if g.retiring.Load() {
+			if holds != nil {
+				*discarded = append(*discarded, holds)
+			}
 			g.release()
 			continue
 		}
-		return g
+		return g, holds
+	}
+}
+
+// genAccessHolds is one request's reservation of its generation's access sinks.
+type genAccessHolds []*middleware.AccessHolds
+
+func (g *handlerGen) reserveAccess() *genAccessHolds {
+	if len(g.accessSets) == 0 {
+		return nil
+	}
+	holds := make(genAccessHolds, 0, len(g.accessSets))
+	for _, set := range g.accessSets {
+		holds = append(holds, set.Reserve())
+	}
+	return &holds
+}
+
+func (h *genAccessHolds) attach(ctx context.Context) context.Context {
+	if h == nil {
+		return ctx
+	}
+	return middleware.WithAccessHolds(ctx, (*h)...)
+}
+
+func (h *genAccessHolds) release() {
+	if h == nil {
+		return
+	}
+	for _, holds := range *h {
+		holds.Release()
 	}
 }
 
@@ -1235,18 +1288,48 @@ func (s *Server) retireRedactionForGen(genID uint64) {
 // its generation began (R7-03).
 func (s *Server) dynamicHandler(addr string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		g := s.acquireGen()
+		var (
+			g         *handlerGen
+			holds     *genAccessHolds
+			discarded []*genAccessHolds
+		)
+		if s.DownloadBudget != nil {
+			budget, lease, err := s.DownloadBudget.SelectTrackedWith(func() {
+				g, holds = s.acquireGen(&discarded)
+			})
+			if lease != nil {
+				defer lease.Done()
+			}
+			selection := downloadbudget.Selection{Budget: budget, Lease: lease, Err: err}
+			r = r.WithContext(downloadbudget.WithSelection(r.Context(), selection))
+		} else {
+			g, holds = s.acquireGen(&discarded)
+		}
+		for _, d := range discarded {
+			d.release()
+		}
 		if g == nil {
 			http.Error(w, "503 Service Unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		defer g.release()
+		// net/http flushes buffered HTTP/1 output after ServeHTTP returns, and
+		// the access record waits for that flush. Hold the generation, and
+		// with it the access-log sinks, until the record has been emitted.
+		finish := func() {
+			holds.release()
+			g.release()
+		}
+		defer func() {
+			if !respwriter.AfterHTTP1Finalization(r, finish) {
+				finish()
+			}
+		}()
 		h, ok := g.handlers[addr]
 		if !ok || h == nil {
 			http.Error(w, "503 Service Unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		ctx := r.Context()
+		ctx := holds.attach(r.Context())
 		if len(g.snapshots) > 0 {
 			ctx = upstream.WithSnapshot(ctx, g.snapshots)
 		}

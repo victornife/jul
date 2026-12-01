@@ -10,6 +10,7 @@ import (
 
 	"jul/internal/config"
 	"jul/internal/lifecycle"
+	"jul/internal/router"
 )
 
 // ServingChangeEvidence is a bounded explanation of a serving-change
@@ -147,16 +148,48 @@ func DownloadPacingTuningOnly(current, candidate *config.Config) bool {
 	}
 	normalized := *candidate
 	normalized.DownloadPacing = current.DownloadPacing
-	if !servingServersEqual(current, &normalized) || !servingBackendsEqual(current, &normalized) {
+	return SameServingConfiguration(current, &normalized)
+}
+
+// SameServingConfiguration compares effective serving configuration only;
+// external resource identities must be checked separately.
+func SameServingConfiguration(current, candidate *config.Config) bool {
+	if !servingServersEqual(current, candidate) || !servingBackendsEqual(current, candidate) {
 		return false
 	}
-	classified, err := lifecycle.Classify(current, &normalized, lifecycle.Live{})
+	classified, err := lifecycle.Classify(current, candidate, lifecycle.Live{})
 	if err != nil {
 		return false
 	}
 	for _, change := range classified.Changes {
 		if !change.Ignored {
 			return false
+		}
+	}
+	return true
+}
+
+// DownloadPacingScopeEqual compares ordered route selection and the actions
+// that determine download eligibility, without relying on keyed extraction.
+func DownloadPacingScopeEqual(current, candidate *config.Config) bool {
+	if current == nil || candidate == nil || len(current.Servers) != len(candidate.Servers) {
+		return false
+	}
+	for i := range current.Servers {
+		a, b := current.Servers[i], candidate.Servers[i]
+		if a.Listen != b.Listen || !reflect.DeepEqual(a.ServerNames, b.ServerNames) ||
+			(a.RedirectHTTPS != 0) != (b.RedirectHTTPS != 0) || len(a.Locations) != len(b.Locations) {
+			return false
+		}
+		for j := range a.Locations {
+			x, y := a.Locations[j], b.Locations[j]
+			xAction, xErr := router.ActionOf(x)
+			yAction, yErr := router.ActionOf(y)
+			if !reflect.DeepEqual(x.Match, y.Match) || x.GRPC != y.GRPC ||
+				xErr != nil || yErr != nil || xAction != yAction ||
+				x.DownloadPacingPost != y.DownloadPacingPost {
+				return false
+			}
 		}
 	}
 	return true

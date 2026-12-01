@@ -199,12 +199,25 @@ func TestDownloadPacingPreviewWarnsAboutPublicationFence(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			before, after := issue80BaseConfig(), issue80BaseConfig()
 			before.DownloadPacing, after.DownloadPacing = &tt.before, &tt.after
-			warnings := strings.Join(diffConfigs(before, after).Warnings, " ")
+			diff := diffConfigsWithEffectiveCutover(before, after, before, after, "")
+			warnings := strings.Join(diff.Warnings, " ")
 			if got := strings.Contains(warnings, "serving-listener"); got != tt.wantFence {
 				t.Fatalf("publication warning = %v, want %v: %s", got, tt.wantFence, warnings)
 			}
 			if got := strings.Contains(warnings, "existing unpaced requests"); got != tt.wantDrain {
 				t.Fatalf("drain warning = %v, want %v: %s", got, tt.wantDrain, warnings)
+			}
+			if tt.name == "rate change" {
+				var tuning ConfigExplanation
+				for _, explanation := range diff.Explanations {
+					if explanation.Code == "download_pacing.live_tuning" {
+						tuning = explanation
+					}
+				}
+				if !strings.Contains(tuning.Message, "externally loaded inputs are unchanged") ||
+					!strings.Contains(tuning.NextAction, "503") {
+					t.Fatalf("tuning preview omitted conditional admission or refusal: %+v", tuning)
+				}
 			}
 		})
 	}
@@ -215,6 +228,54 @@ func TestDownloadPacingPreviewWarnsAboutPublicationFence(t *testing.T) {
 	warnings := strings.Join(diffConfigs(before, after).Warnings, " ")
 	if !strings.Contains(warnings, "serving-listener") {
 		t.Fatalf("mixed policy and route change missed the fence warning: %s", warnings)
+	}
+
+	for _, tt := range []struct {
+		name      string
+		enabled   bool
+		change    func(*config.Config)
+		wantFence bool
+	}{
+		{
+			name:    "enabled backend change with unchanged eligibility",
+			enabled: true,
+			change: func(c *config.Config) {
+				c.Servers[0].Locations[0].ProxyPass = "http://127.0.0.1:9001"
+			},
+			wantFence: true,
+		},
+		{
+			name: "disabled POST eligibility change",
+			change: func(c *config.Config) {
+				c.Servers[0].Locations[0].DownloadPacingPost = true
+			},
+		},
+		{
+			name: "disabled unrelated backend change",
+			change: func(c *config.Config) {
+				c.Servers[0].Locations[0].ProxyPass = "http://127.0.0.1:9001"
+			},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			before := issue80BaseConfig()
+			before.DownloadPacing = &config.DownloadPacingConfig{
+				Enabled: tt.enabled, RateBytesPerSecond: 100, BurstBytes: 65536,
+			}
+			before, err := before.Clone()
+			if err != nil {
+				t.Fatal(err)
+			}
+			after, err := before.Clone()
+			if err != nil {
+				t.Fatal(err)
+			}
+			tt.change(after)
+			warnings := strings.Join(diffConfigsWithEffectiveCutover(before, after, before, after, "").Warnings, " ")
+			if got := strings.Contains(warnings, "serving-listener"); got != tt.wantFence {
+				t.Fatalf("publication warning = %t, want %t: %s", got, tt.wantFence, warnings)
+			}
+		})
 	}
 }
 
@@ -289,6 +350,7 @@ func TestDownloadPacingPatchPreservesValuesAndValidation(t *testing.T) {
 		preview.CandidateConfig.DownloadPacing.RateBytesPerSecond != 262144 {
 		t.Fatalf("disabled pacing preview: result=%+v error=%v", preview, err)
 	}
+
 	if _, err := applyPatch(c, op); err != nil {
 		t.Fatal(err)
 	}
@@ -318,6 +380,47 @@ func TestDownloadPacingPatchPreservesValuesAndValidation(t *testing.T) {
 	diff := diffConfigs(c, result.CandidateConfig)
 	if !strings.Contains(strings.Join(diff.Warnings, " "), "existing unpaced requests") {
 		t.Fatal("enable preview did not warn about draining unpaced requests")
+	}
+}
+
+func TestDownloadPacingPostRoutePatchAndPreview(t *testing.T) {
+	cfg := issue80BaseConfig()
+	cfg.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}
+	id := "r-abcdefghijklmnopqrstuvwxyz"
+	cfg.Servers[0].Locations[0].RouteID = &id
+	op := patchRequest{Op: "location_set_download_pacing_post", RouteID: &id, Enabled: ptr(true)}
+	result, err := executePatchBatch(context.Background(), patchBatchBaseline{Config: cfg, Effective: cfg}, "", []patchRequest{op})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Valid || !result.CandidateConfig.Servers[0].Locations[0].DownloadPacingPost ||
+		len(result.OperationSummaries) != 1 || result.OperationSummaries[0].ResourceID != id {
+		t.Fatalf("route patch result = %+v", result)
+	}
+	if projected := projectRoutes(result.CandidateConfig); !projected[0].Locations[0].DownloadPacingPost {
+		t.Fatal("route projection lost POST opt-in")
+	}
+	warnings := strings.Join(result.Diff.Warnings, " ")
+	if !strings.Contains(warnings, "serving-listener") || !strings.Contains(warnings, "upstream admission") {
+		t.Fatalf("scope-change preview missed the publication fence or slot guidance: %s", warnings)
+	}
+	var transfer bool
+	for _, explanation := range result.Diff.Explanations {
+		transfer = transfer || explanation.Code == "download_pacing.transfer_time"
+	}
+	if !transfer {
+		t.Fatalf("scope-change preview missed transfer-time guidance: %+v", result.Diff.Explanations)
+	}
+	if _, err := applyPatch(result.CandidateConfig, patchRequest{Op: op.Op, RouteID: &id}); err == nil {
+		t.Fatal("missing enabled value was accepted")
+	}
+	if _, err := applyPatch(result.CandidateConfig, patchRequest{Op: op.Op, RouteID: ptr("missing"), Enabled: ptr(false)}); err == nil {
+		t.Fatal("unknown route ID was accepted")
+	}
+	if _, err := executePatchBatch(context.Background(), patchBatchBaseline{Config: cfg}, "", []patchRequest{{
+		Op: op.Op, ServerIndex: ptr(0), LocationIndex: ptr(0), Enabled: ptr(true),
+	}}); err == nil {
+		t.Fatal("positional route target without base_version was accepted")
 	}
 }
 

@@ -792,6 +792,18 @@ func diffLocationFields(server, key string, b, a *config.LocationConfig, beforeG
 	d.cover("servers.*.locations.*.cache")
 	diffLocationCachePolicy(server, key, b, a, d)
 
+	if b.DownloadPacingPost != a.DownloadPacingPost {
+		d.mod(DiffEntry{
+			Kind: "download_pacing", Name: name,
+			Before: onOff(b.DownloadPacingPost), After: onOff(a.DownloadPacingPost),
+			Detail: "Change POST response pacing on route " + key,
+		}, "route "+name+" POST response pacing")
+		if a.DownloadPacingPost && afterConfig != nil {
+			explainDownloadPacingTransfer(projectDownloadPacing(afterConfig), d)
+		}
+	}
+	d.cover("servers.*.locations.*.download_pacing_post")
+
 	// Per-route rate-limit override.
 	diffRateLimit(server, key, b.RateLimit, a.RateLimit, d)
 

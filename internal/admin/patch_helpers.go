@@ -396,7 +396,7 @@ func (r patchRequest) usesPositionalCoordinates() bool {
 	return false
 }
 
-func resolveWithdrawnLocation(c *config.Config, req patchRequest) (*config.ServerConfig, *config.LocationConfig, error) {
+func resolveLocationMutationTarget(c *config.Config, req patchRequest) (*config.ServerConfig, *config.LocationConfig, error) {
 	srvIdxPtr := req.ServerIndex
 	locIdxPtr := req.LocationIndex
 	listen := req.Listen
@@ -442,14 +442,14 @@ func resolveWithdrawnLocation(c *config.Config, req patchRequest) (*config.Serve
 	switch {
 	case srvIdxPtr != nil || locIdxPtr != nil:
 		if srvIdxPtr == nil || locIdxPtr == nil {
-			return nil, nil, fmt.Errorf("location_set_withdrawn: server_index and location_index must be provided together")
+			return nil, nil, fmt.Errorf("%s: server_index and location_index must be provided together", req.Op)
 		}
 		si, li := *srvIdxPtr, *locIdxPtr
 		if c == nil || si < 0 || si >= len(c.Servers) {
-			return nil, nil, fmt.Errorf("location_set_withdrawn: server_index %d out of range", si)
+			return nil, nil, fmt.Errorf("%s: server_index %d out of range", req.Op, si)
 		}
 		if li < 0 || li >= len(c.Servers[si].Locations) {
-			return nil, nil, fmt.Errorf("location_set_withdrawn: location_index %d out of range on servers[%d]", li, si)
+			return nil, nil, fmt.Errorf("%s: location_index %d out of range on servers[%d]", req.Op, li, si)
 		}
 		srv = &c.Servers[si]
 		loc = &srv.Locations[li]
@@ -472,15 +472,15 @@ func resolveWithdrawnLocation(c *config.Config, req patchRequest) (*config.Serve
 		var err error
 		srv, loc, err = findLocationByRouteID(c, *routeIDPtr)
 		if err != nil {
-			return nil, nil, fmt.Errorf("location_set_withdrawn: %w", err)
+			return nil, nil, fmt.Errorf("%s: %w", req.Op, err)
 		}
 	default:
-		return nil, nil, fmt.Errorf("location_set_withdrawn: route target requires route_id, route_selector, server_index + location_index, or listen and path")
+		return nil, nil, fmt.Errorf("%s: route target requires route_id, route_selector, server_index + location_index, or listen and path", req.Op)
 	}
 
 	if routeIDPtr != nil && strings.TrimSpace(*routeIDPtr) != "" {
 		if loc.RouteID == nil || *loc.RouteID != strings.TrimSpace(*routeIDPtr) {
-			return nil, nil, fmt.Errorf("location_set_withdrawn: target route does not match route_id %q", strings.TrimSpace(*routeIDPtr))
+			return nil, nil, fmt.Errorf("%s: target route does not match route_id %q", req.Op, strings.TrimSpace(*routeIDPtr))
 		}
 	}
 	return srv, loc, nil
@@ -494,7 +494,7 @@ func applyLocationWithdrawnSet(c *config.Config, req patchRequest) (string, erro
 	if val == nil {
 		return "", fmt.Errorf("location_set_withdrawn: withdrawn is required")
 	}
-	srv, loc, err := resolveWithdrawnLocation(c, req)
+	srv, loc, err := resolveLocationMutationTarget(c, req)
 	if err != nil {
 		return "", err
 	}

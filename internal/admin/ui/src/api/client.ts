@@ -916,6 +916,7 @@ export const LocationProjectionSchema = z.object({
   quota_policy: z.string().optional(),
   quota_operation: z.string().optional(),
   admission_policy: z.string().optional(),
+  download_pacing_post: z.boolean().optional(),
   rate_limit_detail: z
     .object({
       enabled: z.boolean(),
@@ -1497,6 +1498,22 @@ export const TrafficControlsSchema = z.object({
       available: z.boolean(),
       rate_bytes_per_second: z.number(),
       burst_bytes: z.number(),
+    })
+    .optional(),
+  download_pacing_runtime: z
+    .object({
+      enabled: z.boolean(),
+      post_routes: z.number(),
+      rate_bytes_per_second: z.number(),
+      burst_bytes: z.number(),
+      available_bytes: z.number(),
+      waiters: z.number(),
+      outstanding: z.number(),
+      reserved_bytes: z.number(),
+      charged_bytes: z.number(),
+      waits: z.number(),
+      queue_rejected: z.number(),
+      post_admission_refusals: z.number(),
     })
     .optional(),
   quota_policies: z.array(QuotaPolicyProjectionSchema).optional(),
@@ -2791,6 +2808,8 @@ export type LocationCachePolicyPatch = {
 
 export type ConfigPatch =
   | ({ op: "route_set_target"; target: string } & RouteTarget)
+  | ({ op: "location_set_download_pacing_post"; enabled: boolean; route_id?: string } & RouteTarget)
+  | { op: "location_set_download_pacing_post"; enabled: boolean; route_id: string }
   | ({ op: "route_toggle_cache"; enabled: boolean } & RouteTarget)
   | ({ op: "location_cache_policy_set"; cache_policy: LocationCachePolicyPatch } & RouteTarget)
   | ({ op: "location_cache_policy_clear" } & RouteTarget)
@@ -3988,6 +4007,7 @@ export const LogEntrySchema = z.object({
   request_id: z.string().optional(),
   trace_id: z.string().optional(),
   upstream_reason: z.string().optional(),
+  pacing_reason: z.string().optional(),
   user_agent: z.string().optional(),
   proto: z.string().optional(),
 });

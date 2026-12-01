@@ -119,6 +119,19 @@ describe("LogTailPanel", () => {
     expect(screen.queryByText("/other")).not.toBeInTheDocument();
   });
 
+  it("shows and filters a pacing refusal separately from upstream failures", () => {
+    render(<LogTailPanel />);
+    open();
+    emit(entry({ method: "POST", path: "/export", status: 429, pacing_reason: "download_admission_timeout" }));
+    emit(entry({ path: "/other", status: 200 }));
+    expect(screen.getByText("download_admission_timeout")).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText("Filter by method, path, status, host…"), {
+      target: { value: "download_admission_timeout" },
+    });
+    expect(screen.getByText("/export")).toBeInTheDocument();
+    expect(screen.queryByText("/other")).not.toBeInTheDocument();
+  });
+
   it("clear empties the tail", () => {
     render(<LogTailPanel />);
     open();

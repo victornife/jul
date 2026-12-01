@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"jul/internal/config"
+	"jul/internal/middleware"
 	"jul/internal/respwriter"
 	"jul/internal/waf"
 )
@@ -222,6 +223,15 @@ type loadedAccessHandler struct {
 	wafByLoc      map[[2]int]string
 	pluginDigests map[string]string
 	servingInputs *LoadedServingInputs
+}
+
+// AccessSinks exposes the wrapped handler's access-sink set so the server can
+// reserve it together with the generation pin.
+func (h *loadedAccessHandler) AccessSinks() *middleware.AccessSinkSet {
+	if r, ok := h.Handler.(middleware.AccessReserver); ok {
+		return r.AccessSinks()
+	}
+	return nil
 }
 
 // LoadedServingInputs contains identities captured by the prepared handlers

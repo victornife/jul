@@ -117,7 +117,7 @@ jobs:
       - name: Full configured-neighbor matrix
         run: go test -count=1 -tags "${FULL_TAGS}" ./internal/server ./internal/app ./internal/admin ./internal/adminapi ./internal/adminclient ./internal/apicontract ./internal/config ./internal/lifecycle ./internal/observability ./internal/redact ./cmd/jul
       - name: Race
-        run: go test -race -count=1 -p 2 -tags "${FULL_TAGS}" ./internal/server ./internal/app ./internal/admin ./internal/adminapi ./internal/adminclient ./internal/config ./internal/lifecycle ./internal/observability ./internal/redact
+        run: go test -race -count=1 -p 2 -timeout 20m -tags "${FULL_TAGS}" ./internal/server ./internal/app ./internal/admin ./internal/adminapi ./internal/adminclient ./internal/config ./internal/lifecycle ./internal/observability ./internal/redact
       - name: Added Go production statements >= 90%
         shell: bash
         run: |

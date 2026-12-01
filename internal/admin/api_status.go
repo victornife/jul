@@ -102,6 +102,18 @@ func countUnit(n int, unit string) string {
 	return fmt.Sprintf("%d %ss", n, unit)
 }
 
+func downloadPacingPostRouteCount(c *config.Config) int {
+	count := 0
+	for _, server := range c.Servers {
+		for _, location := range server.Locations {
+			if location.DownloadPacingPost {
+				count++
+			}
+		}
+	}
+	return count
+}
+
 // runtimeStatus inspects the parsed configuration and reports, per shipped
 // capability, whether it is active and a short detail. The console renders this
 // as the Status overview so an operator can see at a glance what the running
@@ -485,13 +497,15 @@ func (s *Server) runtimeStatus(c *config.Config) []FeatureStatus {
 	pacingActive := c.DownloadPacing != nil && c.DownloadPacing.Enabled
 	pacingDetail := "Shared eligible response-body budget; not network emission"
 	if pacingActive {
-		pacingDetail = fmt.Sprintf("%d bytes/s, %d-byte burst; eligible response body, not network emission",
-			c.DownloadPacing.RateBytesPerSecond, c.DownloadPacing.BurstBytes)
+		pacingDetail = fmt.Sprintf("%d bytes/s, %d-byte burst; eligible GET and POST on %d opted-in routes, not network emission",
+			c.DownloadPacing.RateBytesPerSecond, c.DownloadPacing.BurstBytes, downloadPacingPostRouteCount(c))
 	}
 	if s.deps.DownloadPacingSnapshot != nil {
 		pacing := s.deps.DownloadPacingSnapshot()
 		pacingDetail += fmt.Sprintf("; waiting: %d, outstanding grants: %d; waits: %d, queue rejections: %d (since start)",
 			pacing.Waiters, pacing.Outstanding, pacing.Waits, pacing.QueueRejected)
+		pacingDetail += fmt.Sprintf("; available credit: %d bytes; POST admission refusals: %d (since start)",
+			pacing.AvailableBytes, pacing.PostAdmissionRefusals)
 	} else if pacingActive {
 		pacingDetail += "; pacing activity unavailable"
 	}

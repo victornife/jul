@@ -387,7 +387,11 @@ func (p *ReloadPlan) PreparePacingPublication() error {
 		return nil
 	}
 	before, after := downloadPolicy(p.s.cfg), downloadPolicy(p.Candidate.Effective)
-	if sameDownloadPolicy(before, after) {
+	if before == nil && after == nil {
+		return nil
+	}
+	samePolicy := sameDownloadPolicy(before, after)
+	if samePolicy && p.ServingChange.NoChange {
 		return nil
 	}
 	if p.s.DownloadBudget == nil {
@@ -439,7 +443,21 @@ func (p *ReloadPlan) PreparePacingPublication() error {
 		}
 		publication, err = p.s.DownloadBudget.PrepareTuning(p.ctx, *after)
 	} else {
-		publication, err = p.s.DownloadBudget.PreparePublication(p.ctx, after)
+		ctx := p.ctx
+		cancel := func() {}
+		if _, bounded := ctx.Deadline(); !bounded {
+			timeout := p.s.cfg.Global.ReloadTimeout.Std()
+			if timeout <= 0 {
+				timeout = 10 * time.Second
+			}
+			ctx, cancel = context.WithTimeout(ctx, timeout)
+		}
+		if samePolicy && after != nil && DownloadPacingScopeEqual(p.s.cfg, p.Candidate.Effective) {
+			publication, err = p.s.DownloadBudget.PrepareUnchangedScopePublication(ctx, *after)
+		} else {
+			publication, err = p.s.DownloadBudget.PreparePublication(ctx, after)
+		}
+		cancel()
 	}
 	if err != nil {
 		return fmt.Errorf("prepare download pacing publication: %w", err)
@@ -449,6 +467,26 @@ func (p *ReloadPlan) PreparePacingPublication() error {
 }
 
 func (p *ReloadPlan) pacingInputsUnchanged() bool {
+	if !p.pacingExternalInputsUnchanged() {
+		return false
+	}
+	cfg := p.Candidate.Effective
+	if !servingServersEqual(p.s.rawCfg, p.Candidate.Raw) {
+		for _, tr := range ComputePublishEntryTransitions(
+			p.s.rawCfg, p.s.cfg, p.s.loadedAccessFiles,
+			p.Candidate.Raw, cfg, p.nextAccessFiles, nil, p.keepOpenEntries,
+		) {
+			if tr.Retire || tr.Removed || tr.KeepOpen ||
+				tr.FromServerIndex != tr.ToServerIndex || tr.FromLocationIndex != tr.ToLocationIndex ||
+				tr.FromRouteID != tr.ToRouteID {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (p *ReloadPlan) pacingExternalInputsUnchanged() bool {
 	if p.s.handlers.Load() == nil || p.nextAccessFiles == nil ||
 		!p.s.loadedAccessFiles.samePacingInputs(p.nextAccessFiles, p.Candidate.Effective) {
 		return false
@@ -463,22 +501,7 @@ func (p *ReloadPlan) pacingInputsUnchanged() bool {
 		return false
 	}
 	_, unchanged := p.s.pluginModulesUnchanged(cfg.Plugins)
-	if !unchanged {
-		return false
-	}
-	if !servingServersEqual(p.s.rawCfg, p.Candidate.Raw) {
-		for _, tr := range ComputePublishEntryTransitions(
-			p.s.rawCfg, p.s.cfg, p.s.loadedAccessFiles,
-			p.Candidate.Raw, cfg, p.nextAccessFiles, nil, p.keepOpenEntries,
-		) {
-			if tr.Retire || tr.Removed || tr.KeepOpen ||
-				tr.FromServerIndex != tr.ToServerIndex || tr.FromLocationIndex != tr.ToLocationIndex ||
-				tr.FromRouteID != tr.ToRouteID {
-				return false
-			}
-		}
-	}
-	return true
+	return unchanged
 }
 
 // Publish promotes the prepared generation to live, installs the new redaction

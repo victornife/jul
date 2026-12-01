@@ -4,6 +4,7 @@
 package observability
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -36,7 +37,14 @@ import (
 // shutdown directly. On any error every resource opened so far is closed
 // before returning, and the real file/syslog target is never touched destructively:
 // see probeWritableDir.
-func BuildAccessSinks(cfg config.AccessLogConfig, base *slog.Logger) (sinks []middleware.AccessSink, closers []io.Closer, err error) {
+func BuildAccessSinks(cfg config.AccessLogConfig, base *slog.Logger) ([]middleware.AccessSink, []io.Closer, error) {
+	return BuildAccessSinksContext(context.Background(), cfg, base)
+}
+
+// BuildAccessSinksContext is BuildAccessSinks bounded by ctx: a file path whose
+// previous writer is still closing is reacquired only after that close, and
+// the wait ends with an error when ctx does or after accessFileCloseWait.
+func BuildAccessSinksContext(ctx context.Context, cfg config.AccessLogConfig, base *slog.Logger) (sinks []middleware.AccessSink, closers []io.Closer, err error) {
 	if !cfg.IsEnabled() {
 		return nil, nil, nil
 	}
@@ -73,21 +81,25 @@ func BuildAccessSinks(cfg config.AccessLogConfig, base *slog.Logger) (sinks []mi
 				err = fmt.Errorf("access_log file sink: %w", werr)
 				return
 			}
-			lease, acquireErr := acquireAccessFile(cfg)
+			lease, acquireErr := acquireAccessFile(ctx, cfg)
 			if acquireErr != nil {
 				err = acquireErr
 				return
 			}
-			sinks = append(sinks, middleware.NewSlogSink(slog.New(accessHandler(&failureReportingWriter{w: lease, log: base, sink: "file", health: &lease.state.health}, cfg.Format))))
+			sinks = append(sinks, heldAccessSink{
+				AccessSink: middleware.NewSlogSink(slog.New(accessHandler(&failureReportingWriter{w: lease, log: base, sink: "file", health: &lease.state.health}, cfg.Format))),
+				lifetime:   &lease.lifetime,
+			})
 			closers = append(closers, lease)
 		case "syslog":
-			w, serr := newSyslogWriter()
+			w, serr := syslogWriterFactory()
 			if serr != nil {
 				err = fmt.Errorf("access_log syslog sink: %w", serr)
 				return
 			}
-			sinks = append(sinks, middleware.NewSlogSink(slog.New(accessHandler(w, cfg.Format))))
-			closers = append(closers, w)
+			retirable := newRetirableWriter(w)
+			sinks = append(sinks, retirable.sink(cfg.Format, base))
+			closers = append(closers, retirable)
 		default:
 			err = fmt.Errorf("access_log: unknown sink %q", name)
 			return
@@ -123,6 +135,9 @@ type accessFileState struct {
 	policy    accessFilePolicy
 	policySeq uint64
 	refs      int // guarded by accessFiles
+	// closing is closed once the writer of a state whose last lease was
+	// released has finished closing. Guarded by accessFiles; nil while live.
+	closing chan struct{}
 }
 
 func newAccessFileWriter(path string, p accessFilePolicy) *lumberjack.Logger {
@@ -132,12 +147,13 @@ func newAccessFileWriter(path string, p accessFilePolicy) *lumberjack.Logger {
 // accessFileLease is one generation's handle on the shared writer. seq orders
 // generations: a lease acquired later belongs to a newer candidate.
 type accessFileLease struct {
-	path      string
-	state     *accessFileState
-	policy    accessFilePolicy
-	seq       uint64
-	closeOnce sync.Once
-	closeErr  error
+	path   string
+	state  *accessFileState
+	policy accessFilePolicy
+	seq    uint64
+	// lifetime defers releasing the shared reference until every request
+	// that held this generation's sink has emitted its record.
+	lifetime sinkLifetime
 }
 
 var accessFiles = struct {
@@ -148,13 +164,38 @@ var accessFiles = struct {
 
 var accessFileAbs = filepath.Abs
 
-func acquireAccessFile(cfg config.AccessLogConfig) (*accessFileLease, error) {
+// accessFileCloseWait bounds how long acquiring a path waits for its previous
+// writer to close when the caller's context has no earlier deadline.
+var accessFileCloseWait = 5 * time.Second
+
+func acquireAccessFile(ctx context.Context, cfg config.AccessLogConfig) (*accessFileLease, error) {
 	path, err := accessFileAbs(cfg.File)
 	if err != nil {
 		return nil, fmt.Errorf("access_log file path: %w", err)
 	}
 	policy := accessFilePolicy{maxSize: cfg.RotateMaxMB, maxBackups: cfg.RotateKeep}
+	var timeout <-chan time.Time
 	accessFiles.Lock()
+	// The path's previous writer may still be closing. A second writer opened
+	// now would keep independent rotation state, so wait for it, without the
+	// registry lock, bounded by the reload deadline.
+	for state := accessFiles.entries[path]; state != nil && state.closing != nil; state = accessFiles.entries[path] {
+		closing := state.closing
+		accessFiles.Unlock()
+		if timeout == nil {
+			timer := time.NewTimer(accessFileCloseWait)
+			defer timer.Stop()
+			timeout = timer.C
+		}
+		select {
+		case <-closing:
+		case <-ctx.Done():
+			return nil, fmt.Errorf("access_log file %q: previous writer still closing: %w", path, ctx.Err())
+		case <-timeout:
+			return nil, fmt.Errorf("access_log file %q: previous writer still closing after %s", path, accessFileCloseWait)
+		}
+		accessFiles.Lock()
+	}
 	defer accessFiles.Unlock()
 	accessFiles.seq++
 	state := accessFiles.entries[path]
@@ -165,7 +206,9 @@ func acquireAccessFile(cfg config.AccessLogConfig) (*accessFileLease, error) {
 		accessFiles.entries[path] = state
 	}
 	state.refs++
-	return &accessFileLease{path: path, state: state, policy: policy, seq: accessFiles.seq}, nil
+	lease := &accessFileLease{path: path, state: state, policy: policy, seq: accessFiles.seq}
+	lease.lifetime.release = lease.release
+	return lease, nil
 }
 
 // Write appends one record through the shared writer. The first record of a
@@ -185,12 +228,19 @@ func (lease *accessFileLease) WriteWithHealth(p []byte, health *WriteHealth) (in
 	if err == nil && n != len(p) {
 		err = io.ErrShortWrite
 	}
-	recordWriteHealth(health, err)
+	// A retired lease's dropped record says nothing about the shared writer,
+	// which a newer generation may still be using.
+	if !errors.Is(err, errSinkRetired) {
+		recordWriteHealth(health, err)
+	}
 	return n, err
 }
 
 func (lease *accessFileLease) writeLocked(p []byte) (int, error) {
 	st := lease.state
+	if lease.lifetime.released.Load() {
+		return 0, errSinkRetired
+	}
 	if lease.seq > st.policySeq {
 		if lease.policy != st.policy {
 			// Close before reopening so only one handle ever appends; the
@@ -204,19 +254,34 @@ func (lease *accessFileLease) writeLocked(p []byte) (int, error) {
 	return st.writer.Write(p)
 }
 
-func (lease *accessFileLease) Close() error {
-	lease.closeOnce.Do(func() {
-		accessFiles.Lock()
-		defer accessFiles.Unlock()
-		lease.state.refs--
-		if lease.state.refs == 0 {
-			delete(accessFiles.entries, lease.path)
-			lease.state.mu.Lock()
-			lease.closeErr = lease.state.writer.Close()
-			lease.state.mu.Unlock()
-		}
-	})
-	return lease.closeErr
+// Close releases this generation's reference once every request holding its
+// sink has emitted its record, so neither forced retirement nor a late record
+// can reopen a released file.
+func (lease *accessFileLease) Close() error { return lease.lifetime.close() }
+
+func (lease *accessFileLease) release() error {
+	st := lease.state
+	accessFiles.Lock()
+	st.refs--
+	if st.refs > 0 {
+		accessFiles.Unlock()
+		return nil
+	}
+	// Keep the entry, marked closing, until the writer has closed so the path
+	// cannot gain a second writer meanwhile. Close outside the registry lock:
+	// a stalled write holds st.mu and must not block other paths.
+	st.closing = make(chan struct{})
+	accessFiles.Unlock()
+	st.mu.Lock()
+	err := st.writer.Close()
+	st.mu.Unlock()
+	accessFiles.Lock()
+	if accessFiles.entries[lease.path] == st {
+		delete(accessFiles.entries, lease.path)
+	}
+	close(st.closing)
+	accessFiles.Unlock()
+	return err
 }
 
 // accessWriteFailureLogInterval is the minimum spacing of access-log write
@@ -347,3 +412,6 @@ func probeWritableDir(path string) error {
 	}
 	return nil
 }
+
+// syslogWriterFactory is replaceable in tests.
+var syslogWriterFactory = newSyslogWriter
