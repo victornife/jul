@@ -4,9 +4,11 @@
 package middleware
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"sync/atomic"
 	"time"
 
 	"jul/internal/clientaddr"
@@ -70,6 +72,114 @@ type HeldAccessSink interface {
 	HoldAccessSink() func()
 }
 
+// AccessSinkSet is one generation's access sinks. The server reserves its
+// retirable sinks atomically with pinning the serving generation, so a forced
+// retirement between dispatch and AccessLog cannot skip the record.
+type AccessSinkSet struct {
+	sinks     []AccessSink
+	retirable bool
+}
+
+// NewAccessSinkSet groups the sinks AccessLogSet fans records out to.
+func NewAccessSinkSet(sinks ...AccessSink) *AccessSinkSet {
+	set := &AccessSinkSet{sinks: sinks}
+	for _, s := range sinks {
+		if _, ok := s.(HeldAccessSink); ok {
+			set.retirable = true
+		}
+	}
+	return set
+}
+
+// AccessHolds is one request's reservation of a set's retirable sinks.
+// AccessLogSet claims it; a reservation nobody claims, such as one for a
+// request answered before reaching AccessLog, is released by Release.
+type AccessHolds struct {
+	set     *AccessSinkSet
+	held    []func()
+	claimed atomic.Bool
+}
+
+// Reserve holds every retirable sink of the set, or returns nil when the set
+// has none. A nil entry means that sink is already retired.
+func (s *AccessSinkSet) Reserve() *AccessHolds {
+	if s == nil || !s.retirable {
+		return nil
+	}
+	h := &AccessHolds{set: s, held: make([]func(), len(s.sinks))}
+	for i, sink := range s.sinks {
+		if held, ok := sink.(HeldAccessSink); ok {
+			h.held[i] = held.HoldAccessSink()
+		}
+	}
+	return h
+}
+
+// Release drops an unclaimed reservation. It is a no-op once AccessLogSet has
+// claimed it, because the claimer releases each hold after its record.
+func (h *AccessHolds) Release() {
+	if h == nil || !h.claimed.CompareAndSwap(false, true) {
+		return
+	}
+	for _, release := range h.held {
+		if release != nil {
+			release()
+		}
+	}
+}
+
+type accessHoldsKey struct{}
+
+// WithAccessHolds carries reservations made before dispatch to AccessLogSet.
+func WithAccessHolds(ctx context.Context, holds ...*AccessHolds) context.Context {
+	var all []*AccessHolds
+	if prev, ok := ctx.Value(accessHoldsKey{}).([]*AccessHolds); ok {
+		all = append(all, prev...)
+	}
+	for _, h := range holds {
+		if h != nil {
+			all = append(all, h)
+		}
+	}
+	if len(all) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, accessHoldsKey{}, all)
+}
+
+// claimAccessHolds claims the pre-dispatch reservation of set, if any.
+func claimAccessHolds(ctx context.Context, set *AccessSinkSet) *AccessHolds {
+	all, _ := ctx.Value(accessHoldsKey{}).([]*AccessHolds)
+	for _, h := range all {
+		if h.set == set && h.claimed.CompareAndSwap(false, true) {
+			return h
+		}
+	}
+	return nil
+}
+
+// AccessReserver is implemented by a listener handler whose access sinks the
+// server reserves when it pins the handler's generation.
+type AccessReserver interface {
+	http.Handler
+	AccessSinks() *AccessSinkSet
+}
+
+type accessReservingHandler struct {
+	http.Handler
+	set *AccessSinkSet
+}
+
+func (h accessReservingHandler) AccessSinks() *AccessSinkSet { return h.set }
+
+// WithAccessSinks marks h as served through set, so the server can reserve it.
+func WithAccessSinks(h http.Handler, set *AccessSinkSet) http.Handler {
+	if set == nil || !set.retirable {
+		return h
+	}
+	return accessReservingHandler{Handler: h, set: set}
+}
+
 // SlogSink writes access records to an slog.Logger, reproducing the structured
 // "access" line the server has always emitted. It is the default sink.
 type SlogSink struct {
@@ -128,28 +238,29 @@ func (s *SlogSink) Log(rec AccessRecord) {
 // composition root assembles the set (slog today; Console ring and audit mirror
 // later) and passes it here. With no sinks the middleware is a pass-through.
 func AccessLog(sinks ...AccessSink) Middleware {
+	return AccessLogSet(NewAccessSinkSet(sinks...))
+}
+
+// AccessLogSet is AccessLog over a set the server may have reserved before
+// dispatch.
+func AccessLogSet(set *AccessSinkSet) Middleware {
 	return func(next http.Handler) http.Handler {
-		if len(sinks) == 0 {
+		if set == nil || len(set.sinks) == 0 {
 			return next
 		}
-		retirable := false
-		for _, s := range sinks {
-			if _, ok := s.(HeldAccessSink); ok {
-				retirable = true
-			}
-		}
+		sinks := set.sinks
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
-			// Pin retirable sinks before serving, so a generation retired while
-			// this request is in flight cannot release them before its record.
+			// Retirable sinks stay held until the record is emitted. The server
+			// normally reserved them with the generation; otherwise reserve now.
 			var held []func()
-			if retirable {
-				held = make([]func(), len(sinks))
-				for i, s := range sinks {
-					if h, ok := s.(HeldAccessSink); ok {
-						held[i] = h.HoldAccessSink()
-					}
+			if set.retirable {
+				holds := claimAccessHolds(r.Context(), set)
+				if holds == nil {
+					holds = set.Reserve()
+					holds.claimed.Store(true)
 				}
+				held = holds.held
 			}
 			rec := NewRecorder(w)
 

@@ -2075,7 +2075,7 @@ func TestDownloadPacingFenceRefusalsAreObservable(t *testing.T) {
 	sink := &recordingSink{}
 	handler := middleware.Chain(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		t.Fatal("transition refusal reached the handler")
-	}), factory.globalChain(policy, nil, []middleware.AccessSink{sink})...)
+	}), factory.globalChain(policy, nil, middleware.NewAccessSinkSet(sink))...)
 	request := func(wantRetry, wantBody string) {
 		t.Helper()
 		rr := httptest.NewRecorder()
@@ -2136,7 +2136,7 @@ func TestDownloadPacingFenceRefusalChecksClientCertificate(t *testing.T) {
 	sink := &recordingSink{}
 	handler := middleware.Chain(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		t.Fatal("transition refusal reached the handler")
-	}), factory.globalChain(policy, nil, []middleware.AccessSink{sink})...)
+	}), factory.globalChain(policy, nil, middleware.NewAccessSinkSet(sink))...)
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	checked := false
 	req = req.WithContext(middleware.WithClientCertVerifier(req.Context(), func(_ *tls.ConnectionState, required bool) (bool, error) {
@@ -2189,7 +2189,7 @@ func TestDownloadPacingFenceBoundsHTTP1RequestCleanup(t *testing.T) {
 	sink := &recordingSink{}
 	handler := middleware.Chain(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		t.Error("transition refusal reached the handler")
-	}), factory.globalChain(policy, nil, []middleware.AccessSink{sink})...)
+	}), factory.globalChain(policy, nil, middleware.NewAccessSinkSet(sink))...)
 	frontend := httptest.NewUnstartedServer(handler)
 	frontend.Config.ConnContext = reqdeadline.ConnContext
 	frontend.Start()
@@ -2251,7 +2251,7 @@ func TestDownloadPacingFenceAbortsWhenRequestCleanupCannotBeBounded(t *testing.T
 	sink := &recordingSink{}
 	handler := middleware.Chain(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		t.Fatal("transition refusal reached the handler")
-	}), factory.globalChain(policy, nil, []middleware.AccessSink{sink})...)
+	}), factory.globalChain(policy, nil, middleware.NewAccessSinkSet(sink))...)
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("unread body"))
 	var recovered any

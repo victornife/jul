@@ -108,8 +108,10 @@ type heldAccessSink struct {
 
 func (s heldAccessSink) HoldAccessSink() func() { return s.lifetime.holdFunc() }
 
-// retirableWriter guards a reconnecting writer, such as log/syslog's, so a
-// write after release fails instead of reconnecting.
+// retirableWriter guards a syslog writer so a write after release fails
+// instead of reconnecting. Release closes the writer without waiting for a
+// write in progress; the writer's Close must interrupt such a write so the
+// release limit holds even when the daemon stops reading.
 type retirableWriter struct {
 	mu       sync.Mutex
 	w        io.WriteCloser
@@ -118,11 +120,7 @@ type retirableWriter struct {
 
 func newRetirableWriter(w io.WriteCloser) *retirableWriter {
 	r := &retirableWriter{w: w}
-	r.lifetime.release = func() error {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		return r.w.Close()
-	}
+	r.lifetime.release = r.w.Close
 	return r
 }
 

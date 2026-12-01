@@ -289,3 +289,139 @@ func TestAccessSinkRetirementBoundedTeardown(t *testing.T) {
 		}
 	})
 }
+
+// pipeSyslog serves syslogConn over net.Pipe peers that never read, counting
+// dials so a reconnect after retirement is visible.
+type pipeSyslog struct {
+	mu    sync.Mutex
+	dials int
+	peers []net.Conn
+}
+
+func (p *pipeSyslog) dial() (net.Conn, error) {
+	client, peer := net.Pipe()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.dials++
+	p.peers = append(p.peers, peer)
+	return client, nil
+}
+
+func (p *pipeSyslog) dialCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.dials
+}
+
+func (p *pipeSyslog) closeAll() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, peer := range p.peers {
+		_ = peer.Close()
+	}
+}
+
+// A syslog daemon that stops reading must not keep a retired sink open past
+// the hold limit: release closes the connection under the blocked write.
+func TestAccessSinkRetirementBlockedSyslogWrite(t *testing.T) {
+	previousLimit, previousTimeout, previousFactory := retiredSinkHoldLimit, syslogWriteTimeout, syslogWriterFactory
+	retiredSinkHoldLimit, syslogWriteTimeout = 50*time.Millisecond, time.Minute
+	pipes := &pipeSyslog{}
+	syslogWriterFactory = func() (io.WriteCloser, error) { return newSyslogConn(pipes.dial, 134, "jul") }
+	t.Cleanup(func() {
+		retiredSinkHoldLimit, syslogWriteTimeout, syslogWriterFactory = previousLimit, previousTimeout, previousFactory
+		pipes.closeAll()
+	})
+	sinks, closers, err := BuildAccessSinks(config.AccessLogConfig{Sinks: []string{"syslog"}, Format: "json"}, newBase())
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		middleware.AccessLog(sinks...)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, "ok")
+		})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/req", nil))
+	}()
+	select {
+	case <-done:
+		t.Fatal("record write did not block on the non-reading peer")
+	case <-time.After(50 * time.Millisecond):
+	}
+	retired := time.Now()
+	if err := closers[0].Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("blocked syslog write kept the retired sink open past the hold limit")
+	}
+	if elapsed := time.Since(retired); elapsed < retiredSinkHoldLimit {
+		t.Fatalf("released after %s, before the %s hold limit", elapsed, retiredSinkHoldLimit)
+	}
+	if n := pipes.dialCount(); n != 1 {
+		t.Fatalf("syslog dials=%d want 1 (no reconnect after retirement)", n)
+	}
+}
+
+func TestSyslogConnWriteDeadline(t *testing.T) {
+	previous := syslogWriteTimeout
+	syslogWriteTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { syslogWriteTimeout = previous })
+	pipes := &pipeSyslog{}
+	t.Cleanup(pipes.closeAll)
+	conn, err := newSyslogConn(pipes.dial, 134, "jul")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	_, err = conn.Write([]byte("record"))
+	var ne net.Error
+	if !errors.As(err, &ne) || !ne.Timeout() {
+		t.Fatalf("write error=%v, want timeout", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("timed-out write took %s", elapsed)
+	}
+	if n := pipes.dialCount(); n != 1 {
+		t.Fatalf("dials=%d, want no retry after a timeout", n)
+	}
+	_ = conn.Close()
+	if _, err := conn.Write([]byte("late")); !errors.Is(err, errSinkRetired) || pipes.dialCount() != 1 {
+		t.Fatalf("write after close: err=%v dials=%d", err, pipes.dialCount())
+	}
+}
+
+// Releasing a file whose writer is stalled must not hold the shared registry
+// lock, which would block building sinks for unrelated paths.
+func TestAccessFileReleaseDoesNotBlockRegistry(t *testing.T) {
+	dir := t.TempDir()
+	lease, err := acquireAccessFile(config.AccessLogConfig{File: filepath.Join(dir, "stalled.log")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease.state.mu.Lock() // a write in progress on a stalled disk
+	released := make(chan struct{})
+	go func() {
+		defer close(released)
+		_ = lease.Close()
+	}()
+	acquired := make(chan *accessFileLease)
+	go func() {
+		other, err := acquireAccessFile(config.AccessLogConfig{File: filepath.Join(dir, "other.log")})
+		if err != nil {
+			t.Error(err)
+		}
+		acquired <- other
+	}()
+	select {
+	case other := <-acquired:
+		_ = other.Close()
+	case <-time.After(2 * time.Second):
+		lease.state.mu.Unlock()
+		t.Fatal("a stalled writer's release blocked an unrelated file sink")
+	}
+	lease.state.mu.Unlock()
+	<-released
+}

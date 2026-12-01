@@ -54,6 +54,9 @@ func TestHTTP1FinalFlushAccessLogDestinationChange(t *testing.T) {
 		// duringHandler retires the generation before the handler writes or
 		// returns, rather than while the final flush is blocked.
 		duringHandler bool
+		// beforeAccessLog pauses after the generation pin but before the
+		// access-log middleware runs.
+		beforeAccessLog bool
 	}{
 		{name: "successful flush", outcome: "flush"},
 		{name: "flush timeout", outcome: "timeout"},
@@ -63,6 +66,7 @@ func TestHTTP1FinalFlushAccessLogDestinationChange(t *testing.T) {
 		{name: "forced retirement then flush", outcome: "forced"},
 		{name: "graceful retirement during handler", outcome: "flush", duringHandler: true},
 		{name: "forced retirement during handler", outcome: "forced", duringHandler: true},
+		{name: "forced retirement before access log", outcome: "forced", duringHandler: true, beforeAccessLog: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -93,17 +97,29 @@ func TestHTTP1FinalFlushAccessLogDestinationChange(t *testing.T) {
 			srv := New(initial, initial, lifecycle.ComputeFingerprint(initial), quietLogger(), nil, nil, nil)
 			srv.baseCtx = context.Background()
 			returned, entered, proceed := make(chan struct{}), make(chan struct{}), make(chan struct{})
-			old := newHandlerGen(srv.baseCtx, time.Second, map[string]http.Handler{
-				":0": middleware.AccessLog(sinksA...)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					defer close(returned)
+			setA := middleware.NewAccessSinkSet(sinksA...)
+			var oldHandler http.Handler = middleware.AccessLogSet(setA)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer close(returned)
+				if !tt.beforeAccessLog {
 					close(entered)
 					if tt.duringHandler {
 						<-proceed
 					}
-					_, _ = io.WriteString(w, "buffered-export")
-					_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(flushDeadline))
-					respwriter.ObserveHTTP1Finalization(r, func(error) {})
-				})),
+				}
+				_, _ = io.WriteString(w, "buffered-export")
+				_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(flushDeadline))
+				respwriter.ObserveHTTP1Finalization(r, func(error) {})
+			}))
+			if tt.beforeAccessLog {
+				logged := oldHandler
+				oldHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					close(entered)
+					<-proceed
+					logged.ServeHTTP(w, r)
+				})
+			}
+			old := newHandlerGen(srv.baseCtx, time.Second, map[string]http.Handler{
+				":0": middleware.WithAccessSinks(oldHandler, setA),
 			}, nil, 1)
 			srv.handlers.Store(old)
 
@@ -132,7 +148,7 @@ func TestHTTP1FinalFlushAccessLogDestinationChange(t *testing.T) {
 			// retire the old one, whose resources own file A.
 			retired := make(chan struct{})
 			srv.handlers.Store(newHandlerGen(srv.baseCtx, time.Second, map[string]http.Handler{
-				":0": middleware.AccessLog(sinksB...)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})),
+				":0": middleware.WithAccessSinks(middleware.AccessLogSet(middleware.NewAccessSinkSet(sinksB...))(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})), nil),
 			}, nil, 2))
 			srv.retireGen(old, func() { closeA(); close(retired) }, nil, nil)
 			if tt.outcome == "forced" {

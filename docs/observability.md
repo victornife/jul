@@ -605,8 +605,9 @@ and aborted never writes, so it cannot change the serving policy or prune
 backups, and a draining older generation does not switch the policy back.
 Lowering `rotate_keep` prunes surplus backups at the next rotation (#502).
 
-Each request reserves its generation's `file` and `syslog` sinks when it starts.
-A request that is still in its handler or in the HTTP/1.1 final socket flush
+Each request reserves its generation's `file` and `syslog` sinks at the same
+moment it pins the serving generation, before any middleware runs. A request
+that is still in its handler or in the HTTP/1.1 final socket flush
 when its generation retires therefore writes exactly one record to the sink
 that was active when it began. A retired sink never reopens its file or
 reconnects to syslog: requests arriving after retirement are recorded by the
@@ -616,7 +617,11 @@ retire (on drain, or when `[global].shutdown_timeout` forces retirement),
 whichever comes first. A record from a request that outlives that bound, such
 as a long-lived WebSocket, is dropped and reported by the throttled
 `access log write failed` error with `error="access log sink retired"`. That
-drop does not change the shared file's write health.
+drop does not change the shared file's write health. Each syslog record write
+has a 1-second deadline, and releasing a retired syslog sink closes its
+connection even while a write is blocked, so a syslog daemon that stops reading
+cannot hold retirement open. A file write stalled by the disk delays only the
+release of that file, never sinks for other paths.
 
 ### Access-log fields
 

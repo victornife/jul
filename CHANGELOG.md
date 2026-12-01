@@ -27,7 +27,10 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   records exactly once and never reopens a retired file or reconnects syslog
   (including late requests, a pre-existing gap). Retired sinks are released at
   most 5 seconds after generation retirement; later records are dropped and
-  reported as `access log sink retired`.
+  reported as `access log sink retired`. Sinks are reserved when the request
+  pins its generation, syslog writes have a 1-second deadline and are
+  interrupted by retirement, and a stalled file write no longer blocks
+  unrelated file sinks.
   Upload pacing and broader qualification remain pending.
 - Add opt-in shared HTTP response-body pacing for eligible static and proxy
   downloads, with bounded waiting, uninterrupted enabled rate/burst tuning,

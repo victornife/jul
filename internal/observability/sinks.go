@@ -225,15 +225,20 @@ func (lease *accessFileLease) Close() error { return lease.lifetime.close() }
 
 func (lease *accessFileLease) release() error {
 	accessFiles.Lock()
-	defer accessFiles.Unlock()
 	lease.state.refs--
-	if lease.state.refs == 0 {
+	last := lease.state.refs == 0
+	if last {
 		delete(accessFiles.entries, lease.path)
-		lease.state.mu.Lock()
-		defer lease.state.mu.Unlock()
-		return lease.state.writer.Close()
 	}
-	return nil
+	accessFiles.Unlock()
+	if !last {
+		return nil
+	}
+	// Close outside the registry lock: a stalled write holds st.mu, and must
+	// not block sinks for other paths. No lease can write the removed state.
+	lease.state.mu.Lock()
+	defer lease.state.mu.Unlock()
+	return lease.state.writer.Close()
 }
 
 // accessWriteFailureLogInterval is the minimum spacing of access-log write

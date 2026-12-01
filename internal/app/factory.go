@@ -533,6 +533,10 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 	if c.Observability.AccessLog.IsEnabled() && f.AccessLogTail != nil {
 		accessSinks = append(accessSinks, f.AccessLogTail)
 	}
+	var accessSet *middleware.AccessSinkSet
+	if len(accessSinks) > 0 {
+		accessSet = middleware.NewAccessSinkSet(accessSinks...)
+	}
 
 	// Build this generation's WASM plugin set. A lean build (or a malformed
 	// module) fails here, rejecting the reload. The set owns per-plugin wazero
@@ -1160,14 +1164,14 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 			}
 			chainCompression = nil
 		}
-		h := middleware.Chain(base, f.globalChain(policy, chainCompression, accessSinks)...)
+		h := middleware.Chain(base, f.globalChain(policy, chainCompression, accessSet)...)
 		// On plain HTTP listeners, answer ACME HTTP-01 challenges outermost so
 		// certificate issuance/renewal works even when the listener otherwise
 		// redirects to HTTPS. Non-challenge requests fall through to h.
 		if f.RT.ACME != nil && !AddrServesTLS(c.Servers, addr) {
 			h = f.RT.ACME.ChallengeHandler(h)
 		}
-		handlers[addr] = h
+		handlers[addr] = middleware.WithAccessSinks(h, accessSet)
 	}
 
 	pluginDigests := make(map[string]string, len(gen.pluginModules))
@@ -1213,7 +1217,7 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 //
 // Per-location concerns (rate limiting, body limit) are applied inside the
 // router via LocationModifier, closer to the handler.
-func (f *HandlerFactory) globalChain(policy *clientaddr.Policy, compress middleware.Middleware, accessSinks []middleware.AccessSink) []middleware.Middleware {
+func (f *HandlerFactory) globalChain(policy *clientaddr.Policy, compress middleware.Middleware, accessSet *middleware.AccessSinkSet) []middleware.Middleware {
 	mws := []middleware.Middleware{
 		middleware.RequestID(),
 		middleware.ClientAddress(policy, f.Log, f.Metrics.ObserveClientAddrDerivation),
@@ -1221,8 +1225,8 @@ func (f *HandlerFactory) globalChain(policy *clientaddr.Policy, compress middlew
 		f.RT.Tracer.Middleware,
 		f.Metrics.Middleware,
 	}
-	if len(accessSinks) > 0 {
-		mws = append(mws, middleware.AccessLog(accessSinks...))
+	if accessSet != nil {
+		mws = append(mws, middleware.AccessLogSet(accessSet))
 	}
 	if f.DownloadBudget != nil {
 		// Observers must see transition refusals; response finalization stays inside the lease.
