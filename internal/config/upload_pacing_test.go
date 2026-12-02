@@ -92,3 +92,13 @@ func TestUploadPacingMethodsRouteValidation(t *testing.T) {
 		t.Fatalf("upload pacing did not round-trip: %+v %v", parsed, err)
 	}
 }
+
+func TestListenerServerUsesFirstBlockOnCanonicalAddress(t *testing.T) {
+	servers := []ServerConfig{{Listen: ":8081"}, {Listen: " :8080 ", ReadTimeout: Duration(time.Second)}, {Listen: ":8080", ReadTimeout: Duration(time.Hour)}}
+	if got := ListenerServer(servers, ":8080"); got != &servers[1] {
+		t.Fatalf("ListenerServer = %+v, want the first block on :8080", got)
+	}
+	if ListenerServer(servers, ":9") != nil || ListenerServer(servers, "") != nil {
+		t.Fatal("resolved a block for an unknown address")
+	}
+}

@@ -156,8 +156,10 @@ connection-wide deadline, so sibling HTTP/2 and HTTP/3 streams continue.
   the whole budget, and longer when shared.
 - When set, the listener `read_timeout` also bounds paced uploads on every
   protocol, including budget waits (reason `upload_read_timeout`). The
-  absolute timer uses the shorter of the two. All server blocks on a listener
-  share the first block's `read_timeout`, including virtual hosts on HTTP/3.
+  absolute timer uses the shorter of the two. The value is the listener's
+  effective `read_timeout`: the first server block on the listen address
+  wins, and every virtual host and protocol on that address (HTTP/1.1, HTTP/2,
+  and HTTP/3) uses the same value the TCP transport applies.
   It defaults to no limit. Set it above `max_upload_duration` on listeners
   serving large paced uploads.
 - `proxy_send_timeout` bounds the gap between successive writes to the

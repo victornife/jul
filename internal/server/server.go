@@ -2272,10 +2272,5 @@ func (s *Server) maxHeaderBytes(addr string) int {
 
 // serverFor returns the first server block bound to addr, or nil.
 func (s *Server) serverFor(addr string) *config.ServerConfig {
-	for i := range s.cfg.Servers {
-		if s.cfg.Servers[i].Listen == addr {
-			return &s.cfg.Servers[i]
-		}
-	}
-	return nil
+	return config.ListenerServer(s.cfg.Servers, addr)
 }

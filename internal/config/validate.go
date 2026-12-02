@@ -1099,6 +1099,20 @@ func validateProxyProtocolConsistency(servers []ServerConfig) []error {
 // rather than serving divergent policies.
 func CanonicalListenAddr(addr string) string { return strings.TrimSpace(addr) }
 
+// ListenerServer returns the server block whose socket-scoped fields
+// (read_header_timeout, read_timeout, write_timeout, idle_timeout,
+// max_header_bytes) the listener at addr applies to every virtual host and
+// protocol on that address: the first block declared for it.
+func ListenerServer(servers []ServerConfig, addr string) *ServerConfig {
+	addr = CanonicalListenAddr(addr)
+	for i := range servers {
+		if addr != "" && CanonicalListenAddr(servers[i].Listen) == addr {
+			return &servers[i]
+		}
+	}
+	return nil
+}
+
 // validateClientAddressConsistency rejects divergent client_address policies// across server blocks that share a listen address. The canonical client is
 // derived per listen address, before the router reads the Host header, so a
 // listener has exactly one policy: allowing blocks to disagree would let the

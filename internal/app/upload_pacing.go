@@ -31,8 +31,8 @@ func uploadPacingMiddleware(c *config.Config, srv config.ServerConfig, loc confi
 		AdmissionTimeout:  c.UploadPacing.EffectiveAdmissionTimeout(),
 		ReadStallTimeout:  c.UploadPacing.EffectiveReadStallTimeout(),
 		MaxUploadDuration: c.UploadPacing.EffectiveMaxUploadDuration(),
-		// Every server block on a listener shares the first block's
-		// transport timeouts.
+		// The listener's effective read_timeout, shared by every virtual host
+		// and protocol on the address, not the matched block's own value.
 		ListenerReadTimeout: listenerReadTimeout(c, srv.Listen),
 	}
 	if metrics != nil {
@@ -44,10 +44,8 @@ func uploadPacingMiddleware(c *config.Config, srv config.ServerConfig, loc confi
 }
 
 func listenerReadTimeout(c *config.Config, listen string) time.Duration {
-	for i := range c.Servers {
-		if c.Servers[i].Listen == listen {
-			return c.Servers[i].ReadTimeout.Std()
-		}
+	if srv := config.ListenerServer(c.Servers, listen); srv != nil {
+		return srv.ReadTimeout.Std()
 	}
 	return 0
 }

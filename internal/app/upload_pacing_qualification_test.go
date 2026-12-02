@@ -265,3 +265,47 @@ func TestUploadPacingQualificationHTTP123(t *testing.T) {
 		})
 	}
 }
+
+// On a listener shared by several virtual hosts, an HTTP/3 upload is bounded
+// by the listener's effective read_timeout (the first block on the address,
+// the same value the TCP transport applies), not by the matched block's own.
+func TestUploadPacingHTTP3UsesEffectiveListenerReadTimeout(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+	}))
+	defer backend.Close()
+	f, _, h := uploadPacingHandler(t, backend.URL, &config.UploadPacingConfig{
+		Enabled: true, RateBytesPerSecond: 64 << 10, BurstBytes: 64 << 10,
+	}, func(c *config.Config) {
+		paced := c.Servers[0]
+		paced.ServerNames = []string{"b.test"}
+		paced.ReadTimeout = config.Duration(time.Hour)
+		c.Servers[0] = config.ServerConfig{
+			Listen: paced.Listen, ServerNames: []string{"a.test"}, ReadTimeout: config.Duration(200 * time.Millisecond),
+			Locations: []config.LocationConfig{{Match: config.MatchConfig{Type: "prefix", Path: "/"}, Return: http.StatusNoContent}},
+		}
+		c.Servers = append(c.Servers, paced)
+	})
+	frontend := startUploadFrontend(t, 3, h)
+	defer frontend.close()
+	req, err := http.NewRequest(http.MethodPut, frontend.base+"/object", newGeneratedStream(512<<10, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = "b.test"
+	started := time.Now()
+	resp, err := frontend.client.Do(req)
+	if err == nil {
+		_ = resp.Body.Close()
+	}
+	if elapsed := time.Since(started); elapsed > 3*time.Second {
+		t.Fatalf("upload ran %v; the listener's 200ms read_timeout did not bound it", elapsed)
+	}
+	var attributed bool
+	for _, e := range f.AccessLogTail.Snapshot(0) {
+		attributed = attributed || (e.Host == "b.test" && e.PacingReason == "upload_read_timeout")
+	}
+	if !attributed {
+		t.Fatalf("missing upload_read_timeout on the b.test vhost: %+v", f.AccessLogTail.Snapshot(0))
+	}
+}
