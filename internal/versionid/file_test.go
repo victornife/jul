@@ -270,6 +270,71 @@ func TestDefaultPathMissingHomeFailsWithoutFallback(t *testing.T) {
 		t.Fatal("default failure ignored")
 	}
 }
+
+func TestLoadPlatformDefaultDistinguishesSafeAbsence(t *testing.T) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		t.Skip("platform-specific user configuration directory")
+	}
+	t.Setenv(Environment, "")
+	state := privateTestDirectory(t)
+	t.Setenv("XDG_STATE_HOME", state)
+	_, err := LoadPlatformDefault()
+	if !errors.Is(err, ErrPlatformDefaultMissing) {
+		t.Fatalf("missing key error = %v, want ErrPlatformDefaultMissing", err)
+	}
+
+	if _, err := Init(filepath.Join(state, "jul", "effective-version.key")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadPlatformDefault(); err != nil {
+		t.Fatalf("existing platform key failed to load: %v", err)
+	}
+}
+
+func TestLoadPlatformDefaultRejectsMissingKeyUnderUnsafeAncestor(t *testing.T) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		t.Skip("platform-specific directory protection")
+	}
+	t.Setenv(Environment, "")
+	state := filepath.Join(privateTestDirectory(t), "unsafe")
+	if err := os.Mkdir(state, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(state, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", state)
+	if _, err := LoadPlatformDefault(); err == nil || errors.Is(err, ErrPlatformDefaultMissing) {
+		t.Fatalf("unsafe missing key path accepted as absent: %v", err)
+	}
+
+	// A symlinked component remains unsafe even when the requested leaf is
+	// missing and Lstat on the complete path would otherwise report ENOENT.
+	alias := filepath.Join(privateTestDirectory(t), "alias")
+	if err := os.Symlink(state, alias); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", alias)
+	if _, err := LoadPlatformDefault(); err == nil || errors.Is(err, ErrPlatformDefaultMissing) {
+		t.Fatalf("missing key beneath symlinked ancestor accepted: %v", err)
+	}
+}
+
+func TestLoadPlatformDefaultRejectsWindowsReparseAncestor(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows reparse-point protection")
+	}
+	root := privateTestDirectory(t)
+	alias := filepath.Join(root, "alias")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Skipf("cannot create Windows symlink: %v", err)
+	}
+	t.Setenv("APPDATA", alias)
+	if _, err := LoadPlatformDefault(); err == nil || errors.Is(err, ErrPlatformDefaultMissing) {
+		t.Fatalf("missing key beneath a reparse ancestor accepted as absent: %v", err)
+	}
+}
+
 func TestKeyEncodingCorruptionAndParentLinks(t *testing.T) {
 	path := filepath.Join(privateTestDirectory(t), "private", "key")
 	if _, err := Init(path); err != nil {

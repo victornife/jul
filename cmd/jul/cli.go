@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -24,6 +25,7 @@ import (
 	"jul/internal/atomicfile"
 	"jul/internal/config"
 	"jul/internal/signals"
+	"jul/internal/versionid"
 )
 
 // stdout and stderr are package-level so subcommand handlers are testable: tests
@@ -396,11 +398,57 @@ func cmdRun(args []string) int {
 		fmt.Fprintf(stderr, "error: synthesized configuration is invalid: %v\n", err)
 		return 1
 	}
-	noticeExposedListen(stderr, *listen)
+	versions, ephemeral, err := runEffectiveVersions(*versionKeyPath, cfg.Servers[0].Listen)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+	if ephemeral {
+		fmt.Fprintln(stderr, "notice: using a process-only effective-version context; identifiers are incomparable across launches")
+	}
+	noticeExposedListen(stderr, cfg.Servers[0].Listen)
 
 	ctx, reloadSig, stop := signals.Listen(context.Background())
 	defer stop()
-	return app.Serve(ctx, reloadSig, memorySource{name: name, cfg: cfg}, cfg, productName, version, app.WithEffectiveVersionKeyFile(*versionKeyPath))
+	return app.Serve(ctx, reloadSig, memorySource{name: name, cfg: cfg}, cfg, productName, version, app.WithEffectiveVersions(versions))
+}
+
+func runEffectiveVersions(flagPath, listen string) (*versionid.Context, bool, error) {
+	if flagPath != "" {
+		versions, err := versionid.Load(flagPath)
+		return versions, false, err
+	}
+	if envPath := os.Getenv(versionid.Environment); envPath != "" {
+		versions, err := versionid.Load(envPath)
+		return versions, false, err
+	}
+	versions, err := versionid.LoadPlatformDefault()
+	if err == nil {
+		return versions, false, nil
+	}
+	if !errors.Is(err, versionid.ErrPlatformDefaultMissing) {
+		return nil, false, fmt.Errorf(
+			"cannot load the protected platform-default effective-version key: %w; check its path and protection, or provision, select, or restore a protected key",
+			err,
+		)
+	}
+	if !numericLoopbackListen(listen) {
+		return nil, false, fmt.Errorf(
+			"no protected platform-default effective-version key exists; for first run, pass --listen 127.0.0.1:8080, or provision, select, or restore a protected key for listener %q",
+			listen,
+		)
+	}
+	versions, err = versionid.Random()
+	return versions, true, err
+}
+
+func numericLoopbackListen(listen string) bool {
+	host, _, err := net.SplitHostPort(listen)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // noticeExposedListen prints one line when `jul run` binds beyond loopback:

@@ -231,7 +231,7 @@ Quick examples:
   jul check --config server.toml                     Validate config and runtime preflight locally
   jul doctor --config server.toml                    Diagnose config, capabilities, and environment
 
-Serve an app (local server process; run 'jul version-key init' once on a new host):
+Serve an app (local server process):
   jul run               Start a zero-config static file or reverse-proxy server
   jul serve             Start the server from a TOML config file (explicit form of bare jul)
 
@@ -476,7 +476,9 @@ func allHelpTopics() []helpTopic {
 			Details: []string{
 				"Exactly one of --serve or --proxy is required.",
 				"Pass --listen 127.0.0.1:8080 to keep the zero-config listener local-only.",
-				"Requires a protected effective-version key (provision once with 'jul version-key init', or restore an existing deployment's key).",
+				"--effective-version-key-file overrides JUL_EFFECTIVE_VERSION_KEY_FILE, which overrides the protected platform-default key.",
+				"If no protected default key exists, an explicitly numeric loopback listener may use a process-only context; identifiers are incomparable across launches.",
+				"Other listeners require a protected key. The published v2.3.1 binary also requires a key for jul run.",
 			},
 			FlagSet: func() *flag.FlagSet { fs, _ := newRunFlagSet(); return fs },
 			Examples: []string{

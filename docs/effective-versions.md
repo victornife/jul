@@ -1,9 +1,15 @@
 # Effective versions: provisioning and recovery
 
-Unreleased #644 introduces an explicit startup prerequisite for every serving
-mode, including `jul run`, managed/file-owned configurations and embeddings.
-Local check/lint/format/doctor/support commands do not need a key. The key is
-outside TOML and cannot be changed through the Console or API.
+Configured serving (`jul`, `jul serve`), services, containers and embeddings
+require an explicitly provisioned protected key. Current-source synthesized
+`jul run --serve` and `jul run --proxy` have one narrow first-run exception:
+when the platform-default key is verified absent, an explicitly numeric
+loopback listener may use a random in-memory context for that process. This
+does not write a key, config file or marker; identifiers from independent
+launches are incomparable. The published v2.3.1 binary predates this behavior
+and still requires a key for `jul run`. Local check/lint/format/doctor/support
+commands do not need a key. The key is outside TOML and cannot be changed
+through the Console or API.
 
 ## Install or upgrade
 
@@ -55,7 +61,15 @@ release.
 `--effective-version-key-file PATH` takes precedence over
 `JUL_EFFECTIVE_VERSION_KEY_FILE`, then the platform default. This flag is
 available for bare serving, `jul serve`, `jul run` and Windows SCM startup.
-It selects a protected existing file; it never initializes it.
+An explicit flag or environment path selects a protected existing file and
+never initializes it. For current-source synthesized `jul run`, a verified
+absence of the platform default permits the process-only context only when the
+effective listener is an explicit numeric IPv4/IPv6 loopback literal. Missing
+or unsafe ancestors, symlinks/reparse points, inaccessible components,
+corruption and failed platform-directory discovery are errors, not absence.
+The default `:8080`, wildcard and other non-loopback addresses still require a
+protected key. Neither a failed explicit selection nor any implicit lookup
+failure falls back to random state.
 
 ## Containers, services and immutable deployments
 

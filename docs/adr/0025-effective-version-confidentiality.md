@@ -58,6 +58,19 @@ read-only key file supports immutable configuration and read-only service roots;
 no writable configuration directory is required. A completely ephemeral system
 must provision the same private key on each launch to retain restart comparison.
 
+**Narrow first-run exception:** the synthesized, in-memory profiles used only
+by `jul run --serve DIR` and `jul run --proxy TARGET` may generate a random
+process-only context when the platform-default key is verified absent and the
+effective listener is an explicitly supplied numeric loopback literal. The
+context is reused for that process, including its reloads, and writes no key,
+configuration, marker or other durable identity state. Independently generated
+contexts are incomparable across launches. A valid protected default key is
+still reused; an unsafe, inaccessible or otherwise uninspectable key location
+fails closed. An explicit flag or environment selection always requires its
+protected key and never falls back. This exception does not apply to bare
+`jul`, configured `jul serve`, service/container startup or embeddings; their
+protected-key requirement is unchanged.
+
 Contexts from independent keys are incomparable, not proof of changed secret
 values. Unknown formats and legacy effective identifiers are unverifiable.
 Changing keys is an explicit new context: first converge pending work, preserve
@@ -83,9 +96,11 @@ revoked; rotate any at-risk weak referenced value after upgrading.
 
 ## Consequences
 
-Serving now requires an explicitly provisioned private key, including local and
-zero-config runs. This is an operator-visible upgrade requirement. Native Windows
-ACL execution and complete cross-platform coverage remain merge gates.
+Configured serving and non-loopback zero-config startup require an explicitly
+provisioned private key. The only exception is a keyless first-run
+`jul run` on an explicit numeric loopback bind, where process-local identifiers
+are intentionally incomparable across launches. Native Windows ACL execution
+and complete cross-platform coverage remain merge gates.
 
 ## Related
 

@@ -11,6 +11,14 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ### Added
 
+- Allow a clean current-source checkout to use a process-only
+  effective-version context for `jul run --serve` and `jul run --proxy` only
+  when the protected platform-default key is verified absent and the effective
+  listener is an explicitly numeric loopback literal. No key or identity state
+  is written; independently generated contexts are incomparable across
+  launches. Explicit key selections, unsafe or inaccessible defaults,
+  configured serving, and non-loopback listeners remain fail-closed. The
+  published v2.3.1 binary retains its protected-key requirement.
 - Add explicit route-level POST response opt-in to the shared download
   pacing budget, with bounded pre-dispatch admission, lifecycle fencing,
   Console controls and pacing refusal attribution (#768 candidate).
