@@ -6,6 +6,7 @@ package server
 import (
 	"context"
 	"errors"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -21,18 +22,31 @@ func TestUploadPacingReloadTransitions(t *testing.T) {
 		c.Servers[0].Locations[0].UploadPacingMethods = []string{"PUT"}
 		return c
 	}
+	scope := func(method string) any {
+		return newUploadScope(":0", httptest.NewRequest(method, "http://example.test/upload", nil))
+	}
+	addPost := func(c *config.Config) { c.Servers[0].Locations[0].UploadPacingMethods = []string{"PUT", "POST"} }
 	for _, tc := range []struct {
 		name        string
 		enabled     bool
 		edit        func(*config.Config)
+		inflight    string // method of an in-flight unpaced upload
+		begun       bool   // whether it has started reading its body
 		publication bool
-		waits       bool
+		waits       bool // drains the in-flight body until reload_timeout
+		revoked     bool // the unbegun in-flight upload is refused on Begin
+		fenced      string
 	}{
-		{"dormant opt-in edit", false, func(c *config.Config) { c.Servers[0].Locations[0].UploadPacingMethods = []string{"POST"} }, false, false},
-		{"timeout-only edit", true, func(c *config.Config) { c.UploadPacing.MaxUploadDuration = config.Duration(3 * time.Hour) }, false, false},
-		{"scope change", true, func(c *config.Config) { c.Servers[0].Locations[0].UploadPacingMethods = []string{"PUT", "POST"} }, true, false},
-		{"disable", true, func(c *config.Config) { c.UploadPacing.Enabled = false }, true, false},
-		{"enable", false, func(c *config.Config) { c.UploadPacing.Enabled = true }, true, true},
+		{name: "dormant opt-in edit", edit: func(c *config.Config) { c.Servers[0].Locations[0].UploadPacingMethods = []string{"POST"} }, inflight: "POST", begun: true},
+		{name: "timeout-only edit", enabled: true, edit: func(c *config.Config) { c.UploadPacing.MaxUploadDuration = config.Duration(3 * time.Hour) }, inflight: "POST", begun: true, publication: true, fenced: "PUT"},
+		{name: "scope change drains newly eligible body", enabled: true, edit: addPost, inflight: "POST", begun: true, publication: true, waits: true},
+		{name: "scope change refuses unbegun body", enabled: true, edit: addPost, inflight: "POST", publication: true, revoked: true, fenced: "POST"},
+		{name: "scope change ignores other methods", enabled: true, edit: addPost, inflight: "PATCH", begun: true, publication: true, fenced: "POST"},
+		{name: "mixed rate and scope change", enabled: true, edit: func(c *config.Config) { addPost(c); c.UploadPacing.RateBytesPerSecond = 2000 }, inflight: "POST", begun: true, publication: true, waits: true},
+		{name: "disable", enabled: true, edit: func(c *config.Config) { c.UploadPacing.Enabled = false }, inflight: "POST", begun: true, publication: true, fenced: "PUT"},
+		{name: "enable drains opted-in body", edit: func(c *config.Config) { c.UploadPacing.Enabled = true }, inflight: "PUT", begun: true, publication: true, waits: true},
+		{name: "combined enable and opt-in", edit: func(c *config.Config) { c.UploadPacing.Enabled = true; addPost(c) }, inflight: "POST", begun: true, publication: true, waits: true},
+		{name: "enable ignores unrelated body", edit: func(c *config.Config) { c.UploadPacing.Enabled = true }, inflight: "POST", begun: true, publication: true, fenced: "PUT"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			current, err := config.NewCandidate(base(tc.enabled))
@@ -62,17 +76,19 @@ func TestUploadPacingReloadTransitions(t *testing.T) {
 				pub.Commit()
 				pub.Release()
 			}
-			// An unpaced in-flight body on an opted-in route holds its lease;
-			// a paced one releases it once selected.
-			oldBudget, held, err := manager.SelectTracked()
+			// In-flight unpaced uploads hold a scoped lease for their body
+			// phase; paced uploads release theirs once selected.
+			_, held, err := manager.SelectScopedWith(nil, scope(tc.inflight))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if oldBudget != nil {
-				held.Done()
-			} else {
-				defer held.Done()
+			defer held.Done()
+			if tc.begun {
+				if err := held.Begin(); err != nil {
+					t.Fatal(err)
+				}
 			}
+			before := manager.Current()
 			srv := New(initial, initial, lifecycle.ComputeFingerprint(initial), quietLogger(), nil, nil, nil)
 			srv.UploadBudget = manager
 			srv.baseCtx = context.Background()
@@ -81,28 +97,44 @@ func TestUploadPacingReloadTransitions(t *testing.T) {
 			plan := srv.newReloadPlan(ctx, candidate.Raw, candidate, nil)
 			plan.ServingChange = ServingChangeAssessment{Evidence: ServingConfigChanged}
 			err = plan.PreparePacingPublication()
-			defer plan.Abort()
 			if tc.waits {
-				if err == nil || !errors.Is(err, context.DeadlineExceeded) {
-					t.Fatalf("enable did not wait for the in-flight unpaced body: %v", err)
+				plan.Abort()
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("publication did not drain the in-flight body: %v", err)
 				}
-				if manager.Current() != nil {
-					t.Fatal("aborted enable changed the serving budget")
+				if manager.Current() != before {
+					t.Fatal("rolled-back publication changed the serving budget")
 				}
+				// The fence lifts on rollback.
+				_, lease, err := manager.SelectScopedWith(nil, scope(tc.inflight))
+				if err != nil {
+					t.Fatalf("fence survived rollback: %v", err)
+				}
+				lease.Done()
 				return
 			}
+			defer plan.Abort()
 			if err != nil {
 				t.Fatalf("publication blocked behind an in-flight body: %v", err)
 			}
 			if got := len(plan.pacingPublications) != 0; got != tc.publication {
 				t.Fatalf("publication reserved = %t, want %t", got, tc.publication)
 			}
-			if oldBudget != nil {
-				grant, err := oldBudget.Acquire(ctx, 1)
-				if err != nil {
-					t.Fatalf("in-flight upload lost its budget: %v", err)
+			if tc.fenced != "" {
+				if _, _, err := manager.SelectScopedWith(nil, scope(tc.fenced)); !errors.Is(err, downloadbudget.ErrTransition) {
+					t.Fatalf("%s upload in scope was not fenced: %v", tc.fenced, err)
 				}
-				_ = grant.Settle(1)
+				_, lease, err := manager.SelectScopedWith(nil, scope("GET"))
+				if err != nil {
+					t.Fatalf("out-of-scope request was fenced: %v", err)
+				}
+				lease.Done()
+			}
+			for _, pub := range plan.pacingPublications {
+				pub.Commit()
+			}
+			if err := held.Begin(); tc.revoked != errors.Is(err, downloadbudget.ErrTransition) {
+				t.Fatalf("Begin after publication = %v, revoked want %t", err, tc.revoked)
 			}
 		})
 	}

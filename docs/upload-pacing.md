@@ -35,7 +35,7 @@ upload_pacing_methods = ["PUT", "POST"]
 | `burst_bytes` | Bucket capacity, `0` while disabled or `65536..16777216`. |
 | `admission_timeout` | Bounded wait for the first grant before any body byte is read, `100 Continue` is sent or the upstream request is dispatched. |
 | `read_stall_timeout` | Bounds each wait for client bytes while a grant is held. Budget waits are excluded. |
-| `max_upload_duration` | Absolute bound from admission to body EOF, covering budget waits, client reads and stalled forwarding. |
+| `max_upload_duration` | Absolute bound from admission until the upstream has the whole body, covering budget waits, client reads and stalled forwarding. |
 | `upload_pacing_methods` | Route opt-in: any of uppercase `POST`, `PUT`, `PATCH`, without duplicates. Omitted or `[]` leaves the route unpaced. |
 
 Per-location rate or timeout overrides are deferred. Every opted-in route
@@ -70,9 +70,16 @@ read from the client is charged exactly once.
 
 Admission acquires the first grant within `admission_timeout`:
 
-- On WAF routes, admission happens before the WAF reads the body.
+- On WAF routes, header-only rules run first, so their refusals keep their
+  status even when the budget is empty. Admission happens immediately before
+  the WAF reads the body.
 - On other proxy routes, admission happens after upstream admission and route
   selection and before the upstream request is dispatched.
+
+On HTTP/1.1, paced requests run in full-duplex mode: an origin that answers
+before the body ends (for example `422` or `413`) reaches the client at once.
+The unread remainder is not drained at the paced rate; the connection is
+closed after the response instead.
 
 Admission completes before any body byte is read, so Go does not send an
 automatic `100 Continue` to a refused client.
@@ -82,12 +89,12 @@ automatic `100 Continue` to a refused client.
 | No grant within `admission_timeout` | `429` with `Retry-After` | `upload_admission_timeout` |
 | Wait queue full | `429` with `Retry-After` | `upload_admission_queue_full` |
 | Budget unavailable | `503` | `upload_admission_unavailable` / `upload_unavailable` |
-| Request admitted during a pacing publication | `503` | `upload_transition` |
+| Upload in the scope of a pacing publication (fenced, or not yet reading when its route became paced) | `503` | `upload_transition` |
 | No per-request deadline owner (for example a non-standard listener) | `503` | `upload_unsupported_deadline` |
 | Unsupported request on an opted-in route | `400` | `upload_unsupported_request` |
 | Client sends no bytes for `read_stall_timeout` while a grant is held | `408` | `upload_read_stall_timeout` |
 | Body not finished within `max_upload_duration` | `408` | `upload_max_duration` |
-| HTTP/3 listener `read_timeout` reached | `408` | `upload_read_timeout` |
+| Listener `read_timeout` reached during the upload | `408` | `upload_read_timeout` |
 | Client cancels while waiting for admission | none | `upload_canceled` |
 
 Refusals of an unread HTTP/1.1 body use the same bounded cleanup as download
@@ -118,8 +125,12 @@ not been paced yet, so instantaneous link use can exceed the configured rate
 by those buffers. Size the budget below the measured downlink, for example 80
 to 85 percent of the raw link (`bits ÷ 8` for bytes), and validate under load.
 
-At most 1024 grants can be outstanding and 1024 requests can wait for a grant;
-further admissions fail with `429 upload_admission_queue_full`.
+At most 1024 grants can be outstanding and 1024 requests can wait for an
+initial grant; further admissions fail with `429 upload_admission_queue_full`.
+Each admitted upload also reserves one of 1024 transfer slots, which lets its
+later grants wait for credit even when the admission queue is full. An
+admitted upload is therefore never refused mid-transfer by queue pressure; it
+waits until credit arrives, it is canceled or a deadline below ends it.
 
 ## Sizing
 
@@ -138,13 +149,17 @@ connection-wide deadline, so sibling HTTP/2 and HTTP/3 streams continue.
 
 - `read_stall_timeout` counts only time spent waiting for client bytes with a
   grant held. Waiting for budget never counts as a stall.
-- `max_upload_duration` covers everything from admission to body EOF. Choose it
-  for the largest expected body at the expected concurrency: a 2 GiB upload at
-  1 MiB/s needs about 35 minutes with the whole budget, and longer when shared.
-- When set, the listener `read_timeout` continues to bound the entire request
-  on HTTP/1.1 and HTTP/2 through the Go transport, and Jul enforces it
-  explicitly on HTTP/3 (reason `upload_read_timeout`). It defaults to no limit.
-  Set it above `max_upload_duration` on listeners serving large paced uploads.
+- `max_upload_duration` covers everything from admission until the upstream
+  has the whole body, so client EOF does not end it while the final bytes are
+  still being forwarded. Choose it for the largest expected body at the
+  expected concurrency: a 2 GiB upload at 1 MiB/s needs about 35 minutes with
+  the whole budget, and longer when shared.
+- When set, the listener `read_timeout` also bounds paced uploads on every
+  protocol, including budget waits (reason `upload_read_timeout`). The
+  absolute timer uses the shorter of the two. All server blocks on a listener
+  share the first block's `read_timeout`, including virtual hosts on HTTP/3.
+  It defaults to no limit. Set it above `max_upload_duration` on listeners
+  serving large paced uploads.
 - `proxy_send_timeout` bounds the gap between successive writes to the
   upstream. Budget waits can lengthen that gap; keep it larger than the time a
   64 KiB grant needs at the expected per-upload share of the rate.
@@ -154,16 +169,27 @@ connection-wide deadline, so sibling HTTP/2 and HTTP/3 streams continue.
 `[upload_pacing]` and `upload_pacing_methods` are hot-reloadable.
 
 - Rate- or burst-only edits to an enabled budget keep admission open and update
-  the existing budget without replenishing credit.
-- Timeout-only edits and edits that keep the policy and the opted-in scope
-  unchanged rebuild handlers without fencing.
-- Enabling waits, bounded by `reload_timeout`, for in-flight request bodies on
-  opted-in routes to finish. Other routes are never drained. During that
-  publication, new uploads to opted-in routes can receive `503
-  upload_transition`; other requests are unaffected.
-- Disabling and scope changes publish briefly; in-flight paced uploads keep the
-  budget and timeouts they were admitted with until they finish.
-- An aborted or timed-out reload leaves the serving budget unchanged.
+  the existing budget without replenishing credit. A reload that does not
+  change the serving configuration does not fence uploads.
+- Every other publication that touches the upload policy or the serving
+  configuration (enable, disable, timeout or opt-in edits, and changes mixed
+  with other serving edits) is route-scoped. The scope is the route and method
+  each request selects, evaluated with both the current and the candidate
+  route table:
+  1. **Fence.** New uploads that either configuration paces receive `503
+     upload_transition` before any body byte is read or `100 Continue` is
+     sent. Other requests are unaffected.
+  2. **Drain.** In-flight unpaced uploads that the candidate would pace are
+     drained, bounded by `reload_timeout`. Only the body phase is waited for;
+     response streaming is not.
+  3. **Refuse.** Such uploads that have not started reading their body yet are
+     refused with `503 upload_transition` instead of being drained, including
+     requests pinned to the previous handler generation.
+- In-flight paced uploads keep the budget and timeouts they were admitted with
+  until they finish, so disable and scope removals never wait for them.
+- If the drain does not finish within `reload_timeout`, the reload is rolled
+  back: the fence is lifted and the previous budget and handlers keep
+  serving.
 
 Managed preview reports the same transitions as warnings and shows sizing for
 the largest upload that fits in `max_upload_duration` at the configured rate.

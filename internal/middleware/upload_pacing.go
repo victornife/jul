@@ -8,9 +8,11 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"jul/internal/downloadbudget"
@@ -38,26 +40,41 @@ func (e *UploadPacingError) UploadPacingStatus() int { return http.StatusRequest
 // Timeout reports true so transports classify the failure as a timeout.
 func (e *UploadPacingError) Timeout() bool { return true }
 
+// UploadAdmissionError refuses an upload before any of its body is read: an
+// exhausted initial admission (429) or a reload transition (503).
+type UploadAdmissionError struct {
+	Reason     string
+	Status     int
+	RetryAfter time.Duration
+}
+
+func (e *UploadAdmissionError) Error() string { return "upload pacing: " + e.Reason }
+
+// UploadPacingStatus is the refusal status.
+func (e *UploadAdmissionError) UploadPacingStatus() int { return e.Status }
+
+var errUploadTransition = &UploadAdmissionError{Reason: "transition", Status: http.StatusServiceUnavailable}
+
 // UploadPacingOptions configures one opted-in route.
 type UploadPacingOptions struct {
 	Methods           map[string]bool
 	AdmissionTimeout  time.Duration
 	ReadStallTimeout  time.Duration
 	MaxUploadDuration time.Duration
-	// HTTP3ReadTimeout is the listener read_timeout, which the HTTP/3 server
-	// does not enforce itself. HTTP/1 and HTTP/2 keep their transport deadline.
-	HTTP3ReadTimeout time.Duration
-	// AdmitInMiddleware admits before calling next because something inside
-	// (WAF inspection) reads the body before the proxy's own admission point.
-	AdmitInMiddleware bool
-	OnSelection       func(outcome string)
-	OnRefusal         func(reason string)
-	OnFailure         func(reason string)
+	// ListenerReadTimeout is the effective read_timeout of the listener. Token
+	// waits are not socket reads, so the transport deadline cannot end them;
+	// the paced body applies it as an absolute bound on every protocol.
+	ListenerReadTimeout time.Duration
+	OnSelection         func(outcome string)
+	OnRefusal           func(reason string)
+	OnFailure           func(reason string)
 	// now is a test seam.
 	now func() time.Time
 }
 
 type uploadPacingKey struct{}
+
+type unpacedUploadKey struct{}
 
 // UploadPacing paces the request bodies of opted-in methods against the
 // upload budget selected at the serving boundary. Requests known to have no
@@ -69,7 +86,7 @@ func UploadPacing(opts UploadPacingOptions) Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !opts.Methods[r.Method] || r.Body == nil || r.Body == http.NoBody || r.ContentLength == 0 {
-				ReleaseUploadLease(next).ServeHTTP(w, r)
+				TrackUnpacedUpload(next).ServeHTTP(w, r)
 				return
 			}
 			selection, ok := downloadbudget.UploadSelectionFromContext(r.Context())
@@ -87,10 +104,10 @@ func UploadPacing(opts UploadPacingOptions) Middleware {
 				return
 			}
 			if selection.Budget == nil {
-				// Disabled: the boundary lease is held until the request ends
-				// so an enable waits for this unpaced body.
+				// Disabled: the lease is held through the body phase so an
+				// enable drains or refuses this unpaced body.
 				opts.observeSelection("disabled")
-				next.ServeHTTP(w, r)
+				TrackUnpacedUpload(next).ServeHTTP(w, r)
 				return
 			}
 			if unsupportedUpload(r) {
@@ -104,6 +121,16 @@ func UploadPacing(opts UploadPacingOptions) Middleware {
 				refuseUpload(w, r, opts, "unsupported_deadline", http.StatusServiceUnavailable, 0)
 				return
 			}
+			if r.ProtoMajor == 1 {
+				// The origin may answer before the body ends. Without full
+				// duplex net/http would drain the slow client before sending
+				// that response; finish ends the unread body instead.
+				if err := http.NewResponseController(w).EnableFullDuplex(); err != nil {
+					opts.observeSelection("rejected_request")
+					refuseUpload(w, r, opts, "unsupported_request", http.StatusServiceUnavailable, 0)
+					return
+				}
+			}
 			if selection.Lease != nil {
 				selection.Lease.Done()
 			}
@@ -113,26 +140,83 @@ func UploadPacing(opts UploadPacingOptions) Middleware {
 			body := newPacedUploadBody(ctx, cancel, r, selection.Budget, owner, opts)
 			defer body.finish()
 			ctx = context.WithValue(ctx, uploadPacingKey{}, body)
+			// The absolute bound covers forwarding until the upstream has the
+			// whole body, not only the client reads.
+			ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+				WroteRequest: func(httptrace.WroteRequestInfo) { body.disarm() },
+			})
 			r = r.WithContext(ctx)
 			r.Body = body
-			if opts.AdmitInMiddleware && !AdmitUploadPacing(w, r) {
-				return
-			}
 			next.ServeHTTP(w, r)
 		})
 	}
 }
 
-// ReleaseUploadLease ends the boundary's unpaced upload lease for a request
-// whose route or method is not opted in, so enabling upload pacing never waits
-// for bodies it would not pace.
-func ReleaseUploadLease(next http.Handler) http.Handler {
+// TrackUnpacedUpload holds the boundary's unpaced upload lease through the
+// request's body phase only: it begins before the first body read, which a
+// reload that makes this request newly eligible refuses with 503, and ends at
+// EOF, a read error or Close, so a long response never holds a reload.
+func TrackUnpacedUpload(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if selection, ok := downloadbudget.UploadSelectionFromContext(r.Context()); ok && selection.Lease != nil {
-			selection.Lease.Done()
+		selection, ok := downloadbudget.UploadSelectionFromContext(r.Context())
+		if !ok || selection.Lease == nil {
+			next.ServeHTTP(w, r)
+			return
 		}
+		if r.Body == nil || r.Body == http.NoBody {
+			selection.Lease.Done()
+			next.ServeHTTP(w, r)
+			return
+		}
+		body := &unpacedUploadBody{ReadCloser: r.Body, lease: selection.Lease}
+		defer body.release()
+		r = r.WithContext(context.WithValue(r.Context(), unpacedUploadKey{}, body))
+		r.Body = body
 		next.ServeHTTP(w, r)
 	})
+}
+
+type unpacedUploadBody struct {
+	io.ReadCloser
+	lease *downloadbudget.UnpacedLease
+	begun atomic.Bool
+	ended atomic.Bool
+}
+
+func (b *unpacedUploadBody) begin() error {
+	if b.begun.Load() {
+		return nil
+	}
+	if b.ended.Load() {
+		return errUploadTransition
+	}
+	if err := b.lease.Begin(); err != nil {
+		b.release()
+		return errUploadTransition
+	}
+	b.begun.Store(true)
+	return nil
+}
+
+func (b *unpacedUploadBody) Read(p []byte) (int, error) {
+	if err := b.begin(); err != nil {
+		return 0, err
+	}
+	n, err := b.ReadCloser.Read(p)
+	if err != nil {
+		b.release()
+	}
+	return n, err
+}
+
+func (b *unpacedUploadBody) Close() error {
+	b.release()
+	return b.ReadCloser.Close()
+}
+
+func (b *unpacedUploadBody) release() {
+	b.ended.Store(true)
+	b.lease.Done()
 }
 
 func (o *UploadPacingOptions) observeSelection(outcome string) {
@@ -150,10 +234,18 @@ func unsupportedUpload(r *http.Request) bool {
 }
 
 func refuseUpload(w http.ResponseWriter, r *http.Request, opts UploadPacingOptions, reason string, status int, retryAfter time.Duration) {
-	SetPacingReason(r.Context(), "upload_"+reason)
+	recordUploadRefusal(r.Context(), opts, reason)
+	writeUploadRefusal(w, r, status, retryAfter)
+}
+
+func recordUploadRefusal(ctx context.Context, opts UploadPacingOptions, reason string) {
+	SetPacingReason(ctx, "upload_"+reason)
 	if opts.OnRefusal != nil {
 		opts.OnRefusal(reason)
 	}
+}
+
+func writeUploadRefusal(w http.ResponseWriter, r *http.Request, status int, retryAfter time.Duration) {
 	_ = BoundPacingRefusalCleanup(w, r)
 	if status == http.StatusTooManyRequests {
 		seconds := int64((retryAfter + time.Second - 1) / time.Second)
@@ -174,55 +266,50 @@ func UploadPacingFailure(ctx context.Context) (*UploadPacingError, bool) {
 	return body.failure, body.failure != nil
 }
 
-// AdmitUploadPacing reserves the first upload grant within admission_timeout,
-// before the body is read, 100 Continue is sent, or the request is forwarded.
-// The grant carries into the first read. It is idempotent and returns false
-// after writing a 429 or 503 refusal.
+// AdmitUploadPacing runs before the first body-consuming operation, after the
+// route's header-only checks: before WAF body inspection, 100 Continue or
+// forwarding. A paced upload reserves its transfer slot and first grant within
+// admission_timeout; the grant carries into the first read. An unpaced upload
+// begins its body phase, which a reload transition can refuse. It is
+// idempotent and returns false after answering the request.
 func AdmitUploadPacing(w http.ResponseWriter, r *http.Request) bool {
+	_, ok := UploadPacingAdmission(w, r)
+	return ok
+}
+
+// UploadPacingAdmission is AdmitUploadPacing that also returns the refusal
+// status written, or 0 when the client had already gone.
+func UploadPacingAdmission(w http.ResponseWriter, r *http.Request) (int, bool) {
+	if tracked, ok := r.Context().Value(unpacedUploadKey{}).(*unpacedUploadBody); ok {
+		if tracked.begin() == nil {
+			return 0, true
+		}
+		SetPacingReason(r.Context(), "upload_transition")
+		writeUploadRefusal(w, r, http.StatusServiceUnavailable, 0)
+		return http.StatusServiceUnavailable, false
+	}
 	body, ok := r.Context().Value(uploadPacingKey{}).(*pacedUploadBody)
 	if !ok {
-		return true
+		return 0, true
 	}
-	body.mu.Lock()
-	if body.admitted {
-		body.mu.Unlock()
-		return true
-	}
-	body.admitted = true
-	body.mu.Unlock()
-	timeout := body.opts.AdmissionTimeout
-	ctx, cancel := context.WithTimeout(body.waitCtx, timeout)
-	grant, err := body.budget.Acquire(ctx, body.nextWant(downloadbudget.MaxChunk))
-	cancel()
+	err := body.admit()
 	if err == nil {
-		body.mu.Lock()
-		if body.done {
-			body.mu.Unlock()
-			_ = grant.Settle(0)
-			return false
-		}
-		body.grant, body.used = grant, 0
-		body.mu.Unlock()
-		return true
+		return 0, true
 	}
-	if failure, failed := UploadPacingFailure(r.Context()); failed {
-		w.Header().Set("Connection", "close")
-		http.Error(w, "408 Request Timeout", failure.UploadPacingStatus())
-		return false
-	}
-	if r.Context().Err() != nil && !errors.Is(err, context.DeadlineExceeded) {
-		SetPacingReason(r.Context(), "upload_canceled")
-		return false
-	}
-	reason, status := "admission_unavailable", http.StatusServiceUnavailable
+	var timeout *UploadPacingError
+	var refused *UploadAdmissionError
 	switch {
-	case errors.Is(err, downloadbudget.ErrQueueFull):
-		reason, status = "admission_queue_full", http.StatusTooManyRequests
-	case errors.Is(err, context.DeadlineExceeded):
-		reason, status = "admission_timeout", http.StatusTooManyRequests
+	case errors.As(err, &timeout):
+		w.Header().Set("Connection", "close")
+		http.Error(w, "408 Request Timeout", timeout.UploadPacingStatus())
+		return timeout.UploadPacingStatus(), false
+	case errors.As(err, &refused):
+		writeUploadRefusal(w, r, refused.Status, refused.RetryAfter)
+		return refused.Status, false
+	default:
+		SetPacingReason(r.Context(), "upload_canceled")
+		return 0, false
 	}
-	refuseUpload(w, r, body.opts, reason, status, body.retryAfter())
-	return false
 }
 
 // pacedUploadBody charges each byte read from the client once against the
@@ -237,15 +324,20 @@ type pacedUploadBody struct {
 	ctx     context.Context
 	waitCtx context.Context
 	cancel  context.CancelCauseFunc
+	h1      bool
+
+	admitOnce sync.Once
+	admitErr  error
 
 	mu        sync.Mutex
+	slot      *downloadbudget.TransferSlot
 	grant     *downloadbudget.Grant
 	used      int64
 	remaining int64 // declared bytes still expected, or -1
 	reading   bool
-	admitted  bool
 	done      bool
-	ended     bool // EOF, error or Close: the absolute timer no longer runs
+	complete  bool // the client body reached its end
+	disarmed  bool // the absolute bound no longer runs
 	failure   *UploadPacingError
 	stallLeft time.Duration
 	absolute  *time.Timer
@@ -254,15 +346,15 @@ type pacedUploadBody struct {
 func newPacedUploadBody(ctx context.Context, cancel context.CancelCauseFunc, r *http.Request, budget *downloadbudget.Budget, owner *reqdeadline.Owner, opts UploadPacingOptions) *pacedUploadBody {
 	b := &pacedUploadBody{
 		body: r.Body, budget: budget, owner: owner, opts: opts,
-		ctx: ctx, waitCtx: ctx, cancel: cancel,
+		ctx: ctx, waitCtx: ctx, cancel: cancel, h1: r.ProtoMajor == 1,
 		remaining: r.ContentLength, stallLeft: opts.ReadStallTimeout,
 	}
 	if b.remaining < 0 {
 		b.remaining = -1
 	}
 	limit, reason := opts.MaxUploadDuration, UploadReasonDuration
-	if r.ProtoMajor == 3 && opts.HTTP3ReadTimeout > 0 && opts.HTTP3ReadTimeout < limit {
-		limit, reason = opts.HTTP3ReadTimeout, UploadReasonReadTimeout
+	if opts.ListenerReadTimeout > 0 && (limit <= 0 || opts.ListenerReadTimeout < limit) {
+		limit, reason = opts.ListenerReadTimeout, UploadReasonReadTimeout
 	}
 	if limit > 0 {
 		b.absolute = time.AfterFunc(limit, func() { b.fail(reason) })
@@ -288,11 +380,65 @@ func (b *pacedUploadBody) retryAfter() time.Duration {
 	return time.Duration(downloadbudget.MaxChunk) * time.Second / time.Duration(rate)
 }
 
+// admit reserves a transfer slot and the first grant within admission_timeout.
+// Only this initial wait can refuse with 429; once admitted, chunk waits use
+// the slot and are bounded by the absolute deadline and cancellation.
+func (b *pacedUploadBody) admit() error {
+	b.admitOnce.Do(func() { b.admitErr = b.admitLocked() })
+	return b.admitErr
+}
+
+func (b *pacedUploadBody) admitLocked() error {
+	slot, err := b.budget.ReserveTransfer()
+	if err == nil {
+		ctx, cancel := context.WithTimeout(b.waitCtx, b.opts.AdmissionTimeout)
+		var grant *downloadbudget.Grant
+		grant, err = b.budget.Acquire(ctx, b.nextWant(downloadbudget.MaxChunk))
+		cancel()
+		if err == nil {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			if b.done || b.failure != nil {
+				_ = grant.Settle(0)
+				slot.Release()
+				if b.failure != nil {
+					return b.failure
+				}
+				return http.ErrBodyReadAfterClose
+			}
+			b.slot, b.grant, b.used = slot, grant, 0
+			return nil
+		}
+		slot.Release()
+	}
+	b.mu.Lock()
+	failure := b.failure
+	b.mu.Unlock()
+	if failure != nil {
+		return failure
+	}
+	if b.waitCtx.Err() != nil && !errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	refused := &UploadAdmissionError{Reason: "admission_unavailable", Status: http.StatusServiceUnavailable}
+	switch {
+	case errors.Is(err, downloadbudget.ErrQueueFull):
+		refused.Reason, refused.Status = "admission_queue_full", http.StatusTooManyRequests
+	case errors.Is(err, context.DeadlineExceeded):
+		refused.Reason, refused.Status = "admission_timeout", http.StatusTooManyRequests
+	}
+	if refused.Status == http.StatusTooManyRequests {
+		refused.RetryAfter = b.retryAfter()
+	}
+	recordUploadRefusal(b.ctx, b.opts, refused.Reason)
+	return refused
+}
+
 // fail records the first timeout, ends the current and future client reads,
 // and cancels the forwarding context so a stalled upstream write also ends.
 func (b *pacedUploadBody) fail(reason string) {
 	b.mu.Lock()
-	if b.failure != nil || b.done || (b.ended && reason != UploadReasonStall) {
+	if b.failure != nil || b.done || (b.disarmed && reason != UploadReasonStall) {
 		b.mu.Unlock()
 		return
 	}
@@ -307,9 +453,22 @@ func (b *pacedUploadBody) fail(reason string) {
 	b.cancel(failure)
 }
 
+// disarm ends the absolute bound once the upstream has the whole body.
+func (b *pacedUploadBody) disarm() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.disarmed = true
+	if b.absolute != nil {
+		b.absolute.Stop()
+	}
+}
+
 func (b *pacedUploadBody) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return b.body.Read(p)
+	}
+	if err := b.admit(); err != nil {
+		return 0, err
 	}
 	b.mu.Lock()
 	if b.failure != nil {
@@ -322,8 +481,9 @@ func (b *pacedUploadBody) Read(p []byte) (int, error) {
 		return 0, http.ErrBodyReadAfterClose
 	}
 	if b.grant == nil {
+		slot := b.slot
 		b.mu.Unlock()
-		grant, err := b.budget.Acquire(b.waitCtx, b.nextWant(int64(len(p))))
+		grant, err := slot.Acquire(b.waitCtx, b.nextWant(int64(len(p))))
 		b.mu.Lock()
 		if err != nil {
 			if b.failure != nil {
@@ -343,7 +503,6 @@ func (b *pacedUploadBody) Read(p []byte) (int, error) {
 		}
 		b.grant, b.used = grant, 0
 	}
-	b.admitted = true
 	limit := min(int64(len(p)), b.grant.Size()-b.used)
 	b.reading = true
 	stallLeft := b.stallLeft
@@ -371,11 +530,8 @@ func (b *pacedUploadBody) Read(p []byte) (int, error) {
 	if b.remaining > 0 {
 		b.remaining = max(0, b.remaining-int64(n))
 	}
-	if err != nil {
-		b.ended = true
-		if b.absolute != nil {
-			b.absolute.Stop()
-		}
+	if errors.Is(err, io.EOF) || b.remaining == 0 {
+		b.complete = true
 	}
 	if err != nil || b.used == b.grant.Size() || b.done {
 		_ = b.grant.Settle(b.used)
@@ -387,19 +543,17 @@ func (b *pacedUploadBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// Close ends the upload when the upstream finishes or abandons it.
+// Close returns any unused grant when the upstream finishes or abandons the
+// body. The absolute bound keeps running until the upstream has the body or
+// the handler returns.
 func (b *pacedUploadBody) Close() error {
-	b.end()
+	b.settleIdle()
 	return b.body.Close()
 }
 
-func (b *pacedUploadBody) end() {
+func (b *pacedUploadBody) settleIdle() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.ended = true
-	if b.absolute != nil {
-		b.absolute.Stop()
-	}
 	if b.grant != nil && !b.reading {
 		_ = b.grant.Settle(b.used)
 		b.grant, b.used = nil, 0
@@ -407,10 +561,20 @@ func (b *pacedUploadBody) end() {
 }
 
 // finish runs when the handler returns. A read still in progress settles its
-// own grant when it returns.
+// own grant when it returns. An HTTP/1 body the client has not finished is
+// ended so net/http neither drains it nor reuses the connection.
 func (b *pacedUploadBody) finish() {
-	b.end()
+	b.disarm()
+	b.settleIdle()
 	b.mu.Lock()
 	b.done = true
+	slot, incomplete := b.slot, b.h1 && !b.complete
+	b.slot = nil
 	b.mu.Unlock()
+	if slot != nil {
+		slot.Release()
+	}
+	if incomplete {
+		_ = b.owner.AbortForConnectionClose()
+	}
 }

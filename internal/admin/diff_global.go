@@ -363,23 +363,21 @@ const (
 )
 
 const (
-	uploadPacingEnableTransitionWarning = "Enabling upload pacing waits for in-flight request bodies on opted-in routes to finish. During publication, new uploads to opted-in routes may receive 503; other requests are unaffected. Long uploads can cause the reload to time out."
-	uploadPacingChangeTransitionWarning = "Publishing this upload pacing change may briefly return 503 to new uploads on opted-in routes; other requests are unaffected."
+	uploadPacingEnableTransitionWarning = "Enabling upload pacing returns 503 to new uploads the candidate would pace until publication. In-flight bodies it newly paces are drained, and those not yet reading are refused with 503; other requests are unaffected. If those uploads outlast reload_timeout, the reload is rolled back."
+	uploadPacingChangeTransitionWarning = "Publishing this change briefly returns 503 to new uploads on routes and methods opted in before or after it. In-flight unpaced bodies it newly paces are drained, and those not yet reading are refused with 503; other requests are unaffected."
 )
 
-// warnUploadPacingTransition mirrors the reload plan: disabled on both sides,
-// rate/burst-only tuning and timeout-only edits with an unchanged opt-in scope
-// publish without the upload fence.
+// warnUploadPacingTransition mirrors the reload plan: only disabled on both
+// sides, rate/burst-only tuning and an unchanged serving configuration publish
+// without the route-scoped upload fence.
 func warnUploadPacingTransition(before, after *config.Config, d *ConfigDiff) {
 	b, a := projectUploadPacing(before), projectUploadPacing(after)
 	switch {
 	case !b.Enabled && !a.Enabled:
 	case !b.Enabled:
 		d.warn(uploadPacingEnableTransitionWarning)
-	case !a.Enabled:
-		d.warn(uploadPacingChangeTransitionWarning)
 	case server.PacingTuningOnly(before, after):
-	case b.RateBytesPerSecond == a.RateBytesPerSecond && b.BurstBytes == a.BurstBytes && server.UploadPacingScopeEqual(before, after):
+	case server.SameServingConfiguration(before, after):
 	default:
 		d.warn(uploadPacingChangeTransitionWarning)
 	}
@@ -423,7 +421,9 @@ func setDownloadPacingTransitionWarnings(d *ConfigDiff, before, after *config.Co
 }
 
 func explainDownloadPacingTuning(before, after *config.Config, d *ConfigDiff) {
-	if !server.PacingTuningOnly(before, after) {
+	b, a := projectDownloadPacing(before), projectDownloadPacing(after)
+	if !b.Enabled || !a.Enabled || (b.RateBytesPerSecond == a.RateBytesPerSecond && b.BurstBytes == a.BurstBytes) ||
+		!server.PacingTuningOnly(before, after) {
 		return
 	}
 	d.explain(candidateExplanation(

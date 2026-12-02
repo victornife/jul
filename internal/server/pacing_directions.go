@@ -4,7 +4,9 @@
 package server
 
 import (
+	"net/http"
 	"reflect"
+	"slices"
 
 	"jul/internal/config"
 	"jul/internal/downloadbudget"
@@ -19,19 +21,56 @@ type pacingDirection struct {
 	policy  func(*config.Config) *downloadbudget.Policy
 	// scopeEqual proves that route eligibility for this direction is unchanged.
 	scopeEqual func(current, candidate *config.Config) bool
-	// skipUnchangedScope omits the publication when policy and scope are
-	// unchanged. Upload selection is limited to body-bearing requests, so an
-	// unchanged budget needs no fence around an unrelated generation swap.
-	skipUnchangedScope bool
+	// scoped publications fence and drain only the requests whose
+	// eligibility the candidate's actual route selection changes.
+	scoped bool
 }
 
 // pacingDirections returns the directions in lock order: upload selections and
 // publications always wrap download ones, never the reverse.
 func (s *Server) pacingDirections() []pacingDirection {
 	return []pacingDirection{
-		{name: "upload", manager: s.UploadBudget, policy: uploadPolicy, scopeEqual: UploadPacingScopeEqual, skipUnchangedScope: true},
+		{name: "upload", manager: s.UploadBudget, policy: uploadPolicy, scopeEqual: UploadPacingScopeEqual, scoped: true},
 		{name: "download", manager: s.DownloadBudget, policy: downloadPolicy, scopeEqual: DownloadPacingScopeEqual},
 	}
+}
+
+// uploadScope is the immutable routing input of one upload candidate, so a
+// publication can ask the candidate's router whether it would pace it.
+type uploadScope struct {
+	addr string
+	req  *http.Request
+}
+
+func newUploadScope(addr string, r *http.Request) *uploadScope {
+	u := *r.URL
+	return &uploadScope{addr: addr, req: &http.Request{
+		Method: r.Method, Host: r.Host, URL: &u, Header: r.Header.Clone(), TLS: r.TLS,
+		Proto: r.Proto, ProtoMajor: r.ProtoMajor, ProtoMinor: r.ProtoMinor,
+	}}
+}
+
+// uploadEligibility reports whether cfg paces a scoped upload: upload pacing
+// is enabled and the route cfg selects for it opts its method in.
+func uploadEligibility(cfg *config.Config) (func(any) bool, error) {
+	if uploadPolicy(cfg) == nil {
+		return func(any) bool { return false }, nil
+	}
+	rt, err := router.New(cfg, nil, nil, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	return func(scope any) bool {
+		s, ok := scope.(*uploadScope)
+		if !ok {
+			return true
+		}
+		server, location, ok := rt.Select(s.addr, s.req)
+		if !ok || server >= len(cfg.Servers) || location >= len(cfg.Servers[server].Locations) {
+			return false
+		}
+		return slices.Contains(cfg.Servers[server].Locations[location].UploadPacingMethods, s.req.Method)
+	}, nil
 }
 
 func uploadPolicy(cfg *config.Config) *downloadbudget.Policy {

@@ -403,9 +403,6 @@ func (p *ReloadPlan) PreparePacingPublication() error {
 		if same && p.ServingChange.NoChange {
 			continue
 		}
-		if same && dir.skipUnchangedScope && dir.scopeEqual(p.s.cfg, p.Candidate.Effective) {
-			continue
-		}
 		if dir.manager == nil {
 			return fmt.Errorf("%s pacing: manager unavailable", dir.name)
 		}
@@ -477,6 +474,8 @@ func (p *ReloadPlan) PreparePacingPublication() error {
 			continue
 		case p.pacingTuningOnly:
 			publication, err = c.dir.manager.PrepareTuning(ctx, *c.after)
+		case c.dir.scoped:
+			publication, err = p.prepareScopedPacing(ctx, c.dir, c.after)
 		case c.samePolicy && c.after != nil && c.dir.scopeEqual(p.s.cfg, p.Candidate.Effective):
 			publication, err = c.dir.manager.PrepareUnchangedScopePublication(ctx, *c.after)
 		default:
@@ -491,6 +490,22 @@ func (p *ReloadPlan) PreparePacingPublication() error {
 	p.pacingPublications = publications
 	p.pacingPrepared = true
 	return nil
+}
+
+// prepareScopedPacing fences new uploads whose eligibility could change and
+// drains in-flight unpaced uploads the candidate's route selection makes
+// eligible. Uploads not yet reading their body are refused instead.
+func (p *ReloadPlan) prepareScopedPacing(ctx context.Context, dir pacingDirection, after *downloadbudget.Policy) (*downloadbudget.Publication, error) {
+	current, err := uploadEligibility(p.s.cfg)
+	if err != nil {
+		return nil, err
+	}
+	candidate, err := uploadEligibility(p.Candidate.Effective)
+	if err != nil {
+		return nil, err
+	}
+	fence := func(scope any) bool { return current(scope) || candidate(scope) }
+	return dir.manager.PrepareScopedPublication(ctx, after, fence, candidate)
 }
 
 func (p *ReloadPlan) pacingInputsUnchanged() bool {

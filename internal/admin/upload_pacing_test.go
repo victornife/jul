@@ -7,6 +7,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"jul/internal/config"
 )
@@ -60,6 +61,21 @@ func TestUploadPacingPatchProjectionAndPreview(t *testing.T) {
 	d = diffConfigs(cand, tuned)
 	if strings.Contains(strings.Join(d.Warnings, " "), "upload") || !uploadPacingDiffHas(d, "upload_pacing.live_tuning") {
 		t.Fatalf("tuning preview = %+v %+v", d.Warnings, d.Explanations)
+	}
+	// An upload-only rate edit is not download tuning, even with download
+	// pacing enabled on both sides.
+	withDownload := cloneConfigForTest(t, cand)
+	withDownload.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 1 << 20, BurstBytes: 65536}
+	tunedUpload := cloneConfigForTest(t, withDownload)
+	tunedUpload.UploadPacing.RateBytesPerSecond = 2 << 20
+	if d := diffConfigs(withDownload, tunedUpload); uploadPacingDiffHas(d, "download_pacing.live_tuning") || !uploadPacingDiffHas(d, "upload_pacing.live_tuning") {
+		t.Fatalf("upload-only rate preview = %+v", d.Explanations)
+	}
+	// A timeout edit rebuilds handlers, so it previews the scoped fence.
+	timeout := cloneConfigForTest(t, cand)
+	timeout.UploadPacing.MaxUploadDuration = config.Duration(4 * time.Hour)
+	if d := diffConfigs(cand, timeout); !strings.Contains(strings.Join(d.Warnings, " "), uploadPacingChangeTransitionWarning) {
+		t.Fatalf("timeout preview warnings = %v", d.Warnings)
 	}
 
 	dormant := cloneConfigForTest(t, base)

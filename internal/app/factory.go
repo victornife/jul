@@ -1072,7 +1072,7 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 		respPoint := pluginSet.ResponsePoint(append(append([]string(nil), srv.Plugins...), loc.Plugins...)...)
 		var up middleware.Middleware
 		if f.UploadBudget != nil {
-			up = uploadPacingMiddleware(c, srv, loc, wf != nil, f.Metrics)
+			up = uploadPacingMiddleware(c, srv, loc, f.Metrics)
 		}
 		if au == nil && rl == nil && qm == nil && cc == nil && wf == nil && pf == nil && len(pluginMW) == 0 && ab == nil && up == nil {
 			return nil

@@ -7,10 +7,12 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -23,31 +25,55 @@ import (
 
 // uploadPacingFrontend builds the real factory chain for one opted-in proxy
 // route and performs the serving boundary's upload selection.
-func uploadPacingFrontend(t *testing.T, backendURL string, policy *config.UploadPacingConfig) (*HandlerFactory, *downloadbudget.Manager, *httptest.Server) {
+func uploadPacingFrontend(t *testing.T, backendURL string, policy *config.UploadPacingConfig, mutate ...func(*config.Config)) (*HandlerFactory, *downloadbudget.Manager, *httptest.Server) {
 	t.Helper()
-	f, cleanup := minimalFactory(t)
-	t.Cleanup(cleanup)
+	f, manager, h := uploadPacingHandler(t, backendURL, policy, mutate...)
+	frontend := httptest.NewUnstartedServer(h)
+	frontend.Config.ConnContext = reqdeadline.ConnContext
+	frontend.Start()
+	t.Cleanup(frontend.Close)
+	return f, manager, frontend
+}
+
+func enabledPacingManager(t *testing.T, rate, burst int64) *downloadbudget.Manager {
+	t.Helper()
 	manager, err := downloadbudget.NewManager(downloadbudget.MaxWaiters, downloadbudget.MaxOutstanding)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(manager.Close)
-	publication, err := manager.PreparePublication(context.Background(), &downloadbudget.Policy{Rate: policy.RateBytesPerSecond, Burst: policy.BurstBytes})
+	publication, err := manager.PreparePublication(context.Background(), &downloadbudget.Policy{Rate: rate, Burst: burst})
 	if err != nil {
 		t.Fatal(err)
 	}
 	publication.Commit()
 	publication.Release()
+	return manager
+}
+
+// uploadPacingHandler is the serving boundary for any protocol: it pins the
+// upload selection and installs the per-request deadline owner.
+func uploadPacingHandler(t *testing.T, backendURL string, policy *config.UploadPacingConfig, mutate ...func(*config.Config)) (*HandlerFactory, *downloadbudget.Manager, http.Handler) {
+	t.Helper()
+	f, cleanup := minimalFactory(t)
+	t.Cleanup(cleanup)
+	manager := enabledPacingManager(t, policy.RateBytesPerSecond, policy.BurstBytes)
 	f.UploadBudget = manager
 	cfg := config.ProxyTarget(backendURL, ":0")
 	cfg.UploadPacing = policy
 	cfg.Servers[0].Locations[0].UploadPacingMethods = []string{"PUT", "POST"}
+	for _, m := range mutate {
+		m(cfg)
+	}
+	if cfg.DownloadPacing != nil && cfg.DownloadPacing.Enabled {
+		f.DownloadBudget = enabledPacingManager(t, cfg.DownloadPacing.RateBytesPerSecond, cfg.DownloadPacing.BurstBytes)
+	}
 	handlers, _, err := f.Build(context.Background(), cfg, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	h := handlers[":0"]
-	frontend := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return f, manager, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		budget, lease, err := manager.SelectTrackedWith(func() {})
 		if lease != nil {
 			defer lease.Done()
@@ -56,11 +82,59 @@ func uploadPacingFrontend(t *testing.T, backendURL string, policy *config.Upload
 		owner := reqdeadline.NewForRequest(w, r)
 		defer owner.End()
 		h.ServeHTTP(w, r.WithContext(reqdeadline.With(ctx, owner)))
+	})
+}
+
+// drainUploadBucket takes the whole burst so the next admission has to wait.
+func drainUploadBucket(t *testing.T, manager *downloadbudget.Manager, burst int64) {
+	t.Helper()
+	grant, err := manager.Current().Acquire(context.Background(), burst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = grant.Settle(grant.Size())
+}
+
+// An origin that answers mid-upload reaches a slow HTTP/1.1 client at once,
+// with both pacing directions on, and the unread body is ended boundedly.
+func TestUploadPacingHTTP1EarlyUpstreamRefusal(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = http.NewResponseController(w).EnableFullDuplex()
+		_, _ = io.ReadFull(r.Body, make([]byte, 1024))
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = io.WriteString(w, "rejected")
 	}))
-	frontend.Config.ConnContext = reqdeadline.ConnContext
-	frontend.Start()
-	t.Cleanup(frontend.Close)
-	return f, manager, frontend
+	defer backend.Close()
+	_, _, frontend := uploadPacingFrontend(t, backend.URL, &config.UploadPacingConfig{
+		Enabled: true, RateBytesPerSecond: 8 << 10, BurstBytes: 64 << 10,
+	}, func(c *config.Config) {
+		c.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 1 << 20, BurstBytes: 64 << 10}
+		c.Servers[0].Locations[0].DownloadPacingPost = true
+	})
+	conn, err := net.DialTimeout("tcp", frontend.Listener.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := io.WriteString(conn, "POST /import HTTP/1.1\r\nHost: test\r\nContent-Length: 1000000\r\n\r\n"+strings.Repeat("x", 4096)); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	_ = conn.SetReadDeadline(start.Add(time.Second))
+	reader := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(reader, &http.Request{Method: http.MethodPost})
+	if err != nil {
+		t.Fatalf("origin refusal not delivered within 1s: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusUnprocessableEntity || string(body) != "rejected" {
+		t.Fatalf("status=%d body=%q", resp.StatusCode, body)
+	}
+	// The unread remainder is not drained at the client's pace.
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := reader.ReadByte(); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("connection was not closed after the early response: %v", err)
+	}
 }
 
 func TestUploadPacingFactoryProxyChargesBodyOnce(t *testing.T) {

@@ -7,6 +7,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net"
@@ -322,5 +324,133 @@ func TestUploadPacingDisabledHoldsLeaseAndTransitionRefuses(t *testing.T) {
 	<-h.reasons
 	if err := enableUploadBudget(t.Context(), manager, 1<<20, 256<<10); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// An admitted upload holds a transfer slot, so filling the shared waiter queue
+// after admission delays its next grant instead of failing the body read.
+func TestUploadPacingAdmittedUploadWaitsThroughFullQueue(t *testing.T) {
+	manager, err := downloadbudget.NewManager(1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(manager.Close)
+	if err := enableUploadBudget(t.Context(), manager, 1<<20, 64<<10); err != nil {
+		t.Fatal(err)
+	}
+	budget := manager.Current()
+	payload := bytes.Repeat([]byte("q"), 200<<10)
+	admitted, proceed := make(chan struct{}), make(chan struct{})
+	h := newUploadHarness(t, manager, uploadOpts(http.MethodPut), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !AdmitUploadPacing(w, r) {
+			return
+		}
+		// Hold the retained first grant outstanding while the queue fills.
+		var first [1]byte
+		if _, err := io.ReadFull(r.Body, first[:]); err != nil {
+			t.Error(err)
+		}
+		close(admitted)
+		<-proceed
+		rest, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		h := sha256.Sum256(append(first[:], rest...))
+		w.Header().Set("X-Sum", hex.EncodeToString(h[:]))
+		w.WriteHeader(http.StatusCreated)
+	}))
+	done := make(chan *http.Response, 1)
+	go func() {
+		req, _ := http.NewRequest(http.MethodPut, h.server.URL, bytes.NewReader(payload))
+		resp, err := h.server.Client().Do(req)
+		if err != nil {
+			t.Error(err)
+			resp = nil
+		}
+		done <- resp
+	}()
+	<-admitted
+	fillCtx, cancelFill := context.WithCancel(t.Context())
+	defer cancelFill()
+	go func() {
+		if grant, err := budget.Acquire(fillCtx, 1); err == nil {
+			_ = grant.Settle(0)
+		}
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for budget.Snapshot().Waiters < 1 {
+		if time.Now().After(deadline) {
+			close(proceed)
+			t.Fatal("filler never queued")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if _, err := budget.Acquire(t.Context(), 1); !errors.Is(err, downloadbudget.ErrQueueFull) {
+		close(proceed)
+		t.Fatalf("waiter queue is not full: %v", err)
+	}
+	close(proceed)
+	resp := <-done
+	if resp == nil {
+		return
+	}
+	_ = resp.Body.Close()
+	want := sha256.Sum256(payload)
+	if resp.StatusCode != http.StatusCreated || resp.Header.Get("X-Sum") != hex.EncodeToString(want[:]) {
+		t.Fatalf("admitted upload failed once the queue filled: status=%d reason=%q", resp.StatusCode, <-h.reasons)
+	}
+}
+
+// The listener read_timeout bounds token waits even when it is shorter than
+// max_upload_duration.
+func TestUploadPacingListenerReadTimeoutBoundsTokenWait(t *testing.T) {
+	manager := newUploadManager(t, 1, 1024)
+	opts := uploadOpts(http.MethodPost)
+	opts.ListenerReadTimeout = 200 * time.Millisecond
+	h := newUploadHarness(t, manager, opts, nil)
+	start := time.Now()
+	resp, err := h.server.Client().Post(h.server.URL, "application/octet-stream", bytes.NewReader(make([]byte, 4096)))
+	if err == nil {
+		_ = resp.Body.Close()
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("token wait outlived the 200ms listener read_timeout: %v", elapsed)
+	}
+	if reason := <-h.reasons; reason != "upload_"+UploadReasonReadTimeout {
+		t.Fatalf("reason = %q", reason)
+	}
+}
+
+// Client EOF does not end the absolute bound: forwarding the final bytes
+// upstream is still part of the upload phase.
+func TestUploadPacingDeadlineStaysArmedAfterEOF(t *testing.T) {
+	manager := newUploadManager(t, 1<<30, 1<<20)
+	opts := uploadOpts(http.MethodPost)
+	opts.MaxUploadDuration = 300 * time.Millisecond
+	canceled := make(chan error, 1)
+	h := newUploadHarness(t, manager, opts, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !AdmitUploadPacing(w, r) {
+			return
+		}
+		if _, err := io.ReadAll(r.Body); err != nil {
+			t.Error(err)
+		}
+		// The final upstream write is still pending.
+		select {
+		case <-r.Context().Done():
+			canceled <- context.Cause(r.Context())
+		case <-time.After(5 * time.Second):
+			canceled <- nil
+		}
+	}))
+	resp, err := h.server.Client().Post(h.server.URL, "application/octet-stream", strings.NewReader("payload"))
+	if err == nil {
+		_ = resp.Body.Close()
+	}
+	var paced *UploadPacingError
+	if cause := <-canceled; !errors.As(cause, &paced) || paced.Reason != UploadReasonDuration {
+		t.Fatalf("pending upstream write outlived max_upload_duration: cause=%v", cause)
 	}
 }

@@ -1318,7 +1318,7 @@ func (s *Server) dynamicHandler(addr string) http.Handler {
 			}
 		}
 		if s.UploadBudget != nil && uploadCandidate(r) {
-			budget, lease, err := s.UploadBudget.SelectTrackedWith(pin)
+			budget, lease, err := s.UploadBudget.SelectScopedWith(pin, newUploadScope(addr, r))
 			r = r.WithContext(downloadbudget.WithUploadSelection(r.Context(), downloadbudget.Selection{Budget: budget, Lease: lease, Err: err}))
 		} else {
 			pin()

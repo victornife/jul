@@ -181,3 +181,26 @@ func PathCandidateIndices(srv config.ServerConfig, rawPath string) (indices []in
 	})
 	return indices, true
 }
+
+// Select reports the server and location declaration indexes that For(addr)
+// routes req to, or false when it answers with a redirect or 404. Unlike
+// Explain it is scoped to the listen address. It does not mutate req.
+func (r *Router) Select(addr string, req *http.Request) (server, location int, ok bool) {
+	ar := r.byAddr[addr]
+	if ar == nil || req.Method == http.MethodConnect || req.URL == nil {
+		return 0, 0, false
+	}
+	srv, _ := ar.match(req.Host)
+	if srv == nil || (srv.redirectHTTPS != 0 && req.TLS == nil) {
+		return 0, 0, false
+	}
+	clone := *req
+	u := *req.URL
+	clone.URL = &u
+	canonicalizeRequest(&clone)
+	loc := srv.selectLocation(&clone)
+	if loc == nil {
+		return 0, 0, false
+	}
+	return srv.index, loc.index, true
+}

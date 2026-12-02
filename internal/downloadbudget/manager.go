@@ -32,6 +32,12 @@ type Manager struct {
 	enabling        bool
 	drained         chan struct{}
 	publicationDone chan struct{}
+	// scoped tracks leases selected with a scope; scopeFence refuses new
+	// scoped selections it matches while a scoped publication is prepared,
+	// and scopedDraining counts the begun leases that publication waits for.
+	scoped         map[*UnpacedLease]struct{}
+	scopeFence     func(any) bool
+	scopedDraining int
 }
 
 // ErrTransition means selection or configuration cannot proceed while an
@@ -44,6 +50,12 @@ var ErrTransition = errors.New("download budget: enable transition in progress")
 type UnpacedLease struct {
 	manager *Manager
 	once    sync.Once
+	// Scoped leases only, protected by manager.mu.
+	scope    any
+	begun    bool
+	draining bool
+	pending  bool // unbegun and newly eligible under a prepared candidate
+	revoked  bool // unbegun and newly eligible under a committed candidate
 }
 
 // Selection carries a serving decision across the handler-generation boundary.
@@ -88,10 +100,39 @@ func (l *UnpacedLease) Done() {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		m.unpaced--
-		if m.unpaced == 0 && m.enabling {
+		if l.scope != nil {
+			delete(m.scoped, l)
+			if l.draining {
+				l.draining = false
+				m.scopedDraining--
+				if m.scopedDraining == 0 && m.drained != nil {
+					m.signalDrained()
+				}
+			}
+		}
+		if m.unpaced == 0 && m.enabling && m.scopeFence == nil {
 			m.signalDrained()
 		}
 	})
+}
+
+// Begin marks the start of the lease's body phase, before its first body
+// read. It returns ErrTransition, and the caller must refuse the request
+// without reading, when a prepared or committed scoped publication makes this
+// not-yet-started request newly eligible. Unscoped leases always succeed.
+func (l *UnpacedLease) Begin() error {
+	m := l.manager
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if l.scope == nil || l.begun {
+		return nil
+	}
+	if l.revoked || (l.pending && m.scopeFence != nil) {
+		return ErrTransition
+	}
+	l.pending = false
+	l.begun = true
+	return nil
 }
 
 // Select obtains either the active budget or an unpaced lease. Selection fails
@@ -115,6 +156,41 @@ func (m *Manager) SelectTracked() (*Budget, *UnpacedLease, error) {
 // attribute the refusal. It must not block or call the manager or budget.
 func (m *Manager) SelectTrackedWith(pin func()) (*Budget, *UnpacedLease, error) {
 	return m.selectBudget(true, pin)
+}
+
+// SelectScopedWith is SelectTrackedWith for a request described by scope, a
+// non-nil immutable value that scoped publications evaluate to decide whether
+// to fence or drain it. Its lease must Begin before the first body read and be
+// released once the body phase ends.
+func (m *Manager) SelectScopedWith(pin func(), scope any) (*Budget, *UnpacedLease, error) {
+	if scope == nil {
+		return nil, nil, ErrInvalid
+	}
+	return m.selectScoped(pin, scope)
+}
+
+func (m *Manager) selectScoped(pin func(), scope any) (*Budget, *UnpacedLease, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if pin != nil {
+		defer pin()
+	}
+	if m.closed {
+		return nil, nil, ErrClosed
+	}
+	if m.enabling || (m.scopeFence != nil && m.scopeFence(scope)) {
+		return nil, nil, ErrTransition
+	}
+	if m.unpaced == ^uint64(0) {
+		return nil, nil, ErrQueueFull
+	}
+	m.unpaced++
+	lease := &UnpacedLease{manager: m, scope: scope}
+	if m.scoped == nil {
+		m.scoped = make(map[*UnpacedLease]struct{})
+	}
+	m.scoped[lease] = struct{}{}
+	return m.current.Load(), lease, nil
 }
 
 func (m *Manager) selectBudget(trackEnabled bool, pin func()) (*Budget, *UnpacedLease, error) {
