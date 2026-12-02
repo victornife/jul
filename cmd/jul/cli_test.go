@@ -478,19 +478,32 @@ func TestRunEffectiveVersionsExplicitPrecedenceAndFailClosed(t *testing.T) {
 }
 
 func TestRunEffectiveVersionsRejectsUnsafeMissingDefault(t *testing.T) {
-	state := filepath.Join(t.TempDir(), "unsafe")
-	if err := os.Mkdir(state, 0o777); err != nil {
-		t.Fatal(err)
-	}
-	if runtime.GOOS != "windows" {
+	t.Run("non-directory ancestor", func(t *testing.T) {
+		state := filepath.Join(t.TempDir(), "not-a-directory")
+		if err := os.WriteFile(state, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		isolatePlatformKeyEnvironment(t, state)
+		if ctx, ephemeral, err := runEffectiveVersions("", "127.0.0.1:8080"); err == nil || ctx != nil || ephemeral {
+			t.Fatalf("invalid missing default accepted: context=%v ephemeral=%v err=%v", ctx, ephemeral, err)
+		}
+	})
+	t.Run("world-writable ancestor", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Unix permission bits are not Windows ACLs")
+		}
+		state := filepath.Join(t.TempDir(), "unsafe")
+		if err := os.Mkdir(state, 0o777); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.Chmod(state, 0o777); err != nil {
 			t.Fatal(err)
 		}
-	}
-	isolatePlatformKeyEnvironment(t, state)
-	if ctx, ephemeral, err := runEffectiveVersions("", "127.0.0.1:8080"); err == nil || ctx != nil || ephemeral {
-		t.Fatalf("unsafe missing default accepted: context=%v ephemeral=%v err=%v", ctx, ephemeral, err)
-	}
+		isolatePlatformKeyEnvironment(t, state)
+		if ctx, ephemeral, err := runEffectiveVersions("", "127.0.0.1:8080"); err == nil || ctx != nil || ephemeral {
+			t.Fatalf("unsafe missing default accepted: context=%v ephemeral=%v err=%v", ctx, ephemeral, err)
+		}
+	})
 }
 
 func isolatePlatformKeyEnvironment(t *testing.T, state string) {
