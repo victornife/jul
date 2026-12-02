@@ -963,7 +963,7 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
                   <>
                     <p className="text-xs text-jul-muted">
                       Route timer overrides replace the policy values for this route only. Leave a
-                      field empty to inherit. Edits apply to uploads admitted after publication.
+                      field empty to inherit. Edits apply to requests selected after publication; requests already in progress keep their timers.
                     </p>
                     <TextField
                       label="Route admission timeout (optional, max 5s)"

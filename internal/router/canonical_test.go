@@ -121,3 +121,47 @@ func FuzzCanonicalPath(f *testing.F) {
 		}
 	})
 }
+
+// Select reports the declaration indexes a listener would route to, on a
+// canonicalized copy, and false for redirects, CONNECT and unknown listeners.
+func TestSelectReportsDeclarationIndexes(t *testing.T) {
+	static := func(config.ServerConfig, config.LocationConfig) (http.Handler, error) {
+		return http.NotFoundHandler(), nil
+	}
+	cfg := &config.Config{Servers: []config.ServerConfig{
+		{Listen: "127.0.0.1:80", ServerNames: []string{"a.test"}, Locations: []config.LocationConfig{
+			{Match: config.MatchConfig{Type: "prefix", Path: "/"}, Root: "/r"},
+			{Match: config.MatchConfig{Type: "prefix", Path: "/upload/"}, Root: "/r"},
+		}},
+		{Listen: "127.0.0.1:80", ServerNames: []string{"secure.test"}, RedirectHTTPS: 443, Locations: []config.LocationConfig{
+			{Match: config.MatchConfig{Type: "prefix", Path: "/"}, Root: "/r"},
+		}},
+		{Listen: "127.0.0.1:80", ServerNames: []string{"exact.test"}, Locations: []config.LocationConfig{
+			{Match: config.MatchConfig{Type: "exact", Path: "/only"}, Root: "/r"},
+		}},
+	}}
+	r, err := New(cfg, map[string]Builder{ActionStatic: static}, static, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPut, "http://a.test/x/../upload/f", nil)
+	if srv, loc, ok := r.Select("127.0.0.1:80", req); !ok || srv != 0 || loc != 1 {
+		t.Fatalf("Select = %d %d %t, want 0 1 true", srv, loc, ok)
+	}
+	if req.URL.Path != "/x/../upload/f" {
+		t.Fatalf("Select mutated the request path to %q", req.URL.Path)
+	}
+	for name, tc := range map[string]struct {
+		addr string
+		req  *http.Request
+	}{
+		"unknown listener": {"127.0.0.1:81", httptest.NewRequest(http.MethodPut, "http://a.test/", nil)},
+		"connect":          {"127.0.0.1:80", httptest.NewRequest(http.MethodConnect, "http://a.test/", nil)},
+		"https redirect":   {"127.0.0.1:80", httptest.NewRequest(http.MethodPut, "http://secure.test/", nil)},
+		"no location":      {"127.0.0.1:80", httptest.NewRequest(http.MethodPut, "http://exact.test/other", nil)},
+	} {
+		if _, _, ok := r.Select(tc.addr, tc.req); ok {
+			t.Errorf("%s: Select reported a route", name)
+		}
+	}
+}

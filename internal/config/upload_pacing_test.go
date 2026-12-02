@@ -114,3 +114,25 @@ func TestListenerServerUsesFirstBlockOnCanonicalAddress(t *testing.T) {
 		t.Fatal("resolved a block for an unknown address")
 	}
 }
+
+// Route timers replace the global value in either direction; unset values
+// inherit the configured global or its default, also without a section.
+func TestUploadPacingRouteTimers(t *testing.T) {
+	var unset *UploadPacingConfig
+	empty := LocationConfig{}
+	if unset.RouteAdmissionTimeout(empty) != DefaultUploadAdmissionTimeout ||
+		unset.RouteReadStallTimeout(empty) != DefaultUploadReadStallTimeout ||
+		unset.RouteMaxUploadDuration(empty) != DefaultUploadMaxUploadDuration {
+		t.Fatal("unset section did not use the defaults")
+	}
+	global := &UploadPacingConfig{AdmissionTimeout: Duration(time.Second), ReadStallTimeout: Duration(2 * time.Second), MaxUploadDuration: Duration(3 * time.Hour)}
+	if global.RouteAdmissionTimeout(empty) != time.Second || global.RouteReadStallTimeout(empty) != 2*time.Second ||
+		global.RouteMaxUploadDuration(empty) != 3*time.Hour {
+		t.Fatal("route without overrides did not inherit the global values")
+	}
+	route := LocationConfig{UploadAdmissionTimeout: Duration(100 * time.Millisecond), UploadReadStallTimeout: Duration(time.Hour), UploadMaxDuration: Duration(6 * time.Hour)}
+	if global.RouteAdmissionTimeout(route) != 100*time.Millisecond || global.RouteReadStallTimeout(route) != time.Hour ||
+		global.RouteMaxUploadDuration(route) != 6*time.Hour {
+		t.Fatal("route overrides did not replace the global values")
+	}
+}

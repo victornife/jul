@@ -450,7 +450,7 @@ func applyDownloadPacingSet(c *config.Config, p *downloadPacingPatch) (string, e
 }
 
 // applyUploadPacingTimers sets a route's upload timer overrides. They apply to
-// newly admitted uploads; validation bounds them like the global timers and
+// requests selected after publication; validation bounds them like the global timers and
 // requires the route to opt a method in.
 func applyUploadPacingTimers(srv *config.ServerConfig, loc *config.LocationConfig, p *uploadPacingTimersPatch) (string, error) {
 	const op = "location_set_upload_pacing_timers"

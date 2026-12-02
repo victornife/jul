@@ -65,19 +65,19 @@ func TestDiscoveryResultFromRetiredEgressGenerationCannotOverwriteNewGeneration(
 		Now: func() time.Time { return newSuccessAt },
 	}, nil)
 
+	// The worker installs targets before it stores freshness, so wait for
+	// both to be published.
 	deadline := time.Now().Add(time.Second)
 	for {
 		backends := p.Backends()
-		if len(backends) == 1 && backends[0].Address == "127.0.0.1:8002" {
+		success := p.DiscoveryLastSuccess()
+		if len(backends) == 1 && backends[0].Address == "127.0.0.1:8002" && success.Equal(newSuccessAt) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("new generation targets not applied: %+v", backends)
+			t.Fatalf("new generation not applied: targets %+v, freshness %v, want %v", backends, success, newSuccessAt)
 		}
 		time.Sleep(time.Millisecond)
-	}
-	if got := p.DiscoveryLastSuccess(); !got.Equal(newSuccessAt) {
-		t.Fatalf("new worker freshness = %v, want %v", got, newSuccessAt)
 	}
 
 	close(old.release)

@@ -383,7 +383,7 @@ func warnUploadPacingTransition(before, after *config.Config, d *ConfigDiff) {
 			"upload_pacing.override_change",
 			"information",
 			"node upload pacing",
-			"When other serving configuration and externally loaded inputs are unchanged, route upload timer overrides apply to newly admitted uploads without fencing or draining; uploads already admitted keep their timers.",
+			"When other serving configuration and externally loaded inputs are unchanged, route upload timer overrides publish without fencing or draining. Requests selected after publication use the new timers; requests already selected keep the previous timers, including those still in authentication or waiting for upload admission.",
 			"Mixing this edit with another serving change, or changed external inputs, can fence new uploads on opted-in routes and return 503.",
 			"docs/upload-pacing.md#lifecycle",
 		))

@@ -207,9 +207,11 @@ hot-reloadable.
   change the serving configuration does not fence uploads.
 - Edits that only change route timer overrides (`upload_admission_timeout`,
   `upload_read_stall_timeout`, `upload_max_duration`), with `[upload_pacing]`
-  and opt-ins unchanged, apply to uploads admitted after publication. They
-  neither fence nor drain; in-flight uploads keep the timers they were
-  admitted with. Edits to the global `admission_timeout`,
+  and opt-ins unchanged, neither fence nor drain. Timers are bound when a
+  request is selected and pinned to a handler generation: requests selected
+  after publication use the new values, and requests already pinned keep the
+  previous ones for their whole life, including requests still in
+  authentication or waiting for upload admission. Edits to the global `admission_timeout`,
   `read_stall_timeout` or `max_upload_duration` are upload policy changes and
   use the route-scoped fence below.
 - Edits that only touch `[upload_pacing]`, `upload_pacing_methods` or the

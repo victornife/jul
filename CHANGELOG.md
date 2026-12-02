@@ -55,7 +55,8 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   sizing and upload pacing metrics. Opted-in routes can override
   `upload_admission_timeout`, `upload_read_stall_timeout` and
   `upload_max_duration` (admin `location_set_upload_pacing_timers`); override
-  edits apply to newly admitted uploads without fencing, while global timer
+  edits publish without fencing and apply to requests selected after
+  publication (already-selected requests keep their timers), while global timer
   edits keep the route-scoped upload fence. Downloads stay open
   for upload-only edits only when the loaded serving inputs are unchanged.
 - Add opt-in shared HTTP response-body pacing for eligible static and proxy

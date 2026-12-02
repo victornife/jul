@@ -646,7 +646,8 @@ func (b *pacedUploadBody) Read(p []byte) (int, error) {
 		stall.Stop()
 	}
 	if err != nil && !errors.Is(err, io.EOF) {
-		b.observedFailure()
+		// Records a due listener timeout as the cause before the error surfaces.
+		_ = b.observedFailure()
 	}
 
 	b.mu.Lock()

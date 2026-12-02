@@ -833,7 +833,7 @@ func diffLocationFields(server, key string, b, a *config.LocationConfig, beforeG
 			d.mod(DiffEntry{
 				Kind: "upload_pacing", Name: name,
 				Before: inheritedDuration(timer.before), After: inheritedDuration(timer.after),
-				Detail: "Change upload pacing " + timer.label + " override on route " + key + "; applies to newly admitted uploads",
+				Detail: "Change upload pacing " + timer.label + " override on route " + key + "; applies to requests selected after publication",
 			}, "route "+name+" upload pacing "+timer.label)
 		}
 		d.cover("servers.*.locations.*." + timer.field)
