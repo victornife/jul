@@ -11,7 +11,7 @@
 //
 //	go run scripts/soak-scrape.go -url http://127.0.0.1:9901/metrics \
 //	    -out soak-artifacts/<run>/metrics -interval 10s \
-//	    -label jul_sha=$(git rev-parse HEAD) -label config=burn-in-current.toml -label workload=...
+//	    -label jul_sha=$(git rev-parse HEAD) -label config=scripts/burn-in/burn-in-current.toml -label workload=...
 //
 // Summarize a recording (min/max/first/last per series, gaps, quiescence):
 //

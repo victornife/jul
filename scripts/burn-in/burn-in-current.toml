@@ -19,7 +19,7 @@
 #   Window 3: go run scripts/burn-in-backend.go -unix /tmp/jul-burnin-current.sock
 #   Window 4: go run scripts/burn-in-backend.go -port 8444 -tls
 #   Window 5: go run scripts/stream-echo.go -port 55432
-#   Window 6: ./jul -config burn-in-current.toml
+#   Window 6: ./jul -config scripts/burn-in/burn-in-current.toml
 #   Window 7: go run scripts/burn-in-load.go -duration <dur> -workers <n> -current \
 #               -health "http://127.0.0.1:8080/bounded/" \
 #               -admin "https://127.0.0.1:9090" -adminToken "$JUL_BURNIN_ADMIN_TOKEN"

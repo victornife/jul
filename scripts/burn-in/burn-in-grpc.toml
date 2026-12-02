@@ -3,7 +3,7 @@
 #
 # Run:
 #   Window 1: go run scripts/grpc-echo-server.go
-#   Window 2: .\jul.exe -config burn-in-grpc.toml
+#   Window 2: .\jul.exe -config scripts/burn-in/burn-in-grpc.toml
 #   Window 3: go run scripts/grpc-load.go -mode transcoding -duration 1h -workers 20
 #   Window 4: go run scripts/grpc-load.go -mode passthrough -duration 1h -workers 20
 

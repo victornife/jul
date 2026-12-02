@@ -6,7 +6,7 @@
 #
 # Run:
 #   Window 1: go run scripts/burn-in-backend.go
-#   Window 2: .\jul.exe -config burn-in-compression.toml
+#   Window 2: .\jul.exe -config scripts/burn-in/burn-in-compression.toml
 #   Window 3: go run scripts/burn-in-load.go -duration 1h -workers 50 -compress
 
 [global]

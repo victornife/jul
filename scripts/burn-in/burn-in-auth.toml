@@ -1,13 +1,13 @@
-# Track 2 burn-in config — WAF soak
-# Tests sustained load with both clean and malicious traffic through WAF.
+# Track 2 burn-in config — Auth soak (HTTP Basic)
+# Tests sustained load through authenticated proxy locations.
 #
 # Build:
 #   go build -tags "brotli zstd acme console otel grpc http3 importer wasmplugins stream consul kubernetes waf" -o jul.exe ./cmd/jul
 #
 # Run:
 #   Window 1: go run scripts/burn-in-backend.go
-#   Window 2: .\jul.exe -config burn-in-waf.toml
-#   Window 3: go run scripts/burn-in-load.go -duration 1h -workers 50 -waf
+#   Window 2: .\jul.exe -config scripts/burn-in/burn-in-auth.toml
+#   Window 3: go run scripts/burn-in-load.go -duration 1h -workers 50 -authUser soakuser -authPassword soakpass
 
 [global]
 log_level = "warn"
@@ -24,31 +24,24 @@ enabled = true
 listen = "127.0.0.1:9090"
 token = "burnintoken"
 
-[waf]
-enabled = true
-crs_enabled = true
-mode = "block"
-block_status = 403
-paranoia = 1
-request_body_limit = "128kb"
-response_body_check = false
-
 [[servers]]
 listen = "127.0.0.1:8080"
 server_names = ["localhost"]
 
-  # WAF-protected API proxy.
+  # Authenticated API proxy using HTTP Basic auth.
+  # Credentials: soakuser / soakpass (see testdata/htpasswd)
   [[servers.locations]]
   match = { type = "prefix", path = "/api/" }
   proxy_pass = "http://127.0.0.1:8081"
 
-  # Baseline without WAF for comparison.
-  [[servers.locations]]
-  match = { type = "prefix", path = "/baseline/" }
-  proxy_pass = "http://127.0.0.1:8081"
+    [servers.locations.auth.basic]
+    file = "testdata/htpasswd"
+    realm = "Soak Test"
 
-    [servers.locations.waf]
-    enabled = false
+  # Public health/status endpoint (no auth) for baseline comparison.
+  [[servers.locations]]
+  match = { type = "exact", path = "/status" }
+  return = 200
 
 [[servers]]
 listen = "127.0.0.1:8082"

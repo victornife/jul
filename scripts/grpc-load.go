@@ -14,7 +14,7 @@
 //	go run scripts/grpc-load.go -mode passthrough -duration 1h -workers 50 -h2c
 //
 // Requires:
-//   - Jul running with burn-in-phase2a.toml (ports 8092 transcoding, 8095 passthrough)
+//   - Jul running with scripts/burn-in/burn-in-phase2a.toml (ports 8092 transcoding, 8095 passthrough)
 //   - gRPC echo backend on :50051 (go run scripts/grpc-echo-server.go)
 package main
 

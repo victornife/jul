@@ -61,7 +61,7 @@ func runLoad() int {
 		tlsBase         = flag.String("tls", "https://localhost:8443", "Jul TLS server base URL")
 		healthURL       = flag.String("health", "http://127.0.0.1:8082/healthz", "Health endpoint")
 		adminURL        = flag.String("admin", "http://127.0.0.1:9090", "Admin / pprof base URL")
-		pprofDir        = flag.String("out", "burn-in-artifacts", "Directory for pprof snapshots")
+		pprofDir        = flag.String("out", "scripts/burn-in/artifacts", "Directory for pprof snapshots")
 		authUser        = flag.String("authUser", "soakuser", "HTTP Basic auth username")
 		authPassword    = flag.String("authPassword", "soakpass", "HTTP Basic auth password")
 		authRatio       = flag.Int("authRatio", 100, "Percentage of requests that include auth headers (0-100)")
@@ -74,16 +74,16 @@ func runLoad() int {
 		clientKey       = flag.String("clientKey", "testdata/tls/client.key", "Client key for mTLS")
 		phase2a         = flag.Bool("phase2a", false, "Phase 2A HTTP route mix: proxy, static, discovery, WASM, and TLS paths (not zero-config, importer, or gRPC)")
 		http3           = flag.Bool("http3", false, "HTTP/3 isolated soak: exercise / and /health on HTTPS (no backend)")
-		current         = flag.Bool("current", false, "burn-in-current.toml: exercise bounded/unlimited/unix/discovered/secure/predicates/plugin routes (JUL-AUD-004)")
+		current         = flag.Bool("current", false, "scripts/burn-in/burn-in-current.toml: exercise bounded/unlimited/unix/discovered/secure/predicates/plugin routes (JUL-AUD-004)")
 		slowClient      = flag.Bool("slow-client", false, "Send a byte-paced (slow) POST body to /bounded/, exercising slow-client handling")
 		slowUpstream    = flag.Bool("slow-upstream", false, "Request /bounded/slow?ms=N (a deliberately slow backend response), exercising pending-timeout/circuit accounting")
 		fault           = flag.Bool("fault", false, "Request a weighted mix of failure modes against a bounded backend (5xx storms, slow responses, mid-body TCP resets, malformed framing) plus a scheduled backend kill/restore cycle, exercising retry/circuit behavior")
 		backendCtls     = flag.String("backendControlAddrs", "http://127.0.0.1:8081,http://127.0.0.1:8082", "Comma-separated backend addresses to POST /control/kill against directly (bypassing the proxy) for -fault's scheduled kill/restore cycle")
 		killEvery       = flag.Duration("killEvery", 20*time.Second, "Interval between -fault's scheduled backend kill cycles")
 		killFor         = flag.Duration("killFor", 5*time.Second, "How long each -fault kill cycle refuses requests on the targeted backend before it auto-restores")
-		rbac            = flag.Bool("rbac", false, "Run a concurrent RBAC allow/deny probe against -admin using burn-in-current.toml's viewer/operator/admin principals")
+		rbac            = flag.Bool("rbac", false, "Run a concurrent RBAC allow/deny probe against scripts/burn-in/burn-in-current.toml's viewer/operator/admin principals")
 		applyChurn      = flag.Bool("apply-churn", false, "Run a concurrent config-apply churn against -admin, resubmitting -applyConfig as a semantic no-op reload")
-		applyConfig     = flag.String("applyConfig", "burn-in-current.toml", "Config file to resubmit for -apply-churn (read from local disk, same host as the server)")
+		applyConfig     = flag.String("applyConfig", "scripts/burn-in/burn-in-current.toml", "Config file to resubmit for -apply-churn (read from local disk, same host as the server)")
 		applyEvery      = flag.Duration("applyEvery", 10*time.Second, "Interval between -apply-churn attempts")
 		adminToken      = flag.String("adminToken", "burnintoken", "Admin bearer token for pprof snapshots (and -apply-churn when RBAC is disabled)")
 		viewerToken     = flag.String("viewerToken", "burnin-viewer-token-please-rotate-me-0001", "RBAC viewer-role token for -rbac/-apply-churn")
@@ -364,7 +364,7 @@ func runLoad() int {
 					}
 					url = *baseURL + path
 				} else if *current {
-					// burn-in-current.toml — the merged-Beta surface (JUL-AUD-004):
+					// scripts/burn-in/burn-in-current.toml — the merged-Beta surface (JUL-AUD-004):
 					//   25% /bounded/     (resilience: admission/retry/circuit)
 					//   15% /unlimited/   (resilience compatibility path)
 					//   15% /unix/        (HTTP-over-Unix upstream, #407)
@@ -401,7 +401,7 @@ func runLoad() int {
 						url = *baseURL + path
 					}
 				} else if *http3 {
-					// HTTP/3 isolated soak — paths that exist in burn-in-http3.toml
+					// HTTP/3 isolated soak — paths that exist in scripts/burn-in/burn-in-http3.toml
 					// No backend required for / and /health
 					// https://localhost:8443 only (TLS + HTTP/3)
 					r := rand.Intn(100)

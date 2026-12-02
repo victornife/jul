@@ -5,7 +5,7 @@
 #   go build -tags "brotli zstd acme console otel grpc http3 importer wasmplugins stream consul kubernetes waf" -o jul.exe ./cmd/jul
 #
 # Run:
-#   Window 1: $env:JUL_ADMIN_TOKEN="burnintoken"; .\jul.exe -config burn-in-http3.toml
+#   Window 1: $env:JUL_ADMIN_TOKEN="burnintoken"; .\jul.exe -config scripts/burn-in/burn-in-http3.toml
 #   Window 2: go run scripts/burn-in-load.go -duration 1h -workers 20 -http3
 #
 # Notes:

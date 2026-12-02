@@ -11,7 +11,7 @@
 # Run:
 #   Window 1: go run scripts/burn-in-backend.go        (HTTP backend :8081)
 #   Window 2: go run scripts/grpc-echo-server.go       (gRPC backend :50051, optional)
-#   Window 3: .\jul.exe -config burn-in-phase2a.toml
+#   Window 3: .\jul.exe -config scripts/burn-in/burn-in-phase2a.toml
 #   Window 4: go run scripts/burn-in-load.go -duration 5m -workers 50 -phase2a
 #
 # Environment variables needed for secrets soak:

@@ -8,7 +8,7 @@
 #   Window 1: go run scripts/burn-in-backend.go               (HTTP backend :8081)
 #   Window 2: go run scripts/stream-echo.go -port 55432        (postgres_pool member 1)
 #   Window 3: go run scripts/stream-echo.go -port 55433        (postgres_pool member 2)
-#   Window 4: .\jul.exe -config burn-in-stream.toml
+#   Window 4: .\jul.exe -config scripts/burn-in/burn-in-stream.toml
 #   Window 5: go run scripts/burn-in-stream-load.go -duration 5m -workers 20 -target 127.0.0.1:15432
 
 [global]
