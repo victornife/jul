@@ -276,12 +276,12 @@
     }
   ],
   "counts": {
-    "schema_paths": 547,
-    "schema_leaves": 457,
-    "registry_entries": 457,
+    "schema_paths": 550,
+    "schema_leaves": 460,
+    "registry_entries": 460,
     "startup_consumed": 39,
     "by_class": {
-      "hot_reload": 405,
+      "hot_reload": 408,
       "ignored_deprecated": 4,
       "new_listener_only": 7,
       "restart_required": 39,
@@ -3983,10 +3983,49 @@
       "secret_digested": false
     },
     {
+      "path": "servers.*.locations.*.upload_admission_timeout",
+      "class": "hot_reload",
+      "subsystem": "upload_pacing",
+      "reason": "route upload timer overrides apply to uploads admitted by the new handler generation; admitted uploads keep their timers",
+      "startup_consumed": false,
+      "address_keyed": false,
+      "conditional": false,
+      "deprecated": false,
+      "ignored": false,
+      "reserved": false,
+      "secret_digested": false
+    },
+    {
+      "path": "servers.*.locations.*.upload_max_duration",
+      "class": "hot_reload",
+      "subsystem": "upload_pacing",
+      "reason": "route upload timer overrides apply to uploads admitted by the new handler generation; admitted uploads keep their timers",
+      "startup_consumed": false,
+      "address_keyed": false,
+      "conditional": false,
+      "deprecated": false,
+      "ignored": false,
+      "reserved": false,
+      "secret_digested": false
+    },
+    {
       "path": "servers.*.locations.*.upload_pacing_methods",
       "class": "hot_reload",
       "subsystem": "upload_pacing",
       "reason": "method eligibility is published with the handler generation under the upload pacing selection fence",
+      "startup_consumed": false,
+      "address_keyed": false,
+      "conditional": false,
+      "deprecated": false,
+      "ignored": false,
+      "reserved": false,
+      "secret_digested": false
+    },
+    {
+      "path": "servers.*.locations.*.upload_read_stall_timeout",
+      "class": "hot_reload",
+      "subsystem": "upload_pacing",
+      "reason": "route upload timer overrides apply to uploads admitted by the new handler generation; admitted uploads keep their timers",
       "startup_consumed": false,
       "address_keyed": false,
       "conditional": false,

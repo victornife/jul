@@ -264,3 +264,43 @@ func TestUploadPacingFactoryRefusesBeforeDispatchAndTimesOutStalls(t *testing.T)
 		t.Fatalf("missing attribution: %+v", f.AccessLogTail.Snapshot(0))
 	}
 }
+
+// A route's upload timer overrides replace the [upload_pacing] defaults for
+// that route only, in either direction.
+func TestUploadPacingRouteTimerOverride(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+	}))
+	defer backend.Close()
+	f, _, frontend := uploadPacingFrontend(t, backend.URL, &config.UploadPacingConfig{
+		Enabled: true, RateBytesPerSecond: 1 << 20, BurstBytes: 65536,
+		ReadStallTimeout: config.Duration(time.Minute), MaxUploadDuration: config.Duration(time.Hour),
+	}, func(c *config.Config) {
+		c.Servers[0].Locations[0].UploadMaxDuration = config.Duration(200 * time.Millisecond)
+	})
+	conn, err := net.DialTimeout("tcp", frontend.Listener.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	start := time.Now()
+	if _, err := io.WriteString(conn, "PUT / HTTP/1.1\r\nHost: test\r\nContent-Length: 100\r\n\r\n0123456789"); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodPut})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestTimeout || time.Since(start) > 2*time.Second {
+		t.Fatalf("status=%d after %v, want 408 at the route's 200ms upload_max_duration", resp.StatusCode, time.Since(start))
+	}
+	var attributed bool
+	for _, e := range f.AccessLogTail.Snapshot(0) {
+		attributed = attributed || e.PacingReason == "upload_max_duration"
+	}
+	if !attributed {
+		t.Fatalf("missing upload_max_duration attribution: %+v", f.AccessLogTail.Snapshot(0))
+	}
+}

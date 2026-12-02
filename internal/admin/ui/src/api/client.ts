@@ -918,6 +918,9 @@ export const LocationProjectionSchema = z.object({
   admission_policy: z.string().optional(),
   download_pacing_post: z.boolean().optional(),
   upload_pacing_methods: z.array(z.string()).optional(),
+  upload_admission_timeout: z.string().optional(),
+  upload_read_stall_timeout: z.string().optional(),
+  upload_max_duration: z.string().optional(),
   rate_limit_detail: z
     .object({
       enabled: z.boolean(),
@@ -2841,6 +2844,16 @@ export type ConfigPatch =
   | ({
       op: "location_set_upload_pacing_methods";
       upload_pacing_methods: string[];
+      route_id?: string;
+    } & RouteTarget)
+  | ({
+      op: "location_set_upload_pacing_timers";
+      // An omitted field is unchanged; "" inherits the [upload_pacing] value.
+      upload_pacing_timers: {
+        admission_timeout?: string;
+        read_stall_timeout?: string;
+        max_duration?: string;
+      };
       route_id?: string;
     } & RouteTarget)
   | ({ op: "route_toggle_cache"; enabled: boolean } & RouteTarget)

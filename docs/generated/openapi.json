@@ -9934,6 +9934,21 @@
                     "type": "string"
                   }
                 },
+                "upload_pacing_timers": {
+                  "type": "object",
+                  "properties": {
+                    "admission_timeout": {
+                      "type": "string"
+                    },
+                    "max_duration": {
+                      "type": "string"
+                    },
+                    "read_stall_timeout": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                },
                 "upstream": {
                   "type": "string"
                 },

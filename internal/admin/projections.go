@@ -50,26 +50,29 @@ func projectRoutes(c *config.Config) []RouteProjection {
 		for j := range srv.Locations {
 			loc := &srv.Locations[j]
 			lp := LocationProjection{
-				Index:               j,
-				Match:               loc.Match.Path,
-				Type:                loc.Match.Type,
-				MatchOrdinal:        ordinals[i][j],
-				SelectorVersion:     routeSelectorVersion,
-				RouteID:             routeID(loc),
-				Predicates:          locationPredicateSummary(loc),
-				Methods:             loc.Match.Methods,
-				Auth:                loc.Auth != nil,
-				Cache:               loc.Cache,
-				RateLimit:           loc.RateLimit != nil && loc.RateLimit.Enabled,
-				QuotaPolicy:         loc.QuotaPolicy,
-				QuotaOperation:      loc.QuotaOperation,
-				AdmissionPolicy:     loc.AdmissionPolicy,
-				DownloadPacingPost:  loc.DownloadPacingPost,
-				UploadPacingMethods: append([]string(nil), loc.UploadPacingMethods...),
-				Compression:         c.Compression.IsEnabled(),
-				Secure:              srv.TLS != nil && srv.TLS.Enabled,
-				RequireClientCert:   loc.RequireClientCert,
-				Withdrawn:           loc.Withdrawn,
+				Index:                  j,
+				Match:                  loc.Match.Path,
+				Type:                   loc.Match.Type,
+				MatchOrdinal:           ordinals[i][j],
+				SelectorVersion:        routeSelectorVersion,
+				RouteID:                routeID(loc),
+				Predicates:             locationPredicateSummary(loc),
+				Methods:                loc.Match.Methods,
+				Auth:                   loc.Auth != nil,
+				Cache:                  loc.Cache,
+				RateLimit:              loc.RateLimit != nil && loc.RateLimit.Enabled,
+				QuotaPolicy:            loc.QuotaPolicy,
+				QuotaOperation:         loc.QuotaOperation,
+				AdmissionPolicy:        loc.AdmissionPolicy,
+				DownloadPacingPost:     loc.DownloadPacingPost,
+				UploadPacingMethods:    append([]string(nil), loc.UploadPacingMethods...),
+				UploadAdmissionTimeout: durationOverride(loc.UploadAdmissionTimeout),
+				UploadReadStallTimeout: durationOverride(loc.UploadReadStallTimeout),
+				UploadMaxDuration:      durationOverride(loc.UploadMaxDuration),
+				Compression:            c.Compression.IsEnabled(),
+				Secure:                 srv.TLS != nil && srv.TLS.Enabled,
+				RequireClientCert:      loc.RequireClientCert,
+				Withdrawn:              loc.Withdrawn,
 			}
 			if loc.RateLimit != nil {
 				lp.RateLimitDetail = &RateLimitProjection{
@@ -1208,4 +1211,12 @@ func poolVerdict(backends []BackendProjection) string {
 	default:
 		return "healthy"
 	}
+}
+
+// durationOverride renders a route override, or "" when it inherits.
+func durationOverride(d config.Duration) string {
+	if d == 0 {
+		return ""
+	}
+	return d.Std().String()
 }

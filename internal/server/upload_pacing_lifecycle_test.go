@@ -151,18 +151,29 @@ func TestUploadOnlyEditLeavesDownloadAdmissionOpen(t *testing.T) {
 		c.Servers[0].Locations[0].UploadPacingMethods = []string{"PUT"}
 		return c
 	}
+	readStall := func(c *config.Config) { c.UploadPacing.ReadStallTimeout = config.Duration(5 * time.Second) }
 	for _, tc := range []struct {
 		name          string
 		edit          func(*config.Config)
+		wafChanged    bool // the loaded WAF ruleset changed under the same configuration
 		drains        bool
 		downloadFence bool
+		uploadFence   bool
 	}{
-		{name: "read_stall_timeout edit", edit: func(c *config.Config) { c.UploadPacing.ReadStallTimeout = config.Duration(5 * time.Second) }},
+		{name: "read_stall_timeout edit", edit: readStall},
+		{name: "route timer override edit", edit: func(c *config.Config) {
+			c.Servers[0].Locations[0].UploadMaxDuration = config.Duration(6 * time.Hour)
+		}},
+		{name: "opt-in edit", edit: func(c *config.Config) {
+			c.Servers[0].Locations[0].UploadPacingMethods = []string{"PUT", "PATCH"}
+		}, uploadFence: true},
 		{name: "opt-in edit held draining", edit: func(c *config.Config) {
 			c.Servers[0].Locations[0].UploadPacingMethods = []string{"PUT", "POST"}
 			c.UploadPacing.ReadStallTimeout = config.Duration(5 * time.Second)
 		}, drains: true},
-		{name: "non-upload serving change", edit: func(c *config.Config) { c.Compression.Enabled = config.Bool(false) }, downloadFence: true},
+		{name: "non-upload serving change", edit: func(c *config.Config) { c.Compression.Enabled = config.Bool(false) }, downloadFence: true, uploadFence: true},
+		{name: "external input only", edit: func(*config.Config) {}, wafChanged: true, downloadFence: true, uploadFence: true},
+		{name: "read_stall_timeout edit with external input", edit: readStall, wafChanged: true, downloadFence: true, uploadFence: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			current, err := config.NewCandidate(base())
@@ -205,10 +216,22 @@ func TestUploadOnlyEditLeavesDownloadAdmissionOpen(t *testing.T) {
 			srv := New(initial, initial, lifecycle.ComputeFingerprint(initial), quietLogger(), nil, nil, nil)
 			srv.UploadBudget, srv.DownloadBudget = managers["upload"], managers["download"]
 			srv.baseCtx = context.Background()
+			srv.handlers.Store(newHandlerGen(srv.baseCtx, time.Second, nil, nil, 1))
+			srv.loadedAccessFiles = newEmptyLoadedAccessFiles()
+			srv.loadedAccessFiles.servingInputsKnown = true
+			srv.loadedAccessFiles.poolsUnchanged = true
+			srv.loadedAccessFiles.handlerInputs = []LoadedHandlerInput{{Identity: "proxy"}}
 			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 			defer cancel()
 			plan := srv.newReloadPlan(ctx, candidate.Raw, candidate, nil)
 			plan.ServingChange = ServingChangeAssessment{Evidence: ServingConfigChanged}
+			plan.nextAccessFiles = newEmptyLoadedAccessFiles()
+			plan.nextAccessFiles.servingInputsKnown = true
+			plan.nextAccessFiles.poolsUnchanged = true
+			plan.nextAccessFiles.handlerInputs = []LoadedHandlerInput{{Identity: "proxy"}}
+			if tc.wafChanged {
+				plan.nextAccessFiles.globalWAFDigest = "changed"
+			}
 			done := make(chan error, 1)
 			go func() { done <- plan.PreparePacingPublication() }()
 			prepared := false
@@ -233,6 +256,15 @@ func TestUploadOnlyEditLeavesDownloadAdmissionOpen(t *testing.T) {
 			}
 			if fenced := errors.Is(err, downloadbudget.ErrTransition); fenced != tc.downloadFence {
 				t.Fatalf("unrelated GET selection err = %v, download fence want %t", err, tc.downloadFence)
+			}
+			if !tc.drains {
+				_, put, err := managers["upload"].SelectScopedWith(nil, newUploadScope(":0", httptest.NewRequest("PUT", "http://example.test/upload", nil)))
+				if put != nil {
+					put.Done()
+				}
+				if fenced := errors.Is(err, downloadbudget.ErrTransition); fenced != tc.uploadFence {
+					t.Fatalf("opted-in PUT selection err = %v, upload fence want %t", err, tc.uploadFence)
+				}
 			}
 			if tc.drains {
 				err := <-done

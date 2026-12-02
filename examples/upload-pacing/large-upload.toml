@@ -9,9 +9,8 @@ rate_bytes_per_second = 8000000
 burst_bytes = 1048576
 admission_timeout = "250ms"
 read_stall_timeout = "60s"
-# A 20 GB body at the full budget needs about 42 minutes; at a quarter
-# share, about 2.8 hours.
-max_upload_duration = "3h"
+# The default for every opted-in route; /upload/ overrides it below.
+max_upload_duration = "1h"
 
 [[upstreams]]
 name = "storage"
@@ -22,7 +21,8 @@ servers = ["127.0.0.1:18091"]
 
 [[servers]]
 listen = "127.0.0.1:18090"
-# Above max_upload_duration so the listener never cuts a paced body first.
+# Above every upload_max_duration so the listener never cuts a paced body
+# first.
 read_timeout = "3h30m"
 
   [[servers.locations]]
@@ -30,6 +30,17 @@ read_timeout = "3h30m"
   proxy_pass = "http://storage"
   client_max_body_size = "25g"
   proxy_send_timeout = "5m"
+  upload_pacing_methods = ["POST", "PUT", "PATCH"]
+  # A 20 GB body at the full budget needs about 42 minutes; at a quarter
+  # share, about 2.8 hours.
+  upload_max_duration = "3h"
+  # Background sync clients ride out brief spikes instead of retrying.
+  upload_admission_timeout = "2s"
+
+  [[servers.locations]]
+  match = { type = "prefix", path = "/api/", methods = ["POST", "PUT", "PATCH"] }
+  proxy_pass = "http://storage"
+  # Interactive forms: the global 250ms admission and 1h duration apply.
   upload_pacing_methods = ["POST", "PUT", "PATCH"]
 
   [[servers.locations]]

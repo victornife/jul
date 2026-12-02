@@ -80,6 +80,13 @@ func applyPatch(c *config.Config, req patchRequest) (string, error) {
 		}
 		return fmt.Sprintf("route %s%s upload pacing methods %s", srv.Listen, loc.Match.Path, state), nil
 
+	case "location_set_upload_pacing_timers":
+		srv, loc, err := resolveLocationMutationTarget(c, req)
+		if err != nil {
+			return "", err
+		}
+		return applyUploadPacingTimers(srv, loc, req.UploadPacingTimers)
+
 	case "route_toggle_cache":
 		loc, err := findLocation(c, req.locationTarget())
 		if err != nil {

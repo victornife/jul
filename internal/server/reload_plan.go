@@ -394,7 +394,14 @@ func (p *ReloadPlan) PreparePacingPublication() error {
 		samePolicy bool
 	}
 	var changes []change
-	uploadOnly := uploadOnlyChange(p.s.cfg, p.Candidate.Effective)
+	// Leaving a direction unfenced needs the config proof and proven-unchanged
+	// loaded inputs: a changed WAF ruleset, certificate or module changes
+	// handlers under an otherwise identical configuration.
+	uploadOnly := UploadOnlyChange(p.s.cfg, p.Candidate.Effective)
+	timersOnly := uploadOnly && UploadTimerOnlyChange(p.s.cfg, p.Candidate.Effective)
+	if uploadOnly && !p.pacingInputsUnchanged() {
+		uploadOnly, timersOnly = false, false
+	}
 	for _, dir := range p.s.pacingDirections() {
 		before, after := dir.policy(p.s.cfg), dir.policy(p.Candidate.Effective)
 		if before == nil && after == nil {
@@ -403,7 +410,8 @@ func (p *ReloadPlan) PreparePacingPublication() error {
 		same := sameDownloadPolicy(before, after)
 		// An upload-only edit leaves download admission open: its budget,
 		// policy and eligibility are unchanged across the generation swap.
-		if same && (p.ServingChange.NoChange || (uploadOnly && !dir.scoped)) {
+		// Timer-only edits apply to new uploads and fence neither direction.
+		if same && (p.ServingChange.NoChange || (uploadOnly && !dir.scoped) || timersOnly) {
 			continue
 		}
 		if dir.manager == nil {

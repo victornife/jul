@@ -489,7 +489,8 @@ func (m *Manager) Close() {
 	}
 	m.closed = true
 	m.current.Store(nil)
-	if m.enabling {
+	// Wake an enable or scoped drain so its publication aborts with ErrClosed.
+	if m.enabling || (m.scopeFence != nil && m.drained != nil) {
 		m.signalDrained()
 	}
 	if m.budget != nil {

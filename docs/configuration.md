@@ -270,7 +270,11 @@ durable `route_id`. It can be previewed in the same ordered batch as
 `read_stall_timeout` and `max_upload_duration` duration strings, where `""`
 restores the default). `location_set_upload_pacing_methods` replaces a proxy
 location's `upload_pacing_methods` (uppercase `POST`, `PUT`, `PATCH`; `[]`
-clears it). See [upload pacing](upload-pacing.md).
+clears it). `location_set_upload_pacing_timers` sets a location's
+`upload_pacing_timers` overrides (`admission_timeout`, `read_stall_timeout`,
+`max_duration` as duration strings; an omitted field is unchanged and `""`
+inherits `[upload_pacing]`). Overrides require `upload_pacing_methods` on the
+same location. See [upload pacing](upload-pacing.md).
 
 Each payload is required and must contain at least one field. Omitted fields
 preserve the current value; explicit false, zero, empty string, and empty arrays

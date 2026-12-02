@@ -449,6 +449,51 @@ func applyDownloadPacingSet(c *config.Config, p *downloadPacingPatch) (string, e
 	return summarizeChangedFields("download pacing", changed), nil
 }
 
+// applyUploadPacingTimers sets a route's upload timer overrides. They apply to
+// newly admitted uploads; validation bounds them like the global timers and
+// requires the route to opt a method in.
+func applyUploadPacingTimers(srv *config.ServerConfig, loc *config.LocationConfig, p *uploadPacingTimersPatch) (string, error) {
+	const op = "location_set_upload_pacing_timers"
+	if p == nil || (p.AdmissionTimeout == nil && p.ReadStallTimeout == nil && p.MaxDuration == nil) {
+		return "", fmt.Errorf("%s: at least one of upload_pacing_timers.admission_timeout, read_stall_timeout or max_duration is required", op)
+	}
+	next := *loc
+	fields := []struct {
+		name string
+		in   *string
+		out  *config.Duration
+	}{
+		{"upload_admission_timeout", p.AdmissionTimeout, &next.UploadAdmissionTimeout},
+		{"upload_read_stall_timeout", p.ReadStallTimeout, &next.UploadReadStallTimeout},
+		{"upload_max_duration", p.MaxDuration, &next.UploadMaxDuration},
+	}
+	var changed []string
+	for _, f := range fields {
+		if f.in == nil {
+			continue
+		}
+		var v time.Duration
+		if s := strings.TrimSpace(*f.in); s != "" {
+			parsed, err := time.ParseDuration(s)
+			if err != nil {
+				return "", fmt.Errorf("%s: %s: %w", op, f.name, err)
+			}
+			v = parsed
+		}
+		*f.out = config.Duration(v)
+		value := "inherit"
+		if v != 0 {
+			value = v.String()
+		}
+		changed = append(changed, f.name+"="+value)
+	}
+	if errs := config.ValidateUploadPacingOverrides(next, "route"); len(errs) != 0 {
+		return "", fmt.Errorf("%s: %w", op, errs[0])
+	}
+	*loc = next
+	return fmt.Sprintf("route %s%s upload pacing timers %s", srv.Listen, loc.Match.Path, strings.Join(changed, ", ")), nil
+}
+
 func applyUploadPacingSet(c *config.Config, p *uploadPacingPatch) (string, error) {
 	if p == nil || (p.Enabled == nil && p.RateBytesPerSecond == nil && p.BurstBytes == nil &&
 		p.AdmissionTimeout == nil && p.ReadStallTimeout == nil && p.MaxUploadDuration == nil) {

@@ -940,6 +940,30 @@
       "active_when": "always"
     },
     {
+      "go_field": "LocationConfig.UploadAdmissionTimeout",
+      "path": "servers[].locations[].upload_admission_timeout",
+      "kind": "duration",
+      "constraint": "0 < value <= 5s; requires upload_pacing_methods",
+      "zero_semantics": "omitted/zero inherits upload_pacing.admission_timeout",
+      "active_when": "used for this route's paced uploads when upload pacing is enabled"
+    },
+    {
+      "go_field": "LocationConfig.UploadMaxDuration",
+      "path": "servers[].locations[].upload_max_duration",
+      "kind": "duration",
+      "constraint": "0 < value <= 168h; requires upload_pacing_methods",
+      "zero_semantics": "omitted/zero inherits upload_pacing.max_upload_duration",
+      "active_when": "used for this route's paced uploads when upload pacing is enabled"
+    },
+    {
+      "go_field": "LocationConfig.UploadReadStallTimeout",
+      "path": "servers[].locations[].upload_read_stall_timeout",
+      "kind": "duration",
+      "constraint": "0 < value <= 1h; requires upload_pacing_methods",
+      "zero_semantics": "omitted/zero inherits upload_pacing.read_stall_timeout",
+      "active_when": "used for this route's paced uploads when upload pacing is enabled"
+    },
+    {
       "go_field": "LocationResilienceConfig.MaxConnectionsPerBackend",
       "path": "servers[].locations[].resilience.max_connections_per_backend",
       "kind": "integer",

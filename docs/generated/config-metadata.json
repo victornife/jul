@@ -4,8 +4,8 @@
   "generated_by": "internal/configcontract",
   "regenerate_command": "make config-contract-generate",
   "counts": {
-    "schema_paths": 547,
-    "schema_leaves": 457,
+    "schema_paths": 550,
+    "schema_leaves": 460,
     "resources": 9
   },
   "capability_build_tags": {
@@ -4402,6 +4402,38 @@
       "description": "TryFiles lists candidate paths tried in order before falling back to the location's action",
       "anchor": "servers-x-locations-x-try_files"
     },
+    "servers.*.locations.*.upload_admission_timeout": {
+      "kind": "scalar",
+      "scalar": "duration",
+      "go_type": "Duration",
+      "optional": true,
+      "dynamic": true,
+      "subsystem": "upload_pacing",
+      "lifecycle_class": "hot_reload",
+      "lifecycle_reason": "route upload timer overrides apply to uploads admitted by the new handler generation; admitted uploads keep their timers",
+      "value_kind": "duration",
+      "constraint": "0 < value <= 5s; requires upload_pacing_methods",
+      "zero_semantics": "omitted/zero inherits upload_pacing.admission_timeout",
+      "active_when": "used for this route's paced uploads when upload pacing is enabled",
+      "description": "Replace [upload_pacing] admission_timeout for this route's paced uploads; requires upload_pacing_methods",
+      "anchor": "servers-x-locations-x-upload_admission_timeout"
+    },
+    "servers.*.locations.*.upload_max_duration": {
+      "kind": "scalar",
+      "scalar": "duration",
+      "go_type": "Duration",
+      "optional": true,
+      "dynamic": true,
+      "subsystem": "upload_pacing",
+      "lifecycle_class": "hot_reload",
+      "lifecycle_reason": "route upload timer overrides apply to uploads admitted by the new handler generation; admitted uploads keep their timers",
+      "value_kind": "duration",
+      "constraint": "0 < value <= 168h; requires upload_pacing_methods",
+      "zero_semantics": "omitted/zero inherits upload_pacing.max_upload_duration",
+      "active_when": "used for this route's paced uploads when upload pacing is enabled",
+      "description": "Replace [upload_pacing] max_upload_duration for this route's paced uploads; requires upload_pacing_methods",
+      "anchor": "servers-x-locations-x-upload_max_duration"
+    },
     "servers.*.locations.*.upload_pacing_methods": {
       "kind": "list",
       "scalar": "string",
@@ -4413,6 +4445,22 @@
       "lifecycle_reason": "method eligibility is published with the handler generation under the upload pacing selection fence",
       "description": "Opt request bodies of the listed methods (POST, PUT, PATCH) on this non-gRPC HTTP proxy route into the shared upload budget without changing route methods",
       "anchor": "servers-x-locations-x-upload_pacing_methods"
+    },
+    "servers.*.locations.*.upload_read_stall_timeout": {
+      "kind": "scalar",
+      "scalar": "duration",
+      "go_type": "Duration",
+      "optional": true,
+      "dynamic": true,
+      "subsystem": "upload_pacing",
+      "lifecycle_class": "hot_reload",
+      "lifecycle_reason": "route upload timer overrides apply to uploads admitted by the new handler generation; admitted uploads keep their timers",
+      "value_kind": "duration",
+      "constraint": "0 < value <= 1h; requires upload_pacing_methods",
+      "zero_semantics": "omitted/zero inherits upload_pacing.read_stall_timeout",
+      "active_when": "used for this route's paced uploads when upload pacing is enabled",
+      "description": "Replace [upload_pacing] read_stall_timeout for this route's paced uploads; requires upload_pacing_methods",
+      "anchor": "servers-x-locations-x-upload_read_stall_timeout"
     },
     "servers.*.locations.*.uwsgi_pass": {
       "kind": "scalar",

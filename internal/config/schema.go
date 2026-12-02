@@ -643,6 +643,12 @@ type LocationConfig struct {
 	// PUT, PATCH) on this non-gRPC HTTP proxy route into the process-wide
 	// upload budget. It does not change the methods accepted by this location.
 	UploadPacingMethods []string `toml:"upload_pacing_methods,omitempty"`
+	// UploadAdmissionTimeout, UploadReadStallTimeout and UploadMaxDuration
+	// replace the [upload_pacing] timers for this route's paced uploads,
+	// raising or lowering them within the same limits. Zero inherits.
+	UploadAdmissionTimeout Duration `toml:"upload_admission_timeout,omitempty"`
+	UploadReadStallTimeout Duration `toml:"upload_read_stall_timeout,omitempty"`
+	UploadMaxDuration      Duration `toml:"upload_max_duration,omitempty"`
 
 	// Reverse proxy. ProxyPass is either an upstream reference
 	// ("http://name") or a concrete URL ("http://127.0.0.1:3000").
@@ -1641,6 +1647,30 @@ func (c *UploadPacingConfig) EffectiveReadStallTimeout() time.Duration {
 		return DefaultUploadReadStallTimeout
 	}
 	return c.ReadStallTimeout.Std()
+}
+
+// RouteAdmissionTimeout returns loc's override or the effective global value.
+func (c *UploadPacingConfig) RouteAdmissionTimeout(loc LocationConfig) time.Duration {
+	if loc.UploadAdmissionTimeout > 0 {
+		return loc.UploadAdmissionTimeout.Std()
+	}
+	return c.EffectiveAdmissionTimeout()
+}
+
+// RouteReadStallTimeout returns loc's override or the effective global value.
+func (c *UploadPacingConfig) RouteReadStallTimeout(loc LocationConfig) time.Duration {
+	if loc.UploadReadStallTimeout > 0 {
+		return loc.UploadReadStallTimeout.Std()
+	}
+	return c.EffectiveReadStallTimeout()
+}
+
+// RouteMaxUploadDuration returns loc's override or the effective global value.
+func (c *UploadPacingConfig) RouteMaxUploadDuration(loc LocationConfig) time.Duration {
+	if loc.UploadMaxDuration > 0 {
+		return loc.UploadMaxDuration.Std()
+	}
+	return c.EffectiveMaxUploadDuration()
 }
 
 // EffectiveMaxUploadDuration returns the configured or default absolute bound.

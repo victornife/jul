@@ -669,6 +669,11 @@ func locationEntries() []Entry {
 		"POST eligibility is published with the handler generation under the download pacing selection fence"))
 	out = append(out, hot(loc+"upload_pacing_methods", SubUploadPacing,
 		"method eligibility is published with the handler generation under the upload pacing selection fence"))
+	out = append(out, hotGroup(SubUploadPacing, "route upload timer overrides apply to uploads admitted by the new handler generation; admitted uploads keep their timers",
+		loc+"upload_admission_timeout",
+		loc+"upload_max_duration",
+		loc+"upload_read_stall_timeout",
+	)...)
 	out = append(out, hotGroup(SubAuth, "auth modifiers are rebuilt around each location action on every successful reload",
 		loc+"auth.allow",
 		loc+"auth.basic.file",

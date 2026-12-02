@@ -311,10 +311,10 @@ func UploadPacingMethodAllowed(method string) bool {
 }
 
 func validateUploadPacingMethods(srv ServerConfig, loc LocationConfig, where string) []error {
+	errs := ValidateUploadPacingOverrides(loc, where)
 	if loc.UploadPacingMethods == nil {
-		return nil
+		return errs
 	}
-	var errs []error
 	seen := make(map[string]bool, len(loc.UploadPacingMethods))
 	for _, method := range loc.UploadPacingMethods {
 		switch {
@@ -333,6 +333,31 @@ func validateUploadPacingMethods(srv ServerConfig, loc LocationConfig, where str
 	}
 	if len(srv.Plugins) > 0 || len(loc.Plugins) > 0 || loc.Plugin != "" {
 		errs = append(errs, fmt.Errorf("%s.upload_pacing_methods: plugins are not supported", where))
+	}
+	return errs
+}
+
+// ValidateUploadPacingOverrides bounds the route timer overrides like their
+// [upload_pacing] counterparts and requires the route to opt a method in.
+func ValidateUploadPacingOverrides(loc LocationConfig, where string) []error {
+	overrides := []struct {
+		name  string
+		value Duration
+		max   time.Duration
+	}{
+		{"upload_admission_timeout", loc.UploadAdmissionTimeout, MaxUploadAdmissionTimeout},
+		{"upload_read_stall_timeout", loc.UploadReadStallTimeout, MaxUploadReadStallTimeout},
+		{"upload_max_duration", loc.UploadMaxDuration, MaxUploadMaxUploadDuration},
+	}
+	var errs []error
+	for _, o := range overrides {
+		switch {
+		case o.value == 0:
+		case o.value < 0 || o.value.Std() > o.max:
+			errs = append(errs, fmt.Errorf("%s.%s: must be positive and at most %s (omit to inherit [upload_pacing])", where, o.name, o.max))
+		case len(loc.UploadPacingMethods) == 0:
+			errs = append(errs, fmt.Errorf("%s.%s: requires upload_pacing_methods on this route", where, o.name))
+		}
 	}
 	return errs
 }

@@ -33,9 +33,9 @@ func uploadPacingMiddleware(c *config.Config, srv config.ServerConfig, loc confi
 	}
 	opts := middleware.UploadPacingOptions{
 		Methods:           methods,
-		AdmissionTimeout:  c.UploadPacing.EffectiveAdmissionTimeout(),
-		ReadStallTimeout:  c.UploadPacing.EffectiveReadStallTimeout(),
-		MaxUploadDuration: c.UploadPacing.EffectiveMaxUploadDuration(),
+		AdmissionTimeout:  c.UploadPacing.RouteAdmissionTimeout(loc),
+		ReadStallTimeout:  c.UploadPacing.RouteReadStallTimeout(loc),
+		MaxUploadDuration: c.UploadPacing.RouteMaxUploadDuration(loc),
 		// The listener's effective read_timeout, shared by every virtual host
 		// and protocol on the address, not the matched block's own value.
 		ListenerReadTimeout: listenerReadTimeout(c, srv.Listen),

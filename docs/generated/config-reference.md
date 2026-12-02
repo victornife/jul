@@ -21,7 +21,7 @@ it. Conceptual explanations, operating guidance and examples stay in
 > may pass `jul check` while `jul lint` reports an error-severity finding —
 > lint policy is never converted into structural invalidity.
 
-Coverage: 457 configurable leaves.
+Coverage: 460 configurable leaves.
 
 ## `admin.audit_log_file` {#admin-audit_log_file}
 
@@ -3820,6 +3820,36 @@ TryFiles lists candidate paths tried in order before falling back to the locatio
 | Subsystem | `try_files` |
 | Why | the handler tree is rebuilt from the effective config on each successful reload |
 
+## `servers.*.locations.*.upload_admission_timeout` {#servers-x-locations-x-upload_admission_timeout}
+
+Replace [upload_pacing] admission_timeout for this route's paced uploads; requires upload_pacing_methods.
+
+| | |
+| --- | --- |
+| Type | `duration` |
+| Optional | yes |
+| Lifecycle | `hot_reload` |
+| Subsystem | `upload_pacing` |
+| Why | route upload timer overrides apply to uploads admitted by the new handler generation; admitted uploads keep their timers |
+| Constraint | 0 < value <= 5s; requires upload_pacing_methods |
+| Zero/empty semantics | omitted/zero inherits upload_pacing.admission_timeout |
+| Active when | used for this route's paced uploads when upload pacing is enabled |
+
+## `servers.*.locations.*.upload_max_duration` {#servers-x-locations-x-upload_max_duration}
+
+Replace [upload_pacing] max_upload_duration for this route's paced uploads; requires upload_pacing_methods.
+
+| | |
+| --- | --- |
+| Type | `duration` |
+| Optional | yes |
+| Lifecycle | `hot_reload` |
+| Subsystem | `upload_pacing` |
+| Why | route upload timer overrides apply to uploads admitted by the new handler generation; admitted uploads keep their timers |
+| Constraint | 0 < value <= 168h; requires upload_pacing_methods |
+| Zero/empty semantics | omitted/zero inherits upload_pacing.max_upload_duration |
+| Active when | used for this route's paced uploads when upload pacing is enabled |
+
 ## `servers.*.locations.*.upload_pacing_methods` {#servers-x-locations-x-upload_pacing_methods}
 
 Opt request bodies of the listed methods (POST, PUT, PATCH) on this non-gRPC HTTP proxy route into the shared upload budget without changing route methods.
@@ -3831,6 +3861,21 @@ Opt request bodies of the listed methods (POST, PUT, PATCH) on this non-gRPC HTT
 | Lifecycle | `hot_reload` |
 | Subsystem | `upload_pacing` |
 | Why | method eligibility is published with the handler generation under the upload pacing selection fence |
+
+## `servers.*.locations.*.upload_read_stall_timeout` {#servers-x-locations-x-upload_read_stall_timeout}
+
+Replace [upload_pacing] read_stall_timeout for this route's paced uploads; requires upload_pacing_methods.
+
+| | |
+| --- | --- |
+| Type | `duration` |
+| Optional | yes |
+| Lifecycle | `hot_reload` |
+| Subsystem | `upload_pacing` |
+| Why | route upload timer overrides apply to uploads admitted by the new handler generation; admitted uploads keep their timers |
+| Constraint | 0 < value <= 1h; requires upload_pacing_methods |
+| Zero/empty semantics | omitted/zero inherits upload_pacing.read_stall_timeout |
+| Active when | used for this route's paced uploads when upload pacing is enabled |
 
 ## `servers.*.locations.*.uwsgi_pass` {#servers-x-locations-x-uwsgi_pass}
 

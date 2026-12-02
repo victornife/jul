@@ -145,28 +145,94 @@ func PacingTuningOnly(current, candidate *config.Config) bool {
 	return changed && SameServingConfiguration(current, &normalized)
 }
 
-// uploadOnlyChange proves that the candidate differs from current only in
-// upload pacing inputs: the [upload_pacing] section and route opt-ins. Download
-// budget, policy and eligibility are then unchanged, so the download direction
-// needs no publication and no fence.
-func uploadOnlyChange(current, candidate *config.Config) bool {
-	if current == nil || candidate == nil || len(current.Servers) != len(candidate.Servers) {
+// UploadOnlyChange proves that the candidate changes at least one upload
+// pacing input (the [upload_pacing] section, route opt-ins or route timer
+// overrides) and nothing else in the serving configuration. Download budget,
+// policy and eligibility are then unchanged. Externally loaded inputs are not
+// visible here; publication also requires them proven unchanged.
+func UploadOnlyChange(current, candidate *config.Config) bool {
+	normalized, ok := withUploadInputs(candidate, current, true, true)
+	return ok && !sameUploadInputs(current, candidate, true, true) && SameServingConfiguration(current, normalized)
+}
+
+// UploadTimerOnlyChange proves that the candidate changes only upload timers:
+// the global timeouts or route overrides, with enabled policy and route
+// opt-ins unchanged. Timers apply to newly admitted uploads, so neither
+// direction needs a fence or drain.
+func UploadTimerOnlyChange(current, candidate *config.Config) bool {
+	before, after := uploadPolicy(current), uploadPolicy(candidate)
+	if before == nil || after == nil || *before != *after {
 		return false
 	}
-	normalized := *candidate
-	normalized.UploadPacing = current.UploadPacing
-	normalized.Servers = make([]config.ServerConfig, len(candidate.Servers))
-	for i, srv := range candidate.Servers {
-		if len(srv.Locations) != len(current.Servers[i].Locations) {
-			return false
+	normalized, ok := withUploadInputs(candidate, current, false, false)
+	return ok && !sameUploadInputs(current, candidate, false, false) && SameServingConfiguration(current, normalized)
+}
+
+// withUploadInputs copies cfg with from's upload timers: the section's
+// timeouts and each route's overrides. With section it copies the whole
+// section, and with methods the route opt-ins too.
+func withUploadInputs(cfg, from *config.Config, section, methods bool) (*config.Config, bool) {
+	if cfg == nil || from == nil || len(cfg.Servers) != len(from.Servers) {
+		return nil, false
+	}
+	normalized := *cfg
+	switch {
+	case section:
+		normalized.UploadPacing = from.UploadPacing
+	case cfg.UploadPacing != nil && from.UploadPacing != nil:
+		up := *cfg.UploadPacing
+		up.AdmissionTimeout, up.ReadStallTimeout, up.MaxUploadDuration =
+			from.UploadPacing.AdmissionTimeout, from.UploadPacing.ReadStallTimeout, from.UploadPacing.MaxUploadDuration
+		normalized.UploadPacing = &up
+	case cfg.UploadPacing != from.UploadPacing:
+		return nil, false
+	}
+	normalized.Servers = make([]config.ServerConfig, len(cfg.Servers))
+	for i, srv := range cfg.Servers {
+		if len(srv.Locations) != len(from.Servers[i].Locations) {
+			return nil, false
 		}
 		srv.Locations = slices.Clone(srv.Locations)
 		for j := range srv.Locations {
-			srv.Locations[j].UploadPacingMethods = current.Servers[i].Locations[j].UploadPacingMethods
+			src := from.Servers[i].Locations[j]
+			loc := &srv.Locations[j]
+			loc.UploadAdmissionTimeout, loc.UploadReadStallTimeout, loc.UploadMaxDuration =
+				src.UploadAdmissionTimeout, src.UploadReadStallTimeout, src.UploadMaxDuration
+			if methods {
+				loc.UploadPacingMethods = src.UploadPacingMethods
+			}
 		}
 		normalized.Servers[i] = srv
 	}
-	return SameServingConfiguration(current, &normalized)
+	return &normalized, true
+}
+
+// sameUploadInputs compares the inputs withUploadInputs copies, assuming
+// equal route counts.
+func sameUploadInputs(a, b *config.Config, section, methods bool) bool {
+	switch {
+	case section:
+		if !reflect.DeepEqual(a.UploadPacing, b.UploadPacing) {
+			return false
+		}
+	case a.UploadPacing != nil && b.UploadPacing != nil:
+		if a.UploadPacing.AdmissionTimeout != b.UploadPacing.AdmissionTimeout ||
+			a.UploadPacing.ReadStallTimeout != b.UploadPacing.ReadStallTimeout ||
+			a.UploadPacing.MaxUploadDuration != b.UploadPacing.MaxUploadDuration {
+			return false
+		}
+	}
+	for i := range a.Servers {
+		for j := range a.Servers[i].Locations {
+			x, y := a.Servers[i].Locations[j], b.Servers[i].Locations[j]
+			if x.UploadAdmissionTimeout != y.UploadAdmissionTimeout || x.UploadReadStallTimeout != y.UploadReadStallTimeout ||
+				x.UploadMaxDuration != y.UploadMaxDuration ||
+				(methods && !reflect.DeepEqual(normalizedMethods(x.UploadPacingMethods), normalizedMethods(y.UploadPacingMethods))) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // commitPacingPublications publishes nested in lock order so a request selects

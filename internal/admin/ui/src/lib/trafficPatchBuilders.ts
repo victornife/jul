@@ -141,6 +141,35 @@ export function normalizeUploadMethods(methods: readonly string[]): string[] {
   return UPLOAD_PACING_METHODS.filter((method) => methods.includes(method));
 }
 
+/** A route's upload timer overrides as Go duration strings; "" inherits. */
+export interface UploadRouteTimers {
+  admissionTimeout: string;
+  readStallTimeout: string;
+  maxDuration: string;
+}
+
+export const EMPTY_ROUTE_TIMERS: UploadRouteTimers = {
+  admissionTimeout: "",
+  readStallTimeout: "",
+  maxDuration: "",
+};
+
+/** The changed route timer overrides, or null when none changed. */
+export function buildRouteTimersPatch(
+  initial: UploadRouteTimers,
+  current: UploadRouteTimers,
+): { admission_timeout?: string; read_stall_timeout?: string; max_duration?: string } | null {
+  const patch: { admission_timeout?: string; read_stall_timeout?: string; max_duration?: string } =
+    {};
+  if (current.admissionTimeout.trim() !== initial.admissionTimeout)
+    patch.admission_timeout = current.admissionTimeout.trim();
+  if (current.readStallTimeout.trim() !== initial.readStallTimeout)
+    patch.read_stall_timeout = current.readStallTimeout.trim();
+  if (current.maxDuration.trim() !== initial.maxDuration)
+    patch.max_duration = current.maxDuration.trim();
+  return Object.keys(patch).length === 0 ? null : patch;
+}
+
 /**
  * Bytes/s ceiling for one direction from a measured link in bits/s: 80% of the
  * raw rate, leaving headroom for framing, retransmissions and unpaced traffic.

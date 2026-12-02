@@ -65,6 +65,15 @@ func TestUploadPacingMethodsRouteValidation(t *testing.T) {
 			loc.ProxyPass, loc.Root = "", t.TempDir()
 		}, "non-gRPC HTTP proxy_pass"},
 		{"plugin", []string{"POST"}, func(c *Config) { c.Servers[0].Plugins = []string{"example"} }, "plugins are not supported"},
+		{"route timer overrides", []string{"PUT"}, func(c *Config) {
+			loc := &c.Servers[0].Locations[0]
+			loc.UploadAdmissionTimeout, loc.UploadReadStallTimeout, loc.UploadMaxDuration = Duration(2*time.Second), Duration(time.Minute), Duration(6*time.Hour)
+		}, ""},
+		{"override without opt-in", []string{}, func(c *Config) { c.Servers[0].Locations[0].UploadMaxDuration = Duration(time.Hour) }, "upload_max_duration: requires upload_pacing_methods"},
+		{"override above bound", []string{"PUT"}, func(c *Config) {
+			c.Servers[0].Locations[0].UploadAdmissionTimeout = Duration(MaxUploadAdmissionTimeout + time.Second)
+		}, "upload_admission_timeout: must be positive"},
+		{"negative override", []string{"PUT"}, func(c *Config) { c.Servers[0].Locations[0].UploadReadStallTimeout = Duration(-time.Second) }, "upload_read_stall_timeout: must be positive"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := ProxyTarget("http://127.0.0.1:9001", ":8080")
@@ -82,13 +91,16 @@ func TestUploadPacingMethodsRouteValidation(t *testing.T) {
 	cfg := ProxyTarget("http://127.0.0.1:9001", ":8080")
 	cfg.UploadPacing = &UploadPacingConfig{Enabled: true, RateBytesPerSecond: 1024, BurstBytes: 65536, MaxUploadDuration: Duration(3 * time.Hour)}
 	cfg.Servers[0].Locations[0].UploadPacingMethods = []string{"PUT"}
+	cfg.Servers[0].Locations[0].UploadMaxDuration = Duration(6 * time.Hour)
 	raw, err := Marshal(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	parsed, err := Parse(raw)
 	if err != nil || parsed.UploadPacing == nil || parsed.UploadPacing.MaxUploadDuration.Std() != 3*time.Hour ||
-		len(parsed.Servers[0].Locations[0].UploadPacingMethods) != 1 {
+		len(parsed.Servers[0].Locations[0].UploadPacingMethods) != 1 ||
+		parsed.UploadPacing.RouteMaxUploadDuration(parsed.Servers[0].Locations[0]) != 6*time.Hour ||
+		parsed.UploadPacing.RouteReadStallTimeout(parsed.Servers[0].Locations[0]) != parsed.UploadPacing.RouteReadStallTimeout(LocationConfig{}) {
 		t.Fatalf("upload pacing did not round-trip: %+v %v", parsed, err)
 	}
 }

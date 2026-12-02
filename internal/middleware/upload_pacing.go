@@ -288,9 +288,27 @@ func UploadPacingFailure(ctx context.Context) (*UploadPacingError, bool) {
 	if !ok {
 		return nil, false
 	}
-	body.mu.Lock()
-	defer body.mu.Unlock()
-	return body.failure, body.failure != nil
+	failure := body.observedFailure()
+	return failure, failure != nil
+}
+
+// observedFailure returns the recorded timeout. An expired listener deadline
+// is recorded first: on HTTP/1 the transport's own read deadline cancels the
+// request context, which the proxy can observe before the absolute timer
+// runs. A client that disconnects before the deadline is not a timeout.
+func (b *pacedUploadBody) observedFailure() *UploadPacingError {
+	b.mu.Lock()
+	failure := b.failure
+	due := failure == nil && !b.done && !b.disarmed && b.reason == UploadReasonReadTimeout &&
+		!b.deadline.IsZero() && !b.opts.now().Before(b.deadline)
+	b.mu.Unlock()
+	if !due {
+		return failure
+	}
+	b.fail(UploadReasonReadTimeout)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.failure
 }
 
 // AdmitUploadPacing runs before the first body-consuming operation, after the
@@ -626,6 +644,9 @@ func (b *pacedUploadBody) Read(p []byte) (int, error) {
 	n, err := b.body.Read(p[:limit])
 	if stall != nil {
 		stall.Stop()
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		b.observedFailure()
 	}
 
 	b.mu.Lock()

@@ -743,3 +743,178 @@ func TestUploadPacingTransitionRefusalsCountedOnce(t *testing.T) {
 		}
 	}
 }
+
+// When the HTTP/1.1 transport read deadline ends an admitted upload while the
+// client is still connected, the failure is the listener timeout (408,
+// upload_read_timeout), never a client cancellation. A client that really
+// disconnects first stays a cancellation.
+func TestUploadPacingTransportDeadlineIsNotClientCancel(t *testing.T) {
+	for _, disconnect := range []bool{false, true} {
+		t.Run(map[bool]string{false: "deadline", true: "client disconnect"}[disconnect], func(t *testing.T) {
+			manager := newUploadManager(t, 1<<30, 1<<20)
+			opts := uploadOpts(http.MethodPut)
+			opts.ListenerReadTimeout = 300 * time.Millisecond
+			statuses, reasons := make(chan int, 1), make(chan string, 1)
+			paced := UploadPacing(opts)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !AdmitUploadPacing(w, r) {
+					statuses <- 0
+					return
+				}
+				if _, err := io.Copy(io.Discard, r.Body); err == nil {
+					statuses <- http.StatusCreated
+					return
+				}
+				// Mirrors the proxy's error mapping.
+				if failure, ok := UploadPacingFailure(r.Context()); ok {
+					statuses <- failure.UploadPacingStatus()
+					return
+				}
+				statuses <- 499
+			}))
+			root := RequestID()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				owner := reqdeadline.NewForRequest(w, r)
+				defer owner.End()
+				ctx := reqdeadline.With(r.Context(), owner)
+				budget, lease, err := manager.SelectTracked()
+				if lease != nil {
+					defer lease.Done()
+				}
+				ctx = downloadbudget.WithUploadSelection(ctx, downloadbudget.Selection{Budget: budget, Lease: lease, Err: err})
+				paced.ServeHTTP(w, r.WithContext(ctx))
+				reasons <- PacingReasonFrom(ctx)
+			}))
+			server := httptest.NewUnstartedServer(root)
+			server.Config.ReadTimeout = 300 * time.Millisecond
+			server.Listener = respwriter.WithSendTimeoutListener(server.Listener)
+			server.Config.ConnContext = func(ctx context.Context, c net.Conn) context.Context {
+				return reqdeadline.ConnContext(respwriter.SendTimeoutContext(ctx, c), c)
+			}
+			server.Start()
+			t.Cleanup(server.Close)
+			conn, err := net.Dial("tcp", server.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if _, err := io.WriteString(conn, "PUT /upload HTTP/1.1\r\nHost: test\r\nContent-Length: 1048576\r\n\r\n"+strings.Repeat("x", 4096)); err != nil {
+				t.Fatal(err)
+			}
+			if disconnect {
+				time.Sleep(50 * time.Millisecond)
+				_ = conn.Close()
+			}
+			status := <-statuses
+			reason := <-reasons
+			if disconnect {
+				if status != 499 || reason == "upload_"+UploadReasonReadTimeout {
+					t.Fatalf("disconnect: status=%d reason=%q, want 499 without a timeout reason", status, reason)
+				}
+				return
+			}
+			if status != http.StatusRequestTimeout || reason != "upload_"+UploadReasonReadTimeout {
+				t.Fatalf("status=%d reason=%q, want 408 upload_read_timeout", status, reason)
+			}
+		})
+	}
+}
+
+// Requests the middleware cannot pace are refused with an attributed status
+// before any body byte is read, and unpaced requests pass through.
+func TestUploadPacingRefusesUnpaceableRequests(t *testing.T) {
+	enabled := newUploadManager(t, 1<<20, 64<<10)
+	budget := enabled.Current()
+	disabled, err := downloadbudget.NewManager(4, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(disabled.Close)
+	for _, tc := range []struct {
+		name      string
+		selection *downloadbudget.Selection
+		owner     bool
+		edit      func(*http.Request)
+		status    int
+		reason    string
+		read      bool
+	}{
+		{name: "no selection", status: http.StatusCreated, read: true},
+		{name: "budget unavailable", selection: &downloadbudget.Selection{Err: downloadbudget.ErrClosed}, status: 503, reason: "upload_unavailable"},
+		{name: "transition", selection: &downloadbudget.Selection{Err: downloadbudget.ErrTransition}, status: 503, reason: "upload_transition"},
+		{name: "disabled", selection: &downloadbudget.Selection{}, status: http.StatusCreated, read: true},
+		{name: "upgrade", selection: &downloadbudget.Selection{Budget: budget}, owner: true,
+			edit: func(r *http.Request) { r.Header.Set("Connection", "Upgrade"); r.Header.Set("Upgrade", "websocket") }, status: 400, reason: "upload_unsupported_request"},
+		{name: "no deadline owner", selection: &downloadbudget.Selection{Budget: budget}, status: 503, reason: "upload_unsupported_deadline"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reason string
+			body := &countingReader{r: strings.NewReader("payload")}
+			paced := UploadPacing(uploadOpts(http.MethodPut))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !AdmitUploadPacing(w, r) {
+					return
+				}
+				_, _ = io.Copy(io.Discard, r.Body)
+				w.WriteHeader(http.StatusCreated)
+			}))
+			h := RequestID()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				ctx := r.Context()
+				if tc.selection != nil {
+					sel := *tc.selection
+					if sel.Err == nil && sel.Budget == nil {
+						_, sel.Lease, _ = disabled.SelectScopedWith(nil, http.MethodPut)
+					}
+					ctx = downloadbudget.WithUploadSelection(ctx, sel)
+				}
+				if tc.owner {
+					owner := reqdeadline.NewForRequest(w, r)
+					defer owner.End()
+					ctx = reqdeadline.With(ctx, owner)
+				}
+				paced.ServeHTTP(w, r.WithContext(ctx))
+				reason = PacingReasonFrom(ctx)
+			}))
+			req := httptest.NewRequest(http.MethodPut, "/upload", body)
+			if tc.edit != nil {
+				tc.edit(req)
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			if w.Code != tc.status || reason != tc.reason || (body.n > 0) != tc.read {
+				t.Fatalf("status=%d reason=%q read=%d, want %d %q read=%t", w.Code, reason, body.n, tc.status, tc.reason, tc.read)
+			}
+		})
+	}
+	paced := &UploadPacingError{Reason: UploadReasonDuration}
+	if !paced.Timeout() || paced.Error() != "upload pacing: max_duration" {
+		t.Fatalf("UploadPacingError = %q timeout=%t", paced.Error(), paced.Timeout())
+	}
+}
+
+// After the handler ends an upload, further reads report a closed body
+// instead of reading or waiting for budget; zero-length reads never admit.
+func TestUploadPacingReadAfterFinish(t *testing.T) {
+	manager := newUploadManager(t, 1<<20, 64<<10)
+	var after error
+	var zero int
+	h := newUploadHarness(t, manager, uploadOpts(http.MethodPut), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		zero, _ = r.Body.Read(nil)
+		if !AdmitUploadPacing(w, r) {
+			return
+		}
+		buf := make([]byte, 4)
+		if _, err := io.ReadFull(r.Body, buf); err != nil {
+			t.Error(err)
+		}
+		_ = r.Body.Close()
+		_, after = r.Body.Read(buf)
+		w.WriteHeader(http.StatusCreated)
+	}))
+	req, _ := http.NewRequest(http.MethodPut, h.server.URL, bytes.NewReader(make([]byte, 256<<10)))
+	resp, err := h.server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if zero != 0 || after == nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("zero=%d after=%v status=%d", zero, after, resp.StatusCode)
+	}
+}

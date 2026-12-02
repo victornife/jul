@@ -31,8 +31,10 @@ import {
   buildCompressionPatch,
   buildDownloadPacingPatch,
   buildGlobalRateLimitPatch,
+  buildRouteTimersPatch,
   buildServerLimitsPatch,
   buildUploadPacingPatch,
+  EMPTY_ROUTE_TIMERS,
   normalizeUploadMethods,
   pacingHeadroomBytesPerSecond,
   seedCache,
@@ -43,6 +45,7 @@ import {
   seedUploadPacing,
   serverTargetKey,
   UPLOAD_PACING_METHODS,
+  type UploadRouteTimers,
   type CacheDraft,
   type CompressionDraft,
   type DownloadPacingDraft,
@@ -224,8 +227,10 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
   const [uploadPacing, setUploadPacing] = useState(uploadPacingInitial.current);
   const [uploadRouteKey, setUploadRouteKey] = useState("");
   const [uploadRouteMethods, setUploadRouteMethods] = useState<string[]>([]);
+  const [uploadRouteTimers, setUploadRouteTimers] = useState<UploadRouteTimers>(EMPTY_ROUTE_TIMERS);
   const [uploadRouteBaseline, setUploadRouteBaseline] = useState<{
     methods: string[];
+    timers: UploadRouteTimers;
     version: string | undefined;
   } | null>(null);
   const [linkBitsPerSecond, setLinkBitsPerSecond] = useState(0);
@@ -331,10 +336,19 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
       })),
   );
   const selectedUploadRoute = uploadRoutes.find((item) => item.key === uploadRouteKey);
-  const uploadRouteDirty =
+  const uploadRouteMethodsDirty =
     uploadRouteKey !== "" &&
     uploadRouteBaseline !== null &&
     uploadRouteBaseline.methods.join(",") !== normalizeUploadMethods(uploadRouteMethods).join(",");
+  // Overrides require an opted-in method, so clearing every method also
+  // clears them.
+  const effectiveRouteTimers =
+    uploadRouteMethods.length === 0 ? EMPTY_ROUTE_TIMERS : uploadRouteTimers;
+  const uploadTimersPatch =
+    uploadRouteKey !== "" && uploadRouteBaseline !== null
+      ? buildRouteTimersPatch(uploadRouteBaseline.timers, effectiveRouteTimers)
+      : null;
+  const uploadRouteDirty = uploadRouteMethodsDirty || uploadTimersPatch !== null;
   const uploadRouteStale =
     uploadRouteBaseline !== null &&
     (selectedUploadRoute === undefined ||
@@ -343,18 +357,39 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
     uploadRouteDirty &&
     uploadPacingOperation !== null &&
     (!uploadPacingBaseVersion.current ||
-      uploadPacingBaseVersion.current !== uploadRouteBaseline.version);
-  const uploadRouteOperation: ConfigPatch | null =
-    selectedUploadRoute !== undefined && uploadRouteDirty
+      uploadPacingBaseVersion.current !== uploadRouteBaseline?.version);
+  const uploadRouteTarget =
+    selectedUploadRoute !== undefined
       ? {
-          op: "location_set_upload_pacing_methods",
           ...routeTargetFromProjection(selectedUploadRoute.route, selectedUploadRoute.loc),
           ...(selectedUploadRoute.loc.route_id !== undefined
             ? { route_id: selectedUploadRoute.loc.route_id }
             : {}),
+        }
+      : null;
+  const uploadMethodsOperation: ConfigPatch | null =
+    uploadRouteTarget !== null && uploadRouteMethodsDirty
+      ? {
+          op: "location_set_upload_pacing_methods",
+          ...uploadRouteTarget,
           upload_pacing_methods: normalizeUploadMethods(uploadRouteMethods),
         }
       : null;
+  const uploadTimersOperation: ConfigPatch | null =
+    uploadRouteTarget !== null && uploadTimersPatch !== null
+      ? {
+          op: "location_set_upload_pacing_timers",
+          ...uploadRouteTarget,
+          upload_pacing_timers: uploadTimersPatch,
+        }
+      : null;
+  // Each operation is validated on its own: opt in before setting overrides,
+  // and clear overrides before opting out.
+  const uploadRouteOperations = (
+    (uploadRouteMethods.length === 0
+      ? [uploadTimersOperation, uploadMethodsOperation]
+      : [uploadMethodsOperation, uploadTimersOperation]) as (ConfigPatch | null)[]
+  ).filter((op): op is ConfigPatch => op !== null);
   const limitsOperation =
     selectedRoute !== null && limitBaseline !== null
       ? buildServerLimitsPatch(selectedRoute, limitBaseline, serverLimits)
@@ -498,7 +533,7 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
   const typedOperations = [
     ...(typedOperation !== null ? [typedOperation] : []),
     ...(kind === "download_pacing" && postRouteOperation !== null ? [postRouteOperation] : []),
-    ...(kind === "upload_pacing" && uploadRouteOperation !== null ? [uploadRouteOperation] : []),
+    ...(kind === "upload_pacing" ? uploadRouteOperations : []),
   ];
   const busy = batch.busy || cacheReviewing;
   const reviewDisabled =
@@ -517,7 +552,7 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
           ((postRouteDirty && (!postRouteBaseline.version || postRouteStale)) ||
             pacingBasesMismatch)) ||
         (kind === "upload_pacing" &&
-          ((uploadRouteDirty && (!uploadRouteBaseline.version || uploadRouteStale)) ||
+          ((uploadRouteDirty && (!uploadRouteBaseline?.version || uploadRouteStale)) ||
             uploadBasesMismatch)));
 
   const toggleListValue = (values: readonly string[], value: string, on: boolean): string[] =>
@@ -875,10 +910,18 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
                   const key = event.target.value;
                   const choice = uploadRoutes.find((item) => item.key === key);
                   const methods = normalizeUploadMethods(choice?.loc.upload_pacing_methods ?? []);
+                  const timers: UploadRouteTimers = {
+                    admissionTimeout: choice?.loc.upload_admission_timeout ?? "",
+                    readStallTimeout: choice?.loc.upload_read_stall_timeout ?? "",
+                    maxDuration: choice?.loc.upload_max_duration ?? "",
+                  };
                   setUploadRouteKey(key);
                   setUploadRouteMethods(methods);
+                  setUploadRouteTimers(timers);
                   setUploadRouteBaseline(
-                    choice === undefined ? null : { methods, version: choice.route.base_version },
+                    choice === undefined
+                      ? null
+                      : { methods, timers, version: choice.route.base_version },
                   );
                   clearErrors();
                 }}
@@ -916,6 +959,38 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
                     }}
                   />
                 ))}
+                {uploadRouteMethods.length > 0 && (
+                  <>
+                    <p className="text-xs text-jul-muted">
+                      Route timer overrides replace the policy values for this route only. Leave a
+                      field empty to inherit. Edits apply to uploads admitted after publication.
+                    </p>
+                    <TextField
+                      label="Route admission timeout (optional, max 5s)"
+                      value={uploadRouteTimers.admissionTimeout}
+                      onChange={(admissionTimeout) => {
+                        setUploadRouteTimers((previous) => ({ ...previous, admissionTimeout }));
+                        clearErrors();
+                      }}
+                    />
+                    <TextField
+                      label="Route read stall timeout (optional)"
+                      value={uploadRouteTimers.readStallTimeout}
+                      onChange={(readStallTimeout) => {
+                        setUploadRouteTimers((previous) => ({ ...previous, readStallTimeout }));
+                        clearErrors();
+                      }}
+                    />
+                    <TextField
+                      label="Route maximum upload duration (optional, max 168h)"
+                      value={uploadRouteTimers.maxDuration}
+                      onChange={(maxDuration) => {
+                        setUploadRouteTimers((previous) => ({ ...previous, maxDuration }));
+                        clearErrors();
+                      }}
+                    />
+                  </>
+                )}
                 {!uploadRouteBaseline?.version && (
                   <p role="alert" className="text-xs text-jul-warning">
                     The route revision is unavailable. Reload before editing this route.
@@ -1301,7 +1376,7 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
                       : downloadPacingBaseVersion.current
                     : kind === "upload_pacing"
                       ? uploadRouteDirty
-                        ? uploadRouteBaseline.version
+                        ? uploadRouteBaseline?.version
                         : uploadPacingBaseVersion.current
                       : undefined,
                 );

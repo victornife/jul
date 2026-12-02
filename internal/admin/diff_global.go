@@ -378,6 +378,15 @@ func warnUploadPacingTransition(before, after *config.Config, d *ConfigDiff) {
 		d.warn(uploadPacingEnableTransitionWarning)
 	case server.PacingTuningOnly(before, after):
 	case server.SameServingConfiguration(before, after):
+	case server.UploadTimerOnlyChange(before, after):
+		d.explain(candidateExplanation(
+			"upload_pacing.timer_change",
+			"information",
+			"node upload pacing",
+			"When other serving configuration and externally loaded inputs are unchanged, upload timer edits apply to newly admitted uploads without fencing or draining; uploads already admitted keep their timers.",
+			"Mixing this edit with another serving change, or changed external inputs, can fence new uploads on opted-in routes and return 503.",
+			"docs/upload-pacing.md#lifecycle",
+		))
 	default:
 		d.warn(uploadPacingChangeTransitionWarning)
 	}
@@ -385,10 +394,24 @@ func warnUploadPacingTransition(before, after *config.Config, d *ConfigDiff) {
 
 func warnDownloadPacingTransition(before, after *config.Config, d *ConfigDiff) {
 	b, a := projectDownloadPacing(before), projectDownloadPacing(after)
-	if !b.Enabled && a.Enabled {
+	switch {
+	case !b.Enabled && a.Enabled:
 		d.warn(pacingEnableTransitionWarning)
-	} else if b.Enabled && (!a.Enabled ||
-		(!server.PacingTuningOnly(before, after) && !server.SameServingConfiguration(before, after))) {
+	case !b.Enabled:
+	case !a.Enabled:
+		d.warn(pacingChangeTransitionWarning)
+	case server.PacingTuningOnly(before, after) || server.SameServingConfiguration(before, after):
+	case server.UploadOnlyChange(before, after):
+		// Publication proves loaded inputs before leaving downloads open.
+		d.explain(candidateExplanation(
+			"download_pacing.upload_only",
+			"information",
+			"node download pacing",
+			"An upload-only pacing edit keeps download admission open when externally loaded inputs, such as WAF rulesets, certificates and plugin modules, are unchanged.",
+			"If any of those inputs changed since the live generation loaded, publication fences downloads and new serving-listener requests may receive 503.",
+			"docs/upload-pacing.md#lifecycle",
+		))
+	default:
 		d.warn(pacingChangeTransitionWarning)
 	}
 }
@@ -404,7 +427,9 @@ func setDownloadPacingTransitionWarnings(d *ConfigDiff, before, after *config.Co
 	d.Warnings = warnings
 	explanations := d.Explanations[:0]
 	for _, explanation := range d.Explanations {
-		if explanation.Code != "download_pacing.live_tuning" && explanation.Code != "upload_pacing.live_tuning" {
+		switch explanation.Code {
+		case "download_pacing.live_tuning", "upload_pacing.live_tuning", "download_pacing.upload_only", "upload_pacing.timer_change":
+		default:
 			explanations = append(explanations, explanation)
 		}
 	}

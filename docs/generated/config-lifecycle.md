@@ -17,11 +17,11 @@ are deterministic renderings of it. Conceptual reload behavior is described in
 
 | Measure | Count |
 | --- | --- |
-| Schema paths (containers included) | 547 |
-| Schema leaves (configurable values) | 457 |
-| Registry entries | 457 |
+| Schema paths (containers included) | 550 |
+| Schema leaves (configurable values) | 460 |
+| Registry entries | 460 |
 | Startup-consumed entries | 39 |
-| Class `hot_reload` | 405 |
+| Class `hot_reload` | 408 |
 | Class `restart_required` | 39 |
 | Class `new_listener_only` | 7 |
 | Class `ignored_deprecated` | 4 |
@@ -406,7 +406,10 @@ value is compared as a digest so no secret material leaves the process.
 | `servers.*.locations.*.sharing.external_enforcer` | `hot_reload` | `routing` | — | the handler tree is rebuilt from the effective config on each successful reload |
 | `servers.*.locations.*.sharing.mode` | `hot_reload` | `routing` | — | the handler tree is rebuilt from the effective config on each successful reload |
 | `servers.*.locations.*.try_files` | `hot_reload` | `try_files` | — | the handler tree is rebuilt from the effective config on each successful reload |
+| `servers.*.locations.*.upload_admission_timeout` | `hot_reload` | `upload_pacing` | — | route upload timer overrides apply to uploads admitted by the new handler generation; admitted uploads keep their timers |
+| `servers.*.locations.*.upload_max_duration` | `hot_reload` | `upload_pacing` | — | route upload timer overrides apply to uploads admitted by the new handler generation; admitted uploads keep their timers |
 | `servers.*.locations.*.upload_pacing_methods` | `hot_reload` | `upload_pacing` | — | method eligibility is published with the handler generation under the upload pacing selection fence |
+| `servers.*.locations.*.upload_read_stall_timeout` | `hot_reload` | `upload_pacing` | — | route upload timer overrides apply to uploads admitted by the new handler generation; admitted uploads keep their timers |
 | `servers.*.locations.*.uwsgi_pass` | `hot_reload` | `uwsgi` | — | the handler tree is rebuilt from the effective config on each successful reload |
 | `servers.*.locations.*.waf.block_status` | `hot_reload` | `waf` | — | the WAF policy is rebuilt on each successful reload |
 | `servers.*.locations.*.waf.blocking_paranoia` | `hot_reload` | `waf` | — | the WAF policy is rebuilt on each successful reload |

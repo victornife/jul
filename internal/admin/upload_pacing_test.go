@@ -5,6 +5,8 @@ package admin
 
 import (
 	"context"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -71,11 +73,38 @@ func TestUploadPacingPatchProjectionAndPreview(t *testing.T) {
 	if d := diffConfigs(withDownload, tunedUpload); uploadPacingDiffHas(d, "download_pacing.live_tuning") || !uploadPacingDiffHas(d, "upload_pacing.live_tuning") {
 		t.Fatalf("upload-only rate preview = %+v", d.Explanations)
 	}
-	// A timeout edit rebuilds handlers, so it previews the scoped fence.
-	timeout := cloneConfigForTest(t, cand)
+	// Managed preview mirrors publication. Timer edits apply to new uploads:
+	// no fence, and with download pacing enabled no listener-wide download
+	// warning either, only the conditional explanation.
+	managed := func(before, after *config.Config) ConfigDiff {
+		var d ConfigDiff
+		setDownloadPacingTransitionWarnings(&d, before, after)
+		return d
+	}
+	timeout := cloneConfigForTest(t, withDownload)
 	timeout.UploadPacing.MaxUploadDuration = config.Duration(4 * time.Hour)
-	if d := diffConfigs(cand, timeout); !strings.Contains(strings.Join(d.Warnings, " "), uploadPacingChangeTransitionWarning) {
-		t.Fatalf("timeout preview warnings = %v", d.Warnings)
+	if d := managed(withDownload, timeout); len(d.Warnings) != 0 ||
+		!uploadPacingDiffHas(d, "upload_pacing.timer_change") || !uploadPacingDiffHas(d, "download_pacing.upload_only") {
+		t.Fatalf("timeout preview = %v %+v", d.Warnings, d.Explanations)
+	}
+	override := cloneConfigForTest(t, withDownload)
+	override.Servers[0].Locations[0].UploadMaxDuration = config.Duration(6 * time.Hour)
+	if d := managed(withDownload, override); len(d.Warnings) != 0 || !uploadPacingDiffHas(d, "upload_pacing.timer_change") {
+		t.Fatalf("override preview = %v %+v", d.Warnings, d.Explanations)
+	}
+	// An opt-in edit still fences uploads but leaves downloads open.
+	optIn := cloneConfigForTest(t, withDownload)
+	optIn.Servers[0].Locations[0].UploadPacingMethods = []string{"PUT", "PATCH"}
+	if d := managed(withDownload, optIn); strings.Join(d.Warnings, " ") != uploadPacingChangeTransitionWarning ||
+		!uploadPacingDiffHas(d, "download_pacing.upload_only") {
+		t.Fatalf("opt-in preview = %v", d.Warnings)
+	}
+	// Mixed with another serving change, both directions fence.
+	mixed := cloneConfigForTest(t, timeout)
+	mixed.Servers[0].Locations[0].ProxyReadTimeout = config.Duration(time.Minute)
+	if d := managed(withDownload, mixed); !slices.Contains(d.Warnings, pacingChangeTransitionWarning) ||
+		!slices.Contains(d.Warnings, uploadPacingChangeTransitionWarning) || uploadPacingDiffHas(d, "download_pacing.upload_only") {
+		t.Fatalf("mixed preview = %v", d.Warnings)
 	}
 
 	dormant := cloneConfigForTest(t, base)
@@ -122,4 +151,54 @@ func cloneConfigForTest(t *testing.T, c *config.Config) *config.Config {
 		t.Fatal(err)
 	}
 	return out
+}
+
+func TestUploadPacingRouteTimersPatch(t *testing.T) {
+	c := issue80BaseConfig()
+	op := func(p *uploadPacingTimersPatch) patchRequest {
+		return patchRequest{Op: "location_set_upload_pacing_timers", ServerIndex: ptr(0), LocationIndex: ptr(0), UploadPacingTimers: p}
+	}
+	if _, err := applyPatch(c, op(&uploadPacingTimersPatch{MaxDuration: ptr("6h")})); err == nil ||
+		!strings.Contains(err.Error(), "requires upload_pacing_methods") {
+		t.Fatalf("override without opt-in: %v", err)
+	}
+	c.Servers[0].Locations[0].UploadPacingMethods = []string{"PUT"}
+	summary, err := applyPatch(c, op(&uploadPacingTimersPatch{AdmissionTimeout: ptr("2s"), ReadStallTimeout: ptr("5m"), MaxDuration: ptr("6h")}))
+	if err != nil || !strings.Contains(summary, "upload_max_duration=6h0m0s") {
+		t.Fatalf("apply = %q %v", summary, err)
+	}
+	loc := projectRoutes(c)[0].Locations[0]
+	if loc.UploadAdmissionTimeout != "2s" || loc.UploadReadStallTimeout != "5m0s" || loc.UploadMaxDuration != "6h0m0s" {
+		t.Fatalf("projection = %+v", loc)
+	}
+	before := c.Servers[0].Locations[0]
+	for _, invalid := range []*uploadPacingTimersPatch{
+		nil, {}, {AdmissionTimeout: ptr("6s")}, {ReadStallTimeout: ptr("2h")}, {MaxDuration: ptr("200h")}, {MaxDuration: ptr("soon")}, {MaxDuration: ptr("-1s")},
+	} {
+		if _, err := applyPatch(c, op(invalid)); err == nil {
+			t.Fatalf("accepted %+v", invalid)
+		}
+	}
+	if !reflect.DeepEqual(c.Servers[0].Locations[0], before) {
+		t.Fatal("rejected patch changed the route")
+	}
+	if _, err := applyPatch(c, op(&uploadPacingTimersPatch{MaxDuration: ptr("")})); err != nil ||
+		c.Servers[0].Locations[0].UploadMaxDuration != 0 || c.Servers[0].Locations[0].UploadAdmissionTimeout == 0 {
+		t.Fatalf("\"\" did not inherit only that timer: %v", err)
+	}
+	if !IsPatchOpRepeatable(op(nil)) {
+		t.Fatal("timer setter is not repeatable")
+	}
+	prev := cloneConfigForTest(t, c)
+	if _, err := applyPatch(c, op(&uploadPacingTimersPatch{MaxDuration: ptr("12h")})); err != nil {
+		t.Fatal(err)
+	}
+	d := diffConfigs(prev, c)
+	found := false
+	for _, e := range d.Modifications {
+		found = found || (e.Kind == "upload_pacing" && e.Before == "inherit" && e.After == "12h0m0s")
+	}
+	if !found {
+		t.Fatalf("diff = %+v", d.Modifications)
+	}
 }

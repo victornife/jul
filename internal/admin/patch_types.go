@@ -193,6 +193,11 @@ type patchRequest struct {
 	// method set. An empty list disables upload pacing for the route.
 	UploadPacingMethods *[]string `json:"upload_pacing_methods,omitempty"`
 
+	// location_set_upload_pacing_timers payload: the route's upload timer
+	// overrides as Go duration strings. An omitted field is unchanged; ""
+	// inherits the [upload_pacing] value.
+	UploadPacingTimers *uploadPacingTimersPatch `json:"upload_pacing_timers,omitempty"`
+
 	// listener_set_client_address payload: the trusted-proxy policy applied to
 	// every server block sharing Listen. nil clears the policy from all of
 	// them, returning the listener to peer-only identity.
@@ -233,6 +238,12 @@ type uploadPacingPatch struct {
 	AdmissionTimeout   *string `json:"admission_timeout,omitempty"`
 	ReadStallTimeout   *string `json:"read_stall_timeout,omitempty"`
 	MaxUploadDuration  *string `json:"max_upload_duration,omitempty"`
+}
+
+type uploadPacingTimersPatch struct {
+	AdmissionTimeout *string `json:"admission_timeout,omitempty"`
+	ReadStallTimeout *string `json:"read_stall_timeout,omitempty"`
+	MaxDuration      *string `json:"max_duration,omitempty"`
 }
 
 // locationCachePolicyPatch carries a location's [cache_policy] block and

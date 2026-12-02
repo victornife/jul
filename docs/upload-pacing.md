@@ -26,6 +26,7 @@ max_upload_duration = "1h"         # default 1h, at most 168h
 match = { type = "prefix", path = "/upload/" }
 proxy_pass = "http://storage"
 upload_pacing_methods = ["PUT", "POST"]
+upload_max_duration = "6h"         # optional route override, see below
 ```
 
 | Field | Meaning |
@@ -37,9 +38,18 @@ upload_pacing_methods = ["PUT", "POST"]
 | `read_stall_timeout` | Bounds each wait for client bytes while a grant is held. Budget waits are excluded. |
 | `max_upload_duration` | Absolute bound from admission until the upstream has the whole body, covering budget waits, client reads and stalled forwarding. |
 | `upload_pacing_methods` | Route opt-in: any of uppercase `POST`, `PUT`, `PATCH`, without duplicates. Omitted or `[]` leaves the route unpaced. |
+| `upload_admission_timeout` | Optional route override of `admission_timeout`, at most 5s. |
+| `upload_read_stall_timeout` | Optional route override of `read_stall_timeout`, at most 1h. |
+| `upload_max_duration` | Optional route override of `max_upload_duration`, at most 168h. |
 
-Per-location rate or timeout overrides are deferred. Every opted-in route
-shares the global budget and timeouts.
+Every opted-in route shares the one budget (rate and burst). The three route
+timer overrides replace the `[upload_pacing]` value for that route only, in
+either direction, within the same bounds; omitted or `"0s"` inherits. They
+require `upload_pacing_methods` on the same route. For example, a general API
+can keep the default `1h` while a backup route allows `6h`, and an interactive
+form can fail fast with a `250ms` admission wait while a background sync
+endpoint waits `2s` to ride out brief spikes. Per-route rates and borrowing
+belong to #769.
 
 ## Eligibility
 
@@ -144,6 +154,17 @@ expected body `S` at the expected concurrency `N`. Managed preview shows the
 time for 1 GiB and the largest single upload that fits within
 `max_upload_duration`.
 
+`client_max_body_size` does not extend the duration limit. The largest body a
+route can actually accept is the smaller of `client_max_body_size` and
+`rate × max_upload_duration` (divided by `N` when shared). For example, with
+`rate_bytes_per_second = 1048576` (1 MiB/s) and `client_max_body_size = "10g"`,
+the default `1h` ends a lone 10 GB upload with `408 upload_max_duration` after
+about 3.8 GB (3.5 GiB). A 10 GB body at 1 MiB/s needs about 2.7 hours with the
+whole budget, so raise `max_upload_duration`, or set `upload_max_duration` on
+that route only, to at least `3h`, as
+[`examples/upload-pacing/large-upload.toml`](../examples/upload-pacing/large-upload.toml)
+does. Keep the listener `read_timeout` above it too.
+
 ## Deadlines
 
 The middleware uses per-request timers and the request deadline owner, never a
@@ -178,18 +199,27 @@ connection-wide deadline, so sibling HTTP/2 and HTTP/3 streams continue.
 
 ## Lifecycle
 
-`[upload_pacing]` and `upload_pacing_methods` are hot-reloadable.
+`[upload_pacing]`, `upload_pacing_methods` and the route timer overrides are
+hot-reloadable.
 
 - Rate- or burst-only edits to an enabled budget keep admission open and update
   the existing budget without replenishing credit. A reload that does not
   change the serving configuration does not fence uploads.
-- Edits that only touch `[upload_pacing]` or `upload_pacing_methods` never
-  fence downloads: `[download_pacing]` admission stays open for every request,
-  including ordinary GETs. Changes to any other serving setting keep the
-  existing download fence.
+- Timer-only edits (`admission_timeout`, `read_stall_timeout`,
+  `max_upload_duration` or a route override, with the budget's enabled state,
+  rate, burst and opt-ins unchanged) apply to uploads admitted after
+  publication. They neither fence nor drain; in-flight uploads keep the timers
+  they were admitted with.
+- Edits that only touch `[upload_pacing]`, `upload_pacing_methods` or the
+  route timer overrides keep `[download_pacing]` admission open for every
+  request, including ordinary GETs, but only when Jul proves that the loaded
+  serving inputs are unchanged too: WAF rulesets, certificates, access-log
+  files, handler inputs, egress and route identities. A reload that also
+  changes any of those, or any other serving setting, keeps the existing
+  download fence.
 - Every other publication that touches the upload policy or the serving
-  configuration (enable, disable, timeout or opt-in edits, and changes mixed
-  with other serving edits) is route-scoped. The scope is the route and method
+  configuration (enable, disable or opt-in edits, and changes mixed with other
+  serving edits) is route-scoped. The scope is the route and method
   each request selects, evaluated with both the current and the candidate
   route table:
   1. **Fence.** New uploads that either configuration paces receive `503
@@ -210,6 +240,10 @@ connection-wide deadline, so sibling HTTP/2 and HTTP/3 streams continue.
 
 Managed preview reports the same transitions as warnings and shows sizing for
 the largest upload that fits in `max_upload_duration` at the configured rate.
+A timer-only edit is explained (`upload_pacing.timer_change`) instead of
+warned. An upload-only edit explains that downloads stay open
+(`download_pacing.upload_only`), conditional on the loaded inputs being
+unchanged at publication; otherwise the download fence applies.
 
 ## Qualification
 

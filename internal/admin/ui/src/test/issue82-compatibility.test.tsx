@@ -159,11 +159,21 @@ describe("issue #82 optional traffic-control projections", () => {
       },
     });
     renderPanel();
-    expect(await screen.findByText(/editable settings above may be staged for restart/)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/editable settings above may be staged for restart/),
+    ).toBeInTheDocument();
     for (const value of ["524288", "262144", "1234", "400", "500"]) {
       expect(screen.getByText(value)).toBeInTheDocument();
     }
-    for (const label of ["effective scope", "POST routes", "waiting", "outstanding grants", "waits since start", "queue refusals", "POST refusals"]) {
+    for (const label of [
+      "effective scope",
+      "POST routes",
+      "waiting",
+      "outstanding grants",
+      "waits since start",
+      "queue refusals",
+      "POST refusals",
+    ]) {
       expect(screen.getByText(label)).toBeInTheDocument();
     }
   });
@@ -201,7 +211,11 @@ describe("issue #82 optional traffic-control projections", () => {
     render(
       <QueryClientProvider client={client}>
         <MemoryRouter>
-          <TrafficControlEditor kind="download_pacing" current={current} onClose={() => undefined} />
+          <TrafficControlEditor
+            kind="download_pacing"
+            current={current}
+            onClose={() => undefined}
+          />
         </MemoryRouter>
       </QueryClientProvider>,
     );
@@ -247,6 +261,7 @@ describe("issue #82 optional traffic-control projections", () => {
             route_id: "upload-route",
             action: "proxy",
             upload_pacing_methods: ["PUT"],
+            upload_read_stall_timeout: "2m0s",
           },
           { index: 1, match: "/static", type: "prefix", action: "static" },
         ],
@@ -278,6 +293,13 @@ describe("issue #82 optional traffic-control projections", () => {
     });
     expect(screen.getByLabelText("Pace PUT request bodies")).toBeChecked();
     fireEvent.click(screen.getByLabelText("Pace POST request bodies"));
+    expect(screen.getByLabelText("Route read stall timeout (optional)")).toHaveValue("2m0s");
+    fireEvent.change(screen.getByLabelText("Route maximum upload duration (optional, max 168h)"), {
+      target: { value: "6h" },
+    });
+    fireEvent.change(screen.getByLabelText("Route read stall timeout (optional)"), {
+      target: { value: "" },
+    });
     fireEvent.click(screen.getByLabelText("Enable upload pacing"));
     fireEvent.change(screen.getByLabelText("Upload rate (bytes per second)"), {
       target: { value: "1048576" },
@@ -313,33 +335,112 @@ describe("issue #82 optional traffic-control projections", () => {
           route_id: "upload-route",
           upload_pacing_methods: ["POST", "PUT"],
         },
+        {
+          op: "location_set_upload_pacing_timers",
+          listen: ":443",
+          server_names: ["example.test"],
+          match_type: "prefix",
+          path: "/upload",
+          route_id: "upload-route",
+          upload_pacing_timers: { read_stall_timeout: "", max_duration: "6h" },
+        },
+      ],
+      "revision-1",
+    );
+  });
+
+  it("clears route upload timer overrides before opting the route out", async () => {
+    mocks.fetchRoutes.mockResolvedValue([
+      {
+        base_version: "revision-1",
+        listen: ":443",
+        locations: [
+          {
+            match: "/upload",
+            type: "prefix",
+            action: "proxy",
+            upload_pacing_methods: ["PUT"],
+            upload_max_duration: "6h0m0s",
+          },
+        ],
+      },
+    ]);
+    const current = {
+      base_version: "revision-1",
+      upload_pacing: {
+        enabled: true,
+        rate_bytes_per_second: 1048576,
+        burst_bytes: 1048576,
+        admission_timeout: "250ms",
+        read_stall_timeout: "1m0s",
+        max_upload_duration: "1h0m0s",
+      },
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <TrafficControlEditor kind="upload_pacing" current={current} onClose={() => undefined} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const option = await screen.findByRole("option", { name: /\/upload/ });
+    fireEvent.change(screen.getByLabelText("Proxy route"), {
+      target: { value: option.getAttribute("value") },
+    });
+    fireEvent.click(screen.getByLabelText("Pace PUT request bodies"));
+    expect(
+      screen.queryByLabelText("Route maximum upload duration (optional, max 168h)"),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
+    const target = { listen: ":443", server_names: [], match_type: "prefix", path: "/upload" };
+    expect(mocks.runPatchBatch).toHaveBeenCalledWith(
+      [
+        {
+          op: "location_set_upload_pacing_timers",
+          ...target,
+          upload_pacing_timers: { max_duration: "" },
+        },
+        { op: "location_set_upload_pacing_methods", ...target, upload_pacing_methods: [] },
       ],
       "revision-1",
     );
   });
 
   it("preserves an unsaved POST route edit until switching is confirmed", async () => {
-    mocks.fetchRoutes.mockResolvedValue([{
-      base_version: "revision-1",
-      listen: ":443",
-      locations: [
-        { match: "/first", type: "prefix", action: "proxy", download_pacing_post: false },
-        { match: "/second", type: "prefix", action: "proxy", download_pacing_post: false },
-      ],
-    }]);
+    mocks.fetchRoutes.mockResolvedValue([
+      {
+        base_version: "revision-1",
+        listen: ":443",
+        locations: [
+          { match: "/first", type: "prefix", action: "proxy", download_pacing_post: false },
+          { match: "/second", type: "prefix", action: "proxy", download_pacing_post: false },
+        ],
+      },
+    ]);
     const current = {
       base_version: "revision-1",
       download_pacing: {
-        enabled: true, available: true, rate_bytes_per_second: 262144, burst_bytes: 65536,
+        enabled: true,
+        available: true,
+        rate_bytes_per_second: 262144,
+        burst_bytes: 65536,
       },
     };
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const confirm = vi
+      .spyOn(window, "confirm")
+      .mockReturnValueOnce(false)
+      .mockReturnValueOnce(true);
     try {
       render(
         <QueryClientProvider client={client}>
           <MemoryRouter>
-            <TrafficControlEditor kind="download_pacing" current={current} onClose={() => undefined} />
+            <TrafficControlEditor
+              kind="download_pacing"
+              current={current}
+              onClose={() => undefined}
+            />
           </MemoryRouter>
         </QueryClientProvider>,
       );
@@ -371,20 +472,29 @@ describe("issue #82 optional traffic-control projections", () => {
     const route = {
       base_version: "revision-1",
       listen: ":443",
-      locations: [{ match: "/export", type: "prefix", action: "proxy", download_pacing_post: false }],
+      locations: [
+        { match: "/export", type: "prefix", action: "proxy", download_pacing_post: false },
+      ],
     };
     mocks.fetchRoutes.mockResolvedValue([route]);
     const current = {
       base_version: "revision-1",
       download_pacing: {
-        enabled: true, available: true, rate_bytes_per_second: 262144, burst_bytes: 65536,
+        enabled: true,
+        available: true,
+        rate_bytes_per_second: 262144,
+        burst_bytes: 65536,
       },
     };
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={client}>
         <MemoryRouter>
-          <TrafficControlEditor kind="download_pacing" current={current} onClose={() => undefined} />
+          <TrafficControlEditor
+            kind="download_pacing"
+            current={current}
+            onClose={() => undefined}
+          />
         </MemoryRouter>
       </QueryClientProvider>,
     );
@@ -402,22 +512,33 @@ describe("issue #82 optional traffic-control projections", () => {
   });
 
   it("requires matching revisions for a combined policy and POST route edit", async () => {
-    mocks.fetchRoutes.mockResolvedValue([{
-      base_version: "revision-2",
-      listen: ":443",
-      locations: [{ match: "/export", type: "prefix", action: "proxy", download_pacing_post: false }],
-    }]);
+    mocks.fetchRoutes.mockResolvedValue([
+      {
+        base_version: "revision-2",
+        listen: ":443",
+        locations: [
+          { match: "/export", type: "prefix", action: "proxy", download_pacing_post: false },
+        ],
+      },
+    ]);
     const current = {
       base_version: "revision-1",
       download_pacing: {
-        enabled: true, available: true, rate_bytes_per_second: 262144, burst_bytes: 65536,
+        enabled: true,
+        available: true,
+        rate_bytes_per_second: 262144,
+        burst_bytes: 65536,
       },
     };
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={client}>
         <MemoryRouter>
-          <TrafficControlEditor kind="download_pacing" current={current} onClose={() => undefined} />
+          <TrafficControlEditor
+            kind="download_pacing"
+            current={current}
+            onClose={() => undefined}
+          />
         </MemoryRouter>
       </QueryClientProvider>,
     );
@@ -444,43 +565,59 @@ describe("issue #82 optional traffic-control projections", () => {
   it.each([
     { baseVersion: undefined, canWrite: true },
     { baseVersion: "revision-1", canWrite: false },
-  ])("blocks POST route edits without a revision or write permission (%s)", async ({ baseVersion, canWrite }) => {
-    mocks.fetchRoutes.mockResolvedValue([
-      {
-        ...(baseVersion !== undefined ? { base_version: baseVersion } : {}),
-        listen: ":443",
-        locations: [{ match: "/export", type: "prefix", action: "proxy", download_pacing_post: false }],
-      },
-    ]);
-    const current = {
-      download_pacing: {
-        enabled: true,
-        available: true,
-        rate_bytes_per_second: 262144,
-        burst_bytes: 65536,
-      },
-    };
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(
-      <PermissionContext.Provider value={{ identity: null, isLoading: false, ready: true, has: (permission) => permission !== "config:write" || canWrite }}>
-        <QueryClientProvider client={client}>
-          <MemoryRouter>
-            <TrafficControlEditor kind="download_pacing" current={current} onClose={() => undefined} />
-          </MemoryRouter>
-        </QueryClientProvider>
-      </PermissionContext.Provider>,
-    );
-    const option = await screen.findByRole("option", { name: /\/export/ });
-    fireEvent.change(screen.getByLabelText("POST response route"), {
-      target: { value: option.getAttribute("value") },
-    });
-    fireEvent.click(screen.getByLabelText("Pace this route's POST responses"));
-    if (baseVersion === undefined) {
-      expect(screen.getByText(/route revision is unavailable/i)).toBeInTheDocument();
-    }
-    expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
-    expect(mocks.runPatchBatch).not.toHaveBeenCalled();
-  });
+  ])(
+    "blocks POST route edits without a revision or write permission (%s)",
+    async ({ baseVersion, canWrite }) => {
+      mocks.fetchRoutes.mockResolvedValue([
+        {
+          ...(baseVersion !== undefined ? { base_version: baseVersion } : {}),
+          listen: ":443",
+          locations: [
+            { match: "/export", type: "prefix", action: "proxy", download_pacing_post: false },
+          ],
+        },
+      ]);
+      const current = {
+        download_pacing: {
+          enabled: true,
+          available: true,
+          rate_bytes_per_second: 262144,
+          burst_bytes: 65536,
+        },
+      };
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      render(
+        <PermissionContext.Provider
+          value={{
+            identity: null,
+            isLoading: false,
+            ready: true,
+            has: (permission) => permission !== "config:write" || canWrite,
+          }}
+        >
+          <QueryClientProvider client={client}>
+            <MemoryRouter>
+              <TrafficControlEditor
+                kind="download_pacing"
+                current={current}
+                onClose={() => undefined}
+              />
+            </MemoryRouter>
+          </QueryClientProvider>
+        </PermissionContext.Provider>,
+      );
+      const option = await screen.findByRole("option", { name: /\/export/ });
+      fireEvent.change(screen.getByLabelText("POST response route"), {
+        target: { value: option.getAttribute("value") },
+      });
+      fireEvent.click(screen.getByLabelText("Pace this route's POST responses"));
+      if (baseVersion === undefined) {
+        expect(screen.getByText(/route revision is unavailable/i)).toBeInTheDocument();
+      }
+      expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
+      expect(mocks.runPatchBatch).not.toHaveBeenCalled();
+    },
+  );
 
   it("renders cache tranche summary and edits tranche fields in TrafficControlEditor", async () => {
     const current = {
@@ -538,9 +675,13 @@ describe("issue #82 optional traffic-control projections", () => {
     fireEvent.click(screen.getByLabelText("Enable range-aware caching"));
     for (const invalidVal of ["1.9", "-1", "17"]) {
       fireEvent.change(screen.getByLabelText("Maximum ranges"), { target: { value: invalidVal } });
-      expect(screen.getByText(/Maximum ranges must be an integer between 0 and 16/)).toBeInTheDocument();
+      expect(
+        screen.getByText(/Maximum ranges must be an integer between 0 and 16/),
+      ).toBeInTheDocument();
     }
     fireEvent.change(screen.getByLabelText("Maximum ranges"), { target: { value: "2" } });
-    expect(screen.queryByText(/Maximum ranges must be an integer between 0 and 16/)).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/Maximum ranges must be an integer between 0 and 16/),
+    ).not.toBeInTheDocument();
   });
 });
