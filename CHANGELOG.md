@@ -35,6 +35,17 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   reload returning to a path whose old writer is still closing waits for that
   close, bounded by the reload deadline, so a path never has two writers.
   Upload pacing and broader qualification remain pending.
+- Add an independent process-wide `[upload_pacing]` request-body budget for
+  POST, PUT and PATCH bodies on non-gRPC proxy routes opted in with
+  `upload_pacing_methods` (#768 Milestone 2). Admission waits at most
+  `admission_timeout` before reading the body or dispatching upstream and
+  refuses with an attributable `429` and `Retry-After`; `read_stall_timeout`,
+  `max_upload_duration` and the HTTP/3 `read_timeout` end slow bodies with
+  `408`. Each byte is charged once across WAF inspection and forwarding.
+  Enabling waits only for opted-in in-flight bodies; rate and burst edits are
+  live. Adds admin `upload_pacing_set` and
+  `location_set_upload_pacing_methods`, Console controls, status, preview
+  sizing and upload pacing metrics.
 - Add opt-in shared HTTP response-body pacing for eligible static and proxy
   downloads, with bounded waiting, uninterrupted enabled rate/burst tuning,
   reload-safe budget accounting, Console controls and a constrained-link

@@ -804,6 +804,24 @@ func diffLocationFields(server, key string, b, a *config.LocationConfig, beforeG
 	}
 	d.cover("servers.*.locations.*.download_pacing_post")
 
+	if !slices.Equal(b.UploadPacingMethods, a.UploadPacingMethods) {
+		methods := func(m []string) string {
+			if len(m) == 0 {
+				return "off"
+			}
+			return strings.Join(m, ",")
+		}
+		d.mod(DiffEntry{
+			Kind: "upload_pacing", Name: name,
+			Before: methods(b.UploadPacingMethods), After: methods(a.UploadPacingMethods),
+			Detail: "Change request-body upload pacing methods on route " + key,
+		}, "route "+name+" upload pacing methods")
+		if len(a.UploadPacingMethods) != 0 && afterConfig != nil {
+			explainUploadPacingSizing(projectUploadPacing(afterConfig), d)
+		}
+	}
+	d.cover("servers.*.locations.*.upload_pacing_methods")
+
 	// Per-route rate-limit override.
 	diffRateLimit(server, key, b.RateLimit, a.RateLimit, d)
 

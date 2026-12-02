@@ -511,10 +511,15 @@ func (f *Firewall) serveHTTP(w http.ResponseWriter, r *http.Request, next http.H
 		}
 		if err := errors.Join(res.readErr, res.writeErr); err != nil {
 			var maxBytesErr *http.MaxBytesError
+			var paced interface{ UploadPacingStatus() int }
 			if errors.As(err, &maxBytesErr) {
 				outcome = OutcomeRejectedBodyLimit
 				errorCategory = "request_body_limit"
 				clientStatus = http.StatusRequestEntityTooLarge
+			} else if errors.As(err, &paced) {
+				outcome = OutcomeInspectionError
+				errorCategory = "request_body_upload_pacing"
+				clientStatus = paced.UploadPacingStatus()
 			} else {
 				outcome = OutcomeInspectionError
 				errorCategory = "request_body_read_error"

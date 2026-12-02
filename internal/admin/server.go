@@ -365,6 +365,8 @@ type Deps struct {
 	Stats func() observability.StatsSnapshot
 	// DownloadPacingSnapshot reports bounded process-wide pacing activity.
 	DownloadPacingSnapshot func() observability.DownloadPacingMetricsSnapshot
+	// UploadPacingSnapshot reports bounded process-wide upload pacing activity.
+	UploadPacingSnapshot func() observability.DownloadPacingMetricsSnapshot
 	// InspectionSnapshot reports process-wide governor limits and charged
 	// usage.
 	InspectionSnapshot func() inspection.Snapshot

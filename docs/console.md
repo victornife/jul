@@ -1419,6 +1419,13 @@ does not by itself prove a slow client. Compare these with upstream admission
 and downstream timeout signals. Disabling pacing stops new selections, but
 activity can remain while previously selected responses finish.
 
+The Upload pacing card edits the independent `[upload_pacing]` budget and its
+three timeouts, and sets a selected non-gRPC proxy route's
+`upload_pacing_methods` against the projected revision. An optional measured
+downlink suggests an 80% ceiling, and the preview shows how long a 1 GiB body
+takes at the configured rate. Enabling waits only for in-flight bodies on
+opted-in routes; see the [upload pacing reference](upload-pacing.md).
+
 Cache intentionally has no `cache_set`. The editor regenerates the complete
 seven-field `[cache]` table from the exact raw fetch and keeps the candidate and
 its `base_version` together in memory. It always stages and never offers Apply

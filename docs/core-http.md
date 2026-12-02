@@ -486,6 +486,16 @@ Labels fall into three classes by what bounds them:
 | `jul_download_pacing_selections_total` | `outcome` | fixed selection, bypass and rejection outcomes |
 | `jul_download_pacing_waiters` | — | single series |
 | `jul_download_pacing_waits_total` | — | single series |
+| `jul_upload_pacing_charged_bytes_total` | — | single series (bytes read from the client and charged once across inspection and forwarding) |
+| `jul_upload_pacing_enabled` | — | single series |
+| `jul_upload_pacing_failures_total` | `reason` | fixed (`read_stall_timeout`/`max_duration`/`read_timeout`/`unknown`) |
+| `jul_upload_pacing_grants` | — | single series |
+| `jul_upload_pacing_queue_rejections_total` | — | single series |
+| `jul_upload_pacing_refusals_total` | `reason` | fixed admission, transition, unavailable and unsupported reasons |
+| `jul_upload_pacing_reserved_bytes` | — | single series |
+| `jul_upload_pacing_selections_total` | `outcome` | fixed selection, disabled and rejection outcomes |
+| `jul_upload_pacing_waiters` | — | single series |
+| `jul_upload_pacing_waits_total` | — | single series |
 | `jul_cache_events_total` | `state` | fixed (`HIT`/`MISS`/`STALE`/`REVALIDATED`/`BYPASS`) |
 | `jul_cache_revalidations_total` | `outcome` | fixed (`stored`/`not_modified`/`uncacheable`/`origin_error`/`canceled`/`panic`/`no_lease`/`deduplicated`) |
 | `jul_cache_capture_skipped_total` | `reason` | fixed (`oversize`/`budget`) |

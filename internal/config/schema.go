@@ -32,6 +32,8 @@ type Config struct {
 	RateLimit   RateLimitConfig   `toml:"rate_limit"`
 	// DownloadPacing configures the optional node-wide HTTP response-body budget.
 	DownloadPacing *DownloadPacingConfig `toml:"download_pacing,omitempty"`
+	// UploadPacing configures the optional node-wide HTTP request-body budget.
+	UploadPacing *UploadPacingConfig `toml:"upload_pacing,omitempty"`
 	// QuotaPolicies declares named process-local request budgets. Routes opt in
 	// explicitly; omission leaves the existing rate-limit behavior unchanged.
 	QuotaPolicies map[string]QuotaPolicyConfig `toml:"quota_policies,omitempty"`
@@ -637,6 +639,10 @@ type LocationConfig struct {
 	// DownloadPacingPost opts POST responses into the process-wide download
 	// budget. It does not change the methods accepted by this location.
 	DownloadPacingPost bool `toml:"download_pacing_post,omitempty"`
+	// UploadPacingMethods opts request bodies of the listed methods (POST,
+	// PUT, PATCH) on this non-gRPC HTTP proxy route into the process-wide
+	// upload budget. It does not change the methods accepted by this location.
+	UploadPacingMethods []string `toml:"upload_pacing_methods,omitempty"`
 
 	// Reverse proxy. ProxyPass is either an upstream reference
 	// ("http://name") or a concrete URL ("http://127.0.0.1:3000").
@@ -1589,6 +1595,60 @@ type DownloadPacingConfig struct {
 	RateBytesPerSecond int64 `toml:"rate_bytes_per_second"`
 	// BurstBytes is the aggregate bucket capacity in body bytes.
 	BurstBytes int64 `toml:"burst_bytes"`
+}
+
+// UploadPacingConfig describes a shared, process-wide request-body budget.
+// The policy is disabled by default. Omitted timeouts use finite defaults.
+type UploadPacingConfig struct {
+	// Enabled requests node-wide upload pacing.
+	Enabled bool `toml:"enabled"`
+	// RateBytesPerSecond is the sustained aggregate request-body byte rate.
+	RateBytesPerSecond int64 `toml:"rate_bytes_per_second"`
+	// BurstBytes is the aggregate bucket capacity in request-body bytes.
+	BurstBytes int64 `toml:"burst_bytes"`
+	// AdmissionTimeout bounds the initial budget wait before any body read,
+	// automatic 100 Continue, or upstream payload forwarding.
+	AdmissionTimeout Duration `toml:"admission_timeout,omitempty"`
+	// ReadStallTimeout bounds each wait for client bytes while a grant is held.
+	// Token waits are excluded.
+	ReadStallTimeout Duration `toml:"read_stall_timeout,omitempty"`
+	// MaxUploadDuration bounds the whole paced upload, including token waits,
+	// body reads and stalled upstream forwarding.
+	MaxUploadDuration Duration `toml:"max_upload_duration,omitempty"`
+}
+
+// Upload pacing timeout defaults and limits.
+const (
+	DefaultUploadAdmissionTimeout  = 250 * time.Millisecond
+	MaxUploadAdmissionTimeout      = 5 * time.Second
+	DefaultUploadReadStallTimeout  = 60 * time.Second
+	MaxUploadReadStallTimeout      = time.Hour
+	DefaultUploadMaxUploadDuration = time.Hour
+	MaxUploadMaxUploadDuration     = 7 * 24 * time.Hour
+)
+
+// EffectiveAdmissionTimeout returns the configured or default admission wait.
+func (c *UploadPacingConfig) EffectiveAdmissionTimeout() time.Duration {
+	if c == nil || c.AdmissionTimeout == 0 {
+		return DefaultUploadAdmissionTimeout
+	}
+	return c.AdmissionTimeout.Std()
+}
+
+// EffectiveReadStallTimeout returns the configured or default read-stall bound.
+func (c *UploadPacingConfig) EffectiveReadStallTimeout() time.Duration {
+	if c == nil || c.ReadStallTimeout == 0 {
+		return DefaultUploadReadStallTimeout
+	}
+	return c.ReadStallTimeout.Std()
+}
+
+// EffectiveMaxUploadDuration returns the configured or default absolute bound.
+func (c *UploadPacingConfig) EffectiveMaxUploadDuration() time.Duration {
+	if c == nil || c.MaxUploadDuration == 0 {
+		return DefaultUploadMaxUploadDuration
+	}
+	return c.MaxUploadDuration.Std()
 }
 
 // QuotaPolicyConfig defines one fixed process-local request budget. Class

@@ -66,6 +66,21 @@ func SelectionFromContext(ctx context.Context) (Selection, bool) {
 	return selection, ok
 }
 
+type uploadSelectionContextKey struct{}
+
+// WithUploadSelection records the request-body budget decision pinned to the
+// serving handler generation. It is independent of the response selection.
+func WithUploadSelection(ctx context.Context, selection Selection) context.Context {
+	return context.WithValue(ctx, uploadSelectionContextKey{}, selection)
+}
+
+// UploadSelectionFromContext returns the request-body decision made at the
+// serving boundary.
+func UploadSelectionFromContext(ctx context.Context) (Selection, bool) {
+	selection, ok := ctx.Value(uploadSelectionContextKey{}).(Selection)
+	return selection, ok
+}
+
 // Done releases the response's transition lease. It is safe to call repeatedly.
 func (l *UnpacedLease) Done() {
 	l.once.Do(func() {

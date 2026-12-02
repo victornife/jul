@@ -1,0 +1,37 @@
+# Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+# SPDX-License-Identifier: agpl
+
+# About 8 MB/s for all paced uploads together, sized for an 80 Mbit/s
+# downlink's 80% headroom (80,000,000 / 8 * 0.8).
+[upload_pacing]
+enabled = true
+rate_bytes_per_second = 8000000
+burst_bytes = 1048576
+admission_timeout = "250ms"
+read_stall_timeout = "60s"
+# A 20 GB body at the full budget needs about 42 minutes; at a quarter
+# share, about 2.8 hours.
+max_upload_duration = "3h"
+
+[[upstreams]]
+name = "storage"
+servers = ["127.0.0.1:18091"]
+  [upstreams.resilience]
+  max_active_requests = 32
+  max_pending_requests = 0
+
+[[servers]]
+listen = "127.0.0.1:18090"
+# Above max_upload_duration so the listener never cuts a paced body first.
+read_timeout = "3h30m"
+
+  [[servers.locations]]
+  match = { type = "prefix", path = "/upload/", methods = ["POST", "PUT", "PATCH"] }
+  proxy_pass = "http://storage"
+  client_max_body_size = "25g"
+  proxy_send_timeout = "5m"
+  upload_pacing_methods = ["POST", "PUT", "PATCH"]
+
+  [[servers.locations]]
+  match = { type = "prefix", path = "/" }
+  proxy_pass = "http://storage"

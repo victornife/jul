@@ -1,0 +1,94 @@
+// Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+// SPDX-License-Identifier: agpl
+
+package config
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestUploadPacingConfiguration(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		policy *UploadPacingConfig
+		want   string
+	}{
+		{"omitted", nil, ""},
+		{"enabled defaults", &UploadPacingConfig{Enabled: true, RateBytesPerSecond: 1, BurstBytes: 65536}, ""},
+		{"enabled missing values", &UploadPacingConfig{Enabled: true}, "requires a positive rate and burst"},
+		{"small burst", &UploadPacingConfig{BurstBytes: 65535}, "burst_bytes"},
+		{"excessive rate", &UploadPacingConfig{RateBytesPerSecond: 1<<30 + 1}, "rate_bytes_per_second"},
+		{"maximum timeouts", &UploadPacingConfig{
+			AdmissionTimeout: Duration(5 * time.Second), ReadStallTimeout: Duration(time.Hour), MaxUploadDuration: Duration(7 * 24 * time.Hour),
+		}, ""},
+		{"admission too long", &UploadPacingConfig{AdmissionTimeout: Duration(5*time.Second + 1)}, "admission_timeout"},
+		{"stall too long", &UploadPacingConfig{ReadStallTimeout: Duration(time.Hour + 1)}, "read_stall_timeout"},
+		{"duration too long", &UploadPacingConfig{MaxUploadDuration: Duration(7*24*time.Hour + 1)}, "max_upload_duration"},
+		{"negative duration", &UploadPacingConfig{MaxUploadDuration: -1}, "max_upload_duration"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := validKnownValueConfig()
+			cfg.UploadPacing = tt.policy
+			err := Validate(cfg)
+			if tt.want == "" && err != nil {
+				t.Fatal(err)
+			}
+			if tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)) {
+				t.Fatalf("Validate() = %v, want %q", err, tt.want)
+			}
+		})
+	}
+	var nilPolicy *UploadPacingConfig
+	if nilPolicy.EffectiveAdmissionTimeout() != 250*time.Millisecond ||
+		nilPolicy.EffectiveReadStallTimeout() != time.Minute || nilPolicy.EffectiveMaxUploadDuration() != time.Hour {
+		t.Fatal("omitted timeouts did not use the documented defaults")
+	}
+}
+
+func TestUploadPacingMethodsRouteValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		methods []string
+		edit    func(*Config)
+		want    string
+	}{
+		{"proxy", []string{"POST", "PUT", "PATCH"}, func(*Config) {}, ""},
+		{"empty is unpaced", []string{}, func(c *Config) { c.Servers[0].Locations[0].GRPC = true }, ""},
+		{"lowercase", []string{"post"}, func(*Config) {}, "not one of POST, PUT, PATCH"},
+		{"GET", []string{"GET"}, func(*Config) {}, "not one of POST, PUT, PATCH"},
+		{"duplicate", []string{"PUT", "PUT"}, func(*Config) {}, "duplicate method"},
+		{"grpc", []string{"POST"}, func(c *Config) { c.Servers[0].Locations[0].GRPC = true }, "non-gRPC HTTP proxy_pass"},
+		{"static", []string{"POST"}, func(c *Config) {
+			loc := &c.Servers[0].Locations[0]
+			loc.ProxyPass, loc.Root = "", t.TempDir()
+		}, "non-gRPC HTTP proxy_pass"},
+		{"plugin", []string{"POST"}, func(c *Config) { c.Servers[0].Plugins = []string{"example"} }, "plugins are not supported"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := ProxyTarget("http://127.0.0.1:9001", ":8080")
+			cfg.Servers[0].Locations[0].UploadPacingMethods = tc.methods
+			tc.edit(cfg)
+			err := Validate(cfg)
+			if tc.want == "" && err != nil {
+				t.Fatal(err)
+			}
+			if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("validation error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+	cfg := ProxyTarget("http://127.0.0.1:9001", ":8080")
+	cfg.UploadPacing = &UploadPacingConfig{Enabled: true, RateBytesPerSecond: 1024, BurstBytes: 65536, MaxUploadDuration: Duration(3 * time.Hour)}
+	cfg.Servers[0].Locations[0].UploadPacingMethods = []string{"PUT"}
+	raw, err := Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := Parse(raw)
+	if err != nil || parsed.UploadPacing == nil || parsed.UploadPacing.MaxUploadDuration.Std() != 3*time.Hour ||
+		len(parsed.Servers[0].Locations[0].UploadPacingMethods) != 1 {
+		t.Fatalf("upload pacing did not round-trip: %+v %v", parsed, err)
+	}
+}

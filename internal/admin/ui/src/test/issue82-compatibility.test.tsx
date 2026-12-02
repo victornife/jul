@@ -72,6 +72,7 @@ describe("issue #82 optional traffic-control projections", () => {
       "Compression",
       "Rate limiting",
       "Download pacing",
+      "Upload pacing",
       "Early admission",
       "Application quotas",
       "Cache",
@@ -83,12 +84,12 @@ describe("issue #82 optional traffic-control projections", () => {
     }
 
     const edits = await screen.findAllByRole("button", { name: "Edit" });
-    expect(edits).toHaveLength(10);
+    expect(edits).toHaveLength(11);
     for (const edit of edits) {
       expect(edit).toBeDisabled();
       expect(edit).toHaveAttribute("aria-describedby");
     }
-    expect(screen.getAllByText(/Unavailable on this server/)).toHaveLength(10);
+    expect(screen.getAllByText(/Unavailable on this server/)).toHaveLength(11);
     expect(screen.queryByText(/^enabled$/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/^disabled$/i)).not.toBeInTheDocument();
   });
@@ -226,6 +227,91 @@ describe("issue #82 optional traffic-control projections", () => {
           selector_version: "global-v1",
           route_id: "export-route",
           enabled: true,
+        },
+      ],
+      "revision-1",
+    );
+  });
+
+  it("builds sparse upload policy and route method edits against one revision", async () => {
+    mocks.fetchRoutes.mockResolvedValue([
+      {
+        base_version: "revision-1",
+        listen: ":443",
+        server_names: ["example.test"],
+        locations: [
+          {
+            index: 0,
+            match: "/upload",
+            type: "prefix",
+            route_id: "upload-route",
+            action: "proxy",
+            upload_pacing_methods: ["PUT"],
+          },
+          { index: 1, match: "/static", type: "prefix", action: "static" },
+        ],
+      },
+    ]);
+    const current = {
+      base_version: "revision-1",
+      upload_pacing: {
+        enabled: false,
+        rate_bytes_per_second: 0,
+        burst_bytes: 0,
+        admission_timeout: "250ms",
+        read_stall_timeout: "1m0s",
+        max_upload_duration: "1h0m0s",
+      },
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <TrafficControlEditor kind="upload_pacing" current={current} onClose={() => undefined} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const option = await screen.findByRole("option", { name: /example.test.*\/upload/ });
+    expect(screen.queryByRole("option", { name: /\/static/ })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Proxy route"), {
+      target: { value: option.getAttribute("value") },
+    });
+    expect(screen.getByLabelText("Pace PUT request bodies")).toBeChecked();
+    fireEvent.click(screen.getByLabelText("Pace POST request bodies"));
+    fireEvent.click(screen.getByLabelText("Enable upload pacing"));
+    fireEvent.change(screen.getByLabelText("Upload rate (bytes per second)"), {
+      target: { value: "1048576" },
+    });
+    fireEvent.change(screen.getByLabelText("Upload burst (bytes)"), {
+      target: { value: "1048576" },
+    });
+    fireEvent.change(screen.getByLabelText("Maximum upload duration (max 168h)"), {
+      target: { value: "3h" },
+    });
+    fireEvent.change(screen.getByLabelText("Measured downlink (bits per second, optional)"), {
+      target: { value: "100000000" },
+    });
+    expect(screen.getByText(/Suggested initial ceiling: 10000000 bytes\/s/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
+    expect(mocks.runPatchBatch).toHaveBeenCalledWith(
+      [
+        {
+          op: "upload_pacing_set",
+          upload_pacing: {
+            enabled: true,
+            rate_bytes_per_second: 1048576,
+            burst_bytes: 1048576,
+            max_upload_duration: "3h",
+          },
+        },
+        {
+          op: "location_set_upload_pacing_methods",
+          listen: ":443",
+          server_names: ["example.test"],
+          match_type: "prefix",
+          path: "/upload",
+          route_id: "upload-route",
+          upload_pacing_methods: ["POST", "PUT"],
         },
       ],
       "revision-1",

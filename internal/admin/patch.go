@@ -51,6 +51,35 @@ func applyPatch(c *config.Config, req patchRequest) (string, error) {
 		loc.DownloadPacingPost = *req.Enabled
 		return fmt.Sprintf("route %s%s POST response pacing %s", srv.Listen, loc.Match.Path, onOff(*req.Enabled)), nil
 
+	case "location_set_upload_pacing_methods":
+		if req.UploadPacingMethods == nil {
+			return "", fmt.Errorf("location_set_upload_pacing_methods: upload_pacing_methods is required ([] disables)")
+		}
+		srv, loc, err := resolveLocationMutationTarget(c, req)
+		if err != nil {
+			return "", err
+		}
+		methods := append([]string(nil), (*req.UploadPacingMethods)...)
+		seen := make(map[string]bool, len(methods))
+		for _, m := range methods {
+			if !config.UploadPacingMethodAllowed(m) {
+				return "", fmt.Errorf("location_set_upload_pacing_methods: %q is not one of POST, PUT, PATCH (uppercase)", m)
+			}
+			if seen[m] {
+				return "", fmt.Errorf("location_set_upload_pacing_methods: duplicate method %q", m)
+			}
+			seen[m] = true
+		}
+		if len(methods) == 0 {
+			methods = nil
+		}
+		loc.UploadPacingMethods = methods
+		state := "off"
+		if len(methods) != 0 {
+			state = strings.Join(methods, ", ")
+		}
+		return fmt.Sprintf("route %s%s upload pacing methods %s", srv.Listen, loc.Match.Path, state), nil
+
 	case "route_toggle_cache":
 		loc, err := findLocation(c, req.locationTarget())
 		if err != nil {
@@ -823,6 +852,9 @@ func applyPatch(c *config.Config, req patchRequest) (string, error) {
 
 	case "download_pacing_set":
 		return applyDownloadPacingSet(c, req.DownloadPacing)
+
+	case "upload_pacing_set":
+		return applyUploadPacingSet(c, req.UploadPacing)
 
 	case "location_set_predicates":
 		loc, err := findLocation(c, req.locationTarget())

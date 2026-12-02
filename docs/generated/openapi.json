@@ -9902,6 +9902,38 @@
                   },
                   "additionalProperties": false
                 },
+                "upload_pacing": {
+                  "type": "object",
+                  "properties": {
+                    "admission_timeout": {
+                      "type": "string"
+                    },
+                    "burst_bytes": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "max_upload_duration": {
+                      "type": "string"
+                    },
+                    "rate_bytes_per_second": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "read_stall_timeout": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "upload_pacing_methods": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
                 "upstream": {
                   "type": "string"
                 },

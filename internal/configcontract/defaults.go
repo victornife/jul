@@ -43,6 +43,10 @@ var DefaultOverrides = map[string]string{
 	"global.shutdown_timeout":                     "30s",
 	"global.config_authority":                     "file_owned",
 
+	"upload_pacing.admission_timeout":   "250ms",
+	"upload_pacing.read_stall_timeout":  "60s",
+	"upload_pacing.max_upload_duration": "1h",
+
 	"servers.*.client_address.forwarded_headers": "[forwarded, x-forwarded-for]",
 	"servers.*.client_address.max_hops":          "16",
 	"servers.*.max_header_bytes":                 "1m",

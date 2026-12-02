@@ -82,6 +82,13 @@ demonstrates the candidate shared response-body budget independently of these
 quota examples. It accounts for writer-accepted body bytes, not network
 emission, and needs uplink headroom. Broader protocol and deployment
 qualification remains pending under [#626](https://github.com/victornife/jul/issues/626).
+
+### Uploads
+
+The independent [upload pacing](upload-pacing.md) budget limits request-body
+bytes/s on opted-in non-gRPC proxy routes. It runs after these admission and
+quota checks and refuses with `429` when no grant is available within
+`admission_timeout`. See the [large-upload example](../examples/upload-pacing/README.md).
 Selected POST response bodies can share that budget, independently of request
 quotas; uploads are not paced. Plan for longer upstream-slot holds and
 application-level reconciliation if a mutation completes before a response

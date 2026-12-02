@@ -449,6 +449,76 @@ func applyDownloadPacingSet(c *config.Config, p *downloadPacingPatch) (string, e
 	return summarizeChangedFields("download pacing", changed), nil
 }
 
+func applyUploadPacingSet(c *config.Config, p *uploadPacingPatch) (string, error) {
+	if p == nil || (p.Enabled == nil && p.RateBytesPerSecond == nil && p.BurstBytes == nil &&
+		p.AdmissionTimeout == nil && p.ReadStallTimeout == nil && p.MaxUploadDuration == nil) {
+		return "", fmt.Errorf("upload_pacing_set: at least one field is required")
+	}
+	var before config.UploadPacingConfig
+	if c.UploadPacing != nil {
+		before = *c.UploadPacing
+	}
+	next := before
+	if p.Enabled != nil {
+		next.Enabled = *p.Enabled
+	}
+	if p.RateBytesPerSecond != nil {
+		next.RateBytesPerSecond = *p.RateBytesPerSecond
+	}
+	if p.BurstBytes != nil {
+		next.BurstBytes = *p.BurstBytes
+	}
+	durations := []struct {
+		name string
+		in   *string
+		out  *config.Duration
+	}{
+		{"admission_timeout", p.AdmissionTimeout, &next.AdmissionTimeout},
+		{"read_stall_timeout", p.ReadStallTimeout, &next.ReadStallTimeout},
+		{"max_upload_duration", p.MaxUploadDuration, &next.MaxUploadDuration},
+	}
+	for _, d := range durations {
+		if d.in == nil {
+			continue
+		}
+		if strings.TrimSpace(*d.in) == "" {
+			*d.out = 0
+			continue
+		}
+		v, err := time.ParseDuration(*d.in)
+		if err != nil {
+			return "", fmt.Errorf("upload_pacing_set: %s: %w", d.name, err)
+		}
+		*d.out = config.Duration(v)
+	}
+	if errs := config.ValidateUploadPacing(&next); len(errs) != 0 {
+		return "", fmt.Errorf("upload_pacing_set: %w", errs[0])
+	}
+	var changed []string
+	if before.Enabled != next.Enabled {
+		changed = append(changed, "enabled")
+	}
+	if before.RateBytesPerSecond != next.RateBytesPerSecond {
+		changed = append(changed, "rate_bytes_per_second")
+	}
+	if before.BurstBytes != next.BurstBytes {
+		changed = append(changed, "burst_bytes")
+	}
+	if before.AdmissionTimeout != next.AdmissionTimeout {
+		changed = append(changed, "admission_timeout")
+	}
+	if before.ReadStallTimeout != next.ReadStallTimeout {
+		changed = append(changed, "read_stall_timeout")
+	}
+	if before.MaxUploadDuration != next.MaxUploadDuration {
+		changed = append(changed, "max_upload_duration")
+	}
+	if c.UploadPacing != nil || len(changed) != 0 {
+		c.UploadPacing = &next
+	}
+	return summarizeChangedFields("upload pacing", changed), nil
+}
+
 func hasGlobalFields(p *globalPatch) bool {
 	return p.WorkerThreads != nil || p.LogLevel != nil || p.LogFormat != nil ||
 		p.ShutdownTimeout != nil || p.ReloadTimeout != nil || p.RedactMinSecretLength != nil ||

@@ -94,6 +94,61 @@ export function buildDownloadPacingPatch(
     : { op: "download_pacing_set", download_pacing };
 }
 
+export interface UploadPacingDraft {
+  enabled: boolean;
+  rateBytesPerSecond: number;
+  burstBytes: number;
+  admissionTimeout: string;
+  readStallTimeout: string;
+  maxUploadDuration: string;
+}
+
+export function seedUploadPacing(current: TrafficControls): UploadPacingDraft {
+  return {
+    enabled: current.upload_pacing?.enabled ?? false,
+    rateBytesPerSecond: current.upload_pacing?.rate_bytes_per_second ?? 0,
+    burstBytes: current.upload_pacing?.burst_bytes ?? 0,
+    admissionTimeout: current.upload_pacing?.admission_timeout ?? "250ms",
+    readStallTimeout: current.upload_pacing?.read_stall_timeout ?? "1m0s",
+    maxUploadDuration: current.upload_pacing?.max_upload_duration ?? "1h0m0s",
+  };
+}
+
+export function buildUploadPacingPatch(
+  initial: UploadPacingDraft,
+  current: UploadPacingDraft,
+): ConfigPatch | null {
+  const upload_pacing: Extract<ConfigPatch, { op: "upload_pacing_set" }>["upload_pacing"] = {};
+  if (current.enabled !== initial.enabled) upload_pacing.enabled = current.enabled;
+  if (current.rateBytesPerSecond !== initial.rateBytesPerSecond)
+    upload_pacing.rate_bytes_per_second = current.rateBytesPerSecond;
+  if (current.burstBytes !== initial.burstBytes) upload_pacing.burst_bytes = current.burstBytes;
+  if (current.admissionTimeout.trim() !== initial.admissionTimeout)
+    upload_pacing.admission_timeout = current.admissionTimeout.trim();
+  if (current.readStallTimeout.trim() !== initial.readStallTimeout)
+    upload_pacing.read_stall_timeout = current.readStallTimeout.trim();
+  if (current.maxUploadDuration.trim() !== initial.maxUploadDuration)
+    upload_pacing.max_upload_duration = current.maxUploadDuration.trim();
+  return Object.keys(upload_pacing).length === 0
+    ? null
+    : { op: "upload_pacing_set", upload_pacing };
+}
+
+export const UPLOAD_PACING_METHODS = ["POST", "PUT", "PATCH"] as const;
+
+/** Orders a method opt-in set canonically so unchanged selections compare equal. */
+export function normalizeUploadMethods(methods: readonly string[]): string[] {
+  return UPLOAD_PACING_METHODS.filter((method) => methods.includes(method));
+}
+
+/**
+ * Bytes/s ceiling for one direction from a measured link in bits/s: 80% of the
+ * raw rate, leaving headroom for framing, retransmissions and unpaced traffic.
+ */
+export function pacingHeadroomBytesPerSecond(linkBitsPerSecond: number): number {
+  return linkBitsPerSecond > 0 ? Math.floor((linkBitsPerSecond / 8) * 0.8) : 0;
+}
+
 export interface ServerLimitsDraft {
   bodyLimit: string;
   readTimeout: string;
@@ -121,15 +176,18 @@ export function seedGlobalSettings(current: GlobalSettingsProjection): GlobalSet
     shutdownTimeout: current.shutdown_timeout,
     reloadTimeout: current.reload_timeout,
     redactMinSecretLength: current.redact_min_secret_length,
-    inspection: current.inspection === undefined ? undefined : {
-      mode: current.inspection.mode,
-      maxBufferedBytes: current.inspection.max_buffered_bytes ?? "",
-      maxGuestCapacityBytes: current.inspection.max_guest_capacity_bytes ?? undefined,
-      maxResponseHeaderBytes: current.inspection.max_response_header_bytes ?? "",
-      maxConcurrentEvaluations: String(current.inspection.max_concurrent_evaluations),
-      evaluationQueueTimeout: current.inspection.evaluation_queue_timeout ?? "",
-      bodyTimeout: current.inspection.body_timeout ?? "",
-    },
+    inspection:
+      current.inspection === undefined
+        ? undefined
+        : {
+            mode: current.inspection.mode,
+            maxBufferedBytes: current.inspection.max_buffered_bytes ?? "",
+            maxGuestCapacityBytes: current.inspection.max_guest_capacity_bytes ?? undefined,
+            maxResponseHeaderBytes: current.inspection.max_response_header_bytes ?? "",
+            maxConcurrentEvaluations: String(current.inspection.max_concurrent_evaluations),
+            evaluationQueueTimeout: current.inspection.evaluation_queue_timeout ?? "",
+            bodyTimeout: current.inspection.body_timeout ?? "",
+          },
   };
 }
 
@@ -157,8 +215,11 @@ export function buildGlobalPatch(
     if (after.mode !== before.mode) inspection.mode = after.mode;
     if (after.maxBufferedBytes !== before.maxBufferedBytes)
       inspection.max_buffered_bytes = after.maxBufferedBytes;
-    if (before.maxGuestCapacityBytes !== undefined && after.maxGuestCapacityBytes !== undefined &&
-      after.maxGuestCapacityBytes !== before.maxGuestCapacityBytes)
+    if (
+      before.maxGuestCapacityBytes !== undefined &&
+      after.maxGuestCapacityBytes !== undefined &&
+      after.maxGuestCapacityBytes !== before.maxGuestCapacityBytes
+    )
       inspection.max_guest_capacity_bytes = after.maxGuestCapacityBytes;
     if (after.maxResponseHeaderBytes !== before.maxResponseHeaderBytes)
       inspection.max_response_header_bytes = after.maxResponseHeaderBytes;
@@ -170,11 +231,13 @@ export function buildGlobalPatch(
       inspection.max_concurrent_evaluations = slots;
     }
     if (after.evaluationQueueTimeout !== before.evaluationQueueTimeout) {
-      if (after.evaluationQueueTimeout.trim() === "") throw new Error("Enter a duration; use 0s to disable queueing.");
+      if (after.evaluationQueueTimeout.trim() === "")
+        throw new Error("Enter a duration; use 0s to disable queueing.");
       inspection.evaluation_queue_timeout = after.evaluationQueueTimeout;
     }
     if (after.bodyTimeout !== before.bodyTimeout) {
-      if (after.bodyTimeout.trim() === "") throw new Error("Enter a duration; use 0s to disable the body deadline.");
+      if (after.bodyTimeout.trim() === "")
+        throw new Error("Enter a duration; use 0s to disable the body deadline.");
       inspection.body_timeout = after.bodyTimeout;
     }
     if (hasOwnFields(inspection)) global.inspection = inspection;

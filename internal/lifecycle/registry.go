@@ -37,6 +37,7 @@ const (
 	SubCORS            Subsystem = "cors"
 	SubDiscovery       Subsystem = "discovery"
 	SubDownloadPacing  Subsystem = "download_pacing"
+	SubUploadPacing    Subsystem = "upload_pacing"
 	SubEgress          Subsystem = "egress"
 	SubErrorLog        Subsystem = "error_log"
 	SubErrorPages      Subsystem = "error_pages"
@@ -103,6 +104,7 @@ var subsystemDescriptions = map[Subsystem]string{
 	SubCORS:            "Per-location Cross-Origin Resource Sharing policy and the preflight terminator it turns on.",
 	SubDiscovery:       "Dynamic backend discovery for an upstream pool.",
 	SubDownloadPacing:  "Process-wide HTTP response-body pacing configuration.",
+	SubUploadPacing:    "Process-wide HTTP request-body pacing configuration.",
 	SubEgress:          "The outbound-destination allow-list applied to auxiliary fetches.",
 	SubErrorLog:        "Legacy error-log destinations kept for v1 compatibility.",
 	SubErrorPages:      "Per-server custom error documents.",
@@ -199,6 +201,7 @@ var Registry = assemble(
 	cacheEntries(),
 	compressionEntries(),
 	downloadPacingEntries(),
+	uploadPacingEntries(),
 	egressEntries(),
 	globalEntries(),
 	observabilityEntries(),
@@ -540,6 +543,19 @@ func rateLimitEntries() []Entry {
 	return out
 }
 
+func uploadPacingEntries() []Entry {
+	const tuning = "enabled rate/burst-only tuning keeps admission open and preserves budget credit; mixed changes may fence upload selections and disabled values are stored"
+	const timeouts = "timeouts are rebuilt with the handler generation and apply to uploads admitted afterwards; admitted uploads keep their original bounds"
+	return []Entry{
+		hot("upload_pacing.enabled", SubUploadPacing, "the process-owned upload budget is published with the handler generation; enable waits for in-flight unpaced body-bearing requests to finish"),
+		hot("upload_pacing.rate_bytes_per_second", SubUploadPacing, tuning),
+		hot("upload_pacing.burst_bytes", SubUploadPacing, tuning),
+		hot("upload_pacing.admission_timeout", SubUploadPacing, timeouts),
+		hot("upload_pacing.read_stall_timeout", SubUploadPacing, timeouts),
+		hot("upload_pacing.max_upload_duration", SubUploadPacing, timeouts),
+	}
+}
+
 func downloadPacingEntries() []Entry {
 	return []Entry{
 		hot("download_pacing.enabled", SubDownloadPacing, "the process-owned budget is published with the handler generation; enable waits for existing unpaced requests to finish"),
@@ -651,6 +667,8 @@ func locationEntries() []Entry {
 	)...)
 	out = append(out, hot(loc+"download_pacing_post", SubDownloadPacing,
 		"POST eligibility is published with the handler generation under the download pacing selection fence"))
+	out = append(out, hot(loc+"upload_pacing_methods", SubUploadPacing,
+		"method eligibility is published with the handler generation under the upload pacing selection fence"))
 	out = append(out, hotGroup(SubAuth, "auth modifiers are rebuilt around each location action on every successful reload",
 		loc+"auth.allow",
 		loc+"auth.basic.file",

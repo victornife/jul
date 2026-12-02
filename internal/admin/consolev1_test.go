@@ -154,7 +154,7 @@ func TestStatusAPI(t *testing.T) {
 			SendTimeout:   config.Duration(time.Minute),
 			Locations: []config.LocationConfig{
 				{Root: "./public", Cache: true, QuotaPolicy: "app", AdmissionPolicy: "edge"},
-				{ProxyPass: "https://127.0.0.1:9000", Auth: &config.AuthConfig{}, RequireClientCert: true},
+				{ProxyPass: "https://127.0.0.1:9000", Auth: &config.AuthConfig{}, RequireClientCert: true, UploadPacingMethods: []string{"PUT"}},
 				{GRPCTranscode: &config.GRPCTranscodeConfig{Target: "127.0.0.1:50051"}},
 			},
 		}},
@@ -176,6 +176,7 @@ func TestStatusAPI(t *testing.T) {
 		Observability:  config.ObservabilityConfig{Metrics: config.MetricsConfig{RouteLabel: true}},
 		RateLimit:      config.RateLimitConfig{Enabled: true, Rate: 100},
 		DownloadPacing: &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 262144, BurstBytes: 65536},
+		UploadPacing:   &config.UploadPacingConfig{Enabled: true, RateBytesPerSecond: 1048576, BurstBytes: 65536},
 		Cache:          config.CacheConfig{Enabled: true, Lock: true, LockTimeout: config.Duration(5 * time.Second)},
 		Admin:          config.AdminConfig{Enabled: true, Listen: "127.0.0.1:9090"},
 	}
@@ -204,7 +205,7 @@ func TestStatusAPI(t *testing.T) {
 	wantActive := []string{
 		"Virtual hosts", "Static file serving", "Reverse proxy", "Response cache",
 		"Downstream send timeout",
-		"Compression", "Rate limiting", "Download pacing", "Early admission", "Application quotas", "TLS", "Mutual TLS (client certs)", "ACME DNS-01 (RFC 2136)",
+		"Compression", "Rate limiting", "Download pacing", "Upload pacing", "Early admission", "Application quotas", "TLS", "Mutual TLS (client certs)", "ACME DNS-01 (RFC 2136)",
 		"Access control (auth)", "Trusted client address", "HTTP/3 (QUIC)",
 		"WebSocket Extended CONNECT (HTTP/2)", "WebSocket Extended CONNECT (HTTP/3)",
 		"WebSocket upstream HTTP/3",
@@ -229,6 +230,10 @@ func TestStatusAPI(t *testing.T) {
 	}
 	if got := statusRows["Download pacing"].Detail; !strings.Contains(got, "262144 bytes/s") || !strings.Contains(got, "not network emission") {
 		t.Errorf("download pacing status detail = %q", got)
+	}
+	if got := statusRows["Upload pacing"].Detail; !strings.Contains(got, "1048576 bytes/s") || !strings.Contains(got, "1 opted-in route;") ||
+		!strings.Contains(got, "max duration 1h0m0s") {
+		t.Errorf("upload pacing status detail = %q", got)
 	}
 	wantInactive := []string{"FastCGI / uWSGI", "gRPC passthrough", "L4 stream proxy", "WASM plugins", "Secret references", "Web application firewall (WAF)"}
 	for _, name := range wantInactive {

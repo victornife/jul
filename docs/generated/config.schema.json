@@ -2212,6 +2212,13 @@
                   },
                   "type": "array"
                 },
+                "upload_pacing_methods": {
+                  "description": "Opt request bodies of the listed methods (POST, PUT, PATCH) on this non-gRPC HTTP proxy route into the shared upload budget without changing route methods",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
                 "uwsgi_pass": {
                   "description": "UWSGIPass is the uWSGI backend address this location dispatches to",
                   "type": "string"
@@ -2924,6 +2931,50 @@
         "type": "object"
       },
       "type": "array"
+    },
+    "upload_pacing": {
+      "additionalProperties": false,
+      "properties": {
+        "admission_timeout": {
+          "default": "250ms",
+          "description": "AdmissionTimeout bounds the initial budget wait before any body read, automatic 100 Continue, or upstream payload forwarding",
+          "pattern": "^-?([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",
+          "type": "string",
+          "x-jul-constraint": "0 < value <= 5s"
+        },
+        "burst_bytes": {
+          "description": "BurstBytes is the aggregate bucket capacity in request-body bytes",
+          "type": "integer",
+          "x-jul-constraint": "0 or 65536..16777216"
+        },
+        "enabled": {
+          "description": "Enabled requests node-wide upload pacing",
+          "type": "boolean",
+          "x-jul-constraint": "true requires a positive rate and a burst of at least 65536 bytes"
+        },
+        "max_upload_duration": {
+          "default": "1h",
+          "description": "MaxUploadDuration bounds the whole paced upload, including token waits, body reads and stalled upstream forwarding",
+          "pattern": "^-?([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",
+          "type": "string",
+          "x-jul-constraint": "0 < value <= 168h"
+        },
+        "rate_bytes_per_second": {
+          "description": "RateBytesPerSecond is the sustained aggregate request-body byte rate",
+          "maximum": 1073741824,
+          "minimum": 0,
+          "type": "integer",
+          "x-jul-constraint": "0..1073741824"
+        },
+        "read_stall_timeout": {
+          "default": "60s",
+          "description": "ReadStallTimeout bounds each wait for client bytes while a grant is held",
+          "pattern": "^-?([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",
+          "type": "string",
+          "x-jul-constraint": "0 < value <= 1h"
+        }
+      },
+      "type": "object"
     },
     "upstreams": {
       "items": {

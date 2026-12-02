@@ -136,6 +136,7 @@ var DescriptionOverrides = map[string]string{
 	"servers.*.locations.*.backend_tls.client_key":  "ClientKey is the private key paired with client_cert for backend mutual TLS; both are required together",
 	"servers.*.locations.*.cache_control":           "CacheControl sets a fixed Cache-Control response header value for this location",
 	"servers.*.locations.*.download_pacing_post":    "Opt POST responses on this static or non-gRPC proxy route into the shared download budget without changing route methods",
+	"servers.*.locations.*.upload_pacing_methods":   "Opt request bodies of the listed methods (POST, PUT, PATCH) on this non-gRPC HTTP proxy route into the shared upload budget without changing route methods",
 	"servers.*.locations.*.cors.enabled":            "Enabled turns on this location's CORS policy",
 	"servers.*.locations.*.directory_listing":       "DirectoryListing serves an auto-generated index when a directory has no index file",
 	"servers.*.locations.*.fastcgi_params.*":        "FastCGIParams are additional FastCGI protocol parameters passed to the backend",

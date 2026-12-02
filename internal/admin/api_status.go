@@ -114,6 +114,18 @@ func downloadPacingPostRouteCount(c *config.Config) int {
 	return count
 }
 
+func uploadPacingRouteCount(c *config.Config) int {
+	count := 0
+	for _, server := range c.Servers {
+		for _, location := range server.Locations {
+			if len(location.UploadPacingMethods) != 0 {
+				count++
+			}
+		}
+	}
+	return count
+}
+
 // runtimeStatus inspects the parsed configuration and reports, per shipped
 // capability, whether it is active and a short detail. The console renders this
 // as the Status overview so an operator can see at a glance what the running
@@ -510,6 +522,21 @@ func (s *Server) runtimeStatus(c *config.Config) []FeatureStatus {
 		pacingDetail += "; pacing activity unavailable"
 	}
 
+	uploadActive := c.UploadPacing != nil && c.UploadPacing.Enabled
+	uploadDetail := "Independent request-body budget for opted-in POST, PUT and PATCH proxy routes"
+	if uploadActive {
+		uploadDetail = fmt.Sprintf("%d bytes/s, %d-byte burst; %s; stall %s, max duration %s",
+			c.UploadPacing.RateBytesPerSecond, c.UploadPacing.BurstBytes, countUnit(uploadPacingRouteCount(c), "opted-in route"),
+			c.UploadPacing.EffectiveReadStallTimeout(), c.UploadPacing.EffectiveMaxUploadDuration())
+	}
+	if s.deps.UploadPacingSnapshot != nil {
+		pacing := s.deps.UploadPacingSnapshot()
+		uploadDetail += fmt.Sprintf("; waiting: %d, outstanding grants: %d; refusals: %d, timeouts: %d (since start)",
+			pacing.Waiters, pacing.Outstanding, pacing.UploadRefusals, pacing.UploadFailures)
+	} else if uploadActive {
+		uploadDetail += "; pacing activity unavailable"
+	}
+
 	return []FeatureStatus{
 		{Group: "Traffic", Name: "Virtual hosts", Active: len(c.Servers) > 0, Detail: vhostDetail},
 		{Group: "Traffic", Name: "Downstream send timeout", Active: sendTimeoutServers+sendTimeoutLocations > 0, Detail: countUnit(sendTimeoutServers, "server default") + "; " + countUnit(sendTimeoutLocations, "location override")},
@@ -523,6 +550,7 @@ func (s *Server) runtimeStatus(c *config.Config) []FeatureStatus {
 		{Group: "Traffic", Name: "Compression", Active: c.Compression.IsEnabled(), Detail: comprDetail},
 		{Group: "Traffic", Name: "Rate limiting", Active: c.RateLimit.Enabled, Detail: rlDetail},
 		{Group: "Traffic", Name: "Download pacing", Active: pacingActive, Detail: pacingDetail},
+		{Group: "Traffic", Name: "Upload pacing", Active: uploadActive, Detail: uploadDetail},
 		{Group: "Traffic", Name: "Early admission", Active: admissionRoutes > 0, Detail: admissionDetail},
 		{Group: "Traffic", Name: "Application quotas", Active: quotaRoutes > 0, Detail: quotaDetail},
 

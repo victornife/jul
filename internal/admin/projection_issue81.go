@@ -127,6 +127,34 @@ type ServerLimitsProjection struct {
 	IdleTimeout       string   `json:"idle_timeout"`
 }
 
+// UploadPacingProjection reports persisted [upload_pacing] settings. Duration
+// fields are effective values, so omitted settings show their defaults.
+type UploadPacingProjection struct {
+	Enabled            bool   `json:"enabled"`
+	RateBytesPerSecond int64  `json:"rate_bytes_per_second"`
+	BurstBytes         int64  `json:"burst_bytes"`
+	AdmissionTimeout   string `json:"admission_timeout"`
+	ReadStallTimeout   string `json:"read_stall_timeout"`
+	MaxUploadDuration  string `json:"max_upload_duration"`
+}
+
+// UploadPacingRuntimeProjection is the sampled process-wide upload budget.
+type UploadPacingRuntimeProjection struct {
+	Enabled            bool   `json:"enabled"`
+	Routes             int    `json:"routes"`
+	RateBytesPerSecond int64  `json:"rate_bytes_per_second"`
+	BurstBytes         int64  `json:"burst_bytes"`
+	AvailableBytes     int64  `json:"available_bytes"`
+	Waiters            int    `json:"waiters"`
+	Outstanding        int    `json:"outstanding"`
+	ReservedBytes      int64  `json:"reserved_bytes"`
+	ChargedBytes       uint64 `json:"charged_bytes"`
+	Waits              uint64 `json:"waits"`
+	QueueRejected      uint64 `json:"queue_rejected"`
+	Refusals           uint64 `json:"refusals"`
+	Failures           uint64 `json:"failures"`
+}
+
 // issue81TrafficControlsProjection is the v2 wire response for the existing
 // Global & Traffic Controls area. Keeping it separate from the legacy internal
 // projection avoids widening the per-location rate-limit contract.
@@ -138,6 +166,8 @@ type issue81TrafficControlsProjection struct {
 	RateLimit             *GlobalRateLimitProjection       `json:"rate_limit"`
 	DownloadPacing        DownloadPacingProjection         `json:"download_pacing"`
 	DownloadPacingRuntime *DownloadPacingRuntimeProjection `json:"download_pacing_runtime,omitempty"`
+	UploadPacing          UploadPacingProjection           `json:"upload_pacing"`
+	UploadPacingRuntime   *UploadPacingRuntimeProjection   `json:"upload_pacing_runtime,omitempty"`
 	QuotaPolicies         []QuotaPolicyProjection          `json:"quota_policies"`
 	AdmissionPolicies     []AdmissionPolicyProjection      `json:"admission_policies"`
 	Cache                 *CompleteCacheProjection         `json:"cache"`
@@ -235,6 +265,21 @@ func projectDownloadPacing(c *config.Config) DownloadPacingProjection {
 	}
 }
 
+func projectUploadPacing(c *config.Config) UploadPacingProjection {
+	p := c.UploadPacing
+	out := UploadPacingProjection{
+		AdmissionTimeout:  p.EffectiveAdmissionTimeout().String(),
+		ReadStallTimeout:  p.EffectiveReadStallTimeout().String(),
+		MaxUploadDuration: p.EffectiveMaxUploadDuration().String(),
+	}
+	if p != nil {
+		out.Enabled = p.Enabled
+		out.RateBytesPerSecond = p.RateBytesPerSecond
+		out.BurstBytes = p.BurstBytes
+	}
+	return out
+}
+
 func projectCacheSettings(c *config.Config) *CompleteCacheProjection {
 	memory := string(mustMarshal(c.Cache.MemoryMaxSize.MarshalText()))
 	return &CompleteCacheProjection{
@@ -280,6 +325,7 @@ func projectIssue81TrafficControls(c *config.Config) issue81TrafficControlsProje
 		Compression:       projectCompressionSettings(c),
 		RateLimit:         projectGlobalRateLimit(c),
 		DownloadPacing:    projectDownloadPacing(c),
+		UploadPacing:      projectUploadPacing(c),
 		QuotaPolicies:     projectQuotaPolicies(c),
 		AdmissionPolicies: projectAdmissionPolicies(c),
 		Cache:             projectCacheSettings(c),

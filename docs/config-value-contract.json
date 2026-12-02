@@ -1674,6 +1674,54 @@
       "active_when": "tracing enabled"
     },
     {
+      "go_field": "UploadPacingConfig.AdmissionTimeout",
+      "path": "upload_pacing.admission_timeout",
+      "kind": "duration",
+      "constraint": "0 < value <= 5s",
+      "zero_semantics": "omitted/zero selects 250ms",
+      "active_when": "used when pacing is enabled"
+    },
+    {
+      "go_field": "UploadPacingConfig.BurstBytes",
+      "path": "upload_pacing.burst_bytes",
+      "kind": "integer",
+      "constraint": "0 or 65536..16777216",
+      "zero_semantics": "omitted/zero is allowed only while disabled",
+      "active_when": "validated when set; used when pacing is enabled"
+    },
+    {
+      "go_field": "UploadPacingConfig.Enabled",
+      "path": "upload_pacing.enabled",
+      "kind": "boolean",
+      "constraint": "true requires a positive rate and a burst of at least 65536 bytes",
+      "zero_semantics": "omitted/false leaves upload pacing disabled",
+      "active_when": "always"
+    },
+    {
+      "go_field": "UploadPacingConfig.MaxUploadDuration",
+      "path": "upload_pacing.max_upload_duration",
+      "kind": "duration",
+      "constraint": "0 < value <= 168h",
+      "zero_semantics": "omitted/zero selects 1h",
+      "active_when": "used when pacing is enabled"
+    },
+    {
+      "go_field": "UploadPacingConfig.RateBytesPerSecond",
+      "path": "upload_pacing.rate_bytes_per_second",
+      "kind": "integer",
+      "constraint": "0..1073741824",
+      "zero_semantics": "omitted/zero is allowed only while disabled",
+      "active_when": "validated when set; used when pacing is enabled"
+    },
+    {
+      "go_field": "UploadPacingConfig.ReadStallTimeout",
+      "path": "upload_pacing.read_stall_timeout",
+      "kind": "duration",
+      "constraint": "0 < value <= 1h",
+      "zero_semantics": "omitted/zero selects 60s",
+      "active_when": "used when pacing is enabled"
+    },
+    {
       "go_field": "UpstreamConfig.FailTimeout",
       "path": "upstreams[].fail_timeout",
       "kind": "duration",

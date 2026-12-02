@@ -150,6 +150,7 @@ func Validate(c *Config) error {
 					errs = append(errs, fmt.Errorf("%s.download_pacing_post: plugins are not supported", locWhere))
 				}
 			}
+			errs = append(errs, validateUploadPacingMethods(srv, loc, locWhere)...)
 		}
 
 		// Server-level middleware plugins must name middleware plugins.
@@ -240,6 +241,7 @@ func Validate(c *Config) error {
 	errs = append(errs, validateCompression(c.Compression)...)
 	errs = append(errs, validateRateLimit(c.RateLimit, "[rate_limit]", false)...)
 	errs = append(errs, validateDownloadPacing(c.DownloadPacing)...)
+	errs = append(errs, ValidateUploadPacing(c.UploadPacing)...)
 	errs = append(errs, validateWAF(c.WAF, "[waf]")...)
 	errs = append(errs, validateTracing(c.Observability.Tracing)...)
 	errs = append(errs, validateAccessLog(c.Observability.AccessLog)...)
@@ -266,6 +268,71 @@ func validateDownloadPacing(c *DownloadPacingConfig) []error {
 		if c.RateBytesPerSecond == 0 || c.BurstBytes == 0 {
 			errs = append(errs, errors.New("[download_pacing] enabled requires a positive rate and burst"))
 		}
+	}
+	return errs
+}
+
+// ValidateUploadPacing reports [upload_pacing] field errors; the admin patch
+// path reuses it so the API and configuration validation cannot drift.
+func ValidateUploadPacing(c *UploadPacingConfig) []error {
+	if c == nil {
+		return nil
+	}
+	var errs []error
+	if c.RateBytesPerSecond < 0 || c.RateBytesPerSecond > downloadbudget.MaxRate {
+		errs = append(errs, fmt.Errorf("[upload_pacing] 'rate_bytes_per_second' must be between 0 and %d", downloadbudget.MaxRate))
+	}
+	if c.BurstBytes < 0 || c.BurstBytes > downloadbudget.MaxBurst || (c.BurstBytes > 0 && c.BurstBytes < downloadbudget.MaxChunk) {
+		errs = append(errs, fmt.Errorf("[upload_pacing] 'burst_bytes' must be 0 or between %d and %d", downloadbudget.MaxChunk, downloadbudget.MaxBurst))
+	}
+	if c.Enabled && (c.RateBytesPerSecond == 0 || c.BurstBytes == 0) {
+		errs = append(errs, errors.New("[upload_pacing] enabled requires a positive rate and burst"))
+	}
+	bounds := []struct {
+		name  string
+		value Duration
+		max   time.Duration
+	}{
+		{"admission_timeout", c.AdmissionTimeout, MaxUploadAdmissionTimeout},
+		{"read_stall_timeout", c.ReadStallTimeout, MaxUploadReadStallTimeout},
+		{"max_upload_duration", c.MaxUploadDuration, MaxUploadMaxUploadDuration},
+	}
+	for _, b := range bounds {
+		if b.value < 0 || b.value.Std() > b.max {
+			errs = append(errs, fmt.Errorf("[upload_pacing] '%s' must be positive and at most %s (omit for the default)", b.name, b.max))
+		}
+	}
+	return errs
+}
+
+// UploadPacingMethodAllowed reports whether method can opt into upload pacing.
+func UploadPacingMethodAllowed(method string) bool {
+	return method == "POST" || method == "PUT" || method == "PATCH"
+}
+
+func validateUploadPacingMethods(srv ServerConfig, loc LocationConfig, where string) []error {
+	if loc.UploadPacingMethods == nil {
+		return nil
+	}
+	var errs []error
+	seen := make(map[string]bool, len(loc.UploadPacingMethods))
+	for _, method := range loc.UploadPacingMethods {
+		switch {
+		case !UploadPacingMethodAllowed(method):
+			errs = append(errs, fmt.Errorf("%s.upload_pacing_methods: %q is not one of POST, PUT, PATCH (uppercase)", where, method))
+		case seen[method]:
+			errs = append(errs, fmt.Errorf("%s.upload_pacing_methods: duplicate method %q", where, method))
+		}
+		seen[method] = true
+	}
+	if len(loc.UploadPacingMethods) == 0 {
+		return errs
+	}
+	if !LocationUsesHTTPProxy(loc) {
+		errs = append(errs, fmt.Errorf("%s.upload_pacing_methods: requires a non-gRPC HTTP proxy_pass route", where))
+	}
+	if len(srv.Plugins) > 0 || len(loc.Plugins) > 0 || loc.Plugin != "" {
+		errs = append(errs, fmt.Errorf("%s.upload_pacing_methods: plugins are not supported", where))
 	}
 	return errs
 }

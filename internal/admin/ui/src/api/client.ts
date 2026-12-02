@@ -917,6 +917,7 @@ export const LocationProjectionSchema = z.object({
   quota_operation: z.string().optional(),
   admission_policy: z.string().optional(),
   download_pacing_post: z.boolean().optional(),
+  upload_pacing_methods: z.array(z.string()).optional(),
   rate_limit_detail: z
     .object({
       enabled: z.boolean(),
@@ -1514,6 +1515,33 @@ export const TrafficControlsSchema = z.object({
       waits: z.number(),
       queue_rejected: z.number(),
       post_admission_refusals: z.number(),
+    })
+    .optional(),
+  upload_pacing: z
+    .object({
+      enabled: z.boolean(),
+      rate_bytes_per_second: z.number(),
+      burst_bytes: z.number(),
+      admission_timeout: z.string(),
+      read_stall_timeout: z.string(),
+      max_upload_duration: z.string(),
+    })
+    .optional(),
+  upload_pacing_runtime: z
+    .object({
+      enabled: z.boolean(),
+      routes: z.number(),
+      rate_bytes_per_second: z.number(),
+      burst_bytes: z.number(),
+      available_bytes: z.number(),
+      waiters: z.number(),
+      outstanding: z.number(),
+      reserved_bytes: z.number(),
+      charged_bytes: z.number(),
+      waits: z.number(),
+      queue_rejected: z.number(),
+      refusals: z.number(),
+      failures: z.number(),
     })
     .optional(),
   quota_policies: z.array(QuotaPolicyProjectionSchema).optional(),
@@ -2810,6 +2838,11 @@ export type ConfigPatch =
   | ({ op: "route_set_target"; target: string } & RouteTarget)
   | ({ op: "location_set_download_pacing_post"; enabled: boolean; route_id?: string } & RouteTarget)
   | { op: "location_set_download_pacing_post"; enabled: boolean; route_id: string }
+  | ({
+      op: "location_set_upload_pacing_methods";
+      upload_pacing_methods: string[];
+      route_id?: string;
+    } & RouteTarget)
   | ({ op: "route_toggle_cache"; enabled: boolean } & RouteTarget)
   | ({ op: "location_cache_policy_set"; cache_policy: LocationCachePolicyPatch } & RouteTarget)
   | ({ op: "location_cache_policy_clear" } & RouteTarget)
@@ -2936,6 +2969,17 @@ export type ConfigPatch =
   | {
       op: "download_pacing_set";
       download_pacing: { enabled?: boolean; rate_bytes_per_second?: number; burst_bytes?: number };
+    }
+  | {
+      op: "upload_pacing_set";
+      upload_pacing: {
+        enabled?: boolean;
+        rate_bytes_per_second?: number;
+        burst_bytes?: number;
+        admission_timeout?: string;
+        read_stall_timeout?: string;
+        max_upload_duration?: string;
+      };
     }
   | { op: "quota_policy_set"; quota_policy: QuotaPolicyPatch }
   | { op: "quota_policy_remove"; quota_policy_name: string }

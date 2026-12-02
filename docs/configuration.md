@@ -265,6 +265,13 @@ For a selected location, `location_set_download_pacing_post` sets its
 durable `route_id`. It can be previewed in the same ordered batch as
 `download_pacing_set`; the opt-in shares the existing download budget.
 
+`upload_pacing_set` patches `[upload_pacing]` (`enabled`,
+`rate_bytes_per_second`, `burst_bytes`, and the `admission_timeout`,
+`read_stall_timeout` and `max_upload_duration` duration strings, where `""`
+restores the default). `location_set_upload_pacing_methods` replaces a proxy
+location's `upload_pacing_methods` (uppercase `POST`, `PUT`, `PATCH`; `[]`
+clears it). See [upload pacing](upload-pacing.md).
+
 Each payload is required and must contain at least one field. Omitted fields
 preserve the current value; explicit false, zero, empty string, and empty arrays
 are supplied values. Lists are copied before they enter candidate state. Every

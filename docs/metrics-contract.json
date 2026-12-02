@@ -856,6 +856,76 @@
       "state": "released_v2.0.0"
     },
     {
+      "name": "jul_upload_pacing_charged_bytes_total",
+      "type": "counter",
+      "help": "Body bytes charged to the upload budget at grant settlement.",
+      "labels": [],
+      "state": "merged_release_pending"
+    },
+    {
+      "name": "jul_upload_pacing_enabled",
+      "type": "gauge",
+      "help": "Whether new eligible request bodies use the process upload budget.",
+      "labels": [],
+      "state": "merged_release_pending"
+    },
+    {
+      "name": "jul_upload_pacing_failures_total",
+      "type": "counter",
+      "help": "Paced request bodies terminated by an upload pacing timeout, labeled by bounded reason.",
+      "labels": ["reason"],
+      "state": "merged_release_pending"
+    },
+    {
+      "name": "jul_upload_pacing_grants",
+      "type": "gauge",
+      "help": "Current outstanding upload budget grants.",
+      "labels": [],
+      "state": "merged_release_pending"
+    },
+    {
+      "name": "jul_upload_pacing_queue_rejections_total",
+      "type": "counter",
+      "help": "Upload budget acquisitions refused because the wait queue was full.",
+      "labels": [],
+      "state": "merged_release_pending"
+    },
+    {
+      "name": "jul_upload_pacing_refusals_total",
+      "type": "counter",
+      "help": "Upload pacing refusals before the request body was read or forwarded, labeled by bounded reason.",
+      "labels": ["reason"],
+      "state": "merged_release_pending"
+    },
+    {
+      "name": "jul_upload_pacing_reserved_bytes",
+      "type": "gauge",
+      "help": "Body bytes reserved by upload budget grants and waiters.",
+      "labels": [],
+      "state": "merged_release_pending"
+    },
+    {
+      "name": "jul_upload_pacing_selections_total",
+      "type": "counter",
+      "help": "Upload pacing selection outcomes for opted-in body-bearing requests, labeled by bounded outcome.",
+      "labels": ["outcome"],
+      "state": "merged_release_pending"
+    },
+    {
+      "name": "jul_upload_pacing_waiters",
+      "type": "gauge",
+      "help": "Current requests waiting for upload budget grants.",
+      "labels": [],
+      "state": "merged_release_pending"
+    },
+    {
+      "name": "jul_upload_pacing_waits_total",
+      "type": "counter",
+      "help": "Upload budget acquisitions that entered the bounded wait queue.",
+      "labels": [],
+      "state": "merged_release_pending"
+    },
+    {
       "name": "jul_upstream_active_requests",
       "type": "gauge",
       "help": "Admitted logical requests, streams and connections currently in flight for a pool, labeled by pool.",

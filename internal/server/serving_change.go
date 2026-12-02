@@ -45,8 +45,9 @@ func (p *ReloadPlan) AssessServingChange() error {
 		if live.EffectiveConfig == nil || p.Candidate.Effective == nil {
 			return lifecycle.ErrNilConfig
 		}
-		if !sameDownloadPolicy(downloadPolicy(live.EffectiveConfig), downloadPolicy(p.Candidate.Effective)) {
-			p.pacingTuningOnly = DownloadPacingTuningOnly(live.EffectiveConfig, p.Candidate.Effective)
+		if !sameDownloadPolicy(downloadPolicy(live.EffectiveConfig), downloadPolicy(p.Candidate.Effective)) ||
+			!sameDownloadPolicy(uploadPolicy(live.EffectiveConfig), uploadPolicy(p.Candidate.Effective)) {
+			p.pacingTuningOnly = PacingTuningOnly(live.EffectiveConfig, p.Candidate.Effective)
 			p.ServingChange = ServingChangeAssessment{Evidence: ServingConfigChanged}
 			return nil
 		}
@@ -135,20 +136,6 @@ func (p *ReloadPlan) AssessServingChange() error {
 		p.ServingChange = ServingChangeAssessment{NoChange: true, Evidence: evidence}
 		return nil
 	})
-}
-
-// DownloadPacingTuningOnly proves that an enabled policy edit is the only
-// effective serving configuration change. Lifecycle's keyed extraction can
-// collapse ordered or duplicate routes and backends, so the same comparisons
-// used by serving-change assessment are required here too.
-func DownloadPacingTuningOnly(current, candidate *config.Config) bool {
-	before, after := downloadPolicy(current), downloadPolicy(candidate)
-	if before == nil || after == nil || *before == *after {
-		return false
-	}
-	normalized := *candidate
-	normalized.DownloadPacing = current.DownloadPacing
-	return SameServingConfiguration(current, &normalized)
 }
 
 // SameServingConfiguration compares effective serving configuration only;

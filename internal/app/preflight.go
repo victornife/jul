@@ -235,7 +235,7 @@ func (p *Preflight) applyCandidate(ctx context.Context, candidate *config.Candid
 		beforeEffective = prevCandidate.Effective
 	}
 	if (mode == PreflightHot || mode == PreflightAdoptPreview) && live.EffectiveConfig != nil &&
-		server.DownloadPacingTuningOnly(live.EffectiveConfig, candidate.Effective) {
+		server.PacingTuningOnly(live.EffectiveConfig, candidate.Effective) {
 		ctx = server.WithPacingTuningProof(ctx)
 	}
 	if err := p.dryRun(ctx, candidate.Effective); err != nil {

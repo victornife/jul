@@ -17,11 +17,11 @@ are deterministic renderings of it. Conceptual reload behavior is described in
 
 | Measure | Count |
 | --- | --- |
-| Schema paths (containers included) | 539 |
-| Schema leaves (configurable values) | 450 |
-| Registry entries | 450 |
+| Schema paths (containers included) | 547 |
+| Schema leaves (configurable values) | 457 |
+| Registry entries | 457 |
 | Startup-consumed entries | 39 |
-| Class `hot_reload` | 398 |
+| Class `hot_reload` | 405 |
 | Class `restart_required` | 39 |
 | Class `new_listener_only` | 7 |
 | Class `ignored_deprecated` | 4 |
@@ -109,6 +109,7 @@ set, so preview and apply reach the same verdict.
 | `tls` | TLS termination material and parameters for a listener. |
 | `tracing` | OpenTelemetry tracing export. |
 | `try_files` | Static-file fallback chains. |
+| `upload_pacing` | Process-wide HTTP request-body pacing configuration. |
 | `upstream` | Backend pools and their balancing policy. |
 | `uwsgi` | uWSGI upstream dispatch. |
 | `waf` | Web application firewall policy. |
@@ -405,6 +406,7 @@ value is compared as a digest so no secret material leaves the process.
 | `servers.*.locations.*.sharing.external_enforcer` | `hot_reload` | `routing` | — | the handler tree is rebuilt from the effective config on each successful reload |
 | `servers.*.locations.*.sharing.mode` | `hot_reload` | `routing` | — | the handler tree is rebuilt from the effective config on each successful reload |
 | `servers.*.locations.*.try_files` | `hot_reload` | `try_files` | — | the handler tree is rebuilt from the effective config on each successful reload |
+| `servers.*.locations.*.upload_pacing_methods` | `hot_reload` | `upload_pacing` | — | method eligibility is published with the handler generation under the upload pacing selection fence |
 | `servers.*.locations.*.uwsgi_pass` | `hot_reload` | `uwsgi` | — | the handler tree is rebuilt from the effective config on each successful reload |
 | `servers.*.locations.*.waf.block_status` | `hot_reload` | `waf` | — | the WAF policy is rebuilt on each successful reload |
 | `servers.*.locations.*.waf.blocking_paranoia` | `hot_reload` | `waf` | — | the WAF policy is rebuilt on each successful reload |
@@ -480,6 +482,12 @@ value is compared as a digest so no secret material leaves the process.
 | `stream.*.sni_routes.*` | `hot_reload` | `stream` | — | the stream listener swaps its route pointer atomically on each successful reload |
 | `stream.*.tls_passthrough` | `hot_reload` | `stream` | — | the stream listener swaps its route pointer atomically on each successful reload |
 | `stream.*.trusted_proxies` | `hot_reload` | `stream` | — | the stream listener swaps its route pointer atomically on each successful reload |
+| `upload_pacing.admission_timeout` | `hot_reload` | `upload_pacing` | — | timeouts are rebuilt with the handler generation and apply to uploads admitted afterwards; admitted uploads keep their original bounds |
+| `upload_pacing.burst_bytes` | `hot_reload` | `upload_pacing` | — | enabled rate/burst-only tuning keeps admission open and preserves budget credit; mixed changes may fence upload selections and disabled values are stored |
+| `upload_pacing.enabled` | `hot_reload` | `upload_pacing` | — | the process-owned upload budget is published with the handler generation; enable waits for in-flight unpaced body-bearing requests to finish |
+| `upload_pacing.max_upload_duration` | `hot_reload` | `upload_pacing` | — | timeouts are rebuilt with the handler generation and apply to uploads admitted afterwards; admitted uploads keep their original bounds |
+| `upload_pacing.rate_bytes_per_second` | `hot_reload` | `upload_pacing` | — | enabled rate/burst-only tuning keeps admission open and preserves budget credit; mixed changes may fence upload selections and disabled values are stored |
+| `upload_pacing.read_stall_timeout` | `hot_reload` | `upload_pacing` | — | timeouts are rebuilt with the handler generation and apply to uploads admitted afterwards; admitted uploads keep their original bounds |
 | `upstreams.*.backend_tls.ca_file` | `hot_reload` | `backend_tls` | digest | the resolved policy is part of the pool's identity, so a changed policy — including a certificate rotated in place — rebuilds the pool and its probe client on the next successful reload |
 | `upstreams.*.backend_tls.ca_mode` | `hot_reload` | `backend_tls` | — | the resolved policy is part of the pool's identity, so a changed policy — including a certificate rotated in place — rebuilds the pool and its probe client on the next successful reload |
 | `upstreams.*.backend_tls.client_cert` | `hot_reload` | `backend_tls` | digest | the resolved policy is part of the pool's identity, so a changed policy — including a certificate rotated in place — rebuilds the pool and its probe client on the next successful reload |

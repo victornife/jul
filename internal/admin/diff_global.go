@@ -362,12 +362,35 @@ const (
 	pacingChangeTransitionWarning = "Publishing this serving or download pacing change may temporarily return 503 to any new serving-listener request, including requests outside the pacing scope."
 )
 
+const (
+	uploadPacingEnableTransitionWarning = "Enabling upload pacing waits for in-flight request bodies on opted-in routes to finish. During publication, new uploads to opted-in routes may receive 503; other requests are unaffected. Long uploads can cause the reload to time out."
+	uploadPacingChangeTransitionWarning = "Publishing this upload pacing change may briefly return 503 to new uploads on opted-in routes; other requests are unaffected."
+)
+
+// warnUploadPacingTransition mirrors the reload plan: disabled on both sides,
+// rate/burst-only tuning and timeout-only edits with an unchanged opt-in scope
+// publish without the upload fence.
+func warnUploadPacingTransition(before, after *config.Config, d *ConfigDiff) {
+	b, a := projectUploadPacing(before), projectUploadPacing(after)
+	switch {
+	case !b.Enabled && !a.Enabled:
+	case !b.Enabled:
+		d.warn(uploadPacingEnableTransitionWarning)
+	case !a.Enabled:
+		d.warn(uploadPacingChangeTransitionWarning)
+	case server.PacingTuningOnly(before, after):
+	case b.RateBytesPerSecond == a.RateBytesPerSecond && b.BurstBytes == a.BurstBytes && server.UploadPacingScopeEqual(before, after):
+	default:
+		d.warn(uploadPacingChangeTransitionWarning)
+	}
+}
+
 func warnDownloadPacingTransition(before, after *config.Config, d *ConfigDiff) {
 	b, a := projectDownloadPacing(before), projectDownloadPacing(after)
 	if !b.Enabled && a.Enabled {
 		d.warn(pacingEnableTransitionWarning)
 	} else if b.Enabled && (!a.Enabled ||
-		(!server.DownloadPacingTuningOnly(before, after) && !server.SameServingConfiguration(before, after))) {
+		(!server.PacingTuningOnly(before, after) && !server.SameServingConfiguration(before, after))) {
 		d.warn(pacingChangeTransitionWarning)
 	}
 }
@@ -375,14 +398,15 @@ func warnDownloadPacingTransition(before, after *config.Config, d *ConfigDiff) {
 func setDownloadPacingTransitionWarnings(d *ConfigDiff, before, after *config.Config) {
 	warnings := d.Warnings[:0]
 	for _, warning := range d.Warnings {
-		if warning != pacingEnableTransitionWarning && warning != pacingChangeTransitionWarning {
+		if warning != pacingEnableTransitionWarning && warning != pacingChangeTransitionWarning &&
+			warning != uploadPacingEnableTransitionWarning && warning != uploadPacingChangeTransitionWarning {
 			warnings = append(warnings, warning)
 		}
 	}
 	d.Warnings = warnings
 	explanations := d.Explanations[:0]
 	for _, explanation := range d.Explanations {
-		if explanation.Code != "download_pacing.live_tuning" {
+		if explanation.Code != "download_pacing.live_tuning" && explanation.Code != "upload_pacing.live_tuning" {
 			explanations = append(explanations, explanation)
 		}
 	}
@@ -392,12 +416,14 @@ func setDownloadPacingTransitionWarnings(d *ConfigDiff, before, after *config.Co
 		return
 	}
 	warnDownloadPacingTransition(before, after, d)
+	warnUploadPacingTransition(before, after, d)
 	explainDownloadPacingTuning(before, after, d)
+	explainUploadPacingTuning(before, after, d)
 	d.Explanations = finalizeExplanations(d.Explanations)
 }
 
 func explainDownloadPacingTuning(before, after *config.Config, d *ConfigDiff) {
-	if !server.DownloadPacingTuningOnly(before, after) {
+	if !server.PacingTuningOnly(before, after) {
 		return
 	}
 	d.explain(candidateExplanation(
@@ -407,6 +433,22 @@ func explainDownloadPacingTuning(before, after *config.Config, d *ConfigDiff) {
 		"When other serving configuration and externally loaded inputs are unchanged, an enabled rate or burst-only edit keeps request admission open and updates the existing shared budget without replenishing credit.",
 		"Enabling, disabling or mixing this edit with another serving change, including changed or unverified external inputs, can fence requests and temporarily return 503.",
 		"docs/download-pacing.md",
+	))
+}
+
+func explainUploadPacingTuning(before, after *config.Config, d *ConfigDiff) {
+	b, a := projectUploadPacing(before), projectUploadPacing(after)
+	if !b.Enabled || !a.Enabled || (b.RateBytesPerSecond == a.RateBytesPerSecond && b.BurstBytes == a.BurstBytes) ||
+		!server.PacingTuningOnly(before, after) {
+		return
+	}
+	d.explain(candidateExplanation(
+		"upload_pacing.live_tuning",
+		"information",
+		"node upload pacing",
+		"When other serving configuration and externally loaded inputs are unchanged, an enabled rate or burst-only edit keeps upload admission open and updates the existing upload budget without replenishing credit.",
+		"Enabling, disabling, changing timeouts or route opt-ins, or mixing this edit with another serving change rebuilds handlers and may fence new uploads on opted-in routes.",
+		"docs/upload-pacing.md",
 	))
 }
 
@@ -423,6 +465,9 @@ func AddDownloadPacingAdoptionWarnings(out *AdoptPreviewResult, before, after *c
 		out.Lint = append(out.Lint, validationError{
 			Code: "download_pacing_transition", Path: "download_pacing", Summary: warning, Severity: "warning",
 		})
+		if warning == uploadPacingEnableTransitionWarning || warning == uploadPacingChangeTransitionWarning {
+			out.Lint[len(out.Lint)-1].Code, out.Lint[len(out.Lint)-1].Path = "upload_pacing_transition", "upload_pacing"
+		}
 	}
 }
 
@@ -470,6 +515,59 @@ func explainDownloadPacingTransfer(policy DownloadPacingProjection, d *ConfigDif
 			"docs/download-pacing.md",
 		))
 	}
+}
+
+func diffUploadPacing(before, after *config.Config, d *ConfigDiff) {
+	b, a := projectUploadPacing(before), projectUploadPacing(after)
+	if b != a {
+		format := func(p UploadPacingProjection) string {
+			return fmt.Sprintf("enabled=%t rate=%d bytes/s burst=%d bytes admission=%s stall=%s max=%s",
+				p.Enabled, p.RateBytesPerSecond, p.BurstBytes, p.AdmissionTimeout, p.ReadStallTimeout, p.MaxUploadDuration)
+		}
+		d.mod(DiffEntry{
+			Kind: "upload_pacing", Name: "global", Before: format(b), After: format(a),
+			Detail: "Change process-wide upload pacing",
+		}, "upload pacing")
+		d.explain(candidateExplanation(
+			"upload_pacing.accounting",
+			"tradeoff",
+			"node upload pacing",
+			"The upload budget is independent of download pacing. It charges request-body bytes read from the client once, whether WAF inspection or upstream forwarding reads them first. It does not shape the network link.",
+			"Size the budget below the available downlink and allow headroom for framing, retransmissions and unpaced traffic.",
+			"docs/upload-pacing.md",
+		))
+		explainUploadPacingTuning(before, after, d)
+		warnUploadPacingTransition(before, after, d)
+		explainUploadPacingSizing(a, d)
+	}
+	d.cover("upload_pacing.enabled")
+	d.cover("upload_pacing.rate_bytes_per_second")
+	d.cover("upload_pacing.burst_bytes")
+	d.cover("upload_pacing.admission_timeout")
+	d.cover("upload_pacing.read_stall_timeout")
+	d.cover("upload_pacing.max_upload_duration")
+}
+
+// explainUploadPacingSizing shows the largest body one upload can finish at
+// the full budget rate within max_upload_duration. Concurrent uploads share it.
+func explainUploadPacingSizing(policy UploadPacingProjection, d *ConfigDiff) {
+	if !policy.Enabled || policy.RateBytesPerSecond <= 0 {
+		return
+	}
+	limit, err := time.ParseDuration(policy.MaxUploadDuration)
+	if err != nil {
+		return
+	}
+	largest := float64(policy.RateBytesPerSecond) * limit.Seconds()
+	d.explain(candidateExplanation(
+		"upload_pacing.sizing",
+		"tradeoff",
+		"node upload pacing",
+		fmt.Sprintf("At %d bytes/s, 1 GiB of request body uses about %.1f seconds of upload budget. Within max_upload_duration %s, a single upload with the whole budget can send at most about %.2f GiB; concurrent uploads share the rate and finish later.",
+			policy.RateBytesPerSecond, float64(1<<30)/float64(policy.RateBytesPerSecond), policy.MaxUploadDuration, largest/float64(1<<30)),
+		"Raise max_upload_duration for the largest expected upload at the expected concurrency, and keep read_stall_timeout and proxy read/send timeouts long enough for paced bodies.",
+		"docs/upload-pacing.md#sizing",
+	))
 }
 
 // diffGlobalWAF compares the global [waf] block.
