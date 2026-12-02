@@ -1,0 +1,293 @@
+{
+  "cpus": 12,
+  "go": "go1.27.4",
+  "goarch": "arm64",
+  "goos": "linux",
+  "results": [
+    {
+      "protocol": "HTTP/1",
+      "scenario": "large",
+      "bytes": 2147483648,
+      "configured_rate_bytes_per_second": 100663296,
+      "seconds": 21.411186733,
+      "achieved_bytes_per_second": 100297273.32629302,
+      "status": 201,
+      "sha256_match": true,
+      "charged_bytes": 2147483648,
+      "received_bytes": 2147483648,
+      "budget_waits": 13770,
+      "heap_inuse_growth_peak_mib": 5.5703125,
+      "goroutines_peak": 25,
+      "goroutines_base": 6,
+      "sibling_paced_get": {
+        "samples": 211,
+        "p50_ms": 0.839,
+        "p95_ms": 1.277,
+        "max_ms": 3.834,
+        "errors": 0
+      },
+      "api_204": {
+        "samples": 212,
+        "p50_ms": 0.398,
+        "p95_ms": 0.69,
+        "max_ms": 1.635,
+        "errors": 0
+      },
+      "refusals_or_terminations": 0
+    },
+    {
+      "protocol": "HTTP/1",
+      "scenario": "constrained_client_link",
+      "bytes": 134217728,
+      "configured_rate_bytes_per_second": 100663296,
+      "client_link_bytes_per_second": 25165824,
+      "seconds": 5.334791593,
+      "achieved_bytes_per_second": 25158944.94849857,
+      "status": 201,
+      "sha256_match": true,
+      "charged_bytes": 134217728,
+      "received_bytes": 134217728,
+      "budget_waits": 0,
+      "heap_inuse_growth_peak_mib": 2.21875,
+      "goroutines_peak": 25,
+      "goroutines_base": 7,
+      "sibling_paced_get": {
+        "samples": 52,
+        "p50_ms": 0.824,
+        "p95_ms": 1.133,
+        "max_ms": 1.273,
+        "errors": 0
+      },
+      "api_204": {
+        "samples": 52,
+        "p50_ms": 0.46,
+        "p95_ms": 0.743,
+        "max_ms": 1.09,
+        "errors": 0
+      },
+      "refusals_or_terminations": 0
+    },
+    {
+      "protocol": "HTTP/1",
+      "scenario": "slow_origin",
+      "bytes": 134217728,
+      "configured_rate_bytes_per_second": 100663296,
+      "origin_read_bytes_per_second": 25165824,
+      "seconds": 5.335198527,
+      "achieved_bytes_per_second": 25157025.98895998,
+      "status": 201,
+      "sha256_match": true,
+      "charged_bytes": 134217728,
+      "received_bytes": 134217728,
+      "budget_waits": 329,
+      "heap_inuse_growth_peak_mib": 1.6640625,
+      "goroutines_peak": 27,
+      "goroutines_base": 8,
+      "sibling_paced_get": {
+        "samples": 52,
+        "p50_ms": 1.03,
+        "p95_ms": 1.982,
+        "max_ms": 2.434,
+        "errors": 0
+      },
+      "api_204": {
+        "samples": 52,
+        "p50_ms": 0.553,
+        "p95_ms": 0.982,
+        "max_ms": 1.492,
+        "errors": 0
+      },
+      "refusals_or_terminations": 0
+    },
+    {
+      "protocol": "HTTP/2",
+      "scenario": "large",
+      "bytes": 2147483648,
+      "configured_rate_bytes_per_second": 100663296,
+      "seconds": 21.328479292,
+      "achieved_bytes_per_second": 100686205.45326406,
+      "status": 201,
+      "sha256_match": true,
+      "charged_bytes": 2147483648,
+      "received_bytes": 2147483648,
+      "budget_waits": 36389,
+      "heap_inuse_growth_peak_mib": 6.2421875,
+      "goroutines_peak": 26,
+      "goroutines_base": 9,
+      "sibling_paced_get": {
+        "samples": 210,
+        "p50_ms": 1.12,
+        "p95_ms": 2.45,
+        "max_ms": 4.158,
+        "errors": 0
+      },
+      "api_204": {
+        "samples": 211,
+        "p50_ms": 0.633,
+        "p95_ms": 1.169,
+        "max_ms": 2.735,
+        "errors": 0
+      },
+      "refusals_or_terminations": 0
+    },
+    {
+      "protocol": "HTTP/2",
+      "scenario": "constrained_client_link",
+      "bytes": 134217728,
+      "configured_rate_bytes_per_second": 100663296,
+      "client_link_bytes_per_second": 25165824,
+      "seconds": 5.337374734,
+      "achieved_bytes_per_second": 25146768.71852558,
+      "status": 201,
+      "sha256_match": true,
+      "charged_bytes": 134217728,
+      "received_bytes": 134217728,
+      "budget_waits": 0,
+      "heap_inuse_growth_peak_mib": 2.4140625,
+      "goroutines_peak": 25,
+      "goroutines_base": 10,
+      "sibling_paced_get": {
+        "samples": 52,
+        "p50_ms": 1.041,
+        "p95_ms": 1.575,
+        "max_ms": 1.866,
+        "errors": 0
+      },
+      "api_204": {
+        "samples": 52,
+        "p50_ms": 0.593,
+        "p95_ms": 0.901,
+        "max_ms": 1.009,
+        "errors": 0
+      },
+      "refusals_or_terminations": 0
+    },
+    {
+      "protocol": "HTTP/2",
+      "scenario": "slow_origin",
+      "bytes": 134217728,
+      "configured_rate_bytes_per_second": 100663296,
+      "origin_read_bytes_per_second": 25165824,
+      "seconds": 5.339881804,
+      "achieved_bytes_per_second": 25134962.331836663,
+      "status": 201,
+      "sha256_match": true,
+      "charged_bytes": 134217728,
+      "received_bytes": 134217728,
+      "budget_waits": 31,
+      "heap_inuse_growth_peak_mib": 2.703125,
+      "goroutines_peak": 30,
+      "goroutines_base": 11,
+      "sibling_paced_get": {
+        "samples": 52,
+        "p50_ms": 1.118,
+        "p95_ms": 2.088,
+        "max_ms": 4.282,
+        "errors": 0
+      },
+      "api_204": {
+        "samples": 52,
+        "p50_ms": 0.729,
+        "p95_ms": 1.037,
+        "max_ms": 1.469,
+        "errors": 0
+      },
+      "refusals_or_terminations": 0
+    },
+    {
+      "protocol": "HTTP/3",
+      "scenario": "large",
+      "bytes": 2147483648,
+      "configured_rate_bytes_per_second": 100663296,
+      "seconds": 21.418473619,
+      "achieved_bytes_per_second": 100263150.68945904,
+      "status": 201,
+      "sha256_match": true,
+      "charged_bytes": 2147483648,
+      "received_bytes": 2147483648,
+      "budget_waits": 36496,
+      "heap_inuse_growth_peak_mib": 8.421875,
+      "goroutines_peak": 42,
+      "goroutines_base": 17,
+      "sibling_paced_get": {
+        "samples": 211,
+        "p50_ms": 1.011,
+        "p95_ms": 1.551,
+        "max_ms": 11.508,
+        "errors": 0
+      },
+      "api_204": {
+        "samples": 212,
+        "p50_ms": 0.569,
+        "p95_ms": 0.978,
+        "max_ms": 2.135,
+        "errors": 0
+      },
+      "refusals_or_terminations": 0
+    },
+    {
+      "protocol": "HTTP/3",
+      "scenario": "constrained_client_link",
+      "bytes": 134217728,
+      "configured_rate_bytes_per_second": 100663296,
+      "client_link_bytes_per_second": 25165824,
+      "seconds": 5.337779439,
+      "achieved_bytes_per_second": 25144862.116135854,
+      "status": 201,
+      "sha256_match": true,
+      "charged_bytes": 134217728,
+      "received_bytes": 134217728,
+      "budget_waits": 0,
+      "heap_inuse_growth_peak_mib": 3.7109375,
+      "goroutines_peak": 41,
+      "goroutines_base": 18,
+      "sibling_paced_get": {
+        "samples": 52,
+        "p50_ms": 0.986,
+        "p95_ms": 1.728,
+        "max_ms": 2.511,
+        "errors": 0
+      },
+      "api_204": {
+        "samples": 52,
+        "p50_ms": 0.637,
+        "p95_ms": 0.907,
+        "max_ms": 1.014,
+        "errors": 0
+      },
+      "refusals_or_terminations": 0
+    },
+    {
+      "protocol": "HTTP/3",
+      "scenario": "slow_origin",
+      "bytes": 134217728,
+      "configured_rate_bytes_per_second": 100663296,
+      "origin_read_bytes_per_second": 25165824,
+      "seconds": 5.338819453,
+      "achieved_bytes_per_second": 25139963.840616506,
+      "status": 201,
+      "sha256_match": true,
+      "charged_bytes": 134217728,
+      "received_bytes": 134217728,
+      "budget_waits": 583,
+      "heap_inuse_growth_peak_mib": 8.7890625,
+      "goroutines_peak": 43,
+      "goroutines_base": 19,
+      "sibling_paced_get": {
+        "samples": 52,
+        "p50_ms": 1.321,
+        "p95_ms": 2.128,
+        "max_ms": 10.613,
+        "errors": 0
+      },
+      "api_204": {
+        "samples": 52,
+        "p50_ms": 0.84,
+        "p95_ms": 1.395,
+        "max_ms": 2.499,
+        "errors": 0
+      },
+      "refusals_or_terminations": 0
+    }
+  ]
+}

@@ -554,6 +554,8 @@ type Snapshot struct {
 	Waits          uint64
 	QueueRejected  uint64
 	Closed         bool
+	// Transfers counts admitted uploads holding a transfer slot.
+	Transfers int
 }
 
 func (b *Budget) Snapshot() Snapshot {
@@ -563,7 +565,7 @@ func (b *Budget) Snapshot() Snapshot {
 	return Snapshot{
 		Policy: b.policy, AvailableBytes: b.credit / scale, Waiters: b.waiterCount(),
 		Outstanding: b.outstanding, ReservedBytes: b.reserved, ChargedBytes: b.chargedBytes, Waits: b.waits,
-		QueueRejected: b.queueRejected, Closed: b.closed,
+		QueueRejected: b.queueRejected, Closed: b.closed, Transfers: b.transfers,
 	}
 }
 

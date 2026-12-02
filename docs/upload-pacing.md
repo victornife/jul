@@ -130,7 +130,9 @@ initial grant; further admissions fail with `429 upload_admission_queue_full`.
 Each admitted upload also reserves one of 1024 transfer slots, which lets its
 later grants wait for credit even when the admission queue is full. An
 admitted upload is therefore never refused mid-transfer by queue pressure; it
-waits until credit arrives, it is canceled or a deadline below ends it.
+waits until credit arrives, it is canceled or a deadline below ends it. The
+slot is returned as soon as the client body ends or the upstream has the whole
+body, so an origin that is still preparing its response does not hold it.
 
 ## Sizing
 
@@ -155,13 +157,18 @@ connection-wide deadline, so sibling HTTP/2 and HTTP/3 streams continue.
   expected concurrency: a 2 GiB upload at 1 MiB/s needs about 35 minutes with
   the whole budget, and longer when shared.
 - When set, the listener `read_timeout` also bounds paced uploads on every
-  protocol, including budget waits (reason `upload_read_timeout`). The
-  absolute timer uses the shorter of the two. The value is the listener's
+  protocol, including admission and budget waits (reason
+  `upload_read_timeout`). It runs from the request's arrival, so time spent
+  before pacing begins counts against it. The absolute timer ends at whichever
+  deadline comes first. The value is the listener's
   effective `read_timeout`: the first server block on the listen address
   wins, and every virtual host and protocol on that address (HTTP/1.1, HTTP/2,
   and HTTP/3) uses the same value the TCP transport applies.
   It defaults to no limit. Set it above `max_upload_duration` on listeners
   serving large paced uploads.
+- On HTTP/1.1 an origin may answer before the upload ends. Jul then ends the
+  unread body instead of draining it at the client's pace, so the response
+  completes promptly and the connection closes afterwards.
 - `proxy_send_timeout` bounds the gap between successive writes to the
   upstream. Budget waits can lengthen that gap; keep it larger than the time a
   64 KiB grant needs at the expected per-upload share of the rate.
@@ -180,7 +187,8 @@ connection-wide deadline, so sibling HTTP/2 and HTTP/3 streams continue.
   route table:
   1. **Fence.** New uploads that either configuration paces receive `503
      upload_transition` before any body byte is read or `100 Continue` is
-     sent. Other requests are unaffected.
+     sent, also where the serving route is not opted in yet. Other requests
+     are unaffected.
   2. **Drain.** In-flight unpaced uploads that the candidate would pace are
      drained, bounded by `reload_timeout`. Only the body phase is waited for;
      response streaming is not.
@@ -195,6 +203,24 @@ connection-wide deadline, so sibling HTTP/2 and HTTP/3 streams continue.
 
 Managed preview reports the same transitions as warnings and shows sizing for
 the largest upload that fits in `max_upload_duration` at the configured rate.
+
+## Qualification
+
+`TestUploadPacingLargeStreamQualification` in `internal/app` streams a 2 GiB
+unsized upload on HTTP/1.1, HTTP/2 and HTTP/3 while paced downloads and an API
+route keep serving, and repeats it behind a constrained client link and a
+slow origin. It checks SHA-256 integrity, exact charged bytes, the rate
+ceiling, bounded heap growth and sibling latency. It is opt-in:
+
+```sh
+JUL_UPLOAD_QUALIFICATION_BYTES=2147483648 \
+JUL_UPLOAD_QUALIFICATION_OUT=$PWD/large-upload-qualification.json \
+go test -tags http3 -count=1 -timeout 20m \
+  -run TestUploadPacingLargeStreamQualification ./internal/app
+```
+
+Recorded results are in
+[`docs/reviews/evidence/2026-12-02-768-upload-pacing`](reviews/evidence/2026-12-02-768-upload-pacing/README.md).
 
 ## Operator surfaces
 

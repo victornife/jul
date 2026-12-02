@@ -20,7 +20,12 @@ import (
 // admission.
 func uploadPacingMiddleware(c *config.Config, srv config.ServerConfig, loc config.LocationConfig, metrics *observability.Metrics) middleware.Middleware {
 	if len(loc.UploadPacingMethods) == 0 {
-		return middleware.TrackUnpacedUpload
+		var opts middleware.UploadPacingOptions
+		if metrics != nil {
+			opts.OnSelection = metrics.ObserveUploadPacingSelection
+			opts.OnRefusal = metrics.ObserveUploadPacingRefusal
+		}
+		return middleware.UnpacedUploadRoute(opts)
 	}
 	methods := make(map[string]bool, len(loc.UploadPacingMethods))
 	for _, method := range loc.UploadPacingMethods {

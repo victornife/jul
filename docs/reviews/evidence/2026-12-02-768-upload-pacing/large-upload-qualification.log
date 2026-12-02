@@ -1,0 +1,31 @@
+=== RUN   TestUploadPacingLargeStreamQualification
+=== RUN   TestUploadPacingLargeStreamQualification/HTTP/1_large
+    upload_pacing_large_qualification_test.go:272: {Protocol:HTTP/1 Scenario:large Bytes:2147483648 ConfiguredRateBps:100663296 ClientLinkBps:0 OriginReadBps:0 Seconds:21.411186733 AchievedBps:1.0029727332629302e+08 Status:201 DigestMatch:true ChargedBytes:2147483648 ReceivedBytes:2147483648 BudgetWaits:13770 HeapGrowthPeakMiB:5.5703125 GoroutinesPeak:25 GoroutinesBase:6 SiblingGET:{Samples:211 P50Ms:0.839 P95Ms:1.277 MaxMs:3.834 Errors:0} API:{Samples:212 P50Ms:0.398 P95Ms:0.69 MaxMs:1.635 Errors:0} Refusals:0}
+=== RUN   TestUploadPacingLargeStreamQualification/HTTP/1_constrained_client_link
+    upload_pacing_large_qualification_test.go:272: {Protocol:HTTP/1 Scenario:constrained_client_link Bytes:134217728 ConfiguredRateBps:100663296 ClientLinkBps:25165824 OriginReadBps:0 Seconds:5.334791593 AchievedBps:2.515894494849857e+07 Status:201 DigestMatch:true ChargedBytes:134217728 ReceivedBytes:134217728 BudgetWaits:0 HeapGrowthPeakMiB:2.21875 GoroutinesPeak:25 GoroutinesBase:7 SiblingGET:{Samples:52 P50Ms:0.824 P95Ms:1.133 MaxMs:1.273 Errors:0} API:{Samples:52 P50Ms:0.46 P95Ms:0.743 MaxMs:1.09 Errors:0} Refusals:0}
+=== RUN   TestUploadPacingLargeStreamQualification/HTTP/1_slow_origin
+    upload_pacing_large_qualification_test.go:272: {Protocol:HTTP/1 Scenario:slow_origin Bytes:134217728 ConfiguredRateBps:100663296 ClientLinkBps:0 OriginReadBps:25165824 Seconds:5.335198527 AchievedBps:2.515702598895998e+07 Status:201 DigestMatch:true ChargedBytes:134217728 ReceivedBytes:134217728 BudgetWaits:329 HeapGrowthPeakMiB:1.6640625 GoroutinesPeak:27 GoroutinesBase:8 SiblingGET:{Samples:52 P50Ms:1.03 P95Ms:1.982 MaxMs:2.434 Errors:0} API:{Samples:52 P50Ms:0.553 P95Ms:0.982 MaxMs:1.492 Errors:0} Refusals:0}
+=== RUN   TestUploadPacingLargeStreamQualification/HTTP/2_large
+    upload_pacing_large_qualification_test.go:272: {Protocol:HTTP/2 Scenario:large Bytes:2147483648 ConfiguredRateBps:100663296 ClientLinkBps:0 OriginReadBps:0 Seconds:21.328479292 AchievedBps:1.0068620545326406e+08 Status:201 DigestMatch:true ChargedBytes:2147483648 ReceivedBytes:2147483648 BudgetWaits:36389 HeapGrowthPeakMiB:6.2421875 GoroutinesPeak:26 GoroutinesBase:9 SiblingGET:{Samples:210 P50Ms:1.12 P95Ms:2.45 MaxMs:4.158 Errors:0} API:{Samples:211 P50Ms:0.633 P95Ms:1.169 MaxMs:2.735 Errors:0} Refusals:0}
+=== RUN   TestUploadPacingLargeStreamQualification/HTTP/2_constrained_client_link
+    upload_pacing_large_qualification_test.go:272: {Protocol:HTTP/2 Scenario:constrained_client_link Bytes:134217728 ConfiguredRateBps:100663296 ClientLinkBps:25165824 OriginReadBps:0 Seconds:5.337374734 AchievedBps:2.514676871852558e+07 Status:201 DigestMatch:true ChargedBytes:134217728 ReceivedBytes:134217728 BudgetWaits:0 HeapGrowthPeakMiB:2.4140625 GoroutinesPeak:25 GoroutinesBase:10 SiblingGET:{Samples:52 P50Ms:1.041 P95Ms:1.575 MaxMs:1.866 Errors:0} API:{Samples:52 P50Ms:0.593 P95Ms:0.901 MaxMs:1.009 Errors:0} Refusals:0}
+=== RUN   TestUploadPacingLargeStreamQualification/HTTP/2_slow_origin
+    upload_pacing_large_qualification_test.go:272: {Protocol:HTTP/2 Scenario:slow_origin Bytes:134217728 ConfiguredRateBps:100663296 ClientLinkBps:0 OriginReadBps:25165824 Seconds:5.339881804 AchievedBps:2.5134962331836663e+07 Status:201 DigestMatch:true ChargedBytes:134217728 ReceivedBytes:134217728 BudgetWaits:31 HeapGrowthPeakMiB:2.703125 GoroutinesPeak:30 GoroutinesBase:11 SiblingGET:{Samples:52 P50Ms:1.118 P95Ms:2.088 MaxMs:4.282 Errors:0} API:{Samples:52 P50Ms:0.729 P95Ms:1.037 MaxMs:1.469 Errors:0} Refusals:0}
+=== RUN   TestUploadPacingLargeStreamQualification/HTTP/3_large
+    upload_pacing_large_qualification_test.go:272: {Protocol:HTTP/3 Scenario:large Bytes:2147483648 ConfiguredRateBps:100663296 ClientLinkBps:0 OriginReadBps:0 Seconds:21.418473619 AchievedBps:1.0026315068945904e+08 Status:201 DigestMatch:true ChargedBytes:2147483648 ReceivedBytes:2147483648 BudgetWaits:36496 HeapGrowthPeakMiB:8.421875 GoroutinesPeak:42 GoroutinesBase:17 SiblingGET:{Samples:211 P50Ms:1.011 P95Ms:1.551 MaxMs:11.508 Errors:0} API:{Samples:212 P50Ms:0.569 P95Ms:0.978 MaxMs:2.135 Errors:0} Refusals:0}
+=== RUN   TestUploadPacingLargeStreamQualification/HTTP/3_constrained_client_link
+    upload_pacing_large_qualification_test.go:272: {Protocol:HTTP/3 Scenario:constrained_client_link Bytes:134217728 ConfiguredRateBps:100663296 ClientLinkBps:25165824 OriginReadBps:0 Seconds:5.337779439 AchievedBps:2.5144862116135854e+07 Status:201 DigestMatch:true ChargedBytes:134217728 ReceivedBytes:134217728 BudgetWaits:0 HeapGrowthPeakMiB:3.7109375 GoroutinesPeak:41 GoroutinesBase:18 SiblingGET:{Samples:52 P50Ms:0.986 P95Ms:1.728 MaxMs:2.511 Errors:0} API:{Samples:52 P50Ms:0.637 P95Ms:0.907 MaxMs:1.014 Errors:0} Refusals:0}
+=== RUN   TestUploadPacingLargeStreamQualification/HTTP/3_slow_origin
+    upload_pacing_large_qualification_test.go:272: {Protocol:HTTP/3 Scenario:slow_origin Bytes:134217728 ConfiguredRateBps:100663296 ClientLinkBps:0 OriginReadBps:25165824 Seconds:5.338819453 AchievedBps:2.5139963840616506e+07 Status:201 DigestMatch:true ChargedBytes:134217728 ReceivedBytes:134217728 BudgetWaits:583 HeapGrowthPeakMiB:8.7890625 GoroutinesPeak:43 GoroutinesBase:19 SiblingGET:{Samples:52 P50Ms:1.321 P95Ms:2.128 MaxMs:10.613 Errors:0} API:{Samples:52 P50Ms:0.84 P95Ms:1.395 MaxMs:2.499 Errors:0} Refusals:0}
+--- PASS: TestUploadPacingLargeStreamQualification (96.22s)
+    --- PASS: TestUploadPacingLargeStreamQualification/HTTP/1_large (21.42s)
+    --- PASS: TestUploadPacingLargeStreamQualification/HTTP/1_constrained_client_link (5.34s)
+    --- PASS: TestUploadPacingLargeStreamQualification/HTTP/1_slow_origin (5.34s)
+    --- PASS: TestUploadPacingLargeStreamQualification/HTTP/2_large (21.33s)
+    --- PASS: TestUploadPacingLargeStreamQualification/HTTP/2_constrained_client_link (5.34s)
+    --- PASS: TestUploadPacingLargeStreamQualification/HTTP/2_slow_origin (5.34s)
+    --- PASS: TestUploadPacingLargeStreamQualification/HTTP/3_large (21.42s)
+    --- PASS: TestUploadPacingLargeStreamQualification/HTTP/3_constrained_client_link (5.34s)
+    --- PASS: TestUploadPacingLargeStreamQualification/HTTP/3_slow_origin (5.34s)
+PASS
+ok  	jul/internal/app	96.241s

@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,6 +32,13 @@ type uploadHarness struct {
 // newUploadHarness serves next behind the boundary's upload selection, the
 // per-request deadline owner and the upload middleware, like the serving path.
 func newUploadHarness(t *testing.T, manager *downloadbudget.Manager, opts UploadPacingOptions, next http.Handler) *uploadHarness {
+	t.Helper()
+	return newDelayedUploadHarness(t, manager, opts, next, 0)
+}
+
+// newDelayedUploadHarness spends delay between the boundary and pacing, as
+// earlier middleware would.
+func newDelayedUploadHarness(t *testing.T, manager *downloadbudget.Manager, opts UploadPacingOptions, next http.Handler, delay time.Duration) *uploadHarness {
 	t.Helper()
 	h := &uploadHarness{reasons: make(chan string, 16), bodies: make(chan []byte, 16)}
 	if next == nil {
@@ -62,6 +70,7 @@ func newUploadHarness(t *testing.T, manager *downloadbudget.Manager, opts Upload
 			defer lease.Done()
 		}
 		ctx = downloadbudget.WithUploadSelection(ctx, downloadbudget.Selection{Budget: budget, Lease: lease, Err: err})
+		time.Sleep(delay)
 		paced.ServeHTTP(w, r.WithContext(ctx))
 		h.reasons <- PacingReasonFrom(ctx)
 	}))
@@ -452,5 +461,136 @@ func TestUploadPacingDeadlineStaysArmedAfterEOF(t *testing.T) {
 	var paced *UploadPacingError
 	if cause := <-canceled; !errors.As(cause, &paced) || paced.Reason != UploadReasonDuration {
 		t.Fatalf("pending upstream write outlived max_upload_duration: cause=%v", cause)
+	}
+}
+
+// A reload fencing the candidate's route and method refuses the upload on
+// the old generation's route too, even where that route paces nothing, before
+// the body is read or dispatched.
+func TestUploadPacingFenceRefusesOnUnpacedRoute(t *testing.T) {
+	manager := newUploadManager(t, 0, 0)
+	publication, err := manager.PrepareScopedPublication(t.Context(), &downloadbudget.Policy{Rate: 1 << 20, Burst: 64 << 10},
+		func(scope any) bool { return scope == http.MethodPut }, func(any) bool { return false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer publication.Release()
+	for name, route := range map[string]Middleware{
+		"not opted in":   UnpacedUploadRoute(UploadPacingOptions{}),
+		"other methods":  UploadPacing(uploadOpts(http.MethodPost)),
+		"exported track": TrackUnpacedUpload,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var dispatched bool
+			var reason string
+			paced := route(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				dispatched = true
+				_, _ = io.Copy(io.Discard, r.Body)
+				w.WriteHeader(http.StatusCreated)
+			}))
+			h := RequestID()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, lease, err := manager.SelectScopedWith(nil, http.MethodPut)
+				ctx := downloadbudget.WithUploadSelection(r.Context(), downloadbudget.Selection{Lease: lease, Err: err})
+				paced.ServeHTTP(w, r.WithContext(ctx))
+				reason = PacingReasonFrom(ctx)
+			}))
+			body := &countingReader{r: strings.NewReader("payload")}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/upload", body))
+			if w.Code != http.StatusServiceUnavailable || dispatched || body.n != 0 {
+				t.Fatalf("status=%d dispatched=%t read=%d, want 503 before any body read", w.Code, dispatched, body.n)
+			}
+			if reason != "upload_transition" {
+				t.Fatalf("reason = %q", reason)
+			}
+		})
+	}
+}
+
+type countingReader struct {
+	r io.Reader
+	n int
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += n
+	return n, err
+}
+
+// The listener read_timeout runs from the request's arrival, not from the
+// start of pacing: time spent in earlier middleware counts against it.
+func TestUploadPacingListenerReadTimeoutStartsAtArrival(t *testing.T) {
+	manager := newUploadManager(t, 1, 1024)
+	opts := uploadOpts(http.MethodPost)
+	opts.ListenerReadTimeout = 400 * time.Millisecond
+	h := newDelayedUploadHarness(t, manager, opts, nil, 300*time.Millisecond)
+	start := time.Now()
+	resp, err := h.server.Client().Post(h.server.URL, "application/octet-stream", bytes.NewReader(make([]byte, 4096)))
+	if err == nil {
+		_ = resp.Body.Close()
+	}
+	if elapsed := time.Since(start); elapsed > 600*time.Millisecond {
+		t.Fatalf("408 after %v: the 400ms listener read_timeout restarted when pacing began", elapsed)
+	}
+	if reason := <-h.reasons; reason != "upload_"+UploadReasonReadTimeout {
+		t.Fatalf("reason = %q", reason)
+	}
+}
+
+// A completed upload returns its transfer slot at client EOF, while the
+// origin is still responding, so the next upload is admitted.
+func TestUploadPacingReleasesSlotWhenBodyEnds(t *testing.T) {
+	manager, err := downloadbudget.NewManager(1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(manager.Close)
+	if err := enableUploadBudget(t.Context(), manager, 1<<20, 64<<10); err != nil {
+		t.Fatal(err)
+	}
+	read, hold := make(chan struct{}), make(chan struct{})
+	var first atomic.Bool
+	h := newUploadHarness(t, manager, uploadOpts(http.MethodPut), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !AdmitUploadPacing(w, r) {
+			return
+		}
+		if _, err := io.ReadAll(r.Body); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if first.CompareAndSwap(false, true) {
+			close(read)
+			<-hold
+		}
+		w.WriteHeader(http.StatusCreated)
+	}))
+	put := func() *http.Response {
+		req, _ := http.NewRequest(http.MethodPut, h.server.URL, bytes.NewReader(make([]byte, 100<<10)))
+		resp, err := h.server.Client().Do(req)
+		if err != nil {
+			t.Error(err)
+			return nil
+		}
+		_ = resp.Body.Close()
+		return resp
+	}
+	held := make(chan *http.Response, 1)
+	go func() { held <- put() }()
+	<-read
+	if n := manager.Current().Snapshot().Transfers; n != 0 {
+		close(hold)
+		t.Fatalf("completed body still holds %d transfer slot(s)", n)
+	}
+	resp := put()
+	close(hold)
+	if resp == nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("second upload refused while the first awaited its response: %+v", resp)
+	}
+	if resp := <-held; resp == nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("held upload: %+v", resp)
+	}
+	if n := manager.Current().Snapshot().Transfers; n != 0 {
+		t.Fatalf("transfer slots leaked: %d", n)
 	}
 }

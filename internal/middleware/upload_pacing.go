@@ -86,7 +86,7 @@ func UploadPacing(opts UploadPacingOptions) Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !opts.Methods[r.Method] || r.Body == nil || r.Body == http.NoBody || r.ContentLength == 0 {
-				TrackUnpacedUpload(next).ServeHTTP(w, r)
+				opts.trackUnpaced(next).ServeHTTP(w, r)
 				return
 			}
 			selection, ok := downloadbudget.UploadSelectionFromContext(r.Context())
@@ -107,7 +107,7 @@ func UploadPacing(opts UploadPacingOptions) Middleware {
 				// Disabled: the lease is held through the body phase so an
 				// enable drains or refuses this unpaced body.
 				opts.observeSelection("disabled")
-				TrackUnpacedUpload(next).ServeHTTP(w, r)
+				opts.trackUnpaced(next).ServeHTTP(w, r)
 				return
 			}
 			if unsupportedUpload(r) {
@@ -143,7 +143,7 @@ func UploadPacing(opts UploadPacingOptions) Middleware {
 			// The absolute bound covers forwarding until the upstream has the
 			// whole body, not only the client reads.
 			ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-				WroteRequest: func(httptrace.WroteRequestInfo) { body.disarm() },
+				WroteRequest: func(httptrace.WroteRequestInfo) { body.forwarded() },
 			})
 			r = r.WithContext(ctx)
 			r.Body = body
@@ -155,11 +155,32 @@ func UploadPacing(opts UploadPacingOptions) Middleware {
 // TrackUnpacedUpload holds the boundary's unpaced upload lease through the
 // request's body phase only: it begins before the first body read, which a
 // reload that makes this request newly eligible refuses with 503, and ends at
-// EOF, a read error or Close, so a long response never holds a reload.
+// EOF, a read error or Close, so a long response never holds a reload. A
+// request the boundary already fenced is refused with 503 before its body is
+// read or dispatched, whatever this generation's own policy for its route.
 func TrackUnpacedUpload(next http.Handler) http.Handler {
+	return UploadPacingOptions{}.trackUnpaced(next)
+}
+
+// UnpacedUploadRoute is TrackUnpacedUpload for a route that is not opted in,
+// reporting fenced refusals through opts.
+func UnpacedUploadRoute(opts UploadPacingOptions) Middleware {
+	return opts.trackUnpaced
+}
+
+func (opts UploadPacingOptions) trackUnpaced(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		selection, ok := downloadbudget.UploadSelectionFromContext(r.Context())
-		if !ok || selection.Lease == nil {
+		if !ok {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if selection.Lease == nil && errors.Is(selection.Err, downloadbudget.ErrTransition) {
+			opts.observeSelection("rejected_transition")
+			refuseUpload(w, r, opts, "transition", http.StatusServiceUnavailable, 0)
+			return
+		}
+		if selection.Lease == nil {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -331,6 +352,8 @@ type pacedUploadBody struct {
 
 	mu        sync.Mutex
 	slot      *downloadbudget.TransferSlot
+	waiting   bool // a grant wait is using slot
+	ended     bool // the transfer needs no further grants
 	grant     *downloadbudget.Grant
 	used      int64
 	remaining int64 // declared bytes still expected, or -1
@@ -352,11 +375,16 @@ func newPacedUploadBody(ctx context.Context, cancel context.CancelCauseFunc, r *
 	if b.remaining < 0 {
 		b.remaining = -1
 	}
+	// max_upload_duration starts with pacing; the listener read_timeout keeps
+	// the deadline the request has had since it arrived.
 	limit, reason := opts.MaxUploadDuration, UploadReasonDuration
-	if opts.ListenerReadTimeout > 0 && (limit <= 0 || opts.ListenerReadTimeout < limit) {
-		limit, reason = opts.ListenerReadTimeout, UploadReasonReadTimeout
+	if opts.ListenerReadTimeout > 0 {
+		listener := owner.Created().Add(opts.ListenerReadTimeout).Sub(opts.now())
+		if limit <= 0 || listener < limit {
+			limit, reason = max(0, listener), UploadReasonReadTimeout
+		}
 	}
-	if limit > 0 {
+	if opts.ListenerReadTimeout > 0 || limit > 0 {
 		b.absolute = time.AfterFunc(limit, func() { b.fail(reason) })
 	}
 	return b
@@ -398,7 +426,7 @@ func (b *pacedUploadBody) admitLocked() error {
 		if err == nil {
 			b.mu.Lock()
 			defer b.mu.Unlock()
-			if b.done || b.failure != nil {
+			if b.done || b.ended || b.failure != nil {
 				_ = grant.Settle(0)
 				slot.Release()
 				if b.failure != nil {
@@ -444,7 +472,11 @@ func (b *pacedUploadBody) fail(reason string) {
 	}
 	failure := &UploadPacingError{Reason: reason}
 	b.failure = failure
+	slot := b.endTransferLocked()
 	b.mu.Unlock()
+	if slot != nil {
+		slot.Release()
+	}
 	SetPacingReason(b.ctx, "upload_"+reason)
 	if b.opts.OnFailure != nil {
 		b.opts.OnFailure(reason)
@@ -461,6 +493,34 @@ func (b *pacedUploadBody) disarm() {
 	if b.absolute != nil {
 		b.absolute.Stop()
 	}
+}
+
+// forwarded runs once the upstream has the whole body: the absolute bound
+// ends and the transfer slot returns while the origin still responds.
+func (b *pacedUploadBody) forwarded() {
+	b.disarm()
+	b.endTransfer()
+}
+
+// endTransfer returns the transfer slot exactly once. A grant wait in flight
+// keeps it until the wait returns, so the waiter queue stays bounded.
+func (b *pacedUploadBody) endTransfer() {
+	b.mu.Lock()
+	slot := b.endTransferLocked()
+	b.mu.Unlock()
+	if slot != nil {
+		slot.Release()
+	}
+}
+
+func (b *pacedUploadBody) endTransferLocked() *downloadbudget.TransferSlot {
+	b.ended = true
+	if b.waiting {
+		return nil
+	}
+	slot := b.slot
+	b.slot = nil
+	return slot
 }
 
 func (b *pacedUploadBody) Read(p []byte) (int, error) {
@@ -480,11 +540,26 @@ func (b *pacedUploadBody) Read(p []byte) (int, error) {
 		b.mu.Unlock()
 		return 0, http.ErrBodyReadAfterClose
 	}
+	if b.grant == nil && b.slot == nil {
+		// The transfer ended: the body is complete or abandoned.
+		complete := b.complete
+		b.mu.Unlock()
+		if complete {
+			return b.body.Read(p)
+		}
+		return 0, http.ErrBodyReadAfterClose
+	}
 	if b.grant == nil {
 		slot := b.slot
+		b.waiting = true
 		b.mu.Unlock()
 		grant, err := slot.Acquire(b.waitCtx, b.nextWant(int64(len(p))))
 		b.mu.Lock()
+		b.waiting = false
+		if b.ended && b.slot != nil {
+			b.slot = nil
+			defer slot.Release()
+		}
 		if err != nil {
 			if b.failure != nil {
 				err = b.failure
@@ -492,7 +567,7 @@ func (b *pacedUploadBody) Read(p []byte) (int, error) {
 			b.mu.Unlock()
 			return 0, err
 		}
-		if b.done || b.failure != nil {
+		if b.done || b.ended || b.failure != nil {
 			err := b.failure
 			b.mu.Unlock()
 			_ = grant.Settle(0)
@@ -533,9 +608,15 @@ func (b *pacedUploadBody) Read(p []byte) (int, error) {
 	if errors.Is(err, io.EOF) || b.remaining == 0 {
 		b.complete = true
 	}
-	if err != nil || b.used == b.grant.Size() || b.done {
+	if err != nil || b.used == b.grant.Size() || b.done || b.complete {
 		_ = b.grant.Settle(b.used)
 		b.grant, b.used = nil, 0
+	}
+	if b.complete {
+		// No further grant is needed once the client body has ended.
+		if slot := b.endTransferLocked(); slot != nil {
+			defer slot.Release()
+		}
 	}
 	if b.failure != nil {
 		return n, b.failure
@@ -543,11 +624,21 @@ func (b *pacedUploadBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// Close returns any unused grant when the upstream finishes or abandons the
-// body. The absolute bound keeps running until the upstream has the body or
-// the handler returns.
+// Close returns any unused grant and the transfer slot when the upstream
+// finishes or abandons the body. The absolute bound keeps running until the
+// upstream has the body or the handler returns. An HTTP/1 body abandoned
+// before its end is aborted first: net/http's own Close would otherwise wait
+// for a blocked client read and drain the remainder at the client's pace,
+// holding the handler, and with it the end of the response.
 func (b *pacedUploadBody) Close() error {
+	b.mu.Lock()
+	abandoned := b.h1 && !b.complete && b.failure == nil
+	b.mu.Unlock()
+	if abandoned {
+		_ = b.owner.AbortForConnectionClose()
+	}
 	b.settleIdle()
+	b.endTransfer()
 	return b.body.Close()
 }
 
@@ -566,14 +657,11 @@ func (b *pacedUploadBody) settleIdle() {
 func (b *pacedUploadBody) finish() {
 	b.disarm()
 	b.settleIdle()
+	b.endTransfer()
 	b.mu.Lock()
 	b.done = true
-	slot, incomplete := b.slot, b.h1 && !b.complete
-	b.slot = nil
+	incomplete := b.h1 && !b.complete
 	b.mu.Unlock()
-	if slot != nil {
-		slot.Release()
-	}
 	if incomplete {
 		_ = b.owner.AbortForConnectionClose()
 	}

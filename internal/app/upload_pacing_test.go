@@ -96,44 +96,71 @@ func drainUploadBucket(t *testing.T, manager *downloadbudget.Manager, burst int6
 }
 
 // An origin that answers mid-upload reaches a slow HTTP/1.1 client at once,
-// with both pacing directions on, and the unread body is ended boundedly.
+// and the response completes while the client is still uploading: the
+// unread body is ended boundedly, with upload pacing alone or with both
+// pacing directions on.
 func TestUploadPacingHTTP1EarlyUpstreamRefusal(t *testing.T) {
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = http.NewResponseController(w).EnableFullDuplex()
-		_, _ = io.ReadFull(r.Body, make([]byte, 1024))
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		_, _ = io.WriteString(w, "rejected")
-	}))
-	defer backend.Close()
-	_, _, frontend := uploadPacingFrontend(t, backend.URL, &config.UploadPacingConfig{
-		Enabled: true, RateBytesPerSecond: 8 << 10, BurstBytes: 64 << 10,
-	}, func(c *config.Config) {
-		c.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 1 << 20, BurstBytes: 64 << 10}
-		c.Servers[0].Locations[0].DownloadPacingPost = true
-	})
-	conn, err := net.DialTimeout("tcp", frontend.Listener.Addr().String(), time.Second)
-	if err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct {
+		name string
+		dual bool
+	}{{"upload_only", false}, {"dual_paced", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_ = http.NewResponseController(w).EnableFullDuplex()
+				_, _ = io.ReadFull(r.Body, make([]byte, 1024))
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = io.WriteString(w, "rejected")
+			}))
+			defer backend.Close()
+			_, manager, frontend := uploadPacingFrontend(t, backend.URL, &config.UploadPacingConfig{
+				Enabled: true, RateBytesPerSecond: 8 << 10, BurstBytes: 64 << 10,
+			}, func(c *config.Config) {
+				if tc.dual {
+					c.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 1 << 20, BurstBytes: 64 << 10}
+					c.Servers[0].Locations[0].DownloadPacingPost = true
+				}
+			})
+			conn, err := net.DialTimeout("tcp", frontend.Listener.Addr().String(), time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if _, err := io.WriteString(conn, "POST /import HTTP/1.1\r\nHost: test\r\nContent-Length: 1000000\r\n\r\n"+strings.Repeat("x", 4096)); err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now()
+			_ = conn.SetReadDeadline(start.Add(time.Second))
+			reader := bufio.NewReader(conn)
+			resp, err := http.ReadResponse(reader, &http.Request{Method: http.MethodPost})
+			if err != nil {
+				t.Fatalf("origin refusal not delivered within 1s: %v", err)
+			}
+			body, err := io.ReadAll(resp.Body)
+			if err != nil {
+				t.Fatalf("response did not complete within 1s: %v (body %q)", err, body)
+			}
+			if resp.StatusCode != http.StatusUnprocessableEntity || string(body) != "rejected" {
+				t.Fatalf("status=%d body=%q", resp.StatusCode, body)
+			}
+			// The unread remainder is not drained at the client's pace.
+			_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+			if _, err := reader.ReadByte(); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatalf("connection was not closed after the early response: %v", err)
+			}
+			waitUploadSlotsFree(t, manager)
+		})
 	}
-	defer conn.Close()
-	if _, err := io.WriteString(conn, "POST /import HTTP/1.1\r\nHost: test\r\nContent-Length: 1000000\r\n\r\n"+strings.Repeat("x", 4096)); err != nil {
-		t.Fatal(err)
-	}
-	start := time.Now()
-	_ = conn.SetReadDeadline(start.Add(time.Second))
-	reader := bufio.NewReader(conn)
-	resp, err := http.ReadResponse(reader, &http.Request{Method: http.MethodPost})
-	if err != nil {
-		t.Fatalf("origin refusal not delivered within 1s: %v", err)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusUnprocessableEntity || string(body) != "rejected" {
-		t.Fatalf("status=%d body=%q", resp.StatusCode, body)
-	}
-	// The unread remainder is not drained at the client's pace.
-	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-	if _, err := reader.ReadByte(); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Fatalf("connection was not closed after the early response: %v", err)
+}
+
+// waitUploadSlotsFree fails unless every transfer slot is returned.
+func waitUploadSlotsFree(t *testing.T, manager *downloadbudget.Manager) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for manager.Current().Snapshot().Transfers != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("transfer slots still held: %d", manager.Current().Snapshot().Transfers)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 
