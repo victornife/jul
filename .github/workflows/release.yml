@@ -156,9 +156,10 @@ jobs:
         run: |
           set -euo pipefail
           dir="stage/${{ steps.prof.outputs.name }}"
-          cp README.md SECURITY.md server.toml "$dir/"
-          mkdir -p "$dir/docs"
-          cp docs/effective-versions.md "$dir/docs/"
+          cp README.md GOVERNANCE.md SECURITY.md server.toml "$dir/"
+          mkdir -p "$dir/docs/assets"
+          cp docs/effective-versions.md docs/getting-started.md "$dir/docs/"
+          cp docs/assets/logo.png docs/assets/jul-demo-preview.png docs/assets/jul-demo.webm "$dir/docs/assets/"
           if [ "${{ matrix.os }}" = "windows" ]; then
             cp deploy/windows/install-service.ps1 deploy/windows/new-secure-data-dir.ps1 "$dir/"
           elif [ "${{ matrix.os }}" = "linux" ]; then

@@ -1,0 +1,98 @@
+# First-run import, TLS, Console, and WAF demo
+
+This repeatable local demo imports a checked-in NGINX fixture, extends the
+generated TOML with HTTPS, the authenticated loopback Console, and one
+demo-only request-phase WAF rule, then validates and serves the final config.
+It uses a local Python HTTP origin and a short-lived self-signed certificate;
+the HTTPS checks trust only that demo certificate. Nothing is installed into
+the system trust store.
+
+## Requirements
+
+- Linux or macOS with Go, OpenSSL, curl, Python 3, and Bash
+- the Jul source checkout; by default the launcher builds a full binary in its
+  private temporary workspace
+- loopback ports `18443`, `19002`, and `19091` available
+
+To build the same full feature profile explicitly:
+
+```bash
+go build -tags "brotli zstd acme console otel grpc http3 importer wasmplugins stream consul kubernetes waf" -o jul ./cmd/jul
+```
+
+From the repository root, run:
+
+```bash
+JUL_BIN=./jul ./examples/first-run-demo/run.sh
+```
+
+Or omit `JUL_BIN` to let the launcher build an isolated full-feature binary.
+The launcher creates a private temporary directory, provisions an isolated
+effective-version key and random admin token, validates both the importer
+output and final config, and verifies HTTPS `200` and WAF `403` responses.
+It prints the private token-file path, never the token. Paste that token into
+the Console's password prompt; it is held in that browser tab's session storage.
+Press Ctrl-C in the launcher terminal to stop only its own Jul/origin processes
+and remove its temporary files. The temporary token helper binds only to
+loopback, permits CORS only from the Console origin, and allows a visible
+top-level local navigation for browser automation; it never logs or places the
+token in a URL.
+
+## Imported configuration
+
+The fixture at [`nginx.conf`](nginx.conf) has one local upstream and one proxy
+route. The real `jul import nginx` output includes this readable TOML excerpt:
+
+```toml
+[[servers]]
+listen = '127.0.0.1:18443'
+server_names = ['127.0.0.1']
+
+[[servers.locations]]
+proxy_pass = 'http://demo_origin'
+
+[servers.locations.match]
+path = '/'
+type = 'prefix'
+
+[[upstreams]]
+name = 'demo_origin'
+servers = ['127.0.0.1:19002']
+```
+
+The launcher appends these local-only capabilities to that candidate before
+running `jul check` on the final config:
+
+```toml
+[servers.tls]
+enabled = true
+cert = "<private demo workspace>/demo.crt"
+key = "<private demo workspace>/demo.key"
+min_version = "1.2"
+
+[waf]
+enabled = true
+mode = "block"
+crs_enabled = true
+directives_files = ["examples/first-run-demo/rules/demo.conf"]
+
+[admin]
+enabled = true
+listen = "127.0.0.1:19091"
+token = "${env:JUL_DEMO_ADMIN_TOKEN}"
+console = true
+```
+
+## Observe the live result
+
+The launcher prints the event ID and the checks it performed. Open
+`http://127.0.0.1:19091/`, paste the token from the private file into the
+Console prompt, and open **Security → Investigate outcomes**. Search for the
+printed `wev_...` reference: it should be `interrupted_request`, with the
+origin not reached. The ordinary HTTPS request returns the local origin page
+with `200`; adding `X-Jul-Demo-Block: true` returns `403` and the matching
+`X-Jul-WAF-Event` header. The Console's live request metrics show both results.
+
+The header and rule are confined to this local demo. The self-signed
+certificate is trusted by curl only for these checks and is not installed
+globally.

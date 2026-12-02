@@ -39,13 +39,23 @@ class VerificationTests(unittest.TestCase):
         self.statements = {}
         self.failure = None
 
-    def fixture(self, os_name="linux", profile="lean", contents=b"fixture"):
+    def fixture(self, os_name="linux", profile="lean", contents=b"fixture",
+                current_readme=False, omit=()):
         name = f"jul_{TAG}_{os_name}_amd64_{profile}"
         archive = self.root / (name + (".zip" if os_name == "windows" else ".tar.gz"))
         files = {"jul.exe" if os_name == "windows" else "jul": contents,
-                 "README.md": b"readme", "SECURITY.md": b"security",
+                 "README.md": b"readme", "GOVERNANCE.md": b"governance",
+                 "SECURITY.md": b"security",
                  "server.toml": b"config", "jul.spdx.json": b'{"spdxVersion":"SPDX-2.3"}',
-                 "LICENSE": b"license"}
+                 "LICENSE": b"license", "docs/effective-versions.md": b"keys",
+                 "docs/getting-started.md": b"quick start",
+                 "docs/assets/logo.png": b"logo",
+                 "docs/assets/jul-demo-preview.png": b"preview",
+                 "docs/assets/jul-demo.webm": b"video"}
+        if current_readme:
+            files["README.md"] = b"[Preview](docs/assets/jul-demo-preview.png) (docs/assets/jul-demo.webm)"
+        for path in omit:
+            files.pop(path, None)
         if os_name == "windows":
             with zipfile.ZipFile(archive, "w") as package:
                 for path, data in files.items():
@@ -136,6 +146,11 @@ class VerificationTests(unittest.TestCase):
                     self.assertEqual(report["sbom"], "passed")
                     self.assertEqual([x[0] for x in self.events[:3]], ["gh", "gh", "gh"])
                     self.assertEqual(self.events[3][1], "version")
+
+    def test_readme_demo_links_require_packaged_assets(self):
+        self.fixture(current_readme=True, omit=("docs/assets/jul-demo.webm",))
+        with self.assertRaisesRegex(RuntimeError, "missing package file: docs/assets/jul-demo.webm"):
+            self.verify()
 
     def test_changed_and_sibling_with_replaced_checksums_stop_before_unpack(self):
         for sibling in (False, True):

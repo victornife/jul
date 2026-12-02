@@ -9,23 +9,29 @@ console.
 - A verified Jul.IA release binary in your working directory, or Go 1.27.4+ to
   build it from source (`go build -o jul ./cmd/jul` from the repository root).
   That source command builds the lean profile without Console, WAF or other
-  opt-in tags; use a full package or select the needed build tags. The current
-  published v2.2.0 packages predate the later capabilities on `main`.
+  opt-in tags; use a full package or select the needed build tags.
 - A terminal (PowerShell on Windows, bash/zsh on Linux/macOS).
-- Ports 8080 and 9090 free on your machine.
+- Python 3 for the local upstream in the proxy example.
+- Ports 8080, 8081 and 3000 free on your machine.
 
 Current macOS builds require macOS 13 Ventura or later; see
 [supported platforms](compatibility.md#supported-build-toolchain-and-platforms).
 
-## Provision the private version key for current-source builds
+## Effective-version key behavior
 
-The published v2.2.0 binary does not have or require this command. For a build
-from current `main`, run `./jul version-key init` (`./jul.exe version-key init`
-in PowerShell) once as the serving identity before its first start. Keep that
-protected key across restarts and in restricted backups; restore the backup,
-rather than initializing a replacement, if an established key is lost. Startup
-never replaces a missing or corrupt key. A configuration file is not required
-for this step. See [provisioning, upgrade and recovery](effective-versions.md).
+The published v2.3.1 binary requires a protected key for every serving mode.
+Provision it once as the serving identity with `./jul version-key init`
+(`.\jul.exe version-key init` in PowerShell), preserve it across restarts, and
+restore the original backup if an established key is lost. Do not initialize a
+replacement for lost state.
+
+Current-source `jul run --serve` and `jul run --proxy` are narrower: if no
+explicit key or protected platform-default key exists, an explicitly selected
+numeric loopback listener may use a random in-memory context for that process.
+It writes no key or other state, and identifiers from independent launches are
+incomparable. Configured serving (`jul` / `jul serve`), non-loopback `jul run`,
+services, containers and embeddings still require a protected key. See
+[provisioning, upgrade and recovery](effective-versions.md).
 
 ## Zero-config mode
 
@@ -34,33 +40,64 @@ development.
 
 ### Serve a directory
 
+Use an explicit loopback address for a new current-source checkout:
+
 ```bash
 # Create a page first (bash/zsh on Linux/macOS).
 mkdir -p public
-printf '<h1>Hello from Jul.IA</h1>\n' > public/index.html
-./jul run --serve ./public --listen :8080
+printf 'Hello from Jul.IA static\n' > public/index.html
+./jul run --serve ./public --listen 127.0.0.1:8080
+curl --fail http://127.0.0.1:8080/
+# Expected body: Hello from Jul.IA static
 ```
 
-In PowerShell, create the same page with
-`New-Item -ItemType Directory -Force public` and
-`Set-Content public/index.html '<h1>Hello from Jul.IA</h1>'`, then run
-`./jul.exe run --serve ./public --listen :8080`.
-Open http://localhost:8080 in your browser. Files in `./public` are served
-with index and `try_files` defaults. Compression and sensible timeouts are
-enabled automatically.
+In PowerShell:
+
+```powershell
+New-Item -ItemType Directory -Force public | Out-Null
+Set-Content public/index.html 'Hello from Jul.IA static' -NoNewline
+.\jul.exe run --serve .\public --listen 127.0.0.1:8080
+# In another terminal:
+(Invoke-WebRequest http://127.0.0.1:8080/).Content
+# Expected body: Hello from Jul.IA static
+```
+
+Files in `./public` are served with index and `try_files` defaults.
+Compression and standard timeouts are enabled automatically. Press Ctrl+C in
+the terminal running Jul to stop it.
 
 ### Proxy to a backend
 
+Run this local Python upstream in one terminal (bash/zsh):
+
 ```bash
-./jul run --proxy 127.0.0.1:3000 --listen :8080
+python3 -m http.server 3000 --bind 127.0.0.1 --directory public
 ```
 
-Start an HTTP backend listening on `127.0.0.1:3000` before running this
-command. Every request to `:8080` is then forwarded to that backend. Without
-it, Jul returns a backend error; the proxy command does not start an app.
+Start Jul in another terminal, then request the index page:
 
-Zero-config mode never writes a config file; use `jul lint` or write a TOML
-config when you need more control.
+```bash
+./jul run --proxy http://127.0.0.1:3000 --listen 127.0.0.1:8081
+curl --fail http://127.0.0.1:8081/
+# Expected body: Hello from Jul.IA static
+```
+
+In PowerShell, run the upstream in one terminal and Jul in another:
+
+```powershell
+py -m http.server 3000 --bind 127.0.0.1 --directory public
+```
+
+```powershell
+.\jul.exe run --proxy http://127.0.0.1:3000 --listen 127.0.0.1:8081
+# In a third terminal:
+(Invoke-WebRequest http://127.0.0.1:8081/).Content
+# Expected body: Hello from Jul.IA static
+```
+
+Press Ctrl+C in both the Jul and Python terminals to stop them. Zero-config
+mode never writes a config file; use `jul lint` or write TOML when you need
+more control.
 
 ---
 
