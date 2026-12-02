@@ -210,6 +210,16 @@ or actual-memory measurement. See the
 | `jul_download_pacing_selections_total` | Counter | `outcome` | Candidate | Fixed outcomes `selected`, `bypassed_scope`, `bypassed_head`, `bypassed_other`, `rejected_request`, `rejected_route`, `rejected_deadline`, `rejected_budget`, `rejected_transition`, `unknown`. No route or client labels; this counts selections and transition refusals, not bytes. |
 | `jul_download_pacing_waiters` | Gauge | — | Candidate | Requests currently waiting for budget grants. |
 | `jul_download_pacing_waits_total` | Counter | — | Candidate | Grant acquisitions that entered the wait queue. |
+| `jul_upload_pacing_charged_bytes_total` | Counter | — | Candidate | Request-body bytes charged to the independent upload budget at grant settlement. Each byte read from the client is charged once, whether WAF inspection or forwarding reads it first. |
+| `jul_upload_pacing_enabled` | Gauge | — | Candidate | Whether new opted-in request bodies use the process upload budget. |
+| `jul_upload_pacing_failures_total` | Counter | `reason` | Candidate | Paced uploads terminated with `408` by fixed reason `read_stall_timeout`, `max_duration`, `read_timeout` (HTTP/3 listener read timeout), or `unknown`. |
+| `jul_upload_pacing_grants` | Gauge | — | Candidate | Outstanding upload budget grants. |
+| `jul_upload_pacing_queue_rejections_total` | Counter | — | Candidate | Upload grant requests rejected because the bounded queue was full. |
+| `jul_upload_pacing_refusals_total` | Counter | `reason` | Candidate | Upload refusals before any body byte is read or forwarded: `admission_timeout` and `admission_queue_full` (429), `admission_unavailable`, `transition`, `unavailable`, `unsupported_deadline` (503), `unsupported_request` (400), or `unknown`. |
+| `jul_upload_pacing_reserved_bytes` | Gauge | — | Candidate | Request-body bytes reserved in upload grants and waiting requests. |
+| `jul_upload_pacing_selections_total` | Counter | `outcome` | Candidate | Fixed outcomes `selected`, `disabled`, `rejected_request`, `rejected_deadline`, `rejected_unavailable`, `rejected_transition`, `unknown` for opted-in body-bearing requests. No route or client labels. |
+| `jul_upload_pacing_waiters` | Gauge | — | Candidate | Requests currently waiting for upload budget grants. |
+| `jul_upload_pacing_waits_total` | Counter | — | Candidate | Upload grant acquisitions that entered the wait queue. |
 | `jul_client_addr_derivations_total` | Counter | `result`, `source` | Released `v2.0.0` | Canonical client-address derivations. `source` is `peer`/`forwarded`/`xff`, `result` is `accepted`/`untrusted_peer`/`malformed`/`too_many_hops`. A sustained rate of `malformed` or `too_many_hops` from a trusted peer is a forwarding header being padded past its bounds — the condition access logs record per request but cannot be alerted on. At most twelve series. |
 | `jul_http_request_duration_seconds` | Histogram | `host`, `method` | Released `v1.32.0` | HTTP request latency in seconds. |
 | `jul_http_requests_in_flight` | Gauge | — | Released `v1.32.0` | Number of HTTP requests currently being served. |

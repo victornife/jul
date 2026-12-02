@@ -134,6 +134,9 @@ type Owner struct {
 
 	// afterFunc is a test seam for the body timer.
 	afterFunc func(time.Duration, func()) stopper
+
+	// created is when the serving boundary began handling the request.
+	created time.Time
 }
 
 // New returns the owner for a request served through w. w is the transport's
@@ -156,7 +159,7 @@ func NewForRequest(w http.ResponseWriter, r *http.Request) *Owner {
 }
 
 func build(w http.ResponseWriter, proto string, conn net.Conn) *Owner {
-	o := &Owner{setter: findSetter(w), proto: proto}
+	o := &Owner{setter: findSetter(w), proto: proto, created: time.Now()}
 	if proto == ProtoH1 {
 		o.conn = conn
 	}
@@ -219,6 +222,10 @@ func From(ctx context.Context) *Owner {
 // Supported reports whether the owner can guarantee a read deadline: the
 // writer applies read deadlines and, on HTTP/1, a connection is registered.
 func (o *Owner) Supported() bool { return o.enforceable }
+
+// Created reports when the serving boundary built the owner, as the request
+// entered the handler chain. Request-scoped absolute bounds start from it.
+func (o *Owner) Created() time.Time { return o.created }
 
 // Protocol returns the owner's protocol label.
 func (o *Owner) Protocol() string { return o.proto }

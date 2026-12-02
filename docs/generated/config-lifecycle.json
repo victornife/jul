@@ -255,6 +255,10 @@
       "description": "Static-file fallback chains."
     },
     {
+      "name": "upload_pacing",
+      "description": "Process-wide HTTP request-body pacing configuration."
+    },
+    {
       "name": "upstream",
       "description": "Backend pools and their balancing policy."
     },
@@ -272,12 +276,12 @@
     }
   ],
   "counts": {
-    "schema_paths": 539,
-    "schema_leaves": 450,
-    "registry_entries": 450,
+    "schema_paths": 550,
+    "schema_leaves": 460,
+    "registry_entries": 460,
     "startup_consumed": 39,
     "by_class": {
-      "hot_reload": 398,
+      "hot_reload": 408,
       "ignored_deprecated": 4,
       "new_listener_only": 7,
       "restart_required": 39,
@@ -3979,6 +3983,58 @@
       "secret_digested": false
     },
     {
+      "path": "servers.*.locations.*.upload_admission_timeout",
+      "class": "hot_reload",
+      "subsystem": "upload_pacing",
+      "reason": "route upload timer overrides apply to uploads admitted by the new handler generation; admitted uploads keep their timers",
+      "startup_consumed": false,
+      "address_keyed": false,
+      "conditional": false,
+      "deprecated": false,
+      "ignored": false,
+      "reserved": false,
+      "secret_digested": false
+    },
+    {
+      "path": "servers.*.locations.*.upload_max_duration",
+      "class": "hot_reload",
+      "subsystem": "upload_pacing",
+      "reason": "route upload timer overrides apply to uploads admitted by the new handler generation; admitted uploads keep their timers",
+      "startup_consumed": false,
+      "address_keyed": false,
+      "conditional": false,
+      "deprecated": false,
+      "ignored": false,
+      "reserved": false,
+      "secret_digested": false
+    },
+    {
+      "path": "servers.*.locations.*.upload_pacing_methods",
+      "class": "hot_reload",
+      "subsystem": "upload_pacing",
+      "reason": "method eligibility is published with the handler generation under the upload pacing selection fence",
+      "startup_consumed": false,
+      "address_keyed": false,
+      "conditional": false,
+      "deprecated": false,
+      "ignored": false,
+      "reserved": false,
+      "secret_digested": false
+    },
+    {
+      "path": "servers.*.locations.*.upload_read_stall_timeout",
+      "class": "hot_reload",
+      "subsystem": "upload_pacing",
+      "reason": "route upload timer overrides apply to uploads admitted by the new handler generation; admitted uploads keep their timers",
+      "startup_consumed": false,
+      "address_keyed": false,
+      "conditional": false,
+      "deprecated": false,
+      "ignored": false,
+      "reserved": false,
+      "secret_digested": false
+    },
+    {
       "path": "servers.*.locations.*.uwsgi_pass",
       "class": "hot_reload",
       "subsystem": "uwsgi",
@@ -4945,6 +5001,84 @@
       "class": "hot_reload",
       "subsystem": "stream",
       "reason": "the stream listener swaps its route pointer atomically on each successful reload",
+      "startup_consumed": false,
+      "address_keyed": false,
+      "conditional": false,
+      "deprecated": false,
+      "ignored": false,
+      "reserved": false,
+      "secret_digested": false
+    },
+    {
+      "path": "upload_pacing.admission_timeout",
+      "class": "hot_reload",
+      "subsystem": "upload_pacing",
+      "reason": "timeouts are rebuilt with the handler generation and apply to uploads admitted afterwards; admitted uploads keep their original bounds",
+      "startup_consumed": false,
+      "address_keyed": false,
+      "conditional": false,
+      "deprecated": false,
+      "ignored": false,
+      "reserved": false,
+      "secret_digested": false
+    },
+    {
+      "path": "upload_pacing.burst_bytes",
+      "class": "hot_reload",
+      "subsystem": "upload_pacing",
+      "reason": "enabled rate/burst-only tuning keeps admission open and preserves budget credit; mixed changes may fence upload selections and disabled values are stored",
+      "startup_consumed": false,
+      "address_keyed": false,
+      "conditional": false,
+      "deprecated": false,
+      "ignored": false,
+      "reserved": false,
+      "secret_digested": false
+    },
+    {
+      "path": "upload_pacing.enabled",
+      "class": "hot_reload",
+      "subsystem": "upload_pacing",
+      "reason": "the process-owned upload budget is published with the handler generation; enable waits for in-flight unpaced body-bearing requests to finish",
+      "startup_consumed": false,
+      "address_keyed": false,
+      "conditional": false,
+      "deprecated": false,
+      "ignored": false,
+      "reserved": false,
+      "secret_digested": false
+    },
+    {
+      "path": "upload_pacing.max_upload_duration",
+      "class": "hot_reload",
+      "subsystem": "upload_pacing",
+      "reason": "timeouts are rebuilt with the handler generation and apply to uploads admitted afterwards; admitted uploads keep their original bounds",
+      "startup_consumed": false,
+      "address_keyed": false,
+      "conditional": false,
+      "deprecated": false,
+      "ignored": false,
+      "reserved": false,
+      "secret_digested": false
+    },
+    {
+      "path": "upload_pacing.rate_bytes_per_second",
+      "class": "hot_reload",
+      "subsystem": "upload_pacing",
+      "reason": "enabled rate/burst-only tuning keeps admission open and preserves budget credit; mixed changes may fence upload selections and disabled values are stored",
+      "startup_consumed": false,
+      "address_keyed": false,
+      "conditional": false,
+      "deprecated": false,
+      "ignored": false,
+      "reserved": false,
+      "secret_digested": false
+    },
+    {
+      "path": "upload_pacing.read_stall_timeout",
+      "class": "hot_reload",
+      "subsystem": "upload_pacing",
+      "reason": "timeouts are rebuilt with the handler generation and apply to uploads admitted afterwards; admitted uploads keep their original bounds",
       "startup_consumed": false,
       "address_keyed": false,
       "conditional": false,

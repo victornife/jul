@@ -15,7 +15,8 @@ As an initial estimate, try 80–85% of measured raw ISP/NIC capacity, then
 validate against the actual bottleneck and latency under load. Convert bits/s
 to bytes/s by dividing by eight: 100 Mbit/s is 12,500,000 bytes/s, so an
 80–85% starting range is 10,000,000–10,625,000 bytes/s. Size directions
-separately. This policy controls responses only; it does not pace uploads.
+separately. This policy controls responses only; request bodies use the independent
+[upload pacing](upload-pacing.md) budget.
 
 The sustained rate must be between 1 and 1,073,741,824 bytes/s and the burst
 between 65,536 and 16,777,216 bytes. Pacing is disabled by default; disabled

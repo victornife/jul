@@ -30,7 +30,7 @@ import (
 	"jul/internal/upstream"
 )
 
-func TestDownloadPacingTuningOnlyUsesServingComparison(t *testing.T) {
+func TestPacingTuningOnlyUsesServingComparison(t *testing.T) {
 	initial := cfgWithReturn("127.0.0.1:8080", http.StatusOK)
 	initial.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}
 	initial.Servers[0].Locations = append(initial.Servers[0].Locations, initial.Servers[0].Locations[0])
@@ -61,7 +61,7 @@ func TestDownloadPacingTuningOnlyUsesServingComparison(t *testing.T) {
 				t.Fatal(err)
 			}
 			tt.change(candidate)
-			if got := DownloadPacingTuningOnly(initial, candidate); got != tt.want {
+			if got := PacingTuningOnly(initial, candidate); got != tt.want {
 				normalized := *candidate
 				normalized.DownloadPacing = initial.DownloadPacing
 				changes, err := lifecycle.Classify(initial, &normalized, lifecycle.Live{})
@@ -70,7 +70,7 @@ func TestDownloadPacingTuningOnlyUsesServingComparison(t *testing.T) {
 			}
 		})
 	}
-	if DownloadPacingTuningOnly(nil, initial) || DownloadPacingTuningOnly(initial, nil) {
+	if PacingTuningOnly(nil, initial) || PacingTuningOnly(initial, nil) {
 		t.Fatal("missing policy was classified as tuning")
 	}
 }
@@ -393,12 +393,12 @@ func TestDownloadPacingDisablePublicationDoesNotDrainUnrelatedRequests(t *testin
 			}
 			defer plan.Abort()
 			if enabled {
-				if plan.pacingPublication == nil {
+				if len(plan.pacingPublications) != 1 {
 					t.Fatal("disable did not reserve publication")
 				}
-				plan.pacingPublication.Commit()
-				plan.pacingPublication.Release()
-			} else if plan.pacingPublication != nil {
+				plan.pacingPublications[0].Commit()
+				plan.pacingPublications[0].Release()
+			} else if len(plan.pacingPublications) != 0 {
 				t.Fatal("dormant eligibility edit fenced publication")
 			}
 			response := httptest.NewRecorder()

@@ -75,6 +75,7 @@ type HandlerFactory struct {
 	QuotaRuntime     *quotaRuntime           // process-owned admission state for named application quotas
 	AdmissionRuntime *admissionRuntime       // process-owned early-attempt and reserved-slot state
 	DownloadBudget   *downloadbudget.Manager // process-owned response-byte budget and transition fence
+	UploadBudget     *downloadbudget.Manager // independent process-owned request-body budget
 
 	mu sync.Mutex // serialises every build (startup, reload, preflight)
 
@@ -1069,7 +1070,11 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 		// and the cache, so every served response (hit or miss) is presented and
 		// the cache stores the origin representation.
 		respPoint := pluginSet.ResponsePoint(append(append([]string(nil), srv.Plugins...), loc.Plugins...)...)
-		if au == nil && rl == nil && qm == nil && cc == nil && wf == nil && pf == nil && len(pluginMW) == 0 && ab == nil {
+		var up middleware.Middleware
+		if f.UploadBudget != nil {
+			up = uploadPacingMiddleware(c, srv, loc, f.Metrics)
+		}
+		if au == nil && rl == nil && qm == nil && cc == nil && wf == nil && pf == nil && len(pluginMW) == 0 && ab == nil && up == nil {
 			return nil
 		}
 		return func(next http.Handler) http.Handler {
@@ -1084,6 +1089,12 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 			// rules inspect the response body uncompressed.
 			if wf != nil {
 				h = wf(h)
+			}
+			// Upload pacing wraps the WAF so inspection reads the paced body
+			// and each byte is charged once across inspection and forwarding,
+			// and sits inside quota so a quota 429 never takes upload credit.
+			if up != nil {
+				h = up(h)
 			}
 			if qm != nil {
 				h = qm(h)

@@ -79,6 +79,12 @@ type Metrics struct {
 	downloadPostAdmission *prometheus.CounterVec
 	downloadFailures      *prometheus.CounterVec
 	downloadPostRefusals  atomic.Uint64
+	uploadRefusalCount    atomic.Uint64
+	uploadFailureCount    atomic.Uint64
+	uploadPacing          *downloadPacingCollector
+	uploadSelections      *prometheus.CounterVec
+	uploadRefusals        *prometheus.CounterVec
+	uploadFailures        *prometheus.CounterVec
 	ratelimited           *prometheus.CounterVec
 	quotaDecisions        *prometheus.CounterVec
 	quotaDecisionSource   atomic.Pointer[QuotaDecisionSource]
@@ -474,6 +480,18 @@ func NewMetrics(opts ...MetricsOption) *Metrics {
 			Name: "jul_download_pacing_failures_total",
 			Help: "Download pacing failures by bounded reason and response commitment phase.",
 		}, []string{"reason", "phase"}),
+		uploadSelections: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "jul_upload_pacing_selections_total",
+			Help: "Upload pacing selection outcomes for opted-in body-bearing requests, labeled by bounded outcome.",
+		}, []string{"outcome"}),
+		uploadRefusals: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "jul_upload_pacing_refusals_total",
+			Help: "Upload pacing refusals before the request body was read or forwarded, labeled by bounded reason.",
+		}, []string{"reason"}),
+		uploadFailures: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "jul_upload_pacing_failures_total",
+			Help: "Paced request bodies terminated by an upload pacing timeout, labeled by bounded reason.",
+		}, []string{"reason"}),
 		ratelimited: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "jul_http_ratelimited_total",
 			Help: "Requests rejected by rate limiting, labeled by key kind (ip/header/jwt).",
@@ -732,6 +750,7 @@ func NewMetrics(opts ...MetricsOption) *Metrics {
 		}, []string{"result"}),
 		inspection:     newInspectionCollector(),
 		downloadPacing: newDownloadPacingCollector(),
+		uploadPacing:   newPacingCollector("upload", "request bodies"),
 		reloadPhaseDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name:    "jul_reload_phase_duration_seconds",
 			Help:    "Latency of individual reload phases (resolve/validate/lifecycle/change_assessment/prepare/stage_listeners/publish/activate), labeled by phase and outcome.",
@@ -789,6 +808,9 @@ func NewMetrics(opts ...MetricsOption) *Metrics {
 		m.downloadSelections,
 		m.downloadPostAdmission,
 		m.downloadFailures,
+		m.uploadSelections,
+		m.uploadRefusals,
+		m.uploadFailures,
 		m.ratelimited,
 		m.quotaDecisions,
 		m.admissionDecisions,
@@ -850,6 +872,7 @@ func NewMetrics(opts ...MetricsOption) *Metrics {
 		m.managedApplyLookup,
 		m.inspection,
 		m.downloadPacing,
+		m.uploadPacing,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)

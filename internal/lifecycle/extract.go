@@ -496,6 +496,16 @@ func specialExtractor(path string) (func(*config.Config) any, bool) {
 		return func(c *config.Config) any {
 			return c.DownloadPacing != nil && c.DownloadPacing.Enabled
 		}, true
+	case "upload_pacing.enabled":
+		return func(c *config.Config) any {
+			return c.UploadPacing != nil && c.UploadPacing.Enabled
+		}, true
+	case "upload_pacing.admission_timeout":
+		return func(c *config.Config) any { return c.UploadPacing.EffectiveAdmissionTimeout() }, true
+	case "upload_pacing.read_stall_timeout":
+		return func(c *config.Config) any { return c.UploadPacing.EffectiveReadStallTimeout() }, true
+	case "upload_pacing.max_upload_duration":
+		return func(c *config.Config) any { return c.UploadPacing.EffectiveMaxUploadDuration() }, true
 
 	// ── Listener-bound TLS material ────────────────────────────────────────
 	case "servers.*.tls.enabled":

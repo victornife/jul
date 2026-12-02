@@ -4,6 +4,7 @@
 package observability
 
 import (
+	"strings"
 	"sync/atomic"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -21,6 +22,10 @@ type DownloadPacingMetricsSnapshot struct {
 	Waits                 uint64
 	QueueRejected         uint64
 	PostAdmissionRefusals uint64
+	// UploadRefusals and UploadFailures are populated only for the upload
+	// direction: pre-read refusals and paced-body 408 terminations.
+	UploadRefusals uint64
+	UploadFailures uint64
 }
 
 type downloadPacingCollector struct {
@@ -35,14 +40,22 @@ type downloadPacingCollector struct {
 }
 
 func newDownloadPacingCollector() *downloadPacingCollector {
+	return newPacingCollector("download", "responses")
+}
+
+// newPacingCollector builds the budget gauges for one direction. Upload and
+// download budgets are independent, so their series never share names.
+func newPacingCollector(direction, subjects string) *downloadPacingCollector {
+	name := func(suffix string) string { return "jul_" + direction + "_pacing_" + suffix }
+	title := strings.ToUpper(direction[:1]) + direction[1:]
 	return &downloadPacingCollector{
-		enabled:       prometheus.NewDesc("jul_download_pacing_enabled", "Whether new eligible responses use the process download budget.", nil, nil),
-		waiters:       prometheus.NewDesc("jul_download_pacing_waiters", "Current requests waiting for download budget grants.", nil, nil),
-		outstanding:   prometheus.NewDesc("jul_download_pacing_grants", "Current outstanding download budget grants.", nil, nil),
-		reservedBytes: prometheus.NewDesc("jul_download_pacing_reserved_bytes", "Body bytes reserved by download budget grants and waiters.", nil, nil),
-		chargedBytes:  prometheus.NewDesc("jul_download_pacing_charged_bytes_total", "Body bytes charged to the download budget at grant settlement.", nil, nil),
-		waits:         prometheus.NewDesc("jul_download_pacing_waits_total", "Download budget acquisitions that entered the bounded wait queue.", nil, nil),
-		queueRejected: prometheus.NewDesc("jul_download_pacing_queue_rejections_total", "Download budget acquisitions refused because the wait queue was full.", nil, nil),
+		enabled:       prometheus.NewDesc(name("enabled"), "Whether new eligible "+subjects+" use the process "+direction+" budget.", nil, nil),
+		waiters:       prometheus.NewDesc(name("waiters"), "Current requests waiting for "+direction+" budget grants.", nil, nil),
+		outstanding:   prometheus.NewDesc(name("grants"), "Current outstanding "+direction+" budget grants.", nil, nil),
+		reservedBytes: prometheus.NewDesc(name("reserved_bytes"), "Body bytes reserved by "+direction+" budget grants and waiters.", nil, nil),
+		chargedBytes:  prometheus.NewDesc(name("charged_bytes_total"), "Body bytes charged to the "+direction+" budget at grant settlement.", nil, nil),
+		waits:         prometheus.NewDesc(name("waits_total"), title+" budget acquisitions that entered the bounded wait queue.", nil, nil),
+		queueRejected: prometheus.NewDesc(name("queue_rejections_total"), title+" budget acquisitions refused because the wait queue was full.", nil, nil),
 	}
 }
 
@@ -115,3 +128,47 @@ func (m *Metrics) ObserveDownloadPacingFailure(reason, phase string) {
 func (m *Metrics) DownloadPostAdmissionRefusalCount() uint64 {
 	return m.downloadPostRefusals.Load()
 }
+
+// SetUploadPacingSource installs the upload budget snapshot source.
+func (m *Metrics) SetUploadPacingSource(source func() DownloadPacingMetricsSnapshot) {
+	m.uploadPacing.source.Store(&source)
+}
+
+// ObserveUploadPacingSelection records a bounded upload serving-path decision.
+func (m *Metrics) ObserveUploadPacingSelection(outcome string) {
+	switch outcome {
+	case "selected", "disabled", "rejected_request", "rejected_deadline", "rejected_unavailable", "rejected_transition":
+	default:
+		outcome = "unknown"
+	}
+	m.uploadSelections.WithLabelValues(outcome).Inc()
+}
+
+// ObserveUploadPacingRefusal records a bounded pre-dispatch upload refusal.
+func (m *Metrics) ObserveUploadPacingRefusal(reason string) {
+	switch reason {
+	case "admission_timeout", "admission_queue_full", "admission_unavailable",
+		"transition", "unavailable", "unsupported_request", "unsupported_deadline":
+	default:
+		reason = "unknown"
+	}
+	m.uploadRefusals.WithLabelValues(reason).Inc()
+	m.uploadRefusalCount.Add(1)
+}
+
+// ObserveUploadPacingFailure records a bounded paced request-body termination.
+func (m *Metrics) ObserveUploadPacingFailure(reason string) {
+	switch reason {
+	case "read_stall_timeout", "max_duration", "read_timeout":
+	default:
+		reason = "unknown"
+	}
+	m.uploadFailures.WithLabelValues(reason).Inc()
+	m.uploadFailureCount.Add(1)
+}
+
+// UploadPacingRefusalCount returns process-lifetime upload refusals.
+func (m *Metrics) UploadPacingRefusalCount() uint64 { return m.uploadRefusalCount.Load() }
+
+// UploadPacingFailureCount returns process-lifetime paced upload failures.
+func (m *Metrics) UploadPacingFailureCount() uint64 { return m.uploadFailureCount.Load() }

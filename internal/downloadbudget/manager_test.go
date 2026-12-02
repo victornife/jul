@@ -1395,3 +1395,84 @@ func TestManagerEnableConcurrentSelections(t *testing.T) {
 		}
 	}
 }
+
+// Scoped publications reject invalid input and concurrent transitions, and a
+// drain that is canceled or outlives the manager lifts the fence and keeps
+// every lease.
+func TestScopedPublicationRefusalsAndAbort(t *testing.T) {
+	all := func(any) bool { return true }
+	m, err := NewManager(4, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if _, err := m.PrepareScopedPublication(t.Context(), nil, nil, all); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("nil predicate: %v", err)
+	}
+	if _, _, err := m.SelectScopedWith(nil, nil); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("nil scope: %v", err)
+	}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := m.PrepareScopedPublication(canceled, nil, all, all); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled context: %v", err)
+	}
+	if _, err := m.PrepareScopedPublication(t.Context(), &Policy{Rate: -1}, all, all); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("invalid policy: %v", err)
+	}
+
+	// A begun lease the candidate would pace is drained; the drain times out
+	// and the fence lifts with the lease intact.
+	_, lease, err := m.SelectScopedWith(nil, "PUT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Begin(); err != nil {
+		t.Fatal(err)
+	}
+	short, stop := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer stop()
+	if _, err := m.PrepareScopedPublication(short, &Policy{Rate: 1 << 20, Burst: 1 << 20}, all, all); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("drain timeout: %v", err)
+	}
+	if _, other, err := m.SelectScopedWith(nil, "PUT"); err != nil {
+		t.Fatalf("fence not lifted after abort: %v", err)
+	} else {
+		other.Done()
+	}
+
+	// While one publication is prepared, another is refused.
+	held, err := m.PrepareScopedPublication(t.Context(), nil, func(any) bool { return false }, func(any) bool { return false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.PrepareScopedPublication(t.Context(), nil, all, all); !errors.Is(err, ErrTransition) {
+		t.Fatalf("concurrent publication: %v", err)
+	}
+	held.Release()
+
+	// Closing the manager during a drain aborts the publication.
+	result := make(chan error, 1)
+	go func() {
+		_, err := m.PrepareScopedPublication(t.Context(), nil, all, all)
+		result <- err
+	}()
+	for {
+		if _, _, err := m.SelectScopedWith(nil, "GET"); errors.Is(err, ErrTransition) {
+			break
+		} else if err == nil {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	m.Close()
+	if err := <-result; !errors.Is(err, ErrClosed) {
+		t.Fatalf("closed during drain: %v", err)
+	}
+	if _, err := m.PrepareScopedPublication(t.Context(), nil, all, all); !errors.Is(err, ErrClosed) {
+		t.Fatalf("closed manager: %v", err)
+	}
+	if _, _, err := m.SelectScopedWith(nil, "PUT"); !errors.Is(err, ErrClosed) {
+		t.Fatalf("closed selection: %v", err)
+	}
+	lease.Done()
+}

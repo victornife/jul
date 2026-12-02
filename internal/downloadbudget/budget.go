@@ -99,6 +99,7 @@ type Budget struct {
 	maxWaiters     int
 	maxOutstanding int
 	outstanding    int
+	transfers      int // admitted transfers holding a TransferSlot
 	reserved       int64
 	chargedBytes   uint64
 	waits          uint64
@@ -290,7 +291,50 @@ func (l *BurstLease) Release() {
 // cancelled context is never admitted; after return the caller owns the grant
 // even if the context subsequently expires.
 func (b *Budget) Acquire(ctx context.Context, want int64) (*Grant, error) {
-	return b.acquire(ctx, want, 0)
+	return b.acquire(ctx, want, 0, false)
+}
+
+// TransferSlot reserves one place in the waiter queue for an admitted
+// transfer, so its later chunk waits never fail with ErrQueueFull. Each slot
+// has at most one waiter at a time, and the number of slots is capped by the
+// budget's waiter limit, so the queue stays bounded at twice that limit.
+// Release must be called once the transfer ends; it is idempotent.
+type TransferSlot struct {
+	budget *Budget
+	once   sync.Once
+}
+
+// ReserveTransfer returns ErrQueueFull when every transfer slot is in use and
+// ErrClosed after the budget is closed.
+func (b *Budget) ReserveTransfer() (*TransferSlot, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return nil, ErrClosed
+	}
+	if b.transfers >= max(1, b.maxWaiters) {
+		if b.queueRejected < ^uint64(0) {
+			b.queueRejected++
+		}
+		return nil, ErrQueueFull
+	}
+	b.transfers++
+	return &TransferSlot{budget: b}, nil
+}
+
+// Acquire waits like Budget.Acquire but is never refused for a full queue.
+// The caller bounds the wait with ctx.
+func (s *TransferSlot) Acquire(ctx context.Context, want int64) (*Grant, error) {
+	return s.budget.acquire(ctx, want, 0, true)
+}
+
+// Release frees the slot. It remains valid after the budget is closed.
+func (s *TransferSlot) Release() {
+	s.once.Do(func() {
+		s.budget.mu.Lock()
+		s.budget.transfers--
+		s.budget.mu.Unlock()
+	})
 }
 
 // AcquireAtLeast reserves a grant of at least minimum bytes. It returns
@@ -304,10 +348,10 @@ func (b *Budget) AcquireAtLeast(ctx context.Context, want, minimum int64) (*Gran
 	if minimum <= 0 || minimum > want || minimum > MaxChunk {
 		return nil, ErrInvalid
 	}
-	return b.acquire(ctx, want, minimum)
+	return b.acquire(ctx, want, minimum, false)
 }
 
-func (b *Budget) acquire(ctx context.Context, want, minimum int64) (*Grant, error) {
+func (b *Budget) acquire(ctx context.Context, want, minimum int64, reservedSlot bool) (*Grant, error) {
 	if ctx == nil || want <= 0 {
 		return nil, ErrInvalid
 	}
@@ -382,7 +426,7 @@ func (b *Budget) acquire(ctx context.Context, want, minimum int64) (*Grant, erro
 			return &Grant{budget: b, size: n}, nil
 		}
 		if w == nil {
-			if b.waiterCount() >= b.maxWaiters {
+			if !reservedSlot && b.waiterCount() >= b.maxWaiters {
 				if b.queueRejected < ^uint64(0) {
 					b.queueRejected++
 				}
@@ -510,6 +554,8 @@ type Snapshot struct {
 	Waits          uint64
 	QueueRejected  uint64
 	Closed         bool
+	// Transfers counts admitted uploads holding a transfer slot.
+	Transfers int
 }
 
 func (b *Budget) Snapshot() Snapshot {
@@ -519,7 +565,7 @@ func (b *Budget) Snapshot() Snapshot {
 	return Snapshot{
 		Policy: b.policy, AvailableBytes: b.credit / scale, Waiters: b.waiterCount(),
 		Outstanding: b.outstanding, ReservedBytes: b.reserved, ChargedBytes: b.chargedBytes, Waits: b.waits,
-		QueueRejected: b.queueRejected, Closed: b.closed,
+		QueueRejected: b.queueRejected, Closed: b.closed, Transfers: b.transfers,
 	}
 }
 

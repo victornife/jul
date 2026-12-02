@@ -88,7 +88,8 @@ type ReloadPlan struct {
 	inspectionLimitsVersion uint64
 	inspectionGeneration    uint64
 	inspectionLimits        *inspectionLimitsComponent
-	pacingPublication       *downloadbudget.Publication
+	pacingPublications      []*downloadbudget.Publication
+	pacingPrepared          bool
 	pacingTuningOnly        bool
 	pacingBorrowed          bool
 
@@ -380,22 +381,47 @@ func (p *ReloadPlan) StageListeners() error {
 	})
 }
 
-// PreparePacingPublication reserves the policy until publication or abort.
-// Scope-changing publications also hold the selection fence.
+// PreparePacingPublication reserves each direction's policy until publication
+// or abort. Scope-changing publications also hold that direction's fence.
 func (p *ReloadPlan) PreparePacingPublication() error {
-	if p.pacingPublication != nil || p.s == nil || p.Candidate == nil {
+	if p.pacingPrepared || p.s == nil || p.Candidate == nil {
 		return nil
 	}
-	before, after := downloadPolicy(p.s.cfg), downloadPolicy(p.Candidate.Effective)
-	if before == nil && after == nil {
-		return nil
+	type change struct {
+		dir        pacingDirection
+		before     *downloadbudget.Policy
+		after      *downloadbudget.Policy
+		samePolicy bool
 	}
-	samePolicy := sameDownloadPolicy(before, after)
-	if samePolicy && p.ServingChange.NoChange {
-		return nil
+	var changes []change
+	// Leaving a direction unfenced needs the config proof and proven-unchanged
+	// loaded inputs: a changed WAF ruleset, certificate or module changes
+	// handlers under an otherwise identical configuration.
+	uploadOnly := UploadOnlyChange(p.s.cfg, p.Candidate.Effective)
+	overridesOnly := uploadOnly && UploadOverrideOnlyChange(p.s.cfg, p.Candidate.Effective)
+	if uploadOnly && !p.pacingInputsUnchanged() {
+		uploadOnly, overridesOnly = false, false
 	}
-	if p.s.DownloadBudget == nil {
-		return fmt.Errorf("download pacing: manager unavailable")
+	for _, dir := range p.s.pacingDirections() {
+		before, after := dir.policy(p.s.cfg), dir.policy(p.Candidate.Effective)
+		if before == nil && after == nil {
+			continue
+		}
+		same := sameDownloadPolicy(before, after)
+		// An upload-only edit leaves download admission open: its budget,
+		// policy and eligibility are unchanged across the generation swap.
+		// Route timer overrides apply to new uploads and fence neither direction.
+		if same && (p.ServingChange.NoChange || (uploadOnly && !dir.scoped) || overridesOnly) {
+			continue
+		}
+		if dir.manager == nil {
+			return fmt.Errorf("%s pacing: manager unavailable", dir.name)
+		}
+		changes = append(changes, change{dir: dir, before: before, after: after, samePolicy: same})
+	}
+	if len(changes) == 0 {
+		p.pacingPrepared = true
+		return nil
 	}
 	if p.pacingTuningOnly && !p.pacingInputsUnchanged() {
 		p.pacingTuningOnly = false
@@ -414,8 +440,6 @@ func (p *ReloadPlan) PreparePacingPublication() error {
 			}
 		}
 	}
-	var publication *downloadbudget.Publication
-	var err error
 	if p.pacingTuningOnly {
 		release, checkErr := p.publishGuard.PauseAndCheck()
 		if checkErr != nil {
@@ -441,29 +465,58 @@ func (p *ReloadPlan) PreparePacingPublication() error {
 				return fmt.Errorf("prepare inspection limits: %w", limitsErr)
 			}
 		}
-		publication, err = p.s.DownloadBudget.PrepareTuning(p.ctx, *after)
-	} else {
-		ctx := p.ctx
-		cancel := func() {}
-		if _, bounded := ctx.Deadline(); !bounded {
-			timeout := p.s.cfg.Global.ReloadTimeout.Std()
-			if timeout <= 0 {
-				timeout = 10 * time.Second
-			}
-			ctx, cancel = context.WithTimeout(ctx, timeout)
-		}
-		if samePolicy && after != nil && DownloadPacingScopeEqual(p.s.cfg, p.Candidate.Effective) {
-			publication, err = p.s.DownloadBudget.PrepareUnchangedScopePublication(ctx, *after)
-		} else {
-			publication, err = p.s.DownloadBudget.PreparePublication(ctx, after)
-		}
-		cancel()
 	}
-	if err != nil {
-		return fmt.Errorf("prepare download pacing publication: %w", err)
+	ctx := p.ctx
+	cancel := func() {}
+	if _, bounded := ctx.Deadline(); !bounded && !p.pacingTuningOnly {
+		timeout := p.s.cfg.Global.ReloadTimeout.Std()
+		if timeout <= 0 {
+			timeout = 10 * time.Second
+		}
+		ctx, cancel = context.WithTimeout(ctx, timeout)
 	}
-	p.pacingPublication = publication
+	defer cancel()
+	publications := make([]*downloadbudget.Publication, 0, len(changes))
+	for _, c := range changes {
+		var publication *downloadbudget.Publication
+		var err error
+		switch {
+		case p.pacingTuningOnly && c.samePolicy:
+			continue
+		case p.pacingTuningOnly:
+			publication, err = c.dir.manager.PrepareTuning(ctx, *c.after)
+		case c.dir.scoped:
+			publication, err = p.prepareScopedPacing(ctx, c.dir, c.after)
+		case c.samePolicy && c.after != nil && c.dir.scopeEqual(p.s.cfg, p.Candidate.Effective):
+			publication, err = c.dir.manager.PrepareUnchangedScopePublication(ctx, *c.after)
+		default:
+			publication, err = c.dir.manager.PreparePublication(ctx, c.after)
+		}
+		if err != nil {
+			releasePacingPublications(publications)
+			return fmt.Errorf("prepare %s pacing publication: %w", c.dir.name, err)
+		}
+		publications = append(publications, publication)
+	}
+	p.pacingPublications = publications
+	p.pacingPrepared = true
 	return nil
+}
+
+// prepareScopedPacing fences new uploads whose eligibility could change and
+// drains in-flight unpaced uploads the candidate's route selection makes
+// eligible. Uploads not yet reading their body are refused instead.
+func (p *ReloadPlan) prepareScopedPacing(ctx context.Context, dir pacingDirection, after *downloadbudget.Policy) (*downloadbudget.Publication, error) {
+	current, err := uploadEligibility(p.s.cfg)
+	if err != nil {
+		return nil, err
+	}
+	candidate, err := uploadEligibility(p.Candidate.Effective)
+	if err != nil {
+		return nil, err
+	}
+	fence := func(scope any) bool { return current(scope) || candidate(scope) }
+	return dir.manager.PrepareScopedPublication(ctx, after, fence, candidate)
 }
 
 func (p *ReloadPlan) pacingInputsUnchanged() bool {
@@ -516,10 +569,9 @@ func (p *ReloadPlan) Publish() (retirePrev func(), err error) {
 	if err := p.PreparePacingPublication(); err != nil {
 		return nil, err
 	}
-	pacingPublication := p.pacingPublication
-	if pacingPublication != nil {
-		defer pacingPublication.Release()
-	}
+	pacingPublications := p.pacingPublications
+	defer releasePacingPublications(pacingPublications)
+	pacingPublished := len(pacingPublications) > 0
 	start := time.Now()
 	defer func() {
 		p.phaseDurations["publish"] = time.Since(start)
@@ -527,7 +579,7 @@ func (p *ReloadPlan) Publish() (retirePrev func(), err error) {
 			p.published = true
 		}
 	}()
-	if p.pacingTuningOnly && pacingPublication != nil {
+	if p.pacingTuningOnly && pacingPublished {
 		if err := p.ctx.Err(); err != nil {
 			return nil, fmt.Errorf("publish: %w", err)
 		}
@@ -536,7 +588,7 @@ func (p *ReloadPlan) Publish() (retirePrev func(), err error) {
 		p.s.cfg = p.Candidate.Effective
 		p.s.rawCfg = p.Candidate.Raw
 		state := p.runtimeState(current.genID)
-		pacingPublication.CommitWith(func() {
+		commitPacingPublications(pacingPublications, func() {
 			p.s.runtimeState.Store(state)
 		})
 		return nil, nil
@@ -640,10 +692,10 @@ func (p *ReloadPlan) Publish() (retirePrev func(), err error) {
 	}
 
 	newGen := p.s.newGeneration(p.Handlers, snapshots, p.GenID)
-	if pacingPublication != nil {
+	if pacingPublished {
 		p.adoptPublishedConfig()
 		state := p.runtimeState(p.GenID)
-		pacingPublication.CommitWith(func() {
+		commitPacingPublications(pacingPublications, func() {
 			p.s.handlers.Store(newGen)
 			p.s.runtimeState.Store(state)
 		})
@@ -652,11 +704,9 @@ func (p *ReloadPlan) Publish() (retirePrev func(), err error) {
 	}
 	releaseGuard()
 	guardReleased = true
-	if pacingPublication != nil {
-		pacingPublication.Release()
-	}
+	releasePacingPublications(pacingPublications)
 	p.waitEntryRetirements = p.s.exchanges.PublishGeneration(prevGenID, p.GenID, transitions)
-	if pacingPublication == nil {
+	if !pacingPublished {
 		p.adoptPublishedConfig()
 		p.publishRuntimeState()
 	}
@@ -801,10 +851,8 @@ func (p *ReloadPlan) Abort() {
 	if p.published {
 		return
 	}
-	if p.pacingPublication != nil {
-		p.pacingPublication.Release()
-		p.pacingPublication = nil
-	}
+	releasePacingPublications(p.pacingPublications)
+	p.pacingPublications = nil
 	if p.handlerAbort != nil {
 		p.handlerAbort()
 	}

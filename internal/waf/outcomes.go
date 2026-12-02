@@ -501,6 +501,14 @@ func (f *Firewall) serveHTTP(w http.ResponseWriter, r *http.Request, next http.H
 	// A phase-1 ctl:ruleEngine=Off makes Coraza ignore body writes, so the
 	// body is forwarded untouched, as ReadRequestBodyFrom did.
 	if !websocketx.IsExtendedRequest(r) && tx.IsRequestBodyAccessible() && !tx.IsRuleEngineOff() && r.Body != nil && r.Body != http.NoBody {
+		// Header-only rules have run; upload pacing admits before the first
+		// body read, so its 429 never replaces a phase-1 refusal.
+		if status, ok := middleware.UploadPacingAdmission(w, r); !ok {
+			outcome = OutcomeInspectionRefused
+			errorCategory = "request_body_upload_pacing"
+			clientStatus = status
+			return
+		}
 		origBody := r.Body
 		res, ran := f.readRequestBody(w, r, tx, a)
 		phase2 = ran
@@ -511,10 +519,15 @@ func (f *Firewall) serveHTTP(w http.ResponseWriter, r *http.Request, next http.H
 		}
 		if err := errors.Join(res.readErr, res.writeErr); err != nil {
 			var maxBytesErr *http.MaxBytesError
+			var paced interface{ UploadPacingStatus() int }
 			if errors.As(err, &maxBytesErr) {
 				outcome = OutcomeRejectedBodyLimit
 				errorCategory = "request_body_limit"
 				clientStatus = http.StatusRequestEntityTooLarge
+			} else if errors.As(err, &paced) {
+				outcome = OutcomeInspectionError
+				errorCategory = "request_body_upload_pacing"
+				clientStatus = paced.UploadPacingStatus()
 			} else {
 				outcome = OutcomeInspectionError
 				errorCategory = "request_body_read_error"

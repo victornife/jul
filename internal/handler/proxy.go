@@ -231,6 +231,11 @@ func (h *proxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !middleware.AdmitDownloadPacing(w, r) {
 		return
 	}
+	// Reserve upload credit last: it is held into the first body read, and
+	// nothing after this point refuses before forwarding.
+	if !middleware.AdmitUploadPacing(w, r) {
+		return
+	}
 	r = middleware.GuardDownloadPacingProxyBody(r)
 	if respwriter.ActiveExchangeFrom(r.Context()) == nil {
 		if reg, genID := respwriter.ExchangeRegistryFrom(r.Context()); reg != nil {
@@ -1240,6 +1245,12 @@ func expandProxyVar(tmpl string, in *http.Request) string {
 // the inbound one — so without the inbound context the two are indistinguishable
 // and every deadline Jul enforces would be recorded as a client going away.
 func proxyErrorStatus(err error, inbound context.Context) int {
+	// An upload pacing timeout cancels the forwarding context to end a stalled
+	// upstream write, so it must be classified before client cancellation.
+	if failure, ok := middleware.UploadPacingFailure(inbound); ok {
+		middleware.SetUpstreamReason(inbound, string(upstream.ReasonClientRequestBody))
+		return failure.UploadPacingStatus()
+	}
 	reason := upstream.ReasonFor(err, inbound)
 	// The access log carries the operator-facing reason alongside the status,
 	// because four different reasons share 503 and the status alone cannot say

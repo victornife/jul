@@ -35,6 +35,30 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   reload returning to a path whose old writer is still closing waits for that
   close, bounded by the reload deadline, so a path never has two writers.
   Upload pacing and broader qualification remain pending.
+- Add an independent process-wide `[upload_pacing]` request-body budget for
+  POST, PUT and PATCH bodies on non-gRPC proxy routes opted in with
+  `upload_pacing_methods` (#768 Milestone 2). Admission waits at most
+  `admission_timeout` before reading the body or dispatching upstream and
+  refuses with an attributable `429` and `Retry-After`, after header-only WAF
+  rules; admitted uploads reserve a transfer slot and are never refused by
+  queue pressure, and return the slot once the body ends.
+  `read_stall_timeout`, `max_upload_duration` (until the upstream has the
+  whole body) and the listener `read_timeout` (from request arrival, including
+  HTTP/1.1 header time, and checked before admission) end slow bodies with
+  `408`. HTTP/1.1 paced requests run full duplex, so early origin
+  responses are delivered and completed at once. Each byte is charged once across WAF
+  inspection and forwarding. Reloads fence and drain only the routes and
+  methods whose pacing changes, including on routes not yet opted in, and roll
+  back on `reload_timeout`; upload-only edits never fence downloads; rate and
+  burst edits are live. Adds admin `upload_pacing_set` and
+  `location_set_upload_pacing_methods`, Console controls, status, preview
+  sizing and upload pacing metrics. Opted-in routes can override
+  `upload_admission_timeout`, `upload_read_stall_timeout` and
+  `upload_max_duration` (admin `location_set_upload_pacing_timers`); override
+  edits publish without fencing and apply to requests selected after
+  publication (already-selected requests keep their timers), while global timer
+  edits keep the route-scoped upload fence. Downloads stay open
+  for upload-only edits only when the loaded serving inputs are unchanged.
 - Add opt-in shared HTTP response-body pacing for eligible static and proxy
   downloads, with bounded waiting, uninterrupted enabled rate/burst tuning,
   reload-safe budget accounting, Console controls and a constrained-link

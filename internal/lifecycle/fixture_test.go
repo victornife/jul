@@ -37,6 +37,9 @@ func fullConfig() *config.Config {
 		DownloadPacing: &config.DownloadPacingConfig{
 			Enabled: true, RateBytesPerSecond: 262144, BurstBytes: 65536,
 		},
+		UploadPacing: &config.UploadPacingConfig{
+			Enabled: true, RateBytesPerSecond: 131072, BurstBytes: 65536,
+		},
 		Global: config.GlobalConfig{
 			WorkerThreads:         "4",
 			AccessLog:             "stdout",
@@ -221,6 +224,7 @@ func fullConfig() *config.Config {
 				CacheControl:     "public, max-age=3600",
 
 				ProxyPass:           "http://app",
+				UploadPacingMethods: []string{"PUT"},
 				ProxyConnectTimeout: config.Duration(time.Second),
 				ProxyReadTimeout:    config.Duration(5 * time.Second),
 				ProxySendTimeout:    config.Duration(5 * time.Second),

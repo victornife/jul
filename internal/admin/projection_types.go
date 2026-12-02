@@ -70,6 +70,13 @@ type LocationProjection struct {
 	QuotaOperation     string   `json:"quota_operation,omitempty"`
 	AdmissionPolicy    string   `json:"admission_policy,omitempty"`
 	DownloadPacingPost bool     `json:"download_pacing_post"`
+	// UploadPacingMethods is the route's request-body pacing opt-in.
+	UploadPacingMethods []string `json:"upload_pacing_methods,omitempty"`
+	// UploadAdmissionTimeout, UploadReadStallTimeout and UploadMaxDuration are
+	// the route's upload timer overrides; empty inherits [upload_pacing].
+	UploadAdmissionTimeout string `json:"upload_admission_timeout,omitempty"`
+	UploadReadStallTimeout string `json:"upload_read_stall_timeout,omitempty"`
+	UploadMaxDuration      string `json:"upload_max_duration,omitempty"`
 	// RateLimitDetail carries the per-location rate-limit configuration (rate,
 	// burst, key) when the location has a rate_limit block, so the guided editor
 	// can seed the detailed rate-limit form and round-trip values faithfully.

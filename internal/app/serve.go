@@ -366,6 +366,14 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 		}
 	}
 	metrics.SetDownloadPacingSource(pacingSnapshot)
+	uploadBudget, err := downloadbudget.NewManager(downloadbudget.MaxWaiters, downloadbudget.MaxOutstanding)
+	if err != nil {
+		log.Error("failed to initialize upload pacing", "error", err)
+		return 1
+	}
+	defer uploadBudget.Close()
+	uploadSnapshot := uploadPacingSnapshot(uploadBudget, metrics)
+	metrics.SetUploadPacingSource(uploadSnapshot)
 	metrics.SetQuotaDecisionSource(quotaStore.decisionSnapshot)
 	metrics.SetQuotaCapacitySource(quotaStore.capacitySnapshot)
 	metrics.SetAdmissionDecisionSource(admissionStore.decisionSnapshot)
@@ -386,6 +394,7 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 		QuotaRuntime:     quotaStore,
 		AdmissionRuntime: admissionStore,
 		DownloadBudget:   downloadBudget,
+		UploadBudget:     uploadBudget,
 	}
 
 	// factory adapts HandlerFactory.Prepare to the server reload hook: the
@@ -513,6 +522,7 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 	}
 	deps := BuildAdminDeps(productName, version, src, subsystems)
 	deps.DownloadPacingSnapshot = pacingSnapshot
+	deps.UploadPacingSnapshot = uploadSnapshot
 	deps.InspectionPluginGuestCapacity = inspectionPluginGuestCapacitySource(pluginMgr)
 	// Defer the candidate-injecting reload until after the server is created.
 	// For now wire the no-candidate fallback used by the admin /reload button.
@@ -555,6 +565,7 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 	f.servingRawConfig = srv.RawConfigForGeneration
 	srv.Inspection = rt.Inspection
 	srv.DownloadBudget = downloadBudget
+	srv.UploadBudget = uploadBudget
 	// Overrides the src.Load()-backed default from BuildAdminDeps: certificate
 	// status must reflect the server's actually-installed certificate, not
 	// whatever bytes currently sit on disk — a rejected candidate, or an

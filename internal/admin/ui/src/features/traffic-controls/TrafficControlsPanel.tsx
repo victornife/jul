@@ -237,8 +237,58 @@ export function TrafficControlsPanel() {
         </SectionCard>
 
         <SectionCard
+          title="Upload pacing"
+          active={data.upload_pacing?.enabled}
+          unavailableReason={
+            data.upload_pacing === undefined
+              ? "Unavailable on this server; no upload-pacing projection was provided."
+              : undefined
+          }
+          onEdit={() => {
+            setEditing("upload_pacing");
+          }}
+        >
+          <div className="space-y-1">
+            <KV k="bytes per second" v={data.upload_pacing?.rate_bytes_per_second} />
+            <KV k="burst bytes" v={data.upload_pacing?.burst_bytes} />
+            <KV k="admission timeout" v={data.upload_pacing?.admission_timeout} />
+            <KV k="read stall timeout" v={data.upload_pacing?.read_stall_timeout} />
+            <KV k="max upload duration" v={data.upload_pacing?.max_upload_duration} />
+            <KV k="scope" v="opted-in POST, PUT and PATCH proxy request bodies" />
+            {data.upload_pacing_runtime !== undefined ? (
+              <>
+                <p className="pt-2 text-xs text-jul-muted">
+                  Runtime budget (sampled; editable settings above may be staged for restart)
+                </p>
+                <KV k="runtime" v={data.upload_pacing_runtime.enabled ? "enabled" : "disabled"} />
+                <KV k="opted-in routes" v={data.upload_pacing_runtime.routes} />
+                <KV k="runtime bytes/s" v={data.upload_pacing_runtime.rate_bytes_per_second} />
+                <KV k="runtime burst" v={data.upload_pacing_runtime.burst_bytes} />
+                <KV k="available bytes" v={data.upload_pacing_runtime.available_bytes} />
+                <KV k="waiting" v={data.upload_pacing_runtime.waiters} />
+                <KV k="outstanding grants" v={data.upload_pacing_runtime.outstanding} />
+                <KV k="reserved bytes" v={data.upload_pacing_runtime.reserved_bytes} />
+                <KV k="charged bytes" v={data.upload_pacing_runtime.charged_bytes} />
+                <KV k="waits since start" v={data.upload_pacing_runtime.waits} />
+                <KV k="queue refusals" v={data.upload_pacing_runtime.queue_rejected} />
+                <KV k="refusals since start" v={data.upload_pacing_runtime.refusals} />
+                <KV k="timeouts since start" v={data.upload_pacing_runtime.failures} />
+              </>
+            ) : (
+              data.upload_pacing !== undefined && (
+                <p className="pt-2 text-xs text-jul-muted">
+                  Runtime pacing activity is unavailable on this server or without status access.
+                </p>
+              )
+            )}
+          </div>
+        </SectionCard>
+
+        <SectionCard
           title="Early admission"
-          active={data.admission_policies === undefined ? undefined : data.admission_policies.length > 0}
+          active={
+            data.admission_policies === undefined ? undefined : data.admission_policies.length > 0
+          }
           unavailableReason={
             data.admission_policies === undefined
               ? "Unavailable on this server; no early-admission projection was provided."

@@ -14,6 +14,10 @@ type Publication struct {
 	done      chan struct{}
 	committed bool
 	released  bool
+	// Scoped publications only.
+	scoped   bool
+	pending  []*UnpacedLease
+	draining []*UnpacedLease
 }
 
 // PreparePublication fences selections and reserves the budget against
@@ -35,6 +39,146 @@ func (m *Manager) PrepareTuning(ctx context.Context, policy Policy) (*Publicatio
 // manager verifies that the enabled budget policy itself is unchanged.
 func (m *Manager) PrepareUnchangedScopePublication(ctx context.Context, policy Policy) (*Publication, error) {
 	return m.preparePublication(ctx, &policy, true, false)
+}
+
+// PrepareScopedPublication fences and drains only the scoped selections that
+// a publication affects. fence reports whether a request's eligibility could
+// change, from the current or candidate configuration; new selections it
+// matches are refused with ErrTransition until Release. drain reports whether
+// the candidate makes an unpaced request newly eligible: such leases that have
+// begun their body phase are drained, and those that have not are refused at
+// Begin while prepared and permanently once committed. Both predicates run
+// under the manager lock and must be fast, non-blocking and must not call the
+// manager or budget. Cancellation lifts the fence and keeps every lease.
+func (m *Manager) PrepareScopedPublication(ctx context.Context, policy *Policy, fence, drain func(any) bool) (*Publication, error) {
+	if fence == nil || drain == nil {
+		return nil, ErrInvalid
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if policy != nil {
+		candidate := *policy
+		if !candidate.valid() {
+			return nil, ErrInvalid
+		}
+		policy = &candidate
+	}
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil, ErrClosed
+	}
+	if m.enabling || m.publicationDone != nil || m.scopeFence != nil {
+		m.mu.Unlock()
+		return nil, ErrTransition
+	}
+	p := &Publication{manager: m, policy: policy, scoped: true}
+	m.scopeFence = fence
+	m.drained = make(chan struct{})
+	drained := m.drained
+	for lease := range m.scoped {
+		if !drain(lease.scope) {
+			continue
+		}
+		if lease.begun {
+			lease.draining = true
+			m.scopedDraining++
+			p.draining = append(p.draining, lease)
+		} else if !lease.revoked {
+			lease.pending = true
+			p.pending = append(p.pending, lease)
+		}
+	}
+	if m.scopedDraining == 0 {
+		m.signalDrained()
+	}
+	m.mu.Unlock()
+
+	select {
+	case <-ctx.Done():
+	case <-drained:
+	}
+	m.mu.Lock()
+	abort := func() {
+		m.clearScopedLocked(p)
+		m.drained = nil
+	}
+	if m.closed {
+		abort()
+		m.mu.Unlock()
+		return nil, ErrClosed
+	}
+	if err := ctx.Err(); err != nil {
+		abort()
+		m.mu.Unlock()
+		return nil, err
+	}
+	m.mu.Unlock()
+	reserved, err := m.reservePublication(policy)
+	if err != nil {
+		m.mu.Lock()
+		abort()
+		m.mu.Unlock()
+		return nil, err
+	}
+	p.budget, p.done = reserved.budget, reserved.done
+	return p, nil
+}
+
+// reservePublication reserves the budget for policy without fencing.
+func (m *Manager) reservePublication(policy *Policy) (*Publication, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return nil, ErrClosed
+	}
+	if m.publicationDone != nil {
+		return nil, ErrTransition
+	}
+	budget := m.budget
+	if budget == nil && policy != nil {
+		var err error
+		budget, err = newBudget(*policy, m.maxWaiters, m.maxOutstanding, m.now)
+		if err != nil {
+			return nil, err
+		}
+	}
+	done := make(chan struct{})
+	if budget != nil {
+		budget.mu.Lock()
+		if budget.closed || budget.pendingDone != nil || (policy != nil && policy.Burst < budget.minimumBurst) {
+			closed := budget.closed
+			budget.mu.Unlock()
+			if closed {
+				return nil, ErrClosed
+			}
+			return nil, ErrInvalid
+		}
+		budget.pendingDone = done
+		if policy != nil {
+			budget.pendingBurst = policy.Burst
+		}
+		budget.mu.Unlock()
+	}
+	m.publicationDone = done
+	return &Publication{budget: budget, done: done}, nil
+}
+
+// clearScopedLocked lifts a scoped fence. Leases still pending become
+// revocable again only through a later publication.
+func (m *Manager) clearScopedLocked(p *Publication) {
+	m.scopeFence = nil
+	for _, lease := range p.draining {
+		if lease.draining {
+			lease.draining = false
+			m.scopedDraining--
+		}
+	}
+	for _, lease := range p.pending {
+		lease.pending = false
+	}
+	p.draining, p.pending = nil, nil
 }
 
 func (m *Manager) preparePublication(ctx context.Context, policy *Policy, fence, drain bool) (*Publication, error) {
@@ -163,6 +307,11 @@ func (p *Publication) CommitWith(publish func()) {
 	if publish != nil {
 		publish()
 	}
+	for _, lease := range p.pending {
+		if lease.pending {
+			lease.revoked = true
+		}
+	}
 	p.committed = true
 }
 
@@ -182,7 +331,11 @@ func (p *Publication) Release() {
 	}
 	p.released = true
 	m.publicationDone = nil
-	m.enabling = false
+	if p.scoped {
+		m.clearScopedLocked(p)
+	} else {
+		m.enabling = false
+	}
 	m.drained = nil
 	close(p.done)
 }

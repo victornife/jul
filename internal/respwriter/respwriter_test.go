@@ -918,3 +918,43 @@ func TestNestedWrapPreservesCapabilities(t *testing.T) {
 		})
 	}
 }
+
+// The send-timeout connection records the transport's read deadline so upload
+// pacing can bound admission by it; only HTTP/1 requests on a tracked
+// connection report one.
+func TestRequestReadDeadlineTracksTransport(t *testing.T) {
+	server, client := net.Pipe()
+	defer client.Close()
+	accepted, err := WithSendTimeoutListener(timeoutProbeListener{connection: server}).Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer accepted.Close()
+	request := httptest.NewRequest(http.MethodPut, "http://example.test/", nil)
+	if _, ok := RequestReadDeadline(request); ok {
+		t.Fatal("untracked request reported a deadline")
+	}
+	if _, ok := RequestReadDeadline(nil); ok {
+		t.Fatal("nil request reported a deadline")
+	}
+	request = request.WithContext(SendTimeoutContext(request.Context(), accepted))
+	read := time.Now().Add(time.Minute)
+	if err := accepted.SetReadDeadline(read); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := RequestReadDeadline(request); !ok || !got.Equal(read) {
+		t.Fatalf("read deadline = %v %t, want %v", got, ok, read)
+	}
+	both := read.Add(time.Minute)
+	if err := accepted.SetDeadline(both); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := RequestReadDeadline(request); !got.Equal(both) {
+		t.Fatalf("SetDeadline read deadline = %v, want %v", got, both)
+	}
+	h2 := request.Clone(request.Context())
+	h2.ProtoMajor = 2
+	if _, ok := RequestReadDeadline(h2); ok {
+		t.Fatal("HTTP/2 request reported the connection's read deadline")
+	}
+}

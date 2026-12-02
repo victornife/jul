@@ -212,6 +212,9 @@ type Server struct {
 	Inspection *inspection.Governor
 	// DownloadBudget is the process-owned response-body pacing manager.
 	DownloadBudget *downloadbudget.Manager
+	// UploadBudget is the independent process-owned request-body pacing
+	// manager. Its selections wrap download selections (lock order).
+	UploadBudget *downloadbudget.Manager
 
 	// HTTP3ConnHook, when set, is invoked with +1 when an HTTP/3 (QUIC)
 	// connection opens and -1 when it closes, so the composition root can track
@@ -774,22 +777,27 @@ func (s *Server) Run(ctx context.Context, reload <-chan ReloadRequest, initialRe
 		}
 		return fmt.Errorf("inspection limits: %w", err)
 	}
-	var pacingPublication *downloadbudget.Publication
-	if policy := downloadPolicy(s.cfg); policy != nil {
-		if s.DownloadBudget == nil {
+	var pacingPublications []*downloadbudget.Publication
+	defer func() { releasePacingPublications(pacingPublications) }()
+	for _, dir := range s.pacingDirections() {
+		policy := dir.policy(s.cfg)
+		if policy == nil {
+			continue
+		}
+		if dir.manager == nil {
 			if abort != nil {
 				abort()
 			}
-			return errors.New("download pacing: manager unavailable")
+			return fmt.Errorf("%s pacing: manager unavailable", dir.name)
 		}
-		pacingPublication, err = s.DownloadBudget.PreparePublication(ctx, policy)
+		publication, err := dir.manager.PreparePublication(ctx, policy)
 		if err != nil {
 			if abort != nil {
 				abort()
 			}
-			return fmt.Errorf("download pacing: %w", err)
+			return fmt.Errorf("%s pacing: %w", dir.name, err)
 		}
-		defer pacingPublication.Release()
+		pacingPublications = append(pacingPublications, publication)
 	}
 	snapshots, _ := commit() // promote the initial generation; retirePrev is nil at startup
 	s.exchanges.SetInitialGeneration(genID)
@@ -799,13 +807,9 @@ func (s *Server) Run(ctx context.Context, reload <-chan ReloadRequest, initialRe
 		s.loadedAccessFiles.applyWAFDigests(gDig, byLoc)
 	}
 	s.registerRedactionGen(genID, initialRedaction)
-	if pacingPublication != nil {
-		pacingPublication.Commit()
-	}
-	s.handlers.Store(s.newGeneration(handlers, snapshots, genID))
-	if pacingPublication != nil {
-		pacingPublication.Release()
-	}
+	newGen := s.newGeneration(handlers, snapshots, genID)
+	commitPacingPublications(pacingPublications, func() { s.handlers.Store(newGen) })
+	releasePacingPublications(pacingPublications)
 
 	addrs := uniqueListenAddrs(s.cfg.Servers)
 	if len(addrs) == 0 {
@@ -1280,6 +1284,18 @@ func (s *Server) retireRedactionForGen(genID uint64) {
 	redact.Install(s.redactUnionLocked())
 }
 
+// uploadCandidate reports whether a request may carry a body eligible for
+// upload pacing. Only these requests select the upload budget, so its
+// transition fence never blocks GETs or requests known to be empty.
+func uploadCandidate(r *http.Request) bool {
+	switch r.Method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch:
+	default:
+		return false
+	}
+	return r.Body != nil && r.Body != http.NoBody && r.ContentLength != 0
+}
+
 // dynamicHandler returns a handler that dispatches to the currently-installed
 // handler for addr, so reload can swap behavior atomically while keeping the
 // previous generation's resources alive until its in-flight requests drain.
@@ -1293,17 +1309,24 @@ func (s *Server) dynamicHandler(addr string) http.Handler {
 			holds     *genAccessHolds
 			discarded []*genAccessHolds
 		)
+		pin := func() { g, holds = s.acquireGen(&discarded) }
 		if s.DownloadBudget != nil {
-			budget, lease, err := s.DownloadBudget.SelectTrackedWith(func() {
-				g, holds = s.acquireGen(&discarded)
-			})
-			if lease != nil {
-				defer lease.Done()
+			pinGen := pin
+			pin = func() {
+				budget, lease, err := s.DownloadBudget.SelectTrackedWith(pinGen)
+				r = r.WithContext(downloadbudget.WithSelection(r.Context(), downloadbudget.Selection{Budget: budget, Lease: lease, Err: err}))
 			}
-			selection := downloadbudget.Selection{Budget: budget, Lease: lease, Err: err}
-			r = r.WithContext(downloadbudget.WithSelection(r.Context(), selection))
+		}
+		if s.UploadBudget != nil && uploadCandidate(r) {
+			budget, lease, err := s.UploadBudget.SelectScopedWith(pin, newUploadScope(addr, r))
+			r = r.WithContext(downloadbudget.WithUploadSelection(r.Context(), downloadbudget.Selection{Budget: budget, Lease: lease, Err: err}))
 		} else {
-			g, holds = s.acquireGen(&discarded)
+			pin()
+		}
+		for _, sel := range []func(context.Context) (downloadbudget.Selection, bool){downloadbudget.UploadSelectionFromContext, downloadbudget.SelectionFromContext} {
+			if selection, ok := sel(r.Context()); ok && selection.Lease != nil {
+				defer selection.Lease.Done()
+			}
 		}
 		for _, d := range discarded {
 			d.release()
@@ -2249,10 +2272,5 @@ func (s *Server) maxHeaderBytes(addr string) int {
 
 // serverFor returns the first server block bound to addr, or nil.
 func (s *Server) serverFor(addr string) *config.ServerConfig {
-	for i := range s.cfg.Servers {
-		if s.cfg.Servers[i].Listen == addr {
-			return &s.cfg.Servers[i]
-		}
-	}
-	return nil
+	return config.ListenerServer(s.cfg.Servers, addr)
 }

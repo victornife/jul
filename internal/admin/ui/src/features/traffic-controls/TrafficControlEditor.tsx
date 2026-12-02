@@ -31,18 +31,27 @@ import {
   buildCompressionPatch,
   buildDownloadPacingPatch,
   buildGlobalRateLimitPatch,
+  buildRouteTimersPatch,
   buildServerLimitsPatch,
+  buildUploadPacingPatch,
+  EMPTY_ROUTE_TIMERS,
+  normalizeUploadMethods,
+  pacingHeadroomBytesPerSecond,
   seedCache,
   seedCompression,
   seedDownloadPacing,
   seedRateLimit,
   seedServerLimits,
+  seedUploadPacing,
   serverTargetKey,
+  UPLOAD_PACING_METHODS,
+  type UploadRouteTimers,
   type CacheDraft,
   type CompressionDraft,
   type DownloadPacingDraft,
   type RateLimitDraft,
   type ServerLimitsDraft,
+  type UploadPacingDraft,
 } from "@/lib/trafficPatchBuilders.ts";
 import {
   cacheWarnings,
@@ -81,6 +90,7 @@ export type TrafficEditorKind =
   | "cache"
   | "rate_limit"
   | "download_pacing"
+  | "upload_pacing"
   | "limits";
 
 const TITLES: Record<TrafficEditorKind, { title: string; subtitle: string }> = {
@@ -103,6 +113,11 @@ const TITLES: Record<TrafficEditorKind, { title: string; subtitle: string }> = {
     title: "Download pacing",
     subtitle:
       "One process-wide budget for eligible download responses, separate from request rate limits.",
+  },
+  upload_pacing: {
+    title: "Upload pacing",
+    subtitle:
+      "One process-wide budget for opted-in POST, PUT and PATCH request bodies on HTTP proxy routes, independent of download pacing.",
   },
   limits: {
     title: "Limits & timeouts",
@@ -207,6 +222,18 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
   const rateLimitInitial = useRef<RateLimitDraft>(seedRateLimit(current));
   const downloadPacingInitial = useRef<DownloadPacingDraft>(seedDownloadPacing(current));
   const downloadPacingBaseVersion = useRef(current.base_version);
+  const uploadPacingInitial = useRef<UploadPacingDraft>(seedUploadPacing(current));
+  const uploadPacingBaseVersion = useRef(current.base_version);
+  const [uploadPacing, setUploadPacing] = useState(uploadPacingInitial.current);
+  const [uploadRouteKey, setUploadRouteKey] = useState("");
+  const [uploadRouteMethods, setUploadRouteMethods] = useState<string[]>([]);
+  const [uploadRouteTimers, setUploadRouteTimers] = useState<UploadRouteTimers>(EMPTY_ROUTE_TIMERS);
+  const [uploadRouteBaseline, setUploadRouteBaseline] = useState<{
+    methods: string[];
+    timers: UploadRouteTimers;
+    version: string | undefined;
+  } | null>(null);
+  const [linkBitsPerSecond, setLinkBitsPerSecond] = useState(0);
   const cacheInitial = useRef<CacheDraft>(seedCache(current));
   const [compression, setCompression] = useState(compressionInitial.current);
   const [rateLimit, setRateLimit] = useState(rateLimitInitial.current);
@@ -275,10 +302,13 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
   );
   const selectedPostRoute = postRoutes.find((item) => item.key === postRouteKey);
   const postRouteDirty =
-    postRouteKey !== "" && postRouteBaseline !== null && postRouteBaseline.enabled !== postRouteEnabled;
+    postRouteKey !== "" &&
+    postRouteBaseline !== null &&
+    postRouteBaseline.enabled !== postRouteEnabled;
   const postRouteStale =
     postRouteBaseline !== null &&
-    (selectedPostRoute === undefined || selectedPostRoute.route.base_version !== postRouteBaseline.version);
+    (selectedPostRoute === undefined ||
+      selectedPostRoute.route.base_version !== postRouteBaseline.version);
   const pacingBasesMismatch =
     postRouteDirty &&
     downloadPacingOperation !== null &&
@@ -295,6 +325,71 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
           enabled: postRouteEnabled,
         }
       : null;
+  const uploadPacingOperation = buildUploadPacingPatch(uploadPacingInitial.current, uploadPacing);
+  const uploadRoutes = (routes.data ?? []).flatMap((route) =>
+    route.locations
+      .filter((loc) => loc.action === "proxy")
+      .map((loc) => ({
+        key: JSON.stringify(routeTargetFromProjection(route, loc)),
+        route,
+        loc,
+      })),
+  );
+  const selectedUploadRoute = uploadRoutes.find((item) => item.key === uploadRouteKey);
+  const uploadRouteMethodsDirty =
+    uploadRouteKey !== "" &&
+    uploadRouteBaseline !== null &&
+    uploadRouteBaseline.methods.join(",") !== normalizeUploadMethods(uploadRouteMethods).join(",");
+  // Overrides require an opted-in method, so clearing every method also
+  // clears them.
+  const effectiveRouteTimers =
+    uploadRouteMethods.length === 0 ? EMPTY_ROUTE_TIMERS : uploadRouteTimers;
+  const uploadTimersPatch =
+    uploadRouteKey !== "" && uploadRouteBaseline !== null
+      ? buildRouteTimersPatch(uploadRouteBaseline.timers, effectiveRouteTimers)
+      : null;
+  const uploadRouteDirty = uploadRouteMethodsDirty || uploadTimersPatch !== null;
+  const uploadRouteStale =
+    uploadRouteBaseline !== null &&
+    (selectedUploadRoute === undefined ||
+      selectedUploadRoute.route.base_version !== uploadRouteBaseline.version);
+  const uploadBasesMismatch =
+    uploadRouteDirty &&
+    uploadPacingOperation !== null &&
+    (!uploadPacingBaseVersion.current ||
+      uploadPacingBaseVersion.current !== uploadRouteBaseline?.version);
+  const uploadRouteTarget =
+    selectedUploadRoute !== undefined
+      ? {
+          ...routeTargetFromProjection(selectedUploadRoute.route, selectedUploadRoute.loc),
+          ...(selectedUploadRoute.loc.route_id !== undefined
+            ? { route_id: selectedUploadRoute.loc.route_id }
+            : {}),
+        }
+      : null;
+  const uploadMethodsOperation: ConfigPatch | null =
+    uploadRouteTarget !== null && uploadRouteMethodsDirty
+      ? {
+          op: "location_set_upload_pacing_methods",
+          ...uploadRouteTarget,
+          upload_pacing_methods: normalizeUploadMethods(uploadRouteMethods),
+        }
+      : null;
+  const uploadTimersOperation: ConfigPatch | null =
+    uploadRouteTarget !== null && uploadTimersPatch !== null
+      ? {
+          op: "location_set_upload_pacing_timers",
+          ...uploadRouteTarget,
+          upload_pacing_timers: uploadTimersPatch,
+        }
+      : null;
+  // Each operation is validated on its own: opt in before setting overrides,
+  // and clear overrides before opting out.
+  const uploadRouteOperations = (
+    (uploadRouteMethods.length === 0
+      ? [uploadTimersOperation, uploadMethodsOperation]
+      : [uploadMethodsOperation, uploadTimersOperation]) as (ConfigPatch | null)[]
+  ).filter((op): op is ConfigPatch => op !== null);
   const limitsOperation =
     selectedRoute !== null && limitBaseline !== null
       ? buildServerLimitsPatch(selectedRoute, limitBaseline, serverLimits)
@@ -312,6 +407,7 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
       case "rate_limit":
         return rateLimitWarnings(rateLimit);
       case "download_pacing":
+      case "upload_pacing":
         return [];
       case "limits":
         return limitsWarnings(referenceLimits);
@@ -429,12 +525,15 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
         ? rateLimitOperation
         : kind === "download_pacing"
           ? downloadPacingOperation
-          : kind === "limits"
-            ? limitsOperation
-            : null;
+          : kind === "upload_pacing"
+            ? uploadPacingOperation
+            : kind === "limits"
+              ? limitsOperation
+              : null;
   const typedOperations = [
     ...(typedOperation !== null ? [typedOperation] : []),
     ...(kind === "download_pacing" && postRouteOperation !== null ? [postRouteOperation] : []),
+    ...(kind === "upload_pacing" ? uploadRouteOperations : []),
   ];
   const busy = batch.busy || cacheReviewing;
   const reviewDisabled =
@@ -451,7 +550,10 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
       : typedOperations.length === 0 ||
         (kind === "download_pacing" &&
           ((postRouteDirty && (!postRouteBaseline.version || postRouteStale)) ||
-            pacingBasesMismatch)));
+            pacingBasesMismatch)) ||
+        (kind === "upload_pacing" &&
+          ((uploadRouteDirty && (!uploadRouteBaseline?.version || uploadRouteStale)) ||
+            uploadBasesMismatch)));
 
   const toggleListValue = (values: readonly string[], value: string, on: boolean): string[] =>
     on ? [...values, value] : values.filter((item) => item !== value);
@@ -635,12 +737,11 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
             />
             <p className="text-xs text-jul-muted">
               Applies to eligible GET responses and explicitly opted-in POST responses, not
-              WebSocket tunnel frames.
-              Counts content-encoded body bytes accepted by the response writer, not network
-              emission; leave headroom for transport queues, framing, retransmissions and other
-              traffic. Pacing waits can prolong downloads and hold upstream admission slots.
-              Static handlers still return 405 for POST; route method matching and cache rules do
-              not change.
+              WebSocket tunnel frames. Counts content-encoded body bytes accepted by the response
+              writer, not network emission; leave headroom for transport queues, framing,
+              retransmissions and other traffic. Pacing waits can prolong downloads and hold
+              upstream admission slots. Static handlers still return 405 for POST; route method
+              matching and cache rules do not change.
             </p>
             <label className="block space-y-1">
               <span className="text-sm font-medium text-jul-text">POST response route</span>
@@ -649,7 +750,9 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
                 onChange={(event) => {
                   if (
                     postRouteDirty &&
-                    !window.confirm("Changing route will discard the unsaved POST pacing edit. Continue?")
+                    !window.confirm(
+                      "Changing route will discard the unsaved POST pacing edit. Continue?",
+                    )
                   ) {
                     return;
                   }
@@ -720,14 +823,210 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
             <p className="text-xs text-jul-muted">
               As an initial ceiling, try 80–85% of measured ISP or NIC capacity: divide bits/s by
               eight for bytes/s. Size each direction separately and sum the budgets of replicas
-              sharing a bottleneck. Validate latency under load. A 1 GiB response takes approximately{" "}
+              sharing a bottleneck. Validate latency under load. A 1 GiB response takes
+              approximately{" "}
               {downloadPacing.rateBytesPerSecond > 0
                 ? `${(1073741824 / downloadPacing.rateBytesPerSecond).toFixed(1)} seconds`
                 : "a configured positive rate"}{" "}
-              at the sustained rate before sharing and burst effects. Changes to scope or
-              enablement can temporarily refuse requests during publication. A POST admission
-              shortage can return 429 before dispatch; after dispatch an interrupted response
-              does not prove that the backend mutation failed.
+              at the sustained rate before sharing and burst effects. Changes to scope or enablement
+              can temporarily refuse requests during publication. A POST admission shortage can
+              return 429 before dispatch; after dispatch an interrupted response does not prove that
+              the backend mutation failed.
+            </p>
+          </div>
+        )}
+
+        {kind === "upload_pacing" && (
+          <div className="space-y-4">
+            <Toggle
+              label="Enable upload pacing"
+              checked={uploadPacing.enabled}
+              onChange={(enabled) => {
+                setUploadPacing((previous) => ({ ...previous, enabled }));
+                clearErrors();
+              }}
+            />
+            <NumberField
+              label="Upload rate (bytes per second)"
+              value={uploadPacing.rateBytesPerSecond}
+              onChange={(rateBytesPerSecond) => {
+                setUploadPacing((previous) => ({ ...previous, rateBytesPerSecond }));
+                clearErrors();
+              }}
+            />
+            <NumberField
+              label="Upload burst (bytes)"
+              value={uploadPacing.burstBytes}
+              onChange={(burstBytes) => {
+                setUploadPacing((previous) => ({ ...previous, burstBytes }));
+                clearErrors();
+              }}
+            />
+            <TextField
+              label="Admission timeout (max 5s)"
+              value={uploadPacing.admissionTimeout}
+              onChange={(admissionTimeout) => {
+                setUploadPacing((previous) => ({ ...previous, admissionTimeout }));
+                clearErrors();
+              }}
+            />
+            <TextField
+              label="Read stall timeout"
+              value={uploadPacing.readStallTimeout}
+              onChange={(readStallTimeout) => {
+                setUploadPacing((previous) => ({ ...previous, readStallTimeout }));
+                clearErrors();
+              }}
+            />
+            <TextField
+              label="Maximum upload duration (max 168h)"
+              value={uploadPacing.maxUploadDuration}
+              onChange={(maxUploadDuration) => {
+                setUploadPacing((previous) => ({ ...previous, maxUploadDuration }));
+                clearErrors();
+              }}
+            />
+            <p className="text-xs text-jul-muted">
+              Counts request-body bytes read from the client once, whether WAF inspection or
+              forwarding reads them first. Admission waits up to the admission timeout before any
+              body byte or 100 Continue and then returns 429 with Retry-After. A stalled client or
+              an upload exceeding the maximum duration ends with 408. gRPC, WebSocket and upgrade
+              requests are refused on opted-in routes. In-flight uploads keep the policy they
+              started with.
+            </p>
+            <label className="block space-y-1">
+              <span className="text-sm font-medium text-jul-text">Proxy route</span>
+              <select
+                value={uploadRouteKey}
+                onChange={(event) => {
+                  if (
+                    uploadRouteDirty &&
+                    !window.confirm(
+                      "Changing route will discard the unsaved upload pacing edit. Continue?",
+                    )
+                  ) {
+                    return;
+                  }
+                  const key = event.target.value;
+                  const choice = uploadRoutes.find((item) => item.key === key);
+                  const methods = normalizeUploadMethods(choice?.loc.upload_pacing_methods ?? []);
+                  const timers: UploadRouteTimers = {
+                    admissionTimeout: choice?.loc.upload_admission_timeout ?? "",
+                    readStallTimeout: choice?.loc.upload_read_stall_timeout ?? "",
+                    maxDuration: choice?.loc.upload_max_duration ?? "",
+                  };
+                  setUploadRouteKey(key);
+                  setUploadRouteMethods(methods);
+                  setUploadRouteTimers(timers);
+                  setUploadRouteBaseline(
+                    choice === undefined
+                      ? null
+                      : { methods, timers, version: choice.route.base_version },
+                  );
+                  clearErrors();
+                }}
+                className="w-full rounded-md border border-jul-border bg-jul-surface px-3 py-1.5 text-sm text-jul-text"
+              >
+                <option value="">Select a route</option>
+                {uploadRoutes.map(({ key, route, loc }) => (
+                  <option key={key} value={key}>
+                    {route.listen} — {(route.server_names ?? []).join(", ") || "(any host)"} —{" "}
+                    {loc.type} {loc.match}
+                    {loc.predicates ? ` — ${loc.predicates}` : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {routes.isError && (
+              <p role="alert" className="text-xs text-jul-warning">
+                Routes could not be loaded; upload route editing is unavailable.
+              </p>
+            )}
+            {!routes.isLoading && uploadRoutes.length === 0 && !routes.isError && (
+              <p className="text-xs text-jul-muted">No proxy routes are available.</p>
+            )}
+            {selectedUploadRoute !== undefined && (
+              <fieldset className="space-y-2">
+                <legend className="text-sm font-medium text-jul-text">Paced request methods</legend>
+                {UPLOAD_PACING_METHODS.map((method) => (
+                  <Toggle
+                    key={method}
+                    label={`Pace ${method} request bodies`}
+                    checked={uploadRouteMethods.includes(method)}
+                    onChange={(on) => {
+                      setUploadRouteMethods((previous) => toggleListValue(previous, method, on));
+                      clearErrors();
+                    }}
+                  />
+                ))}
+                {uploadRouteMethods.length > 0 && (
+                  <>
+                    <p className="text-xs text-jul-muted">
+                      Route timer overrides replace the policy values for this route only. Leave a
+                      field empty to inherit. Edits apply to requests selected after publication; requests already in progress keep their timers.
+                    </p>
+                    <TextField
+                      label="Route admission timeout (optional, max 5s)"
+                      value={uploadRouteTimers.admissionTimeout}
+                      onChange={(admissionTimeout) => {
+                        setUploadRouteTimers((previous) => ({ ...previous, admissionTimeout }));
+                        clearErrors();
+                      }}
+                    />
+                    <TextField
+                      label="Route read stall timeout (optional)"
+                      value={uploadRouteTimers.readStallTimeout}
+                      onChange={(readStallTimeout) => {
+                        setUploadRouteTimers((previous) => ({ ...previous, readStallTimeout }));
+                        clearErrors();
+                      }}
+                    />
+                    <TextField
+                      label="Route maximum upload duration (optional, max 168h)"
+                      value={uploadRouteTimers.maxDuration}
+                      onChange={(maxDuration) => {
+                        setUploadRouteTimers((previous) => ({ ...previous, maxDuration }));
+                        clearErrors();
+                      }}
+                    />
+                  </>
+                )}
+                {!uploadRouteBaseline?.version && (
+                  <p role="alert" className="text-xs text-jul-warning">
+                    The route revision is unavailable. Reload before editing this route.
+                  </p>
+                )}
+              </fieldset>
+            )}
+            {uploadRouteStale && (
+              <p role="alert" className="text-xs text-jul-warning">
+                The route revision changed. Reopen the editor or reselect the route before review.
+              </p>
+            )}
+            {uploadBasesMismatch && (
+              <p role="alert" className="text-xs text-jul-warning">
+                The policy and route revisions do not match or are unavailable. Reopen the editor,
+                or review the policy and route separately.
+              </p>
+            )}
+            <NumberField
+              label="Measured downlink (bits per second, optional)"
+              value={linkBitsPerSecond}
+              onChange={(value) => {
+                setLinkBitsPerSecond(value);
+              }}
+            />
+            <p className="text-xs text-jul-muted">
+              {linkBitsPerSecond > 0
+                ? `Suggested initial ceiling: ${String(pacingHeadroomBytesPerSecond(linkBitsPerSecond))} bytes/s (80% of the link, bits ÷ 8). `
+                : "As an initial ceiling, try 80–85% of the measured link: divide bits/s by eight for bytes/s. "}
+              Size uploads separately from downloads. A 1 GiB upload takes approximately{" "}
+              {uploadPacing.rateBytesPerSecond > 0
+                ? `${(1073741824 / uploadPacing.rateBytesPerSecond).toFixed(1)} seconds`
+                : "a configured positive rate"}{" "}
+              at the full rate; concurrent uploads share it, so keep the maximum upload duration
+              above the largest expected transfer. Enabling pacing or changing route opt-ins can
+              briefly return 503 to new uploads on opted-in routes during publication.
             </p>
           </div>
         )}
@@ -1068,14 +1367,19 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
             disabled={reviewDisabled}
             onClick={() => {
               if (kind === "cache") void reviewCache();
-              else runTyped(
-                typedOperations,
-                kind === "download_pacing"
-                  ? postRouteDirty
-                    ? postRouteBaseline.version
-                    : downloadPacingBaseVersion.current
-                  : undefined,
-              );
+              else
+                runTyped(
+                  typedOperations,
+                  kind === "download_pacing"
+                    ? postRouteDirty
+                      ? postRouteBaseline.version
+                      : downloadPacingBaseVersion.current
+                    : kind === "upload_pacing"
+                      ? uploadRouteDirty
+                        ? uploadRouteBaseline?.version
+                        : uploadPacingBaseVersion.current
+                      : undefined,
+                );
             }}
             className="rounded-md bg-jul-accent px-3 py-1.5 text-sm font-medium text-jul-bg disabled:opacity-40"
           >

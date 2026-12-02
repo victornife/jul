@@ -804,6 +804,41 @@ func diffLocationFields(server, key string, b, a *config.LocationConfig, beforeG
 	}
 	d.cover("servers.*.locations.*.download_pacing_post")
 
+	if !slices.Equal(b.UploadPacingMethods, a.UploadPacingMethods) {
+		methods := func(m []string) string {
+			if len(m) == 0 {
+				return "off"
+			}
+			return strings.Join(m, ",")
+		}
+		d.mod(DiffEntry{
+			Kind: "upload_pacing", Name: name,
+			Before: methods(b.UploadPacingMethods), After: methods(a.UploadPacingMethods),
+			Detail: "Change request-body upload pacing methods on route " + key,
+		}, "route "+name+" upload pacing methods")
+		if len(a.UploadPacingMethods) != 0 && afterConfig != nil {
+			explainUploadPacingSizing(projectUploadPacing(afterConfig), d)
+		}
+	}
+	d.cover("servers.*.locations.*.upload_pacing_methods")
+	for _, timer := range []struct {
+		field, label  string
+		before, after config.Duration
+	}{
+		{"upload_admission_timeout", "admission timeout", b.UploadAdmissionTimeout, a.UploadAdmissionTimeout},
+		{"upload_read_stall_timeout", "read stall timeout", b.UploadReadStallTimeout, a.UploadReadStallTimeout},
+		{"upload_max_duration", "maximum duration", b.UploadMaxDuration, a.UploadMaxDuration},
+	} {
+		if timer.before != timer.after {
+			d.mod(DiffEntry{
+				Kind: "upload_pacing", Name: name,
+				Before: inheritedDuration(timer.before), After: inheritedDuration(timer.after),
+				Detail: "Change upload pacing " + timer.label + " override on route " + key + "; applies to requests selected after publication",
+			}, "route "+name+" upload pacing "+timer.label)
+		}
+		d.cover("servers.*.locations.*." + timer.field)
+	}
+
 	// Per-route rate-limit override.
 	diffRateLimit(server, key, b.RateLimit, a.RateLimit, d)
 
@@ -1953,4 +1988,11 @@ func probeStr(p *int) string {
 		return "0 (unbounded)"
 	}
 	return fmt.Sprintf("%d", *p)
+}
+
+func inheritedDuration(d config.Duration) string {
+	if d == 0 {
+		return "inherit"
+	}
+	return d.Std().String()
 }

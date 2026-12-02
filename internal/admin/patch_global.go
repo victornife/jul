@@ -449,6 +449,121 @@ func applyDownloadPacingSet(c *config.Config, p *downloadPacingPatch) (string, e
 	return summarizeChangedFields("download pacing", changed), nil
 }
 
+// applyUploadPacingTimers sets a route's upload timer overrides. They apply to
+// requests selected after publication; validation bounds them like the global timers and
+// requires the route to opt a method in.
+func applyUploadPacingTimers(srv *config.ServerConfig, loc *config.LocationConfig, p *uploadPacingTimersPatch) (string, error) {
+	const op = "location_set_upload_pacing_timers"
+	if p == nil || (p.AdmissionTimeout == nil && p.ReadStallTimeout == nil && p.MaxDuration == nil) {
+		return "", fmt.Errorf("%s: at least one of upload_pacing_timers.admission_timeout, read_stall_timeout or max_duration is required", op)
+	}
+	next := *loc
+	fields := []struct {
+		name string
+		in   *string
+		out  *config.Duration
+	}{
+		{"upload_admission_timeout", p.AdmissionTimeout, &next.UploadAdmissionTimeout},
+		{"upload_read_stall_timeout", p.ReadStallTimeout, &next.UploadReadStallTimeout},
+		{"upload_max_duration", p.MaxDuration, &next.UploadMaxDuration},
+	}
+	var changed []string
+	for _, f := range fields {
+		if f.in == nil {
+			continue
+		}
+		var v time.Duration
+		if s := strings.TrimSpace(*f.in); s != "" {
+			parsed, err := time.ParseDuration(s)
+			if err != nil {
+				return "", fmt.Errorf("%s: %s: %w", op, f.name, err)
+			}
+			v = parsed
+		}
+		*f.out = config.Duration(v)
+		value := "inherit"
+		if v != 0 {
+			value = v.String()
+		}
+		changed = append(changed, f.name+"="+value)
+	}
+	if errs := config.ValidateUploadPacingOverrides(next, "route"); len(errs) != 0 {
+		return "", fmt.Errorf("%s: %w", op, errs[0])
+	}
+	*loc = next
+	return fmt.Sprintf("route %s%s upload pacing timers %s", srv.Listen, loc.Match.Path, strings.Join(changed, ", ")), nil
+}
+
+func applyUploadPacingSet(c *config.Config, p *uploadPacingPatch) (string, error) {
+	if p == nil || (p.Enabled == nil && p.RateBytesPerSecond == nil && p.BurstBytes == nil &&
+		p.AdmissionTimeout == nil && p.ReadStallTimeout == nil && p.MaxUploadDuration == nil) {
+		return "", fmt.Errorf("upload_pacing_set: at least one field is required")
+	}
+	var before config.UploadPacingConfig
+	if c.UploadPacing != nil {
+		before = *c.UploadPacing
+	}
+	next := before
+	if p.Enabled != nil {
+		next.Enabled = *p.Enabled
+	}
+	if p.RateBytesPerSecond != nil {
+		next.RateBytesPerSecond = *p.RateBytesPerSecond
+	}
+	if p.BurstBytes != nil {
+		next.BurstBytes = *p.BurstBytes
+	}
+	durations := []struct {
+		name string
+		in   *string
+		out  *config.Duration
+	}{
+		{"admission_timeout", p.AdmissionTimeout, &next.AdmissionTimeout},
+		{"read_stall_timeout", p.ReadStallTimeout, &next.ReadStallTimeout},
+		{"max_upload_duration", p.MaxUploadDuration, &next.MaxUploadDuration},
+	}
+	for _, d := range durations {
+		if d.in == nil {
+			continue
+		}
+		if strings.TrimSpace(*d.in) == "" {
+			*d.out = 0
+			continue
+		}
+		v, err := time.ParseDuration(*d.in)
+		if err != nil {
+			return "", fmt.Errorf("upload_pacing_set: %s: %w", d.name, err)
+		}
+		*d.out = config.Duration(v)
+	}
+	if errs := config.ValidateUploadPacing(&next); len(errs) != 0 {
+		return "", fmt.Errorf("upload_pacing_set: %w", errs[0])
+	}
+	var changed []string
+	if before.Enabled != next.Enabled {
+		changed = append(changed, "enabled")
+	}
+	if before.RateBytesPerSecond != next.RateBytesPerSecond {
+		changed = append(changed, "rate_bytes_per_second")
+	}
+	if before.BurstBytes != next.BurstBytes {
+		changed = append(changed, "burst_bytes")
+	}
+	if before.AdmissionTimeout != next.AdmissionTimeout {
+		changed = append(changed, "admission_timeout")
+	}
+	if before.ReadStallTimeout != next.ReadStallTimeout {
+		changed = append(changed, "read_stall_timeout")
+	}
+	if before.MaxUploadDuration != next.MaxUploadDuration {
+		changed = append(changed, "max_upload_duration")
+	}
+	if c.UploadPacing != nil || len(changed) != 0 {
+		c.UploadPacing = &next
+	}
+	return summarizeChangedFields("upload pacing", changed), nil
+}
+
 func hasGlobalFields(p *globalPatch) bool {
 	return p.WorkerThreads != nil || p.LogLevel != nil || p.LogFormat != nil ||
 		p.ShutdownTimeout != nil || p.ReloadTimeout != nil || p.RedactMinSecretLength != nil ||

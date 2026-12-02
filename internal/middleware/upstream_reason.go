@@ -76,7 +76,10 @@ func ValidPacingReason(reason string) bool {
 	case "download_admission_timeout", "download_admission_queue_full", "download_admission_unavailable",
 		"download_transition", "download_unavailable", "download_unsupported_request",
 		"download_unsupported_route", "download_unsupported_deadline", "download_stream_failure", "download_canceled",
-		"download_wait_timeout", "download_write_timeout":
+		"download_wait_timeout", "download_write_timeout",
+		"upload_admission_timeout", "upload_admission_queue_full", "upload_admission_unavailable",
+		"upload_transition", "upload_unavailable", "upload_unsupported_request", "upload_unsupported_deadline",
+		"upload_read_stall_timeout", "upload_max_duration", "upload_read_timeout", "upload_canceled":
 		return true
 	}
 	return false
