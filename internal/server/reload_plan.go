@@ -394,13 +394,16 @@ func (p *ReloadPlan) PreparePacingPublication() error {
 		samePolicy bool
 	}
 	var changes []change
+	uploadOnly := uploadOnlyChange(p.s.cfg, p.Candidate.Effective)
 	for _, dir := range p.s.pacingDirections() {
 		before, after := dir.policy(p.s.cfg), dir.policy(p.Candidate.Effective)
 		if before == nil && after == nil {
 			continue
 		}
 		same := sameDownloadPolicy(before, after)
-		if same && p.ServingChange.NoChange {
+		// An upload-only edit leaves download admission open: its budget,
+		// policy and eligibility are unchanged across the generation swap.
+		if same && (p.ServingChange.NoChange || (uploadOnly && !dir.scoped)) {
 			continue
 		}
 		if dir.manager == nil {

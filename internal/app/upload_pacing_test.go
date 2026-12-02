@@ -57,14 +57,24 @@ func uploadPacingHandler(t *testing.T, backendURL string, policy *config.UploadP
 	t.Helper()
 	f, cleanup := minimalFactory(t)
 	t.Cleanup(cleanup)
-	manager := enabledPacingManager(t, policy.RateBytesPerSecond, policy.BurstBytes)
-	f.UploadBudget = manager
 	cfg := config.ProxyTarget(backendURL, ":0")
 	cfg.UploadPacing = policy
 	cfg.Servers[0].Locations[0].UploadPacingMethods = []string{"PUT", "POST"}
 	for _, m := range mutate {
 		m(cfg)
 	}
+	// Like the server, the manager is enabled only when the policy is.
+	var manager *downloadbudget.Manager
+	if cfg.UploadPacing != nil && cfg.UploadPacing.Enabled {
+		manager = enabledPacingManager(t, cfg.UploadPacing.RateBytesPerSecond, cfg.UploadPacing.BurstBytes)
+	} else {
+		var err error
+		if manager, err = downloadbudget.NewManager(downloadbudget.MaxWaiters, downloadbudget.MaxOutstanding); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(manager.Close)
+	}
+	f.UploadBudget = manager
 	if cfg.DownloadPacing != nil && cfg.DownloadPacing.Enabled {
 		f.DownloadBudget = enabledPacingManager(t, cfg.DownloadPacing.RateBytesPerSecond, cfg.DownloadPacing.BurstBytes)
 	}

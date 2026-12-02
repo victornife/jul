@@ -21,6 +21,7 @@ import (
 
 	"jul/internal/downloadbudget"
 	"jul/internal/reqdeadline"
+	"jul/internal/respwriter"
 )
 
 type uploadHarness struct {
@@ -592,5 +593,153 @@ func TestUploadPacingReleasesSlotWhenBodyEnds(t *testing.T) {
 	}
 	if n := manager.Current().Snapshot().Transfers; n != 0 {
 		t.Fatalf("transfer slots leaked: %d", n)
+	}
+}
+
+// newTransportDeadlineServer serves paced uploads on a real HTTP/1.1 server
+// whose ReadTimeout starts before the request header is read, through the
+// production connection registration. origin counts dispatched requests.
+func newTransportDeadlineServer(t *testing.T, manager *downloadbudget.Manager, opts UploadPacingOptions, readTimeout time.Duration, delay time.Duration, origin *atomic.Int32) (*httptest.Server, chan string) {
+	t.Helper()
+	reasons := make(chan string, 4)
+	paced := UploadPacing(opts)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !AdmitUploadPacing(w, r) {
+			return
+		}
+		origin.Add(1)
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusCreated)
+	}))
+	root := RequestID()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		owner := reqdeadline.NewForRequest(w, r)
+		defer owner.End()
+		ctx := reqdeadline.With(r.Context(), owner)
+		budget, lease, err := manager.SelectTracked()
+		if lease != nil {
+			defer lease.Done()
+		}
+		ctx = downloadbudget.WithUploadSelection(ctx, downloadbudget.Selection{Budget: budget, Lease: lease, Err: err})
+		time.Sleep(delay)
+		paced.ServeHTTP(w, r.WithContext(ctx))
+		reasons <- PacingReasonFrom(ctx)
+	}))
+	server := httptest.NewUnstartedServer(root)
+	server.Config.ReadTimeout = readTimeout
+	server.Listener = respwriter.WithSendTimeoutListener(server.Listener)
+	server.Config.ConnContext = func(ctx context.Context, c net.Conn) context.Context {
+		return reqdeadline.ConnContext(respwriter.SendTimeoutContext(ctx, c), c)
+	}
+	server.Start()
+	t.Cleanup(server.Close)
+	return server, reasons
+}
+
+// Time the HTTP/1.1 transport spent reading the request header counts against
+// read_timeout: admission waits end at the transport's own deadline with 408
+// and nothing reaches the origin.
+func TestUploadPacingAdmissionEndsAtTransportReadDeadline(t *testing.T) {
+	manager := newUploadManager(t, 1, 1024)
+	grant, err := manager.Current().Acquire(t.Context(), 1024) // empty the bucket
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = grant.Settle(1024)
+	opts := uploadOpts(http.MethodPut)
+	opts.AdmissionTimeout = 5 * time.Second
+	opts.ListenerReadTimeout = 650 * time.Millisecond
+	var origin atomic.Int32
+	server, reasons := newTransportDeadlineServer(t, manager, opts, 650*time.Millisecond, 0, &origin)
+	conn, err := net.Dial("tcp", server.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	start := time.Now()
+	if _, err := io.WriteString(conn, "PUT /upload HTTP/1.1\r\nHost: test\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(400 * time.Millisecond)
+	if _, err := io.WriteString(conn, "Content-Length: 4096\r\n\r\n"+strings.Repeat("x", 4096)); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	elapsed := time.Since(start)
+	if resp.StatusCode != http.StatusRequestTimeout || origin.Load() != 0 {
+		t.Fatalf("status=%d origin calls=%d, want 408 with none", resp.StatusCode, origin.Load())
+	}
+	if elapsed > 900*time.Millisecond {
+		t.Fatalf("408 after %v: admission outlived the 650ms transport read deadline", elapsed)
+	}
+	if reason := <-reasons; reason != "upload_"+UploadReasonReadTimeout {
+		t.Fatalf("reason = %q", reason)
+	}
+}
+
+// An admission whose listener deadline already passed is refused before
+// dispatch, even with budget available.
+func TestUploadPacingRefusesExpiredAdmission(t *testing.T) {
+	manager := newUploadManager(t, 1<<20, 256<<10)
+	opts := uploadOpts(http.MethodPut)
+	opts.ListenerReadTimeout = 200 * time.Millisecond
+	var origin atomic.Int32
+	server, reasons := newTransportDeadlineServer(t, manager, opts, 0, 300*time.Millisecond, &origin)
+	req, _ := http.NewRequest(http.MethodPut, server.URL, bytes.NewReader(make([]byte, 4096)))
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestTimeout || origin.Load() != 0 {
+		t.Fatalf("status=%d origin calls=%d, want 408 with none", resp.StatusCode, origin.Load())
+	}
+	if reason := <-reasons; reason != "upload_"+UploadReasonReadTimeout {
+		t.Fatalf("reason = %q", reason)
+	}
+}
+
+// A lease revoked by a reload after selection is refused and counted exactly
+// like a selection the fence refused: one transition refusal per request.
+func TestUploadPacingTransitionRefusalsCountedOnce(t *testing.T) {
+	for _, revoked := range []bool{false, true} {
+		manager := newUploadManager(t, 0, 0)
+		var refusals []string
+		opts := UploadPacingOptions{OnRefusal: func(reason string) { refusals = append(refusals, reason) }}
+		var lease *downloadbudget.UnpacedLease
+		var selErr error
+		if revoked {
+			_, lease, selErr = manager.SelectScopedWith(nil, http.MethodPut)
+		}
+		publication, err := manager.PrepareScopedPublication(t.Context(), &downloadbudget.Policy{Rate: 1 << 20, Burst: 64 << 10},
+			func(any) bool { return true }, func(any) bool { return true })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !revoked {
+			_, lease, selErr = manager.SelectScopedWith(nil, http.MethodPut)
+		}
+		var dispatched bool
+		route := UnpacedUploadRoute(opts)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !AdmitUploadPacing(w, r) {
+				return
+			}
+			dispatched = true
+			w.WriteHeader(http.StatusCreated)
+		}))
+		r := httptest.NewRequest(http.MethodPut, "/upload", strings.NewReader("payload"))
+		r = r.WithContext(downloadbudget.WithUploadSelection(r.Context(), downloadbudget.Selection{Lease: lease, Err: selErr}))
+		w := httptest.NewRecorder()
+		route.ServeHTTP(w, r)
+		publication.Release()
+		if w.Code != http.StatusServiceUnavailable || dispatched {
+			t.Fatalf("revoked=%t: status=%d dispatched=%t, want 503", revoked, w.Code, dispatched)
+		}
+		if len(refusals) != 1 || refusals[0] != "transition" {
+			t.Fatalf("revoked=%t: refusals = %v, want exactly one transition", revoked, refusals)
+		}
 	}
 }

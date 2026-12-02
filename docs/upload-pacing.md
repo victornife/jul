@@ -159,8 +159,11 @@ connection-wide deadline, so sibling HTTP/2 and HTTP/3 streams continue.
 - When set, the listener `read_timeout` also bounds paced uploads on every
   protocol, including admission and budget waits (reason
   `upload_read_timeout`). It runs from the request's arrival, so time spent
-  before pacing begins counts against it. The absolute timer ends at whichever
-  deadline comes first. The value is the listener's
+  before pacing begins counts against it. On HTTP/1.1 it uses the transport's
+  own deadline, which starts before the request headers are read, so slow
+  headers also count. An upload whose deadline has already passed is refused
+  with `408` before admission, a body read or upstream dispatch. The absolute
+  timer ends at whichever deadline comes first. The value is the listener's
   effective `read_timeout`: the first server block on the listen address
   wins, and every virtual host and protocol on that address (HTTP/1.1, HTTP/2,
   and HTTP/3) uses the same value the TCP transport applies.
@@ -180,6 +183,10 @@ connection-wide deadline, so sibling HTTP/2 and HTTP/3 streams continue.
 - Rate- or burst-only edits to an enabled budget keep admission open and update
   the existing budget without replenishing credit. A reload that does not
   change the serving configuration does not fence uploads.
+- Edits that only touch `[upload_pacing]` or `upload_pacing_methods` never
+  fence downloads: `[download_pacing]` admission stays open for every request,
+  including ordinary GETs. Changes to any other serving setting keep the
+  existing download fence.
 - Every other publication that touches the upload policy or the serving
   configuration (enable, disable, timeout or opt-in edits, and changes mixed
   with other serving edits) is route-scoped. The scope is the route and method
@@ -234,7 +241,9 @@ Recorded results are in
   The Overview reports an **Upload pacing** feature row.
 - Metrics: `jul_upload_pacing_waiters` and the other upload pacing gauges and counters, including bounded
   `selections_total{outcome}`, `refusals_total{reason}` and
-  `failures_total{reason}` (see [observability](observability.md)).
+  `failures_total{reason}` (see [observability](observability.md)). Every
+  `503 upload_transition` refusal, at the fence or from a revoked lease,
+  counts once as `refusals_total{reason="transition"}`.
 - Access logs: `pacing_reason` carries the `upload_*` reasons above.
 
 ## Compatibility and NGINX

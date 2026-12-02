@@ -43,12 +43,13 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   rules; admitted uploads reserve a transfer slot and are never refused by
   queue pressure, and return the slot once the body ends.
   `read_stall_timeout`, `max_upload_duration` (until the upstream has the
-  whole body) and the listener `read_timeout` (from request arrival) end slow
-  bodies with `408`. HTTP/1.1 paced requests run full duplex, so early origin
+  whole body) and the listener `read_timeout` (from request arrival, including
+  HTTP/1.1 header time, and checked before admission) end slow bodies with
+  `408`. HTTP/1.1 paced requests run full duplex, so early origin
   responses are delivered and completed at once. Each byte is charged once across WAF
   inspection and forwarding. Reloads fence and drain only the routes and
   methods whose pacing changes, including on routes not yet opted in, and roll
-  back on `reload_timeout`; rate and
+  back on `reload_timeout`; upload-only edits never fence downloads; rate and
   burst edits are live. Adds admin `upload_pacing_set` and
   `location_set_upload_pacing_methods`, Console controls, status, preview
   sizing and upload pacing metrics.

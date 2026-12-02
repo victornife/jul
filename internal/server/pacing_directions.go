@@ -145,6 +145,30 @@ func PacingTuningOnly(current, candidate *config.Config) bool {
 	return changed && SameServingConfiguration(current, &normalized)
 }
 
+// uploadOnlyChange proves that the candidate differs from current only in
+// upload pacing inputs: the [upload_pacing] section and route opt-ins. Download
+// budget, policy and eligibility are then unchanged, so the download direction
+// needs no publication and no fence.
+func uploadOnlyChange(current, candidate *config.Config) bool {
+	if current == nil || candidate == nil || len(current.Servers) != len(candidate.Servers) {
+		return false
+	}
+	normalized := *candidate
+	normalized.UploadPacing = current.UploadPacing
+	normalized.Servers = make([]config.ServerConfig, len(candidate.Servers))
+	for i, srv := range candidate.Servers {
+		if len(srv.Locations) != len(current.Servers[i].Locations) {
+			return false
+		}
+		srv.Locations = slices.Clone(srv.Locations)
+		for j := range srv.Locations {
+			srv.Locations[j].UploadPacingMethods = current.Servers[i].Locations[j].UploadPacingMethods
+		}
+		normalized.Servers[i] = srv
+	}
+	return SameServingConfiguration(current, &normalized)
+}
+
 // commitPacingPublications publishes nested in lock order so a request selects
 // every direction's budget and its handler generation from one publication.
 func commitPacingPublications(publications []*downloadbudget.Publication, publish func()) {

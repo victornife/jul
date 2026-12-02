@@ -1,0 +1,243 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+const (
+	requests = 10000
+	warmup   = 1000
+)
+
+var payload = bytes.Repeat([]byte("x"), 1024)
+
+type result struct {
+	Variant       string  `json:"variant"`
+	Repetition    int     `json:"repetition"`
+	Method        string  `json:"method"`
+	Concurrency   int     `json:"concurrency"`
+	Requests      int     `json:"requests"`
+	RequestsPerS  float64 `json:"requests_per_second"`
+	P95Millis     float64 `json:"p95_ms"`
+	P99Millis     float64 `json:"p99_ms"`
+	ServerCPUTick uint64  `json:"server_cpu_ticks"`
+}
+
+func cpuTicks(pid int) (uint64, error) {
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return 0, err
+	}
+	fields := strings.Fields(string(raw))
+	if len(fields) < 15 {
+		return 0, errors.New("incomplete process statistics")
+	}
+	user, err := strconv.ParseUint(fields[13], 10, 64)
+	if err != nil {
+		return 0, err
+	}
+	system, err := strconv.ParseUint(fields[14], 10, 64)
+	return user + system, err
+}
+
+func runRequests(client *http.Client, url, method string, count, workers int) ([]time.Duration, error) {
+	timings := make([]time.Duration, count)
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				index := int(next.Add(1)) - 1
+				if index >= count {
+					return
+				}
+				start := time.Now()
+				var body io.Reader
+				if method != http.MethodGet {
+					body = bytes.NewReader(uploadBody)
+				}
+				req, err := http.NewRequest(method, url, body)
+				if err != nil {
+					errs <- err
+					return
+				}
+				resp, err := client.Do(req)
+				if err != nil {
+					errs <- err
+					return
+				}
+				data, readErr := io.ReadAll(resp.Body)
+				closeErr := resp.Body.Close()
+				if readErr != nil || closeErr != nil || resp.StatusCode != 200 || !bytes.Equal(data, payload) {
+					errs <- fmt.Errorf("response status=%d length=%d read=%v close=%v", resp.StatusCode, len(data), readErr, closeErr)
+					return
+				}
+				timings[index] = time.Since(start)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			return nil, err
+		}
+	}
+	return timings, nil
+}
+
+func runVariant(root, binary, name string, repetition int, origin string, enabled bool) error {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	address := listener.Addr().String()
+	if err := listener.Close(); err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp(root, "pacing-bench-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	config := fmt.Sprintf("[global]\nlog_level = 'error'\n[[servers]]\nlisten = %q\n[[servers.locations]]\nmatch = {type = 'prefix', path = '/'}\nproxy_pass = %q\n", address, origin)
+	if enabled {
+		config += "upload_pacing_methods = ['POST', 'PUT']\n[upload_pacing]\nenabled = true\nrate_bytes_per_second = 1073741824\nburst_bytes = 16777216\n"
+	}
+	configPath, keyPath := filepath.Join(dir, "jul.toml"), filepath.Join(dir, "version.key")
+	if err := os.WriteFile(configPath, []byte(config), 0600); err != nil {
+		return err
+	}
+	env := append(os.Environ(), "JUL_EFFECTIVE_VERSION_KEY_FILE="+keyPath)
+	key := exec.Command(binary, "version-key", "init", "-file", keyPath)
+	key.Env = env
+	if out, err := key.CombinedOutput(); err != nil {
+		return fmt.Errorf("initialize version key: %s: %w", out, err)
+	}
+	check := exec.Command(binary, "check", "-config", configPath)
+	check.Env = env
+	if out, err := check.CombinedOutput(); err != nil {
+		return fmt.Errorf("check benchmark config: %s: %w", out, err)
+	}
+	server := exec.Command(binary, "-config", configPath)
+	server.Env = env
+	var logs bytes.Buffer
+	server.Stderr = &logs
+	server.Stdout = &logs
+	if err := server.Start(); err != nil {
+		return err
+	}
+	defer func() {
+		_ = server.Process.Kill()
+		_ = server.Wait()
+	}()
+	url := "http://" + address + "/export"
+	transport := &http.Transport{MaxIdleConns: 64, MaxIdleConnsPerHost: 32}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: 10 * time.Second}
+	ready := false
+	for range 100 {
+		resp, err := client.Get(url)
+		if err == nil {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			ready = resp.StatusCode == 200
+			if ready {
+				break
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !ready {
+		return fmt.Errorf("benchmark server did not start: %s", logs.String())
+	}
+	encoder := json.NewEncoder(os.Stdout)
+	for _, concurrency := range []int{1, 16} {
+		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut} {
+			if _, err := runRequests(client, url, method, warmup, concurrency); err != nil {
+				return err
+			}
+			before, err := cpuTicks(server.Process.Pid)
+			if err != nil {
+				return err
+			}
+			start := time.Now()
+			durations, err := runRequests(client, url, method, requests, concurrency)
+			elapsed := time.Since(start)
+			if err != nil {
+				return err
+			}
+			after, err := cpuTicks(server.Process.Pid)
+			if err != nil {
+				return err
+			}
+			sort.Slice(durations, func(i, j int) bool { return durations[i] < durations[j] })
+			entry := result{
+				Variant: name, Repetition: repetition, Method: method, Concurrency: concurrency,
+				Requests: requests, RequestsPerS: float64(requests) / elapsed.Seconds(),
+				P95Millis:     float64(durations[9499]) / float64(time.Millisecond),
+				P99Millis:     float64(durations[9899]) / float64(time.Millisecond),
+				ServerCPUTick: after - before,
+			}
+			if err := encoder.Encode(entry); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+var uploadBody = bytes.Repeat([]byte("u"), 16<<10)
+
+func main() {
+	if len(os.Args) != 4 {
+		fmt.Fprintln(os.Stderr, "usage: upload-bench <session-directory> <main-binary> <candidate-binary>")
+		os.Exit(2)
+	}
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			body, err := io.ReadAll(r.Body)
+			if err != nil || !bytes.Equal(body, uploadBody) {
+				http.Error(w, "bad body", http.StatusBadRequest)
+				return
+			}
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		_, _ = w.Write(payload)
+	}))
+	defer origin.Close()
+	for repetition := 1; repetition <= 3; repetition++ {
+		for _, variant := range []struct {
+			name, binary string
+			enabled      bool
+		}{
+			{"main-off", os.Args[2], false},
+			{"candidate-off", os.Args[3], false},
+			{"candidate-on", os.Args[3], true},
+		} {
+			if err := runVariant(os.Args[1], variant.binary, variant.name, repetition, origin.URL, variant.enabled); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+		}
+	}
+}

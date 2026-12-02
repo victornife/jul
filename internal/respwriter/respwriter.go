@@ -43,9 +43,13 @@ type sendTimeoutConnection struct {
 	mu               sync.Mutex
 	timeout          time.Duration
 	absoluteDeadline time.Time
-	finalize         func(error)
-	afterFinalize    []func()
-	finalizeError    error
+	// readDeadline is the last read deadline the server set. While a handler
+	// runs, for HTTP/1 it is net/http's whole-request deadline, measured from
+	// before the request header was read.
+	readDeadline  time.Time
+	finalize      func(error)
+	afterFinalize []func()
+	finalizeError error
 }
 
 func WithSendTimeoutConnection(connection net.Conn) net.Conn {
@@ -79,6 +83,37 @@ func RequestWriteDeadline(request *http.Request) (time.Time, bool) {
 	connection.mu.Lock()
 	defer connection.mu.Unlock()
 	return connection.absoluteDeadline, true
+}
+
+// RequestReadDeadline returns the read deadline the server set on an HTTP/1
+// request's connection, captured by the send-timeout listener. It is zero
+// without a read_timeout. The boolean is false when the request is not an
+// HTTP/1 request on a registered connection.
+func RequestReadDeadline(request *http.Request) (time.Time, bool) {
+	if request == nil || request.ProtoMajor != 1 {
+		return time.Time{}, false
+	}
+	connection, ok := request.Context().Value(sendTimeoutContextKey{}).(*sendTimeoutConnection)
+	if !ok {
+		return time.Time{}, false
+	}
+	connection.mu.Lock()
+	defer connection.mu.Unlock()
+	return connection.readDeadline, true
+}
+
+func (connection *sendTimeoutConnection) SetReadDeadline(deadline time.Time) error {
+	connection.mu.Lock()
+	connection.readDeadline = deadline
+	connection.mu.Unlock()
+	return connection.Conn.SetReadDeadline(deadline)
+}
+
+func (connection *sendTimeoutConnection) SetDeadline(deadline time.Time) error {
+	connection.mu.Lock()
+	connection.readDeadline = deadline
+	connection.mu.Unlock()
+	return connection.Conn.SetDeadline(deadline)
 }
 
 func SendTimeoutConnState(connection net.Conn, state http.ConnState) {

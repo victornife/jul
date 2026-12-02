@@ -17,6 +17,7 @@ import (
 
 	"jul/internal/downloadbudget"
 	"jul/internal/reqdeadline"
+	"jul/internal/respwriter"
 	"jul/internal/websocketx"
 )
 
@@ -189,7 +190,7 @@ func (opts UploadPacingOptions) trackUnpaced(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		body := &unpacedUploadBody{ReadCloser: r.Body, lease: selection.Lease}
+		body := &unpacedUploadBody{ReadCloser: r.Body, lease: selection.Lease, ctx: r.Context(), opts: opts}
 		defer body.release()
 		r = r.WithContext(context.WithValue(r.Context(), unpacedUploadKey{}, body))
 		r.Body = body
@@ -200,6 +201,8 @@ func (opts UploadPacingOptions) trackUnpaced(next http.Handler) http.Handler {
 type unpacedUploadBody struct {
 	io.ReadCloser
 	lease *downloadbudget.UnpacedLease
+	ctx   context.Context
+	opts  UploadPacingOptions
 	begun atomic.Bool
 	ended atomic.Bool
 }
@@ -212,7 +215,10 @@ func (b *unpacedUploadBody) begin() error {
 		return errUploadTransition
 	}
 	if err := b.lease.Begin(); err != nil {
+		// A revoked lease is refused like a fenced selection: one transition
+		// refusal per request. Begin fails at most once; release ends it.
 		b.release()
+		recordUploadRefusal(b.ctx, b.opts, errUploadTransition.Reason)
 		return errUploadTransition
 	}
 	b.begun.Store(true)
@@ -364,6 +370,8 @@ type pacedUploadBody struct {
 	failure   *UploadPacingError
 	stallLeft time.Duration
 	absolute  *time.Timer
+	deadline  time.Time // absolute bound, or zero
+	reason    string    // timeout reason at deadline
 }
 
 func newPacedUploadBody(ctx context.Context, cancel context.CancelCauseFunc, r *http.Request, budget *downloadbudget.Budget, owner *reqdeadline.Owner, opts UploadPacingOptions) *pacedUploadBody {
@@ -376,18 +384,34 @@ func newPacedUploadBody(ctx context.Context, cancel context.CancelCauseFunc, r *
 		b.remaining = -1
 	}
 	// max_upload_duration starts with pacing; the listener read_timeout keeps
-	// the deadline the request has had since it arrived.
-	limit, reason := opts.MaxUploadDuration, UploadReasonDuration
-	if opts.ListenerReadTimeout > 0 {
-		listener := owner.Created().Add(opts.ListenerReadTimeout).Sub(opts.now())
-		if limit <= 0 || listener < limit {
-			limit, reason = max(0, listener), UploadReasonReadTimeout
-		}
+	// the deadline the request already has. On HTTP/1 that is the transport's
+	// own deadline, which started before the request header was read.
+	now := opts.now()
+	if opts.MaxUploadDuration > 0 {
+		b.deadline, b.reason = now.Add(opts.MaxUploadDuration), UploadReasonDuration
 	}
-	if opts.ListenerReadTimeout > 0 || limit > 0 {
-		b.absolute = time.AfterFunc(limit, func() { b.fail(reason) })
+	if listener := listenerReadDeadline(r, owner, opts); !listener.IsZero() && (b.deadline.IsZero() || listener.Before(b.deadline)) {
+		b.deadline, b.reason = listener, UploadReasonReadTimeout
+	}
+	if !b.deadline.IsZero() {
+		reason := b.reason
+		b.absolute = time.AfterFunc(max(0, b.deadline.Sub(now)), func() { b.fail(reason) })
 	}
 	return b
+}
+
+// listenerReadDeadline is the request's absolute listener read deadline, or
+// zero without one: the earlier of the HTTP/1 transport deadline and
+// read_timeout measured from the serving boundary.
+func listenerReadDeadline(r *http.Request, owner *reqdeadline.Owner, opts UploadPacingOptions) time.Time {
+	var deadline time.Time
+	if opts.ListenerReadTimeout > 0 {
+		deadline = owner.Created().Add(opts.ListenerReadTimeout)
+	}
+	if transport, ok := respwriter.RequestReadDeadline(r); ok && !transport.IsZero() && (deadline.IsZero() || transport.Before(deadline)) {
+		deadline = transport
+	}
+	return deadline
 }
 
 func (b *pacedUploadBody) nextWant(n int64) int64 {
@@ -417,6 +441,17 @@ func (b *pacedUploadBody) admit() error {
 }
 
 func (b *pacedUploadBody) admitLocked() error {
+	// An upload whose absolute deadline already passed is refused before
+	// dispatch rather than racing the timer for a grant.
+	if !b.deadline.IsZero() && !b.opts.now().Before(b.deadline) {
+		b.fail(b.reason)
+	}
+	b.mu.Lock()
+	failure := b.failure
+	b.mu.Unlock()
+	if failure != nil {
+		return failure
+	}
 	slot, err := b.budget.ReserveTransfer()
 	if err == nil {
 		ctx, cancel := context.WithTimeout(b.waitCtx, b.opts.AdmissionTimeout)
@@ -440,7 +475,7 @@ func (b *pacedUploadBody) admitLocked() error {
 		slot.Release()
 	}
 	b.mu.Lock()
-	failure := b.failure
+	failure = b.failure
 	b.mu.Unlock()
 	if failure != nil {
 		return failure
