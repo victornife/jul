@@ -378,12 +378,12 @@ func warnUploadPacingTransition(before, after *config.Config, d *ConfigDiff) {
 		d.warn(uploadPacingEnableTransitionWarning)
 	case server.PacingTuningOnly(before, after):
 	case server.SameServingConfiguration(before, after):
-	case server.UploadTimerOnlyChange(before, after):
+	case server.UploadOverrideOnlyChange(before, after):
 		d.explain(candidateExplanation(
-			"upload_pacing.timer_change",
+			"upload_pacing.override_change",
 			"information",
 			"node upload pacing",
-			"When other serving configuration and externally loaded inputs are unchanged, upload timer edits apply to newly admitted uploads without fencing or draining; uploads already admitted keep their timers.",
+			"When other serving configuration and externally loaded inputs are unchanged, route upload timer overrides apply to newly admitted uploads without fencing or draining; uploads already admitted keep their timers.",
 			"Mixing this edit with another serving change, or changed external inputs, can fence new uploads on opted-in routes and return 503.",
 			"docs/upload-pacing.md#lifecycle",
 		))
@@ -428,7 +428,7 @@ func setDownloadPacingTransitionWarnings(d *ConfigDiff, before, after *config.Co
 	explanations := d.Explanations[:0]
 	for _, explanation := range d.Explanations {
 		switch explanation.Code {
-		case "download_pacing.live_tuning", "upload_pacing.live_tuning", "download_pacing.upload_only", "upload_pacing.timer_change":
+		case "download_pacing.live_tuning", "upload_pacing.live_tuning", "download_pacing.upload_only", "upload_pacing.override_change":
 		default:
 			explanations = append(explanations, explanation)
 		}

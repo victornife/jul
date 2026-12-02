@@ -155,13 +155,13 @@ func UploadOnlyChange(current, candidate *config.Config) bool {
 	return ok && !sameUploadInputs(current, candidate, true, true) && SameServingConfiguration(current, normalized)
 }
 
-// UploadTimerOnlyChange proves that the candidate changes only upload timers:
-// the global timeouts or route overrides, with enabled policy and route
-// opt-ins unchanged. Timers apply to newly admitted uploads, so neither
-// direction needs a fence or drain.
-func UploadTimerOnlyChange(current, candidate *config.Config) bool {
-	before, after := uploadPolicy(current), uploadPolicy(candidate)
-	if before == nil || after == nil || *before != *after {
+// UploadOverrideOnlyChange proves that the candidate changes only route
+// timer overrides, with the [upload_pacing] section and route opt-ins
+// unchanged. Overrides apply to newly admitted uploads, so neither direction
+// needs a fence or drain. Global timer edits remain upload policy changes.
+func UploadOverrideOnlyChange(current, candidate *config.Config) bool {
+	if uploadPolicy(current) == nil || current.UploadPacing == nil || candidate.UploadPacing == nil ||
+		!reflect.DeepEqual(*current.UploadPacing, *candidate.UploadPacing) {
 		return false
 	}
 	normalized, ok := withUploadInputs(candidate, current, false, false)

@@ -73,9 +73,9 @@ func TestUploadPacingPatchProjectionAndPreview(t *testing.T) {
 	if d := diffConfigs(withDownload, tunedUpload); uploadPacingDiffHas(d, "download_pacing.live_tuning") || !uploadPacingDiffHas(d, "upload_pacing.live_tuning") {
 		t.Fatalf("upload-only rate preview = %+v", d.Explanations)
 	}
-	// Managed preview mirrors publication. Timer edits apply to new uploads:
-	// no fence, and with download pacing enabled no listener-wide download
-	// warning either, only the conditional explanation.
+	// Managed preview mirrors publication. A global timer edit fences
+	// opted-in uploads but, with download pacing enabled, only explains that
+	// downloads stay open. Route overrides apply to new uploads: no fence.
 	managed := func(before, after *config.Config) ConfigDiff {
 		var d ConfigDiff
 		setDownloadPacingTransitionWarnings(&d, before, after)
@@ -83,13 +83,13 @@ func TestUploadPacingPatchProjectionAndPreview(t *testing.T) {
 	}
 	timeout := cloneConfigForTest(t, withDownload)
 	timeout.UploadPacing.MaxUploadDuration = config.Duration(4 * time.Hour)
-	if d := managed(withDownload, timeout); len(d.Warnings) != 0 ||
-		!uploadPacingDiffHas(d, "upload_pacing.timer_change") || !uploadPacingDiffHas(d, "download_pacing.upload_only") {
+	if d := managed(withDownload, timeout); strings.Join(d.Warnings, " ") != uploadPacingChangeTransitionWarning ||
+		uploadPacingDiffHas(d, "upload_pacing.override_change") || !uploadPacingDiffHas(d, "download_pacing.upload_only") {
 		t.Fatalf("timeout preview = %v %+v", d.Warnings, d.Explanations)
 	}
 	override := cloneConfigForTest(t, withDownload)
 	override.Servers[0].Locations[0].UploadMaxDuration = config.Duration(6 * time.Hour)
-	if d := managed(withDownload, override); len(d.Warnings) != 0 || !uploadPacingDiffHas(d, "upload_pacing.timer_change") {
+	if d := managed(withDownload, override); len(d.Warnings) != 0 || !uploadPacingDiffHas(d, "upload_pacing.override_change") {
 		t.Fatalf("override preview = %v %+v", d.Warnings, d.Explanations)
 	}
 	// An opt-in edit still fences uploads but leaves downloads open.

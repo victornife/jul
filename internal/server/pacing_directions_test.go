@@ -18,7 +18,7 @@ func uploadDirectionsConfig() *config.Config {
 	return cfg
 }
 
-// The upload classifiers separate timer-only, upload-only and wider edits.
+// The upload classifiers separate override-only, upload-only and wider edits.
 func TestUploadChangeClassification(t *testing.T) {
 	for _, tc := range []struct {
 		name                     string
@@ -26,7 +26,7 @@ func TestUploadChangeClassification(t *testing.T) {
 		scopeEqual, only, timers bool
 	}{
 		{"unchanged", func(*config.Config) {}, true, false, false},
-		{"global timer", func(c *config.Config) { c.UploadPacing.MaxUploadDuration = config.Duration(3 * time.Hour) }, true, true, true},
+		{"global timer", func(c *config.Config) { c.UploadPacing.MaxUploadDuration = config.Duration(3 * time.Hour) }, true, true, false},
 		{"route override", func(c *config.Config) {
 			c.Servers[0].Locations[0].UploadAdmissionTimeout = config.Duration(time.Second)
 		}, true, true, true},
@@ -55,8 +55,8 @@ func TestUploadChangeClassification(t *testing.T) {
 			if got := UploadOnlyChange(current, candidate); got != tc.only {
 				t.Errorf("UploadOnlyChange = %t, want %t", got, tc.only)
 			}
-			if got := UploadTimerOnlyChange(current, candidate); got != tc.timers {
-				t.Errorf("UploadTimerOnlyChange = %t, want %t", got, tc.timers)
+			if got := UploadOverrideOnlyChange(current, candidate); got != tc.timers {
+				t.Errorf("UploadOverrideOnlyChange = %t, want %t", got, tc.timers)
 			}
 		})
 	}

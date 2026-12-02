@@ -160,7 +160,7 @@ func TestUploadOnlyEditLeavesDownloadAdmissionOpen(t *testing.T) {
 		downloadFence bool
 		uploadFence   bool
 	}{
-		{name: "read_stall_timeout edit", edit: readStall},
+		{name: "read_stall_timeout edit", edit: readStall, uploadFence: true},
 		{name: "route timer override edit", edit: func(c *config.Config) {
 			c.Servers[0].Locations[0].UploadMaxDuration = config.Duration(6 * time.Hour)
 		}},

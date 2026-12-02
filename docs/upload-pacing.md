@@ -205,11 +205,13 @@ hot-reloadable.
 - Rate- or burst-only edits to an enabled budget keep admission open and update
   the existing budget without replenishing credit. A reload that does not
   change the serving configuration does not fence uploads.
-- Timer-only edits (`admission_timeout`, `read_stall_timeout`,
-  `max_upload_duration` or a route override, with the budget's enabled state,
-  rate, burst and opt-ins unchanged) apply to uploads admitted after
-  publication. They neither fence nor drain; in-flight uploads keep the timers
-  they were admitted with.
+- Edits that only change route timer overrides (`upload_admission_timeout`,
+  `upload_read_stall_timeout`, `upload_max_duration`), with `[upload_pacing]`
+  and opt-ins unchanged, apply to uploads admitted after publication. They
+  neither fence nor drain; in-flight uploads keep the timers they were
+  admitted with. Edits to the global `admission_timeout`,
+  `read_stall_timeout` or `max_upload_duration` are upload policy changes and
+  use the route-scoped fence below.
 - Edits that only touch `[upload_pacing]`, `upload_pacing_methods` or the
   route timer overrides keep `[download_pacing]` admission open for every
   request, including ordinary GETs, but only when Jul proves that the loaded
@@ -218,8 +220,8 @@ hot-reloadable.
   changes any of those, or any other serving setting, keeps the existing
   download fence.
 - Every other publication that touches the upload policy or the serving
-  configuration (enable, disable or opt-in edits, and changes mixed with other
-  serving edits) is route-scoped. The scope is the route and method
+  configuration (enable, disable, global timer or opt-in edits, and changes
+  mixed with other serving edits) is route-scoped. The scope is the route and method
   each request selects, evaluated with both the current and the candidate
   route table:
   1. **Fence.** New uploads that either configuration paces receive `503
@@ -240,8 +242,8 @@ hot-reloadable.
 
 Managed preview reports the same transitions as warnings and shows sizing for
 the largest upload that fits in `max_upload_duration` at the configured rate.
-A timer-only edit is explained (`upload_pacing.timer_change`) instead of
-warned. An upload-only edit explains that downloads stay open
+A route-override-only edit is explained (`upload_pacing.override_change`)
+instead of warned. An upload-only edit explains that downloads stay open
 (`download_pacing.upload_only`), conditional on the loaded inputs being
 unchanged at publication; otherwise the download fence applies.
 
