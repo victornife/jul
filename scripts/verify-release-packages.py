@@ -228,22 +228,27 @@ def request(url, token=None):
         return response.status, response.read()
 
 
-def keyless_run_environment(home):
+def keyless_run_environment(home, *, windows_appdata=None, windows=None):
     home = Path(home).resolve()
     env = dict(os.environ)
     for name in ("APPDATA", "XDG_CONFIG_HOME", "XDG_STATE_HOME"):
         env.pop(name, None)
     env.pop("JUL_EFFECTIVE_VERSION_KEY_FILE", None)
     env["HOME"] = str(home)
-    env["USERPROFILE"] = str(home)
-    if os.name == "nt":
-        config_root = home / "AppData" / "Roaming"
+    if windows is None:
+        windows = os.name == "nt"
+    if windows:
+        if windows_appdata is None:
+            raise RuntimeError("Windows keyless startup requires a protected APPDATA root")
+        config_root = Path(windows_appdata).resolve()
         env["APPDATA"] = str(config_root)
-    elif platform.system() == "Darwin":
-        config_root = home / "Library" / "Application Support"
     else:
-        config_root = home / "state"
-        env["XDG_STATE_HOME"] = str(config_root)
+        env["USERPROFILE"] = str(home)
+        if platform.system() == "Darwin":
+            config_root = home / "Library" / "Application Support"
+        else:
+            config_root = home / "state"
+            env["XDG_STATE_HOME"] = str(config_root)
     key_path = config_root / "jul" / "effective-version.key"
     return env, config_root, key_path
 
@@ -309,7 +314,7 @@ def exercise_keyless_run(binary, *, mode, site, proxy_target, expected_body, key
     with tempfile.TemporaryDirectory(
             prefix="release-keyless-", dir=keyless_temp_parent(key_root, os.name == "nt")) as temporary:
         root = Path(temporary).resolve()
-        env, config_root, key_path = keyless_run_environment(root)
+        env, config_root, key_path = keyless_run_environment(root, windows_appdata=key_root)
         config_root.mkdir(parents=True)
 
         traffic = free_port()
