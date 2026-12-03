@@ -32,6 +32,8 @@ trap 'exit 143' TERM
 # wait_ready PID SECONDS CURL-ARGS... retries curl until it succeeds, PID
 # exits, or the overall deadline passes. Each probe is capped at one second, so
 # a listener that accepts without responding cannot stall readiness.
+# Every destination is a fixed loopback address, so every request bypasses any
+# configured proxy (http_proxy, https_proxy, ALL_PROXY) with --noproxy '*'.
 wait_ready() {
 	local pid="$1" deadline=$((SECONDS + $2))
 	shift 2
@@ -39,7 +41,7 @@ wait_ready() {
 		if ! kill -0 "$pid" 2>/dev/null; then
 			return 1
 		fi
-		if curl --max-time 1 "$@" 2>/dev/null; then
+		if curl --noproxy '*' --max-time 1 "$@" 2>/dev/null; then
 			return 0
 		fi
 		sleep 0.1
@@ -175,7 +177,7 @@ done
 
 printf 'HTTPS clean request: 200 (verified with the demo certificate)\n'
 
-status="$(curl --silent --show-error --max-time 5 --cacert "$WORK/demo.crt" \
+status="$(curl --noproxy '*' --silent --show-error --max-time 5 --cacert "$WORK/demo.crt" \
 	-D "$WORK/blocked.headers" -o "$WORK/blocked.body" \
 	-w '%{http_code}' -H 'X-Jul-Demo-Block: true' \
 	https://127.0.0.1:18443/)"
@@ -191,7 +193,7 @@ fi
 printf 'HTTPS WAF request: %s (request-phase interruption, X-Jul-WAF-Event: %s)\n' "$status" "$event_id"
 
 printf 'Authorization: Bearer %s\n' "$token" > "$WORK/admin.headers"
-if ! curl --silent --fail --max-time 5 -H "@$WORK/admin.headers" \
+if ! curl --noproxy '*' --silent --fail --max-time 5 -H "@$WORK/admin.headers" \
 	"http://127.0.0.1:19091/api/v1/waf/events?event_id=$event_id" -o "$WORK/event.json"; then
 	cat "$WORK/jul.log" >&2
 	printf 'error: the Console admin API did not answer the event query\n' >&2

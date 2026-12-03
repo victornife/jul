@@ -60,7 +60,10 @@ HTTPS is trusted only through the freshly generated demo certificate. The admin
 token is sent only after Jul logs that it has bound the Console on `19091`, so
 another server on that port never receives it. The launcher then requires the
 admin API to return the new WAF event as `interrupted_request` with the origin
-not reached. `scripts/test_first_run_demo.py` covers these port conflicts.
+not reached. Every launcher request targets a fixed loopback address and
+bypasses any configured `http_proxy`, `https_proxy`, or `ALL_PROXY`.
+`scripts/test_first_run_demo.py` covers these port conflicts and the proxy
+bypass.
 
 ## Imported configuration
 

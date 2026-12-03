@@ -1,6 +1,6 @@
 # Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
 # SPDX-License-Identifier: agpl
-"""Port-ownership regressions for examples/first-run-demo/run.sh.
+"""Port-ownership and loopback-only regressions for examples/first-run-demo/run.sh.
 
 Requires JUL_BIN to point at a full-feature build; skipped otherwise.
 """
@@ -10,6 +10,7 @@ import os
 import pathlib
 import signal
 import socket
+import socketserver
 import subprocess
 import tempfile
 import threading
@@ -18,6 +19,32 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 LAUNCHER = ROOT / "examples" / "first-run-demo" / "run.sh"
 DEMO_PORTS = (18443, 19002, 19091)
+PROXY_VARIABLES = ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
+NO_PROXY_VARIABLES = ("no_proxy", "NO_PROXY")
+
+
+class ConnectionCounter:
+    """A fake proxy that counts every TCP connection, whatever the protocol."""
+
+    def __init__(self):
+        self.connections = 0
+        owner = self
+
+        class Handler(socketserver.BaseRequestHandler):
+            def handle(self):
+                owner.connections += 1
+
+        self.server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)
+        self.url = "http://127.0.0.1:%d" % self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.server.shutdown()
+        self.server.server_close()
 
 
 class RecordingServer:
@@ -102,6 +129,20 @@ class FirstRunDemoPortOwnership(unittest.TestCase):
         self.assertNotIn("HTTPS clean request", result.stdout)
 
     def test_normal_run_confirms_the_structured_console_event(self):
+        text = self.run_to_ready()
+        self.assertIn("HTTPS clean request: 200", text)
+        self.assertRegex(text, r"Console event: wev_[0-9a-f]{32} recorded as interrupted_request")
+
+    def test_configured_proxy_is_bypassed_for_loopback_requests(self):
+        with ConnectionCounter() as proxy:
+            for name in NO_PROXY_VARIABLES:
+                self.env.pop(name, None)
+            self.env.update({name: proxy.url for name in PROXY_VARIABLES})
+            text = self.run_to_ready()
+        self.assertRegex(text, r"Console event: wev_[0-9a-f]{32} recorded as interrupted_request")
+        self.assertEqual(proxy.connections, 0, "a loopback demo request was sent to the proxy")
+
+    def run_to_ready(self):
         launcher = subprocess.Popen(["bash", str(LAUNCHER)], cwd=ROOT, env=self.env,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         output = []
@@ -115,8 +156,7 @@ class FirstRunDemoPortOwnership(unittest.TestCase):
             output.append(launcher.communicate(timeout=30)[0])
         text = "".join(output)
         self.assertEqual(launcher.returncode, 130, text)
-        self.assertIn("HTTPS clean request: 200", text)
-        self.assertRegex(text, r"Console event: wev_[0-9a-f]{32} recorded as interrupted_request")
+        return text
 
 
 if __name__ == "__main__":
