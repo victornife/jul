@@ -9,6 +9,8 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-03
+
 ### Added
 
 - Add process-only effective-version identity for synthesized
@@ -16,8 +18,8 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   platform-default key is verified absent and the listener is an explicitly
   numeric loopback address. This does not write key or identity state;
   configured serving, non-loopback listeners, and established-state recovery
-  still require the protected key. The latest stable v2.3.1 binary predates
-  this behavior.
+  still require the protected key. The preceding v2.3.1 binary predates this
+  behavior.
 - Add opt-in process-wide response pacing for eligible static and non-gRPC
   proxy GETs, with route-level opt-in for proxy POST responses on the same
   budget. It charges content-encoded bytes accepted by Jul's downstream

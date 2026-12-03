@@ -5,14 +5,13 @@ gateway written in Go, configured through TOML, and shipped as a static binary.
 
 ## Start with product truth
 
-Stable [`v2.3.1`](https://github.com/victornife/jul/releases/tag/v2.3.1) was
-published at 2026-11-24T00:12:45Z from `ef409c0c7ea0ebabb9b6307352db8ba13e3edf95`.
+Stable [`v2.4.0`](https://github.com/victornife/jul/releases/tag/v2.4.0) was
+published at 2026-12-03T17:29:45Z from
+`5cae0fddf9fafdb3797ffd7987d01faf7e490352`.
 The capability table distinguishes published delivery from merged, unreleased
 work; Beta and Alpha capabilities stay at their recorded maturity until their
-own GA evidence exists.
-Current `main` contains additional Beta work not present in v2.3.1; the status
-table marks it `merged` until a stable release is published.
-Publication does not satisfy open criteria.
+own GA evidence exists. Package verification does not satisfy feature-specific
+soak or production qualification criteria.
 
 Source-bound runtime and downloaded-package verification are in
 [soak evidence](soak-evidence.md) and [release verification](release.md).
@@ -101,7 +100,7 @@ inside the immutable release archives. They do not close the partial-audit ledge
 | Capability | Canonical guide | Status |
 | --- | --- | --- |
 | TLS + automatic HTTPS (ACME) | [tls-acme.md](tls-acme.md) | `GA` / `soaked` |
-| ACME DNS-01 with RFC 2136 | [tls-acme.md](tls-acme.md#dns-01-with-rfc-2136-and-tsig) | `Beta` / `merged` |
+| ACME DNS-01 with RFC 2136 | [tls-acme.md](tls-acme.md#dns-01-with-rfc-2136-and-tsig) | `Beta` / `released` |
 | Compression (gzip / Brotli / Zstd) | [compression.md](compression.md) | `GA` / `soaked` |
 | Rate + connection limiting | [ratelimit.md](ratelimit.md) | `GA` / `soaked` |
 | Authentication (CIDR / Basic / JWT / forward-auth) | [auth.md](auth.md) | `GA` / `soaked` |
@@ -142,15 +141,15 @@ inside the immutable release archives. They do not close the partial-audit ledge
 | Auxiliary egress allow-list | [egress.md](egress.md) | `GA` / `soaked` |
 | Request predicates, response headers, and CORS | [core-http.md](core-http.md) | `GA` / `soaked` |
 | Upstream resilience (admission, retry, circuit) | [upstreams.md](upstreams.md) | `GA` / `soaked` |
-| Explicit-loopback keyless zero-config startup | [effective-versions.md](effective-versions.md) | `Beta` / `merged` |
-| Application-outcome classification for retries and circuits | [upstreams.md](upstreams.md) | `Beta` / `merged` |
-| Composable application quotas and protected classes | [ratelimit.md](ratelimit.md) | `Beta` / `merged` |
-| Early traffic admission and operation capacity limits | [ratelimit.md](ratelimit.md) | `Beta` / `merged` |
-| WebSocket Extended CONNECT on HTTP/2 and HTTP/3 frontends | [core-http.md](core-http.md) | `Beta` / `merged` |
-| Native HTTP/3 WebSocket upstreams | [upstreams.md](upstreams.md) | `Beta` / `merged` |
-| HTTP GET download pacing | [download-pacing.md](download-pacing.md) | `Beta` / `merged` |
-| HTTP POST response pacing | [download-pacing.md](download-pacing.md) | `Beta` / `merged` |
-| Flat HTTP upload pacing | [upload-pacing.md](upload-pacing.md) | `Beta` / `merged` |
+| Explicit-loopback keyless zero-config startup | [effective-versions.md](effective-versions.md) | `Beta` / `released` |
+| Application-outcome classification for retries and circuits | [upstreams.md](upstreams.md) | `Beta` / `released` |
+| Composable application quotas and protected classes | [ratelimit.md](ratelimit.md) | `Beta` / `released` |
+| Early traffic admission and operation capacity limits | [ratelimit.md](ratelimit.md) | `Beta` / `released` |
+| WebSocket Extended CONNECT on HTTP/2 and HTTP/3 frontends | [core-http.md](core-http.md) | `Beta` / `released` |
+| Native HTTP/3 WebSocket upstreams | [upstreams.md](upstreams.md) | `Beta` / `released` |
+| HTTP GET download pacing | [download-pacing.md](download-pacing.md) | `Beta` / `released` |
+| HTTP POST response pacing | [download-pacing.md](download-pacing.md) | `Beta` / `released` |
+| Flat HTTP upload pacing | [upload-pacing.md](upload-pacing.md) | `Beta` / `released` |
 | Configuration authority and managed drift | [reload-semantics.md](reload-semantics.md) | `Beta` / `released` |
 | Generated configuration contracts and route identity | [generated/config-reference.md](generated/config-reference.md) | `Beta` / `released` |
 | NGINX migration assessment, provenance, and includes | [nginx-assessment.md](nginx-assessment.md) | `Beta` / `released` |

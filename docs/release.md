@@ -14,6 +14,7 @@
 - [Variants](#variants)
 - [How a release is produced](#how-a-release-is-produced)
 - [Release candidates](#release-candidates)
+- [Published v2.4.0 verification](#published-v240-verification)
 - [Verifying a download](#verifying-a-download)
 - [Installing](#installing)
 
@@ -99,6 +100,38 @@ the workflow never creates or moves tags. GitHub-generated release notes are a
 starting point: before publication they must be reconciled with `CHANGELOG.md`,
 the current security/status/known-limitations documents, and the actual
 artifacts produced for the tagged SHA.
+
+## Published v2.4.0 verification
+
+Stable [v2.4.0](https://github.com/victornife/jul/releases/tag/v2.4.0) was
+published **2026-12-03T17:29:45Z** from source
+`5cae0fddf9fafdb3797ffd7987d01faf7e490352`; annotated tag object
+`210d5cbe880b0d2fafafce1150957dcfabd1af27` resolves to that commit. The
+GitHub latest-stable release pointer resolves to v2.4.0. The
+[tag release run](https://github.com/victornife/jul/actions/runs/47137003719)
+passed all 16 jobs, including preflight, full build/test, the five-minute
+release smoke, twelve platform/profile builds and draft creation.
+
+The published release has 25 assets: twelve lean/full archives for Linux,
+macOS and Windows on amd64/arm64, twelve checksum sidecars and `SHA256SUMS`.
+The [stable-draft native verification run](https://github.com/victornife/jul/actions/runs/47161871277)
+used the full candidate SHA above and passed all six OS/architecture jobs,
+covering all twelve actual downloaded packages. The retained per-platform
+reports record passing checksums, archive and binary provenance bound to the
+tag and source SHA, SBOM, package identity, native startup, and upgrade and
+rollback against the verifier baseline. They also cover explicit-loopback
+static and proxy startup without a key, expected full-profile Console and WAF
+behavior, and packaged README links with bundled `LICENSE` and pinned
+documentation refs.
+
+The package gate verifies these artifacts; it does not extend historical
+feature-specific soak evidence or promote Beta features. DNS-01 remains opt-in
+Beta: BIND/Pebble evidence covers issuance, renewal and TXT cleanup, but public
+Let’s Encrypt staging issuance/renewal was not run because no authorized
+disposable RFC 2136 zone was available. Production/staging traffic-control and
+production network-rate qualification also remain open. Hierarchical pacing
+sub-pools (#769) and native HTTP/2 WebSocket upstreams (#741) are outside this
+release scope.
 
 ## Published v2.3.1 verification
 
@@ -318,9 +351,11 @@ four-step sequence before replacing or starting `jul`:
    build provenance and `SPDX v2.3` SBOM) before executing the binary.
 4. **Check your configuration with the authenticated target binary** (`jul check
    -config <path>`) from your deployment working directory before replacing the
-   installed binary or restarting the service (if upgrading from `v2.2.0` or
-   older, also provision the one-time [effective-version key](effective-versions.md)
-   first).
+   installed binary or restarting the service. Before starting configured
+   serving, using a non-loopback listener, or recovering established state,
+   provision or restore the protected
+   [effective-version key](effective-versions.md); the v2.4.0+ keyless exception
+   is limited to synthesized serving/proxy commands on explicit numeric loopback.
 
 ### Prerequisites
 
@@ -346,10 +381,11 @@ compromised release workflow can sign malicious bytes.
 
 The published v2.3.1 binary predates the read-only preflight fix. Its WAF
 preflight can create configured audit files, and its diagnostics can contain
-sensitive values. Review the configured paths before checking a deployment
-configuration and review the output before sharing it.
+sensitive values. This warning is specific to v2.3.1 and earlier; v2.4.0
+includes the preflight fixes. Review the configured paths before checking an
+older binary and review its output before sharing it.
 
-### Linux and macOS (Bash — prefilled for `v2.3.1`)
+### Linux and macOS (Bash — prefilled for `v2.4.0`)
 
 Adjust `os` (`linux` or `darwin`), `arch` (`amd64` or `arm64`), `profile`
 (`full` or `lean`), and `config` for your host. For an RC or another reviewed
@@ -372,8 +408,8 @@ archive-attested release, replace `tag` and `commit` from its release record:
   done
 
   # 1. Select the reviewed release identity and exact host/profile archive.
-  tag='v2.3.1'
-  commit='ef409c0c7ea0ebabb9b6307352db8ba13e3edf95'
+  tag='v2.4.0'
+  commit='5cae0fddf9fafdb3797ffd7987d01faf7e490352'
   os=linux arch=amd64 profile=full # os: linux|darwin; arch: amd64|arm64; profile: full|lean
   config='/etc/jul/server.toml'    # path to your deployment config (leave '' on a zero-config first install)
   pkg_dir="jul_${tag}_${os}_${arch}_${profile}"
@@ -449,7 +485,7 @@ PY
 )
 ```
 
-### Windows (PowerShell — prefilled for `v2.3.1`)
+### Windows (PowerShell — prefilled for `v2.4.0`)
 
 Adjust `$arch` (`amd64` or `arm64`), `$buildProfile` (`full` or `lean`), and
 `$config` for your host. For another reviewed archive-attested release, replace
@@ -475,8 +511,8 @@ Adjust `$arch` (`amd64` or `arm64`), `$buildProfile` (`full` or `lean`), and
   }
 
   # 1. Select the reviewed release identity and exact host/profile archive.
-  $tag = 'v2.3.1'
-  $commit = 'ef409c0c7ea0ebabb9b6307352db8ba13e3edf95'
+  $tag = 'v2.4.0'
+  $commit = '5cae0fddf9fafdb3797ffd7987d01faf7e490352'
   $arch = 'amd64'                            # amd64 or arm64
   $buildProfile = 'full'                     # full or lean
   $config = 'C:\ProgramData\Jul\server.toml' # set '' on a zero-config first install
@@ -762,8 +798,8 @@ backends respond.
 The published v2.2.0 binary and older releases do not have or require a private
 effective-version key. The published v2.3.1 binary requires one before every
 serving mode: provision it once as the serving identity with `jul version-key
-init`, then preserve it across restarts and in a restricted backup. Current
-source has a narrower keyless first-run exception for synthesized
+init`, then preserve it across restarts and in a restricted backup. Stable
+v2.4.0+ has a narrower keyless first-run exception for synthesized
 `jul run --serve` and `jul run --proxy` on an explicit numeric loopback
 listener when the protected platform-default key is verified absent. That
 process-only context is not comparable across launches. Do not initialize a

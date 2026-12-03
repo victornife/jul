@@ -51,16 +51,12 @@ and how to repeat the demo.
 Create a static page, start Jul on an explicit loopback address, and open it in
 your browser. The commands below work in Bash and PowerShell.
 
-> **Published v2.3.1 binary:** initialize its protected key once before its
-> first serving command with `./jul version-key init` (PowerShell:
-> `.\jul.exe version-key init`). Current source can run these explicit numeric
-> loopback examples without initialization only when the platform-default key
-> is verified absent; this process-only identity applies to synthesized
-> `jul run --serve` and `jul run --proxy`, not configured serving. The default
-> `:8080`, hostnames, wildcard and non-loopback listeners still require a
-> protected key. For established deployments, restore or select the original
-> protected key rather than initializing a replacement. See
-> [key provisioning and recovery](docs/effective-versions.md).
+**Keyless zero-config startup (v2.4.0+):** synthesized `jul run --serve` and
+`jul run --proxy` can use a process-only identity when the listener is an
+explicit numeric loopback address and the protected platform-default key is
+verified absent. The listener default remains `:8080`; configured serving,
+non-loopback listeners, and established-state recovery still require the
+protected key. See [key provisioning and recovery](docs/effective-versions.md).
 
 **Create `public/index.html`:**
 
