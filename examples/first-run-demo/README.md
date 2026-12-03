@@ -37,11 +37,27 @@ and remove its temporary files. The token is never served over HTTP or placed
 in a URL. Recording tools must read the private file directly and authenticate
 before recording, without displaying the token.
 
-The [README recording](../../docs/assets/jul-demo.webm) shows real CLI output
-(rendered as readable terminal panes), both successful configuration checks,
-verified HTTPS `200`, the live Console request total increasing from 2 to 3,
-and a new WAF `403` correlated with its Console event. Authentication happens
-before recording; no token retrieval endpoint is used.
+The [README recording](../../docs/assets/jul-demo.webm) runs about 34 seconds
+and shows real CLI output (rendered as readable terminal panes), both
+successful configuration checks, verified HTTPS `200`, the live Console request
+total increasing from 2 to 3, and a new WAF `403` correlated with its Console
+event. Authentication happens before recording; no token retrieval endpoint is
+used.
+
+Setup time is separate from the walkthrough and is not part of the recording.
+With a prebuilt `JUL_BIN`, the launcher finishes its import, checks,
+certificate, origin, Jul startup, and HTTPS/WAF/Console verification in about
+1 second on a 12-core arm64 Linux workstation. Without `JUL_BIN`, it also
+builds the full-feature binary: about 2.6 seconds in total with a warm Go build
+cache, and about 25 seconds for the build alone with a cold cache on the same
+machine. The launcher allows up to
+5 seconds for the origin to bind port `19002` and 10 seconds for Jul to serve
+HTTPS; a port conflict fails within those limits instead of hanging.
+
+The launcher also refuses to report success against a different server on a
+demo port. The origin signals readiness only after it has bound `19002`,
+HTTPS is trusted only through the freshly generated demo certificate, and the
+new WAF event must be returned by the authenticated admin API on `19091`.
 
 ## Imported configuration
 

@@ -35,7 +35,7 @@ set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
 
-for path in $(git ls-files -- ':(glob)burn-in*'); do
+for path in $(git ls-files -- ':(glob)burn-in*' ':(glob)burn-in*/**'); do
 	printf 'error: tracked root burn-in path must be moved under scripts/burn-in/: %s\n' "$path" >&2
 	exit 1
 done

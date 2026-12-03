@@ -117,11 +117,28 @@ printf '\n== provisioning an isolated demo key\n'
 "$JUL_BIN" version-key init -file "$WORK/effective-version.key" >/dev/null
 
 printf '\n== starting the local origin and Jul\n'
-"$PYTHON" -m http.server 19002 --bind 127.0.0.1 \
-	--directory "$ROOT/examples/first-run-demo/origin" \
-	>"$WORK/origin.log" 2>&1 &
+# The origin writes its ready marker only after it owns the listening socket,
+# so another server already answering on port 19002 cannot pass for it.
+"$PYTHON" - "$ROOT/examples/first-run-demo/origin" "$WORK/origin.ready" \
+	>"$WORK/origin.log" 2>&1 <<'PY' &
+import functools, http.server, os, sys
+directory, ready = sys.argv[1], sys.argv[2]
+handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=directory)
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 19002), handler)
+with open(ready + ".tmp", "w") as marker:
+    marker.write(str(os.getpid()))
+os.replace(ready + ".tmp", ready)
+server.serve_forever()
+PY
 origin_pid=$!
-if ! wait_ready "$origin_pid" 5 --silent --fail http://127.0.0.1:19002/ -o /dev/null; then
+origin_deadline=$((SECONDS + 5))
+while [ ! -e "$WORK/origin.ready" ] && kill -0 "$origin_pid" 2>/dev/null &&
+	[ "$SECONDS" -lt "$origin_deadline" ]; do
+	sleep 0.1
+done
+if [ ! -e "$WORK/origin.ready" ] ||
+	! wait_ready "$origin_pid" $((origin_deadline - SECONDS + 1)) \
+		--silent --fail http://127.0.0.1:19002/ -o /dev/null; then
 	cat "$WORK/origin.log" >&2
 	printf 'error: local origin did not start within 5 seconds; is port 19002 in use?\n' >&2
 	exit 1
@@ -159,6 +176,18 @@ if [[ ! "$event_id" =~ ^wev_[[:xdigit:]]{32}$ ]]; then
 	exit 1
 fi
 printf 'HTTPS WAF request: %s (request-phase interruption, X-Jul-WAF-Event: %s)\n' "$status" "$event_id"
+
+# Only this Jul instance knows the fresh event ID, so finding it through the
+# authenticated admin API proves the Console port is ours, not a squatter's.
+printf 'Authorization: Bearer %s\n' "$token" > "$WORK/admin.headers"
+if ! curl --silent --fail --max-time 5 -H "@$WORK/admin.headers" \
+	"http://127.0.0.1:19091/api/v1/waf/events?event_id=$event_id" -o "$WORK/event.json" ||
+	! grep -q "\"$event_id\"" "$WORK/event.json"; then
+	cat "$WORK/jul.log" >&2
+	printf 'error: the Console on port 19091 did not report event %s; is port 19091 in use?\n' "$event_id" >&2
+	exit 1
+fi
+printf 'Console event: %s found through the authenticated admin API\n' "$event_id"
 
 printf '\nConsole: http://127.0.0.1:19091/\n'
 printf 'Console token: read the private file %s/console-token; it is not printed here.\n' "$WORK"
