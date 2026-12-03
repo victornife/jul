@@ -809,7 +809,7 @@ func TestRFC2136SlowNegativeProbeGetsOneFinalObservation(t *testing.T) {
 			}
 			server.delayQueries = 2
 			server.mu.Unlock()
-			provider.propagationTimeout = 50 * time.Millisecond
+			provider.propagationTimeout = 500 * time.Millisecond
 			provider.pollInterval = 10 * time.Millisecond
 			baseDial := provider.dial
 			var calls atomic.Int32
@@ -819,7 +819,7 @@ func TestRFC2136SlowNegativeProbeGetsOneFinalObservation(t *testing.T) {
 					return nil, err
 				}
 				if calls.Add(1) == 2 {
-					return &delayedDNSReadConn{Conn: conn, delay: 80 * time.Millisecond}, nil
+					return &delayedDNSReadConn{Conn: conn, delay: 600 * time.Millisecond}, nil
 				}
 				return conn, nil
 			}
