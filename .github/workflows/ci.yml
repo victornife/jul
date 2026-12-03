@@ -199,9 +199,10 @@ jobs:
           CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" go build -trimpath \
             -ldflags "-s -w -X main.version=ci-smoke" \
             -tags "${{ matrix.tags }}" -o "stage/$name/jul" ./cmd/jul
-          cp README.md SECURITY.md server.toml "stage/$name/"
-          mkdir -p "stage/$name/docs"
-          cp docs/effective-versions.md "stage/$name/docs/"
+          cp README.md GOVERNANCE.md SECURITY.md server.toml "stage/$name/"
+          mkdir -p "stage/$name/docs/assets"
+          cp docs/effective-versions.md docs/getting-started.md "stage/$name/docs/"
+          cp docs/assets/logo.png docs/assets/jul-demo-preview.png docs/assets/jul-demo.webm "stage/$name/docs/assets/"
           archive="dist/$name.tar.gz"
           tar -C stage -czf "$archive" "$name"
           shasum -a 256 "$archive" | awk '{print $1}' > "$archive.sha256"
@@ -739,6 +740,22 @@ jobs:
         run: FULL_TAGS="${{ env.FULL_TAGS }}" scripts/config-check.sh
       - name: run F1 load generator and oracle unit tests (#581)
         run: go test -race -count=1 scripts/burn-in-load.go scripts/burn-in-load_test.go
+      - name: first-run demo port ownership (#773)
+        # An occupied demo port must fail the launcher, and the Console port
+        # must receive no credentials until Jul itself has bound it.
+        run: |
+          go build -tags "${{ env.FULL_TAGS }}" -o "$RUNNER_TEMP/jul" ./cmd/jul
+          JUL_BIN="$RUNNER_TEMP/jul" python3 scripts/test_first_run_demo.py -v
+      - name: no root burn-in paths after the gate in a clean checkout
+        # config-check.sh rejects tracked root profiles; local ignored build
+        # outputs are allowed there. This clean checkout must also stay free of
+        # generated root burn-in artifacts after the gate and load tests run.
+        run: |
+          if compgen -G 'burn-in*' >/dev/null; then
+            ls -ld burn-in*
+            echo "::error::root burn-in paths belong under scripts/burn-in/"
+            exit 1
+          fi
 
   full-tags-sync:
     name: full-tags-sync

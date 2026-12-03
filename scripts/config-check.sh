@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Config-example validation gate (JUL-AUD-002).
 #
-# Every root-level and examples/ TOML config Jul ships is a documented,
-# copy-pasteable artifact — and, for the burn-in-*.toml profiles, the substrate
-# the final soak runs against. Nothing previously loaded any of them in CI, so
+# Every TOML config Jul ships is a documented, copy-pasteable artifact,
+# including the burn-in profiles that are the substrate the final soak runs
+# against. Nothing previously loaded all of them in CI, so
 # a schema change could silently break one (this is exactly how burn-in-full.toml
 # stopped parsing: see docs/audit/2026-09-16-pre-soak-readiness-audit.md
 # JUL-AUD-001). This script runs `jul check -skip-static-roots` over all of
@@ -11,8 +11,8 @@
 # the repository checkout. An operator's default `jul check` opens static roots.
 #
 # Scope:
-#   - every *.toml at the repository root (burn-in-*.toml, server*.toml,
-#     dev-server.toml)
+#   - every *.toml at the repository root (server*.toml, dev-server.toml)
+#   - every scripts/burn-in/*.toml profile
 #   - every examples/**/jul.toml and examples/migrate/imported.toml
 #
 # Deliberately out of scope:
@@ -35,6 +35,11 @@ set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
 
+for path in $(git ls-files -- ':(glob)burn-in*' ':(glob)burn-in*/**'); do
+	printf 'error: tracked root burn-in path must be moved under scripts/burn-in/: %s\n' "$path" >&2
+	exit 1
+done
+
 FULL_TAGS="${FULL_TAGS:-brotli zstd acme console otel grpc http3 importer wasmplugins stream consul kubernetes waf}"
 
 BIN="${JUL_BIN:-}"
@@ -45,6 +50,10 @@ if [ -z "$BIN" ]; then
 	echo "== building full-tag binary for config-check"
 	go build -tags "$FULL_TAGS" -o "$BIN" ./cmd/jul
 fi
+case "$BIN" in
+/*) ;;
+*) BIN="$(cd "$(dirname "$BIN")" && pwd)/$(basename "$BIN")" ;;
+esac
 cleanup() {
 	if [ "$CLEANUP_BIN" = 1 ]; then
 		rm -f "$BIN"
@@ -73,7 +82,7 @@ fail=0
 check() {
 	local cfg="$1" workdir="${2:-.}"
 	echo "-- ${workdir}/${cfg}"
-	if ! ( cd "$workdir" && "$BIN" check -config "$(basename "$cfg")" -quiet -skip-static-roots ); then
+	if ! ( cd "$workdir" && "$BIN" check -config "$cfg" -quiet -skip-static-roots ); then
 		echo "   FAILED: ${workdir}/${cfg}" >&2
 		fail=1
 	fi
@@ -82,9 +91,6 @@ check() {
 echo "== root configs"
 for f in *.toml; do
 	case "$f" in
-	burn-in-phase2a.toml)
-		JUL_ADMIN_TOKEN=placeholder-token-for-config-check check "$f"
-		;;
 	server.everything.toml)
 		JUL_ADMIN_TOKEN=placeholder-token-for-config-check \
 			JUL_ALICE_TOKEN=placeholder-token-for-config-check \
@@ -92,6 +98,18 @@ for f in *.toml; do
 			JUL_CONSUL_TOKEN=placeholder-token-for-config-check \
 			JUL_K8S_TOKEN=placeholder-token-for-config-check \
 			check "$f"
+		;;
+	*)
+		check "$f"
+		;;
+	esac
+done
+
+echo "== scripts/burn-in/"
+for f in scripts/burn-in/*.toml; do
+	case "$f" in
+	scripts/burn-in/burn-in-phase2a.toml)
+		JUL_ADMIN_TOKEN=placeholder-token-for-config-check check "$f"
 		;;
 	*)
 		check "$f"

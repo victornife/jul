@@ -50,4 +50,5 @@ func checkFile(_ *os.File, info os.FileInfo) error {
 	}
 	return nil
 }
-func protectFile(f *os.File) error { return f.Chmod(0o600) }
+func checkReparsePoint(string) error { return nil }
+func protectFile(f *os.File) error   { return f.Chmod(0o600) }

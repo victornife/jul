@@ -55,8 +55,8 @@ PIDS+=("$!")
 
 sleep 2
 
-echo "== starting jul -config burn-in-resilience.toml"
-"$WORKDIR/jul" -config burn-in-resilience.toml >"$WORKDIR/jul.log" 2>&1 &
+echo "== starting jul -config scripts/burn-in/burn-in-resilience.toml"
+"$WORKDIR/jul" -config scripts/burn-in/burn-in-resilience.toml >"$WORKDIR/jul.log" 2>&1 &
 JUL_PID="$!"
 PIDS+=("$JUL_PID")
 

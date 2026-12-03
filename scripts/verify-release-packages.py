@@ -133,7 +133,18 @@ def verify_archive(folder, tag, commit, operating_system, architecture, profile,
     unpack(archive, extraction)
     package = extraction / name
     binary = package / ("jul.exe" if operating_system == "windows" else "jul")
-    for required in (binary.name, "README.md", "SECURITY.md", "server.toml", "jul.spdx.json", "LICENSE"):
+    required_files = {
+        binary.name, "README.md", "SECURITY.md", "server.toml",
+        "jul.spdx.json", "LICENSE",
+    }
+    readme = (package / "README.md").read_text(encoding="utf-8")
+    if "docs/assets/jul-demo-preview.png" in readme:
+        required_files.update({
+            "GOVERNANCE.md", "docs/effective-versions.md",
+            "docs/getting-started.md", "docs/assets/logo.png",
+            "docs/assets/jul-demo-preview.png", "docs/assets/jul-demo.webm",
+        })
+    for required in sorted(required_files):
         if not (package / required).is_file():
             raise RuntimeError(f"missing package file: {required}")
     sbom = json.loads((package / "jul.spdx.json").read_text())

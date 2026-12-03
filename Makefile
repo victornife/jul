@@ -94,9 +94,9 @@ vulncheck-full:
 security-gates:
 	scripts/security-gates.sh
 
-# Config-example validation gate (JUL-AUD-002): every root-level and
-# examples/ TOML config must still load with `jul check`. Reuses a full-tag
-# binary if JUL_BIN is set; otherwise builds one.
+# Config-example validation gate (JUL-AUD-002): every root-level,
+# scripts/burn-in and examples/ TOML config must still load with `jul check`.
+# Reuses a full-tag binary if JUL_BIN is set; otherwise builds one.
 config-check:
 	FULL_TAGS="$(FULL_TAGS)" scripts/config-check.sh
 

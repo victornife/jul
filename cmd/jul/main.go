@@ -111,8 +111,8 @@ func run() int {
 		if _, statErr := os.Stat(configPath); os.IsNotExist(statErr) {
 			fmt.Fprintf(os.Stderr, "error: no configuration file at %q\n\n", configPath)
 			fmt.Fprintln(os.Stderr, "Start without a config file using zero-config mode:")
-			fmt.Fprintln(os.Stderr, "  jul run --serve .              # serve the current directory")
-			fmt.Fprintln(os.Stderr, "  jul run --proxy 127.0.0.1:3000  # reverse-proxy a local app")
+			fmt.Fprintln(os.Stderr, "  jul run --serve . --listen 127.0.0.1:8080")
+			fmt.Fprintln(os.Stderr, "  jul run --proxy 127.0.0.1:3000 --listen 127.0.0.1:8080")
 			fmt.Fprintln(os.Stderr, "\nOr create a server.toml and run `jul`. See `jul --help` and docs/getting-started.md.")
 			return 1
 		}

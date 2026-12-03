@@ -26,6 +26,10 @@ spec = importlib.util.spec_from_file_location("release_verifier", ROOT / "script
 verifier = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(verifier)
 
+first_run_spec = importlib.util.spec_from_file_location("package_first_run", ROOT / "scripts/macos-package-first-run.py")
+first_run = importlib.util.module_from_spec(first_run_spec)
+first_run_spec.loader.exec_module(first_run)
+
 TAG = "v9.8.7-rc.1"
 COMMIT = "a" * 40
 
@@ -39,13 +43,23 @@ class VerificationTests(unittest.TestCase):
         self.statements = {}
         self.failure = None
 
-    def fixture(self, os_name="linux", profile="lean", contents=b"fixture"):
+    def fixture(self, os_name="linux", profile="lean", contents=b"fixture",
+                current_readme=False, omit=()):
         name = f"jul_{TAG}_{os_name}_amd64_{profile}"
         archive = self.root / (name + (".zip" if os_name == "windows" else ".tar.gz"))
         files = {"jul.exe" if os_name == "windows" else "jul": contents,
-                 "README.md": b"readme", "SECURITY.md": b"security",
+                 "README.md": b"readme", "GOVERNANCE.md": b"governance",
+                 "SECURITY.md": b"security",
                  "server.toml": b"config", "jul.spdx.json": b'{"spdxVersion":"SPDX-2.3"}',
-                 "LICENSE": b"license"}
+                 "LICENSE": b"license", "docs/effective-versions.md": b"keys",
+                 "docs/getting-started.md": b"quick start",
+                 "docs/assets/logo.png": b"logo",
+                 "docs/assets/jul-demo-preview.png": b"preview",
+                 "docs/assets/jul-demo.webm": b"video"}
+        if current_readme:
+            files["README.md"] = b"[Preview](docs/assets/jul-demo-preview.png) (docs/assets/jul-demo.webm)"
+        for path in omit:
+            files.pop(path, None)
         if os_name == "windows":
             with zipfile.ZipFile(archive, "w") as package:
                 for path, data in files.items():
@@ -136,6 +150,41 @@ class VerificationTests(unittest.TestCase):
                     self.assertEqual(report["sbom"], "passed")
                     self.assertEqual([x[0] for x in self.events[:3]], ["gh", "gh", "gh"])
                     self.assertEqual(self.events[3][1], "version")
+
+    def test_readme_demo_links_require_packaged_assets(self):
+        self.fixture(current_readme=True, omit=("docs/assets/jul-demo.webm",))
+        with self.assertRaisesRegex(RuntimeError, "missing package file: docs/assets/jul-demo.webm"):
+            self.verify()
+
+    @unittest.skipIf(os.name == "nt", "Unix temporary-directory symlink")
+    def test_packaged_first_run_resolves_its_temporary_home(self):
+        archive = self.fixture(os_name="darwin")
+        unpacked = self.root / "unpacked"
+        unpacked.mkdir()
+        verifier.unpack(archive, unpacked)
+        package = next(unpacked.iterdir())
+        alias = self.root / "temporary-alias"
+        alias.symlink_to(self.root.resolve(), target_is_directory=True)
+        temporary_directory = tempfile.TemporaryDirectory
+
+        def check_paths(_binary, _package, args, _url, _expected, env):
+            home = Path(env["HOME"])
+            self.assertEqual(home, home.resolve())
+            if "--serve" in args:
+                site = Path(args[args.index("--serve") + 1])
+                self.assertEqual(site, site.resolve())
+
+        with patch.object(first_run.sys, "argv", ["first-run", str(package), str(archive), str(archive) + ".sha256"]), \
+             patch.object(first_run.tempfile, "TemporaryDirectory",
+                          side_effect=lambda **kwargs: temporary_directory(dir=alias, **kwargs)), \
+             patch.object(first_run.subprocess, "run"), \
+             patch.object(first_run, "run_and_check", side_effect=check_paths) as check, \
+             patch.object(first_run, "unused_port", return_value=18080), \
+             patch.object(first_run.http.server, "ThreadingHTTPServer") as origin, \
+             patch.object(first_run.sys, "stdout", io.StringIO()):
+            origin.return_value.server_port = 19002
+            first_run.main()
+        self.assertEqual(check.call_count, 2)
 
     def test_changed_and_sibling_with_replaced_checksums_stop_before_unpack(self):
         for sibling in (False, True):

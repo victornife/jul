@@ -9,6 +9,10 @@ This page makes the soak claim **verifiable** — "soak pending" without a dated
 artifact is an unverifiable assertion. It records where soak evidence is produced
 and keeps a log of dated runs.
 
+Maintained burn-in profiles now live in [`scripts/burn-in/`](../scripts/burn-in/);
+new HTTP-load pprof output defaults to `scripts/burn-in/artifacts/`. Historical
+run paths and retained evidence below are preserved as recorded.
+
 ## Minimum soak parameters
 
 Per [ADR 0005](adr/0005-soak-post-ga-gate.md), soak evidence must meet these
@@ -565,7 +569,7 @@ reproducible command is more useful than a claim.
 | Scope | Upstream admission and overload control (ADR 0017, #287) |
 | Required | **24 hours**, per #287's acceptance criteria |
 | Status | **Not run.** This acceptance item of #287 is open. |
-| Profile | [`burn-in-resilience.toml`](../burn-in-resilience.toml) — added and configuration-validated |
+| Profile | [`burn-in-resilience.toml`](../scripts/burn-in/burn-in-resilience.toml) — added and configuration-validated |
 | Blocker | No host available to this implementation session for a 24-hour wall-clock run. The profile, the load commands and the pass criteria are all in place; only the elapsed time is missing. |
 
 **Reproduction:**
@@ -575,7 +579,7 @@ go build -tags "brotli zstd acme console otel grpc http3 importer wasmplugins st
 go run scripts/burn-in-backend.go -port 8081                # HTTP backend :8081
 go run scripts/burn-in-backend.go -port 8082                # HTTP backend :8082
 go run scripts/stream-echo.go -port 55432                   # TCP echo backend for the L4 pool
-./jul -config burn-in-resilience.toml
+./jul -config scripts/burn-in/burn-in-resilience.toml
 go run scripts/burn-in-load.go -duration 24h -workers 64 -health "http://127.0.0.1:8080/bounded/"  # HTTP admission/resilience load
 go run scripts/burn-in-stream-load.go -duration 24h -workers 16 -target 127.0.0.1:15432             # L4 TCP stream load
 ```
@@ -1421,7 +1425,7 @@ Script: `scripts/test-zero-config.ps1`
 > exercises the corrected script without retroactively changing that record.
 
 - `jul run --serve testdata/www --listen 127.0.0.1:18080` → returns 200 for `/`
-- `jul lint -config burn-in-phase2a.toml` → 0 errors, 0 warnings (admin token uses `${env:JUL_ADMIN_TOKEN}`)
+- `jul lint -config scripts/burn-in/burn-in-phase2a.toml` → 0 errors, 0 warnings (admin token uses `${env:JUL_ADMIN_TOKEN}`)
 - `jul lint -strict` on literal-secret config → correctly flags `admin.token` literal with exit code 1
 
 **Result: PASSED**

@@ -4,6 +4,7 @@
 package versionid
 
 import (
+	"errors"
 	"golang.org/x/sys/windows"
 	"os"
 	"path/filepath"
@@ -46,6 +47,11 @@ func TestWindowsKeyRejectsPublicAndUnsupportedACLs(t *testing.T) {
 	}
 	if err := windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, acl, nil); err != nil {
 		t.Fatal(err)
+	}
+	t.Setenv(Environment, "")
+	t.Setenv("APPDATA", dir)
+	if _, err := LoadPlatformDefault(); err == nil || errors.Is(err, ErrPlatformDefaultMissing) {
+		t.Fatalf("missing key beneath publicly readable directory accepted as absent: %v", err)
 	}
 	if _, err := Load(path); err == nil {
 		t.Fatal("public leaf accepted")

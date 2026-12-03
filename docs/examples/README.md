@@ -10,6 +10,11 @@ You may already have the application working at home. The harder part is making 
 
 *Your applications, running on hardware you choose.*
 
+For a complete local import-to-HTTPS walkthrough, see the
+[first-run demo](../../examples/first-run-demo/README.md): it validates an
+imported NGINX route, then shows authenticated Console metrics and a correlated
+WAF block without installing its demo certificate system-wide.
+
 ## One gateway. Several useful applications.
 
 A single Jul.IA instance can sit in front of several applications, on the same computer or on other machines it can reach. A public website and a private dashboard can use different routes and access controls.

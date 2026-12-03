@@ -7,16 +7,19 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"jul/internal/app"
 	"jul/internal/config"
 	"jul/internal/handler"
+	"jul/internal/versionid"
 )
 
 // capture swaps the package output streams for buffers, runs fn, and returns the
@@ -392,6 +395,187 @@ func TestCmdRunRequiresTarget(t *testing.T) {
 	}
 	if code, _, errOut := capture(t, func() int { return cmdRun([]string{"--serve", "x", "--proxy", "y"}) }); code != 2 {
 		t.Errorf("cmdRun() with both flags exit = %d, want 2: %s", code, errOut)
+	}
+}
+
+func TestCmdRunFirstRunStartupFailure(t *testing.T) {
+	isolatePlatformKeyEnvironment(t, canonicalKeyTestDirectory(t))
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	code, _, errOut := capture(t, func() int {
+		return cmdRun([]string{"--serve", t.TempDir(), "--listen", listener.Addr().String()})
+	})
+	if code != 1 || !strings.Contains(errOut, "process-only effective-version context") {
+		t.Fatalf("occupied first-run listener: code=%d stderr=%q", code, errOut)
+	}
+}
+
+func TestCmdRunMissingEnvironmentKeyFailsClosed(t *testing.T) {
+	t.Setenv(versionid.Environment, filepath.Join(canonicalKeyTestDirectory(t), "missing.key"))
+	code, _, errOut := capture(t, func() int {
+		return cmdRun([]string{"--serve", t.TempDir(), "--listen", "127.0.0.1:0"})
+	})
+	if code != 1 || !strings.Contains(errOut, "effective version key unavailable") ||
+		strings.Contains(errOut, "process-only") {
+		t.Fatalf("missing override must fail before startup: code=%d stderr=%q", code, errOut)
+	}
+}
+
+func TestRunEffectiveVersionsKeySelection(t *testing.T) {
+	state := canonicalKeyTestDirectory(t)
+	isolatePlatformKeyEnvironment(t, state)
+	platformPath, err := versionid.PlatformDefaultPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	first, ephemeral, err := runEffectiveVersions("", "127.0.0.1:8080")
+	if err != nil || !ephemeral {
+		t.Fatalf("first loopback launch: context=%v ephemeral=%v err=%v", first, ephemeral, err)
+	}
+	second, ephemeral, err := runEffectiveVersions("", "[::1]:8080")
+	if err != nil || !ephemeral {
+		t.Fatalf("second loopback launch: context=%v ephemeral=%v err=%v", second, ephemeral, err)
+	}
+	if first.ID() == second.ID() {
+		t.Fatal("independent keyless launches unexpectedly reused an effective-version context")
+	}
+	if _, err := os.Lstat(platformPath); !os.IsNotExist(err) {
+		t.Fatalf("keyless launch created platform key: %v", err)
+	}
+	entries, err := os.ReadDir(state)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("keyless launch created state: entries=%v err=%v", entries, err)
+	}
+
+	for _, listen := range []string{":8080", "0.0.0.0:8080", "localhost:8080", "192.0.2.1:8080"} {
+		if ctx, ephemeral, err := runEffectiveVersions("", listen); err == nil || ctx != nil || ephemeral {
+			t.Errorf("listener %q without a key: context=%v ephemeral=%v err=%v", listen, ctx, ephemeral, err)
+		} else if !strings.Contains(err.Error(), "provision, select, or restore a protected key") {
+			t.Errorf("listener %q diagnostic is not actionable: %v", listen, err)
+		}
+	}
+}
+
+func TestRunEffectiveVersionsExplicitPrecedenceAndFailClosed(t *testing.T) {
+	state := canonicalKeyTestDirectory(t)
+	isolatePlatformKeyEnvironment(t, state)
+	defaultPath, err := versionid.PlatformDefaultPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaultContext, err := versionid.Init(defaultPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	envPath := filepath.Join(canonicalKeyTestDirectory(t), "env.key")
+	envContext, err := versionid.Init(envPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(versionid.Environment, envPath)
+	explicitPath := filepath.Join(canonicalKeyTestDirectory(t), "flag.key")
+	flagContext, err := versionid.Init(explicitPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name, flagPath, wantID string
+	}{
+		{name: "flag overrides environment", flagPath: explicitPath, wantID: flagContext.ID()},
+		{name: "environment overrides platform default", wantID: envContext.ID()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ephemeral, err := runEffectiveVersions(tc.flagPath, ":8080")
+			if err != nil || ephemeral || got.ID() != tc.wantID {
+				t.Fatalf("selected context=%v ephemeral=%v err=%v, want ID %s", got, ephemeral, err, tc.wantID)
+			}
+		})
+	}
+
+	missing := filepath.Join(t.TempDir(), "missing.key")
+	if got, ephemeral, err := runEffectiveVersions(missing, "127.0.0.1:8080"); err == nil || got != nil || ephemeral {
+		t.Fatalf("missing explicit key fell back: context=%v ephemeral=%v err=%v", got, ephemeral, err)
+	}
+
+	t.Setenv(versionid.Environment, "")
+	got, ephemeral, err := runEffectiveVersions("", ":8080")
+	if err != nil || ephemeral || got.ID() != defaultContext.ID() {
+		t.Fatalf("platform default selection: context=%v ephemeral=%v err=%v", got, ephemeral, err)
+	}
+}
+
+func TestRunEffectiveVersionsNormalizesEnvironmentOverride(t *testing.T) {
+	dir := canonicalKeyTestDirectory(t)
+	want, err := versionid.Init(filepath.Join(dir, "env.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	t.Setenv(versionid.Environment, filepath.FromSlash("missing/../env.key"))
+	configured, err := versionid.LoadDefault()
+	if err != nil {
+		t.Fatalf("configured serving rejected relative key override: %v", err)
+	}
+	got, ephemeral, err := runEffectiveVersions("", "127.0.0.1:8080")
+	if err != nil || ephemeral || got.ID() != want.ID() || got.ID() != configured.ID() {
+		t.Fatalf("relative key override: context=%v ephemeral=%v err=%v, want ID %s", got, ephemeral, err, want.ID())
+	}
+}
+
+func canonicalKeyTestDirectory(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestRunEffectiveVersionsRejectsUnsafeMissingDefault(t *testing.T) {
+	t.Run("non-directory ancestor", func(t *testing.T) {
+		state := filepath.Join(canonicalKeyTestDirectory(t), "not-a-directory")
+		if err := os.WriteFile(state, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		isolatePlatformKeyEnvironment(t, state)
+		if ctx, ephemeral, err := runEffectiveVersions("", "127.0.0.1:8080"); err == nil || ctx != nil || ephemeral {
+			t.Fatalf("invalid missing default accepted: context=%v ephemeral=%v err=%v", ctx, ephemeral, err)
+		}
+	})
+	t.Run("world-writable ancestor", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Unix permission bits are not Windows ACLs")
+		}
+		state := filepath.Join(canonicalKeyTestDirectory(t), "unsafe")
+		if err := os.Mkdir(state, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(state, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		isolatePlatformKeyEnvironment(t, state)
+		if ctx, ephemeral, err := runEffectiveVersions("", "127.0.0.1:8080"); err == nil || ctx != nil || ephemeral {
+			t.Fatalf("unsafe missing default accepted: context=%v ephemeral=%v err=%v", ctx, ephemeral, err)
+		}
+	})
+}
+
+func isolatePlatformKeyEnvironment(t *testing.T, state string) {
+	t.Helper()
+	t.Setenv(versionid.Environment, "")
+	switch runtime.GOOS {
+	case "windows":
+		t.Setenv("AppData", state)
+	case "darwin":
+		t.Setenv("HOME", state)
+	default:
+		t.Setenv("XDG_STATE_HOME", state)
 	}
 }
 

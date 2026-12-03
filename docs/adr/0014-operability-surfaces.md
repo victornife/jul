@@ -125,6 +125,13 @@ compatibility become unreviewable.
 - Generated JSON Schema, lifecycle/capability metadata, and external OpenAPI
   become automation contracts rather than browser implementation details.
 - Remote CLI commands are thin clients over the supported admin API.
+- The source-only numeric-loopback first-run exception for synthesized
+  `jul run` is CLI-first: its tested contract is documented in
+  [effective-version provisioning](../effective-versions.md#startup-path-selection)
+  and [zero-config mode](../zeroconf.md#zero-config-mode), with regression
+  coverage in [`cmd/jul/cli_test.go`](../../cmd/jul/cli_test.go). It does not
+  add a runtime Console/API capability; configured serving, services and
+  non-loopback binds still require a protected key.
 - Issue templates must state which surface is primary and which additional
   surfaces are required.
 

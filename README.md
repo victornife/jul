@@ -1,5 +1,11 @@
 # Jul.IA
 
+Jul.IA is a single-binary application gateway.
+
+[![Preview: Jul.IA imports a gateway config, serves verified HTTPS, and blocks a WAF request](docs/assets/jul-demo-preview.png)](docs/assets/jul-demo.webm)
+
+[Try it locally](#quick-start) · [Get started](docs/getting-started.md)
+
 <p align="center">
   <img src="docs/assets/logo.png" alt="Jul.IA — Build Anything. Share It on Your Terms." width="320" />
 </p>
@@ -14,55 +20,27 @@
 [![Maintainability](https://qlty.sh/gh/victornife/projects/jul/maintainability.svg)](https://qlty.sh/gh/victornife/projects/jul)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/victornife/jul)
 
-**Jul.IA** is a portable, open-source application and protocol gateway written
-in Go and configured through TOML. It brings routing, protection, traffic
-controls and an embedded operations Console together in a single static
-binary. You can use it to serve websites and manage requests to applications
-you already run, in your homelab, on your own server or in the cloud.
-
-## Why Jul.IA?
-
-AI is making software creation faster and more personal. More people can build
-useful tools for their own needs, teams and communities.
-
-Sharing them can still become a second infrastructure project. Making an
-application reachable, controlling access and keeping it running can demand
-more time, expertise and expense than expected. Even a small application may
-need advanced protection and traffic controls.
-
-Our mission is to give people and teams the freedom to run and share their own
-software, with advanced capabilities and control over their infrastructure and
-dependencies, while reducing unnecessary cost and complexity.
-
-**[Our vision](docs/vision/README.md)** ·
-**[Examples](docs/examples/README.md)** ·
-**[Practical guide](docs/practical-guide.md)** ·
-**[Get started](docs/getting-started.md)**
-
-The [brief statement](docs/vision/brief.md) introduces our principles and the
-sharing experience we are building toward. The standalone gateway is available
-today; an integrated workflow for publishing, invitations and group access is
-our longer-term ambition.
-
----
-
 - **Binary / module / service name:** `jul`
 - **Product name:** `Jul.IA`
 - **Language:** Go 1.27
 - **License:** AGPL-3.0
 
-> Current product maturity and delivery are governed by
-> [`docs/feature-status.yaml`](docs/feature-status.yaml) and rendered in
-> [`docs/status.md`](docs/status.md). Volatile execution state lives in the
-> [master programme](https://github.com/victornife/jul/issues/62); the
-> [roadmap](docs/roadmap/) keeps the durable portfolio sequence. Dated audit
-> disposition lives in the [audit register](docs/audit-register.md), while the
-> underlying audits remain historical evidence. The permanent OSS/open-core
-> boundary is defined in [ADR 0012](docs/adr/0012-oss-open-core-boundary.md).
->
-> New to HTTP, proxies, TLS, caching, or observability? The
-> [concepts appendix](docs/vision/appendix.md) walks through how a request travels
-> through modern edge infrastructure from first principles.
+Jul.IA brings routing, protection, traffic controls and an embedded operations
+Console together in a portable Go binary. It serves websites and manages
+requests to applications you already run, on infrastructure you choose.
+
+**[Our vision](docs/vision/README.md)** ·
+**[Examples](docs/examples/README.md)** ·
+**[Practical guide](docs/practical-guide.md)**
+
+New to HTTP, proxies, TLS, caching, or observability? The
+[concepts appendix](docs/vision/appendix.md) explains how a request travels
+through modern edge infrastructure.
+
+> Maintainer-facing project narrative and governance links live in
+> [GOVERNANCE.md](GOVERNANCE.md). Current maturity and delivery are kept
+> distinct in the [status matrix](docs/status.md) and its
+> [machine-readable source](docs/feature-status.yaml).
 
 ---
 
@@ -121,30 +99,13 @@ Alpha capabilities into GA or prove a long-running soak. See the
 
 ## Feature maturity
 
-Jul.IA tracks **maturity** and **delivery** separately. The canonical machine
-record is [`docs/feature-status.yaml`](docs/feature-status.yaml); the checked
-human view and evidence matrix are in [`docs/status.md`](docs/status.md).
-
-| Classification | Current examples |
-| --- | --- |
-| **GA · soaked** | Core HTTP, released TLS/ACME and mTLS, authentication, cache, compression, rate limiting, health checks, service discovery, released gRPC/L4/WASM/WAF/observability capabilities, Console, secrets, reload transaction, trusted client address, backend TLS trust, zero-config/lint and the base single-file NGINX importer. The last two have [scoped post-release soak evidence](docs/soak-evidence.md#2026-09-28--feature-specific-exact-head-one-hour-soaks-pr-482-head-9ab87c1--criterion-5-met-for-scoped-features). The bounded routing/CORS, resilience and auxiliary-egress contracts have their own [eight-hour v2.2.0 evidence](docs/reviews/2026-10-14-ga-soak-590-results.md). |
-| **GA · soak pending** | None currently recorded in the manifest. |
-| **Beta · released in v2.0.0** | Configuration authority/generated contracts, NGINX assessment/provenance/include traversal, diagnostics, admin TLS, external API/CLI, selected hot reload and Unix HTTP upstreams |
-| **Beta · released in v2.1.0** | gRPC Health/Check probes, resource and storage headroom, serving WAF policy visibility, Console diagnostics guidance, WASM ABI v2 response phase, consistent-hash affinity, client-certificate policy hot reload, and the post-v2.0.0 NGINX translation/E2E evidence |
-| **Beta · released in v2.2.0** | Downstream write-inactivity timeout and bounded per-route metrics/charts; publication does not complete their open GA criteria |
-| **Beta · released in v2.3.1** | Console OIDC, large-object and range-aware caching, cache operations, WAF/security operations; these newer contracts do not inherit historical cache or WAF GA/soak evidence |
-| **Alpha · released in v2.3.1** | Offered-ALPN TCP passthrough routing |
-
-Published stable releases are listed on [GitHub Releases](https://github.com/victornife/jul/releases).
-The older
-[`v2.0.0-rc.1` checkpoint](docs/release-candidates/v2.0.0-rc.1.md) remains a
-separate prerelease. A Beta capability does not become GA because it is
-included in a stable tag. Check the [status matrix](docs/status.md) for each
-capability's maturity and delivery.
-
-The response-cache correction programme is complete: #134 recertified the
-feature and the existing released cache record retains GA. Newer additions keep
-their own rows so they do not inherit that maturity implicitly.
+Maturity and delivery are tracked separately. The maintained
+[status matrix](docs/status.md) describes each capability's maturity, release
+state and evidence; the canonical machine-readable record is
+[`docs/feature-status.yaml`](docs/feature-status.yaml). Inclusion in a release
+does not by itself make a Beta feature GA or establish a long-running soak.
+Published stable releases are listed on
+[GitHub Releases](https://github.com/victornife/jul/releases).
 
 Many features require an opt-in **build tag** (for example `grpc`, `acme`,
 `wasmplugins`, `stream`, `http3`, `waf`, `consul`, or `kubernetes`). The default
@@ -255,12 +216,13 @@ Not sure which architecture you need?
 
 ## Quick start
 
-From the verified extracted folder, create a page and serve it on loopback. The
-published v2.3.1 binary requires a private key before serving: on first
-installation run `./jul version-key init` (Windows: `.\jul.exe version-key init`)
-as the serving identity. Preserve the key and restore its backup if it is lost;
-do not initialize a replacement for an established installation. See
-[provisioning and recovery](docs/effective-versions.md).
+The commands below work from a repository checkout or an extracted release
+archive; they do not depend on repository examples. Current-source `jul run`
+can use a process-only context on an explicitly selected numeric loopback
+address when no protected default key exists. Such identifiers cannot be
+compared across launches. The published v2.3.1 binary predates this source
+behavior and still requires a protected key; initialize one before using that
+release, preserve it across restarts, and restore its backup if lost.
 
 **Windows (PowerShell):**
 
@@ -283,9 +245,13 @@ printf '<h1>Hello from Jul.IA</h1>\n' > public/index.html
 ```bash
 mkdir -p public
 printf '<h1>Hello from Jul.IA</h1>\n' > public/index.html
-go run ./cmd/jul version-key init
 go run ./cmd/jul run --serve ./public --listen 127.0.0.1:8080
 ```
+
+For the published v2.3.1 binary, initialize its required protected key once
+before the first serving command: `./jul version-key init` (PowerShell:
+`.\jul.exe version-key init`). This source-only loopback exception is not
+present in that release.
 
 Open <http://127.0.0.1:8080/>. The bundled `server.toml` is a configuration
 template: its `/srv/www/example` static root and backend addresses must be
@@ -341,12 +307,18 @@ jul completion <bash|zsh|fish|powershell>         generate shell completions
 
 ### Serving and effective-version key
 
-A private effective-version key is required before **every serving mode**:
-the default <code>jul</code> command, <code>jul serve</code>, <code>jul run</code>,
-and Windows service startup. Provision it once with
-<code>jul version-key init</code>, then preserve the same protected file across
-restarts and upgrades. Jul does not create or repair the key during server
-startup.
+A private effective-version key remains required for the default configured
+<code>jul</code> command, <code>jul serve</code>, and Windows service startup.
+For the current-source synthesized <code>jul run --serve</code> and
+<code>jul run --proxy</code> profiles only, an absent platform-default key may
+use a process-only context when the effective listener is an explicitly
+numeric loopback address. This writes no key or other state; identifiers from
+independently started processes are incomparable. An explicitly selected key
+always wins and must be protected. Initialize and preserve a protected key
+when comparisons across restarts matter; startup never creates or repairs
+durable key state. Published v2.3.1 binaries still require a key for
+<code>jul run</code>. See the
+[effective-version guide](docs/effective-versions.md).
 
 <code>--effective-version-key-file PATH</code> is available on the default
 server command, <code>jul serve</code>, and <code>jul run</code>. It takes
@@ -355,6 +327,11 @@ precedence over the platform default. <code>jul version-key init --file PATH</co
 selects the path to initialize; without <code>--file</code>, it uses the
 environment override or platform default. See
 [Effective-version key provisioning and recovery](docs/effective-versions.md).
+Only current-source synthesized <code>jul run</code> on an explicit numeric
+loopback listener may continue without a protected default key, using an
+in-memory context that is incomparable across launches. A missing or invalid
+explicit selection, or any unsafe/uninspectable implicit key location, fails
+closed.
 
 The default command keeps these compatibility flags:
 
@@ -526,6 +503,9 @@ The zero-config profile does not configure TLS or admin authentication. Binding
 to a non-loopback address makes the service reachable from other hosts and
 prints a notice; expose it only behind protections appropriate to your
 deployment. For an example, see [Getting started](docs/getting-started.md).
+When no protected default key exists, pass an explicit numeric loopback
+address such as <code>127.0.0.1:8080</code> for current-source first run.
+Published v2.3.1 still requires a key for <code>jul run</code>.
 
 ### jul import nginx
 

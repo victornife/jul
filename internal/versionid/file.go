@@ -17,10 +17,16 @@ import (
 const Environment = "JUL_EFFECTIVE_VERSION_KEY_FILE"
 const fileMagic = "jul-effective-version-key-v1\n"
 
+var ErrPlatformDefaultMissing = errors.New("platform-default effective version key is absent")
+
 func DefaultPath() (string, error) {
 	if path := os.Getenv(Environment); path != "" {
 		return filepath.Abs(path)
 	}
+	return PlatformDefaultPath()
+}
+
+func PlatformDefaultPath() (string, error) {
 	var root string
 	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 		dir, err := os.UserConfigDir()
@@ -41,6 +47,26 @@ func DefaultPath() (string, error) {
 	return filepath.Join(root, "jul", "effective-version.key"), nil
 }
 
+// LoadPlatformDefault loads the OS default without consulting the environment
+// override. ErrPlatformDefaultMissing is returned only after confirming that
+// the absent path is beneath trusted, existing directory ancestors.
+func LoadPlatformDefault() (*Context, error) {
+	path, err := PlatformDefaultPath()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Lstat(path); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("cannot inspect platform-default effective version key at %q", path)
+		}
+		if err := checkMissingPath(path); err != nil {
+			return nil, fmt.Errorf("cannot safely inspect platform-default effective version key at %q", path)
+		}
+		return nil, fmt.Errorf("%w: %q", ErrPlatformDefaultMissing, path)
+	}
+	return Load(path)
+}
+
 func LoadDefault() (*Context, error) {
 	p, err := DefaultPath()
 	if err != nil {
@@ -49,11 +75,34 @@ func LoadDefault() (*Context, error) {
 	return Load(p)
 }
 
+// checkMissingPath validates the nearest existing parent and all of its
+// ancestors when a key leaf or one of its parent directories is absent.
+func checkMissingPath(path string) error {
+	parent := filepath.Dir(path)
+	for {
+		_, err := os.Lstat(parent)
+		if err == nil {
+			return checkDirectory(parent)
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		next := filepath.Dir(parent)
+		if next == parent {
+			return err
+		}
+		parent = next
+	}
+}
+
 // Load never creates or repairs a key. A missing established key is therefore
 // never silently replaced. All key IO completes before listeners start.
 func Load(path string) (*Context, error) {
 	fail := func() (*Context, error) {
 		return nil, fmt.Errorf("effective version key unavailable or unprotected at %q; provision with jul version-key init or restore the original protected key", path)
+	}
+	if err := checkReparsePoint(path); err != nil {
+		return fail()
 	}
 	before, err := os.Lstat(path)
 	if err != nil || !before.Mode().IsRegular() {

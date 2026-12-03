@@ -33,7 +33,7 @@ try {
 }
 
 # Capture T+0 pprof snapshots
-$pprofDir = "burn-in-artifacts"
+$pprofDir = Join-Path $PSScriptRoot 'burn-in\artifacts'
 if (-not (Test-Path $pprofDir)) { New-Item -ItemType Directory -Path $pprofDir | Out-Null }
 Write-Host "Capturing T+0 pprof snapshots..."
 try { curl -s "$AdminUrl/debug/pprof/goroutine" -o "$pprofDir/goroutine-T0.out" } catch {}

@@ -25,10 +25,10 @@ Two CLI shortcuts synthesise a runnable config in-memory — no file is written:
 # Serve a directory
 mkdir -p public
 printf 'Hello from Jul\n' > public/index.html
-jul run --serve ./public --listen :8080
+jul run --serve ./public --listen 127.0.0.1:8080
 
 # Or proxy to an already-running backend on port 3000
-jul run --proxy 127.0.0.1:3000 --listen :8080
+jul run --proxy 127.0.0.1:3000 --listen 127.0.0.1:8080
 ```
 
 Both modes enable compression and standard timeouts. Static mode looks for
@@ -39,6 +39,15 @@ local starting points and choose an appropriate listener, TLS and deployment
 policy before exposing them to untrusted networks. The next major version is
 intended to default to `127.0.0.1:8080`
 ([compatibility.md](compatibility.md#announced-default-changes-for-the-next-major)).
+
+For current-source `jul run` only, if no explicit key selection or protected
+platform-default key exists, an explicit numeric loopback bind may use a
+process-only random context. No key, config file or marker is written, and
+effective identifiers from independent launches cannot be compared. A missing
+or unsafe key store fails closed. An omitted/default, wildcard, or other
+non-loopback bind still requires a protected key. Configured serving and
+published v2.3.1 binaries retain the protected-key requirement; see
+[effective-version provisioning](effective-versions.md).
 
 ### Synthesizers
 

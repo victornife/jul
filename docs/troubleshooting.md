@@ -18,8 +18,8 @@ There is no config file where `jul` looked (default `./server.toml`). Either:
 
 - Start without a file using zero-config mode:
   ```bash
-  jul run --serve .              # serve the current directory over HTTP
-  jul run --proxy 127.0.0.1:3000  # reverse-proxy a local app
+  jul run --serve . --listen 127.0.0.1:8080              # serve locally
+  jul run --proxy 127.0.0.1:3000 --listen 127.0.0.1:8080 # proxy a local app
   ```
 - Or create a `server.toml` (see [getting-started.md](getting-started.md)) and
   run `jul`, or point at a file with `jul -config /path/to/server.toml`.

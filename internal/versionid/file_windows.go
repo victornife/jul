@@ -90,6 +90,9 @@ func checkDirectory(path string) error {
 		if err != nil || !info.IsDir() {
 			return errors.New("unsafe key directory")
 		}
+		if err := checkReparsePoint(absolute); err != nil {
+			return fmt.Errorf("unsafe key directory: %w", err)
+		}
 		sd, err := windows.GetNamedSecurityInfo(absolute, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
 		if err != nil {
 			return err
@@ -106,6 +109,21 @@ func checkDirectory(path string) error {
 		}
 		absolute = parent
 	}
+}
+
+func checkReparsePoint(path string) error {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	attributes, err := windows.GetFileAttributes(name)
+	if err != nil {
+		return err
+	}
+	if attributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		return errors.New("reparse points are not trusted key paths")
+	}
+	return nil
 }
 
 func checkFile(f *os.File, _ os.FileInfo) error {

@@ -75,11 +75,18 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "go build failed for $target" }
 
         Copy-Item (Join-Path $root "README.md") $stage
+        Copy-Item (Join-Path $root "GOVERNANCE.md") $stage
         Copy-Item (Join-Path $root "SECURITY.md") $stage
         # Bundle the new mandatory provisioning/recovery instructions offline.
         $docDir = Join-Path $stage "docs"
         New-Item -ItemType Directory -Force -Path $docDir | Out-Null
         Copy-Item (Join-Path $root "docs/effective-versions.md") $docDir
+        Copy-Item (Join-Path $root "docs/getting-started.md") $docDir
+        $assetDir = Join-Path $docDir "assets"
+        New-Item -ItemType Directory -Force -Path $assetDir | Out-Null
+        foreach ($asset in @("logo.png", "jul-demo-preview.png", "jul-demo.webm")) {
+            Copy-Item (Join-Path $root "docs/assets/$asset") $assetDir
+        }
 
         # Bundle a sample config and the matching deploy assets.
         Copy-Item (Join-Path $root "server.toml") (Join-Path $stage "server.toml")

@@ -46,6 +46,7 @@ coverage.txt
 /jul-new.exe
 /burn-in-load.exe
 /burn-in-load-test.exe
+/scripts/burn-in/artifacts/
 /scripts/inspection-assessment/inspection-assessment
 
 # Stray root node_modules — the Console's real deps live in

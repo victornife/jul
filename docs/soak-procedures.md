@@ -44,9 +44,15 @@ apply/reload path.
 
 ## The harness
 
+All maintained burn-in profiles, including `burn-in.toml`, live under
+`scripts/burn-in/` and run from the repository root. `make config-check`
+rejects tracked root-level `burn-in*` paths; ignored local build outputs such
+as `burn-in-load.exe` are allowed. CI additionally checks that its clean
+checkout has no root `burn-in*` paths after the gate runs.
+
 | Component | Role |
 | --- | --- |
-| `burn-in-*.toml` | Real server configs, one per scenario. `burn-in-current.toml` is the consolidated v2.0.0-era profile that covered the then-selected Beta surface (JUL-AUD-004); it does not automatically cover post-release additions. The others are single-feature or historical-regression profiles. |
+| `scripts/burn-in/*.toml` | Real server configs, one per scenario. `scripts/burn-in/burn-in-current.toml` is the consolidated v2.0.0-era profile that covered the then-selected Beta surface (JUL-AUD-004); it does not automatically cover post-release additions. The others are single-feature or historical-regression profiles. |
 | `scripts/burn-in-backend.go` | HTTP backend. `-port N` (TCP), `-unix /path.sock` (HTTP-over-Unix, #407), `-tls` (HTTPS, for `backend_tls`). Also serves `/…/slow?ms=N` (deliberately slow response), `/…/flaky?rate=N` (intermittent 500s), `/…/reset` (mid-body TCP RST via `SO_LINGER 0`), `/…/malformed[?kind=bad-chunk]` (declared-but-unfulfilled `Content-Length`, or an invalid chunk-size line), and `POST /control/kill?duration=Ns` (refuses every path for the window, then auto-restores — a scheduled kill/restore cycle without actually stopping the process) for fault-injection load patterns (JUL-AUD-019). |
 | `scripts/stream-echo.go` | TCP echo backend for `[[stream]]` L4 profiles. |
 | `scripts/burn-in-load.go` | HTTP/HTTPS load generator. Mode flags select the traffic pattern (see below); `-duration`/`-workers` control load. |
@@ -71,19 +77,35 @@ A directory-creation or health-preflight failure exits before traffic begins.
 These are capture checks, not a substitute for interpreting the profiles or
 completing a long-duration soak. See the [#598 repair evidence](audit/2026-10-13-profiler-capture.md).
 
+On Windows, compile the HTTP backend into a temporary workspace instead of
+keeping a tracked executable in the repository:
+
+```powershell
+$burnInTemp = Join-Path $env:TEMP 'jul-burn-in'
+New-Item -ItemType Directory -Force $burnInTemp | Out-Null
+go build -o (Join-Path $burnInTemp 'burn-in-backend.exe') .\scripts\burn-in-backend.go
+```
+
+Start that executable with its profile-specific port in a separate terminal.
+Invoke Jul from the repository root with a profile path under
+`scripts/burn-in/`. This preserves the profiles' existing process-working-
+directory semantics for relative certificates, fixtures, WAF rules and other
+inputs. `make config-check` validates all relocated profiles from that same
+working directory.
+
 ### Load-generator mode flags (`scripts/burn-in-load.go`)
 
 | Flag | Exercises |
 | --- | --- |
-| `-full` | The July Phase 2A feature set (cache, rate limit, WAF, auth, compression, TLS/mTLS) — use with `burn-in-full.toml`. |
-| `-phase2a` | HTTP proxy/static, DNS discovery, WASM and TLS/mTLS routes in `burn-in-phase2a.toml`. gRPC listeners and secret references are configured, but this request mix does not exercise gRPC, secret rotation, zero-config synthesis, `jul lint`, or the NGINX importer. Do not count it as Y1-08/Y1-09 soak evidence. |
-| `-current` | The historically named v2.0.0-era consolidated profile: resilience pools, Unix upstream, DNS discovery, `backend_tls`, routing predicates/response headers/CORS, WASM plugin — use with `burn-in-current.toml` (JUL-AUD-004). It does not imply every feature currently on `main` is exercised. |
-| `-cache`, `-ratelimit`, `-waf`, `-compress`, `-http3` | Single-feature patterns for the matching `burn-in-<feature>.toml`. |
+| `-full` | The July Phase 2A feature set (cache, rate limit, WAF, auth, compression, TLS/mTLS) — use with `scripts/burn-in/burn-in-full.toml`. |
+| `-phase2a` | HTTP proxy/static, DNS discovery, WASM and TLS/mTLS routes in `scripts/burn-in/burn-in-phase2a.toml`. gRPC listeners and secret references are configured, but this request mix does not exercise gRPC, secret rotation, zero-config synthesis, `jul lint`, or the NGINX importer. Do not count it as Y1-08/Y1-09 soak evidence. |
+| `-current` | The historically named v2.0.0-era consolidated profile: resilience pools, Unix upstream, DNS discovery, `backend_tls`, routing predicates/response headers/CORS, WASM plugin — use with `scripts/burn-in/burn-in-current.toml` (JUL-AUD-004). It does not imply every feature currently on `main` is exercised. |
+| `-cache`, `-ratelimit`, `-waf`, `-compress`, `-http3` | Single-feature patterns for the matching `scripts/burn-in/burn-in-<feature>.toml`. |
 | `-slow-client` | Paces a POST body over ~3.2s, exercising slow-client/read-timeout handling. |
 | `-slow-upstream` | Requests `/bounded/slow?ms=N`, exercising pending-timeout/circuit accounting against a genuinely slow backend. |
 | `-fault` | A weighted mix of every failure class the backend can inject against `/bounded/` (5xx storms, slow responses, mid-body TCP resets, malformed framing), plus a separate goroutine that schedules a kill/restore cycle directly against each backend in turn — exercising retry/circuit/admission behavior against a genuinely, alternately unhealthy pool rather than a clean one. |
-| `-rbac` | Runs an allow/deny probe every 10 seconds against `-admin` using `burn-in-current.toml`'s viewer/operator/admin principals. Requires 403 for viewer validation and 415 for operator/admin requests with deliberately omitted Content-Type; 429 and 5xx are violations, not proof of authorization. The cadence leaves room for apply churn within the default shared admission budget. |
-| `-apply-churn` | Runs a concurrent config-apply churn against `-admin`, resubmitting `-applyConfig` (default `burn-in-current.toml`) as a semantic no-op reload every `-applyEvery` (default 10s). Adopts the on-disk file as the managed baseline automatically on first use. Requires `config_authority = "managed"` in the target config. |
+| `-rbac` | Runs an allow/deny probe every 10 seconds against `-admin` using `scripts/burn-in/burn-in-current.toml`'s viewer/operator/admin principals. Requires 403 for viewer validation and 415 for operator/admin requests with deliberately omitted Content-Type; 429 and 5xx are violations, not proof of authorization. The cadence leaves room for apply churn within the default shared admission budget. |
+| `-apply-churn` | Runs a concurrent config-apply churn against `-admin`, resubmitting `-applyConfig` (default `scripts/burn-in/burn-in-current.toml`) as a semantic no-op reload every `-applyEvery` (default 10s). Adopts the on-disk file as the managed baseline automatically on first use. Requires `config_authority = "managed"` in the target config. |
 
 Combine independent modes freely (e.g. run `-current` in one window and
 `-rbac` plus `-apply-churn` in another against the same server) — each is a
@@ -226,7 +248,7 @@ go run scripts/burn-in-backend.go -unix /tmp/jul-burnin-current.sock &
 go run scripts/burn-in-backend.go -port 8444 -tls &
 go run scripts/stream-echo.go -port 55432 &
 sleep 2
-./jul -config burn-in-current.toml > "$DIR/jul.log" 2>&1 &
+./jul -config scripts/burn-in/burn-in-current.toml > "$DIR/jul.log" 2>&1 &
 
 go run scripts/burn-in-load.go -duration 5m -workers 32 -current \
   -health "http://127.0.0.1:8080/bounded/" | tee "$DIR/load-current.log"
@@ -245,7 +267,7 @@ for what a failure looks like.
 minor release.
 
 Same stack and commands as Procedure A, with `-duration 1h` on both load
-generators. `burn-in-current.toml` already includes the bounded/unlimited
+generators. `scripts/burn-in/burn-in-current.toml` already includes the bounded/unlimited
 resilience pools, so no second profile or port remapping is needed.
 
 
@@ -273,7 +295,7 @@ accounting to become statistically meaningful.
    SIGTERM. A Prometheus server is an acceptable substitute if its TSDB
    snapshot is retained with the run.
 5. RBAC, `[egress]`, `client_address`, and `backend_tls` all enabled for the
-   run (i.e. run `burn-in-current.toml`, not a single-feature profile alone),
+   run (i.e. run `scripts/burn-in/burn-in-current.toml`, not a single-feature profile alone),
    so the soak's evidence covers capabilities that have never been soaked.
 
 ### Workload
@@ -285,7 +307,7 @@ Run every scenario the profiles below cover, concurrently, for the same
 DIR=$(ls -td soak-artifacts/*-final | head -1)
 FULL_TAGS="brotli zstd acme console otel grpc http3 importer wasmplugins stream consul kubernetes waf"
 go build -tags "$FULL_TAGS" -o jul ./cmd/jul
-cp burn-in-current.toml "$DIR/"
+cp scripts/burn-in/burn-in-current.toml "$DIR/"
 git rev-parse HEAD > "$DIR/build-sha.txt"
 
 # Backends
@@ -297,7 +319,7 @@ go run scripts/stream-echo.go -port 55432 &
 sleep 2
 
 # Server
-./jul -config burn-in-current.toml > "$DIR/jul.log" 2>&1 &
+./jul -config scripts/burn-in/burn-in-current.toml > "$DIR/jul.log" 2>&1 &
 
 # Load: the v2.0.0-era consolidated profile, sustained
 go run scripts/burn-in-load.go -duration 24h -workers 64 -current \
@@ -313,7 +335,7 @@ go run scripts/burn-in-load.go -duration 24h -workers 1 -rbac \
   | tee "$DIR/rbac-probe.log" &
 
 # Config-apply churn, continuous (requires config_authority = "managed",
-# already set in burn-in-current.toml)
+# already set in scripts/burn-in/burn-in-current.toml)
 go run scripts/burn-in-load.go -duration 24h -workers 1 -apply-churn \
   -applyEvery 5m -admin "https://127.0.0.1:9090" \
   -health "http://127.0.0.1:8080/bounded/" | tee "$DIR/apply-churn.log" &

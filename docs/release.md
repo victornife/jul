@@ -753,11 +753,15 @@ root, but cannot prove it will remain readable at startup or that the example
 backends respond.
 
 The published v2.2.0 binary and older releases do not have or require a private
-effective-version key. The v2.3.1 binary and current `main` require one before
-serving: provision it once as the serving identity with `jul version-key init`,
-then preserve it across restarts and in a restricted backup. See
-[effective-version provisioning and recovery](effective-versions.md); do not
-initialize a replacement for an established lost key.
+effective-version key. The published v2.3.1 binary requires one before every
+serving mode: provision it once as the serving identity with `jul version-key
+init`, then preserve it across restarts and in a restricted backup. Current
+source has a narrower keyless first-run exception for synthesized
+`jul run --serve` and `jul run --proxy` on an explicit numeric loopback
+listener when the protected platform-default key is verified absent. That
+process-only context is not comparable across launches. Do not initialize a
+replacement for an established lost key. See
+[effective-version provisioning and recovery](effective-versions.md).
 
 **Linux / macOS:**
 
