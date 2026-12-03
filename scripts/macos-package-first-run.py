@@ -98,14 +98,15 @@ def main() -> None:
     )
 
     with tempfile.TemporaryDirectory(prefix="jul-package-first-run-") as scratch:
-        home = Path(scratch) / "home"
+        workspace = Path(scratch).resolve()
+        home = workspace / "home"
         home.mkdir()
         env = dict(os.environ)
         env.pop("JUL_EFFECTIVE_VERSION_KEY_FILE", None)
         env["HOME"] = str(home)
         env["XDG_STATE_HOME"] = str(home / ".local" / "state")
 
-        site = Path(scratch) / "public"
+        site = workspace / "public"
         site.mkdir()
         (site / "index.html").write_bytes(b"Jul macOS static first run\n")
         static_port = unused_port()

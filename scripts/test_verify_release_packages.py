@@ -26,6 +26,10 @@ spec = importlib.util.spec_from_file_location("release_verifier", ROOT / "script
 verifier = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(verifier)
 
+first_run_spec = importlib.util.spec_from_file_location("package_first_run", ROOT / "scripts/macos-package-first-run.py")
+first_run = importlib.util.module_from_spec(first_run_spec)
+first_run_spec.loader.exec_module(first_run)
+
 TAG = "v9.8.7-rc.1"
 COMMIT = "a" * 40
 
@@ -151,6 +155,36 @@ class VerificationTests(unittest.TestCase):
         self.fixture(current_readme=True, omit=("docs/assets/jul-demo.webm",))
         with self.assertRaisesRegex(RuntimeError, "missing package file: docs/assets/jul-demo.webm"):
             self.verify()
+
+    @unittest.skipIf(os.name == "nt", "Unix temporary-directory symlink")
+    def test_packaged_first_run_resolves_its_temporary_home(self):
+        archive = self.fixture(os_name="darwin")
+        unpacked = self.root / "unpacked"
+        unpacked.mkdir()
+        verifier.unpack(archive, unpacked)
+        package = next(unpacked.iterdir())
+        alias = self.root / "temporary-alias"
+        alias.symlink_to(self.root.resolve(), target_is_directory=True)
+        temporary_directory = tempfile.TemporaryDirectory
+
+        def check_paths(_binary, _package, args, _url, _expected, env):
+            home = Path(env["HOME"])
+            self.assertEqual(home, home.resolve())
+            if "--serve" in args:
+                site = Path(args[args.index("--serve") + 1])
+                self.assertEqual(site, site.resolve())
+
+        with patch.object(first_run.sys, "argv", ["first-run", str(package), str(archive), str(archive) + ".sha256"]), \
+             patch.object(first_run.tempfile, "TemporaryDirectory",
+                          side_effect=lambda **kwargs: temporary_directory(dir=alias, **kwargs)), \
+             patch.object(first_run.subprocess, "run"), \
+             patch.object(first_run, "run_and_check", side_effect=check_paths) as check, \
+             patch.object(first_run, "unused_port", return_value=18080), \
+             patch.object(first_run.http.server, "ThreadingHTTPServer") as origin, \
+             patch.object(first_run.sys, "stdout", io.StringIO()):
+            origin.return_value.server_port = 19002
+            first_run.main()
+        self.assertEqual(check.call_count, 2)
 
     def test_changed_and_sibling_with_replaced_checksums_stop_before_unpack(self):
         for sibling in (False, True):
