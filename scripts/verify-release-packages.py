@@ -228,6 +228,26 @@ def request(url, token=None):
         return response.status, response.read()
 
 
+def keyless_run_environment(home):
+    home = Path(home).resolve()
+    env = dict(os.environ)
+    for name in ("APPDATA", "XDG_CONFIG_HOME", "XDG_STATE_HOME"):
+        env.pop(name, None)
+    env.pop("JUL_EFFECTIVE_VERSION_KEY_FILE", None)
+    env["HOME"] = str(home)
+    env["USERPROFILE"] = str(home)
+    if os.name == "nt":
+        config_root = home / "AppData" / "Roaming"
+        env["APPDATA"] = str(config_root)
+    elif platform.system() == "Darwin":
+        config_root = home / "Library" / "Application Support"
+    else:
+        config_root = home / "state"
+        env["XDG_STATE_HOME"] = str(config_root)
+    key_path = config_root / "jul" / "effective-version.key"
+    return env, config_root, key_path
+
+
 def exercise(binary, configuration, traffic, admin, token, full, version_key_file=None):
     command(binary, "check", "-config", configuration)
     # A source harness can also validate an older released package. Only newer
@@ -283,30 +303,14 @@ def exercise(binary, configuration, traffic, admin, token, full, version_key_fil
 
 def exercise_keyless_run(binary, *, mode, site, proxy_target, expected_body, key_root=None):
     with tempfile.TemporaryDirectory(prefix="release-keyless-", dir=key_root) as temporary:
-        root = Path(temporary)
-        env = dict(os.environ)
-        env.pop("JUL_EFFECTIVE_VERSION_KEY_FILE", None)
-        env["HOME"] = str(root)
-        env["USERPROFILE"] = str(root)
-        if os.name == "nt":
-            config_root = root / "AppData" / "Roaming"
-            key_path = config_root / "jul" / "effective-version.key"
-        elif platform.system() == "Darwin":
-            config_root = root / "config"
-            key_path = config_root / "jul" / "effective-version.key"
-            env["XDG_CONFIG_HOME"] = str(config_root)
-        else:
-            config_root = root / "state"
-            key_path = config_root / "jul" / "effective-version.key"
-            env["XDG_STATE_HOME"] = str(config_root)
+        root = Path(temporary).resolve()
+        env, config_root, key_path = keyless_run_environment(root)
         config_root.mkdir(parents=True)
-        if os.name == "nt":
-            env["APPDATA"] = str(config_root)
 
         traffic = free_port()
         arguments = [str(binary), "run", "--listen", f"127.0.0.1:{traffic}"]
         if mode == "serve":
-            arguments += ["--serve", str(site)]
+            arguments += ["--serve", str(Path(site).resolve())]
         elif mode == "proxy":
             arguments += ["--proxy", proxy_target]
         else:
@@ -351,6 +355,37 @@ def exercise_keyless_run(binary, *, mode, site, proxy_target, expected_body, key
                     except subprocess.TimeoutExpired:
                         process.kill()
                         process.wait()
+
+
+def supports_keyless_startup(tag):
+    match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)(?:-rc\.\d+)?", tag)
+    if not match:
+        raise RuntimeError(f"unsupported release tag for keyless startup check: {tag}")
+    return tuple(map(int, match.groups())) >= (2, 4, 0)
+
+
+KEYLESS_CHECKS = (
+    "keyless_static_startup",
+    "keyless_proxy_startup",
+    "keyless_no_persisted_key",
+)
+
+
+def verify_keyless_startup(binary, *, site, proxy_target, static_body, proxy_body, key_root=None):
+    exercise_keyless_run(binary, mode="serve", site=site, proxy_target=None,
+                         expected_body=static_body, key_root=key_root)
+    exercise_keyless_run(binary, mode="proxy", site=None, proxy_target=proxy_target,
+                         expected_body=proxy_body, key_root=key_root)
+    return dict.fromkeys(KEYLESS_CHECKS, "passed")
+
+
+def verify_release_keyless_startup(binary, tag, *, site, proxy_target, static_body,
+                                   proxy_body, key_root=None):
+    if not supports_keyless_startup(tag):
+        return dict.fromkeys(KEYLESS_CHECKS, "not applicable (target predates v2.4.0)")
+    return verify_keyless_startup(binary, site=site, proxy_target=proxy_target,
+                                  static_body=static_body, proxy_body=proxy_body,
+                                  key_root=key_root)
 
 
 def self_test():
@@ -489,15 +524,11 @@ SecRule REQUEST_URI "@streq /blocked" "id:9910201,phase:1,deny,status:403,log,ms
                              version_key_file=version_key_file)
                     verification[stage] = "passed"
                     if stage == "upgrade":
-                        exercise_keyless_run(executable, mode="serve", site=site,
-                                             proxy_target=None, expected_body=b"release-static\n",
-                                             key_root=key_root)
-                        exercise_keyless_run(executable, mode="proxy", site=None,
-                                             proxy_target=f"http://127.0.0.1:{backend.server_port}",
-                                             expected_body=b"release-proxy\n", key_root=key_root)
-                        verification["keyless_static_startup"] = "passed"
-                        verification["keyless_proxy_startup"] = "passed"
-                        verification["keyless_no_persisted_key"] = "passed"
+                        verification.update(verify_release_keyless_startup(
+                            executable, arguments.tag, site=site,
+                            proxy_target=f"http://127.0.0.1:{backend.server_port}",
+                            static_body=b"release-static\n", proxy_body=b"release-proxy\n",
+                            key_root=key_root))
                 report["profiles"][profile] = verification
     finally:
         backend.shutdown()
