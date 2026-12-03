@@ -111,9 +111,9 @@ ways it can complement other tools, see the
 
 ## Capabilities
 
-- **Routing and protocols:** static hosting and reverse proxy in
-  [Core HTTP](docs/core-http.md); optional HTTP/3, gRPC, FastCGI/uWSGI,
-  WebSocket and L4 TCP/UDP surfaces depend on the
+- **Routing and protocols:** static hosting, reverse proxy, FastCGI/uWSGI and
+  HTTP/1.1 WebSocket passthrough are core ([Core HTTP](docs/core-http.md));
+  HTTP/3, gRPC, WebSocket over HTTP/2 or HTTP/3, and L4 TCP/UDP depend on the
   [build profile](docs/status.md).
 - **Security:** authentication, client identity, backend TLS and egress
   controls; the [WAF](docs/waf.md) requires the `waf` build tag.

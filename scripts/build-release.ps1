@@ -7,7 +7,7 @@
     Go produces a single static, dependency-free binary per platform, so the
     target machine needs nothing installed — just the binary and a config file.
     Python 3 is also required to pin packaged README documentation links to the
-    selected release tag.
+    source commit.
 
     Run from the repository root:
         ./scripts/build-release.ps1
@@ -48,6 +48,15 @@ $fullTags = "brotli zstd acme console otel grpc http3 importer wasmplugins strea
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
+    $sourceRefOutput = git rev-parse --verify HEAD
+    if ($LASTEXITCODE -ne 0) {
+        throw "Could not resolve the source commit SHA for README links"
+    }
+    $sourceRef = ($sourceRefOutput -join "").Trim()
+    if ($sourceRef -notmatch '^[0-9a-f]{40}$') {
+        throw "Git did not return a full lowercase commit SHA for README links"
+    }
+
     $distRoot = Join-Path $root "dist"
     if (Test-Path $distRoot) { Remove-Item $distRoot -Recurse -Force }
     New-Item -ItemType Directory -Path $distRoot | Out-Null
@@ -79,9 +88,9 @@ try {
         Copy-Item (Join-Path $root "README.md") $stage
         Copy-Item (Join-Path $root "GOVERNANCE.md") $stage
         Copy-Item (Join-Path $root "SECURITY.md") $stage
-        $packageTag = if ($Version.StartsWith("v")) { $Version } else { "v$Version" }
+        Copy-Item (Join-Path $root "LICENSE") $stage
         python (Join-Path $root "scripts/package-readme.py") `
-            (Join-Path $stage "README.md") $packageTag
+            (Join-Path $stage "README.md") $sourceRef
         if ($LASTEXITCODE -ne 0) { throw "README packaging failed" }
         # Bundle the new mandatory provisioning/recovery instructions offline.
         $docDir = Join-Path $stage "docs"
@@ -113,6 +122,9 @@ try {
             tar -czf $archive -C $distRoot $name
             if ($LASTEXITCODE -ne 0) { throw "tar failed for $target" }
         }
+        python (Join-Path $root "scripts/verify-release-packages.py") `
+            --staged-archive $archive --source-ref $sourceRef
+        if ($LASTEXITCODE -ne 0) { throw "Staged archive verification failed for $target" }
         Write-Host "Packaged $archive" -ForegroundColor Green
     }
 

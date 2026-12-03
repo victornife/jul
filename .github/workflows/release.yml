@@ -156,7 +156,7 @@ jobs:
         run: |
           set -euo pipefail
           dir="stage/${{ steps.prof.outputs.name }}"
-          cp README.md GOVERNANCE.md SECURITY.md server.toml "$dir/"
+          cp README.md GOVERNANCE.md SECURITY.md LICENSE server.toml "$dir/"
           python scripts/package-readme.py "$dir/README.md" "$GITHUB_REF_NAME"
           mkdir -p "$dir/docs/assets"
           cp docs/effective-versions.md docs/getting-started.md "$dir/docs/"
@@ -166,7 +166,6 @@ jobs:
           elif [ "${{ matrix.os }}" = "linux" ]; then
             cp deploy/systemd/jul.service deploy/systemd/jul-readonly.service "$dir/"
           fi
-          [ -f LICENSE ] && cp LICENSE "$dir/" || true
           [ -f COPYRIGHT ] && cp COPYRIGHT "$dir/" || true
           mkdir -p dist
           if [ "${{ steps.prof.outputs.archive }}" = "zip" ]; then
@@ -176,6 +175,7 @@ jobs:
             out="dist/${{ steps.prof.outputs.name }}.tar.gz"
             tar -C stage -czf "${out}" "${{ steps.prof.outputs.name }}"
           fi
+          python scripts/verify-release-packages.py --staged-archive "$out" --source-ref "$GITHUB_REF_NAME"
           sha256sum "${out}" | awk '{print $1}' > "${out}.sha256"
           echo "archive=${out}" >> "$GITHUB_OUTPUT"
       - name: Attest archive provenance

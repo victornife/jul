@@ -64,6 +64,7 @@ class VerificationTests(unittest.TestCase):
         if current_readme:
             files["README.md"] = (
                 f"<!-- jul-release-links: {TAG} -->\n".encode()
+                + f"[License](LICENSE) [Guide](https://github.com/victornife/jul/blob/{TAG}/docs/cli.md) ".encode()
                 + b"[Preview](docs/assets/jul-demo-preview.png) "
                 b"[Watch](docs/assets/jul-demo.webm)"
             )
@@ -88,6 +89,23 @@ class VerificationTests(unittest.TestCase):
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         Path(str(archive) + ".sha256").write_text(digest)
         (self.root / "SHA256SUMS").write_text(f"{digest}  {archive.name}\n")
+
+    def staged_archive(self, readme, os_name="windows", include_license=True):
+        package = self.root / f"staged-{os_name}"
+        package.mkdir()
+        (package / "README.md").write_text(readme, encoding="utf-8")
+        if include_license:
+            (package / "LICENSE").write_text("license", encoding="utf-8")
+        archive = self.root / ("staged.zip" if os_name == "windows" else "staged.tar.gz")
+        if os_name == "windows":
+            with zipfile.ZipFile(archive, "w") as staged:
+                for path in package.iterdir():
+                    staged.write(path, f"{package.name}/{path.name}")
+        else:
+            with tarfile.open(archive, "w:gz") as staged:
+                for path in package.iterdir():
+                    staged.add(path, f"{package.name}/{path.name}")
+        return archive
 
     def test_windows_key_root_uses_protected_user_profile_directory(self):
         user_profile = self.root / "UserProfile"
@@ -183,6 +201,45 @@ class VerificationTests(unittest.TestCase):
         self.assertIn("(docs/assets/jul-demo-preview.png)", rendered)
         self.assertIn(f"https://github.com/victornife/jul/blob/{TAG}/go.mod", rendered)
 
+    def test_staged_archive_accepts_source_sha_for_zip_and_tar(self):
+        readme = self.root / "README.md"
+        readme.write_text(
+            "[License](LICENSE) [CLI](docs/cli.md) "
+            "[Go](https://github.com/victornife/jul/blob/main/go.mod)",
+            encoding="utf-8",
+        )
+        package_readme.package_readme(readme, COMMIT)
+        packaged = readme.read_text(encoding="utf-8")
+        self.assertIn(f"<!-- jul-release-links: {COMMIT} -->", packaged)
+        self.assertIn(f"https://github.com/victornife/jul/blob/{COMMIT}/docs/cli.md", packaged)
+        for os_name in ("windows", "linux"):
+            with self.subTest(archive=os_name):
+                archive = self.staged_archive(packaged, os_name)
+                verifier.check_staged_archive(archive, COMMIT)
+
+    def test_staged_archive_rejects_default_dev_tag(self):
+        readme = self.root / "README.md"
+        readme.write_text("[License](LICENSE) [Guide](docs/cli.md)", encoding="utf-8")
+        package_readme.package_readme(readme, "v0.1.0-dev")
+        archive = self.staged_archive(readme.read_text(encoding="utf-8"))
+        with self.assertRaisesRegex(RuntimeError, "source-ref marker mismatch"):
+            verifier.check_staged_archive(archive, COMMIT)
+
+    def test_staged_archive_rejects_missing_bundled_license(self):
+        readme = f"<!-- jul-release-links: {COMMIT} -->\n[License](LICENSE)"
+        archive = self.staged_archive(readme, include_license=False)
+        with self.assertRaisesRegex(RuntimeError, "bundled LICENSE"):
+            verifier.check_staged_archive(archive, COMMIT)
+
+    def test_staged_archive_rejects_docs_pinned_to_a_different_ref(self):
+        readme = (
+            f"<!-- jul-release-links: {COMMIT} -->\n[License](LICENSE) "
+            "[Guide](https://github.com/victornife/jul/blob/v0.1.0-dev/docs/cli.md)"
+        )
+        archive = self.staged_archive(readme)
+        with self.assertRaisesRegex(RuntimeError, "not pinned to"):
+            verifier.check_staged_archive(archive, COMMIT)
+
     def test_packaged_readme_rejects_unresolved_relative_links(self):
         self.fixture()
         package = self.root / f"jul_{TAG}_linux_amd64_lean"
@@ -194,7 +251,7 @@ class VerificationTests(unittest.TestCase):
     def test_packaged_readme_rejects_invalid_tag(self):
         readme = self.root / "README.md"
         readme.write_text("[Guide](docs/cli.md)", encoding="utf-8")
-        with self.assertRaisesRegex(ValueError, "without URL delimiters"):
+        with self.assertRaisesRegex(ValueError, "source ref"):
             package_readme.package_readme(readme, "../main")
 
     @unittest.skipIf(os.name == "nt", "Unix temporary-directory symlink")
@@ -318,6 +375,27 @@ class VerificationTests(unittest.TestCase):
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_staged_readme_archive_is_checked_in_ci_and_release(self):
+        release = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())
+        build_steps = release["jobs"]["build"]["steps"]
+        package_step = next(step for step in build_steps if step.get("id") == "pkg")
+        self.assertIn('cp README.md GOVERNANCE.md SECURITY.md LICENSE server.toml "$dir/"',
+                      package_step["run"])
+        self.assertIn("package-readme.py", package_step["run"])
+        self.assertIn("--source-ref \"$GITHUB_REF_NAME\"", package_step["run"])
+        self.assertIn("--staged-archive \"$out\"", package_step["run"])
+        self.assertLess(build_steps.index(package_step),
+                        next(i for i, step in enumerate(build_steps)
+                             if step.get("name") == "Attest archive provenance"))
+
+        ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+        macos_steps = ci["jobs"]["test-macos"]["steps"]
+        packaged_step = next(step for step in macos_steps
+                             if step.get("name") == "packaged macOS first run")
+        self.assertIn('cp README.md GOVERNANCE.md SECURITY.md LICENSE server.toml', packaged_step["run"])
+        self.assertIn("git rev-parse --verify HEAD", packaged_step["run"])
+        self.assertIn("--staged-archive \"$archive\"", packaged_step["run"])
+
     def test_release_matrix_and_required_archive_attestation(self):
         workflow = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())
         build = workflow["jobs"]["build"]
