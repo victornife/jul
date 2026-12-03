@@ -4,14 +4,13 @@
 
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 PYTHON="${PYTHON:-python3}"
 JUL_BIN="${JUL_BIN:-}"
 FULL_TAGS="brotli zstd acme console otel grpc http3 importer wasmplugins stream consul kubernetes waf"
 WORK=""
 origin_pid=""
 jul_pid=""
-helper_pid=""
 
 cleanup() {
 	if [ -n "$jul_pid" ] && kill -0 "$jul_pid" 2>/dev/null; then
@@ -21,10 +20,6 @@ cleanup() {
 	if [ -n "$origin_pid" ] && kill -0 "$origin_pid" 2>/dev/null; then
 		kill -TERM "$origin_pid"
 		wait "$origin_pid" || true
-	fi
-	if [ -n "$helper_pid" ] && kill -0 "$helper_pid" 2>/dev/null; then
-		kill -TERM "$helper_pid"
-		wait "$helper_pid" || true
 	fi
 	if [ -n "$WORK" ] && [ -d "$WORK" ]; then
 		rm -rf -- "$WORK"
@@ -48,6 +43,7 @@ fi
 cd "$ROOT"
 umask 077
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/jul-first-run-demo.XXXXXX")"
+WORK="$(cd "$WORK" && pwd -P)"
 if [ -z "$JUL_BIN" ]; then
 	JUL_BIN="$WORK/jul"
 	printf '== building jul with the full feature tags\n'
@@ -152,31 +148,6 @@ if [ "$ready" != 1 ]; then
 fi
 if ! grep -q 'Response from the local demo origin' "$WORK/clean-body"; then
 	printf 'error: the clean HTTPS request did not reach the local origin\n' >&2
-	exit 1
-fi
-
-go build -o "$WORK/token-helper" "$ROOT/examples/first-run-demo/token-helper.go"
-"$WORK/token-helper" -token-file "$WORK/console-token" \
-	>"$WORK/token-helper.log" 2>&1 &
-helper_pid=$!
-helper_ready=0
-for _ in $(seq 1 50); do
-	if ! kill -0 "$helper_pid" 2>/dev/null; then
-		cat "$WORK/token-helper.log" >&2
-		printf 'error: local Console token helper exited before startup\n' >&2
-		exit 1
-	fi
-	if curl --silent --fail -H 'Origin: http://127.0.0.1:19091' \
-		http://127.0.0.1:19092/token -o "$WORK/helper-token" 2>/dev/null &&
-		cmp -s "$WORK/helper-token" "$WORK/console-token"; then
-		helper_ready=1
-		break
-	fi
-	sleep 0.1
-done
-if [ "$helper_ready" != 1 ]; then
-	cat "$WORK/token-helper.log" >&2
-	printf 'error: local Console token helper did not serve its private token within 5 seconds\n' >&2
 	exit 1
 fi
 

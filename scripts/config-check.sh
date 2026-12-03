@@ -35,6 +35,13 @@ set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
 
+for path in burn-in*; do
+	if [ -e "$path" ] || [ -L "$path" ]; then
+		printf 'error: root burn-in path must be moved under scripts/: %s\n' "$path" >&2
+		exit 1
+	fi
+done
+
 FULL_TAGS="${FULL_TAGS:-brotli zstd acme console otel grpc http3 importer wasmplugins stream consul kubernetes waf}"
 
 BIN="${JUL_BIN:-}"

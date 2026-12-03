@@ -1,5 +1,6 @@
 # Track 2 burn-in config — production-like static + proxy routes
 # for real binary soak testing.
+# Run from the repository root: jul -config scripts/burn-in/burn-in.toml
 #
 # IMPORTANT: Always build Jul with `-tags console` (included in FULL_TAGS)
 # so the admin dashboard is available at http://127.0.0.1:9090/ for live

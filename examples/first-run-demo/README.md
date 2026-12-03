@@ -33,10 +33,15 @@ output and final config, and verifies HTTPS `200` and WAF `403` responses.
 It prints the private token-file path, never the token. Paste that token into
 the Console's password prompt; it is held in that browser tab's session storage.
 Press Ctrl-C in the launcher terminal to stop only its own Jul/origin processes
-and remove its temporary files. The temporary token helper binds only to
-loopback, permits CORS only from the Console origin, and allows a visible
-top-level local navigation for browser automation; it never logs or places the
-token in a URL.
+and remove its temporary files. The token is never served over HTTP or placed
+in a URL. Recording tools must read the private file directly and authenticate
+before recording, without displaying the token.
+
+The [README recording](../../docs/assets/jul-demo.webm) shows real CLI output
+(rendered as readable terminal panes), both successful configuration checks,
+verified HTTPS `200`, the live Console request total increasing from 2 to 3,
+and a new WAF `403` correlated with its Console event. Authentication happens
+before recording; no token retrieval endpoint is used.
 
 ## Imported configuration
 

@@ -418,8 +418,8 @@ func runEffectiveVersions(flagPath, listen string) (*versionid.Context, bool, er
 		versions, err := versionid.Load(flagPath)
 		return versions, false, err
 	}
-	if envPath := os.Getenv(versionid.Environment); envPath != "" {
-		versions, err := versionid.Load(envPath)
+	if os.Getenv(versionid.Environment) != "" {
+		versions, err := versionid.LoadDefault()
 		return versions, false, err
 	}
 	versions, err := versionid.LoadPlatformDefault()

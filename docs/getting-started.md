@@ -47,6 +47,11 @@ Use an explicit loopback address for a new current-source checkout:
 mkdir -p public
 printf 'Hello from Jul.IA static\n' > public/index.html
 ./jul run --serve ./public --listen 127.0.0.1:8080
+```
+
+Leave Jul running. In a separate terminal, request the page:
+
+```bash
 curl --fail http://127.0.0.1:8080/
 # Expected body: Hello from Jul.IA static
 ```
@@ -74,10 +79,15 @@ Run this local Python upstream in one terminal (bash/zsh):
 python3 -m http.server 3000 --bind 127.0.0.1 --directory public
 ```
 
-Start Jul in another terminal, then request the index page:
+Start Jul in a second terminal:
 
 ```bash
 ./jul run --proxy http://127.0.0.1:3000 --listen 127.0.0.1:8081
+```
+
+Leave both processes running. In a third terminal, request the index page:
+
+```bash
 curl --fail http://127.0.0.1:8081/
 # Expected body: Hello from Jul.IA static
 ```

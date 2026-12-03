@@ -1106,8 +1106,9 @@
       "original_disposition": "not reviewed",
       "original_reason_and_limit": "parsed by make config-check if root/example; runtime behavior and secrets not manually verified for every value",
       "current_paths": [
-        "burn-in.toml"
+        "scripts/burn-in/burn-in.toml"
       ],
+      "path_reconciliation": "PR773 moved this profile into scripts/burn-in; the original identity and historical review evidence are unchanged.",
       "area": "configuration",
       "responsible_owner": "Single-agent D11 implementation reviewer; maintainer/assigned reviewer owns independent acceptance",
       "review_boundary": "Documented/operator-visible contracts for this surface; source substantiation, not an every-line code-security audit",

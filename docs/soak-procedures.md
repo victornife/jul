@@ -44,6 +44,10 @@ apply/reload path.
 
 ## The harness
 
+All maintained burn-in profiles, including `burn-in.toml`, live under
+`scripts/burn-in/` and run from the repository root. `make config-check`
+rejects root-level `burn-in*` paths so a clean checkout keeps that layout.
+
 | Component | Role |
 | --- | --- |
 | `scripts/burn-in/*.toml` | Real server configs, one per scenario. `scripts/burn-in/burn-in-current.toml` is the consolidated v2.0.0-era profile that covered the then-selected Beta surface (JUL-AUD-004); it does not automatically cover post-release additions. The others are single-feature or historical-regression profiles. |

@@ -398,9 +398,12 @@ func TestCmdRunRequiresTarget(t *testing.T) {
 }
 
 func TestRunEffectiveVersionsKeySelection(t *testing.T) {
-	state := t.TempDir()
+	state := canonicalKeyTestDirectory(t)
 	isolatePlatformKeyEnvironment(t, state)
-	platformPath := filepath.Join(state, "jul", "effective-version.key")
+	platformPath, err := versionid.PlatformDefaultPath()
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	first, ephemeral, err := runEffectiveVersions("", "127.0.0.1:8080")
 	if err != nil || !ephemeral {
@@ -431,21 +434,24 @@ func TestRunEffectiveVersionsKeySelection(t *testing.T) {
 }
 
 func TestRunEffectiveVersionsExplicitPrecedenceAndFailClosed(t *testing.T) {
-	state := t.TempDir()
+	state := canonicalKeyTestDirectory(t)
 	isolatePlatformKeyEnvironment(t, state)
-	defaultPath := filepath.Join(state, "jul", "effective-version.key")
+	defaultPath, err := versionid.PlatformDefaultPath()
+	if err != nil {
+		t.Fatal(err)
+	}
 	defaultContext, err := versionid.Init(defaultPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	envPath := filepath.Join(t.TempDir(), "env.key")
+	envPath := filepath.Join(canonicalKeyTestDirectory(t), "env.key")
 	envContext, err := versionid.Init(envPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv(versionid.Environment, envPath)
-	explicitPath := filepath.Join(t.TempDir(), "flag.key")
+	explicitPath := filepath.Join(canonicalKeyTestDirectory(t), "flag.key")
 	flagContext, err := versionid.Init(explicitPath)
 	if err != nil {
 		t.Fatal(err)
@@ -477,9 +483,36 @@ func TestRunEffectiveVersionsExplicitPrecedenceAndFailClosed(t *testing.T) {
 	}
 }
 
+func TestRunEffectiveVersionsNormalizesEnvironmentOverride(t *testing.T) {
+	dir := canonicalKeyTestDirectory(t)
+	want, err := versionid.Init(filepath.Join(dir, "env.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	t.Setenv(versionid.Environment, filepath.FromSlash("missing/../env.key"))
+	configured, err := versionid.LoadDefault()
+	if err != nil {
+		t.Fatalf("configured serving rejected relative key override: %v", err)
+	}
+	got, ephemeral, err := runEffectiveVersions("", "127.0.0.1:8080")
+	if err != nil || ephemeral || got.ID() != want.ID() || got.ID() != configured.ID() {
+		t.Fatalf("relative key override: context=%v ephemeral=%v err=%v, want ID %s", got, ephemeral, err, want.ID())
+	}
+}
+
+func canonicalKeyTestDirectory(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func TestRunEffectiveVersionsRejectsUnsafeMissingDefault(t *testing.T) {
 	t.Run("non-directory ancestor", func(t *testing.T) {
-		state := filepath.Join(t.TempDir(), "not-a-directory")
+		state := filepath.Join(canonicalKeyTestDirectory(t), "not-a-directory")
 		if err := os.WriteFile(state, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -492,7 +525,7 @@ func TestRunEffectiveVersionsRejectsUnsafeMissingDefault(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			t.Skip("Unix permission bits are not Windows ACLs")
 		}
-		state := filepath.Join(t.TempDir(), "unsafe")
+		state := filepath.Join(canonicalKeyTestDirectory(t), "unsafe")
 		if err := os.Mkdir(state, 0o777); err != nil {
 			t.Fatal(err)
 		}
