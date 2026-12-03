@@ -1,17 +1,17 @@
 # Jul.IA — Feature status & GA matrix
 
-> Version 2.27 · Updated 2026-12-03
+> Version 2.28 · Updated 2026-12-03
 >
-> Stable v2.3.1 was published from `ef409c0c7ea0ebabb9b6307352db8ba13e3edf95`.
-> Previously released Beta and Alpha additions retain their recorded maturity
-> and GA criteria. Post-v2.3.1 merges for DNS-01,
-> explicit-loopback keyless startup, traffic controls, pacing, application
-> outcomes and WebSocket support are separate Beta rows below. They remain
-> merged, not released, until included in a published stable tag. This
-> reconciliation does not modify packages or extend historical soak evidence.
+> Stable v2.4.0 was published from `5cae0fddf9fafdb3797ffd7987d01faf7e490352`.
+> The Beta additions included in that release are marked `released` below;
+> maturity and GA criteria remain independent and unchanged. Package
+> verification does not extend feature-specific soak evidence or qualify
+> production use.
 
-The v2.3.1 published source is `ef409c0c7ea0ebabb9b6307352db8ba13e3edf95`,
-with [exact-source release and native package verification](release.md#published-v231-verification).
+The v2.4.0 published source is `5cae0fddf9fafdb3797ffd7987d01faf7e490352`,
+with [exact-source release and native package verification](release.md#published-v240-verification).
+The prior v2.3.1 published source is `ef409c0c7ea0ebabb9b6307352db8ba13e3edf95`,
+with [historical release and native package verification](release.md#published-v231-verification).
 The prior v2.2.0 published source is `b12e051139f652b400cff37d9f063f5637a7d550`,
 with [historical package/native verification](release.md#published-v220-verification).
 The v2.1.0 source and #480 runtime review remain historical evidence.
@@ -63,10 +63,12 @@ not inherit an older GA row merely because it lives in the same package or guide
 
 ### Current product snapshot
 
-- **Published release:** stable [`v2.3.1`](https://github.com/victornife/jul/releases/tag/v2.3.1)
-  is published from `ef409c0c7ea0ebabb9b6307352db8ba13e3edf95`.
-  [Release and native package verification](release.md#published-v231-verification)
+- **Published release:** stable [`v2.4.0`](https://github.com/victornife/jul/releases/tag/v2.4.0)
+  is published from `5cae0fddf9fafdb3797ffd7987d01faf7e490352`.
+  [Release and native package verification](release.md#published-v240-verification)
   record its exact-source artifacts and execution limits. Historical
+  [`v2.3.1`](https://github.com/victornife/jul/releases/tag/v2.3.1) remains at
+  `ef409c0c7ea0ebabb9b6307352db8ba13e3edf95`; historical
   [`v2.2.0`](https://github.com/victornife/jul/releases/tag/v2.2.0) remains at
   `b12e051139f652b400cff37d9f063f5637a7d550`; its
   [verification record](release.md#published-v220-verification) is historical.
@@ -117,22 +119,21 @@ not inherit an older GA row merely because it lives in the same package or guide
   package checks verify the tagged artifacts and their startup/upgrade paths,
   not the full sharing workflow or a qualifying long-running GA soak. The
   existing Core HTTP and Console GA records do not certify the additions.
-- **Post-v2.3.1 additions:** #433 DNS-01, #773 explicit-loopback keyless
+- **Published in stable v2.4.0, still Beta:** #433 DNS-01, #773 explicit-loopback keyless
   startup, #626/#754/#764 GET pacing, #768/#770/#772 response and upload
   pacing, #406 application-outcome classification, #745 quotas, #746 early
-  admission, and #435/#742 WebSocket support are separate Beta capabilities
-  merged on `main`; none is in stable v2.3.1 or inherits older GA evidence.
-  Public DNS staging, production/staging traffic-control qualification, and
-  production network-rate qualification remain open. Hierarchical pacing
-  sub-pools remain deferred under #769; native HTTP/2 WebSocket upstream
-  support remains deferred under #741.
+  admission, and #435/#742 WebSocket support shipped without maturity
+  promotion. Public DNS staging, production/staging traffic-control
+  qualification, and production network-rate qualification remain open.
+  Hierarchical pacing sub-pools remain outside scope under #769; native HTTP/2
+  WebSocket upstream support remains deferred under #741.
 - **Routing, resilience and auxiliary egress:** the bounded CGC-ROUTE,
   CGC-RES and SEC-EGRESS contracts are independently GA/soaked under
   #527/#590, with eight-hour evidence on unchanged full v2.2.0 source.
   The [reviewed collection deviation](reviews/2026-10-14-ga-soak-590-results.md)
   retains the original count failure and 37 authorised supplemental scrapes;
   all unchanged gates pass over 2,888 samples. Application-outcome
-  classification #406 merged after v2.3.1 as a separate default-off Beta
+  classification #406 shipped in v2.4.0 as a separate default-off Beta
   capability; it does not inherit CGC-RES soak evidence. Ejection #522 remains
   deferred, and auxiliary egress is not a global firewall.
 - **Configuration authority, generated contracts and NGINX assessment:**
@@ -248,8 +249,8 @@ stable release. Publication does not complete the unchecked GA criteria.
 
 | Feature | ID | Tag | Delivery | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | Doc |
 | --- | --- | --- | --- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | --- |
-| ACME DNS-01 with RFC 2136 | ACME-DNS01 | `acme` | `merged` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ✅ | n/a | ✅ | [tls-acme.md](tls-acme.md) |
-| Explicit-loopback keyless zero-config startup | KEYLESS-LOOPBACK | core | `merged` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | n/a | ✅ | [effective-versions.md](effective-versions.md) |
+| ACME DNS-01 with RFC 2136 | ACME-DNS01 | `acme` | `released` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ✅ | n/a | ✅ | [tls-acme.md](tls-acme.md) |
+| Explicit-loopback keyless zero-config startup | KEYLESS-LOOPBACK | core | `released` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | n/a | ✅ | [effective-versions.md](effective-versions.md) |
 | Downstream write-inactivity timeout | SEND-TIMEOUT | core | `released` | ✅ | ☐ | ☐ | ☐ | ☐ | ✅ | ✅ | n/a | ✅ | [core-http.md](core-http.md) |
 | Per-route HTTP metrics and bounded hosts | ROUTE-METRICS | core | `released` | ✅ | ☐ | ☐ | ☐ | ☐ | ✅ | ✅ | n/a | ✅ | [observability.md](observability.md) |
 | Configuration authority and managed drift | AUTO-AUTH | core · `console` | `released` | ✅ | n/a | ✅ | ☐ | ☐ | ✅ | ✅ | n/a | ✅ | [reload-semantics.md](reload-semantics.md) |
@@ -262,14 +263,14 @@ stable release. Publication does not complete the unchecked GA criteria.
 | Bounded cache inspection and observed decisions | CACHE-OPS-02 | core · `console` | `released` | ✅ | ✅ | ✅ | ☐ | ☐ | ✅ | ✅ | ☐ | ✅ | [cache.md](cache.md) |
 | Route-scoped cache policy and conservative reuse guards | CACHE-OPS-03 | core · `console` | `released` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ✅ | ☐ | ✅ | [cache.md](cache.md) |
 | Cache purge recovery and route/backend cutover | CACHE-OPS-04 | core · `console` | `released` | ✅ | ✅ | ✅ | ☐ | ☐ | ✅ | ✅ | ☐ | ✅ | [cache.md](cache.md) |
-| Application-outcome classification for retries and circuits | APP-OUTCOME | core · `console` · `importer` | `merged` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | n/a | ✅ | [upstreams.md](upstreams.md) |
-| Composable application quotas and protected classes | APP-QUOTA | core · `console` | `merged` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | n/a | ✅ | [ratelimit.md](ratelimit.md) |
-| Early traffic admission and operation capacity limits | EARLY-ADMISSION | core · `console` | `merged` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | n/a | ✅ | [ratelimit.md](ratelimit.md) |
-| WebSocket Extended CONNECT on HTTP/2 and HTTP/3 frontends | WS-EXT-CONNECT | core · `http3` | `merged` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | n/a | ✅ | [core-http.md](core-http.md) |
-| Native HTTP/3 WebSocket upstreams | WS-H3-UPSTREAM | `http3` · `console` | `merged` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | n/a | ✅ | [upstreams.md](upstreams.md) |
-| HTTP GET download pacing | HTTP-GET-PACING | core · `console` | `merged` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | n/a | ✅ | [download-pacing.md](download-pacing.md) |
-| HTTP POST response pacing | HTTP-POST-PACING | core · `console` | `merged` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | n/a | ✅ | [download-pacing.md](download-pacing.md) |
-| Flat HTTP upload pacing | HTTP-UPLOAD-PACING | core · `console` | `merged` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | n/a | ✅ | [upload-pacing.md](upload-pacing.md) |
+| Application-outcome classification for retries and circuits | APP-OUTCOME | core · `console` · `importer` | `released` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | n/a | ✅ | [upstreams.md](upstreams.md) |
+| Composable application quotas and protected classes | APP-QUOTA | core · `console` | `released` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | n/a | ✅ | [ratelimit.md](ratelimit.md) |
+| Early traffic admission and operation capacity limits | EARLY-ADMISSION | core · `console` | `released` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | n/a | ✅ | [ratelimit.md](ratelimit.md) |
+| WebSocket Extended CONNECT on HTTP/2 and HTTP/3 frontends | WS-EXT-CONNECT | core · `http3` | `released` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | n/a | ✅ | [core-http.md](core-http.md) |
+| Native HTTP/3 WebSocket upstreams | WS-H3-UPSTREAM | `http3` · `console` | `released` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | n/a | ✅ | [upstreams.md](upstreams.md) |
+| HTTP GET download pacing | HTTP-GET-PACING | core · `console` | `released` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | n/a | ✅ | [download-pacing.md](download-pacing.md) |
+| HTTP POST response pacing | HTTP-POST-PACING | core · `console` | `released` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | n/a | ✅ | [download-pacing.md](download-pacing.md) |
+| Flat HTTP upload pacing | HTTP-UPLOAD-PACING | core · `console` | `released` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | n/a | ✅ | [upload-pacing.md](upload-pacing.md) |
 | WAF policy evaluation, tuning, and outcome investigation | WAF-OPS | `waf` · `console` | `released` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ✅ | ☐ | ✅ | [waf.md](waf.md) |
 | Security posture review, isolation evidence, and security alerting | SEC-OPS | core · `console` · `waf` | `released` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ✅ | ☐ | ✅ | [security-posture.md](security-posture.md) |
 | Admin listener TLS and client authentication | ADMIN-TLS | core | `released` | ✅ | n/a | ✅ | ✅ | ☐ | ✅ | ✅ | n/a | ✅ | [deployment.md](deployment.md) |
@@ -339,6 +340,7 @@ the [soak evidence log](soak-evidence.md).
 
 | Date | Ver | What changed | Source |
 | --- | --- | --- | --- |
+| 2026-12-03 | 2.28 | Reconciled the published v2.4.0 source and twelve native package/profile verifications. Shipped Beta additions move from `merged` to `released`; maturity and GA criteria remain unchanged, and public DNS/production qualification limits remain open. | [feature-status.yaml](feature-status.yaml); [release verification](release.md#published-v240-verification) |
 | 2026-11-24 | 2.25 | Reconciled the v2.3.1 publication: the shipped Beta/Alpha rows move from `merged` to `released`, with maturity and GA criteria unchanged. Records exact-source release and six-platform native package verification; no new feature soak or maturity promotion is claimed. | [feature-status.yaml](feature-status.yaml); [release verification](release.md#published-v231-verification); [#620](https://github.com/victornife/jul/issues/620); [#629](https://github.com/victornife/jul/issues/629) |
 | 2026-11-09 | 2.24 | Reconciled merged cache and security-operations delivery as separate Beta entries and recorded the sharing foundation's undecided maturity. No historical GA/soak or package claim is extended. | [feature-status.yaml](feature-status.yaml); [#620](https://github.com/victornife/jul/issues/620); [#629](https://github.com/victornife/jul/issues/629) |
 | 2026-10-14 | 2.22 | Completed criterion 5 for exactly routing, resilience and auxiliary egress after eight continuous hours on full v2.2.0; retain the primary count failure and reviewed, authorised supplemental collection. Other rows and immutable packages are unchanged. | [feature-status.yaml](feature-status.yaml); [#590 decision](reviews/2026-10-14-ga-soak-590-results.md) |

@@ -81,12 +81,31 @@ the WAF section below. On v2.2.0 or an older package, apply the interim measures
   not promote them to GA. Bounded NGINX translation and migration E2E
   improvements shipped in v2.1.0 and remain approximated or blocking
   where the importer guide says so.
-- **Merged after `v2.2.0`:** the cache operations
-  and WAF/security-operations additions have separate Beta records in
-  [feature status](status.md). Sharing intent and withdrawal are also merged
-  in this source; their independent maturity has not been decided. The #581
-  standalone fixture is bounded development-source evidence, not a released
-  package or a qualifying long-running GA soak.
+- **Published in stable `v2.3.1`, still Beta:** cache operations and
+  WAF/security-operations additions have separate Beta records in
+  [feature status](status.md); they do not inherit the original cache/WAF
+  GA-soak evidence. Sharing intent and withdrawal also shipped in v2.3.1, but
+  have no independent maturity decision. The #581 standalone fixture is
+  bounded development-source evidence, not a released package or qualifying
+  long-running GA soak.
+- **Published in stable `v2.4.0`, still Beta:** RFC 2136 DNS-01 has BIND/Pebble
+  issuance, renewal and TXT-cleanup evidence, but public Let’s Encrypt staging
+  issuance/renewal remains unverified and production qualification is open.
+  GET pacing's 130/130 constrained-link matrix was run on an earlier feature
+  head; pacing counts encoded bytes accepted by Jul's writer, not network
+  emission or a physical link rate. POST response pacing is opt-in per route
+  and shares the process-wide download budget. Flat upload pacing has 15/15
+  loopback scenarios, including 2 GiB HTTP/1.1, HTTP/2 and HTTP/3 transfers;
+  this is lab, not production ISP/NIC qualification. Hierarchical sub-pools
+  remain outside scope under #769. Quotas and early admission remain limited
+  to recorded local workload evidence; production/staging and live managed-edge
+  qualification are open. WebSocket Extended CONNECT and native HTTP/3
+  upstream support do not inherit HTTP protocol GA/soak evidence; native
+  HTTP/2 upstream support remains deferred under #741. Explicit-loopback
+  keyless startup applies only to synthesized serving/proxy commands with an
+  explicit numeric loopback listener and verified-absent default key;
+  configured serving, non-loopback serving and established-state recovery
+  still require the protected key.
 - **Remaining operational boundaries:** Unix-domain upstreams support named
   plaintext HTTP/1.1 pools, not TLS, HTTP/2 or direct Unix `proxy_pass`.
   Resilience keeps client/Jul-owned cancellation neutral while backend
@@ -958,9 +977,9 @@ Modified-time, daily @time, variable, epoch/max and millisecond/fractional
 forms remain blocking. Native expires is a downstream response policy;
 it does not override origin storage-cache eligibility or implement targeted
 CDN/Surrogate/X-Accel cache controls. Generated CORS preflights keep their
-dedicated policy. Application-outcome classification (#406) is merged on main
-after v2.3.1 as a separate default-off Beta capability; it is not in a published
-release and does not inherit the CGC-RES GA/soak evidence.
+dedicated policy. Application-outcome classification (#406) shipped in stable
+v2.4.0 as a separate default-off Beta capability; it does not inherit the CGC-RES
+GA/soak evidence.
 For #525, Part 1 cold-miss fill locking (`[cache].lock` and
 `[cache].lock_timeout`) and Part 2 disk-streamed large-object capture
 (`[cache].max_entry_size`, `JULDCH02` trailer-framed disk store) are

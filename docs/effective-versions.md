@@ -1,8 +1,9 @@
 # Effective versions: provisioning and recovery
 
 Configured serving (`jul`, `jul serve`), services, containers and embeddings
-require an explicitly provisioned protected key. Current-source synthesized
-`jul run --serve` and `jul run --proxy` have one narrow first-run exception:
+require an explicitly provisioned protected key. Starting in stable v2.4.0,
+synthesized `jul run --serve` and `jul run --proxy` have one narrow first-run
+exception:
 when the platform-default key is verified absent, an explicitly numeric
 loopback listener may use a random in-memory context for that process. This
 does not write a key, config file or marker; identifiers from independent
@@ -62,7 +63,7 @@ release.
 `JUL_EFFECTIVE_VERSION_KEY_FILE`, then the platform default. This flag is
 available for bare serving, `jul serve`, `jul run` and Windows SCM startup.
 An explicit flag or environment path selects a protected existing file and
-never initializes it. For current-source synthesized `jul run`, a verified
+never initializes it. For v2.4.0+ synthesized `jul run`, a verified
 absence of the platform default permits the process-only context only when the
 effective listener is an explicit numeric IPv4/IPv6 loopback literal. Missing
 or unsafe ancestors, symlinks/reparse points, inaccessible components,
