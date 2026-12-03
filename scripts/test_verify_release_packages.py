@@ -66,6 +66,19 @@ class VerificationTests(unittest.TestCase):
         self.assertIsNone(verifier.keyless_temp_parent(self.root, windows=True))
         self.assertEqual(verifier.keyless_temp_parent(self.root, windows=False), self.root)
 
+    def test_windows_keyless_environment_uses_protected_appdata_root(self):
+        appdata = self.root / "protected-appdata"
+        appdata.mkdir()
+        with patch.dict(verifier.os.environ, {"USERPROFILE": r"C:\Users\runneradmin"}):
+            env, config_root, key_path = verifier.keyless_run_environment(
+                self.root, windows_appdata=appdata, windows=True)
+        self.assertEqual(env["USERPROFILE"], r"C:\Users\runneradmin")
+        self.assertEqual(env["APPDATA"], str(appdata.resolve()))
+        self.assertEqual(config_root, appdata.resolve())
+        self.assertEqual(key_path, config_root / "jul" / "effective-version.key")
+        with self.assertRaisesRegex(RuntimeError, "requires a protected APPDATA root"):
+            verifier.keyless_run_environment(self.root, windows=True)
+
     def test_keyless_startup_applies_only_to_v240_and_later(self):
         for tag, expected in (
                 ("v2.3.1", False), ("v2.4.0-rc.1", True),
