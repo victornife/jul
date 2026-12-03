@@ -55,9 +55,12 @@ machine. The launcher allows up to
 HTTPS; a port conflict fails within those limits instead of hanging.
 
 The launcher also refuses to report success against a different server on a
-demo port. The origin signals readiness only after it has bound `19002`,
-HTTPS is trusted only through the freshly generated demo certificate, and the
-new WAF event must be returned by the authenticated admin API on `19091`.
+demo port. The origin signals readiness only after it has bound `19002`, and
+HTTPS is trusted only through the freshly generated demo certificate. The admin
+token is sent only after Jul logs that it has bound the Console on `19091`, so
+another server on that port never receives it. The launcher then requires the
+admin API to return the new WAF event as `interrupted_request` with the origin
+not reached. `scripts/test_first_run_demo.py` covers these port conflicts.
 
 ## Imported configuration
 

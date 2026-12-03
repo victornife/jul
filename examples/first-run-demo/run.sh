@@ -160,6 +160,19 @@ if ! grep -q 'Response from the local demo origin' "$WORK/clean-body"; then
 	exit 1
 fi
 
+# Jul logs "admin listener started" only after it has bound the Console port.
+# Until then another process may own 19091, so no credential is sent before it.
+admin_deadline=$((SECONDS + 5))
+until grep -q 'msg="admin listener started" addr=127.0.0.1:19091' "$WORK/jul.log"; do
+	if grep -q 'msg="admin listener failed"' "$WORK/jul.log" ||
+		! kill -0 "$jul_pid" 2>/dev/null || [ "$SECONDS" -ge "$admin_deadline" ]; then
+		cat "$WORK/jul.log" >&2
+		printf 'error: Jul did not bind the Console on 127.0.0.1:19091; is port 19091 in use?\n' >&2
+		exit 1
+	fi
+	sleep 0.1
+done
+
 printf 'HTTPS clean request: 200 (verified with the demo certificate)\n'
 
 status="$(curl --silent --show-error --max-time 5 --cacert "$WORK/demo.crt" \
@@ -177,17 +190,27 @@ if [[ ! "$event_id" =~ ^wev_[[:xdigit:]]{32}$ ]]; then
 fi
 printf 'HTTPS WAF request: %s (request-phase interruption, X-Jul-WAF-Event: %s)\n' "$status" "$event_id"
 
-# Only this Jul instance knows the fresh event ID, so finding it through the
-# authenticated admin API proves the Console port is ours, not a squatter's.
 printf 'Authorization: Bearer %s\n' "$token" > "$WORK/admin.headers"
 if ! curl --silent --fail --max-time 5 -H "@$WORK/admin.headers" \
-	"http://127.0.0.1:19091/api/v1/waf/events?event_id=$event_id" -o "$WORK/event.json" ||
-	! grep -q "\"$event_id\"" "$WORK/event.json"; then
+	"http://127.0.0.1:19091/api/v1/waf/events?event_id=$event_id" -o "$WORK/event.json"; then
 	cat "$WORK/jul.log" >&2
-	printf 'error: the Console on port 19091 did not report event %s; is port 19091 in use?\n' "$event_id" >&2
+	printf 'error: the Console admin API did not answer the event query\n' >&2
 	exit 1
 fi
-printf 'Console event: %s found through the authenticated admin API\n' "$event_id"
+if ! "$PYTHON" - "$WORK/event.json" "$event_id" <<'PY'
+import json, sys
+with open(sys.argv[1]) as response:
+    events = json.load(response).get("events") or []
+matches = [e for e in events if isinstance(e, dict) and e.get("event_id") == sys.argv[2]]
+sys.exit(0 if len(matches) == 1
+         and matches[0].get("outcome") == "interrupted_request"
+         and matches[0].get("origin_reached") is False else 1)
+PY
+then
+	printf 'error: the Console did not record event %s as an interrupted request that never reached the origin\n' "$event_id" >&2
+	exit 1
+fi
+printf 'Console event: %s recorded as interrupted_request, origin not reached\n' "$event_id"
 
 printf '\nConsole: http://127.0.0.1:19091/\n'
 printf 'Console token: read the private file %s/console-token; it is not printed here.\n' "$WORK"

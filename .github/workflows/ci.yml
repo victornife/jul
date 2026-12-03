@@ -740,6 +740,12 @@ jobs:
         run: FULL_TAGS="${{ env.FULL_TAGS }}" scripts/config-check.sh
       - name: run F1 load generator and oracle unit tests (#581)
         run: go test -race -count=1 scripts/burn-in-load.go scripts/burn-in-load_test.go
+      - name: first-run demo port ownership (#773)
+        # An occupied demo port must fail the launcher, and the Console port
+        # must receive no credentials until Jul itself has bound it.
+        run: |
+          go build -tags "${{ env.FULL_TAGS }}" -o "$RUNNER_TEMP/jul" ./cmd/jul
+          JUL_BIN="$RUNNER_TEMP/jul" python3 scripts/test_first_run_demo.py -v
       - name: no root burn-in paths after the gate in a clean checkout
         # config-check.sh rejects tracked root profiles; local ignored build
         # outputs are allowed there. This clean checkout must also stay free of
