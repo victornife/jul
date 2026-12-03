@@ -1,24 +1,15 @@
 # Jul.IA
 
-Jul.IA is a single-binary application gateway.
-
-[![Preview: Jul.IA imports a gateway config, serves verified HTTPS, and blocks a WAF request](docs/assets/jul-demo-preview.png)](docs/assets/jul-demo.webm)
-
-[Try it locally](#quick-start) · [Get started](docs/getting-started.md)
-
 <p align="center">
   <img src="docs/assets/logo.png" alt="Jul.IA — Build Anything. Share It on Your Terms." width="320" />
 </p>
 
 [![Status](https://img.shields.io/badge/status-active-brightgreen.svg)](https://github.com/victornife/jul)
 [![Tests & CI](https://github.com/victornife/jul/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/victornife/jul/actions/workflows/ci.yml)
+[![Go](https://img.shields.io/badge/go-1.27-blue.svg)](https://github.com/victornife/jul/blob/main/go.mod)
+[![License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 [![CodeQL](https://github.com/victornife/jul/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main)](https://github.com/victornife/jul/actions/workflows/github-code-scanning/codeql)
-[![Go Version](https://img.shields.io/badge/go-1.27-blue.svg)](https://github.com/victornife/jul/blob/main/go.mod)
-[![License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](https://github.com/victornife/jul#license)
 [![Codecov](https://codecov.io/gh/victornife/jul/graph/badge.svg?branch=main)](https://codecov.io/gh/victornife/jul)
-[![Snyk security](https://snyk.io/test/github/victornife/jul/badge.svg)](https://snyk.io/test/github/victornife/jul)
-[![Maintainability](https://qlty.sh/gh/victornife/projects/jul/maintainability.svg)](https://qlty.sh/gh/victornife/projects/jul)
-[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/victornife/jul)
 
 - **Binary / module / service name:** `jul`
 - **Product name:** `Jul.IA`
@@ -37,697 +28,200 @@ New to HTTP, proxies, TLS, caching, or observability? The
 [concepts appendix](docs/vision/appendix.md) explains how a request travels
 through modern edge infrastructure.
 
-> Maintainer-facing project narrative and governance links live in
-> [GOVERNANCE.md](GOVERNANCE.md). Current maturity and delivery are kept
-> distinct in the [status matrix](docs/status.md) and its
-> [machine-readable source](docs/feature-status.yaml).
+> Maintainer governance is in [GOVERNANCE.md](GOVERNANCE.md). Current delivery
+> and maturity are tracked separately in the [human-readable status matrix](docs/status.md)
+> and [machine-readable feature status](docs/feature-status.yaml).
 
----
+## See Jul.IA running
 
-## Who is Jul.IA for?
+[![Jul.IA walkthrough: NGINX import, verified HTTPS, live Console activity, and a WAF block](docs/assets/jul-demo-preview.png)](docs/assets/jul-demo.webm)
 
-**Jul.IA is for:** individuals, homelab operators, communities and teams who
-want advanced gateway capabilities on infrastructure they choose. It can be
-useful when you need routing, access policy, traffic controls, protocol
-gateways and operational visibility together, even for a small application.
-It can work alongside connectivity tools such as Cloudflare Tunnel and
-Tailscale, and help teams assess and migrate supported NGINX configurations.
+**[Watch the demo](docs/assets/jul-demo.webm)** ·
+**[Run the demo](examples/first-run-demo/README.md)** ·
+**[Quick start](#quick-start)** ·
+**[Read the walkthrough](examples/first-run-demo/README.md#observe-the-live-result)**
 
-Choose it when that combination fits your needs and reduces the components
-you have to operate. Existing gateways and platforms may already be enough;
-our [practical guide](docs/practical-guide.md#how-we-compare-and-combine-with-other-tools)
-explains the alternatives and responsibilities that remain.
-
-**Jul.IA is not the right tool if you need:**
-- **Fleet or multi-node management** — Jul.IA runs on one node; fleet
-  control planes are a demand-gated future milestone.
-- **Kubernetes Ingress or Gateway API** — no K8s controller ships today;
-  use NGINX Ingress, Envoy Gateway, or Traefik.
-- **Full service mesh or xDS** — use Envoy, Istio, or Linkerd.
-- **Multi-tenant edge / SaaS CDN** — Jul.IA has no tenant isolation layer.
-- **Envoy-level extensibility or ecosystem** — Jul.IA's plugin system is
-  WASM-based and purpose-fit, not a general xDS/filter chain.
-
----
-
-## Current direction
-
-**Where we are today:** Jul.IA is a standalone single-node application and
-protocol gateway. Stable [`v2.3.1`](https://github.com/victornife/jul/releases/tag/v2.3.1)
-combines HTTP/1.1–HTTP/3, TLS, routing, authentication, WAF, caching, gRPC and
-L4 proxying with transactional configuration and an operations Console. It
-includes application-sharing foundations, Console OIDC, cache and security
-operations, completed cross-Console configuration explanations, and external
-alert recipes. Its archives have verifiable provenance.
-
-**Where we are going:** Make it easier for people and teams to run and share
-applications safely on one machine. The focus is validating
-[application-sharing](https://github.com/victornife/jul/issues/579) patterns,
-recovery and portability, then using that evidence to guide Console workflows.
-[HTTP download bandwidth controls](https://github.com/victornife/jul/issues/626)
-remain a separate candidate. Correctness and security come first; multi-node
-control planes and hosted services remain outside the single-node foundation.
-
-Features retain their individual maturity: publication does not turn Beta or
-Alpha capabilities into GA or prove a long-running soak. See the
-[feature status](docs/status.md), [roadmap](docs/roadmap/README.md),
-[programme tracker](https://github.com/victornife/jul/issues/62),
-[release verification](docs/release.md#published-v231-verification), and
-[known limitations](docs/known-limitations.md).
-
----
-
-## Feature maturity
-
-Maturity and delivery are tracked separately. The maintained
-[status matrix](docs/status.md) describes each capability's maturity, release
-state and evidence; the canonical machine-readable record is
-[`docs/feature-status.yaml`](docs/feature-status.yaml). Inclusion in a release
-does not by itself make a Beta feature GA or establish a long-running soak.
-Published stable releases are listed on
-[GitHub Releases](https://github.com/victornife/jul/releases).
-
-Many features require an opt-in **build tag** (for example `grpc`, `acme`,
-`wasmplugins`, `stream`, `http3`, `waf`, `consul`, or `kubernetes`). The default
-`lean` binary ships the core surface plus gzip. Build with `-tags "..."` or use
-a `full` release artifact to enable all optional capabilities.
-
----
-
-## Features
-
-| Area | Capability |
-| ---- | ---------- |
-| **Static files** | Document root serving, index files, `try_files`, optional directory listing, hidden-file control, `Cache-Control` headers |
-| **Reverse proxy** | `proxy_pass` to a concrete URL or a named upstream; named upstreams may use `unix:/path.sock` backends for plaintext HTTP; per-location connect/read/send timeouts; custom upstream headers with variable expansion |
-| **WebSocket & SSE** | Transparent passthrough of `Connection: Upgrade` (HTTP `101`) connections — text and binary frames spliced bidirectionally (Apollo GraphQL subscriptions, Socket.IO) — and `text/event-stream` / chunked responses streamed per write, never buffered (Node/Python SSE) |
-| **Load balancing** | `round_robin`, `weighted_round_robin`, `least_conn`, and deterministic `consistent_hash` affinity (client IP, header or cookie key) across an upstream pool. `consistent_hash` is Beta, released in v2.1.0 |
-| **Health & failover** | Released passive/active health checking and GA/soaked resilience controls: bounded admission and pending work, per-backend capacity, retry attempts/deadline/backoff/budget, and an explicit closed/open/half-open circuit model. The gRPC Health/Check probe remains Beta, released in v2.1.0. See [upstreams.md](docs/upstreams.md) and [health.md](docs/health.md). |
-| **Service discovery** | Resolve an upstream's backends dynamically and refresh the pool live without a reload (`[upstreams.discovery]`): **DNS** A/AAAA and **DNS SRV** in every build, plus **Consul** and **Kubernetes** EndpointSlices behind the `consul`/`kubernetes` build tags — failed or empty resolves keep the last-good backends |
-| **Backend trust** | One normalized `backend_tls` policy for private/system roots, backend client certificates, SNI/verified names, minimum TLS and peer identities across HTTP, native gRPC, transcoding/reflection and active health probes. GA (#409). |
-| **Upstream resilience** | Pool-scoped admission and retry budget state, location-overridable stateless controls, bounded queueing, protocol-aware lifetime accounting, and one per-backend circuit state machine reused by HTTP, gRPC, FastCGI/uWSGI and L4 TCP. Integrated closure remains tracked separately. |
-| **App gateways** | `fastcgi_pass` and `uwsgi_pass` accept literal targets or named upstream pools and share load balancing, health, failure accounting and admission; TCP and Unix-socket backends are supported. |
-| **gRPC transcoding** | Expose a gRPC service as a RESTful JSON API via `google.api.http` annotations (`grpc_transcode`) — unary and streaming (server/client/bidi, NDJSON or SSE) — from a compiled descriptor set or server reflection, opt-in `grpc` build tag |
-| **gRPC passthrough** | Reverse-proxy **native gRPC** end to end over HTTP/2 (`grpc = true`) — trailers preserved, streaming frames flushed immediately, load balancing and health checks applied — with cleartext **h2c** inbound (`h2c = true`) for clients without TLS, opt-in `grpc` build tag |
-| **Response cache** | Recertified two-tier memory/disk cache with shared-cache validation, conservative authenticated reuse, invalidation, TTL/stale controls, conditional requests, opt-in per-key cold-miss fill locking (`[cache].lock`), disk-streamed large-object capture and serving (`[cache].max_entry_size`), opt-in Option A range-aware caching (`[cache].range_enabled`), and exact/all purge. The released cache record retains GA — see [docs/cache.md](docs/cache.md). |
-| **Compression** | On-the-fly `gzip` (every build) plus `br`/`zstd` codings (via the `brotli`/`zstd` build tags); `Accept-Encoding` negotiation, `Cache-Control: no-transform`, MIME allow-list, size threshold, and precompressed `.br`/`.gz` sidecars |
-| **Rate limiting** | Token-bucket request limiting keyed by client IP, a request header, or a JWT claim, with burst, global or per-location policy, and `429` + `Retry-After`; plus a per-listener concurrent-connection cap |
-| **Trusted client identity** | Per-listener `trusted_proxies` and bounded Forwarded/X-Forwarded-For derivation produce one canonical client address used by CIDR auth, rate limiting, WAF, logs, forwarding and FastCGI. Untrusted assertions are ignored. GA (#409). |
-| **Access control** | Per-location CIDR allow/deny lists and at most one credential method — HTTP Basic (bcrypt `htpasswd`), JWT bearer tokens validated against a JWKS endpoint (asymmetric algorithms only, `none` rejected), or forward-auth to an external service; a CIDR-only gate is valid |
-| **WAF** | ModSecurity-compatible web application firewall ([Coraza](https://github.com/corazawaf/coraza)) with the **OWASP Core Rule Set embedded** in the binary (`[waf]`, global or per-location): `block`/`detect` modes, paranoia levels, your own SecLang files or inline rules, request/response body inspection, and a `jul_waf_events_total` metric — opt-in `waf` build tag ([docs/waf.md](docs/waf.md)) |
-| **Secrets references** | Keep credentials out of the config file: any string field accepts `${env:NAME}`, `${file:/path}`, or `${secret:/path}` references resolved at serve time, eligible resolved values receive best-effort log redaction (default minimum length: four characters), and `jul lint` flags literal admin/Consul/Kubernetes tokens — core, no build tag ([docs/secrets.md](docs/secrets.md)) |
-| **Egress allow-list** | Optional hardening (`[egress]`) that constrains the server's own config-driven fetches — JWKS, forward-auth, Consul/Kubernetes discovery, ACME/OCSP, and the WASM plugin `fetch` intersection — to an approved set of hosts/CIDRs, refused at connect time; bounds the SSRF blast radius of a misconfigured or compromised config, disabled by default — core, no build tag ([docs/egress.md](docs/egress.md)) |
-| **TLS** | TLS 1.2/1.3 termination per server block, configurable minimum version, optional HTTP→HTTPS redirect |
-| **Automatic HTTPS** | ACME certificate issuance and auto-renewal using the configured exclusive HTTP-01 or TLS-ALPN-01 challenge, with on-disk account/certificate cache — opt-in `acme` build tag |
-| **HTTP/3** | HTTP/3 over QUIC on the same address (UDP), sharing the complete server TLS/mTLS policy and certificate provider, advertised through `Alt-Svc`; static certificate-file changes remain restart-bound — opt-in `http3` build tag |
-| **Routing & response policy** | Deterministic exact/prefix/regex precedence, method/header/query predicates, rewrites, ordered response-header add/set/remove operations, and bounded CORS/preflight handling. The existing predicate/response-policy contract is GA/soaked for v2.2.0. |
-| **Virtual hosts** | Multiple `server_names` per listener; multiple listen addresses |
-| **Limits & timeouts** | `client_max_body_size`, header size caps, read/write/idle/header timeouts (per-server, location overrides for body size) |
-| **Redirects** | `return`, `redirect`, and `deny` (403) location actions; custom error pages |
-| **Configuration lifecycle** | Transactional zero-downtime reload, strict preflight, planned-restart staging, history/rollback, and explicit `managed` versus `file_owned` authority with drift/adoption semantics. Field-level lifecycle truth is generated from the Go registry. |
-| **Observability** | Structured logging (text/JSON), pluggable access-log sinks (file/syslog with rotation), Prometheus metrics, OpenTelemetry tracing, health/readiness probes |
-| **Diagnostics** | Read-only `jul doctor` checks with deterministic human/JSON output, plus operator-triggered, bounded, secret-safe local support bundles with no automatic upload ([docs/diagnostics.md](docs/diagnostics.md)) |
-| **Admin GUI** | Loopback-bound web console with live metrics, upstream/certificate status, config history and rollback, setup and structured editors, and server-owned consequence explanations in configuration previews ([guide](docs/console.md#structured-diff)). Legacy shared-token mode remains available; opt-in local multi-principal RBAC with predefined/custom roles, scoped revocable tokens and per-principal audit attribution is shipped (`console` build tag). External Console [OIDC login](docs/admin-oidc.md) is a Beta feature released in v2.3.1, with existing RBAC, bounded sessions and local-token recovery. SAML/SCIM are not shipped. |
-| **Developer experience** | Zero-config `jul run --serve`/`--proxy` (no file needed), `jul lint` best-practice checks with CI-friendly exit codes, and `jul fmt` canonical formatting |
-| **Generated contracts** | Deterministic JSON Schema, machine metadata, generated field reference and lifecycle reference derive from code-defined authorities; durable `route_id` supports stable route addressability. Released in v2.0.0 with separate Beta maturity. |
-| **Migration** | `jul import nginx` can convert supported NGINX constructs and emit deterministic human/JSON assessment with blocking/approximate findings, source provenance, guidance, and opt-in bounded root-confined include traversal — opt-in `importer` build tag. |
-| **WebAssembly plugins** | Sandboxed request middleware and handlers compiled to WASM and run on the embedded [wazero](https://wazero.io) runtime (pure Go, no cgo): per-plugin memory and time limits, panic isolation, capability-gated key/value store, hot-reloadable — opt-in `wasmplugins` build tag |
-| **L4 stream proxy** | TCP and UDP reverse proxying (`[[stream]]`) with load balancing and health checks across an upstream pool, TLS **SNI routing** by host without terminating, and HAProxy **PROXY protocol** v1/v2 (in and out) to preserve the client address — survives hot reload, opt-in `stream` build tag |
-| **Portability** | Single static binary, no runtime dependencies; Windows, Linux, and macOS on amd64/arm64 |
-
-The [offered-ALPN TCP routing extension](docs/stream-alpn.md) (#434) is Alpha,
-released in v2.3.1 after [PR #635](https://github.com/victornife/jul/pull/635),
-with separate [coverage and verification evidence](docs/audit/434-alpn/README.md).
-It routes client offers while backends retain TLS negotiation.
-
-> Note: The `[[stream]]` (L4 proxy) table is active in binaries built with
-> the `stream` tag; in a binary without that tag a populated `[[stream]]` table
-> is rejected at startup. The `[plugins]` table is active in binaries built with
-> the `wasmplugins` tag; in a binary without that tag a populated `[plugins]`
-> table is rejected at startup. The `[waf]` table (and per-location `waf`
-> override) is active in binaries built with the `waf` tag; in a binary without
-> that tag an enabled WAF config is rejected at startup.
-
----
-
-## Performance & benchmarks
-
-Jul.IA ships with an in-tree benchmark suite covering the hot path (routing, TLS, auth, proxy, cache, gRPC, and HTTP/3). For how to run benchmarks, what each measures, and tuning recommendations (connection pooling, cache sizing, compression levels, worker limits), see **[docs/benchmarks.md](docs/benchmarks.md)**.
-
----
-
-## Installation
-
-Download the archive for your platform from a [release](https://github.com/victornife/jul/releases)
-(or build it yourself — see [Building from source](#building-from-source--cross-compiling))
-and extract it. Each archive contains the binary, a sample `server.toml`, the
-SBOM, and `README`/`SECURITY` docs.
-
-Archives are named `jul_<version>_<os>_<arch>_<profile>.(tar.gz|zip)` and ship in
-two **profiles**: `lean` (the default build, no optional features) and `full`
-(every opt-in feature — Brotli/Zstd, ACME, console, OTel, gRPC, HTTP/3, importer,
-WASM plugins, stream proxy, Consul/Kubernetes discovery, WAF). Pick `full` unless
-you specifically want the smaller lean binary.
-
-The v2.3.1 archives include the cache, security-operations and sharing
-foundations. Older archives do not gain these features from web documentation;
-check the binary version, [feature status](docs/status.md), and `jul capabilities`.
-
-| Platform | Archive (full profile) |
-| -------- | ------- |
-| Windows (Intel/AMD 64-bit) | [`jul_<version>_windows_amd64_full.zip`](https://github.com/victornife/jul/releases) |
-| Windows (ARM64) | [`jul_<version>_windows_arm64_full.zip`](https://github.com/victornife/jul/releases) |
-| Linux (Intel/AMD 64-bit) | [`jul_<version>_linux_amd64_full.tar.gz`](https://github.com/victornife/jul/releases) |
-| Linux (ARM64) | [`jul_<version>_linux_arm64_full.tar.gz`](https://github.com/victornife/jul/releases) |
-| macOS (Apple Silicon) | [`jul_<version>_darwin_arm64_full.tar.gz`](https://github.com/victornife/jul/releases) |
-| macOS (Intel) | [`jul_<version>_darwin_amd64_full.tar.gz`](https://github.com/victornife/jul/releases) |
-
-Swap `full` for `lean` for the minimal build. Verify your download and the
-build provenance before running it — see [docs/release.md](docs/release.md) for
-the `sha256` checksums, SBOM, and `gh attestation verify` steps, plus the full
-list of variants and per-platform install notes.
-
-Not sure which architecture you need?
-
-- **Windows:** `echo $env:PROCESSOR_ARCHITECTURE` → `AMD64` or `ARM64`
-- **Linux/macOS:** `uname -m` → `x86_64` (amd64) or `aarch64`/`arm64`
-
----
+The recording follows an NGINX import into a validated configuration, verifies
+HTTPS with the demo certificate, shows live Console activity, then blocks a
+request with the WAF. The linked text walkthrough explains setup, safety checks,
+and how to repeat the demo.
 
 ## Quick start
 
-The commands below work from a repository checkout or an extracted release
-archive; they do not depend on repository examples. Current-source `jul run`
-can use a process-only context on an explicitly selected numeric loopback
-address when no protected default key exists. Such identifiers cannot be
-compared across launches. The published v2.3.1 binary predates this source
-behavior and still requires a protected key; initialize one before using that
-release, preserve it across restarts, and restore its backup if lost.
+Create a static page, start Jul on an explicit loopback address, and open it in
+your browser. The commands below work in Bash and PowerShell.
 
-**Windows (PowerShell):**
+> **Published v2.3.1 binary:** initialize its protected key once before its
+> first serving command with `./jul version-key init` (PowerShell:
+> `.\jul.exe version-key init`). Current source can run these explicit numeric
+> loopback examples without initialization. For established deployments,
+> restore or select the original protected key rather than initializing a
+> replacement. See [key provisioning and recovery](docs/effective-versions.md).
+
+**Create `public/index.html`:**
+
+```bash
+mkdir -p public
+printf '<h1>Hello from Jul.IA</h1>\n' > public/index.html
+```
 
 ```powershell
 New-Item -ItemType Directory -Force public | Out-Null
 Set-Content public/index.html '<h1>Hello from Jul.IA</h1>'
-.\jul.exe run --serve .\public --listen 127.0.0.1:8080
 ```
 
-**Linux / macOS:**
+**Build and run from a source checkout:**
 
 ```bash
-mkdir -p public
-printf '<h1>Hello from Jul.IA</h1>\n' > public/index.html
+go build -o jul ./cmd/jul
 ./jul run --serve ./public --listen 127.0.0.1:8080
 ```
 
-**From source (Go installed):**
+```powershell
+go build -o jul.exe ./cmd/jul
+.\jul.exe run --serve .\public --listen 127.0.0.1:8080
+```
+
+**Run a downloaded binary:** extract the release archive, create `public` as
+above in the extracted directory, then run:
 
 ```bash
-mkdir -p public
-printf '<h1>Hello from Jul.IA</h1>\n' > public/index.html
-go run ./cmd/jul run --serve ./public --listen 127.0.0.1:8080
+./jul run --serve ./public --listen 127.0.0.1:8080
 ```
 
-For the published v2.3.1 binary, initialize its required protected key once
-before the first serving command: `./jul version-key init` (PowerShell:
-`.\jul.exe version-key init`). This source-only loopback exception is not
-present in that release.
+```powershell
+.\jul.exe run --serve .\public --listen 127.0.0.1:8080
+```
 
-Open <http://127.0.0.1:8080/>. The bundled `server.toml` is a configuration
-template: its `/srv/www/example` static root and backend addresses must be
-adapted to your machine before starting it. See [Getting started](docs/getting-started.md)
-for a complete first config.
+Open <http://127.0.0.1:8080/>. See [Getting started](docs/getting-started.md)
+for a tested proxy walkthrough and your [first TOML configuration](docs/getting-started.md#your-first-config-file).
 
-After adapting the template and creating its static directory, validate it
-without starting the server:
+## Who is Jul.IA for?
+
+Jul.IA is for individuals, homelab operators, communities and teams that want
+gateway capabilities on infrastructure they choose. It can suit a single
+machine that hosts websites and applications and needs routing, access policy,
+traffic controls, protocol gateways and operational visibility together.
+
+Jul.IA runs as a **single-node** gateway; it does not provide fleet management
+or tenant isolation. It is not a Kubernetes Ingress/Gateway API controller, a
+full service mesh or an xDS-compatible Envoy replacement. For trade-offs and
+ways it can complement other tools, see the
+[practical guide](docs/practical-guide.md#how-we-compare-and-combine-with-other-tools).
+
+## Capabilities
+
+- **Routing and protocols:** static hosting, reverse proxy, FastCGI/uWSGI and
+  HTTP/1.1 WebSocket passthrough are core ([Core HTTP](docs/core-http.md));
+  HTTP/3, gRPC, WebSocket over HTTP/2 or HTTP/3, and L4 TCP/UDP depend on the
+  [build profile](docs/status.md).
+- **Security:** authentication, client identity, backend TLS and egress
+  controls; the [WAF](docs/waf.md) requires the `waf` build tag.
+- **Caching and performance:** [shared response caching](docs/cache.md),
+  compression and bounded [download](docs/download-pacing.md) and
+  [upload pacing](docs/upload-pacing.md). These pacing candidates are in current
+  source; their qualification and maturity remain separate.
+- **Traffic controls:** [rate limits](docs/ratelimit.md), backend health and
+  resilience; current source also includes Beta opt-in quotas and admission
+  controls.
+- **Operations:** an embedded [Console](docs/console.md), transactional
+  configuration lifecycle, [diagnostics](docs/diagnostics.md), structured logs
+  and metrics. Optional Console features depend on the build profile.
+- **NGINX migration:** the `importer` build tag provides translation and a
+  [fidelity assessment](docs/nginx-assessment.md); generated TOML requires
+  operator review.
+
+See the [status matrix](docs/status.md) for the complete inventory, build
+requirements, delivery status and maturity, and the linked
+[feature guides](docs/index.md) for operational detail.
+
+## Installation
+
+Download a `full` (all optional features) or `lean` archive for Linux, Windows
+or macOS on `amd64` or `arm64` from [GitHub Releases](https://github.com/victornife/jul/releases).
+Verify checksums, build provenance and the SBOM before use; see
+[release verification](docs/release.md#verifying-a-download).
+
+## Building from source — cross-compiling
+
+Current source requires Go 1.27.4 or later. A default build produces the lean
+profile:
 
 ```bash
-jul check -config server.toml
+go build -o jul ./cmd/jul
 ```
 
-Print the version:
+Build the full feature profile with:
 
 ```bash
-./jul --version
+go build -tags "brotli zstd acme console otel grpc http3 importer wasmplugins stream consul kubernetes waf" -o jul ./cmd/jul
 ```
 
----
+For platform support, build profiles and cross-compilation notes, see
+[compatibility](docs/compatibility.md#supported-build-toolchain-and-platforms)
+and [release variants](docs/release.md#variants).
 
-## Command-line usage
+## Performance and benchmarks
 
-This section covers local commands. The remote administration commands, including
-the WAF event query, are documented in [Remote CLI](docs/remote-cli.md).
-
-```text
-jul [flags]                                      run the configured server (default)
-jul serve [-config FILE] [-effective-version-key-file PATH]
-                                                 explicit configured-server form
-jul version-key init [-file PATH]               provision the private version key
-jul check [-config FILE] [-json] [-quiet] [-skip-static-roots]
-                                                 structural and stateless runtime checks
-jul doctor [-config FILE] [-json] [-strict] [-check-network]
-           [-timeout D] [-per-check-timeout D]   read-only local diagnostics
-jul support-bundle [-config FILE] [-output FILE] [-json] [-check-network]
-                   [-include-logs] [limits]      write a bounded diagnostic archive
-jul healthcheck [-config FILE] [-addr HOST:PORT | -url URL] [-ready]
-                [-timeout D] [-ca-file FILE] [-client-cert FILE -client-key FILE]
-                [-json] [-quiet]                 probe a running server
-jul lint [-config FILE] [-strict] [-json] [-quiet]
-                                                 validate and lint configuration
-jul fmt [-config FILE] [-w] [-diff]              format TOML
-jul run --serve DIR | --proxy TARGET [--listen ADDR]
-        [-effective-version-key-file PATH]        run a zero-config server
-jul import nginx [options] CONFIG                 translate or assess NGINX config
-jul version [-json]                              print version/build metadata
-jul capabilities [-json]                         report compiled features and exit codes
-jul posture [-config FILE] [-json] [-timeout D]  evaluate local security posture
-jul waf evaluate, manifest, or verify-assets       evaluate or verify local WAF policy
-jul completion <bash|zsh|fish|powershell>         generate shell completions
-```
-
-### Serving and effective-version key
-
-A private effective-version key remains required for the default configured
-<code>jul</code> command, <code>jul serve</code>, and Windows service startup.
-For the current-source synthesized <code>jul run --serve</code> and
-<code>jul run --proxy</code> profiles only, an absent platform-default key may
-use a process-only context when the effective listener is an explicitly
-numeric loopback address. This writes no key or other state; identifiers from
-independently started processes are incomparable. An explicitly selected key
-always wins and must be protected. Initialize and preserve a protected key
-when comparisons across restarts matter; startup never creates or repairs
-durable key state. Published v2.3.1 binaries still require a key for
-<code>jul run</code>. See the
-[effective-version guide](docs/effective-versions.md).
-
-<code>--effective-version-key-file PATH</code> is available on the default
-server command, <code>jul serve</code>, and <code>jul run</code>. It takes
-precedence over <code>JUL_EFFECTIVE_VERSION_KEY_FILE</code>, which takes
-precedence over the platform default. <code>jul version-key init --file PATH</code>
-selects the path to initialize; without <code>--file</code>, it uses the
-environment override or platform default. See
-[Effective-version key provisioning and recovery](docs/effective-versions.md).
-Only current-source synthesized <code>jul run</code> on an explicit numeric
-loopback listener may continue without a protected default key, using an
-in-memory context that is incomparable across launches. A missing or invalid
-explicit selection, or any unsafe/uninspectable implicit key location, fails
-closed.
-
-The default command keeps these compatibility flags:
-
-| Flag | Effect |
-| --- | --- |
-| <code>-config FILE</code> | Read the TOML configuration; defaults to <code>server.toml</code>. |
-| <code>-effective-version-key-file PATH</code> | Select the protected effective-version key for startup. |
-| <code>-check</code> | Validate the configuration and exit. Prefer <code>jul check</code>. |
-| <code>-version</code> | Print version and exit. Prefer <code>jul version</code>. |
-
-<code>jul serve</code> accepts <code>-config</code> and
-<code>-effective-version-key-file</code>. It is the explicit form of the default
-server command.
-
-### jul version-key init
-
-Initializes a protected, cryptographically random 32-byte key file. It does not replace an existing file.
-Keep the file private and back it up securely; losing it changes the effective
-version context.
-
-| Flag | Meaning |
-| --- | --- |
-| <code>-file PATH</code> | Key file to initialize. Defaults to <code>JUL_EFFECTIVE_VERSION_KEY_FILE</code> or the platform path. |
-
-Exit codes: <code>0</code> initialized, <code>1</code> initialization or path
-error, <code>2</code> invalid usage.
-
-### jul check
-
-Checks configuration structure, stateless runtime prerequisites, and configured
-static-root directories. It does **not** build all serving handlers, bind the
-actual listeners, or check live backends; a successful check does not guarantee
-that startup will succeed. Use it as an early validation step, not as a full
-startup rehearsal.
-
-| Flag | Meaning |
-| --- | --- |
-| <code>-config FILE</code> | Configuration file; defaults to <code>server.toml</code>. |
-| <code>-json</code> | Emit the result as JSON. |
-| <code>-quiet</code> | Suppress non-error output. |
-| <code>-skip-static-roots</code> | Do not open configured static-content directories. |
-
-Exit codes: <code>0</code> checks passed, <code>1</code> configuration/runtime
-check failed, <code>2</code> invalid flags or usage. The legacy
-<code>jul -check</code> form remains supported.
-
-### jul doctor
-
-Runs deterministic, read-only checks for configuration, configured files and
-certificates, admin exposure, bounded topology, and build/process state. It is
-network-free by default. <code>-check-network</code> opts into bounded secret
-resolution, stateless runtime preflight, and immediate-close local listener
-bind probes. Even with that option, doctor does not build every serving handler
-or probe live backends; start Jul and exercise routes to establish deployment
-readiness. See [Diagnostics and support bundles](docs/diagnostics.md).
-
-| Flag | Default | Meaning |
-| --- | --- | --- |
-| <code>-config FILE</code> | <code>server.toml</code> | Configuration file. |
-| <code>-json</code> | off | Emit the versioned JSON report. |
-| <code>-strict</code> | off | Exit 2 when warning results are present. |
-| <code>-check-network</code> | off | Enable bounded network-capable checks and local bind probes. |
-| <code>-timeout D</code> | <code>20s</code> | Total diagnostic timeout. |
-| <code>-per-check-timeout D</code> | <code>5s</code> | Timeout for each check. |
-
-Exit codes: <code>0</code> no errors (warnings allowed unless strict),
-<code>1</code> one or more diagnostic error results or output failure, <code>2</code> invalid usage or warnings
-under <code>-strict</code>.
-
-### jul support-bundle
-
-Writes a bounded, secret-safe <code>tar.gz</code> archive locally. It never
-uploads automatically. Logs are opt-in and limited to a tail of the configured
-Jul access-log file. Review a bundle before sharing it; see
-[the diagnostics guide](docs/diagnostics.md) for its contents and privacy limits.
-
-| Flag | Default | Meaning |
-| --- | --- | --- |
-| <code>-config FILE</code> | <code>server.toml</code> | Configuration file. |
-| <code>-output FILE</code> | timestamped file in the current directory | Archive destination. |
-| <code>-json</code> | off | Emit generation status and manifest as JSON. |
-| <code>-check-network</code> | off | Include bounded network-capable doctor checks. |
-| <code>-include-logs</code> | off | Include a bounded tail of the configured access log. |
-| <code>-log-tail-bytes N</code> | <code>65536</code> | Maximum configured log bytes to inspect. |
-| <code>-timeout D</code> | <code>30s</code> | Total collection timeout. |
-| <code>-per-collector-timeout D</code> | <code>8s</code> | Timeout for each collector. |
-| <code>-max-artifact-bytes N</code> | <code>2097152</code> | Maximum uncompressed size per artifact. |
-| <code>-max-uncompressed-bytes N</code> | <code>12582912</code> | Maximum total uncompressed archive content. |
-| <code>-max-compressed-bytes N</code> | <code>8388608</code> | Maximum compressed archive size. |
-
-Exit codes: <code>0</code> bundle generated, <code>1</code> collection or
-output failure, <code>2</code> invalid usage or limits.
-
-### jul healthcheck
-
-Probes a **running** server's admin health endpoint: <code>/healthz</code> by
-default, or <code>/readyz</code> with <code>-ready</code>. The admin listener
-must be enabled. HTTPS probes use the system trust roots unless the CA or
-client-certificate flags below are supplied.
-
-| Flag | Default | Meaning |
-| --- | --- | --- |
-| <code>-config FILE</code> | <code>server.toml</code> | Read the admin listen address from this config. |
-| <code>-addr HOST:PORT</code> | — | Override the admin address while keeping the selected endpoint path. |
-| <code>-url URL</code> | — | Probe this full URL instead of discovering it from config. |
-| <code>-ready</code> | off | Probe readiness at <code>/readyz</code> instead of liveness at <code>/healthz</code>. |
-| <code>-timeout D</code> | <code>3s</code> | Overall request timeout. |
-| <code>-ca-file FILE</code> | — | Additional PEM CA bundle for HTTPS. |
-| <code>-client-cert FILE</code> and <code>-client-key FILE</code> | — | Client certificate and private key for an mTLS HTTPS probe. |
-| <code>-json</code> | off | Emit the result as JSON. |
-| <code>-quiet</code> | off | Suppress output; use the exit code. |
-
-Exit codes: <code>0</code> healthy (HTTP 2xx), <code>1</code> unhealthy or
-unreachable, <code>2</code> usage/configuration error. See
-[deployment health checks](docs/deployment.md#health-checks).
-
-### jul lint
-
-Parses and validates configuration, then reports lint findings with remediation
-hints. Findings include warnings and informational guidance; some security
-findings have error severity. Examples include risky backend TLS settings,
-unsafe admin exposure, disabled compression, missing TLS minimums, unreachable
-locations, directory listing exposure, and configuration-authority issues.
-This list is illustrative, not exhaustive.
-
-| Flag | Meaning |
-| --- | --- |
-| <code>-config FILE</code> | Configuration file; defaults to <code>server.toml</code>. |
-| <code>-strict</code> | Return exit code 2 when warnings are present. |
-| <code>-json</code> | Emit findings as JSON. |
-| <code>-quiet</code> | Suppress warning/info output; errors remain visible. Strict mode still fails on warnings. |
-
-Exit codes: <code>0</code> no errors (warnings allowed unless strict),
-<code>1</code> config or error-severity lint findings,
-<code>2</code> invalid usage or warnings under <code>-strict</code>. The JSON
-contract keeps lint findings under its <code>warnings</code> field with an
-individual severity. Parse errors include the source location.
-
-### jul fmt
-
-Validates and rewrites the TOML configuration into canonical form. By default
-it writes formatted TOML to stdout; comments and original formatting are not
-preserved.
-
-| Flag | Meaning |
-| --- | --- |
-| <code>-config FILE</code> | File to read; defaults to <code>server.toml</code>. |
-| <code>-w</code> | Write the formatted file in place. |
-| <code>-diff</code> | Print a unified diff without writing. |
-
-Exit codes: <code>0</code> formatting succeeded (or no diff changes are needed),
-<code>1</code> parse/validation or I/O error, or changes are present with
-<code>-diff</code>; <code>2</code> invalid usage.
-
-### jul run
-
-Creates a server from a synthesized profile without a configuration file.
-Exactly one of <code>--serve DIR</code> and <code>--proxy TARGET</code> is
-required. The default listen address is <code>:8080</code>.
-
-| Flag | Default | Meaning |
-| --- | --- | --- |
-| <code>--serve DIR</code> | — | Serve a directory of static files. |
-| <code>--proxy TARGET</code> | — | Reverse-proxy requests to a URL, host:port, or :port target. |
-| <code>--listen ADDR</code> | <code>:8080</code> | Listen address. |
-| <code>--effective-version-key-file PATH</code> | key path selection rules above | Select the protected key used for this server process. |
-
-The zero-config profile does not configure TLS or admin authentication. Binding
-to a non-loopback address makes the service reachable from other hosts and
-prints a notice; expose it only behind protections appropriate to your
-deployment. For an example, see [Getting started](docs/getting-started.md).
-When no protected default key exists, pass an explicit numeric loopback
-address such as <code>127.0.0.1:8080</code> for current-source first run.
-Published v2.3.1 still requires a key for <code>jul run</code>.
-
-### jul import nginx
-
-Translates or assesses an NGINX configuration. Build the binary with
-<code>-tags importer</code>. Include traversal is off by default; enable it
-explicitly and confine it to a root. The [NGINX importer guide](docs/nginx-importer.md)
-documents the assessment contract and bounded include behavior.
-
-| Flag | Meaning |
-| --- | --- |
-| <code>-o FILE</code>, <code>-output FILE</code> | Write generated TOML to a file; otherwise write it to stdout. |
-| <code>-input FILE</code> | Input file alternative to the positional argument. |
-| <code>-strict</code> | Exit 3 if approximated, ignored, blocking, or Jul lint findings exist. |
-| <code>-assess</code> | Emit the human migration assessment without generated TOML. |
-| <code>-report FILE</code> | Write the versioned JSON assessment to a file. |
-| <code>-json</code> | Emit only the versioned JSON assessment to stdout. |
-| <code>-path-style</code> | Set to <code>relative</code> (default) or <code>absolute</code> for assessment paths. |
-| <code>-source-order</code> | Preserve source order in a human assessment; requires <code>-assess</code>. |
-| <code>-follow-includes</code> | Resolve includes using bounded, root-confined traversal. Off by default. |
-| <code>-root DIR</code>, <code>-include-root DIR</code> | Include root (aliases); requires <code>-follow-includes</code>. Defaults to the input file directory. |
-| <code>-max-include-depth N</code> | Maximum nested include depth; default <code>16</code>. |
-| <code>-max-include-files N</code> | Maximum source files including the root; default <code>256</code>. |
-| <code>-max-include-file-bytes N</code> | Maximum bytes per source file; default <code>4194304</code>. |
-| <code>-max-include-total-bytes N</code> | Maximum bytes across the source tree; default <code>33554432</code>. |
-| <code>-max-include-glob-matches N</code> | Maximum matches per include glob; default <code>1024</code>. |
-
-Exit codes: <code>0</code> success, <code>1</code> internal error,
-<code>2</code> usage error, <code>3</code> blocking or strict findings,
-<code>4</code> NGINX parse error, <code>5</code> generated-candidate validation
-error, <code>6</code> file I/O error. The migration overview below includes
-examples and links to the migration corpus and assessment schema.
-
-### jul version and jul capabilities
-
-<code>jul version</code> prints version/build metadata. Use <code>-json</code>
-for the stable object with product, version, commit, build date, dirty state,
-Go version, operating system, and architecture. The legacy
-<code>jul -version</code> flag remains supported.
-
-<code>jul capabilities</code> reports compiled features and the canonical exit
-code contract. It prints JSON automatically when stdout is not a terminal;
-<code>-json</code> forces JSON. See also the build profile in
-[diagnostics](docs/diagnostics.md).
-
-### jul posture
-
-Evaluates Jul's seven-area gateway security posture locally from the supplied
-configuration. It does not query a running server.
-
-| Flag | Default | Meaning |
-| --- | --- | --- |
-| <code>-config FILE</code> | <code>server.toml</code> | Configuration file. |
-| <code>-json</code> | off | Emit the report as JSON. |
-| <code>-timeout D</code> | <code>30s</code> | Evaluation timeout. |
-
-Exit codes: <code>0</code> no error findings, <code>1</code> report contains
-errors or evaluation failed, <code>2</code> invalid usage. See
-[Security posture](docs/security-posture.md).
-
-### jul waf evaluate, manifest, and verify-assets
-
-These are **local** WAF policy commands. Build with <code>-tags waf</code>.
-All accept <code>-timeout D</code> (default <code>30s</code>) and
-<code>-json</code>. WAF event inspection is a remote admin API query documented
-in [Remote CLI](docs/remote-cli.md).
-
-| Command | Options | Purpose |
-| --- | --- | --- |
-| <code>jul waf evaluate</code> | <code>-config FILE</code>, <code>-baseline FILE</code>, <code>-fixtures FILE</code>, <code>-scope SCOPE</code>, <code>-version-key-file PATH</code>, <code>-timeout D</code>, <code>-json</code> | Evaluate a candidate policy against built-in or supplied fixtures. |
-| <code>jul waf manifest</code> | <code>-config FILE</code>, <code>-scope SCOPE</code>, <code>-out FILE</code>, <code>-version-key-file PATH</code>, <code>-timeout D</code>, <code>-json</code> | Write or print a manifest of the selected policy and external assets. |
-| <code>jul waf verify-assets</code> | <code>-config FILE</code>, required <code>-manifest FILE</code>, <code>-version-key-file PATH</code>, <code>-timeout D</code>, <code>-json</code> | Verify the policy and external assets against a saved manifest. |
-
-A scope is <code>global</code>, a durable route ID, or a location path. The
-version-key flag is optional for offline operations; see
-[WAF policy evaluation and asset recovery](docs/waf.md). Exit codes:
-<code>0</code> completed successfully, <code>1</code> evaluation/verification or
-configuration error, <code>2</code> invalid usage.
-
-### jul completion
-
-Generates scripts for <code>bash</code>, <code>zsh</code>, <code>fish</code>,
-and <code>powershell</code> (also accepted as <code>pwsh</code>). Completion is
-currently partial: the generated scripts do not yet list local
-<code>posture</code> or <code>waf evaluate</code>, <code>waf manifest</code>, or <code>waf verify-assets</code>
-commands. The completion command itself accepts a shell name; install or source
-the output according to your shell's conventions.
-
-### CLI troubleshooting
-
-For a full incident playbook covering startup, reloads and restart-required
-changes, service discovery, plugins, and soak interpretation, see
-[docs/troubleshooting.md](docs/troubleshooting.md).
-
-- **Config rejected on start or reload?** Run <code>jul lint -config server.toml</code>
-  for lint findings and <code>jul doctor -config server.toml</code> for read-only
-  local diagnostics. A running server keeps its last valid configuration on a
-  failed reload.
-- **Not sure a change is safe?** Run <code>jul check -config server.toml</code>
-  for structural and stateless runtime checks, then exercise the relevant routes
-  in a running instance.
-- **Want a quick local server?** <code>jul run --serve .</code> needs no config
-  file.
-
----
+The in-tree benchmarks cover routing, TLS, authentication, proxying, cache,
+gRPC and HTTP/3. See [benchmark methodology and tuning](docs/benchmarks.md).
 
 ## Migrating from NGINX
 
-The `importer` build tag enables a **best-effort migration aid**, not an
-NGINX-equivalence certificate. It classifies source directives as translated,
-approximated, ignored or blocking, with source locations and guidance. Review
-those findings and validate the generated Jul configuration before cutover.
+Build with the `importer` tag, assess and translate the supported configuration,
+then validate it:
 
 ```bash
 go build -tags importer -o jul ./cmd/jul
-./jul import nginx --assess --follow-includes --root /etc/nginx /etc/nginx/nginx.conf
-./jul import nginx --follow-includes --root /etc/nginx \
-  --input /etc/nginx/nginx.conf --output server.toml \
-  --report migration-assessment.json
+./jul import nginx --assess nginx.conf
+./jul import nginx -o server.toml nginx.conf
 ./jul check -config server.toml
 ```
 
-Include traversal is **off by default** and requires `--follow-includes`; the
-explicit root confines both direct files and symlink targets. Do not treat a
-successful parse or generated TOML as proof of traffic equivalence. Inspect
-blocking and approximate findings, then test the Jul candidate against the
-behaviour your NGINX estate actually uses. The assessment may exit with code
-`3` when manual action is required (as the sample fixture does); resolve that
-result before cutover. The assessment schema and exact directive boundaries are
-in the [importer guide](docs/nginx-importer.md)
-and [migration assessment](docs/nginx-assessment.md); the [migration corpus](docs/nginx-migration-corpus.md)
-records the tested scenarios and remaining differences.
-
-Published v2.0.0 includes the base importer and the Beta assessment/provenance/include
-surface. Published v2.1.0 adds the later bounded stream, protocol and
-affinity translations and focused NGINX-versus-Jul tests. Those translations
-remain approximated or blocking where the guides say so; they are not universal
-equivalence. Use the [status matrix](docs/status.md) and the installed binary's
-version when assessing a specific deployment. A sample input and walkthrough
-live under [`examples/migrate`](examples/migrate).
+Include traversal is opt-in and should be confined to an explicit root.
+**Review the assessment and validate the generated TOML before cutover.** See
+the [importer guide](docs/nginx-importer.md), [assessment guide](docs/nginx-assessment.md),
+and [runnable migration example](examples/migrate/README.md).
 
 ## Configuration reference
 
-Jul.IA is configured by a single TOML document. The top-level tables are
-`[global]`, `[[servers]]`, `[[upstreams]]`, `[cache]`, and `[admin]`.
+Start with the [minimal TOML example](docs/getting-started.md#your-first-config-file),
+compare it with the bundled [`server.toml`](server.toml), then use the
+[canonical configuration guide](docs/configuration.md) and its
+[generated field reference](docs/generated/config-reference.md).
 
-An illustrative config template (create `/srv/www/example`, start backends on
-ports 3000 and 3001, and set `JUL_ADMIN_TOKEN` in the server process environment
-before running it; adapt paths, hosts and credentials to your deployment):
+## Command-line usage
 
-```toml
-[global]
-log_level = "info"
-shutdown_timeout = "30s"
+These are local CLI commands; live administration is covered by the
+[remote CLI reference](docs/remote-cli.md). For a binary built from current
+source, run `./jul help` (PowerShell: `.\jul.exe help`) for its overview and
+`./jul <command> --help` for focused help. See the
+[local CLI reference](docs/cli.md) for flags, defaults, exit codes and
+troubleshooting.
 
-[[servers]]
-listen = "0.0.0.0:8080"
-server_names = ["localhost", "example.com"]
+- `jul` / `jul serve` — start configured serving.
+- `jul run --serve DIR` / `jul run --proxy TARGET` — run without a TOML file.
+- `jul version-key init` — provision a protected effective-version key.
+- `jul check` / `jul lint` — validate configuration and report findings.
+- `jul fmt` — format TOML.
+- `jul doctor` / `jul support-bundle` — diagnose locally or create a bounded bundle.
+- `jul healthcheck` — probe a running server.
+- `jul posture` — evaluate local security posture.
+- `jul import nginx` — assess or translate NGINX configuration (`importer` tag).
+- `jul waf evaluate|manifest|verify-assets` — local WAF tools (`waf` tag).
+- `jul version` / `jul capabilities` — inspect build and version information.
+- `jul completion SHELL` — generate shell completion.
+- `jul status` / `jul plan` / `jul diff` — inspect or preview remote state.
+- `jul apply` / `jul stage` / `jul rollback` — change remote configuration.
+- `jul cache inspect` / `jul cache purge` — inspect or purge remote cache.
 
-  [[servers.locations]]
-  match = { type = "prefix", path = "/" }
-  root  = "/srv/www/example"
-  index = ["index.html", "index.htm"]
-  try_files = ["$uri", "$uri/", "/index.html"]
+## Security and known limitations
 
-  [[servers.locations]]
-  match = { type = "prefix", path = "/api/" }
-  proxy_pass = "http://backend"
-  cache = true
+Report vulnerabilities using [SECURITY.md](SECURITY.md). Review
+[known limitations](docs/known-limitations.md) before deployment; build
+profiles and feature maturity are documented in the
+[status matrix](docs/status.md).
 
-    [servers.locations.headers]
-    Host = "$host"
-    X-Real-IP = "$remote_addr"
-    X-Forwarded-For = "$proxy_add_x_forwarded_for"
+## License
 
-[[upstreams]]
-name = "backend"
-strategy = "round_robin"
-servers = ["127.0.0.1:3000", "127.0.0.1:3001"]
-
-[cache]
-enabled = true
-memory_max_size = "64m"
-max_entry_size = "64m"
-default_ttl = "60s"
-stale_while_revalidate = "30s"
-stale_if_error = "300s"
-
-[admin]
-enabled = true
-listen = "127.0.0.1:9090"
-token = "${env:JUL_ADMIN_TOKEN}"
-console = true
-```
-
-The full **configuration reference** — every key, type, default, and example —
-lives in [`docs/configuration.md`](docs/configuration.md) so it can be updated
-independently and deep-linked. An exhaustive, generated field-by-field
-reference (regenerated from the schema, never hand-edited) is also available:
-[`docs/generated/config-reference.md`](docs/generated/config-reference.md),
-[`docs/generated/config.schema.json`](docs/generated/config.schema.json) (JSON
-Schema 2020-12), and [`docs/generated/config-metadata.json`](docs/generated/config-metadata.json).
-
-Key sections covered there:
-
-- [`[global]`](docs/configuration.md#global) — worker threads, logging, shutdown
-- [`[[servers]]`](docs/configuration.md#servers) — listeners, TLS, timeouts
-- [`[[servers.locations]]`](docs/configuration.md#serverslocations) — matching, static files, proxy, auth, rate limits
-- [`[[upstreams]]`](docs/configuration.md#upstreams) — load balancing, health checks, service discovery
-- [`[cache]`](docs/configuration.md#cache) — two-tier cache, stale-while-revalidate, stale-if-error
-- [`[compression]`](docs/configuration.md#compression) — gzip, Brotli, Zstd
-- [`[rate_limit]`](docs/configuration.md#rate_limit) — token-bucket limiting
-- [`[admin]`](docs/configuration.md#admin) — admin listener and console
-- [`[observability.*]`](docs/configuration.md#observabilitytracing) — tracing, metrics, and explicitly enableable/disableable access logs
-- [TLS](docs/configuration.md#tls) — static certificates, mTLS
-- [ACME](docs/configuration.md#automatic-https-acme) — Let's Encrypt automation
-- [HTTP/3](docs/configuration.md#http3-quic) — QUIC listener
-- [`[plugins]`](docs/configuration.md#plugins) — WASM plugins
-- [`[[stream]]`](docs/configuration.md#stream) — L4 TCP/UDP proxy
-
-HTTP active health probes support bounded secret-bearing headers and virtual-host
-routing; gRPC probes can override authority without changing backend TLS trust.
-See [health configuration](docs/health.md#probe-headers-and-routing-identity).
-For expiring media/download links, see the [signed-URL WASM recipe](examples/plugins/signed-url/README.md).
-
-Unreleased cache operations: [bounded metadata inspection and observed decision evidence](docs/cache.md#bounded-cache-inspection) complement the existing preview-confirmed invalidation workflow.
+Jul.IA is licensed under the [GNU Affero General Public License v3.0](LICENSE).

@@ -26,6 +26,7 @@ REPOSITORY = "victornife/jul"
 WORKFLOW = "victornife/jul/.github/workflows/release.yml"
 PROVENANCE = "https://slsa.dev/provenance/v1"
 SBOM = "https://spdx.dev/Document/v2.3"
+GITHUB_BLOB_PREFIX = f"https://github.com/{REPOSITORY}/blob/"
 HISTORICAL_RELEASES = {
     "v2.1.0": "0951090a6fb7703769a15b4749be9664a9842c98",
     "v2.2.0": "b12e051139f652b400cff37d9f063f5637a7d550",
@@ -69,6 +70,53 @@ def check_identity(metadata, tag, commit, operating_system, architecture):
     for key, value in expected.items():
         if metadata.get(key) != value:
             raise RuntimeError(f"package identity mismatch for {key}")
+
+
+def check_readme_links(package, readme):
+    for match in re.finditer(r"\]\(([^)\s]+)", readme):
+        target = match.group(1)
+        if target.startswith(("https://", "http://", "mailto:", "#")):
+            continue
+        path = target.split("#", 1)[0].split("?", 1)[0]
+        if path:
+            resolved = (package / path).resolve()
+            if not resolved.is_relative_to(package.resolve()) or not resolved.is_file():
+                raise RuntimeError(f"unresolved packaged README link: {target}")
+
+
+def check_packaged_readme(package, readme, source_ref):
+    markers = re.findall(r"<!-- jul-release-links: ([^ ]+) -->", readme)
+    if markers != [source_ref]:
+        raise RuntimeError(f"README source-ref marker mismatch: expected {source_ref}")
+    license_linked = any(
+        target.split("#", 1)[0].split("?", 1)[0] == "LICENSE"
+        and not target.startswith(("https://", "http://", "mailto:", "#"))
+        for target in re.findall(r"\]\(([^)\s]+)", readme)
+    )
+    if not license_linked or not (package / "LICENSE").is_file():
+        raise RuntimeError("README must link to the bundled LICENSE file")
+    check_readme_links(package, readme)
+    expected_prefix = f"{GITHUB_BLOB_PREFIX}{source_ref}/"
+    for match in re.finditer(r"\]\(([^)\s]+)", readme):
+        target = match.group(1)
+        if target.startswith(GITHUB_BLOB_PREFIX) and not target.startswith(expected_prefix):
+            raise RuntimeError(f"README documentation link is not pinned to {source_ref}: {target}")
+
+
+def check_staged_archive(archive, source_ref):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.+_-]*", source_ref):
+        raise RuntimeError("source ref must be a non-empty Git ref name without URL delimiters")
+    with tempfile.TemporaryDirectory(prefix="staged-package-check-") as temporary:
+        extraction = Path(temporary)
+        unpack(archive, extraction)
+        packages = [entry for entry in extraction.iterdir() if entry.is_dir()]
+        if len(packages) != 1:
+            raise RuntimeError("staged archive must contain exactly one package directory")
+        readme = packages[0] / "README.md"
+        if not readme.is_file():
+            raise RuntimeError("staged archive is missing README.md")
+        check_packaged_readme(packages[0], readme.read_text(encoding="utf-8"), source_ref)
+    print(f"staged README/archive links verified for {source_ref}")
 
 
 def native_architecture(machine, environment, windows):
@@ -147,6 +195,8 @@ def verify_archive(folder, tag, commit, operating_system, architecture, profile,
     for required in sorted(required_files):
         if not (package / required).is_file():
             raise RuntimeError(f"missing package file: {required}")
+    if "<!-- jul-release-links:" in readme:
+        check_packaged_readme(package, readme, tag)
     sbom = json.loads((package / "jul.spdx.json").read_text())
     if not sbom.get("spdxVersion", "").startswith("SPDX-"):
         raise RuntimeError("invalid bundled SPDX SBOM")
@@ -259,6 +309,8 @@ def self_test():
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--staged-archive", type=Path)
+    parser.add_argument("--source-ref")
     parser.add_argument("--tag")
     parser.add_argument("--commit")
     parser.add_argument("--os", choices=("linux", "darwin", "windows"))
@@ -268,6 +320,11 @@ def main():
     arguments = parser.parse_args()
     if arguments.self_test:
         self_test()
+        return
+    if arguments.staged_archive is not None:
+        if not arguments.source_ref:
+            parser.error("--source-ref is required with --staged-archive")
+        check_staged_archive(arguments.staged_archive, arguments.source_ref)
         return
     if not all((arguments.tag, arguments.commit, arguments.os, arguments.arch, arguments.directory, arguments.report)):
         parser.error("tag, commit, os, arch, directory and report are required")
