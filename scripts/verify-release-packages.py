@@ -228,6 +228,26 @@ def request(url, token=None):
         return response.status, response.read()
 
 
+def keyless_run_environment(home):
+    home = Path(home).resolve()
+    env = dict(os.environ)
+    for name in ("APPDATA", "XDG_CONFIG_HOME", "XDG_STATE_HOME"):
+        env.pop(name, None)
+    env.pop("JUL_EFFECTIVE_VERSION_KEY_FILE", None)
+    env["HOME"] = str(home)
+    env["USERPROFILE"] = str(home)
+    if os.name == "nt":
+        config_root = home / "AppData" / "Roaming"
+        env["APPDATA"] = str(config_root)
+    elif platform.system() == "Darwin":
+        config_root = home / "Library" / "Application Support"
+    else:
+        config_root = home / "state"
+        env["XDG_STATE_HOME"] = str(config_root)
+    key_path = config_root / "jul" / "effective-version.key"
+    return env, config_root, key_path
+
+
 def exercise(binary, configuration, traffic, admin, token, full, version_key_file=None):
     command(binary, "check", "-config", configuration)
     # A source harness can also validate an older released package. Only newer
@@ -279,6 +299,93 @@ def exercise(binary, configuration, traffic, admin, token, full, version_key_fil
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait()
+
+
+def exercise_keyless_run(binary, *, mode, site, proxy_target, expected_body, key_root=None):
+    with tempfile.TemporaryDirectory(prefix="release-keyless-", dir=key_root) as temporary:
+        root = Path(temporary).resolve()
+        env, config_root, key_path = keyless_run_environment(root)
+        config_root.mkdir(parents=True)
+
+        traffic = free_port()
+        arguments = [str(binary), "run", "--listen", f"127.0.0.1:{traffic}"]
+        if mode == "serve":
+            arguments += ["--serve", str(Path(site).resolve())]
+        elif mode == "proxy":
+            arguments += ["--proxy", proxy_target]
+        else:
+            raise RuntimeError(f"unsupported keyless run mode: {mode}")
+
+        options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {}
+        with tempfile.TemporaryFile(mode="w+t") as output:
+            process = subprocess.Popen(arguments, stdout=output, stderr=subprocess.STDOUT,
+                                       env=env, **options)
+            try:
+                url = f"http://127.0.0.1:{traffic}/"
+                deadline = time.monotonic() + 30
+                while True:
+                    if process.poll() is not None:
+                        output.flush()
+                        output.seek(0)
+                        raise RuntimeError(f"keyless {mode} startup exited: {process.returncode}: {output.read()[-2000:]}")
+                    try:
+                        result = request(url)
+                        if result[0] == 200:
+                            break
+                    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError):
+                        pass
+                    if time.monotonic() >= deadline:
+                        output.flush()
+                        output.seek(0)
+                        raise RuntimeError(f"keyless {mode} startup timed out: {output.read()[-2000:]}")
+                    time.sleep(0.1)
+                if result != (200, expected_body):
+                    raise RuntimeError(f"keyless {mode} response mismatch: {result!r}")
+                output.flush()
+                output.seek(0)
+                if "process-only effective-version context" not in output.read():
+                    raise RuntimeError(f"keyless {mode} did not report process-only identity")
+                if key_path.exists() or key_path.parent.exists():
+                    raise RuntimeError(f"keyless {mode} created protected key state")
+            finally:
+                if process.poll() is None:
+                    process.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
+                    try:
+                        process.wait(timeout=15)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
+
+
+def supports_keyless_startup(tag):
+    match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)(?:-rc\.\d+)?", tag)
+    if not match:
+        raise RuntimeError(f"unsupported release tag for keyless startup check: {tag}")
+    return tuple(map(int, match.groups())) >= (2, 4, 0)
+
+
+KEYLESS_CHECKS = (
+    "keyless_static_startup",
+    "keyless_proxy_startup",
+    "keyless_no_persisted_key",
+)
+
+
+def verify_keyless_startup(binary, *, site, proxy_target, static_body, proxy_body, key_root=None):
+    exercise_keyless_run(binary, mode="serve", site=site, proxy_target=None,
+                         expected_body=static_body, key_root=key_root)
+    exercise_keyless_run(binary, mode="proxy", site=None, proxy_target=proxy_target,
+                         expected_body=proxy_body, key_root=key_root)
+    return dict.fromkeys(KEYLESS_CHECKS, "passed")
+
+
+def verify_release_keyless_startup(binary, tag, *, site, proxy_target, static_body,
+                                   proxy_body, key_root=None):
+    if not supports_keyless_startup(tag):
+        return dict.fromkeys(KEYLESS_CHECKS, "not applicable (target predates v2.4.0)")
+    return verify_keyless_startup(binary, site=site, proxy_target=proxy_target,
+                                  static_body=static_body, proxy_body=proxy_body,
+                                  key_root=key_root)
 
 
 def self_test():
@@ -416,6 +523,12 @@ SecRule REQUEST_URI "@streq /blocked" "id:9910201,phase:1,deny,status:403,log,ms
                     exercise(executable, configuration, traffic, admin, token, profile == "full",
                              version_key_file=version_key_file)
                     verification[stage] = "passed"
+                    if stage == "upgrade":
+                        verification.update(verify_release_keyless_startup(
+                            executable, arguments.tag, site=site,
+                            proxy_target=f"http://127.0.0.1:{backend.server_port}",
+                            static_body=b"release-static\n", proxy_body=b"release-proxy\n",
+                            key_root=key_root))
                 report["profiles"][profile] = verification
     finally:
         backend.shutdown()

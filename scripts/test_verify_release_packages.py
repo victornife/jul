@@ -48,6 +48,49 @@ class VerificationTests(unittest.TestCase):
         self.statements = {}
         self.failure = None
 
+    @unittest.skipIf(os.name == "nt", "symlinked temporary roots are not portable on Windows")
+    def test_keyless_environment_resolves_macos_home_and_uses_native_key_path(self):
+        physical_home = self.root / "physical-home"
+        physical_home.mkdir()
+        linked_home = self.root / "linked-home"
+        linked_home.symlink_to(physical_home, target_is_directory=True)
+        with patch.object(verifier.platform, "system", return_value="Darwin"), patch.dict(
+                verifier.os.environ, {"XDG_CONFIG_HOME": str(self.root / "wrong-config")}):
+            env, config_root, key_path = verifier.keyless_run_environment(linked_home)
+        self.assertEqual(env["HOME"], str(physical_home.resolve()))
+        self.assertEqual(config_root, physical_home / "Library" / "Application Support")
+        self.assertEqual(key_path, config_root / "jul" / "effective-version.key")
+        self.assertNotIn("XDG_CONFIG_HOME", env)
+
+    def test_keyless_startup_applies_only_to_v240_and_later(self):
+        for tag, expected in (
+                ("v2.3.1", False), ("v2.4.0-rc.1", True),
+                ("v2.4.0", True), ("v3.0.0", True)):
+            with self.subTest(tag=tag):
+                self.assertEqual(verifier.supports_keyless_startup(tag), expected)
+        with self.assertRaisesRegex(RuntimeError, "unsupported release tag"):
+            verifier.supports_keyless_startup("not-a-release")
+
+    def test_older_release_targets_report_keyless_startup_as_not_applicable(self):
+        with patch.object(verifier, "verify_keyless_startup") as verify:
+            result = verifier.verify_release_keyless_startup(
+                Path("jul"), "v2.3.1", site=None, proxy_target=None,
+                static_body=b"", proxy_body=b"")
+        verify.assert_not_called()
+        self.assertEqual(set(result), set(verifier.KEYLESS_CHECKS))
+        self.assertTrue(all(value.startswith("not applicable") for value in result.values()))
+
+    def test_v240_release_target_runs_keyless_startup_checks(self):
+        expected = dict.fromkeys(verifier.KEYLESS_CHECKS, "passed")
+        with patch.object(verifier, "verify_keyless_startup", return_value=expected) as verify:
+            result = verifier.verify_release_keyless_startup(
+                Path("jul"), "v2.4.0", site=Path("site"), proxy_target="http://127.0.0.1:8080",
+                static_body=b"static", proxy_body=b"proxy", key_root=self.root)
+        verify.assert_called_once_with(
+            Path("jul"), site=Path("site"), proxy_target="http://127.0.0.1:8080",
+            static_body=b"static", proxy_body=b"proxy", key_root=self.root)
+        self.assertEqual(result, expected)
+
     def fixture(self, os_name="linux", profile="lean", contents=b"fixture",
                 current_readme=False, omit=()):
         name = f"jul_{TAG}_{os_name}_amd64_{profile}"
@@ -395,6 +438,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('cp README.md GOVERNANCE.md SECURITY.md LICENSE server.toml', packaged_step["run"])
         self.assertIn("git rev-parse --verify HEAD", packaged_step["run"])
         self.assertIn("--staged-archive \"$archive\"", packaged_step["run"])
+        macos_smoke = (ROOT / "scripts/macos-package-first-run.py").read_text()
+        self.assertIn("release_verifier.verify_keyless_startup(", macos_smoke)
 
     def test_release_matrix_and_required_archive_attestation(self):
         workflow = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())

@@ -21,15 +21,15 @@
 # parser" (parsing is done by the standard library or a vetted dependency);
 # any other null carries its rationale in the row's notes.
 #
-# Updated 2026-11-30 after stable v2.3.1 publication from ef409c0c and the
-# post-release merges of #406 application-outcome classification, #435/#742
-# WebSocket support, and #745/#746 traffic controls. These additive Beta/merged
-# rows do not inherit older GA/soak evidence or modify published archives.
+# Updated 2026-12-03 while preparing v2.4.0 from the v2.3.1 baseline.
+# Post-release merges include DNS-01, explicit-loopback keyless startup,
+# download/response/upload pacing, traffic controls and WebSocket support.
+# These additive Beta/merged rows do not inherit older GA/soak evidence.
 # Runtime and affected logging evidence retain their exact source identities;
 # docs/soak-evidence.md and #480 record the post-fix impact review and limits.
 
 version: 2
-updated: '2026-11-24'
+updated: '2026-12-03'
 features:
 - id: Y1-01
   name: TLS + automatic HTTPS (ACME)
@@ -65,8 +65,8 @@ features:
     7: true
     8: null
     9: true
-  notes: 'Additive #433 capability; local Pebble evidence does not establish real-provider staging, release or soak, and does not inherit the existing TLS/ACME GA evidence.'
-  delivery: implemented
+  notes: 'Merged under #433 after stable v2.3.1. BIND/Pebble evidence covers issuance, renewal and TXT cleanup; public Let''s Encrypt staging has not been run because no authorized disposable zone was available. DNS-01 remains Beta and is not production-qualified; it does not inherit the existing TLS/ACME GA evidence.'
+  delivery: merged
 - id: Y1-02
   name: Compression (gzip / Brotli / Zstd)
   tags:
@@ -618,7 +618,7 @@ features:
     7: false
     8: null
     9: true
-  notes: 'Merged for #745 after stable v2.3.1. The configuration, typed Console surface, provider-free example and Status projection meet the minimum Beta documentation/example/operability items. Deployment and production-upstream qualification remain open; this process-local application capability does not inherit legacy rate-limit or CGC-RES GA evidence. Criterion 8 is not applicable because the feature uses the existing TOML parser and closed-set validation.'
+  notes: 'Merged for #745 after stable v2.3.1. The configuration, typed Console surface, provider-free example and Status projection meet the minimum Beta documentation/example/operability items. Local workload evidence is limited to the tested WSL setup; production/staging, remote-network and production-upstream qualification remain open. This process-local capability does not inherit legacy rate-limit or CGC-RES GA evidence. Criterion 8 is not applicable because the feature uses the existing TOML parser and closed-set validation.'
 - id: EARLY-ADMISSION
   name: Early traffic admission and operation capacity limits
   tags:
@@ -637,7 +637,7 @@ features:
     7: false
     8: null
     9: true
-  notes: 'Merged for #746 after stable v2.3.1. The guide, runnable examples and Console Status surface meet the minimum Beta documentation/example/operability items. Representative staging and deployment qualification remain open; this candidate does not inherit legacy rate-limit or CGC-RES GA evidence. Criterion 8 is not applicable because the feature uses the existing TOML parser and closed-set validation.'
+  notes: 'Merged for #746 after stable v2.3.1. The guide, runnable examples and Console Status surface meet the minimum Beta documentation/example/operability items. Local workload evidence is limited to its tested setup; production/staging, remote-network and deployment qualification remain open, and no live managed-edge qualification is claimed. This process-local control does not inherit legacy rate-limit or CGC-RES GA evidence. Criterion 8 is not applicable because the feature uses the existing TOML parser and closed-set validation.'
 - id: WS-EXT-CONNECT
   name: WebSocket Extended CONNECT on HTTP/2 and HTTP/3 frontends
   tags:
@@ -676,6 +676,81 @@ features:
     8: null
     9: true
   notes: 'Merged through #744 after stable v2.3.1 as an opt-in per-upstream protocol selector; HTTP/1.1 remains the default and native HTTP/2 upstreams remain deferred under #741. The guide, runnable example and Console/API surfaces are present. This capability remains Beta and does not inherit HTTP/3 listener or Core HTTP GA/soak evidence. Criterion 8 is not applicable because protocol parsing is handled by the standard library and protocol dependencies.'
+- id: KEYLESS-LOOPBACK
+  name: Explicit-loopback keyless zero-config startup
+  tags:
+  - core
+  maturity: Beta
+  delivery: merged
+  doc: effective-versions.md
+  criteria:
+    1: true
+    2: false
+    3: true
+    4: false
+    5: false
+    6: true
+    7: false
+    8: null
+    9: true
+  notes: 'Merged through #773 after stable v2.3.1. Synthesized `jul run --serve` and `jul run --proxy` can use a process-only identity only when the protected platform-default key is verified absent and the listener is numeric loopback. Configured serving and non-loopback listeners still require a protected key; established-state recovery requires the original key. The v2.3.1 binary does not include this behavior.'
+- id: HTTP-GET-PACING
+  name: HTTP GET download pacing
+  tags:
+  - core
+  - console
+  maturity: Beta
+  delivery: merged
+  doc: download-pacing.md
+  criteria:
+    1: true
+    2: false
+    3: true
+    4: false
+    5: false
+    6: true
+    7: false
+    8: null
+    9: true
+  notes: 'Merged through #754/#764 for #626. The 130/130 constrained-link matrix was run on earlier feature head `c98ceb88`; final #764 hosted checks and complete move-aware coverage passed, but the complete Codecov comparison remained unverified. The process-local budget counts encoded body bytes accepted by Jul''s writer, not network emission, and has no production ISP/NIC qualification or physical wire-rate guarantee.'
+- id: HTTP-POST-PACING
+  name: HTTP POST response pacing
+  tags:
+  - core
+  - console
+  maturity: Beta
+  delivery: merged
+  doc: download-pacing.md
+  criteria:
+    1: true
+    2: false
+    3: true
+    4: false
+    5: false
+    6: true
+    7: false
+    8: null
+    9: true
+  notes: 'Merged under #768 through #770 with the #771 security/CI follow-up. POST responses are explicitly opted in per route and share the process-wide download budget; this is separate from request-body upload pacing. Loopback and race-test evidence in the closure records does not establish production network qualification or a GA claim.'
+- id: HTTP-UPLOAD-PACING
+  name: Flat HTTP upload pacing
+  tags:
+  - core
+  - console
+  maturity: Beta
+  delivery: merged
+  doc: upload-pacing.md
+  criteria:
+    1: true
+    2: false
+    3: true
+    4: false
+    5: false
+    6: true
+    7: false
+    8: null
+    9: true
+  notes: 'Merged through #772 for #768. Its loopback qualification recorded 15/15 scenarios including 2 GiB HTTP/1.1, HTTP/2 and HTTP/3 transfers with matching hashes, exact accounting and zero refusals; hosted move-aware changed-Go coverage passed while Codecov patch remained failed. This is lab evidence, not production ISP/NIC qualification. Hierarchical sub-pools and borrowing remain outside scope under open #769.'
 - id: AUTO-AUTH
   name: Configuration authority and managed drift
   tags:

@@ -50,8 +50,8 @@ POST opt-in does not make POST responses cacheable. HEAD has no body; PUT,
 PATCH and other methods are unshaped. Accepted
 WebSocket tunnel frames are excluded, although handshake refusal bodies can be
 paced. Eligible plugin-bearing routes are rejected when pacing is enabled.
-A separate inbound upload budget remains tracked in
-[#768](https://github.com/victornife/jul/issues/768).
+Request bodies can use the separate process-wide
+[upload pacing](upload-pacing.md) budget.
 
 An opted-in proxy POST performs a bounded 100 ms credit probe after normal
 route security and upstream admission, before dispatch. A full pacing queue or

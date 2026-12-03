@@ -114,6 +114,25 @@ the WAF section below. On v2.2.0 or an older package, apply the interim measures
   existing value remains under its external owner's control. See
   [TLS/ACME](tls-acme.md#dns-01-with-rfc-2136-and-tsig).
 
+- **Download, POST-response and upload pacing are Beta and process-local.**
+  Download pacing counts content-encoded bytes accepted by Jul's downstream
+  writer, not bytes emitted on the network; neither response nor upload pacing
+  shapes a shared physical link or guarantees a wire-rate ceiling. The 130/130
+  constrained-link matrix for download pacing was run on an earlier #764
+  feature head. The merged #772 upload qualification records 15/15 loopback
+  scenarios, including 2 GiB HTTP/1.1, HTTP/2 and HTTP/3 transfers; these are
+  lab results, not production ISP/NIC qualification. Hierarchical sub-pools
+  and borrowing remain deferred under #769. See
+  [download pacing](download-pacing.md) and [upload pacing](upload-pacing.md).
+
+- **Application quotas and early admission remain Beta and process-local.**
+  The recorded local workload evidence for #745/#746 is limited to its tested
+  WSL setup. Production/staging, remote-network and production-upstream
+  qualification remain open; no live managed-edge qualification is claimed.
+  HTTP handler slots do not prove that downstream database or background work
+  has stopped. See [rate limiting](ratelimit.md) and
+  [traffic protection](traffic-protection.md).
+
 - **Per-route HTTP metrics are opt-in and Beta.** Enabling
   `observability.metrics.route_label` requires restart because collector
   dimensions are process-owned. Only durable route IDs are shown as individual

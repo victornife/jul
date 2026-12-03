@@ -54,9 +54,13 @@ your browser. The commands below work in Bash and PowerShell.
 > **Published v2.3.1 binary:** initialize its protected key once before its
 > first serving command with `./jul version-key init` (PowerShell:
 > `.\jul.exe version-key init`). Current source can run these explicit numeric
-> loopback examples without initialization. For established deployments,
-> restore or select the original protected key rather than initializing a
-> replacement. See [key provisioning and recovery](docs/effective-versions.md).
+> loopback examples without initialization only when the platform-default key
+> is verified absent; this process-only identity applies to synthesized
+> `jul run --serve` and `jul run --proxy`, not configured serving. The default
+> `:8080`, hostnames, wildcard and non-loopback listeners still require a
+> protected key. For established deployments, restore or select the original
+> protected key rather than initializing a replacement. See
+> [key provisioning and recovery](docs/effective-versions.md).
 
 **Create `public/index.html`:**
 
@@ -119,8 +123,9 @@ ways it can complement other tools, see the
   controls; the [WAF](docs/waf.md) requires the `waf` build tag.
 - **Caching and performance:** [shared response caching](docs/cache.md),
   compression and bounded [download](docs/download-pacing.md) and
-  [upload pacing](docs/upload-pacing.md). These pacing candidates are in current
-  source; their qualification and maturity remain separate.
+  [upload pacing](docs/upload-pacing.md). These opt-in pacing controls are
+  Beta and process-local; they do not guarantee a physical wire-rate ceiling
+  or provide hierarchical sub-pools.
 - **Traffic controls:** [rate limits](docs/ratelimit.md), backend health and
   resilience; current source also includes Beta opt-in quotas and admission
   controls.

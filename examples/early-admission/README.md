@@ -57,7 +57,7 @@ For a deployment with an authenticated ingress, enable
 TLS and listener client-certificate verification, then explicitly map the
 verified ingress leaf certificate's lowercase SHA-256 DER fingerprint to a
 non-public class. Add independent attempts and active-slot allocations for
-that class. See [Early admission](../../docs/ratelimit.md#early-admission-746-candidate)
+that class. See [Early admission](../../docs/ratelimit.md#early-admission-746-beta)
 and [mutual TLS](../../docs/mtls.md) for the trust and listener requirements.
 The ingress certificate authenticates the peer, not the end user; user and
 service authorization and application quotas still apply separately.

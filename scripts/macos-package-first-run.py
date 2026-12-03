@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import http.server
+import importlib.util
 import os
 import signal
 import socket
@@ -16,6 +17,13 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+verifier_spec = importlib.util.spec_from_file_location(
+    "release_package_verifier", Path(__file__).with_name("verify-release-packages.py"))
+if verifier_spec is None or verifier_spec.loader is None:
+    raise RuntimeError("could not load release package verifier")
+release_verifier = importlib.util.module_from_spec(verifier_spec)
+verifier_spec.loader.exec_module(release_verifier)
 
 
 def unused_port() -> int:
@@ -138,6 +146,15 @@ def main() -> None:
                 b"Jul macOS proxy first run\n",
                 env,
             )
+            if sys.platform == "darwin":
+                release_verifier.verify_keyless_startup(
+                    binary,
+                    site=site,
+                    proxy_target=f"http://127.0.0.1:{origin.server_port}",
+                    static_body=b"Jul macOS static first run\n",
+                    proxy_body=b"Jul macOS proxy first run\n",
+                    key_root=home,
+                )
         finally:
             origin.shutdown()
             origin.server_close()
