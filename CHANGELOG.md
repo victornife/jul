@@ -11,112 +11,66 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ### Added
 
-- Allow a clean current-source checkout to use a process-only
-  effective-version context for `jul run --serve` and `jul run --proxy` only
-  when the protected platform-default key is verified absent and the effective
-  listener is an explicitly numeric loopback literal. No key or identity state
-  is written; independently generated contexts are incomparable across
-  launches. Explicit key selections, unsafe or inaccessible defaults,
-  configured serving, and non-loopback listeners remain fail-closed. The
-  published v2.3.1 binary retains its protected-key requirement.
-- Add explicit route-level POST response opt-in to the shared download
-  pacing budget, with bounded pre-dispatch admission, lifecycle fencing,
-  Console controls and pacing refusal attribution (#768 candidate).
-  Disabling does not drain unrelated requests; dormant policy edits do not
-  fence admission. HTTP/1 POST finalization retains a bounded write deadline,
-  and fully consumed requests can retain keep-alive. The runnable export
-  example caps upstream concurrency independently of the pacing credit probe.
-  Requests pin the budget with their handler generation across disable;
-  preview omits dormant opt-in fences, and final HTTP/1 socket timeouts retain
-  their committed status with pacing failure attribution. In-handler socket
-  write timeouts are attributed as write timeouts rather than the resulting
-  cancellation. Each request reserves its generation's file and syslog
-  access-log sinks, so retirement during the handler or the HTTP/1 final flush
-  records exactly once and never reopens a retired file or reconnects syslog
-  (including late requests, a pre-existing gap). Retired sinks are released at
-  most 5 seconds after generation retirement; later records are dropped and
-  reported as `access log sink retired`. Sinks are reserved when the request
-  pins its generation, syslog writes have a 1-second deadline and are
-  interrupted by retirement, and a stalled file write no longer blocks
-  unrelated file sinks. Reservations are discovered through the production
-  handler wrapper and discarded ones are released outside the pacing lock. A
-  reload returning to a path whose old writer is still closing waits for that
-  close, bounded by the reload deadline, so a path never has two writers.
-  Upload pacing and broader qualification remain pending.
-- Add an independent process-wide `[upload_pacing]` request-body budget for
-  POST, PUT and PATCH bodies on non-gRPC proxy routes opted in with
-  `upload_pacing_methods` (#768 Milestone 2). Admission waits at most
-  `admission_timeout` before reading the body or dispatching upstream and
-  refuses with an attributable `429` and `Retry-After`, after header-only WAF
-  rules; admitted uploads reserve a transfer slot and are never refused by
-  queue pressure, and return the slot once the body ends.
-  `read_stall_timeout`, `max_upload_duration` (until the upstream has the
-  whole body) and the listener `read_timeout` (from request arrival, including
-  HTTP/1.1 header time, and checked before admission) end slow bodies with
-  `408`. HTTP/1.1 paced requests run full duplex, so early origin
-  responses are delivered and completed at once. Each byte is charged once across WAF
-  inspection and forwarding. Reloads fence and drain only the routes and
-  methods whose pacing changes, including on routes not yet opted in, and roll
-  back on `reload_timeout`; upload-only edits never fence downloads; rate and
-  burst edits are live. Adds admin `upload_pacing_set` and
-  `location_set_upload_pacing_methods`, Console controls, status, preview
-  sizing and upload pacing metrics. Opted-in routes can override
-  `upload_admission_timeout`, `upload_read_stall_timeout` and
-  `upload_max_duration` (admin `location_set_upload_pacing_timers`); override
-  edits publish without fencing and apply to requests selected after
-  publication (already-selected requests keep their timers), while global timer
-  edits keep the route-scoped upload fence. Downloads stay open
-  for upload-only edits only when the loaded serving inputs are unchanged.
-- Add opt-in shared HTTP response-body pacing for eligible static and proxy
-  downloads, with bounded waiting, uninterrupted enabled rate/burst tuning,
-  reload-safe budget accounting, Console controls and a constrained-link
-  example (#626 candidate). Writer-accepted body bytes are not a
-  network-emission or NIC bandwidth guarantee; plugin compatibility and
-  broader deployment qualification remain pending.
-- Add a standalone two-level `jul help` CLI command (`jul help` / `jul --help`
-  for an intent-grouped overview separating local workflows, read-only admin
-  inspection, and live deployment mutations; `jul help <command>` / `jul
-  <command> --help` for focused pages including nested commands such as `jul
-  help cache purge` and `jul help waf evaluate` with build-profile status),
-  exiting `0` without loading configuration, credentials, or endpoints (#760).
-- Add opt-in generic application-outcome classification (`retry_on` and
-  pool-scoped `circuit_on` over `http_500`, `http_502`, `http_503`, `http_504`,
-  `http_429`) across HTTP reverse proxy, forward-auth, and JWKS, with bounded
-  `Retry-After` floor clamping, `1xx`/upgrade commitment guards, location
-  `retry_on` inheritance vs explicit `[]` disable, `retry.trigger` trace
-  attributes, Console Status/App Detail visibility, and approximated NGINX
-  `proxy_next_upstream` translation (#406). Defaults preserve transport-only
-  behaviour; passive outlier ejection (#522) is evaluated separately.
-- Add opt-in early attempt and reserved-slot policies, plus hard per-operation
-  HTTP concurrency ceilings and Console utilization (#746 candidate). The
-  application remains responsible for bounding database work after HTTP
-  cancellation; mixed-workload and deployment qualification remain pending.
-- Add opt-in process-local application quotas with fixed traffic-class
-  allocations, verified-principal and attributed-CIDR classification, route
-  operations, observe/enforce modes, reload-safe accounting, typed Console
-  editing and a provider-free example (#745 candidate). Production serving,
-  protocol and mixed-workload qualification remain pending; this is not a GA
-  claim.
-- Add WebSocket Extended CONNECT over HTTP/2 and HTTP/3 frontends, adapting to
-  HTTP/1.1 WebSocket backends. HTTP/2 advertisement remains a process-wide
-  startup opt-in; native HTTP/2 and HTTP/3 upstream transports remain separate
-  follow-up work (#435, #741, #742).
-- Add Beta ACME DNS-01 issuance and renewal using RFC 2136/TSIG, including
-  wildcard plus apex certificates, automatic ECDSA/RSA selection, guarded DNS
-  egress, listener-scoped SNI, Full Console creation/status and an mTLS example
-  (#433). A real-provider staging run and independent release/soak evidence
-  remain outstanding.
+- Add process-only effective-version identity for synthesized
+  `jul run --serve` and `jul run --proxy` configurations when the protected
+  platform-default key is verified absent and the listener is an explicitly
+  numeric loopback address. This does not write key or identity state;
+  configured serving, non-loopback listeners, and established-state recovery
+  still require the protected key. The latest stable v2.3.1 binary predates
+  this behavior.
+- Add opt-in process-wide response pacing for eligible static and non-gRPC
+  proxy GETs, with route-level opt-in for proxy POST responses on the same
+  budget. It charges content-encoded bytes accepted by Jul's downstream
+  writer, not network emission; it does not guarantee a physical link rate.
+  The 130/130 constrained-link matrix is recorded against an earlier #764
+  feature head, not as production or release-candidate qualification.
+- Add an independent, flat process-wide upload budget for opted-in POST, PUT
+  and PATCH bodies on non-gRPC proxy routes. The merged #772 qualification
+  records 15/15 loopback scenarios, including 2 GiB transfers over HTTP/1.1,
+  HTTP/2 and HTTP/3 with matching hashes, exact accounting and zero refusals.
+  This is lab evidence, not production ISP/NIC qualification; hierarchical
+  sub-pools and borrowing remain outside this release (#769).
+- Add Beta process-local application quotas with fixed traffic-class
+  allocations, verified-principal and attributed-CIDR classification,
+  operation limits, observe/enforce modes, Console controls and a
+  provider-free example (#745). Local workload evidence is limited to its
+  recorded WSL setup; production/staging, remote-network and
+  production-upstream qualification remain open.
+- Add Beta early attempt admission and reserved-slot policies, plus hard
+  per-operation HTTP concurrency ceilings and Console utilization (#746).
+  Local workload evidence is limited to its recorded setup; the application
+  still owns database-work bounds, and production/staging and managed-edge
+  qualification remain open.
+- Add opt-in application-outcome classification (`retry_on` and pool-scoped
+  `circuit_on`) for selected HTTP statuses across reverse proxy, forward-auth
+  and JWKS. Defaults preserve transport-only behavior; passive outlier ejection
+  (#522) remains separate.
+- Add WebSocket Extended CONNECT on HTTP/2 and HTTP/3 frontends with
+  HTTP/1.1 backend adaptation (#435), and opt-in native HTTP/3 WebSocket
+  upstreams (#742). HTTP/2 advertisement remains a process-wide startup
+  opt-in; native HTTP/2 upstream support remains deferred under #741.
+- Add opt-in Beta ACME DNS-01 issuance and renewal using RFC 2136/TSIG (#433).
+  BIND/Pebble evidence covers issuance, renewal and TXT cleanup. Public
+  Let's Encrypt staging issuance and renewal have not been run because no
+  authorized disposable zone was available; DNS-01 is not production-qualified
+  or GA.
+- Add `jul help` as an intent-grouped, two-level CLI guide that does not load
+  configuration, credentials or endpoints (#760). Add a safe, runnable
+  NGINX-to-WAF README demo (#773) and a minimal loopback `server.toml` example
+  to the README (#775).
 
 ### Fixed
 
-- Update the Console's React Router core and development-only cross-spawn
-  dependencies to patched releases for newly published security advisories.
-- Make `jul check`, `jul --check`, and offline WAF policy compilation strictly
-  read-only on disk (`SecAuditLog`, `SecDebugLog`, and `SecUploadDir` no longer
-  create or touch files during preflight while still enforcing governed
-  audit-writer and formatter rules), close transient preflight WAF/auth
-  instances, and redact resolved `${env:...}` / `${file:...}` secret values in
-  both text and `-json` preflight diagnostics (#758).
+- Prevent `config:apply` and preflight errors from disclosing resolved DNS-01
+  and other referenced secrets (#738). Make `jul check`, `jul --check`, and
+  offline WAF policy compilation read-only on disk and redact resolved
+  `${env:...}` / `${file:...}` values in text and JSON diagnostics (#758).
+- Update Console dependencies for published security advisories, including
+  React Router, `cross-spawn` and `minimatch`; fix a WebSocket relay test race
+  (#771).
+- Bundle `LICENSE` in release archives, pin packaged README documentation links
+  to the source SHA or release tag, and validate staged archive links before
+  attestation (#774).
 
 ## [2.3.1] - 2026-11-24
 

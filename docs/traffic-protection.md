@@ -1,10 +1,9 @@
 # Single-node traffic protection
 
-This guide composes Jul's request controls without requiring a bot provider.
-It is a **candidate**, not a production qualification or GA claim. The
-application quotas in the examples require the #745 implementation; early
-admission and operation concurrency limits require the #746 implementation.
-They are not promised by earlier releases.
+This guide composes Jul's Beta request controls without requiring a bot
+provider. The #745 application quotas and #746 early-admission controls are
+merged on `main`, but are absent from stable v2.3.1 and earlier releases.
+Local examples are not production qualification or a GA claim.
 The Console workflow additionally requires a build with the `console` tag and
 an enabled, authenticated admin server.
 
@@ -13,7 +12,7 @@ an enabled, authenticated admin server.
 For an attached route, Jul selects the route and derives the trusted client
 address, runs early admission, then the route's certificate checks, CORS,
 authentication and application-quota admission before dispatch. The
-[complete ordering and semantics](ratelimit.md#early-admission-746-candidate)
+[complete ordering and semantics](ratelimit.md#early-admission-746-beta)
 matter: an early ingress certificate identifies a verified peer, not the user
 behind it. It cannot grant an account or service quota by itself. A browser
 challenge, crawler label, header or unverified cookie is not authorization.
@@ -77,11 +76,12 @@ database work stopped.
 
 Request rates, handler concurrency and response bytes/s are different units.
 The [download pacing reference](download-pacing.md) and
-[workload](../examples/download-pacing/README.md)
-demonstrates the candidate shared response-body budget independently of these
-quota examples. It accounts for writer-accepted body bytes, not network
-emission, and needs uplink headroom. Broader protocol and deployment
-qualification remains pending under [#626](https://github.com/victornife/jul/issues/626).
+[workload](../examples/download-pacing/README.md) demonstrate an opt-in,
+process-local response-body budget independently of these quota examples. It
+accounts for writer-accepted body bytes, not network emission, and needs uplink
+headroom. The 130/130 constrained-link matrix in #764 used an earlier feature
+head; it is lab evidence, not production ISP/NIC qualification or a wire-rate
+guarantee.
 
 ### Uploads
 
@@ -89,10 +89,11 @@ The independent [upload pacing](upload-pacing.md) budget limits request-body
 bytes/s on opted-in non-gRPC proxy routes. It runs after these admission and
 quota checks and refuses with `429` when no grant is available within
 `admission_timeout`. See the [large-upload example](../examples/upload-pacing/README.md).
-Selected POST response bodies can share that budget, independently of request
-quotas; uploads are not paced. Plan for longer upstream-slot holds and
-application-level reconciliation if a mutation completes before a response
-fails.
+Selected POST response bodies can share the download budget, independently of
+request quotas. Request uploads use the separate process-wide budget and are
+paced only for opted-in methods on supported proxy routes. Plan for longer
+upstream-slot holds and application-level reconciliation if a mutation
+completes before a response fails.
 Do not interpret request quotas as bandwidth protection.
 
 ## Size, observe and enforce

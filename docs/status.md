@@ -1,12 +1,14 @@
 # Jul.IA — Feature status & GA matrix
 
-> Version 2.26 · Updated 2026-11-30
+> Version 2.27 · Updated 2026-12-03
 >
 > Stable v2.3.1 was published from `ef409c0c7ea0ebabb9b6307352db8ba13e3edf95`.
-> The Beta and Alpha additions recorded below shipped in that release; their
-> maturity and GA criteria are unchanged. The post-v2.3.1 merges #406, #435,
-> #742, #745 and #746 are recorded as separate Beta rows. This reconciliation
-> does not modify packages or extend historical soak evidence.
+> Previously released Beta and Alpha additions retain their recorded maturity
+> and GA criteria. Post-v2.3.1 merges for DNS-01,
+> explicit-loopback keyless startup, traffic controls, pacing, application
+> outcomes and WebSocket support are separate Beta rows below. They remain
+> merged, not released, until included in a published stable tag. This
+> reconciliation does not modify packages or extend historical soak evidence.
 
 The v2.3.1 published source is `ef409c0c7ea0ebabb9b6307352db8ba13e3edf95`,
 with [exact-source release and native package verification](release.md#published-v231-verification).
@@ -115,13 +117,15 @@ not inherit an older GA row merely because it lives in the same package or guide
   package checks verify the tagged artifacts and their startup/upgrade paths,
   not the full sharing workflow or a qualifying long-running GA soak. The
   existing Core HTTP and Console GA records do not certify the additions.
-- **Post-v2.3.1 traffic controls and WebSocket:** #406 application-outcome
-  classification, #745 application quotas, #746 early admission, #435
-  Extended CONNECT and #742 native HTTP/3 WebSocket upstreams are separate
-  Beta capabilities merged on `main`; none is in stable v2.3.1 or inherits
-  older GA evidence. Staging/deployment qualification remains open for #745
-  and #746. Native HTTP/2 WebSocket upstream support remains deferred under
-  #741.
+- **Post-v2.3.1 additions:** #433 DNS-01, #773 explicit-loopback keyless
+  startup, #626/#754/#764 GET pacing, #768/#770/#772 response and upload
+  pacing, #406 application-outcome classification, #745 quotas, #746 early
+  admission, and #435/#742 WebSocket support are separate Beta capabilities
+  merged on `main`; none is in stable v2.3.1 or inherits older GA evidence.
+  Public DNS staging, production/staging traffic-control qualification, and
+  production network-rate qualification remain open. Hierarchical pacing
+  sub-pools remain deferred under #769; native HTTP/2 WebSocket upstream
+  support remains deferred under #741.
 - **Routing, resilience and auxiliary egress:** the bounded CGC-ROUTE,
   CGC-RES and SEC-EGRESS contracts are independently GA/soaked under
   #527/#590, with eight-hour evidence on unchanged full v2.2.0 source.
@@ -244,7 +248,8 @@ stable release. Publication does not complete the unchecked GA criteria.
 
 | Feature | ID | Tag | Delivery | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | Doc |
 | --- | --- | --- | --- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | --- |
-| ACME DNS-01 with RFC 2136 | ACME-DNS01 | `acme` | `implemented` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ✅ | n/a | ✅ | [tls-acme.md](tls-acme.md) |
+| ACME DNS-01 with RFC 2136 | ACME-DNS01 | `acme` | `merged` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ✅ | n/a | ✅ | [tls-acme.md](tls-acme.md) |
+| Explicit-loopback keyless zero-config startup | KEYLESS-LOOPBACK | core | `merged` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | n/a | ✅ | [effective-versions.md](effective-versions.md) |
 | Downstream write-inactivity timeout | SEND-TIMEOUT | core | `released` | ✅ | ☐ | ☐ | ☐ | ☐ | ✅ | ✅ | n/a | ✅ | [core-http.md](core-http.md) |
 | Per-route HTTP metrics and bounded hosts | ROUTE-METRICS | core | `released` | ✅ | ☐ | ☐ | ☐ | ☐ | ✅ | ✅ | n/a | ✅ | [observability.md](observability.md) |
 | Configuration authority and managed drift | AUTO-AUTH | core · `console` | `released` | ✅ | n/a | ✅ | ☐ | ☐ | ✅ | ✅ | n/a | ✅ | [reload-semantics.md](reload-semantics.md) |
@@ -262,6 +267,9 @@ stable release. Publication does not complete the unchecked GA criteria.
 | Early traffic admission and operation capacity limits | EARLY-ADMISSION | core · `console` | `merged` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | n/a | ✅ | [ratelimit.md](ratelimit.md) |
 | WebSocket Extended CONNECT on HTTP/2 and HTTP/3 frontends | WS-EXT-CONNECT | core · `http3` | `merged` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | n/a | ✅ | [core-http.md](core-http.md) |
 | Native HTTP/3 WebSocket upstreams | WS-H3-UPSTREAM | `http3` · `console` | `merged` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | n/a | ✅ | [upstreams.md](upstreams.md) |
+| HTTP GET download pacing | HTTP-GET-PACING | core · `console` | `merged` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | n/a | ✅ | [download-pacing.md](download-pacing.md) |
+| HTTP POST response pacing | HTTP-POST-PACING | core · `console` | `merged` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | n/a | ✅ | [download-pacing.md](download-pacing.md) |
+| Flat HTTP upload pacing | HTTP-UPLOAD-PACING | core · `console` | `merged` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | n/a | ✅ | [upload-pacing.md](upload-pacing.md) |
 | WAF policy evaluation, tuning, and outcome investigation | WAF-OPS | `waf` · `console` | `released` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ✅ | ☐ | ✅ | [waf.md](waf.md) |
 | Security posture review, isolation evidence, and security alerting | SEC-OPS | core · `console` · `waf` | `released` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ✅ | ☐ | ✅ | [security-posture.md](security-posture.md) |
 | Admin listener TLS and client authentication | ADMIN-TLS | core | `released` | ✅ | n/a | ✅ | ✅ | ☐ | ✅ | ✅ | n/a | ✅ | [deployment.md](deployment.md) |

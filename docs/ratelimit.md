@@ -19,7 +19,7 @@ This is **Y1-03**, in **core** — no build tag.
 - [Policy scope](#policy-scope)
 - [Key strategies](#key-strategies)
 - [Algorithm](#algorithm)
-- [Early admission](#early-admission-746-candidate)
+- [Early admission](#early-admission-746-beta)
 - [Connection cap](#connection-cap)
 - [Config reference](#config-reference)
 - [Structured sparse updates](#structured-sparse-updates)
@@ -109,7 +109,7 @@ different keys contend on independent mutexes.  Buckets are created lazily and
 evicted by a background janitor after an idle TTL (default 10 min), so memory
 stays bounded under churny key spaces such as per-IP limiting.
 
-## Composable application quotas (#745 candidate)
+## Composable application quotas (#745 Beta)
 
 The opt-in `[quota_policies.NAME]` policy is separate from the legacy
 `[rate_limit]` setting. A location joins it only when it sets
@@ -218,17 +218,20 @@ requests that would have been admitted under enforcement. Rate-budget
 observe-mode reasons count would-limit decisions, not actual rejections;
 stale authorization and operation-capacity decisions reject in both modes.
 The Console shows operation HTTP-slot utilization separately from application
-database metrics. The Console intentionally does
-not project principal values; verified identity and CIDR mappings remain configuration-owned and are preserved by
-allocation edits. This application-quota contract is a #745 candidate, not the
-GA legacy rate-limiter contract above. A complete operator walkthrough and
-real-server mixed-load qualification remain part of the issue's acceptance.
+database metrics. It intentionally does not project principal values; verified
+identity and CIDR mappings remain configuration-owned and are preserved by
+allocation edits. These application quotas remain Beta and are separate from
+the GA legacy rate-limiter contract above. The provider-free example and
+Console workflow are merged; local workload evidence is limited to the
+recorded WSL setup.
+Production/staging, remote-network and production-upstream qualification remain
+open under #745.
 The [provider-free example](../examples/application-quotas/README.md) includes
 public, account, integration and export-operation routes with local Basic
 authentication. Remote `jul plan`/`jul apply` sends the full TOML candidate to
 the server; the server remains authoritative for validation and publication.
 
-## Early admission (#746 candidate)
+## Early admission (#746 Beta)
 
 An attached `admission_policy` runs after routing and trusted client-address
 derivation but before route plugins, client-certificate enforcement, CORS,
@@ -259,11 +262,12 @@ slot usage separately from application quotas and upstream overload. Slots held
 by removed classes are identified as draining until their requests finish; they
 continue to count against the current policy-wide limit. Its Status overview reports
 whether any route has early admission attached, with policy and route counts.
-Configured policies and
-operations bound the displayed dimensions; caller identities are not metric
-labels. These controls are process-local, not a fleet-wide quota or a
-replacement for application-side database admission. Mixed-workload and
-deployment qualification for this candidate is still pending.
+Configured policies and operations bound the displayed dimensions; caller
+identities are not metric labels. These controls are process-local, not a
+fleet-wide quota or a replacement for application-side database admission.
+The recorded local workload passed on its tested setup, but production/staging,
+remote-network and deployment qualification remain open under #746; no live
+managed-edge qualification is claimed.
 The [local early-admission example](../examples/early-admission/README.md)
 demonstrates the public attempt guard and its expected responses.
 

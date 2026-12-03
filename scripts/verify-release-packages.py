@@ -281,6 +281,78 @@ def exercise(binary, configuration, traffic, admin, token, full, version_key_fil
                     process.wait()
 
 
+def exercise_keyless_run(binary, *, mode, site, proxy_target, expected_body, key_root=None):
+    with tempfile.TemporaryDirectory(prefix="release-keyless-", dir=key_root) as temporary:
+        root = Path(temporary)
+        env = dict(os.environ)
+        env.pop("JUL_EFFECTIVE_VERSION_KEY_FILE", None)
+        env["HOME"] = str(root)
+        env["USERPROFILE"] = str(root)
+        if os.name == "nt":
+            config_root = root / "AppData" / "Roaming"
+            key_path = config_root / "jul" / "effective-version.key"
+        elif platform.system() == "Darwin":
+            config_root = root / "config"
+            key_path = config_root / "jul" / "effective-version.key"
+            env["XDG_CONFIG_HOME"] = str(config_root)
+        else:
+            config_root = root / "state"
+            key_path = config_root / "jul" / "effective-version.key"
+            env["XDG_STATE_HOME"] = str(config_root)
+        config_root.mkdir(parents=True)
+        if os.name == "nt":
+            env["APPDATA"] = str(config_root)
+
+        traffic = free_port()
+        arguments = [str(binary), "run", "--listen", f"127.0.0.1:{traffic}"]
+        if mode == "serve":
+            arguments += ["--serve", str(site)]
+        elif mode == "proxy":
+            arguments += ["--proxy", proxy_target]
+        else:
+            raise RuntimeError(f"unsupported keyless run mode: {mode}")
+
+        options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {}
+        with tempfile.TemporaryFile(mode="w+t") as output:
+            process = subprocess.Popen(arguments, stdout=output, stderr=subprocess.STDOUT,
+                                       env=env, **options)
+            try:
+                url = f"http://127.0.0.1:{traffic}/"
+                deadline = time.monotonic() + 30
+                while True:
+                    if process.poll() is not None:
+                        output.flush()
+                        output.seek(0)
+                        raise RuntimeError(f"keyless {mode} startup exited: {process.returncode}: {output.read()[-2000:]}")
+                    try:
+                        result = request(url)
+                        if result[0] == 200:
+                            break
+                    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError):
+                        pass
+                    if time.monotonic() >= deadline:
+                        output.flush()
+                        output.seek(0)
+                        raise RuntimeError(f"keyless {mode} startup timed out: {output.read()[-2000:]}")
+                    time.sleep(0.1)
+                if result != (200, expected_body):
+                    raise RuntimeError(f"keyless {mode} response mismatch: {result!r}")
+                output.flush()
+                output.seek(0)
+                if "process-only effective-version context" not in output.read():
+                    raise RuntimeError(f"keyless {mode} did not report process-only identity")
+                if key_path.exists() or key_path.parent.exists():
+                    raise RuntimeError(f"keyless {mode} created protected key state")
+            finally:
+                if process.poll() is None:
+                    process.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
+                    try:
+                        process.wait(timeout=15)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
+
+
 def self_test():
     assert native_architecture("AMD64", {"PROCESSOR_ARCHITECTURE": "AMD64", "PROCESSOR_ARCHITEW6432": "ARM64"}, True) == "arm64"
     assert native_architecture("aarch64", {}, False) == "arm64"
@@ -416,6 +488,16 @@ SecRule REQUEST_URI "@streq /blocked" "id:9910201,phase:1,deny,status:403,log,ms
                     exercise(executable, configuration, traffic, admin, token, profile == "full",
                              version_key_file=version_key_file)
                     verification[stage] = "passed"
+                    if stage == "upgrade":
+                        exercise_keyless_run(executable, mode="serve", site=site,
+                                             proxy_target=None, expected_body=b"release-static\n",
+                                             key_root=key_root)
+                        exercise_keyless_run(executable, mode="proxy", site=None,
+                                             proxy_target=f"http://127.0.0.1:{backend.server_port}",
+                                             expected_body=b"release-proxy\n", key_root=key_root)
+                        verification["keyless_static_startup"] = "passed"
+                        verification["keyless_proxy_startup"] = "passed"
+                        verification["keyless_no_persisted_key"] = "passed"
                 report["profiles"][profile] = verification
     finally:
         backend.shutdown()
