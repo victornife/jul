@@ -47,8 +47,8 @@ predicate = args[args.index("--predicate-type") + 1]
 expected_tail = [
     "--repo", "victornife/jul",
     "--signer-workflow", "victornife/jul/.github/workflows/release.yml",
-    "--source-ref", "refs/tags/v2.3.1",
-    "--source-digest", "ef409c0c7ea0ebabb9b6307352db8ba13e3edf95",
+    "--source-ref", "refs/tags/v2.4.0",
+    "--source-digest", "5cae0fddf9fafdb3797ffd7987d01faf7e490352",
     "--deny-self-hosted-runners",
     "--predicate-type", predicate,
 ] + (["--format", "json"] if "--format" in args else [])
@@ -76,7 +76,7 @@ if "--format" in args:
                 {"name": "other.tar.gz", "digest": {"sha256": digest}},
             ]}}}]))
         sys.exit(0)
-    sibling_name = "jul_v2.3.1_windows_amd64_lean.zip" if subject.suffix == ".zip" else "jul_v2.3.1_linux_amd64_lean.tar.gz"
+    sibling_name = "jul_v2.4.0_windows_amd64_lean.zip" if subject.suffix == ".zip" else "jul_v2.4.0_linux_amd64_lean.tar.gz"
     name = sibling_name if mode == "sibling_renamed" else subject.name
     print(json.dumps([{"verificationResult": {"statement": {
         "predicateType": "https://slsa.dev/provenance/v1",
@@ -96,8 +96,8 @@ if sys.argv[1:] == ["version", "-json"]:
     arch = "arm64" if mode == "wrong_arch" else "amd64"
     print(json.dumps({
         "product": "Jul.IA",
-        "version": "v2.3.1",
-        "commit": "ef409c0c7ea0ebabb9b6307352db8ba13e3edf95",
+        "version": "v2.4.0",
+        "commit": "5cae0fddf9fafdb3797ffd7987d01faf7e490352",
         "os": os.environ.get("JUL_MOCK_OS", "linux"),
         "arch": arch,
         "dirty": False,
@@ -224,7 +224,7 @@ class RunbookTests(unittest.TestCase):
             victim.write_text("secret\n", encoding="utf-8")
             victim.chmod(0o600)
 
-            pkg_name = "jul_v2.3.1_linux_amd64_full"
+            pkg_name = "jul_v2.4.0_linux_amd64_full"
             _write_tar_fixture(root / f"{pkg_name}.tar.gz", pkg_name, mode, victim)
             (root / "rel-server.toml").write_text("invalid\n" if mode == "bad_config" else "valid\n", encoding="utf-8")
             cfg_value = "" if mode == "ok_zero_config" else "./rel-server.toml"
@@ -273,7 +273,7 @@ class RunbookTests(unittest.TestCase):
                 gh.write_text(f"#!{sys.executable}\n" + RECIPE_MOCK_GH, encoding="utf-8")
                 gh.chmod(0o755)
 
-            pkg_name = "jul_v2.3.1_windows_amd64_full"
+            pkg_name = "jul_v2.4.0_windows_amd64_full"
             ps_body = _write_zip_fixture(root / f"{pkg_name}.zip", pkg_name, mode, ps_recipe)
             (root / "rel-server.toml").write_text("invalid\n" if mode == "bad_config" else "valid\n", encoding="utf-8")
             cfg_val = "" if mode == "ok_zero_config" else "./rel-server.toml"
@@ -380,8 +380,8 @@ print(json.dumps([{"verificationResult": {"statement": {
         bash_recipe = section.split("```bash\n", 1)[1].split("\n```", 1)[0]
         ps_recipe = section.split("```powershell\n", 1)[1].split("\n```", 1)[0]
         for recipe in (bash_recipe, ps_recipe):
-            self.assertIn("v2.3.1", recipe)
-            self.assertIn("ef409c0c7ea0ebabb9b6307352db8ba13e3edf95", recipe)
+            self.assertIn("v2.4.0", recipe)
+            self.assertIn("5cae0fddf9fafdb3797ffd7987d01faf7e490352", recipe)
             self.assertIn("attestation verify --help", recipe)
             self.assertIn("check -config", recipe)
         # Neither recipe changes the caller's working directory or clobbers PowerShell's $PROFILE.
