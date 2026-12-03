@@ -185,8 +185,25 @@ and [runnable migration example](examples/migrate/README.md).
 
 ## Configuration reference
 
-Start with the [minimal TOML example](docs/getting-started.md#your-first-config-file),
-compare it with the bundled [`server.toml`](server.toml), then use the
+Here is a minimal loopback-only static-file server. Place `index.html` in
+`./public`; relative paths resolve from the process's working directory:
+
+```toml
+[[servers]]
+listen = "127.0.0.1:8080"
+
+  [[servers.locations]]
+  root = "./public"
+  index = ["index.html"]
+
+    [servers.locations.match]
+    type = "prefix"
+    path = "/"
+```
+
+For a runnable walkthrough, see the
+[minimal TOML example](docs/getting-started.md#your-first-config-file).
+Compare it with the bundled [`server.toml`](server.toml), then use the
 [canonical configuration guide](docs/configuration.md) and its
 [generated field reference](docs/generated/config-reference.md).
 
