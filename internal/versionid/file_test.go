@@ -269,6 +269,9 @@ func TestDefaultPathMissingHomeFailsWithoutFallback(t *testing.T) {
 	if _, err := LoadDefault(); err == nil {
 		t.Fatal("default failure ignored")
 	}
+	if _, err := LoadPlatformDefault(); err == nil || errors.Is(err, ErrPlatformDefaultMissing) {
+		t.Fatalf("unresolvable platform path accepted as safe absence: %v", err)
+	}
 }
 
 func TestLoadPlatformDefaultDistinguishesSafeAbsence(t *testing.T) {

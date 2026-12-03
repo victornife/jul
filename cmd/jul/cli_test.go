@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -394,6 +395,32 @@ func TestCmdRunRequiresTarget(t *testing.T) {
 	}
 	if code, _, errOut := capture(t, func() int { return cmdRun([]string{"--serve", "x", "--proxy", "y"}) }); code != 2 {
 		t.Errorf("cmdRun() with both flags exit = %d, want 2: %s", code, errOut)
+	}
+}
+
+func TestCmdRunFirstRunStartupFailure(t *testing.T) {
+	isolatePlatformKeyEnvironment(t, canonicalKeyTestDirectory(t))
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	code, _, errOut := capture(t, func() int {
+		return cmdRun([]string{"--serve", t.TempDir(), "--listen", listener.Addr().String()})
+	})
+	if code != 1 || !strings.Contains(errOut, "process-only effective-version context") {
+		t.Fatalf("occupied first-run listener: code=%d stderr=%q", code, errOut)
+	}
+}
+
+func TestCmdRunMissingEnvironmentKeyFailsClosed(t *testing.T) {
+	t.Setenv(versionid.Environment, filepath.Join(canonicalKeyTestDirectory(t), "missing.key"))
+	code, _, errOut := capture(t, func() int {
+		return cmdRun([]string{"--serve", t.TempDir(), "--listen", "127.0.0.1:0"})
+	})
+	if code != 1 || !strings.Contains(errOut, "effective version key unavailable") ||
+		strings.Contains(errOut, "process-only") {
+		t.Fatalf("missing override must fail before startup: code=%d stderr=%q", code, errOut)
 	}
 }
 
