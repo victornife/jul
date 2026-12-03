@@ -248,6 +248,10 @@ def keyless_run_environment(home):
     return env, config_root, key_path
 
 
+def keyless_temp_parent(key_root, windows):
+    return None if windows else key_root
+
+
 def exercise(binary, configuration, traffic, admin, token, full, version_key_file=None):
     command(binary, "check", "-config", configuration)
     # A source harness can also validate an older released package. Only newer
@@ -302,7 +306,8 @@ def exercise(binary, configuration, traffic, admin, token, full, version_key_fil
 
 
 def exercise_keyless_run(binary, *, mode, site, proxy_target, expected_body, key_root=None):
-    with tempfile.TemporaryDirectory(prefix="release-keyless-", dir=key_root) as temporary:
+    with tempfile.TemporaryDirectory(
+            prefix="release-keyless-", dir=keyless_temp_parent(key_root, os.name == "nt")) as temporary:
         root = Path(temporary).resolve()
         env, config_root, key_path = keyless_run_environment(root)
         config_root.mkdir(parents=True)

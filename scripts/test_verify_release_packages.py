@@ -62,6 +62,10 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(key_path, config_root / "jul" / "effective-version.key")
         self.assertNotIn("XDG_CONFIG_HOME", env)
 
+    def test_windows_keyless_home_uses_system_temp_not_protected_key_root(self):
+        self.assertIsNone(verifier.keyless_temp_parent(self.root, windows=True))
+        self.assertEqual(verifier.keyless_temp_parent(self.root, windows=False), self.root)
+
     def test_keyless_startup_applies_only_to_v240_and_later(self):
         for tag, expected in (
                 ("v2.3.1", False), ("v2.4.0-rc.1", True),
