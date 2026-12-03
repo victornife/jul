@@ -740,6 +740,16 @@ jobs:
         run: FULL_TAGS="${{ env.FULL_TAGS }}" scripts/config-check.sh
       - name: run F1 load generator and oracle unit tests (#581)
         run: go test -race -count=1 scripts/burn-in-load.go scripts/burn-in-load_test.go
+      - name: no root burn-in paths after the gate in a clean checkout
+        # config-check.sh rejects tracked root profiles; local ignored build
+        # outputs are allowed there. This clean checkout must also stay free of
+        # generated root burn-in artifacts after the gate and load tests run.
+        run: |
+          if compgen -G 'burn-in*' >/dev/null; then
+            ls -ld burn-in*
+            echo "::error::root burn-in paths belong under scripts/burn-in/"
+            exit 1
+          fi
 
   full-tags-sync:
     name: full-tags-sync

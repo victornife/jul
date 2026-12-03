@@ -29,6 +29,24 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+# wait_ready PID SECONDS CURL-ARGS... retries curl until it succeeds, PID
+# exits, or the overall deadline passes. Each probe is capped at one second, so
+# a listener that accepts without responding cannot stall readiness.
+wait_ready() {
+	local pid="$1" deadline=$((SECONDS + $2))
+	shift 2
+	while [ "$SECONDS" -lt "$deadline" ]; do
+		if ! kill -0 "$pid" 2>/dev/null; then
+			return 1
+		fi
+		if curl --max-time 1 "$@" 2>/dev/null; then
+			return 0
+		fi
+		sleep 0.1
+	done
+	return 1
+}
+
 for command in go openssl curl; do
 	if ! command -v "$command" >/dev/null 2>&1; then
 		printf 'error: required command not found: %s\n' "$command" >&2
@@ -103,22 +121,9 @@ printf '\n== starting the local origin and Jul\n'
 	--directory "$ROOT/examples/first-run-demo/origin" \
 	>"$WORK/origin.log" 2>&1 &
 origin_pid=$!
-origin_ready=0
-for _ in $(seq 1 50); do
-	if ! kill -0 "$origin_pid" 2>/dev/null; then
-		cat "$WORK/origin.log" >&2
-		printf 'error: local origin exited before startup\n' >&2
-		exit 1
-	fi
-	if curl --silent --fail http://127.0.0.1:19002/ >/dev/null 2>&1; then
-		origin_ready=1
-		break
-	fi
-	sleep 0.1
-done
-if [ "$origin_ready" != 1 ]; then
+if ! wait_ready "$origin_pid" 5 --silent --fail http://127.0.0.1:19002/ -o /dev/null; then
 	cat "$WORK/origin.log" >&2
-	printf 'error: local origin did not start within 5 seconds\n' >&2
+	printf 'error: local origin did not start within 5 seconds; is port 19002 in use?\n' >&2
 	exit 1
 fi
 
@@ -127,23 +132,10 @@ JUL_DEMO_ADMIN_TOKEN="$token" "$JUL_BIN" serve \
 	-effective-version-key-file "$WORK/effective-version.key" \
 	>"$WORK/jul.log" 2>&1 &
 jul_pid=$!
-ready=0
-for _ in $(seq 1 100); do
-	if ! kill -0 "$jul_pid" 2>/dev/null; then
-		cat "$WORK/jul.log" >&2
-		printf 'error: Jul exited before startup\n' >&2
-		exit 1
-	fi
-	if curl --silent --fail --cacert "$WORK/demo.crt" \
-		https://127.0.0.1:18443/ -o "$WORK/clean-body" 2>/dev/null; then
-		ready=1
-		break
-	fi
-	sleep 0.1
-done
-if [ "$ready" != 1 ]; then
+if ! wait_ready "$jul_pid" 10 --silent --fail --cacert "$WORK/demo.crt" \
+	https://127.0.0.1:18443/ -o "$WORK/clean-body"; then
 	cat "$WORK/jul.log" >&2
-	printf 'error: Jul did not serve HTTPS within 10 seconds\n' >&2
+	printf 'error: Jul did not serve HTTPS within 10 seconds; are ports 18443 and 19091 free?\n' >&2
 	exit 1
 fi
 if ! grep -q 'Response from the local demo origin' "$WORK/clean-body"; then
@@ -153,7 +145,7 @@ fi
 
 printf 'HTTPS clean request: 200 (verified with the demo certificate)\n'
 
-status="$(curl --silent --show-error --cacert "$WORK/demo.crt" \
+status="$(curl --silent --show-error --max-time 5 --cacert "$WORK/demo.crt" \
 	-D "$WORK/blocked.headers" -o "$WORK/blocked.body" \
 	-w '%{http_code}' -H 'X-Jul-Demo-Block: true' \
 	https://127.0.0.1:18443/)"

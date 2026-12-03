@@ -46,7 +46,9 @@ apply/reload path.
 
 All maintained burn-in profiles, including `burn-in.toml`, live under
 `scripts/burn-in/` and run from the repository root. `make config-check`
-rejects root-level `burn-in*` paths so a clean checkout keeps that layout.
+rejects tracked root-level `burn-in*` paths; ignored local build outputs such
+as `burn-in-load.exe` are allowed. CI additionally checks that its clean
+checkout has no root `burn-in*` paths after the gate runs.
 
 | Component | Role |
 | --- | --- |
