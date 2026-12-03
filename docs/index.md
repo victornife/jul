@@ -43,6 +43,8 @@ inside the immutable release archives. They do not close the partial-audit ledge
   overview.
 - **[Getting started](getting-started.md)** — zero-config, static, proxy and TLS
   examples.
+- **[Local CLI reference](cli.md)** — local commands, flags, defaults, exit codes
+  and troubleshooting.
 - **[Configuration concepts](configuration.md)** — human-authored structure,
   examples, trade-offs and workflows.
 - **[Generated configuration reference](generated/config-reference.md)** —

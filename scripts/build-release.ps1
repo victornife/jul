@@ -6,6 +6,8 @@
 .DESCRIPTION
     Go produces a single static, dependency-free binary per platform, so the
     target machine needs nothing installed — just the binary and a config file.
+    Python 3 is also required to pin packaged README documentation links to the
+    selected release tag.
 
     Run from the repository root:
         ./scripts/build-release.ps1
@@ -77,6 +79,10 @@ try {
         Copy-Item (Join-Path $root "README.md") $stage
         Copy-Item (Join-Path $root "GOVERNANCE.md") $stage
         Copy-Item (Join-Path $root "SECURITY.md") $stage
+        $packageTag = if ($Version.StartsWith("v")) { $Version } else { "v$Version" }
+        python (Join-Path $root "scripts/package-readme.py") `
+            (Join-Path $stage "README.md") $packageTag
+        if ($LASTEXITCODE -ne 0) { throw "README packaging failed" }
         # Bundle the new mandatory provisioning/recovery instructions offline.
         $docDir = Join-Path $stage "docs"
         New-Item -ItemType Directory -Force -Path $docDir | Out-Null

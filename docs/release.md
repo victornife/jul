@@ -34,6 +34,10 @@ keyless **build-provenance** attestation. Each binary also carries a
 with `gh attestation verify` (see [below](#verifying-a-download)). The SPDX SBOM
 is also bundled inside each archive as `jul.spdx.json`.
 
+The packaged README keeps links to bundled setup guides and media relative for
+offline use. Links to other repository documentation and examples are rewritten
+to the immutable release tag so the archive does not point at a moving branch.
+
 ## Variants
 
 Releases are a matrix of **operating system × architecture × profile**.

@@ -157,6 +157,7 @@ jobs:
           set -euo pipefail
           dir="stage/${{ steps.prof.outputs.name }}"
           cp README.md GOVERNANCE.md SECURITY.md server.toml "$dir/"
+          python scripts/package-readme.py "$dir/README.md" "$GITHUB_REF_NAME"
           mkdir -p "$dir/docs/assets"
           cp docs/effective-versions.md docs/getting-started.md "$dir/docs/"
           cp docs/assets/logo.png docs/assets/jul-demo-preview.png docs/assets/jul-demo.webm "$dir/docs/assets/"

@@ -71,6 +71,18 @@ def check_identity(metadata, tag, commit, operating_system, architecture):
             raise RuntimeError(f"package identity mismatch for {key}")
 
 
+def check_readme_links(package, readme):
+    for match in re.finditer(r"\]\(([^)\s]+)", readme):
+        target = match.group(1)
+        if target.startswith(("https://", "http://", "mailto:", "#")):
+            continue
+        path = target.split("#", 1)[0].split("?", 1)[0]
+        if path:
+            resolved = (package / path).resolve()
+            if not resolved.is_relative_to(package.resolve()) or not resolved.is_file():
+                raise RuntimeError(f"unresolved packaged README link: {target}")
+
+
 def native_architecture(machine, environment, windows):
     native = environment.get("PROCESSOR_ARCHITEW6432", environment.get("PROCESSOR_ARCHITECTURE", machine)) if windows else machine
     return {"x86_64": "amd64", "amd64": "amd64", "arm64": "arm64", "aarch64": "arm64"}[native.lower()]
@@ -147,6 +159,8 @@ def verify_archive(folder, tag, commit, operating_system, architecture, profile,
     for required in sorted(required_files):
         if not (package / required).is_file():
             raise RuntimeError(f"missing package file: {required}")
+    if f"<!-- jul-release-links: {tag} -->" in readme:
+        check_readme_links(package, readme)
     sbom = json.loads((package / "jul.spdx.json").read_text())
     if not sbom.get("spdxVersion", "").startswith("SPDX-"):
         raise RuntimeError("invalid bundled SPDX SBOM")

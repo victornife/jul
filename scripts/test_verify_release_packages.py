@@ -30,6 +30,11 @@ first_run_spec = importlib.util.spec_from_file_location("package_first_run", ROO
 first_run = importlib.util.module_from_spec(first_run_spec)
 first_run_spec.loader.exec_module(first_run)
 
+package_readme_spec = importlib.util.spec_from_file_location(
+    "package_readme", ROOT / "scripts/package-readme.py")
+package_readme = importlib.util.module_from_spec(package_readme_spec)
+package_readme_spec.loader.exec_module(package_readme)
+
 TAG = "v9.8.7-rc.1"
 COMMIT = "a" * 40
 
@@ -57,7 +62,11 @@ class VerificationTests(unittest.TestCase):
                  "docs/assets/jul-demo-preview.png": b"preview",
                  "docs/assets/jul-demo.webm": b"video"}
         if current_readme:
-            files["README.md"] = b"[Preview](docs/assets/jul-demo-preview.png) (docs/assets/jul-demo.webm)"
+            files["README.md"] = (
+                f"<!-- jul-release-links: {TAG} -->\n".encode()
+                + b"[Preview](docs/assets/jul-demo-preview.png) "
+                b"[Watch](docs/assets/jul-demo.webm)"
+            )
         for path in omit:
             files.pop(path, None)
         if os_name == "windows":
@@ -155,6 +164,38 @@ class VerificationTests(unittest.TestCase):
         self.fixture(current_readme=True, omit=("docs/assets/jul-demo.webm",))
         with self.assertRaisesRegex(RuntimeError, "missing package file: docs/assets/jul-demo.webm"):
             self.verify()
+
+    def test_packaged_readme_rewrites_unbundled_docs_and_keeps_bundled_assets(self):
+        readme = self.root / "README.md"
+        readme.write_text(
+            "[CLI](docs/cli.md) [Guide](docs/getting-started.md) "
+            "[Run](examples/first-run-demo/README.md) "
+            "[Preview](docs/assets/jul-demo-preview.png) "
+            "[Go](https://github.com/victornife/jul/blob/main/go.mod)",
+            encoding="utf-8",
+        )
+        package_readme.package_readme(readme, TAG)
+        rendered = readme.read_text(encoding="utf-8")
+        self.assertIn(f"<!-- jul-release-links: {TAG} -->", rendered)
+        self.assertIn(f"https://github.com/victornife/jul/blob/{TAG}/docs/cli.md", rendered)
+        self.assertIn("docs/getting-started.md", rendered)
+        self.assertIn(f"https://github.com/victornife/jul/blob/{TAG}/examples/first-run-demo/README.md", rendered)
+        self.assertIn("(docs/assets/jul-demo-preview.png)", rendered)
+        self.assertIn(f"https://github.com/victornife/jul/blob/{TAG}/go.mod", rendered)
+
+    def test_packaged_readme_rejects_unresolved_relative_links(self):
+        self.fixture()
+        package = self.root / f"jul_{TAG}_linux_amd64_lean"
+        package.mkdir()
+        (package / "README.md").write_text("[Missing](docs/not-packaged.md)", encoding="utf-8")
+        with self.assertRaisesRegex(RuntimeError, "unresolved packaged README link"):
+            verifier.check_readme_links(package, (package / "README.md").read_text(encoding="utf-8"))
+
+    def test_packaged_readme_rejects_invalid_tag(self):
+        readme = self.root / "README.md"
+        readme.write_text("[Guide](docs/cli.md)", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "without URL delimiters"):
+            package_readme.package_readme(readme, "../main")
 
     @unittest.skipIf(os.name == "nt", "Unix temporary-directory symlink")
     def test_packaged_first_run_resolves_its_temporary_home(self):
