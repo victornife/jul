@@ -315,7 +315,7 @@ def exercise_keyless_run(binary, *, mode, site, proxy_target, expected_body, key
             prefix="release-keyless-", dir=keyless_temp_parent(key_root, os.name == "nt")) as temporary:
         root = Path(temporary).resolve()
         env, config_root, key_path = keyless_run_environment(root, windows_appdata=key_root)
-        config_root.mkdir(parents=True)
+        config_root.mkdir(parents=True, exist_ok=True)
 
         traffic = free_port()
         arguments = [str(binary), "run", "--listen", f"127.0.0.1:{traffic}"]
