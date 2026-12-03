@@ -33,7 +33,7 @@ supported; prefer the corresponding subcommands.
 | `jul import nginx` | Assess or translate an NGINX configuration (`importer` tag). |
 | `jul version` / `jul capabilities` | Report build identity or compiled features. |
 | `jul posture` | Evaluate local security posture. |
-| `jul waf evaluate|manifest|verify-assets` | Run local WAF policy tools (`waf` tag). |
+| `jul waf evaluate`, `jul waf manifest`, `jul waf verify-assets` | Run local WAF policy tools (`waf` tag). |
 | `jul completion SHELL` | Generate a shell-completion script. |
 
 ## Configured serving and effective-version keys
