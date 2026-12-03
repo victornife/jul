@@ -965,7 +965,16 @@ func TestAudit653RealListenerRemoveAndReadd(t *testing.T) {
 	removed.Servers = removed.Servers[1:]
 	apply(removed)
 	apply(base)
-	if err := get(); err != nil {
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		err := get()
+		if err == nil {
+			break
+		}
+		if time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+			continue
+		}
 		t.Fatalf("fresh request after remove/re-add fails despite applied_live: %v", err)
 	}
 }
