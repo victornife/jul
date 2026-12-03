@@ -61,9 +61,10 @@ token is sent only after Jul logs that it has bound the Console on `19091`, so
 another server on that port never receives it. The launcher then requires the
 admin API to return the new WAF event as `interrupted_request` with the origin
 not reached. Every launcher request targets a fixed loopback address and
-bypasses any configured `http_proxy`, `https_proxy`, or `ALL_PROXY`.
-`scripts/test_first_run_demo.py` covers these port conflicts and the proxy
-bypass.
+bypasses any configured `http_proxy`, `https_proxy`, or `ALL_PROXY`, and
+ignores any user `.curlrc` so a `verbose` setting cannot print the token.
+`scripts/test_first_run_demo.py` covers these port conflicts, the proxy
+bypass, and token secrecy with a verbose `.curlrc`.
 
 ## Imported configuration
 

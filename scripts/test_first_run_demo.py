@@ -1,6 +1,6 @@
 # Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
 # SPDX-License-Identifier: agpl
-"""Port-ownership and loopback-only regressions for examples/first-run-demo/run.sh.
+"""Port-ownership, loopback-only, and token-secrecy regressions for examples/first-run-demo/run.sh.
 
 Requires JUL_BIN to point at a full-feature build; skipped otherwise.
 """
@@ -142,13 +142,31 @@ class FirstRunDemoPortOwnership(unittest.TestCase):
         self.assertRegex(text, r"Console event: wev_[0-9a-f]{32} recorded as interrupted_request")
         self.assertEqual(proxy.connections, 0, "a loopback demo request was sent to the proxy")
 
-    def run_to_ready(self):
+    def test_user_curlrc_cannot_print_the_admin_token(self):
+        curl_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(curl_dir.cleanup)
+        curl_home = pathlib.Path(curl_dir.name)
+        (curl_home / ".curlrc").write_text("verbose\n")
+        self.env.update(CURL_HOME=str(curl_home), XDG_CONFIG_HOME=str(curl_home))
+        tokens = []
+        text = self.run_to_ready(tokens)
+        self.assertRegex(text, r"Console event: wev_[0-9a-f]{32} recorded as interrupted_request")
+        self.assertEqual(len(tokens), 1, "could not read the launcher's private token file")
+        self.assertTrue(tokens[0])
+        # Boolean checks keep a failure message from echoing the token itself.
+        self.assertFalse(tokens[0] in text, "the admin token appeared in launcher output")
+        self.assertFalse("Authorization:" in text, "an Authorization header appeared in launcher output")
+
+    def run_to_ready(self, tokens=None):
         launcher = subprocess.Popen(["bash", str(LAUNCHER)], cwd=ROOT, env=self.env,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         output = []
         try:
             for line in launcher.stdout:
                 output.append(line)
+                if tokens is not None and line.startswith("Console token: read the private file "):
+                    token_file = line.split("private file ", 1)[1].split(";", 1)[0]
+                    tokens.append(pathlib.Path(token_file).read_text())
                 if line.startswith("Press Ctrl-C"):
                     break
         finally:
