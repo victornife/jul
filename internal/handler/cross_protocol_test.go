@@ -98,11 +98,11 @@ func TestCrossProtocolAdmissionUnderChurn(t *testing.T) {
 		tcAdm,
 	}
 
-	// The churn runs twice and growth is measured between the rounds, not from
-	// zero. Round one establishes the keep-alive connections and gRPC transports
-	// whose reader goroutines legitimately survive an idle period \u2014 measuring
-	// from a cold start would count those as a leak. Growth across the second
-	// identical round is the signal that actually means something.
+	// Two warm-up rounds establish and saturate the keep-alive connections and
+	// gRPC transports whose reader goroutines legitimately survive an idle
+	// period. Cancellation can make the first round's connection reuse uneven,
+	// so measure only after the transport pools have had another identical round
+	// to settle.
 	churn := func() {
 		stop := make(chan struct{})
 		var wg sync.WaitGroup
@@ -190,20 +190,22 @@ func TestCrossProtocolAdmissionUnderChurn(t *testing.T) {
 	quiesce()
 	runtime.GC()
 	time.Sleep(100 * time.Millisecond)
-	afterFirst := runtime.NumGoroutine()
+	churn()
+	quiesce()
+	runtime.GC()
+	time.Sleep(100 * time.Millisecond)
+	afterWarmup := runtime.NumGoroutine()
 
 	churn()
 	quiesce()
 	runtime.GC()
 	time.Sleep(100 * time.Millisecond)
 
-	// Growth across two identical rounds of work. Idle keep-alive readers and
-	// gRPC transport goroutines are already established by the first round, so
-	// anything that grows here scales with requests served rather than with
-	// connections opened — which is what a per-request leak looks like.
-	if grew := runtime.NumGoroutine() - afterFirst; grew > 8 {
+	// Anything that grows here scales with requests served rather than with
+	// connections opened, which is what a per-request leak looks like.
+	if grew := runtime.NumGoroutine() - afterWarmup; grew > 8 {
 		buf := make([]byte, 1<<20)
 		n := runtime.Stack(buf, true)
-		t.Fatalf("goroutines grew by %d across a second identical round; an adapter is leaking one per request\n%s", grew, buf[:n])
+		t.Fatalf("goroutines grew by %d after the warmed transport rounds; an adapter is leaking one per request\n%s", grew, buf[:n])
 	}
 }
