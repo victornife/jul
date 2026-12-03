@@ -189,16 +189,16 @@ Here is a minimal loopback-only static-file server. Place `index.html` in
 `./public`; relative paths resolve from the process's working directory:
 
 ```toml
-[global]
-log_level = "info"
-
 [[servers]]
 listen = "127.0.0.1:8080"
 
   [[servers.locations]]
-  match = { type = "prefix", path = "/" }
   root = "./public"
   index = ["index.html"]
+
+    [servers.locations.match]
+    type = "prefix"
+    path = "/"
 ```
 
 For a runnable walkthrough, see the
