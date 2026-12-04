@@ -2,7 +2,9 @@
 
 Our [brief vision](vision/brief.md) and [longer vision](vision/README.md) explain what we are working toward. This guide explains what you can use now, what you need to bring and how to take the first steps.
 
-This guide reflects our v2.2.0 release. Our [capability status](status.md) and [known limitations](known-limitations.md) provide the current engineering detail.
+Start with the latest stable [release](https://github.com/victornife/jul/releases/latest).
+Our [capability status](status.md) and [known limitations](known-limitations.md)
+provide current engineering detail.
 
 ## When Jul.IA is a useful choice
 
@@ -43,7 +45,12 @@ For a local preview, you only need the binary, your computer and website files o
 
 ### 1. Download and verify our release
 
-Download the **full archive** for your operating system and architecture from our [releases](https://github.com/victornife/jul/releases), follow the [verification instructions](release.md), and extract it. Open a terminal in the extracted directory.
+Download the latest stable **full archive** for your operating system and
+architecture from [GitHub Releases](https://github.com/victornife/jul/releases/latest),
+follow the [verification instructions](release.md#verifying-a-download), and
+extract it. Open a terminal in the extracted directory. The static and proxy
+examples also work with lean; the [local demo](../examples/first-run-demo/README.md#requirements)
+needs full and its other prerequisites.
 
 We publish Windows, Linux and macOS binaries for amd64 and arm64. macOS requires version 13 or later.
 
@@ -67,6 +74,14 @@ Set-Content public/index.html '<h1>Hello from Jul.IA</h1>'
 
 Open [http://127.0.0.1:8080/](http://127.0.0.1:8080/) in your browser. The explicit loopback address keeps this preview on your computer. Stop it with `Ctrl+C` before running another example on the same port.
 
+In v2.4.0+, synthesized `jul run --serve` and `jul run --proxy` can start
+without a key if the listener is explicit numeric loopback, the protected
+platform-default key is verified absent, and no key path is explicitly
+selected. Existing valid keys can be used. The default `:8080`, omitted or
+non-loopback binds, configured serving, explicitly selected keys and unsafe
+key stores do not use that exception. See [key selection and recovery](effective-versions.md)
+for the process-only identity and key requirements.
+
 ### 3. Or put our gateway in front of an application
 
 Start your application first. If it is listening on port 3000 on the same computer, use:
@@ -88,6 +103,12 @@ These commands provide a local preview. They do not create a configuration file,
 ## Configure a deployment and the Console
 
 Our [getting-started guide](getting-started.md) shows how to move to a `server.toml` configuration. Adapt routes, file paths, backend addresses, credentials and certificates to your actual deployment. The bundled sample is a template, not a deployment ready for every host.
+
+Configured serving needs a protected key even on loopback. For a fresh
+deployment, run `./jul version-key init` (Windows: `.\jul.exe version-key init`)
+once as the serving identity and back it up securely. For established state,
+[restore the original key](effective-versions.md#install-or-upgrade) rather
+than initializing a replacement.
 
 On Linux or macOS, validate your configuration and then run it:
 

@@ -27,6 +27,7 @@ WORKFLOW = "victornife/jul/.github/workflows/release.yml"
 PROVENANCE = "https://slsa.dev/provenance/v1"
 SBOM = "https://spdx.dev/Document/v2.3"
 GITHUB_BLOB_PREFIX = f"https://github.com/{REPOSITORY}/blob/"
+GITHUB_TREE_PREFIX = f"https://github.com/{REPOSITORY}/tree/"
 HISTORICAL_RELEASES = {
     "v2.1.0": "0951090a6fb7703769a15b4749be9664a9842c98",
     "v2.2.0": "b12e051139f652b400cff37d9f063f5637a7d550",
@@ -72,19 +73,32 @@ def check_identity(metadata, tag, commit, operating_system, architecture):
             raise RuntimeError(f"package identity mismatch for {key}")
 
 
-def check_readme_links(package, readme):
-    for match in re.finditer(r"\]\(([^)\s]+)", readme):
+def check_document_links(package, document, text):
+    for match in re.finditer(r"\]\(([^)\s]+)", text):
         target = match.group(1)
         if target.startswith(("https://", "http://", "mailto:", "#")):
             continue
         path = target.split("#", 1)[0].split("?", 1)[0]
         if path:
-            resolved = (package / path).resolve()
-            if not resolved.is_relative_to(package.resolve()) or not resolved.is_file():
-                raise RuntimeError(f"unresolved packaged README link: {target}")
+            resolved = (document.parent / path).resolve()
+            exists = resolved.is_dir() if path.endswith("/") else resolved.is_file()
+            if not resolved.is_relative_to(package.resolve()) or not exists:
+                raise RuntimeError(f"unresolved packaged {document.name} link: {target}")
 
 
-def check_packaged_readme(package, readme, source_ref):
+def check_readme_links(package, readme):
+    check_document_links(package, package / "README.md", readme)
+
+
+def check_pinned_links(text, source_ref, name):
+    for match in re.finditer(r"\]\(([^)\s]+)", text):
+        target = match.group(1)
+        for prefix in (GITHUB_BLOB_PREFIX, GITHUB_TREE_PREFIX):
+            if target.startswith(prefix) and not target.startswith(f"{prefix}{source_ref}/"):
+                raise RuntimeError(f"{name} documentation link is not pinned to {source_ref}: {target}")
+
+
+def check_packaged_readme(package, readme, source_ref, *, require_guide=False):
     markers = re.findall(r"<!-- jul-release-links: ([^ ]+) -->", readme)
     if markers != [source_ref]:
         raise RuntimeError(f"README source-ref marker mismatch: expected {source_ref}")
@@ -96,11 +110,16 @@ def check_packaged_readme(package, readme, source_ref):
     if not license_linked or not (package / "LICENSE").is_file():
         raise RuntimeError("README must link to the bundled LICENSE file")
     check_readme_links(package, readme)
-    expected_prefix = f"{GITHUB_BLOB_PREFIX}{source_ref}/"
-    for match in re.finditer(r"\]\(([^)\s]+)", readme):
-        target = match.group(1)
-        if target.startswith(GITHUB_BLOB_PREFIX) and not target.startswith(expected_prefix):
-            raise RuntimeError(f"README documentation link is not pinned to {source_ref}: {target}")
+    check_pinned_links(readme, source_ref, "README")
+    guide = package / "docs/getting-started.md"
+    if guide.is_file() and "](docs/getting-started.md" in readme:
+        text = guide.read_text(encoding="utf-8")
+        markers = re.findall(r"<!-- jul-release-links: ([^ ]+) -->", text)
+        if require_guide or markers:
+            if markers != [source_ref]:
+                raise RuntimeError(f"getting-started.md source-ref marker mismatch: expected {source_ref}")
+            check_document_links(package, guide, text)
+            check_pinned_links(text, source_ref, "getting-started.md")
 
 
 def check_staged_archive(archive, source_ref):
@@ -115,7 +134,8 @@ def check_staged_archive(archive, source_ref):
         readme = packages[0] / "README.md"
         if not readme.is_file():
             raise RuntimeError("staged archive is missing README.md")
-        check_packaged_readme(packages[0], readme.read_text(encoding="utf-8"), source_ref)
+        check_packaged_readme(packages[0], readme.read_text(encoding="utf-8"),
+                              source_ref, require_guide=True)
     print(f"staged README/archive links verified for {source_ref}")
 
 

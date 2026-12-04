@@ -157,9 +157,9 @@ jobs:
           set -euo pipefail
           dir="stage/${{ steps.prof.outputs.name }}"
           cp README.md GOVERNANCE.md SECURITY.md LICENSE server.toml "$dir/"
-          python scripts/package-readme.py "$dir/README.md" "$GITHUB_REF_NAME"
           mkdir -p "$dir/docs/assets"
           cp docs/effective-versions.md docs/getting-started.md "$dir/docs/"
+          python scripts/package-readme.py "$dir/README.md" "$GITHUB_REF_NAME" "$dir/docs/getting-started.md"
           cp docs/assets/logo.png docs/assets/jul-demo-preview.png docs/assets/jul-demo.webm "$dir/docs/assets/"
           if [ "${{ matrix.os }}" = "windows" ]; then
             cp deploy/windows/install-service.ps1 deploy/windows/new-secure-data-dir.ps1 "$dir/"

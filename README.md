@@ -4,21 +4,12 @@
   <img src="docs/assets/logo.png" alt="Jul.IA — Build Anything. Share It on Your Terms." width="320" />
 </p>
 
-[![Status](https://img.shields.io/badge/status-active-brightgreen.svg)](https://github.com/victornife/jul)
-[![Tests & CI](https://github.com/victornife/jul/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/victornife/jul/actions/workflows/ci.yml)
-[![Go](https://img.shields.io/badge/go-1.27-blue.svg)](https://github.com/victornife/jul/blob/main/go.mod)
-[![License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
-[![CodeQL](https://github.com/victornife/jul/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main)](https://github.com/victornife/jul/actions/workflows/github-code-scanning/codeql)
-[![Codecov](https://codecov.io/gh/victornife/jul/graph/badge.svg?branch=main)](https://codecov.io/gh/victornife/jul)
+**Product:** Jul.IA · **Binary / module / service:** `jul` · **Language:** Go 1.27 ·
+[AGPL-3.0 open source](LICENSE) · portable binary
 
-- **Binary / module / service name:** `jul`
-- **Product name:** `Jul.IA`
-- **Language:** Go 1.27
-- **License:** AGPL-3.0
-
-Jul.IA brings routing, protection, traffic controls and an embedded operations
-Console together in a portable Go binary. It serves websites and manages
-requests to applications you already run, on infrastructure you choose.
+Jul.IA is a self-hosted application gateway. Put sites and apps you already
+run behind one gateway, control how people reach them, and see how requests
+are handled. Run it on infrastructure you choose.
 
 **[Our vision](docs/vision/README.md)** ·
 **[Examples](docs/examples/README.md)** ·
@@ -36,65 +27,55 @@ through modern edge infrastructure.
 
 [![Jul.IA walkthrough: NGINX import, verified HTTPS, live Console activity, and a WAF block](docs/assets/jul-demo-preview.png)](docs/assets/jul-demo.webm)
 
-**[Watch the demo](docs/assets/jul-demo.webm)** ·
-**[Run the demo](examples/first-run-demo/README.md)** ·
-**[Quick start](#quick-start)** ·
-**[Read the walkthrough](examples/first-run-demo/README.md#observe-the-live-result)**
+**[Quick start](#quick-start)** · **[Watch the demo (download video)](docs/assets/jul-demo.webm)**
 
-The recording follows an NGINX import into a validated configuration, verifies
-HTTPS with the demo certificate, shows live Console activity, then blocks a
-request with the WAF. The linked text walkthrough explains setup, safety checks,
-and how to repeat the demo.
+[Run the demo](examples/first-run-demo/README.md#requirements) ·
+[Read the walkthrough](examples/first-run-demo/README.md#observe-the-live-result)
+
+The recording shows a supported NGINX import, configuration validation,
+verified HTTPS, live Console traffic, and a WAF block.
 
 ## Quick start
 
-Create a static page, start Jul on an explicit loopback address, and open it in
-your browser. The commands below work in Bash and PowerShell.
+Download the latest stable **v2.4.0** archive for your OS and architecture from
+[GitHub Releases](https://github.com/victornife/jul/releases/latest). Choose
+`full` for the [demo and its prerequisites](examples/first-run-demo/README.md#requirements):
+it includes the Console, importer and WAF. This static example also works with
+`lean`. Select `linux`, `darwin` (macOS), or `windows`, and `amd64` (x86-64)
+or `arm64` for your computer; Windows archives are ZIP, others are TAR.GZ.
+Before extracting, authenticate the archive using the
+[release verification guide](docs/release.md#verifying-a-download).
 
-**Keyless zero-config startup (v2.4.0+):** synthesized `jul run --serve` and
-`jul run --proxy` can use a process-only identity when the listener is an
-explicit numeric loopback address and the protected platform-default key is
-verified absent. The listener default remains `:8080`; configured serving,
-non-loopback listeners, and established-state recovery still require the
-protected key. See [key provisioning and recovery](docs/effective-versions.md).
+Extract the downloaded archive, open a terminal in the extracted package
+directory, and run one of these complete examples.
 
-**Create `public/index.html`:**
+**Linux / macOS (Bash):**
 
 ```bash
 mkdir -p public
 printf '<h1>Hello from Jul.IA</h1>\n' > public/index.html
+./jul run --serve ./public --listen 127.0.0.1:8080
 ```
+
+**Windows (PowerShell):**
 
 ```powershell
 New-Item -ItemType Directory -Force public | Out-Null
 Set-Content public/index.html '<h1>Hello from Jul.IA</h1>'
-```
-
-**Build and run from a source checkout:**
-
-```bash
-go build -o jul ./cmd/jul
-./jul run --serve ./public --listen 127.0.0.1:8080
-```
-
-```powershell
-go build -o jul.exe ./cmd/jul
 .\jul.exe run --serve .\public --listen 127.0.0.1:8080
 ```
 
-**Run a downloaded binary:** extract the release archive, create `public` as
-above in the extracted directory, then run:
+Open <http://127.0.0.1:8080/>. Stop Jul with Ctrl+C.
 
-```bash
-./jul run --serve ./public --listen 127.0.0.1:8080
-```
+In v2.4.0+, `jul run --serve` and `jul run --proxy` can start without a key
+when the listener is explicit numeric loopback, the platform-default key is
+verified absent, and no key path is explicitly selected. Existing valid keys
+can be used. The default listener remains `:8080`; configured serving, omitted
+or non-loopback binds, explicitly selected keys and unsafe key stores do not
+use this exception. See [key selection and recovery](docs/effective-versions.md).
 
-```powershell
-.\jul.exe run --serve .\public --listen 127.0.0.1:8080
-```
-
-Open <http://127.0.0.1:8080/>. See [Getting started](docs/getting-started.md)
-for a tested proxy walkthrough and your [first TOML configuration](docs/getting-started.md#your-first-config-file).
+[Build from source](#building-from-source--cross-compiling) ·
+[Try the tested proxy walkthrough](docs/getting-started.md#proxy-to-a-backend)
 
 ## Who is Jul.IA for?
 
@@ -102,6 +83,20 @@ Jul.IA is for individuals, homelab operators, communities and teams that want
 gateway capabilities on infrastructure they choose. It can suit a single
 machine that hosts websites and applications and needs routing, access policy,
 traffic controls, protocol gateways and operational visibility together.
+
+For example, put a dashboard and API behind one Jul instance with different
+routes, access policies and traffic limits in the same TOML configuration, then
+inspect both in the same Console. In a managed deployment, operators can
+preview, apply and roll back changes through that configuration workflow.
+When Jul covers your requirements, that can mean fewer gateway, authentication,
+WAF and operations pieces to coordinate. See the
+[practical guide](docs/practical-guide.md#configure-a-deployment-and-the-console).
+
+Today the gateway and supported access controls are available; a reachable
+deployment still needs a host, connectivity and appropriate identity and access
+configuration. We’re building on the gateway to make publishing applications,
+inviting people and managing access easier; the integrated invitation and
+audience-management experience is future work. Read [our vision](docs/vision/README.md).
 
 Jul.IA runs as a **single-node** gateway; it does not provide fleet management
 or tenant isolation. It is not a Kubernetes Ingress/Gateway API controller, a
@@ -135,6 +130,13 @@ ways it can complement other tools, see the
 See the [status matrix](docs/status.md) for the complete inventory, build
 requirements, delivery status and maturity, and the linked
 [feature guides](docs/index.md) for operational detail.
+
+[![Status](https://img.shields.io/badge/status-active-brightgreen.svg)](https://github.com/victornife/jul)
+[![Tests & CI](https://github.com/victornife/jul/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/victornife/jul/actions/workflows/ci.yml)
+[![Go](https://img.shields.io/badge/go-1.27-blue.svg)](https://github.com/victornife/jul/blob/main/go.mod)
+[![License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
+[![CodeQL](https://github.com/victornife/jul/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main)](https://github.com/victornife/jul/actions/workflows/github-code-scanning/codeql)
+[![Codecov](https://codecov.io/gh/victornife/jul/graph/badge.svg?branch=main)](https://codecov.io/gh/victornife/jul)
 
 ## Installation
 

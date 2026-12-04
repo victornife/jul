@@ -201,9 +201,9 @@ jobs:
             -ldflags "-s -w -X main.version=ci-smoke" \
             -tags "${{ matrix.tags }}" -o "stage/$name/jul" ./cmd/jul
           cp README.md GOVERNANCE.md SECURITY.md LICENSE server.toml "stage/$name/"
-          python scripts/package-readme.py "stage/$name/README.md" "$source_ref"
           mkdir -p "stage/$name/docs/assets"
           cp docs/effective-versions.md docs/getting-started.md "stage/$name/docs/"
+          python scripts/package-readme.py "stage/$name/README.md" "$source_ref" "stage/$name/docs/getting-started.md"
           cp docs/assets/logo.png docs/assets/jul-demo-preview.png docs/assets/jul-demo.webm "stage/$name/docs/assets/"
           archive="dist/$name.tar.gz"
           tar -C stage -czf "$archive" "$name"

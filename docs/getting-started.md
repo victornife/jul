@@ -6,10 +6,14 @@ console.
 
 ## Prerequisites
 
-- A verified Jul.IA release binary in your working directory, or Go 1.27.4+ to
+- The latest stable [release archive](https://github.com/victornife/jul/releases/latest)
+  for your OS and architecture. [Verify it](release.md#verifying-a-download),
+  extract it, and open a terminal in the extracted directory; or use Go 1.27.4+ to
   build it from source (`go build -o jul ./cmd/jul` from the repository root).
   That source command builds the lean profile without Console, WAF or other
-  opt-in tags; use a full package or select the needed build tags.
+  opt-in tags; the static and proxy examples work with lean. The
+  [local demo](../examples/first-run-demo/README.md#requirements) needs the
+  full profile and its other prerequisites.
 - A terminal (PowerShell on Windows, bash/zsh on Linux/macOS).
 - Python 3 for the local upstream in the proxy example.
 - Ports 8080, 8081 and 3000 free on your machine.
@@ -19,19 +23,13 @@ Current macOS builds require macOS 13 Ventura or later; see
 
 ## Effective-version key behavior
 
-The published v2.3.1 binary requires a protected key for every serving mode.
-Provision it once as the serving identity with `./jul version-key init`
-(`.\jul.exe version-key init` in PowerShell), preserve it across restarts, and
-restore the original backup if an established key is lost. Do not initialize a
-replacement for lost state.
-
-Current-source `jul run --serve` and `jul run --proxy` are narrower: if no
-explicit key or protected platform-default key exists, an explicitly selected
-numeric loopback listener may use a random in-memory context for that process.
-It writes no key or other state, and identifiers from independent launches are
-incomparable. Configured serving (`jul` / `jul serve`), non-loopback `jul run`,
-services, containers and embeddings still require a protected key. See
-[provisioning, upgrade and recovery](effective-versions.md).
+In v2.4.0+, `jul run --serve` and `jul run --proxy` can start without a key
+when the listener is explicit numeric loopback, the protected platform-default
+key is verified absent, and no key path is explicitly selected. Existing valid
+keys can be used. The default listener is still `:8080`; configured serving,
+omitted or non-loopback binds, explicitly selected keys and unsafe stores do
+not use the keyless exception. See [key selection and recovery](effective-versions.md)
+for the process-only identity, provisioning and older-release guidance.
 
 ## Zero-config mode
 
@@ -40,7 +38,7 @@ development.
 
 ### Serve a directory
 
-Use an explicit loopback address for a new current-source checkout:
+Use an explicit loopback address:
 
 ```bash
 # Create a page first (bash/zsh on Linux/macOS).
@@ -113,7 +111,12 @@ more control.
 
 ## Starting the server with a config file
 
-Once you have a `server.toml`, start the server with:
+Configured serving requires a protected effective-version key, even on
+loopback. For a fresh deployment, initialize it once as the serving identity
+with `./jul version-key init` (PowerShell: `.\jul.exe version-key init`) and
+keep a protected backup. For an established deployment, [restore the original
+key](effective-versions.md#install-or-upgrade) instead of initializing a
+replacement. Once you have a `server.toml`, start the server with:
 
 ```bash
 jul serve                         # uses ./server.toml by default
@@ -145,10 +148,10 @@ server_names = ["localhost"]
   index = ["index.html"]
 ```
 
-Run it:
+After initializing or restoring the protected key as described above, run it:
 
 ```bash
-./jul --config server.toml
+./jul serve -config server.toml
 ```
 
 Reuse the `./public/index.html` created above, or create that directory and

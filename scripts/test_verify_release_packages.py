@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -150,17 +151,21 @@ class VerificationTests(unittest.TestCase):
         Path(str(archive) + ".sha256").write_text(digest)
         (self.root / "SHA256SUMS").write_text(f"{digest}  {archive.name}\n")
 
-    def staged_archive(self, readme, os_name="windows", include_license=True):
-        package = self.root / f"staged-{os_name}"
-        package.mkdir()
+    def staged_archive(self, readme, os_name="windows", include_license=True, files=None):
+        package = Path(tempfile.mkdtemp(prefix=f"staged-{os_name}-", dir=self.root))
         (package / "README.md").write_text(readme, encoding="utf-8")
         if include_license:
             (package / "LICENSE").write_text("license", encoding="utf-8")
-        archive = self.root / ("staged.zip" if os_name == "windows" else "staged.tar.gz")
+        for path, data in (files or {}).items():
+            destination = package / path
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(data)
+        archive = Path(str(package) + (".zip" if os_name == "windows" else ".tar.gz"))
         if os_name == "windows":
             with zipfile.ZipFile(archive, "w") as staged:
-                for path in package.iterdir():
-                    staged.write(path, f"{package.name}/{path.name}")
+                for path in package.rglob("*"):
+                    if path.is_file():
+                        staged.write(path, f"{package.name}/{path.relative_to(package).as_posix()}")
         else:
             with tarfile.open(archive, "w:gz") as staged:
                 for path in package.iterdir():
@@ -300,12 +305,63 @@ class VerificationTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "not pinned to"):
             verifier.check_staged_archive(archive, COMMIT)
 
+    def test_real_packaged_guide_links_in_zip_and_tar(self):
+        for source_ref in (TAG, COMMIT):
+            with self.subTest(source_ref=source_ref):
+                stage = Path(tempfile.mkdtemp(dir=self.root))
+                readme = stage / "README.md"
+                guide = stage / "docs/getting-started.md"
+                guide.parent.mkdir()
+                shutil.copyfile(ROOT / "README.md", readme)
+                shutil.copyfile(ROOT / "docs/getting-started.md", guide)
+                package_readme.package_readme(readme, source_ref)
+                package_readme.package_guide(guide, source_ref)
+                text = guide.read_text(encoding="utf-8")
+                self.assertIn(f"https://github.com/victornife/jul/blob/{source_ref}/docs/release.md#verifying-a-download", text)
+                self.assertIn(f"https://github.com/victornife/jul/blob/{source_ref}/examples/first-run-demo/README.md#requirements", text)
+                self.assertIn(f"https://github.com/victornife/jul/tree/{source_ref}/examples", text)
+                self.assertIn("(effective-versions.md)", text)
+                files = {"docs/getting-started.md": guide.read_bytes()}
+                for path in ("GOVERNANCE.md", "SECURITY.md", "server.toml",
+                             "docs/effective-versions.md", "docs/assets/logo.png",
+                             "docs/assets/jul-demo-preview.png", "docs/assets/jul-demo.webm"):
+                    files[path] = (ROOT / path).read_bytes()
+                for os_name in ("windows", "linux"):
+                    with self.subTest(archive=os_name):
+                        archive = self.staged_archive(readme.read_text(encoding="utf-8"),
+                                                      os_name, files=files)
+                        verifier.check_staged_archive(archive, source_ref)
+
+    def test_staged_archive_checks_guide_link_targets_and_refs(self):
+        readme = f"<!-- jul-release-links: {COMMIT} -->\n[License](LICENSE) [Guide](docs/getting-started.md)"
+        for guide, error in (
+                ("[Verify](release.md#verifying-a-download)", "unresolved packaged getting-started.md link"),
+                ("[Demo](../examples/first-run-demo/README.md#requirements)", "unresolved packaged getting-started.md link"),
+                ("[Demo](https://github.com/victornife/jul/blob/main/examples/first-run-demo/README.md)", "not pinned to"),
+                ("[Examples](https://github.com/victornife/jul/tree/main/examples)", "not pinned to")):
+            with self.subTest(guide=guide):
+                text = f"<!-- jul-release-links: {COMMIT} -->\n{guide}"
+                archive = self.staged_archive(readme, files={"docs/getting-started.md": text.encode()})
+                with self.assertRaisesRegex(RuntimeError, error):
+                    verifier.check_staged_archive(archive, COMMIT)
+        archive = self.staged_archive(readme, files={"docs/getting-started.md": b"old guide"})
+        with self.assertRaisesRegex(RuntimeError, "source-ref marker mismatch"):
+            verifier.check_staged_archive(archive, COMMIT)
+
+    def test_existing_unmarked_guide_remains_verifiable(self):
+        package = self.root / "historical"
+        (package / "docs").mkdir(parents=True)
+        (package / "LICENSE").write_text("license", encoding="utf-8")
+        (package / "docs/getting-started.md").write_text("[Verify](release.md)", encoding="utf-8")
+        readme = f"<!-- jul-release-links: {TAG} -->\n[License](LICENSE) [Guide](docs/getting-started.md)"
+        verifier.check_packaged_readme(package, readme, TAG)
+
     def test_packaged_readme_rejects_unresolved_relative_links(self):
         self.fixture()
         package = self.root / f"jul_{TAG}_linux_amd64_lean"
         package.mkdir()
         (package / "README.md").write_text("[Missing](docs/not-packaged.md)", encoding="utf-8")
-        with self.assertRaisesRegex(RuntimeError, "unresolved packaged README link"):
+        with self.assertRaisesRegex(RuntimeError, "unresolved packaged README.md link"):
             verifier.check_readme_links(package, (package / "README.md").read_text(encoding="utf-8"))
 
     def test_packaged_readme_rejects_invalid_tag(self):
