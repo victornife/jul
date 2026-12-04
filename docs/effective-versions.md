@@ -3,9 +3,9 @@
 Configured serving (`jul`, `jul serve`), services, containers and embeddings
 require an explicitly provisioned protected key. Starting in stable v2.4.0,
 synthesized `jul run --serve` and `jul run --proxy` have one narrow first-run
-exception:
-when the platform-default key is verified absent, an explicitly numeric
-loopback listener may use a random in-memory context for that process. This
+exception: when no key path is explicitly selected and the platform-default
+key is verified absent, an explicitly numeric loopback listener may use a
+random in-memory context for that process. Existing valid keys can be used. This
 does not write a key, config file or marker; identifiers from independent
 launches are incomparable. The published v2.3.1 binary predates this behavior
 and still requires a key for `jul run`. Local check/lint/format/doctor/support
