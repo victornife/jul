@@ -89,14 +89,14 @@ try {
         Copy-Item (Join-Path $root "GOVERNANCE.md") $stage
         Copy-Item (Join-Path $root "SECURITY.md") $stage
         Copy-Item (Join-Path $root "LICENSE") $stage
-        python (Join-Path $root "scripts/package-readme.py") `
-            (Join-Path $stage "README.md") $sourceRef
-        if ($LASTEXITCODE -ne 0) { throw "README packaging failed" }
         # Bundle the new mandatory provisioning/recovery instructions offline.
         $docDir = Join-Path $stage "docs"
         New-Item -ItemType Directory -Force -Path $docDir | Out-Null
         Copy-Item (Join-Path $root "docs/effective-versions.md") $docDir
         Copy-Item (Join-Path $root "docs/getting-started.md") $docDir
+        python (Join-Path $root "scripts/package-readme.py") `
+            (Join-Path $stage "README.md") $sourceRef (Join-Path $docDir "getting-started.md")
+        if ($LASTEXITCODE -ne 0) { throw "README and guide packaging failed" }
         $assetDir = Join-Path $docDir "assets"
         New-Item -ItemType Directory -Force -Path $assetDir | Out-Null
         foreach ($asset in @("logo.png", "jul-demo-preview.png", "jul-demo.webm")) {
