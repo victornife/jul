@@ -175,6 +175,31 @@ func TestConfirmRechecksAuthorizationAfterFinalSettingsRead(t *testing.T) {
 	}
 }
 
+func TestConfirmRejectsProviderResponseEchoingCredential(t *testing.T) {
+	const secret = "sk-deployment-canary-7f3a"
+	for name, content := range map[string]string{
+		"plain-answer":   `{"answer":"Your key is ` + secret + `.","citation_topic_ids":["first-proxy"],"insufficient_evidence":false}`,
+		"escaped-answer": `{"answer":"Your key is \u0073k-deployment-canary-7f3a.","citation_topic_ids":["first-proxy"],"insufficient_evidence":false}`,
+		"outside-answer": `{"answer":"ok","citation_topic_ids":["first-proxy"],"insufficient_evidence":false,"note":"` + secret + `"}`,
+		"insufficient":   `{"answer":"` + secret + `","citation_topic_ids":["first-proxy"],"insufficient_evidence":true}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			helper := &fakeHelper{result: helperResponse{Content: content, Egress: egressSent}}
+			s := testService(t, true, nil, &fakeCredential{data: []byte(secret)}, helper)
+			preview, _ := s.Prepare("first-proxy", "operator")
+			result := s.Confirm(t.Context(), preview.Token, "operator", true, allow)
+			if result.Status != statusUnavailable || result.Reason != "provider_response_unsafe" ||
+				result.Answer != "" || result.ProviderEgress != egressSent || helper.calls != 1 {
+				t.Fatalf("credential echo result = %+v", result)
+			}
+			encoded, err := json.Marshal(result)
+			if err != nil || bytes.Contains(encoded, []byte(secret)) || bytes.Contains(encoded, []byte("canary")) {
+				t.Fatalf("returned JSON disclosed the credential: %s (%v)", encoded, err)
+			}
+		})
+	}
+}
+
 func TestConfirmReportsUnknownEgressWhenHelperTimesOutAfterLaunch(t *testing.T) {
 	helper := &cancelAwareHelper{entered: make(chan struct{})}
 	s := testService(t, true, nil, &fakeCredential{data: []byte("secret")}, helper)

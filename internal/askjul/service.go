@@ -6,6 +6,7 @@
 package askjul
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -567,10 +568,21 @@ func (s *service) confirmWithSettingsCheck(ctx context.Context, token, principal
 		base.Reason = response.Reason
 		return base
 	}
+	// The provider received the credential; never relay a response echoing it.
+	if bytes.Contains([]byte(response.Content), secret) {
+		base.Status = statusUnavailable
+		base.Reason = "provider_response_unsafe"
+		return base
+	}
 	answer, err := parseAnswer(response.Content)
 	if err != nil {
 		base.Status = statusInsufficient
 		base.Reason = "provider_response_invalid"
+		return base
+	}
+	if bytes.Contains([]byte(answer.Answer), secret) {
+		base.Status = statusUnavailable
+		base.Reason = "provider_response_unsafe"
 		return base
 	}
 	if !validateCitations(answer.CitationTopicIDs, item.sources) {

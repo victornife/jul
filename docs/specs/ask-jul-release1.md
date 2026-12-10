@@ -223,7 +223,8 @@ Candidate protocol: non-streaming `POST /v1/chat/completions`, JSON
 `model`, two `messages` (`system`, `user`), `stream: false`,
 `max_tokens: 1024`. Parse only one bounded textual
 `choices[0].message.content`; reject non-empty `tool_calls` and any non-null
-legacy `function_call`, invalid/empty results
+legacy `function_call`, any response or decoded answer containing the
+credential (`provider_response_unsafe`), invalid/empty results
 and oversize bodies. No conversation history, files, attachments, retrieval
 URLs to fetch, user/account identifiers, deployment identifiers, telemetry or
 provider session store. No implicit custom headers beyond JSON content type

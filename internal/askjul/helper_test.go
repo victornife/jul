@@ -8,6 +8,7 @@ package askjul
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -511,6 +512,37 @@ func TestProcessRunnerUsesSameExecutableAndFramedFakeProvider(t *testing.T) {
 	response := runner.Run(context.Background(), request)
 	if response.Reason != "" || response.Content != `{"answer":"ok","citation_topic_ids":["first-proxy"],"insufficient_evidence":false}` {
 		t.Fatalf("same-executable helper response = %+v", response)
+	}
+}
+
+func TestProcessRunnerClearsWholeStdinFrameAfterHelperExits(t *testing.T) {
+	request := helperRequest{
+		Endpoint:    "https://api.openai.com/v1/chat/completions",
+		AllowedHost: "api.openai.com",
+		Model:       "qualification-model",
+		Credential:  []byte("fake-provider-token"),
+		Payload:     json.RawMessage(`{"model":"qualification-model","messages":[{"role":"system","content":"fixed"},{"role":"user","content":"curated"}],"stream":false,"max_tokens":1024}`),
+	}
+	encodedCredential := base64.StdEncoding.EncodeToString(request.Credential)
+	var frame []byte
+	sawCredential := false
+	runner := processRunner{
+		executable: os.Args[0],
+		args:       []string{"-test.run=^TestAskJulHelperSubprocess$"},
+		env:        []string{"ASKJUL_HELPER_TEST_CHILD=1"},
+		inspectFrame: func(b []byte) {
+			frame = b
+			sawCredential = bytes.Contains(b, []byte(encodedCredential))
+		},
+	}
+	if got := runner.Run(context.Background(), request); got.Reason != "" || got.Egress != egressSent {
+		t.Fatalf("helper result = %+v", got)
+	}
+	if !sawCredential || len(frame) < 5 {
+		t.Fatalf("frame hook did not observe the credential-bearing frame (len=%d)", len(frame))
+	}
+	if !bytes.Equal(frame, make([]byte, len(frame))) {
+		t.Fatal("consumed stdin frame still holds request bytes after the helper exited")
 	}
 }
 

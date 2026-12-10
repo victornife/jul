@@ -46,9 +46,10 @@ type helperResponse struct {
 }
 
 type processRunner struct {
-	executable string
-	args       []string
-	env        []string
+	executable   string
+	args         []string
+	env          []string
+	inspectFrame func([]byte) // test hook: observes the framed stdin buffer
 }
 
 func (p processRunner) Run(ctx context.Context, request helperRequest) helperResponse {
@@ -68,10 +69,16 @@ func (p processRunner) Run(ctx context.Context, request helperRequest) helperRes
 	if len(body) > maxHelperRequestBytes {
 		return helperResponse{Reason: "request_too_large", Egress: egressNotSent}
 	}
-	var input bytes.Buffer
-	defer func() { wipe(input.Bytes()) }()
-	if err := writeFrame(&input, body, maxHelperRequestBytes); err != nil {
+	// Keep the whole frame so the credential copy can be cleared after the
+	// child exits; a bytes.Buffer would expose only its unread tail.
+	frame := bytes.NewBuffer(make([]byte, 0, 4+len(body)))
+	if err := writeFrame(frame, body, maxHelperRequestBytes); err != nil {
 		return helperResponse{Reason: "helper_unavailable", Egress: egressNotSent}
+	}
+	input := frame.Bytes()
+	defer wipe(input)
+	if p.inspectFrame != nil {
+		p.inspectFrame(input)
 	}
 	cmd := exec.CommandContext(ctx, executable, p.args...)
 	if p.args == nil {
@@ -82,7 +89,7 @@ func (p processRunner) Run(ctx context.Context, request helperRequest) helperRes
 		cmd.Env = []string{}
 	}
 	cmd.Dir = os.TempDir()
-	cmd.Stdin = &input
+	cmd.Stdin = bytes.NewReader(input)
 	cmd.Stderr = io.Discard
 	cmd.WaitDelay = time.Second
 	cmd.Cancel = func() error {
