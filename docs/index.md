@@ -60,6 +60,9 @@ inside the immutable release archives. They do not close the partial-audit ledge
 
 ## Operating and evaluating
 
+- **[First-proxy baseline and Ask Jul design (#787)](reviews/2026-12-10-787-first-proxy-baseline.md)** —
+  replayable loopback route-mismatch fixture, predeclared operator protocol and
+  optional Release 1 documentation-help design; not a shipped help feature.
 - **[Deployment](deployment.md)** — systemd, Windows service, Docker and log
   rotation.
 - **[Standalone restricted & public sharing runbook (Fixture F1, #581)](sharing/f1-standalone-runbook.md)**

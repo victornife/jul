@@ -1,12 +1,16 @@
 # Jul.IA — Feature status & GA matrix
 
-> Version 2.28 · Updated 2026-12-03
+> Version 2.29 · Updated 2026-12-10
 >
 > Stable v2.4.0 was published from `5cae0fddf9fafdb3797ffd7987d01faf7e490352`.
 > The Beta additions included in that release are marked `released` below;
 > maturity and GA criteria remain independent and unchanged. Package
 > verification does not extend feature-specific soak evidence or qualify
 > production use.
+
+The [#787 first-proxy baseline and Ask Jul design](reviews/2026-12-10-787-first-proxy-baseline.md)
+add evaluation evidence and a candidate handoff only. They do not add a shipped
+capability or change this matrix's maturity, delivery or GA criteria.
 
 The v2.4.0 published source is `5cae0fddf9fafdb3797ffd7987d01faf7e490352`,
 with [exact-source release and native package verification](release.md#published-v240-verification).

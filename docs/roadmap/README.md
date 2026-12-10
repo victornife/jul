@@ -1,6 +1,6 @@
 # Jul.IA — Roadmap
 
-> Version 2.28 · Updated 2026-12-03
+> Version 2.29 · Updated 2026-12-10
 >
 > This roadmap owns the **durable portfolio sequence**. It deliberately does
 > not duplicate volatile READY/NEXT/blocked issue state. The current issue-level
@@ -74,6 +74,23 @@ programme does not make AI Gateway, fleet operation or another category an
 automatic next phase. Completed #502's same-path log-rotation correction is
 included in v2.2.0. Completed #515/#516/#517/#590 each retain their own bounded
 evidence; none certifies every application, host or provider path.
+
+## Ask Jul: baseline before optional documentation help
+
+The [#787 baseline and design](../reviews/2026-12-10-787-first-proxy-baseline.md)
+under [#786](https://github.com/victornife/jul/issues/786) pins the published
+v2.4.0 first-proxy journey, a disposable route-mismatch fixture and a
+predeclared comparison protocol. The technical rehearsal is not independent
+operator evidence; that evidence remains pending. The
+[Release 1 recommendation](../specs/ask-jul-release1.md) is optional,
+release-aware documentation help shared by CLI and Console, with no deployment
+context export, diagnosis, Watch or execution in this tranche.
+
+#788/#789 have a reviewable handoff, not automatic activation. #62 and the
+applicable #113 gate must record budgets, ownership, WIP and an explicit
+go/reduce/defer decision before implementation. Ordinary help, routing and
+direct configuration workflows remain provider-independent. The experiment
+does not redefine core completeness or activate the separate AI Gateway #162.
 
 ## External administrator identity
 

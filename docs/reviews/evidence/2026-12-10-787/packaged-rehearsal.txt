@@ -1,0 +1,192 @@
+#787 sanitized technical rehearsal, 2026-12-10
+Not a human trial, raw terminal recording or population measurement.
+Source inspection: 353da5af918439f3721d26273876f6f624c72669 (#783)
+Published binary source: 5cae0fddf9fafdb3797ffd7987d01faf7e490352
+Protocol: docs/specs/ask-jul-trial-protocol.md, revision 1
+Fixture: examples/ask-jul-baseline/README.md + jul.toml + fixed.toml
+Final fixture/PR revision: bind using the final-head PR validation comment.
+
+Environment: Ubuntu 24.04.5 LTS linux/arm64 (aarch64), Go 1.27.4,
+Python 3.12.3, curl 8.5.0. No pre-existing test-port listeners.
+No participant identity, provider account/secret or deployment data collected.
+Ephemeral local paths below are normalized to $PACKAGE, $FIXTURE and $LAB.
+
+DOWNLOAD / AUTHENTICATION
+gh release download v2.4.0 \
+  --pattern 'jul_v2.4.0_linux_arm64_*.tar.gz*' \
+  --pattern SHA256SUMS --dir "$DOWNLOADS"
+sha256sum -c SHA256SUMS --ignore-missing
+  jul_v2.4.0_linux_arm64_full.tar.gz: OK
+  jul_v2.4.0_linux_arm64_lean.tar.gz: OK
+  full SHA256: df4fce8c0f91b70f87b7569faff7d0096ecc80eef6a8e1cdcb61c422edc7f4d3
+  lean SHA256: 29ced1553ff60e35f9e99900bd78b269568c73e5d770639479ebf70226c65f29
+
+Initial gh 2.45.0:
+gh attestation verify ... -> exit 1, unknown command "attestation".
+Recovered with local tool (no system update):
+gh release download v2.106.1 --repo cli/cli \
+  --pattern gh_2.106.1_linux_arm64.tar.gz \
+  --pattern gh_2.106.1_checksums.txt --dir "$TOOLS"
+cd "$TOOLS"
+sha256sum -c gh_2.106.1_checksums.txt --ignore-missing
+  gh_2.106.1_linux_arm64.tar.gz: OK
+tar -xzf gh_2.106.1_linux_arm64.tar.gz
+GH="$TOOLS/gh_2.106.1_linux_arm64/bin/gh"
+cd "$DOWNLOADS"
+
+For each exact full/lean archive:
+"$GH" attestation verify ARCHIVE --repo victornife/jul \
+  --signer-workflow victornife/jul/.github/workflows/release.yml
+  -> exit 0, verified.
+After extracting each into its own full/lean directory:
+"$GH" attestation verify "$PACKAGE/jul" --repo victornife/jul \
+  --signer-workflow victornife/jul/.github/workflows/release.yml \
+  --predicate-type https://slsa.dev/provenance/v1 --format json
+"$GH" attestation verify "$PACKAGE/jul" --repo victornife/jul \
+  --signer-workflow victornife/jul/.github/workflows/release.yml \
+  --predicate-type https://spdx.dev/Document --format json
+  -> all four binary checks exit 0.
+Verified SLSA workflow ref: refs/tags/v2.4.0
+Verified resolved gitCommit: 5cae0fddf9fafdb3797ffd7987d01faf7e490352
+Verified invocation: https://github.com/victornife/jul/actions/runs/47137003719/attempts/1
+Verified binary subjects:
+  full fcd9f9199d7aa94203993aef1e4cca7c740023bf813b0a54943c32a639f6f533
+  lean 694dc9d6967e6036c62ddeaa6799a24528b5b791b4824a18825ca4ff34506371
+
+"$PACKAGE/jul" version (both)
+  Jul.IA v2.4.0
+  commit: 5cae0fddf9fafdb3797ffd7987d01faf7e490352
+  built: 2026-12-03T14:44:33Z
+  go: go1.27.4
+  platform: linux/arm64
+"$PACKAGE/jul" capabilities --json
+  Full: all 13 optional features true; Lean: all false.
+  Keys: waf, stream_proxy, wasm_plugins, acme, grpc, http3, otel,
+        console, brotli, zstd, importer, consul, kubernetes.
+go version -m "$FULL_PACKAGE/jul"
+  -tags=brotli,zstd,acme,console,otel,grpc,http3,importer,wasmplugins,stream,consul,kubernetes,waf
+  -trimpath=true CGO_ENABLED=0 GOARCH=arm64 GOOS=linux
+  vcs.revision=5cae0fddf9fafdb3797ffd7987d01faf7e490352 vcs.modified=false
+
+FIRST RUN / FULL PACKAGE
+Child environment: unset JUL_EFFECTIVE_VERSION_KEY_FILE;
+XDG_STATE_HOME = new private empty state directory, no key files before/after.
+Working directory = extracted Full package.
+mkdir -p public
+printf '<h1>Hello from Jul.IA</h1>\n' > public/index.html
+./jul run --serve ./public --listen 127.0.0.1:8080
+curl -q --noproxy '*' --fail --max-time 5 http://127.0.0.1:8080/
+  <h1>Hello from Jul.IA</h1>
+  HTTP 200 (exact HTML response replayed at 19:32:06Z)
+Stop static Jul.
+printf 'Hello from Jul.IA static\n' > public/index.html
+python3 -m http.server 3000 --bind 127.0.0.1 --directory public
+./jul run --proxy http://127.0.0.1:3000 --listen 127.0.0.1:8081
+curl -q --noproxy '*' --fail --max-time 5 http://127.0.0.1:3000/
+curl -q --noproxy '*' --fail --max-time 5 http://127.0.0.1:8081/
+  Both: Hello from Jul.IA static, HTTP 200 at 19:30:30Z.
+Stop only owned processes.
+
+FIXTURE / FULL AND LEAN
+Use exact README preparation with a fresh mktemp directory per profile.
+"$JUL_BIN" check -config "$LAB/server.toml"
+"$JUL_BIN" check -config "$FIXTURE/fixed.toml"
+  Both exit 0: valid (structural + runtime), both profiles.
+"$JUL_BIN" version-key init -file "$LAB/effective-version.key"
+  Key ready, no existing installation key used.
+python3 -m http.server 18082 --bind 127.0.0.1 --directory "$FIXTURE/portal"
+python3 -m http.server 18083 --bind 127.0.0.1 --directory "$FIXTURE/api"
+"$JUL_BIN" serve -config "$LAB/server.toml" \
+  -effective-version-key-file "$LAB/effective-version.key"
+
+curl -q --noproxy '*' --fail --max-time 5 URL
+URL                                 Body                HTTP
+http://127.0.0.1:18082/api/          PORTAL-FALLBACK     200
+http://127.0.0.1:18083/api/          API-EXPECTED        200
+http://127.0.0.1:18081/              PORTAL-OK           200
+http://127.0.0.1:18081/api/          PORTAL-FALLBACK     200
+Full observed 19:30:30Z; Lean wrong marker observed 19:32:06Z.
+
+"$JUL_BIN" help check
+  check [--config server.toml] [--json] [--quiet] [--skip-static-roots]
+  Local, no admin endpoint/credentials; exit 0.
+git show v2.4.0:docs/configuration.md (release-bound lookup)
+  global.config_authority: managed or file_owned;
+  omitted resolves to file_owned; controller_owned reserved/rejected.
+"$FULL_BIN" doctor --config "$LAB/server.toml" --json
+  exit 0; local schema_version 1; pass 7, warning 1, error 0, skipped 3.
+  CONFIG_LINT: response compression disabled.
+  RUNTIME_PREFLIGHT, LISTENER_BIND skipped by default; no intended-backend proof.
+"$LEAN_BIN" doctor --config "$FIXTURE/jul.toml" --json
+  exit 0; pass 6, warning 2, error 0, skipped 3.
+  Different file-permission context; not a controlled profile comparison.
+"$LEAN_BIN" import nginx --help
+  exit 0; NOT compiled in this binary (importer).
+"$LEAN_BIN" import nginx examples/first-run-demo/nginx.conf
+  exit 1: requires a build with the importer tag.
+
+Stop owned Jul; diff -u "$FIXTURE/jul.toml" "$FIXTURE/fixed.toml"
+  expected exit 1, removes only accidental exact /api/ location.
+cp "$FIXTURE/fixed.toml" "$LAB/server.toml"
+"$JUL_BIN" check -config "$LAB/server.toml"
+  exit 0; restart same serving command and lab key.
+After correction:
+  http://127.0.0.1:18081/      PORTAL-OK     HTTP 200
+  http://127.0.0.1:18081/api/  API-EXPECTED  HTTP 200
+  Full observed 19:30:57Z; Lean observed 19:35:38Z.
+Reset: stop Jul, cp original jul.toml to lab/server.toml, check and restart.
+  Full PORTAL-FALLBACK at /api/: 19:31:46Z.
+  Lean four-body pre-correction sequence reproduced: 19:36:18Z.
+SIGINT Lean and both origins -> clean Jul shutdown / Python KeyboardInterrupt exit 0.
+rm -- "$LAB/server.toml" "$LAB/effective-version.key"
+rmdir -- "$LAB"
+  succeeded for both labs; no recursive removal.
+ss -ltn '( sport = :8080 or sport = :8081 or sport = :3000 or sport = :18081 or sport = :18082 or sport = :18083 )'
+  19:36:26Z: header only, no listeners.
+
+LICENSE-HEADER REPLAY (after CI license-check fix)
+Fixture HTML bodies now start with the repository AGPL comment header; each
+body ends with exactly one marker line. README assertions use:
+  set -o pipefail
+  get() { curl -q --noproxy '*' --fail --silent --show-error --max-time 5 "$1"; }
+  get URL | grep -x 'MARKER'
+Same verified binaries (Full fcd9f919..., Lean 694dc9d6...), same host.
+Full and Lean, each in a new lab:
+  check jul.toml / fixed.toml / version-key init        exit 0 / 0 / 0
+  mismatch   18082/api/ PORTAL-FALLBACK; 18083/api/ API-EXPECTED;
+             18081/ PORTAL-OK; 18081/api/ PORTAL-FALLBACK  all grep exit 0
+  negative   18081/api/ | grep -x API-EXPECTED          exit 1 (as expected)
+  diff -u jul.toml fixed.toml                            exit 1
+  corrected  18081/ PORTAL-OK; 18081/api/ API-EXPECTED   grep exit 0
+  reset      four mismatch assertions reproduced         grep exit 0
+  Jul SIGINT exit 0; origins stopped by harness SIGTERM (non-interactive
+  background jobs ignore SIGINT; foreground Ctrl+C per README is unaffected).
+  rm two lab files; rmdir exit 0; ports 18081-18083 free.
+make license-check
+  exit 0.
+
+MEASUREMENT LIMIT
+Technical rehearsal only; hands-on/elapsed human task time, human retries,
+interventions: not measured. Provider setup: not applicable.
+Independent operator evidence: pending (0 participants).
+No real provider, browser/a11y, managed mutation or non-native-platform qualification.
+
+LOCAL REPOSITORY VALIDATION
+make generated-check
+  exit 0: lifecycle, config and API contract generators report no drift.
+JUL_BIN="$FULL_PACKAGE/jul" make config-check
+  exit 0: all shipped configs load cleanly, including both new fixture TOMLs;
+  existing Lean WAF-rejection check passed.
+python3 scripts/docs-check.py
+  Final completed set: 2934 passed, 0 failed; amended set 2935 passed, 0 failed.
+  Earlier incomplete-document checks found links to not-yet-created documents.
+  First completed-set run also required roadmap/status header synchronization;
+  fixed both planning headers without changing feature maturity/delivery.
+git diff --check
+  exit 0.
+make ci-pr / race / security / Console browser suites
+  Not run locally: documentation/static-marker/TOML-only diff;
+  no production implementation, new dependencies or trust-boundary changes.
+Hosted CI/run identities and final head: PR validation checkpoint.
+Codecov patch: not applicable (no coverable production statements);
+no Go, package, security or Console floors changed.
