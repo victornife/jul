@@ -6427,6 +6427,9 @@
               "acme": {
                 "type": "boolean"
               },
+              "ask_jul": {
+                "type": "boolean"
+              },
               "brotli": {
                 "type": "boolean"
               },
@@ -6466,6 +6469,7 @@
             },
             "required": [
               "acme",
+              "ask_jul",
               "brotli",
               "console",
               "consul",

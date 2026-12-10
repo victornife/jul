@@ -138,6 +138,49 @@ checked both before preparation and immediately before send; revocation blocks
 new sends and cancels in-flight work best effort. Never give helper admin tokens,
 session cookies, complete environment, config paths or config objects.
 
+### Initial implementation contract
+
+The shared provider foundation is compiled only with `askjul`; the ordinary
+Lean and Full profiles do not gain it. `ask_jul` is an additive build-capability
+boolean, false in those profiles. Provider runtime state is opt-in and remains
+off when no private settings path is selected or its settings file says
+`enabled = false`. No deployment TOML field or config reload participates.
+
+For the Console foundation, `JUL_ASK_JUL_SETTINGS` selects a private TOML file
+when the server process starts. The file is read and validated only on an
+explicit prepare or confirm request, so edits affect the next invocation and
+invalidate any outstanding confirmation. It accepts exactly these top-level
+keys: `enabled`, `endpoint`, `allowed_host`, `model`, and `credential_ref`.
+Enabled settings require an HTTPS `/v1/chat/completions` endpoint on port 443,
+an `allowed_host` exactly matching the endpoint hostname, a model identifier,
+and one `${env:NAME}` or `${file:/path}` credential reference. The reference
+is resolved only after affirmative confirmation and current authorization.
+On Unix the settings file must be regular and have no group/other permission
+bits; Windows ACL privacy is an operator responsibility. Do not copy the
+settings path or credential reference into the browser, logs, audit detail,
+deployment config, or helper environment. This private settings contract is
+for implementation/qualification, not a claim that a real provider/model has
+been certified.
+
+The shared runtime also supports an operator-local settings path for the
+future CLI surface. It uses the same parser, source limits, credential resolver,
+retrieval, preview/confirmation state machine, and provider helper, but fixes
+the credential owner to `operator-local`; the Console constructor fixes it to
+`deployment-admin`. The caller supplies the path, keeping settings discovery
+and credentials scoped to each surface. Qualification proves both paths with
+fake credentials/providers; it does not add a `jul ask` command or Console UI,
+which remain #790 and #791.
+
+The server routes are opt-in and require a concrete RBAC `ask:use` grant.
+Open/no-auth, legacy shared-token access, and a wildcard-only role do not
+qualify; an explicit grant is required even if another permission would
+otherwise authorize the route. Preview returns the exact serialized request,
+canonical destination, model, credential owner, build identity and full
+retrieved excerpts. Confirm accepts only the transient preview token and an
+affirmative confirmation bit. Audit records contain only bounded status,
+reason and duration metadata. No CLI command or Console UI is added in this
+foundation tranche; #790/#791 own those surfaces.
+
 Spawn one same-executable helper only after preview/consent. Use bounded framed
 stdin/stdout over inherited anonymous pipes, no TCP socket, listener or named
 public IPC endpoint. Parent passes an allowlisted immutable request and provider

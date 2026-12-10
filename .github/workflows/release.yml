@@ -137,7 +137,7 @@ jobs:
           set -euo pipefail
           mkdir -p "stage/${{ steps.prof.outputs.name }}"
           go build -trimpath \
-            -ldflags "-s -w -X main.version=${GITHUB_REF_NAME}" \
+            -ldflags "-s -w -X jul/internal/buildmeta.Version=${GITHUB_REF_NAME}" \
             -tags "${{ steps.prof.outputs.tags }}" \
             -o "stage/${{ steps.prof.outputs.name }}/jul${{ steps.prof.outputs.ext }}" \
             ./cmd/jul

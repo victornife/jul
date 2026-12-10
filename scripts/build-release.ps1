@@ -61,7 +61,7 @@ try {
     if (Test-Path $distRoot) { Remove-Item $distRoot -Recurse -Force }
     New-Item -ItemType Directory -Path $distRoot | Out-Null
 
-    $ldflags = "-s -w -X main.version=$Version"
+    $ldflags = "-s -w -X jul/internal/buildmeta.Version=$Version"
     # Pass -tags and its space-separated value as two native arguments.
     # PowerShell does not re-parse an interpolated string into CLI tokens.
     $buildTags = @()

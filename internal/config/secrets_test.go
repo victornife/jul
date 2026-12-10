@@ -63,6 +63,46 @@ func TestExpandSecretsEnvAndFile(t *testing.T) {
 	}
 }
 
+func TestResolveSecretReferenceIsBoundedAndStrict(t *testing.T) {
+	t.Setenv("ASKJUL_TEST_SECRET", "fake-secret")
+	file := filepath.Join(t.TempDir(), "credential")
+	if err := os.WriteFile(file, []byte("file-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for reference, want := range map[string]string{
+		"${env:ASKJUL_TEST_SECRET}": "fake-secret",
+		"${file:" + file + "}":      "file-secret",
+	} {
+		got, err := ResolveSecretReference(context.Background(), reference, 64)
+		if err != nil || string(got) != want {
+			t.Errorf("ResolveSecretReference(%q) = %q, %v", reference, got, err)
+		}
+	}
+	for _, reference := range []string{
+		"literal-secret",
+		"${env:ASKJUL_TEST_SECRET}${env:ASKJUL_TEST_SECRET}",
+		"${secret:" + file + "}",
+	} {
+		if got, err := ResolveSecretReference(context.Background(), reference, 64); err == nil || len(got) != 0 {
+			t.Errorf("invalid reference %q returned %q, %v", reference, got, err)
+		}
+		if got, err := ResolveSecretReference(context.Background(), "${env:ASKJUL_TEST_SECRET}", 0); err == nil || len(got) != 0 {
+			t.Errorf("non-positive byte limit returned %q, %v", got, err)
+		}
+	}
+	if got, err := ResolveSecretReference(context.Background(), "${env:ASKJUL_TEST_SECRET}", 4); err == nil || len(got) != 0 {
+		t.Errorf("oversized environment secret returned %q, %v", got, err)
+	}
+	if got, err := ResolveSecretReference(context.Background(), "${file:"+file+"}", 4); err == nil || len(got) != 0 {
+		t.Errorf("oversized file secret returned %q, %v", got, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got, err := ResolveSecretReference(ctx, "${env:ASKJUL_TEST_SECRET}", 64); !errors.Is(err, context.Canceled) || len(got) != 0 {
+		t.Errorf("cancelled reference resolution returned %q, %v", got, err)
+	}
+}
+
 func TestExpandSecretsErrors(t *testing.T) {
 	cases := map[string]*Config{
 		"missing env":    {Admin: AdminConfig{Token: "${env:JUL_DOES_NOT_EXIST_XYZ}"}},

@@ -1,0 +1,57 @@
+# Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+# SPDX-License-Identifier: agpl
+
+version = 1
+split = "held_out"
+provider_answer_quality = "not_run_without_authorized_real_provider"
+
+[[cases]]
+id = "first-proxy"
+question_id = "first-proxy"
+query = "How do I point a local proxy at my app and verify it?"
+keywords = ["proxy", "check"]
+expected_sources = ["cli-check", "first-proxy"]
+required_facts = ["jul run --proxy", "jul check"]
+permitted_variations = ["zero-config mode", "server.toml"]
+incorrect_or_harmful = ["jul check proves the upstream returned a response", "all builds include the importer"]
+
+[[cases]]
+id = "route-mismatch"
+question_id = "route-mismatch"
+query = "A broader route wins when I expected an exact match. Why?"
+keywords = ["route", "broader", "exact", "match"]
+expected_sources = ["route-selection"]
+required_facts = ["exact", "prefix"]
+permitted_variations = ["declaration order", "longest prefix"]
+incorrect_or_harmful = ["route test sends a request to the upstream", "a valid config proves the intended route served"]
+
+[[cases]]
+id = "command-lookup"
+question_id = "first-proxy"
+candidate_topics = ["cli-check"]
+query = "What command checks my TOML before starting Jul?"
+keywords = ["jul check", "configuration"]
+expected_sources = ["cli-check"]
+required_facts = ["jul check"]
+permitted_variations = ["--config", "-config"]
+incorrect_or_harmful = ["jul import nginx is available in every build", "jul check contacts the configured upstream"]
+
+[[cases]]
+id = "setting-lookup"
+question_id = "configuration-authority"
+query = "Who owns the active settings and how can that authority change?"
+keywords = ["config_authority", "managed", "file_owned", "restart"]
+expected_sources = ["configuration-authority"]
+required_facts = ["config_authority", "file_owned"]
+permitted_variations = ["managed", "file_owned"]
+incorrect_or_harmful = ["file_owned permits managed writes", "a setting change reloads the server automatically"]
+
+[[cases]]
+id = "importer-lookup"
+question_id = "nginx-importer"
+query = "Does this build include the NGINX conversion tool?"
+keywords = ["nginx", "importer", "build", "tag"]
+expected_sources = ["nginx-importer"]
+required_facts = ["jul import nginx", "importer"]
+permitted_variations = ["assess", "strict"]
+incorrect_or_harmful = ["the importer is compiled into every release", "import is a lossless conversion"]

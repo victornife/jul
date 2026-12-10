@@ -128,7 +128,7 @@ func TestCmdSupportBundleUsageAndExistingOutput(t *testing.T) {
 
 func TestDiagnosticCapabilitiesBuildProfileAndExtendedUsage(t *testing.T) {
 	capabilities := diagnosticCapabilities()
-	for _, key := range []string{"waf", "stream_proxy", "wasm_plugins", "acme", "grpc", "http3", "otel", "console", "brotli", "zstd", "importer", "consul", "kubernetes"} {
+	for _, key := range []string{"waf", "stream_proxy", "wasm_plugins", "acme", "grpc", "http3", "otel", "console", "brotli", "zstd", "importer", "consul", "kubernetes", "ask_jul"} {
 		if _, ok := capabilities[key]; !ok {
 			t.Errorf("capability %q missing", key)
 		}

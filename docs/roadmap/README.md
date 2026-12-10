@@ -86,11 +86,12 @@ operator evidence; that evidence remains pending. The
 release-aware documentation help shared by CLI and Console, with no deployment
 context export, diagnosis, Watch or execution in this tranche.
 
-#788/#789 have a reviewable handoff, not automatic activation. #62 and the
-applicable #113 gate must record budgets, ownership, WIP and an explicit
-go/reduce/defer decision before implementation. Ordinary help, routing and
-direct configuration workflows remain provider-independent. The experiment
-does not redefine core completeness or activate the separate AI Gateway #162.
+#788/#789 have an approved, bounded implementation slot recorded in #62 and
+#113. One combined draft implementation is underway; this does not authorize
+merge, provider promotion or independent-operator claims. Ordinary help,
+routing and direct configuration workflows remain provider-independent. The
+experiment does not redefine core completeness or activate the separate AI
+Gateway #162.
 
 ## External administrator identity
 

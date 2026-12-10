@@ -75,7 +75,7 @@ func TestFlagsMarshalWithStableKeys(t *testing.T) {
 	}
 	const want = `{"waf":false,"stream_proxy":false,"wasm_plugins":false,"acme":false,` +
 		`"grpc":false,"http3":false,"otel":false,"console":false,"brotli":false,` +
-		`"zstd":false,"importer":false,"consul":false,"kubernetes":false}`
+		`"zstd":false,"importer":false,"consul":false,"kubernetes":false,"ask_jul":false}`
 	if string(b) != want {
 		t.Fatalf("the published flag keys changed.\n got: %s\nwant: %s", b, want)
 	}

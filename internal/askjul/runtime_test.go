@@ -1,0 +1,300 @@
+// Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+// SPDX-License-Identifier: agpl
+
+//go:build askjul
+
+package askjul
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestRuntimeLoadsPrivateSettingsOnDemandAndReadsCredentialAfterConsent(t *testing.T) {
+	t.Setenv("ASKJUL_TEST_CREDENTIAL", "test-secret")
+	path := writePrivateSettings(t, `enabled = true
+endpoint = "https://api.openai.com/v1/chat/completions"
+allowed_host = "api.openai.com"
+model = "qualification-model"
+credential_ref = "${env:ASKJUL_TEST_CREDENTIAL}"
+`)
+	credential := &fakeHelper{result: helperResponse{Content: `{"answer":"Grounded answer.","citation_topic_ids":["first-proxy"],"insufficient_evidence":false}`, ProviderAttempted: true}}
+	runtime, err := newRuntime(path, testBuildIdentity(), credential)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	preview, status := runtime.Prepare(context.Background(), "first-proxy", "operator-1")
+	if status.Status != statusAvailable || preview.Model != "qualification-model" {
+		t.Fatalf("preview = %+v, status = %+v", preview, status)
+	}
+	if credential.calls != 0 {
+		t.Fatal("opening the preview read a credential or invoked the helper")
+	}
+	if string(credential.request.Credential) != "" {
+		t.Fatal("preview exposed a credential")
+	}
+
+	result := runtime.Confirm(context.Background(), preview.Token, "operator-1", true, func(context.Context, string) bool { return true })
+	if result.Status != statusAvailable || result.Answer != "Grounded answer." {
+		t.Fatalf("confirmed result = %+v", result)
+	}
+	if credential.calls != 1 || string(credential.request.Credential) != "test-secret" {
+		t.Fatalf("credential/helper invocation = %d, secret = %q", credential.calls, credential.request.Credential)
+	}
+}
+
+func TestRuntimeSettingsChangeInvalidatesConfirmation(t *testing.T) {
+	path := writePrivateSettings(t, privateSettingsText("model-one"))
+	helper := &fakeHelper{}
+	runtime, err := newRuntime(path, testBuildIdentity(), helper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, status := runtime.Prepare(context.Background(), "first-proxy", "operator-1")
+	if status.Status != statusAvailable {
+		t.Fatalf("preview = %+v", status)
+	}
+	if err := os.WriteFile(path, []byte(privateSettingsText("model-two")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result := runtime.Confirm(context.Background(), preview.Token, "operator-1", true, func(context.Context, string) bool { return true })
+	if result.Status != statusUnavailable || result.Reason != "settings_changed" || helper.calls != 0 {
+		t.Fatalf("changed settings did not invalidate confirmation: %+v helper=%d", result, helper.calls)
+	}
+}
+
+func TestRuntimeRejectsNonPrivateAndMalformedSettings(t *testing.T) {
+	path := writePrivateSettings(t, privateSettingsText("qualification-model"))
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := newRuntime(path, testBuildIdentity(), &fakeHelper{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, result := runtime.Prepare(context.Background(), "first-proxy", "operator-1"); result.Reason != "settings_invalid" {
+		t.Fatalf("world-readable settings accepted: %+v", result)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("unknown = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, result := runtime.Prepare(context.Background(), "first-proxy", "operator-1"); result.Reason != "settings_invalid" {
+		t.Fatalf("unknown settings field accepted: %+v", result)
+	}
+}
+
+func TestRuntimeSettingsBoundariesAndCredentialReferences(t *testing.T) {
+	runtime, err := newRuntime("", testBuildIdentity(), &fakeHelper{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, credential, digest, err := runtime.loadSettings(context.Background())
+	if err != nil || cfg.Enabled || credential != nil || digest == "" {
+		t.Fatalf("empty settings path = cfg=%+v credential=%v digest=%q err=%v", cfg, credential, digest, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	cancelledRuntime := &Runtime{path: filepath.Join(t.TempDir(), "settings.toml")}
+	if _, _, _, err := cancelledRuntime.loadSettings(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled settings load error = %v", err)
+	}
+
+	dir := t.TempDir()
+	missing := &Runtime{path: filepath.Join(dir, "missing.toml")}
+	if _, _, _, err := missing.loadSettings(context.Background()); err == nil {
+		t.Fatal("missing settings file accepted")
+	}
+	directory := &Runtime{path: dir}
+	if _, _, _, err := directory.loadSettings(context.Background()); err == nil {
+		t.Fatal("directory accepted as settings file")
+	}
+	largePath := filepath.Join(dir, "large.toml")
+	if err := os.WriteFile(largePath, []byte(strings.Repeat("x", maxSettingsBytes+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := (&Runtime{path: largePath}).loadSettings(context.Background()); err == nil {
+		t.Fatal("oversized settings file accepted")
+	}
+
+	disabledPath := writePrivateSettings(t, "enabled = false\n")
+	disabled, _, disabledDigest, err := (&Runtime{path: disabledPath}).loadSettings(context.Background())
+	if err != nil || disabled.Enabled || disabledDigest == "" {
+		t.Fatalf("disabled settings = %+v digest=%q err=%v", disabled, disabledDigest, err)
+	}
+
+	for _, settingsText := range []string{
+		"enabled = true\n",
+		`enabled = true
+	endpoint = "http://api.openai.com/v1/chat/completions"
+	allowed_host = "api.openai.com"
+	model = "m"
+	credential_ref = "${env:TEST_CREDENTIAL}"
+	`,
+	} {
+		path := writePrivateSettings(t, settingsText)
+		if _, _, _, err := (&Runtime{path: path}).loadSettings(context.Background()); err == nil {
+			t.Fatalf("invalid enabled settings accepted: %q", settingsText)
+		}
+	}
+
+	t.Setenv("ASKJUL_CREDENTIAL_TEST", "credential-value")
+	got, err := (referencedCredential{reference: "${env:ASKJUL_CREDENTIAL_TEST}"}).Read(context.Background())
+	if err != nil || string(got) != "credential-value" {
+		t.Fatalf("environment credential = %q, err=%v", got, err)
+	}
+	t.Setenv("ASKJUL_EMPTY_CREDENTIAL_TEST", "")
+	if _, err := (referencedCredential{reference: "${env:ASKJUL_EMPTY_CREDENTIAL_TEST}"}).Read(context.Background()); err == nil {
+		t.Fatal("empty environment credential accepted")
+	}
+	if _, err := (referencedCredential{reference: "${env:ASKJUL_MISSING_CREDENTIAL_TEST}"}).Read(context.Background()); err == nil {
+		t.Fatal("missing environment credential accepted")
+	}
+}
+
+func TestPublicRuntimeWrappersAndExplicitDisabledStatus(t *testing.T) {
+	path := writePrivateSettings(t, "enabled = false\n")
+	t.Setenv(settingsEnvironment, path)
+	fromEnv, err := NewRuntimeFromEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fromEnv.BuildInfo().Product != "Jul.IA" {
+		t.Fatalf("runtime build identity = %+v", fromEnv.BuildInfo())
+	}
+	empty, err := NewRuntime("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, result := empty.Prepare(context.Background(), "first-proxy", "operator")
+	if preview.Token != "" || result.Reason != "feature_disabled" || result.Status != statusDisabled {
+		t.Fatalf("disabled runtime preview/result = %+v/%+v", preview, result)
+	}
+	result = fromEnv.Confirm(context.Background(), "token", "operator", true, nil)
+	if result.Reason != "feature_disabled" || result.Status != statusDisabled {
+		t.Fatalf("disabled runtime confirm = %+v", result)
+	}
+	if got := NewProcessRunner(); got == nil {
+		t.Fatal("NewProcessRunner returned nil")
+	}
+}
+
+func TestOperatorAndDeploymentRuntimesShareProviderContract(t *testing.T) {
+	t.Setenv("ASKJUL_OPERATOR_CREDENTIAL", "operator-local-secret")
+
+	deploymentCredential := filepath.Join(t.TempDir(), "deployment-credential")
+	if err := os.WriteFile(deploymentCredential, []byte("deployment-admin-secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name       string
+		owner      string
+		credential string
+		wantSecret string
+	}{
+		{
+			name:       "operator-local environment reference",
+			owner:      credentialOwnerLocal,
+			credential: "${env:ASKJUL_OPERATOR_CREDENTIAL}",
+			wantSecret: "operator-local-secret",
+		},
+		{
+			name:       "deployment-admin file reference",
+			owner:      credentialOwnerDeploymentAdmin,
+			credential: "${file:" + deploymentCredential + "}",
+			wantSecret: "deployment-admin-secret",
+		},
+	}
+
+	var firstPayload []byte
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := writePrivateSettings(t, privateSettingsWithCredential("qualification-model", tt.credential))
+			helper := &fakeHelper{result: helperResponse{
+				Content:           `{"answer":"Grounded answer.","citation_topic_ids":["first-proxy"],"insufficient_evidence":false}`,
+				ProviderAttempted: true,
+			}}
+			runtime, err := newRuntimeWithOwner(path, testBuildIdentity(), helper, tt.owner)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			preview, prepared := runtime.Prepare(context.Background(), "first-proxy", "operator-1")
+			if prepared.Status != statusAvailable || preview.CredentialOwner != tt.owner {
+				t.Fatalf("preview = %+v, prepared result = %+v", preview, prepared)
+			}
+			if helper.calls != 0 {
+				t.Fatal("preparing help invoked the provider helper")
+			}
+
+			result := runtime.Confirm(context.Background(), preview.Token, "operator-1", true, allow)
+			if result.Status != statusAvailable || helper.calls != 1 {
+				t.Fatalf("confirmed result = %+v, helper calls = %d", result, helper.calls)
+			}
+			if string(helper.request.Credential) != tt.wantSecret {
+				t.Fatalf("provider credential = %q, want the scoped reference value", helper.request.Credential)
+			}
+			if helper.request.Endpoint != preview.Destination || helper.request.Model != preview.Model {
+				t.Fatalf("provider request differs from the preview destination/model: %+v", helper.request)
+			}
+			if firstPayload == nil {
+				firstPayload = append([]byte(nil), helper.request.Payload...)
+			} else if string(helper.request.Payload) != string(firstPayload) {
+				t.Fatal("operator and deployment runtimes used different serialized provider payloads")
+			}
+		})
+	}
+}
+
+func TestRuntimeSurfacesReconfigurationFailures(t *testing.T) {
+	path := writePrivateSettings(t, privateSettingsText("qualification-model"))
+	runtime, err := newRuntime(path, testBuildIdentity(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, result := runtime.Prepare(context.Background(), "first-proxy", "operator"); result.Reason != "settings_invalid" {
+		t.Fatalf("prepare without helper = %+v", result)
+	}
+	if result := runtime.Confirm(context.Background(), "token", "operator", true, allow); result.Reason != "settings_invalid" {
+		t.Fatalf("confirm without helper = %+v", result)
+	}
+}
+
+func testBuildIdentity() buildIdentity {
+	return buildIdentity{
+		Product: "Jul.IA", Version: "test-version",
+		Commit: "0123456789abcdef0123456789abcdef01234567",
+		OS:     "linux", Arch: "amd64",
+		Capabilities: map[string]bool{"importer": true, "ask_jul": true},
+	}
+}
+
+func privateSettingsText(model string) string {
+	return privateSettingsWithCredential(model, "${env:ASKJUL_TEST_CREDENTIAL}")
+}
+
+func privateSettingsWithCredential(model, credentialRef string) string {
+	return `enabled = true
+endpoint = "https://api.openai.com/v1/chat/completions"
+allowed_host = "api.openai.com"
+model = "` + model + `"
+credential_ref = "` + credentialRef + `"
+`
+}
+
+func writePrivateSettings(t *testing.T, data string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "ask-jul.toml")
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}

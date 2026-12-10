@@ -30,7 +30,7 @@ ARG VERSION=0.0.0-docker
 ARG BUILD_TAGS="console"
 RUN CGO_ENABLED=0 GOOS=linux go build \
     -tags "${BUILD_TAGS}" \
-    -ldflags "-s -w -X main.version=${VERSION}" \
+    -ldflags "-s -w -X jul/internal/buildmeta.Version=${VERSION}" \
     -o /out/jul ./cmd/jul
 
 # Stage empty runtime state directories so they can be copied into the
