@@ -117,12 +117,13 @@ initial_failures, retries, interventions, dead_ends, safety_stop, notes
 ## Later Release 1 comparison and frozen hypothesis
 
 After review/selection, run both arms on the **same candidate package and
-the same packaged documentation**: one arm with Ask Jul disabled (absent or
-runtime-off, normal help and docs only) and one with Ask Jul enabled. Record
-the identical archive digest, `jul version`, `jul capabilities --json` and
-documentation revision for both arms. Only the Ask Jul enablement may differ,
-so improvements to packaged first-run documentation, such as the #783 fixes,
-are credited to the docs in both arms and not to Ask Jul. The v2.4.0
+the same packaged documentation**, using the same feature-enabled binary:
+one arm with Ask Jul switched off at runtime (normal help and docs only) and
+one with Ask Jul switched on at runtime. Record the identical archive digest,
+`jul version`, `jul capabilities --json` and documentation revision for both
+arms. Only the Ask Jul runtime setting may differ, so improvements to packaged
+first-run documentation, such as the #783 fixes, are credited to the docs in
+both arms and not to Ask Jul. The v2.4.0
 [technical rehearsal](../reviews/2026-12-10-787-first-proxy-baseline.md) is
 the **historical baseline** only. It is retained for context and friction
 ranking, and is never the comparison arm for the improvement calculation.
