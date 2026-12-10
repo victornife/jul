@@ -5,6 +5,9 @@
 **Scope:** #787 under #786; methodology adapted from #585 and evidence
 provenance from #586, not dependent on their sharing-provider journeys.
 **Status:** frozen baseline scoring; no intervention results collected.
+**Pre-trial amendment (2026-12-10, before any participant session):** the
+later comparison uses the same candidate package and documentation in both
+arms, Ask Jul disabled versus enabled; the v2.4.0 rehearsal is historical.
 
 Use the [fixture](../../examples/ask-jul-baseline/README.md),
 [dated baseline](../reviews/2026-12-10-787-first-proxy-baseline.md) and
@@ -113,13 +116,25 @@ initial_failures, retries, interventions, dead_ends, safety_stop, notes
 
 ## Later Release 1 comparison and frozen hypothesis
 
-After review/selection, use the same packaged-release journey and equivalent
-fixtures. Counterbalance baseline/help order across participants; use matched
-path/marker variants to reduce memorization. Report order and prior exposure,
-not independent-naive status for the second run. Keep a held-out question set.
+After review/selection, run both arms on the **same candidate package and
+the same packaged documentation**: one arm with Ask Jul disabled (absent or
+runtime-off, normal help and docs only) and one with Ask Jul enabled. Record
+the identical archive digest, `jul version`, `jul capabilities --json` and
+documentation revision for both arms. Only the Ask Jul enablement may differ,
+so improvements to packaged first-run documentation, such as the #783 fixes,
+are credited to the docs in both arms and not to Ask Jul. The v2.4.0
+[technical rehearsal](../reviews/2026-12-10-787-first-proxy-baseline.md) is
+the **historical baseline** only. It is retained for context and friction
+ranking, and is never the comparison arm for the improvement calculation.
+
+Use equivalent fixtures. Counterbalance disabled/enabled order across
+participants; use matched path/marker variants to reduce memorization. Report
+order and prior exposure, not independent-naive status for the second run.
+Keep a held-out question set.
 
 Hypothesis: **at least 25% reduction in median hands-on time** for the three
-targeted tasks combined, **including provider setup**, with no reduction in
+targeted tasks combined, enabled arm versus disabled arm on the same candidate,
+**including provider setup** in the enabled arm, with no reduction in
 correct completion and zero unsafe next steps or secret-bearing egress.
 Publish raw de-identified rows, medians, failures, sample size and ranges.
 Also report elapsed total, retries, interventions and provider-setup subtotal.

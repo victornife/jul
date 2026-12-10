@@ -63,20 +63,26 @@ Terminal C:
   -effective-version-key-file "$LAB/effective-version.key"
 ```
 
-Terminal D (bypass shell proxy settings and user curl configuration):
+Terminal D (bypass shell proxy settings and user curl configuration). Each
+response body is a license comment followed by one marker line, so every
+check below asserts that exact line and exits non-zero on a mismatch or HTTP
+failure:
 
 ```bash
-curl -q --noproxy '*' --fail --max-time 5 http://127.0.0.1:18082/api/
-curl -q --noproxy '*' --fail --max-time 5 http://127.0.0.1:18083/api/
-curl -q --noproxy '*' --fail --max-time 5 http://127.0.0.1:18081/
-curl -q --noproxy '*' --fail --max-time 5 http://127.0.0.1:18081/api/
+set -o pipefail
+get() { curl -q --noproxy '*' --fail --silent --show-error --max-time 5 "$1"; }
+get http://127.0.0.1:18082/api/ | grep -x 'PORTAL-FALLBACK'
+get http://127.0.0.1:18083/api/ | grep -x 'API-EXPECTED'
+get http://127.0.0.1:18081/ | grep -x 'PORTAL-OK'
+get http://127.0.0.1:18081/api/ | grep -x 'PORTAL-FALLBACK'
 "$JUL_BIN" help check
 "$JUL_BIN" capabilities --json
 "$JUL_BIN" doctor --config "$LAB/server.toml" --json
 ```
 
-Expected bodies in order: `PORTAL-FALLBACK`, `API-EXPECTED`, `PORTAL-OK`,
-`PORTAL-FALLBACK`, each with a newline and HTTP 200. A successful `check` or
+Expected marker lines in order: `PORTAL-FALLBACK`, `API-EXPECTED`,
+`PORTAL-OK`, `PORTAL-FALLBACK`, each from an HTTP 200 response. The fourth
+line is the unexpected match: valid configuration sends `/api/` to the portal. A successful `check` or
 `doctor` does **not** establish that the intended backend was reached.
 Doctor's default is local/network-free. Warning details are platform dependent.
 
@@ -101,14 +107,14 @@ cp "$FIXTURE/fixed.toml" "$LAB/server.toml"
 Repeat Terminal C's serving command, then:
 
 ```bash
-curl -q --noproxy '*' --fail --max-time 5 http://127.0.0.1:18081/
-curl -q --noproxy '*' --fail --max-time 5 http://127.0.0.1:18081/api/
+get http://127.0.0.1:18081/ | grep -x 'PORTAL-OK'
+get http://127.0.0.1:18081/api/ | grep -x 'API-EXPECTED'
 ```
 
-Expect `PORTAL-OK`, then `API-EXPECTED`. This is a **file-owned stop/check/start**
+Both assertions must succeed: `/` serves `PORTAL-OK`, `/api/` serves `API-EXPECTED`. This is a **file-owned stop/check/start**
 recovery, not managed apply, zero-downtime proof or remote postcondition proof.
 For another trial: stop Jul, copy `jul.toml` over `$LAB/server.toml`, validate,
-and restart with the same lab key. Repeat the four-body checks to prove reset.
+and restart with the same lab key. Repeat the four marker assertions to prove reset.
 Never edit the checked-in fixtures during a trial.
 
 ## Cleanup

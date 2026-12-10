@@ -168,7 +168,10 @@ Ask Jul entry without replacing these direct workflows.
 | 5 | Lean omits importer/Console but serves this journey correctly | preserve clear native absent-tag help and fallback; #788 must not infer capability from product/profile prose |
 
 Provider setup cost in this baseline: **not applicable**. Later comparisons
-include its credential/endpoint/consent time, not just answer latency.
+include its credential/endpoint/consent time, not just answer latency. This
+v2.4.0 rehearsal is the **historical baseline**. The improvement comparison runs
+on one candidate package and its documentation, Ask Jul disabled versus enabled,
+so packaged first-run documentation fixes are not credited to Ask Jul.
 Freeze the [protocol's 25% median hands-on improvement hypothesis](../specs/ask-jul-trial-protocol.md#later-release-1-comparison-and-frozen-hypothesis)
 now; no measured performance claim or participant-derived priority is made.
 
@@ -180,9 +183,11 @@ now; no measured performance claim or participant-derived priority is made.
 | `gh attestation verify ... --repo victornife/jul --signer-workflow victornife/jul/.github/workflows/release.yml` | passed archives and binary provenance/SPDX with restored gh 2.106.1; exact commands in evidence |
 | README/Getting Started commands above | passed Full native package, keyless explicit loopback |
 | Fixture setup/check/correction/reset/cleanup | passed Full and Lean packages; exact fixture instructions, no provider |
+| License-header replay (`addlicense` headers on fixture HTML/TOML) | passed Full and Lean: marker lines asserted with `grep -x`, negative control fails, correction, reset and cleanup pass; ports free afterwards |
+| `make license-check` | passed after adding repository-standard headers to the six fixture files |
 | `make generated-check` | passed lifecycle/config/API non-mutating drift checks |
 | `JUL_BIN=<verified-full-package>/jul make config-check` | passed all shipped configuration examples, including both new TOMLs; also runs existing lean WAF-rejection check |
-| `python3 scripts/docs-check.py` | passed: 2934 checks, 0 failures on completed document set |
+| `python3 scripts/docs-check.py` | passed: 2935 checks, 0 failures on the amended document set (2934 on the first PR head) |
 | `git diff --check` | passed |
 | `make ci-pr`, race, security and Console/browser suites | not run locally: no Go/TS/runtime/trust-boundary implementation changed; applicable docs/generated/runnable-example gates above used instead; hosted checks remain authoritative |
 | Hosted patch coverage | documentation, static response markers and TOML only; **no coverable production statements**. Patch coverage not applicable, not an invented 100%; no floor/upload/profile changes |

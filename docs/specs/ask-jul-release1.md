@@ -21,7 +21,8 @@ changes, execution, background Watch, telemetry or provider-dependent startup.
 The rehearsal proves a real wrong-route outcome can coexist with successful
 validation. It does not prove that inference improves onboarding. The frozen
 25% hands-on-time hypothesis includes later provider setup and must be tested
-with independent operators. Keep normal help, raw TOML and direct operations
+with independent operators on the same candidate package and documentation,
+Ask Jul disabled versus enabled; v2.4.0 is the historical baseline only. Keep normal help, raw TOML and direct operations
 unchanged. Do not select later releases to compensate for a failed Release 1.
 
 ### Options compared
@@ -278,7 +279,7 @@ required in #789 for egress/credential/lifecycle boundaries before promotion.
 | Provider/data negatives | fake receiver asserts entire request fields/bytes/destination; missing/bad/rotated credential, permission loss, 429/5xx, invalid JSON, tools, oversized/slow body, timeout, cancellation, redirects/rebinding/proxy attempts |
 | Independent operation | with provider absent/disabled/unreachable/slow/crashed, ordinary help, startup, first proxy, check, status, plan, managed apply/stage/rollback and file-owned recovery pass without provider wait or credential loading |
 | Accessibility | keyboard-open/submit/cancel, focus trap/restore, labeled destination/context/consent, screen-reader status/error announcements, no forced motion, contrast and mobile reflow; manual assistive-tech walkthrough plus repository browser/axe gates |
-| Packaged fresh operator | independent consented session from downloaded/verified release through normal proxy and mismatch; add provider setup, repeat counterbalanced equivalent cases; frozen >=25% median hands-on improvement hypothesis, completion non-degradation, zero unsafe advice/egress |
+| Packaged fresh operator | independent consented session from downloaded/verified release through normal proxy and mismatch; same candidate package/docs with Ask Jul disabled vs enabled, provider setup in the enabled arm, counterbalanced equivalent cases; frozen >=25% median hands-on improvement hypothesis, completion non-degradation, zero unsafe advice/egress |
 | Qualification | exact final PR SHA/CI and uploaded profiles, hosted Codecov patch >=90% for coverable changes, unchanged Go/package/security/Console floors, build/race/browser gates as applicable; #797 retains limits and release decision |
 
 Release 1 may explain **how** to investigate the fixture; it must not claim to

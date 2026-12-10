@@ -144,6 +144,27 @@ rmdir -- "$LAB"
 ss -ltn '( sport = :8080 or sport = :8081 or sport = :3000 or sport = :18081 or sport = :18082 or sport = :18083 )'
   19:36:26Z: header only, no listeners.
 
+LICENSE-HEADER REPLAY (after CI license-check fix)
+Fixture HTML bodies now start with the repository AGPL comment header; each
+body ends with exactly one marker line. README assertions use:
+  set -o pipefail
+  get() { curl -q --noproxy '*' --fail --silent --show-error --max-time 5 "$1"; }
+  get URL | grep -x 'MARKER'
+Same verified binaries (Full fcd9f919..., Lean 694dc9d6...), same host.
+Full and Lean, each in a new lab:
+  check jul.toml / fixed.toml / version-key init        exit 0 / 0 / 0
+  mismatch   18082/api/ PORTAL-FALLBACK; 18083/api/ API-EXPECTED;
+             18081/ PORTAL-OK; 18081/api/ PORTAL-FALLBACK  all grep exit 0
+  negative   18081/api/ | grep -x API-EXPECTED          exit 1 (as expected)
+  diff -u jul.toml fixed.toml                            exit 1
+  corrected  18081/ PORTAL-OK; 18081/api/ API-EXPECTED   grep exit 0
+  reset      four mismatch assertions reproduced         grep exit 0
+  Jul SIGINT exit 0; origins stopped by harness SIGTERM (non-interactive
+  background jobs ignore SIGINT; foreground Ctrl+C per README is unaffected).
+  rm two lab files; rmdir exit 0; ports 18081-18083 free.
+make license-check
+  exit 0.
+
 MEASUREMENT LIMIT
 Technical rehearsal only; hands-on/elapsed human task time, human retries,
 interventions: not measured. Provider setup: not applicable.
@@ -157,7 +178,7 @@ JUL_BIN="$FULL_PACKAGE/jul" make config-check
   exit 0: all shipped configs load cleanly, including both new fixture TOMLs;
   existing Lean WAF-rejection check passed.
 python3 scripts/docs-check.py
-  Final completed set: 2934 passed, 0 failed.
+  Final completed set: 2934 passed, 0 failed; amended set 2935 passed, 0 failed.
   Earlier incomplete-document checks found links to not-yet-created documents.
   First completed-set run also required roadmap/status header synchronization;
   fixed both planning headers without changing feature maturity/delivery.
