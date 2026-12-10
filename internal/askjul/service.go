@@ -12,8 +12,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -74,7 +76,9 @@ type preview struct {
 type prepared struct {
 	principal      string
 	expires        time.Time
-	preview        preview
+	questionID     string
+	destination    string
+	payload        []byte
 	sources        []citation
 	settingsDigest string
 	settingsEpoch  uint64
@@ -104,7 +108,9 @@ func NewService(cfg Settings, credentials CredentialSource, helper HelperRunner)
 }
 
 func (s *service) BuildInfo() BuildInfo {
-	return s.build
+	build := s.build
+	build.Capabilities = maps.Clone(build.Capabilities)
+	return build
 }
 
 func (s *service) Prepare(questionID, principal string) (Preview, Result) {
@@ -174,7 +180,7 @@ func (s *service) prepare(questionID string, target buildIdentity, principal str
 	s.mu.Unlock()
 	base := result{
 		QuestionID:     questionID,
-		Build:          s.build,
+		Build:          s.BuildInfo(),
 		ManifestDigest: s.corpus.digest,
 		NativeHelp:     []nativeHelp{{Command: "jul help", Source: "docs/cli.md"}},
 	}
@@ -303,7 +309,7 @@ func (s *service) prepare(questionID string, target buildIdentity, principal str
 		Payload:         payload,
 		RequestBytes:    len(payloadBytes),
 		Sources:         sources,
-		Build:           s.build,
+		Build:           s.BuildInfo(),
 		ManifestDigest:  s.corpus.digest,
 	}
 	s.mu.Lock()
@@ -325,8 +331,10 @@ func (s *service) prepare(questionID string, target buildIdentity, principal str
 	s.pending[token] = prepared{
 		principal:      principal,
 		expires:        expires,
-		preview:        p,
-		sources:        sources,
+		questionID:     questionID,
+		destination:    destination,
+		payload:        payloadBytes,
+		sources:        slices.Clone(sources),
 		settingsDigest: settingsDigest,
 		settingsEpoch:  settingsEpoch,
 	}
@@ -334,7 +342,7 @@ func (s *service) prepare(questionID string, target buildIdentity, principal str
 	return p, result{
 		Status:         statusAvailable,
 		QuestionID:     questionID,
-		Build:          s.build,
+		Build:          s.BuildInfo(),
 		ManifestDigest: s.corpus.digest,
 		Citations:      sources,
 		NativeHelp:     base.NativeHelp,
@@ -342,8 +350,12 @@ func (s *service) prepare(questionID string, target buildIdentity, principal str
 }
 
 func (s *service) confirm(ctx context.Context, token, principal string, confirmed bool, authorize authorizeFunc) result {
+	return s.confirmWithSettingsCheck(ctx, token, principal, confirmed, authorize, nil)
+}
+
+func (s *service) confirmWithSettingsCheck(ctx context.Context, token, principal string, confirmed bool, authorize authorizeFunc, settingsCurrent func(context.Context, string) bool) result {
 	base := result{
-		Build:      s.build,
+		Build:      s.BuildInfo(),
 		NativeHelp: []nativeHelp{{Command: "jul help", Source: "docs/cli.md"}},
 	}
 	if !confirmed {
@@ -396,7 +408,7 @@ func (s *service) confirm(ctx context.Context, token, principal string, confirme
 		s.mu.Unlock()
 		base.Status = statusBusy
 		base.Reason = "provider_busy"
-		base.Citations = item.sources
+		base.Citations = slices.Clone(item.sources)
 		return base
 	}
 	s.pruneStartsLocked(now)
@@ -405,7 +417,7 @@ func (s *service) confirm(ctx context.Context, token, principal string, confirme
 		s.mu.Unlock()
 		base.Status = statusRateLimited
 		base.Reason = "request_rate_limited"
-		base.Citations = item.sources
+		base.Citations = slices.Clone(item.sources)
 		return base
 	}
 	delete(s.pending, token)
@@ -414,8 +426,8 @@ func (s *service) confirm(ctx context.Context, token, principal string, confirme
 	s.mu.Unlock()
 	defer func() { <-s.active }()
 
-	base.QuestionID = item.preview.QuestionID
-	base.ManifestDigest = item.preview.ManifestDigest
+	base.QuestionID = item.questionID
+	base.ManifestDigest = s.corpus.digest
 	base.Citations = item.sources
 	deadlineCtx, cancel := context.WithTimeout(ctx, requestDeadline)
 	defer cancel()
@@ -441,23 +453,35 @@ func (s *service) confirm(ctx context.Context, token, principal string, confirme
 		base.Reason = "credential_invalid"
 		return base
 	}
+	settingsMatch := settingsCurrent == nil || settingsCurrent(deadlineCtx, item.settingsDigest)
 	if !authorize(deadlineCtx, principal) {
 		base.Status = statusPermissionDenied
 		base.Reason = "ask_use_revoked"
 		return base
 	}
-	payloadBytes, err := json.Marshal(item.preview.Payload)
-	if err != nil || len(payloadBytes) > maxRequestBytes {
+	s.mu.Lock()
+	settingsMatch = settingsMatch && s.settings.Enabled &&
+		item.settingsEpoch == s.settingsEpoch && item.settingsDigest == s.settingsDigest
+	s.mu.Unlock()
+	if err := deadlineCtx.Err(); err != nil {
 		base.Status = statusUnavailable
-		base.Reason = "request_encoding_failed"
+		base.Reason = "request_cancelled"
+		if errors.Is(err, context.DeadlineExceeded) {
+			base.Reason = "request_timeout"
+		}
+		return base
+	}
+	if !settingsMatch {
+		base.Status = statusUnavailable
+		base.Reason = "settings_changed"
 		return base
 	}
 	helperRequest := helperRequest{
-		Endpoint:    item.preview.Destination,
+		Endpoint:    item.destination,
 		AllowedHost: cfg.AllowedHost,
 		Model:       cfg.Model,
 		Credential:  secret,
-		Payload:     payloadBytes,
+		Payload:     item.payload,
 	}
 	stopAuthorizationWatch := make(chan struct{})
 	authorizationRevoked := make(chan struct{})

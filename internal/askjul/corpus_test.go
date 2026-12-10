@@ -81,6 +81,23 @@ func TestValidateCitationsRequiresOnlyUniqueRetrievedTopics(t *testing.T) {
 	}
 }
 
+func TestCitationDistinguishesSourcePinFromPackageVerification(t *testing.T) {
+	var c corpus
+	for _, version := range []string{"dev", "v2.4.0"} {
+		build := testBuildIdentity()
+		build.Version = version
+		topic := corpusTopic{ID: "test"}
+		got := c.citations([]corpusTopic{topic}, build)[0]
+		if !got.SourcePinned || got.Verified || got.SourceCommit != build.Commit {
+			t.Fatalf("%s citation = %+v, want source pin without package verification", version, got)
+		}
+		build.Dirty = true
+		if got := c.citations([]corpusTopic{topic}, build)[0]; got.SourcePinned || got.Verified {
+			t.Fatalf("dirty citation claims provenance: %+v", got)
+		}
+	}
+}
+
 func TestCorpusManifestRejectsInvalidSourcesAndQuestions(t *testing.T) {
 	tests := []struct {
 		name   string

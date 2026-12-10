@@ -68,6 +68,35 @@ func TestRuntimeSettingsChangeInvalidatesConfirmation(t *testing.T) {
 	}
 }
 
+func TestRuntimeRereadsSettingsBeforeDispatch(t *testing.T) {
+	t.Setenv("ASKJUL_TEST_CREDENTIAL", "old-test-credential")
+	path := writePrivateSettings(t, privateSettingsText("original-model"))
+	helper := &fakeHelper{}
+	runtime, err := newRuntime(path, testBuildIdentity(), helper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, prepared := runtime.Prepare(t.Context(), "first-proxy", "operator")
+	if prepared.Status != statusAvailable {
+		t.Fatal(prepared)
+	}
+	authChecks := 0
+	result := runtime.Confirm(t.Context(), preview.Token, "operator", true, func(context.Context, string) bool {
+		authChecks++
+		if authChecks == 2 {
+			// Change the file after the initial confirmation load, without a
+			// concurrent Prepare/Confirm to advance the in-memory epoch.
+			if err := os.WriteFile(path, []byte("enabled = false\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return true
+	})
+	if result.Reason != "settings_changed" || helper.calls != 0 {
+		t.Fatalf("changed file did not block dispatch: %+v; helper calls=%d", result, helper.calls)
+	}
+}
+
 func TestRuntimeRejectsNonPrivateAndMalformedSettings(t *testing.T) {
 	path := writePrivateSettings(t, privateSettingsText("qualification-model"))
 	if err := os.Chmod(path, 0o644); err != nil {

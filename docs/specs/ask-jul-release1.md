@@ -162,6 +162,13 @@ deployment config, or helper environment. This private settings contract is
 for implementation/qualification, not a claim that a real provider/model has
 been certified.
 
+Settings and file credentials must be regular files. Reads share the request
+deadline and a four-worker limit; a stalled filesystem operation may outlive
+the request, but cannot hold a provider slot beyond the deadline or create
+unbounded read workers. When all workers are occupied, Ask Jul fails closed.
+Citations report a clean source revision via `source_pinned`; package
+verification (`verified_release`) remains false without package attestation.
+
 The shared runtime also supports an operator-local settings path for the
 future CLI surface. It uses the same parser, source limits, credential resolver,
 retrieval, preview/confirmation state machine, and provider helper, but fixes
@@ -177,7 +184,9 @@ qualify; an explicit grant is required even if another permission would
 otherwise authorize the route. Preview returns the exact serialized request,
 canonical destination, model, credential owner, build identity and full
 retrieved excerpts. Confirm accepts only the transient preview token and an
-affirmative confirmation bit. Audit records contain only bounded status,
+affirmative confirmation bit. It sends a private copy of the exact approved
+bytes and rechecks the settings file and generation after credential
+resolution before dispatch. Audit records contain only bounded status,
 reason and duration metadata. No CLI command or Console UI is added in this
 foundation tranche; #790/#791 own those surfaces.
 

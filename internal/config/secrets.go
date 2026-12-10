@@ -4,6 +4,7 @@
 package config
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -67,7 +68,21 @@ func ResolveSecretReference(ctx context.Context, reference string, maxBytes int)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	value, err := resolveOneLimit(match[1], strings.TrimSpace(match[2]), maxBytes)
+	body := strings.TrimSpace(match[2])
+	if match[1] == "file" {
+		data, err := ReadBoundedRegularFile(ctx, body, maxBytes, false)
+		if err != nil {
+			return nil, err
+		}
+		value := bytes.TrimRight(data, "\r\n")
+		clear(data[len(value):])
+		if !utf8.Valid(value) {
+			clear(value)
+			return nil, errors.New("secret file contains invalid UTF-8 bytes")
+		}
+		return value, nil
+	}
+	value, err := resolveOneLimit(match[1], body, maxBytes)
 	if err != nil {
 		return nil, err
 	}

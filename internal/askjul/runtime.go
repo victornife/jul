@@ -11,10 +11,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"io"
 	"os"
 	"regexp"
-	"runtime"
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
@@ -89,6 +87,8 @@ func (r *Runtime) BuildInfo() BuildInfo {
 }
 
 func (r *Runtime) Prepare(ctx context.Context, questionID, principal string) (Preview, Result) {
+	ctx, cancel := context.WithTimeout(ctx, requestDeadline)
+	defer cancel()
 	cfg, credential, digest, err := r.loadSettings(ctx)
 	if err != nil {
 		return Preview{}, r.failure("settings_invalid")
@@ -105,6 +105,8 @@ func (r *Runtime) Confirm(
 	confirmed bool,
 	authorize func(context.Context, string) bool,
 ) Result {
+	ctx, cancel := context.WithTimeout(ctx, requestDeadline)
+	defer cancel()
 	cfg, credential, digest, err := r.loadSettings(ctx)
 	if err != nil {
 		_ = r.service.reconfigure(settings{}, nil, "invalid-settings")
@@ -120,7 +122,11 @@ func (r *Runtime) Confirm(
 	currentAuthorization := func(checkCtx context.Context, checkPrincipal string) bool {
 		return authorize != nil && authorize(checkCtx, checkPrincipal)
 	}
-	return r.service.confirm(ctx, token, principal, confirmed, currentAuthorization)
+	return r.service.confirmWithSettingsCheck(ctx, token, principal, confirmed, currentAuthorization,
+		func(ctx context.Context, approvedDigest string) bool {
+			cfg, _, digest, err := r.loadSettings(ctx)
+			return err == nil && cfg.Enabled && digest == approvedDigest
+		})
 }
 
 func (r *Runtime) loadSettings(ctx context.Context) (settings, credentialSource, string, error) {
@@ -128,29 +134,8 @@ func (r *Runtime) loadSettings(ctx context.Context) (settings, credentialSource,
 		sum := sha256.Sum256(nil)
 		return settings{}, nil, hex.EncodeToString(sum[:]), nil
 	}
-	if err := ctx.Err(); err != nil {
-		return settings{}, nil, "", err
-	}
-	file, err := os.Open(r.path)
+	data, err := config.ReadBoundedRegularFile(ctx, r.path, maxSettingsBytes, true)
 	if err != nil {
-		return settings{}, nil, "", err
-	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		return settings{}, nil, "", errors.New("settings source must be a regular file")
-	}
-	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
-		return settings{}, nil, "", errors.New("settings file permissions are not private")
-	}
-	if info.Size() > maxSettingsBytes {
-		return settings{}, nil, "", errors.New("settings file exceeds the byte limit")
-	}
-	data, err := io.ReadAll(io.LimitReader(file, maxSettingsBytes+1))
-	if err != nil || len(data) > maxSettingsBytes {
-		return settings{}, nil, "", errors.New("settings file could not be read within the byte limit")
-	}
-	if err := ctx.Err(); err != nil {
 		return settings{}, nil, "", err
 	}
 	sum := sha256.Sum256(data)
@@ -188,7 +173,7 @@ func (r *Runtime) failure(reason string) result {
 	return result{
 		Status:         status,
 		Reason:         reason,
-		Build:          r.service.build,
+		Build:          r.BuildInfo(),
 		ManifestDigest: r.service.corpus.digest,
 		NativeHelp:     []nativeHelp{{Command: "jul help", Source: "docs/cli.md"}},
 	}

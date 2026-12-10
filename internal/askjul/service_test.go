@@ -29,6 +29,76 @@ func (f *fakeCredential) Read(context.Context) ([]byte, error) {
 	return append([]byte(nil), f.data...), f.err
 }
 
+type credentialFunc func(context.Context) ([]byte, error)
+
+func (f credentialFunc) Read(ctx context.Context) ([]byte, error) { return f(ctx) }
+
+func TestConfirmUsesApprovedBytesAndCitationsDespitePreviewEdits(t *testing.T) {
+	helper := &fakeHelper{result: helperResponse{Content: `{"answer":"Grounded.","citation_topic_ids":["first-proxy"],"insufficient_evidence":false}`}}
+	s := testService(t, true, nil, &fakeCredential{data: []byte("test-secret")}, helper)
+	preview, prepared := s.Prepare("first-proxy", "operator")
+	if prepared.Status != statusAvailable {
+		t.Fatal(prepared)
+	}
+	approved, err := json.Marshal(preview.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview.Payload.Messages[1].Content = "changed after review"
+	preview.Sources[0].TopicID = "changed"
+	preview.Build.Capabilities["unexpected"] = true
+	result := s.Confirm(t.Context(), preview.Token, "operator", true, allow)
+	if result.Status != statusAvailable || helper.calls != 1 || !bytes.Equal(approved, helper.request.Payload) {
+		t.Fatalf("confirmation did not use approved bytes and citations: %+v", result)
+	}
+	if result.Build.Capabilities["unexpected"] {
+		t.Fatal("preview exposed mutable build facts")
+	}
+}
+
+func TestConfirmRejectsSettingsChangedDuringCredentialRead(t *testing.T) {
+	helper := &fakeHelper{}
+	for _, changed := range []settings{{}, {
+		Enabled: true, Endpoint: "https://new.example/v1/chat/completions",
+		AllowedHost: "new.example", Model: "new-model", CredentialOwner: credentialOwnerDeploymentAdmin,
+	}} {
+		var s *service
+		credential := credentialFunc(func(context.Context) ([]byte, error) {
+			if err := s.reconfigure(changed, &fakeCredential{}, "new-settings"); err != nil {
+				t.Fatal(err)
+			}
+			return []byte("old-credential"), nil
+		})
+		s = testService(t, true, nil, credential, helper)
+		preview, prepared := s.Prepare("first-proxy", "operator")
+		if prepared.Status != statusAvailable {
+			t.Fatal(prepared)
+		}
+		result := s.Confirm(t.Context(), preview.Token, "operator", true, allow)
+		if result.Reason != "settings_changed" || helper.calls != 0 {
+			t.Fatalf("stale confirmation = %+v; helper calls = %d", result, helper.calls)
+		}
+	}
+}
+
+func TestConfirmDoesNotDispatchWhenCredentialReadOutlastsContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	helper := &fakeHelper{}
+	s := testService(t, true, nil, credentialFunc(func(context.Context) ([]byte, error) {
+		cancel()
+		return []byte("late-credential"), nil
+	}), helper)
+	preview, prepared := s.Prepare("first-proxy", "operator")
+	if prepared.Status != statusAvailable {
+		t.Fatal(prepared)
+	}
+	result := s.Confirm(ctx, preview.Token, "operator", true, allow)
+	if result.Reason != "request_cancelled" || helper.calls != 0 {
+		t.Fatalf("cancelled confirmation = %+v; helper calls = %d", result, helper.calls)
+	}
+}
+
 type fakeHelper struct {
 	calls   int
 	request helperRequest
@@ -538,7 +608,7 @@ func (h *cancelAwareHelper) Run(ctx context.Context, _ helperRequest) helperResp
 	return helperResponse{Reason: "request_cancelled", ProviderAttempted: true}
 }
 
-func testService(t *testing.T, enabled bool, overrides map[string]bool, credential *fakeCredential, helper HelperRunner) *service {
+func testService(t *testing.T, enabled bool, overrides map[string]bool, credential CredentialSource, helper HelperRunner) *service {
 	t.Helper()
 	caps := map[string]bool{"importer": true}
 	for key, value := range overrides {

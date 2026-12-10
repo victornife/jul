@@ -88,8 +88,9 @@ type citation struct {
 	Anchor       string `json:"anchor"`
 	SourceDigest string `json:"source_digest"`
 	SourceCommit string `json:"source_commit"`
+	SourcePinned bool   `json:"source_pinned"`
 	Release      string `json:"release"`
-	Verified     bool   `json:"verified_release"`
+	Verified     bool   `json:"verified_release"` // No package attestation is available in this foundation.
 }
 
 type excerpt struct {
@@ -278,7 +279,7 @@ func (c *corpus) citations(topics []corpusTopic, identity buildIdentity) []citat
 			SourceDigest: topic.SHA256,
 			SourceCommit: identity.Commit,
 			Release:      identity.Version,
-			Verified:     identity.Commit != "" && identity.Commit != "unknown" && !identity.Dirty,
+			SourcePinned: identity.Commit != "" && identity.Commit != "unknown" && !identity.Dirty,
 		})
 	}
 	return out
