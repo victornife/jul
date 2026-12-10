@@ -9,6 +9,12 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ## [Unreleased]
 
+### Security
+
+- Update the Console development dependency `cross-spawn` to 7.1.1 for
+  GHSA-w3gc-668g-rf8f (Windows command injection through eslint's process
+  launcher). Build-time tooling only; no runtime or shipped asset change.
+
 ## [2.4.0] - 2026-12-03
 
 ### Added
