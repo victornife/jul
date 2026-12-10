@@ -1,0 +1,17 @@
+[global]
+config_authority = "file_owned"
+
+[[servers]]
+listen = "127.0.0.1:18081"
+
+  [[servers.locations]]
+  match = { type = "prefix", path = "/" }
+  proxy_pass = "http://127.0.0.1:18082"
+
+  [[servers.locations]]
+  match = { type = "prefix", path = "/api/" }
+  proxy_pass = "http://127.0.0.1:18083"
+
+  [[servers.locations]]
+  match = { type = "exact", path = "/api/" }
+  proxy_pass = "http://127.0.0.1:18082"
