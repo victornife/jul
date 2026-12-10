@@ -77,7 +77,7 @@ serving snapshot, simulated match and observed response as separate records.
 | Gap | Smallest extension / primary issue owner |
 | --- | --- |
 | Help corpus not tied to installed or selected serving identity | #788: deterministic topic manifest with source SHA, release, topic/anchor, content digest, required capability and delivery status |
-| No shared bounded help result | #788: versioned result with `available`, `unsupported`, `insufficient_evidence`, `unavailable`; citations, target identity, provider-use flag and bounded text |
+| No shared bounded help result | #788: versioned result with `available`, `unsupported`, `insufficient_evidence`, `unavailable`; citations, target identity, provider-egress state and bounded text |
 | No provider invocation permission or isolated lifecycle | #789: explicit `ask:use` permission and same-executable helper; server checks current principal per send, no `config:*` required |
 | Native CLI entry / Console entry | #790 / #791: consume shared result, destination/context confirmation and deterministic fallback; no second matcher or lifecycle engine |
 | Route simulation provenance can be mistaken for serving | #792: consume/report exact baseline origin and compare to live identity, or add narrowly versioned serving-snapshot projection under admin owner; no Release 1 runtime extension |
@@ -185,8 +185,16 @@ otherwise authorize the route. Preview returns the exact serialized request,
 canonical destination, model, credential owner, build identity and full
 retrieved excerpts. Confirm accepts only the transient preview token and an
 affirmative confirmation bit. It sends a private copy of the exact approved
-bytes and rechecks the settings file and generation after credential
-resolution before dispatch. Audit records contain only bounded status,
+bytes. The send is authorized at one point: after credential resolution and the
+final `ask:use` check, a fresh settings-file read must still match the approved
+digest, and the in-memory settings generation must still match while the
+dispatch is registered. No blocking step separates that point from helper
+launch. A later settings-generation change cancels the registered dispatch. A
+file edit made after the final read applies to the next request. Results report
+`provider_egress`. Use `not_sent` only when Jul knows no request was issued,
+`sent` when the provider returned an HTTP response, and `unknown` when a
+request may have been sent but its outcome was lost. That includes a timeout,
+cancellation, helper crash or transport error after launch. Audit records contain only bounded status,
 reason and duration metadata. No CLI command or Console UI is added in this
 foundation tranche; #790/#791 own those surfaces.
 
@@ -212,7 +220,8 @@ the portable helper provides it.
 Candidate protocol: non-streaming `POST /v1/chat/completions`, JSON
 `model`, two `messages` (`system`, `user`), `stream: false`,
 `max_tokens: 1024`. Parse only one bounded textual
-`choices[0].message.content`; reject tools/function calls, invalid/empty results
+`choices[0].message.content`; reject non-empty `tool_calls` and any non-null
+legacy `function_call`, invalid/empty results
 and oversize bodies. No conversation history, files, attachments, retrieval
 URLs to fetch, user/account identifiers, deployment identifiers, telemetry or
 provider session store. No implicit custom headers beyond JSON content type
@@ -302,7 +311,8 @@ denied, consent cancelled, busy/rate-limited, missing/invalid credential,
 destination refused, timeout/cancelled, provider rejected/unavailable or
 malformed/oversize response. Do not expose raw provider/transport errors or turn
 fallback documentation into a successful model answer. Always offer normal
-help and sources, with provider-use state and failure reason visible.
+help and sources, with `provider_egress` (`not_sent`, `sent`, `unknown`) and
+failure reason visible; never report `not_sent` after the helper has launched.
 
 | Threat / failure | Required control and proof owner |
 | --- | --- |

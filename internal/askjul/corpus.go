@@ -108,15 +108,36 @@ type nativeHelp struct {
 }
 
 type result struct {
-	Status         resultStatus  `json:"status"`
-	Reason         string        `json:"reason,omitempty"`
-	QuestionID     string        `json:"question_id,omitempty"`
-	Build          buildIdentity `json:"build"`
-	ManifestDigest string        `json:"manifest_digest,omitempty"`
-	Answer         string        `json:"answer,omitempty"`
-	Citations      []citation    `json:"citations,omitempty"`
-	NativeHelp     []nativeHelp  `json:"native_help"`
-	ProviderUsed   bool          `json:"provider_used"`
+	Status         resultStatus   `json:"status"`
+	Reason         string         `json:"reason,omitempty"`
+	QuestionID     string         `json:"question_id,omitempty"`
+	Build          buildIdentity  `json:"build"`
+	ManifestDigest string         `json:"manifest_digest,omitempty"`
+	Answer         string         `json:"answer,omitempty"`
+	Citations      []citation     `json:"citations,omitempty"`
+	NativeHelp     []nativeHelp   `json:"native_help"`
+	ProviderEgress providerEgress `json:"provider_egress"`
+}
+
+// providerEgress reports what Jul can establish about the provider send.
+type providerEgress string
+
+const (
+	// egressNotSent means Jul established that no provider request was issued.
+	egressNotSent providerEgress = "not_sent"
+	// egressSent means the provider returned an HTTP response.
+	egressSent providerEgress = "sent"
+	// egressUnknown means a request may have been sent but Jul cannot confirm it.
+	egressUnknown providerEgress = "unknown"
+)
+
+func normalizeEgress(e providerEgress) providerEgress {
+	switch e {
+	case egressNotSent, egressSent:
+		return e
+	default:
+		return egressUnknown
+	}
 }
 
 type providerMessage struct {
@@ -311,7 +332,7 @@ func validID(s string) bool {
 		return false
 	}
 	for _, r := range s {
-		if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-') {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' {
 			return false
 		}
 	}
@@ -323,7 +344,7 @@ func validAnchor(s string) bool {
 		return false
 	}
 	for _, r := range s {
-		if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_') {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' && r != '_' {
 			return false
 		}
 	}

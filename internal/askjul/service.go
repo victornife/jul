@@ -94,11 +94,20 @@ type service struct {
 	helper         helperRunner
 	now            func() time.Time
 
-	mu      sync.Mutex
-	pending map[string]prepared
-	starts  map[string][]time.Time
-	global  []time.Time
-	active  chan struct{}
+	mu       sync.Mutex
+	pending  map[string]prepared
+	starts   map[string][]time.Time
+	global   []time.Time
+	active   chan struct{}
+	inflight *dispatch
+}
+
+// dispatch binds an in-flight provider send to the settings generation that
+// authorized it.
+type dispatch struct {
+	epoch           uint64
+	cancel          context.CancelFunc
+	settingsChanged chan struct{}
 }
 
 type Service = service
@@ -165,6 +174,11 @@ func (s *service) reconfigure(cfg settings, credentials credentialSource, digest
 	if digest != s.settingsDigest {
 		s.settingsEpoch++
 	}
+	if s.inflight != nil && s.inflight.epoch != s.settingsEpoch {
+		close(s.inflight.settingsChanged)
+		s.inflight.cancel()
+		s.inflight = nil
+	}
 	s.settings = cfg
 	s.settingsDigest = digest
 	s.credentials = credentials
@@ -180,6 +194,7 @@ func (s *service) prepare(questionID string, target buildIdentity, principal str
 	s.mu.Unlock()
 	base := result{
 		QuestionID:     questionID,
+		ProviderEgress: egressNotSent,
 		Build:          s.BuildInfo(),
 		ManifestDigest: s.corpus.digest,
 		NativeHelp:     []nativeHelp{{Command: "jul help", Source: "docs/cli.md"}},
@@ -341,6 +356,7 @@ func (s *service) prepare(questionID string, target buildIdentity, principal str
 	s.mu.Unlock()
 	return p, result{
 		Status:         statusAvailable,
+		ProviderEgress: egressNotSent,
 		QuestionID:     questionID,
 		Build:          s.BuildInfo(),
 		ManifestDigest: s.corpus.digest,
@@ -355,8 +371,9 @@ func (s *service) confirm(ctx context.Context, token, principal string, confirme
 
 func (s *service) confirmWithSettingsCheck(ctx context.Context, token, principal string, confirmed bool, authorize authorizeFunc, settingsCurrent func(context.Context, string) bool) result {
 	base := result{
-		Build:      s.BuildInfo(),
-		NativeHelp: []nativeHelp{{Command: "jul help", Source: "docs/cli.md"}},
+		Build:          s.BuildInfo(),
+		NativeHelp:     []nativeHelp{{Command: "jul help", Source: "docs/cli.md"}},
+		ProviderEgress: egressNotSent,
 	}
 	if !confirmed {
 		base.Status = statusConsentRequired
@@ -453,20 +470,28 @@ func (s *service) confirmWithSettingsCheck(ctx context.Context, token, principal
 		base.Reason = "credential_invalid"
 		return base
 	}
-	settingsMatch := settingsCurrent == nil || settingsCurrent(deadlineCtx, item.settingsDigest)
 	if !authorize(deadlineCtx, principal) {
 		base.Status = statusPermissionDenied
 		base.Reason = "ask_use_revoked"
 		return base
 	}
+	// Send authorization point: the settings reread below is the last blocking
+	// check. Its result and the in-memory generation are bound to this dispatch
+	// under s.mu, and a later generation change cancels it.
+	settingsMatch := settingsCurrent == nil || settingsCurrent(deadlineCtx, item.settingsDigest)
+	settingsChanged := make(chan struct{})
 	s.mu.Lock()
 	settingsMatch = settingsMatch && s.settings.Enabled &&
 		item.settingsEpoch == s.settingsEpoch && item.settingsDigest == s.settingsDigest
+	ctxErr := deadlineCtx.Err()
+	if settingsMatch && ctxErr == nil {
+		s.inflight = &dispatch{epoch: item.settingsEpoch, cancel: cancel, settingsChanged: settingsChanged}
+	}
 	s.mu.Unlock()
-	if err := deadlineCtx.Err(); err != nil {
+	if ctxErr != nil {
 		base.Status = statusUnavailable
 		base.Reason = "request_cancelled"
-		if errors.Is(err, context.DeadlineExceeded) {
+		if errors.Is(ctxErr, context.DeadlineExceeded) {
 			base.Reason = "request_timeout"
 		}
 		return base
@@ -476,6 +501,11 @@ func (s *service) confirmWithSettingsCheck(ctx context.Context, token, principal
 		base.Reason = "settings_changed"
 		return base
 	}
+	defer func() {
+		s.mu.Lock()
+		s.inflight = nil
+		s.mu.Unlock()
+	}()
 	helperRequest := helperRequest{
 		Endpoint:    item.destination,
 		AllowedHost: cfg.AllowedHost,
@@ -506,13 +536,17 @@ func (s *service) confirmWithSettingsCheck(ctx context.Context, token, principal
 		}
 	}()
 	response := s.helper.Run(deadlineCtx, helperRequest)
-	base.ProviderUsed = response.ProviderAttempted
+	base.ProviderEgress = normalizeEgress(response.Egress)
 	close(stopAuthorizationWatch)
 	<-watchDone
 	select {
 	case <-authorizationRevoked:
 		base.Status = statusPermissionDenied
 		base.Reason = "ask_use_revoked"
+		return base
+	case <-settingsChanged:
+		base.Status = statusUnavailable
+		base.Reason = "settings_changed"
 		return base
 	default:
 	}
@@ -542,7 +576,6 @@ func (s *service) confirmWithSettingsCheck(ctx context.Context, token, principal
 		base.Status = statusInsufficient
 		base.Reason = "provider_reported_insufficient_evidence"
 		base.Answer = answer.Answer
-		base.ProviderUsed = true
 		return base
 	}
 	base.Status = statusAvailable
@@ -604,10 +637,10 @@ func identityUsable(i buildIdentity) bool {
 
 func validateSettings(cfg settings) error {
 	if cfg.Model == "" || len(cfg.Model) > 128 {
-		return fmt.Errorf("Ask Jul model must be configured")
+		return errors.New("ask jul model must be configured")
 	}
 	if cfg.CredentialOwner != credentialOwnerDeploymentAdmin && cfg.CredentialOwner != credentialOwnerLocal {
-		return fmt.Errorf("Ask Jul credential owner is unsupported")
+		return errors.New("ask jul credential owner is unsupported")
 	}
 	_, err := canonicalEndpoint(cfg.Endpoint, cfg.AllowedHost)
 	return err

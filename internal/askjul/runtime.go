@@ -173,6 +173,7 @@ func (r *Runtime) failure(reason string) result {
 	return result{
 		Status:         status,
 		Reason:         reason,
+		ProviderEgress: egressNotSent,
 		Build:          r.BuildInfo(),
 		ManifestDigest: r.service.corpus.digest,
 		NativeHelp:     []nativeHelp{{Command: "jul help", Source: "docs/cli.md"}},

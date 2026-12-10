@@ -81,6 +81,93 @@ func TestConfirmRejectsSettingsChangedDuringCredentialRead(t *testing.T) {
 	}
 }
 
+func TestConfirmBindsDispatchToSettingsGeneration(t *testing.T) {
+	changed := settings{
+		Enabled: true, Endpoint: "https://new.example/v1/chat/completions",
+		AllowedHost: "new.example", Model: "new-model", CredentialOwner: credentialOwnerDeploymentAdmin,
+	}
+	t.Run("changed-during-final-reread", func(t *testing.T) {
+		helper := &fakeHelper{}
+		s := testService(t, true, nil, &fakeCredential{data: []byte("secret")}, helper)
+		preview, _ := s.Prepare("first-proxy", "operator")
+		result := s.confirmWithSettingsCheck(t.Context(), preview.Token, "operator", true, allow,
+			func(context.Context, string) bool {
+				if err := s.reconfigure(changed, &fakeCredential{}, "new-settings"); err != nil {
+					t.Fatal(err)
+				}
+				return true
+			})
+		if result.Reason != "settings_changed" || result.ProviderEgress != egressNotSent || helper.calls != 0 {
+			t.Fatalf("generation change at the send point = %+v; helper calls = %d", result, helper.calls)
+		}
+	})
+	t.Run("changed-after-launch", func(t *testing.T) {
+		helper := &cancelAwareHelper{entered: make(chan struct{})}
+		s := testService(t, true, nil, &fakeCredential{data: []byte("secret")}, helper)
+		preview, _ := s.Prepare("first-proxy", "operator")
+		done := make(chan result, 1)
+		go func() { done <- s.Confirm(context.Background(), preview.Token, "operator", true, allow) }()
+		select {
+		case <-helper.entered:
+		case <-time.After(time.Second):
+			t.Fatal("provider helper did not start")
+		}
+		if err := s.reconfigure(changed, &fakeCredential{}, "new-settings"); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case result := <-done:
+			if result.Reason != "settings_changed" || result.ProviderEgress != egressUnknown {
+				t.Fatalf("in-flight settings change = %+v", result)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("settings change did not cancel the in-flight dispatch")
+		}
+		s.mu.Lock()
+		inflight := s.inflight
+		s.mu.Unlock()
+		if inflight != nil {
+			t.Fatal("completed dispatch remained registered")
+		}
+	})
+	t.Run("unchanged-reload-keeps-dispatch", func(t *testing.T) {
+		helper := &blockingHelper{entered: make(chan struct{}), release: make(chan struct{})}
+		s := testService(t, true, nil, &fakeCredential{data: []byte("secret")}, helper)
+		s.mu.Lock()
+		cfg, digest := s.settings, s.settingsDigest
+		s.mu.Unlock()
+		preview, _ := s.Prepare("first-proxy", "operator")
+		done := make(chan result, 1)
+		go func() { done <- s.Confirm(context.Background(), preview.Token, "operator", true, allow) }()
+		<-helper.entered
+		if err := s.reconfigure(cfg, &fakeCredential{data: []byte("secret")}, digest); err != nil {
+			t.Fatal(err)
+		}
+		close(helper.release)
+		if result := <-done; result.Status != statusAvailable || result.ProviderEgress != egressSent {
+			t.Fatalf("unchanged settings reload cancelled dispatch: %+v", result)
+		}
+	})
+}
+
+func TestConfirmReportsUnknownEgressWhenHelperTimesOutAfterLaunch(t *testing.T) {
+	helper := &cancelAwareHelper{entered: make(chan struct{})}
+	s := testService(t, true, nil, &fakeCredential{data: []byte("secret")}, helper)
+	preview, _ := s.Prepare("first-proxy", "operator")
+	ctx, cancel := context.WithCancel(t.Context())
+	go func() {
+		<-helper.entered
+		cancel()
+	}()
+	result := s.Confirm(ctx, preview.Token, "operator", true, allow)
+	if result.Status != statusUnavailable || result.Reason != "request_cancelled" || result.ProviderEgress != egressUnknown {
+		t.Fatalf("cancelled launched helper = %+v, want provider_egress=unknown", result)
+	}
+	if encoded, err := json.Marshal(result); err != nil || !bytes.Contains(encoded, []byte(`"provider_egress":"unknown"`)) {
+		t.Fatalf("encoded result = %s, %v", encoded, err)
+	}
+}
+
 func TestConfirmDoesNotDispatchWhenCredentialReadOutlastsContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -114,7 +201,7 @@ func (f *fakeHelper) Run(_ context.Context, request helperRequest) helperRespons
 
 func TestAskJulPreviewAndConfirmedRequestUseOnlyCuratedPayload(t *testing.T) {
 	credential := &fakeCredential{data: []byte("test-secret")}
-	helper := &fakeHelper{result: helperResponse{Content: `{"answer":"Use the documented proxy setup.","citation_topic_ids":["first-proxy"],"insufficient_evidence":false}`, ProviderAttempted: true}}
+	helper := &fakeHelper{result: helperResponse{Content: `{"answer":"Use the documented proxy setup.","citation_topic_ids":["first-proxy"],"insufficient_evidence":false}`, Egress: egressSent}}
 	s := testService(t, true, map[string]bool{"importer": false}, credential, helper)
 	target := s.build
 
@@ -147,7 +234,7 @@ func TestAskJulPreviewAndConfirmedRequestUseOnlyCuratedPayload(t *testing.T) {
 
 	result := s.confirm(context.Background(), p.Token, "operator-1", true, func(context.Context, string) bool { return true })
 	if result.Status != statusAvailable || result.Answer != "Use the documented proxy setup." ||
-		!result.ProviderUsed || len(result.Citations) != 1 || result.Citations[0].TopicID != "first-proxy" {
+		result.ProviderEgress != egressSent || len(result.Citations) != 1 || result.Citations[0].TopicID != "first-proxy" {
 		t.Fatalf("confirmed result = %+v", result)
 	}
 	if credential.calls != 1 || helper.calls != 1 {
@@ -173,7 +260,7 @@ func TestAskJulPreviewAndConfirmedRequestUseOnlyCuratedPayload(t *testing.T) {
 
 func TestAskJulDoesNotCallHelperWithoutConsentOrCurrentPermission(t *testing.T) {
 	credential := &fakeCredential{data: []byte("test-secret")}
-	helper := &fakeHelper{result: helperResponse{Content: `{"answer":"A","citation_topic_ids":["first-proxy"],"insufficient_evidence":false}`, ProviderAttempted: true}}
+	helper := &fakeHelper{result: helperResponse{Content: `{"answer":"A","citation_topic_ids":["first-proxy"],"insufficient_evidence":false}`, Egress: egressSent}}
 	s := testService(t, true, nil, credential, helper)
 	p, status := s.prepare("first-proxy", s.build, "operator-1")
 	if status.Status != statusAvailable {
@@ -242,15 +329,15 @@ func TestAskJulRejectsMalformedAnswersAndReportsInsufficientEvidence(t *testing.
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			helper := &fakeHelper{result: helperResponse{Content: tt.content, ProviderAttempted: true}}
+			helper := &fakeHelper{result: helperResponse{Content: tt.content, Egress: egressSent}}
 			s := testService(t, true, nil, &fakeCredential{data: []byte("test-secret")}, helper)
 			p, status := s.prepare("first-proxy", s.build, "operator-1")
 			if status.Status != statusAvailable {
 				t.Fatalf("prepare: %+v", status)
 			}
 			result := s.confirm(context.Background(), p.Token, "operator-1", true, func(context.Context, string) bool { return true })
-			if result.Status != tt.wantStatus || result.Reason != tt.wantReason || !result.ProviderUsed {
-				t.Fatalf("result = %+v, want status=%s reason=%s provider_used=true", result, tt.wantStatus, tt.wantReason)
+			if result.Status != tt.wantStatus || result.Reason != tt.wantReason || result.ProviderEgress != egressSent {
+				t.Fatalf("result = %+v, want status=%s reason=%s provider_egress=sent", result, tt.wantStatus, tt.wantReason)
 			}
 		})
 	}
@@ -276,7 +363,7 @@ func TestAskJulDisabledAndCredentialFailuresStayExplicit(t *testing.T) {
 
 func TestAskJulUsesOneGlobalProviderSlotAndFiveStartsPerMinute(t *testing.T) {
 	credential := &fakeCredential{data: []byte("test-secret")}
-	helper := &fakeHelper{result: helperResponse{Content: `{"answer":"A","citation_topic_ids":["first-proxy"],"insufficient_evidence":false}`, ProviderAttempted: true}}
+	helper := &fakeHelper{result: helperResponse{Content: `{"answer":"A","citation_topic_ids":["first-proxy"],"insufficient_evidence":false}`, Egress: egressSent}}
 	s := testService(t, true, nil, credential, helper)
 	now := time.Now()
 	s.now = func() time.Time { return now }
@@ -509,7 +596,8 @@ func TestConfirmRejectsCredentialAndAuthorizationFailures(t *testing.T) {
 			s := testService(t, true, nil, tt.credential, helper)
 			p, _ := s.prepare("first-proxy", s.build, "operator")
 			result := s.confirm(context.Background(), p.Token, "operator", true, tt.authorize)
-			if result.Status != tt.wantStatus || result.Reason != tt.wantReason || helper.calls != tt.wantHelperCalls {
+			if result.Status != tt.wantStatus || result.Reason != tt.wantReason || helper.calls != tt.wantHelperCalls ||
+				result.ProviderEgress != egressNotSent {
 				t.Fatalf("confirm = %+v, helper calls=%d", result, helper.calls)
 			}
 		})
@@ -594,9 +682,9 @@ func (h *blockingHelper) Run(ctx context.Context, _ helperRequest) helperRespons
 	h.once.Do(func() { close(h.entered) })
 	select {
 	case <-h.release:
-		return helperResponse{Content: `{"answer":"ok","citation_topic_ids":["first-proxy"],"insufficient_evidence":false}`, ProviderAttempted: true}
+		return helperResponse{Content: `{"answer":"ok","citation_topic_ids":["first-proxy"],"insufficient_evidence":false}`, Egress: egressSent}
 	case <-ctx.Done():
-		return helperResponse{Reason: "request_cancelled", ProviderAttempted: true}
+		return helperResponse{Reason: "request_cancelled", Egress: egressUnknown}
 	}
 }
 
@@ -605,7 +693,7 @@ type cancelAwareHelper struct{ entered chan struct{} }
 func (h *cancelAwareHelper) Run(ctx context.Context, _ helperRequest) helperResponse {
 	close(h.entered)
 	<-ctx.Done()
-	return helperResponse{Reason: "request_cancelled", ProviderAttempted: true}
+	return helperResponse{Reason: "request_cancelled", Egress: egressUnknown}
 }
 
 func testService(t *testing.T, enabled bool, overrides map[string]bool, credential CredentialSource, helper HelperRunner) *service {

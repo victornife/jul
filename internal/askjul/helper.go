@@ -40,9 +40,9 @@ type helperRequest struct {
 }
 
 type helperResponse struct {
-	Content           string `json:"content,omitempty"`
-	Reason            string `json:"reason,omitempty"`
-	ProviderAttempted bool   `json:"provider_attempted"`
+	Content string         `json:"content,omitempty"`
+	Reason  string         `json:"reason,omitempty"`
+	Egress  providerEgress `json:"egress"`
 }
 
 type processRunner struct {
@@ -57,21 +57,21 @@ func (p processRunner) Run(ctx context.Context, request helperRequest) helperRes
 		var err error
 		executable, err = os.Executable()
 		if err != nil {
-			return helperResponse{Reason: "helper_unavailable"}
+			return helperResponse{Reason: "helper_unavailable", Egress: egressNotSent}
 		}
 	}
 	body, err := json.Marshal(request)
 	if err != nil {
-		return helperResponse{Reason: "request_too_large"}
+		return helperResponse{Reason: "request_too_large", Egress: egressNotSent}
 	}
 	defer wipe(body)
 	if len(body) > maxHelperRequestBytes {
-		return helperResponse{Reason: "request_too_large"}
+		return helperResponse{Reason: "request_too_large", Egress: egressNotSent}
 	}
 	var input bytes.Buffer
 	defer func() { wipe(input.Bytes()) }()
 	if err := writeFrame(&input, body, maxHelperRequestBytes); err != nil {
-		return helperResponse{Reason: "helper_unavailable"}
+		return helperResponse{Reason: "helper_unavailable", Egress: egressNotSent}
 	}
 	cmd := exec.CommandContext(ctx, executable, p.args...)
 	if p.args == nil {
@@ -97,38 +97,51 @@ func (p processRunner) Run(ctx context.Context, request helperRequest) helperRes
 	}
 	output := &boundedBuffer{max: maxHelperResponseBytes}
 	cmd.Stdout = output
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Start(); err != nil {
+		switch {
+		case errors.Is(ctx.Err(), context.DeadlineExceeded):
+			return helperResponse{Reason: "request_timeout", Egress: egressNotSent}
+		case errors.Is(ctx.Err(), context.Canceled):
+			return helperResponse{Reason: "request_cancelled", Egress: egressNotSent}
+		}
+		return helperResponse{Reason: "helper_unavailable", Egress: egressNotSent}
+	}
+	// Once the helper runs it may have sent the request, so any failure to
+	// receive its own report leaves egress unknown.
+	if err := cmd.Wait(); err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return helperResponse{Reason: "request_timeout"}
+			return helperResponse{Reason: "request_timeout", Egress: egressUnknown}
 		}
 		if errors.Is(ctx.Err(), context.Canceled) {
-			return helperResponse{Reason: "request_cancelled"}
+			return helperResponse{Reason: "request_cancelled", Egress: egressUnknown}
 		}
 		if output.oversize {
-			return helperResponse{Reason: "helper_response_oversize"}
+			return helperResponse{Reason: "helper_response_oversize", Egress: egressUnknown}
 		}
-		return helperResponse{Reason: "helper_failed"}
+		return helperResponse{Reason: "helper_failed", Egress: egressUnknown}
 	}
 	return parseHelperOutput(output)
 }
 
 func parseHelperOutput(output *boundedBuffer) helperResponse {
+	invalid := helperResponse{Reason: "helper_response_invalid", Egress: egressUnknown}
 	if output.oversize {
-		return helperResponse{Reason: "helper_response_oversize"}
+		return helperResponse{Reason: "helper_response_oversize", Egress: egressUnknown}
 	}
 	frame, err := readFrame(bytes.NewReader(output.Bytes()), maxHelperResponseBytes)
 	if err != nil {
-		return helperResponse{Reason: "helper_response_invalid"}
+		return invalid
 	}
 	var response helperResponse
 	decoder := json.NewDecoder(bytes.NewReader(frame))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&response); err != nil {
-		return helperResponse{Reason: "helper_response_invalid"}
+		return invalid
 	}
 	if decoder.Decode(new(any)) != io.EOF {
-		return helperResponse{Reason: "helper_response_invalid"}
+		return invalid
 	}
+	response.Egress = normalizeEgress(response.Egress)
 	return response
 }
 
@@ -168,11 +181,11 @@ func completeRequestWithClient(ctx context.Context, request helperRequest, clien
 	if len(request.Credential) == 0 || len(request.Credential) > 8<<10 ||
 		request.Model == "" || len(request.Model) > 128 ||
 		len(request.Payload) == 0 || len(request.Payload) > maxRequestBytes {
-		return helperResponse{Reason: "request_invalid"}
+		return helperResponse{Reason: "request_invalid", Egress: egressNotSent}
 	}
 	endpoint, err := canonicalEndpoint(request.Endpoint, request.AllowedHost)
 	if err != nil || endpoint != request.Endpoint {
-		return helperResponse{Reason: "destination_refused"}
+		return helperResponse{Reason: "destination_refused", Egress: egressNotSent}
 	}
 	var payload providerPayload
 	decoder := json.NewDecoder(bytes.NewReader(request.Payload))
@@ -181,52 +194,52 @@ func completeRequestWithClient(ctx context.Context, request helperRequest, clien
 		payload.Model != request.Model || payload.Stream || payload.MaxTokens != 1024 ||
 		len(payload.Messages) != 2 || payload.Messages[0].Role != "system" ||
 		payload.Messages[1].Role != "user" {
-		return helperResponse{Reason: "request_invalid"}
+		return helperResponse{Reason: "request_invalid", Egress: egressNotSent}
 	}
 	if client == nil {
 		client = safeHTTPClient(endpoint, request.AllowedHost)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(request.Payload))
 	if err != nil {
-		return helperResponse{Reason: "request_invalid"}
+		return helperResponse{Reason: "request_invalid", Egress: egressNotSent}
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+string(request.Credential))
 	resp, err := client.Do(req)
 	if err != nil {
 		if errors.Is(err, errDestinationRefused) {
-			return helperResponse{Reason: "destination_refused"}
+			return helperResponse{Reason: "destination_refused", Egress: egressNotSent}
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
-			return helperResponse{Reason: "request_timeout", ProviderAttempted: true}
+			return helperResponse{Reason: "request_timeout", Egress: egressUnknown}
 		}
-		return helperResponse{Reason: "provider_unavailable", ProviderAttempted: true}
+		return helperResponse{Reason: "provider_unavailable", Egress: egressUnknown}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		switch {
 		case resp.StatusCode == http.StatusTooManyRequests:
-			return helperResponse{Reason: "provider_rate_limited", ProviderAttempted: true}
+			return helperResponse{Reason: "provider_rate_limited", Egress: egressSent}
 		case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-			return helperResponse{Reason: "credential_rejected", ProviderAttempted: true}
+			return helperResponse{Reason: "credential_rejected", Egress: egressSent}
 		case resp.StatusCode >= http.StatusInternalServerError:
-			return helperResponse{Reason: "provider_unavailable", ProviderAttempted: true}
+			return helperResponse{Reason: "provider_unavailable", Egress: egressSent}
 		default:
-			return helperResponse{Reason: "provider_rejected", ProviderAttempted: true}
+			return helperResponse{Reason: "provider_rejected", Egress: egressSent}
 		}
 	}
 	responseBody, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return helperResponse{Reason: "provider_unavailable", ProviderAttempted: true}
+		return helperResponse{Reason: "provider_unavailable", Egress: egressSent}
 	}
 	if len(responseBody) > maxResponseBytes {
-		return helperResponse{Reason: "provider_response_oversize", ProviderAttempted: true}
+		return helperResponse{Reason: "provider_response_oversize", Egress: egressSent}
 	}
 	content, err := parseCompletionResponse(responseBody)
 	if err != nil {
-		return helperResponse{Reason: "provider_response_invalid", ProviderAttempted: true}
+		return helperResponse{Reason: "provider_response_invalid", Egress: egressSent}
 	}
-	return helperResponse{Content: content, ProviderAttempted: true}
+	return helperResponse{Content: content, Egress: egressSent}
 }
 
 func safeHTTPClient(endpoint, allowedHost string) *http.Client {
@@ -319,9 +332,10 @@ func parseCompletionResponse(body []byte) (string, error) {
 	var response struct {
 		Choices []struct {
 			Message struct {
-				Role      string            `json:"role"`
-				Content   string            `json:"content"`
-				ToolCalls []json.RawMessage `json:"tool_calls"`
+				Role         string            `json:"role"`
+				Content      string            `json:"content"`
+				ToolCalls    []json.RawMessage `json:"tool_calls"`
+				FunctionCall json.RawMessage   `json:"function_call"`
 			} `json:"message"`
 		} `json:"choices"`
 	}
@@ -331,6 +345,7 @@ func parseCompletionResponse(body []byte) (string, error) {
 	}
 	if len(response.Choices) != 1 || response.Choices[0].Message.Role != "assistant" ||
 		len(response.Choices[0].Message.ToolCalls) != 0 ||
+		presentJSON(response.Choices[0].Message.FunctionCall) ||
 		len([]byte(response.Choices[0].Message.Content)) == 0 ||
 		len([]byte(response.Choices[0].Message.Content)) > maxResponseBytes {
 		return "", fmt.Errorf("unsupported provider response")
@@ -338,23 +353,34 @@ func parseCompletionResponse(body []byte) (string, error) {
 	return response.Choices[0].Message.Content, nil
 }
 
+// presentJSON reports whether an optional field carries a non-null value.
+func presentJSON(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) != 0 && !bytes.Equal(trimmed, []byte("null"))
+}
+
+// boundedBuffer must not embed bytes.Buffer: a promoted ReadFrom would let
+// io.Copy bypass the Write bound.
 type boundedBuffer struct {
-	bytes.Buffer
+	buf      bytes.Buffer
 	max      int
 	oversize bool
 }
 
 func (b *boundedBuffer) Write(p []byte) (int, error) {
-	remaining := b.max - b.Len()
+	remaining := b.max - b.buf.Len()
 	if len(p) > remaining {
 		b.oversize = true
 		if remaining > 0 {
-			_, _ = b.Buffer.Write(p[:remaining])
+			_, _ = b.buf.Write(p[:remaining])
 		}
 		return len(p), nil
 	}
-	return b.Buffer.Write(p)
+	return b.buf.Write(p)
 }
+
+func (b *boundedBuffer) Bytes() []byte  { return b.buf.Bytes() }
+func (b *boundedBuffer) String() string { return b.buf.String() }
 
 func writeFrame(w io.Writer, body []byte, max int) error {
 	if len(body) > max {

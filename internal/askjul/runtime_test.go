@@ -22,7 +22,7 @@ allowed_host = "api.openai.com"
 model = "qualification-model"
 credential_ref = "${env:ASKJUL_TEST_CREDENTIAL}"
 `)
-	credential := &fakeHelper{result: helperResponse{Content: `{"answer":"Grounded answer.","citation_topic_ids":["first-proxy"],"insufficient_evidence":false}`, ProviderAttempted: true}}
+	credential := &fakeHelper{result: helperResponse{Content: `{"answer":"Grounded answer.","citation_topic_ids":["first-proxy"],"insufficient_evidence":false}`, Egress: egressSent}}
 	runtime, err := newRuntime(path, testBuildIdentity(), credential)
 	if err != nil {
 		t.Fatal(err)
@@ -94,6 +94,34 @@ func TestRuntimeRereadsSettingsBeforeDispatch(t *testing.T) {
 	})
 	if result.Reason != "settings_changed" || helper.calls != 0 {
 		t.Fatalf("changed file did not block dispatch: %+v; helper calls=%d", result, helper.calls)
+	}
+}
+
+func TestRuntimeDetectsSettingsChangedDuringFinalAuthorization(t *testing.T) {
+	t.Setenv("ASKJUL_TEST_CREDENTIAL", "old-test-credential")
+	path := writePrivateSettings(t, privateSettingsText("original-model"))
+	helper := &fakeHelper{}
+	runtime, err := newRuntime(path, testBuildIdentity(), helper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, prepared := runtime.Prepare(t.Context(), "first-proxy", "operator")
+	if prepared.Status != statusAvailable {
+		t.Fatal(prepared)
+	}
+	authChecks := 0
+	result := runtime.Confirm(t.Context(), preview.Token, "operator", true, func(context.Context, string) bool {
+		authChecks++
+		if authChecks == 3 {
+			// The last authorization check before the final settings reread.
+			if err := os.WriteFile(path, []byte(privateSettingsText("changed-model")), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return true
+	})
+	if authChecks != 3 || result.Reason != "settings_changed" || result.ProviderEgress != egressNotSent || helper.calls != 0 {
+		t.Fatalf("edit during final authorization was not detected: %+v; auth checks=%d helper calls=%d", result, authChecks, helper.calls)
 	}
 }
 
@@ -248,8 +276,8 @@ func TestOperatorAndDeploymentRuntimesShareProviderContract(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			path := writePrivateSettings(t, privateSettingsWithCredential("qualification-model", tt.credential))
 			helper := &fakeHelper{result: helperResponse{
-				Content:           `{"answer":"Grounded answer.","citation_topic_ids":["first-proxy"],"insufficient_evidence":false}`,
-				ProviderAttempted: true,
+				Content: `{"answer":"Grounded answer.","citation_topic_ids":["first-proxy"],"insufficient_evidence":false}`,
+				Egress:  egressSent,
 			}}
 			runtime, err := newRuntimeWithOwner(path, testBuildIdentity(), helper, tt.owner)
 			if err != nil {

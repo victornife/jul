@@ -17,6 +17,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -196,7 +197,7 @@ func TestCompleteRequestValidatesProviderRequestAndResponse(t *testing.T) {
 			request := validHelperRequest()
 			tt.change(&request)
 			response := completeRequestWithClient(context.Background(), request, nil)
-			if response.Reason != tt.reason || response.ProviderAttempted {
+			if response.Reason != tt.reason || response.Egress != egressNotSent {
 				t.Fatalf("invalid request response = %+v", response)
 			}
 		})
@@ -218,7 +219,7 @@ func TestCompleteRequestValidatesProviderRequestAndResponse(t *testing.T) {
 				return &http.Response{StatusCode: http.StatusOK, Body: tt.body, Header: make(http.Header)}, nil
 			})}
 			response := completeRequestWithClient(context.Background(), validHelperRequest(), client)
-			if response.Reason != tt.want || !response.ProviderAttempted {
+			if response.Reason != tt.want || response.Egress != egressSent {
 				t.Fatalf("provider response = %+v", response)
 			}
 			if tt.name == "valid" && response.Content != "answer" {
@@ -244,8 +245,11 @@ func TestCompleteRequestClassifiesTransportFailures(t *testing.T) {
 				return nil, tt.err
 			})}
 			response := completeRequestWithClient(context.Background(), validHelperRequest(), client)
-			attempted := tt.reason != "destination_refused"
-			if response.Reason != tt.reason || response.ProviderAttempted != attempted {
+			want := egressUnknown
+			if tt.reason == "destination_refused" {
+				want = egressNotSent
+			}
+			if response.Reason != tt.reason || response.Egress != want {
 				t.Fatalf("transport response = %+v", response)
 			}
 		})
@@ -348,6 +352,16 @@ func TestCompletionParserAllowsProtocolMetadataButRejectsTools(t *testing.T) {
 	if _, err := parseCompletionResponse([]byte(withTools)); err == nil {
 		t.Fatal("tool call was accepted")
 	}
+	for _, functionCall := range []string{`{"name":"run","arguments":"{}"}`, `{}`, `"run"`} {
+		legacy := `{"choices":[{"message":{"role":"assistant","content":"use a function","function_call":` + functionCall + `}}]}`
+		if _, err := parseCompletionResponse([]byte(legacy)); err == nil {
+			t.Fatalf("legacy function_call %s was accepted", functionCall)
+		}
+	}
+	nullCalls := `{"choices":[{"message":{"role":"assistant","content":"ok","tool_calls":null,"function_call":null}}]}`
+	if content, err := parseCompletionResponse([]byte(nullCalls)); err != nil || content != "ok" {
+		t.Fatalf("explicit null tool fields = %q, %v", content, err)
+	}
 	if _, err := parseCompletionResponse([]byte(`{"choices":[]}`)); err == nil {
 		t.Fatal("empty completion was accepted")
 	}
@@ -420,6 +434,11 @@ func TestFrameBoundsAndTrailingData(t *testing.T) {
 	if n, err := bounded.Write([]byte("abc")); n != 3 || err != nil || !bounded.oversize || bounded.String() != "ab" {
 		t.Fatalf("bounded buffer = %q, n=%d, err=%v, oversize=%t", bounded.String(), n, err, bounded.oversize)
 	}
+	var copied boundedBuffer
+	copied.max = 4
+	if n, err := io.Copy(&copied, strings.NewReader("abcdef")); n != 6 || err != nil || !copied.oversize || copied.String() != "abcd" {
+		t.Fatalf("io.Copy bypassed the bound: %q, n=%d, err=%v, oversize=%t", copied.String(), n, err, copied.oversize)
+	}
 }
 
 func TestParseHelperOutputRejectsInvalidAndOversizedFrames(t *testing.T) {
@@ -437,7 +456,7 @@ func TestParseHelperOutputRejectsInvalidAndOversizedFrames(t *testing.T) {
 			if err := writeFrame(output, []byte(tt.body), maxHelperResponseBytes); err != nil {
 				t.Fatal(err)
 			}
-			if response := parseHelperOutput(output); response.Reason != "helper_response_invalid" {
+			if response := parseHelperOutput(output); response.Reason != "helper_response_invalid" || response.Egress != egressUnknown {
 				t.Fatalf("helper output = %+v", response)
 			}
 		})
@@ -446,8 +465,22 @@ func TestParseHelperOutputRejectsInvalidAndOversizedFrames(t *testing.T) {
 	if _, err := oversized.Write(bytes.Repeat([]byte("x"), maxHelperResponseBytes+1)); err != nil {
 		t.Fatal(err)
 	}
-	if response := parseHelperOutput(oversized); response.Reason != "helper_response_oversize" {
+	if response := parseHelperOutput(oversized); response.Reason != "helper_response_oversize" || response.Egress != egressUnknown {
 		t.Fatalf("oversized helper output = %+v", response)
+	}
+	for body, want := range map[string]providerEgress{
+		`{"reason":"destination_refused","egress":"not_sent"}`: egressNotSent,
+		`{"content":"answer","egress":"sent"}`:                 egressSent,
+		`{"content":"answer","egress":"elsewhere"}`:            egressUnknown,
+		`{"content":"answer"}`:                                 egressUnknown,
+	} {
+		output := &boundedBuffer{max: maxHelperResponseBytes}
+		if err := writeFrame(output, []byte(body), maxHelperResponseBytes); err != nil {
+			t.Fatal(err)
+		}
+		if response := parseHelperOutput(output); response.Egress != want {
+			t.Fatalf("helper output %s egress = %q, want %q", body, response.Egress, want)
+		}
 	}
 }
 
@@ -488,7 +521,7 @@ func TestProcessRunnerClassifiesFailuresAndBoundsFrames(t *testing.T) {
 	}
 	request := validHelperRequest()
 	request.Credential = []byte(strings.Repeat("x", maxHelperRequestBytes))
-	if got := base.Run(context.Background(), request); got.Reason != "request_too_large" {
+	if got := base.Run(context.Background(), request); got.Reason != "request_too_large" || got.Egress != egressNotSent {
 		t.Fatalf("oversized request = %+v", got)
 	}
 	defaultEnvRunner := processRunner{
@@ -505,11 +538,12 @@ func TestProcessRunnerClassifiesFailuresAndBoundsFrames(t *testing.T) {
 	}{
 		{mode: "malformed", reason: "helper_response_invalid"},
 		{mode: "exit", reason: "helper_failed"},
+		{mode: "oversize-exit", reason: "helper_response_oversize"},
 	} {
 		t.Run(tt.mode, func(t *testing.T) {
 			runner := base
 			runner.env = []string{"ASKJUL_HELPER_TEST_CHILD=1", "ASKJUL_HELPER_TEST_MODE=" + tt.mode}
-			if got := runner.Run(context.Background(), validHelperRequest()); got.Reason != tt.reason {
+			if got := runner.Run(context.Background(), validHelperRequest()); got.Reason != tt.reason || got.Egress != egressUnknown {
 				t.Fatalf("helper result = %+v, want %q", got, tt.reason)
 			}
 		})
@@ -519,13 +553,23 @@ func TestProcessRunnerClassifiesFailuresAndBoundsFrames(t *testing.T) {
 	runner.env = []string{"ASKJUL_HELPER_TEST_CHILD=1", "ASKJUL_HELPER_TEST_MODE=sleep"}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	if got := runner.Run(ctx, validHelperRequest()); got.Reason != "request_timeout" {
+	if got := runner.Run(ctx, validHelperRequest()); got.Reason != "request_timeout" || got.Egress != egressUnknown {
 		t.Fatalf("timed out helper = %+v", got)
 	}
 	ctx, cancel = context.WithCancel(context.Background())
 	cancel()
-	if got := base.Run(ctx, validHelperRequest()); got.Reason != "request_cancelled" {
+	if got := base.Run(ctx, validHelperRequest()); got.Reason != "request_cancelled" || got.Egress != egressNotSent {
 		t.Fatalf("cancelled helper = %+v", got)
+	}
+
+	expired, expiredCancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer expiredCancel()
+	if got := base.Run(expired, validHelperRequest()); got.Reason != "request_timeout" || got.Egress != egressNotSent {
+		t.Fatalf("helper with expired deadline = %+v", got)
+	}
+	missing := processRunner{executable: filepath.Join(t.TempDir(), "missing-helper"), args: []string{}}
+	if got := missing.Run(context.Background(), validHelperRequest()); got.Reason != "helper_unavailable" || got.Egress != egressNotSent {
+		t.Fatalf("unstartable helper = %+v", got)
 	}
 
 	runner.env = []string{"ASKJUL_HELPER_TEST_CHILD=1", "ASKJUL_HELPER_TEST_MODE=interrupt-wait"}
@@ -540,7 +584,7 @@ func TestProcessRunnerClassifiesFailuresAndBoundsFrames(t *testing.T) {
 	got := runner.Run(ctx, validHelperRequest())
 	<-started
 	cancel()
-	if got.Reason != "request_cancelled" {
+	if got.Reason != "request_cancelled" || got.Egress != egressUnknown {
 		t.Fatalf("gracefully cancelled helper = %+v", got)
 	}
 	if elapsed := time.Since(start); elapsed < 750*time.Millisecond || elapsed > 3*time.Second {
@@ -560,6 +604,9 @@ func TestAskJulHelperSubprocess(t *testing.T) {
 		_, _ = os.Stdout.Write([]byte("malformed"))
 		os.Exit(0)
 	case "exit":
+		os.Exit(7)
+	case "oversize-exit":
+		_, _ = os.Stdout.Write(bytes.Repeat([]byte("x"), maxHelperResponseBytes+1))
 		os.Exit(7)
 	case "sleep":
 		time.Sleep(time.Second)
