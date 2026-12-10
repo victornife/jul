@@ -73,7 +73,7 @@ jobs:
         run: |
           curl -fsSL -o "$RUNNER_TEMP/h3spec" "https://github.com/kazu-yamamoto/h3spec/releases/download/$H3SPEC_TAG/h3spec-linux-x86_64"
           chmod +x "$RUNNER_TEMP/h3spec"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         if: matrix.suite == 'cache'
         with:
           node-version: "22"
