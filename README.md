@@ -147,7 +147,7 @@ Verify checksums, build provenance and the SBOM before use; see
 
 ## Building from source — cross-compiling
 
-Current source requires Go 1.27.4 or later. A default build produces the lean
+Current source requires Go 1.27.5 or later. A default build produces the lean
 profile:
 
 ```bash

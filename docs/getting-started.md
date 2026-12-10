@@ -8,7 +8,7 @@ console.
 
 - The latest stable [release archive](https://github.com/victornife/jul/releases/latest)
   for your OS and architecture. [Verify it](release.md#verifying-a-download),
-  extract it, and open a terminal in the extracted directory; or use Go 1.27.4+ to
+  extract it, and open a terminal in the extracted directory; or use Go 1.27.5+ to
   build it from source (`go build -o jul ./cmd/jul` from the repository root).
   That source command builds the lean profile without Console, WAF or other
   opt-in tags; the static and proxy examples work with lean. The

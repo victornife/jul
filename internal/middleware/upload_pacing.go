@@ -524,13 +524,14 @@ func (b *pacedUploadBody) fail(reason string) {
 		return
 	}
 	failure := &UploadPacingError{Reason: reason}
+	// A reader that sees failure can immediately record the request outcome.
+	SetPacingReason(b.ctx, "upload_"+reason)
 	b.failure = failure
 	slot := b.endTransferLocked()
 	b.mu.Unlock()
 	if slot != nil {
 		slot.Release()
 	}
-	SetPacingReason(b.ctx, "upload_"+reason)
 	if b.opts.OnFailure != nil {
 		b.opts.OnFailure(reason)
 	}

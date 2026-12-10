@@ -11,6 +11,8 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ### Security
 
+- Require Go 1.27.5 for source builds and update `golang.org/x/net` to v0.64.0
+  to pick up upstream security fixes.
 - Update the Console development dependency `cross-spawn` to 7.1.1 for
   GHSA-w3gc-668g-rf8f (Windows command injection through eslint's process
   launcher). Build-time tooling only; no runtime or shipped asset change.

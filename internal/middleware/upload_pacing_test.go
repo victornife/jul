@@ -755,11 +755,13 @@ func TestUploadPacingTransportDeadlineIsNotClientCancel(t *testing.T) {
 			opts := uploadOpts(http.MethodPut)
 			opts.ListenerReadTimeout = 300 * time.Millisecond
 			statuses, reasons := make(chan int, 1), make(chan string, 1)
+			admitted := make(chan struct{})
 			paced := UploadPacing(opts)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if !AdmitUploadPacing(w, r) {
 					statuses <- 0
 					return
 				}
+				close(admitted)
 				if _, err := io.Copy(io.Discard, r.Body); err == nil {
 					statuses <- http.StatusCreated
 					return
@@ -800,7 +802,11 @@ func TestUploadPacingTransportDeadlineIsNotClientCancel(t *testing.T) {
 				t.Fatal(err)
 			}
 			if disconnect {
-				time.Sleep(50 * time.Millisecond)
+				select {
+				case <-admitted:
+				case <-time.After(5 * time.Second):
+					t.Fatal("upload did not reach admission before disconnect")
+				}
 				_ = conn.Close()
 			}
 			status := <-statuses
