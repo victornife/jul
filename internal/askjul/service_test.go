@@ -14,6 +14,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -148,6 +149,30 @@ func TestConfirmBindsDispatchToSettingsGeneration(t *testing.T) {
 			t.Fatalf("unchanged settings reload cancelled dispatch: %+v", result)
 		}
 	})
+}
+
+func TestConfirmRechecksAuthorizationAfterFinalSettingsRead(t *testing.T) {
+	helper := &fakeHelper{}
+	s := testService(t, true, nil, &fakeCredential{data: []byte("secret")}, helper)
+	preview, _ := s.Prepare("first-proxy", "operator")
+	var revoked atomic.Bool
+	authorize := func(context.Context, string) bool { return !revoked.Load() }
+	result := s.confirmWithSettingsCheck(t.Context(), preview.Token, "operator", true, authorize,
+		func(context.Context, string) bool {
+			// Permission is revoked while the final settings read is pending.
+			revoked.Store(true)
+			return true
+		})
+	if result.Status != statusPermissionDenied || result.Reason != "ask_use_revoked" ||
+		result.ProviderEgress != egressNotSent || helper.calls != 0 {
+		t.Fatalf("revocation during final settings read = %+v; helper starts = %d", result, helper.calls)
+	}
+	s.mu.Lock()
+	inflight := s.inflight
+	s.mu.Unlock()
+	if inflight != nil {
+		t.Fatal("refused dispatch was registered")
+	}
 }
 
 func TestConfirmReportsUnknownEgressWhenHelperTimesOutAfterLaunch(t *testing.T) {
@@ -646,7 +671,8 @@ func TestConfirmAuthorizationRevocationCancelsActiveHelper(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		authorizationCalls++
-		return authorizationCalls < 4
+		// Calls 1-4 precede launch; the fifth comes from the in-flight watcher.
+		return authorizationCalls < 5
 	}
 	done := make(chan result, 1)
 	go func() { done <- s.confirm(context.Background(), p.Token, "operator", true, authorize) }()

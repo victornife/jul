@@ -56,6 +56,9 @@ type helperRunner interface {
 	Run(context.Context, helperRequest) helperResponse
 }
 
+// authorizeFunc reports whether principal currently holds ask:use. It must be a
+// non-blocking in-memory check: confirmation calls it at the send point while
+// holding the service lock.
 type authorizeFunc func(context.Context, string) bool
 
 type preview struct {
@@ -475,19 +478,28 @@ func (s *service) confirmWithSettingsCheck(ctx context.Context, token, principal
 		base.Reason = "ask_use_revoked"
 		return base
 	}
-	// Send authorization point: the settings reread below is the last blocking
-	// check. Its result and the in-memory generation are bound to this dispatch
-	// under s.mu, and a later generation change cancels it.
+	// The settings reread is the last blocking check. The authorization check
+	// before it lets the reread observe edits made while authorizing; the
+	// in-memory recheck below observes revocation during the reread.
 	settingsMatch := settingsCurrent == nil || settingsCurrent(deadlineCtx, item.settingsDigest)
 	settingsChanged := make(chan struct{})
+	// Send authorization point: under s.mu, current authorization, the settings
+	// generation and dispatch registration are decided together. A later
+	// generation change cancels the dispatch and the watcher handles revocation.
 	s.mu.Lock()
 	settingsMatch = settingsMatch && s.settings.Enabled &&
 		item.settingsEpoch == s.settingsEpoch && item.settingsDigest == s.settingsDigest
 	ctxErr := deadlineCtx.Err()
-	if settingsMatch && ctxErr == nil {
+	authorized := ctxErr == nil && authorize(deadlineCtx, principal)
+	if authorized && settingsMatch {
 		s.inflight = &dispatch{epoch: item.settingsEpoch, cancel: cancel, settingsChanged: settingsChanged}
 	}
 	s.mu.Unlock()
+	if ctxErr == nil && !authorized {
+		base.Status = statusPermissionDenied
+		base.Reason = "ask_use_revoked"
+		return base
+	}
 	if ctxErr != nil {
 		base.Status = statusUnavailable
 		base.Reason = "request_cancelled"

@@ -185,11 +185,13 @@ otherwise authorize the route. Preview returns the exact serialized request,
 canonical destination, model, credential owner, build identity and full
 retrieved excerpts. Confirm accepts only the transient preview token and an
 affirmative confirmation bit. It sends a private copy of the exact approved
-bytes. The send is authorized at one point: after credential resolution and the
-final `ask:use` check, a fresh settings-file read must still match the approved
-digest, and the in-memory settings generation must still match while the
-dispatch is registered. No blocking step separates that point from helper
-launch. A later settings-generation change cancels the registered dispatch. A
+bytes. The send is authorized at one point. After credential resolution and an
+`ask:use` check, a fresh settings-file read must still match the approved
+digest. That read is the last blocking step. Then, under one lock, the
+in-memory settings generation, current `ask:use` authorization, and dispatch
+registration are decided together. The authorization check is an in-memory
+RBAC/session lookup, so revocation during the final read is caught before
+launch. No blocking step separates that point from helper launch. A later settings-generation change cancels the registered dispatch. A
 file edit made after the final read applies to the next request. Results report
 `provider_egress`. Use `not_sent` only when Jul knows no request was issued,
 `sent` when the provider returned an HTTP response, and `unknown` when a

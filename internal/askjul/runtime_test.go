@@ -113,14 +113,14 @@ func TestRuntimeDetectsSettingsChangedDuringFinalAuthorization(t *testing.T) {
 	result := runtime.Confirm(t.Context(), preview.Token, "operator", true, func(context.Context, string) bool {
 		authChecks++
 		if authChecks == 3 {
-			// The last authorization check before the final settings reread.
+			// The authorization check immediately before the final settings reread.
 			if err := os.WriteFile(path, []byte(privateSettingsText("changed-model")), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
 		return true
 	})
-	if authChecks != 3 || result.Reason != "settings_changed" || result.ProviderEgress != egressNotSent || helper.calls != 0 {
+	if authChecks != 4 || result.Reason != "settings_changed" || result.ProviderEgress != egressNotSent || helper.calls != 0 {
 		t.Fatalf("edit during final authorization was not detected: %+v; auth checks=%d helper calls=%d", result, authChecks, helper.calls)
 	}
 }
