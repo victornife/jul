@@ -9,6 +9,8 @@
 - **Evidence:** [packaged baseline](../reviews/2026-12-10-787-first-proxy-baseline.md),
   [frozen protocol](ask-jul-trial-protocol.md),
   [replayable fixture](../../examples/ask-jul-baseline/README.md).
+- **Qualification:** [packaged and real-provider runbook](ask-jul-qualification.md),
+  [operator trial kit](ask-jul-trial-kit.md).
 
 ## Decision and boundary
 

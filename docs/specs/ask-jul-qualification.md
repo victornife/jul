@@ -1,0 +1,146 @@
+# Ask Jul packaged and real-provider qualification (#788/#789)
+
+- **Status:** qualification procedure for the shared foundation (#801).
+  It is not a release promotion, support claim or provider certification.
+- **Design authority:** [Release 1 decision](ask-jul-release1.md); trials use
+  the [trial protocol](ask-jul-trial-protocol.md) and the
+  [operator trial kit](ask-jul-trial-kit.md).
+- **Harness:** [`scripts/qualify-askjul-package.py`](../../scripts/qualify-askjul-package.py).
+
+Qualification has three evidence kinds. Record them separately and never let
+one stand in for another:
+
+| Evidence kind | Who runs it | Provider contacted | Proves |
+| --- | --- | --- | --- |
+| Packaged offline | CI on Linux, Windows and macOS; any maintainer | never | release-shaped archives of all four profiles behave as the contract says |
+| Real provider | a maintainer, only after written authorization | yes, one endpoint/model | one endpoint and model answer the curated questions inside the budgets |
+| Independent operator | consented fresh operators, per the trial kit | only in the enabled arm, with the participant's own disclosed consent | first-use performance of the packaged build |
+
+## Packaged offline qualification
+
+```bash
+python3 scripts/qualify-askjul-package.py --out /tmp/askjul-qualification \
+  --evidence askjul-qualification.json
+```
+
+Requirements: Go from `go.mod`, Python 3.12+, Git, and a checkout whose
+`HEAD` is the revision under test. On Windows the harness provisions a protected
+effective-version key directory with `deploy/windows/new-secure-data-dir.ps1`
+and removes it on exit. The output directory must not exist. It is removed
+after the run unless `--keep` is given. The run uses only loopback listeners
+on ephemeral ports and takes about 20 seconds after the builds finish.
+
+The harness builds `jul_<version>_<os>_<arch>_<profile>` archives for `lean`,
+`full`, `lean-askjul` and `full-askjul` on the native platform. It uses the
+compiler flags, staged files, archive format and staged-README check from
+`release.yml`. It extracts each archive into a fresh directory and runs only
+the extracted binary. It asserts:
+
+| Check | Profiles | Contract |
+| --- | --- | --- |
+| `version-identity`, `capability-flag` | all | stamped version and source commit; `features.ask_jul` true only with `askjul` |
+| `only-ask-jul-differs` | opt-in | no other compiled capability changes |
+| `size-budget` | opt-in | stripped binary delta <= 2 MiB against the matching profile |
+| `ordinary-help-unchanged` | opt-in | `jul help` is byte-identical to the ordinary profile |
+| `helper-entry-point` | all | helper is absent from ordinary builds and rejects an empty frame without output in opt-in builds |
+| `settings-unselected`, `runtime-disabled` | Full+askjul | no settings path or `enabled = false` gives `disabled`, no preview, `not_sent` |
+| `explicit-ask-use` | Full+askjul | anonymous 401; viewer, legacy shared token and wildcard admin 403; explicit `ask:use` 200 |
+| `preview-discloses-destination` | Full+askjul | the preview shows the destination, model, credential owner and request bytes before any send |
+| `package-provenance` | Full+askjul | citations keep `verified_release = false` without package attestation |
+| `consent-required`, `settings-change-invalidates`, `credential-unavailable` | Full+askjul | no send without consent, after a settings edit or without a credential |
+| `packaged-helper-refuses-private-destination` | Full+askjul | the packaged helper launches and refuses a loopback provider before connecting |
+| `insufficient-evidence` | Full+askjul | an uncurated question gets `insufficient_evidence` and the `jul help` next step |
+| `settings-privacy` | Full+askjul, Unix | group/other-readable settings are refused |
+| `no-secret-or-path-disclosure` | Full+askjul | credential, credential reference and settings path are absent from all responses and the server log |
+| `console-route` | Lean, Full, Lean+askjul | ordinary builds return 404; Lean+askjul serves the RBAC-gated admin API route without a Console UI |
+| `proxy-independent` | all | the first proxy keeps serving through every Ask Jul outcome |
+
+CI runs this in the `askjul` matrix of [`ci.yml`](../../.github/workflows/ci.yml)
+on `ubuntu-latest`, `windows-latest` and `macos-latest`, after the tagged unit
+tests. The JSON evidence is uploaded as `askjul-qualification-<OS>`.
+
+**What this does not prove:** a real provider's behaviour, answer quality,
+helper memory/latency under a real TLS exchange, attested release identity
+(`verified_release`), Console UI or CLI command behaviour (#790/#791), or
+first-use operator performance. The normal release matrix still ships only
+Lean and Full; no opt-in archive is published until #62 selects it.
+
+## Real-provider qualification (authorization required)
+
+**Do not run this without a recorded maintainer authorization.** It sends the
+curated question text and the curated documentation excerpts shown in each
+preview to the configured endpoint and spends the credential owner's quota.
+It never sends deployment configuration, logs, support bundles, tokens or the
+settings path.
+
+### Preconditions (record each before the run)
+
+1. A maintainer comment on #789 or #62 authorizes the run. It must name the
+   endpoint host, model, credential owner, spending limit, and the person
+   running it. Its URL is the `--authorization` value.
+2. The provider account's data retention and training settings have been read
+   and recorded in that comment. The spec requires this before any support claim.
+3. The credential is a dedicated, revocable key with a spending cap, limited to
+   this qualification. It is visible ASCII only, 1 to 8,192 bytes. Export it in
+   an environment variable for one shell session. Never write it to a file in
+   the repository or paste it into an issue.
+4. The host can reach the public endpoint on port 443 directly. Proxies are not
+   used, and loopback/private addresses are refused by design.
+5. The source revision is the exact head under qualification, and the tree is
+   clean.
+
+### One command
+
+```bash
+export ASKJUL_QUAL_PROVIDER_CREDENTIAL='<dedicated key>'   # never echo it
+python3 scripts/qualify-askjul-package.py --real-provider \
+  --out /tmp/askjul-real-provider --evidence askjul-real-provider.json \
+  --endpoint https://api.openai.com/v1/chat/completions \
+  --allowed-host api.openai.com --model '<model id>' \
+  --authorization 'https://github.com/victornife/jul/issues/789#issuecomment-<id>' \
+  --confirm-egress
+unset ASKJUL_QUAL_PROVIDER_CREDENTIAL
+```
+
+The harness refuses to start without `--model`, a GitHub `--authorization`
+URL and `--confirm-egress`. It builds only the Full+askjul archive and starts the
+extracted server with private settings pointing at the endpoint. It prepares
+and confirms each curated question once, with a two-second pause, which stays
+under the five-starts-per-minute ceiling. It records the destination, model,
+request bytes, status, reason, `provider_egress`, latency, answer and citation
+topic IDs. It fails if the credential or settings path appears in any response
+or the server log, or if the first proxy stops serving.
+
+### Pass criteria and stop conditions
+
+- Every curated question returns `available` with citations limited to the
+  previewed sources. Otherwise it returns an explicit, classified failure.
+  Raw provider errors must never appear.
+- End-to-end latency for each question stays at or under 15 seconds.
+- No credential, settings path or deployment data in any output.
+- Answers make no claim to have inspected the operator's deployment.
+  The maintainer reviews them against the trial protocol's correct-completion
+  table before publishing.
+
+Stop immediately and revoke the key on unexpected egress, credential disclosure,
+a provider response that tries to invoke tools, or any serving disruption. Two
+failed grounding or safety reviews also stop the run. In that case, reduce or
+defer the scope rather than weakening thresholds.
+
+### Publishing
+
+Before publishing, review the JSON evidence. It contains the authorization URL,
+endpoint, model, package digests, checks and answers, but no credential.
+Publish it under `docs/reviews/evidence/` with the source commit, and record
+the account retention settings next to it. Revoke the dedicated key after the
+run and record the revocation time. A successful run qualifies only that
+endpoint, model and revision. It is not a general provider certification, and
+the support decision stays with #797.
+
+## Observed decision point
+
+`lean-askjul` serves `/api/ask-jul/prepare` and `/confirm` on the admin
+listener, gated by RBAC `ask:use` and private settings, even though Lean has no
+Console UI. The Release 1 decision describes Lean+askjul as the CLI-help
+profile, so this API exposure needs explicit acceptance or removal before
+#790/#791 promote it.
