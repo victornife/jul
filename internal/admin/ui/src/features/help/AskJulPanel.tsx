@@ -173,6 +173,7 @@ export function AskJulPanel() {
     // Invalidate locally before leaving so BFCache cannot restore a dead
     // consent token as a sendable review.
     const onPageHide = () => {
+      abandonCurrentRequest();
       const current = previewRef.current;
       if (!current) return;
       previewRef.current = undefined;
@@ -183,6 +184,7 @@ export function AskJulPanel() {
     };
     const onPageShow = (event: PageTransitionEvent) => {
       if (!event.persisted) return;
+      abandonCurrentRequest();
       previewRef.current = undefined;
       setPreview(undefined);
       setResult(undefined);
@@ -219,7 +221,16 @@ export function AskJulPanel() {
   }
 
   function finishRequest(active: AbortController) {
-    if (controller.current === active) controller.current = undefined;
+    if (controller.current !== active) return;
+    controller.current = undefined;
+    setBusy(false);
+  }
+
+  function abandonCurrentRequest() {
+    contextGeneration.current += 1;
+    const active = controller.current;
+    controller.current = undefined;
+    active?.abort();
     setBusy(false);
   }
 
@@ -331,6 +342,7 @@ export function AskJulPanel() {
         addCarryForward(response.result);
       }
     } catch (caught) {
+      if (generation !== contextGeneration.current) return;
       if (active.signal.aborted) announce("Preparation cancelled; no provider request was sent.");
       else setError(errorMessage(caught));
     } finally {

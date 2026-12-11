@@ -417,11 +417,11 @@ func printAskJulPreview(preview askjul.Preview) error {
 		}
 		fmt.Fprintf(out, "  %s: %s\n", safeAskJulText(name), state)
 	}
-	fmt.Fprintf(out, "Exact question: %s\n", safeAskJulText(prepared.Question))
+	fmt.Fprintf(out, "Exact question: %s\n", reviewAskJulInput(prepared.Question))
 	for i, turn := range prepared.Conversation {
-		fmt.Fprintf(out, "Carried turn %d question: %s\n", i+1, safeAskJulText(turn.Question))
+		fmt.Fprintf(out, "Carried turn %d question: %s\n", i+1, reviewAskJulInput(turn.Question))
 		if turn.Answer != "" {
-			fmt.Fprintf(out, "Carried turn %d answer: %s\n", i+1, safeAskJulText(turn.Answer))
+			fmt.Fprintf(out, "Carried turn %d answer: %s\n", i+1, reviewAskJulInput(turn.Answer))
 		}
 	}
 	fmt.Fprintf(out, "Sources (%d bytes):\n", preview.RequestBytes)
@@ -643,4 +643,13 @@ func safeAskJulText(value string) string {
 		}
 		return -1
 	}, value)
+}
+
+func reviewAskJulInput(value string) string {
+	for _, r := range value {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return strconv.QuoteToGraphic(value)
+		}
+	}
+	return value
 }

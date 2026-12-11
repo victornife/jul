@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -259,6 +260,79 @@ func TestAskJulPreviewShowsTheBuildFactsSentToProvider(t *testing.T) {
 	if !strings.Contains(out.String(), "Carried turn 1 question: Earlier question") ||
 		!strings.Contains(out.String(), "Carried turn 1 answer: Earlier answer") {
 		t.Fatalf("preview omitted carried conversation: %s", out.String())
+	}
+}
+
+func TestAskJulPreviewMakesUnicodeFormatCharactersVisible(t *testing.T) {
+	path := askJulSettingsFile(t, `credential_ref = "${env:ASKJUL_PREVIEW_UNICODE_CREDENTIAL}"`)
+	runtime, err := askjul.NewOperatorRuntime(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	question := "How do I start and validate a first reverse proxy? 👩‍💻"
+	preview, result := runtime.PrepareRequest(
+		context.Background(),
+		askjul.Request{Question: question},
+		"operator-local",
+	)
+	if result.Status != "available" {
+		t.Fatalf("prepare status = %q/%q", result.Status, result.Reason)
+	}
+	var prepared askJulProviderQuestion
+	if err := json.Unmarshal([]byte(preview.Payload.Messages[1].Content), &prepared); err != nil {
+		t.Fatal(err)
+	}
+	if prepared.Question != question {
+		t.Fatalf("prepared question = %q, want %q", prepared.Question, question)
+	}
+
+	var out bytes.Buffer
+	oldOut := stdout
+	stdout = &out
+	t.Cleanup(func() { stdout = oldOut })
+	if err := printAskJulPreview(preview); err != nil {
+		t.Fatal(err)
+	}
+	reviewed := "Exact question: " + strconv.QuoteToGraphic(prepared.Question) + "\n"
+	if !strings.Contains(out.String(), reviewed) || !strings.Contains(reviewed, `\u200d`) {
+		t.Fatalf("review did not visibly represent the exact provider question: %s", out.String())
+	}
+
+	priorQuestion := "A broader route wins when I expected an exact match. Why? 👩‍💻"
+	priorAnswer := "The exact route is checked first. 👩‍💻"
+	preview, result = runtime.PrepareRequest(context.Background(), askjul.Request{
+		Question: "Why does that route have priority?",
+		Context: askjul.Context{
+			Turns: []askjul.Turn{{
+				Question: priorQuestion,
+				Answer:   priorAnswer,
+				TopicIDs: []string{"route-selection"},
+			}},
+			TopicIDs: []string{"route-selection"},
+		},
+	}, "operator-local")
+	if result.Status != "available" {
+		t.Fatalf("follow-up prepare status = %q/%q", result.Status, result.Reason)
+	}
+	if err := json.Unmarshal([]byte(preview.Payload.Messages[1].Content), &prepared); err != nil {
+		t.Fatal(err)
+	}
+	if len(prepared.Conversation) != 1 || prepared.Conversation[0].Question != priorQuestion ||
+		prepared.Conversation[0].Answer != priorAnswer {
+		t.Fatalf("prepared conversation = %+v, want the exact carried turn", prepared.Conversation)
+	}
+	out.Reset()
+	if err := printAskJulPreview(preview); err != nil {
+		t.Fatal(err)
+	}
+	for _, reviewedTurn := range []string{
+		"Carried turn 1 question: " + strconv.QuoteToGraphic(prepared.Conversation[0].Question) + "\n",
+		"Carried turn 1 answer: " + strconv.QuoteToGraphic(prepared.Conversation[0].Answer) + "\n",
+	} {
+		if !strings.Contains(out.String(), reviewedTurn) || !strings.Contains(reviewedTurn, `\u200d`) {
+			t.Errorf("review omitted the exact carried text %q: %s", reviewedTurn, out.String())
+		}
 	}
 }
 

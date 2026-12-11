@@ -362,6 +362,39 @@ func TestAskJulContextIsValidatedAndSentOnlyForFollowUps(t *testing.T) {
 	})
 }
 
+func TestAskJulDemonstrativeRouteFollowUpRetainsContextAndSources(t *testing.T) {
+	s := testService(t, true, nil, &fakeCredential{data: []byte("test-secret")}, &fakeHelper{})
+	prior := Turn{
+		Question: "A broader route wins when I expected an exact match. Why?",
+		Answer:   "The exact route is checked before the prefix route.",
+		TopicIDs: []string{"route-selection"},
+	}
+	p, got := s.prepareRequest(Request{
+		Question: "Why does that route have priority?",
+		Context:  Context{Turns: []Turn{prior}, TopicIDs: []string{"route-selection"}},
+	}, s.build, "operator")
+	if got.Status != statusAvailable {
+		t.Fatalf("status = %s/%s, want available", got.Status, got.Reason)
+	}
+	if len(p.Conversation) != 1 || p.Conversation[0].Question != prior.Question {
+		t.Fatalf("preview conversation = %+v, want the reviewed prior turn", p.Conversation)
+	}
+	hasRouteSource := false
+	for _, topic := range citedTopics(got) {
+		hasRouteSource = hasRouteSource || topic == "route-selection"
+	}
+	if !hasRouteSource {
+		t.Fatalf("sources = %v, want route-selection", citedTopics(got))
+	}
+	var sent providerQuestion
+	if err := json.Unmarshal([]byte(p.Payload.Messages[1].Content), &sent); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent.Conversation) != 1 || sent.Conversation[0].Question != prior.Question {
+		t.Fatalf("provider conversation = %+v, want the reviewed prior turn", sent.Conversation)
+	}
+}
+
 func TestAskJulDoesNotCallHelperWithoutConsentOrCurrentPermission(t *testing.T) {
 	credential := &fakeCredential{data: []byte("test-secret")}
 	helper := &fakeHelper{result: helperResponse{Content: `{"answer":"A","citation_topic_ids":["first-proxy"],"insufficient_evidence":false}`, Egress: egressSent}}

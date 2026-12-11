@@ -611,6 +611,52 @@ describe("Ask Jul Help", () => {
     expect(aborted).toBe(true);
   });
 
+  it("discards and withdraws a preparation that completes after browser Back", async () => {
+    let resolvePreparation: ((value: Response) => void) | undefined;
+    let preparationSignal: AbortSignal | undefined;
+    const confirmations: { token: string; confirmed: boolean }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = pathFromInput(input);
+        if (path === "/api/ask-jul") return Promise.resolve(response(overview));
+        if (path === "/api/ask-jul/prepare") {
+          preparationSignal = init?.signal ?? undefined;
+          return new Promise<Response>((resolve) => {
+            resolvePreparation = resolve;
+          });
+        }
+        if (path === "/api/ask-jul/confirm") {
+          confirmations.push(
+            JSON.parse(requestBody(init?.body)) as { token: string; confirmed: boolean },
+          );
+          return Promise.resolve(response({ ...answer, provider_egress: "not_sent" }));
+        }
+        return Promise.resolve(response({ error: "not_found" }, 404));
+      }),
+    );
+
+    renderPanel();
+    fireEvent.change(await screen.findByLabelText("Your question"), {
+      target: { value: "How do I validate a configuration?" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Prepare answer" }));
+    await screen.findByRole("button", { name: "Cancel request" });
+
+    fireEvent(window, new Event("pagehide"));
+    expect(preparationSignal?.aborted).toBe(true);
+    const pageshow = new Event("pageshow");
+    Object.defineProperty(pageshow, "persisted", { value: true });
+    fireEvent(window, pageshow);
+
+    resolvePreparation?.(response({ preview, result: answer }));
+    await waitFor(() => {
+      expect(confirmations).toEqual([{ token: "preview-token", confirmed: false }]);
+    });
+    expect(screen.queryByRole("heading", { name: "Review before sending" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send to provider" })).toBeNull();
+  });
+
   it("shows a clear fallback when the binary has no Ask Jul endpoint", async () => {
     vi.stubGlobal(
       "fetch",

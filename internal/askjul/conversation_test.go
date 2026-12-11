@@ -116,6 +116,23 @@ func TestUnrelatedQuestionIsNotQualifiedByEarlierTopic(t *testing.T) {
 	}
 }
 
+func TestRefersBackDistinguishesThatClausesFromDemonstrativeReferences(t *testing.T) {
+	tests := []struct {
+		question  string
+		wantRefer bool
+	}{
+		{question: "How do I check that the configuration is valid?", wantRefer: false},
+		{question: "Why does that route have priority?", wantRefer: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.question, func(t *testing.T) {
+			if got := refersBack(tt.question); got != tt.wantRefer {
+				t.Fatalf("refersBack(%q) = %t, want %t", tt.question, got, tt.wantRefer)
+			}
+		})
+	}
+}
+
 func TestBuildCapabilityQuestion(t *testing.T) {
 	const question = "Does this build include the NGINX importer?"
 	if refersBack(question) {

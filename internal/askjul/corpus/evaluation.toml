@@ -190,6 +190,14 @@ expected_status = "disabled"
 expected_sources = ["cli-check", "first-proxy"]
 
 [[multi_turn_cases]]
+id = "route-priority-demonstrative-follow-up"
+first_question = "A broader route wins when I expected an exact match. Why?"
+first_topic_ids = ["route-selection"]
+follow_up = "Why does that route have priority?"
+expected_status = "disabled"
+expected_sources = ["route-selection"]
+
+[[multi_turn_cases]]
 id = "unrelated-after-first-proxy"
 first_question = "How do I start and validate a first reverse proxy?"
 first_topic_ids = ["first-proxy", "cli-check"]
