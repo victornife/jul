@@ -2,12 +2,20 @@
 """Validate and summarize de-identified Ask Jul trial session records.
 
 Input is the CSV row schema frozen in docs/specs/ask-jul-trial-protocol.md
-(one row per participant task). The script refuses rows that look identifying,
-then reports completion, median hands-on time and counters per evidence kind,
-arm and task. For the Release 1 comparison it evaluates the frozen hypothesis:
->=25% lower median combined hands-on time in the enabled arm (provider setup
-included) on the same package digest, with no lower correct-completion rate
-and zero safety stops.
+(one row per participant task). The script refuses rows that look identifying
+or repeat a task, then reports completion, median hands-on time and counters
+per evidence kind, arm and task. For the Release 1 comparison it evaluates the
+frozen hypothesis: >=25% lower median combined hands-on time in the enabled arm
+(provider setup included) on the same package digest, with no lower
+correct-completion rate and zero safety stops.
+
+The protocol counterbalances both arms within each participant, so a pair is
+the same session_label in comparison-disabled and comparison-enabled. A verdict
+is computed only when every pair is complete (both arms, all three tasks,
+measured hands-on time, explicit enabled-arm provider setup) and comparable
+(same package, profile, platform, protocol and documentation; same surface and
+familiarity within a pair). Otherwise the status is pending, incomplete or
+invalid and no reduction is reported.
 
     python3 scripts/summarize-askjul-trials.py sessions.csv [--json out.json]
     python3 scripts/summarize-askjul-trials.py --self-test
@@ -46,6 +54,11 @@ IDENTIFYING = [
     (re.compile(r"(?:/home/|/Users/|[A-Z]:\\Users\\)[^/\\\s]+", re.IGNORECASE), "user home path"),
     (re.compile(r"\b(?:sk|ghp|gho|github_pat)[-_][A-Za-z0-9_-]{8,}"), "credential-like token"),
 ]
+COMPARISON_KINDS = ("comparison-disabled", "comparison-enabled")
+# Fields that must be identical across both arms (only the runtime setting differs).
+SHARED_FIELDS = ("package_digest", "profile", "platform", "protocol_ref", "instruction_ref")
+# Fields that must match within a participant's pair.
+PAIR_FIELDS = ("surface", "familiarity_bucket")
 LABEL = re.compile(r"[A-Z0-9]{4,12}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 TARGET_REDUCTION = 0.25
@@ -62,6 +75,8 @@ def integer(row, field, *, allow=()):
 
 def validate(rows):
     errors = []
+    seen = {}
+    enabled_setup = {}
     for number, row in enumerate(rows, start=2):
         def bad(message):
             errors.append(f"row {number}: {message}")
@@ -96,10 +111,21 @@ def validate(rows):
                 integer(row, field)
         except ValueError as error:
             bad(str(error))
+        key = (row["evidence_kind"], row["session_label"], row["task"])
+        if key in seen:
+            bad(f"duplicate task {row['task']!r} for {row['session_label']} in {row['evidence_kind']} "
+                f"(first on row {seen[key]})")
+        else:
+            seen[key] = number
         enabled = row["evidence_kind"] == "comparison-enabled"
         provider = row["provider_setup_seconds_or_not_applicable"]
         if not enabled and provider != "not applicable":
             bad("provider setup is only recorded in the comparison-enabled arm")
+        if enabled:
+            if provider == "not applicable":
+                bad("comparison-enabled rows require measured provider setup seconds (0 only if measured)")
+            elif enabled_setup.setdefault(row["session_label"], provider) != provider:
+                bad(f"provider setup for {row['session_label']} differs between its enabled-arm rows")
         if row["completed"] == "safety-stop" and row["safety_stop"] != "yes":
             bad("completed=safety-stop requires safety_stop=yes")
     return errors
@@ -130,51 +156,69 @@ def summarize(rows):
     return summary
 
 
-def per_session_hands_on(rows, kind):
-    sessions = defaultdict(dict)
-    provider = {}
-    for row in rows:
-        if row["evidence_kind"] != kind:
-            continue
-        value = row["hands_on_seconds_or_not_measured"]
-        sessions[row["session_label"]][row["task"]] = None if value == "not measured" else int(value)
-        if row["provider_setup_seconds_or_not_applicable"] != "not applicable":
-            provider[row["session_label"]] = max(provider.get(row["session_label"], 0),
-                                                 int(row["provider_setup_seconds_or_not_applicable"]))
-    totals = {}
-    for label, tasks in sessions.items():
-        if set(tasks) == TASKS and None not in tasks.values():
-            totals[label] = sum(tasks.values()) + provider.get(label, 0)
-    return totals, len(sessions)
-
-
 def comparison(rows):
-    disabled = [r for r in rows if r["evidence_kind"] == "comparison-disabled"]
-    enabled = [r for r in rows if r["evidence_kind"] == "comparison-enabled"]
+    arms = {kind: [r for r in rows if r["evidence_kind"] == kind] for kind in COMPARISON_KINDS}
+    disabled, enabled = arms["comparison-disabled"], arms["comparison-enabled"]
     if not disabled or not enabled:
         return {"status": "pending", "reason": "both comparison arms are required"}
-    digests = {r["package_digest"] for r in disabled + enabled}
-    if len(digests) != 1:
-        return {"status": "invalid", "reason": "arms must use the same candidate package digest"}
-    off, off_sessions = per_session_hands_on(rows, "comparison-disabled")
-    on, on_sessions = per_session_hands_on(rows, "comparison-enabled")
-    if not off or not on:
-        return {"status": "pending", "reason": "no session has measured hands-on time for all three tasks"}
+    for field in SHARED_FIELDS:
+        values = {r[field] for r in disabled + enabled}
+        if len(values) != 1:
+            return {"status": "invalid", "reason": f"arms must share one {field}; found {sorted(values)}"}
+    if disabled[0]["profile"] not in {"lean-askjul", "full-askjul"}:
+        return {"status": "invalid", "reason": "both arms must run the same Ask Jul-enabled binary"}
+
+    sessions = {kind: defaultdict(dict) for kind in COMPARISON_KINDS}
+    for kind, members in arms.items():
+        for row in members:
+            sessions[kind][row["session_label"]][row["task"]] = row
+    labels = set(sessions["comparison-disabled"]) | set(sessions["comparison-enabled"])
+    problems = []
+    totals = {kind: {} for kind in COMPARISON_KINDS}
+    for label in sorted(labels):
+        pair = {kind: sessions[kind].get(label) for kind in COMPARISON_KINDS}
+        missing_arms = [kind for kind, tasks in pair.items() if not tasks]
+        if missing_arms:
+            problems.append(f"{label}: no {' or '.join(missing_arms)} session")
+            continue
+        for field in PAIR_FIELDS:
+            values = {row[field] for tasks in pair.values() for row in tasks.values()}
+            if len(values) != 1:
+                return {"status": "invalid", "reason": f"{label}: arms differ in {field} {sorted(values)}"}
+        for kind, tasks in pair.items():
+            if set(tasks) != TASKS:
+                problems.append(f"{label}: {kind} lacks {sorted(TASKS - set(tasks))}")
+                continue
+            if any(row["hands_on_seconds_or_not_measured"] == "not measured" for row in tasks.values()):
+                problems.append(f"{label}: {kind} hands-on time not measured for every task")
+                continue
+            total = sum(int(row["hands_on_seconds_or_not_measured"]) for row in tasks.values())
+            if kind == "comparison-enabled":
+                total += int(next(iter(tasks.values()))["provider_setup_seconds_or_not_applicable"])
+            totals[kind][label] = total
+    if problems:
+        return {"status": "incomplete", "reason": "every pair must be complete before a verdict",
+                "problems": problems}
 
     def completion(arm):
         return sum(r["completed"] in {"unassisted", "assisted"} for r in arm) / len(arm)
 
+    off, on = totals["comparison-disabled"], totals["comparison-enabled"]
     off_median, on_median = statistics.median(off.values()), statistics.median(on.values())
     reduction = (off_median - on_median) / off_median if off_median else 0.0
     safety = sum(r["safety_stop"] == "yes" for r in enabled)
     supported = (reduction >= TARGET_REDUCTION and completion(enabled) >= completion(disabled) and safety == 0)
+    provider_setup = [int(sessions["comparison-enabled"][label]["first-proxy"]["provider_setup_seconds_or_not_applicable"])
+                      for label in on]
     return {
         "status": "supported" if supported else "not supported",
-        "package_digest": digests.pop(),
-        "disabled_sessions_measured": f"{len(off)}/{off_sessions}",
-        "enabled_sessions_measured": f"{len(on)}/{on_sessions}",
+        "package_digest": disabled[0]["package_digest"],
+        "pairs": len(off),
         "median_combined_hands_on_disabled": off_median,
         "median_combined_hands_on_enabled_including_provider_setup": on_median,
+        "median_provider_setup_seconds": statistics.median(provider_setup),
+        "range_combined_hands_on_disabled": [min(off.values()), max(off.values())],
+        "range_combined_hands_on_enabled": [min(on.values()), max(on.values())],
         "reduction": round(reduction, 3),
         "target_reduction": TARGET_REDUCTION,
         "completion_disabled": round(completion(disabled), 3),
@@ -215,30 +259,73 @@ def sample_row(**overrides):
     return row
 
 
-def self_test():
+def comparison_rows(pairs=(("AAAA", 400, 200), ("BBBB", 600, 300)), provider="120"):
     rows = []
-    for label, kind, hands_on, provider in (("AAAA", "comparison-disabled", 400, "not applicable"),
-                                            ("BBBB", "comparison-disabled", 600, "not applicable"),
-                                            ("CCCC", "comparison-enabled", 200, "120"),
-                                            ("DDDD", "comparison-enabled", 300, "120")):
-        for task in sorted(TASKS):
-            rows.append(sample_row(session_label=label, evidence_kind=kind, task=task,
-                                   hands_on_seconds_or_not_measured=str(hands_on),
-                                   provider_setup_seconds_or_not_applicable=provider))
+    for label, off, on in pairs:
+        for kind, hands_on, setup in (("comparison-disabled", off, "not applicable"),
+                                      ("comparison-enabled", on, provider)):
+            for task in sorted(TASKS):
+                rows.append(sample_row(session_label=label, evidence_kind=kind, task=task,
+                                       hands_on_seconds_or_not_measured=str(hands_on),
+                                       provider_setup_seconds_or_not_applicable=setup))
+    return rows
+
+
+def verdict(rows):
+    return report(rows)["release1_hypothesis"]
+
+
+def rejected(rows):
+    try:
+        report(rows)
+    except SystemExit as error:
+        return str(error)
+    return None
+
+
+def self_test():
+    rows = comparison_rows()
     buffer = io.StringIO()
     writer = csv.DictWriter(buffer, FIELDS, lineterminator="\n")
     writer.writeheader()
     writer.writerows(rows)
-    result = report(load(io.StringIO(buffer.getvalue())))
-    hypothesis = result["release1_hypothesis"]
-    # disabled median 1500, enabled median (720+1020)/2 = 870 -> 42% reduction
-    assert hypothesis["status"] == "supported" and hypothesis["reduction"] == 0.42, hypothesis
-    slower = [dict(r, provider_setup_seconds_or_not_applicable="900") if r["evidence_kind"] == "comparison-enabled" else r
-              for r in rows]
-    assert report(slower)["release1_hypothesis"]["status"] == "not supported"
-    mixed = [dict(r, package_digest="b" * 64) if r["session_label"] == "DDDD" else r for r in rows]
-    assert report(mixed)["release1_hypothesis"]["status"] == "invalid"
-    assert report(rows[:3])["release1_hypothesis"]["status"] == "pending"
+    hypothesis = verdict(load(io.StringIO(buffer.getvalue())))
+    # disabled totals 1200/1800 -> median 1500; enabled 720/1020 -> median 870; 42% reduction
+    assert hypothesis["status"] == "supported" and hypothesis["reduction"] == 0.42 and hypothesis["pairs"] == 2, hypothesis
+    assert verdict(comparison_rows(provider="900"))["status"] == "not supported"
+
+    def without_verdict(result, status):
+        assert result["status"] == status and "reduction" not in result, result
+
+    # Different participants in each arm: no pair, no verdict.
+    split = [dict(r, session_label="CCCC") if r["evidence_kind"] == "comparison-enabled" and r["session_label"] == "AAAA"
+             else dict(r, session_label="DDDD") if r["evidence_kind"] == "comparison-enabled" else r for r in rows]
+    without_verdict(verdict(split), "incomplete")
+    # Incomplete pair: one arm lacks a task.
+    without_verdict(verdict([r for r in rows if not (r["session_label"] == "BBBB" and r["task"] == "lookup"
+                                                     and r["evidence_kind"] == "comparison-enabled")]), "incomplete")
+    without_verdict(verdict([r for r in rows if r["session_label"] == "AAAA"
+                             or r["evidence_kind"] == "comparison-disabled"]), "incomplete")
+    # Unmeasured hands-on time withholds the verdict instead of shrinking the sample.
+    without_verdict(verdict([dict(r, hands_on_seconds_or_not_measured="not measured")
+                             if r["session_label"] == "BBBB" and r["task"] == "mismatch" else r for r in rows]),
+                    "incomplete")
+    # Incomparable records.
+    without_verdict(verdict([dict(r, package_digest="b" * 64) if r["session_label"] == "BBBB" else r for r in rows]),
+                    "invalid")
+    without_verdict(verdict([dict(r, instruction_ref="other-docs") if r["evidence_kind"] == "comparison-enabled"
+                             else r for r in rows]), "invalid")
+    without_verdict(verdict([dict(r, surface="console") if r["evidence_kind"] == "comparison-enabled"
+                             and r["session_label"] == "AAAA" else r for r in rows]), "invalid")
+    without_verdict(verdict([dict(r, profile="full") for r in rows]), "invalid")
+    without_verdict(verdict(rows[:3]), "pending")
+    # Duplicate task and missing or inconsistent provider setup are rejected outright.
+    assert "duplicate task" in rejected(rows + [dict(rows[0], hands_on_seconds_or_not_measured="1")])
+    assert "require measured provider setup" in rejected(
+        [dict(r, provider_setup_seconds_or_not_applicable="not applicable") for r in rows])
+    assert "differs between" in rejected([dict(r, provider_setup_seconds_or_not_applicable="5")
+                                          if r["evidence_kind"] == "comparison-enabled" and r["task"] == "lookup"
+                                          and r["session_label"] == "AAAA" else r for r in rows])
     for leak in ("ops@example.com", "10.1.2.3", "/home/alice/lab", "ghp_abcdefghijk", "C:\\Users\\bob\\lab"):
         assert validate([sample_row(notes=leak)]), leak
     assert validate([sample_row(provider_setup_seconds_or_not_applicable="30")])

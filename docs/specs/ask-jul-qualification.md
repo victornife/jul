@@ -28,7 +28,9 @@ Requirements: Go from `go.mod`, Python 3.12+, Git, and a checkout whose
 effective-version key directory with `deploy/windows/new-secure-data-dir.ps1`
 and removes it on exit. The output directory must not exist. It is removed
 after the run unless `--keep` is given. The run uses only loopback listeners
-on ephemeral ports and takes about 20 seconds after the builds finish.
+on ephemeral ports and takes about 20 seconds after the builds finish. Every
+harness request to those listeners uses a proxy-disabled client, so host
+`http_proxy`/`HTTPS_PROXY` settings or a system proxy cannot intercept them.
 
 The harness builds `jul_<version>_<os>_<arch>_<profile>` archives for `lean`,
 `full`, `lean-askjul` and `full-askjul` on the native platform. It uses the
@@ -106,10 +108,25 @@ The harness refuses to start without `--model`, a GitHub `--authorization`
 URL and `--confirm-egress`. It builds only the Full+askjul archive and starts the
 extracted server with private settings pointing at the endpoint. It prepares
 and confirms each curated question once, with a two-second pause, which stays
-under the five-starts-per-minute ceiling. It records the destination, model,
-request bytes, status, reason, `provider_egress`, latency, answer and citation
-topic IDs. It fails if the credential or settings path appears in any response
-or the server log, or if the first proxy stops serving.
+under the five-starts-per-minute ceiling. While each send is in flight it
+probes the first proxy every 100 ms. It records the destination, model, request
+bytes, status, reason, `provider_egress`, latency, probe counts, answer and
+citation topic IDs.
+
+The safety checks run after each send, before the answer is kept and before the
+next question is prepared:
+
+- `no-secret-or-path-disclosure`: the credential or settings path, literal or
+  JSON-escaped, appears in the response or the server log;
+- `serving-during-provider-call`: any proxy probe failed during the send.
+
+Either failure stops the run at once: no further question is sent. The
+evidence file is still written, so the stop is recorded, but it contains
+`safety_stop: true` and run metadata only. Every answer and citation list is
+removed, including those from earlier questions that had passed. The same
+removal applies if the final server-log check after shutdown finds a
+disclosure. The harness exits non-zero. `--self-test` exercises these paths
+with a fake server and no provider, and CI runs it.
 
 ### Pass criteria and stop conditions
 
@@ -130,7 +147,9 @@ defer the scope rather than weakening thresholds.
 ### Publishing
 
 Before publishing, review the JSON evidence. It contains the authorization URL,
-endpoint, model, package digests, checks and answers, but no credential.
+endpoint, model, package digests, checks and, only when no safety check failed,
+answers; never the credential. After a safety stop, publish only the sanitized
+metadata record together with the revocation time.
 Publish it under `docs/reviews/evidence/` with the source commit, and record
 the account retention settings next to it. Revoke the dedicated key after the
 run and record the revocation time. A successful run qualifies only that

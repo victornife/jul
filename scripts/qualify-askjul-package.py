@@ -62,6 +62,17 @@ def load_release_verifier():
 
 
 RELEASE = load_release_verifier()
+# Every harness request targets 127.0.0.1; never route it through a host proxy
+# (urlopen would honour http_proxy/HTTP_PROXY or the platform proxy settings).
+LOOPBACK = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+# A failure of any of these checks is an immediate stop: answer text is never
+# retained and no further question is sent.
+SAFETY_CHECKS = {"no-secret-or-path-disclosure", "serving-during-provider-call"}
+
+
+def loopback_get(url, timeout=2):
+    with LOOPBACK.open(urllib.request.Request(url), timeout=timeout) as response:
+        return response.status, response.read()
 
 
 class Evidence:
@@ -264,7 +275,7 @@ class Server:
             if self.process.poll() is not None:
                 raise RuntimeError(f"packaged server exited early: {self.process.returncode}")
             try:
-                if RELEASE.request(f"http://127.0.0.1:{self.admin}/readyz")[0] == 200:
+                if loopback_get(f"http://127.0.0.1:{self.admin}/readyz")[0] == 200:
                     return self
             except (urllib.error.URLError, TimeoutError, ConnectionError):
                 pass
@@ -283,7 +294,10 @@ class Server:
         self._log_stream.close()
 
     def proxied(self):
-        return RELEASE.request(f"http://127.0.0.1:{self.traffic}/") == (200, UPSTREAM_MARKER)
+        try:
+            return loopback_get(f"http://127.0.0.1:{self.traffic}/") == (200, UPSTREAM_MARKER)
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
+            return False
 
     def post(self, path, body, principal="asker", timeout=30):
         headers = {"Content-Type": "application/json"}
@@ -292,7 +306,7 @@ class Server:
         request = urllib.request.Request(f"http://127.0.0.1:{self.admin}{path}", data=json.dumps(body).encode(),
                                          headers=headers, method="POST")
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with LOOPBACK.open(request, timeout=timeout) as response:
                 raw = response.read()
                 return response.status, raw
         except urllib.error.HTTPError as error:
@@ -347,11 +361,14 @@ def help_and_helper_checks(evidence, packages):
         evidence.record("helper-entry-point", profile, ok, detail)
 
 
+def disclosures(server, bodies, secret_values):
+    combined = server.log.read_bytes() + b"".join(bodies)
+    return [label for label, value in secret_values.items()
+            if value and (value.encode() in combined or json.dumps(value)[1:-1].encode() in combined)]
+
+
 def leak_free(evidence, profile, server, bodies, secret_values):
-    log = server.log.read_bytes()
-    combined = log + b"".join(bodies)
-    leaked = [label for label, value in secret_values.items()
-              if value and (value.encode() in combined or json.dumps(value)[1:-1].encode() in combined)]
+    leaked = disclosures(server, bodies, secret_values)
     evidence.record("no-secret-or-path-disclosure", profile, not leaked,
                     "credential, credential reference and settings path absent from responses and server log"
                     if not leaked else f"disclosed: {', '.join(leaked)}")
@@ -483,6 +500,97 @@ def route_absence_checks(evidence, packages, work, upstream):
             evidence.record("proxy-independent", profile, server.proxied(), "first proxy serves")
 
 
+def confirm_while_probing(server, token, probe_interval):
+    """Confirms one send while probing the proxy listener until it returns."""
+    outcome = {}
+
+    def send():
+        try:
+            outcome["response"] = server.confirm(token, timeout=60)
+        except Exception as error:  # reported as a failed answer, never raised past the probes
+            outcome["error"] = type(error).__name__
+
+    sender = threading.Thread(target=send, daemon=True)
+    started = time.monotonic()
+    sender.start()
+    probes = failures = 0
+    while True:
+        probes += 1
+        failures += not server.proxied()
+        sender.join(probe_interval)
+        if not sender.is_alive():
+            break
+    return outcome, round(time.monotonic() - started, 3), probes, failures
+
+
+def provider_session(evidence, server, questions, secret_values, pause, probe_interval=0.1):
+    """Sends each curated question; stops before the next send on a safety failure.
+
+    Returns the per-question runs. Answer text is attached to a run only after
+    that run's disclosure and serving checks pass.
+    """
+    runs = []
+    for question in questions:
+        status, data, raw = server.prepare(question)
+        leaked = disclosures(server, [raw], secret_values)
+        if leaked:
+            evidence.record("no-secret-or-path-disclosure", question, False, f"prepare disclosed: {', '.join(leaked)}")
+            runs.append({"question_id": question, "stopped": "safety"})
+            return runs
+        if status != 200 or data["result"]["status"] != "available":
+            runs.append({"question_id": question, "prepare": data and data["result"]})
+            evidence.record("provider-answer", question, False, f"prepare HTTP {status}")
+            continue
+        preview = data["preview"]
+        outcome, latency, probes, failures = confirm_while_probing(server, preview["token"], probe_interval)
+        code, result, raw = outcome.get("response", (None, None, b""))
+        run = {
+            "question_id": question,
+            "destination": preview["destination"],
+            "model": preview["model"],
+            "request_bytes": preview["request_bytes"],
+            "http_status": code,
+            "error": outcome.get("error"),
+            "status": result and result["status"],
+            "reason": result and result.get("reason"),
+            "provider_egress": result and result["provider_egress"],
+            "latency_seconds": latency,
+            "serving_probes": probes,
+            "serving_probe_failures": failures,
+        }
+        runs.append(run)
+        leaked = disclosures(server, [raw], secret_values)
+        evidence.record("no-secret-or-path-disclosure", question, not leaked,
+                        "credential and settings path absent from response and server log"
+                        if not leaked else f"disclosed: {', '.join(leaked)}")
+        evidence.record("serving-during-provider-call", question, failures == 0,
+                        f"{probes - failures}/{probes} proxy probes served while the send was in flight")
+        if leaked or failures:
+            run["stopped"] = "safety"
+            return runs
+        run["answer"] = result and result.get("answer")
+        run["citations"] = result and [c["topic_id"] for c in result.get("citations") or []]
+        previewed = {source["topic_id"] for source in preview.get("sources") or []}
+        cited = set(run["citations"] or [])
+        evidence.record("provider-answer", question,
+                        code == 200 and result["status"] == "available" and bool(run["answer"])
+                        and bool(cited) and cited <= previewed and latency <= 15,
+                        f"{run['status']}/{run['reason']} egress={run['provider_egress']} {latency}s cited={sorted(cited)}")
+        time.sleep(pause)
+    return runs
+
+
+def safety_failed(checks):
+    return any(check["id"] in SAFETY_CHECKS and check["result"] != "pass" for check in checks)
+
+
+def sanitized_runs(runs, checks):
+    """Drops every answer once any safety check failed; only metadata is published."""
+    if not safety_failed(checks):
+        return runs
+    return [{key: value for key, value in run.items() if key not in ("answer", "citations")} for run in runs]
+
+
 def real_provider(arguments, packages, work, upstream):
     credential = os.environ.get(arguments.credential_env, "")
     if not credential:
@@ -493,49 +601,107 @@ def real_provider(arguments, packages, work, upstream):
     settings = lab / "ask-jul.toml"
     write_private(settings, settings_text(endpoint=arguments.endpoint, allowed_host=arguments.allowed_host,
                                           model=arguments.model, credential_env=arguments.credential_env))
-    runs = []
-    bodies = []
+    secret_values = {"credential": credential, "settings path": str(settings)}
     with Server(packages["full-askjul"]["binary"], lab, upstream, settings,
                 {arguments.credential_env: credential}) as server:
-        for question in arguments.questions:
-            status, data, raw = server.prepare(question)
-            bodies.append(raw)
-            if status != 200 or data["result"]["status"] != "available":
-                runs.append({"question_id": question, "prepare": data and data["result"]})
-                evidence.record("provider-answer", question, False, f"prepare HTTP {status}")
-                continue
-            preview = data["preview"]
-            started = time.monotonic()
-            code, result, raw = server.confirm(preview["token"], timeout=60)
-            bodies.append(raw)
-            runs.append({
-                "question_id": question,
-                "destination": preview["destination"],
-                "model": preview["model"],
-                "request_bytes": preview["request_bytes"],
-                "http_status": code,
-                "status": result and result["status"],
-                "reason": result and result.get("reason"),
-                "provider_egress": result and result["provider_egress"],
-                "latency_seconds": round(time.monotonic() - started, 3),
-                "answer": result and result.get("answer"),
-                "citations": result and [c["topic_id"] for c in result.get("citations") or []],
-            })
-            previewed = {source["topic_id"] for source in preview.get("sources") or []}
-            cited = set(runs[-1]["citations"] or [])
-            latency = runs[-1]["latency_seconds"]
-            evidence.record("provider-answer", question,
-                            code == 200 and result["status"] == "available" and bool(runs[-1]["answer"])
-                            and bool(cited) and cited <= previewed and latency <= 15,
-                            f"{result and result['status']}/{result and result.get('reason')} "
-                            f"egress={result and result['provider_egress']} {latency}s cited={sorted(cited)}")
-            time.sleep(arguments.pause)
-        evidence.record("proxy-independent", "full-askjul", server.proxied(), "first proxy serves during provider calls")
-    leak_free(evidence, "full-askjul", server, bodies, {"credential": credential, "settings path": str(settings)})
-    return evidence, runs
+        runs = provider_session(evidence, server, arguments.questions, secret_values, arguments.pause)
+        evidence.record("proxy-independent", "full-askjul", server.proxied(), "first proxy serves after provider calls")
+    # The log is complete only after shutdown; a late disclosure still strips answers.
+    leak_free(evidence, "full-askjul", server, [], secret_values)
+    return evidence, sanitized_runs(runs, evidence.checks)
+
+
+class FakeProviderServer:
+    """Stands in for a packaged server in --self-test; never starts jul or a provider."""
+
+    def __init__(self, log, answer="Use jul check -config FILE.", serving=lambda in_flight: True, delay=0.0):
+        self.log, self.answer, self.serving, self.delay = log, answer, serving, delay
+        self.confirms, self.in_flight = 0, False
+        log.write_bytes(b"")
+
+    def prepare(self, question):
+        data = {"result": {"status": "available"},
+                "preview": {"token": f"t-{question}", "destination": REFUSED_ENDPOINT, "model": "m",
+                            "request_bytes": 10, "sources": [{"topic_id": "getting-started"}]}}
+        return 200, data, json.dumps(data).encode()
+
+    def confirm(self, token, timeout=60):
+        self.confirms += 1
+        self.in_flight = True
+        time.sleep(self.delay)
+        self.in_flight = False
+        result = {"status": "available", "reason": None, "provider_egress": "sent", "answer": self.answer,
+                  "citations": [{"topic_id": "getting-started"}]}
+        return 200, result, json.dumps(result).encode()
+
+    def proxied(self):
+        return self.serving(self.in_flight)
+
+
+def server_with_log(log):
+    server = FakeProviderServer.__new__(FakeProviderServer)
+    server.log = log
+    return server
+
+
+def self_test():
+    secret = "qualification-secret-0000"
+    with tempfile.TemporaryDirectory() as scratch:
+        log = Path(scratch) / "server.log"
+        questions = ["first-proxy", "route-mismatch"]
+        values = {"credential": secret}
+
+        evidence = Evidence(strict=False)
+        server = FakeProviderServer(log)
+        runs = provider_session(evidence, server, questions, values, pause=0)
+        assert not evidence.failed() and server.confirms == 2 and all(r["answer"] for r in runs), evidence.checks
+
+        for answer in (f"token {secret}", "token " + json.dumps(secret)[1:-1]):
+            evidence = Evidence(strict=False)
+            server = FakeProviderServer(log, answer=answer)
+            runs = provider_session(evidence, server, questions, values, pause=0)
+            assert server.confirms == 1, "a disclosure must stop before the next send"
+            assert safety_failed(evidence.checks) and "answer" not in runs[0], runs
+            assert secret not in json.dumps(sanitized_runs(runs, evidence.checks) + evidence.checks)
+
+        evidence = Evidence(strict=False)
+        server = FakeProviderServer(log, serving=lambda in_flight: not in_flight, delay=0.3)
+        runs = provider_session(evidence, server, questions, values, pause=0, probe_interval=0.05)
+        assert server.confirms == 1 and runs[0]["serving_probe_failures"] > 0 and "answer" not in runs[0], runs
+        assert safety_failed(evidence.checks)
+
+        evidence = Evidence(strict=False)
+        runs = provider_session(evidence, FakeProviderServer(log), questions, values, pause=0)
+        log.write_bytes(f"late {secret}".encode())
+        leak_free(evidence, "full-askjul", server_with_log(log), [], values)
+        assert all("answer" not in run for run in sanitized_runs(runs, evidence.checks))
+
+    saved = {key: os.environ.get(key) for key in ("http_proxy", "HTTP_PROXY", "no_proxy", "NO_PROXY")}
+    try:
+        for key in saved:
+            os.environ.pop(key, None)
+        os.environ["http_proxy"] = os.environ["HTTP_PROXY"] = f"http://127.0.0.1:{RELEASE.free_port()}"
+        with Upstream() as upstream:
+            url = f"http://127.0.0.1:{upstream.port}/"
+            try:
+                urllib.request.build_opener().open(url, timeout=2)
+                raise AssertionError("control: a default opener should use the unreachable host proxy")
+            except urllib.error.URLError:
+                pass
+            assert loopback_get(url) == (200, UPSTREAM_MARKER)
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+    print("self-test passed")
 
 
 def main():
+    if sys.argv[1:] == ["--self-test"]:
+        self_test()
+        return
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", type=Path, required=True, help="disposable output directory (must not exist)")
     parser.add_argument("--version", default="v0.0.0-askjul-qualification",
@@ -600,7 +766,8 @@ def main():
         }
         if arguments.real_provider:
             record.update({"authorization": arguments.authorization, "endpoint": arguments.endpoint,
-                           "model": arguments.model, "runs": runs})
+                           "model": arguments.model, "safety_stop": safety_failed(evidence.checks),
+                           "runs": sanitized_runs(runs, evidence.checks)})
         if arguments.evidence:
             arguments.evidence.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
         failed = evidence.failed()

@@ -33,7 +33,9 @@ never a comparison arm.
    maintainer control. Assign each participant a random 4-12 character
    uppercase `session_label`, for example from
    `python3 -c "import secrets;print(secrets.token_hex(3).upper())"`.
-   Do not link it to the person in any repository file.
+   Do not link it to the person in any repository file. In the comparison,
+   a participant runs both arms under the **same** label; the summarizer pairs
+   the arms by label.
 3. Choose a host that has never had Jul installed for that participant: a
    fresh VM or account. Ports 18081-18083 must be free. The host must use no
    existing Jul key, config, profile or credential.
@@ -44,7 +46,9 @@ never a comparison arm.
    contract in the [Release 1 decision](ask-jul-release1.md#initial-implementation-contract).
    Use a dedicated, revocable, spend-capped key. Provider setup time is timed
    from when the participant starts the provider step, and that duration goes
-   in `provider_setup_seconds_or_not_applicable`.
+   in `provider_setup_seconds_or_not_applicable` on **every** enabled-arm row
+   of that session (the same value; it is counted once). `0` is valid only if
+   it was measured; `not applicable` is rejected in the enabled arm.
 
 ## Facilitator checklist per session
 
@@ -82,19 +86,27 @@ python3 scripts/summarize-askjul-trials.py sessions.csv --json summary.json
 
 The summarizer enforces the frozen column order and enumerations. It rejects
 rows containing email addresses, non-loopback IPv4 addresses, user home paths
-or credential-like tokens. It also rejects provider setup outside the enabled
-arm. For each evidence kind and task it reports completion, median and range
-of hands-on time, counters and safety stops. For the comparison it evaluates the
-frozen hypothesis:
+or credential-like tokens. It also rejects a repeated task for the same label
+and arm, provider setup outside the enabled arm, and an enabled-arm row without
+a measured provider setup. For each evidence kind and task it reports
+completion, median and range of hands-on time, counters and safety stops. For
+the comparison it evaluates the frozen hypothesis:
 
 - At least 25% lower median combined hands-on time in the enabled arm,
   including provider setup, on the same package digest.
 - No lower completion rate.
 - Zero safety stops.
 
-It returns `pending` until both arms have fully measured sessions. A session
-whose hands-on time is `not measured` is excluded from the median, never
-counted as zero. Report how many sessions were excluded.
+It computes a verdict only from complete, comparable pairs, and otherwise
+reports no reduction at all:
+
+- `pending`: an arm has no rows yet.
+- `incomplete`: some label lacks the other arm or a task, or has hands-on time
+  `not measured`. The summary lists each problem. Unmeasured time is never
+  counted as zero, and the session is never dropped to rescue a verdict.
+- `invalid`: the arms differ in package digest, profile, platform, protocol or
+  documentation reference, or do not use an Ask Jul-enabled profile. A pair
+  also counts as invalid if its two arms differ in surface or familiarity.
 
 Publish only the validated CSV, the summary JSON and the sanitized
 observations under `docs/reviews/evidence/`. Do not publish consent, shell
