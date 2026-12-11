@@ -116,9 +116,20 @@ func conversationFrom(ctx Context) []conversationTurn {
 	return out
 }
 
-// carryForward suggests what the next question may carry from this one.
+// carryForward suggests what the next question may carry from this one. The
+// suggestion is valid by construction: it passes the same validation and
+// screening as operator-edited context, so a follow-up never fails on text Jul
+// generated itself. The answer excerpt is one clipped line and is dropped when
+// it would be screened; the question and topic IDs still resolve the thread.
 func carryForward(question, answer string, cited []citation) *Turn {
-	turn := &Turn{Question: question, Answer: clipText(answer, maxCarriedAnswerBytes)}
+	if strings.TrimSpace(question) == "" || len(question) > maxQuestionBytes || screenInput(question) != "" {
+		return nil
+	}
+	answer = clipText(strings.Join(strings.Fields(answer), " "), maxCarriedAnswerBytes)
+	if screenInput(answer) != "" {
+		answer = ""
+	}
+	turn := &Turn{Question: question, Answer: answer}
 	for _, ref := range cited {
 		if !slices.Contains(turn.TopicIDs, ref.TopicID) {
 			turn.TopicIDs = append(turn.TopicIDs, ref.TopicID)

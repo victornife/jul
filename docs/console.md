@@ -70,7 +70,9 @@ the root instead; the JSON APIs below that do not require the tag (for example
 
 ### Ask Jul Help (optional `askjul` build)
 
-Ask Jul provides release-matched documentation help in the Console. It is
+Ask Jul provides release-matched documentation help in the Console. For a
+step-by-step walkthrough, including the `ask:use` role and provider settings,
+see the [Ask Jul first-time guide](ask-jul.md#use-ask-jul-in-the-console). It is
 compiled only when the binary has both `console` and `askjul` build tags; it is
 not part of the default Console package. When present, open **Help → Ask Jul**
 for a first-proxy walkthrough or a command/configuration lookup. The **Routes**
@@ -84,15 +86,25 @@ destination. Local guidance works when provider use is disabled or not
 configured. When enabled, each request stops at a review screen: inspect the
 destination, model, credential owner, exact question, carried context, build
 facts and complete excerpts before choosing **Send to provider**. Cancel sends
-no provider request. Follow-up turns are editable, bounded and kept only in the
-tab; they are not saved by Jul. Answers are plain text and are never executed.
-The result reports provider egress as not sent, sent or unknown.
-Citations link to the source file and anchor at the reported source commit;
-source pinning is shown separately from package verification.
+no provider request and retires the review on the server. Follow-up turns are
+editable, bounded and kept only in the tab; they are not saved by Jul. Editing,
+removing or clearing carried context withdraws an open review, and a
+preparation that finishes after the context changed is discarded, so a review
+always matches what would be sent. **Cancel request** stops waiting for an
+in-flight send, keeps the conversation and reports provider egress as
+unknown. **New conversation** is always available. Answers are plain text and
+are never executed. The result reports provider egress as not sent, sent or
+unknown.
+Citations link to the source file and anchor at the reported source commit
+only when the build is pinned to a clean commit. A modified build shows a
+local source reference without a link, and build-capability facts are labelled
+as generated from the running binary. Source pinning is shown separately from
+package verification.
 
 Ask Jul does not inspect deployment TOML, routes, logs, support bundles or
 browser state. Do not paste private material. The Console user must have the
-explicit `ask:use` permission; the server checks it during preparation and
+explicit `ask:use` permission, which no built-in role (including `admin`)
+grants; the server checks it during preparation and
 again before provider dispatch. A denied user is not sent to Ask Jul endpoints.
 These checks do not replace the ordinary server authorization boundary.
 

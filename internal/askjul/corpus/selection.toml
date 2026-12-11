@@ -65,6 +65,10 @@ capabilities = ["importer"]
 # sections out of the 512 KiB budget. A section that documents an optional
 # build feature names the compiled capability it requires.
 
+# docs/ask-jul.md is deliberately not selected: its sample transcripts quote
+# evaluation and held-out questions verbatim, which would make unrelated
+# questions look like documented topics.
+
 [[documents]]
 source = "docs/getting-started.md"
 prefix = "start"

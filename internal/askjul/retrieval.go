@@ -68,8 +68,9 @@ var synonyms = map[string][]string{}
 
 func init() {
 	for _, group := range [][]string{
-		{"validate", "check", "lint", "valid"},
-		{"verify", "check", "validate"},
+		{"validate", "check", "lint", "valid", "jul:check"},
+		{"verify", "check", "validate", "jul:check"},
+		{"valid", "check", "validate", "jul:check"},
 		{"test", "check", "probe"},
 		{"backend", "upstream"},
 		{"upstream", "backend"},
@@ -127,9 +128,18 @@ type scoredTopic struct {
 
 // tokenize lowercases text and returns stemmed terms. Compound identifiers
 // such as config_authority or --listen also yield their parts.
+//
+// "jul" is a stopword, so "jul check" also yields the command term "jul:check";
+// that keeps command questions from collapsing to a common word.
 func tokenize(text string) []string {
 	var out []string
-	for _, raw := range tokenPattern.FindAllString(strings.ToLower(text), -1) {
+	raws := tokenPattern.FindAllString(strings.ToLower(text), -1)
+	for i, raw := range raws {
+		if raw == "jul" && i+1 < len(raws) {
+			if _, stop := stopwords[raws[i+1]]; !stop && len(raws[i+1]) > 1 {
+				out = append(out, "jul:"+stem(raws[i+1]))
+			}
+		}
 		parts := strings.FieldsFunc(raw, func(r rune) bool { return r == '_' || r == '.' || r == '-' || r == '/' })
 		if len(parts) > 1 {
 			out = append(out, raw)
@@ -222,21 +232,37 @@ func queryTerms(texts ...string) map[string]float64 {
 }
 
 // matchCuratedQuestion reuses a reviewed topic mapping only when the operator's
-// question and carried thread share most of its informative terms. Build
-// capability questions stay on general retrieval so they can cite this binary.
+// question shares most of its informative terms. The current question is
+// classified first: carried questions are pooled in only when it refers back,
+// and even then it must share a term with the candidate unless it has no
+// informative terms of its own ("What about it?"). An unrelated question can
+// therefore never inherit an earlier topic. Build capability questions stay on
+// general retrieval so they can cite this binary.
 func matchCuratedQuestion(c *corpus, question string, contextQuestions []string) *curatedQuestion {
-	texts := append([]string{question}, contextQuestions...)
-	terms := queryTerms(texts...)
+	if strings.Contains(strings.ToLower(question), "build") {
+		return nil
+	}
+	own := queryTerms(question)
+	terms := own
+	if refersBack(question) && len(contextQuestions) > 0 {
+		terms = queryTerms(append([]string{question}, contextQuestions...)...)
+	}
 	if len(terms) < 3 {
 		return nil
 	}
 	var best *curatedQuestion
 	bestCoverage := 0.0
 	for _, candidate := range c.manifest.Questions {
-		if strings.Contains(strings.ToLower(question), "build") {
+		candidateTerms := queryTerms(append([]string{candidate.Text}, candidate.Keywords...)...)
+		ownMatched := 0
+		for term := range own {
+			if candidateTerms[term] > 0 {
+				ownMatched++
+			}
+		}
+		if ownMatched == 0 && len(own) > 0 {
 			continue
 		}
-		candidateTerms := queryTerms(append([]string{candidate.Text}, candidate.Keywords...)...)
 		matched := 0
 		for term := range terms {
 			if candidateTerms[term] > 0 {
@@ -314,11 +340,16 @@ func (idx *retrievalIndex) rank(question string, contextQuestions []string, carr
 	}
 	if len(carried) > 0 {
 		bonus := math.Max(best, minRelevance) * carriedBonus
+		// A carried topic stands in for the question's own evidence only when
+		// the question refers back and either names nothing of its own or
+		// shares a term with that topic.
+		resolves := refersBack(question)
 		for i := range scored {
 			if slices.Contains(carried, scored[i].topic.ID) {
 				scored[i].score += bonus
-				// A carried topic was already judged relevant to this thread.
-				scored[i].coverage = 1
+				if resolves && (len(own) == 0 || scored[i].coverage > 0) {
+					scored[i].coverage = 1
+				}
 			}
 		}
 	}
@@ -417,9 +448,14 @@ func buildTopic(build buildIdentity) corpusTopic {
 	}
 }
 
-var referencePattern = regexp.MustCompile(`(?i)\b(that|this|it|its|those|these|them|they|same|above|previous|earlier|former|latter)\b`)
+var (
+	referencePattern = regexp.MustCompile(`(?i)\b(that|this|it|its|those|these|them|they|same|above|previous|earlier|former|latter)\b`)
+	// selfReference names the running Jul itself ("this build"), which needs
+	// no earlier question to resolve.
+	selfReference = regexp.MustCompile(`(?i)\bthis\s+(build|binary|jul|release|version|package|installation|install|instance|server|console)\b`)
+)
 
 // refersBack reports whether a question leans on something said earlier.
 func refersBack(question string) bool {
-	return referencePattern.MatchString(question)
+	return referencePattern.MatchString(selfReference.ReplaceAllString(question, " "))
 }

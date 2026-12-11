@@ -20,10 +20,15 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"unicode"
+
+	"golang.org/x/term"
 
 	"jul/internal/askjul"
 )
+
+const askJulBuildTopicID = "build-capabilities"
 
 var (
 	askJulInput    io.Reader = os.Stdin
@@ -77,12 +82,17 @@ func cmdAskJul(args []string) int {
 		fmt.Fprintln(stderr, "Ask Jul is unavailable:", safeAskJulText(err.Error()))
 		return 1
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
 	terminal := askJulTerminal()
 	if question == "" && terminal {
-		return runAskJulChat(ctx, runtime)
+		// In a session, Ctrl+C cancels only the request in progress; at the
+		// prompt it ends the session.
+		interrupts := make(chan os.Signal, 1)
+		signal.Notify(interrupts, os.Interrupt)
+		defer signal.Stop(interrupts)
+		return runAskJulChat(context.Background(), runtime, interrupts)
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
 	if question == "" {
 		var err error
 		question, err = readAskJulQuestion(askJulInput)
@@ -121,22 +131,46 @@ func cmdAskJul(args []string) int {
 	return 0
 }
 
-func runAskJulChat(ctx context.Context, runtime *askjul.Runtime) int {
+// withAskJulInterrupt scopes the next interrupt to one step of a session. The
+// returned stop function reports whether that step was interrupted.
+func withAskJulInterrupt(parent context.Context, interrupts <-chan os.Signal) (context.Context, func() bool) {
+	ctx, cancel := context.WithCancel(parent)
+	done, finished := make(chan struct{}), make(chan struct{})
+	var interrupted atomic.Bool
+	go func() {
+		defer close(finished)
+		select {
+		case <-interrupts:
+			interrupted.Store(true)
+			cancel()
+		case <-done:
+		}
+	}()
+	return ctx, func() bool {
+		close(done)
+		<-finished
+		cancel()
+		return interrupted.Load()
+	}
+}
+
+func runAskJulChat(ctx context.Context, runtime *askjul.Runtime, interrupts <-chan os.Signal) int {
 	printAskJulWelcome(runtime.Overview(ctx))
 	lines := askJulLines(askJulInput)
 	var conversation askjul.Context
 	for {
 		fmt.Fprint(stdout, "ask> ")
-		line, ok, err := nextAskJulLine(ctx, lines)
+		promptCtx, stopPrompt := withAskJulInterrupt(ctx, interrupts)
+		line, ok, err := nextAskJulLine(promptCtx, lines)
+		if stopPrompt() {
+			fmt.Fprintln(stdout, "\nAsk Jul ended.")
+			return 130
+		}
 		if err != nil {
 			fmt.Fprintln(stderr, "Ask Jul input error:", safeAskJulText(err.Error()))
 			return 2
 		}
 		if !ok {
-			if ctx.Err() != nil {
-				fmt.Fprintln(stdout, "\nAsk Jul cancelled.")
-				return 130
-			}
 			return 0
 		}
 		input := strings.TrimSpace(line)
@@ -166,23 +200,39 @@ func runAskJulChat(ctx context.Context, runtime *askjul.Runtime) int {
 		}
 		overview := runtime.Overview(ctx)
 		request := askjul.Request{Question: input, Context: conversation}
-		result, err := askJulRequest(ctx, runtime, overview, request, true, lines)
-		if err != nil {
-			if ctx.Err() != nil {
-				fmt.Fprintln(stdout, "Request cancelled.")
-				return 130
+		turnCtx, stopTurn := withAskJulInterrupt(ctx, interrupts)
+		result, err := askJulRequest(turnCtx, runtime, overview, request, true, lines)
+		if stopTurn() {
+			egress := result.ProviderEgress
+			if egress == "" || err != nil {
+				egress = "not_sent"
 			}
+			fmt.Fprintf(stdout, "\nRequest cancelled. Provider egress: %s. Your conversation is kept; ask again or type /quit.\n",
+				safeAskJulText(string(egress)))
+			continue
+		}
+		if err != nil {
 			fmt.Fprintln(stdout, "Ask Jul request failed:", safeAskJulText(err.Error()))
 			continue
 		}
 		if result.CarryForward != nil {
-			if len(conversation.Turns) == maxConversationTurns(overview) {
-				conversation.Turns = conversation.Turns[1:]
-				fmt.Fprintln(stdout, "The oldest turn was dropped to keep follow-up context bounded.")
-			}
 			conversation.Turns = append(conversation.Turns, *result.CarryForward)
+			if dropped := fitAskJulContext(&conversation, overview); dropped > 0 {
+				fmt.Fprintf(stdout, "Dropped the %d oldest carried turn(s) to keep follow-up context within its limits.\n", dropped)
+			}
 		}
 	}
+}
+
+// fitAskJulContext drops the oldest carried turns until the context is within
+// the published limits, so generated follow-up context is always sendable.
+func fitAskJulContext(context *askjul.Context, overview askjul.Overview) int {
+	dropped := 0
+	for len(context.Turns) > 0 && validateAskJulContext(*context, overview) != nil {
+		context.Turns = context.Turns[1:]
+		dropped++
+	}
+	return dropped
 }
 
 func askJulRequest(
@@ -211,6 +261,9 @@ func askJulRequest(
 	}
 	confirmed, err := readAskJulConfirmation(ctx, lines)
 	if err != nil {
+		// Retire the preview so it can never be confirmed later.
+		runtime.Confirm(context.WithoutCancel(ctx), preview.Token, "operator-local", false, allowAskJul)
+		result.ProviderEgress = "not_sent"
 		return result, err
 	}
 	if !confirmed {
@@ -252,14 +305,16 @@ func printAskJulResult(result askjul.Result, overview askjul.Overview) {
 		}
 		fmt.Fprintln(stdout)
 	}
+	if len(result.MissingCapabilities) > 0 {
+		fmt.Fprintf(stdout, "This build does not include: %s.\n", safeAskJulText(strings.Join(result.MissingCapabilities, ", ")))
+	}
 	for _, item := range result.Guidance {
-		fmt.Fprintf(stdout, "\n%s — %s#%s\n", safeAskJulText(item.Heading), safeAskJulText(item.Source), safeAskJulText(item.Anchor))
+		fmt.Fprintf(stdout, "\n%s — %s\n", safeAskJulText(item.Heading), askJulSourceRef(item.Source, item.Anchor))
 		fmt.Fprintln(stdout, safeAskJulText(item.Excerpt))
 	}
 	for _, item := range result.Citations {
-		fmt.Fprintf(stdout, "Source: %s#%s (Jul %s, source %s)\n",
-			safeAskJulText(item.Source), safeAskJulText(item.Anchor),
-			safeAskJulText(item.Release), safeAskJulText(item.SourceCommit))
+		fmt.Fprintf(stdout, "Source: %s (%s)\n", askJulSourceRef(item.Source, item.Anchor),
+			askJulProvenance(item.TopicID, item.Release, item.SourceCommit, item.SourcePinned, item.Verified))
 	}
 	for _, item := range result.NativeHelp {
 		fmt.Fprintf(stdout, "Local help: %s (%s)\n", safeAskJulText(item.Command), safeAskJulText(item.Source))
@@ -273,6 +328,48 @@ func printAskJulResult(result askjul.Result, overview askjul.Overview) {
 	if result.Status == "disabled" || overview.Provider.State == "not_configured" {
 		fmt.Fprintln(stdout, "Provider help is optional. Configure a private settings file and run `jul ask --settings FILE`.")
 	}
+}
+
+func askJulSourceRef(source, anchor string) string {
+	if anchor == "" {
+		return safeAskJulText(source)
+	}
+	return safeAskJulText(source) + "#" + safeAskJulText(anchor)
+}
+
+// askJulProvenance states only what the build can establish: a dirty build's
+// excerpt is a local reference and is never presented as pinned to a commit.
+func askJulProvenance(topicID, release, commit string, pinned, verified bool) string {
+	release = safeAskJulText(release)
+	switch {
+	case topicID == askJulBuildTopicID:
+		return "generated from this binary, Jul " + release
+	case verified:
+		return "Jul " + release + ", package verified"
+	case pinned:
+		return "Jul " + release + ", source pinned to commit " + safeAskJulText(commit) + "; package not verified"
+	default:
+		return "Jul " + release + ", local source reference; this build is not pinned to a clean commit"
+	}
+}
+
+// askJulCheckedWriter records the first write failure so a preview that could
+// not be fully shown is never followed by a confirmation prompt.
+type askJulCheckedWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (c *askJulCheckedWriter) Write(p []byte) (int, error) {
+	if c.err != nil {
+		return 0, c.err
+	}
+	n, err := c.w.Write(p)
+	if err == nil && n < len(p) {
+		err = io.ErrShortWrite
+	}
+	c.err = err
+	return n, err
 }
 
 func printAskJulPreview(preview askjul.Preview) error {
@@ -294,42 +391,48 @@ func printAskJulPreview(preview askjul.Preview) error {
 		return errors.New("provider request does not match the reviewed question, build or sources")
 	}
 	for _, source := range prepared.Sources {
-		if source.TopicID == "" || source.Source == "" || source.Anchor == "" || source.Content == "" {
+		// Only the generated build topic has no documentation anchor.
+		if source.TopicID == "" || source.Source == "" || source.Content == "" ||
+			(source.Anchor == "" && source.TopicID != askJulBuildTopicID) {
 			return errors.New("provider request contains an incomplete source")
 		}
 	}
-	fmt.Fprintf(stdout, "\nProvider: %s\nModel: %s\nCredential owner: %s\n",
+	out := &askJulCheckedWriter{w: stdout}
+	fmt.Fprintf(out, "\nProvider: %s\nModel: %s\nCredential owner: %s\n",
 		safeAskJulText(preview.Destination), safeAskJulText(preview.Model), safeAskJulText(preview.CredentialOwner))
-	fmt.Fprintf(stdout, "Build: %s %s, commit %s, %s/%s\n",
+	fmt.Fprintf(out, "Build: %s %s, commit %s, %s/%s\n",
 		safeAskJulText(prepared.Build.Product), safeAskJulText(prepared.Build.Version),
 		safeAskJulText(prepared.Build.Commit), safeAskJulText(prepared.Build.OS), safeAskJulText(prepared.Build.Arch))
-	fmt.Fprintf(stdout, "Documentation manifest: %s\n", safeAskJulText(prepared.Build.ManifestDigest))
+	fmt.Fprintf(out, "Documentation manifest: %s\n", safeAskJulText(prepared.Build.ManifestDigest))
 	capabilities := make([]string, 0, len(prepared.Build.Capabilities))
 	for name := range prepared.Build.Capabilities {
 		capabilities = append(capabilities, name)
 	}
 	sort.Strings(capabilities)
-	fmt.Fprintln(stdout, "Build capabilities sent:")
+	fmt.Fprintln(out, "Build capabilities sent:")
 	for _, name := range capabilities {
 		state := "not included"
 		if prepared.Build.Capabilities[name] {
 			state = "included"
 		}
-		fmt.Fprintf(stdout, "  %s: %s\n", safeAskJulText(name), state)
+		fmt.Fprintf(out, "  %s: %s\n", safeAskJulText(name), state)
 	}
-	fmt.Fprintf(stdout, "Exact question: %s\n", safeAskJulText(prepared.Question))
+	fmt.Fprintf(out, "Exact question: %s\n", safeAskJulText(prepared.Question))
 	for i, turn := range prepared.Conversation {
-		fmt.Fprintf(stdout, "Carried turn %d question: %s\n", i+1, safeAskJulText(turn.Question))
+		fmt.Fprintf(out, "Carried turn %d question: %s\n", i+1, safeAskJulText(turn.Question))
 		if turn.Answer != "" {
-			fmt.Fprintf(stdout, "Carried turn %d answer: %s\n", i+1, safeAskJulText(turn.Answer))
+			fmt.Fprintf(out, "Carried turn %d answer: %s\n", i+1, safeAskJulText(turn.Answer))
 		}
 	}
-	fmt.Fprintf(stdout, "Sources (%d bytes):\n", preview.RequestBytes)
+	fmt.Fprintf(out, "Sources (%d bytes):\n", preview.RequestBytes)
 	for _, source := range prepared.Sources {
-		fmt.Fprintf(stdout, "\n--- %s · %s#%s ---\n%s\n", safeAskJulText(source.TopicID),
-			safeAskJulText(source.Source), safeAskJulText(source.Anchor), safeAskJulText(source.Content))
+		fmt.Fprintf(out, "\n--- %s · %s ---\n%s\n", safeAskJulText(source.TopicID),
+			askJulSourceRef(source.Source, source.Anchor), safeAskJulText(source.Content))
 	}
-	fmt.Fprint(stdout, "Send this request? [y/N]: ")
+	fmt.Fprint(out, "Send this request? [y/N]: ")
+	if out.err != nil {
+		return fmt.Errorf("preview could not be displayed: %w", out.err)
+	}
 	return nil
 }
 
@@ -516,11 +619,10 @@ func allowAskJul(_ context.Context, principal string) bool {
 	return principal == "operator-local"
 }
 
+// isAskJulTerminal requires interactive terminals on both streams: a character
+// device such as /dev/null cannot show the preview or take a confirmation.
 func isAskJulTerminal() bool {
-	in, inErr := os.Stdin.Stat()
-	out, outErr := os.Stdout.Stat()
-	return inErr == nil && outErr == nil &&
-		in.Mode()&os.ModeCharDevice != 0 && out.Mode()&os.ModeCharDevice != 0
+	return term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
 }
 
 func askJulQuestionLimit() int {

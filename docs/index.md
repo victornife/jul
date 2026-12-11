@@ -46,6 +46,9 @@ inside the immutable release archives. They do not close the partial-audit ledge
   examples.
 - **[Local CLI reference](cli.md)** — local commands, flags, defaults, exit codes
   and troubleshooting.
+- **[Ask Jul first-time guide](ask-jul.md)** — optional, opt-in documentation
+  help in `jul ask` and the Console: build, first conversation, follow-ups,
+  provider setup, reading results and troubleshooting.
 - **[Configuration concepts](configuration.md)** — human-authored structure,
   examples, trade-offs and workflows.
 - **[Generated configuration reference](generated/config-reference.md)** —

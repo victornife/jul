@@ -293,10 +293,66 @@ The system message is a release-owned fixed docs-help instruction. The user
 message is a serialized allowlisted object containing **only**:
 
 1. an operator-approved documentation question (at most 2 KiB);
-2. public target release/version, source commit, OS/architecture and compiled
+2. up to three carried conversation turns the operator can see and edit
+   (see the approved contract below);
+3. public target release/version, source commit, OS/architecture and compiled
    feature booleans (not hostname, local paths, boot ID or effective config ID);
-3. up to four release-owned documentation excerpts and their topic IDs, source
-   commit/anchor and content digests.
+4. up to four release-owned documentation excerpts and their topic IDs, source
+   commit/anchor and content digests, including the generated build topic.
+
+### Approved Release 1 outbound contract
+
+The maintainer approved Release 1 scope with **open questions and real
+follow-ups** during the #803 review. This contract is the bar the independent
+reviewer assesses the implementation against. Anything not listed here is not
+sent.
+
+| Field in the user message | Source and bound | Operator visibility |
+| --- | --- | --- |
+| `question` | Current question, at most 2 KiB and 12 lines, after local refusal of credential-, config-, log- and bundle-like text | Shown verbatim under **Exact question** |
+| `conversation[]` | At most 3 carried turns; each question at most 2 KiB; each answer one line of at most 600 bytes; at most 4 KiB in total. Jul generates each turn from its own result: local guidance carries `Local guidance: <headings>`, and a provider answer is folded to one line, clipped and dropped if it fails the same refusal screens. The operator can edit or remove any turn, and edited text is screened again. | Each turn shown in the preview; editable before preparing |
+| `build` | Product, version, source commit, dirty flag, OS, architecture, documentation-manifest digest and compiled capability booleans | **Build facts sent with request** |
+| `sources[]` | At most 4 release-embedded excerpts with topic ID, source path, anchor, digest and full content. The `build-capabilities` topic is generated from the running binary (source `jul capabilities --json`, no anchor). | Each excerpt expandable with its byte count |
+
+The fixed system message, `model`, `stream: false` and `max_tokens: 1024`
+complete the payload. Carried topic IDs choose local sources only; they are
+not sent as fields.
+
+**Never sent:** deployment configuration, `server.toml`, route values,
+upstream addresses, status, plans, logs, support bundles, the settings path,
+the credential reference or value, user or principal identity, hostname, local
+paths, clipboard contents or files.
+
+**Eligibility.** The current question must match release documentation on its
+own terms. Carried context can resolve a genuine follow-up such as "How do I
+validate that?", but it cannot make an unrelated question eligible: "What is
+the capital of France?" returns `insufficient_evidence` with no preview, both
+in a fresh session and after a successful turn. Generated carry-forward is
+valid by construction, so a follow-up never fails because of context Jul
+created itself.
+
+**Consent.** Every provider request stops at a preview that shows the
+canonical destination, model, credential owner, exact question, every carried
+turn, build facts and complete excerpts. The confirmation token is single-use,
+bound to the preparing principal and expires after the preview window.
+Declining retires the token. In the Console, any edit, removal or clearing of
+context withdraws the open review and retires its token, and a preparation
+that completes after the context changed is discarded and retired. The CLI
+confirms only when both standard input and standard output are interactive
+terminals, and it stops without asking if the preview cannot be written in
+full.
+
+**Cancellation and egress.** Cancellation applies to the current turn and
+keeps the conversation. Before confirmation the result is `not_sent` and the
+token is retired. After the operator confirms, the CLI reports the runtime's
+recorded egress; the Console cannot observe a server-side outcome after it
+abandons the response and reports `unknown`.
+
+**Provenance.** A citation is `source_pinned` only for a clean build at a
+known commit, and only pinned citations link to that commit. A dirty build's
+excerpts are labelled as local source references. Generated build facts are
+labelled as generated from this binary. `verified_release` stays false until a
+package attestation exists.
 
 No automatic config/log/diagnostic/route/status/plan/bundle input, even redacted.
 No ambient clipboard/file upload or prompt enrichment from the Console page.
@@ -422,6 +478,11 @@ They have a concrete starting package/architecture contract once maintainer
 review and #62/#113 go/reduce/defer decision are recorded. Independent baseline
 evidence is pending, explicitly allowed by #787; it is still mandatory before
 claiming comparative improvement or qualification.
+
+**Settled in #803 review:** Release 1 includes open questions and real
+follow-ups under the approved outbound contract above, with local refusal
+screens and per-request preview. Promotion beyond that still requires the
+authorized real-provider run and fresh-operator trial recorded in #797.
 
 Maintainer review must settle before implementation: acceptance of these
 budgets and optional-profile policy; helper isolation limit; explicit

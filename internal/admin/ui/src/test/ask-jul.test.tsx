@@ -9,6 +9,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PermissionContext, type PermissionState } from "@/auth/usePermission.ts";
 import { AskJulPanel } from "@/features/help/AskJulPanel.tsx";
+import { citationProvenance, fitConversation } from "@/features/help/askJulConversation.ts";
 
 const build = {
   product: "Jul.IA",
@@ -654,5 +655,409 @@ describe("Ask Jul Help", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
     expect(screen.queryByLabelText("Prior question 1")).toBeNull();
+  });
+});
+
+const firstProxyCarry = {
+  question: "How do I start and validate a first reverse proxy?",
+  answer: "Local guidance: Proxy to a backend; `jul check`",
+  topic_ids: ["first-proxy", "cli-check"],
+};
+
+function localAnswer(extra: Record<string, unknown> = {}) {
+  return {
+    ...answer,
+    status: "disabled",
+    reason: "feature_disabled",
+    provider_egress: "not_sent",
+    answer: undefined,
+    guidance: [
+      {
+        topic_id: "first-proxy",
+        heading: "Proxy to a backend",
+        source: "docs/getting-started.md",
+        anchor: "proxy-to-a-backend",
+        excerpt: "Run Jul with --proxy, then validate with jul check.",
+      },
+    ],
+    citations: [],
+    carry_forward: firstProxyCarry,
+    ...extra,
+  };
+}
+
+function previewFor(token: string, questionText: string, conversation: object[] = []) {
+  const payload = { ...providerQuestion(), question: questionText, conversation };
+  return {
+    ...preview,
+    token,
+    question: questionText,
+    conversation,
+    payload: {
+      ...preview.payload,
+      messages: [preview.payload.messages[0], { role: "user", content: JSON.stringify(payload) }],
+    },
+  };
+}
+
+async function askFirstQuestion(text: string) {
+  fireEvent.change(await screen.findByLabelText("Your question"), { target: { value: text } });
+  fireEvent.click(screen.getByRole("button", { name: "Prepare answer" }));
+}
+
+describe("Ask Jul conversations", () => {
+  it("asks a follow-up with the generated carry-forward and no manual editing", async () => {
+    const bodies: { question?: string; context?: { turns?: unknown[] } }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = pathFromInput(input);
+        if (path === "/api/ask-jul") return Promise.resolve(response(overview));
+        bodies.push(JSON.parse(requestBody(init?.body)) as (typeof bodies)[number]);
+        return Promise.resolve(
+          response({
+            result: localAnswer({
+              carry_forward: {
+                ...firstProxyCarry,
+                question: bodies.at(-1)?.question ?? "",
+              },
+            }),
+          }),
+        );
+      }),
+    );
+    renderPanel();
+    await askFirstQuestion(firstProxyCarry.question);
+    expect(await screen.findByLabelText("Prior question 1")).toHaveValue(firstProxyCarry.question);
+    fireEvent.change(screen.getByLabelText("Your question"), {
+      target: { value: "How do I validate that?" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Prepare answer" }));
+    await waitFor(() => {
+      expect(bodies).toHaveLength(2);
+    });
+    expect(bodies[1]).toEqual({
+      question: "How do I validate that?",
+      context: { turns: [firstProxyCarry], topic_ids: [] },
+    });
+    expect(await screen.findByLabelText("Prior question 2")).toHaveValue("How do I validate that?");
+  });
+
+  it("keeps focus while typing in a carried question and previews the edited text", async () => {
+    const bodies: { context?: { turns?: { question: string }[] } }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = pathFromInput(input);
+        if (path === "/api/ask-jul") return Promise.resolve(response(overview));
+        const body = JSON.parse(requestBody(init?.body)) as (typeof bodies)[number];
+        bodies.push(body);
+        if (bodies.length === 1) return Promise.resolve(response({ result: localAnswer() }));
+        const carried = (body.context?.turns ?? []).map((turn) => ({ question: turn.question }));
+        return Promise.resolve(
+          response({
+            preview: previewFor("p2", "How do I validate that?", carried),
+            result: answer,
+          }),
+        );
+      }),
+    );
+    renderPanel();
+    await askFirstQuestion(firstProxyCarry.question);
+    const editor = await screen.findByLabelText("Prior question 1");
+    editor.focus();
+    let typed = "";
+    for (const character of "First proxy") {
+      typed += character;
+      fireEvent.change(document.activeElement as HTMLTextAreaElement, {
+        target: { value: typed },
+      });
+      expect(document.activeElement).toBe(editor);
+      expect(editor.isConnected).toBe(true);
+    }
+    expect(editor).toHaveValue("First proxy");
+    fireEvent.change(screen.getByLabelText("Your question"), {
+      target: { value: "How do I validate that?" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Prepare answer" }));
+    await screen.findByRole("heading", { name: "Review before sending" });
+    expect(bodies[1]?.context?.turns?.[0]?.question).toBe("First proxy");
+    expect(screen.getByRole("heading", { name: "Carried turn 1" }).parentElement).toHaveTextContent(
+      "First proxy",
+    );
+  });
+
+  it("withdraws a reviewed request when context changes and never resurrects it", async () => {
+    const confirms: { token: string; confirmed: boolean }[] = [];
+    let prepares = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = pathFromInput(input);
+        if (path === "/api/ask-jul") return Promise.resolve(response(overview));
+        if (path === "/api/ask-jul/confirm") {
+          confirms.push(JSON.parse(requestBody(init?.body)) as (typeof confirms)[number]);
+          return Promise.resolve(
+            response({ ...answer, status: "cancelled", provider_egress: "not_sent" }),
+          );
+        }
+        prepares += 1;
+        if (prepares === 1) return Promise.resolve(response({ result: localAnswer() }));
+        return Promise.resolve(
+          response({
+            preview: previewFor(`token-${String(prepares)}`, "Follow-up"),
+            result: answer,
+          }),
+        );
+      }),
+    );
+    renderPanel({ askJulTopic: "route-selection" });
+    await askFirstQuestion(firstProxyCarry.question);
+    await screen.findByLabelText("Prior question 1");
+
+    for (const [index, change] of [
+      () => {
+        fireEvent.change(screen.getByLabelText("Carried answer 1"), {
+          target: { value: "Edited after review" },
+        });
+      },
+      () => {
+        fireEvent.click(
+          screen.getByRole("button", { name: "Remove topic route-selection from context" }),
+        );
+      },
+      () => {
+        fireEvent.click(screen.getByRole("button", { name: "Clear context" }));
+      },
+    ].entries()) {
+      fireEvent.change(screen.getByLabelText("Your question"), { target: { value: "Follow-up" } });
+      fireEvent.click(screen.getByRole("button", { name: "Prepare answer" }));
+      await screen.findByRole("heading", { name: "Review before sending" });
+      change();
+      expect(screen.queryByRole("heading", { name: "Review before sending" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Send to provider" })).toBeNull();
+      expect(screen.getByRole("status")).toHaveTextContent("earlier review was withdrawn");
+      await waitFor(() => {
+        expect(confirms).toHaveLength(index + 1);
+      });
+      expect(confirms[index]).toEqual({ token: `token-${String(index + 2)}`, confirmed: false });
+    }
+    expect(confirms.every((call) => !call.confirmed)).toBe(true);
+  });
+
+  it("discards a preparation that finishes after the context was edited", async () => {
+    let releasePrepare: (() => void) | undefined;
+    const confirms: { token: string; confirmed: boolean }[] = [];
+    let prepares = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = pathFromInput(input);
+        if (path === "/api/ask-jul") return Promise.resolve(response(overview));
+        if (path === "/api/ask-jul/confirm") {
+          confirms.push(JSON.parse(requestBody(init?.body)) as (typeof confirms)[number]);
+          return Promise.resolve(response({ ...answer, provider_egress: "not_sent" }));
+        }
+        prepares += 1;
+        if (prepares === 1) return Promise.resolve(response({ result: localAnswer() }));
+        return new Promise<Response>((resolve) => {
+          releasePrepare = () => {
+            resolve(response({ preview: previewFor("stale", "Follow-up"), result: answer }));
+          };
+        });
+      }),
+    );
+    renderPanel({ askJulTopic: "route-selection" });
+    await askFirstQuestion(firstProxyCarry.question);
+    await screen.findByLabelText("Prior question 1");
+    fireEvent.change(screen.getByLabelText("Your question"), { target: { value: "Follow-up" } });
+    fireEvent.click(screen.getByRole("button", { name: "Prepare answer" }));
+    await waitFor(() => {
+      expect(releasePrepare).toBeDefined();
+    });
+    // Starting over abandons the preparation; a late response must not become reviewable.
+    fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
+    releasePrepare?.();
+    expect(await screen.findByText(/that preparation was discarded/)).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Review before sending" })).toBeNull();
+    await waitFor(() => {
+      expect(confirms).toEqual([{ token: "stale", confirmed: false }]);
+    });
+  });
+
+  it("cancels an in-flight provider send, reports unknown egress and keeps the conversation", async () => {
+    let prepares = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = pathFromInput(input);
+        if (path === "/api/ask-jul") return Promise.resolve(response(overview));
+        if (path === "/api/ask-jul/prepare") {
+          prepares += 1;
+          if (prepares === 1) return Promise.resolve(response({ result: localAnswer() }));
+          return Promise.resolve(
+            response({ preview: previewFor("send", "Follow-up"), result: answer }),
+          );
+        }
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => {
+              reject(new DOMException("Aborted", "AbortError"));
+            },
+            { once: true },
+          );
+        });
+      }),
+    );
+    renderPanel();
+    await askFirstQuestion(firstProxyCarry.question);
+    await screen.findByLabelText("Prior question 1");
+    fireEvent.change(screen.getByLabelText("Your question"), { target: { value: "Follow-up" } });
+    fireEvent.click(screen.getByRole("button", { name: "Prepare answer" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Send to provider" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel request" }));
+    expect(await screen.findByText(/Provider egress: unknown/)).toHaveTextContent(
+      "Your conversation is kept",
+    );
+    expect(screen.getByLabelText("Prior question 1")).toHaveValue(firstProxyCarry.question);
+    expect(screen.getByLabelText("Your question")).toBeEnabled();
+  });
+
+  it("accepts the anchor-free generated build source in the preview", async () => {
+    const buildQuestion = {
+      ...providerQuestion(),
+      question: "Does this build include the NGINX importer?",
+      sources: [
+        {
+          topic_id: "build-capabilities",
+          source: "jul capabilities --json",
+          anchor: "",
+          digest: "d".repeat(64),
+          content: "importer (importer): not compiled",
+        },
+      ],
+    };
+    const buildPreview = {
+      ...preview,
+      question: buildQuestion.question,
+      payload: {
+        ...preview.payload,
+        messages: [
+          preview.payload.messages[0],
+          { role: "user", content: JSON.stringify(buildQuestion) },
+        ],
+      },
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const path = pathFromInput(input);
+        if (path === "/api/ask-jul") return Promise.resolve(response(overview));
+        return Promise.resolve(response({ preview: buildPreview, result: answer }));
+      }),
+    );
+    renderPanel();
+    await askFirstQuestion(buildQuestion.question);
+    await screen.findByRole("heading", { name: "Review before sending" });
+    expect(screen.queryByText(/could not validate/)).toBeNull();
+    expect(screen.getByText(/build-capabilities · jul capabilities --json ·/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send to provider" })).toBeEnabled();
+  });
+
+  it("refuses an anchor-free source that is not the generated build topic", async () => {
+    const forged = {
+      ...providerQuestion(),
+      sources: [{ ...providerQuestion().sources[0], anchor: "" }],
+    };
+    const forgedPreview = {
+      ...preview,
+      payload: {
+        ...preview.payload,
+        messages: [preview.payload.messages[0], { role: "user", content: JSON.stringify(forged) }],
+      },
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const path = pathFromInput(input);
+        if (path === "/api/ask-jul") return Promise.resolve(response(overview));
+        return Promise.resolve(response({ preview: forgedPreview, result: answer }));
+      }),
+    );
+    renderPanel();
+    await askFirstQuestion("Why does my request match this route?");
+    await screen.findByRole("heading", { name: "Review before sending" });
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "could not validate the exact outgoing request",
+    );
+    expect(screen.getByRole("button", { name: "Send to provider" })).toBeDisabled();
+  });
+
+  it("labels clean, dirty and generated citations without overstating provenance", async () => {
+    const citations = [
+      { ...preview.sources[0], topic_id: "clean", source_pinned: true, verified_release: false },
+      { ...preview.sources[0], topic_id: "dirty", source_pinned: false, verified_release: false },
+      {
+        ...preview.sources[0],
+        topic_id: "build-capabilities",
+        source: "jul capabilities --json",
+        anchor: "",
+        source_pinned: false,
+      },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const path = pathFromInput(input);
+        if (path === "/api/ask-jul") return Promise.resolve(response(overview));
+        return Promise.resolve(
+          response({ result: { ...localAnswer(), citations, carry_forward: undefined } }),
+        );
+      }),
+    );
+    renderPanel();
+    await askFirstQuestion("How does route selection work?");
+    expect(
+      await screen.findAllByRole("link", { name: "docs/core-http.md#location-selection" }),
+    ).toHaveLength(1);
+    expect(screen.getByText(/source pinned to commit/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/local source reference; this build is not pinned/),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/generated from this binary/)).toHaveTextContent(
+      "jul capabilities --json",
+    );
+    expect(screen.queryByText(/jul capabilities --json#/)).toBeNull();
+  });
+
+  it("labels provenance and fits generated context to its limits", () => {
+    const base = {
+      topic_id: "x",
+      release: "v1",
+      source_commit: "abc1234",
+      source_pinned: false,
+      verified_release: false,
+    };
+    expect(citationProvenance({ ...base, verified_release: true })).toBe(
+      "Jul v1 · package verified",
+    );
+    expect(citationProvenance({ ...base, source_pinned: true })).toContain(
+      "source pinned to commit abc1234",
+    );
+    expect(citationProvenance(base)).toContain("not pinned to a clean commit");
+    const turn = (key: number, topics: string[]) => ({
+      key,
+      turn: { question: "q".repeat(900), answer: "a".repeat(600), topic_ids: topics },
+    });
+    const fitted = fitConversation(
+      {
+        turns: [turn(1, ["a", "b", "c"]), turn(2, ["d", "e"]), turn(3, ["f", "g"])],
+        topic_ids: [],
+      },
+      overview.limits,
+    );
+    expect(fitted.dropped).toBe(1);
+    expect(fitted.state.turns.map((item) => item.key)).toEqual([2, 3]);
   });
 });

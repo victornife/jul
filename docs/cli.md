@@ -286,6 +286,7 @@ contract. It prints JSON automatically when stdout is not a terminal;
 ## `jul ask`
 
 `jul ask` is optional documentation help compiled with the `askjul` build tag.
+New to it? Follow the [Ask Jul first-time guide](ask-jul.md).
 It uses the documentation corpus embedded in the running binary and reports
 that build's version, source revision and compiled capabilities. It does not
 read `server.toml`, deployment state, logs or support bundles. Without provider
@@ -300,14 +301,27 @@ jul ask
 jul ask "How do I start and validate a first reverse proxy?"
 
 # Without a terminal, positional or piped questions use local help only.
-printf '%s\n' "How do I validate a configuration?" | jul ask
+printf '%s\n' "How do I validate a configuration with jul check?" | jul ask
 ```
 
-In interactive mode, `/new` clears the current conversation, `/context` shows
-the carried turns and cited topics, `/context clear` removes them, and
-`/context drop N`, `/context question N TEXT`, `/context answer N TEXT`, or
+In interactive mode, ask follow-ups such as "How do I validate that?". Jul
+carries up to three earlier turns: the question, a one-line answer reference
+(`Local guidance: …` for local answers) and the cited topic IDs. An unrelated
+question is classified on its own and never inherits an earlier topic. `/new`
+clears the current conversation, `/context` shows the carried turns and cited
+topics, `/context clear` removes them, and `/context drop N`,
+`/context question N TEXT`, `/context answer N TEXT`, or
 `/context topic add|drop ID` edits them. Context stays in process memory, is
-bounded, and is not saved by Jul. Ctrl+C cancels the current request.
+bounded, and is not saved by Jul. Ctrl+C during a request cancels only that
+request, reports its provider egress and keeps the conversation; Ctrl+C at
+the prompt ends the session with exit code `130`.
+
+Questions about optional features, such as "Does this build include the NGINX
+importer?", are answered from the running binary. Jul cites the generated
+`jul capabilities --json` facts alongside the relevant section. Each source
+line states its provenance: `source pinned to commit C` for a clean build,
+`local source reference` for a modified build (no commit link), or
+`generated from this binary`.
 
 Provider use requires a private operator-owned TOML file selected only with
 `--settings FILE`. The CLI does **not** read `JUL_ASK_JUL_SETTINGS`; that
@@ -346,9 +360,15 @@ Provider errors do not affect ordinary help, startup, validation or direct Jul
 workflows. If the binary lacks the tag, use `jul help`, `jul check`,
 `jul capabilities` and the [Getting Started guide](getting-started.md).
 
+The confirmation prompt is `Send this request? [y/N]:`. It appears only when
+standard input and standard output are both interactive terminals and the
+complete review was written; only `y` or `yes` sends.
+
 Exit codes: `0` local help displayed, request completed, or provider use
 cancelled; `1` Ask Jul unavailable or provider request failed; `2` invalid
-usage, oversized input or locally refused unsafe input.
+usage, oversized input or locally refused unsafe input; `130` Ctrl+C at the
+interactive prompt. A runnable no-secret example is in
+[`examples/ask-jul`](../examples/ask-jul/README.md).
 
 ## `jul posture`
 

@@ -337,7 +337,8 @@ func (c *corpus) citations(topics []corpusTopic, identity buildIdentity) []citat
 			SourceDigest: topic.SHA256,
 			SourceCommit: identity.Commit,
 			Release:      identity.Version,
-			SourcePinned: identity.Commit != "" && identity.Commit != "unknown" && !identity.Dirty,
+			// The generated build topic has no documentation file to pin.
+			SourcePinned: topic.ID != buildTopicID && identity.Commit != "" && identity.Commit != "unknown" && !identity.Dirty,
 		})
 	}
 	return out

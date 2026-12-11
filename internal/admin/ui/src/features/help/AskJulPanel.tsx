@@ -12,16 +12,22 @@ import {
   confirmAskJul,
   fetchAskJulOverview,
   prepareAskJul,
-  type AskJulContext,
   type AskJulPreview,
   type AskJulResult,
   type AskJulTurn,
 } from "@/api/client.ts";
 import { usePermission } from "@/auth/usePermission.ts";
 import { Button, Loading, PageHeader } from "@/components/ui.tsx";
+import {
+  buildTopicID,
+  citationProvenance,
+  fitConversation,
+  sourceRef,
+  toRequestContext,
+  type ConversationState,
+} from "@/features/help/askJulConversation.ts";
 
 const routeTopicID = "route-selection";
-
 function initialTopicFromState(state: unknown): string | undefined {
   if (typeof state !== "object" || state === null || !("askJulTopic" in state)) return undefined;
   return state.askJulTopic === routeTopicID ? routeTopicID : undefined;
@@ -78,7 +84,7 @@ function safeProviderQuestion(preview: AskJulPreview) {
         (source) =>
           source.topic_id === "" ||
           source.source === "" ||
-          source.anchor === "" ||
+          (source.anchor === "" && source.topic_id !== buildTopicID) ||
           source.content === "",
       )
     ) {
@@ -118,7 +124,7 @@ export function AskJulPanel() {
   });
   const [question, setQuestion] = useState("");
   const [questionID, setQuestionID] = useState<string | undefined>();
-  const [context, setContext] = useState<AskJulContext>(() => ({
+  const [context, setContextState] = useState<ConversationState>(() => ({
     turns: [],
     topic_ids: initialTopicID ? [initialTopicID] : [],
   }));
@@ -128,6 +134,12 @@ export function AskJulPanel() {
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const controller = useRef<AbortController | undefined>(undefined);
+  const nextTurnKey = useRef(0);
+  // Increments on every context change so a preparation started against an
+  // earlier context can never become the reviewed request.
+  const contextGeneration = useRef(0);
+  const previewRef = useRef<AskJulPreview | undefined>(undefined);
+  previewRef.current = preview;
   const preparedQuestion = useMemo(
     () => (preview ? safeProviderQuestion(preview) : undefined),
     [preview],
@@ -135,7 +147,8 @@ export function AskJulPanel() {
 
   useEffect(() => {
     controller.current?.abort();
-    setContext({ turns: [], topic_ids: initialTopicID ? [initialTopicID] : [] });
+    contextGeneration.current += 1;
+    setContextState({ turns: [], topic_ids: initialTopicID ? [initialTopicID] : [] });
     setPreview(undefined);
     setResult(undefined);
     setQuestion("");
@@ -166,13 +179,43 @@ export function AskJulPanel() {
     setBusy(false);
   }
 
+  /** Withdraws a reviewed request so its token can never be confirmed later. */
+  function retirePreview(target: AskJulPreview | undefined) {
+    if (!target) return;
+    void confirmAskJul(target.token, false).catch(() => undefined);
+  }
+
+  function changeContext(update: (current: ConversationState) => ConversationState) {
+    contextGeneration.current += 1;
+    const current = previewRef.current;
+    if (current) {
+      retirePreview(current);
+      previewRef.current = undefined;
+      setPreview(undefined);
+      setResult(undefined);
+      setNotice(
+        "Follow-up context changed, so the earlier review was withdrawn and cannot be sent. Prepare again to review the new request.",
+      );
+    }
+    setContextState(update);
+  }
+
   function addCarryForward(next: AskJulResult) {
-    if (!next.carry_forward) return;
-    setContext((current) => {
-      const turns = [...(current.turns ?? []), next.carry_forward as AskJulTurn];
-      const limit = overviewQuery.data?.limits.context_turns ?? 3;
-      if (turns.length > limit) turns.splice(0, turns.length - limit);
-      return { ...current, turns };
+    const carried = next.carry_forward;
+    if (!carried) return;
+    const limits = overviewQuery.data?.limits;
+    setContextState((current) => {
+      const appended: ConversationState = {
+        ...current,
+        turns: [...current.turns, { key: nextTurnKey.current++, turn: carried }],
+      };
+      if (!limits) return appended;
+      const fitted = fitConversation(appended, limits);
+      if (fitted.dropped > 0)
+        setNotice(
+          `Dropped the ${String(fitted.dropped)} oldest carried turn(s) to keep follow-up context within its limits.`,
+        );
+      return fitted.state;
     });
   }
 
@@ -190,16 +233,24 @@ export function AskJulPanel() {
       return;
     }
     const active = beginRequest();
+    const generation = contextGeneration.current;
     setPreview(undefined);
     setResult(undefined);
     try {
       const response = await prepareAskJul(
         {
           ...(questionID ? { question_id: questionID } : { question: value }),
-          context,
+          context: toRequestContext(context),
         },
         active.signal,
       );
+      if (generation !== contextGeneration.current) {
+        retirePreview(response.preview);
+        setNotice(
+          "Follow-up context changed while Jul was preparing, so that preparation was discarded. Prepare again to review the current request.",
+        );
+        return;
+      }
       setResult(response.result);
       if (response.preview) {
         setPreview(response.preview);
@@ -225,7 +276,11 @@ export function AskJulPanel() {
       else setNotice("Cancelled. No provider request was sent.");
     } catch (caught) {
       if (active.signal.aborted)
-        setNotice("Confirmation request cancelled. Provider egress may be unknown.");
+        setNotice(
+          confirmed
+            ? "Request cancelled. Provider egress: unknown — the provider may already have received it. Your conversation is kept; ask again when ready."
+            : "Cancelled. No provider request was sent.",
+        );
       else setError(errorMessage(caught));
       setPreview(undefined);
       setResult(undefined);
@@ -239,7 +294,10 @@ export function AskJulPanel() {
   }
 
   function newConversation() {
-    setContext({ turns: [], topic_ids: initialTopicID ? [initialTopicID] : [] });
+    controller.current?.abort();
+    contextGeneration.current += 1;
+    retirePreview(previewRef.current);
+    setContextState({ turns: [], topic_ids: initialTopicID ? [initialTopicID] : [] });
     setQuestion("");
     setQuestionID(undefined);
     setPreview(undefined);
@@ -248,10 +306,12 @@ export function AskJulPanel() {
     setNotice("");
   }
 
-  function updateTurn(index: number, patch: Partial<AskJulTurn>) {
-    setContext((current) => ({
+  function updateTurn(key: number, patch: Partial<AskJulTurn>) {
+    changeContext((current) => ({
       ...current,
-      turns: (current.turns ?? []).map((turn, i) => (i === index ? { ...turn, ...patch } : turn)),
+      turns: current.turns.map((item) =>
+        item.key === key ? { key, turn: { ...item.turn, ...patch } } : item,
+      ),
     }));
   }
 
@@ -270,7 +330,7 @@ export function AskJulPanel() {
         title="Ask Jul"
         description="Ask about this binary's release-matched documentation. Jul can offer local help without a provider; provider requests require review and confirmation every time."
         actions={
-          <Button variant="secondary" onClick={newConversation} disabled={busy}>
+          <Button variant="secondary" onClick={newConversation}>
             New conversation
           </Button>
         }
@@ -360,17 +420,15 @@ export function AskJulPanel() {
               </h2>
               <Button
                 variant="ghost"
-                disabled={
-                  (context.turns?.length ?? 0) === 0 && (context.topic_ids?.length ?? 0) === 0
-                }
+                disabled={busy || (context.turns.length === 0 && context.topic_ids.length === 0)}
                 onClick={() => {
-                  setContext({ turns: [], topic_ids: [] });
+                  changeContext(() => ({ turns: [], topic_ids: [] }));
                 }}
               >
                 Clear context
               </Button>
             </div>
-            {(context.topic_ids ?? []).map((id) => (
+            {context.topic_ids.map((id) => (
               <div
                 key={id}
                 className="flex items-center gap-2 rounded-md border border-jul-border p-2 text-sm"
@@ -380,10 +438,11 @@ export function AskJulPanel() {
                 </span>
                 <Button
                   ariaLabel={`Remove topic ${id} from context`}
+                  disabled={busy}
                   onClick={() => {
-                    setContext((current) => ({
+                    changeContext((current) => ({
                       ...current,
-                      topic_ids: (current.topic_ids ?? []).filter((topicID) => topicID !== id),
+                      topic_ids: current.topic_ids.filter((topicID) => topicID !== id),
                     }));
                   }}
                 >
@@ -391,11 +450,8 @@ export function AskJulPanel() {
                 </Button>
               </div>
             ))}
-            {(context.turns ?? []).map((turn, index) => (
-              <fieldset
-                key={`${String(index)}-${turn.question}`}
-                className="space-y-2 rounded-md border border-jul-border p-3"
-              >
+            {context.turns.map(({ key, turn }, index) => (
+              <fieldset key={key} className="space-y-2 rounded-md border border-jul-border p-3">
                 <legend className="px-1 text-xs text-jul-muted">
                   Carried turn {String(index + 1)}
                 </legend>
@@ -404,9 +460,9 @@ export function AskJulPanel() {
                   <textarea
                     aria-label={`Prior question ${String(index + 1)}`}
                     value={turn.question}
-                    disabled={busy || preview !== undefined}
+                    disabled={busy}
                     onChange={(event) => {
-                      updateTurn(index, { question: event.target.value });
+                      updateTurn(key, { question: event.target.value });
                     }}
                     className="min-h-16 w-full rounded-md border border-jul-border bg-jul-bg p-2 text-sm"
                   />
@@ -416,9 +472,9 @@ export function AskJulPanel() {
                   <textarea
                     aria-label={`Carried answer ${String(index + 1)}`}
                     value={turn.answer ?? ""}
-                    disabled={busy || preview !== undefined}
+                    disabled={busy}
                     onChange={(event) => {
-                      updateTurn(index, { answer: event.target.value });
+                      updateTurn(key, { answer: event.target.value });
                     }}
                     className="min-h-16 w-full rounded-md border border-jul-border bg-jul-bg p-2 text-sm"
                   />
@@ -428,10 +484,12 @@ export function AskJulPanel() {
                     <code key={id}>{id}</code>
                   ))}
                   <Button
+                    ariaLabel={`Remove carried turn ${String(index + 1)}`}
+                    disabled={busy}
                     onClick={() => {
-                      setContext((current) => ({
+                      changeContext((current) => ({
                         ...current,
-                        turns: (current.turns ?? []).filter((_, i) => i !== index),
+                        turns: current.turns.filter((item) => item.key !== key),
                       }));
                     }}
                   >
@@ -545,7 +603,7 @@ export function AskJulPanel() {
                   </div>
                   {(preparedQuestion.conversation ?? []).map((turn, index) => (
                     <div
-                      key={`${String(index)}-${turn.question}`}
+                      key={String(index)}
                       className="rounded-md border border-jul-border bg-jul-bg p-3"
                     >
                       <h3 className="font-medium">Carried turn {String(index + 1)}</h3>
@@ -567,7 +625,7 @@ export function AskJulPanel() {
                         className="rounded-md border border-jul-border bg-jul-bg p-3"
                       >
                         <summary className="cursor-pointer font-medium">
-                          {source.topic_id} · {source.source}#{source.anchor} ·{" "}
+                          {source.topic_id} · {sourceRef(source.source, source.anchor)} ·{" "}
                           {String(new TextEncoder().encode(source.content).length)} bytes
                         </summary>
                         <pre className="mt-3 overflow-x-auto whitespace-pre-wrap break-words text-xs">
@@ -608,9 +666,11 @@ export function AskJulPanel() {
                 >
                   {busy ? busyLabel : "Send to provider"}
                 </Button>
-                <Button disabled={busy} onClick={() => void confirmSend(false)}>
-                  Cancel
-                </Button>
+                {busy ? (
+                  <Button onClick={cancelActiveRequest}>Cancel request</Button>
+                ) : (
+                  <Button onClick={() => void confirmSend(false)}>Cancel</Button>
+                )}
               </div>
             </section>
           )}
@@ -641,13 +701,17 @@ export function AskJulPanel() {
                   open
                 >
                   <summary className="cursor-pointer font-medium">
-                    {item.heading} · {item.source}#{item.anchor}
+                    {item.heading} · {sourceRef(item.source, item.anchor)}
                   </summary>
                   <pre className="mt-2 whitespace-pre-wrap text-xs">{item.excerpt}</pre>
                 </details>
               ))}
               {result.citations?.map((citation) => {
-                const href = sourceLink(citation.source, citation.anchor, citation.source_commit);
+                // A dirty build's excerpt may differ from the commit, so only pinned sources link.
+                const href = citation.source_pinned
+                  ? sourceLink(citation.source, citation.anchor, citation.source_commit)
+                  : undefined;
+                const label = sourceRef(citation.source, citation.anchor);
                 return (
                   <p key={citation.topic_id} className="text-xs text-jul-muted">
                     Source:{" "}
@@ -658,15 +722,12 @@ export function AskJulPanel() {
                         target="_blank"
                         rel="noopener noreferrer"
                       >
-                        {citation.source}#{citation.anchor}
+                        {label}
                       </a>
                     ) : (
-                      `${citation.source}#${citation.anchor}`
+                      label
                     )}{" "}
-                    · Jul {citation.release} · source commit <code>{citation.source_commit}</code> ·{" "}
-                    {citation.verified_release
-                      ? "package verified"
-                      : "source pinned; package not verified"}
+                    · {citationProvenance(citation)}
                   </p>
                 );
               })}

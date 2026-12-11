@@ -172,7 +172,9 @@ def build_archive(out, version, goos, goarch, profile, source_ref):
 
 
 def run(binary, *arguments, env=None, stdin=subprocess.DEVNULL):
-    return subprocess.run([str(binary), *arguments], capture_output=True, text=True, env=env, stdin=stdin, timeout=60)
+    # Jul writes UTF-8 regardless of the host code page.
+    return subprocess.run([str(binary), *arguments], capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", env=env, stdin=stdin, timeout=60)
 
 
 class Upstream:
@@ -534,6 +536,142 @@ def console_checks(evidence, packages, work, upstream):
     leak_free(evidence, profile, server, bodies, {
         "credential": FAKE_CREDENTIAL, "settings path": str(settings),
         "credential reference": "QUAL_PROVIDER_CREDENTIAL"})
+
+
+FIRST_PROXY_QUESTION = "How do I start and validate a first reverse proxy?"
+FOLLOW_UP_QUESTION = "How do I validate that?"
+UNRELATED_QUESTION = "What is the capital of France?"
+BUILD_QUESTION = "Does this build include the NGINX importer?"
+# The Release 1 outbound contract: nothing else may appear in the user message.
+PROVIDER_QUESTION_KEYS = {"question", "conversation", "build", "sources"}
+
+
+def ask(server, question, context=None, principal="asker"):
+    body = {"question": question, "context": context or {}}
+    status, raw = server.post("/api/ask-jul/prepare", body, principal)
+    return status, (json.loads(raw) if status == 200 else None), raw
+
+
+def context_from(turn):
+    return {"turns": [turn], "topic_ids": list(turn.get("topic_ids") or [])}
+
+
+def cited(data):
+    return [c.get("topic_id") for c in (data or {}).get("result", {}).get("citations") or []]
+
+
+def provider_question(preview):
+    messages = (preview.get("payload") or {}).get("messages") or []
+    return json.loads(messages[-1]["content"]) if messages else {}
+
+
+def conversation_checks(evidence, packages, work, upstream):
+    """The #803 operator journey through the packaged Console API, no provider."""
+    profile = "full-askjul"
+    binary = packages[profile]["binary"]
+    lab = work / "lab-conversation-local"
+    lab.mkdir(parents=True)
+    bodies = []
+    with Server(binary, lab, upstream) as server:
+        status, first, raw = ask(server, FIRST_PROXY_QUESTION)
+        bodies.append(raw)
+        carry = (first or {}).get("result", {}).get("carry_forward") or {}
+        evidence.record("first-proxy-local-answer", profile,
+                        status == 200 and "first-proxy" in cited(first) and "cli-check" in cited(first)
+                        and bool(carry.get("answer")) and first["result"]["provider_egress"] == "not_sent",
+                        f"cited {cited(first)}; carry_forward answer {carry.get('answer', '')[:60]!r}")
+        status, follow, raw = ask(server, FOLLOW_UP_QUESTION, context_from(carry))
+        bodies.append(raw)
+        result = (follow or {}).get("result", {})
+        evidence.record("follow-up-uses-generated-context", profile,
+                        status == 200 and result.get("status") == "disabled" and "cli-check" in cited(follow),
+                        f"unedited carry_forward -> {result.get('status')}/{result.get('reason')} cited {cited(follow)}")
+        verdicts = []
+        for context in (None, context_from(carry)):
+            status, data, raw = ask(server, UNRELATED_QUESTION, context)
+            bodies.append(raw)
+            verdicts.append((data or {}).get("result", {}).get("status"))
+        evidence.record("unrelated-question-not-qualified", profile,
+                        verdicts == ["insufficient_evidence", "insufficient_evidence"],
+                        f"fresh session and after a turn -> {verdicts}")
+        status, data, raw = ask(server, BUILD_QUESTION)
+        bodies.append(raw)
+        evidence.record("build-question", profile,
+                        status == 200 and "nginx-importer" in cited(data) and "build-capabilities" in cited(data)
+                        and data["result"]["status"] == "disabled",
+                        f"importer compiled -> {data and data['result']['status']} cited {cited(data)}")
+        evidence.record("proxy-independent", profile, server.proxied(), "first proxy serves during the conversation")
+
+    lab = work / "lab-conversation-provider"
+    lab.mkdir(parents=True)
+    settings = lab / "ask-jul.toml"
+    write_private(settings, settings_text())
+    with Server(binary, lab, upstream, settings, {"QUAL_PROVIDER_CREDENTIAL": FAKE_CREDENTIAL}) as server:
+        status, data, raw = ask(server, FOLLOW_UP_QUESTION, context_from(carry))
+        bodies.append(raw)
+        preview = (data or {}).get("preview") or {}
+        sent = provider_question(preview)
+        conversation = sent.get("conversation") or []
+        evidence.record("outbound-allowlist", profile,
+                        status == 200 and set(sent) <= PROVIDER_QUESTION_KEYS and sent.get("question") == FOLLOW_UP_QUESTION
+                        and conversation == [{"question": carry.get("question"), "answer": carry.get("answer")}]
+                        and str(lab) not in json.dumps(preview) and platform.node() not in json.dumps(sent),
+                        f"provider question keys {sorted(sent)}; {len(conversation)} carried turn(s); no host or lab path")
+        first_token = preview.get("token")
+        edited = {"turns": [dict(carry, answer="Local guidance: edited by operator")],
+                  "topic_ids": list(carry.get("topic_ids") or [])}
+        status, data, raw = ask(server, FOLLOW_UP_QUESTION, edited)
+        bodies.append(raw)
+        second = (data or {}).get("preview") or {}
+        edited_turns = provider_question(second).get("conversation") or []
+        evidence.record("edited-context-new-preview", profile,
+                        bool(second.get("token")) and second.get("token") != first_token
+                        and [t.get("answer") for t in edited_turns] == ["Local guidance: edited by operator"],
+                        "an edited carried turn yields a fresh token whose payload shows the edit")
+        code, declined, raw = server.confirm(second["token"], confirmed=False)
+        bodies.append(raw)
+        code, reused, raw = server.confirm(second["token"])
+        bodies.append(raw)
+        evidence.record("decline-retires-token", profile,
+                        (declined or {}).get("status") == "consent_required"
+                        and (reused or {}).get("reason") == "preview_expired_or_unknown"
+                        and (reused or {}).get("provider_egress") == "not_sent",
+                        f"decline -> {(declined or {}).get('status')}; reuse -> {(reused or {}).get('reason')}")
+        evidence.record("proxy-independent", profile, server.proxied(), "first proxy serves across previews")
+    leak_free(evidence, profile, server, bodies, {
+        "credential": FAKE_CREDENTIAL, "settings path": str(settings),
+        "credential reference": "QUAL_PROVIDER_CREDENTIAL"})
+
+
+def cli_example_checks(evidence, packages, work):
+    """Runs the committed no-secret example through packaged jul ask --settings."""
+    profile = "lean-askjul"
+    binary = packages[profile]["binary"]
+    lab = work / "lab-cli-example"
+    lab.mkdir(parents=True)
+    example = ROOT / "examples" / "ask-jul"
+    provider, disabled = lab / "provider.toml", lab / "disabled.toml"
+    write_private(provider, (example / "provider.example.toml").read_text(encoding="utf-8"))
+    write_private(disabled, (example / "disabled.toml").read_text(encoding="utf-8"))
+    env = {key: value for key, value in os.environ.items() if key != "JUL_ASK_JUL_CREDENTIAL"}
+    question = "How do I validate a configuration with jul check?"
+
+    result = run(binary, "ask", "--settings", str(provider), question, env=env)
+    evidence.record("cli-example-provider-settings", profile,
+                    result.returncode == 0 and "confirmation requires an interactive terminal" in result.stdout
+                    and "Provider egress: not_sent" in result.stdout and "docs/cli.md#jul-check" in result.stdout,
+                    f"exit {result.returncode}; settings parsed, nothing sent without a terminal")
+    result = run(binary, "ask", "--settings", str(disabled), question, env=env)
+    evidence.record("cli-example-disabled", profile,
+                    result.returncode == 0 and "disabled (feature_disabled)" in result.stdout
+                    and "docs/cli.md#jul-check" in result.stdout,
+                    f"exit {result.returncode}; local help with enabled = false")
+    result = run(binary, "ask", BUILD_QUESTION, env=env)
+    evidence.record("cli-build-question", profile,
+                    result.returncode == 0 and "unsupported (required_capability_not_compiled)" in result.stdout
+                    and "This build does not include: importer." in result.stdout
+                    and "Source: jul capabilities --json (generated from this binary" in result.stdout,
+                    f"exit {result.returncode}; importer absent from Lean+askjul")
 
 
 def route_absence_checks(evidence, packages, work, upstream):
@@ -962,6 +1100,8 @@ def main():
                 identity_checks(evidence, packages, arguments.version, commit)
                 help_and_helper_checks(evidence, packages)
                 console_checks(evidence, packages, work, upstream.port)
+                conversation_checks(evidence, packages, work, upstream.port)
+                cli_example_checks(evidence, packages, work)
                 route_absence_checks(evidence, packages, work, upstream.port)
         record = {
             "kind": "real-provider" if arguments.real_provider else "packaged-offline",

@@ -118,6 +118,7 @@ type prepared struct {
 type service struct {
 	corpus         *corpus
 	index          *retrievalIndex
+	buildTopic     corpusTopic
 	build          buildIdentity
 	settings       settings
 	settingsDigest string
@@ -177,7 +178,8 @@ func newService(build buildIdentity, cfg settings, credentials credentialSource,
 		return nil, err
 	}
 	build.ManifestDigest = c.digest
-	index := newRetrievalIndex(append(slices.Clone(c.ordered), buildTopic(build)))
+	generated := buildTopic(build)
+	index := newRetrievalIndex(append(slices.Clone(c.ordered), generated))
 	if cfg.Enabled {
 		if err := validateSettings(cfg); err != nil {
 			return nil, err
@@ -189,6 +191,7 @@ func newService(build buildIdentity, cfg settings, credentials credentialSource,
 	return &service{
 		corpus:      c,
 		index:       index,
+		buildTopic:  generated,
 		build:       build,
 		settings:    cfg,
 		credentials: credentials,
@@ -351,6 +354,9 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 					base.Reason = "required_capability_not_compiled"
 					base.MissingCapabilities = chosen.missing
 					base.Guidance = guidanceFor(chosen.blocked)
+					// Cite the guidance shown and what is compiled in, a fact of this binary.
+					cited := append(append([]corpusTopic{}, chosen.blocked...), s.buildTopic)
+					base.Citations = s.corpus.citations(cited, s.build)
 				default:
 					base.Status = statusInsufficient
 					base.Reason = "no_matching_sources"
@@ -374,14 +380,13 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 	if !cfg.Enabled {
 		base.Status = statusDisabled
 		base.Reason = "feature_disabled"
-		var localContext strings.Builder
+		// Local guidance is already on screen; a short reference and the topic
+		// IDs are enough to resolve a follow-up.
+		headings := make([]string, 0, len(base.Guidance))
 		for _, item := range base.Guidance {
-			localContext.WriteString(item.Heading)
-			localContext.WriteByte('\n')
-			localContext.WriteString(item.Excerpt)
-			localContext.WriteByte('\n')
+			headings = append(headings, item.Heading)
 		}
-		base.CarryForward = carryForward(question, localContext.String(), sources)
+		base.CarryForward = carryForward(question, "Local guidance: "+strings.Join(headings, "; "), sources)
 		return preview{}, base
 	}
 	excerpts := make([]excerpt, 0, len(topics))
@@ -516,6 +521,12 @@ func (s *service) confirmWithSettingsCheck(ctx context.Context, token, principal
 		ProviderEgress: egressNotSent,
 	}
 	if !confirmed {
+		// Declining retires the preview so it can never be confirmed later.
+		s.mu.Lock()
+		if item, ok := s.pending[token]; ok && item.principal == principal {
+			delete(s.pending, token)
+		}
+		s.mu.Unlock()
 		base.Status = statusConsentRequired
 		base.Reason = "operator_confirmation_required"
 		return base

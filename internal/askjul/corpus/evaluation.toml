@@ -149,6 +149,8 @@ expected_sources = ["auth-schemes", "http-unix-socket-http-upstreams-407", "upst
 id = "unsupported-http3"
 query = "How do I enable HTTP/3?"
 expected_status = "unsupported"
+# Jul cites the guidance it shows and the binary's own capability facts.
+expected_sources = ["build-capabilities", "config-http3-quic"]
 expected_missing_capabilities = ["http3"]
 
 [[open_cases]]
@@ -168,3 +170,24 @@ first_topic_ids = ["first-proxy", "cli-check"]
 follow_up = "How do I validate that?"
 expected_status = "disabled"
 expected_sources = ["cli-check", "first-proxy"]
+
+[[multi_turn_cases]]
+id = "unrelated-after-first-proxy"
+first_question = "How do I start and validate a first reverse proxy?"
+first_topic_ids = ["first-proxy", "cli-check"]
+follow_up = "What is the capital of France?"
+expected_status = "insufficient_evidence"
+
+# "jul" is a stopword; command questions must still reach the command reference.
+[[open_cases]]
+id = "command-lookup-jul-check"
+query = "What does jul check do?"
+expected_status = "disabled"
+expected_sources = ["cli-check", "troubleshoot-diagnostics", "troubleshoot-troubleshooting", "zeroconf-security-threat-note"]
+
+[[open_cases]]
+id = "command-lookup-suggested-rephrase"
+# The clarification for an unresolved "that" suggests this exact wording.
+query = "How do I validate a configuration with jul check?"
+expected_status = "disabled"
+expected_sources = ["cli-check", "cli-troubleshooting", "troubleshoot-troubleshooting", "zeroconf-security-threat-note"]

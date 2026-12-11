@@ -812,10 +812,12 @@ func allHelpTopics() []helpTopic {
 				return "Provider help is optional. Without configured settings, Ask Jul returns local documentation guidance."
 			},
 			Details: []string{
-				"With no question on a terminal, starts a short in-memory conversation. Use /new, /context, and /quit; carried context is editable and is never saved by Jul.",
+				"With no question on a terminal, starts a short in-memory conversation. Ask a follow-up such as \"How do I validate that?\"; Jul carries a short reference to earlier turns. Use /new, /context, and /quit; carried context is editable and is never saved by Jul.",
+				"Ctrl+C during a request cancels only that request and keeps the conversation; Ctrl+C at the prompt ends the session.",
 				"With QUESTION, runs once. Non-interactive use reads local guidance only and never sends a provider request.",
 				"Use --settings FILE to select a private operator-local settings file. Each provider request shows the destination, exact question, carried context, build, and excerpts before confirmation.",
 				"Ask Jul never reads deployment configuration, logs, support bundles, or clipboard contents, and never executes model output.",
+				"First-time guide for the CLI and Console: docs/ask-jul.md.",
 			},
 			Examples: []string{
 				"jul ask",
