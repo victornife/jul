@@ -218,10 +218,3 @@ jobs:
           pnpm --dir internal/admin/ui run test:coverage
           pnpm --dir internal/admin/ui run build
           git diff --exit-code -- internal/admin/assets/dist
-      - name: Upload generated Console assets for parity repair
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: console-dist-${{ github.sha }}
-          path: internal/admin/assets/dist
-          retention-days: 1
