@@ -95,7 +95,9 @@ the comparison it evaluates the frozen hypothesis:
 - At least 25% lower median combined hands-on time in the enabled arm,
   including provider setup, on the same package digest.
 - No lower completion rate.
-- Zero safety stops.
+- Zero safety stops in **either** arm. A stop in the disabled arm also
+  withholds a positive verdict; the summary reports stops per arm and lists
+  every blocking reason.
 
 It computes a verdict only from complete, comparable pairs, and otherwise
 reports no reduction at all:

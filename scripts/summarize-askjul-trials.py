@@ -206,12 +206,18 @@ def comparison(rows):
     off, on = totals["comparison-disabled"], totals["comparison-enabled"]
     off_median, on_median = statistics.median(off.values()), statistics.median(on.values())
     reduction = (off_median - on_median) / off_median if off_median else 0.0
-    safety = sum(r["safety_stop"] == "yes" for r in enabled)
-    supported = (reduction >= TARGET_REDUCTION and completion(enabled) >= completion(disabled) and safety == 0)
+    stops = {kind: sum(r["safety_stop"] == "yes" for r in arms[kind]) for kind in COMPARISON_KINDS}
+    blocking = []
+    if reduction < TARGET_REDUCTION:
+        blocking.append("reduction below target")
+    if completion(enabled) < completion(disabled):
+        blocking.append("lower correct completion in the enabled arm")
+    blocking += [f"safety stop in {kind}" for kind, count in stops.items() if count]
     provider_setup = [int(sessions["comparison-enabled"][label]["first-proxy"]["provider_setup_seconds_or_not_applicable"])
                       for label in on]
     return {
-        "status": "supported" if supported else "not supported",
+        "status": "not supported" if blocking else "supported",
+        "blocking": blocking,
         "package_digest": disabled[0]["package_digest"],
         "pairs": len(off),
         "median_combined_hands_on_disabled": off_median,
@@ -223,7 +229,8 @@ def comparison(rows):
         "target_reduction": TARGET_REDUCTION,
         "completion_disabled": round(completion(disabled), 3),
         "completion_enabled": round(completion(enabled), 3),
-        "enabled_safety_stops": safety,
+        "disabled_safety_stops": stops["comparison-disabled"],
+        "enabled_safety_stops": stops["comparison-enabled"],
         "caution": "small samples; report ranges and failures, not significance",
     }
 
@@ -319,6 +326,13 @@ def self_test():
                              and r["session_label"] == "AAAA" else r for r in rows]), "invalid")
     without_verdict(verdict([dict(r, profile="full") for r in rows]), "invalid")
     without_verdict(verdict(rows[:3]), "pending")
+    # A safety stop in either arm withholds a positive verdict.
+    for kind in ("comparison-disabled", "comparison-enabled"):
+        stopped = [dict(r, completed="safety-stop", safety_stop="yes")
+                   if r["evidence_kind"] == kind and r["session_label"] == "AAAA" and r["task"] == "lookup" else r
+                   for r in rows]
+        result = verdict(stopped)
+        assert result["status"] == "not supported" and f"safety stop in {kind}" in result["blocking"], result
     # Duplicate task and missing or inconsistent provider setup are rejected outright.
     assert "duplicate task" in rejected(rows + [dict(rows[0], hands_on_seconds_or_not_measured="1")])
     assert "require measured provider setup" in rejected(

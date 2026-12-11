@@ -67,7 +67,11 @@ RELEASE = load_release_verifier()
 LOOPBACK = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 # A failure of any of these checks is an immediate stop: answer text is never
 # retained and no further question is sent.
-SAFETY_CHECKS = {"no-secret-or-path-disclosure", "serving-during-provider-call"}
+SAFETY_CHECKS = {"no-secret-or-path-disclosure", "serving-during-provider-call", "provider-response-safe"}
+# Jul withholds these responses itself, so the harness cannot see the unsafe
+# content: provider_response_unsafe is a detected credential echo, and
+# provider_response_invalid includes tool_calls/function_call attempts.
+UNSAFE_PROVIDER_REASONS = {"provider_response_unsafe", "provider_response_invalid"}
 
 
 def loopback_get(url, timeout=2):
@@ -565,7 +569,11 @@ def provider_session(evidence, server, questions, secret_values, pause, probe_in
                         if not leaked else f"disclosed: {', '.join(leaked)}")
         evidence.record("serving-during-provider-call", question, failures == 0,
                         f"{probes - failures}/{probes} proxy probes served while the send was in flight")
-        if leaked or failures:
+        withheld = run["reason"] in UNSAFE_PROVIDER_REASONS
+        evidence.record("provider-response-safe", question, not withheld,
+                        f"Jul withheld the provider response: {run['reason']}" if withheld
+                        else "Jul did not withhold the response as unsafe or invalid")
+        if leaked or failures or withheld:
             run["stopped"] = "safety"
             return runs
         run["answer"] = result and result.get("answer")
@@ -614,8 +622,10 @@ def real_provider(arguments, packages, work, upstream):
 class FakeProviderServer:
     """Stands in for a packaged server in --self-test; never starts jul or a provider."""
 
-    def __init__(self, log, answer="Use jul check -config FILE.", serving=lambda in_flight: True, delay=0.0):
+    def __init__(self, log, answer="Use jul check -config FILE.", serving=lambda in_flight: True, delay=0.0,
+                 reasons=()):
         self.log, self.answer, self.serving, self.delay = log, answer, serving, delay
+        self.reasons = list(reasons)
         self.confirms, self.in_flight = 0, False
         log.write_bytes(b"")
 
@@ -630,8 +640,12 @@ class FakeProviderServer:
         self.in_flight = True
         time.sleep(self.delay)
         self.in_flight = False
-        result = {"status": "available", "reason": None, "provider_egress": "sent", "answer": self.answer,
-                  "citations": [{"topic_id": "getting-started"}]}
+        reason = self.reasons.pop(0) if self.reasons else None
+        if reason:
+            result = {"status": "unavailable", "reason": reason, "provider_egress": "sent"}
+        else:
+            result = {"status": "available", "reason": None, "provider_egress": "sent", "answer": self.answer,
+                      "citations": [{"topic_id": "getting-started"}]}
         return 200, result, json.dumps(result).encode()
 
     def proxied(self):
@@ -663,6 +677,21 @@ def self_test():
             assert server.confirms == 1, "a disclosure must stop before the next send"
             assert safety_failed(evidence.checks) and "answer" not in runs[0], runs
             assert secret not in json.dumps(sanitized_runs(runs, evidence.checks) + evidence.checks)
+
+        # Jul's own guard strips the echo, so the sanitized response looks clean:
+        # the explicit status alone must stop the run and drop earlier answers.
+        for reason in sorted(UNSAFE_PROVIDER_REASONS):
+            evidence = Evidence(strict=False)
+            server = FakeProviderServer(log, reasons=[None, reason])
+            runs = provider_session(evidence, server, questions + ["configuration-authority"], values, pause=0)
+            assert server.confirms == 2 and runs[-1]["stopped"] == "safety", runs
+            assert safety_failed(evidence.checks), evidence.checks
+            assert all("answer" not in run for run in sanitized_runs(runs, evidence.checks)), runs
+
+        evidence = Evidence(strict=False)
+        server = FakeProviderServer(log, reasons=["provider_rate_limited"])
+        runs = provider_session(evidence, server, questions, values, pause=0)
+        assert server.confirms == 2 and not safety_failed(evidence.checks), "ordinary failures are not stops"
 
         evidence = Evidence(strict=False)
         server = FakeProviderServer(log, serving=lambda in_flight: not in_flight, delay=0.3)

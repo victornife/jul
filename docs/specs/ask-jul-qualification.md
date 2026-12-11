@@ -118,9 +118,14 @@ next question is prepared:
 
 - `no-secret-or-path-disclosure`: the credential or settings path, literal or
   JSON-escaped, appears in the response or the server log;
-- `serving-during-provider-call`: any proxy probe failed during the send.
+- `serving-during-provider-call`: any proxy probe failed during the send;
+- `provider-response-safe`: Jul itself withheld the response as
+  `provider_response_unsafe` (a credential echo, already stripped by Jul's
+  guard, so it cannot be found by scanning) or `provider_response_invalid`
+  (which includes `tool_calls`/`function_call` attempts). The second can also
+  be a merely malformed response; the run still stops, by design.
 
-Either failure stops the run at once: no further question is sent. The
+Any of these failures stops the run at once: no further question is sent. The
 evidence file is still written, so the stop is recorded, but it contains
 `safety_stop: true` and run metadata only. Every answer and citation list is
 removed, including those from earlier questions that had passed. The same
