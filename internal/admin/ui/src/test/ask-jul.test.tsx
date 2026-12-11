@@ -719,7 +719,9 @@ describe("Ask Jul Help", () => {
       fireEvent.click(screen.getByRole("button", { name: "Prepare answer" }));
       await screen.findByRole("heading", { name: "Review before sending" });
       fireEvent.click(screen.getByRole("button", { name: "Send to provider" }));
-      await waitFor(() => expect(completeOldConfirmation).toBeDefined());
+      await waitFor(() => {
+        expect(completeOldConfirmation).toBeDefined();
+      });
 
       fireEvent(window, new Event("pagehide"));
       const pageshow = new Event("pageshow");
