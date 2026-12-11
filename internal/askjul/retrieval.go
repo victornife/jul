@@ -483,6 +483,10 @@ var (
 	// Require a clause determiner so "that route has priority" remains a
 	// demonstrative reference rather than being mistaken for a complement clause.
 	clausalThat = regexp.MustCompile(`(?i)\bthat\s+(?:the|a|an|this|my|your|our|their|its)\s+[a-z][a-z0-9_-]*(?:\s+[a-z][a-z0-9_-]*)?\s+(?:is|are|was|were|has|have|had|does|do|did|can|could|will|would|should|must|might|may)\b`)
+	// Bare plural subjects commonly form self-contained complement clauses
+	// ("that retries are enabled"), while demonstratives such as "that route"
+	// still need the prior turn.
+	bareCopulaThat = regexp.MustCompile(`(?i)\bthat\s+[a-z][a-z0-9_-]*\s+(?:is|are|was|were)\b`)
 )
 
 // refersBack reports whether a question leans on something said earlier.
@@ -490,5 +494,6 @@ func refersBack(question string) bool {
 	question = selfReference.ReplaceAllString(question, " ")
 	question = dummySubject.ReplaceAllString(question, " ")
 	question = clausalThat.ReplaceAllString(question, " ")
+	question = bareCopulaThat.ReplaceAllString(question, " ")
 	return referencePattern.MatchString(question)
 }

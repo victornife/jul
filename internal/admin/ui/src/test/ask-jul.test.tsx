@@ -4,7 +4,7 @@
  */
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PermissionContext, type PermissionState } from "@/auth/usePermission.ts";
@@ -656,6 +656,92 @@ describe("Ask Jul Help", () => {
     expect(screen.queryByRole("heading", { name: "Review before sending" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Send to provider" })).toBeNull();
   });
+
+  for (const outcome of ["success", "failure"] as const) {
+    it(`keeps a newer review when an earlier confirmation returns ${outcome}`, async () => {
+      const nextQuestion = "How do I validate a configuration?";
+      const nextProviderQuestion = { ...providerQuestion(), question: nextQuestion };
+      const nextPreview = {
+        ...preview,
+        token: "next-preview-token",
+        question: nextQuestion,
+        payload: {
+          ...preview.payload,
+          messages: [
+            preview.payload.messages[0],
+            { ...preview.payload.messages[1], content: JSON.stringify(nextProviderQuestion) },
+          ],
+        },
+      };
+      const nextAnswer = {
+        ...answer,
+        question: nextQuestion,
+        answer: "Configuration validation uses jul check.",
+      };
+      let preparations = 0;
+      let completeOldConfirmation: (() => void) | undefined;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+          const path = pathFromInput(input);
+          if (path === "/api/ask-jul") return Promise.resolve(response(overview));
+          if (path === "/api/ask-jul/prepare") {
+            preparations += 1;
+            return Promise.resolve(
+              preparations === 1
+                ? response({ preview: { ...preview, token: "old-preview-token" }, result: answer })
+                : response({ preview: nextPreview, result: nextAnswer }),
+            );
+          }
+          if (path === "/api/ask-jul/confirm") {
+            const body = JSON.parse(requestBody(init?.body)) as {
+              token: string;
+              confirmed: boolean;
+            };
+            if (!body.confirmed) {
+              return Promise.resolve(response({ ...answer, provider_egress: "not_sent" }));
+            }
+            return new Promise<Response>((resolve, reject) => {
+              completeOldConfirmation = () => {
+                if (outcome === "success") resolve(response(answer));
+                else reject(new Error("stale confirmation failed"));
+              };
+            });
+          }
+          return Promise.resolve(response({ error: "not_found" }, 404));
+        }),
+      );
+
+      renderPanel();
+      fireEvent.change(await screen.findByLabelText("Your question"), {
+        target: { value: "Why does my request match this route?" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Prepare answer" }));
+      await screen.findByRole("heading", { name: "Review before sending" });
+      fireEvent.click(screen.getByRole("button", { name: "Send to provider" }));
+      await waitFor(() => expect(completeOldConfirmation).toBeDefined());
+
+      fireEvent(window, new Event("pagehide"));
+      const pageshow = new Event("pageshow");
+      Object.defineProperty(pageshow, "persisted", { value: true });
+      fireEvent(window, pageshow);
+      fireEvent.change(screen.getByLabelText("Your question"), {
+        target: { value: nextQuestion },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Prepare answer" }));
+
+      expect(await screen.findByText(nextQuestion)).toBeInTheDocument();
+      await act(async () => {
+        completeOldConfirmation?.();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+
+      expect(screen.getByText(nextQuestion)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Send to provider" })).toBeEnabled();
+      expect(screen.queryByText(answer.answer)).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+  }
 
   it("shows a clear fallback when the binary has no Ask Jul endpoint", async () => {
     vi.stubGlobal(

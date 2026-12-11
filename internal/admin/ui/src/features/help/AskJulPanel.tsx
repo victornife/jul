@@ -364,12 +364,15 @@ export function AskJulPanel() {
       return;
     }
     const active = beginRequest();
+    const generation = contextGeneration.current;
     try {
       const next = await confirmAskJul(preview.token, confirmed, active.signal);
+      if (generation !== contextGeneration.current || controller.current !== active) return;
       setPreview(undefined);
       setResult(next);
       addCarryForward(next);
     } catch (caught) {
+      if (generation !== contextGeneration.current || controller.current !== active) return;
       if (active.signal.aborted)
         announce(
           "Request cancelled. Provider egress: unknown — the provider may already have received it. Your conversation is kept; ask again when ready.",

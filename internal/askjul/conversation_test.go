@@ -122,6 +122,7 @@ func TestRefersBackDistinguishesThatClausesFromDemonstrativeReferences(t *testin
 		wantRefer bool
 	}{
 		{question: "How do I check that the configuration is valid?", wantRefer: false},
+		{question: "How do I verify that retries are enabled?", wantRefer: false},
 		{question: "Why does that route have priority?", wantRefer: true},
 	}
 	for _, tt := range tests {
@@ -130,6 +131,18 @@ func TestRefersBackDistinguishesThatClausesFromDemonstrativeReferences(t *testin
 				t.Fatalf("refersBack(%q) = %t, want %t", tt.question, got, tt.wantRefer)
 			}
 		})
+	}
+}
+
+func TestSelfContainedRetryQuestionDoesNotRequestClarification(t *testing.T) {
+	s := testService(t, false, nil, nil, nil)
+	_, got := s.prepareRequest(
+		Request{Question: "How do I verify that retries are enabled?"},
+		s.build,
+		"operator",
+	)
+	if got.Status == statusClarification {
+		t.Fatalf("self-contained question requested clarification: %s/%s", got.Status, got.Reason)
 	}
 }
 
