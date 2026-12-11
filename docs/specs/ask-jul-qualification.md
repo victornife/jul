@@ -144,3 +144,13 @@ listener, gated by RBAC `ask:use` and private settings, even though Lean has no
 Console UI. The Release 1 decision describes Lean+askjul as the CLI-help
 profile, so this API exposure needs explicit acceptance or removal before
 #790/#791 promote it.
+
+## Recorded evidence
+
+| Date | Kind | Platform | Source | Result |
+| --- | --- | --- | --- | --- |
+| 2026-12-11 | packaged offline, maintainer host | linux/arm64 | `195a2a14` | 38/38 checks, [JSON](../reviews/evidence/2026-12-11-askjul-qualification/linux-arm64-offline.json) |
+
+Hosted Linux, Windows and macOS runs upload `askjul-qualification-<OS>` from
+the `askjul` CI matrix on each pull request head. Real-provider and
+independent-operator evidence: **pending authorization**.
