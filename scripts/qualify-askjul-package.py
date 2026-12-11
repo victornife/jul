@@ -674,6 +674,110 @@ def cli_example_checks(evidence, packages, work):
                     f"exit {result.returncode}; importer absent from Lean+askjul")
 
 
+class Terminal:
+    """Runs a packaged `jul ask` session on a pseudo-terminal (POSIX only)."""
+
+    def __init__(self, binary, arguments, env):
+        self.master, slave = os.openpty()
+        self.process = subprocess.Popen([str(binary), *arguments], stdin=slave, stdout=slave, stderr=slave,
+                                        env=env, close_fds=True)
+        os.close(slave)
+        self.output = ""
+
+    def expect(self, text, timeout=20):
+        import select
+        deadline = time.time() + timeout
+        while text not in self.output:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                raise TimeoutError(f"waited for {text!r}")
+            ready, _, _ = select.select([self.master], [], [], remaining)
+            if ready:
+                try:
+                    chunk = os.read(self.master, 65536)
+                except OSError:
+                    chunk = b""
+                if not chunk:
+                    raise TimeoutError(f"session ended before {text!r}")
+                self.output += chunk.decode("utf-8", errors="replace")
+        position = self.output.index(text) + len(text)
+        consumed, self.output = self.output[:position], self.output[position:]
+        return consumed
+
+    def send(self, line):
+        os.write(self.master, (line + "\n").encode("utf-8"))
+
+    def interrupt(self):
+        self.process.send_signal(signal.SIGINT)
+
+    def close(self, timeout=10):
+        try:
+            code = self.process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            code = self.process.wait(timeout=10)
+        os.close(self.master)
+        return code
+
+
+def cli_session_checks(evidence, packages, work):
+    """The #803 CLI conversation in a packaged interactive terminal, offline."""
+    if os.name == "nt":
+        return
+    profile = "lean-askjul"
+    binary = packages[profile]["binary"]
+    lab = work / "lab-cli-session"
+    lab.mkdir(parents=True)
+    disabled, provider = lab / "disabled.toml", lab / "provider.toml"
+    write_private(disabled, settings_text(enabled=False))
+    write_private(provider, settings_text())
+    env = {key: value for key, value in os.environ.items() if key != "JUL_ASK_JUL_CREDENTIAL"}
+    env.update({"TERM": "dumb", "QUAL_PROVIDER_CREDENTIAL": FAKE_CREDENTIAL})
+
+    session = Terminal(binary, ["ask", "--settings", str(disabled)], env)
+    try:
+        session.expect("ask> ")
+        session.send(FIRST_PROXY_QUESTION)
+        first = session.expect("ask> ")
+        session.send(FOLLOW_UP_QUESTION)
+        follow = session.expect("ask> ")
+        session.send("/quit")
+        code = session.close()
+    except TimeoutError as error:
+        code, first, follow = session.close(), "", str(error)
+    evidence.record("cli-follow-up-uses-generated-context", profile,
+                    code == 0 and "docs/getting-started.md" in first and "docs/cli.md#jul-check" in follow
+                    and "pasted_text_too_long" not in first + follow and "Context unchanged" not in follow,
+                    f"exit {code}; unedited follow-up answered locally: {'docs/cli.md#jul-check' in follow}")
+
+    session = Terminal(binary, ["ask", "--settings", str(provider)], env)
+    outcome = {}
+    try:
+        session.expect("ask> ")
+        session.send(FIRST_PROXY_QUESTION)
+        outcome["preview"] = "Exact question: " + FIRST_PROXY_QUESTION in session.expect("Send this request? [y/N]: ")
+        session.interrupt()
+        outcome["cancelled"] = session.expect("ask> ")
+        session.send("How do I validate a configuration with jul check?")
+        session.expect("Send this request? [y/N]: ")
+        session.send("n")
+        outcome["declined"] = session.expect("ask> ")
+        session.interrupt()
+        session.expect("Ask Jul ended.")
+        code = session.close()
+    except TimeoutError as error:
+        code, outcome["error"] = session.close(), str(error)
+    evidence.record("cli-cancel-keeps-conversation", profile,
+                    outcome.get("preview") is True
+                    and "Request cancelled. Provider egress: not_sent. Your conversation is kept"
+                    in outcome.get("cancelled", ""),
+                    "Ctrl+C at the consent prompt cancels the turn, sends nothing and returns to ask>"
+                    if "cancelled" in outcome else outcome.get("error", "no preview"))
+    evidence.record("cli-decline-and-exit", profile,
+                    "Provider request cancelled; nothing was sent." in outcome.get("declined", "") and code == 130,
+                    f"decline sends nothing; Ctrl+C at ask> ends the session with exit {code}")
+
+
 def route_absence_checks(evidence, packages, work, upstream):
     for profile in ("full", "lean", "lean-askjul"):
         lab = work / f"lab-{profile}"
@@ -1102,6 +1206,7 @@ def main():
                 console_checks(evidence, packages, work, upstream.port)
                 conversation_checks(evidence, packages, work, upstream.port)
                 cli_example_checks(evidence, packages, work)
+                cli_session_checks(evidence, packages, work)
                 route_absence_checks(evidence, packages, work, upstream.port)
         record = {
             "kind": "real-provider" if arguments.real_provider else "packaged-offline",
