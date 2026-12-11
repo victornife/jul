@@ -36,18 +36,25 @@ func TestLeanAskJulBuildRegistersNoAdminRoutes(t *testing.T) {
 	}
 	s.UpdatePolicy(policy)
 	handler := s.routes()
-	for _, path := range []string{"/api/ask-jul/prepare", "/api/ask-jul/confirm"} {
-		request := withLocalAddr(httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`)), "127.0.0.1:43210")
+	for _, path := range []struct {
+		method string
+		path   string
+	}{
+		{method: http.MethodGet, path: "/api/ask-jul"},
+		{method: http.MethodPost, path: "/api/ask-jul/prepare"},
+		{method: http.MethodPost, path: "/api/ask-jul/confirm"},
+	} {
+		request := withLocalAddr(httptest.NewRequest(path.method, path.path, strings.NewReader(`{}`)), "127.0.0.1:43210")
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("Authorization", "Bearer "+token)
 		recorder := httptest.NewRecorder()
 		handler.ServeHTTP(recorder, request)
 		if recorder.Code != http.StatusNotFound {
-			t.Fatalf("%s status = %d, want 404; body=%s", path, recorder.Code, recorder.Body.String())
+			t.Fatalf("%s status = %d, want 404; body=%s", path.path, recorder.Code, recorder.Body.String())
 		}
 	}
 	for _, spec := range Catalog {
-		if strings.HasPrefix(spec.Pattern, "/api/ask-jul/") {
+		if spec.Pattern == "/api/ask-jul" || strings.HasPrefix(spec.Pattern, "/api/ask-jul/") {
 			t.Fatalf("Lean+askjul route catalog contains %s", spec.Pattern)
 		}
 	}

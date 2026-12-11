@@ -78,6 +78,9 @@ func TestCmdCompletionAllShells(t *testing.T) {
 			if !strings.Contains(out, "completion") || !strings.Contains(out, "version") {
 				t.Errorf("%s completion does not reference the new verbs", shell)
 			}
+			if !strings.Contains(out, "ask") || !strings.Contains(out, "settings") {
+				t.Errorf("%s completion does not advertise Ask Jul options", shell)
+			}
 		})
 	}
 }
@@ -99,7 +102,7 @@ func TestCmdCompletionErrors(t *testing.T) {
 
 func TestDispatchVersionAndCompletion(t *testing.T) {
 	// Route-only check: both verbs must be recognized by the dispatcher.
-	for _, verb := range []string{"version", "completion"} {
+	for _, verb := range []string{"version", "completion", "ask"} {
 		handled, _ := dispatchSubcommand([]string{verb, "-h"})
 		if !handled {
 			t.Errorf("dispatchSubcommand(%q) not handled", verb)

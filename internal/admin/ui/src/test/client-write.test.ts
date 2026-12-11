@@ -129,6 +129,8 @@ describe("reviewed Console write inventory", () => {
       previewRawConfig: ["POST"],
       patchConfig: ["POST"],
       patchConfigBatch: ["POST"],
+      prepareAskJul: ["POST"],
+      confirmAskJul: ["POST"],
       fetchPatchCandidate: ["POST"],
       validateConfig: ["POST"],
       applyConfig: ["POST"],

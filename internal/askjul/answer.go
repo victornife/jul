@@ -18,6 +18,7 @@ type providerAnswer struct {
 	Answer               string   `json:"answer"`
 	CitationTopicIDs     []string `json:"citation_topic_ids"`
 	InsufficientEvidence *bool    `json:"insufficient_evidence"`
+	NeedsClarification   *bool    `json:"needs_clarification,omitempty"`
 }
 
 func parseAnswer(content string) (providerAnswer, error) {
@@ -34,8 +35,8 @@ func parseAnswer(content string) (providerAnswer, error) {
 		return providerAnswer{}, fmt.Errorf("answer has trailing data")
 	}
 	if strings.TrimSpace(answer.Answer) == "" || !utf8.ValidString(answer.Answer) ||
-		len([]byte(answer.Answer)) > maxAnswerBytes || len(answer.CitationTopicIDs) == 0 ||
-		answer.InsufficientEvidence == nil {
+		len([]byte(answer.Answer)) > maxAnswerBytes || answer.InsufficientEvidence == nil ||
+		(len(answer.CitationTopicIDs) == 0 && (answer.NeedsClarification == nil || !*answer.NeedsClarification)) {
 		return providerAnswer{}, fmt.Errorf("answer fields are invalid")
 	}
 	return answer, nil

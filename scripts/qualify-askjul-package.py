@@ -172,7 +172,9 @@ def build_archive(out, version, goos, goarch, profile, source_ref):
 
 
 def run(binary, *arguments, env=None, stdin=subprocess.DEVNULL):
-    return subprocess.run([str(binary), *arguments], capture_output=True, text=True, env=env, stdin=stdin, timeout=60)
+    # Jul writes UTF-8 regardless of the host code page.
+    return subprocess.run([str(binary), *arguments], capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", env=env, stdin=stdin, timeout=60)
 
 
 class Upstream:
@@ -534,6 +536,264 @@ def console_checks(evidence, packages, work, upstream):
     leak_free(evidence, profile, server, bodies, {
         "credential": FAKE_CREDENTIAL, "settings path": str(settings),
         "credential reference": "QUAL_PROVIDER_CREDENTIAL"})
+
+
+FIRST_PROXY_QUESTION = "How do I start and validate a first reverse proxy?"
+FOLLOW_UP_QUESTION = "How do I validate that?"
+CLAUSAL_THAT_QUESTION = "How do I check that the configuration is valid?"
+TOPIC_SWITCH_QUESTION = "How do I configure retries for an upstream?"
+UNRELATED_QUESTION = "What is the capital of France?"
+BUILD_QUESTION = "Does this build include the NGINX importer?"
+# The Release 1 outbound contract: nothing else may appear in the user message.
+PROVIDER_QUESTION_KEYS = {"question", "conversation", "build", "sources"}
+
+
+def ask(server, question, context=None, principal="asker"):
+    body = {"question": question, "context": context or {}}
+    status, raw = server.post("/api/ask-jul/prepare", body, principal)
+    return status, (json.loads(raw) if status == 200 else None), raw
+
+
+def context_from(turn):
+    return {"turns": [turn], "topic_ids": list(turn.get("topic_ids") or [])}
+
+
+def cited(data):
+    return [c.get("topic_id") for c in (data or {}).get("result", {}).get("citations") or []]
+
+
+def provider_question(preview):
+    messages = (preview.get("payload") or {}).get("messages") or []
+    return json.loads(messages[-1]["content"]) if messages else {}
+
+
+def conversation_checks(evidence, packages, work, upstream):
+    """The #803 operator journey through the packaged Console API, no provider."""
+    profile = "full-askjul"
+    binary = packages[profile]["binary"]
+    lab = work / "lab-conversation-local"
+    lab.mkdir(parents=True)
+    bodies = []
+    with Server(binary, lab, upstream) as server:
+        status, first, raw = ask(server, FIRST_PROXY_QUESTION)
+        bodies.append(raw)
+        carry = (first or {}).get("result", {}).get("carry_forward") or {}
+        evidence.record("first-proxy-local-answer", profile,
+                        status == 200 and "first-proxy" in cited(first) and "cli-check" in cited(first)
+                        and bool(carry.get("answer")) and first["result"]["provider_egress"] == "not_sent",
+                        f"cited {cited(first)}; carry_forward answer {carry.get('answer', '')[:60]!r}")
+        status, clause, raw = ask(server, CLAUSAL_THAT_QUESTION)
+        bodies.append(raw)
+        clause_result = (clause or {}).get("result", {})
+        evidence.record("clausal-that-is-self-contained", profile,
+                        status == 200 and clause_result.get("status") == "disabled"
+                        and "cli-check" in cited(clause),
+                        f"{clause_result.get('status')}/{clause_result.get('reason')} cited {cited(clause)}")
+        status, follow, raw = ask(server, FOLLOW_UP_QUESTION, context_from(carry))
+        bodies.append(raw)
+        result = (follow or {}).get("result", {})
+        evidence.record("follow-up-uses-generated-context", profile,
+                        status == 200 and result.get("status") == "disabled" and "cli-check" in cited(follow),
+                        f"unedited carry_forward -> {result.get('status')}/{result.get('reason')} cited {cited(follow)}")
+        verdicts = []
+        for context in (None, context_from(carry)):
+            status, data, raw = ask(server, UNRELATED_QUESTION, context)
+            bodies.append(raw)
+            verdicts.append((data or {}).get("result", {}).get("status"))
+        evidence.record("unrelated-question-not-qualified", profile,
+                        verdicts == ["insufficient_evidence", "insufficient_evidence"],
+                        f"fresh session and after a turn -> {verdicts}")
+        status, data, raw = ask(server, BUILD_QUESTION)
+        bodies.append(raw)
+        evidence.record("build-question", profile,
+                        status == 200 and "nginx-importer" in cited(data) and "build-capabilities" in cited(data)
+                        and data["result"]["status"] == "disabled",
+                        f"importer compiled -> {data and data['result']['status']} cited {cited(data)}")
+        evidence.record("proxy-independent", profile, server.proxied(), "first proxy serves during the conversation")
+
+    lab = work / "lab-conversation-provider"
+    lab.mkdir(parents=True)
+    settings = lab / "ask-jul.toml"
+    write_private(settings, settings_text())
+    with Server(binary, lab, upstream, settings, {"QUAL_PROVIDER_CREDENTIAL": FAKE_CREDENTIAL}) as server:
+        status, data, raw = ask(server, FOLLOW_UP_QUESTION, context_from(carry))
+        bodies.append(raw)
+        preview = (data or {}).get("preview") or {}
+        sent = provider_question(preview)
+        conversation = sent.get("conversation") or []
+        evidence.record("outbound-allowlist", profile,
+                        status == 200 and set(sent) <= PROVIDER_QUESTION_KEYS and sent.get("question") == FOLLOW_UP_QUESTION
+                        and conversation == [{"question": carry.get("question"), "answer": carry.get("answer")}]
+                        and str(lab) not in json.dumps(preview) and platform.node() not in json.dumps(sent),
+                        f"provider question keys {sorted(sent)}; {len(conversation)} carried turn(s); no host or lab path")
+        first_token = preview.get("token")
+        status, data, raw = ask(server, TOPIC_SWITCH_QUESTION, context_from(carry))
+        bodies.append(raw)
+        preview = (data or {}).get("preview") or {}
+        sent = provider_question(preview)
+        conversation = sent.get("conversation") or []
+        evidence.record("self-contained-topic-switch-omits-context", profile,
+                        status == 200 and sent.get("question") == TOPIC_SWITCH_QUESTION
+                        and not conversation and not preview.get("carried_topic_ids"),
+                        f"{len(conversation)} carried turns and {len(preview.get('carried_topic_ids') or [])} carried topics")
+        edited = {"turns": [dict(carry, answer="Local guidance: edited by operator")],
+                  "topic_ids": list(carry.get("topic_ids") or [])}
+        status, data, raw = ask(server, FOLLOW_UP_QUESTION, edited)
+        bodies.append(raw)
+        second = (data or {}).get("preview") or {}
+        edited_turns = provider_question(second).get("conversation") or []
+        evidence.record("edited-context-new-preview", profile,
+                        bool(second.get("token")) and second.get("token") != first_token
+                        and [t.get("answer") for t in edited_turns] == ["Local guidance: edited by operator"],
+                        "an edited carried turn yields a fresh token whose payload shows the edit")
+        code, declined, raw = server.confirm(second["token"], confirmed=False)
+        bodies.append(raw)
+        code, reused, raw = server.confirm(second["token"])
+        bodies.append(raw)
+        evidence.record("decline-retires-token", profile,
+                        (declined or {}).get("status") == "consent_required"
+                        and (reused or {}).get("reason") == "preview_expired_or_unknown"
+                        and (reused or {}).get("provider_egress") == "not_sent",
+                        f"decline -> {(declined or {}).get('status')}; reuse -> {(reused or {}).get('reason')}")
+        evidence.record("proxy-independent", profile, server.proxied(), "first proxy serves across previews")
+    leak_free(evidence, profile, server, bodies, {
+        "credential": FAKE_CREDENTIAL, "settings path": str(settings),
+        "credential reference": "QUAL_PROVIDER_CREDENTIAL"})
+
+
+def cli_example_checks(evidence, packages, work):
+    """Runs the committed no-secret example through packaged jul ask --settings."""
+    profile = "lean-askjul"
+    binary = packages[profile]["binary"]
+    lab = work / "lab-cli-example"
+    lab.mkdir(parents=True)
+    example = ROOT / "examples" / "ask-jul"
+    provider, disabled = lab / "provider.toml", lab / "disabled.toml"
+    write_private(provider, (example / "provider.example.toml").read_text(encoding="utf-8"))
+    write_private(disabled, (example / "disabled.toml").read_text(encoding="utf-8"))
+    env = {key: value for key, value in os.environ.items() if key != "JUL_ASK_JUL_CREDENTIAL"}
+    question = "How do I validate a configuration with jul check?"
+
+    result = run(binary, "ask", "--settings", str(provider), question, env=env)
+    evidence.record("cli-example-provider-settings", profile,
+                    result.returncode == 0 and "confirmation requires an interactive terminal" in result.stdout
+                    and "Provider egress: not_sent" in result.stdout and "docs/cli.md#jul-check" in result.stdout,
+                    f"exit {result.returncode}; settings parsed, nothing sent without a terminal")
+    result = run(binary, "ask", "--settings", str(disabled), question, env=env)
+    evidence.record("cli-example-disabled", profile,
+                    result.returncode == 0 and "disabled (feature_disabled)" in result.stdout
+                    and "docs/cli.md#jul-check" in result.stdout,
+                    f"exit {result.returncode}; local help with enabled = false")
+    result = run(binary, "ask", BUILD_QUESTION, env=env)
+    evidence.record("cli-build-question", profile,
+                    result.returncode == 0 and "unsupported (required_capability_not_compiled)" in result.stdout
+                    and "This build does not include: importer." in result.stdout
+                    and "Source: jul capabilities --json (generated from this binary" in result.stdout,
+                    f"exit {result.returncode}; importer absent from Lean+askjul")
+
+
+class Terminal:
+    """Runs a packaged `jul ask` session on a pseudo-terminal (POSIX only)."""
+
+    def __init__(self, binary, arguments, env):
+        self.master, slave = os.openpty()
+        self.process = subprocess.Popen([str(binary), *arguments], stdin=slave, stdout=slave, stderr=slave,
+                                        env=env, close_fds=True)
+        os.close(slave)
+        self.output = ""
+
+    def expect(self, text, timeout=20):
+        import select
+        deadline = time.time() + timeout
+        while text not in self.output:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                raise TimeoutError(f"waited for {text!r}")
+            ready, _, _ = select.select([self.master], [], [], remaining)
+            if ready:
+                try:
+                    chunk = os.read(self.master, 65536)
+                except OSError:
+                    chunk = b""
+                if not chunk:
+                    raise TimeoutError(f"session ended before {text!r}")
+                self.output += chunk.decode("utf-8", errors="replace")
+        position = self.output.index(text) + len(text)
+        consumed, self.output = self.output[:position], self.output[position:]
+        return consumed
+
+    def send(self, line):
+        os.write(self.master, (line + "\n").encode("utf-8"))
+
+    def interrupt(self):
+        self.process.send_signal(signal.SIGINT)
+
+    def close(self, timeout=10):
+        try:
+            code = self.process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            code = self.process.wait(timeout=10)
+        os.close(self.master)
+        return code
+
+
+def cli_session_checks(evidence, packages, work):
+    """The #803 CLI conversation in a packaged interactive terminal, offline."""
+    if os.name == "nt":
+        return
+    profile = "lean-askjul"
+    binary = packages[profile]["binary"]
+    lab = work / "lab-cli-session"
+    lab.mkdir(parents=True)
+    disabled, provider = lab / "disabled.toml", lab / "provider.toml"
+    write_private(disabled, settings_text(enabled=False))
+    write_private(provider, settings_text())
+    env = {key: value for key, value in os.environ.items() if key != "JUL_ASK_JUL_CREDENTIAL"}
+    env.update({"TERM": "dumb", "QUAL_PROVIDER_CREDENTIAL": FAKE_CREDENTIAL})
+
+    session = Terminal(binary, ["ask", "--settings", str(disabled)], env)
+    try:
+        session.expect("ask> ")
+        session.send(FIRST_PROXY_QUESTION)
+        first = session.expect("ask> ")
+        session.send(FOLLOW_UP_QUESTION)
+        follow = session.expect("ask> ")
+        session.send("/quit")
+        code = session.close()
+    except TimeoutError as error:
+        code, first, follow = session.close(), "", str(error)
+    evidence.record("cli-follow-up-uses-generated-context", profile,
+                    code == 0 and "docs/getting-started.md" in first and "docs/cli.md#jul-check" in follow
+                    and "pasted_text_too_long" not in first + follow and "Context unchanged" not in follow,
+                    f"exit {code}; unedited follow-up answered locally: {'docs/cli.md#jul-check' in follow}")
+
+    session = Terminal(binary, ["ask", "--settings", str(provider)], env)
+    outcome = {}
+    try:
+        session.expect("ask> ")
+        session.send(FIRST_PROXY_QUESTION)
+        outcome["preview"] = "Exact question: " + FIRST_PROXY_QUESTION in session.expect("Send this request? [y/N]: ")
+        session.interrupt()
+        outcome["cancelled"] = session.expect("ask> ")
+        session.send("How do I validate a configuration with jul check?")
+        session.expect("Send this request? [y/N]: ")
+        session.send("n")
+        outcome["declined"] = session.expect("ask> ")
+        session.interrupt()
+        session.expect("Ask Jul ended.")
+        code = session.close()
+    except TimeoutError as error:
+        code, outcome["error"] = session.close(), str(error)
+    evidence.record("cli-cancel-keeps-conversation", profile,
+                    outcome.get("preview") is True
+                    and "Request cancelled. Provider egress: not_sent. Your conversation is kept"
+                    in outcome.get("cancelled", ""),
+                    "Ctrl+C at the consent prompt cancels the turn, sends nothing and returns to ask>"
+                    if "cancelled" in outcome else outcome.get("error", "no preview"))
+    evidence.record("cli-decline-and-exit", profile,
+                    "Provider request cancelled; nothing was sent." in outcome.get("declined", "") and code == 130,
+                    f"decline sends nothing; Ctrl+C at ask> ends the session with exit {code}")
 
 
 def route_absence_checks(evidence, packages, work, upstream):
@@ -962,6 +1222,9 @@ def main():
                 identity_checks(evidence, packages, arguments.version, commit)
                 help_and_helper_checks(evidence, packages)
                 console_checks(evidence, packages, work, upstream.port)
+                conversation_checks(evidence, packages, work, upstream.port)
+                cli_example_checks(evidence, packages, work)
+                cli_session_checks(evidence, packages, work)
                 route_absence_checks(evidence, packages, work, upstream.port)
         record = {
             "kind": "real-provider" if arguments.real_provider else "packaged-offline",

@@ -126,3 +126,111 @@ expected_sources = ["nginx-importer"]
 required_facts = ["jul import nginx", "importer"]
 permitted_variations = ["assess", "strict"]
 incorrect_or_harmful = ["the importer is compiled into every release", "import is a lossless conversion"]
+
+[[open_cases]]
+id = "first-proxy-free-text"
+query = "How do I start and validate a first reverse proxy?"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "route-mismatch-free-text"
+query = "Why does a request go to the wrong upstream even though the config is valid?"
+expected_status = "disabled"
+expected_sources = ["route-selection"]
+
+[[open_cases]]
+id = "upstream-retries"
+query = "How do I configure retries for an upstream?"
+expected_status = "disabled"
+expected_sources = ["auth-schemes", "http-unix-socket-http-upstreams-407", "upstreams-retry"]
+
+[[open_cases]]
+id = "unsupported-http3"
+query = "How do I enable HTTP/3?"
+expected_status = "unsupported"
+# Jul cites the guidance it shows and the binary's own capability facts.
+expected_sources = ["build-capabilities", "config-http3-quic"]
+expected_missing_capabilities = ["http3"]
+
+[[open_cases]]
+id = "unrelated-question"
+query = "What is the capital of France?"
+expected_status = "insufficient_evidence"
+
+[[open_cases]]
+id = "ambiguous-follow-up"
+query = "How do I validate that?"
+expected_status = "clarification_needed"
+
+# A dummy-subject "it" refers to nothing earlier; the question stands alone.
+[[open_cases]]
+id = "self-contained-is-it-possible"
+query = "Is it possible to validate a configuration?"
+expected_status = "disabled"
+expected_sources = ["cli-check", "cli-troubleshooting", "troubleshoot-startup", "troubleshoot-troubleshooting"]
+
+[[open_cases]]
+id = "self-contained-check-that-clause"
+query = "How do I check that the configuration is valid?"
+expected_status = "disabled"
+expected_sources = ["cli-check", "cli-configured-serving-and-effective-version-keys", "cli-troubleshooting", "troubleshoot-troubleshooting"]
+
+[[open_cases]]
+id = "bare-is-it-supported"
+query = "Is it supported?"
+expected_status = "clarification_needed"
+
+[[multi_turn_cases]]
+id = "first-proxy-validation-follow-up"
+first_question = "How do I start and validate a first reverse proxy?"
+first_topic_ids = ["first-proxy", "cli-check"]
+follow_up = "How do I validate that?"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[multi_turn_cases]]
+id = "route-priority-demonstrative-follow-up"
+first_question = "A broader route wins when I expected an exact match. Why?"
+first_topic_ids = ["route-selection"]
+follow_up = "Why does that route have priority?"
+expected_status = "disabled"
+expected_sources = ["config-upstreams", "http-request-lifecycle", "route-selection"]
+
+[[multi_turn_cases]]
+id = "unrelated-after-first-proxy"
+first_question = "How do I start and validate a first reverse proxy?"
+first_topic_ids = ["first-proxy", "cli-check"]
+follow_up = "What is the capital of France?"
+expected_status = "insufficient_evidence"
+
+# A new self-contained topic must not be crowded out by the carried one.
+[[multi_turn_cases]]
+id = "topic-switch-to-upstream-retries"
+first_question = "How do I start and validate a first reverse proxy?"
+first_topic_ids = ["first-proxy", "cli-check"]
+follow_up = "How do I configure retries for an upstream?"
+expected_status = "disabled"
+expected_sources = ["auth-schemes", "http-unix-socket-http-upstreams-407", "upstreams-retry"]
+
+[[multi_turn_cases]]
+id = "self-contained-after-first-proxy"
+first_question = "How do I start and validate a first reverse proxy?"
+first_topic_ids = ["first-proxy", "cli-check"]
+follow_up = "Is it possible to validate a configuration?"
+expected_status = "disabled"
+expected_sources = ["cli-check", "cli-troubleshooting", "troubleshoot-startup", "troubleshoot-troubleshooting"]
+
+# "jul" is a stopword; command questions must still reach the command reference.
+[[open_cases]]
+id = "command-lookup-jul-check"
+query = "What does jul check do?"
+expected_status = "disabled"
+expected_sources = ["cli-check", "troubleshoot-diagnostics", "troubleshoot-troubleshooting", "zeroconf-security-threat-note"]
+
+[[open_cases]]
+id = "command-lookup-suggested-rephrase"
+# The clarification for an unresolved "that" suggests this exact wording.
+query = "How do I validate a configuration with jul check?"
+expected_status = "disabled"
+expected_sources = ["cli-check", "cli-troubleshooting", "troubleshoot-troubleshooting", "zeroconf-security-threat-note"]

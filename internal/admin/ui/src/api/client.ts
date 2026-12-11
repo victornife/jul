@@ -2023,6 +2023,187 @@ export function fetchMe(): Promise<Identity> {
   return api<unknown>("/admin/me").then((d) => IdentitySchema.parse(d));
 }
 
+export const AskJulBuildSchema = z.object({
+  product: z.string(),
+  version: z.string(),
+  commit: z.string(),
+  dirty: z.boolean(),
+  os: z.string(),
+  arch: z.string(),
+  manifest_digest: z.string(),
+  capabilities: z.record(z.string(), z.boolean()),
+});
+export type AskJulBuild = z.infer<typeof AskJulBuildSchema>;
+
+const AskJulProviderStateSchema = z.object({
+  state: z.string(),
+  destination: z.string().optional(),
+  model: z.string().optional(),
+  credential_owner: z.string(),
+});
+
+export const AskJulOverviewSchema = z.object({
+  build: AskJulBuildSchema,
+  manifest_digest: z.string(),
+  topics: z.number().int().nonnegative(),
+  provider: AskJulProviderStateSchema,
+  starters: z.array(z.object({ id: z.string(), text: z.string() })),
+  limits: z.object({
+    question_bytes: z.number().int().positive(),
+    context_turns: z.number().int().nonnegative(),
+    carried_answer_bytes: z.number().int().positive(),
+    context_bytes: z.number().int().positive(),
+    carried_topics: z.number().int().nonnegative(),
+    preview_seconds: z.number().int().positive(),
+    deadline_seconds: z.number().int().positive(),
+  }),
+});
+export type AskJulOverview = z.infer<typeof AskJulOverviewSchema>;
+
+const AskJulCitationSchema = z.object({
+  topic_id: z.string(),
+  heading: z.string(),
+  source: z.string(),
+  anchor: z.string(),
+  source_digest: z.string(),
+  source_commit: z.string(),
+  source_pinned: z.boolean(),
+  release: z.string(),
+  verified_release: z.boolean(),
+});
+
+const AskJulGuidanceSchema = z.object({
+  topic_id: z.string(),
+  heading: z.string(),
+  source: z.string(),
+  anchor: z.string().optional(),
+  excerpt: z.string(),
+});
+
+export const AskJulTurnSchema = z.object({
+  question: z.string(),
+  answer: z.string().optional(),
+  topic_ids: z.array(z.string()).optional(),
+});
+export type AskJulTurn = z.infer<typeof AskJulTurnSchema>;
+
+export const AskJulResultSchema = z.object({
+  status: z.string(),
+  reason: z.string().optional(),
+  question_id: z.string().optional(),
+  question: z.string().optional(),
+  build: AskJulBuildSchema,
+  manifest_digest: z.string().optional(),
+  answer: z.string().optional(),
+  citations: z.array(AskJulCitationSchema).optional(),
+  native_help: z.array(
+    z.object({
+      command: z.string(),
+      source: z.string(),
+      anchor: z.string().optional(),
+    }),
+  ),
+  provider_egress: z.enum(["not_sent", "sent", "unknown"]),
+  guidance: z.array(AskJulGuidanceSchema).optional(),
+  missing_capabilities: z.array(z.string()).optional(),
+  carry_forward: AskJulTurnSchema.optional(),
+  suggestions: z.array(z.object({ id: z.string(), text: z.string() })).optional(),
+});
+export type AskJulResult = z.infer<typeof AskJulResultSchema>;
+
+export const AskJulPreviewSchema = z.object({
+  token: z.string(),
+  expires_at: z.string(),
+  question_id: z.string(),
+  destination: z.string(),
+  model: z.string(),
+  credential_owner: z.string(),
+  question: z.string(),
+  conversation: z
+    .array(z.object({ question: z.string(), answer: z.string().optional() }))
+    .optional(),
+  carried_topic_ids: z.array(z.string()).optional(),
+  payload: z.object({
+    model: z.string(),
+    messages: z.array(z.object({ role: z.string(), content: z.string() })),
+    stream: z.boolean(),
+    max_tokens: z.number().int(),
+  }),
+  request_bytes: z.number().int().nonnegative(),
+  sources: z.array(AskJulCitationSchema),
+  build: AskJulBuildSchema,
+  manifest_digest: z.string(),
+});
+export type AskJulPreview = z.infer<typeof AskJulPreviewSchema>;
+
+export const AskJulProviderQuestionSchema = z.object({
+  question: z.string(),
+  conversation: z
+    .array(z.object({ question: z.string(), answer: z.string().optional() }))
+    .optional(),
+  build: AskJulBuildSchema,
+  sources: z.array(
+    z.object({
+      topic_id: z.string(),
+      source: z.string(),
+      anchor: z.string(),
+      digest: z.string(),
+      content: z.string(),
+    }),
+  ),
+});
+
+export const AskJulPrepareResponseSchema = z.object({
+  preview: AskJulPreviewSchema.optional(),
+  result: AskJulResultSchema,
+});
+export type AskJulPrepareResponse = z.infer<typeof AskJulPrepareResponseSchema>;
+
+export interface AskJulRequest {
+  readonly question_id?: string;
+  readonly question?: string;
+  readonly context?: AskJulContext;
+}
+
+export interface AskJulContext {
+  readonly turns?: readonly AskJulTurn[];
+  readonly topic_ids?: readonly string[];
+}
+
+export function fetchAskJulOverview(signal?: AbortSignal): Promise<AskJulOverview> {
+  return api<unknown>("/ask-jul", signal ? { signal } : undefined).then((data) =>
+    AskJulOverviewSchema.parse(data),
+  );
+}
+
+export function prepareAskJul(
+  request: AskJulRequest,
+  signal?: AbortSignal,
+): Promise<AskJulPrepareResponse> {
+  return api<unknown>("/ask-jul/prepare", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(request),
+    ...(signal ? { signal } : {}),
+  }).then((data) => AskJulPrepareResponseSchema.parse(data));
+}
+
+export function confirmAskJul(
+  token: string,
+  confirmed: boolean,
+  signal?: AbortSignal,
+  keepalive?: boolean,
+): Promise<AskJulResult> {
+  return api<unknown>("/ask-jul/confirm", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token, confirmed }),
+    ...(signal ? { signal } : {}),
+    // Lets a withdrawal outlive the page when the operator navigates away.
+    ...(keepalive ? { keepalive } : {}),
+  }).then((data) => AskJulResultSchema.parse(data));
+}
+
 export function fetchTrafficControls(): Promise<TrafficControls> {
   return api<unknown>("/traffic-controls").then((d) => TrafficControlsSchema.parse(d));
 }

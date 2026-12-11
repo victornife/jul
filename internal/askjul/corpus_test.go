@@ -205,10 +205,31 @@ func TestCorpusLookupAndLexicalSelectionFailuresAndCaps(t *testing.T) {
 }
 
 type evaluationPack struct {
-	Version               int                 `toml:"version"`
-	ProviderAnswerQuality string              `toml:"provider_answer_quality"`
-	PrepareCases          []prepareEvaluation `toml:"prepare_cases"`
-	RankerFixtures        []rankerFixture     `toml:"ranker_fixtures"`
+	Version               int                   `toml:"version"`
+	ProviderAnswerQuality string                `toml:"provider_answer_quality"`
+	PrepareCases          []prepareEvaluation   `toml:"prepare_cases"`
+	RankerFixtures        []rankerFixture       `toml:"ranker_fixtures"`
+	OpenCases             []openEvaluation      `toml:"open_cases"`
+	MultiTurnCases        []multiTurnEvaluation `toml:"multi_turn_cases"`
+}
+
+type openEvaluation struct {
+	ID                          string   `toml:"id"`
+	Query                       string   `toml:"query"`
+	ContextQuestions            []string `toml:"context_questions"`
+	ContextTopicIDs             []string `toml:"context_topic_ids"`
+	ExpectedStatus              string   `toml:"expected_status"`
+	ExpectedSources             []string `toml:"expected_sources"`
+	ExpectedMissingCapabilities []string `toml:"expected_missing_capabilities"`
+}
+
+type multiTurnEvaluation struct {
+	ID              string   `toml:"id"`
+	FirstQuestion   string   `toml:"first_question"`
+	FirstTopicIDs   []string `toml:"first_topic_ids"`
+	FollowUp        string   `toml:"follow_up"`
+	ExpectedStatus  string   `toml:"expected_status"`
+	ExpectedSources []string `toml:"expected_sources"`
 }
 
 type answerRubric struct {
@@ -370,6 +391,111 @@ func TestRankerFixturesSelectExpectedSources(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOpenQuestionGroundingEvaluation(t *testing.T) {
+	pack := loadEvaluationPack(t)
+	if len(pack.OpenCases) < 5 {
+		t.Fatalf("open-question cases = %d, want at least 5", len(pack.OpenCases))
+	}
+	s := testService(t, false, nil, nil, nil)
+	for _, testCase := range pack.OpenCases {
+		t.Run(testCase.ID, func(t *testing.T) {
+			context := Context{TopicIDs: testCase.ContextTopicIDs}
+			for _, question := range testCase.ContextQuestions {
+				context.Turns = append(context.Turns, Turn{Question: question})
+			}
+			_, got := s.prepareRequest(Request{Question: testCase.Query, Context: context}, s.build, "evaluation")
+			if string(got.Status) != testCase.ExpectedStatus {
+				t.Fatalf("status = %s/%s, want %s", got.Status, got.Reason, testCase.ExpectedStatus)
+			}
+			gotSources := make([]string, 0, len(got.Citations))
+			for _, citation := range got.Citations {
+				gotSources = append(gotSources, citation.TopicID)
+			}
+			sort.Strings(gotSources)
+			wantSources := append([]string(nil), testCase.ExpectedSources...)
+			sort.Strings(wantSources)
+			if strings.Join(gotSources, ",") != strings.Join(wantSources, ",") {
+				t.Fatalf("sources = %v, want %v", gotSources, wantSources)
+			}
+			if strings.Join(got.MissingCapabilities, ",") != strings.Join(testCase.ExpectedMissingCapabilities, ",") {
+				t.Fatalf("missing capabilities = %v, want %v", got.MissingCapabilities, testCase.ExpectedMissingCapabilities)
+			}
+			if got.Status == statusUnsupported && len(got.Guidance) == 0 {
+				t.Fatal("unsupported feature omitted local guidance")
+			}
+		})
+	}
+}
+
+func TestMultiTurnGroundingEvaluation(t *testing.T) {
+	pack := loadEvaluationPack(t)
+	if len(pack.MultiTurnCases) == 0 {
+		t.Fatal("evaluation pack has no multi-turn cases")
+	}
+	s := testService(t, false, nil, nil, nil)
+	for _, testCase := range pack.MultiTurnCases {
+		t.Run(testCase.ID, func(t *testing.T) {
+			context := Context{
+				Turns: []Turn{{Question: testCase.FirstQuestion, TopicIDs: testCase.FirstTopicIDs}},
+			}
+			_, got := s.prepareRequest(Request{Question: testCase.FollowUp, Context: context}, s.build, "evaluation")
+			if string(got.Status) != testCase.ExpectedStatus {
+				t.Fatalf("status = %s/%s, want %s", got.Status, got.Reason, testCase.ExpectedStatus)
+			}
+			gotSources := make([]string, 0, len(got.Citations))
+			for _, citation := range got.Citations {
+				gotSources = append(gotSources, citation.TopicID)
+			}
+			sort.Strings(gotSources)
+			wantSources := append([]string(nil), testCase.ExpectedSources...)
+			sort.Strings(wantSources)
+			if strings.Join(gotSources, ",") != strings.Join(wantSources, ",") {
+				t.Fatalf("sources = %v, want %v", gotSources, wantSources)
+			}
+		})
+	}
+}
+
+// A self-contained question must get the same answer after an earlier turn as
+// in a fresh session: carried context may resolve a back-reference but never
+// admits, suppresses or reorders an independent question.
+func TestSelfContainedQuestionsIgnoreCarriedContext(t *testing.T) {
+	pack := loadEvaluationPack(t)
+	s := testService(t, false, nil, nil, nil)
+	prior := Context{
+		Turns:    []Turn{{Question: "How do I start and validate a first reverse proxy?", Answer: "Local guidance: Proxy to a backend"}},
+		TopicIDs: []string{"first-proxy", "cli-check"},
+	}
+	checked := 0
+	for _, testCase := range pack.OpenCases {
+		if len(testCase.ContextQuestions) > 0 || len(testCase.ContextTopicIDs) > 0 || refersBack(testCase.Query) {
+			continue
+		}
+		checked++
+		t.Run(testCase.ID, func(t *testing.T) {
+			_, fresh := s.prepareRequest(Request{Question: testCase.Query}, s.build, "evaluation")
+			_, after := s.prepareRequest(Request{Question: testCase.Query, Context: prior}, s.build, "evaluation")
+			if fresh.Status != after.Status || fresh.Reason != after.Reason {
+				t.Fatalf("status after a turn = %s/%s, fresh = %s/%s", after.Status, after.Reason, fresh.Status, fresh.Reason)
+			}
+			if got, want := citationIDs(after.Citations), citationIDs(fresh.Citations); got != want {
+				t.Fatalf("sources after a turn = %s, fresh = %s", got, want)
+			}
+		})
+	}
+	if checked < 5 {
+		t.Fatalf("self-contained open cases = %d, want at least 5", checked)
+	}
+}
+
+func citationIDs(citations []citation) string {
+	ids := make([]string, 0, len(citations))
+	for _, citation := range citations {
+		ids = append(ids, citation.TopicID)
+	}
+	return strings.Join(ids, ",")
 }
 
 func TestCorpusIdentifierValidation(t *testing.T) {

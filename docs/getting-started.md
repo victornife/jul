@@ -249,6 +249,27 @@ token. The console shows:
 
 Keep the admin listener on loopback and protect the token in production.
 
+### Optional Ask Jul documentation help
+
+The standard build above does not include Ask Jul. To try the optional
+documentation-help candidate, build with both `console` and `askjul` tags,
+grant the `ask:use` permission, and follow the
+[Ask Jul first-time guide](ask-jul.md). Provider settings are optional. In the
+terminal, run `jul ask`; in the Console, open **Help → Ask Jul**. Ask:
+
+> How do I start and validate a first reverse proxy?
+
+then follow up with:
+
+> How do I validate that?
+
+Review the cited documentation and the running build identity. Use the existing
+route tester and `jul check` to validate your own configuration; Ask Jul
+explains documentation and never tests or changes a live route. Provider use
+is optional and requires a review-and-confirm step for every request. With no
+provider configured, use the local excerpts, `jul help`, and the ordinary
+Console Routes tools.
+
 ---
 
 ## Validate and format configs

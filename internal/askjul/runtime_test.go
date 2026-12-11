@@ -51,6 +51,39 @@ credential_ref = "${env:ASKJUL_TEST_CREDENTIAL}"
 	}
 }
 
+func TestRuntimeOverviewIsSecretFreeAndDoesNotResolveCredential(t *testing.T) {
+	const credentialName = "ASKJUL_OVERVIEW_CREDENTIAL_DO_NOT_RESOLVE"
+	t.Setenv(credentialName, "")
+	path := writePrivateSettings(t, `enabled = true
+endpoint = "https://api.openai.com/v1/chat/completions"
+allowed_host = "api.openai.com"
+model = "overview-model"
+credential_ref = "${env:`+credentialName+`}"
+`)
+	runtime, err := newRuntime(path, testBuildIdentity(), &fakeHelper{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	overview := runtime.Overview(t.Context())
+	if overview.Provider.State != "enabled" || overview.Provider.Model != "overview-model" ||
+		overview.Provider.Destination != "https://api.openai.com/v1/chat/completions" ||
+		overview.Provider.CredentialOwner != credentialOwnerDeploymentAdmin {
+		t.Fatalf("provider overview = %+v", overview.Provider)
+	}
+	encoded, err := json.Marshal(overview)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(encoded, []byte(path)) || bytes.Contains(encoded, []byte(credentialName)) ||
+		bytes.Contains(encoded, []byte("credential_ref")) {
+		t.Fatalf("overview disclosed settings details: %s", encoded)
+	}
+	if overview.Topics == 0 || overview.ManifestDigest == "" || len(overview.Starters) == 0 ||
+		overview.Limits.QuestionBytes != maxQuestionBytes {
+		t.Fatalf("overview omitted release or request metadata: %+v", overview)
+	}
+}
+
 func TestRuntimeSettingsChangeInvalidatesConfirmation(t *testing.T) {
 	path := writePrivateSettings(t, privateSettingsText("model-one"))
 	helper := &fakeHelper{}
@@ -68,6 +101,47 @@ func TestRuntimeSettingsChangeInvalidatesConfirmation(t *testing.T) {
 	result := runtime.Confirm(context.Background(), preview.Token, "operator-1", true, func(context.Context, string) bool { return true })
 	if result.Status != statusUnavailable || result.Reason != "settings_changed" || helper.calls != 0 {
 		t.Fatalf("changed settings did not invalidate confirmation: %+v helper=%d", result, helper.calls)
+	}
+}
+
+func TestRuntimeDeclineRetiresPreviewWhateverTheSettings(t *testing.T) {
+	for name, replacement := range map[string]string{
+		"invalid":  "enabled = [\n",
+		"disabled": "enabled = false\n",
+		"missing":  "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := writePrivateSettings(t, privateSettingsText("model-one"))
+			helper := &fakeHelper{}
+			runtime, err := newRuntime(path, testBuildIdentity(), helper)
+			if err != nil {
+				t.Fatal(err)
+			}
+			preview, status := runtime.Prepare(t.Context(), "first-proxy", "operator-1")
+			if status.Status != statusAvailable {
+				t.Fatalf("preview = %+v", status)
+			}
+			if replacement == "" {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(path, []byte(replacement), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for attempt := range 2 {
+				// A repeated withdrawal is a no-op, so clients can retry safely.
+				result := runtime.Confirm(t.Context(), preview.Token, "operator-1", false, nil)
+				if result.Status != statusConsentRequired || result.ProviderEgress != egressNotSent {
+					t.Fatalf("decline %d = %+v", attempt, result)
+				}
+			}
+			runtime.service.mu.Lock()
+			_, pending := runtime.service.pending[preview.Token]
+			runtime.service.mu.Unlock()
+			if pending || helper.calls != 0 {
+				t.Fatalf("declined preview still pending=%v helper calls=%d", pending, helper.calls)
+			}
+		})
 	}
 }
 

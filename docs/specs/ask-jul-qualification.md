@@ -54,6 +54,15 @@ the extracted binary. It asserts:
 | `insufficient-evidence` | Full+askjul | an uncurated question gets `insufficient_evidence` and the `jul help` next step |
 | `settings-privacy` | Full+askjul, Unix | group/other-readable settings are refused |
 | `no-secret-or-path-disclosure` | Full+askjul | credential, credential reference and settings path are absent from all responses and the server log |
+| `first-proxy-local-answer`, `follow-up-uses-generated-context`, `clausal-that-is-self-contained` | Full+askjul | the first-proxy question cites `first-proxy` and `cli-check`; its unedited `carry_forward` resolves "How do I validate that?" without `pasted_text_too_long`; "How do I check that the configuration is valid?" reaches `cli-check` |
+| `unrelated-question-not-qualified` | Full+askjul | "What is the capital of France?" is `insufficient_evidence` in a fresh session and after a turn |
+| `build-question` | Full+askjul | the importer question cites `nginx-importer` and the generated `build-capabilities` source |
+| `outbound-allowlist`, `self-contained-topic-switch-omits-context` | Full+askjul | a genuine follow-up preview carries the turn verbatim; a self-contained upstream-retries preview after that turn carries no earlier conversation or topic IDs; both payloads contain only `question`, `conversation`, `build` and `sources` |
+| `edited-context-new-preview`, `decline-retires-token` | Full+askjul | an edited carried turn yields a new token whose payload shows the edit; a declined token cannot be confirmed afterwards |
+| `cli-example-provider-settings`, `cli-example-disabled` | Lean+askjul | the committed [`examples/ask-jul`](../../examples/ask-jul/README.md) settings pass the real `jul ask --settings` parser; without a terminal nothing is sent |
+| `cli-build-question` | Lean+askjul | `jul ask` reports `unsupported (required_capability_not_compiled)` for the importer and cites the binary's generated capabilities |
+| `cli-follow-up-uses-generated-context` | Lean+askjul, Unix | in an interactive `jul ask` session on a pseudo-terminal, the first-proxy answer is followed by "How do I validate that?", answered from the unedited carried turn with a `cli-check` citation |
+| `cli-cancel-keeps-conversation`, `cli-decline-and-exit` | Lean+askjul, Unix | Ctrl+C at the consent prompt cancels only that turn, reports `not_sent` and returns to `ask>`; declining sends nothing; Ctrl+C at `ask>` ends the session with exit 130 |
 | `console-route` | Lean, Full, Lean+askjul | `/api/ask-jul/prepare` and `/confirm` return 404 in each, including Lean+askjul with an explicit `ask:use` principal |
 | `proxy-independent` | all | the first proxy keeps serving through every Ask Jul outcome |
 
@@ -63,9 +72,31 @@ tests. The JSON evidence is uploaded as `askjul-qualification-<OS>`.
 
 **What this does not prove:** a real provider's behaviour, answer quality,
 helper memory/latency under a real TLS exchange, attested release identity
-(`verified_release`), Console UI or CLI command behaviour (#790/#791), or
-first-use operator performance. The normal release matrix still ships only
+(`verified_release`), Console UI rendering, or first-use operator
+performance. Because the packaged helper refuses loopback and private
+destinations, no packaged run can complete a provider turn offline: the
+fake-provider answer, cancellation while a provider call is in flight, and
+Console Cancel are covered only by the tagged Go tests and the mocked Console
+Playwright suite until the authorized real-provider run (#797). Windows has
+no pseudo-terminal in this harness, so the interactive CLI checks run on
+Linux and macOS only. The normal release matrix still ships only
 Lean and Full; no opt-in archive is published until #62 selects it.
+
+**Release 1 source-versus-package disposition (open, not waived):** tagged Go
+tests with an injected fake helper and mocked-API Console tests prove source
+behavior, not behavior of a packaged binary against a provider. The offline
+package run separately proves archive/profile behavior without contacting a
+provider. Neither evidence kind substitutes for the other. The provider-path
+gap remains open in #797; do not claim packaged provider qualification or
+promote the feature until the exact package has the authorized provider
+qualification and the remaining Console/operator evidence is recorded, or
+the owners document a scope decision that accepts the narrower evidence.
+Package-only tests now cover the self-contained topic switch and its exact
+preview payload, but they do not simulate provider answers or in-flight
+cancellation. Console Back navigation and withdrawal outcomes are covered by
+browser/source tests, not by the packaged offline harness. These are still
+explicit open evidence items; nothing in this disposition authorizes provider
+access or credential use.
 
 ## Real-provider qualification (authorization required)
 

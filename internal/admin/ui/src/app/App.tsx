@@ -35,7 +35,12 @@ class RouteErrorBoundary extends Component<{ readonly children: ReactNode }, { f
     return (
       <div role="alert" className="space-y-3 rounded-md border border-jul-danger/40 p-4">
         <p>This page could not be loaded. Reload the Console to try again.</p>
-        <Button variant="secondary" onClick={() => { window.location.reload(); }}>
+        <Button
+          variant="secondary"
+          onClick={() => {
+            window.location.reload();
+          }}
+        >
           Reload Console
         </Button>
       </div>
@@ -63,6 +68,11 @@ const WizardPanel = lazy(() =>
     default: m.WizardPanel,
   })),
 );
+const AskJulPanel = lazy(() =>
+  import("@/features/help/AskJulPanel.tsx").then((m) => ({
+    default: m.AskJulPanel,
+  })),
+);
 
 export function App() {
   return (
@@ -70,6 +80,16 @@ export function App() {
       <Route element={<Layout />}>
         <Route path="/" element={<OverviewPanel />} />
         <Route path="/routes" element={<RoutesPanel />} />
+        <Route
+          path="/help"
+          element={
+            <RouteErrorBoundary key="help">
+              <Suspense fallback={<Loading label="Loading Ask Jul…" />}>
+                <AskJulPanel />
+              </Suspense>
+            </RouteErrorBoundary>
+          }
+        />
         <Route path="/apps" element={<AppsPanel />} />
         <Route path="/tls" element={<TLSPanel />} />
         <Route path="/security" element={<SecurityPanel />} />
