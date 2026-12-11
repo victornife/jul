@@ -8,6 +8,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -62,4 +64,87 @@ func TestBoundedRegularFileRefusesUnsupportedSourceAndInvalidCredential(t *testi
 	if data, err := ResolveSecretReference(t.Context(), "${file:"+path+"}", 32); len(data) != 0 || err == nil {
 		t.Fatal("invalid credential accepted")
 	}
+}
+
+type errAfterReadContext struct {
+	context.Context
+	read chan struct{}
+}
+
+func (c errAfterReadContext) Done() <-chan struct{} { return nil }
+
+func (c errAfterReadContext) Err() error {
+	select {
+	case <-c.read:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+func TestBoundedFileReadRejectsDataWhenDeadlineExpiresDuringRead(t *testing.T) {
+	if _, err := runBoundedFileRead(canceledContext(t), make(chan struct{}, 1), func() ([]byte, error) {
+		t.Fatal("read started after cancellation")
+		return nil, nil
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled context err=%v", err)
+	}
+	ctx := errAfterReadContext{Context: t.Context(), read: make(chan struct{})}
+	data := []byte("late secret")
+	got, err := runBoundedFileRead(ctx, make(chan struct{}, 1), func() ([]byte, error) {
+		close(ctx.read)
+		return data, nil
+	})
+	if len(got) != 0 || !errors.Is(err, context.DeadlineExceeded) || string(data) != string(make([]byte, len(data))) {
+		t.Fatalf("late read returned data=%q err=%v buffer=%q", got, err, data)
+	}
+}
+
+func TestBoundedRegularFileRefusesMissingUnreadableAndSharedFiles(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := ReadBoundedRegularFile(t.Context(), filepath.Join(dir, "missing"), 32, false); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing file err=%v", err)
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	shared := filepath.Join(dir, "shared")
+	if err := os.WriteFile(shared, []byte("token"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadBoundedRegularFile(t.Context(), shared, 32, true); err == nil || !strings.Contains(err.Error(), "not private") {
+		t.Fatalf("shared private file err=%v", err)
+	}
+	if os.Geteuid() == 0 {
+		return
+	}
+	if err := os.Chmod(shared, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadBoundedRegularFile(t.Context(), shared, 32, false); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("unreadable file err=%v", err)
+	}
+}
+
+// Linux procfs files report size 0, so these exercise the post-read limit and
+// read-error branches that a regular file whose size changes would reach.
+func TestBoundedRegularFileEnforcesLimitAndReadErrorsAfterStat(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("procfs is Linux-only")
+	}
+	if _, err := ReadBoundedRegularFile(t.Context(), "/proc/self/status", 8, false); err == nil || !strings.Contains(err.Error(), "limit") {
+		t.Fatalf("oversized procfs read err=%v", err)
+	}
+	if _, err := resolveOneLimit("file", "/proc/self/status", 8); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("oversized procfs secret err=%v", err)
+	}
+	if data, err := ReadBoundedRegularFile(t.Context(), "/proc/self/mem", 32, false); len(data) != 0 || err == nil {
+		t.Fatalf("procfs mem read returned %d bytes err=%v", len(data), err)
+	}
+}
+
+func canceledContext(t *testing.T) context.Context {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	return ctx
 }

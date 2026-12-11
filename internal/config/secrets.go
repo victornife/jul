@@ -82,15 +82,10 @@ func ResolveSecretReference(ctx context.Context, reference string, maxBytes int)
 		}
 		return value, nil
 	}
+	// resolveOneLimit enforces maxBytes for env values; the lookup is synchronous.
 	value, err := resolveOneLimit(match[1], body, maxBytes)
 	if err != nil {
 		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if len([]byte(value)) > maxBytes {
-		return nil, fmt.Errorf("secret reference exceeds %d bytes", maxBytes)
 	}
 	return []byte(value), nil
 }
