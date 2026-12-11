@@ -177,7 +177,8 @@ profiles still report `ask_jul: true`. The `console-route` checks assert this.
 
 | Date | Kind | Platform | Source | Result |
 | --- | --- | --- | --- | --- |
-| 2026-12-11 | packaged offline, maintainer host | linux/arm64 | `195a2a14` | 38/38 checks, [JSON](../reviews/evidence/2026-12-11-askjul-qualification/linux-arm64-offline.json) |
+| 2026-12-11 | packaged offline, maintainer host | linux/arm64 | `195a2a14` | 38/38 checks (before route gating; Lean+askjul served the routes), [JSON](../reviews/evidence/2026-12-11-askjul-qualification/linux-arm64-offline.json) |
+| 2026-12-11 | packaged offline, maintainer host | linux/arm64 | `7d1884b0` | 41/41 checks; Lean+askjul 404 for both routes, [JSON](../reviews/evidence/2026-12-11-askjul-qualification/linux-arm64-offline-route-gating.json) |
 
 Hosted Linux, Windows and macOS runs upload `askjul-qualification-<OS>` from
 the `askjul` CI matrix on each pull request head. Real-provider and
