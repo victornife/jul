@@ -142,8 +142,11 @@ reference, so that question is answered directly.
 Earlier turns only resolve references. A self-contained question, such as
 "How do I configure retries for an upstream?" after the first-proxy answer,
 gets exactly the sources it would get in a new conversation, so you can
-change topic without clearing anything. An unrelated question is never
-treated as a follow-up:
+change topic without clearing anything; the old conversation is not included
+in its provider preview or request. "That" introducing a clause is also
+self-contained: "How do I check that the configuration is valid?" reaches the
+configuration-check guidance. An unrelated question is never treated as a
+follow-up:
 
 ```text
 ask> What is the capital of France?
@@ -396,6 +399,9 @@ The review always matches what will be sent:
   tab withdraws the same way. Withdrawal never needs a working provider: it
   succeeds even if the settings file is invalid, disabled or gone. Prepare
   again to review the new request.
+- Leaving the page clears the local review before Jul is asked to withdraw
+  it. Returning with browser Back also clears any restored review, including
+  when the withdrawal failed; prepare again for a fresh consent token.
 - If the context changes while Jul is still preparing, that preparation is
   discarded and withdrawn.
 - **Cancel request** while a send is in flight stops waiting and keeps the

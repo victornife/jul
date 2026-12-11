@@ -310,7 +310,7 @@ sent.
 | Field in the user message | Source and bound | Operator visibility |
 | --- | --- | --- |
 | `question` | Current question, at most 2 KiB and 12 lines, after local refusal of credential-, config-, log- and bundle-like text | Shown verbatim under **Exact question** |
-| `conversation[]` | At most 3 carried turns; each question at most 2 KiB; each answer one line of at most 600 bytes; at most 4 KiB in total. Jul generates each turn from its own result: local guidance carries `Local guidance: <headings>`, and a provider answer is folded to one line, clipped and dropped if it fails the same refusal screens. The operator can edit or remove any turn, and edited text is screened again. | Each turn shown in the preview; editable before preparing |
+| `conversation[]` | Included only when the current question refers back to prior context. At most 3 carried turns; each question at most 2 KiB; each answer one line of at most 600 bytes; at most 4 KiB in total. Jul generates each turn from its own result: local guidance carries `Local guidance: <headings>`, and a provider answer is folded to one line, clipped and dropped if it fails the same refusal screens. The operator can edit or remove any turn, and edited text is screened again. | Each included turn shown in the preview; editable before preparing |
 | `build` | Product, version, source commit, dirty flag, OS, architecture, documentation-manifest digest and compiled capability booleans | **Build facts sent with request** |
 | `sources[]` | At most 4 release-embedded excerpts with topic ID, source path, anchor, digest and full content. The `build-capabilities` topic is generated from the running binary (source `jul capabilities --json`, no anchor). | Each excerpt expandable with its byte count |
 
@@ -327,18 +327,21 @@ paths, clipboard contents or files.
 own terms. Carried context can resolve a genuine follow-up such as "How do I
 validate that?", but it cannot make an unrelated question eligible: "What is
 the capital of France?" returns `insufficient_evidence` with no preview, both
-in a fresh session and after a successful turn. Context is consulted only
-when the current question refers back to an earlier turn; a self-contained
-question ("How do I configure retries for an upstream?" after the first-proxy
-turn) ranks exactly as it would in a fresh session, so an earlier topic can
-neither admit nor crowd out a new one. A dummy subject ("Is it possible to
-validate a configuration?") is not a reference. Generated carry-forward is
-valid by construction, so a follow-up never fails because of context Jul
-created itself.
+in a fresh session and after a successful turn. Context is validated,
+consulted for retrieval and included in the provider payload only when the
+current question refers back to an earlier turn. A self-contained question
+("How do I configure retries for an upstream?" after the first-proxy turn)
+does not carry the earlier conversation into its preview or provider request,
+and ranks exactly as it would in a fresh session. A clausal "that" ("How do I
+check that the configuration is valid?") and a dummy subject ("Is it possible
+to validate a configuration?") are not references; a bare "How do I validate
+that?" still needs prior context. Generated carry-forward is valid by
+construction, so a follow-up never fails because of context Jul created
+itself.
 
 **Consent.** Every provider request stops at a preview that shows the
-canonical destination, model, credential owner, exact question, every carried
-turn, build facts and complete excerpts. The confirmation token is single-use,
+canonical destination, model, credential owner, exact question, each included
+carried turn, build facts and complete excerpts. The confirmation token is single-use,
 bound to the preparing principal and expires after the preview window.
 Declining retires the token; retirement is idempotent and does not read
 provider settings, so it succeeds even when they are invalid, disabled or
@@ -347,8 +350,11 @@ New conversation, leaving Help and closing the tab withdraw the open review:
 the Send control disappears immediately, and the operator is told it was
 dismissed locally until Jul acknowledges retirement. If Jul does not
 acknowledge it after one retry, the Console says so and shows when the token
-expires. A preparation that completes after the context changed is discarded
-and retired the same way. The CLI
+expires. Leaving the page clears the local preview before sending the
+keepalive withdrawal; returning through browser history also clears any
+restored preview and requires a new preparation, whether or not Jul
+acknowledged retirement. A preparation that completes after the context
+changed is discarded and retired the same way. The CLI
 confirms only when both standard input and standard output are interactive
 terminals, and it stops without asking if the preview cannot be written in
 full.

@@ -1221,6 +1221,102 @@ test.describe("Ask Jul Help (browser)", () => {
   });
 });
 
+for (const withdrawal of ["acknowledged", "unconfirmed"] as const) {
+  test(`Ask Jul Back navigation clears an ${withdrawal} review`, async ({ page }) => {
+    await page.route("**/__askjul_bfcache_away", (route) =>
+      route.fulfill({ contentType: "text/html", body: "<title>Away</title><p>away page</p>" }),
+    );
+    await setupApiMocks(page);
+    await mockIdentity(page, {
+      ...VIEWER_IDENTITY,
+      permissions: [...VIEWER_IDENTITY.permissions, "ask:use"],
+    });
+    await page.route("/api/ask-jul", (route) =>
+      json(route, {
+        ...ASKJUL_OVERVIEW,
+        provider: { ...ASKJUL_OVERVIEW.provider, state: "enabled" },
+      }),
+    );
+    let prepares = 0;
+    const confirmations: { token: string; confirmed: boolean }[] = [];
+    await page.route("/api/ask-jul/prepare", async (route) => {
+      prepares += 1;
+      const question = route.request().postDataJSON().question as string;
+      const providerQuestion = {
+        question,
+        conversation: [],
+        build: ASKJUL_BUILD,
+        sources: [
+          {
+            topic_id: "first-proxy",
+            source: "docs/getting-started.md",
+            anchor: "proxy-to-a-backend",
+            digest: "d".repeat(64),
+            content: "Start Jul with --proxy and check its response.",
+          },
+        ],
+      };
+      return json(route, {
+        result: { ...ASKJUL_LOCAL_RESULT, status: "available", provider_egress: "not_sent" },
+        preview: {
+          token: `back-token-${String(prepares)}`,
+          expires_at: "2026-12-11T12:02:00Z",
+          question_id: "",
+          destination: "https://api.example.test/v1/chat/completions",
+          model: "test-model",
+          credential_owner: "deployment-admin",
+          question,
+          conversation: [],
+          payload: {
+            model: "test-model",
+            messages: [
+              { role: "system", content: "fixed" },
+              { role: "user", content: JSON.stringify(providerQuestion) },
+            ],
+            stream: false,
+            max_tokens: 1024,
+          },
+          request_bytes: 512,
+          sources: [],
+          build: ASKJUL_BUILD,
+          manifest_digest: ASKJUL_BUILD.manifest_digest,
+        },
+      });
+    });
+    await page.route("/api/ask-jul/confirm", async (route) => {
+      confirmations.push(route.request().postDataJSON() as { token: string; confirmed: boolean });
+      if (withdrawal === "unconfirmed") return json(route, { error: "unavailable" }, 503);
+      return json(route, { ...ASKJUL_LOCAL_RESULT, status: "cancelled", provider_egress: "not_sent" });
+    });
+
+    await page.goto("/");
+    await page.getByRole("link", { name: "Ask Jul" }).click();
+    await page.getByLabel("Your question").fill(ASKJUL_LOCAL_RESULT.question);
+    await page.getByRole("button", { name: "Prepare answer" }).click();
+    await expect(page.getByRole("heading", { name: "Review before sending" })).toBeVisible();
+
+    await page.goto("/__askjul_bfcache_away");
+    await expect(page.getByText("away page")).toBeVisible();
+    await page.goBack();
+    await expect(page.getByRole("heading", { name: "Ask Jul" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Send to provider" })).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Review before sending" })).toHaveCount(0);
+    await expect.poll(() => confirmations.length).toBeGreaterThanOrEqual(
+      withdrawal === "unconfirmed" ? 2 : 1,
+    );
+    expect(confirmations.every(({ token, confirmed }) => token.startsWith("back-token-") && !confirmed)).toBe(
+      true,
+    );
+
+    const questionField = page.getByLabel("Your question");
+    if ((await questionField.inputValue()) === "")
+      await questionField.fill(ASKJUL_LOCAL_RESULT.question);
+    await page.getByRole("button", { name: "Prepare answer" }).click();
+    await expect(page.getByRole("heading", { name: "Review before sending" })).toBeVisible();
+    expect(prepares).toBe(2);
+  });
+}
+
 test.describe("Console RBAC gating (P3-04)", () => {
   test("viewer sees its identity and cannot roll back", async ({ page }) => {
     await setupApiMocks(page);

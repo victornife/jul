@@ -170,17 +170,34 @@ export function AskJulPanel() {
 
   useEffect(() => {
     mounted.current = true;
-    // Leaving the panel or the page withdraws an open review; keepalive lets
-    // the request finish after the page is gone.
+    // Invalidate locally before leaving so BFCache cannot restore a dead
+    // consent token as a sendable review.
     const onPageHide = () => {
-      void retirePreview(previewRef.current, true);
+      const current = previewRef.current;
+      if (!current) return;
+      previewRef.current = undefined;
+      setPreview(undefined);
+      setResult(undefined);
+      announce("The earlier review was dismissed when you left this page. Prepare again to review the current request.");
+      void retirePreview(current, true);
+    };
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      previewRef.current = undefined;
+      setPreview(undefined);
+      setResult(undefined);
+      announce("You returned to Ask Jul. Any earlier review was cleared; prepare again to review the current request.");
     };
     window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("pageshow", onPageShow);
     return () => {
       mounted.current = false;
       window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("pageshow", onPageShow);
       controller.current?.abort();
-      void retirePreview(previewRef.current, true);
+      const current = previewRef.current;
+      previewRef.current = undefined;
+      void retirePreview(current, true);
     };
   }, []);
 

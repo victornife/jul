@@ -372,6 +372,64 @@ describe("Ask Jul Help", () => {
     });
   });
 
+  for (const withdrawal of ["acknowledged", "unconfirmed"] as const) {
+    it(`clears a ${withdrawal} review when restored from browser history`, async () => {
+      const confirmations: { body: { token: string; confirmed: boolean }; keepalive?: boolean }[] =
+        [];
+      let preparations = 0;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+          const path = pathFromInput(input);
+          if (path === "/api/ask-jul") return Promise.resolve(response(overview));
+          if (path === "/api/ask-jul/prepare") {
+            preparations += 1;
+            return Promise.resolve(response({ preview, result: answer }));
+          }
+          if (path === "/api/ask-jul/confirm") {
+            confirmations.push({
+              body: JSON.parse(requestBody(init?.body)) as { token: string; confirmed: boolean },
+              ...(init?.keepalive !== undefined ? { keepalive: init.keepalive } : {}),
+            });
+            return Promise.resolve(
+              withdrawal === "acknowledged"
+                ? response({ ...answer, provider_egress: "not_sent" })
+                : response({ error: "unavailable" }, 503),
+            );
+          }
+          return Promise.resolve(response({ error: "not_found" }, 404));
+        }),
+      );
+
+      renderPanel();
+      fireEvent.change(await screen.findByLabelText("Your question"), {
+        target: { value: "Why does my request match this route?" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Prepare answer" }));
+      await screen.findByRole("heading", { name: "Review before sending" });
+
+      fireEvent(window, new Event("pagehide"));
+      expect(screen.queryByRole("button", { name: "Send to provider" })).toBeNull();
+      await waitFor(() => {
+        expect(confirmations).toEqual(
+          Array.from({ length: withdrawal === "acknowledged" ? 1 : 2 }, () => ({
+            body: { token: "preview-token", confirmed: false },
+            keepalive: true,
+          })),
+        );
+      });
+      const pageshow = new Event("pageshow");
+      Object.defineProperty(pageshow, "persisted", { value: true });
+      fireEvent(window, pageshow);
+
+      expect(screen.queryByRole("heading", { name: "Review before sending" })).toBeNull();
+      expect(screen.getByRole("status")).toHaveTextContent("Any earlier review was cleared");
+      fireEvent.click(screen.getByRole("button", { name: "Prepare answer" }));
+      await screen.findByRole("heading", { name: "Review before sending" });
+      expect(preparations).toBe(2);
+    });
+  }
+
   it("explains disabled provider state and still shows local guidance", async () => {
     const disabled = {
       ...overview,

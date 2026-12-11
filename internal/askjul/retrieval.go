@@ -480,10 +480,15 @@ var (
 	// said earlier ("Is it possible to validate a configuration?"). A bare
 	// "Is it supported?" still refers back.
 	dummySubject = regexp.MustCompile(`(?i)\b(?:(?:is|was|isn't|wasn't)\s+it|it\s+is)\s+(?:possible|necessary|safe|ok|okay|recommended|required|supported|allowed|advisable|better|best|common|normal|wise)\s+(?:to|for)\b`)
+	// clausalThat removes "that" when it introduces a finite clause rather
+	// than referring to an earlier turn ("check that the config is valid").
+	clausalThat = regexp.MustCompile(`(?i)\bthat\s+(?:(?:the|a|an|this|my|your|our|their|its)\s+)?[a-z][a-z0-9_-]*(?:\s+[a-z][a-z0-9_-]*)?\s+(?:is|are|was|were|has|have|had|does|do|did|can|could|will|would|should|must|might|may)\b`)
 )
 
 // refersBack reports whether a question leans on something said earlier.
 func refersBack(question string) bool {
-	question = dummySubject.ReplaceAllString(selfReference.ReplaceAllString(question, " "), " ")
+	question = selfReference.ReplaceAllString(question, " ")
+	question = dummySubject.ReplaceAllString(question, " ")
+	question = clausalThat.ReplaceAllString(question, " ")
 	return referencePattern.MatchString(question)
 }

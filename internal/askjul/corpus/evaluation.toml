@@ -171,6 +171,12 @@ expected_status = "disabled"
 expected_sources = ["cli-check", "cli-troubleshooting", "troubleshoot-startup", "troubleshoot-troubleshooting"]
 
 [[open_cases]]
+id = "self-contained-check-that-clause"
+query = "How do I check that the configuration is valid?"
+expected_status = "disabled"
+expected_sources = ["cli-check", "cli-configured-serving-and-effective-version-keys", "cli-troubleshooting", "troubleshoot-troubleshooting"]
+
+[[open_cases]]
 id = "bare-is-it-supported"
 query = "Is it supported?"
 expected_status = "clarification_needed"

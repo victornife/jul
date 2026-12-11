@@ -540,6 +540,8 @@ def console_checks(evidence, packages, work, upstream):
 
 FIRST_PROXY_QUESTION = "How do I start and validate a first reverse proxy?"
 FOLLOW_UP_QUESTION = "How do I validate that?"
+CLAUSAL_THAT_QUESTION = "How do I check that the configuration is valid?"
+TOPIC_SWITCH_QUESTION = "How do I configure retries for an upstream?"
 UNRELATED_QUESTION = "What is the capital of France?"
 BUILD_QUESTION = "Does this build include the NGINX importer?"
 # The Release 1 outbound contract: nothing else may appear in the user message.
@@ -580,6 +582,13 @@ def conversation_checks(evidence, packages, work, upstream):
                         status == 200 and "first-proxy" in cited(first) and "cli-check" in cited(first)
                         and bool(carry.get("answer")) and first["result"]["provider_egress"] == "not_sent",
                         f"cited {cited(first)}; carry_forward answer {carry.get('answer', '')[:60]!r}")
+        status, clause, raw = ask(server, CLAUSAL_THAT_QUESTION)
+        bodies.append(raw)
+        clause_result = (clause or {}).get("result", {})
+        evidence.record("clausal-that-is-self-contained", profile,
+                        status == 200 and clause_result.get("status") == "disabled"
+                        and "cli-check" in cited(clause),
+                        f"{clause_result.get('status')}/{clause_result.get('reason')} cited {cited(clause)}")
         status, follow, raw = ask(server, FOLLOW_UP_QUESTION, context_from(carry))
         bodies.append(raw)
         result = (follow or {}).get("result", {})
@@ -618,6 +627,15 @@ def conversation_checks(evidence, packages, work, upstream):
                         and str(lab) not in json.dumps(preview) and platform.node() not in json.dumps(sent),
                         f"provider question keys {sorted(sent)}; {len(conversation)} carried turn(s); no host or lab path")
         first_token = preview.get("token")
+        status, data, raw = ask(server, TOPIC_SWITCH_QUESTION, context_from(carry))
+        bodies.append(raw)
+        preview = (data or {}).get("preview") or {}
+        sent = provider_question(preview)
+        conversation = sent.get("conversation") or []
+        evidence.record("self-contained-topic-switch-omits-context", profile,
+                        status == 200 and sent.get("question") == TOPIC_SWITCH_QUESTION
+                        and not conversation and not preview.get("carried_topic_ids"),
+                        f"{len(conversation)} carried turns and {len(preview.get('carried_topic_ids') or [])} carried topics")
         edited = {"turns": [dict(carry, answer="Local guidance: edited by operator")],
                   "topic_ids": list(carry.get("topic_ids") or [])}
         status, data, raw = ask(server, FOLLOW_UP_QUESTION, edited)

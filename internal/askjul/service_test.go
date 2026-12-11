@@ -308,6 +308,60 @@ func TestAskJulPreviewAndConfirmedRequestUseOnlyCuratedPayload(t *testing.T) {
 	}
 }
 
+func TestAskJulContextIsValidatedAndSentOnlyForFollowUps(t *testing.T) {
+	s := testService(t, true, map[string]bool{"importer": false}, &fakeCredential{data: []byte("test-secret")}, &fakeHelper{})
+	context := Context{
+		Turns: []Turn{{
+			Question: "How do I start and validate a first reverse proxy?",
+			Answer:   "Local guidance: Proxy to a backend",
+			TopicIDs: []string{"first-proxy", "cli-check"},
+		}},
+		TopicIDs: []string{"first-proxy", "cli-check"},
+	}
+
+	t.Run("independent question omits old conversation", func(t *testing.T) {
+		p, got := s.prepareRequest(Request{
+			Question: "How do I configure retries for an upstream?",
+			Context: Context{
+				Turns:    context.Turns,
+				TopicIDs: []string{"unknown-stale-topic"},
+			},
+		}, s.build, "operator")
+		if got.Status != statusAvailable {
+			t.Fatalf("status = %s/%s, want available", got.Status, got.Reason)
+		}
+		if len(p.Conversation) != 0 {
+			t.Fatalf("independent preview included prior conversation: %+v", p.Conversation)
+		}
+		var question providerQuestion
+		if err := json.Unmarshal([]byte(p.Payload.Messages[1].Content), &question); err != nil {
+			t.Fatal(err)
+		}
+		if len(question.Conversation) != 0 {
+			t.Fatalf("independent question carried prior conversation: %+v", question.Conversation)
+		}
+	})
+
+	t.Run("genuine follow-up retains reviewed conversation", func(t *testing.T) {
+		p, got := s.prepareRequest(Request{Question: "How do I validate that?", Context: context}, s.build, "operator")
+		if got.Status != statusAvailable {
+			t.Fatalf("status = %s/%s, want available", got.Status, got.Reason)
+		}
+		if len(p.Conversation) != 1 || p.Conversation[0].Question != context.Turns[0].Question ||
+			p.Conversation[0].Answer != context.Turns[0].Answer {
+			t.Fatalf("follow-up preview = %+v, want the reviewed prior turn", p.Conversation)
+		}
+		var question providerQuestion
+		if err := json.Unmarshal([]byte(p.Payload.Messages[1].Content), &question); err != nil {
+			t.Fatal(err)
+		}
+		if len(question.Conversation) != 1 || question.Conversation[0].Question != context.Turns[0].Question ||
+			question.Conversation[0].Answer != context.Turns[0].Answer {
+			t.Fatalf("follow-up conversation = %+v, want the reviewed prior turn", question.Conversation)
+		}
+	})
+}
+
 func TestAskJulDoesNotCallHelperWithoutConsentOrCurrentPermission(t *testing.T) {
 	credential := &fakeCredential{data: []byte("test-secret")}
 	helper := &fakeHelper{result: helperResponse{Content: `{"answer":"A","citation_topic_ids":["first-proxy"],"insufficient_evidence":false}`, Egress: egressSent}}

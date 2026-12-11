@@ -275,24 +275,12 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 			return refuse(reason)
 		}
 	}
-	carried, reason := s.corpus.validateContext(req.Context)
-	if reason != "" {
-		return refuse(reason)
-	}
 	if !sameBuild(target, s.build) || !identityUsable(s.build) {
 		base.Status = statusInsufficient
 		base.Reason = "target_build_mismatch"
 		return preview{}, base
 	}
-	if req.QuestionID == "" && refersBack(question) && len(req.Context.Turns) == 0 && len(carried) == 0 {
-		base.Question = question
-		base.Status = statusClarification
-		base.Reason = "ambiguous_reference"
-		base.Answer = clarificationPrompt(question)
-		base.Suggestions = s.corpus.starters()
-		return preview{}, base
-	}
-	var topics []corpusTopic
+	var curated *curatedQuestion
 	if req.QuestionID != "" {
 		q, ok := s.corpus.question(req.QuestionID)
 		if !ok {
@@ -302,6 +290,27 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 			return preview{}, base
 		}
 		question = q.Text
+		curated = &q
+	}
+	context := req.Context
+	if !refersBack(question) {
+		context = Context{}
+	}
+	carried, reason := s.corpus.validateContext(context)
+	if reason != "" {
+		return refuse(reason)
+	}
+	if req.QuestionID == "" && refersBack(question) && len(context.Turns) == 0 && len(carried) == 0 {
+		base.Question = question
+		base.Status = statusClarification
+		base.Reason = "ambiguous_reference"
+		base.Answer = clarificationPrompt(question)
+		base.Suggestions = s.corpus.starters()
+		return preview{}, base
+	}
+	var topics []corpusTopic
+	if curated != nil {
+		q := *curated
 		if lacking := missingCapabilities(q.Capabilities, s.build.Capabilities); len(lacking) > 0 {
 			base.Status = statusUnsupported
 			base.Reason = "required_capability_not_compiled"
@@ -324,8 +333,8 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 		}
 		topics = selected
 	} else {
-		contextQuestions := make([]string, 0, len(req.Context.Turns))
-		for _, turn := range req.Context.Turns {
+		contextQuestions := make([]string, 0, len(context.Turns))
+		for _, turn := range context.Turns {
 			contextQuestions = append(contextQuestions, turn.Question)
 		}
 		if matched := matchCuratedQuestion(s.corpus, question, contextQuestions); matched != nil {
@@ -399,7 +408,7 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 			Content: topic.Content,
 		})
 	}
-	conversation := conversationFrom(req.Context)
+	conversation := conversationFrom(context)
 	questionPayload, err := json.Marshal(providerQuestion{
 		Question:     question,
 		Conversation: conversation,
