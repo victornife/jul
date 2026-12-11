@@ -155,7 +155,8 @@ Enabled settings require an HTTPS `/v1/chat/completions` endpoint on port 443,
 an `allowed_host` exactly matching the endpoint hostname, a model identifier,
 and one `${env:NAME}` or `${file:/path}` credential reference. The reference
 is resolved only after affirmative confirmation and current authorization. The
-resolved credential must be 1-8 KiB of visible ASCII (`0x21`-`0x7E`); file
+resolved credential must be between 1 and 8,192 bytes (inclusive) of visible
+ASCII (`0x21`-`0x7E`); file
 references drop trailing CR/LF only. Any other whitespace or control byte is
 refused before dispatch, so the bytes sent in the `Authorization` header are
 exactly the bytes the response echo guard rejects.
