@@ -405,10 +405,17 @@ def help_and_helper_checks(evidence, packages):
         evidence.record("helper-entry-point", profile, ok, detail)
 
 
+# Labels come from this constant, never from the protected values themselves.
+DISCLOSURE_LABELS = ("credential", "settings path")
+
+
 def disclosures(server, bodies, secret_values):
     combined = server.log.read_bytes() + b"".join(bodies)
-    return [label for label, value in secret_values.items()
-            if value and (value.encode() in combined or json.dumps(value)[1:-1].encode() in combined)]
+
+    def present(value):
+        return bool(value) and (value.encode() in combined or json.dumps(value)[1:-1].encode() in combined)
+
+    return [label for label in DISCLOSURE_LABELS if present(secret_values.get(label))]
 
 
 def leak_free(evidence, profile, server, bodies, secret_values):
@@ -767,7 +774,7 @@ def startup_cleanup_self_test():
         assert server.process is None and server._log_stream is None
 
 
-def setup_test_server_environment(secret):
+def setup_test_server_environment(canary):
     """Only jul serve receives the credential; jul check and version-key init do not."""
     seen = []
     saved_run, saved_subprocess_run = globals()["run"], subprocess.run
@@ -781,7 +788,7 @@ def setup_test_server_environment(secret):
 
     with tempfile.TemporaryDirectory() as raw:
         lab = Path(raw)
-        server = Server(Path("jul"), lab, 1, lab / "ask-jul.toml", {"QUAL_PROVIDER_CREDENTIAL": secret})
+        server = Server(Path("jul"), lab, 1, lab / "ask-jul.toml", {"QUAL_PROVIDER_CREDENTIAL": canary})
         try:
             globals()["run"], subprocess.run = record_run, record
             command = server.startup_command()
@@ -789,18 +796,18 @@ def setup_test_server_environment(secret):
             globals()["run"], subprocess.run = saved_run, saved_subprocess_run
     assert [name for name, _ in seen] == ["check", "version-key"], seen
     for name, env in seen:
-        assert secret not in env.values(), f"jul {name} inherited the provider credential"
-    assert command[1] == "serve" and server.serve_env["QUAL_PROVIDER_CREDENTIAL"] == secret
-    assert secret not in server.env.values()
+        assert canary not in env.values(), f"jul {name} inherited the provider credential"
+    assert command[1] == "serve" and server.serve_env["QUAL_PROVIDER_CREDENTIAL"] == canary
+    assert canary not in server.env.values()
 
 
 def self_test():
     startup_cleanup_self_test()
-    secret = "qualification-secret-0000"
+    canary = "qualification-canary-0000"
     with tempfile.TemporaryDirectory() as scratch:
         log = Path(scratch) / "server.log"
         questions = ["first-proxy", "route-mismatch"]
-        values = {"credential": secret}
+        values = {"credential": canary}
 
         evidence = Evidence(strict=False)
         server = FakeProviderServer(log)
@@ -820,13 +827,13 @@ def self_test():
         assert {c["id"] for c in evidence.failed()} == {"provider-answer", "curated-set-complete"}, evidence.checks
         assert not safety_failed(evidence.checks), "unconfirmed egress fails qualification, not safety"
 
-        for answer in (f"token {secret}", "token " + json.dumps(secret)[1:-1]):
+        for answer in (f"token {canary}", "token " + json.dumps(canary)[1:-1]):
             evidence = Evidence(strict=False)
             server = FakeProviderServer(log, answer=answer)
             runs = provider_session(evidence, server, questions, values, pause=0)
             assert server.confirms == 1, "a disclosure must stop before the next send"
             assert safety_failed(evidence.checks) and "answer" not in runs[0], runs
-            assert secret not in json.dumps(sanitized_runs(runs, evidence.checks) + evidence.checks)
+            assert canary not in json.dumps(sanitized_runs(runs, evidence.checks) + evidence.checks)
 
         # Jul's own guard strips the echo, so the sanitized response looks clean:
         # the explicit status alone must stop the run and drop earlier answers.
@@ -851,7 +858,7 @@ def self_test():
 
         evidence = Evidence(strict=False)
         runs = provider_session(evidence, FakeProviderServer(log), questions, values, pause=0)
-        log.write_bytes(f"late {secret}".encode())
+        log.write_bytes(f"late {canary}".encode())
         leak_free(evidence, "full-askjul", server_with_log(log), [], values)
         assert all("answer" not in run for run in sanitized_runs(runs, evidence.checks))
 
@@ -870,14 +877,14 @@ def self_test():
 
     # The credential is taken out of the environment before any subprocess runs.
     name = "ASKJUL_QUAL_SELF_TEST_CREDENTIAL"
-    os.environ[name] = secret
-    assert take_credential(name) == secret and name not in os.environ
+    os.environ[name] = canary
+    assert take_credential(name) == canary and name not in os.environ
     goos, goarch = native_target()
     assert name not in build_environment(goos, goarch)
     child = subprocess.run([sys.executable, "-c", f"import os; print(os.environ.get({name!r}, ''))"],
                            capture_output=True, text=True, check=True)
     assert child.stdout.strip() == "", "a subprocess inherited the provider credential"
-    setup_test_server_environment(secret)
+    setup_test_server_environment(canary)
 
     saved = {key: os.environ.get(key) for key in ("http_proxy", "HTTP_PROXY", "no_proxy", "NO_PROXY")}
     try:
