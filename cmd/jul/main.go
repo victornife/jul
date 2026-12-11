@@ -18,17 +18,21 @@ import (
 	"strings"
 
 	"jul/internal/app"
+	"jul/internal/buildmeta"
 	"jul/internal/config"
 	"jul/internal/signals"
 )
 
-// version is overridable at build time via -ldflags "-X main.version=...".
-var version = "dev"
+// version is overridable at build time through the shared build metadata.
+var version = buildmeta.Version
 
 // productName is the commercial product name shown to users.
 const productName = "Jul.IA"
 
 func main() {
+	if handled, code := runAskJulHelper(os.Args[1:]); handled {
+		os.Exit(code)
+	}
 	// When launched by the Windows Service Control Manager, run under the
 	// service protocol; otherwise fall through to normal foreground execution.
 	if handled, code := runService(); handled {
@@ -38,6 +42,9 @@ func main() {
 }
 
 func run() int {
+	if handled, code := runAskJulHelper(os.Args[1:]); handled {
+		return code
+	}
 	if len(os.Args) > 1 && os.Args[1] == "help" {
 		return cmdHelp(os.Args[2:])
 	}

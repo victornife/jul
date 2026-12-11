@@ -88,6 +88,12 @@ func TestPacingInputProofRejectsChangedResources(t *testing.T) {
 	}
 }
 
+// testHandlerGenIDs mirrors the production factory's monotonic generation
+// counter. Wall-clock IDs can repeat across back-to-back reloads on coarse
+// clocks (Windows), which makes the exchange registry treat a re-added
+// listener's requests as belonging to the closed generation.
+var testHandlerGenIDs atomic.Uint64
+
 func buildTestRouterFactory(t *testing.T, streamHold <-chan struct{}, portalRelease <-chan struct{}) HandlerFactory {
 	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -145,8 +151,7 @@ func buildTestRouterFactory(t *testing.T, streamHold <-chan struct{}, portalRele
 		for _, addr := range uniqueListenAddrs(c.Servers) {
 			out[addr] = rtr.For(addr)
 		}
-		genID := uint64(time.Now().UnixNano())
-		return out, genID, func() (upstream.SnapshotMap, func()) { return nil, nil }, func() {}, nil
+		return out, testHandlerGenIDs.Add(1), func() (upstream.SnapshotMap, func()) { return nil, nil }, func() {}, nil
 	}
 }
 

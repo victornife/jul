@@ -61,6 +61,10 @@ const (
 	ReloadTrigger Permission = "reload:trigger"
 	// AdminManage allows managing admin-level settings (rate limits, RBAC).
 	AdminManage Permission = "admin:manage"
+	// AskUse allows an authenticated principal to invoke the deployment-owned
+	// optional documentation provider. A wildcard route grant is insufficient;
+	// the Ask Jul handler also requires this concrete permission.
+	AskUse Permission = "ask:use"
 )
 
 // Wildcard is the special permission value that matches every permission.
@@ -89,6 +93,7 @@ var catalog = []Permission{
 	CachePurge,
 	ReloadTrigger,
 	AdminManage,
+	AskUse,
 }
 
 // Catalog returns a copy of all known concrete permissions. The order is

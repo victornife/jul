@@ -4,6 +4,7 @@
 package config
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -47,6 +48,46 @@ var secretRefAnyRE = regexp.MustCompile(`\$\{([A-Za-z_]+):([^}]*)\}`)
 // changing the candidate between validation and publication (R6-07).
 func Resolve(c *Config) (*Config, redact.State, map[string]string, error) {
 	return ResolveContext(context.Background(), c)
+}
+
+// ResolveSecretReference reads one environment or file reference under a
+// caller-supplied byte limit. Unlike Resolve, it does not register the value
+// for config redaction because the result is intended for a short-lived,
+// out-of-band consumer rather than a configuration snapshot.
+func ResolveSecretReference(ctx context.Context, reference string, maxBytes int) ([]byte, error) {
+	if maxBytes <= 0 {
+		return nil, errors.New("secret reference byte limit must be positive")
+	}
+	match := secretRefRE.FindStringSubmatch(reference)
+	if len(match) != 3 || match[0] != reference || strings.TrimSpace(match[2]) == "" {
+		return nil, errors.New("expected one ${env:NAME} or ${file:/path} reference")
+	}
+	if match[1] != "env" && match[1] != "file" {
+		return nil, errors.New("only ${env:NAME} and ${file:/path} references are supported")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	body := strings.TrimSpace(match[2])
+	if match[1] == "file" {
+		data, err := ReadBoundedRegularFile(ctx, body, maxBytes, false)
+		if err != nil {
+			return nil, err
+		}
+		value := bytes.TrimRight(data, "\r\n")
+		clear(data[len(value):])
+		if !utf8.Valid(value) {
+			clear(value)
+			return nil, errors.New("secret file contains invalid UTF-8 bytes")
+		}
+		return value, nil
+	}
+	// resolveOneLimit enforces maxBytes for env values; the lookup is synchronous.
+	value, err := resolveOneLimit(match[1], body, maxBytes)
+	if err != nil {
+		return nil, err
+	}
+	return []byte(value), nil
 }
 
 // ResolveContext is Resolve bounded by ctx. Secret providers (env lookups and
@@ -344,6 +385,10 @@ func resolveSecretRefs(s string, active map[string]struct{}, digests map[string]
 
 // resolveOne resolves a single reference body for a scheme.
 func resolveOne(scheme, body string) (string, error) {
+	return resolveOneLimit(scheme, body, 1<<20)
+}
+
+func resolveOneLimit(scheme, body string, maxBytes int) (string, error) {
 	switch scheme {
 	case "env":
 		if body == "" {
@@ -355,6 +400,9 @@ func resolveOne(scheme, body string) (string, error) {
 		}
 		if !utf8.ValidString(val) {
 			return "", fmt.Errorf("environment variable %q referenced by ${env:%s} contains invalid UTF-8 bytes", body, body)
+		}
+		if len([]byte(val)) > maxBytes {
+			return "", fmt.Errorf("environment variable %q exceeds %d bytes", body, maxBytes)
 		}
 		return val, nil
 	case "file", "secret":
@@ -370,7 +418,11 @@ func resolveOne(scheme, body string) (string, error) {
 			_ = file.Close()
 			return "", fmt.Errorf("${file:%s} must be a regular file", body)
 		}
-		data, readErr := io.ReadAll(io.LimitReader(file, (1<<20)+1))
+		if info.Size() > int64(maxBytes) {
+			_ = file.Close()
+			return "", fmt.Errorf("${file:%s} exceeds %d bytes", body, maxBytes)
+		}
+		data, readErr := io.ReadAll(io.LimitReader(file, int64(maxBytes)+1))
 		closeErr := file.Close()
 		if readErr != nil {
 			return "", fmt.Errorf("reading ${file:%s}: %w", body, readErr)
@@ -378,8 +430,8 @@ func resolveOne(scheme, body string) (string, error) {
 		if closeErr != nil {
 			return "", fmt.Errorf("closing ${file:%s}: %w", body, closeErr)
 		}
-		if len(data) > 1<<20 {
-			return "", fmt.Errorf("${file:%s} exceeds 1 MiB", body)
+		if len(data) > maxBytes {
+			return "", fmt.Errorf("${file:%s} exceeds %d bytes", body, maxBytes)
 		}
 		// Trim all trailing CR/LF characters so a
 		// secret stored one-per-file does not carry the editor's newline.

@@ -24,7 +24,7 @@ func TestCmdCapabilitiesReportsEveryOptionalTag(t *testing.T) {
 	for _, key := range []string{
 		`"waf"`, `"stream_proxy"`, `"wasm_plugins"`, `"acme"`, `"grpc"`,
 		`"http3"`, `"otel"`, `"console"`, `"brotli"`, `"zstd"`,
-		`"importer"`, `"consul"`, `"kubernetes"`,
+		`"importer"`, `"consul"`, `"kubernetes"`, `"ask_jul"`,
 	} {
 		if !strings.Contains(out, key) {
 			t.Errorf("capabilities -json missing feature key %s\n%s", key, out)

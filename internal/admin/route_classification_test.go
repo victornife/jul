@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"jul/internal/adminapi"
+	"jul/internal/buildcaps"
 	"jul/internal/config"
 	"jul/internal/rbac"
 )
@@ -175,6 +176,10 @@ func TestRouteTransportPolicyInventory(t *testing.T) {
 		"/api/sharing/postcondition/evaluate":     "tls_or_loopback",
 		"/reload":                                 "tls_or_loopback",
 		"/debug/pprof/":                           "tls_or_loopback",
+	}
+	if caps := buildcaps.Compiled(); caps.AskJul && caps.Console {
+		policies["/api/ask-jul/prepare"] = "tls_or_loopback"
+		policies["/api/ask-jul/confirm"] = "tls_or_loopback"
 	}
 	server := newTestServer(t, config.AdminConfig{Listen: "0.0.0.0:9090", Token: "secret-token"}, Deps{Ready: func() bool { return true }})
 	policy, err := rbac.Build(true, "admin", map[string][]string{"none": {}}, []rbac.PrincipalDef{

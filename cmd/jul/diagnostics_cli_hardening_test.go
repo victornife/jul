@@ -18,7 +18,7 @@ import (
 func TestDiagnosticBuildProfileRecognizesFull(t *testing.T) {
 	t.Parallel()
 	full := map[string]bool{}
-	for _, key := range []string{"waf", "stream_proxy", "wasm_plugins", "acme", "grpc", "http3", "otel", "console", "brotli", "zstd", "importer", "consul", "kubernetes"} {
+	for _, key := range []string{"waf", "stream_proxy", "wasm_plugins", "acme", "grpc", "http3", "otel", "console", "brotli", "zstd", "importer", "consul", "kubernetes", "ask_jul"} {
 		full[key] = true
 	}
 	if got := diagnosticBuildProfile(full); got != "full" {

@@ -427,8 +427,8 @@ func TestV1CapabilitiesAgreesWithTheJulCLI(t *testing.T) {
 	got := decodeInto[adminapi.CapabilitiesResponse](t, getV1(t, s, "/api/v1/capabilities", ""))
 
 	named := got.Build.Named()
-	if len(named) != 13 {
-		t.Fatalf("the build reports %d flags, the contract publishes 13", len(named))
+	if len(named) != 14 {
+		t.Fatalf("the build reports %d flags, the contract publishes 14", len(named))
 	}
 	// The API's flags are the running binary's, which is what `jul
 	// capabilities` prints from the same package.

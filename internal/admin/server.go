@@ -788,6 +788,7 @@ type Server struct {
 	// derivation cache (§4.3).
 	sharingCacheMu sync.Mutex
 	sharingCache   *cachedSharingDerivation
+	askJulRuntime  any
 
 	// Scoped cache invalidation ledger, preview HMAC key, and active operation
 	// admission counter (#621, ADR 0027 §5).
@@ -931,6 +932,7 @@ func New(cfg config.AdminConfig, log *slog.Logger, deps Deps) *Server {
 		ErrorLog:          logthrottle.ServerErrorLog(),
 	}
 	s.installAuth(cfg, nil)
+	initializeAskJul(s)
 	return s
 }
 

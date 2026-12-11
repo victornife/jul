@@ -77,7 +77,7 @@ serving snapshot, simulated match and observed response as separate records.
 | Gap | Smallest extension / primary issue owner |
 | --- | --- |
 | Help corpus not tied to installed or selected serving identity | #788: deterministic topic manifest with source SHA, release, topic/anchor, content digest, required capability and delivery status |
-| No shared bounded help result | #788: versioned result with `available`, `unsupported`, `insufficient_evidence`, `unavailable`; citations, target identity, provider-use flag and bounded text |
+| No shared bounded help result | #788: versioned result with `available`, `unsupported`, `insufficient_evidence`, `unavailable`; citations, target identity, provider-egress state and bounded text |
 | No provider invocation permission or isolated lifecycle | #789: explicit `ask:use` permission and same-executable helper; server checks current principal per send, no `config:*` required |
 | Native CLI entry / Console entry | #790 / #791: consume shared result, destination/context confirmation and deterministic fallback; no second matcher or lifecycle engine |
 | Route simulation provenance can be mistaken for serving | #792: consume/report exact baseline origin and compare to live identity, or add narrowly versioned serving-snapshot projection under admin owner; no Release 1 runtime extension |
@@ -114,7 +114,12 @@ click-to-run commands. Return sources even on provider failure.
 
 Recommend a new opt-in `askjul` tag, **absent from ordinary Lean and Full**.
 An explicitly built Lean+askjul supplies CLI help; Full+askjul additionally
-supports Console. Provider use also requires explicit runtime enablement and
+supports Console. The `/api/ask-jul/prepare` and `/api/ask-jul/confirm` admin
+routes are compiled only with both `askjul` and `console`: a Lean+askjul admin
+API returns 404 for both, even to an explicit `ask:use` principal, while both
+opt-in profiles report `ask_jul: true`. Console provider work is bound to the
+admin listener lifecycle as well as the client request, so admin shutdown
+cancels an in-flight confirm, reaps its helper and keeps the 5 s drain. Provider use also requires explicit runtime enablement and
 operator configuration; default off. Normal package matrix stays unchanged
 until selection; qualification builds must identify this extra tag and actual
 capabilities. No provider SDK, vector DB, daemon, separate binary or dependency
@@ -138,6 +143,73 @@ checked both before preparation and immediately before send; revocation blocks
 new sends and cancels in-flight work best effort. Never give helper admin tokens,
 session cookies, complete environment, config paths or config objects.
 
+### Initial implementation contract
+
+The shared provider foundation is compiled only with `askjul`; the ordinary
+Lean and Full profiles do not gain it. `ask_jul` is an additive build-capability
+boolean, false in those profiles. Provider runtime state is opt-in and remains
+off when no private settings path is selected or its settings file says
+`enabled = false`. No deployment TOML field or config reload participates.
+
+For the Console foundation, `JUL_ASK_JUL_SETTINGS` selects a private TOML file
+when the server process starts. The file is read and validated only on an
+explicit prepare or confirm request, so edits affect the next invocation and
+invalidate any outstanding confirmation. It accepts exactly these top-level
+keys: `enabled`, `endpoint`, `allowed_host`, `model`, and `credential_ref`.
+Enabled settings require an HTTPS `/v1/chat/completions` endpoint on port 443,
+an `allowed_host` exactly matching the endpoint hostname, a model identifier,
+and one `${env:NAME}` or `${file:/path}` credential reference. The reference
+is resolved only after affirmative confirmation and current authorization. The
+resolved credential must be between 1 and 8,192 bytes (inclusive) of visible
+ASCII (`0x21`-`0x7E`); file
+references drop trailing CR/LF only. Any other whitespace or control byte is
+refused before dispatch, so the bytes sent in the `Authorization` header are
+exactly the bytes the response echo guard rejects.
+On Unix the settings file must be regular and have no group/other permission
+bits; Windows ACL privacy is an operator responsibility. Do not copy the
+settings path or credential reference into the browser, logs, audit detail,
+deployment config, or helper environment. This private settings contract is
+for implementation/qualification, not a claim that a real provider/model has
+been certified.
+
+Settings and file credentials must be regular files. Reads share the request
+deadline and a four-worker limit; a stalled filesystem operation may outlive
+the request, but cannot hold a provider slot beyond the deadline or create
+unbounded read workers. When all workers are occupied, Ask Jul fails closed.
+Citations report a clean source revision via `source_pinned`; package
+verification (`verified_release`) remains false without package attestation.
+
+The shared runtime also supports an operator-local settings path for the
+future CLI surface. It uses the same parser, source limits, credential resolver,
+retrieval, preview/confirmation state machine, and provider helper, but fixes
+the credential owner to `operator-local`; the Console constructor fixes it to
+`deployment-admin`. The caller supplies the path, keeping settings discovery
+and credentials scoped to each surface. Qualification proves both paths with
+fake credentials/providers; it does not add a `jul ask` command or Console UI,
+which remain #790 and #791.
+
+The server routes are opt-in and require a concrete RBAC `ask:use` grant.
+Open/no-auth, legacy shared-token access, and a wildcard-only role do not
+qualify; an explicit grant is required even if another permission would
+otherwise authorize the route. Preview returns the exact serialized request,
+canonical destination, model, credential owner, build identity and full
+retrieved excerpts. Confirm accepts only the transient preview token and an
+affirmative confirmation bit. It sends a private copy of the exact approved
+bytes. The send is authorized at one point. After credential resolution and an
+`ask:use` check, a fresh settings-file read must still match the approved
+digest. That read is the last blocking step. Then, under one lock, the
+in-memory settings generation, current `ask:use` authorization, and dispatch
+registration are decided together. The authorization check is an in-memory
+RBAC/session lookup, so revocation during the final read is caught before
+launch. No blocking step separates that point from helper launch. A later settings-generation change cancels the registered dispatch. A
+file edit made after the final read applies to the next request. Results report
+`provider_egress`. Use `not_sent` only when Jul knows no request was issued,
+`sent` when the provider returned an HTTP response, and `unknown` when a
+request may have been sent but its outcome was lost. That includes a timeout,
+cancellation, helper crash or transport error after launch. Audit records contain only bounded status,
+reason and duration metadata. No CLI command or Console UI is added in this
+foundation tranche; #790/#791 own those surfaces.
+
 Spawn one same-executable helper only after preview/consent. Use bounded framed
 stdin/stdout over inherited anonymous pipes, no TCP socket, listener or named
 public IPC endpoint. Parent passes an allowlisted immutable request and provider
@@ -160,7 +232,9 @@ the portable helper provides it.
 Candidate protocol: non-streaming `POST /v1/chat/completions`, JSON
 `model`, two `messages` (`system`, `user`), `stream: false`,
 `max_tokens: 1024`. Parse only one bounded textual
-`choices[0].message.content`; reject tools/function calls, invalid/empty results
+`choices[0].message.content`; reject non-empty `tool_calls` and any non-null
+legacy `function_call`, any response or decoded answer containing the
+credential (`provider_response_unsafe`), invalid/empty results
 and oversize bodies. No conversation history, files, attachments, retrieval
 URLs to fetch, user/account identifiers, deployment identifiers, telemetry or
 provider session store. No implicit custom headers beyond JSON content type
@@ -250,7 +324,8 @@ denied, consent cancelled, busy/rate-limited, missing/invalid credential,
 destination refused, timeout/cancelled, provider rejected/unavailable or
 malformed/oversize response. Do not expose raw provider/transport errors or turn
 fallback documentation into a successful model answer. Always offer normal
-help and sources, with provider-use state and failure reason visible.
+help and sources, with `provider_egress` (`not_sent`, `sent`, `unknown`) and
+failure reason visible; never report `not_sent` after the helper has launched.
 
 | Threat / failure | Required control and proof owner |
 | --- | --- |
@@ -274,7 +349,7 @@ required in #789 for egress/credential/lifecycle boundaries before promotion.
 | --- | --- |
 | Shared path | CLI/Console same target/question -> same deterministic sources/result classification; fake provider captures same semantic payload (no surface/principal data) |
 | Release/build accuracy | packaged release manifest matches source; Full/Lean/opt-in flag matrix; importer absent/present, dirty build, unknown release, client/server mismatch, stale docs, planned feature cases |
-| Correct useful help | fixed protocol's first-proxy/command/setting tasks; generated command/example validated by actual packaged binary; held-out retrieval misses and prose quality reported separately |
+| Correct useful help | fixed protocol's first-proxy/command/setting tasks; generated command/example validated by actual packaged binary; curated prepare-path grounding (expected sources and required facts in the approved payload, unchanged shipped inputs) reported with its misses, separately from ranker unit fixtures and from real-provider answer quality |
 | Insufficient evidence | ambiguous/no topic, missing corpus, unknown target and live-diagnosis requests give concrete normal-help next step, no invented result or automatic private-data collection |
 | Provider/data negatives | fake receiver asserts entire request fields/bytes/destination; missing/bad/rotated credential, permission loss, 429/5xx, invalid JSON, tools, oversized/slow body, timeout, cancellation, redirects/rebinding/proxy attempts |
 | Independent operation | with provider absent/disabled/unreachable/slow/crashed, ordinary help, startup, first proxy, check, status, plan, managed apply/stage/rollback and file-owned recovery pass without provider wait or credential loading |

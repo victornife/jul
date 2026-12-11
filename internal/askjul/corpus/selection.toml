@@ -1,0 +1,60 @@
+# Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+# SPDX-License-Identifier: agpl
+
+[[topics]]
+id = "first-proxy"
+source = "docs/getting-started.md"
+heading = "Proxy to a backend"
+capabilities = []
+
+[[topics]]
+id = "route-selection"
+source = "docs/core-http.md"
+heading = "Location selection"
+capabilities = []
+
+[[topics]]
+id = "configuration-authority"
+source = "docs/reload-semantics.md"
+heading = "Configuration authority: managed vs file_owned"
+capabilities = []
+
+[[topics]]
+id = "cli-check"
+source = "docs/cli.md"
+heading = "`jul check`"
+capabilities = []
+
+[[topics]]
+id = "nginx-importer"
+source = "docs/cli.md"
+heading = "`jul import nginx`"
+capabilities = ["importer"]
+
+[[questions]]
+id = "first-proxy"
+text = "How do I start and validate a first reverse proxy?"
+topics = ["first-proxy", "cli-check"]
+keywords = ["proxy", "backend", "listen"]
+capabilities = []
+
+[[questions]]
+id = "route-mismatch"
+text = "Why can a valid config route a request to the wrong upstream?"
+topics = ["route-selection", "cli-check"]
+keywords = ["route", "match", "exact", "prefix", "upstream", "wrong"]
+capabilities = []
+
+[[questions]]
+id = "configuration-authority"
+text = "What does config_authority mean and how do I change it?"
+topics = ["configuration-authority", "cli-check"]
+keywords = ["config_authority", "managed", "file_owned", "restart"]
+capabilities = []
+
+[[questions]]
+id = "nginx-importer"
+text = "Does this build include the NGINX importer?"
+topics = ["nginx-importer", "cli-check"]
+keywords = ["nginx", "importer", "build", "tag"]
+capabilities = ["importer"]

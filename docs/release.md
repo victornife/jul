@@ -86,9 +86,9 @@ flowchart LR
    blocks the release, but the run does not satisfy ADR 0005's long-running GA
    soak minimums.
 4. **`build`** (matrix) — cross-compiles a static (`CGO_ENABLED=0`),
-   `-trimpath` binary per cell, stamps `main.version` from the tag, generates
-   the SBOM, archives, checksums, and attests archive and binary provenance
-   plus the binary's SBOM.
+   `-trimpath` binary per cell, stamps `jul/internal/buildmeta.Version` from the
+   tag, generates the SBOM, archives, checksums, and attests archive and binary
+   provenance plus the binary's SBOM.
 5. **`publish`** — collects every archive, writes `SHA256SUMS`, and opens a
    **draft** GitHub Release. A maintainer reviews the assets and publishes it.
 

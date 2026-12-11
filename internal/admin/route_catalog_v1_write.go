@@ -271,6 +271,7 @@ var v1WriteCatalog = []RouteSpec{
 
 func init() {
 	Catalog = append(Catalog, v1WriteCatalog...)
+	Catalog = append(Catalog, askJulRouteSpecs()...)
 
 	const clientAddressPattern = "/api/v1/listeners/{addr}/client_address"
 	for i := range Catalog {

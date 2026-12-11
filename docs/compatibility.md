@@ -21,7 +21,7 @@ this policy remain open-source per [ADR 0012](adr/0012-oss-open-core-boundary.md
 
 ## Supported build toolchain and platforms
 
-Current source requires **Go 1.27.4 or later**. The root and example WASM guest
+Current source requires **Go 1.27.5 or later**. The root and example WASM guest
 modules use the same minimum; CI and release workflows select the exact patch
 from the root `go.mod`. The Docker builder tag and digest are pinned separately,
 and deployment CI checks that its Go version equals the root directive. The

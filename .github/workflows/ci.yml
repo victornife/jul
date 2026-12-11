@@ -83,6 +83,40 @@ jobs:
       - name: go test
         run: go test -tags "${{ matrix.tags }}" ./...
 
+  askjul:
+    name: Ask Jul opt-in build and tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Test Ask Jul integration
+        run: go test -buildvcs=true -tags askjul ./internal/askjul ./internal/admin ./internal/config ./internal/rbac ./internal/buildcaps ./cmd/jul
+      - name: Test Ask Jul with the Full profile
+        run: go test -buildvcs=true -tags "${{ env.FULL_TAGS }} askjul" ./internal/askjul ./internal/admin ./internal/config ./internal/rbac ./internal/buildcaps ./cmd/jul
+      - name: Build profiles, verify capability, and enforce size budget
+        shell: bash
+        run: |
+          set -euo pipefail
+          go build -o "$RUNNER_TEMP/jul-lean" ./cmd/jul
+          go build -tags askjul -o "$RUNNER_TEMP/jul-lean-askjul" ./cmd/jul
+          go build -tags "$FULL_TAGS" -o "$RUNNER_TEMP/jul-full" ./cmd/jul
+          go build -tags "$FULL_TAGS askjul" -o "$RUNNER_TEMP/jul-full-askjul" ./cmd/jul
+          for profile in lean full; do
+            "$RUNNER_TEMP/jul-$profile" capabilities -json | python3 -c 'import json, sys; assert json.load(sys.stdin)["features"]["ask_jul"] is False'
+            "$RUNNER_TEMP/jul-$profile-askjul" capabilities -json | python3 -c 'import json, sys; assert json.load(sys.stdin)["features"]["ask_jul"] is True'
+            baseline=$(stat -c%s "$RUNNER_TEMP/jul-$profile")
+            optin=$(stat -c%s "$RUNNER_TEMP/jul-$profile-askjul")
+            delta=$((optin - baseline))
+            echo "$profile Ask Jul size delta: $delta bytes (budget: 2097152)"
+            if [ "$delta" -gt 2097152 ]; then
+              echo "::error::Ask Jul exceeds the 2 MiB profile size budget"
+              exit 1
+            fi
+          done
+
   plugin-examples:
     name: plugin examples (build + run)
     runs-on: ubuntu-latest
@@ -198,7 +232,7 @@ jobs:
           name="jul_ci-smoke_darwin_${arch}_${{ matrix.profile }}"
           mkdir -p "stage/$name" dist
           CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" go build -trimpath \
-            -ldflags "-s -w -X main.version=ci-smoke" \
+            -ldflags "-s -w -X jul/internal/buildmeta.Version=ci-smoke" \
             -tags "${{ matrix.tags }}" -o "stage/$name/jul" ./cmd/jul
           cp README.md GOVERNANCE.md SECURITY.md LICENSE server.toml "stage/$name/"
           mkdir -p "stage/$name/docs/assets"
@@ -331,11 +365,15 @@ jobs:
           set -euo pipefail
           go test -race -count=1 -coverprofile=stream-load.cover scripts/burn-in-stream-load.go scripts/burn-in-stream-load_test.go
           go test -race -count=1 -coverprofile=http-load.cover scripts/burn-in-load.go scripts/burn-in-load_test.go
+          go test -buildvcs=true -tags "askjul console" -count=1 -coverprofile=askjul.cover ./internal/askjul ./internal/admin ./internal/config ./internal/rbac ./internal/buildcaps ./cmd/jul
+          askjul_coverage=$(awk 'NR > 1 && index($1, "jul/internal/askjul/") == 1 { statements += $2; if ($3 > 0) hit += $2 } END { if (statements > 0) printf "%.1f", hit*100/statements; else print "0.0" }' askjul.cover)
+          echo "internal/askjul coverage: ${askjul_coverage}% (floor: 90%)"
+          awk -v coverage="$askjul_coverage" 'BEGIN { if (coverage < 90) exit 1 }'
           python3 scripts/test_check_added_go_coverage.py
           (cd examples/plugins && go test -count=1 -coverprofile=../../inspect-load.cover ./inspect-load/inspect ./inspect-nobody/nobody)
           sed -i 's|^juliaplugins/|examples/plugins/|' inspect-load.cover
           git diff --unified=0 origin/main...HEAD -- '*.go' | python3 scripts/strip_moved_lines.py > stream-load.diff
-          python3 scripts/check-added-go-coverage.py --diff stream-load.diff --profile cover.out --profile stream-load.cover --profile http-load.cover --profile inspect-load.cover --profile native-coverage/windows-lean.cover --profile native-coverage/windows-full.cover > stream-load-coverage.json
+          python3 scripts/check-added-go-coverage.py --diff stream-load.diff --profile cover.out --profile askjul.cover --profile stream-load.cover --profile http-load.cover --profile inspect-load.cover --profile native-coverage/windows-lean.cover --profile native-coverage/windows-full.cover > stream-load-coverage.json
       - name: signed-URL policy coverage (separate guest module)
         shell: bash
         run: |
@@ -433,6 +471,7 @@ jobs:
           name: coverage-profile
           path: |
             cover.out
+            askjul.cover
             stream-load.cover
             http-load.cover
             stream-load.diff
@@ -441,7 +480,7 @@ jobs:
       - name: upload to Codecov
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5  # v7.1.1
         with:
-          files: ./cover.out,./signed-url-policy.cover,./stream-load.cover,./http-load.cover,./native-coverage/windows-lean.cover,./native-coverage/windows-full.cover,./pacing-fixture-coverage.xml
+          files: ./cover.out,./askjul.cover,./signed-url-policy.cover,./stream-load.cover,./http-load.cover,./native-coverage/windows-lean.cover,./native-coverage/windows-full.cover,./pacing-fixture-coverage.xml
           disable_search: true
           fail_ci_if_error: true
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -708,6 +747,8 @@ jobs:
         run: pip install tomli pyyaml
       - name: validate docs
         run: python scripts/docs-check.py
+      - name: check Ask Jul generated corpus
+        run: python3 scripts/generate-askjul-corpus.py --check
       - name: run docs-check unit tests
         run: python scripts/test_docs_check.py
       - name: test release archive verification

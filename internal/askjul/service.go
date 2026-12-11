@@ -1,0 +1,729 @@
+// Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+// SPDX-License-Identifier: agpl
+
+//go:build askjul
+
+package askjul
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+)
+
+const (
+	maxRequestBytes                = 40 << 10
+	maxResponseBytes               = 32 << 10
+	maxStartsPerMinute             = 5
+	previewLifetime                = 2 * time.Minute
+	requestDeadline                = 15 * time.Second
+	credentialOwnerDeploymentAdmin = "deployment-admin"
+)
+
+var errCredentialMissing = errors.New("credential missing")
+
+type settings struct {
+	Enabled         bool
+	Endpoint        string
+	Model           string
+	AllowedHost     string
+	CredentialOwner string
+}
+
+type Settings = settings
+type BuildInfo = buildIdentity
+type Preview = preview
+type Result = result
+type CredentialSource = credentialSource
+type HelperRunner = helperRunner
+
+type credentialSource interface {
+	Read(context.Context) ([]byte, error)
+}
+
+type helperRunner interface {
+	Run(context.Context, helperRequest) helperResponse
+}
+
+// authorizeFunc reports whether principal currently holds ask:use. It must be a
+// non-blocking in-memory check: confirmation calls it at the send point while
+// holding the service lock.
+type authorizeFunc func(context.Context, string) bool
+
+type preview struct {
+	Token           string          `json:"token"`
+	ExpiresAt       time.Time       `json:"expires_at"`
+	QuestionID      string          `json:"question_id"`
+	Destination     string          `json:"destination"`
+	Model           string          `json:"model"`
+	CredentialOwner string          `json:"credential_owner"`
+	Question        string          `json:"question"`
+	Payload         providerPayload `json:"payload"`
+	RequestBytes    int             `json:"request_bytes"`
+	Sources         []citation      `json:"sources"`
+	Build           buildIdentity   `json:"build"`
+	ManifestDigest  string          `json:"manifest_digest"`
+}
+
+type prepared struct {
+	principal      string
+	expires        time.Time
+	questionID     string
+	destination    string
+	payload        []byte
+	sources        []citation
+	settingsDigest string
+	settingsEpoch  uint64
+}
+
+type service struct {
+	corpus         *corpus
+	build          buildIdentity
+	settings       settings
+	settingsDigest string
+	settingsEpoch  uint64
+	credentials    credentialSource
+	helper         helperRunner
+	now            func() time.Time
+
+	mu       sync.Mutex
+	pending  map[string]prepared
+	starts   map[string][]time.Time
+	global   []time.Time
+	active   chan struct{}
+	inflight *dispatch
+}
+
+// dispatch binds an in-flight provider send to the settings generation that
+// authorized it.
+type dispatch struct {
+	epoch           uint64
+	cancel          context.CancelFunc
+	settingsChanged chan struct{}
+}
+
+type Service = service
+
+func NewService(cfg Settings, credentials CredentialSource, helper HelperRunner) (*Service, error) {
+	return newService(currentBuildIdentity(), cfg, credentials, helper)
+}
+
+func (s *service) BuildInfo() BuildInfo {
+	build := s.build
+	build.Capabilities = maps.Clone(build.Capabilities)
+	return build
+}
+
+func (s *service) Prepare(questionID, principal string) (Preview, Result) {
+	return s.prepare(questionID, s.build, principal)
+}
+
+func (s *service) Confirm(ctx context.Context, token, principal string, confirmed bool, authorize func(context.Context, string) bool) Result {
+	return s.confirm(ctx, token, principal, confirmed, authorize)
+}
+
+func NewProcessRunner() HelperRunner {
+	return processRunner{}
+}
+
+func newService(build buildIdentity, cfg settings, credentials credentialSource, helper helperRunner) (*service, error) {
+	c, err := loadCorpus()
+	if err != nil {
+		return nil, err
+	}
+	build.ManifestDigest = c.digest
+	if cfg.Enabled {
+		if err := validateSettings(cfg); err != nil {
+			return nil, err
+		}
+		if credentials == nil || helper == nil {
+			return nil, fmt.Errorf("enabled Ask Jul requires credential and helper providers")
+		}
+	}
+	return &service{
+		corpus:      c,
+		build:       build,
+		settings:    cfg,
+		credentials: credentials,
+		helper:      helper,
+		now:         time.Now,
+		pending:     make(map[string]prepared),
+		starts:      make(map[string][]time.Time),
+		active:      make(chan struct{}, 1),
+	}, nil
+}
+
+func (s *service) reconfigure(cfg settings, credentials credentialSource, digest string) error {
+	if cfg.Enabled {
+		if err := validateSettings(cfg); err != nil {
+			return err
+		}
+		if credentials == nil || s.helper == nil {
+			return fmt.Errorf("enabled Ask Jul requires credential and helper providers")
+		}
+	}
+	s.mu.Lock()
+	if digest != s.settingsDigest {
+		s.settingsEpoch++
+	}
+	if s.inflight != nil && s.inflight.epoch != s.settingsEpoch {
+		close(s.inflight.settingsChanged)
+		s.inflight.cancel()
+		s.inflight = nil
+	}
+	s.settings = cfg
+	s.settingsDigest = digest
+	s.credentials = credentials
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *service) prepare(questionID string, target buildIdentity, principal string) (preview, result) {
+	s.mu.Lock()
+	cfg := s.settings
+	settingsDigest := s.settingsDigest
+	settingsEpoch := s.settingsEpoch
+	s.mu.Unlock()
+	base := result{
+		QuestionID:     questionID,
+		ProviderEgress: egressNotSent,
+		Build:          s.BuildInfo(),
+		ManifestDigest: s.corpus.digest,
+		NativeHelp:     []nativeHelp{{Command: "jul help", Source: "docs/cli.md"}},
+	}
+	if !cfg.Enabled {
+		base.Status = statusDisabled
+		base.Reason = "feature_disabled"
+		return preview{}, base
+	}
+	if !sameBuild(target, s.build) || !identityUsable(s.build) {
+		base.Status = statusInsufficient
+		base.Reason = "target_build_mismatch"
+		return preview{}, base
+	}
+	q, ok := s.corpus.question(questionID)
+	if !ok {
+		base.Status = statusInsufficient
+		base.Reason = "question_not_curated"
+		return preview{}, base
+	}
+	for _, capability := range q.Capabilities {
+		if !s.build.Capabilities[capability] {
+			base.Status = statusUnsupported
+			base.Reason = "required_capability_not_compiled"
+			return preview{}, base
+		}
+	}
+	topics, err := s.corpus.selectSources(q)
+	if err != nil {
+		base.Status = statusInsufficient
+		base.Reason = "matching_sources_unavailable"
+		return preview{}, base
+	}
+	for _, topic := range topics {
+		for _, capability := range topic.Capabilities {
+			if !s.build.Capabilities[capability] {
+				base.Status = statusUnsupported
+				base.Reason = "required_capability_not_compiled"
+				return preview{}, base
+			}
+		}
+	}
+	sources := s.corpus.citations(topics, s.build)
+	excerpts := make([]excerpt, 0, len(topics))
+	for _, topic := range topics {
+		excerpts = append(excerpts, excerpt{
+			TopicID: topic.ID,
+			Source:  topic.Source,
+			Anchor:  topic.Anchor,
+			Digest:  topic.SHA256,
+			Content: topic.Content,
+		})
+	}
+	questionPayload, err := json.Marshal(providerQuestion{
+		Question: q.Text,
+		Build:    s.build,
+		Sources:  excerpts,
+	})
+	if err != nil {
+		base.Status = statusUnavailable
+		base.Reason = "request_encoding_failed"
+		base.Citations = sources
+		return preview{}, base
+	}
+	payload := providerPayload{
+		Model: cfg.Model,
+		Messages: []providerMessage{
+			{
+				Role: "system",
+				Content: "Answer only from the supplied documentation excerpts. " +
+					"If they do not establish the answer, say that evidence is insufficient. " +
+					"Return one JSON object with string field answer, string-array field citation_topic_ids, " +
+					"and boolean field insufficient_evidence. " +
+					"Cite only supplied topic IDs. Do not propose commands that are absent from the excerpts.",
+			},
+			{
+				Role:    "user",
+				Content: string(questionPayload),
+			},
+		},
+		Stream:    false,
+		MaxTokens: 1024,
+	}
+	payloadBytes, err := json.Marshal(payload)
+	if err != nil {
+		base.Status = statusUnavailable
+		base.Reason = "request_encoding_failed"
+		base.Citations = sources
+		return preview{}, base
+	}
+	if len(payloadBytes) > maxRequestBytes {
+		base.Status = statusInsufficient
+		base.Reason = "request_too_large"
+		base.Citations = sources
+		return preview{}, base
+	}
+	destination, err := canonicalEndpoint(cfg.Endpoint, cfg.AllowedHost)
+	if err != nil {
+		base.Status = statusUnavailable
+		base.Reason = "destination_refused"
+		base.Citations = sources
+		return preview{}, base
+	}
+	if principal == "" {
+		base.Status = statusPermissionDenied
+		base.Reason = "principal_missing"
+		base.Citations = sources
+		return preview{}, base
+	}
+	now := s.now()
+	token, err := newToken()
+	if err != nil {
+		base.Status = statusUnavailable
+		base.Reason = "preview_unavailable"
+		base.Citations = sources
+		return preview{}, base
+	}
+	expires := now.Add(previewLifetime)
+	p := preview{
+		Token:           token,
+		ExpiresAt:       expires,
+		QuestionID:      questionID,
+		Destination:     destination,
+		Model:           cfg.Model,
+		CredentialOwner: cfg.CredentialOwner,
+		Question:        q.Text,
+		Payload:         payload,
+		RequestBytes:    len(payloadBytes),
+		Sources:         sources,
+		Build:           s.BuildInfo(),
+		ManifestDigest:  s.corpus.digest,
+	}
+	s.mu.Lock()
+	s.prunePendingLocked(now)
+	if settingsDigest != s.settingsDigest || settingsEpoch != s.settingsEpoch {
+		s.mu.Unlock()
+		base.Status = statusUnavailable
+		base.Reason = "settings_changed"
+		base.Citations = sources
+		return preview{}, base
+	}
+	if len(s.pending) >= 64 {
+		s.mu.Unlock()
+		base.Status = statusBusy
+		base.Reason = "preview_limit_reached"
+		base.Citations = sources
+		return preview{}, base
+	}
+	s.pending[token] = prepared{
+		principal:      principal,
+		expires:        expires,
+		questionID:     questionID,
+		destination:    destination,
+		payload:        payloadBytes,
+		sources:        slices.Clone(sources),
+		settingsDigest: settingsDigest,
+		settingsEpoch:  settingsEpoch,
+	}
+	s.mu.Unlock()
+	return p, result{
+		Status:         statusAvailable,
+		ProviderEgress: egressNotSent,
+		QuestionID:     questionID,
+		Build:          s.BuildInfo(),
+		ManifestDigest: s.corpus.digest,
+		Citations:      sources,
+		NativeHelp:     base.NativeHelp,
+	}
+}
+
+func (s *service) confirm(ctx context.Context, token, principal string, confirmed bool, authorize authorizeFunc) result {
+	return s.confirmWithSettingsCheck(ctx, token, principal, confirmed, authorize, nil)
+}
+
+func (s *service) confirmWithSettingsCheck(ctx context.Context, token, principal string, confirmed bool, authorize authorizeFunc, settingsCurrent func(context.Context, string) bool) result {
+	base := result{
+		Build:          s.BuildInfo(),
+		NativeHelp:     []nativeHelp{{Command: "jul help", Source: "docs/cli.md"}},
+		ProviderEgress: egressNotSent,
+	}
+	if !confirmed {
+		base.Status = statusConsentRequired
+		base.Reason = "operator_confirmation_required"
+		return base
+	}
+	if authorize == nil || !authorize(ctx, principal) {
+		base.Status = statusPermissionDenied
+		base.Reason = "ask_use_not_granted"
+		return base
+	}
+	now := s.now()
+	s.mu.Lock()
+	item, ok := s.pending[token]
+	if !ok || item.principal != principal || token == "" {
+		s.mu.Unlock()
+		base.Status = statusUnavailable
+		base.Reason = "preview_expired_or_unknown"
+		return base
+	}
+	if !item.expires.After(now) {
+		delete(s.pending, token)
+		s.mu.Unlock()
+		base.Status = statusUnavailable
+		base.Reason = "preview_expired"
+		return base
+	}
+	if item.settingsDigest != s.settingsDigest || item.settingsEpoch != s.settingsEpoch {
+		delete(s.pending, token)
+		s.mu.Unlock()
+		base.Status = statusUnavailable
+		base.Reason = "settings_changed"
+		base.Citations = item.sources
+		return base
+	}
+	cfg := s.settings
+	credentials := s.credentials
+	if !cfg.Enabled {
+		delete(s.pending, token)
+		s.mu.Unlock()
+		base.Status = statusDisabled
+		base.Reason = "feature_disabled"
+		base.Citations = item.sources
+		return base
+	}
+	select {
+	case s.active <- struct{}{}:
+	default:
+		s.mu.Unlock()
+		base.Status = statusBusy
+		base.Reason = "provider_busy"
+		base.Citations = slices.Clone(item.sources)
+		return base
+	}
+	s.pruneStartsLocked(now)
+	if len(s.global) >= maxStartsPerMinute || len(s.starts[principal]) >= maxStartsPerMinute {
+		<-s.active
+		s.mu.Unlock()
+		base.Status = statusRateLimited
+		base.Reason = "request_rate_limited"
+		base.Citations = slices.Clone(item.sources)
+		return base
+	}
+	delete(s.pending, token)
+	s.global = append(s.global, now)
+	s.starts[principal] = append(s.starts[principal], now)
+	s.mu.Unlock()
+	defer func() { <-s.active }()
+
+	base.QuestionID = item.questionID
+	base.ManifestDigest = s.corpus.digest
+	base.Citations = item.sources
+	deadlineCtx, cancel := context.WithTimeout(ctx, requestDeadline)
+	defer cancel()
+	if !authorize(deadlineCtx, principal) {
+		base.Status = statusPermissionDenied
+		base.Reason = "ask_use_revoked"
+		return base
+	}
+	secret, err := credentials.Read(deadlineCtx)
+	if err != nil {
+		if errors.Is(err, errCredentialMissing) {
+			base.Status = statusUnavailable
+			base.Reason = "credential_missing"
+		} else {
+			base.Status = statusUnavailable
+			base.Reason = "credential_unavailable"
+		}
+		return base
+	}
+	defer wipe(secret)
+	if !validCredential(secret) {
+		base.Status = statusUnavailable
+		base.Reason = "credential_invalid"
+		return base
+	}
+	if !authorize(deadlineCtx, principal) {
+		base.Status = statusPermissionDenied
+		base.Reason = "ask_use_revoked"
+		return base
+	}
+	// The settings reread is the last blocking check. The authorization check
+	// before it lets the reread observe edits made while authorizing; the
+	// in-memory recheck below observes revocation during the reread.
+	settingsMatch := settingsCurrent == nil || settingsCurrent(deadlineCtx, item.settingsDigest)
+	settingsChanged := make(chan struct{})
+	// Send authorization point: under s.mu, current authorization, the settings
+	// generation and dispatch registration are decided together. A later
+	// generation change cancels the dispatch and the watcher handles revocation.
+	s.mu.Lock()
+	settingsMatch = settingsMatch && s.settings.Enabled &&
+		item.settingsEpoch == s.settingsEpoch && item.settingsDigest == s.settingsDigest
+	ctxErr := deadlineCtx.Err()
+	authorized := ctxErr == nil && authorize(deadlineCtx, principal)
+	if authorized && settingsMatch {
+		s.inflight = &dispatch{epoch: item.settingsEpoch, cancel: cancel, settingsChanged: settingsChanged}
+	}
+	s.mu.Unlock()
+	if ctxErr == nil && !authorized {
+		base.Status = statusPermissionDenied
+		base.Reason = "ask_use_revoked"
+		return base
+	}
+	if ctxErr != nil {
+		base.Status = statusUnavailable
+		base.Reason = "request_cancelled"
+		if errors.Is(ctxErr, context.DeadlineExceeded) {
+			base.Reason = "request_timeout"
+		}
+		return base
+	}
+	if !settingsMatch {
+		base.Status = statusUnavailable
+		base.Reason = "settings_changed"
+		return base
+	}
+	defer func() {
+		s.mu.Lock()
+		s.inflight = nil
+		s.mu.Unlock()
+	}()
+	helperRequest := helperRequest{
+		Endpoint:    item.destination,
+		AllowedHost: cfg.AllowedHost,
+		Model:       cfg.Model,
+		Credential:  secret,
+		Payload:     item.payload,
+	}
+	stopAuthorizationWatch := make(chan struct{})
+	authorizationRevoked := make(chan struct{})
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		ticker := time.NewTicker(100 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopAuthorizationWatch:
+				return
+			case <-deadlineCtx.Done():
+				return
+			case <-ticker.C:
+				if !authorize(deadlineCtx, principal) {
+					close(authorizationRevoked)
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	response := s.helper.Run(deadlineCtx, helperRequest)
+	base.ProviderEgress = normalizeEgress(response.Egress)
+	close(stopAuthorizationWatch)
+	<-watchDone
+	select {
+	case <-authorizationRevoked:
+		base.Status = statusPermissionDenied
+		base.Reason = "ask_use_revoked"
+		return base
+	case <-settingsChanged:
+		base.Status = statusUnavailable
+		base.Reason = "settings_changed"
+		return base
+	default:
+	}
+	if response.Reason != "" {
+		base.Status = statusUnavailable
+		base.Reason = response.Reason
+		return base
+	}
+	// The provider received the credential; never relay a response echoing it.
+	if bytes.Contains([]byte(response.Content), secret) {
+		base.Status = statusUnavailable
+		base.Reason = "provider_response_unsafe"
+		return base
+	}
+	answer, err := parseAnswer(response.Content)
+	if err != nil {
+		base.Status = statusInsufficient
+		base.Reason = "provider_response_invalid"
+		return base
+	}
+	if bytes.Contains([]byte(answer.Answer), secret) {
+		base.Status = statusUnavailable
+		base.Reason = "provider_response_unsafe"
+		return base
+	}
+	if !validateCitations(answer.CitationTopicIDs, item.sources) {
+		base.Status = statusInsufficient
+		base.Reason = "provider_citations_invalid"
+		return base
+	}
+	if len(answer.Answer) == 0 || len([]byte(answer.Answer)) > maxAnswerBytes || !utf8.ValidString(answer.Answer) {
+		base.Status = statusInsufficient
+		base.Reason = "provider_answer_invalid"
+		return base
+	}
+	base.Citations = citationsFor(answer.CitationTopicIDs, item.sources)
+	if *answer.InsufficientEvidence {
+		base.Status = statusInsufficient
+		base.Reason = "provider_reported_insufficient_evidence"
+		base.Answer = answer.Answer
+		return base
+	}
+	base.Status = statusAvailable
+	base.Answer = answer.Answer
+	return base
+}
+
+func (s *service) prunePendingLocked(now time.Time) {
+	for token, item := range s.pending {
+		if !item.expires.After(now) {
+			delete(s.pending, token)
+		}
+	}
+}
+
+func (s *service) pruneStartsLocked(now time.Time) {
+	cutoff := now.Add(-time.Minute)
+	s.global = pruneTimes(s.global, cutoff)
+	for principal, starts := range s.starts {
+		starts = pruneTimes(starts, cutoff)
+		if len(starts) == 0 {
+			delete(s.starts, principal)
+		} else {
+			s.starts[principal] = starts
+		}
+	}
+}
+
+func pruneTimes(in []time.Time, cutoff time.Time) []time.Time {
+	out := in[:0]
+	for _, at := range in {
+		if at.After(cutoff) {
+			out = append(out, at)
+		}
+	}
+	return out
+}
+
+func sameBuild(a, b buildIdentity) bool {
+	if a.Product != b.Product || a.Version != b.Version || a.Commit != b.Commit ||
+		a.Dirty != b.Dirty || a.OS != b.OS || a.Arch != b.Arch ||
+		a.ManifestDigest != b.ManifestDigest ||
+		len(a.Capabilities) != len(b.Capabilities) {
+		return false
+	}
+	for k, v := range a.Capabilities {
+		if b.Capabilities[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+func identityUsable(i buildIdentity) bool {
+	return i.Product == "Jul.IA" && i.Version != "" && i.Version != "unknown" &&
+		i.Commit != "" && i.Commit != "unknown" && i.OS != "" && i.Arch != "" &&
+		i.ManifestDigest != ""
+}
+
+func validateSettings(cfg settings) error {
+	if cfg.Model == "" || len(cfg.Model) > 128 {
+		return errors.New("ask jul model must be configured")
+	}
+	if cfg.CredentialOwner != credentialOwnerDeploymentAdmin && cfg.CredentialOwner != credentialOwnerLocal {
+		return errors.New("ask jul credential owner is unsupported")
+	}
+	_, err := canonicalEndpoint(cfg.Endpoint, cfg.AllowedHost)
+	return err
+}
+
+func canonicalEndpoint(raw, allowedHost string) (string, error) {
+	if raw == "" || allowedHost == "" {
+		return "", fmt.Errorf("provider destination is not configured")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || !u.IsAbs() || !strings.EqualFold(u.Scheme, "https") ||
+		u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
+		u.Path != "/v1/chat/completions" || u.Opaque != "" {
+		return "", fmt.Errorf("provider destination is not allowed")
+	}
+	host := strings.ToLower(u.Hostname())
+	allowedHost = strings.ToLower(strings.TrimSuffix(allowedHost, "."))
+	if host == "" || host != allowedHost || net.ParseIP(host) != nil {
+		return "", fmt.Errorf("provider host is not allowlisted")
+	}
+	port := u.Port()
+	if port == "" {
+		port = "443"
+	}
+	if port != "443" {
+		return "", fmt.Errorf("provider port is not allowed")
+	}
+	u.Scheme = "https"
+	u.Host = host
+	u.Path = "/v1/chat/completions"
+	u.RawPath = ""
+	return u.String(), nil
+}
+
+func newToken() (string, error) {
+	var b [24]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+// validCredential accepts only visible ASCII (0x21-0x7E). net/http trims
+// surrounding whitespace from header values, so any other byte could make the
+// sent token differ from the bytes the echo guard searches for.
+func validCredential(b []byte) bool {
+	if len(b) == 0 || len(b) > 8<<10 {
+		return false
+	}
+	for _, c := range b {
+		if c < 0x21 || c > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+func wipe(b []byte) {
+	for i := range b {
+		b[i] = 0
+	}
+}

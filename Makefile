@@ -1,12 +1,15 @@
 .PHONY: build test bench fuzz soak soak-repro-smoke soak-manifest-init format format-check lint vulncheck clean \
         console-dev console-build console-check build-console build-full license-check \
 hooks waf-churn security-gates lifecycle-generate config-contract-generate \
-	api-contract-generate generated-check config-check test-race \
+	api-contract-generate askjul-corpus-generate generated-check config-check test-race \
         nginx-corpus-check nginx-migration-e2e
 
 # ── Default ──────────────────────────────────────────────────────────
+JUL_VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+JUL_LDFLAGS := -X jul/internal/buildmeta.Version=$(JUL_VERSION)
+
 build:
-	go build -ldflags "-X main.version=$$(git describe --tags --always --dirty 2>/dev/null || echo dev)" -o jul ./cmd/jul
+	go build -ldflags "$(JUL_LDFLAGS)" -o jul ./cmd/jul
 
 test:
 	go test ./...
@@ -124,12 +127,16 @@ config-contract-generate:
 api-contract-generate:
 	go generate ./internal/apicontract
 
+askjul-corpus-generate:
+	python3 scripts/generate-askjul-corpus.py
+
 # Non-mutating drift gate. Fails when a generated artifact does not match what
 # its source renders, printing the exact regeneration command.
 generated-check:
 	go run ./internal/lifecycle/lifecyclegen -out docs -check
 	go run ./internal/configcontract/configcontractgen -out docs -check
 	go run ./internal/apicontract/apicontractgen -out docs -check
+	python3 scripts/generate-askjul-corpus.py --check
 
 # Full-tag Go gates (build, lint, test, vulncheck, license).
 # Closest local equivalent to the merge gate; does not cover race, coverage
@@ -173,11 +180,11 @@ console-check:
 
 # Build frontend assets then the full Go binary with console tag.
 build-console: console-build
-	go build -tags "console" -o jul ./cmd/jul
+	go build -tags "console" -ldflags "$(JUL_LDFLAGS)" -o jul ./cmd/jul
 
 # Build the full Go binary with all tags.
 build-full:
-	go build -tags "$(FULL_TAGS)" -o jul ./cmd/jul
+	go build -tags "$(FULL_TAGS)" -ldflags "$(JUL_LDFLAGS)" -o jul ./cmd/jul
 
 # Full opt-in feature tag set — keep in sync with .github/workflows/ci.yml
 FULL_TAGS := brotli zstd acme console otel grpc http3 importer wasmplugins stream consul kubernetes waf

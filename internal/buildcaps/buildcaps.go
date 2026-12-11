@@ -43,6 +43,7 @@ type Flags struct {
 	Importer    bool `json:"importer"`
 	Consul      bool `json:"consul"`
 	Kubernetes  bool `json:"kubernetes"`
+	AskJul      bool `json:"ask_jul"`
 }
 
 // Optional build tags compiled into this binary, detected by the tag-gated
@@ -59,6 +60,7 @@ var (
 	tagImporter   bool
 	tagConsul     bool
 	tagKubernetes bool
+	tagAskJul     bool
 )
 
 // Compiled returns the flags for the running binary.
@@ -77,6 +79,7 @@ func Compiled() Flags {
 		Importer:    tagImporter,
 		Consul:      tagConsul,
 		Kubernetes:  tagKubernetes,
+		AskJul:      tagAskJul,
 	}
 }
 
@@ -98,6 +101,7 @@ func (f Flags) Named() []NamedFlag {
 		{"importer", f.Importer},
 		{"consul", f.Consul},
 		{"kubernetes", f.Kubernetes},
+		{"ask_jul", f.AskJul},
 	}
 }
 

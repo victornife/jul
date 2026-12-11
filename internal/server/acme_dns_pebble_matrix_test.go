@@ -190,7 +190,7 @@ func startDNSMatrixServer(t *testing.T, manager *dnsACMEManager, settings *confi
 		if err != nil {
 			return nil, 0, nil, nil, err
 		}
-		return map[string]http.Handler{addr: rtr.For(addr)}, uint64(time.Now().UnixNano()), func() (upstream.SnapshotMap, func()) { return nil, nil }, func() {}, nil
+		return map[string]http.Handler{addr: rtr.For(addr)}, testHandlerGenIDs.Add(1), func() (upstream.SnapshotMap, func()) { return nil, nil }, func() {}, nil
 	}
 	s := New(candidate.Effective, candidate.Raw, lifecycle.ComputeFingerprint(candidate.Effective), quietLogger(), factory, fixture.source, nil)
 	s.ACME = manager

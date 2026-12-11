@@ -112,10 +112,15 @@ func TestAdmissionLiveSamePathCARotationFencesPendingListener(t *testing.T) {
 	live := server.New(startup.Effective, startup.Raw, lifecycle.ComputeFingerprint(startup.Effective),
 		factory.Log, handlerFactory, config.NewTOMLSource(path),
 		func(_ context.Context, c *config.Config) error { return config.Validate(c) })
+	ready := make(chan struct{})
+	live.OnInitialGenerationReady = func() { close(ready) }
 	ctx, cancel := context.WithCancel(context.Background())
 	reloads := make(chan server.ReloadRequest, 1)
 	done := make(chan error, 1)
-	go func() { done <- live.Run(ctx, reloads, startup.Redaction) }()
+	go func() {
+		defer close(done)
+		done <- live.Run(ctx, reloads, startup.Redaction)
+	}()
 	t.Cleanup(func() {
 		release()
 		cancel()
@@ -129,12 +134,12 @@ func TestAdmissionLiveSamePathCARotationFencesPendingListener(t *testing.T) {
 		}
 		cleanup()
 	})
-	deadline := time.Now().Add(5 * time.Second)
-	for live.LiveSnapshot().Generation == 0 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if live.LiveSnapshot().Generation == 0 {
-		t.Fatal("initial server generation did not start")
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatalf("server exited before both listeners were ready: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("initial listeners did not start")
 	}
 	firstTransport := &http.Transport{TLSClientConfig: &tls.Config{
 		RootCAs: firstRoots, Certificates: []tls.Certificate{firstClient}, MinVersion: tls.VersionTLS12,
@@ -173,7 +178,7 @@ func TestAdmissionLiveSamePathCARotationFencesPendingListener(t *testing.T) {
 		case addr := <-entered:
 			seen[addr] = true
 		case result := <-results:
-			t.Fatalf("request finished before verification hold: %+v", result)
+			t.Fatalf("%s finished before verification hold: status=%d error=%v", result.addr, result.status, result.err)
 		case <-time.After(5 * time.Second):
 			t.Fatal("requests did not enter listener verification")
 		}
@@ -192,7 +197,7 @@ func TestAdmissionLiveSamePathCARotationFencesPendingListener(t *testing.T) {
 	reloadResult := make(chan server.ReloadResult, 1)
 	reloads <- server.ReloadRequest{ID: "admission-ca-rotation", Source: server.ReloadSourceAdmin,
 		Candidate: next, ExpectedGeneration: generation, Result: reloadResult}
-	deadline = time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	for live.LiveSnapshot().Generation == generation && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}

@@ -87,7 +87,7 @@ replacement for them.
 Run all commands from `examples/sharing/authelia-browser-auth/`. This path
 supports a WSL/headless setup; no XFCE or other desktop session is required.
 
-Required: Linux with Go 1.27.4 or newer for a source build, Python 3.12+,
+Required: Linux with Go 1.27.5 or newer for a source build, Python 3.12+,
 OpenSSL, Docker Engine with Compose v2, `certutil` (`libnss3-tools` on
 Debian/Ubuntu), and enough local disk for the pinned provider image. The
 operator must have permission to use Docker. The browser test installs the
