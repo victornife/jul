@@ -217,4 +217,13 @@ jobs:
         run: |
           pnpm --dir internal/admin/ui run test:coverage
           pnpm --dir internal/admin/ui run build
+      - name: Retain hosted Console bundle
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: console-dist-${{ github.sha }}
+          path: internal/admin/assets/dist
+          retention-days: 1
+      - name: Verify embedded build
+        run: |
           git diff --exit-code -- internal/admin/assets/dist
