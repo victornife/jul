@@ -734,7 +734,7 @@ describe("Ask Jul Help", () => {
 
       await screen.findByRole("heading", { name: "Review before sending" });
       expect(preparations).toBe(2);
-      expect(screen.getByLabelText("Your question")).toHaveValue(nextQuestion);
+      expect(screen.getByText(nextQuestion)).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Send to provider" })).toBeEnabled();
       await act(async () => {
         completeOldConfirmation?.();
@@ -742,7 +742,7 @@ describe("Ask Jul Help", () => {
       });
 
       expect(screen.getByRole("heading", { name: "Review before sending" })).toBeInTheDocument();
-      expect(screen.getByLabelText("Your question")).toHaveValue(nextQuestion);
+      expect(screen.getByText(nextQuestion)).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Send to provider" })).toBeEnabled();
       expect(screen.queryByText(answer.answer)).toBeNull();
       expect(screen.queryByRole("alert")).toBeNull();
