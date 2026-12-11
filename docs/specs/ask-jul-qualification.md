@@ -54,7 +54,7 @@ the extracted binary. It asserts:
 | `insufficient-evidence` | Full+askjul | an uncurated question gets `insufficient_evidence` and the `jul help` next step |
 | `settings-privacy` | Full+askjul, Unix | group/other-readable settings are refused |
 | `no-secret-or-path-disclosure` | Full+askjul | credential, credential reference and settings path are absent from all responses and the server log |
-| `console-route` | Lean, Full, Lean+askjul | ordinary builds return 404; Lean+askjul serves the RBAC-gated admin API route without a Console UI |
+| `console-route` | Lean, Full, Lean+askjul | `/api/ask-jul/prepare` and `/confirm` return 404 in each, including Lean+askjul with an explicit `ask:use` principal |
 | `proxy-independent` | all | the first proxy keeps serving through every Ask Jul outcome |
 
 CI runs this in the `askjul` matrix of [`ci.yml`](../../.github/workflows/ci.yml)
@@ -165,13 +165,13 @@ run and record the revocation time. A successful run qualifies only that
 endpoint, model and revision. It is not a general provider certification, and
 the support decision stays with #797.
 
-## Observed decision point
+## Profile decision
 
-`lean-askjul` serves `/api/ask-jul/prepare` and `/confirm` on the admin
-listener, gated by RBAC `ask:use` and private settings, even though Lean has no
-Console UI. The Release 1 decision describes Lean+askjul as the CLI-help
-profile, so this API exposure needs explicit acceptance or removal before
-#790/#791 promote it.
+The first offline run (`195a2a14`) showed `lean-askjul` serving
+`/api/ask-jul/prepare` and `/confirm` on the admin listener without a Console
+UI. The owner chose to register both routes only with `askjul && console`
+(#801). Lean+askjul is CLI help only and now returns 404 for both; both opt-in
+profiles still report `ask_jul: true`. The `console-route` checks assert this.
 
 ## Recorded evidence
 

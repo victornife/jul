@@ -521,10 +521,12 @@ def route_absence_checks(evidence, packages, work, upstream):
         write_private(settings, settings_text())
         with Server(packages[profile]["binary"], lab, upstream, settings,
                     {"QUAL_PROVIDER_CREDENTIAL": FAKE_CREDENTIAL}) as server:
-            code, _ = server.post("/api/ask-jul/prepare", {"question_id": "first-proxy"})
-            # Lean+askjul has no Console UI but still serves the RBAC-gated admin API route.
-            evidence.record("console-route", profile, code == (200 if profile == "lean-askjul" else 404),
-                            f"/api/ask-jul/prepare -> HTTP {code}")
+            # Ask Jul admin routes exist only with askjul && console, so Lean+askjul
+            # (CLI help only) must 404 both, even for an explicit ask:use principal.
+            for route, body in (("/api/ask-jul/prepare", {"question_id": "first-proxy"}),
+                                ("/api/ask-jul/confirm", {"token": "absent", "confirmed": True})):
+                code, _ = server.post(route, body)
+                evidence.record("console-route", profile, code == 404, f"{route} -> HTTP {code}")
             evidence.record("proxy-independent", profile, server.proxied(), "first proxy serves")
 
 
