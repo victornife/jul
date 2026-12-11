@@ -68,6 +68,65 @@ the root instead; the JSON APIs below that do not require the tag (for example
 
 ## Panels
 
+### Ask Jul Help (optional `askjul` build)
+
+Ask Jul provides release-matched documentation help in the Console. It is
+compiled only when the binary has both `console` and `askjul` build tags; it is
+not part of the default Console package. When present, open **Help → Ask Jul**
+for a first-proxy walkthrough or a command/configuration lookup. The **Routes**
+page also links to the same Help panel with the approved `route-selection`
+documentation topic preselected. That link carries no route path, host,
+upstream, configuration value, URL fragment or instance identifier.
+
+The panel displays the running binary's version, source commit, platform,
+compiled capabilities, documentation-manifest digest, provider state and
+destination. Local guidance works when provider use is disabled or not
+configured. When enabled, each request stops at a review screen: inspect the
+destination, model, credential owner, exact question, carried context, build
+facts and complete excerpts before choosing **Send to provider**. Cancel sends
+no provider request. Follow-up turns are editable, bounded and kept only in the
+tab; they are not saved by Jul. Answers are plain text and are never executed.
+The result reports provider egress as not sent, sent or unknown.
+Citations link to the source file and anchor at the reported source commit;
+source pinning is shown separately from package verification.
+
+Ask Jul does not inspect deployment TOML, routes, logs, support bundles or
+browser state. Do not paste private material. The Console user must have the
+explicit `ask:use` permission; the server checks it during preparation and
+again before provider dispatch. A denied user is not sent to Ask Jul endpoints.
+These checks do not replace the ordinary server authorization boundary.
+
+To opt in, build the binary with both tags and configure a private settings
+file outside the deployment configuration:
+
+```bash
+go build -tags 'console askjul' -o jul ./cmd/jul
+chmod 600 /etc/jul/ask-jul.toml
+JUL_ASK_JUL_SETTINGS=/etc/jul/ask-jul.toml ./jul -config /etc/jul/server.toml
+```
+
+The settings file is deployment-admin-owned and accepts only `enabled`,
+`endpoint`, `allowed_host`, `model` and `credential_ref`. Replace the reserved
+example values below with an approved HTTPS provider endpoint and model; do not
+put a credential directly in this file:
+
+```toml
+enabled = true
+endpoint = "https://api.example.invalid/v1/chat/completions"
+allowed_host = "api.example.invalid"
+model = "YOUR_APPROVED_MODEL"
+credential_ref = "${env:JUL_ASK_JUL_CREDENTIAL}"
+```
+
+Provide the referenced credential through the server's secret-management
+environment. Jul resolves it only after an affirmative send confirmation. The
+destination must use the configured allowed host. The server never sends its
+settings path, credential reference or secret to the browser or provider
+request. With a binary that lacks the feature, a missing/disabled provider, or
+a failed request, use **Help**, `jul help`, `jul check`, and the links to the
+CLI and product documentation; route editing, validation and testing remain
+available independently.
+
 ### Loading and failure states
 
 Every panel that loads data renders one of three states: a brief *loading* line

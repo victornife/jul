@@ -244,6 +244,7 @@ Validate, format, and migrate config (local; does not contact an admin endpoint)
   jul version-key init  Create a protected 32-byte key file for effective-version HMACs
 
 Diagnose a problem and inspect binary capabilities:
+  jul ask               Ask version-aware documentation questions [requires -tags askjul]
   jul doctor            Diagnose locally (--check-network adds runtime preflight and bind probes)
   jul support-bundle    Write a bounded, secret-safe local .tar.gz diagnostic archive
   jul healthcheck       Probe /healthz or /readyz on an admin listener (container/service probe)
@@ -795,6 +796,31 @@ func allHelpTopics() []helpTopic {
 			Examples: []string{
 				"jul waf events --url http://127.0.0.1:9090 --token-file /etc/jul/admin.token",
 				"jul waf events --url http://127.0.0.1:9090 --token-file /etc/jul/admin.token --outcome interrupted_request --limit 20 --json",
+			},
+		},
+		{
+			Key:     "ask",
+			Summary: "ask version-aware documentation questions with optional, explicitly confirmed provider help",
+			Usage: []string{
+				"jul ask [--settings FILE] [QUESTION]",
+			},
+			Scope: "Local · uses the current binary's embedded documentation; contacts a provider only after an interactive per-request confirmation.",
+			BuildProfile: func(flags buildcaps.Flags) string {
+				if !flags.AskJul {
+					return "This command requires a binary built with the askjul tag. Ordinary jul help, check, and capabilities remain available without it."
+				}
+				return "Provider help is optional. Without configured settings, Ask Jul returns local documentation guidance."
+			},
+			Details: []string{
+				"With no question on a terminal, starts a short in-memory conversation. Use /new, /context, and /quit; carried context is editable and is never saved by Jul.",
+				"With QUESTION, runs once. Non-interactive use reads local guidance only and never sends a provider request.",
+				"Use --settings FILE to select a private operator-local settings file. Each provider request shows the destination, exact question, carried context, build, and excerpts before confirmation.",
+				"Ask Jul never reads deployment configuration, logs, support bundles, or clipboard contents, and never executes model output.",
+			},
+			Examples: []string{
+				"jul ask",
+				"jul ask \"How do I start and validate a first reverse proxy?\"",
+				"jul ask --settings ~/.config/jul/ask-jul.toml",
 			},
 		},
 		{

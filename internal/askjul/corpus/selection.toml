@@ -58,3 +58,112 @@ text = "Does this build include the NGINX importer?"
 topics = ["nginx-importer", "cli-check"]
 keywords = ["nginx", "importer", "build", "tag"]
 capabilities = ["importer"]
+
+# Release-matched documents for open questions. Each document is split into
+# leaf sections of at most 24 KiB; headings owned by an explicit [[topics]]
+# entry above are carved out. Exclusions keep implementation-internal
+# sections out of the 512 KiB budget. A section that documents an optional
+# build feature names the compiled capability it requires.
+
+[[documents]]
+source = "docs/getting-started.md"
+prefix = "start"
+
+[[documents]]
+source = "docs/cli.md"
+prefix = "cli"
+
+[[documents]]
+source = "docs/zeroconf.md"
+prefix = "zeroconf"
+
+[[documents]]
+source = "docs/practical-guide.md"
+prefix = "guide"
+
+[[documents]]
+source = "docs/troubleshooting.md"
+prefix = "troubleshoot"
+
+[[documents]]
+source = "docs/diagnostics.md"
+prefix = "diagnostics"
+
+[[documents]]
+source = "docs/health.md"
+prefix = "health"
+
+[[documents]]
+source = "docs/remote-cli.md"
+prefix = "remote"
+
+[[documents]]
+source = "docs/deployment-journeys.md"
+prefix = "journeys"
+
+[[documents]]
+source = "docs/configuration.md"
+prefix = "config"
+
+[documents.section_capabilities]
+"gRPC ↔ JSON transcoding (`grpc` build tag)" = ["grpc"]
+"Automatic HTTPS (ACME)" = ["acme"]
+"HTTP/3 (QUIC)" = ["http3"]
+"`[plugins.<name>]`" = ["wasm_plugins"]
+"`[[stream]]`" = ["stream_proxy"]
+
+[[documents]]
+source = "docs/core-http.md"
+prefix = "http"
+exclude = ["Metrics", "Benchmarks"]
+
+[[documents]]
+source = "docs/upstreams.md"
+prefix = "upstreams"
+
+[[documents]]
+source = "docs/reload-semantics.md"
+prefix = "reload"
+exclude = [
+  "Exactly-once finalization",
+  "The ReloadPlan transaction",
+  "Lifecycle classification: single source of truth",
+  "Generation-scoped upstream pool snapshot",
+  "HTTP handler-generation retirement (resource teardown)",
+  "HR-06B admin operational generation",
+  "Final bounded runtime-policy transitions (#106)",
+]
+
+[[documents]]
+source = "docs/secrets.md"
+prefix = "secrets"
+
+[[documents]]
+source = "docs/auth.md"
+prefix = "auth"
+
+[[documents]]
+source = "docs/tls-acme.md"
+prefix = "acme"
+capabilities = ["acme"]
+exclude = ["Metrics", "Benchmarks"]
+
+[[documents]]
+source = "docs/http3.md"
+prefix = "http3"
+capabilities = ["http3"]
+
+[[documents]]
+source = "docs/grpc-proxy.md"
+prefix = "grpc"
+capabilities = ["grpc"]
+
+[[documents]]
+source = "docs/stream-proxy.md"
+prefix = "stream"
+capabilities = ["stream_proxy"]
+
+[[documents]]
+source = "docs/otel.md"
+prefix = "otel"
+capabilities = ["otel"]

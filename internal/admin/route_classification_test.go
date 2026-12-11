@@ -178,6 +178,7 @@ func TestRouteTransportPolicyInventory(t *testing.T) {
 		"/debug/pprof/":                           "tls_or_loopback",
 	}
 	if caps := buildcaps.Compiled(); caps.AskJul && caps.Console {
+		policies["/api/ask-jul"] = "tls_or_loopback"
 		policies["/api/ask-jul/prepare"] = "tls_or_loopback"
 		policies["/api/ask-jul/confirm"] = "tls_or_loopback"
 	}

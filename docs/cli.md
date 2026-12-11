@@ -32,6 +32,7 @@ supported; prefer the corresponding subcommands.
 | `jul lint` / `jul fmt` | Review findings or format TOML. |
 | `jul import nginx` | Assess or translate an NGINX configuration (`importer` tag). |
 | `jul version` / `jul capabilities` | Report build identity or compiled features. |
+| `jul ask` | Ask release-aware documentation questions (`askjul` tag); provider use is opt-in and confirmed per request. |
 | `jul posture` | Evaluate local security posture. |
 | `jul waf evaluate`, `jul waf manifest`, `jul waf verify-assets` | Run local WAF policy tools (`waf` tag). |
 | `jul completion SHELL` | Generate a shell-completion script. |
@@ -281,6 +282,73 @@ architecture. Legacy `jul --version` remains supported.
 `jul capabilities` reports compiled features and the automation exit-code
 contract. It prints JSON automatically when stdout is not a terminal;
 `--json` forces JSON. See [diagnostics](diagnostics.md) for build profiles.
+
+## `jul ask`
+
+`jul ask` is optional documentation help compiled with the `askjul` build tag.
+It uses the documentation corpus embedded in the running binary and reports
+that build's version, source revision and compiled capabilities. It does not
+read `server.toml`, deployment state, logs or support bundles. Without provider
+settings it still returns local documentation excerpts, citations and native
+help suggestions.
+
+```bash
+# Start an in-memory conversation. Nothing is sent without a per-request review.
+jul ask
+
+# Ask once; on a terminal this previews and asks before any provider call.
+jul ask "How do I start and validate a first reverse proxy?"
+
+# Without a terminal, positional or piped questions use local help only.
+printf '%s\n' "How do I validate a configuration?" | jul ask
+```
+
+In interactive mode, `/new` clears the current conversation, `/context` shows
+the carried turns and cited topics, `/context clear` removes them, and
+`/context drop N`, `/context question N TEXT`, `/context answer N TEXT`, or
+`/context topic add|drop ID` edits them. Context stays in process memory, is
+bounded, and is not saved by Jul. Ctrl+C cancels the current request.
+
+Provider use requires a private operator-owned TOML file selected only with
+`--settings FILE`. The CLI does **not** read `JUL_ASK_JUL_SETTINGS`; that
+environment variable is reserved for the Console server. Use an approved
+provider endpoint/model and a secret reference rather than putting the
+credential in TOML:
+
+```toml
+enabled = true
+endpoint = "https://api.openai.com/v1/chat/completions"
+allowed_host = "api.openai.com"
+model = "YOUR_APPROVED_MODEL"
+credential_ref = "${env:JUL_ASK_JUL_CREDENTIAL}"
+```
+
+Protect the settings file so only its owner can read it (`chmod 600` on Unix).
+The referenced credential is resolved only after affirmative confirmation;
+the accepted value is 1–8,192 visible ASCII bytes without whitespace. Do not
+put deployment configuration or private data in a question. Jul locally
+refuses recognizable credentials, config, logs, support-bundle material and
+long pastes, but pattern checks cannot identify every secret.
+
+```bash
+# Make the credential available through your secret manager's environment injection.
+jul ask --settings ~/.config/jul/ask-jul.toml
+jul ask --settings ~/.config/jul/ask-jul.toml "How do I configure retries?"
+```
+
+Before every provider call, inspect the canonical destination, model,
+credential owner, exact question, carried context, build identity, documentation
+manifest, compiled capabilities and complete source excerpts. The result also
+reports whether provider egress was not sent, sent or unknown. Answer prose is
+untrusted: Jul never executes commands from it. Non-interactive invocations
+never send, even when `--settings` is present.
+Provider errors do not affect ordinary help, startup, validation or direct Jul
+workflows. If the binary lacks the tag, use `jul help`, `jul check`,
+`jul capabilities` and the [Getting Started guide](getting-started.md).
+
+Exit codes: `0` local help displayed, request completed, or provider use
+cancelled; `1` Ask Jul unavailable or provider request failed; `2` invalid
+usage, oversized input or locally refused unsafe input.
 
 ## `jul posture`
 

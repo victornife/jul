@@ -37,6 +37,11 @@ const (
 	statusConsentRequired  resultStatus = "consent_required"
 	statusBusy             resultStatus = "busy"
 	statusRateLimited      resultStatus = "rate_limited"
+	// statusClarification asks the operator what an ambiguous reference means.
+	statusClarification resultStatus = "clarification_needed"
+	// statusInputRefused means the local input guard kept the text from being
+	// previewed or sent.
+	statusInputRefused resultStatus = "input_refused"
 )
 
 type buildIdentity struct {
@@ -76,6 +81,7 @@ type curatedQuestion struct {
 
 type corpus struct {
 	manifest     corpusManifest
+	ordered      []corpusTopic
 	topics       map[string]corpusTopic
 	questions    map[string]curatedQuestion
 	digest       string
@@ -84,6 +90,7 @@ type corpus struct {
 
 type citation struct {
 	TopicID      string `json:"topic_id"`
+	Heading      string `json:"heading"`
 	Source       string `json:"source"`
 	Anchor       string `json:"anchor"`
 	SourceDigest string `json:"source_digest"`
@@ -101,6 +108,16 @@ type excerpt struct {
 	Content string `json:"content"`
 }
 
+// guidance is a deterministic, locally rendered pointer into the matched
+// documentation. It is returned whether or not a provider is configured.
+type guidance struct {
+	TopicID string `json:"topic_id"`
+	Heading string `json:"heading"`
+	Source  string `json:"source"`
+	Anchor  string `json:"anchor,omitempty"`
+	Excerpt string `json:"excerpt"`
+}
+
 type nativeHelp struct {
 	Command string `json:"command"`
 	Source  string `json:"source"`
@@ -111,12 +128,21 @@ type result struct {
 	Status         resultStatus   `json:"status"`
 	Reason         string         `json:"reason,omitempty"`
 	QuestionID     string         `json:"question_id,omitempty"`
+	Question       string         `json:"question,omitempty"`
 	Build          buildIdentity  `json:"build"`
 	ManifestDigest string         `json:"manifest_digest,omitempty"`
 	Answer         string         `json:"answer,omitempty"`
 	Citations      []citation     `json:"citations,omitempty"`
 	NativeHelp     []nativeHelp   `json:"native_help"`
 	ProviderEgress providerEgress `json:"provider_egress"`
+	// Guidance lists the matched documentation sections for local reading.
+	Guidance []guidance `json:"guidance,omitempty"`
+	// MissingCapabilities names build tags a better-matching source needs.
+	MissingCapabilities []string `json:"missing_capabilities,omitempty"`
+	// CarryForward is the suggested context for a follow-up question.
+	CarryForward *Turn `json:"carry_forward,omitempty"`
+	// Suggestions are starter questions offered when Jul cannot match.
+	Suggestions []Starter `json:"suggestions,omitempty"`
 }
 
 // providerEgress reports what Jul can establish about the provider send.
@@ -153,9 +179,10 @@ type providerPayload struct {
 }
 
 type providerQuestion struct {
-	Question string        `json:"question"`
-	Build    buildIdentity `json:"build"`
-	Sources  []excerpt     `json:"sources"`
+	Question     string             `json:"question"`
+	Conversation []conversationTurn `json:"conversation,omitempty"`
+	Build        buildIdentity      `json:"build"`
+	Sources      []excerpt          `json:"sources"`
 }
 
 func loadCorpus() (*corpus, error) {
@@ -204,6 +231,7 @@ func parseCorpusManifest(raw string) (*corpus, error) {
 		}
 		c.contentBytes += len(content)
 		c.topics[topic.ID] = topic
+		c.ordered = append(c.ordered, topic)
 	}
 	if c.contentBytes > maxCorpusBytes {
 		return nil, fmt.Errorf("embedded corpus is %d bytes; maximum is %d", c.contentBytes, maxCorpusBytes)
@@ -290,11 +318,20 @@ func (c *corpus) selectSources(q curatedQuestion) ([]corpusTopic, error) {
 	return selected, nil
 }
 
+func (c *corpus) starters() []Starter {
+	out := make([]Starter, 0, len(c.manifest.Questions))
+	for _, q := range c.manifest.Questions {
+		out = append(out, Starter{ID: q.ID, Text: q.Text})
+	}
+	return out
+}
+
 func (c *corpus) citations(topics []corpusTopic, identity buildIdentity) []citation {
 	out := make([]citation, 0, len(topics))
 	for _, topic := range topics {
 		out = append(out, citation{
 			TopicID:      topic.ID,
+			Heading:      topic.Heading,
 			Source:       topic.Source,
 			Anchor:       topic.Anchor,
 			SourceDigest: topic.SHA256,
@@ -349,4 +386,26 @@ func validAnchor(s string) bool {
 		}
 	}
 	return true
+}
+
+const maxGuidanceExcerptBytes = 700
+
+func guidanceFor(topics []corpusTopic) []guidance {
+	out := make([]guidance, 0, len(topics))
+	for _, topic := range topics {
+		body := topic.Content
+		if strings.HasPrefix(body, "#") {
+			if newline := strings.IndexByte(body, '\n'); newline >= 0 {
+				body = body[newline+1:]
+			}
+		}
+		out = append(out, guidance{
+			TopicID: topic.ID,
+			Heading: topic.Heading,
+			Source:  topic.Source,
+			Anchor:  topic.Anchor,
+			Excerpt: clipText(body, maxGuidanceExcerptBytes),
+		})
+	}
+	return out
 }

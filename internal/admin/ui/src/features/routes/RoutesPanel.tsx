@@ -387,6 +387,14 @@ export function RoutesPanel() {
             <Button
               variant="secondary"
               onClick={() => {
+                void navigate("/help", { state: { askJulTopic: "route-selection" } });
+              }}
+            >
+              Ask Jul about route selection
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={() => {
                 setTesting(true);
               }}
             >

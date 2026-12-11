@@ -86,7 +86,15 @@ func (r *Runtime) BuildInfo() BuildInfo {
 	return r.service.BuildInfo()
 }
 
+// Prepare previews a suggested starter question.
 func (r *Runtime) Prepare(ctx context.Context, questionID, principal string) (Preview, Result) {
+	return r.PrepareRequest(ctx, Request{QuestionID: questionID}, principal)
+}
+
+// PrepareRequest screens a starter or open question and its carried context,
+// retrieves release-bound sources and, when enabled, returns the exact
+// outgoing request for confirmation. It never contacts a provider.
+func (r *Runtime) PrepareRequest(ctx context.Context, req Request, principal string) (Preview, Result) {
 	ctx, cancel := context.WithTimeout(ctx, requestDeadline)
 	defer cancel()
 	cfg, credential, digest, err := r.loadSettings(ctx)
@@ -96,7 +104,74 @@ func (r *Runtime) Prepare(ctx context.Context, questionID, principal string) (Pr
 	if err := r.service.reconfigure(cfg, credential, digest); err != nil {
 		return Preview{}, r.failure("settings_invalid")
 	}
-	return r.service.prepare(questionID, r.service.build, principal)
+	return r.service.prepareRequest(req, r.service.build, principal)
+}
+
+// ProviderState is what an operator may see about provider setup before
+// asking: never the settings path, credential reference or credential.
+type ProviderState struct {
+	State           string `json:"state"`
+	Destination     string `json:"destination,omitempty"`
+	Model           string `json:"model,omitempty"`
+	CredentialOwner string `json:"credential_owner"`
+}
+
+// Overview describes Ask Jul for an entry screen without sending anything.
+type Overview struct {
+	Build          BuildInfo     `json:"build"`
+	ManifestDigest string        `json:"manifest_digest"`
+	Topics         int           `json:"topics"`
+	Provider       ProviderState `json:"provider"`
+	Starters       []Starter     `json:"starters"`
+	Limits         Limits        `json:"limits"`
+}
+
+// Limits are the request bounds a client should enforce before preparing.
+type Limits struct {
+	QuestionBytes      int `json:"question_bytes"`
+	ContextTurns       int `json:"context_turns"`
+	CarriedAnswerBytes int `json:"carried_answer_bytes"`
+	ContextBytes       int `json:"context_bytes"`
+	CarriedTopics      int `json:"carried_topics"`
+	PreviewSeconds     int `json:"preview_seconds"`
+	DeadlineSeconds    int `json:"deadline_seconds"`
+}
+
+// Overview reads and validates the private settings, without resolving the
+// credential, and reports whether a provider is configured.
+func (r *Runtime) Overview(ctx context.Context) Overview {
+	ctx, cancel := context.WithTimeout(ctx, requestDeadline)
+	defer cancel()
+	provider := ProviderState{State: "not_configured", CredentialOwner: r.credentialOwner}
+	if r.path != "" {
+		cfg, _, _, err := r.loadSettings(ctx)
+		switch {
+		case err != nil:
+			provider.State = "settings_invalid"
+		case !cfg.Enabled:
+			provider.State = "disabled"
+		default:
+			provider.State = "enabled"
+			provider.Model = cfg.Model
+			provider.Destination, _ = canonicalEndpoint(cfg.Endpoint, cfg.AllowedHost)
+		}
+	}
+	return Overview{
+		Build:          r.BuildInfo(),
+		ManifestDigest: r.service.corpus.digest,
+		Topics:         len(r.service.corpus.ordered) + 1,
+		Provider:       provider,
+		Starters:       r.service.Starters(),
+		Limits: Limits{
+			QuestionBytes:      maxQuestionBytes,
+			ContextTurns:       maxContextTurns,
+			CarriedAnswerBytes: maxCarriedAnswerBytes,
+			ContextBytes:       maxContextBytes,
+			CarriedTopics:      maxCarriedTopics,
+			PreviewSeconds:     int(previewLifetime.Seconds()),
+			DeadlineSeconds:    int(requestDeadline.Seconds()),
+		},
+	}
 }
 
 func (r *Runtime) Confirm(
@@ -176,6 +251,6 @@ func (r *Runtime) failure(reason string) result {
 		ProviderEgress: egressNotSent,
 		Build:          r.BuildInfo(),
 		ManifestDigest: r.service.corpus.digest,
-		NativeHelp:     []nativeHelp{{Command: "jul help", Source: "docs/cli.md"}},
+		NativeHelp:     defaultNativeHelp(),
 	}
 }

@@ -25,57 +25,171 @@ def heading_slug(heading: str) -> str:
     return re.sub(r"\s+", "-", value.strip())
 
 
-def extract_section(source_path: str, heading: str) -> str:
+FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
+HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
+MIN_INTRO_BYTES = 160
+
+
+def read_lines(source_path: str) -> list[str]:
     path = (ROOT / source_path).resolve()
     if ROOT not in path.parents or not path.is_file():
         raise ValueError(f"source is outside repository or missing: {source_path}")
-    text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
-    lines = text.splitlines()
-    target: tuple[int, int] | None = None
+    return path.read_text(encoding="utf-8").replace("\r\n", "\n").splitlines()
+
+
+def headings(lines: list[str]) -> list[tuple[int, int, str]]:
+    """Return (line index, level, text) for headings outside fenced code."""
+    out: list[tuple[int, int, str]] = []
+    fence: str | None = None
     for index, line in enumerate(lines):
-        match = re.match(r"^(#{1,6})\s+(.+?)\s*#*\s*$", line)
-        if match and match.group(2).strip() == heading:
-            target = (index, len(match.group(1)))
-            break
-    if target is None:
-        raise ValueError(f"heading not found: {source_path}#{heading_slug(heading)}")
-    start, level = target
-    end = len(lines)
-    for index in range(start + 1, len(lines)):
-        match = re.match(r"^(#{1,6})\s+", lines[index])
-        if match and len(match.group(1)) <= level:
-            end = index
-            break
+        marker = FENCE.match(line)
+        if marker:
+            token = marker.group(1)
+            if fence is None:
+                fence = token[0] * 3
+            elif token.startswith(fence):
+                fence = None
+            continue
+        if fence is not None:
+            continue
+        match = HEADING.match(line)
+        if match:
+            out.append((index, len(match.group(1)), match.group(2).strip()))
+    return out
+
+
+def section_end(heads: list[tuple[int, int, str]], start: int, level: int, total: int) -> int:
+    for index, head_level, _ in heads:
+        if index > start and head_level <= level:
+            return index
+    return total
+
+
+def render(lines: list[str], start: int, end: int, label: str) -> str:
     section = "\n".join(lines[start:end]).strip() + "\n"
     if len(section.encode("utf-8")) > MAX_TOPIC_BYTES:
-        raise ValueError(f"topic exceeds {MAX_TOPIC_BYTES} bytes: {source_path}#{heading_slug(heading)}")
+        raise ValueError(f"topic exceeds {MAX_TOPIC_BYTES} bytes: {label}")
     return section
+
+
+def extract_section(source_path: str, heading: str) -> str:
+    lines = read_lines(source_path)
+    heads = headings(lines)
+    for index, level, text in heads:
+        if text == heading:
+            end = section_end(heads, index, level, len(lines))
+            return render(lines, index, end, f"{source_path}#{heading_slug(heading)}")
+    raise ValueError(f"heading not found: {source_path}#{heading_slug(heading)}")
+
+
+def topic_id_from(prefix: str, heading: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", heading_slug(heading).replace("_", "-")).strip("-")
+    value = f"{prefix}-{slug}" if slug else prefix
+    return value[:64].rstrip("-")
+
+
+def document_sections(document: dict[str, object], explicit: set[str]) -> list[dict[str, object]]:
+    """Split one document into leaf sections that each fit MAX_TOPIC_BYTES.
+
+    A section is emitted whole when it fits and contains no explicitly curated
+    heading; otherwise its introduction and each child section are emitted
+    separately. Explicit headings are owned by their [[topics]] entry.
+    """
+    source = str(document["source"])
+    lines = read_lines(source)
+    heads = headings(lines)
+    excluded = set(document.get("exclude", []))
+    overrides: dict[str, list[str]] = dict(document.get("section_capabilities", {}))
+    base_capabilities = list(document.get("capabilities", []))
+    out: list[dict[str, object]] = []
+
+    def emit(start: int, end: int, heading: str, capabilities: list[str]) -> None:
+        out.append({
+            "source": source,
+            "heading": heading,
+            "capabilities": sorted(set(capabilities)),
+            "content": render(lines, start, end, f"{source}#{heading_slug(heading)}"),
+        })
+
+    def visit(start: int, end: int, level: int, heading: str, capabilities: list[str]) -> None:
+        inner = [h for h in heads if start < h[0] < end]
+        if not inner and start == 0 and level == 0:
+            raise ValueError(f"document has no headings: {source}")
+        fits = len("\n".join(lines[start:end]).encode("utf-8")) <= MAX_TOPIC_BYTES
+        holds_explicit = any(text in explicit for _, _, text in inner)
+        if level > 0 and fits and not holds_explicit:
+            emit(start, end, heading, capabilities)
+            return
+        if not inner:
+            emit(start, end, heading, capabilities)
+            return
+        child_level = min(h[1] for h in inner)
+        children = [h for h in inner if h[1] == child_level]
+        intro_end = children[0][0]
+        intro_text = "\n".join(line for line in lines[start:intro_end] if not HEADING.match(line)).strip()
+        if heading and len(intro_text.encode("utf-8")) >= MIN_INTRO_BYTES:
+            emit(start, intro_end, heading, capabilities)
+        for index, child, text in children:
+            if text in excluded or text in explicit:
+                continue
+            child_end = section_end(heads, index, child, end)
+            visit(index, child_end, child, text, capabilities + overrides.get(text, []))
+
+    known = {text for _, _, text in heads}
+    unknown = (excluded | set(overrides)) - known
+    if unknown:
+        raise ValueError(f"{source}: exclude/section_capabilities name unknown headings: {sorted(unknown)}")
+    title = next((text for _, level, text in heads if level == 1), "")
+    visit(0, len(lines), 0, title, base_capabilities)
+    return out
+
+
+def topic_record(topic_id: str, source: str, heading: str, capabilities: list[str], content: str) -> dict[str, object]:
+    content_bytes = content.encode("utf-8")
+    anchor = heading_slug(heading)
+    if not re.fullmatch(r"[a-z0-9_-]{1,128}", anchor):
+        raise ValueError(f"heading does not produce a portable anchor: {source}#{anchor}")
+    return {
+        "id": topic_id,
+        "source": source,
+        "anchor": anchor,
+        "heading": heading,
+        "capabilities": sorted(capabilities),
+        "sha256": hashlib.sha256(content_bytes).hexdigest(),
+        "content": content,
+    }
 
 
 def generated_source() -> bytes:
     selection = tomllib.loads(SELECTION.read_text(encoding="utf-8"))
     topics: list[dict[str, object]] = []
     seen_topics: set[str] = set()
-    total_bytes = 0
+    explicit_headings: dict[str, set[str]] = {}
     for item in sorted(selection.get("topics", []), key=lambda x: x["id"]):
         topic_id = item["id"]
         if topic_id in seen_topics:
             raise ValueError(f"duplicate topic id: {topic_id}")
         seen_topics.add(topic_id)
+        explicit_headings.setdefault(item["source"], set()).add(item["heading"])
         content = extract_section(item["source"], item["heading"])
-        content_bytes = content.encode("utf-8")
-        total_bytes += len(content_bytes)
-        topics.append(
-            {
-                "id": topic_id,
-                "source": item["source"],
-                "anchor": heading_slug(item["heading"]),
-                "heading": item["heading"],
-                "capabilities": sorted(item.get("capabilities", [])),
-                "sha256": hashlib.sha256(content_bytes).hexdigest(),
-                "content": content,
-            }
-        )
+        topics.append(topic_record(topic_id, item["source"], item["heading"], item.get("capabilities", []), content))
+
+    for document in selection.get("documents", []):
+        prefix = document["prefix"]
+        if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", prefix):
+            raise ValueError(f"invalid document prefix: {prefix}")
+        for section in document_sections(document, explicit_headings.get(document["source"], set())):
+            base = topic_id_from(prefix, str(section["heading"]))
+            topic_id, suffix = base, 2
+            while topic_id in seen_topics:
+                topic_id = f"{base[:60]}-{suffix}"
+                suffix += 1
+            seen_topics.add(topic_id)
+            topics.append(topic_record(topic_id, str(section["source"]), str(section["heading"]),
+                                       list(section["capabilities"]), str(section["content"])))
+
+    topics.sort(key=lambda topic: str(topic["id"]))
+    total_bytes = sum(len(str(topic["content"]).encode("utf-8")) for topic in topics)
 
     questions: list[dict[str, object]] = []
     seen_questions: set[str] = set()

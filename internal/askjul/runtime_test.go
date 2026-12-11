@@ -51,6 +51,39 @@ credential_ref = "${env:ASKJUL_TEST_CREDENTIAL}"
 	}
 }
 
+func TestRuntimeOverviewIsSecretFreeAndDoesNotResolveCredential(t *testing.T) {
+	const credentialName = "ASKJUL_OVERVIEW_CREDENTIAL_DO_NOT_RESOLVE"
+	t.Setenv(credentialName, "")
+	path := writePrivateSettings(t, `enabled = true
+endpoint = "https://api.openai.com/v1/chat/completions"
+allowed_host = "api.openai.com"
+model = "overview-model"
+credential_ref = "${env:`+credentialName+`}"
+`)
+	runtime, err := newRuntime(path, testBuildIdentity(), &fakeHelper{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	overview := runtime.Overview(t.Context())
+	if overview.Provider.State != "enabled" || overview.Provider.Model != "overview-model" ||
+		overview.Provider.Destination != "https://api.openai.com/v1/chat/completions" ||
+		overview.Provider.CredentialOwner != credentialOwnerDeploymentAdmin {
+		t.Fatalf("provider overview = %+v", overview.Provider)
+	}
+	encoded, err := json.Marshal(overview)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(encoded, []byte(path)) || bytes.Contains(encoded, []byte(credentialName)) ||
+		bytes.Contains(encoded, []byte("credential_ref")) {
+		t.Fatalf("overview disclosed settings details: %s", encoded)
+	}
+	if overview.Topics == 0 || overview.ManifestDigest == "" || len(overview.Starters) == 0 ||
+		overview.Limits.QuestionBytes != maxQuestionBytes {
+		t.Fatalf("overview omitted release or request metadata: %+v", overview)
+	}
+}
+
 func TestRuntimeSettingsChangeInvalidatesConfirmation(t *testing.T) {
 	path := writePrivateSettings(t, privateSettingsText("model-one"))
 	helper := &fakeHelper{}

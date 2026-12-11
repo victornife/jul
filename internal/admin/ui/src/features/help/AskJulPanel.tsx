@@ -1,0 +1,718 @@
+/**
+ * Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+ * SPDX-License-Identifier: agpl
+ */
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
+import {
+  ApiError,
+  AskJulProviderQuestionSchema,
+  confirmAskJul,
+  fetchAskJulOverview,
+  prepareAskJul,
+  type AskJulContext,
+  type AskJulPreview,
+  type AskJulResult,
+  type AskJulTurn,
+} from "@/api/client.ts";
+import { usePermission } from "@/auth/usePermission.ts";
+import { Button, Loading, PageHeader } from "@/components/ui.tsx";
+
+const routeTopicID = "route-selection";
+
+function initialTopicFromState(state: unknown): string | undefined {
+  if (typeof state !== "object" || state === null || !("askJulTopic" in state)) return undefined;
+  return state.askJulTopic === routeTopicID ? routeTopicID : undefined;
+}
+
+function errorMessage(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.status === 401) return "Your Console session expired. Sign in again to continue.";
+    if (error.status === 403) return "Ask Jul requires an explicit ask:use permission.";
+    if (error.status === 404)
+      return "Ask Jul is not included in this build. Use the local Help links below.";
+    if (error.status === 503)
+      return "Ask Jul is unavailable in this build or its help runtime could not start.";
+    return `Ask Jul request failed (${String(error.status)}). Your normal Console workflows are unaffected.`;
+  }
+  if (error instanceof Error && error.name === "AbortError") return "The request was cancelled.";
+  return "Ask Jul is temporarily unavailable. Use the local Help links below.";
+}
+
+function safeProviderQuestion(preview: AskJulPreview) {
+  if (
+    preview.payload.model !== preview.model ||
+    preview.payload.messages.length !== 2 ||
+    preview.payload.messages[0]?.role !== "system" ||
+    preview.payload.messages[1]?.role !== "user"
+  ) {
+    return undefined;
+  }
+  const message = preview.payload.messages.find((item) => item.role === "user");
+  if (!message) return undefined;
+  try {
+    const parsed = AskJulProviderQuestionSchema.safeParse(JSON.parse(message.content) as unknown);
+    if (!parsed.success) return undefined;
+    const request = parsed.data;
+    const sameBuild =
+      request.build.product === preview.build.product &&
+      request.build.version === preview.build.version &&
+      request.build.commit === preview.build.commit &&
+      request.build.dirty === preview.build.dirty &&
+      request.build.os === preview.build.os &&
+      request.build.arch === preview.build.arch &&
+      request.build.manifest_digest === preview.build.manifest_digest &&
+      Object.keys(request.build.capabilities).length ===
+        Object.keys(preview.build.capabilities).length &&
+      Object.entries(request.build.capabilities).every(
+        ([name, included]) => preview.build.capabilities[name] === included,
+      );
+    if (
+      request.question !== preview.question ||
+      request.build.manifest_digest !== preview.manifest_digest ||
+      !sameBuild ||
+      request.sources.length === 0 ||
+      request.sources.some(
+        (source) =>
+          source.topic_id === "" ||
+          source.source === "" ||
+          source.anchor === "" ||
+          source.content === "",
+      )
+    ) {
+      return undefined;
+    }
+    return request;
+  } catch {
+    return undefined;
+  }
+}
+
+function sourceLink(source: string, anchor: string, commit: string): string | undefined {
+  const sections = source.split("/");
+  if (
+    !/^docs\/[A-Za-z0-9._/-]+$/.test(source) ||
+    sections.some((section) => section === "" || section === "." || section === "..") ||
+    !/^[0-9a-f]{7,64}$/.test(commit) ||
+    !/^[a-z0-9_-]+$/.test(anchor)
+  ) {
+    return undefined;
+  }
+  return `https://github.com/victornife/jul/blob/${commit}/${source}#${anchor}`;
+}
+
+export function AskJulPanel() {
+  const location = useLocation();
+  const initialTopicID = initialTopicFromState(location.state);
+  const { identity, has } = usePermission();
+  const principal = identity?.principal ?? "";
+  const canAsk = has("ask:use");
+  const overviewQuery = useQuery({
+    queryKey: ["ask-jul-overview", principal],
+    queryFn: ({ signal }) => fetchAskJulOverview(signal),
+    enabled: canAsk,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+  const [question, setQuestion] = useState("");
+  const [questionID, setQuestionID] = useState<string | undefined>();
+  const [context, setContext] = useState<AskJulContext>(() => ({
+    turns: [],
+    topic_ids: initialTopicID ? [initialTopicID] : [],
+  }));
+  const [preview, setPreview] = useState<AskJulPreview>();
+  const [result, setResult] = useState<AskJulResult>();
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const controller = useRef<AbortController | undefined>(undefined);
+  const preparedQuestion = useMemo(
+    () => (preview ? safeProviderQuestion(preview) : undefined),
+    [preview],
+  );
+
+  useEffect(() => {
+    controller.current?.abort();
+    setContext({ turns: [], topic_ids: initialTopicID ? [initialTopicID] : [] });
+    setPreview(undefined);
+    setResult(undefined);
+    setQuestion("");
+    setQuestionID(undefined);
+    setError("");
+    setNotice("");
+  }, [principal, initialTopicID]);
+
+  useEffect(
+    () => () => {
+      controller.current?.abort();
+    },
+    [],
+  );
+
+  function beginRequest(): AbortController {
+    controller.current?.abort();
+    const active = new AbortController();
+    controller.current = active;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    return active;
+  }
+
+  function finishRequest(active: AbortController) {
+    if (controller.current === active) controller.current = undefined;
+    setBusy(false);
+  }
+
+  function addCarryForward(next: AskJulResult) {
+    if (!next.carry_forward) return;
+    setContext((current) => {
+      const turns = [...(current.turns ?? []), next.carry_forward as AskJulTurn];
+      const limit = overviewQuery.data?.limits.context_turns ?? 3;
+      if (turns.length > limit) turns.splice(0, turns.length - limit);
+      return { ...current, turns };
+    });
+  }
+
+  async function prepareQuestion() {
+    if (!overviewQuery.data) return;
+    const value = question.trim();
+    if (!value && !questionID) {
+      setError("Enter a question or choose a suggested question.");
+      return;
+    }
+    if (new TextEncoder().encode(value).length > overviewQuery.data.limits.question_bytes) {
+      setError(
+        `Keep the question under ${String(overviewQuery.data.limits.question_bytes)} bytes.`,
+      );
+      return;
+    }
+    const active = beginRequest();
+    setPreview(undefined);
+    setResult(undefined);
+    try {
+      const response = await prepareAskJul(
+        {
+          ...(questionID ? { question_id: questionID } : { question: value }),
+          context,
+        },
+        active.signal,
+      );
+      setResult(response.result);
+      if (response.preview) {
+        setPreview(response.preview);
+      } else {
+        addCarryForward(response.result);
+      }
+    } catch (caught) {
+      if (active.signal.aborted) setNotice("Preparation cancelled; no provider request was sent.");
+      else setError(errorMessage(caught));
+    } finally {
+      finishRequest(active);
+    }
+  }
+
+  async function confirmSend(confirmed: boolean) {
+    if (!preview) return;
+    const active = beginRequest();
+    try {
+      const next = await confirmAskJul(preview.token, confirmed, active.signal);
+      setPreview(undefined);
+      setResult(next);
+      if (confirmed) addCarryForward(next);
+      else setNotice("Cancelled. No provider request was sent.");
+    } catch (caught) {
+      if (active.signal.aborted)
+        setNotice("Confirmation request cancelled. Provider egress may be unknown.");
+      else setError(errorMessage(caught));
+      setPreview(undefined);
+      setResult(undefined);
+    } finally {
+      finishRequest(active);
+    }
+  }
+
+  function cancelActiveRequest() {
+    controller.current?.abort();
+  }
+
+  function newConversation() {
+    setContext({ turns: [], topic_ids: initialTopicID ? [initialTopicID] : [] });
+    setQuestion("");
+    setQuestionID(undefined);
+    setPreview(undefined);
+    setResult(undefined);
+    setError("");
+    setNotice("");
+  }
+
+  function updateTurn(index: number, patch: Partial<AskJulTurn>) {
+    setContext((current) => ({
+      ...current,
+      turns: (current.turns ?? []).map((turn, i) => (i === index ? { ...turn, ...patch } : turn)),
+    }));
+  }
+
+  function selectStarter(id: string, text: string) {
+    setQuestion(text);
+    setQuestionID(id);
+    setError("");
+  }
+
+  const providerQuestionValid = preview !== undefined && preparedQuestion !== undefined;
+  const busyLabel = preview ? "Sending request…" : "Preparing sources…";
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="Ask Jul"
+        description="Ask about this binary's release-matched documentation. Jul can offer local help without a provider; provider requests require review and confirmation every time."
+        actions={
+          <Button variant="secondary" onClick={newConversation} disabled={busy}>
+            New conversation
+          </Button>
+        }
+      />
+
+      <p className="rounded-md border border-jul-border bg-jul-surface p-3 text-sm text-jul-muted">
+        Ask Jul does not inspect deployment configuration, logs, route values or support bundles.
+        Never paste private data. Answers are guidance only; Jul does not execute model output.
+      </p>
+
+      {!canAsk ? (
+        <div
+          role="status"
+          className="rounded-md border border-jul-warning/40 bg-jul-warning/10 p-4"
+        >
+          Ask Jul requires an explicit <code>ask:use</code> permission. Ordinary Console Help and
+          direct workflows remain available.
+        </div>
+      ) : overviewQuery.isPending ? (
+        <Loading label="Loading Ask Jul build and provider information…" />
+      ) : overviewQuery.isError ? (
+        <div role="alert" className="space-y-2 rounded-md border border-jul-danger/40 p-4">
+          <p>{errorMessage(overviewQuery.error)}</p>
+          <p className="text-sm text-jul-muted">
+            Continue with the local command help or{" "}
+            <a
+              className="underline"
+              href="https://github.com/victornife/jul/blob/main/docs/cli.md"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              the CLI reference
+            </a>
+            .
+          </p>
+        </div>
+      ) : (
+        <>
+          <section
+            aria-labelledby="ask-jul-build"
+            className="rounded-md border border-jul-border bg-jul-surface p-4"
+          >
+            <h2 id="ask-jul-build" className="font-medium">
+              Build and provider
+            </h2>
+            <p className="mt-1 text-sm text-jul-muted">
+              {overviewQuery.data.build.product} {overviewQuery.data.build.version} · commit{" "}
+              <code>{overviewQuery.data.build.commit}</code> · {overviewQuery.data.build.os}/
+              {overviewQuery.data.build.arch}
+            </p>
+            <p className="mt-1 text-sm text-jul-muted">
+              Provider: {overviewQuery.data.provider.state}
+              {overviewQuery.data.provider.destination
+                ? ` · ${overviewQuery.data.provider.destination} · ${overviewQuery.data.provider.model ?? ""}`
+                : ""}
+              {" · "}credential owner: {overviewQuery.data.provider.credential_owner}
+            </p>
+            <p className="mt-1 text-xs text-jul-muted">
+              {String(overviewQuery.data.topics)} embedded documentation topics · source manifest{" "}
+              <code>{overviewQuery.data.manifest_digest}</code> · package verification is reported
+              separately from source pinning.
+            </p>
+            <details className="mt-2 text-sm">
+              <summary className="cursor-pointer">Compiled capabilities</summary>
+              <ul className="mt-2 grid gap-1 pl-5 text-xs text-jul-muted sm:grid-cols-2">
+                {Object.entries(overviewQuery.data.build.capabilities)
+                  .sort(([left], [right]) => left.localeCompare(right))
+                  .map(([name, enabled]) => (
+                    <li key={name}>
+                      {name}: {enabled ? "included" : "not included"}
+                    </li>
+                  ))}
+              </ul>
+            </details>
+          </section>
+
+          {initialTopicID && (
+            <p className="text-sm text-jul-accent">
+              Context from Routes: Location selection only. No configured route values were sent.
+            </p>
+          )}
+
+          <section aria-labelledby="ask-jul-context" className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 id="ask-jul-context" className="font-medium">
+                Follow-up context (editable, in memory)
+              </h2>
+              <Button
+                variant="ghost"
+                disabled={
+                  (context.turns?.length ?? 0) === 0 && (context.topic_ids?.length ?? 0) === 0
+                }
+                onClick={() => {
+                  setContext({ turns: [], topic_ids: [] });
+                }}
+              >
+                Clear context
+              </Button>
+            </div>
+            {(context.topic_ids ?? []).map((id) => (
+              <div
+                key={id}
+                className="flex items-center gap-2 rounded-md border border-jul-border p-2 text-sm"
+              >
+                <span>
+                  Source topic: <code>{id}</code>
+                </span>
+                <Button
+                  ariaLabel={`Remove topic ${id} from context`}
+                  onClick={() => {
+                    setContext((current) => ({
+                      ...current,
+                      topic_ids: (current.topic_ids ?? []).filter((topicID) => topicID !== id),
+                    }));
+                  }}
+                >
+                  Remove
+                </Button>
+              </div>
+            ))}
+            {(context.turns ?? []).map((turn, index) => (
+              <fieldset
+                key={`${String(index)}-${turn.question}`}
+                className="space-y-2 rounded-md border border-jul-border p-3"
+              >
+                <legend className="px-1 text-xs text-jul-muted">
+                  Carried turn {String(index + 1)}
+                </legend>
+                <label className="block space-y-1">
+                  <span className="text-sm">Prior question</span>
+                  <textarea
+                    aria-label={`Prior question ${String(index + 1)}`}
+                    value={turn.question}
+                    disabled={busy || preview !== undefined}
+                    onChange={(event) => {
+                      updateTurn(index, { question: event.target.value });
+                    }}
+                    className="min-h-16 w-full rounded-md border border-jul-border bg-jul-bg p-2 text-sm"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-sm">Carried answer excerpt</span>
+                  <textarea
+                    aria-label={`Carried answer ${String(index + 1)}`}
+                    value={turn.answer ?? ""}
+                    disabled={busy || preview !== undefined}
+                    onChange={(event) => {
+                      updateTurn(index, { answer: event.target.value });
+                    }}
+                    className="min-h-16 w-full rounded-md border border-jul-border bg-jul-bg p-2 text-sm"
+                  />
+                </label>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-jul-muted">
+                  {(turn.topic_ids ?? []).map((id) => (
+                    <code key={id}>{id}</code>
+                  ))}
+                  <Button
+                    onClick={() => {
+                      setContext((current) => ({
+                        ...current,
+                        turns: (current.turns ?? []).filter((_, i) => i !== index),
+                      }));
+                    }}
+                  >
+                    Remove turn
+                  </Button>
+                </div>
+              </fieldset>
+            ))}
+          </section>
+
+          {!preview && (
+            <>
+              {overviewQuery.data.starters.length > 0 && (
+                <section aria-labelledby="ask-jul-starters" className="space-y-2">
+                  <h2 id="ask-jul-starters" className="font-medium">
+                    Suggested questions
+                  </h2>
+                  <div className="flex flex-wrap gap-2">
+                    {overviewQuery.data.starters.map((starter) => (
+                      <Button
+                        key={starter.id}
+                        disabled={busy}
+                        onClick={() => {
+                          selectStarter(starter.id, starter.text);
+                        }}
+                      >
+                        {starter.text}
+                      </Button>
+                    ))}
+                  </div>
+                </section>
+              )}
+              <form
+                className="space-y-2"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void prepareQuestion();
+                }}
+              >
+                <label htmlFor="ask-jul-question" className="block font-medium">
+                  Your question
+                </label>
+                <textarea
+                  id="ask-jul-question"
+                  value={question}
+                  disabled={busy}
+                  maxLength={overviewQuery.data.limits.question_bytes}
+                  onChange={(event) => {
+                    setQuestion(event.target.value);
+                    setQuestionID(undefined);
+                  }}
+                  className="min-h-24 w-full rounded-md border border-jul-border bg-jul-surface p-3 text-sm focus:outline-none focus:ring-2 focus:ring-jul-accent"
+                  placeholder="For example: How do I start and validate a first reverse proxy?"
+                />
+                <p className="text-xs text-jul-muted">
+                  {String(new TextEncoder().encode(question).length)} /{" "}
+                  {String(overviewQuery.data.limits.question_bytes)} bytes. Recognizable
+                  credentials, config, logs and support-bundle text are refused locally by Jul.
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button type="submit" variant="primary" disabled={busy}>
+                    {busy ? "Working…" : "Prepare answer"}
+                  </Button>
+                  {busy && <Button onClick={cancelActiveRequest}>Cancel request</Button>}
+                </div>
+              </form>
+            </>
+          )}
+
+          {preview && (
+            <section
+              aria-labelledby="ask-jul-review"
+              className="space-y-4 rounded-md border border-jul-warning/50 bg-jul-warning/5 p-4"
+            >
+              <h2 id="ask-jul-review" className="text-lg font-semibold">
+                Review before sending
+              </h2>
+              <p className="text-sm text-jul-muted">
+                Nothing has been sent yet. Confirming sends only this question, the carried context
+                below, public build facts and the listed documentation excerpts.
+              </p>
+              <dl className="grid gap-2 text-sm sm:grid-cols-2">
+                <div>
+                  <dt className="text-jul-muted">Provider destination</dt>
+                  <dd className="break-all">{preview.destination}</dd>
+                </div>
+                <div>
+                  <dt className="text-jul-muted">Model</dt>
+                  <dd>{preview.model}</dd>
+                </div>
+                <div>
+                  <dt className="text-jul-muted">Credential owner</dt>
+                  <dd>{preview.credential_owner}</dd>
+                </div>
+                <div>
+                  <dt className="text-jul-muted">Jul build</dt>
+                  <dd>
+                    {preview.build.product} {preview.build.version} · {preview.build.commit}
+                  </dd>
+                </div>
+              </dl>
+              {!providerQuestionValid ? (
+                <p role="alert" className="text-sm text-jul-danger">
+                  Jul could not validate the exact outgoing request. It will not be sent.
+                </p>
+              ) : (
+                <>
+                  <div className="rounded-md border border-jul-border bg-jul-bg p-3">
+                    <h3 className="font-medium">Exact question</h3>
+                    <p className="mt-1 whitespace-pre-wrap text-sm">{preparedQuestion.question}</p>
+                  </div>
+                  {(preparedQuestion.conversation ?? []).map((turn, index) => (
+                    <div
+                      key={`${String(index)}-${turn.question}`}
+                      className="rounded-md border border-jul-border bg-jul-bg p-3"
+                    >
+                      <h3 className="font-medium">Carried turn {String(index + 1)}</h3>
+                      <p className="mt-1 whitespace-pre-wrap text-sm">{turn.question}</p>
+                      {turn.answer && (
+                        <p className="mt-2 whitespace-pre-wrap text-sm text-jul-muted">
+                          {turn.answer}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                  <div className="space-y-2">
+                    <h3 className="font-medium">
+                      Documentation excerpts ({String(preview.request_bytes)} request bytes)
+                    </h3>
+                    {preparedQuestion.sources.map((source) => (
+                      <details
+                        key={source.topic_id}
+                        className="rounded-md border border-jul-border bg-jul-bg p-3"
+                      >
+                        <summary className="cursor-pointer font-medium">
+                          {source.topic_id} · {source.source}#{source.anchor} ·{" "}
+                          {String(new TextEncoder().encode(source.content).length)} bytes
+                        </summary>
+                        <pre className="mt-3 overflow-x-auto whitespace-pre-wrap break-words text-xs">
+                          {source.content}
+                        </pre>
+                      </details>
+                    ))}
+                  </div>
+                  <details className="rounded-md border border-jul-border bg-jul-bg p-3">
+                    <summary className="cursor-pointer font-medium">
+                      Build facts sent with request
+                    </summary>
+                    <p className="mt-2 text-sm text-jul-muted">
+                      {preparedQuestion.build.product} {preparedQuestion.build.version} ·{" "}
+                      {preparedQuestion.build.os}/{preparedQuestion.build.arch} · commit{" "}
+                      <code>{preparedQuestion.build.commit}</code>
+                    </p>
+                    <p className="mt-1 text-xs text-jul-muted">
+                      Documentation manifest <code>{preparedQuestion.build.manifest_digest}</code>
+                    </p>
+                    <ul className="mt-2 grid gap-1 pl-5 text-xs text-jul-muted sm:grid-cols-2">
+                      {Object.entries(preparedQuestion.build.capabilities)
+                        .sort(([left], [right]) => left.localeCompare(right))
+                        .map(([name, included]) => (
+                          <li key={name}>
+                            {name}: {included ? "included" : "not included"}
+                          </li>
+                        ))}
+                    </ul>
+                  </details>
+                </>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  variant="primary"
+                  disabled={busy || !providerQuestionValid}
+                  onClick={() => void confirmSend(true)}
+                >
+                  {busy ? busyLabel : "Send to provider"}
+                </Button>
+                <Button disabled={busy} onClick={() => void confirmSend(false)}>
+                  Cancel
+                </Button>
+              </div>
+            </section>
+          )}
+
+          {result && !preview && (
+            <section
+              aria-labelledby="ask-jul-result"
+              aria-live="polite"
+              className="space-y-3 rounded-md border border-jul-border bg-jul-surface p-4"
+            >
+              <h2 id="ask-jul-result" className="font-semibold">
+                {result.status === "available" ? "Answer" : result.status.replaceAll("_", " ")}
+              </h2>
+              <p className="text-sm text-jul-muted">
+                Provider egress: <code>{result.provider_egress.replaceAll("_", " ")}</code>
+              </p>
+              {result.answer && <p className="whitespace-pre-wrap text-sm">{result.answer}</p>}
+              {result.reason && <p className="text-sm text-jul-muted">Reason: {result.reason}</p>}
+              {result.missing_capabilities && result.missing_capabilities.length > 0 && (
+                <p className="text-sm">
+                  This build does not include: {result.missing_capabilities.join(", ")}.
+                </p>
+              )}
+              {result.guidance?.map((item) => (
+                <details
+                  key={item.topic_id}
+                  className="rounded-md border border-jul-border p-3"
+                  open
+                >
+                  <summary className="cursor-pointer font-medium">
+                    {item.heading} · {item.source}#{item.anchor}
+                  </summary>
+                  <pre className="mt-2 whitespace-pre-wrap text-xs">{item.excerpt}</pre>
+                </details>
+              ))}
+              {result.citations?.map((citation) => {
+                const href = sourceLink(citation.source, citation.anchor, citation.source_commit);
+                return (
+                  <p key={citation.topic_id} className="text-xs text-jul-muted">
+                    Source:{" "}
+                    {href ? (
+                      <a
+                        className="underline"
+                        href={href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        {citation.source}#{citation.anchor}
+                      </a>
+                    ) : (
+                      `${citation.source}#${citation.anchor}`
+                    )}{" "}
+                    · Jul {citation.release} · source commit <code>{citation.source_commit}</code> ·{" "}
+                    {citation.verified_release
+                      ? "package verified"
+                      : "source pinned; package not verified"}
+                  </p>
+                );
+              })}
+              {result.suggestions && result.suggestions.length > 0 && (
+                <div className="space-y-1">
+                  <h3 className="text-sm font-medium">Try a suggested question</h3>
+                  {result.suggestions.map((starter) => (
+                    <Button
+                      key={starter.id}
+                      onClick={() => {
+                        selectStarter(starter.id, starter.text);
+                      }}
+                    >
+                      {starter.text}
+                    </Button>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+        </>
+      )}
+
+      {error && (
+        <p role="alert" className="rounded-md border border-jul-danger/40 p-3 text-sm">
+          {error}
+        </p>
+      )}
+      {notice && (
+        <p role="status" aria-live="polite" className="text-sm text-jul-muted">
+          {notice}
+        </p>
+      )}
+      <p className="text-xs text-jul-muted">
+        Need a direct workflow? Use <code>jul help</code>, <code>jul check</code>, or the{" "}
+        <a
+          className="underline"
+          href="https://github.com/victornife/jul/blob/main/docs/cli.md"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          CLI reference
+        </a>
+        . Ask Jul never replaces validation, route simulation, status, plan, apply or recovery
+        tools.
+      </p>
+    </div>
+  );
+}

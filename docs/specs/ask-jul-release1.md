@@ -1,7 +1,8 @@
 # Ask Jul Release 1: baseline-driven design decision
 
 - **Date:** 2026-12-10
-- **Status:** recommended starting design for review, not implementation activation.
+- **Status:** recommended starting design; opt-in candidate implementation is
+  under delivery and is not release- or operator-qualified.
 - **Authority:** #787 under #786; selection belongs to #62 and the applicable
   #113 bounded-experiment gate. This is not the AI Gateway experiment #162.
 - **Accountable owner:** Jul maintainer; delivery owners are the named leaf
@@ -15,10 +16,10 @@
 ## Decision and boundary
 
 Select **optional documentation help only** as the first candidate: Ask Jul
-in Console and `jul ask` in CLI, sharing release-bound retrieval, result types
-and one bounded provider transport. These names are planned, not available in
-v2.4.0. No automatic diagnosis, file ingestion, tools, proposed deployment
-changes, execution, background Watch, telemetry or provider-dependent startup.
+in Console and `jul ask` in CLI, sharing release-bound retrieval, an editable
+short conversation context, result types and one bounded provider transport.
+No automatic diagnosis, file ingestion, tools, proposed deployment changes,
+execution, background Watch, telemetry or provider-dependent startup.
 
 The rehearsal proves a real wrong-route outcome can coexist with successful
 validation. It does not prove that inference improves onboarding. The frozen
@@ -87,6 +88,36 @@ serving snapshot, simulated match and observed response as separate records.
 
 ## Release-bound help material (#788)
 
+The implementation corpus is generated from selected documents at build time:
+270 bounded topics from 20 canonical documents, plus five explicit reviewed
+topics and four reviewed starter mappings. The generator preserves fenced code,
+rejects unknown exclusions/overrides, and enforces 24 KiB per topic and 512 KiB
+aggregate. Every generated topic carries its source path, anchor, SHA-256 and
+optional build-capability requirement. A generated corpus digest is returned
+with results. Clean source identity is reported separately from package
+verification; absent package attestation must never be shown as a verified
+release.
+
+Open questions first reuse a reviewed starter mapping only when most
+informative terms match; questions that ask what a build contains bypass that
+shortcut so the generated capability topic can establish the answer. Other
+questions use deterministic local BM25 retrieval with a small curated synonym
+set, a relevance floor and an IDF-weighted coverage floor. Retrieval selects
+at most four supported sources and never reads the filesystem or fetches
+documentation at runtime. Unsupported top matches name the missing compiled
+capability and offer the local documentation excerpt. Ambiguous references
+without a carried conversation ask for clarification before retrieval; weak
+or off-topic matches return insufficient evidence and native help.
+
+On a useful answer, Jul suggests one carry-forward turn with the question,
+answer excerpt and cited topic IDs. The CLI process or Console tab holds it in
+memory; the operator can edit, remove or replace it. A follow-up request is
+limited to three prior turns, 600 UTF-8 bytes per carried answer, 4 KiB total
+question/answer context and six topic IDs. Jul stores no transcript. Carried
+question/answer context and the exact current question are visible in the
+per-send preview. Only cited/reviewed source topics and the operator-selected
+context are included in the provider request.
+
 Start with Getting Started's first proxy and key setup; native help for run,
 check, capabilities, doctor and remote plan/status; configuration authority and
 matching precedence; the fixture; and importer limitations. Generate from
@@ -116,12 +147,17 @@ click-to-run commands. Return sources even on provider failure.
 
 Recommend a new opt-in `askjul` tag, **absent from ordinary Lean and Full**.
 An explicitly built Lean+askjul supplies CLI help; Full+askjul additionally
-supports Console. The `/api/ask-jul/prepare` and `/api/ask-jul/confirm` admin
-routes are compiled only with both `askjul` and `console`: a Lean+askjul admin
-API returns 404 for both, even to an explicit `ask:use` principal, while both
-opt-in profiles report `ask_jul: true`. Console provider work is bound to the
-admin listener lifecycle as well as the client request, so admin shutdown
-cancels an in-flight confirm, reaps its helper and keeps the 5 s drain. Provider use also requires explicit runtime enablement and
+supports Console. The `GET /api/ask-jul`, `/api/ask-jul/prepare` and
+`/api/ask-jul/confirm` admin routes are compiled only with both `askjul` and
+`console`: a Lean+askjul admin API returns 404 for all three, even to an
+explicit `ask:use` principal, while both opt-in profiles report `ask_jul: true`.
+The GET response contains only build/corpus identity, starters, request limits,
+credential owner, provider state, model and canonical destination; never the
+settings path, credential reference or secret. Prepare accepts either a
+reviewed `question_id` or an open `question` plus operator-edited context.
+Console provider work is bound to the admin listener lifecycle as well as the
+client request, so admin shutdown cancels an in-flight confirm, reaps its
+helper and keeps the 5 s drain. Provider use also requires explicit runtime enablement and
 operator configuration; default off. Normal package matrix stays unchanged
 until selection; qualification builds must identify this extra tag and actual
 capabilities. No provider SDK, vector DB, daemon, separate binary or dependency
@@ -184,14 +220,17 @@ unbounded read workers. When all workers are occupied, Ask Jul fails closed.
 Citations report a clean source revision via `source_pinned`; package
 verification (`verified_release`) remains false without package attestation.
 
-The shared runtime also supports an operator-local settings path for the
-future CLI surface. It uses the same parser, source limits, credential resolver,
-retrieval, preview/confirmation state machine, and provider helper, but fixes
-the credential owner to `operator-local`; the Console constructor fixes it to
-`deployment-admin`. The caller supplies the path, keeping settings discovery
-and credentials scoped to each surface. Qualification proves both paths with
-fake credentials/providers; it does not add a `jul ask` command or Console UI,
-which remain #790 and #791.
+The shared runtime also supports an operator-local settings path for the CLI.
+`jul ask` and the Console Help panel use the same parser, source limits,
+credential resolver, retrieval, preview/confirmation state machine and
+provider helper. The CLI fixes credential ownership to `operator-local`; the
+Console constructor fixes it to `deployment-admin`. Each surface supplies its
+own settings path, keeping settings discovery and credentials scoped to that
+surface. Both consumers are optional build features: CLI requires `askjul`,
+and Console requires both `askjul` and `console`. Fake credentials/providers
+and deterministic UI tests exercise the source implementation; they do not
+establish packaged-release qualification or independent-operator improvement.
+Those evidence and acceptance gates remain with #790 and #791.
 
 The server routes are opt-in and require a concrete RBAC `ask:use` grant.
 Open/no-auth, legacy shared-token access, and a wildcard-only role do not
@@ -211,9 +250,8 @@ file edit made after the final read applies to the next request. Results report
 `provider_egress`. Use `not_sent` only when Jul knows no request was issued,
 `sent` when the provider returned an HTTP response, and `unknown` when a
 request may have been sent but its outcome was lost. That includes a timeout,
-cancellation, helper crash or transport error after launch. Audit records contain only bounded status,
-reason and duration metadata. No CLI command or Console UI is added in this
-foundation tranche; #790/#791 own those surfaces.
+cancellation, helper crash or transport error after launch. Audit records
+contain only bounded status, reason and duration metadata.
 
 Spawn one same-executable helper only after preview/consent. Use bounded framed
 stdin/stdout over inherited anonymous pipes, no TCP socket, listener or named
@@ -240,11 +278,16 @@ Candidate protocol: non-streaming `POST /v1/chat/completions`, JSON
 `choices[0].message.content`; reject non-empty `tool_calls` and any non-null
 legacy `function_call`, any response or decoded answer containing the
 credential (`provider_response_unsafe`), invalid/empty results
-and oversize bodies. No conversation history, files, attachments, retrieval
-URLs to fetch, user/account identifiers, deployment identifiers, telemetry or
-provider session store. No implicit custom headers beyond JSON content type
-and bearer authorization. #789 must select/test a compatible model identifier;
-do not assert every OpenAI-compatible server supports this subset.
+and oversize bodies. The user message contains an allowlisted JSON object with
+the current question, up to three explicitly carried question/short-answer
+turns, public build identity/capability flags, and at most four release-bound
+documentation excerpts. It never contains topic-selection IDs from the local
+transcript unless they are represented by the selected excerpts. No files,
+attachments, retrieval URLs to fetch, user/account identifiers, deployment
+identifiers, telemetry or provider session store. No implicit custom headers
+beyond JSON content type and bearer authorization. #789 must select/test a
+compatible model identifier; do not assert every OpenAI-compatible server
+supports this subset.
 
 The system message is a release-owned fixed docs-help instruction. The user
 message is a serialized allowlisted object containing **only**:
@@ -270,10 +313,11 @@ detection. If product acceptance requires guaranteed exclusion of all secrets
 in free text, restrict Release 1 to curated questions before activation.
 
 Before **each send**, CLI and Console show canonical scheme/host/port/path,
-model, who owns the credential (never its value), exact outgoing question,
-public build fields and expandable full excerpts with byte count; allow
-cancel/edit. Never send on opening Help. Endpoint/model/context change invalidates
-confirmation. Consent is transient, not a global permanent "allow" switch.
+model, who owns the credential (never its value), exact current question,
+carried turns, public build fields and expandable full excerpts with byte
+count; allow cancel/edit. Never send on opening Help. Endpoint/model/context
+change invalidates confirmation. Consent is transient, not a global permanent
+"allow" switch.
 
 Candidate real qualification endpoint: `https://api.openai.com/v1/chat/completions`;
 **not contacted or certified here**. Model/healthy credentialed smoke and

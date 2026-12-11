@@ -104,6 +104,8 @@ describe("operator-centred Overview", () => {
     if (card === null) throw new Error("Missing global settings card");
     fireEvent.click(within(card as HTMLElement).getByRole("button", { name: "Edit" }));
     expect(await screen.findByLabelText("Inspection mode")).toBeEnabled();
+    fireEvent.click(screen.getByRole("link", { name: "Ask Jul" }));
+    expect(await screen.findByText(/Ask Jul requires an explicit/)).toBeVisible();
   });
 
   it("opens and focuses inspection resources for a shared link without reopening on refresh", () => {

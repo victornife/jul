@@ -205,10 +205,31 @@ func TestCorpusLookupAndLexicalSelectionFailuresAndCaps(t *testing.T) {
 }
 
 type evaluationPack struct {
-	Version               int                 `toml:"version"`
-	ProviderAnswerQuality string              `toml:"provider_answer_quality"`
-	PrepareCases          []prepareEvaluation `toml:"prepare_cases"`
-	RankerFixtures        []rankerFixture     `toml:"ranker_fixtures"`
+	Version               int                   `toml:"version"`
+	ProviderAnswerQuality string                `toml:"provider_answer_quality"`
+	PrepareCases          []prepareEvaluation   `toml:"prepare_cases"`
+	RankerFixtures        []rankerFixture       `toml:"ranker_fixtures"`
+	OpenCases             []openEvaluation      `toml:"open_cases"`
+	MultiTurnCases        []multiTurnEvaluation `toml:"multi_turn_cases"`
+}
+
+type openEvaluation struct {
+	ID                          string   `toml:"id"`
+	Query                       string   `toml:"query"`
+	ContextQuestions            []string `toml:"context_questions"`
+	ContextTopicIDs             []string `toml:"context_topic_ids"`
+	ExpectedStatus              string   `toml:"expected_status"`
+	ExpectedSources             []string `toml:"expected_sources"`
+	ExpectedMissingCapabilities []string `toml:"expected_missing_capabilities"`
+}
+
+type multiTurnEvaluation struct {
+	ID              string   `toml:"id"`
+	FirstQuestion   string   `toml:"first_question"`
+	FirstTopicIDs   []string `toml:"first_topic_ids"`
+	FollowUp        string   `toml:"follow_up"`
+	ExpectedStatus  string   `toml:"expected_status"`
+	ExpectedSources []string `toml:"expected_sources"`
 }
 
 type answerRubric struct {
@@ -367,6 +388,71 @@ func TestRankerFixturesSelectExpectedSources(t *testing.T) {
 				if !strings.Contains(content, strings.ToLower(fact)) {
 					t.Errorf("retrieved excerpts omit required fact %q", fact)
 				}
+			}
+		})
+	}
+}
+
+func TestOpenQuestionGroundingEvaluation(t *testing.T) {
+	pack := loadEvaluationPack(t)
+	if len(pack.OpenCases) < 5 {
+		t.Fatalf("open-question cases = %d, want at least 5", len(pack.OpenCases))
+	}
+	s := testService(t, false, nil, nil, nil)
+	for _, testCase := range pack.OpenCases {
+		t.Run(testCase.ID, func(t *testing.T) {
+			context := Context{TopicIDs: testCase.ContextTopicIDs}
+			for _, question := range testCase.ContextQuestions {
+				context.Turns = append(context.Turns, Turn{Question: question})
+			}
+			_, got := s.prepareRequest(Request{Question: testCase.Query, Context: context}, s.build, "evaluation")
+			if string(got.Status) != testCase.ExpectedStatus {
+				t.Fatalf("status = %s/%s, want %s", got.Status, got.Reason, testCase.ExpectedStatus)
+			}
+			gotSources := make([]string, 0, len(got.Citations))
+			for _, citation := range got.Citations {
+				gotSources = append(gotSources, citation.TopicID)
+			}
+			sort.Strings(gotSources)
+			wantSources := append([]string(nil), testCase.ExpectedSources...)
+			sort.Strings(wantSources)
+			if strings.Join(gotSources, ",") != strings.Join(wantSources, ",") {
+				t.Fatalf("sources = %v, want %v", gotSources, wantSources)
+			}
+			if strings.Join(got.MissingCapabilities, ",") != strings.Join(testCase.ExpectedMissingCapabilities, ",") {
+				t.Fatalf("missing capabilities = %v, want %v", got.MissingCapabilities, testCase.ExpectedMissingCapabilities)
+			}
+			if got.Status == statusUnsupported && len(got.Guidance) == 0 {
+				t.Fatal("unsupported feature omitted local guidance")
+			}
+		})
+	}
+}
+
+func TestMultiTurnGroundingEvaluation(t *testing.T) {
+	pack := loadEvaluationPack(t)
+	if len(pack.MultiTurnCases) == 0 {
+		t.Fatal("evaluation pack has no multi-turn cases")
+	}
+	s := testService(t, false, nil, nil, nil)
+	for _, testCase := range pack.MultiTurnCases {
+		t.Run(testCase.ID, func(t *testing.T) {
+			context := Context{
+				Turns: []Turn{{Question: testCase.FirstQuestion, TopicIDs: testCase.FirstTopicIDs}},
+			}
+			_, got := s.prepareRequest(Request{Question: testCase.FollowUp, Context: context}, s.build, "evaluation")
+			if string(got.Status) != testCase.ExpectedStatus {
+				t.Fatalf("status = %s/%s, want %s", got.Status, got.Reason, testCase.ExpectedStatus)
+			}
+			gotSources := make([]string, 0, len(got.Citations))
+			for _, citation := range got.Citations {
+				gotSources = append(gotSources, citation.TopicID)
+			}
+			sort.Strings(gotSources)
+			wantSources := append([]string(nil), testCase.ExpectedSources...)
+			sort.Strings(wantSources)
+			if strings.Join(gotSources, ",") != strings.Join(wantSources, ",") {
+				t.Fatalf("sources = %v, want %v", gotSources, wantSources)
 			}
 		})
 	}

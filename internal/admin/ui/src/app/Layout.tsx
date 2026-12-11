@@ -71,6 +71,10 @@ const NAV_GROUPS: readonly NavGroup[] = [
     ],
   },
   {
+    label: "Help",
+    items: [{ to: "/help", label: "Ask Jul", glyph: "?" }],
+  },
+  {
     label: "Change safely",
     items: [
       { to: "/wizard", label: "Wizard", glyph: "✨" },
