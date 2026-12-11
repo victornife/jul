@@ -634,6 +634,12 @@ func TestConfirmRejectsCredentialAndAuthorizationFailures(t *testing.T) {
 		{name: "empty", credential: &fakeCredential{}, authorize: allow, wantStatus: statusUnavailable, wantReason: "credential_invalid"},
 		{name: "oversized", credential: &fakeCredential{data: []byte(strings.Repeat("x", 8<<10+1))}, authorize: allow, wantStatus: statusUnavailable, wantReason: "credential_invalid"},
 		{name: "invalid-utf8", credential: &fakeCredential{data: []byte{0xff}}, authorize: allow, wantStatus: statusUnavailable, wantReason: "credential_invalid"},
+		{name: "trailing-space", credential: &fakeCredential{data: []byte("sk-token ")}, authorize: allow, wantStatus: statusUnavailable, wantReason: "credential_invalid"},
+		{name: "trailing-tab", credential: &fakeCredential{data: []byte("sk-token\t")}, authorize: allow, wantStatus: statusUnavailable, wantReason: "credential_invalid"},
+		{name: "leading-space", credential: &fakeCredential{data: []byte(" sk-token")}, authorize: allow, wantStatus: statusUnavailable, wantReason: "credential_invalid"},
+		{name: "inner-space", credential: &fakeCredential{data: []byte("sk token")}, authorize: allow, wantStatus: statusUnavailable, wantReason: "credential_invalid"},
+		{name: "control", credential: &fakeCredential{data: []byte("sk-token\x7f")}, authorize: allow, wantStatus: statusUnavailable, wantReason: "credential_invalid"},
+		{name: "non-ascii", credential: &fakeCredential{data: []byte("sk-tokén")}, authorize: allow, wantStatus: statusUnavailable, wantReason: "credential_invalid"},
 		{name: "revoked-before-read", credential: &fakeCredential{data: []byte("secret")}, authorize: func(context.Context, string) bool { return false }, wantStatus: statusPermissionDenied, wantReason: "ask_use_not_granted"},
 		{name: "revoked-after-read", credential: &fakeCredential{data: []byte("secret")}, authorize: func() func(context.Context, string) bool {
 			calls := 0

@@ -173,6 +173,7 @@ func TestCompleteRequestValidatesProviderRequestAndResponse(t *testing.T) {
 		reason string
 	}{
 		{name: "missing-credential", change: func(r *helperRequest) { r.Credential = nil }, reason: "request_invalid"},
+		{name: "whitespace-credential", change: func(r *helperRequest) { r.Credential = []byte("sk-token\t") }, reason: "request_invalid"},
 		{name: "oversized-credential", change: func(r *helperRequest) { r.Credential = []byte(strings.Repeat("x", 8<<10+1)) }, reason: "request_invalid"},
 		{name: "missing-model", change: func(r *helperRequest) { r.Model = "" }, reason: "request_invalid"},
 		{name: "oversized-model", change: func(r *helperRequest) { r.Model = strings.Repeat("m", 129) }, reason: "request_invalid"},

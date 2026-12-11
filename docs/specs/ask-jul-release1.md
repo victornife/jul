@@ -154,7 +154,11 @@ keys: `enabled`, `endpoint`, `allowed_host`, `model`, and `credential_ref`.
 Enabled settings require an HTTPS `/v1/chat/completions` endpoint on port 443,
 an `allowed_host` exactly matching the endpoint hostname, a model identifier,
 and one `${env:NAME}` or `${file:/path}` credential reference. The reference
-is resolved only after affirmative confirmation and current authorization.
+is resolved only after affirmative confirmation and current authorization. The
+resolved credential must be 1-8 KiB of visible ASCII (`0x21`-`0x7E`); file
+references drop trailing CR/LF only. Any other whitespace or control byte is
+refused before dispatch, so the bytes sent in the `Authorization` header are
+exactly the bytes the response echo guard rejects.
 On Unix the settings file must be regular and have no group/other permission
 bits; Windows ACL privacy is an operator responsibility. Do not copy the
 settings path or credential reference into the browser, logs, audit detail,

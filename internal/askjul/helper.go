@@ -185,7 +185,7 @@ func completeRequest(ctx context.Context, request helperRequest) helperResponse 
 
 func completeRequestWithClient(ctx context.Context, request helperRequest, client *http.Client) helperResponse {
 	defer wipe(request.Credential)
-	if len(request.Credential) == 0 || len(request.Credential) > 8<<10 ||
+	if !validCredential(request.Credential) ||
 		request.Model == "" || len(request.Model) > 128 ||
 		len(request.Payload) == 0 || len(request.Payload) > maxRequestBytes {
 		return helperResponse{Reason: "request_invalid", Egress: egressNotSent}

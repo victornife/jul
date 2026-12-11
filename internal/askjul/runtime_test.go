@@ -6,7 +6,9 @@
 package askjul
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -243,11 +245,36 @@ func TestPublicRuntimeWrappersAndExplicitDisabledStatus(t *testing.T) {
 	}
 }
 
+func TestRuntimeRefusesWhitespaceCredentialBeforeDispatch(t *testing.T) {
+	// net/http would send "sk-echo-token"; refusing the credential means the
+	// echo guard never has to match bytes that differ from what was sent.
+	t.Setenv("ASKJUL_TEST_CREDENTIAL", "sk-echo-token \t")
+	path := writePrivateSettings(t, privateSettingsText("qualification-model"))
+	helper := &fakeHelper{result: helperResponse{
+		Content: `{"answer":"sk-echo-token","citation_topic_ids":["first-proxy"],"insufficient_evidence":false}`,
+		Egress:  egressSent,
+	}}
+	runtime, err := newRuntime(path, testBuildIdentity(), helper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, prepared := runtime.Prepare(t.Context(), "first-proxy", "operator")
+	if prepared.Status != statusAvailable {
+		t.Fatal(prepared)
+	}
+	result := runtime.Confirm(t.Context(), preview.Token, "operator", true, allow)
+	encoded, _ := json.Marshal(result)
+	if result.Reason != "credential_invalid" || result.ProviderEgress != egressNotSent || helper.calls != 0 ||
+		bytes.Contains(encoded, []byte("sk-echo-token")) {
+		t.Fatalf("whitespace credential = %s; helper calls = %d", encoded, helper.calls)
+	}
+}
+
 func TestOperatorAndDeploymentRuntimesShareProviderContract(t *testing.T) {
 	t.Setenv("ASKJUL_OPERATOR_CREDENTIAL", "operator-local-secret")
 
 	deploymentCredential := filepath.Join(t.TempDir(), "deployment-credential")
-	if err := os.WriteFile(deploymentCredential, []byte("deployment-admin-secret"), 0o600); err != nil {
+	if err := os.WriteFile(deploymentCredential, []byte("deployment-admin-secret\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 

@@ -469,7 +469,7 @@ func (s *service) confirmWithSettingsCheck(ctx context.Context, token, principal
 		return base
 	}
 	defer wipe(secret)
-	if len(secret) == 0 || len(secret) > 8<<10 || !utf8.Valid(secret) {
+	if !validCredential(secret) {
 		base.Status = statusUnavailable
 		base.Reason = "credential_invalid"
 		return base
@@ -705,6 +705,21 @@ func newToken() (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(b[:]), nil
+}
+
+// validCredential accepts only visible ASCII (0x21-0x7E). net/http trims
+// surrounding whitespace from header values, so any other byte could make the
+// sent token differ from the bytes the echo guard searches for.
+func validCredential(b []byte) bool {
+	if len(b) == 0 || len(b) > 8<<10 {
+		return false
+	}
+	for _, c := range b {
+		if c < 0x21 || c > 0x7e {
+			return false
+		}
+	}
+	return true
 }
 
 func wipe(b []byte) {
