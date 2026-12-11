@@ -1,7 +1,7 @@
 // Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
 // SPDX-License-Identifier: agpl
 
-//go:build askjul
+//go:build askjul && console
 
 package admin
 
@@ -69,7 +69,9 @@ func (s *Server) handleAskJulPrepare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	identity, _ := rbac.IdentityFromContext(r.Context())
-	preview, result := runtime.Prepare(r.Context(), req.QuestionID, identity.Principal)
+	ctx, cancel := s.askJulContext(r)
+	defer cancel()
+	preview, result := runtime.Prepare(ctx, req.QuestionID, identity.Principal)
 	s.recordAskJulOutcome(r, "askjul.prepare", result)
 	writeJSON(w, http.StatusOK, struct {
 		Preview *askjul.Preview `json:"preview,omitempty"`
@@ -95,12 +97,30 @@ func (s *Server) handleAskJulConfirm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	identity, _ := rbac.IdentityFromContext(r.Context())
-	result := runtime.Confirm(r.Context(), req.Token, identity.Principal, req.Confirmed,
+	ctx, cancel := s.askJulContext(r)
+	defer cancel()
+	result := runtime.Confirm(ctx, req.Token, identity.Principal, req.Confirmed,
 		func(ctx context.Context, principal string) bool {
 			return s.currentAskJulPrincipal(r.WithContext(ctx), principal)
 		})
 	s.recordAskJulOutcome(r, "askjul.confirm", result)
 	writeJSON(w, http.StatusOK, result)
+}
+
+// askJulContext ends Ask Jul work when the client request ends or the admin
+// listener starts shutting down. Graceful HTTP shutdown keeps a connected
+// client's request context alive, so without this a slow provider call could
+// consume the whole admin drain window.
+func (s *Server) askJulContext(r *http.Request) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(r.Context())
+	go func() {
+		select {
+		case <-s.quit:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, cancel
 }
 
 func (s *Server) requireExplicitAskUse(w http.ResponseWriter, r *http.Request) bool {

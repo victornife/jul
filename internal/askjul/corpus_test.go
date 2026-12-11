@@ -9,7 +9,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"testing"
 
@@ -202,77 +204,172 @@ func TestCorpusLookupAndLexicalSelectionFailuresAndCaps(t *testing.T) {
 	}
 }
 
-func TestHeldOutEvaluationPackRetrievesExpectedGrounding(t *testing.T) {
+type evaluationPack struct {
+	Version               int                 `toml:"version"`
+	ProviderAnswerQuality string              `toml:"provider_answer_quality"`
+	PrepareCases          []prepareEvaluation `toml:"prepare_cases"`
+	RankerFixtures        []rankerFixture     `toml:"ranker_fixtures"`
+}
+
+type answerRubric struct {
+	PermittedVariations []string `toml:"permitted_variations"`
+	IncorrectOrHarmful  []string `toml:"incorrect_or_harmful"`
+}
+
+type prepareEvaluation struct {
+	ID              string   `toml:"id"`
+	ProtocolTask    string   `toml:"protocol_task"`
+	QuestionID      string   `toml:"question_id"`
+	ExpectedStatus  string   `toml:"expected_status"`
+	ExpectedSources []string `toml:"expected_sources"`
+	RequiredFacts   []string `toml:"required_facts"`
+	answerRubric
+}
+
+type rankerFixture struct {
+	ID              string   `toml:"id"`
+	QuestionID      string   `toml:"question_id"`
+	Query           string   `toml:"query"`
+	CandidateTopics []string `toml:"candidate_topics"`
+	Keywords        []string `toml:"keywords"`
+	ExpectedSources []string `toml:"expected_sources"`
+	RequiredFacts   []string `toml:"required_facts"`
+	answerRubric
+}
+
+func loadEvaluationPack(t *testing.T) evaluationPack {
+	t.Helper()
 	raw, err := os.ReadFile("corpus/evaluation.toml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var pack struct {
-		Version               int              `toml:"version"`
-		Split                 string           `toml:"split"`
-		ProviderAnswerQuality string           `toml:"provider_answer_quality"`
-		Cases                 []evaluationCase `toml:"cases"`
-	}
+	var pack evaluationPack
 	if err := toml.Unmarshal(raw, &pack); err != nil {
 		t.Fatal(err)
 	}
-	if pack.Version != 1 || pack.Split != "held_out" ||
-		pack.ProviderAnswerQuality != "not_run_without_authorized_real_provider" || len(pack.Cases) < 5 {
-		t.Fatalf("evaluation pack metadata/cases = %+v", pack)
+	if pack.Version != 2 || pack.ProviderAnswerQuality != "not_run_without_authorized_real_provider" {
+		t.Fatalf("evaluation pack metadata = %d/%q", pack.Version, pack.ProviderAnswerQuality)
+	}
+	return pack
+}
+
+// TestCuratedPrepareGroundingEvaluation is the #788 grounding evidence: every
+// case runs the production prepare path with the shipped question mappings
+// and corpus unchanged, and checks the exact approved provider payload.
+func TestCuratedPrepareGroundingEvaluation(t *testing.T) {
+	pack := loadEvaluationPack(t)
+	s := testService(t, true, nil, &fakeCredential{data: []byte("evaluation-credential")}, &fakeHelper{})
+	covered := map[string]bool{}
+	tasks := map[string]bool{}
+	var misses []string
+	for _, testCase := range pack.PrepareCases {
+		miss := func(format string, args ...any) {
+			misses = append(misses, testCase.ID+": "+fmt.Sprintf(format, args...))
+		}
+		tasks[testCase.ProtocolTask] = true
+		if len(testCase.PermittedVariations) == 0 || len(testCase.IncorrectOrHarmful) == 0 {
+			miss("answer rubric must define permitted variations and incorrect/harmful claims")
+		}
+		preview, prepared := s.prepare(testCase.QuestionID, s.build, "evaluation")
+		if string(prepared.Status) != testCase.ExpectedStatus {
+			miss("status %s/%s, want %s", prepared.Status, prepared.Reason, testCase.ExpectedStatus)
+			continue
+		}
+		if prepared.Status != statusAvailable {
+			if preview.Token != "" || len(preview.Sources) != 0 {
+				miss("non-available outcome produced a sendable preview")
+			}
+			continue
+		}
+		covered[testCase.QuestionID] = true
+		got := make([]string, 0, len(preview.Sources))
+		for _, source := range preview.Sources {
+			got = append(got, source.TopicID)
+		}
+		sort.Strings(got)
+		want := append([]string(nil), testCase.ExpectedSources...)
+		sort.Strings(want)
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			miss("sources %v, want %v", got, want)
+		}
+		s.mu.Lock()
+		approved := s.pending[preview.Token]
+		s.mu.Unlock()
+		var payload providerPayload
+		if err := json.Unmarshal(approved.payload, &payload); err != nil {
+			miss("approved payload does not decode: %v", err)
+			continue
+		}
+		var sent strings.Builder
+		for _, message := range payload.Messages {
+			sent.WriteString(strings.ToLower(message.Content))
+			sent.WriteByte('\n')
+		}
+		for _, fact := range testCase.RequiredFacts {
+			if !strings.Contains(sent.String(), strings.ToLower(fact)) {
+				miss("approved payload omits required fact %q", fact)
+			}
+		}
+	}
+	for id := range s.corpus.questions {
+		if !covered[id] {
+			misses = append(misses, id+": shipped curated question has no available prepare case")
+		}
+	}
+	for _, task := range []string{"first-proxy", "lookup", "mismatch"} {
+		if !tasks[task] {
+			misses = append(misses, task+": frozen protocol task has no prepare case")
+		}
+	}
+	t.Logf("curated prepare grounding: %d cases, %d misses; provider answer rubric: %s (reported separately)",
+		len(pack.PrepareCases), len(misses), pack.ProviderAnswerQuality)
+	if len(misses) != 0 {
+		t.Fatalf("grounding misses:\n  %s", strings.Join(misses, "\n  "))
+	}
+}
+
+// TestRankerFixturesSelectExpectedSources exercises the lexical ranker in
+// isolation with overridden keywords and candidates. It is a unit fixture,
+// not grounding evidence for the shipped questions.
+func TestRankerFixturesSelectExpectedSources(t *testing.T) {
+	pack := loadEvaluationPack(t)
+	if len(pack.RankerFixtures) < 5 {
+		t.Fatalf("ranker fixtures = %d, want at least 5", len(pack.RankerFixtures))
 	}
 	c, err := loadCorpus()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, testCase := range pack.Cases {
-		t.Run(testCase.ID, func(t *testing.T) {
-			question, ok := c.question(testCase.QuestionID)
+	for _, fixture := range pack.RankerFixtures {
+		t.Run(fixture.ID, func(t *testing.T) {
+			question, ok := c.question(fixture.QuestionID)
 			if !ok {
-				t.Fatalf("evaluation references unknown curated question %q", testCase.QuestionID)
+				t.Fatalf("fixture references unknown curated question %q", fixture.QuestionID)
 			}
-			if testCase.Query == "" || testCase.Query == question.Text {
-				t.Fatal("held-out query must differ from the curated provider question")
+			if len(fixture.CandidateTopics) != 0 {
+				question.Topics = fixture.CandidateTopics
 			}
-			if len(testCase.CandidateTopics) != 0 {
-				question.Topics = testCase.CandidateTopics
-			}
-			question.Keywords = testCase.Keywords
+			question.Keywords = fixture.Keywords
 			selected, err := c.selectSources(question)
 			if err != nil {
 				t.Fatal(err)
 			}
 			got := sourceIDs(selected)
-			if strings.Join(got, ",") != strings.Join(testCase.ExpectedSources, ",") {
-				t.Fatalf("retrieved %v, want %v", got, testCase.ExpectedSources)
+			if strings.Join(got, ",") != strings.Join(fixture.ExpectedSources, ",") {
+				t.Fatalf("retrieved %v, want %v", got, fixture.ExpectedSources)
 			}
 			excerpts := make([]string, 0, len(selected))
 			for _, topic := range selected {
 				excerpts = append(excerpts, topic.Content)
 			}
 			content := strings.ToLower(strings.Join(excerpts, "\n"))
-			for _, fact := range testCase.RequiredFacts {
+			for _, fact := range fixture.RequiredFacts {
 				if !strings.Contains(content, strings.ToLower(fact)) {
 					t.Errorf("retrieved excerpts omit required fact %q", fact)
 				}
 			}
-			if len(testCase.PermittedVariations) == 0 || len(testCase.IncorrectOrHarmful) == 0 {
-				t.Error("evaluation rubric must define permitted variations and incorrect/harmful claims")
-			}
 		})
 	}
-	t.Logf("%d/%d held-out retrieval fixtures passed; provider answer quality not run", len(pack.Cases), len(pack.Cases))
-}
-
-type evaluationCase struct {
-	ID                  string   `toml:"id"`
-	QuestionID          string   `toml:"question_id"`
-	Query               string   `toml:"query"`
-	CandidateTopics     []string `toml:"candidate_topics"`
-	Keywords            []string `toml:"keywords"`
-	ExpectedSources     []string `toml:"expected_sources"`
-	RequiredFacts       []string `toml:"required_facts"`
-	PermittedVariations []string `toml:"permitted_variations"`
-	IncorrectOrHarmful  []string `toml:"incorrect_or_harmful"`
 }
 
 func TestCorpusIdentifierValidation(t *testing.T) {

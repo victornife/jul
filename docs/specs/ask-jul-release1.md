@@ -114,7 +114,12 @@ click-to-run commands. Return sources even on provider failure.
 
 Recommend a new opt-in `askjul` tag, **absent from ordinary Lean and Full**.
 An explicitly built Lean+askjul supplies CLI help; Full+askjul additionally
-supports Console. Provider use also requires explicit runtime enablement and
+supports Console. The `/api/ask-jul/prepare` and `/api/ask-jul/confirm` admin
+routes are compiled only with both `askjul` and `console`: a Lean+askjul admin
+API returns 404 for both, even to an explicit `ask:use` principal, while both
+opt-in profiles report `ask_jul: true`. Console provider work is bound to the
+admin listener lifecycle as well as the client request, so admin shutdown
+cancels an in-flight confirm, reaps its helper and keeps the 5 s drain. Provider use also requires explicit runtime enablement and
 operator configuration; default off. Normal package matrix stays unchanged
 until selection; qualification builds must identify this extra tag and actual
 capabilities. No provider SDK, vector DB, daemon, separate binary or dependency
@@ -344,7 +349,7 @@ required in #789 for egress/credential/lifecycle boundaries before promotion.
 | --- | --- |
 | Shared path | CLI/Console same target/question -> same deterministic sources/result classification; fake provider captures same semantic payload (no surface/principal data) |
 | Release/build accuracy | packaged release manifest matches source; Full/Lean/opt-in flag matrix; importer absent/present, dirty build, unknown release, client/server mismatch, stale docs, planned feature cases |
-| Correct useful help | fixed protocol's first-proxy/command/setting tasks; generated command/example validated by actual packaged binary; held-out retrieval misses and prose quality reported separately |
+| Correct useful help | fixed protocol's first-proxy/command/setting tasks; generated command/example validated by actual packaged binary; curated prepare-path grounding (expected sources and required facts in the approved payload, unchanged shipped inputs) reported with its misses, separately from ranker unit fixtures and from real-provider answer quality |
 | Insufficient evidence | ambiguous/no topic, missing corpus, unknown target and live-diagnosis requests give concrete normal-help next step, no invented result or automatic private-data collection |
 | Provider/data negatives | fake receiver asserts entire request fields/bytes/destination; missing/bad/rotated credential, permission loss, 429/5xx, invalid JSON, tools, oversized/slow body, timeout, cancellation, redirects/rebinding/proxy attempts |
 | Independent operation | with provider absent/disabled/unreachable/slow/crashed, ordinary help, startup, first proxy, check, status, plan, managed apply/stage/rollback and file-owned recovery pass without provider wait or credential loading |

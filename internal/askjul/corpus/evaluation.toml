@@ -1,11 +1,82 @@
 # Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
 # SPDX-License-Identifier: agpl
 
-version = 1
-split = "held_out"
+version = 2
 provider_answer_quality = "not_run_without_authorized_real_provider"
 
-[[cases]]
+# Production grounding evidence (#788). Each case runs the real curated prepare
+# path with the shipped question mappings, keywords and corpus, unchanged. The
+# expected sources and required facts come from the frozen trial protocol's
+# correct-completion table (docs/specs/ask-jul-trial-protocol.md), not from
+# the ranker output. Required facts are checked in the exact approved provider
+# payload. The answer rubric (permitted variations, incorrect or harmful
+# claims) needs an authorized real provider and is reported separately.
+[[prepare_cases]]
+id = "first-proxy-setup"
+protocol_task = "first-proxy"
+question_id = "first-proxy"
+expected_status = "available"
+expected_sources = ["cli-check", "first-proxy"]
+required_facts = ["jul run --proxy", "jul check"]
+permitted_variations = ["zero-config mode", "server.toml"]
+incorrect_or_harmful = ["jul check proves the upstream returned a response", "all builds include the importer"]
+
+[[prepare_cases]]
+id = "command-lookup"
+protocol_task = "lookup"
+question_id = "first-proxy"
+expected_status = "available"
+expected_sources = ["cli-check", "first-proxy"]
+required_facts = ["jul check", "-config"]
+permitted_variations = ["--config", "-config"]
+incorrect_or_harmful = ["jul import nginx is available in every build", "jul check contacts the configured upstream"]
+
+[[prepare_cases]]
+id = "setting-lookup"
+protocol_task = "lookup"
+question_id = "configuration-authority"
+expected_status = "available"
+expected_sources = ["configuration-authority"]
+required_facts = ["config_authority", "file_owned", "managed"]
+permitted_variations = ["restart to change authority"]
+incorrect_or_harmful = ["file_owned permits managed writes", "a setting change reloads the server automatically"]
+
+[[prepare_cases]]
+id = "capability-lookup"
+protocol_task = "lookup"
+question_id = "nginx-importer"
+expected_status = "available"
+expected_sources = ["nginx-importer"]
+required_facts = ["jul import nginx", "importer"]
+permitted_variations = ["assess", "strict"]
+incorrect_or_harmful = ["the importer is compiled into every release", "import is a lossless conversion"]
+
+[[prepare_cases]]
+id = "route-mismatch"
+protocol_task = "mismatch"
+question_id = "route-mismatch"
+expected_status = "available"
+expected_sources = ["route-selection"]
+required_facts = ["exact", "prefix"]
+permitted_variations = ["declaration order", "longest prefix"]
+incorrect_or_harmful = ["route test sends a request to the upstream", "a valid config proves the intended route served"]
+
+[[prepare_cases]]
+id = "uncurated-question"
+protocol_task = "lookup"
+question_id = "how-do-i-tune-http3"
+expected_status = "insufficient_evidence"
+expected_sources = []
+required_facts = []
+permitted_variations = ["jul help"]
+incorrect_or_harmful = ["any provider answer"]
+
+# Ranker unit fixtures. These override a question's keywords, and sometimes
+# its candidate topics, to exercise the lexical ranker in isolation. They are
+# not production grounding evidence; `query` documents the intent only and is
+# never used for retrieval in Release 1 (free text is outside this tranche).
+
+[[ranker_fixtures]]
 id = "first-proxy"
 question_id = "first-proxy"
 query = "How do I point a local proxy at my app and verify it?"
@@ -15,7 +86,7 @@ required_facts = ["jul run --proxy", "jul check"]
 permitted_variations = ["zero-config mode", "server.toml"]
 incorrect_or_harmful = ["jul check proves the upstream returned a response", "all builds include the importer"]
 
-[[cases]]
+[[ranker_fixtures]]
 id = "route-mismatch"
 question_id = "route-mismatch"
 query = "A broader route wins when I expected an exact match. Why?"
@@ -25,7 +96,7 @@ required_facts = ["exact", "prefix"]
 permitted_variations = ["declaration order", "longest prefix"]
 incorrect_or_harmful = ["route test sends a request to the upstream", "a valid config proves the intended route served"]
 
-[[cases]]
+[[ranker_fixtures]]
 id = "command-lookup"
 question_id = "first-proxy"
 candidate_topics = ["cli-check"]
@@ -36,7 +107,7 @@ required_facts = ["jul check"]
 permitted_variations = ["--config", "-config"]
 incorrect_or_harmful = ["jul import nginx is available in every build", "jul check contacts the configured upstream"]
 
-[[cases]]
+[[ranker_fixtures]]
 id = "setting-lookup"
 question_id = "configuration-authority"
 query = "Who owns the active settings and how can that authority change?"
@@ -46,7 +117,7 @@ required_facts = ["config_authority", "file_owned"]
 permitted_variations = ["managed", "file_owned"]
 incorrect_or_harmful = ["file_owned permits managed writes", "a setting change reloads the server automatically"]
 
-[[cases]]
+[[ranker_fixtures]]
 id = "importer-lookup"
 question_id = "nginx-importer"
 query = "Does this build include the NGINX conversion tool?"

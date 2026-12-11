@@ -93,9 +93,9 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: Test Ask Jul integration
-        run: go test -tags askjul ./internal/askjul ./internal/admin ./internal/config ./internal/rbac ./internal/buildcaps ./cmd/jul
+        run: go test -buildvcs=true -tags askjul ./internal/askjul ./internal/admin ./internal/config ./internal/rbac ./internal/buildcaps ./cmd/jul
       - name: Test Ask Jul with the Full profile
-        run: go test -tags "${{ env.FULL_TAGS }} askjul" ./internal/askjul ./internal/admin ./internal/config ./internal/rbac ./internal/buildcaps ./cmd/jul
+        run: go test -buildvcs=true -tags "${{ env.FULL_TAGS }} askjul" ./internal/askjul ./internal/admin ./internal/config ./internal/rbac ./internal/buildcaps ./cmd/jul
       - name: Build profiles, verify capability, and enforce size budget
         shell: bash
         run: |
@@ -365,7 +365,7 @@ jobs:
           set -euo pipefail
           go test -race -count=1 -coverprofile=stream-load.cover scripts/burn-in-stream-load.go scripts/burn-in-stream-load_test.go
           go test -race -count=1 -coverprofile=http-load.cover scripts/burn-in-load.go scripts/burn-in-load_test.go
-          go test -tags askjul -count=1 -coverprofile=askjul.cover ./internal/askjul ./internal/admin ./internal/config ./internal/rbac ./internal/buildcaps ./cmd/jul
+          go test -buildvcs=true -tags "askjul console" -count=1 -coverprofile=askjul.cover ./internal/askjul ./internal/admin ./internal/config ./internal/rbac ./internal/buildcaps ./cmd/jul
           askjul_coverage=$(awk 'NR > 1 && index($1, "jul/internal/askjul/") == 1 { statements += $2; if ($3 > 0) hit += $2 } END { if (statements > 0) printf "%.1f", hit*100/statements; else print "0.0" }' askjul.cover)
           echo "internal/askjul coverage: ${askjul_coverage}% (floor: 90%)"
           awk -v coverage="$askjul_coverage" 'BEGIN { if (coverage < 90) exit 1 }'
