@@ -262,26 +262,43 @@ class Server:
         self.env["JUL_ASK_JUL_SETTINGS"] = str(settings_path) if settings_path else ""
         self.env.update(extra_env or {})
         self.process = None
+        self._log_stream = None
+        self.ready_timeout = 30
 
-    def __enter__(self):
+    def startup_command(self):
+        """Validates the config and creates the version key; returns the serve command."""
         checked = run(self.binary, "check", "-config", str(self.config), env=self.env)
         if checked.returncode != 0:
             raise RuntimeError(f"jul check failed: {checked.stdout}{checked.stderr}")
         key = (KEY_ROOT / "private" / f"{self.lab.name}.key") if KEY_ROOT else self.lab / "effective-version.key"
         subprocess.run([str(self.binary), "version-key", "init", "-file", str(key)], env=self.env,
                        check=True, stdout=subprocess.DEVNULL)
-        options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {}
-        self._log_stream = open(self.log, "wb")
-        self.process = subprocess.Popen([str(self.binary), "serve", "-config", str(self.config),
-                                         "-effective-version-key-file", str(key)],
-                                        stdout=self._log_stream, stderr=subprocess.STDOUT, env=self.env, **options)
-        deadline = time.monotonic() + 30
+        return [str(self.binary), "serve", "-config", str(self.config), "-effective-version-key-file", str(key)]
+
+    def __enter__(self):
+        # Startup failures take the same cleanup path as normal shutdown, so a
+        # child that never became ready (and holds the credential in its
+        # environment) is always stopped and the log closed.
+        try:
+            command = self.startup_command()
+            options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {}
+            self._log_stream = open(self.log, "wb")
+            self.process = subprocess.Popen(command, stdout=self._log_stream, stderr=subprocess.STDOUT,
+                                            env=self.env, **options)
+            self.wait_ready()
+            return self
+        except BaseException:
+            self.stop()
+            raise
+
+    def wait_ready(self):
+        deadline = time.monotonic() + self.ready_timeout
         while True:
             if self.process.poll() is not None:
                 raise RuntimeError(f"packaged server exited early: {self.process.returncode}")
             try:
                 if loopback_get(f"http://127.0.0.1:{self.admin}/readyz")[0] == 200:
-                    return self
+                    return
             except (urllib.error.URLError, TimeoutError, ConnectionError):
                 pass
             if time.monotonic() >= deadline:
@@ -289,14 +306,20 @@ class Server:
             time.sleep(0.1)
 
     def __exit__(self, *unused):
-        if self.process and self.process.poll() is None:
-            self.process.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
-            try:
-                self.process.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                self.process.kill()
-                self.process.wait()
-        self._log_stream.close()
+        self.stop()
+
+    def stop(self):
+        try:
+            if self.process and self.process.poll() is None:
+                self.process.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
+                try:
+                    self.process.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+                    self.process.wait()
+        finally:
+            if self._log_stream:
+                self._log_stream.close()
 
     def proxied(self):
         try:
@@ -670,7 +693,54 @@ def server_with_log(log):
     return server
 
 
+class NeverReadyServer(Server):
+    """A Server whose child runs but never answers /readyz (self-test only)."""
+
+    def __init__(self, lab, command):
+        super().__init__(Path(sys.executable), lab, upstream=1)
+        self.command = command
+        self.ready_timeout = 0.5
+
+    def startup_command(self):
+        return self.command
+
+
+def startup_cleanup_self_test():
+    with tempfile.TemporaryDirectory() as scratch:
+        sleeper = [sys.executable, "-c", "import time; time.sleep(120)"]
+        server = NeverReadyServer(Path(scratch), sleeper)
+        started = time.monotonic()
+        try:
+            with server:
+                raise AssertionError("a server that never becomes ready must not enter")
+        except RuntimeError as error:
+            assert "did not become ready" in str(error), error
+        assert server.process.poll() is not None, "the never-ready child must be stopped"
+        assert server._log_stream.closed and time.monotonic() - started < 15, "cleanup must close the log promptly"
+
+        server = NeverReadyServer(Path(scratch), [sys.executable, "-c", "raise SystemExit(3)"])
+        try:
+            with server:
+                raise AssertionError("an exited server must not enter")
+        except RuntimeError as error:
+            assert "exited early: 3" in str(error), error
+        assert server._log_stream.closed
+
+        class FailingPrepare(NeverReadyServer):
+            def startup_command(self):
+                raise RuntimeError("jul check failed")
+
+        server = FailingPrepare(Path(scratch), sleeper)
+        try:
+            with server:
+                raise AssertionError("a failed check must not enter")
+        except RuntimeError as error:
+            assert "jul check failed" in str(error), error
+        assert server.process is None and server._log_stream is None
+
+
 def self_test():
+    startup_cleanup_self_test()
     secret = "qualification-secret-0000"
     with tempfile.TemporaryDirectory() as scratch:
         log = Path(scratch) / "server.log"

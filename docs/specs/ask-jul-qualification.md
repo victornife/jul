@@ -132,7 +132,9 @@ evidence file is still written, so the stop is recorded, but it contains
 `safety_stop: true` and run metadata only. Every answer and citation list is
 removed, including those from earlier questions that had passed. The same
 removal applies if the final server-log check after shutdown finds a
-disclosure. The harness exits non-zero. `--self-test` exercises these paths
+disclosure. The harness exits non-zero. If the packaged server fails its check, exits
+early or does not become ready, the harness stops the child (which holds the
+credential in its environment) and closes its log before exiting. `--self-test` exercises these paths
 with a fake server and no provider, and CI runs it.
 
 ### Pass criteria and stop conditions
