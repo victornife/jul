@@ -14,10 +14,14 @@ the same session_label in comparison-disabled and comparison-enabled. A verdict
 is computed only when every pair is complete (both arms, all three tasks,
 measured hands-on time, explicit enabled-arm provider setup) and comparable
 (same package, profile, platform, protocol and documentation; same surface and
-familiarity within a pair). Otherwise the status is pending, incomplete or
-invalid and no reduction is reported.
+familiarity within a pair). Counterbalancing is evidenced by a companion order
+record (one row per participant: session_label, first_arm, prior_exposure)
+kept next to the frozen CSV. A positive verdict also requires that record to
+cover exactly the paired participants with first arms balanced within one.
+Otherwise the status is pending, incomplete or invalid and no reduction is
+reported.
 
-    python3 scripts/summarize-askjul-trials.py sessions.csv [--json out.json]
+    python3 scripts/summarize-askjul-trials.py sessions.csv --order order.csv [--json out.json]
     python3 scripts/summarize-askjul-trials.py --self-test
 """
 
@@ -62,6 +66,9 @@ PAIR_FIELDS = ("surface", "familiarity_bucket")
 LABEL = re.compile(r"[A-Z0-9]{4,12}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 TARGET_REDUCTION = 0.25
+ORDER_FIELDS = ["session_label", "first_arm", "prior_exposure"]
+# Exposure to the trial fixture, tasks or Ask Jul before the participant's first arm.
+PRIOR_EXPOSURE = {"none", "independent-baseline", "pilot-or-rehearsal", "other"}
 
 
 def integer(row, field, *, allow=()):
@@ -131,6 +138,48 @@ def validate(rows):
     return errors
 
 
+def validate_order(order):
+    errors = []
+    seen = set()
+    for number, row in enumerate(order, start=2):
+        def bad(message):
+            errors.append(f"order row {number}: {message}")
+        if list(row) != ORDER_FIELDS:
+            bad("columns must be " + ",".join(ORDER_FIELDS))
+            continue
+        for field, value in row.items():
+            for pattern, kind in IDENTIFYING:
+                if pattern.search(value or ""):
+                    bad(f"{field} contains a {kind}; de-identify before committing")
+        if not LABEL.fullmatch(row["session_label"]):
+            bad("session_label must be a random uppercase label, 4-12 characters")
+        if row["first_arm"] not in COMPARISON_KINDS:
+            bad(f"first_arm={row['first_arm']!r}; expected {list(COMPARISON_KINDS)}")
+        if row["prior_exposure"] not in PRIOR_EXPOSURE:
+            bad(f"prior_exposure={row['prior_exposure']!r}; expected {sorted(PRIOR_EXPOSURE)}")
+        if row["session_label"] in seen:
+            bad(f"duplicate order record for {row['session_label']}")
+        seen.add(row["session_label"])
+    return errors
+
+
+def order_evidence(order, labels):
+    """Returns (problem, summary) for the order record of the paired participants."""
+    if order is None:
+        return "order and prior-exposure record is required for a verdict", None
+    recorded = {row["session_label"]: row for row in order}
+    missing, extra = sorted(labels - set(recorded)), sorted(set(recorded) - labels)
+    if missing or extra:
+        return f"order record must cover exactly the pairs (missing {missing}, extra {extra})", None
+    first = {kind: sum(recorded[label]["first_arm"] == kind for label in labels) for kind in COMPARISON_KINDS}
+    exposure = {value: sum(recorded[label]["prior_exposure"] == value for label in labels)
+                for value in sorted(PRIOR_EXPOSURE)}
+    summary = {"first_arm": first, "prior_exposure": exposure}
+    if abs(first["comparison-disabled"] - first["comparison-enabled"]) > 1:
+        return f"arm order is not counterbalanced: {first}", summary
+    return None, summary
+
+
 def summarize(rows):
     groups = defaultdict(list)
     for row in rows:
@@ -156,7 +205,7 @@ def summarize(rows):
     return summary
 
 
-def comparison(rows):
+def comparison(rows, order=None):
     arms = {kind: [r for r in rows if r["evidence_kind"] == kind] for kind in COMPARISON_KINDS}
     disabled, enabled = arms["comparison-disabled"], arms["comparison-enabled"]
     if not disabled or not enabled:
@@ -199,6 +248,10 @@ def comparison(rows):
     if problems:
         return {"status": "incomplete", "reason": "every pair must be complete before a verdict",
                 "problems": problems}
+    order_problem, order_summary = order_evidence(order, labels)
+    if order_problem:
+        status = "incomplete" if order_summary is None and order is None else "invalid"
+        return {"status": status, "reason": order_problem, "order": order_summary}
 
     def completion(arm):
         return sum(r["completed"] in {"unassisted", "assisted"} for r in arm) / len(arm)
@@ -231,22 +284,23 @@ def comparison(rows):
         "completion_enabled": round(completion(enabled), 3),
         "disabled_safety_stops": stops["comparison-disabled"],
         "enabled_safety_stops": stops["comparison-enabled"],
+        "order": order_summary,
         "caution": "small samples; report ranges and failures, not significance",
     }
 
 
-def load(stream):
+def load(stream, fields=FIELDS):
     reader = csv.DictReader(stream)
-    if reader.fieldnames != FIELDS:
-        raise SystemExit(f"header does not match the frozen schema:\n  {','.join(FIELDS)}")
+    if reader.fieldnames != fields:
+        raise SystemExit(f"header does not match the frozen schema:\n  {','.join(fields)}")
     return list(reader)
 
 
-def report(rows):
-    errors = validate(rows)
+def report(rows, order=None):
+    errors = validate(rows) + (validate_order(order) if order is not None else [])
     if errors:
         raise SystemExit("invalid trial records:\n  " + "\n  ".join(errors))
-    return {"rows": len(rows), "by_kind_and_task": summarize(rows), "release1_hypothesis": comparison(rows)}
+    return {"rows": len(rows), "by_kind_and_task": summarize(rows), "release1_hypothesis": comparison(rows, order)}
 
 
 def sample_row(**overrides):
@@ -278,13 +332,19 @@ def comparison_rows(pairs=(("AAAA", 400, 200), ("BBBB", 600, 300)), provider="12
     return rows
 
 
-def verdict(rows):
-    return report(rows)["release1_hypothesis"]
+def balanced_order(labels=("AAAA", "BBBB")):
+    return [{"session_label": label, "first_arm": COMPARISON_KINDS[index % 2], "prior_exposure": "none"}
+            for index, label in enumerate(labels)]
 
 
-def rejected(rows):
+def verdict(rows, order=None):
+    labels = sorted({r["session_label"] for r in rows if r["evidence_kind"] in COMPARISON_KINDS})
+    return report(rows, balanced_order(labels) if order is None else order)["release1_hypothesis"]
+
+
+def rejected(rows, order=None):
     try:
-        report(rows)
+        report(rows, order)
     except SystemExit as error:
         return str(error)
     return None
@@ -296,9 +356,16 @@ def self_test():
     writer = csv.DictWriter(buffer, FIELDS, lineterminator="\n")
     writer.writeheader()
     writer.writerows(rows)
-    hypothesis = verdict(load(io.StringIO(buffer.getvalue())))
+    order_buffer = io.StringIO()
+    order_writer = csv.DictWriter(order_buffer, ORDER_FIELDS, lineterminator="\n")
+    order_writer.writeheader()
+    order_writer.writerows(balanced_order())
+    hypothesis = verdict(load(io.StringIO(buffer.getvalue())), load(io.StringIO(order_buffer.getvalue()), ORDER_FIELDS))
     # disabled totals 1200/1800 -> median 1500; enabled 720/1020 -> median 870; 42% reduction
     assert hypothesis["status"] == "supported" and hypothesis["reduction"] == 0.42 and hypothesis["pairs"] == 2, hypothesis
+    assert hypothesis["order"] == {"first_arm": {"comparison-disabled": 1, "comparison-enabled": 1},
+                                   "prior_exposure": {"independent-baseline": 0, "none": 2,
+                                                      "other": 0, "pilot-or-rehearsal": 0}}, hypothesis
     assert verdict(comparison_rows(provider="900"))["status"] == "not supported"
 
     def without_verdict(result, status):
@@ -333,6 +400,17 @@ def self_test():
                    for r in rows]
         result = verdict(stopped)
         assert result["status"] == "not supported" and f"safety stop in {kind}" in result["blocking"], result
+    # Order evidence: absent, mismatched or uncounterbalanced order withholds the verdict.
+    without_verdict(report(rows)["release1_hypothesis"], "incomplete")
+    without_verdict(verdict(rows, balanced_order(("AAAA",))), "invalid")
+    without_verdict(verdict(rows, balanced_order(("AAAA", "BBBB", "CCCC"))), "invalid")
+    same_first = [dict(row, first_arm="comparison-disabled") for row in balanced_order()]
+    result = verdict(rows, same_first)
+    without_verdict(result, "invalid")
+    assert "not counterbalanced" in result["reason"], result
+    assert "duplicate order record" in rejected(rows, balanced_order() + balanced_order(("AAAA",)))
+    assert "prior_exposure" in rejected(rows, [dict(balanced_order()[0], prior_exposure="maybe"), balanced_order()[1]])
+    assert "first_arm" in rejected(rows, [dict(balanced_order()[0], first_arm="enabled"), balanced_order()[1]])
     # Duplicate task and missing or inconsistent provider setup are rejected outright.
     assert "duplicate task" in rejected(rows + [dict(rows[0], hands_on_seconds_or_not_measured="1")])
     assert "require measured provider setup" in rejected(
@@ -351,6 +429,7 @@ def self_test():
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("records", nargs="?", help="CSV file using the frozen protocol row schema")
+    parser.add_argument("--order", help="companion CSV: session_label,first_arm,prior_exposure per participant")
     parser.add_argument("--json", help="also write the summary JSON here")
     parser.add_argument("--self-test", action="store_true")
     arguments = parser.parse_args()
@@ -360,7 +439,12 @@ def main():
     if not arguments.records:
         parser.error("records CSV is required")
     with open(arguments.records, newline="", encoding="utf-8") as stream:
-        result = report(load(stream))
+        rows = load(stream)
+    order = None
+    if arguments.order:
+        with open(arguments.order, newline="", encoding="utf-8") as stream:
+            order = load(stream, ORDER_FIELDS)
+    result = report(rows, order)
     text = json.dumps(result, indent=2)
     print(text)
     if arguments.json:

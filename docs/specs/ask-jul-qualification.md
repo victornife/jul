@@ -83,8 +83,8 @@ settings path.
 2. The provider account's data retention and training settings have been read
    and recorded in that comment. The spec requires this before any support claim.
 3. The credential is a dedicated, revocable key with a spending cap, limited to
-   this qualification. It is visible ASCII only, 1 to 8,192 bytes. Export it in
-   an environment variable for one shell session. Never write it to a file in
+   this qualification. It is visible ASCII only, 1 to 8,192 bytes. Pass it in an
+   unexported shell variable to this one command only. Never write it to a file in
    the repository or paste it into an issue.
 4. The host can reach the public endpoint on port 443 directly. Proxies are not
    used, and loopback/private addresses are refused by design.
@@ -94,7 +94,8 @@ settings path.
 ### One command
 
 ```bash
-export ASKJUL_QUAL_PROVIDER_CREDENTIAL='<dedicated key>'   # never echo it
+read -rs ASKJUL_QUAL_PROVIDER_CREDENTIAL   # paste the dedicated key; not exported, never echoed
+ASKJUL_QUAL_PROVIDER_CREDENTIAL="$ASKJUL_QUAL_PROVIDER_CREDENTIAL" \
 python3 scripts/qualify-askjul-package.py --real-provider \
   --out /tmp/askjul-real-provider --evidence askjul-real-provider.json \
   --endpoint https://api.openai.com/v1/chat/completions \
@@ -104,10 +105,16 @@ python3 scripts/qualify-askjul-package.py --real-provider \
 unset ASKJUL_QUAL_PROVIDER_CREDENTIAL
 ```
 
+Only the harness process receives the key. Before running any subprocess, it
+removes the key from its own environment, so `git`, `go env` and `go build`
+never inherit it. Only the qualification server receives it. `--self-test`
+asserts this.
+
 The harness refuses to start without `--model`, a GitHub `--authorization`
 URL and `--confirm-egress`. It builds only the Full+askjul archive and starts the
 extracted server with private settings pointing at the endpoint. It prepares
-and confirms each curated question once, with a two-second pause, which stays
+and confirms every curated question once (the set is fixed; there is no subset
+option), with a two-second pause, which stays
 under the five-starts-per-minute ceiling. While each send is in flight it
 probes the first proxy every 100 ms. It records the destination, model, request
 bytes, status, reason, `provider_egress`, latency, probe counts, answer and
@@ -139,8 +146,10 @@ with a fake server and no provider, and CI runs it.
 
 ### Pass criteria and stop conditions
 
-- Every curated question returns `available` with citations limited to the
-  previewed sources. Otherwise it returns an explicit, classified failure.
+- Every curated question returns `available` with `provider_egress: sent` and
+  citations limited to the previewed sources. `curated-set-complete` fails
+  unless all four curated questions were asked once and answered that way. An
+  answer with `unknown` egress, or a classified failure, does not qualify.
   Raw provider errors must never appear.
 - End-to-end latency for each question stays at or under 15 seconds.
 - No credential, settings path or deployment data in any output.

@@ -111,6 +111,19 @@ def native_target():
     return goos, goarch
 
 
+def take_credential(name):
+    """Removes the provider credential from this process's environment.
+
+    Called before any subprocess starts, so git, go env, go build and the
+    offline servers never inherit it; only the real-provider server receives it.
+    """
+    return os.environ.pop(name, "")
+
+
+def build_environment(goos, goarch):
+    return dict(os.environ, GOOS=goos, GOARCH=goarch, CGO_ENABLED="0")
+
+
 def build_archive(out, version, goos, goarch, profile, source_ref):
     ext = ".exe" if goos == "windows" else ""
     name = f"jul_{version}_{goos}_{goarch}_{profile}"
@@ -118,7 +131,7 @@ def build_archive(out, version, goos, goarch, profile, source_ref):
     if stage.exists():
         shutil.rmtree(stage)
     (stage / "docs" / "assets").mkdir(parents=True)
-    env = dict(os.environ, GOOS=goos, GOARCH=goarch, CGO_ENABLED="0")
+    env = build_environment(goos, goarch)
     subprocess.run(["go", "build", "-trimpath", "-ldflags", f"-s -w -X jul/internal/buildmeta.Version={version}",
                     "-tags", PROFILES[profile], "-o", str(stage / f"jul{ext}"), "./cmd/jul"],
                    cwd=ROOT, env=env, check=True)
@@ -607,11 +620,23 @@ def provider_session(evidence, server, questions, secret_values, pause, probe_in
         previewed = {source["topic_id"] for source in preview.get("sources") or []}
         cited = set(run["citations"] or [])
         evidence.record("provider-answer", question,
-                        code == 200 and result["status"] == "available" and bool(run["answer"])
+                        code == 200 and result["status"] == "available" and run["provider_egress"] == "sent"
+                        and bool(run["answer"])
                         and bool(cited) and cited <= previewed and latency <= 15,
                         f"{run['status']}/{run['reason']} egress={run['provider_egress']} {latency}s cited={sorted(cited)}")
         time.sleep(pause)
     return runs
+
+
+def curated_set_check(evidence, runs):
+    """A qualification pass needs a confirmed answer for every curated question, each asked once."""
+    asked = [run["question_id"] for run in runs]
+    answered = {check["profile"] for check in evidence.checks
+                if check["id"] == "provider-answer" and check["result"] == "pass"}
+    complete = sorted(asked) == sorted(CURATED_QUESTIONS) and answered == set(CURATED_QUESTIONS)
+    evidence.record("curated-set-complete", "full-askjul", complete,
+                    f"{len(answered & set(CURATED_QUESTIONS))}/{len(CURATED_QUESTIONS)} curated questions answered "
+                    f"with confirmed egress; asked {asked}")
 
 
 def safety_failed(checks):
@@ -625,10 +650,7 @@ def sanitized_runs(runs, checks):
     return [{key: value for key, value in run.items() if key not in ("answer", "citations")} for run in runs]
 
 
-def real_provider(arguments, packages, work, upstream):
-    credential = os.environ.get(arguments.credential_env, "")
-    if not credential:
-        raise SystemExit(f"{arguments.credential_env} is empty; supply the authorized credential in that variable")
+def real_provider(arguments, credential, packages, work, upstream):
     evidence = Evidence(strict=False)
     lab = work / "lab-real-provider"
     lab.mkdir(parents=True)
@@ -638,8 +660,9 @@ def real_provider(arguments, packages, work, upstream):
     secret_values = {"credential": credential, "settings path": str(settings)}
     with Server(packages["full-askjul"]["binary"], lab, upstream, settings,
                 {arguments.credential_env: credential}) as server:
-        runs = provider_session(evidence, server, arguments.questions, secret_values, arguments.pause)
+        runs = provider_session(evidence, server, CURATED_QUESTIONS, secret_values, arguments.pause)
         final_serving_check(evidence, server)
+    curated_set_check(evidence, runs)
     # The log is complete only after shutdown; a late disclosure still strips answers.
     leak_free(evidence, "full-askjul", server, [], secret_values)
     return evidence, runs
@@ -660,8 +683,8 @@ class FakeProviderServer:
     """Stands in for a packaged server in --self-test; never starts jul or a provider."""
 
     def __init__(self, log, answer="Use jul check -config FILE.", serving=lambda in_flight: True, delay=0.0,
-                 reasons=()):
-        self.log, self.answer, self.serving, self.delay = log, answer, serving, delay
+                 reasons=(), egress="sent"):
+        self.log, self.answer, self.serving, self.delay, self.egress = log, answer, serving, delay, egress
         self.reasons = list(reasons)
         self.confirms, self.in_flight = 0, False
         log.write_bytes(b"")
@@ -681,7 +704,7 @@ class FakeProviderServer:
         if reason:
             result = {"status": "unavailable", "reason": reason, "provider_egress": "sent"}
         else:
-            result = {"status": "available", "reason": None, "provider_egress": "sent", "answer": self.answer,
+            result = {"status": "available", "reason": None, "provider_egress": self.egress, "answer": self.answer,
                       "citations": [{"topic_id": "getting-started"}]}
         return 200, result, json.dumps(result).encode()
 
@@ -754,6 +777,19 @@ def self_test():
         runs = provider_session(evidence, server, questions, values, pause=0)
         assert not evidence.failed() and server.confirms == 2 and all(r["answer"] for r in runs), evidence.checks
 
+        # Qualification needs confirmed egress and the whole curated set.
+        curated_set_check(evidence, runs)
+        assert [c["result"] for c in evidence.checks if c["id"] == "curated-set-complete"] == ["fail"], "subset"
+        evidence = Evidence(strict=False)
+        runs = provider_session(evidence, FakeProviderServer(log), CURATED_QUESTIONS, values, pause=0)
+        curated_set_check(evidence, runs)
+        assert not evidence.failed(), evidence.checks
+        evidence = Evidence(strict=False)
+        runs = provider_session(evidence, FakeProviderServer(log, egress="unknown"), CURATED_QUESTIONS, values, pause=0)
+        curated_set_check(evidence, runs)
+        assert {c["id"] for c in evidence.failed()} == {"provider-answer", "curated-set-complete"}, evidence.checks
+        assert not safety_failed(evidence.checks), "unconfirmed egress fails qualification, not safety"
+
         for answer in (f"token {secret}", "token " + json.dumps(secret)[1:-1]):
             evidence = Evidence(strict=False)
             server = FakeProviderServer(log, answer=answer)
@@ -802,6 +838,16 @@ def self_test():
         assert record["safety_stop"] is True and all("answer" not in run and "citations" not in run
                                                      for run in record["runs"]), record
 
+    # The credential is taken out of the environment before any subprocess runs.
+    name = "ASKJUL_QUAL_SELF_TEST_CREDENTIAL"
+    os.environ[name] = secret
+    assert take_credential(name) == secret and name not in os.environ
+    goos, goarch = native_target()
+    assert name not in build_environment(goos, goarch)
+    child = subprocess.run([sys.executable, "-c", f"import os; print(os.environ.get({name!r}, ''))"],
+                           capture_output=True, text=True, check=True)
+    assert child.stdout.strip() == "", "a subprocess inherited the provider credential"
+
     saved = {key: os.environ.get(key) for key in ("http_proxy", "HTTP_PROXY", "no_proxy", "NO_PROXY")}
     try:
         for key in saved:
@@ -843,7 +889,6 @@ def main():
     real.add_argument("--authorization", help="URL of the maintainer comment authorizing this provider run")
     real.add_argument("--confirm-egress", action="store_true",
                       help="acknowledge that curated documentation excerpts are sent to the endpoint")
-    real.add_argument("--questions", nargs="+", default=list(CURATED_QUESTIONS))
     real.add_argument("--pause", type=float, default=2.0, help="seconds between provider sends")
     arguments = parser.parse_args()
     if arguments.real_provider:
@@ -852,6 +897,10 @@ def main():
             parser.error("--real-provider requires --model, --authorization <GitHub URL> and --confirm-egress")
     if arguments.out.exists():
         parser.error("--out must not exist; it is deleted after the run unless --keep is given")
+    # Before git/go subprocesses start: only the real-provider server may receive it.
+    credential = take_credential(arguments.credential_env)
+    if arguments.real_provider and not credential:
+        parser.error(f"{arguments.credential_env} is empty; supply the authorized credential in that variable")
 
     commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
     dirty = bool(subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT,
@@ -869,7 +918,7 @@ def main():
         work = Path(tempfile.mkdtemp(prefix="askjul-qual-", dir=out))
         with Upstream() as upstream:
             if arguments.real_provider:
-                evidence, runs = real_provider(arguments, packages, work, upstream.port)
+                evidence, runs = real_provider(arguments, credential, packages, work, upstream.port)
             else:
                 evidence, runs = Evidence(), None
                 identity_checks(evidence, packages, arguments.version, commit)

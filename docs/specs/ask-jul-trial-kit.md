@@ -78,10 +78,15 @@ model or provider output for scoring.
 ## Recording
 
 Copy [the CSV template](ask-jul-trial-sessions.template.csv), add one row per
-participant task, and validate it:
+participant task. For the comparison, also copy
+[the order template](ask-jul-trial-order.template.csv) and add one row per
+participant before their first arm: `session_label`, `first_arm`
+(`comparison-disabled` or `comparison-enabled`) and `prior_exposure` (`none`,
+`independent-baseline`, `pilot-or-rehearsal` or `other`) to the fixture, tasks
+or Ask Jul. The frozen row schema stays unchanged. Validate both:
 
 ```bash
-python3 scripts/summarize-askjul-trials.py sessions.csv --json summary.json
+python3 scripts/summarize-askjul-trials.py sessions.csv --order order.csv --json summary.json
 ```
 
 The summarizer enforces the frozen column order and enumerations. It rejects
@@ -105,12 +110,17 @@ reports no reduction at all:
 - `pending`: an arm has no rows yet.
 - `incomplete`: some label lacks the other arm or a task, or has hands-on time
   `not measured`. The summary lists each problem. Unmeasured time is never
-  counted as zero, and the session is never dropped to rescue a verdict.
+  counted as zero, and the session is never dropped to rescue a verdict. A
+  complete sample without an order record is also `incomplete`.
 - `invalid`: the arms differ in package digest, profile, platform, protocol or
   documentation reference, or do not use an Ask Jul-enabled profile. A pair
-  also counts as invalid if its two arms differ in surface or familiarity.
+  also counts as invalid if its two arms differ in surface or familiarity. The
+  order record is invalid if it does not cover exactly the paired labels or if
+  the counts of each first arm differ by more than one (not counterbalanced).
 
-Publish only the validated CSV, the summary JSON and the sanitized
+A verdict reports first-arm counts and prior-exposure counts with the result.
+
+Publish only the validated CSVs, the summary JSON and the sanitized
 observations under `docs/reviews/evidence/`. Do not publish consent, shell
 history, screen recordings or anything that identifies a participant.
 Small samples support ranges and failure descriptions only, not statistical
