@@ -217,6 +217,66 @@ const HISTORY_SNAPSHOT = {
   raw: RAW_CONFIG.raw,
 };
 
+const ASKJUL_BUILD = {
+  product: "Jul.IA",
+  version: "v2.5.0",
+  commit: "a".repeat(40),
+  dirty: false,
+  os: "linux",
+  arch: "amd64",
+  manifest_digest: "b".repeat(64),
+  capabilities: { ask_jul: true, importer: false },
+};
+
+const ASKJUL_OVERVIEW = {
+  build: ASKJUL_BUILD,
+  manifest_digest: ASKJUL_BUILD.manifest_digest,
+  topics: 270,
+  provider: { state: "not_configured", credential_owner: "deployment-admin" },
+  starters: [{ id: "first-proxy", text: "How do I start a first reverse proxy?" }],
+  limits: {
+    question_bytes: 2048,
+    context_turns: 3,
+    carried_answer_bytes: 600,
+    context_bytes: 4096,
+    carried_topics: 6,
+    preview_seconds: 120,
+    deadline_seconds: 15,
+  },
+};
+
+const ASKJUL_LOCAL_RESULT = {
+  status: "disabled",
+  reason: "feature_disabled",
+  question: "How do I start and validate a first reverse proxy?",
+  build: ASKJUL_BUILD,
+  manifest_digest: ASKJUL_BUILD.manifest_digest,
+  provider_egress: "not_sent",
+  guidance: [
+    {
+      topic_id: "first-proxy",
+      heading: "Proxy to a backend",
+      source: "docs/getting-started.md",
+      anchor: "proxy-to-a-backend",
+      excerpt: "Start Jul with --proxy, then verify the response with curl.",
+    },
+  ],
+  citations: [
+    {
+      topic_id: "first-proxy",
+      heading: "Proxy to a backend",
+      source: "docs/getting-started.md",
+      anchor: "proxy-to-a-backend",
+      source_digest: "c".repeat(64),
+      source_commit: ASKJUL_BUILD.commit,
+      source_pinned: true,
+      release: ASKJUL_BUILD.version,
+      verified_release: false,
+    },
+  ],
+  native_help: [{ command: "jul help run", source: "docs/cli.md", anchor: "jul-run" }],
+};
+
 // ── API mock helpers ──────────────────────────────────────────────────────────
 
 function json(route: Route, body: unknown, status = 200): Promise<void> {
@@ -939,6 +999,56 @@ const OPERATOR_IDENTITY = {
 async function mockIdentity(page: Page, identity: unknown): Promise<void> {
   await page.route("/api/admin/me", (route) => json(route, identity));
 }
+
+test.describe("Ask Jul Help (browser)", () => {
+  test("opens by keyboard, gives local guidance, and reports no provider egress", async ({
+    page,
+  }) => {
+    await setupApiMocks(page);
+    await mockIdentity(page, {
+      ...VIEWER_IDENTITY,
+      permissions: [...VIEWER_IDENTITY.permissions, "ask:use"],
+    });
+
+    let preparedRequest: unknown;
+    let confirmationCalls = 0;
+    await page.route("/api/ask-jul", (route) => json(route, ASKJUL_OVERVIEW));
+    await page.route("/api/ask-jul/prepare", async (route) => {
+      preparedRequest = route.request().postDataJSON();
+      return json(route, { result: ASKJUL_LOCAL_RESULT });
+    });
+    await page.route("/api/ask-jul/confirm", async (route) => {
+      confirmationCalls += 1;
+      return json(route, { error: "unexpected_provider_confirmation" }, 500);
+    });
+
+    await page.goto("/");
+    const helpLink = page.getByRole("link", { name: "Ask Jul" });
+    await helpLink.focus();
+    await expect(helpLink).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("heading", { name: "Ask Jul" })).toBeVisible();
+
+    await page.getByLabel("Your question").fill(ASKJUL_LOCAL_RESULT.question);
+    await page.getByRole("button", { name: "Prepare answer" }).click();
+    await expect(
+      page.getByText("Start Jul with --proxy, then verify the response with curl."),
+    ).toBeVisible();
+    const egress = page.locator("p").filter({ hasText: "Provider egress:" });
+    await expect(egress).toContainText("not sent");
+    await expect(
+      page.getByRole("link", { name: "docs/getting-started.md#proxy-to-a-backend" }),
+    ).toHaveAttribute(
+      "href",
+      `https://github.com/victornife/jul/blob/${ASKJUL_BUILD.commit}/docs/getting-started.md#proxy-to-a-backend`,
+    );
+    expect(preparedRequest).toEqual({
+      question: ASKJUL_LOCAL_RESULT.question,
+      context: { turns: [], topic_ids: [] },
+    });
+    expect(confirmationCalls).toBe(0);
+  });
+});
 
 test.describe("Console RBAC gating (P3-04)", () => {
   test("viewer sees its identity and cannot roll back", async ({ page }) => {
