@@ -136,7 +136,14 @@ Proxy to a backend — docs/getting-started.md#proxy-to-a-backend
 
 Jul resolves "that" from the earlier turn. If there is no earlier turn, it
 asks you to name what you mean (`clarification_needed`) instead of guessing.
-An unrelated question is never treated as a follow-up:
+A dummy "it", as in "Is it possible to validate a configuration?", is not a
+reference, so that question is answered directly.
+
+Earlier turns only resolve references. A self-contained question, such as
+"How do I configure retries for an upstream?" after the first-proxy answer,
+gets exactly the sources it would get in a new conversation, so you can
+change topic without clearing anything. An unrelated question is never
+treated as a follow-up:
 
 ```text
 ask> What is the capital of France?
@@ -378,14 +385,22 @@ the panel gives local documentation help only.
 
 The review always matches what will be sent:
 
-- Editing, removing or clearing carried context **withdraws** an open review
-  and retires it on the server. Prepare again to review the new request.
+- Editing, removing or clearing carried context **withdraws** an open review.
+  **Send to provider** disappears at once, and the status line first says the
+  review was dismissed here, then reports Jul's answer:
+  - "Jul withdrew the earlier review" — the server retired its token.
+  - "Jul did not confirm the withdrawal" — the Console could not reach Jul
+    after one retry. The review still cannot be sent from the page, and Jul
+    discards it at the expiry time shown.
+- **Cancel** on a review, **New conversation**, leaving Help, or closing the
+  tab withdraws the same way. Withdrawal never needs a working provider: it
+  succeeds even if the settings file is invalid, disabled or gone. Prepare
+  again to review the new request.
 - If the context changes while Jul is still preparing, that preparation is
-  discarded.
+  discarded and withdrawn.
 - **Cancel request** while a send is in flight stops waiting and keeps the
   conversation. Provider egress is reported as `unknown` because the provider
   may already have received the request.
-- **New conversation** clears everything, including any open review.
 
 The **Routes** page links to Ask Jul with the route-selection topic
 preselected. The link carries no route, host, upstream or configuration
@@ -437,7 +452,7 @@ usage, oversized input or locally refused input; `130` Ctrl+C at the prompt.
 | `settings_changed` | The file changed after the review was prepared | Prepare again |
 | `credential_missing` / `credential_invalid` / `credential_unavailable` | The referenced variable or file is empty, unreadable, or not 1–8,192 visible ASCII bytes | Fix the secret injection; never paste the key into a question |
 | `destination_refused` | The endpoint resolves to a loopback, private or otherwise refused address | Use a public HTTPS provider host |
-| `ambiguous_reference` | "that" or "it" with no earlier turn | Name what you mean, for example "How do I validate a configuration with jul check?" |
+| `ambiguous_reference` | "that" or "it" points back to an earlier turn that does not exist ("How do I validate that?" as a first question). A dummy "it", as in "Is it possible to validate a configuration?", is not a reference and is answered directly | Name what you mean, for example "How do I validate a configuration with jul check?" |
 | `no_matching_sources` / `question_not_curated` | The question is outside this release's documentation | Rephrase, or choose a suggested question |
 | `required_capability_not_compiled` | The topic needs a build tag this binary lacks | Rebuild with the named tag, or use a build that has it |
 | `credential_like_input`, `config_like_input`, `log_like_input`, `bundle_like_input`, `pasted_text_too_long` | The question looks like private material or a long paste (more than 12 lines) | Ask about the concept without pasting configuration, logs or secrets |

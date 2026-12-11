@@ -180,6 +180,11 @@ func (r *Runtime) Confirm(
 	confirmed bool,
 	authorize func(context.Context, string) bool,
 ) Result {
+	if !confirmed {
+		// Retiring a preview must not depend on provider settings: an invalid,
+		// disabled or edited settings file still withdraws the reviewed request.
+		return r.service.confirm(ctx, token, principal, false, nil)
+	}
 	ctx, cancel := context.WithTimeout(ctx, requestDeadline)
 	defer cancel()
 	cfg, credential, digest, err := r.loadSettings(ctx)

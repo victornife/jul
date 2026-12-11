@@ -458,6 +458,46 @@ func TestMultiTurnGroundingEvaluation(t *testing.T) {
 	}
 }
 
+// A self-contained question must get the same answer after an earlier turn as
+// in a fresh session: carried context may resolve a back-reference but never
+// admits, suppresses or reorders an independent question.
+func TestSelfContainedQuestionsIgnoreCarriedContext(t *testing.T) {
+	pack := loadEvaluationPack(t)
+	s := testService(t, false, nil, nil, nil)
+	prior := Context{
+		Turns:    []Turn{{Question: "How do I start and validate a first reverse proxy?", Answer: "Local guidance: Proxy to a backend"}},
+		TopicIDs: []string{"first-proxy", "cli-check"},
+	}
+	checked := 0
+	for _, testCase := range pack.OpenCases {
+		if len(testCase.ContextQuestions) > 0 || len(testCase.ContextTopicIDs) > 0 || refersBack(testCase.Query) {
+			continue
+		}
+		checked++
+		t.Run(testCase.ID, func(t *testing.T) {
+			_, fresh := s.prepareRequest(Request{Question: testCase.Query}, s.build, "evaluation")
+			_, after := s.prepareRequest(Request{Question: testCase.Query, Context: prior}, s.build, "evaluation")
+			if fresh.Status != after.Status || fresh.Reason != after.Reason {
+				t.Fatalf("status after a turn = %s/%s, fresh = %s/%s", after.Status, after.Reason, fresh.Status, fresh.Reason)
+			}
+			if got, want := citationIDs(after.Citations), citationIDs(fresh.Citations); got != want {
+				t.Fatalf("sources after a turn = %s, fresh = %s", got, want)
+			}
+		})
+	}
+	if checked < 5 {
+		t.Fatalf("self-contained open cases = %d, want at least 5", checked)
+	}
+}
+
+func citationIDs(citations []citation) string {
+	ids := make([]string, 0, len(citations))
+	for _, citation := range citations {
+		ids = append(ids, citation.TopicID)
+	}
+	return strings.Join(ids, ",")
+}
+
 func TestCorpusIdentifierValidation(t *testing.T) {
 	for _, value := range []string{"first-proxy", "x", "a1-b2"} {
 		if !validID(value) {

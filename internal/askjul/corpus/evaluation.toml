@@ -163,6 +163,18 @@ id = "ambiguous-follow-up"
 query = "How do I validate that?"
 expected_status = "clarification_needed"
 
+# A dummy-subject "it" refers to nothing earlier; the question stands alone.
+[[open_cases]]
+id = "self-contained-is-it-possible"
+query = "Is it possible to validate a configuration?"
+expected_status = "disabled"
+expected_sources = ["cli-check", "cli-troubleshooting", "troubleshoot-startup", "troubleshoot-troubleshooting"]
+
+[[open_cases]]
+id = "bare-is-it-supported"
+query = "Is it supported?"
+expected_status = "clarification_needed"
+
 [[multi_turn_cases]]
 id = "first-proxy-validation-follow-up"
 first_question = "How do I start and validate a first reverse proxy?"
@@ -177,6 +189,23 @@ first_question = "How do I start and validate a first reverse proxy?"
 first_topic_ids = ["first-proxy", "cli-check"]
 follow_up = "What is the capital of France?"
 expected_status = "insufficient_evidence"
+
+# A new self-contained topic must not be crowded out by the carried one.
+[[multi_turn_cases]]
+id = "topic-switch-to-upstream-retries"
+first_question = "How do I start and validate a first reverse proxy?"
+first_topic_ids = ["first-proxy", "cli-check"]
+follow_up = "How do I configure retries for an upstream?"
+expected_status = "disabled"
+expected_sources = ["auth-schemes", "http-unix-socket-http-upstreams-407", "upstreams-retry"]
+
+[[multi_turn_cases]]
+id = "self-contained-after-first-proxy"
+first_question = "How do I start and validate a first reverse proxy?"
+first_topic_ids = ["first-proxy", "cli-check"]
+follow_up = "Is it possible to validate a configuration?"
+expected_status = "disabled"
+expected_sources = ["cli-check", "cli-troubleshooting", "troubleshoot-startup", "troubleshoot-troubleshooting"]
 
 # "jul" is a stopword; command questions must still reach the command reference.
 [[open_cases]]

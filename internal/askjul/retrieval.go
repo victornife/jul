@@ -57,7 +57,7 @@ func init() {
 		over own please same should so some such than that the their them then there these they this those
 		through to too under until up us very was we were what when where which while who whom why will with
 		would you your yours jul want need tell explain show use using way work works go even though make
-		happen happens like kind thing things`) {
+		happen happens like kind thing things possible possibly`) {
 		stopwords[word] = struct{}{}
 	}
 }
@@ -322,8 +322,14 @@ func (idx *retrievalIndex) coverage(t indexedTopic, terms map[string]float64) fl
 	return matched / total
 }
 
-// rank scores every topic for the question, steered by carried context.
+// rank scores every topic for the question. Carried context steers ranking
+// only when the question refers back to it; a self-contained question ranks
+// exactly as it would in a fresh session, so an earlier topic can neither
+// admit an unrelated question nor crowd out a valid new one.
 func (idx *retrievalIndex) rank(question string, contextQuestions []string, carried []string) []scoredTopic {
+	if !refersBack(question) {
+		contextQuestions, carried = nil, nil
+	}
 	own := queryTerms(question)
 	questionTerms := expand(own)
 	contextTerms := expand(queryTerms(contextQuestions...))
@@ -341,13 +347,11 @@ func (idx *retrievalIndex) rank(question string, contextQuestions []string, carr
 	if len(carried) > 0 {
 		bonus := math.Max(best, minRelevance) * carriedBonus
 		// A carried topic stands in for the question's own evidence only when
-		// the question refers back and either names nothing of its own or
-		// shares a term with that topic.
-		resolves := refersBack(question)
+		// it names nothing of its own or shares a term with that topic.
 		for i := range scored {
 			if slices.Contains(carried, scored[i].topic.ID) {
 				scored[i].score += bonus
-				if resolves && (len(own) == 0 || scored[i].coverage > 0) {
+				if len(own) == 0 || scored[i].coverage > 0 {
 					scored[i].coverage = 1
 				}
 			}
@@ -370,23 +374,42 @@ type selection struct {
 }
 
 // selectOpen chooses up to maxSources supported topics within the source
-// budget. A topic needing an uncompiled capability is never sent; when it
-// outranks every supported topic the caller reports the build as unsupported.
+// budget. Eligibility comes from the current question: the leading source is
+// the best-ranked topic the question itself qualifies (a carried topic counts
+// only when the question refers back to it), so an earlier topic can neither
+// admit an unrelated question nor crowd out a valid new one. A topic needing
+// an uncompiled capability is never sent; when it leads, the caller reports
+// the build as unsupported.
 func selectOpen(ranked []scoredTopic, compiled map[string]bool) selection {
 	var out selection
-	if len(ranked) == 0 || ranked[0].score < minRelevance || ranked[0].coverage < minCoverage {
+	lead := -1
+	for i, candidate := range ranked {
+		if candidate.score < minRelevance {
+			break
+		}
+		if candidate.coverage >= minCoverage {
+			lead = i
+			break
+		}
+	}
+	if lead < 0 {
 		return out
 	}
-	if lacking := missingCapabilities(ranked[0].topic.Capabilities, compiled); len(lacking) > 0 {
-		out.blocked = append(out.blocked, ranked[0].topic)
+	if lacking := missingCapabilities(ranked[lead].topic.Capabilities, compiled); len(lacking) > 0 {
+		out.blocked = append(out.blocked, ranked[lead].topic)
 		out.missing = lacking
 		return out
 	}
-	floor := ranked[0].score * relativeCutoff
+	floor := ranked[lead].score * relativeCutoff
 	total := 0
-	for _, candidate := range ranked {
+	for i, candidate := range ranked[lead:] {
 		if candidate.score < floor || candidate.score < minRelevance || len(out.topics) == maxSources {
 			break
+		}
+		// A supporting source must share evidence with the current question,
+		// unless a back-reference resolved it to a carried topic.
+		if i > 0 && candidate.coverage == 0 {
+			continue
 		}
 		if len(missingCapabilities(candidate.topic.Capabilities, compiled)) > 0 {
 			continue
@@ -453,9 +476,14 @@ var (
 	// selfReference names the running Jul itself ("this build"), which needs
 	// no earlier question to resolve.
 	selfReference = regexp.MustCompile(`(?i)\bthis\s+(build|binary|jul|release|version|package|installation|install|instance|server|console)\b`)
+	// dummySubject is an "it" that stands for what follows, not for anything
+	// said earlier ("Is it possible to validate a configuration?"). A bare
+	// "Is it supported?" still refers back.
+	dummySubject = regexp.MustCompile(`(?i)\b(?:(?:is|was|isn't|wasn't)\s+it|it\s+is)\s+(?:possible|necessary|safe|ok|okay|recommended|required|supported|allowed|advisable|better|best|common|normal|wise)\s+(?:to|for)\b`)
 )
 
 // refersBack reports whether a question leans on something said earlier.
 func refersBack(question string) bool {
-	return referencePattern.MatchString(selfReference.ReplaceAllString(question, " "))
+	question = dummySubject.ReplaceAllString(selfReference.ReplaceAllString(question, " "), " ")
+	return referencePattern.MatchString(question)
 }

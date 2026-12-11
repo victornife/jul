@@ -109,6 +109,11 @@ function sourceLink(source: string, anchor: string, commit: string): string | un
   return `https://github.com/victornife/jul/blob/${commit}/${source}#${anchor}`;
 }
 
+function expiryTime(expiresAt: string): string {
+  const parsed = new Date(expiresAt);
+  return Number.isNaN(parsed.getTime()) ? "its preview deadline" : parsed.toLocaleTimeString();
+}
+
 export function AskJulPanel() {
   const location = useLocation();
   const initialTopicID = initialTopicFromState(location.state);
@@ -140,6 +145,8 @@ export function AskJulPanel() {
   const contextGeneration = useRef(0);
   const previewRef = useRef<AskJulPreview | undefined>(undefined);
   previewRef.current = preview;
+  const mounted = useRef(true);
+  const noticeSeq = useRef(0);
   const preparedQuestion = useMemo(
     () => (preview ? safeProviderQuestion(preview) : undefined),
     [preview],
@@ -148,21 +155,34 @@ export function AskJulPanel() {
   useEffect(() => {
     controller.current?.abort();
     contextGeneration.current += 1;
+    // A different principal or Routes topic starts over; never leave the old
+    // reviewed request sendable on Jul.
+    void retirePreview(previewRef.current);
+    previewRef.current = undefined;
     setContextState({ turns: [], topic_ids: initialTopicID ? [initialTopicID] : [] });
     setPreview(undefined);
     setResult(undefined);
     setQuestion("");
     setQuestionID(undefined);
     setError("");
-    setNotice("");
+    announce("");
   }, [principal, initialTopicID]);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mounted.current = true;
+    // Leaving the panel or the page withdraws an open review; keepalive lets
+    // the request finish after the page is gone.
+    const onPageHide = () => {
+      void retirePreview(previewRef.current, true);
+    };
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      mounted.current = false;
+      window.removeEventListener("pagehide", onPageHide);
       controller.current?.abort();
-    },
-    [],
-  );
+      void retirePreview(previewRef.current, true);
+    };
+  }, []);
 
   function beginRequest(): AbortController {
     controller.current?.abort();
@@ -170,8 +190,15 @@ export function AskJulPanel() {
     controller.current = active;
     setBusy(true);
     setError("");
-    setNotice("");
+    announce("");
     return active;
+  }
+
+  /** Sets the status notice; a pending withdrawal report never overwrites a newer one. */
+  function announce(text: string): number {
+    noticeSeq.current += 1;
+    setNotice(text);
+    return noticeSeq.current;
   }
 
   function finishRequest(active: AbortController) {
@@ -179,23 +206,52 @@ export function AskJulPanel() {
     setBusy(false);
   }
 
-  /** Withdraws a reviewed request so its token can never be confirmed later. */
-  function retirePreview(target: AskJulPreview | undefined) {
-    if (!target) return;
-    void confirmAskJul(target.token, false).catch(() => undefined);
+  /**
+   * Withdraws a reviewed request on Jul so its token can never be confirmed
+   * later. The caller has already removed the local Send control; this only
+   * reports whether Jul acknowledged the withdrawal. One failed attempt is
+   * retried, because Jul treats a repeated withdrawal as a no-op.
+   */
+  async function retirePreview(
+    target: AskJulPreview | undefined,
+    keepalive = false,
+  ): Promise<{ withdrawn: boolean; error: string }> {
+    if (!target) return { withdrawn: true, error: "" };
+    let error = "";
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const outcome = await confirmAskJul(target.token, false, undefined, keepalive);
+        if (outcome.provider_egress === "not_sent") return { withdrawn: true, error: "" };
+        error = `unexpected withdrawal outcome ${outcome.status}`;
+      } catch (caught) {
+        error = errorMessage(caught);
+      }
+    }
+    return { withdrawn: false, error };
+  }
+
+  function reportRetirement(target: AskJulPreview, prefix: string) {
+    const seq = announce(
+      `${prefix} The earlier review was dismissed here and cannot be sent from this page; asking Jul to withdraw it…`,
+    );
+    void retirePreview(target).then(({ withdrawn, error: reason }) => {
+      if (!mounted.current || seq !== noticeSeq.current) return;
+      announce(
+        withdrawn
+          ? `${prefix} Jul withdrew the earlier review, so it cannot be sent. Prepare again to review the current request.`
+          : `${prefix} The earlier review was dismissed here, but Jul did not confirm the withdrawal (${reason}). It cannot be sent from this page and expires on Jul at ${expiryTime(target.expires_at)}. Prepare again to review the current request.`,
+      );
+    });
   }
 
   function changeContext(update: (current: ConversationState) => ConversationState) {
     contextGeneration.current += 1;
     const current = previewRef.current;
     if (current) {
-      retirePreview(current);
       previewRef.current = undefined;
       setPreview(undefined);
       setResult(undefined);
-      setNotice(
-        "Follow-up context changed, so the earlier review was withdrawn and cannot be sent. Prepare again to review the new request.",
-      );
+      reportRetirement(current, "Follow-up context changed.");
     }
     setContextState(update);
   }
@@ -212,7 +268,7 @@ export function AskJulPanel() {
       if (!limits) return appended;
       const fitted = fitConversation(appended, limits);
       if (fitted.dropped > 0)
-        setNotice(
+        announce(
           `Dropped the ${String(fitted.dropped)} oldest carried turn(s) to keep follow-up context within its limits.`,
         );
       return fitted.state;
@@ -245,10 +301,10 @@ export function AskJulPanel() {
         active.signal,
       );
       if (generation !== contextGeneration.current) {
-        retirePreview(response.preview);
-        setNotice(
-          "Follow-up context changed while Jul was preparing, so that preparation was discarded. Prepare again to review the current request.",
-        );
+        const prefix =
+          "Follow-up context changed while Jul was preparing, so that preparation was discarded.";
+        if (response.preview) reportRetirement(response.preview, prefix);
+        else announce(`${prefix} Prepare again to review the current request.`);
         return;
       }
       setResult(response.result);
@@ -258,7 +314,7 @@ export function AskJulPanel() {
         addCarryForward(response.result);
       }
     } catch (caught) {
-      if (active.signal.aborted) setNotice("Preparation cancelled; no provider request was sent.");
+      if (active.signal.aborted) announce("Preparation cancelled; no provider request was sent.");
       else setError(errorMessage(caught));
     } finally {
       finishRequest(active);
@@ -267,19 +323,27 @@ export function AskJulPanel() {
 
   async function confirmSend(confirmed: boolean) {
     if (!preview) return;
+    if (!confirmed) {
+      // Declining needs no provider; Send disappears at once and the notice
+      // reports whether Jul acknowledged the withdrawal.
+      const declined = preview;
+      previewRef.current = undefined;
+      setPreview(undefined);
+      setResult(undefined);
+      setError("");
+      reportRetirement(declined, "Cancelled. No provider request was sent.");
+      return;
+    }
     const active = beginRequest();
     try {
       const next = await confirmAskJul(preview.token, confirmed, active.signal);
       setPreview(undefined);
       setResult(next);
-      if (confirmed) addCarryForward(next);
-      else setNotice("Cancelled. No provider request was sent.");
+      addCarryForward(next);
     } catch (caught) {
       if (active.signal.aborted)
-        setNotice(
-          confirmed
-            ? "Request cancelled. Provider egress: unknown — the provider may already have received it. Your conversation is kept; ask again when ready."
-            : "Cancelled. No provider request was sent.",
+        announce(
+          "Request cancelled. Provider egress: unknown — the provider may already have received it. Your conversation is kept; ask again when ready.",
         );
       else setError(errorMessage(caught));
       setPreview(undefined);
@@ -296,14 +360,16 @@ export function AskJulPanel() {
   function newConversation() {
     controller.current?.abort();
     contextGeneration.current += 1;
-    retirePreview(previewRef.current);
+    const open = previewRef.current;
+    previewRef.current = undefined;
     setContextState({ turns: [], topic_ids: initialTopicID ? [initialTopicID] : [] });
     setQuestion("");
     setQuestionID(undefined);
     setPreview(undefined);
     setResult(undefined);
     setError("");
-    setNotice("");
+    if (open) reportRetirement(open, "Started a new conversation.");
+    else announce("");
   }
 
   function updateTurn(key: number, patch: Partial<AskJulTurn>) {

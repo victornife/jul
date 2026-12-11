@@ -1211,7 +1211,7 @@ test.describe("Ask Jul Help (browser)", () => {
     await expect(editor).toBeFocused();
     await expect(editor).toHaveValue(`${carry.question} (edited)`);
     await expect(page.getByRole("heading", { name: "Review before sending" })).toHaveCount(0);
-    await expect(page.getByText(/earlier review was withdrawn/)).toBeVisible();
+    await expect(page.getByText(/Jul withdrew the earlier review/)).toBeVisible();
     await expect.poll(() => confirmations).toEqual([{ token: "token-2", confirmed: false }]);
 
     await page.getByRole("button", { name: "Prepare answer" }).click();

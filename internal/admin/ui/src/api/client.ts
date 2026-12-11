@@ -2192,12 +2192,15 @@ export function confirmAskJul(
   token: string,
   confirmed: boolean,
   signal?: AbortSignal,
+  keepalive?: boolean,
 ): Promise<AskJulResult> {
   return api<unknown>("/ask-jul/confirm", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token, confirmed }),
     ...(signal ? { signal } : {}),
+    // Lets a withdrawal outlive the page when the operator navigates away.
+    ...(keepalive ? { keepalive } : {}),
   }).then((data) => AskJulResultSchema.parse(data));
 }
 

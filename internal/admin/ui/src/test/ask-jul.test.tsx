@@ -291,7 +291,85 @@ describe("Ask Jul Help", () => {
         body: JSON.stringify({ token: "preview-token", confirmed: false }),
       }),
     );
-    expect(await screen.findByText("Cancelled. No provider request was sent.")).toBeInTheDocument();
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Cancelled. No provider request was sent. Jul withdrew the earlier review",
+    );
+  });
+
+  it("reports when Jul does not confirm a withdrawal and keeps Send removed", async () => {
+    const confirms: { token: string; confirmed: boolean }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = pathFromInput(input);
+        if (path === "/api/ask-jul") return Promise.resolve(response(overview));
+        if (path === "/api/ask-jul/prepare") {
+          return Promise.resolve(response({ preview, result: answer }));
+        }
+        if (path === "/api/ask-jul/confirm") {
+          confirms.push(JSON.parse(requestBody(init?.body)) as (typeof confirms)[number]);
+          return Promise.resolve(response({ error: "unavailable" }, 503));
+        }
+        return Promise.resolve(response({ error: "not_found" }, 404));
+      }),
+    );
+
+    renderPanel();
+    fireEvent.change(await screen.findByLabelText("Your question"), {
+      target: { value: "Why does my request match this route?" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Prepare answer" }));
+    await screen.findByRole("heading", { name: "Review before sending" });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    // Send is gone at once, before Jul answers.
+    expect(screen.queryByRole("button", { name: "Send to provider" })).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent("asking Jul to withdraw it");
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent("Jul did not confirm the withdrawal");
+    });
+    expect(screen.getByRole("status")).not.toHaveTextContent("Jul withdrew");
+    expect(confirms).toEqual([
+      { token: "preview-token", confirmed: false },
+      { token: "preview-token", confirmed: false },
+    ]);
+    expect(screen.queryByRole("button", { name: "Send to provider" })).toBeNull();
+  });
+
+  it("withdraws an open review when the operator navigates away", async () => {
+    const confirms: { body: { token: string; confirmed: boolean }; keepalive?: boolean }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = pathFromInput(input);
+        if (path === "/api/ask-jul") return Promise.resolve(response(overview));
+        if (path === "/api/ask-jul/prepare") {
+          return Promise.resolve(response({ preview, result: answer }));
+        }
+        if (path === "/api/ask-jul/confirm") {
+          confirms.push({
+            body: JSON.parse(requestBody(init?.body)) as { token: string; confirmed: boolean },
+            ...(init?.keepalive !== undefined ? { keepalive: init.keepalive } : {}),
+          });
+          return Promise.resolve(response({ ...answer, provider_egress: "not_sent" }));
+        }
+        return Promise.resolve(response({ error: "not_found" }, 404));
+      }),
+    );
+
+    const view = renderPanel();
+    fireEvent.change(await screen.findByLabelText("Your question"), {
+      target: { value: "Why does my request match this route?" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Prepare answer" }));
+    await screen.findByRole("heading", { name: "Review before sending" });
+    view.unmount();
+
+    await waitFor(() => {
+      expect(confirms).toEqual([
+        { body: { token: "preview-token", confirmed: false }, keepalive: true },
+      ]);
+    });
   });
 
   it("explains disabled provider state and still shows local guidance", async () => {
@@ -836,9 +914,12 @@ describe("Ask Jul conversations", () => {
       change();
       expect(screen.queryByRole("heading", { name: "Review before sending" })).toBeNull();
       expect(screen.queryByRole("button", { name: "Send to provider" })).toBeNull();
-      expect(screen.getByRole("status")).toHaveTextContent("earlier review was withdrawn");
+      expect(screen.getByRole("status")).toHaveTextContent("dismissed here and cannot be sent");
       await waitFor(() => {
         expect(confirms).toHaveLength(index + 1);
+      });
+      await waitFor(() => {
+        expect(screen.getByRole("status")).toHaveTextContent("Jul withdrew the earlier review");
       });
       expect(confirms[index]).toEqual({ token: `token-${String(index + 2)}`, confirmed: false });
     }

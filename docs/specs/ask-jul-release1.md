@@ -327,7 +327,12 @@ paths, clipboard contents or files.
 own terms. Carried context can resolve a genuine follow-up such as "How do I
 validate that?", but it cannot make an unrelated question eligible: "What is
 the capital of France?" returns `insufficient_evidence` with no preview, both
-in a fresh session and after a successful turn. Generated carry-forward is
+in a fresh session and after a successful turn. Context is consulted only
+when the current question refers back to an earlier turn; a self-contained
+question ("How do I configure retries for an upstream?" after the first-proxy
+turn) ranks exactly as it would in a fresh session, so an earlier topic can
+neither admit nor crowd out a new one. A dummy subject ("Is it possible to
+validate a configuration?") is not a reference. Generated carry-forward is
 valid by construction, so a follow-up never fails because of context Jul
 created itself.
 
@@ -335,9 +340,15 @@ created itself.
 canonical destination, model, credential owner, exact question, every carried
 turn, build facts and complete excerpts. The confirmation token is single-use,
 bound to the preparing principal and expires after the preview window.
-Declining retires the token. In the Console, any edit, removal or clearing of
-context withdraws the open review and retires its token, and a preparation
-that completes after the context changed is discarded and retired. The CLI
+Declining retires the token; retirement is idempotent and does not read
+provider settings, so it succeeds even when they are invalid, disabled or
+missing. In the Console, any edit, removal or clearing of context, Cancel,
+New conversation, leaving Help and closing the tab withdraw the open review:
+the Send control disappears immediately, and the operator is told it was
+dismissed locally until Jul acknowledges retirement. If Jul does not
+acknowledge it after one retry, the Console says so and shows when the token
+expires. A preparation that completes after the context changed is discarded
+and retired the same way. The CLI
 confirms only when both standard input and standard output are interactive
 terminals, and it stops without asking if the preview cannot be written in
 full.

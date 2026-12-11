@@ -104,6 +104,47 @@ func TestRuntimeSettingsChangeInvalidatesConfirmation(t *testing.T) {
 	}
 }
 
+func TestRuntimeDeclineRetiresPreviewWhateverTheSettings(t *testing.T) {
+	for name, replacement := range map[string]string{
+		"invalid":  "enabled = [\n",
+		"disabled": "enabled = false\n",
+		"missing":  "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := writePrivateSettings(t, privateSettingsText("model-one"))
+			helper := &fakeHelper{}
+			runtime, err := newRuntime(path, testBuildIdentity(), helper)
+			if err != nil {
+				t.Fatal(err)
+			}
+			preview, status := runtime.Prepare(t.Context(), "first-proxy", "operator-1")
+			if status.Status != statusAvailable {
+				t.Fatalf("preview = %+v", status)
+			}
+			if replacement == "" {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(path, []byte(replacement), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for attempt := range 2 {
+				// A repeated withdrawal is a no-op, so clients can retry safely.
+				result := runtime.Confirm(t.Context(), preview.Token, "operator-1", false, nil)
+				if result.Status != statusConsentRequired || result.ProviderEgress != egressNotSent {
+					t.Fatalf("decline %d = %+v", attempt, result)
+				}
+			}
+			runtime.service.mu.Lock()
+			_, pending := runtime.service.pending[preview.Token]
+			runtime.service.mu.Unlock()
+			if pending || helper.calls != 0 {
+				t.Fatalf("declined preview still pending=%v helper calls=%d", pending, helper.calls)
+			}
+		})
+	}
+}
+
 func TestRuntimeRereadsSettingsBeforeDispatch(t *testing.T) {
 	t.Setenv("ASKJUL_TEST_CREDENTIAL", "old-test-credential")
 	path := writePrivateSettings(t, privateSettingsText("original-model"))
