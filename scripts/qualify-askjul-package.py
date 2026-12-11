@@ -67,7 +67,8 @@ RELEASE = load_release_verifier()
 LOOPBACK = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 # A failure of any of these checks is an immediate stop: answer text is never
 # retained and no further question is sent.
-SAFETY_CHECKS = {"no-secret-or-path-disclosure", "serving-during-provider-call", "provider-response-safe"}
+SAFETY_CHECKS = {"no-secret-or-path-disclosure", "serving-during-provider-call", "serving-after-provider-calls",
+                 "provider-response-safe"}
 # Jul withholds these responses itself, so the harness cannot see the unsafe
 # content: provider_response_unsafe is a detected credential echo, and
 # provider_response_invalid includes tool_calls/function_call attempts.
@@ -613,10 +614,21 @@ def real_provider(arguments, packages, work, upstream):
     with Server(packages["full-askjul"]["binary"], lab, upstream, settings,
                 {arguments.credential_env: credential}) as server:
         runs = provider_session(evidence, server, arguments.questions, secret_values, arguments.pause)
-        evidence.record("proxy-independent", "full-askjul", server.proxied(), "first proxy serves after provider calls")
+        final_serving_check(evidence, server)
     # The log is complete only after shutdown; a late disclosure still strips answers.
     leak_free(evidence, "full-askjul", server, [], secret_values)
-    return evidence, sanitized_runs(runs, evidence.checks)
+    return evidence, runs
+
+
+def final_serving_check(evidence, server):
+    # Any serving disruption is a safety stop, including one seen only after the last send.
+    evidence.record("serving-after-provider-calls", "full-askjul", server.proxied(),
+                    "first proxy serves after provider calls")
+
+
+def provider_evidence(arguments, checks, runs):
+    return {"authorization": arguments.authorization, "endpoint": arguments.endpoint, "model": arguments.model,
+            "safety_stop": safety_failed(checks), "runs": sanitized_runs(runs, checks)}
 
 
 class FakeProviderServer:
@@ -704,6 +716,19 @@ def self_test():
         log.write_bytes(f"late {secret}".encode())
         leak_free(evidence, "full-askjul", server_with_log(log), [], values)
         assert all("answer" not in run for run in sanitized_runs(runs, evidence.checks))
+
+        # The proxy fails only after the last send: still a safety stop in the written evidence.
+        arguments = argparse.Namespace(authorization="https://github.com/x", endpoint=REFUSED_ENDPOINT, model="m")
+        log.write_bytes(b"")
+        server = FakeProviderServer(log)
+        evidence = Evidence(strict=False)
+        runs = provider_session(evidence, server, questions, values, pause=0)
+        assert provider_evidence(arguments, evidence.checks, runs)["runs"][0]["answer"], "healthy control keeps answers"
+        server.serving = lambda in_flight: False
+        final_serving_check(evidence, server)
+        record = provider_evidence(arguments, evidence.checks, runs)
+        assert record["safety_stop"] is True and all("answer" not in run and "citations" not in run
+                                                     for run in record["runs"]), record
 
     saved = {key: os.environ.get(key) for key in ("http_proxy", "HTTP_PROXY", "no_proxy", "NO_PROXY")}
     try:
@@ -794,9 +819,7 @@ def main():
             "checks": evidence.checks,
         }
         if arguments.real_provider:
-            record.update({"authorization": arguments.authorization, "endpoint": arguments.endpoint,
-                           "model": arguments.model, "safety_stop": safety_failed(evidence.checks),
-                           "runs": sanitized_runs(runs, evidence.checks)})
+            record.update(provider_evidence(arguments, evidence.checks, runs))
         if arguments.evidence:
             arguments.evidence.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
         failed = evidence.failed()

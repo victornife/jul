@@ -119,6 +119,8 @@ next question is prepared:
 - `no-secret-or-path-disclosure`: the credential or settings path, literal or
   JSON-escaped, appears in the response or the server log;
 - `serving-during-provider-call`: any proxy probe failed during the send;
+- `serving-after-provider-calls`: the first proxy fails its check after the
+  last send (still a safety stop, so earlier answers are removed);
 - `provider-response-safe`: Jul itself withheld the response as
   `provider_response_unsafe` (a credential echo, already stripped by Jul's
   guard, so it cannot be found by scanning) or `provider_response_invalid`
