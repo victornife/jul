@@ -131,6 +131,9 @@ ranking, and is never the comparison arm for the improvement calculation.
 Use equivalent fixtures. Counterbalance disabled/enabled order across
 participants; use matched path/marker variants to reduce memorization. Report
 order and prior exposure, not independent-naive status for the second run.
+Record them per participant in the companion
+[order record](ask-jul-trial-order.template.csv) kept next to the frozen CSV;
+the summarizer withholds a verdict without it or when order is unbalanced.
 Keep a held-out question set.
 
 Hypothesis: **at least 25% reduction in median hands-on time** for the three

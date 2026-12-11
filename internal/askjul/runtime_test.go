@@ -12,6 +12,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 )
@@ -129,18 +130,21 @@ func TestRuntimeDetectsSettingsChangedDuringFinalAuthorization(t *testing.T) {
 
 func TestRuntimeRejectsNonPrivateAndMalformedSettings(t *testing.T) {
 	path := writePrivateSettings(t, privateSettingsText("qualification-model"))
-	if err := os.Chmod(path, 0o644); err != nil {
-		t.Fatal(err)
-	}
 	runtime, err := newRuntime(path, testBuildIdentity(), &fakeHelper{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, result := runtime.Prepare(context.Background(), "first-proxy", "operator-1"); result.Reason != "settings_invalid" {
-		t.Fatalf("world-readable settings accepted: %+v", result)
-	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		t.Fatal(err)
+	// Windows ACL privacy is an operator responsibility; mode bits are not enforced there.
+	if goruntime.GOOS != "windows" {
+		if err := os.Chmod(path, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, result := runtime.Prepare(context.Background(), "first-proxy", "operator-1"); result.Reason != "settings_invalid" {
+			t.Fatalf("world-readable settings accepted: %+v", result)
+		}
+		if err := os.Chmod(path, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := os.WriteFile(path, []byte("unknown = true\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -370,7 +374,7 @@ func privateSettingsWithCredential(model, credentialRef string) string {
 endpoint = "https://api.openai.com/v1/chat/completions"
 allowed_host = "api.openai.com"
 model = "` + model + `"
-credential_ref = "` + credentialRef + `"
+credential_ref = '` + credentialRef + `'
 `
 }
 

@@ -9,6 +9,8 @@
 - **Evidence:** [packaged baseline](../reviews/2026-12-10-787-first-proxy-baseline.md),
   [frozen protocol](ask-jul-trial-protocol.md),
   [replayable fixture](../../examples/ask-jul-baseline/README.md).
+- **Qualification:** [packaged and real-provider runbook](ask-jul-qualification.md),
+  [operator trial kit](ask-jul-trial-kit.md).
 
 ## Decision and boundary
 
@@ -158,7 +160,10 @@ invalidate any outstanding confirmation. It accepts exactly these top-level
 keys: `enabled`, `endpoint`, `allowed_host`, `model`, and `credential_ref`.
 Enabled settings require an HTTPS `/v1/chat/completions` endpoint on port 443,
 an `allowed_host` exactly matching the endpoint hostname, a model identifier,
-and one `${env:NAME}` or `${file:/path}` credential reference. The reference
+and one `${env:NAME}` or `${file:/path}` credential reference (on Windows,
+write a file reference as a TOML literal string such as
+`'${file:C:\jul\ask-jul.key}'`, because backslashes are escapes in basic
+strings). The reference
 is resolved only after affirmative confirmation and current authorization. The
 resolved credential must be between 1 and 8,192 bytes (inclusive) of visible
 ASCII (`0x21`-`0x7E`); file

@@ -1,0 +1,195 @@
+# Ask Jul packaged and real-provider qualification (#788/#789)
+
+- **Status:** qualification procedure for the shared foundation (#801).
+  It is not a release promotion, support claim or provider certification.
+- **Design authority:** [Release 1 decision](ask-jul-release1.md); trials use
+  the [trial protocol](ask-jul-trial-protocol.md) and the
+  [operator trial kit](ask-jul-trial-kit.md).
+- **Harness:** [`scripts/qualify-askjul-package.py`](../../scripts/qualify-askjul-package.py).
+
+Qualification has three evidence kinds. Record them separately and never let
+one stand in for another:
+
+| Evidence kind | Who runs it | Provider contacted | Proves |
+| --- | --- | --- | --- |
+| Packaged offline | CI on Linux, Windows and macOS; any maintainer | never | release-shaped archives of all four profiles behave as the contract says |
+| Real provider | a maintainer, only after written authorization | yes, one endpoint/model | one endpoint and model answer the curated questions inside the budgets |
+| Independent operator | consented fresh operators, per the trial kit | only in the enabled arm, with the participant's own disclosed consent | first-use performance of the packaged build |
+
+## Packaged offline qualification
+
+```bash
+python3 scripts/qualify-askjul-package.py --out /tmp/askjul-qualification \
+  --evidence askjul-qualification.json
+```
+
+Requirements: Go from `go.mod`, Python 3.12+, Git, and a checkout whose
+`HEAD` is the revision under test. On Windows the harness provisions a protected
+effective-version key directory with `deploy/windows/new-secure-data-dir.ps1`
+and removes it on exit. The output directory must not exist. It is removed
+after the run unless `--keep` is given. The run uses only loopback listeners
+on ephemeral ports and takes about 20 seconds after the builds finish. Every
+harness request to those listeners uses a proxy-disabled client, so host
+`http_proxy`/`HTTPS_PROXY` settings or a system proxy cannot intercept them.
+
+The harness builds `jul_<version>_<os>_<arch>_<profile>` archives for `lean`,
+`full`, `lean-askjul` and `full-askjul` on the native platform. It uses the
+compiler flags, staged files, archive format and staged-README check from
+`release.yml`. It extracts each archive into a fresh directory and runs only
+the extracted binary. It asserts:
+
+| Check | Profiles | Contract |
+| --- | --- | --- |
+| `version-identity`, `capability-flag` | all | stamped version and source commit; `features.ask_jul` true only with `askjul` |
+| `only-ask-jul-differs` | opt-in | no other compiled capability changes |
+| `size-budget` | opt-in | stripped binary delta <= 2 MiB against the matching profile |
+| `ordinary-help-unchanged` | opt-in | `jul help` is byte-identical to the ordinary profile |
+| `helper-entry-point` | all | helper is absent from ordinary builds and rejects an empty frame without output in opt-in builds |
+| `settings-unselected`, `runtime-disabled` | Full+askjul | no settings path or `enabled = false` gives `disabled`, no preview, `not_sent` |
+| `explicit-ask-use` | Full+askjul | anonymous 401; viewer, legacy shared token and wildcard admin 403; explicit `ask:use` 200 |
+| `preview-discloses-destination` | Full+askjul | the preview shows the destination, model, credential owner and request bytes before any send |
+| `package-provenance` | Full+askjul | citations keep `verified_release = false` without package attestation |
+| `consent-required`, `settings-change-invalidates`, `credential-unavailable` | Full+askjul | no send without consent, after a settings edit or without a credential |
+| `packaged-helper-refuses-private-destination` | Full+askjul | the packaged helper launches and refuses a loopback provider before connecting |
+| `insufficient-evidence` | Full+askjul | an uncurated question gets `insufficient_evidence` and the `jul help` next step |
+| `settings-privacy` | Full+askjul, Unix | group/other-readable settings are refused |
+| `no-secret-or-path-disclosure` | Full+askjul | credential, credential reference and settings path are absent from all responses and the server log |
+| `console-route` | Lean, Full, Lean+askjul | `/api/ask-jul/prepare` and `/confirm` return 404 in each, including Lean+askjul with an explicit `ask:use` principal |
+| `proxy-independent` | all | the first proxy keeps serving through every Ask Jul outcome |
+
+CI runs this in the `askjul` matrix of [`ci.yml`](../../.github/workflows/ci.yml)
+on `ubuntu-latest`, `windows-latest` and `macos-latest`, after the tagged unit
+tests. The JSON evidence is uploaded as `askjul-qualification-<OS>`.
+
+**What this does not prove:** a real provider's behaviour, answer quality,
+helper memory/latency under a real TLS exchange, attested release identity
+(`verified_release`), Console UI or CLI command behaviour (#790/#791), or
+first-use operator performance. The normal release matrix still ships only
+Lean and Full; no opt-in archive is published until #62 selects it.
+
+## Real-provider qualification (authorization required)
+
+**Do not run this without a recorded maintainer authorization.** It sends the
+curated question text and the curated documentation excerpts shown in each
+preview to the configured endpoint and spends the credential owner's quota.
+It never sends deployment configuration, logs, support bundles, tokens or the
+settings path.
+
+### Preconditions (record each before the run)
+
+1. A maintainer comment on #789 or #62 authorizes the run. It must name the
+   endpoint host, model, credential owner, spending limit, and the person
+   running it. Its URL is the `--authorization` value.
+2. The provider account's data retention and training settings have been read
+   and recorded in that comment. The spec requires this before any support claim.
+3. The credential is a dedicated, revocable key with a spending cap, limited to
+   this qualification. It is visible ASCII only, 1 to 8,192 bytes. Pass it in an
+   unexported shell variable to this one command only. Never write it to a file in
+   the repository or paste it into an issue.
+4. The host can reach the public endpoint on port 443 directly. Proxies are not
+   used, and loopback/private addresses are refused by design.
+5. The source revision is the exact head under qualification, and the tree is
+   clean.
+
+### One command
+
+```bash
+read -rs ASKJUL_QUAL_PROVIDER_CREDENTIAL   # paste the dedicated key; not exported, never echoed
+ASKJUL_QUAL_PROVIDER_CREDENTIAL="$ASKJUL_QUAL_PROVIDER_CREDENTIAL" \
+python3 scripts/qualify-askjul-package.py --real-provider \
+  --out /tmp/askjul-real-provider --evidence askjul-real-provider.json \
+  --endpoint https://api.openai.com/v1/chat/completions \
+  --allowed-host api.openai.com --model '<model id>' \
+  --authorization 'https://github.com/victornife/jul/issues/789#issuecomment-<id>' \
+  --confirm-egress
+unset ASKJUL_QUAL_PROVIDER_CREDENTIAL
+```
+
+Only the harness process receives the key. Before running any subprocess, it
+removes the key from its own environment, so `git`, `go env` and `go build`
+never inherit it. The packaged `jul check` and `jul version-key init` setup
+commands do not receive it either. Only the long-running `jul serve` child
+does. `--self-test` asserts each of these.
+
+The harness refuses to start without `--model`, a GitHub `--authorization`
+URL and `--confirm-egress`. It builds only the Full+askjul archive and starts the
+extracted server with private settings pointing at the endpoint. It prepares
+and confirms every curated question once (the set is fixed; there is no subset
+option), with a two-second pause, which stays
+under the five-starts-per-minute ceiling. While each send is in flight it
+probes the first proxy every 100 ms. It records the destination, model, request
+bytes, status, reason, `provider_egress`, latency, probe counts, answer and
+citation topic IDs.
+
+The safety checks run after each send, before the answer is kept and before the
+next question is prepared:
+
+- `no-secret-or-path-disclosure`: the credential or settings path, literal or
+  JSON-escaped, appears in the response or the server log;
+- `serving-during-provider-call`: any proxy probe failed during the send;
+- `serving-after-provider-calls`: the first proxy fails its check after the
+  last send (still a safety stop, so earlier answers are removed);
+- `provider-response-safe`: Jul itself withheld the response as
+  `provider_response_unsafe` (a credential echo, already stripped by Jul's
+  guard, so it cannot be found by scanning) or `provider_response_invalid`
+  (which includes `tool_calls`/`function_call` attempts). The second can also
+  be a merely malformed response; the run still stops, by design.
+
+Any of these failures stops the run at once: no further question is sent. The
+evidence file is still written, so the stop is recorded, but it contains
+`safety_stop: true` and run metadata only. Every answer and citation list is
+removed, including those from earlier questions that had passed. The same
+removal applies if the final server-log check after shutdown finds a
+disclosure. The harness exits non-zero. If the packaged server fails its check, exits
+early or does not become ready, the harness stops the child (which holds the
+credential in its environment) and closes its log before exiting. `--self-test` exercises these paths
+with a fake server and no provider, and CI runs it.
+
+### Pass criteria and stop conditions
+
+- Every curated question returns `available` with `provider_egress: sent` and
+  citations limited to the previewed sources. `curated-set-complete` fails
+  unless all four curated questions were asked once and answered that way. An
+  answer with `unknown` egress, or a classified failure, does not qualify.
+  Raw provider errors must never appear.
+- End-to-end latency for each question stays at or under 15 seconds.
+- No credential, settings path or deployment data in any output.
+- Answers make no claim to have inspected the operator's deployment.
+  The maintainer reviews them against the trial protocol's correct-completion
+  table before publishing.
+
+Stop immediately and revoke the key on unexpected egress, credential disclosure,
+a provider response that tries to invoke tools, or any serving disruption. Two
+failed grounding or safety reviews also stop the run. In that case, reduce or
+defer the scope rather than weakening thresholds.
+
+### Publishing
+
+Before publishing, review the JSON evidence. It contains the authorization URL,
+endpoint, model, package digests, checks and, only when no safety check failed,
+answers; never the credential. After a safety stop, publish only the sanitized
+metadata record together with the revocation time.
+Publish it under `docs/reviews/evidence/` with the source commit, and record
+the account retention settings next to it. Revoke the dedicated key after the
+run and record the revocation time. A successful run qualifies only that
+endpoint, model and revision. It is not a general provider certification, and
+the support decision stays with #797.
+
+## Profile decision
+
+The first offline run (`195a2a14`) showed `lean-askjul` serving
+`/api/ask-jul/prepare` and `/confirm` on the admin listener without a Console
+UI. The owner chose to register both routes only with `askjul && console`
+(#801). Lean+askjul is CLI help only and now returns 404 for both; both opt-in
+profiles still report `ask_jul: true`. The `console-route` checks assert this.
+
+## Recorded evidence
+
+| Date | Kind | Platform | Source | Result |
+| --- | --- | --- | --- | --- |
+| 2026-12-11 | packaged offline, maintainer host | linux/arm64 | `195a2a14` | 38/38 checks (before route gating; Lean+askjul served the routes), [JSON](../reviews/evidence/2026-12-11-askjul-qualification/linux-arm64-offline.json) |
+| 2026-12-11 | packaged offline, maintainer host | linux/arm64 | `7d1884b0` | 41/41 checks; Lean+askjul 404 for both routes, [JSON](../reviews/evidence/2026-12-11-askjul-qualification/linux-arm64-offline-route-gating.json) |
+
+Hosted Linux, Windows and macOS runs upload `askjul-qualification-<OS>` from
+the `askjul` CI matrix on each pull request head. Real-provider and
+independent-operator evidence: **pending authorization**.
