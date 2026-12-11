@@ -195,7 +195,7 @@ first_question = "A broader route wins when I expected an exact match. Why?"
 first_topic_ids = ["route-selection"]
 follow_up = "Why does that route have priority?"
 expected_status = "disabled"
-expected_sources = ["route-selection"]
+expected_sources = ["config-upstreams", "http-request-lifecycle", "route-selection"]
 
 [[multi_turn_cases]]
 id = "unrelated-after-first-proxy"
