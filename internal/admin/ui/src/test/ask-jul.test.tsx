@@ -732,13 +732,17 @@ describe("Ask Jul Help", () => {
       });
       fireEvent.click(screen.getByRole("button", { name: "Prepare answer" }));
 
-      expect(await screen.findByText(nextQuestion)).toBeInTheDocument();
+      await screen.findByRole("heading", { name: "Review before sending" });
+      expect(preparations).toBe(2);
+      expect(screen.getByLabelText("Your question")).toHaveValue(nextQuestion);
+      expect(screen.getByRole("button", { name: "Send to provider" })).toBeEnabled();
       await act(async () => {
         completeOldConfirmation?.();
         await new Promise((resolve) => setTimeout(resolve, 0));
       });
 
-      expect(screen.getByText(nextQuestion)).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Review before sending" })).toBeInTheDocument();
+      expect(screen.getByLabelText("Your question")).toHaveValue(nextQuestion);
       expect(screen.getByRole("button", { name: "Send to provider" })).toBeEnabled();
       expect(screen.queryByText(answer.answer)).toBeNull();
       expect(screen.queryByRole("alert")).toBeNull();
