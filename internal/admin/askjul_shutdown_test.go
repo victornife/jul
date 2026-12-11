@@ -9,14 +9,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -61,6 +64,17 @@ func testBinaryHasRevision() bool {
 		}
 	}
 	return false
+}
+
+// isConnectionReset reports the peer-closure outcome of a killed process:
+// Unix normally yields EOF, while Windows terminates the socket with
+// WSAECONNRESET (10054), which syscall.ECONNRESET does not represent there.
+func isConnectionReset(err error) bool {
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		return false
+	}
+	return errors.Is(err, syscall.ECONNRESET) ||
+		(runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(10054)))
 }
 
 func TestAskJulAdminShutdownCancelsInFlightProviderCall(t *testing.T) {
@@ -181,9 +195,10 @@ credential_ref = "${env:ASKJUL_SHUTDOWN_TEST_CREDENTIAL}"
 		t.Fatalf("shutdown took %s; Ask Jul work must not consume the 5s drain", elapsed)
 	}
 
-	// The helper exits only when killed; EOF on its probe proves it was reaped.
+	// The helper never closes its probe by itself, so closure proves it was
+	// reaped. A live helper leaves the read blocked until the deadline.
 	_ = helperConn.SetReadDeadline(time.Now().Add(5 * time.Second))
-	if _, err := io.Copy(io.Discard, helperConn); err != nil {
+	if _, err := io.Copy(io.Discard, helperConn); err != nil && !isConnectionReset(err) {
 		t.Fatalf("slow helper survived shutdown: %v", err)
 	}
 
