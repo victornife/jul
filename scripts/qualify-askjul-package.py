@@ -273,7 +273,10 @@ class Server:
                     if not key.startswith(("JUL_", "QUAL_")) and key.lower() not in ("http_proxy", "https_proxy", "all_proxy", "no_proxy")}
         self.env.update({f"QUAL_{name.upper()}_TOKEN": token for name, token in self.tokens.items()})
         self.env["JUL_ASK_JUL_SETTINGS"] = str(settings_path) if settings_path else ""
-        self.env.update(extra_env or {})
+        # Setup commands (jul check, version-key init) use self.env; only the
+        # long-running jul serve child receives extra_env, which can carry the
+        # provider credential.
+        self.serve_env = {**self.env, **(extra_env or {})}
         self.process = None
         self._log_stream = None
         self.ready_timeout = 30
@@ -297,7 +300,7 @@ class Server:
             options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {}
             self._log_stream = open(self.log, "wb")
             self.process = subprocess.Popen(command, stdout=self._log_stream, stderr=subprocess.STDOUT,
-                                            env=self.env, **options)
+                                            env=self.serve_env, **options)
             self.wait_ready()
             return self
         except BaseException:
@@ -764,6 +767,33 @@ def startup_cleanup_self_test():
         assert server.process is None and server._log_stream is None
 
 
+def setup_test_server_environment(secret):
+    """Only jul serve receives the credential; jul check and version-key init do not."""
+    seen = []
+    saved_run, saved_subprocess_run = globals()["run"], subprocess.run
+
+    def record(command, *args, env=None, **kwargs):
+        seen.append((command[1], dict(env or {})))
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    def record_run(binary, *arguments, env=None, stdin=None):
+        return record([str(binary), *arguments], env=env)
+
+    with tempfile.TemporaryDirectory() as raw:
+        lab = Path(raw)
+        server = Server(Path("jul"), lab, 1, lab / "ask-jul.toml", {"QUAL_PROVIDER_CREDENTIAL": secret})
+        try:
+            globals()["run"], subprocess.run = record_run, record
+            command = server.startup_command()
+        finally:
+            globals()["run"], subprocess.run = saved_run, saved_subprocess_run
+    assert [name for name, _ in seen] == ["check", "version-key"], seen
+    for name, env in seen:
+        assert secret not in env.values(), f"jul {name} inherited the provider credential"
+    assert command[1] == "serve" and server.serve_env["QUAL_PROVIDER_CREDENTIAL"] == secret
+    assert secret not in server.env.values()
+
+
 def self_test():
     startup_cleanup_self_test()
     secret = "qualification-secret-0000"
@@ -847,6 +877,7 @@ def self_test():
     child = subprocess.run([sys.executable, "-c", f"import os; print(os.environ.get({name!r}, ''))"],
                            capture_output=True, text=True, check=True)
     assert child.stdout.strip() == "", "a subprocess inherited the provider credential"
+    setup_test_server_environment(secret)
 
     saved = {key: os.environ.get(key) for key in ("http_proxy", "HTTP_PROXY", "no_proxy", "NO_PROXY")}
     try:

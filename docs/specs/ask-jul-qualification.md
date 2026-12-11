@@ -107,8 +107,9 @@ unset ASKJUL_QUAL_PROVIDER_CREDENTIAL
 
 Only the harness process receives the key. Before running any subprocess, it
 removes the key from its own environment, so `git`, `go env` and `go build`
-never inherit it. Only the qualification server receives it. `--self-test`
-asserts this.
+never inherit it. The packaged `jul check` and `jul version-key init` setup
+commands do not receive it either. Only the long-running `jul serve` child
+does. `--self-test` asserts each of these.
 
 The harness refuses to start without `--model`, a GitHub `--authorization`
 URL and `--confirm-egress`. It builds only the Full+askjul archive and starts the
