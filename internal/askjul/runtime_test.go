@@ -374,7 +374,7 @@ func privateSettingsWithCredential(model, credentialRef string) string {
 endpoint = "https://api.openai.com/v1/chat/completions"
 allowed_host = "api.openai.com"
 model = "` + model + `"
-credential_ref = "` + credentialRef + `"
+credential_ref = '` + credentialRef + `'
 `
 }
 
