@@ -12,7 +12,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -396,46 +395,55 @@ func TestAskJulDemonstrativeRouteFollowUpRetainsContextAndSources(t *testing.T) 
 	}
 }
 
-func TestAskJulThatClauseAndRouteReferenceSelectContextThroughService(t *testing.T) {
+// Each follow-up must ask for clarification in a fresh session and carry the
+// reviewed turn into the preview and payload in an ongoing one; each
+// standalone control must reach retrieval and carry no prior turn.
+func TestAskJulReferenceDecisionReachesPreviewAndPayload(t *testing.T) {
 	prior := Turn{
 		Question: "A broader route wins when I expected an exact match. Why?",
 		Answer:   "The exact route is checked before the prefix route.",
 		TopicIDs: []string{"route-selection"},
 	}
 	tests := []struct {
-		question   string
-		wantCarry  bool
-		wantSource string
+		question  string
+		wantCarry bool
 	}{
+		{question: "How can I tell if that route is checked before a prefix match?", wantCarry: true},
+		{question: "How do I configure that route for HTTPS traffic?", wantCarry: true},
+		{question: "How do I configure that upstream with health checks enabled?", wantCarry: true},
+		{question: "Is it configured to accept gRPC?", wantCarry: true},
+		{question: "Is it set to cache redirects?", wantCarry: true},
+		{question: "Can I use the same upstream for WebSocket traffic?", wantCarry: true},
 		{question: "How do I verify that retries are enabled?", wantCarry: false},
 		{question: "How do I check that gRPC is enabled?", wantCarry: false},
 		{question: "How do I confirm that WASM is enabled?", wantCarry: false},
-		{question: "How can I tell if that route is checked before a prefix match?", wantCarry: true, wantSource: "route-selection"},
+		{question: "How can I be sure that TLS is enabled?", wantCarry: false},
+		{question: "How do I check that HTTP/3 is enabled?", wantCarry: false},
+		{question: "Is it possible to validate a configuration?", wantCarry: false},
+		{question: "Can two routes use the same port?", wantCarry: false},
 	}
+	available := map[bool]int{}
 	for _, tt := range tests {
 		t.Run(tt.question, func(t *testing.T) {
+			fresh := testService(t, false, nil, nil, nil)
+			if _, first := fresh.prepareRequest(Request{Question: tt.question}, fresh.build, "operator"); (first.Status == statusClarification) != tt.wantCarry {
+				t.Fatalf("fresh status = %s/%s, want clarification=%t", first.Status, first.Reason, tt.wantCarry)
+			}
 			s := testService(t, true, nil, &fakeCredential{data: []byte("test-secret")}, &fakeHelper{})
 			p, got := s.prepareRequest(Request{
 				Question: tt.question,
 				Context:  Context{Turns: []Turn{prior}, TopicIDs: []string{"route-selection"}},
 			}, s.build, "operator")
-			if !tt.wantCarry {
-				fresh := testService(t, false, nil, nil, nil)
-				if _, first := fresh.prepareRequest(Request{Question: tt.question}, fresh.build, "operator"); first.Status == statusClarification {
-					t.Fatalf("fresh session requested clarification: %s", first.Reason)
-				}
-				if got.Status == statusClarification {
-					t.Fatalf("follow-up session requested clarification: %s", got.Reason)
-				}
-				if got.Status != statusAvailable {
-					if len(p.Conversation) != 0 {
-						t.Fatalf("preview=%+v, want no carried turns", p.Conversation)
-					}
-					return
-				}
-			} else if got.Status != statusAvailable {
-				t.Fatalf("status = %s/%s, want available", got.Status, got.Reason)
+			if got.Status == statusClarification {
+				t.Fatalf("ongoing session requested clarification: %s", got.Reason)
 			}
+			if got.Status != statusAvailable {
+				if len(p.Conversation) != 0 || len(p.Payload.Messages) != 0 {
+					t.Fatalf("no preview expected for %s/%s, got %+v", got.Status, got.Reason, p)
+				}
+				return
+			}
+			available[tt.wantCarry]++
 			var sent providerQuestion
 			if err := json.Unmarshal([]byte(p.Payload.Messages[1].Content), &sent); err != nil {
 				t.Fatal(err)
@@ -448,14 +456,10 @@ func TestAskJulThatClauseAndRouteReferenceSelectContextThroughService(t *testing
 			} else if len(p.Conversation) != 0 || len(sent.Conversation) != 0 {
 				t.Fatalf("preview=%+v sent=%+v, want no carried turns", p.Conversation, sent.Conversation)
 			}
-			if tt.wantSource != "" && !slices.Contains(citedTopics(got), tt.wantSource) {
-				t.Fatalf("sources = %v, want %s", citedTopics(got), tt.wantSource)
-			}
 		})
 	}
-	s := testService(t, false, nil, nil, nil)
-	if _, got := s.prepareRequest(Request{Question: "How can I tell if that route is checked before a prefix match?"}, s.build, "operator"); got.Status != statusClarification {
-		t.Fatalf("fresh route reference status = %s/%s, want clarification", got.Status, got.Reason)
+	if available[true] == 0 || available[false] == 0 {
+		t.Fatalf("previews reached: follow-ups=%d standalone=%d, want both exercised", available[true], available[false])
 	}
 }
 

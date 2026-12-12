@@ -394,3 +394,30 @@ refers_back = false
 [[reference_cases]]
 query = "When a route matches, does it keep the original host header?"
 refers_back = false
+[[reference_cases]]
+query = "How do I configure that route for HTTPS traffic?"
+refers_back = true
+[[reference_cases]]
+query = "How do I configure that upstream with health checks enabled?"
+refers_back = true
+[[reference_cases]]
+query = "Is it configured to accept gRPC?"
+refers_back = true
+[[reference_cases]]
+query = "Is it set to cache redirects?"
+refers_back = true
+[[reference_cases]]
+query = "Can I use the same upstream for WebSocket traffic?"
+refers_back = true
+[[reference_cases]]
+query = "Is it required to restart Jul after changing TLS?"
+refers_back = false
+[[reference_cases]]
+query = "Does Jul use the same port for HTTP and HTTPS?"
+refers_back = false
+[[reference_cases]]
+query = "Can routes share the same port?"
+refers_back = false
+[[reference_cases]]
+query = "How do I make sure that HTTPS works for every route?"
+refers_back = false

@@ -19,7 +19,7 @@ import (
 // (auxiliaries, prepositions, subordinators, determiners), which do not grow
 // with the documentation's vocabulary.
 
-var referenceToken = regexp.MustCompile(`[a-z0-9]+(?:['’][a-z]+)?(?:[_.\-/+][a-z0-9]+)*|[?!,;:()]`)
+var referenceToken = regexp.MustCompile(`(?i)[a-z0-9]+(?:'[a-z]+)?(?:[_.\-/+][a-z0-9]+)*|[?!,;:()]`)
 
 func wordSet(words string) map[string]struct{} {
 	set := make(map[string]struct{})
@@ -38,10 +38,23 @@ var (
 	// pointingContext precedes a demonstrative or pronoun "that", never a
 	// complement clause: auxiliaries ("does that route"), prepositions
 	// ("of that"), subordinators and question words ("if that route").
-	pointingContext = union(finiteVerbs, wordSet(`of for in on at with from about by to into onto over under
-		after before without via through like than between against across per within upon if whether
-		when whenever why how what where which who whom whose because since while unless until and or but
-		nor then also just only even`))
+	prepositions = wordSet(`of for in on at with from about by to into onto over under after before without
+		via through like than between against across per within upon behind beyond toward towards`)
+	pointingContext = union(finiteVerbs, prepositions, wordSet(`if whether when whenever why how what where
+		which who whom whose because since while unless until and or but nor then also just only even`))
+	// extrapositionParticiples are the participles that, like an adjective,
+	// can follow a dummy "it" ("Is it required to restart?"). Other
+	// participles describe a thing already discussed ("Is it configured to
+	// accept gRPC?").
+	extrapositionParticiples = wordSet(`required recommended allowed permitted advised preferred
+		discouraged forbidden`)
+	// irregularParticiples have no -ed or -en ending.
+	irregularParticiples = wordSet(`set put made built meant used run kept sent bound held read shut cut let
+		split spread hit found left lost done got`)
+	// distributives give "the same N" something within the question to
+	// range over ("two routes", "both listeners", "HTTP and HTTPS").
+	distributives = wordSet(`two three four several multiple many all both each every different various
+		and`)
 	// clauseIntroducers make the following "that" a conjunction regardless
 	// of what precedes them ("so that", "given that").
 	clauseIntroducers = wordSet(`so such now given provided providing assuming except considering`)
@@ -103,7 +116,11 @@ func refersBack(question string) bool {
 // danglingReference returns the first word in question that needs an earlier
 // turn to resolve, if any.
 func danglingReference(question string) (string, bool) {
-	toks := referenceToken.FindAllString(strings.ReplaceAll(strings.ToLower(question), "’", "'"), -1)
+	raw := referenceToken.FindAllString(strings.ReplaceAll(question, "’", "'"), -1)
+	toks := make([]string, len(raw))
+	for i, tok := range raw {
+		toks[i] = strings.ToLower(tok)
+	}
 	at := func(i int) string {
 		if i < 0 || i >= len(toks) {
 			return ""
@@ -115,7 +132,7 @@ func danglingReference(question string) (string, bool) {
 		var dangling bool
 		switch word {
 		case "that":
-			dangling = thatRefersBack(toks, i, contracted)
+			dangling = thatRefersBack(toks, raw, i, contracted)
 		case "this", "these", "those":
 			if word == "this" && in(runningJul, at(i+1)) {
 				continue
@@ -127,7 +144,7 @@ func danglingReference(question string) (string, bool) {
 			}
 			dangling = !hasAntecedent(toks[:i])
 		case "same", "previous", "earlier", "above", "former", "latter":
-			dangling = discourseReference(toks, i)
+			dangling = discourseReference(toks, raw, i)
 		}
 		if dangling {
 			return word, true
@@ -142,7 +159,7 @@ func standsAlone(next string) bool {
 	return isBoundary(next) || in(finiteVerbs, next)
 }
 
-func thatRefersBack(toks []string, i int, contracted bool) bool {
+func thatRefersBack(toks, raw []string, i int, contracted bool) bool {
 	prev, next := "", ""
 	if i > 0 {
 		prev = toks[i-1]
@@ -162,8 +179,9 @@ func thatRefersBack(toks []string, i int, contracted bool) bool {
 		// A relative pronoun ("a route that is first") or a complement clause
 		// ("check that gRPC is enabled", "be sure that HTTP/3 works") has its
 		// subject and verb in the question itself.
-		relative := in(finiteVerbs, next) || (presentTense(next) && i+2 < len(toks) && !isBoundary(toks[i+2]))
-		if relative || startsClause(toks[i+1:]) {
+		relative := in(finiteVerbs, next) ||
+			(presentTense(raw[i+1]) && i+2 < len(toks) && !isBoundary(toks[i+2]) && !in(prepositions, toks[i+2]))
+		if relative || startsClause(toks[i+1:], raw[i+1:]) {
 			return false
 		}
 	}
@@ -176,12 +194,14 @@ func thatRefersBack(toks []string, i int, contracted bool) bool {
 
 // startsClause reports whether toks opens with a short subject followed by a
 // finite verb: "retries are", "gRPC is", "HTTP/3 works", "route matches /api".
-// A possessive ("upstream's retries") or a trailing plural ("upstream
-// retries?") is a noun phrase, not a clause.
-func startsClause(toks []string) bool {
+// A possessive ("upstream's retries"), a trailing plural ("upstream
+// retries?") or a noun followed by a preposition ("that route for HTTPS
+// traffic", "that upstream with health checks") is a noun phrase: a clause's
+// subject is followed by its verb before any prepositional phrase.
+func startsClause(toks, raw []string) bool {
 	for j := 0; j < len(toks) && j <= 4; j++ {
 		tok := toks[j]
-		if isBoundary(tok) || strings.HasSuffix(tok, "'s") {
+		if isBoundary(tok) || strings.HasSuffix(tok, "'s") || in(prepositions, tok) {
 			return false
 		}
 		if j == 0 {
@@ -190,7 +210,7 @@ func startsClause(toks []string) bool {
 		if in(finiteVerbs, tok) {
 			return true
 		}
-		if presentTense(tok) && (in(stopwords, tok) || (j+1 < len(toks) && !isBoundary(toks[j+1]))) {
+		if presentTense(raw[j]) && (in(stopwords, tok) || (j+1 < len(toks) && !isBoundary(toks[j+1]))) {
 			return true
 		}
 	}
@@ -198,8 +218,13 @@ func startsClause(toks []string) bool {
 }
 
 // presentTense reports whether tok could be a third-person verb. Words that
-// are also plural nouns are only accepted with more of the clause after them.
+// are also plural nouns are only accepted with more of the clause after them,
+// and an acronym ("HTTPS", "TLS") is never a verb.
 func presentTense(tok string) bool {
+	if strings.ToUpper(tok) == tok {
+		return false
+	}
+	tok = strings.ToLower(tok)
 	return len(tok) > 3 && strings.HasSuffix(tok, "s") && !strings.HasSuffix(tok, "ss")
 }
 
@@ -218,6 +243,11 @@ func dummyIt(toks []string, i int, contracted bool) bool {
 		return false
 	}
 	if j+1 >= len(toks) || isBoundary(toks[j]) {
+		return false
+	}
+	if predicate := toks[j]; !in(extrapositionParticiples, predicate) &&
+		(in(irregularParticiples, predicate) || strings.HasSuffix(predicate, "ed") || strings.HasSuffix(predicate, "en")) {
+		// "Is it configured to…" asks about a thing, not about an action.
 		return false
 	}
 	switch toks[j+1] {
@@ -253,7 +283,7 @@ func hasAntecedent(before []string) bool {
 // points at the conversation ("the previous answer", "as mentioned above",
 // "the same?") rather than describing a thing ("the previous version", "the
 // same port", "above 1000").
-func discourseReference(toks []string, i int) bool {
+func discourseReference(toks, raw []string, i int) bool {
 	prev, next := "", ""
 	if i > 0 {
 		prev = toks[i-1]
@@ -276,6 +306,22 @@ func discourseReference(toks []string, i int) bool {
 	case "same":
 		// "do the same for upstreams" repeats an earlier step.
 		if prev == "the" && next == "for" {
+			return true
+		}
+		if !isBoundary(next) && !in(discourseNouns, next) {
+			// "the same N" means the N already discussed unless the
+			// question gives it a set to range over: "Can two routes use
+			// the same port?", "the same port for HTTP and HTTPS", "the
+			// same port as the admin API".
+			for j, tok := range toks {
+				if j != i && (in(distributives, tok) || (j == i+2 && tok == "as")) {
+					return false
+				}
+				// An earlier plural: "Can routes share the same port?"
+				if j < i && presentTense(raw[j]) && !in(stopwords, tok) && !strings.HasSuffix(tok, "'s") {
+					return false
+				}
+			}
 			return true
 		}
 	}

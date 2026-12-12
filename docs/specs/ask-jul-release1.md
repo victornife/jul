@@ -338,9 +338,12 @@ rather than lists of features or phrasings. A complement "that" ("How can I be
 sure that HTTP/3 is enabled?"), a relative "that", a dummy subject ("Is it
 possible to validate a configuration?"), a pronoun whose antecedent is an
 earlier clause of the same question, and descriptive "same", "previous" or
-"above" ("the previous version") are not references. A bare "How do I validate
-that?" or a demonstrative "if that route is checked" still needs prior
-context. The labelled `reference_cases` in the evaluation pack test both
+"above" ("the previous version", "Can two routes use the same port?") are not
+references. A bare "How do I validate that?", a demonstrative noun phrase ("if
+that route is checked", "configure that route for HTTPS traffic"), a
+referring "it" with a participle ("Is it configured to accept gRPC?") and "the
+same upstream" with nothing in the question for it to range over still need
+prior context. The labelled `reference_cases` in the evaluation pack test both
 directions. Generated carry-forward is valid by
 construction, so a follow-up never fails because of context Jul created
 itself.
