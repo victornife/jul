@@ -225,7 +225,9 @@ func presentTense(tok string) bool {
 		return false
 	}
 	tok = strings.ToLower(tok)
-	return len(tok) > 3 && strings.HasSuffix(tok, "s") && !strings.HasSuffix(tok, "ss")
+	// A possessive ("upstream's") is a noun phrase.
+	return len(tok) > 3 && strings.HasSuffix(tok, "s") && !strings.HasSuffix(tok, "ss") &&
+		!strings.HasSuffix(tok, "'s")
 }
 
 // dummyIt recognizes an "it" that stands for what follows rather than for
@@ -318,7 +320,7 @@ func discourseReference(toks, raw []string, i int) bool {
 					return false
 				}
 				// An earlier plural: "Can routes share the same port?"
-				if j < i && presentTense(raw[j]) && !in(stopwords, tok) && !strings.HasSuffix(tok, "'s") {
+				if j < i && presentTense(raw[j]) && !in(stopwords, tok) {
 					return false
 				}
 			}
