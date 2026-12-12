@@ -234,3 +234,163 @@ id = "command-lookup-suggested-rephrase"
 query = "How do I validate a configuration with jul check?"
 expected_status = "disabled"
 expected_sources = ["cli-check", "cli-troubleshooting", "troubleshoot-troubleshooting", "zeroconf-security-threat-note"]
+
+# Reference classification decides whether a fresh session asks for
+# clarification and whether carried turns are sent. Each phrasing is labelled
+# by whether it needs an earlier turn; both directions are regressions.
+[[reference_cases]]
+query = "How do I validate that?"
+refers_back = true
+[[reference_cases]]
+query = "Is it supported?"
+refers_back = true
+[[reference_cases]]
+query = "Why does that route have priority?"
+refers_back = true
+[[reference_cases]]
+query = "How can I tell if that route is checked before a prefix match?"
+refers_back = true
+[[reference_cases]]
+query = "Why was that route checked first?"
+refers_back = true
+[[reference_cases]]
+query = "Is that route checked before a prefix match?"
+refers_back = true
+[[reference_cases]]
+query = "How do I see whether that upstream was selected?"
+refers_back = true
+[[reference_cases]]
+query = "How do I check that route?"
+refers_back = true
+[[reference_cases]]
+query = "How do I configure that upstream's retries?"
+refers_back = true
+[[reference_cases]]
+query = "How do I configure that upstream retries?"
+refers_back = true
+[[reference_cases]]
+query = "What does that do?"
+refers_back = true
+[[reference_cases]]
+query = "Is that correct?"
+refers_back = true
+[[reference_cases]]
+query = "That's not what I expected, why?"
+refers_back = true
+[[reference_cases]]
+query = "How do I make sure that it is enabled?"
+refers_back = true
+[[reference_cases]]
+query = "Does it support gzip?"
+refers_back = true
+[[reference_cases]]
+query = "Is it enabled for HTTP routes?"
+refers_back = true
+[[reference_cases]]
+query = "Is it safe for production?"
+refers_back = true
+[[reference_cases]]
+query = "Where do I put them?"
+refers_back = true
+[[reference_cases]]
+query = "How do I apply this?"
+refers_back = true
+[[reference_cases]]
+query = "Can I use those settings with TLS?"
+refers_back = true
+[[reference_cases]]
+query = "Can you explain the previous answer?"
+refers_back = true
+[[reference_cases]]
+query = "Where is the command you mentioned above?"
+refers_back = true
+[[reference_cases]]
+query = "Is it the same?"
+refers_back = true
+[[reference_cases]]
+query = "Can I do the same for upstreams?"
+refers_back = true
+[[reference_cases]]
+query = "Which is better, the former or the latter?"
+refers_back = true
+[[reference_cases]]
+query = "What timeout should I set for it?"
+refers_back = true
+[[reference_cases]]
+query = "How do I check that the configuration is valid?"
+refers_back = false
+[[reference_cases]]
+query = "How do I verify that retries are enabled?"
+refers_back = false
+[[reference_cases]]
+query = "How do I check that gRPC is enabled?"
+refers_back = false
+[[reference_cases]]
+query = "How do I confirm that WASM is enabled?"
+refers_back = false
+[[reference_cases]]
+query = "How can I be sure that TLS is enabled?"
+refers_back = false
+[[reference_cases]]
+query = "How do I check that HTTP/3 is enabled?"
+refers_back = false
+[[reference_cases]]
+query = "How do I make sure that caching works?"
+refers_back = false
+[[reference_cases]]
+query = "How do I confirm that caching is enabled?"
+refers_back = false
+[[reference_cases]]
+query = "How do I check that TLS was negotiated?"
+refers_back = false
+[[reference_cases]]
+query = "How do I ensure that upstream health checks run?"
+refers_back = false
+[[reference_cases]]
+query = "How do I configure routes so that retries stop after two attempts?"
+refers_back = false
+[[reference_cases]]
+query = "What is a route that matches every path called?"
+refers_back = false
+[[reference_cases]]
+query = "Is it possible to validate a configuration?"
+refers_back = false
+[[reference_cases]]
+query = "Is it possible for Jul to reload without dropping connections?"
+refers_back = false
+[[reference_cases]]
+query = "It's safe to reload while serving traffic?"
+refers_back = false
+[[reference_cases]]
+query = "Does this build include the NGINX importer?"
+refers_back = false
+[[reference_cases]]
+query = "I set a timeout on an upstream but it is ignored. Why?"
+refers_back = false
+[[reference_cases]]
+query = "I started a first reverse proxy; how do I validate that?"
+refers_back = false
+[[reference_cases]]
+query = "Can two routes use the same port?"
+refers_back = false
+[[reference_cases]]
+query = "How do I roll back to the previous version?"
+refers_back = false
+[[reference_cases]]
+query = "Which ports above 1024 can Jul bind without root?"
+refers_back = false
+[[reference_cases]]
+query = "Were retries different in earlier releases?"
+refers_back = false
+[[reference_cases]]
+query = "How do I configure retries for an upstream?"
+refers_back = false
+[[reference_cases]]
+query = "What is the capital of France?"
+refers_back = false
+[[reference_cases]]
+query = "How do I enable HTTP/3 and test it?"
+refers_back = false
+[[reference_cases]]
+query = "When a route matches, does it keep the original host header?"
+refers_back = false

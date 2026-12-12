@@ -51,7 +51,7 @@ const systemInstruction = "You are Jul documentation help for one exact Jul buil
 // clarificationPrompt asks what a dangling reference means when there is no
 // earlier question to resolve it against.
 func clarificationPrompt(question string) string {
-	word := strings.ToLower(referencePattern.FindString(question))
+	word, _ := danglingReference(question)
 	return "I can't tell what \"" + word + "\" refers to: there is no earlier question in this conversation. " +
 		"Ask again naming the setting, command or feature, for example " +
 		"\"How do I validate a configuration with jul check?\", or pick a suggested question."
@@ -292,10 +292,7 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 		question = q.Text
 		curated = &q
 	}
-	context := req.Context
-	if !refersBack(question) {
-		context = Context{}
-	}
+	context := effectiveContext(question, req.Context)
 	carried, reason := s.corpus.validateContext(context)
 	if reason != "" {
 		return refuse(reason)

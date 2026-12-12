@@ -116,32 +116,6 @@ func TestUnrelatedQuestionIsNotQualifiedByEarlierTopic(t *testing.T) {
 	}
 }
 
-func TestRefersBackDistinguishesThatClausesFromDemonstrativeReferences(t *testing.T) {
-	tests := []struct {
-		question  string
-		wantRefer bool
-	}{
-		{question: "How do I check that the configuration is valid?", wantRefer: false},
-		{question: "How do I verify that retries are enabled?", wantRefer: false},
-		{question: "Why does that route have priority?", wantRefer: true},
-		{question: "How do I confirm that caching is enabled?", wantRefer: false},
-		{question: "How do I check that TLS was negotiated?", wantRefer: false},
-		{question: "How can I tell if that route is checked before a prefix match?", wantRefer: true},
-		{question: "Why was that route checked first?", wantRefer: true},
-		{question: "How do I see whether that upstream was selected?", wantRefer: true},
-		{question: "How do I check that gRPC is enabled?", wantRefer: false},
-		{question: "How do I confirm that WASM is enabled?", wantRefer: false},
-		{question: "Is that route checked before a prefix match?", wantRefer: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.question, func(t *testing.T) {
-			if got := refersBack(tt.question); got != tt.wantRefer {
-				t.Fatalf("refersBack(%q) = %t, want %t", tt.question, got, tt.wantRefer)
-			}
-		})
-	}
-}
-
 func TestSelfContainedRetryQuestionDoesNotRequestClarification(t *testing.T) {
 	s := testService(t, false, nil, nil, nil)
 	_, got := s.prepareRequest(

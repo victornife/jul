@@ -470,34 +470,3 @@ func buildTopic(build buildIdentity) corpusTopic {
 		Content: content,
 	}
 }
-
-var (
-	referencePattern = regexp.MustCompile(`(?i)\b(that|this|it|its|those|these|them|they|same|above|previous|earlier|former|latter)\b`)
-	// selfReference names the running Jul itself ("this build"), which needs
-	// no earlier question to resolve.
-	selfReference = regexp.MustCompile(`(?i)\bthis\s+(build|binary|jul|release|version|package|installation|install|instance|server|console)\b`)
-	// dummySubject is an "it" that stands for what follows, not for anything
-	// said earlier ("Is it possible to validate a configuration?"). A bare
-	// "Is it supported?" still refers back.
-	dummySubject = regexp.MustCompile(`(?i)\b(?:(?:is|was|isn't|wasn't)\s+it|it\s+is)\s+(?:possible|necessary|safe|ok|okay|recommended|required|supported|allowed|advisable|better|best|common|normal|wise)\s+(?:to|for)\b`)
-	// Require a clause determiner so "that route has priority" remains a
-	// demonstrative reference rather than being mistaken for a complement clause.
-	clausalThat = regexp.MustCompile(`(?i)\bthat\s+(?:the|a|an|this|my|your|our|their|its)\s+[a-z][a-z0-9_-]*(?:\s+[a-z][a-z0-9_-]*)?\s+(?:is|are|was|were|has|have|had|does|do|did|can|could|will|would|should|must|might|may)\b`)
-	// A demonstrative "that" only takes a singular noun, so a bare subject
-	// with a plural verb forms a complement clause ("that retries are enabled").
-	bareCopulaThat = regexp.MustCompile(`(?i)\bthat\s+[a-z][a-z0-9_-]*\s+(?:are|were)\b`)
-	// Directly after a verb of checking or knowing, "that" introduces a
-	// clause whatever its subject ("check that gRPC is enabled"). After "if",
-	// "whether" or a question word it stays a reference ("if that route is").
-	verbClauseThat = regexp.MustCompile(`(?i)\b(?:check\w*|verif\w*|confirm\w*|ensur\w*|mak\w*\s+sure|prov\w*|test\w*|validat\w*|see|sees|seeing|know\w*|tell\w*|show\w*|assert\w*|determin\w*|guarant\w*|expect\w*|mean\w*)\s+that\s+[a-z][a-z0-9_.-]*\s+(?:is|was|has|does|can|will|works|runs|supports)\b`)
-)
-
-// refersBack reports whether a question leans on something said earlier.
-func refersBack(question string) bool {
-	question = selfReference.ReplaceAllString(question, " ")
-	question = dummySubject.ReplaceAllString(question, " ")
-	question = clausalThat.ReplaceAllString(question, " ")
-	question = bareCopulaThat.ReplaceAllString(question, " ")
-	question = verbClauseThat.ReplaceAllString(question, " ")
-	return referencePattern.MatchString(question)
-}

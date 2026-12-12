@@ -211,6 +211,12 @@ type evaluationPack struct {
 	RankerFixtures        []rankerFixture       `toml:"ranker_fixtures"`
 	OpenCases             []openEvaluation      `toml:"open_cases"`
 	MultiTurnCases        []multiTurnEvaluation `toml:"multi_turn_cases"`
+	ReferenceCases        []referenceEvaluation `toml:"reference_cases"`
+}
+
+type referenceEvaluation struct {
+	Query      string `toml:"query"`
+	RefersBack bool   `toml:"refers_back"`
 }
 
 type openEvaluation struct {
@@ -469,14 +475,29 @@ func TestSelfContainedQuestionsIgnoreCarriedContext(t *testing.T) {
 		TopicIDs: []string{"first-proxy", "cli-check"},
 	}
 	checked := 0
+	var queries []string
 	for _, testCase := range pack.OpenCases {
-		if len(testCase.ContextQuestions) > 0 || len(testCase.ContextTopicIDs) > 0 || refersBack(testCase.Query) {
+		// Selection is by label, not by the classifier under test, so a
+		// misclassified self-contained question fails instead of being skipped.
+		if len(testCase.ContextQuestions) > 0 || len(testCase.ContextTopicIDs) > 0 ||
+			testCase.ExpectedStatus == string(statusClarification) {
 			continue
 		}
+		queries = append(queries, testCase.Query)
+	}
+	for _, testCase := range pack.ReferenceCases {
+		if !testCase.RefersBack {
+			queries = append(queries, testCase.Query)
+		}
+	}
+	for _, query := range queries {
 		checked++
-		t.Run(testCase.ID, func(t *testing.T) {
-			_, fresh := s.prepareRequest(Request{Question: testCase.Query}, s.build, "evaluation")
-			_, after := s.prepareRequest(Request{Question: testCase.Query, Context: prior}, s.build, "evaluation")
+		t.Run(query, func(t *testing.T) {
+			_, fresh := s.prepareRequest(Request{Question: query}, s.build, "evaluation")
+			_, after := s.prepareRequest(Request{Question: query, Context: prior}, s.build, "evaluation")
+			if fresh.Status == statusClarification {
+				t.Fatalf("self-contained question requested clarification: %s", fresh.Reason)
+			}
 			if fresh.Status != after.Status || fresh.Reason != after.Reason {
 				t.Fatalf("status after a turn = %s/%s, fresh = %s/%s", after.Status, after.Reason, fresh.Status, fresh.Reason)
 			}
@@ -579,4 +600,41 @@ func sourceIDs(topics []corpusTopic) []string {
 		ids[i] = topic.ID
 	}
 	return ids
+}
+
+// Each labelled phrasing must classify as labelled, carry exactly the context
+// its label implies, and ask for clarification in a fresh session only when it
+// needs an earlier turn.
+func TestReferenceClassificationCorpus(t *testing.T) {
+	pack := loadEvaluationPack(t)
+	if len(pack.ReferenceCases) < 40 {
+		t.Fatalf("reference cases = %d, want at least 40", len(pack.ReferenceCases))
+	}
+	s := testService(t, false, nil, nil, nil)
+	prior := Context{
+		Turns:    []Turn{{Question: "A broader route wins when I expected an exact match. Why?", Answer: "The exact route is checked first."}},
+		TopicIDs: []string{"route-selection"},
+	}
+	for _, testCase := range pack.ReferenceCases {
+		t.Run(testCase.Query, func(t *testing.T) {
+			if got := refersBack(testCase.Query); got != testCase.RefersBack {
+				word, _ := danglingReference(testCase.Query)
+				t.Fatalf("refersBack = %t (word %q), want %t", got, word, testCase.RefersBack)
+			}
+			carried := effectiveContext(testCase.Query, prior)
+			if testCase.RefersBack != (len(carried.Turns) == 1) {
+				t.Fatalf("carried turns = %d, want carried=%t", len(carried.Turns), testCase.RefersBack)
+			}
+			_, fresh := s.prepareRequest(Request{Question: testCase.Query}, s.build, "evaluation")
+			if (fresh.Status == statusClarification) != testCase.RefersBack {
+				t.Fatalf("fresh status = %s/%s, want clarification=%t", fresh.Status, fresh.Reason, testCase.RefersBack)
+			}
+			if testCase.RefersBack {
+				word, _ := danglingReference(testCase.Query)
+				if !strings.Contains(fresh.Answer, `"`+word+`"`) {
+					t.Fatalf("clarification %q does not name %q", fresh.Answer, word)
+				}
+			}
+		})
+	}
 }

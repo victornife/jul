@@ -332,10 +332,16 @@ consulted for retrieval and included in the provider payload only when the
 current question refers back to an earlier turn. A self-contained question
 ("How do I configure retries for an upstream?" after the first-proxy turn)
 does not carry the earlier conversation into its preview or provider request,
-and ranks exactly as it would in a fresh session. A clausal "that" ("How do I
-check that the configuration is valid?") and a dummy subject ("Is it possible
-to validate a configuration?") are not references; a bare "How do I validate
-that?" still needs prior context. Generated carry-forward is valid by
+and ranks exactly as it would in a fresh session. Whether a question refers
+back is decided per word from its grammatical role, using closed word classes
+rather than lists of features or phrasings. A complement "that" ("How can I be
+sure that HTTP/3 is enabled?"), a relative "that", a dummy subject ("Is it
+possible to validate a configuration?"), a pronoun whose antecedent is an
+earlier clause of the same question, and descriptive "same", "previous" or
+"above" ("the previous version") are not references. A bare "How do I validate
+that?" or a demonstrative "if that route is checked" still needs prior
+context. The labelled `reference_cases` in the evaluation pack test both
+directions. Generated carry-forward is valid by
 construction, so a follow-up never fails because of context Jul created
 itself.
 
