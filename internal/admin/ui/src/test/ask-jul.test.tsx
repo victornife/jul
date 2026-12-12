@@ -932,6 +932,10 @@ describe("Ask Jul Help", () => {
   });
 });
 
+interface AskJulTurnLike {
+  readonly question: string;
+}
+
 const firstProxyCarry = {
   question: "How do I start and validate a first reverse proxy?",
   answer: "Local guidance: Proxy to a backend; `jul check`",
@@ -1199,6 +1203,500 @@ describe("Ask Jul conversations", () => {
     );
     expect(screen.getByLabelText("Prior question 1")).toHaveValue(firstProxyCarry.question);
     expect(screen.getByLabelText("Your question")).toBeEnabled();
+  });
+
+  it("switches the earlier conversation on a review and never sends a replaced approval", async () => {
+    const prepares: { question?: string; context?: { turns?: unknown[] }; context_use?: string }[] =
+      [];
+    const confirms: { token: string; confirmed: boolean }[] = [];
+    const carried = [{ question: firstProxyCarry.question, answer: firstProxyCarry.answer }];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = pathFromInput(input);
+        if (path === "/api/ask-jul") return Promise.resolve(response(overview));
+        const body = JSON.parse(requestBody(init?.body)) as Record<string, unknown>;
+        if (path === "/api/ask-jul/confirm") {
+          confirms.push(body as (typeof confirms)[number]);
+          return Promise.resolve(
+            response(
+              body.confirmed
+                ? answer
+                : { ...answer, status: "consent_required", provider_egress: "not_sent" },
+            ),
+          );
+        }
+        prepares.push(body);
+        if (prepares.length === 1) return Promise.resolve(response({ result: localAnswer() }));
+        const included = body.context_use !== "omit";
+        const token = `preview-${String(prepares.length)}`;
+        return Promise.resolve(
+          response({
+            preview: {
+              ...previewFor(token, "Why does that route have priority?", included ? carried : []),
+              context_use: included ? "included" : "omitted",
+              context_use_source: body.context_use ? "operator" : "automatic",
+            },
+            result: answer,
+          }),
+        );
+      }),
+    );
+    renderPanel();
+    await askFirstQuestion(firstProxyCarry.question);
+    await screen.findByLabelText("Prior question 1");
+    await askFirstQuestion("Why does that route have priority?");
+    expect(await screen.findByText("included (chosen by Jul)")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Carried turn 1" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Leave out earlier conversation" }));
+    expect(await screen.findByText("not included (chosen by you)")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Carried turn 1" })).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Prepared again with the earlier conversation not included (chosen by you). Review the new request before sending.",
+    );
+    // Focus returns to the decision line rather than being lost with the unmounted control.
+    await waitFor(() => {
+      expect(document.activeElement?.textContent).toMatch(
+        /^Earlier conversation: not included \(chosen by you\)Include earlier conversation$/,
+      );
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Include earlier conversation" }));
+    expect(await screen.findByText("included (chosen by you)")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Send to provider" }));
+    expect(await screen.findByText(answer.answer)).toBeInTheDocument();
+
+    expect(prepares.slice(1).map((body) => body.context_use)).toEqual([
+      undefined,
+      "omit",
+      "include",
+    ]);
+    // Every preparation of the switched turn carries the conversation as it was before it.
+    for (const body of prepares.slice(1)) {
+      expect(body.question).toBe("Why does that route have priority?");
+      expect(body.context?.turns).toEqual([firstProxyCarry]);
+    }
+    expect(confirms).toEqual([
+      { token: "preview-2", confirmed: false },
+      { token: "preview-3", confirmed: false },
+      { token: "preview-4", confirmed: true },
+    ]);
+  });
+
+  it("includes the earlier conversation for a short follow-up in one step and replaces that turn", async () => {
+    const prepares: {
+      question?: string;
+      context?: { turns?: AskJulTurnLike[] };
+      context_use?: string;
+    }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = pathFromInput(input);
+        if (path === "/api/ask-jul") return Promise.resolve(response(overview));
+        const body = JSON.parse(requestBody(init?.body)) as (typeof prepares)[number];
+        prepares.push(body);
+        if (prepares.length === 1) return Promise.resolve(response({ result: localAnswer() }));
+        const included = body.context_use === "include";
+        return Promise.resolve(
+          response({
+            result: localAnswer({
+              question: "Why?",
+              context_use: included ? "included" : "omitted",
+              context_use_source: included ? "operator" : "automatic",
+              carry_forward: { ...firstProxyCarry, question: "Why?" },
+            }),
+          }),
+        );
+      }),
+    );
+    renderPanel();
+    await askFirstQuestion(firstProxyCarry.question);
+    await screen.findByLabelText("Prior question 1");
+    await askFirstQuestion("Why?");
+    expect(await screen.findByText("not included (chosen by Jul)")).toBeInTheDocument();
+    expect(await screen.findByLabelText("Prior question 2")).toHaveValue("Why?");
+
+    fireEvent.click(screen.getByRole("button", { name: "Include earlier conversation" }));
+    expect(await screen.findByText("included (chosen by you)")).toBeInTheDocument();
+    expect(prepares[2]).toMatchObject({ question: "Why?", context_use: "include" });
+    expect(prepares[2]?.context?.turns).toEqual([firstProxyCarry]);
+    // The repeated turn replaced the one it corrected.
+    expect(screen.getByLabelText("Prior question 2")).toHaveValue("Why?");
+    expect(screen.queryByLabelText("Prior question 3")).not.toBeInTheDocument();
+  });
+
+  it("looks a clarification up as a standalone question with the same text", async () => {
+    const prepares: { question?: string; context?: { turns?: unknown[] }; context_use?: string }[] =
+      [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = pathFromInput(input);
+        if (path === "/api/ask-jul") return Promise.resolve(response(overview));
+        const body = JSON.parse(requestBody(init?.body)) as (typeof prepares)[number];
+        prepares.push(body);
+        if (prepares.length === 1)
+          return Promise.resolve(
+            response({
+              result: {
+                ...answer,
+                status: "clarification_needed",
+                reason: "ambiguous_reference",
+                answer: 'What does "that" refer to?',
+                provider_egress: "not_sent",
+                citations: [],
+                context_use: "none",
+                context_use_source: "automatic",
+              },
+            }),
+          );
+        return Promise.resolve(
+          response({
+            result: localAnswer({ context_use: "none", context_use_source: "operator" }),
+          }),
+        );
+      }),
+    );
+    renderPanel();
+    await askFirstQuestion("How do I validate that?");
+    expect(await screen.findByText("none in this conversation")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Look this up as a standalone question" }));
+    expect(
+      await screen.findByText("Proxy to a backend · docs/getting-started.md#proxy-to-a-backend"),
+    ).toBeInTheDocument();
+    expect(prepares[1]).toEqual({
+      question: "How do I validate that?",
+      context: { turns: [], topic_ids: [] },
+      context_use: "omit",
+    });
+  });
+
+  it("does not label a first turn that had no earlier conversation", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const path = pathFromInput(input);
+        if (path === "/api/ask-jul") return Promise.resolve(response(overview));
+        return Promise.resolve(
+          response({
+            result: localAnswer({ context_use: "none", context_use_source: "automatic" }),
+          }),
+        );
+      }),
+    );
+    renderPanel();
+    await askFirstQuestion(firstProxyCarry.question);
+    await screen.findByLabelText("Prior question 1");
+    expect(screen.queryByText("Earlier conversation:")).not.toBeInTheDocument();
+  });
+
+  it("repeats a switch's pending withdrawal with keepalive when the page is left", async () => {
+    const confirms: { token: string; keepalive: boolean }[] = [];
+    let prepares = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = pathFromInput(input);
+        if (path === "/api/ask-jul") return Promise.resolve(response(overview));
+        if (path === "/api/ask-jul/confirm") {
+          const body = JSON.parse(requestBody(init?.body)) as { token: string };
+          confirms.push({ token: body.token, keepalive: init?.keepalive === true });
+          // The in-page withdrawal never settles, as when the page unloads mid-request.
+          if (init?.keepalive !== true) return new Promise<Response>(() => undefined);
+          return Promise.resolve(response({ ...answer, provider_egress: "not_sent" }));
+        }
+        prepares += 1;
+        if (prepares === 1) return Promise.resolve(response({ result: localAnswer() }));
+        return Promise.resolve(
+          response({
+            preview: {
+              ...previewFor(`preview-${String(prepares)}`, "Follow-up"),
+              context_use: prepares === 2 ? "included" : "omitted",
+              context_use_source: prepares === 2 ? "automatic" : "operator",
+            },
+            result: answer,
+          }),
+        );
+      }),
+    );
+    renderPanel();
+    await askFirstQuestion(firstProxyCarry.question);
+    await screen.findByLabelText("Prior question 1");
+    await askFirstQuestion("Follow-up");
+    fireEvent.click(await screen.findByRole("button", { name: "Leave out earlier conversation" }));
+    await waitFor(() => {
+      expect(prepares).toBe(3);
+    });
+    expect(confirms).toEqual([{ token: "preview-2", keepalive: false }]);
+    // The new review stays hidden until Jul confirms the old one was withdrawn.
+    expect(screen.queryByRole("button", { name: "Send to provider" })).not.toBeInTheDocument();
+
+    window.dispatchEvent(new Event("pagehide"));
+    await waitFor(() => {
+      expect(confirms).toEqual(
+        expect.arrayContaining([
+          { token: "preview-2", keepalive: true },
+          { token: "preview-3", keepalive: true },
+        ]),
+      );
+    });
+  });
+
+  it("shows no new review when a switch cannot withdraw the one it replaces", async () => {
+    const confirms: { token: string; confirmed: boolean }[] = [];
+    let prepares = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = pathFromInput(input);
+        if (path === "/api/ask-jul") return Promise.resolve(response(overview));
+        if (path === "/api/ask-jul/confirm") {
+          const body = JSON.parse(requestBody(init?.body)) as (typeof confirms)[number];
+          confirms.push(body);
+          if (body.token === "preview-2")
+            return Promise.resolve(response({ error: "admin unavailable" }, 503));
+          return Promise.resolve(response({ ...answer, provider_egress: "not_sent" }));
+        }
+        prepares += 1;
+        if (prepares === 1) return Promise.resolve(response({ result: localAnswer() }));
+        return Promise.resolve(
+          response({
+            preview: {
+              ...previewFor(`preview-${String(prepares)}`, "Follow-up"),
+              context_use: prepares === 2 ? "included" : "omitted",
+              context_use_source: prepares === 2 ? "automatic" : "operator",
+            },
+            result: answer,
+          }),
+        );
+      }),
+    );
+    renderPanel();
+    await askFirstQuestion(firstProxyCarry.question);
+    await screen.findByLabelText("Prior question 1");
+    await askFirstQuestion("Follow-up");
+    fireEvent.click(await screen.findByRole("button", { name: "Leave out earlier conversation" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Jul did not confirm that the earlier review was withdrawn",
+      );
+    });
+    expect(screen.getByRole("status")).toHaveTextContent("the new request was not shown");
+    expect(screen.queryByRole("button", { name: "Send to provider" })).not.toBeInTheDocument();
+    expect(screen.queryByText("not included (chosen by you)")).not.toBeInTheDocument();
+    // The prepared replacement is withdrawn rather than left sendable on Jul.
+    await waitFor(() => {
+      expect(confirms).toContainEqual({ token: "preview-3", confirmed: false });
+    });
+    expect(confirms.filter((c) => c.confirmed)).toEqual([]);
+    // The corrected turn is back, so the switch can be tried again.
+    expect(screen.getByLabelText("Prior question 1")).toBeInTheDocument();
+    expect(
+      await screen.findByRole("button", { name: "Leave out earlier conversation" }),
+    ).toBeInTheDocument();
+  });
+
+  it("puts the corrected turn back when its repeat fails", async () => {
+    let prepares = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const path = pathFromInput(input);
+        if (path === "/api/ask-jul") return Promise.resolve(response(overview));
+        prepares += 1;
+        if (prepares === 1) return Promise.resolve(response({ result: localAnswer() }));
+        if (prepares === 3) return Promise.resolve(response({ error: "admin unavailable" }, 503));
+        return Promise.resolve(
+          response({
+            result: localAnswer({
+              question: "Why?",
+              context_use: "omitted",
+              context_use_source: "automatic",
+              carry_forward: { ...firstProxyCarry, question: "Why?" },
+            }),
+          }),
+        );
+      }),
+    );
+    renderPanel();
+    await askFirstQuestion(firstProxyCarry.question);
+    await screen.findByLabelText("Prior question 1");
+    await askFirstQuestion("Why?");
+    expect(await screen.findByLabelText("Prior question 2")).toHaveValue("Why?");
+
+    fireEvent.click(screen.getByRole("button", { name: "Include earlier conversation" }));
+    await waitFor(() => {
+      expect(prepares).toBe(3);
+    });
+    expect(await screen.findByLabelText("Prior question 2")).toHaveValue("Why?");
+    expect(screen.getByText("not included (chosen by Jul)")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Include earlier conversation" })).toBeEnabled();
+  });
+
+  it("keeps the corrected turn when its repeat is declined or the page is left", async () => {
+    for (const ending of ["decline", "pagehide"] as const) {
+      let prepares = 0;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((input: RequestInfo | URL) => {
+          const path = pathFromInput(input);
+          if (path === "/api/ask-jul") return Promise.resolve(response(overview));
+          if (path === "/api/ask-jul/prepare") {
+            prepares += 1;
+            if (prepares === 1) return Promise.resolve(response({ result: localAnswer() }));
+            if (prepares === 2)
+              return Promise.resolve(
+                response({
+                  result: localAnswer({
+                    question: "Why?",
+                    context_use: "omitted",
+                    context_use_source: "automatic",
+                    carry_forward: { ...firstProxyCarry, question: "Why?" },
+                  }),
+                }),
+              );
+            // The repeat needs the provider, so it stops at a review.
+            if (ending === "pagehide") return new Promise<Response>(() => undefined);
+            return Promise.resolve(
+              response({
+                preview: {
+                  ...previewFor("send", "Why?"),
+                  context_use: "included",
+                  context_use_source: "operator",
+                },
+                result: answer,
+              }),
+            );
+          }
+          return Promise.resolve(response({ ...answer, provider_egress: "not_sent" }));
+        }),
+      );
+      const { unmount } = renderPanel();
+      await askFirstQuestion(firstProxyCarry.question);
+      await screen.findByLabelText("Prior question 1");
+      await askFirstQuestion("Why?");
+      expect(await screen.findByLabelText("Prior question 2")).toHaveValue("Why?");
+
+      fireEvent.click(screen.getByRole("button", { name: "Include earlier conversation" }));
+      await waitFor(() => {
+        expect(screen.queryByLabelText("Prior question 2")).not.toBeInTheDocument();
+      });
+      if (ending === "decline") {
+        fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+        expect(
+          await screen.findByText(/No provider request was sent, and the earlier turn is kept\./),
+        ).toBeInTheDocument();
+      } else {
+        await screen.findByRole("button", { name: "Cancel request" });
+        fireEvent(window, new Event("pagehide"));
+      }
+      expect(await screen.findByLabelText("Prior question 2")).toHaveValue("Why?");
+      expect(screen.getByText("not included (chosen by Jul)")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Include earlier conversation" })).toBeEnabled();
+      unmount();
+    }
+  });
+
+  it("keeps the corrected turn when its repeat carries nothing forward", async () => {
+    let prepares = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const path = pathFromInput(input);
+        if (path === "/api/ask-jul") return Promise.resolve(response(overview));
+        prepares += 1;
+        if (prepares === 1) return Promise.resolve(response({ result: localAnswer() }));
+        if (prepares === 3)
+          return Promise.resolve(
+            response({
+              result: localAnswer({
+                question: "Why?",
+                status: "clarification_needed",
+                reason: "ambiguous_reference",
+                context_use: "none",
+                context_use_source: "operator",
+                carry_forward: undefined,
+              }),
+            }),
+          );
+        return Promise.resolve(
+          response({
+            result: localAnswer({
+              question: "Why?",
+              context_use: "included",
+              context_use_source: "automatic",
+              carry_forward: { ...firstProxyCarry, question: "Why?" },
+            }),
+          }),
+        );
+      }),
+    );
+    renderPanel();
+    await askFirstQuestion(firstProxyCarry.question);
+    await screen.findByLabelText("Prior question 1");
+    await askFirstQuestion("Why?");
+    expect(await screen.findByLabelText("Prior question 2")).toHaveValue("Why?");
+
+    fireEvent.click(screen.getByRole("button", { name: "Leave out earlier conversation" }));
+    expect(
+      await screen.findByText(
+        "Asking again ended with clarification needed and added no turn, so the earlier turn and its answer are kept.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("Prior question 2")).toHaveValue("Why?");
+    // The decision line and its action describe the kept turn.
+    expect(screen.getByText("included (chosen by Jul)")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Leave out earlier conversation" })).toBeEnabled();
+  });
+
+  it("keeps the context switch unavailable while a provider send is in flight", async () => {
+    let prepares = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = pathFromInput(input);
+        if (path === "/api/ask-jul") return Promise.resolve(response(overview));
+        if (path === "/api/ask-jul/prepare") {
+          prepares += 1;
+          if (prepares === 1) return Promise.resolve(response({ result: localAnswer() }));
+          return Promise.resolve(
+            response({
+              preview: {
+                ...previewFor("send", "Follow-up"),
+                context_use: "included",
+                context_use_source: "automatic",
+              },
+              result: answer,
+            }),
+          );
+        }
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => {
+              reject(new DOMException("Aborted", "AbortError"));
+            },
+            { once: true },
+          );
+        });
+      }),
+    );
+    renderPanel();
+    await askFirstQuestion(firstProxyCarry.question);
+    await screen.findByLabelText("Prior question 1");
+    await askFirstQuestion("Follow-up");
+    fireEvent.click(await screen.findByRole("button", { name: "Send to provider" }));
+    const toggle = await screen.findByRole("button", { name: "Leave out earlier conversation" });
+    await waitFor(() => {
+      expect(toggle).toBeDisabled();
+    });
+    fireEvent.click(toggle);
+    expect(prepares).toBe(2);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel request" }));
+    expect(await screen.findByText(/Provider egress: unknown/)).toBeInTheDocument();
   });
 
   it("accepts the anchor-free generated build source in the preview", async () => {

@@ -143,6 +143,11 @@ type result struct {
 	CarryForward *Turn `json:"carry_forward,omitempty"`
 	// Suggestions are starter questions offered when Jul cannot match.
 	Suggestions []Starter `json:"suggestions,omitempty"`
+	// ContextUse states how carried context was used to prepare this turn
+	// and ContextUseSource whether Jul or the operator decided it. Neither
+	// says anything about egress.
+	ContextUse       contextUse       `json:"context_use,omitempty"`
+	ContextUseSource contextUseSource `json:"context_use_source,omitempty"`
 }
 
 // providerEgress reports what Jul can establish about the provider send.

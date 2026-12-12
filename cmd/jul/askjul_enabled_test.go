@@ -418,7 +418,7 @@ func TestAskJulChatReportsInputErrorsAndContextCommands(t *testing.T) {
 		`topic "missing" is not in the carried context`,
 		"Context unchanged: carried context exceeds its size or topic limit",
 		"use /context, /context clear",
-		"Commands: /new, /context, /quit",
+		"Commands: /new, /context, /include, /standalone, /quit",
 	} {
 		if !strings.Contains(out, expected) {
 			t.Errorf("chat output omitted %q: %s", expected, out)
@@ -551,19 +551,27 @@ func TestAskJulInputAndOutputHelpers(t *testing.T) {
 	if _, err := readAskJulQuestion(askJulErrorReader{}); err == nil {
 		t.Fatal("question reader error was discarded")
 	}
-	if confirmed, err := readAskJulConfirmation(ctx, askJulLines(strings.NewReader("YES\n"))); err != nil || !confirmed {
-		t.Fatalf("positive confirmation = %t, %v", confirmed, err)
+	for _, tc := range []struct {
+		input      string
+		switchable bool
+		want       askJulAnswer
+	}{
+		{"YES\n", false, askJulSend},
+		{"no\n", true, askJulDecline},
+		{"c\n", true, askJulSwitch},
+		{"c\n", false, askJulDecline},
+	} {
+		if answer, err := readAskJulConfirmation(ctx, askJulLines(strings.NewReader(tc.input)), tc.switchable); err != nil || answer != tc.want {
+			t.Fatalf("confirmation %q (switchable %t) = %d, %v", tc.input, tc.switchable, answer, err)
+		}
 	}
-	if confirmed, err := readAskJulConfirmation(ctx, askJulLines(strings.NewReader("no\n"))); err != nil || confirmed {
-		t.Fatalf("negative confirmation = %t, %v", confirmed, err)
-	}
-	if confirmed, err := readAskJulConfirmation(ctx, closed); err == nil || confirmed {
-		t.Fatalf("closed confirmation = %t, %v", confirmed, err)
+	if answer, err := readAskJulConfirmation(ctx, closed, true); err == nil || answer != askJulDecline {
+		t.Fatalf("closed confirmation = %d, %v", answer, err)
 	}
 	confirmationFailure := make(chan askJulLine, 1)
 	confirmationFailure <- askJulLine{err: errors.New("confirmation input failed")}
-	if confirmed, err := readAskJulConfirmation(ctx, confirmationFailure); err == nil || confirmed {
-		t.Fatalf("confirmation read error = %t, %v", confirmed, err)
+	if answer, err := readAskJulConfirmation(ctx, confirmationFailure, true); err == nil || answer != askJulDecline {
+		t.Fatalf("confirmation read error = %d, %v", answer, err)
 	}
 	if !allowAskJul(ctx, "operator-local") || allowAskJul(ctx, "viewer") {
 		t.Fatal("local CLI authorization accepted an unexpected principal")

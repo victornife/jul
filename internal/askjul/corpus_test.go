@@ -215,8 +215,14 @@ type evaluationPack struct {
 }
 
 type referenceEvaluation struct {
-	Query      string `toml:"query"`
-	RefersBack bool   `toml:"refers_back"`
+	Query     string `toml:"query"`
+	Reference string `toml:"reference"`
+}
+
+var referenceLabels = map[string]referenceKind{
+	"none":         referenceNone,
+	"with_content": referenceWithContent,
+	"bare":         referenceBare,
 }
 
 type openEvaluation struct {
@@ -486,7 +492,7 @@ func TestSelfContainedQuestionsIgnoreCarriedContext(t *testing.T) {
 		queries = append(queries, testCase.Query)
 	}
 	for _, testCase := range pack.ReferenceCases {
-		if !testCase.RefersBack {
+		if testCase.Reference == "none" {
 			queries = append(queries, testCase.Query)
 		}
 	}
@@ -611,38 +617,180 @@ func TestReferenceClassificationCorpus(t *testing.T) {
 		t.Fatalf("reference cases = %d, want at least 40", len(pack.ReferenceCases))
 	}
 	s := testService(t, false, nil, nil, nil)
+	for _, testCase := range pack.ReferenceCases {
+		want, ok := referenceLabels[testCase.Reference]
+		if !ok {
+			t.Fatalf("%q: unknown reference label %q", testCase.Query, testCase.Reference)
+		}
+		checkReferenceDecision(t, s, testCase.Query, want)
+	}
+}
+
+// referenceGrammar generates questions from the grammatical patterns the
+// classifier decides, so a rule is tested across its slot fillers instead of
+// by the wordings a review happened to find. Every generated question goes
+// through checkReferenceDecision, with every sentence ending.
+func referenceGrammar() map[string]referenceKind {
+	cases := map[string]referenceKind{}
+	add := func(kind referenceKind, templates []string, fills ...[]string) {
+		var expand func(string, int)
+		expand = func(text string, slot int) {
+			if slot == len(fills) {
+				cases[text] = kind
+				return
+			}
+			for _, fill := range fills[slot] {
+				expand(strings.Replace(text, "%s", fill, 1), slot+1)
+			}
+		}
+		for _, template := range templates {
+			expand(template, 0)
+		}
+	}
+	clauseTakers := []string{"How do I check that", "How do I verify that", "How do I confirm that",
+		"How do I make sure that", "How do I ensure that", "How can I be sure that"}
+	nouns := []string{"route", "upstream", "listener", "backend"}
+
+	// A demonstrative after a verb that does not take a clause, whatever
+	// follows it: an infinitive, a bare verb, a phrase or a nested relative.
+	tails := []string{" to have a 5s timeout", " to be used as a fallback", " set a response header",
+		" match the upstream", " have priority", " with a rule that can match /api", " for HTTPS traffic",
+		" with health checks enabled", " is checked before a prefix match"}
+	add(referenceWithContent, []string{"How do I configure that %s%s?", "How do I make that %s%s?",
+		"Can I point that %s%s?", "How do I change that %s%s?", "How can I tell if that %s%s?"},
+		nouns, append([]string{""}, tails...))
+	// After an auxiliary, "that N" needs more of the clause; "Why does that
+	// route?" alone reads "route" as the verb of a bare pronoun.
+	add(referenceWithContent, []string{"Why does that %s%s?"}, nouns, tails)
+	// A clause-taker followed by a demonstrative with no verb of its own.
+	add(referenceWithContent, []string{"%s %s%s?"}, clauseTakers, nouns, []string{"", " for HTTPS traffic",
+		" with a rule that can match /api", " with health checks enabled"})
+
+	// A plural cannot follow a demonstrative: "that" begins a clause.
+	add(referenceNone, []string{"%s %s%s?"}, clauseTakers, []string{"requests", "retries", "headers", "upstreams"},
+		[]string{" are enabled", " with a trailing slash are redirected", " with a trailing slash reach the upstream",
+			" passed through the WAF retain headers", " forwarded to the upstream keep their headers",
+			" to the upstream are retried", " reach /api", " for /api are healthy", " use HTTP/2"})
+	// Names and determiner phrases begin a clause after a clause-taker.
+	add(referenceNone, []string{"%s %s%s?"}, clauseTakers, []string{"gRPC", "WASM", "TLS", "HTTP/3", "HTTPS"},
+		[]string{" is enabled", " was negotiated", " works", " and WASM are enabled", " reaches the upstream"})
+	add(referenceNone, []string{"%s %s%s?"}, clauseTakers, []string{"the configuration", "each route",
+		"every upstream", "the status"}, []string{" is valid", " has a timeout"})
+	// Relative "that" after a noun.
+	add(referenceNone, []string{"Is there a %s that %s?"}, nouns, []string{"matches every path", "matches /api/v1",
+		"matches", "can match /api", "has priority"})
+	// "the same N" with a set or a standard of its own.
+	add(referenceNone, []string{"Can I use the same %s for %s?"}, []string{"port", "upstream", "timeout"},
+		[]string{"HTTP and HTTPS", "HTTP and HTTPS traffic", "GET and POST requests", "/api and /admin",
+			"routes and upstreams", "example.com and www.example.com", "http_proxy and grpc_proxy", "all routes"})
+	add(referenceNone, []string{"Can the admin API use the same %s as the proxy listener?", "Can two routes use the same %s?",
+		"Can routes share the same %s?"}, []string{"port", "upstream", "timeout"})
+	// "the same N" whose "and"/"or" joins a predicate keeps the context.
+	add(referenceWithContent, []string{"Can I use the same %s for WebSocket %s?", "Can I use the same %s %s?"},
+		[]string{"upstream", "port", "timeout"}, []string{"and enable retries", "and restart", "and set a timeout",
+			"or disable retries", "and enable HTTP/3"})
+	// Bare references have nothing of their own to look up.
+	add(referenceBare, []string{"%s?"}, []string{"How do I validate that", "How do I do that", "Is that correct",
+		"Is that enabled", "What does that do", "Is it supported", "Is it the same", "Can I do the same for upstreams",
+		"How do I apply this", "Where do I put them", "Can you explain the previous answer",
+		"Can I use the same upstream as before", "Can I use the same upstream as you suggested", "Can you explain again",
+		"Which is better, the former or the latter", "What timeout should I set for it", "Is it what you meant",
+		"What did you mean earlier"})
+	// A referring "it" with a complement of its own keeps the context and is
+	// looked up.
+	add(referenceWithContent, []string{"%s?"}, []string{"Is it configured to accept gRPC", "Is it set to cache redirects",
+		"Does it make sense to enable retries", "Is it guaranteed that retries preserve headers",
+		"Does it need to be reloaded to apply a new route"})
+	// An earlier clause that names a thing resolves a pronoun; one that only
+	// has words keeps the context.
+	add(referenceNone, []string{"%s %s?"}, []string{"I set a timeout on an upstream but", "I configured two upstreams.",
+		"When a route matches,", "I enabled HTTP/3 and"}, []string{"how do I test it", "why is it ignored",
+		"how do I validate that", "where do I see them"})
+	add(referenceWithContent, []string{"%s %s?"}, []string{"For production traffic,", "Before enabling TLS,",
+		"Thanks for the details,"}, []string{"is it supported", "how do I validate that", "does it work"})
+	// Discourse words keep the context unless they describe a version or a
+	// number.
+	add(referenceWithContent, []string{"%s?"}, []string{"How do I configure the above route", "Can I use the upstream from earlier",
+		"How do I reload the route again", "Is the previous route still matched",
+		"Can I use the upstream you suggested", "Does the route I mentioned need a timeout"})
+	add(referenceNone, []string{"%s?"}, []string{"Does the previous version support HTTP/3", "Are earlier releases affected",
+		"Can I bind ports above 1024", "Does routing differ in versions earlier than 1.2",
+		"Can I go back to the previous release"})
+	// An article or quantifier before the noun makes "that" relative.
+	add(referenceNone, []string{"Is there %s that %s?"}, []string{"a route", "an exact route", "any listener", "an error"},
+		[]string{"failed", "crashed", "occurred", "matched"})
+	// "The same" ranges over a plural subject, not over an object.
+	add(referenceNone, []string{"%s the same %s?"}, []string{"Can routes share", "Do upstreams share", "Why do exact routes use",
+		"What routes use", "Routes can use"}, []string{"port", "upstream", "timeout"})
+	add(referenceWithContent, []string{"%s the same %s?"}, []string{"Can I add headers to", "Can I configure retries on",
+		"Can I set timeouts for"}, nouns)
+	add(referenceWithContent, []string{"Can I use the same %s for WebSocket and %s retries?"}, nouns,
+		[]string{"Enable", "Disable"})
+	// After a clause-taker, a singular noun may be the thing discussed; a
+	// gerund or a plural-headed compound opens a clause.
+	add(referenceWithContent, []string{"%s %s %s?"}, clauseTakers, nouns, []string{"is enabled", "matches /api",
+		"before enabling TLS", "with headers and a timeout"})
+	add(referenceNone, []string{"%s %s?"}, clauseTakers, []string{"caching is enabled", "caching works",
+		"upstream health checks run", "route health checks are enabled", "load balancing is active"})
+	// A dummy "it" with an auxiliary or adverb chain.
+	add(referenceNone, []string{"%s %s?"}, []string{"Would it be possible", "Is it really possible", "Could it be safe",
+		"Is it actually required"}, []string{"to reload Jul", "to validate a configuration"})
+	// A dummy "it" stands for what follows.
+	add(referenceNone, []string{"%s %s?"}, []string{"Is it possible", "Is it required", "Is it safe", "It's safe",
+		"Is it recommended"}, []string{"to reload while serving traffic", "to validate a configuration"})
+	return cases
+}
+
+func TestReferenceGrammarMatrix(t *testing.T) {
+	cases := referenceGrammar()
+	if len(cases) < 500 {
+		t.Fatalf("grammar matrix = %d questions, want at least 500", len(cases))
+	}
+	s := testService(t, false, nil, nil, nil)
+	for question, want := range cases {
+		checkReferenceDecision(t, s, question, want)
+	}
+}
+
+// checkReferenceDecision asserts one question's reference decision under
+// every sentence ending, the carried turns it keeps, and how a fresh session
+// treats it: a bare reference asks, a self-contained question never does, and
+// a reference with content asks only when retrieval finds nothing for it.
+func checkReferenceDecision(t *testing.T, s *service, question string, want referenceKind) {
+	t.Helper()
 	prior := Context{
 		Turns:    []Turn{{Question: "A broader route wins when I expected an exact match. Why?", Answer: "The exact route is checked first."}},
 		TopicIDs: []string{"route-selection"},
 	}
-	for _, testCase := range pack.ReferenceCases {
-		t.Run(testCase.Query, func(t *testing.T) {
-			// Operators end questions with "?", ".", "!" or nothing.
-			stem := strings.TrimRight(testCase.Query, "?.! ")
-			for _, variant := range []string{stem, stem + ".", stem + "?", stem + "!"} {
-				if got := refersBack(variant); got != testCase.RefersBack {
-					t.Errorf("refersBack(%q) = %t, want %t", variant, got, testCase.RefersBack)
-				}
-			}
-			if got := refersBack(testCase.Query); got != testCase.RefersBack {
-				word, _ := danglingReference(testCase.Query)
-				t.Fatalf("refersBack = %t (word %q), want %t", got, word, testCase.RefersBack)
-			}
-			carried := effectiveContext(testCase.Query, prior)
-			if testCase.RefersBack != (len(carried.Turns) == 1) {
-				t.Fatalf("carried turns = %d, want carried=%t", len(carried.Turns), testCase.RefersBack)
-			}
-			_, fresh := s.prepareRequest(Request{Question: testCase.Query}, s.build, "evaluation")
-			if (fresh.Status == statusClarification) != testCase.RefersBack {
-				t.Fatalf("fresh status = %s/%s, want clarification=%t", fresh.Status, fresh.Reason, testCase.RefersBack)
-			}
-			if testCase.RefersBack {
-				word, _ := danglingReference(testCase.Query)
-				if !strings.Contains(fresh.Answer, `"`+word+`"`) {
-					t.Fatalf("clarification %q does not name %q", fresh.Answer, word)
-				}
-			}
-		})
+	stem := strings.TrimRight(question, "?.! ")
+	for _, variant := range []string{stem, stem + ".", stem + "?", stem + "!"} {
+		if word, got := classifyReference(variant); got != want {
+			t.Errorf("classifyReference(%q) = %d (word %q), want %d", variant, got, word, want)
+			return
+		}
+	}
+	if carried := effectiveContext(question, prior); (len(carried.Turns) == 1) != (want != referenceNone) {
+		t.Errorf("%q: carried turns = %d, want kept=%t", question, len(carried.Turns), want != referenceNone)
+	}
+	_, fresh := s.prepareRequest(Request{Question: question}, s.build, "evaluation")
+	asked := fresh.Status == statusClarification
+	switch want {
+	case referenceBare:
+		word, _ := classifyReference(question)
+		if !asked || !strings.Contains(fresh.Answer, `"`+word+`"`) {
+			t.Errorf("%q: fresh = %s/%s %q, want a clarification naming %q", question, fresh.Status, fresh.Reason, fresh.Answer, word)
+		}
+	case referenceNone:
+		if asked {
+			t.Errorf("%q: self-contained question asked for clarification", question)
+		}
+	case referenceWithContent:
+		// Asks exactly when retrieval alone finds nothing to look up.
+		chosen := selectOpen(s.index.rank(question, nil, nil), s.build.Capabilities)
+		nothing := matchCuratedQuestion(s.corpus, question, nil) == nil && len(chosen.topics) == 0 && len(chosen.missing) == 0
+		if asked != nothing {
+			t.Errorf("%q: fresh = %s/%s, want clarification=%t", question, fresh.Status, fresh.Reason, nothing)
+		}
 	}
 }
 
@@ -654,9 +802,240 @@ func FuzzDanglingReference(f *testing.F) {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, question string) {
-		word, ok := danglingReference(question)
-		if ok != (word != "") {
-			t.Fatalf("danglingReference(%q) = %q, %t", question, word, ok)
+		// Only a wholly elliptical question ("Why?") has no reference word.
+		word, kind := classifyReference(question)
+		if (kind == referenceNone && word != "") || (kind == referenceWithContent && word == "") {
+			t.Fatalf("classifyReference(%q) = %q, %d", question, word, kind)
 		}
 	})
+}
+
+// Operator wordings outside the grammar matrix, labelled by how an operator
+// means them. A follow-up must never drop its context, and a self-contained
+// question must never stop at clarification in a fresh session; which of the
+// two keeping kinds a follow-up gets, or whether a self-contained question
+// keeps a removable turn, is left to the matrix.
+func TestReferenceOperatorWordings(t *testing.T) {
+	followUps := []string{
+		"Can I configure a route that way?", "Will it fail to match /api?", "Can I use the former for WebSocket?",
+		"How do I set up that route for TLS?", "Can I move that upstream to another listener?", "How do I attach a WAF rule to that route?",
+		"How do I rename that upstream?", "How do I add a header to that route?", "How do I apply rate limits to that route?",
+		"How do I disable that listener?", "Can I route traffic through that upstream?", "Does that route need a timeout?",
+		"Is that route checked first?", "Why is that upstream marked down?", "What happens if that backend fails?",
+		"Can that listener serve HTTP/3?", "How do I test that config?", "Should that route use a prefix match?",
+		"How do I check that upstream?", "How do I verify that route?", "How do I make sure that route works?",
+		"How do I confirm that listener is up?", "How do I check that backend is healthy?",
+		"Will it break existing routes?", "Does it support WebSocket?", "Can it handle gRPC?", "Will it reload automatically?",
+		"Does it need a restart?", "Can it be reloaded without downtime?", "Is it safe for production?", "Is it enabled by default?",
+		"How do I turn it off?", "Can I disable it for one route?", "Where is it configured?", "Why does it return 404?",
+		"Can you show that again?", "How do I check that it works?", "Does it work?", "What about TLS?", "How about the listener?", "Or should I use a prefix route?", "What about the other one?", "And for upstreams?", "How about TLS for it?",
+		"Can I use the same timeout for that route?", "Do I need the same setting on the upstream?", "Is the same true for listeners?",
+		"Can I apply the same to upstreams?", "What did you say about retries earlier?", "Can I use the route you mentioned?",
+		"How do I do this for upstreams?", "Is this supported on Windows?", "How do I undo these changes?", "Are those routes checked in order?",
+		"Can I configure those upstreams with retries?", "What does that error mean?", "Why did that reload fail?",
+		"How do I fix that?", "Is that why the route matched?", "Can I make it faster?", "How do I make them use TLS?",
+		"Does the latter support retries?", "Is the former faster?", "Can I combine them?", "Should I use it with the importer?",
+		"Is it the right approach?", "How do I configure its timeout?", "What is its default?", "Can I reuse the previous route?",
+		"Can I go back to the earlier config?", "Is the above config valid?", "Why does the route from before not match?",
+		"How do I do that with the CLI?", "How do I do that in the Console?", "Can I do that without restarting?",
+		"Would that work with HTTP/3?", "Could that cause a loop?", "Is that also true for gRPC?",
+		"Who was the former maintainer?",
+		// The final executed review's lost follow-ups.
+		"Is that the default?", "Is that the right route?", "What if that fails?", "When that happens, what do I do?",
+		"How do I ensure that rule runs first?", "What are their defaults?", "Is it safe to enable?",
+		"HOW DO I VALIDATE THAT?", "Can I use the same upstream as well?", "Thanks Jul, can you explain it again?",
+		"Does it matter?", "Is it safe to turn on?", "How do I add headers to their routes?",
+		"How do I verify that route serves traffic?",
+		// The redesign review's lost follow-ups.
+		"Does that also affect WebSocket connections?", "Does that still work after a reload?", "Can I make that the default?",
+		"Can I call that the fallback?", "Do upstreams need the same?", "Why?", "How?", "With TLS?", "On Windows?",
+		"Anything else?", "Does that only apply to HTTP/2?",
+		"Which is that route?", "What is that route for?", "Can I go back to the earlier config?",
+		// The fourth executed review: fillers, lead-ins, fragments and choices.
+		"Ok why?", "Hmm, why?", "Wait, why?", "Why exactly?", "Can you elaborate?", "Please elaborate.",
+		"Can you clarify?", "What do you mean?", "What did you mean?", "Can you give an example?", "Example?",
+		"Is there another way?", "Any alternatives?", "What next?", "Otherwise?",
+		"OK, and how do I reload?", "OK and for upstreams?", "Thanks, and for listeners?", "Cool, and with TLS?",
+		"Great. And for gRPC?", "Ok. What about upstreams?", "Perfect, and for upstreams?", "So how do I do that?",
+		"Then how does it reload?", "Via the admin API?", "Even with HTTP/2?", "Using TOML?",
+		"Including WebSocket?", "Instead of a prefix route?", "Just for one route?",
+		"Should I reload instead?", "Should I restart instead?", "Can I use TOML instead?",
+		"Can I use a prefix route instead?", "Is HTTP/2 better instead?", "Did you say that routes preserve headers?",
+		"Is the first approach in the list safe?", "Is the second option in the answer better?",
+		"Is the second approach on the list faster?", "Do you and the docs mean the same thing?",
+		"So how do I reload?", "So do I restart?", "So what should I set?", "So what do I change?",
+		"Then what should I set?", "Then what do I change?", "So which port?", "So why does the reload fail?",
+		"So how long should the timeout be?", "So should I use HTTP/3?", "Then do I need a certificate?",
+		"So TLS is required?", "Are you saying that the route is shadowed?", "What do you recommend instead?", "Why not use a prefix route instead?",
+		"Reloading instead?", "Only for /api?",
+		"Which one should I pick?", "The first one?", "The second option?", "Does it matter which one I use?",
+		"What did you mean by shadowed?", "Your suggestion doesn't work.",
+		// Guards on the fourth review's fixes.
+		"What else do I need for TLS?", "Can I enable retries, for that upstream, too?",
+		"Why did the earlier reload fail?", "Can I give that a timeout and reload?",
+		"Can I set that as the default and restart?", "Is that, in production, safe?",
+		// The fifth executed review: acknowledgements, choices, anaphoric "one",
+		// fragments and verb objects keep the earlier turn.
+		"Makes sense - does it support HTTP/3?", "Understood; how do I enable it?", "Noted; is it on by default?",
+		"Good point; does it also cover WebSocket?", "Interesting: why does it fail on reload?",
+		"Gotcha - how do I turn it off?", "Ah... how do I turn it off?", "Sorry: does it need a restart?",
+		"Follow-up: is it safe in production?", "Quick follow-up - does it support gRPC?",
+		"Fair enough; can I disable them?", "Agreed; can I enable it per route?", "Oh: is it enabled by default?",
+		"Which is better?", "Which is faster?", "Which should I use?", "What would you recommend?",
+		"Which do you recommend?", "What do you suggest?", "What's your recommendation?", "Which runs first?",
+		"Which one wins?", "Can I, for both, add retries?", "Can I, for each, set a timeout?",
+		"Can I, for either, enable TLS?", "Can I, like you said, skip the reload?",
+		"Can I give that a timeout that is longer?", "Should I give that a name that is unique?",
+		"Can I assign that a priority which is higher than the default?",
+		"Can you make that the default for routes that are new?", "Doing that will break routes?",
+		"Changing that would require a restart?", "Enabling that will affect gRPC?", "Undoing that would be safe?",
+		"If I change that will Jul reload?", "Can I use a different one?", "Is there a newer one?",
+		"Should I create a new one?", "Do the old ones still work?", "Is the new one faster?",
+		"Does the second option need TLS?", "Can I use the second option with TLS?", "Is the first approach faster?",
+		"Does the last command need sudo?", "Can you repeat the last step?", "Even when the upstream is down?",
+		"Even if TLS is disabled?", "Only if retries are enabled?", "Unless I restart?", "When using HTTP/3?",
+		"While the reload is running?", "Because of the timeout?", "Due to the timeout?", "Just the admin API?",
+		"Through the Console or the CLI?", "For the /api route as well?", "So the exact route wins?",
+		"So I should use a prefix route?", "Then I need to restart?",
+		"Is it fast enough to handle 10k requests per second?", "Is it able to proxy gRPC?",
+		"Is it ready to serve traffic?", "Using TOML?", "Got it.", "What is the default one?",
+		"Jul routes that request to which upstream?", "Can I set a timeout for each?", "Do both need TLS?", "Why?",
+		"How do I validate that?", "Ok why?", "OK, and for upstreams?", "Why does that route have priority?",
+		"Can I enable retries, for that upstream, too?",
+		// The sixth executed review.
+		"So that means I have to reload?", "Instead of restarting the whole server?", "Reloading instead?",
+		"For gRPC upstreams behind a load balancer in production on Kubernetes?",
+	}
+	selfContained := []string{
+		"How do I configure a reverse proxy?", "How do I validate a configuration?", "Is it possible to reload Jul without downtime?",
+		"Would it be possible to reload Jul?", "Is it safe to reload while serving traffic?", "It is required to set a timeout?",
+		"Is it necessary to restart after changing TLS?", "Is it recommended to enable HTTP/3?", "Is it true that routes are checked in order?",
+		"How do I check that the configuration is valid?", "How do I verify that retries are enabled?", "How do I confirm that gRPC is enabled?",
+		"How do I make sure that caching works?", "How do I ensure that TLS certificates renew?", "How can I be sure that HTTP/3 is negotiated?",
+		"How do I check that requests reach the upstream?", "How do I test that headers are forwarded?", "How do I see that the reload succeeded?",
+		"How do I verify that WebSocket upgrades work?", "How can I tell that a route matched?", "How do I check that each route has a timeout?",
+		"How do I verify that all upstreams are healthy?", "How do I confirm that Jul is running?",
+		"Is there a route that matches every path?", "Is there a setting that limits body size?", "Is there an option that disables retries?",
+		"What is the setting that controls timeouts?", "Which route that matches /api wins?", "How do I find routes that never match?",
+		"How do I write a rule that blocks bots?", "Can I add a header so that the upstream sees the client IP?",
+		"Can two routes use the same port?", "Can the admin API use the same port as the proxy listener?", "Can I use the same port for HTTP and HTTPS?",
+		"Do all routes share the same timeout?", "Can multiple upstreams have the same name?", "Are the timeouts the same for all routes?",
+		"Does the previous version support HTTP/3?", "Can I bind ports above 1024?", "Are earlier releases affected?",
+		"Can I roll back to the previous release?", "How do I see the previous configuration revision?",
+		"I set a timeout on an upstream but it is ignored. Why?", "I enabled HTTP/3 but it does not work. Why?",
+		"When a route matches, does it keep the host header?", "I added a route and it returns 404. Why?",
+		"I configured two upstreams. How do I balance them?", "How do I enable caching and test it?", "My upstream is down; how do I find out why it failed?",
+		"What is the difference between a prefix route and an exact route?", "How do I import an nginx config?", "What does jul check do?",
+		"How do I see the serving state?", "What does reload do if validation fails?", "How do I configure retries for an upstream?",
+		"How do I add a response header?", "How do I set a 5s timeout on a route?", "How does route priority work?",
+		"Why does a broader route win over an exact one?", "How do I enable the admin console?", "Where are access logs written?",
+		"How do I rotate TLS certificates?", "What is the default timeout?", "Can I use environment variables in the config?",
+		"How do I run jul diff?", "How do I apply a plan?", "What does jul status show?",
+		// The final executed review's blocked self-contained questions.
+		"HOW DO I CHECK THAT THE CONFIGURATION IS VALID?", "How do I verify that only admins can reload?",
+		"How do I check that both listeners are up?", "Does it seem possible to reload Jul?",
+		"Does it matter whether retries are on?", "Is it a good idea to enable retries?", "Is it worth enabling HTTP/3?",
+		"Can I use the same port as nginx?", "How do I validate the config before reloading it?",
+		"Jul crashes on reload, how do I debug it?", "Is it safe to reload?", "Why do routes ignore their timeouts?",
+		// The redesign review's blocked self-contained questions.
+		"How do I list routes and sort them by priority?", "Does it matter which order routes are listed in?",
+		"It seems reloads are slow. How do I profile Jul?", "What does it mean when a route is shadowed?",
+		"How does Jul pick its default listener?", "Is the config format the same across releases?",
+		"Can I preview changes before applying them?", "How do I check that... the config is valid?", "What is Jul?",
+		"How do I check that … the config is valid?",
+		"What route that matches /api has priority?", "How do I restore an earlier revision?",
+		// The fourth executed review: constructions that blocked or kept turns.
+		"Is it worth using HTTP/3?", "Is it worth doing a dry run before reload?",
+		"Is it a problem if two routes overlap?", "Is it an issue if routes overlap?",
+		"Is it a problem when the upstream is slow?", "Is it possible, in production, to reload Jul?",
+		"Is it, in general, safe to reload Jul?", "Is it possible, without root, to bind port 80?",
+		"TLS - how do I enable it?", "TLS... how do I enable it?", "Caching - how do I turn it on?",
+		"Retries — how do they work?", "Timeouts: how do they work?", "Route priority: how is it decided?",
+		"Can Jul detect that an upstream is down?", "How do I tell Jul that an upstream is down?",
+		"What if I forget that the timeout is per route?", "How do I view earlier reloads?",
+		"How do I view the history of earlier reloads?", "What else can Jul do besides proxying?",
+		"Is it common practice to run Jul behind a CDN?",
+		"Is it worth the effort to migrate from nginx?", "I wrote a rule to block bots but it blocks everyone. Why?",
+		"Which of these is faster: HTTP/2 or HTTP/3?", "Which of these is better: prefix or exact routes?",
+		"How do I drop requests that time out?", "How do I strip headers that contain secrets?",
+		"Is it good practice to run Jul as root?", "How long does it take to reload?",
+		"Thanks! How do I enable caching?", "Is there another way to reload Jul?",
+		// The fifth executed review: these stay self-contained.
+		"Got it. Does Jul support HTTP/3?", "Got it! How do I add TLS to a listener?",
+		"Got it, thanks. How do I enable caching?", "Is it safe, during peak traffic, to reload Jul?",
+		"Is it possible, during a reload, to keep connections open?", "Is it safe, while serving traffic, to reload Jul?",
+		"Is it possible, if needed, to roll back a config?", "Is it safe, given heavy load, to enable retries?",
+		"Can Jul warn me that a certificate expires soon?", "Does it make a difference whether retries are on?",
+		"Running Jul in Docker?", "Migrating from nginx?", "Upgrading from 1.2 to 1.3?", "Caching support?",
+		"Which one of the listeners handles TLS?", "Which one is faster, HTTP/2 or HTTP/3?",
+		"How do I route everything else to the default upstream?", "Can I give each route its own timeout?",
+		"Can I configure Jul so that it reloads automatically?", "I upgraded Jul and now it fails to start. Why?",
+		"That worked, thanks. How do I add a header?", "Thanks, that worked. How do I add a header?",
+		"Can I log requests that fail?", "Can I reject requests that lack a Host header?",
+		"Quick question: how do I enable TLS?", "Which is the default load balancing policy?",
+		"What do you recommend for rate limiting?", "Which is faster, HTTP/2 or HTTP/3?",
+		"Which of the listeners is faster?", "What is the first step to set up TLS?",
+		"Can I verify that the route that matches /api is used?", "Can I verify that the route that I configured is used?",
+		"If I change the timeout, will Jul reload?", "When does Jul reload the config?", "When is a route shadowed?",
+		"If TLS is disabled, does Jul redirect to HTTPS?", "Is the new listener faster than the old listener?",
+		"How do I configure a new upstream?", "Can I create a new route?", "How does Jul pick the first matching route?",
+		"Does Jul log the last request?", "Does Jul support HTTP/3?", "How do I enable caching?",
+		// The sixth executed review: clause links, named options, "each" with a
+		// verb, long questions after "so", and HTTP responses.
+		"Can I validate routes before they are applied?", "How do I test certificates before they expire?",
+		"Can Jul retry requests until they succeed?", "How do I drain upstreams after they fail health checks?",
+		"Does Jul buffer request bodies before it forwards them?", "Can I inspect headers before Jul forwards them?",
+		"How do I renew a certificate before it expires?", "Can I rewrite responses before they reach the client?",
+		"Can I rewrite upstream responses before they reach the client?",
+		"How do I log requests once they are rejected by the WAF?", "Which is faster, gzip or brotli?",
+		"Which is better for static files: caching or compression?",
+		"Which matches first, an exact route or a prefix route?", "Which is safer for production: hot reload or restart?",
+		"Which is preferable for /static, a prefix route or a regex route?",
+		"Which comes first in the request pipeline, WAF or rate limiting?",
+		"Which is better for APIs: caching or rate limiting?",
+		"Which should I use for sessions, sticky routing or a shared cache?",
+		"Which is more secure, mTLS or token authentication?", "Which wins, the route timeout or the upstream timeout?",
+		"Which runs first, rewrite or redirect?", "Which is better: a prefix route or an exact route?",
+		"Which do you recommend for Kubernetes, a DaemonSet or a Deployment?", "Which is better, nginx or jul?",
+		"Which is faster: memory or disk?", "Which is safer, reload or restart?", "Which is better, retries or hedging?",
+		"Which is better for TLS, certbot or the built-in ACME client?",
+		"Which one is the default, round robin or random?", "Can each route have its own timeout?",
+		"Can each listener have its own certificate?", "Can each tenant have its own WAF policy?",
+		"What does each field in the access log mean?", "What does each column in the routes table mean?",
+		"So how do I enable HTTP/3 in Jul?", "Then how do I reload the config without downtime?",
+		"So what is the default upstream timeout?", "So is HTTP/3 enabled by default?",
+		"Then does Jul need a restart after changing the listener port?", "OK so how do I configure rate limiting?",
+		"Alright, so how do I enable caching for /static?",
+		// The sixth review's re-check: a question after "so"/"then" stands on
+		// its own words.
+		"So how do I add a route?", "So how does Jul pick an upstream?", "So how do I enable TLS?",
+		"So how do I reload Jul?", "Then what is a route?", "So what is HTTP/3?", "So what is Jul?",
+		"Then how do I enable caching?", "Can I see the previous command history?",
+		"Can Jul return 404 instead?", "Why does Jul return 502 instead?",
+		"Why does my route return the default page instead?", "Why is the request sent to the fallback upstream instead?",
+		"Why does Jul serve HTTP/1.1 instead?", "My route matches /api/v1 instead. Why?",
+		"Why is the admin listener bound to localhost instead?", "Can Jul log to stdout instead?",
+		"Does Jul use the system resolver instead?", "Why are requests going to port 80 instead?",
+		"How do I inspect the previous response headers in the access log?",
+		"Is the same response served from cache to every client?", "Can Jul return the same response for HEAD and GET?",
+		"Caching API responses: is it safe?", "Caching upstream responses: is it safe?",
+		"Does Jul guarantee that retries preserve headers?", "I read that Jul supports HTTP/3; how do I enable it?",
+		"Can HTTP and HTTPS share the same listener?", "Can I use the same certificate for the admin API and the proxy?",
+		"Which wins if a route and a location both set a timeout?", "What is the first option in the reload menu?",
+		"How do I run more than one Jul instance on the same host?", "Which is the best way to expose metrics?",
+	}
+	s := testService(t, false, nil, nil, nil)
+	for _, question := range followUps {
+		if word, kind := classifyReference(question); kind == referenceNone {
+			t.Errorf("%q: follow-up classified self-contained (word %q)", question, word)
+		}
+	}
+	for _, question := range selfContained {
+		if word, kind := classifyReference(question); kind != referenceNone {
+			t.Errorf("%q: self-contained question kept earlier turns (word %q)", question, word)
+		}
+		if _, fresh := s.prepareRequest(Request{Question: question}, s.build, "evaluation"); fresh.Status == statusClarification {
+			t.Errorf("%q: self-contained question asked for clarification: %s", question, fresh.Answer)
+		}
+	}
 }

@@ -138,7 +138,7 @@ func TestAskJulCancelledConfirmationRetiresPreview(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 		cancel()
 	}()
-	result, err := askJulRequest(ctx, runtime, overview,
+	result, _, err := askJulRequest(ctx, runtime, overview,
 		askjul.Request{Question: "How do I start and validate a first reverse proxy?"}, true, lines)
 	if err == nil || result.ProviderEgress != "not_sent" {
 		t.Fatalf("cancelled confirmation = %+v, %v", result, err)
@@ -213,7 +213,7 @@ func TestAskJulPreviewWriteFailureStopsBeforeConfirmation(t *testing.T) {
 	}
 	lines := make(chan askJulLine, 1)
 	lines <- askJulLine{text: "y"}
-	_, err = askJulRequest(context.Background(), runtime, runtime.Overview(context.Background()),
+	_, _, err = askJulRequest(context.Background(), runtime, runtime.Overview(context.Background()),
 		askjul.Request{QuestionID: "first-proxy"}, true, lines)
 	if err == nil || len(lines) != 1 {
 		t.Fatalf("confirmation was read after a failed preview: %v", err)
@@ -252,5 +252,234 @@ func TestAskJulContextFitDropsOldestTurns(t *testing.T) {
 	dropped := fitAskJulContext(&conversation, overview)
 	if dropped < 2 || validateAskJulContext(conversation, overview) != nil || len(conversation.Turns) == 0 {
 		t.Fatalf("fit dropped %d, left %d turns", dropped, len(conversation.Turns))
+	}
+}
+
+func TestAskJulPreviewSwitchesEarlierConversationAndRetiresOldApproval(t *testing.T) {
+	path := askJulSettingsFile(t, `credential_ref = "${env:ASKJUL_SWITCH_CREDENTIAL}"`)
+	runtime, err := askjul.NewOperatorRuntime(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var previews []askjul.Preview
+	oldPreviewed := askJulPreviewed
+	askJulPreviewed = func(p askjul.Preview) { previews = append(previews, p) }
+	t.Cleanup(func() { askJulPreviewed = oldPreviewed })
+	var out bytes.Buffer
+	useAskJulStreams(t, &out, io.Discard, strings.NewReader(""))
+	route := askjul.Turn{
+		Question: "A broader route wins when I expected an exact match. Why?",
+		Answer:   "The exact route is checked before the prefix route.",
+		TopicIDs: []string{"route-selection"},
+	}
+	// Jul includes the turn for a follow-up; "c" drops it, a second "c"
+	// brings it back, and "n" declines the final review.
+	lines := askJulLines(strings.NewReader("c\nc\nn\n"))
+	request := askjul.Request{Question: "How can I tell if that route is checked before a prefix match?", Context: askjul.Context{Turns: []askjul.Turn{route}}}
+	overview := runtime.Overview(context.Background())
+	if _, _, err := askJulRequest(context.Background(), runtime, overview, request, true, lines); err != nil {
+		t.Fatal(err)
+	}
+	text := out.String()
+	for _, want := range []string{
+		"Earlier conversation: included (chosen by Jul)",
+		"Send this request? [y/N, c = prepare again without the earlier conversation]: ",
+		"Withdrew that review; nothing was sent. Preparing it again without the earlier conversation.",
+		"Earlier conversation: not included (chosen by you)",
+		"Send this request? [y/N, c = prepare again with the earlier conversation]: ",
+		"Earlier conversation: included (chosen by you)",
+		"Provider request cancelled; nothing was sent.",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("output omitted %q:\n%s", want, text)
+		}
+	}
+	if strings.Count(text, "Carried turn 1 question: "+route.Question) != 2 {
+		t.Errorf("carried turn shown %d times, want only in the two included previews:\n%s",
+			strings.Count(text, "Carried turn 1 question:"), text)
+	}
+	if len(previews) != 3 {
+		t.Fatalf("previews = %d, want 3", len(previews))
+	}
+	for i, want := range []string{"included", "omitted", "included"} {
+		if string(previews[i].ContextUse) != want || len(previews[i].Conversation) != map[string]int{"included": 1, "omitted": 0}[want] {
+			t.Errorf("preview %d = %s with %d turns, want %s", i, previews[i].ContextUse, len(previews[i].Conversation), want)
+		}
+		// Every switched-away or declined approval is dead on Jul.
+		if stale := runtime.Confirm(context.Background(), previews[i].Token, "operator-local", true, allowAskJul); stale.Reason != "preview_expired_or_unknown" || stale.ProviderEgress != "not_sent" {
+			t.Errorf("preview %d confirmed after it was replaced: %+v", i, stale)
+		}
+	}
+}
+
+func TestAskJulChatIncludeAndStandaloneRepeatTheTurn(t *testing.T) {
+	var out, errOut bytes.Buffer
+	useAskJulStreams(t, &out, &errOut, strings.NewReader(
+		"/include\nHow do I validate that?\n/standalone\n/new\nHow do I start and validate a first reverse proxy?\nWhy?\n"+
+			"/standalone\n/include\n/context\n/new\nHow do I validate that?\n/standalone\n"+
+			"How do I start and validate a first reverse proxy?\nWhy?\n/standalone\n/quit\n"))
+	if code := cmdAskJul(nil); code != 0 {
+		t.Fatalf("exit code = %d, stderr=%s", code, errOut.String())
+	}
+	text := out.String()
+	for _, want := range []string{
+		"Nothing to ask again. Ask a question first.",
+		"Type /standalone to look this up as a standalone question.",
+		// "Why?" has nothing of its own, so Jul includes the earlier turn.
+		"Earlier conversation: included (chosen by Jul).",
+		"Earlier conversation: not included (chosen by you).",
+		"Type /include to ask it again with the earlier conversation.",
+		"Earlier conversation: included (chosen by you).",
+		"Type /standalone to ask it again without the earlier conversation.",
+		// A self-contained question after an earlier turn.
+		"Earlier conversation: not included (chosen by Jul).",
+		// Two different earlier exchanges: Jul asks which one "Why?" follows.
+		"Remove the earlier turns it does not follow with /context drop N, or type /standalone to ask it on its own.",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("output omitted %q:\n%s", want, text)
+		}
+	}
+	// "/standalone" looked the bare question up instead of asking again for context.
+	if strings.Count(text, "(ambiguous_reference)") != 2 || strings.Count(text, "(ambiguous_context)") != 1 {
+		t.Errorf("clarifications: reference=%d context=%d, want 2 and 1:\n%s",
+			strings.Count(text, "(ambiguous_reference)"), strings.Count(text, "(ambiguous_context)"), text)
+	}
+	// The repeated "Why?" replaced its own turn rather than stacking a duplicate.
+	if strings.Count(text, `"question": "Why?"`) != 1 {
+		t.Errorf("carried \"Why?\" turns = %d, want 1:\n%s", strings.Count(text, `"question": "Why?"`), text)
+	}
+}
+
+func TestAskJulOneShotStandaloneSkipsMissingContextPrompt(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"How do I validate that?"}, "Run `jul ask --standalone QUESTION` to look this up as a standalone question."},
+		{[]string{"--standalone", "How do I validate that?"}, "jul check"},
+	} {
+		var out, errOut bytes.Buffer
+		useAskJulStreams(t, &out, &errOut, strings.NewReader(""))
+		askJulTerminal = func() bool { return false }
+		if code := cmdAskJul(tc.args); code != 0 {
+			t.Fatalf("%v: exit code = %d, stderr=%s", tc.args, code, errOut.String())
+		}
+		if !strings.Contains(out.String(), tc.want) {
+			t.Errorf("%v: output omitted %q:\n%s", tc.args, tc.want, out.String())
+		}
+		if slices.Contains(tc.args, "--standalone") && strings.Contains(out.String(), "clarification_needed") {
+			t.Errorf("--standalone still asked for context:\n%s", out.String())
+		}
+	}
+}
+
+func TestAskJulStandaloneNeedsAQuestionOnATerminal(t *testing.T) {
+	var out, errOut bytes.Buffer
+	useAskJulStreams(t, &out, &errOut, strings.NewReader("How do I validate that?\n/quit\n"))
+	if code := cmdAskJul([]string{"--standalone"}); code != 2 {
+		t.Fatalf("exit code = %d, want 2; stdout=%s", code, out.String())
+	}
+	if !strings.Contains(errOut.String(), "jul ask --standalone needs a QUESTION") || out.Len() != 0 {
+		t.Fatalf("stdout=%q stderr=%q", out.String(), errOut.String())
+	}
+}
+
+func TestAskJulChatIncludeWithNoEarlierConversationSaysSo(t *testing.T) {
+	var out, errOut bytes.Buffer
+	useAskJulStreams(t, &out, &errOut, strings.NewReader("How do I validate that?\n/include\n/quit\n"))
+	if code := cmdAskJul(nil); code != 0 {
+		t.Fatalf("exit code = %d, stderr=%s", code, errOut.String())
+	}
+	if got := strings.Count(out.String(), "There is no earlier conversation in this session to include."); got != 1 {
+		t.Fatalf("notice printed %d times:\n%s", got, out.String())
+	}
+}
+
+func TestAskJulChatKeepsTheCorrectedTurnWhenItsRepeatFails(t *testing.T) {
+	var out, errOut bytes.Buffer
+	useAskJulStreams(t, &out, &errOut, strings.NewReader(
+		"How do I start and validate a first reverse proxy?\nWhy?\n/standalone\n/context\n/quit\n"))
+	old := askJulTurn
+	t.Cleanup(func() { askJulTurn = old })
+	askJulTurn = func(ctx context.Context, runtime *askjul.Runtime, overview askjul.Overview, request askjul.Request,
+		allow bool, lines <-chan askJulLine) (askjul.Result, bool, error) {
+		if request.ContextUse != "" {
+			return askjul.Result{ProviderEgress: "not_sent"}, false, errors.New("injected repeat failure")
+		}
+		return old(ctx, runtime, overview, request, allow, lines)
+	}
+	if code := cmdAskJul(nil); code != 0 {
+		t.Fatalf("exit code = %d, stderr=%s", code, errOut.String())
+	}
+	text := out.String()
+	if !strings.Contains(text, "Ask Jul request failed: injected repeat failure") {
+		t.Fatalf("repeat did not fail:\n%s", text)
+	}
+	// /context lists both turns: the failed /standalone did not drop "Why?".
+	if !strings.Contains(text, `"question": "Why?"`) {
+		t.Errorf("corrected turn was lost after its repeat failed:\n%s", text)
+	}
+}
+
+func TestAskJulReviewDoesNotRepeatTheContextDecision(t *testing.T) {
+	path := askJulSettingsFile(t, `credential_ref = "${env:ASKJUL_REVIEWED_CREDENTIAL}"`)
+	runtime, err := askjul.NewOperatorRuntime(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	useAskJulStreams(t, &out, io.Discard, strings.NewReader(""))
+	route := askjul.Turn{
+		Question: "A broader route wins when I expected an exact match. Why?",
+		Answer:   "The exact route is checked before the prefix route.",
+		TopicIDs: []string{"route-selection"},
+	}
+	request := askjul.Request{Question: "Why does that route have priority?", Context: askjul.Context{Turns: []askjul.Turn{route}}}
+	result, reviewed, err := askJulRequest(context.Background(), runtime, runtime.Overview(context.Background()),
+		request, true, askJulLines(strings.NewReader("n\n")))
+	if err != nil || !reviewed {
+		t.Fatalf("reviewed = %v, err = %v", reviewed, err)
+	}
+	printAskJulContextChoices(result, true, reviewed)
+	text := out.String()
+	if n := strings.Count(text, "Earlier conversation: included (chosen by Jul)"); n != 1 {
+		t.Errorf("decision shown %d times, want once in the review:\n%s", n, text)
+	}
+	if !strings.Contains(text, "Type /standalone to ask it again without the earlier conversation.") {
+		t.Errorf("missing reversal step:\n%s", text)
+	}
+}
+
+func TestAskJulChatKeepsTheCorrectedTurnWhenItsRepeatAddsNothing(t *testing.T) {
+	var out, errOut bytes.Buffer
+	useAskJulStreams(t, &out, &errOut, strings.NewReader(
+		"How do I start and validate a first reverse proxy?\nWhy?\n/standalone\n/context\n/quit\n"))
+	old := askJulTurn
+	t.Cleanup(func() { askJulTurn = old })
+	askJulTurn = func(ctx context.Context, runtime *askjul.Runtime, overview askjul.Overview, request askjul.Request,
+		allow bool, lines <-chan askJulLine) (askjul.Result, bool, error) {
+		if request.ContextUse != "" {
+			// A declined or unanswered repeat returns no carried turn.
+			return askjul.Result{Status: "cancelled", ProviderEgress: "not_sent",
+				ContextUse: "omitted", ContextUseSource: "operator"}, true, nil
+		}
+		return old(ctx, runtime, overview, request, allow, lines)
+	}
+	if code := cmdAskJul(nil); code != 0 {
+		t.Fatalf("exit code = %d, stderr=%s", code, errOut.String())
+	}
+	text := out.String()
+	_, after, found := strings.Cut(text, "The repeat added no turn, so the earlier turn is kept.\n")
+	if !found {
+		t.Fatalf("missing restore notice:\n%s", text)
+	}
+	// The kept turn's decision and reversal follow, not the declined repeat's.
+	if !strings.HasPrefix(after, "Earlier conversation: included (chosen by Jul).\n"+
+		"Type /standalone to ask it again without the earlier conversation.\n") {
+		t.Errorf("kept turn's decision not shown after the notice:\n%s", after)
+	}
+	if !strings.Contains(text, `"question": "Why?"`) {
+		t.Errorf("corrected turn was lost after its repeat added nothing:\n%s", text)
 	}
 }

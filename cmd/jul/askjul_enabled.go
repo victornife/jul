@@ -33,6 +33,12 @@ const askJulBuildTopicID = "build-capabilities"
 var (
 	askJulInput    io.Reader = os.Stdin
 	askJulTerminal           = isAskJulTerminal
+	// askJulPreviewed observes each preview shown for review; tests use it to
+	// prove a replaced approval can no longer send.
+	askJulPreviewed = func(askjul.Preview) {}
+	// askJulTurn runs one session turn; tests replace it to make a repeated
+	// turn fail.
+	askJulTurn = askJulRequest
 )
 
 type askJulLine struct {
@@ -59,10 +65,11 @@ func cmdAskJul(args []string) int {
 	fs := flag.NewFlagSet("ask", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	settingsPath := fs.String("settings", "", "private operator-local Ask Jul settings file")
+	standalone := fs.Bool("standalone", false, "look the question up as written, without asking for missing context")
 	showHelp := fs.Bool("help", false, "show command help")
 	fs.BoolVar(showHelp, "h", false, "show command help")
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: jul ask [--settings FILE] [QUESTION]")
+		fmt.Fprintln(stderr, "Usage: jul ask [--settings FILE] [--standalone] [QUESTION]")
 		fmt.Fprintln(stderr, "Without a question, starts an interactive help session on a terminal.")
 		fmt.Fprintln(stderr, "With QUESTION, runs once; provider requests require a terminal confirmation.")
 	}
@@ -83,6 +90,12 @@ func cmdAskJul(args []string) int {
 		return 1
 	}
 	terminal := askJulTerminal()
+	if question == "" && terminal && *standalone {
+		// A session decides per turn with /standalone; reading a terminal to
+		// EOF would swallow every later line as one question.
+		fmt.Fprintln(stderr, "jul ask --standalone needs a QUESTION. In a session, type /standalone after a turn instead.")
+		return 2
+	}
 	if question == "" && terminal {
 		// In a session, Ctrl+C cancels only the request in progress; at the
 		// prompt it ends the session.
@@ -110,7 +123,12 @@ func cmdAskJul(args []string) int {
 	if terminal {
 		lines = askJulLines(askJulInput)
 	}
-	result, err := askJulRequest(ctx, runtime, overview, askjul.Request{Question: question}, terminal, lines)
+	request := askjul.Request{Question: question}
+	if *standalone {
+		request.ContextUse = askjul.ContextUseOmit
+	}
+	result, reviewed, err := askJulRequest(ctx, runtime, overview, request, terminal, lines)
+	printAskJulContextChoices(result, false, reviewed)
 	if err != nil {
 		if ctx.Err() != nil {
 			fmt.Fprintln(stdout, "Request cancelled.")
@@ -154,10 +172,25 @@ func withAskJulInterrupt(parent context.Context, interrupts <-chan os.Signal) (c
 	}
 }
 
+// askJulRestore is the session as it was before /include or /standalone
+// replaced the last turn.
+type askJulRestore struct {
+	conversation askjul.Context
+	retry        *askjul.Request
+	result       askjul.Result
+}
+
 func runAskJulChat(ctx context.Context, runtime *askjul.Runtime, interrupts <-chan os.Signal) int {
 	printAskJulWelcome(runtime.Overview(ctx))
 	lines := askJulLines(askJulInput)
 	var conversation askjul.Context
+	// retry is the last turn that can be asked again with the other context
+	// choice; it holds the conversation as it was before that turn.
+	var retry *askjul.Request
+	// retryResult is the result of the turn retry repeats, so a kept turn can
+	// show its own decision again.
+	var retryResult askjul.Result
+	var restore *askJulRestore
 	for {
 		fmt.Fprint(stdout, "ask> ")
 		promptCtx, stopPrompt := withAskJulInterrupt(ctx, interrupts)
@@ -182,9 +215,28 @@ func runAskJulChat(ctx context.Context, runtime *askjul.Runtime, interrupts <-ch
 			return 0
 		case input == "/new":
 			conversation = askjul.Context{}
+			retry, retryResult = nil, askjul.Result{}
 			fmt.Fprintln(stdout, "Started a new conversation.")
 			continue
+		case input == "/include" || input == "/standalone":
+			if retry == nil {
+				fmt.Fprintln(stdout, "Nothing to ask again. Ask a question first.")
+				continue
+			}
+			again := *retry
+			again.Context = cloneAskJulContext(retry.Context)
+			again.ContextUse = askjul.ContextUseOmit
+			if input == "/include" {
+				again.ContextUse = askjul.ContextUseInclude
+			}
+			// The repeated turn replaces the one it corrects; the corrected
+			// turn is put back if the repeat is cancelled or fails.
+			restore = &askJulRestore{conversation: conversation, retry: retry, result: retryResult}
+			conversation = cloneAskJulContext(again.Context)
+			input = again.Question
+			retry = &again
 		case strings.HasPrefix(input, "/context"):
+			retry = nil
 			updated := cloneAskJulContext(conversation)
 			if err := editAskJulContext(input, &updated); err != nil {
 				fmt.Fprintln(stdout, "Context unchanged:", safeAskJulText(err.Error()))
@@ -195,14 +247,27 @@ func runAskJulChat(ctx context.Context, runtime *askjul.Runtime, interrupts <-ch
 			}
 			continue
 		case strings.HasPrefix(input, "/"):
-			fmt.Fprintln(stdout, "Commands: /new, /context, /quit")
+			fmt.Fprintln(stdout, askJulCommands)
 			continue
+		default:
+			retry = &askjul.Request{Question: input, Context: cloneAskJulContext(conversation)}
+			retryResult = askjul.Result{}
 		}
 		overview := runtime.Overview(ctx)
-		request := askjul.Request{Question: input, Context: conversation}
+		request := askjul.Request{Question: input, Context: conversation, ContextUse: retry.ContextUse}
 		turnCtx, stopTurn := withAskJulInterrupt(ctx, interrupts)
-		result, err := askJulRequest(turnCtx, runtime, overview, request, true, lines)
-		if stopTurn() {
+		result, reviewed, err := askJulTurn(turnCtx, runtime, overview, request, true, lines)
+		interrupted := stopTurn()
+		// The corrected turn is put back unless the repeat replaces it with a
+		// new carried turn: cancelled, failed, declined or unanswered repeats
+		// leave the conversation as it was.
+		restored := restore != nil && (interrupted || err != nil || result.CarryForward == nil)
+		kept := askjul.Result{}
+		if restored {
+			conversation, retry, kept = restore.conversation, restore.retry, restore.result
+		}
+		restore = nil
+		if interrupted {
 			egress := result.ProviderEgress
 			if egress == "" || err != nil {
 				egress = "not_sent"
@@ -215,6 +280,16 @@ func runAskJulChat(ctx context.Context, runtime *askjul.Runtime, interrupts <-ch
 			fmt.Fprintln(stdout, "Ask Jul request failed:", safeAskJulText(err.Error()))
 			continue
 		}
+		if restored {
+			// The repeat's own state, then the kept turn's decision and the
+			// step that reverses it.
+			printAskJulContextState(result, reviewed)
+			fmt.Fprintln(stdout, "The repeat added no turn, so the earlier turn is kept.")
+			printAskJulContextChoices(kept, true, false)
+			continue
+		}
+		retryResult = result
+		printAskJulContextChoices(result, true, reviewed)
 		if result.CarryForward != nil {
 			conversation.Turns = append(conversation.Turns, *result.CarryForward)
 			if dropped := fitAskJulContext(&conversation, overview); dropped > 0 {
@@ -235,6 +310,10 @@ func fitAskJulContext(context *askjul.Context, overview askjul.Overview) int {
 	return dropped
 }
 
+// askJulRequest prepares request and, when a provider would be used, shows
+// the exact review before asking for confirmation. reviewed reports whether
+// the returned result followed a review, which already showed its context
+// decision.
 func askJulRequest(
 	ctx context.Context,
 	runtime *askjul.Runtime,
@@ -242,38 +321,119 @@ func askJulRequest(
 	request askjul.Request,
 	allowConfirmation bool,
 	lines <-chan askJulLine,
-) (askjul.Result, error) {
-	preview, result := runtime.PrepareRequest(ctx, request, "operator-local")
-	if result.Status != "available" {
+) (askjul.Result, bool, error) {
+	for {
+		preview, result := runtime.PrepareRequest(ctx, request, "operator-local")
+		if result.Status != "available" {
+			printAskJulResult(result, overview)
+			return result, false, nil
+		}
+		if preview.Token == "" {
+			return result, false, errors.New("available result did not include a confirmation preview")
+		}
+		if !allowConfirmation {
+			fmt.Fprintln(stdout, "No provider request was sent: confirmation requires an interactive terminal.")
+			printAskJulResult(result, overview)
+			return result, false, nil
+		}
+		if err := printAskJulPreview(preview); err != nil {
+			return result, false, fmt.Errorf("could not review the exact provider request; nothing was sent: %w", err)
+		}
+		askJulPreviewed(preview)
+		switchable := preview.ContextUse != "none"
+		answer, err := readAskJulConfirmation(ctx, lines, switchable)
+		if err != nil {
+			// Retire the preview so it can never be confirmed later.
+			runtime.Confirm(context.WithoutCancel(ctx), preview.Token, "operator-local", false, allowAskJul)
+			result.ProviderEgress = "not_sent"
+			return result, true, err
+		}
+		switch answer {
+		case askJulSwitch:
+			// The reviewed approval covers only that exact request, so it is
+			// withdrawn before the other choice is prepared and reviewed.
+			retired := runtime.Confirm(context.WithoutCancel(ctx), preview.Token, "operator-local", false, allowAskJul)
+			if retired.ProviderEgress != "not_sent" {
+				return retired, true, errors.New("could not withdraw the reviewed request; nothing new was prepared")
+			}
+			request.ContextUse = askjul.ContextUseInclude
+			if preview.ContextUse == "included" {
+				request.ContextUse = askjul.ContextUseOmit
+			}
+			fmt.Fprintln(stdout, "Withdrew that review; nothing was sent. Preparing it again "+askJulContextAction(string(preview.ContextUse))+".")
+			continue
+		case askJulDecline:
+			result = runtime.Confirm(context.WithoutCancel(ctx), preview.Token, "operator-local", false, allowAskJul)
+			fmt.Fprintln(stdout, "Provider request cancelled; nothing was sent.")
+			return result, true, nil
+		}
+		result = runtime.Confirm(ctx, preview.Token, "operator-local", true, allowAskJul)
 		printAskJulResult(result, overview)
-		return result, nil
+		return result, true, nil
 	}
-	if preview.Token == "" {
-		return result, errors.New("available result did not include a confirmation preview")
+}
+
+// printAskJulContextState prints how the earlier conversation was used,
+// unless a review already showed it.
+func printAskJulContextState(result askjul.Result, reviewed bool) {
+	switch use := string(result.ContextUse); {
+	case reviewed || use == "":
+	case use != "none":
+		fmt.Fprintf(stdout, "Earlier conversation: %s.\n", askJulContextState(use, string(result.ContextUseSource)))
+	case result.ContextUseSource == "operator" && result.Reason == "ambiguous_reference":
+		fmt.Fprintln(stdout, "There is no earlier conversation in this session to include.")
 	}
-	if !allowConfirmation {
-		fmt.Fprintln(stdout, "No provider request was sent: confirmation requires an interactive terminal.")
-		printAskJulResult(result, overview)
-		return result, nil
+}
+
+// askJulCommands lists the interactive session commands.
+const askJulCommands = "Commands: /new, /context, /include, /standalone, /quit"
+
+// askJulContextState describes how a turn used the earlier conversation.
+func askJulContextState(use, source string) string {
+	by := "chosen by Jul"
+	if source == "operator" {
+		by = "chosen by you"
 	}
-	if err := printAskJulPreview(preview); err != nil {
-		return result, fmt.Errorf("could not review the exact provider request; nothing was sent: %w", err)
+	switch use {
+	case "included":
+		return "included (" + by + ")"
+	case "omitted":
+		return "not included (" + by + ")"
+	default:
+		return "none in this session"
 	}
-	confirmed, err := readAskJulConfirmation(ctx, lines)
-	if err != nil {
-		// Retire the preview so it can never be confirmed later.
-		runtime.Confirm(context.WithoutCancel(ctx), preview.Token, "operator-local", false, allowAskJul)
-		result.ProviderEgress = "not_sent"
-		return result, err
+}
+
+// askJulContextAction names the opposite of the current choice.
+func askJulContextAction(use string) string {
+	if use == "included" {
+		return "without the earlier conversation"
 	}
-	if !confirmed {
-		result = runtime.Confirm(ctx, preview.Token, "operator-local", false, allowAskJul)
-		fmt.Fprintln(stdout, "Provider request cancelled; nothing was sent.")
-		return result, nil
+	return "with the earlier conversation"
+}
+
+// printAskJulContextChoices reports how a turn used the earlier conversation
+// and the one step that reverses it. A reviewed turn already showed the
+// decision in its review, so only the step is printed.
+func printAskJulContextChoices(result askjul.Result, chat, reviewed bool) {
+	use := string(result.ContextUse)
+	if use == "" {
+		return
 	}
-	result = runtime.Confirm(ctx, preview.Token, "operator-local", true, allowAskJul)
-	printAskJulResult(result, overview)
-	return result, nil
+	printAskJulContextState(result, reviewed)
+	switch {
+	case result.Reason == "ambiguous_context":
+		fmt.Fprintln(stdout, "Remove the earlier turns it does not follow with /context drop N, or type /standalone to ask it on its own.")
+	case result.Reason == "ambiguous_reference" && chat:
+		fmt.Fprintln(stdout, "Type /standalone to look this up as a standalone question.")
+	case result.Reason == "ambiguous_reference":
+		fmt.Fprintln(stdout, "Run `jul ask --standalone QUESTION` to look this up as a standalone question.")
+	case !chat || use == "none":
+	case use == "included":
+		fmt.Fprintln(stdout, "Type /standalone to ask it again without the earlier conversation.")
+	default:
+		fmt.Fprintln(stdout, "Type /include to ask it again with the earlier conversation.")
+	}
 }
 
 func printAskJulWelcome(overview askjul.Overview) {
@@ -290,7 +450,7 @@ func printAskJulWelcome(overview askjul.Overview) {
 	for _, starter := range overview.Starters {
 		fmt.Fprintf(stdout, "  %s — %s\n", safeAskJulText(starter.ID), safeAskJulText(starter.Text))
 	}
-	fmt.Fprintln(stdout, "Commands: /new, /context, /quit. Use `jul ask --settings FILE` to configure provider help.")
+	fmt.Fprintln(stdout, askJulCommands+". Use `jul ask --settings FILE` to configure provider help.")
 }
 
 func printAskJulResult(result askjul.Result, overview askjul.Overview) {
@@ -417,6 +577,7 @@ func printAskJulPreview(preview askjul.Preview) error {
 		}
 		fmt.Fprintf(out, "  %s: %s\n", safeAskJulText(name), state)
 	}
+	fmt.Fprintf(out, "Earlier conversation: %s\n", askJulContextState(string(preview.ContextUse), string(preview.ContextUseSource)))
 	fmt.Fprintf(out, "Exact question: %s\n", reviewAskJulInput(prepared.Question))
 	for i, turn := range prepared.Conversation {
 		fmt.Fprintf(out, "Carried turn %d question: %s\n", i+1, reviewAskJulInput(turn.Question))
@@ -429,7 +590,12 @@ func printAskJulPreview(preview askjul.Preview) error {
 		fmt.Fprintf(out, "\n--- %s · %s ---\n%s\n", safeAskJulText(source.TopicID),
 			askJulSourceRef(source.Source, source.Anchor), safeAskJulText(source.Content))
 	}
-	fmt.Fprint(out, "Send this request? [y/N]: ")
+	switch preview.ContextUse {
+	case "included", "omitted":
+		fmt.Fprintf(out, "Send this request? [y/N, c = prepare again %s]: ", askJulContextAction(string(preview.ContextUse)))
+	default:
+		fmt.Fprint(out, "Send this request? [y/N]: ")
+	}
 	if out.err != nil {
 		return fmt.Errorf("preview could not be displayed: %w", out.err)
 	}
@@ -444,16 +610,31 @@ func sameAskJulBuild(left, right askjul.BuildInfo) bool {
 		maps.Equal(left.Capabilities, right.Capabilities)
 }
 
-func readAskJulConfirmation(ctx context.Context, lines <-chan askJulLine) (bool, error) {
+type askJulAnswer int
+
+const (
+	askJulDecline askJulAnswer = iota
+	askJulSend
+	askJulSwitch
+)
+
+func readAskJulConfirmation(ctx context.Context, lines <-chan askJulLine, switchable bool) (askJulAnswer, error) {
 	line, ok, err := nextAskJulLine(ctx, lines)
 	if err != nil {
-		return false, err
+		return askJulDecline, err
 	}
 	if !ok {
-		return false, errors.New("confirmation input ended or was cancelled")
+		return askJulDecline, errors.New("confirmation input ended or was cancelled")
 	}
-	answer := strings.ToLower(strings.TrimSpace(line))
-	return answer == "y" || answer == "yes", nil
+	switch strings.ToLower(strings.TrimSpace(line)) {
+	case "y", "yes":
+		return askJulSend, nil
+	case "c":
+		if switchable {
+			return askJulSwitch, nil
+		}
+	}
+	return askJulDecline, nil
 }
 
 func askJulLines(input io.Reader) <-chan askJulLine {

@@ -232,11 +232,11 @@ func queryTerms(texts ...string) map[string]float64 {
 }
 
 // matchCuratedQuestion reuses a reviewed topic mapping only when the operator's
-// question shares most of its informative terms. The current question is
-// classified first: carried questions are pooled in only when it refers back,
-// and even then it must share a term with the candidate unless it has no
-// informative terms of its own ("What about it?"). An unrelated question can
-// therefore never inherit an earlier topic. Build capability questions stay on
+// question shares most of its informative terms. Carried questions are pooled
+// in only when the caller decided to use the context, and even then the
+// question must share a term with the candidate unless it has no informative
+// terms of its own ("Why?"). An unrelated question can therefore never inherit
+// an earlier topic. Build capability questions stay on
 // general retrieval so they can cite this binary.
 func matchCuratedQuestion(c *corpus, question string, contextQuestions []string) *curatedQuestion {
 	if strings.Contains(strings.ToLower(question), "build") {
@@ -244,7 +244,7 @@ func matchCuratedQuestion(c *corpus, question string, contextQuestions []string)
 	}
 	own := queryTerms(question)
 	terms := own
-	if refersBack(question) && len(contextQuestions) > 0 {
+	if len(contextQuestions) > 0 {
 		terms = queryTerms(append([]string{question}, contextQuestions...)...)
 	}
 	if len(terms) < 3 {
@@ -322,14 +322,12 @@ func (idx *retrievalIndex) coverage(t indexedTopic, terms map[string]float64) fl
 	return matched / total
 }
 
-// rank scores every topic for the question. Carried context steers ranking
-// only when the question refers back to it; a self-contained question ranks
-// exactly as it would in a fresh session, so an earlier topic can neither
-// admit an unrelated question nor crowd out a valid new one.
+// rank scores every topic for the question. The caller passes carried context
+// only when the request uses it; without it a question ranks exactly as in a
+// fresh session. With it, a carried topic qualifies only a question that names
+// nothing of its own or shares a term with that topic, so an earlier topic can
+// neither admit an unrelated question nor crowd out a valid new one.
 func (idx *retrievalIndex) rank(question string, contextQuestions []string, carried []string) []scoredTopic {
-	if !refersBack(question) {
-		contextQuestions, carried = nil, nil
-	}
 	own := queryTerms(question)
 	questionTerms := expand(own)
 	contextTerms := expand(queryTerms(contextQuestions...))

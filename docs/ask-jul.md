@@ -94,7 +94,7 @@ Suggested questions:
   first-proxy — How do I start and validate a first reverse proxy?
   nginx-importer — Does this build include the NGINX importer?
   route-mismatch — Why can a valid config route a request to the wrong upstream?
-Commands: /new, /context, /quit. Use `jul ask --settings FILE` to configure provider help.
+Commands: /new, /context, /include, /standalone, /quit. Use `jul ask --settings FILE` to configure provider help.
 ask>
 ```
 
@@ -132,12 +132,45 @@ Proxy to a backend — docs/getting-started.md#proxy-to-a-backend
   …
 `jul check` — docs/cli.md#jul-check
   …
+Earlier conversation: included (chosen by Jul).
+Type /standalone to ask it again without the earlier conversation.
 ```
 
-Jul resolves "that" from the earlier turn. If there is no earlier turn, it
-asks you to name what you mean (`clarification_needed`) instead of guessing.
-A dummy "it", as in "Is it possible to validate a configuration?", is not a
-reference, so that question is answered directly.
+Jul resolves "that" from the earlier turn, and every turn says whether the
+earlier conversation was used and who decided. Jul's decision is a best
+reading of your wording, not a rule you have to satisfy, so you can always
+reverse it in one step:
+
+- `/standalone` asks the last question again on its own.
+- `/include` asks it again with the earlier conversation. Use this for a
+  follow-up that Jul read as a new topic. Short follow-ups with nothing of
+  their own, such as "Why?", already use the earlier conversation.
+- At a provider review, answer `c` to prepare the same question with the
+  opposite choice. Jul withdraws the earlier review, so it can never be sent,
+  and shows a fresh one for you to confirm.
+- `/include` and `/standalone` apply to the last turn. After `/new` or a
+  `/context` edit there is no turn to repeat, so ask the question again.
+- The repeated turn replaces the one it corrects only when it adds a new
+  turn to the conversation. If the repeat is cancelled, fails, is declined at
+  its review, or ends without an answer to carry (a clarification, for
+  example), the corrected turn stays and you can try again; Jul then shows
+  that turn's decision and the step that reverses it. A review shows the decision once; after it, Jul prints only the step
+  that reverses it.
+- Including the earlier conversation sends it with the question for review.
+  If Jul reads the question as complete on its own, it still chooses the
+  documentation from the question's own words, so an earlier topic cannot
+  displace the sources the question needs.
+
+If there is no earlier turn and the question has nothing else to look up, as
+in "How do I validate that?", Jul asks you to name what you mean
+(`clarification_needed`). Type `/standalone` to look it up as written instead.
+If a short question such as "Why?" could follow more than one earlier
+question, Jul asks which one (`ambiguous_context`); remove the others with
+`/context drop N`. `jul ask --standalone` needs a question; in a session, use
+`/standalone` instead. A question such as "How do I configure that route for HTTPS
+traffic?" is looked up from its own words. A dummy "it", as in "Is it possible
+to validate a configuration?", is not a reference, so that question is
+answered directly.
 
 Earlier turns only resolve references. A self-contained question, such as
 "How do I configure retries for an upstream?" after the first-proxy answer,
@@ -167,7 +200,12 @@ a pipe or CI), Ask Jul reads local documentation only and never sends:
 ```bash
 jul ask "What does jul check do?"
 printf '%s\n' "How do I validate a configuration with jul check?" | jul ask
+jul ask --standalone "Does it support TLS?"
 ```
+
+A one-shot question has no earlier conversation. `--standalone` looks it up as
+written instead of asking you to name what "it" refers to; if the
+documentation has nothing on it, Jul says so.
 
 ## Ask about this build
 
@@ -224,6 +262,8 @@ Edit with /context clear, /context drop N, /context question N TEXT, /context an
 | `/context topic add ID` / `/context topic drop ID` | Add or remove a cited topic |
 | `/context clear` | Remove all carried context |
 | `/new` | Start a fresh conversation |
+| `/include` | Ask the last question again with the earlier conversation (not after `/new` or a `/context` edit) |
+| `/standalone` | Ask the last question again on its own, or look up a question Jul asked you to clarify as written |
 
 When the carried turns grow too large, Jul drops the oldest first. Nothing is
 written to disk.
@@ -382,7 +422,13 @@ the panel gives local documentation help only.
 4. Read the cited excerpts. Ask a follow-up such as "How do I validate that?"
    **Follow-up context (editable, in memory)** shows the carried turns and
    topics, and you can edit or remove them.
-5. With a provider configured, **Review before sending** lists the exact
+5. Every answer and review shows **Earlier conversation: included** or **not
+   included**, and whether Jul or you decided. Choose **Include earlier
+   conversation** or **Leave out earlier conversation** to prepare the same
+   question again with the opposite choice. If Jul asks you to clarify a
+   question in a new conversation, **Look this up as a standalone question**
+   looks it up as written.
+6. With a provider configured, **Review before sending** lists the exact
    question, each **Carried turn**, the build facts and the **Documentation
    excerpts**. Choose **Send to provider** or **Cancel**.
 
@@ -395,6 +441,12 @@ The review always matches what will be sent:
   - "Jul did not confirm the withdrawal" — the Console could not reach Jul
     after one retry. The review still cannot be sent from the page, and Jul
     discards it at the expiry time shown.
+- Switching the earlier conversation on a review withdraws it the same way.
+  The fresh review appears only after Jul confirms the withdrawal, as in the
+  CLI. If Jul cannot confirm it, the new request is withdrawn too, nothing is
+  shown to send, and the corrected turn stays so you can switch again. The
+  corrected turn also stays, with its answer and decision, if you cancel the
+  fresh review, leave the page, or the repeat carries nothing forward.
 - **Cancel** on a review, **New conversation**, leaving Help, or closing the
   tab withdraws the same way. Withdrawal never needs a working provider: it
   succeeds even if the settings file is invalid, disabled or gone. Prepare
@@ -458,7 +510,9 @@ usage, oversized input or locally refused input; `130` Ctrl+C at the prompt.
 | `settings_changed` | The file changed after the review was prepared | Prepare again |
 | `credential_missing` / `credential_invalid` / `credential_unavailable` | The referenced variable or file is empty, unreadable, or not 1–8,192 visible ASCII bytes | Fix the secret injection; never paste the key into a question |
 | `destination_refused` | The endpoint resolves to a loopback, private or otherwise refused address | Use a public HTTPS provider host |
-| `ambiguous_reference` | "that" or "it" points back to an earlier turn that does not exist ("How do I validate that?" as a first question). A dummy "it", as in "Is it possible to validate a configuration?", is not a reference and is answered directly | Name what you mean, for example "How do I validate a configuration with jul check?" |
+| `ambiguous_reference` | "that" or "it" points back to an earlier turn that does not exist ("How do I validate that?" as a first question). A dummy "it", as in "Is it possible to validate a configuration?", is not a reference and is answered directly | Name what you mean, for example "How do I validate a configuration with jul check?", or look it up as written with `/standalone`, `jul ask --standalone` or **Look this up as a standalone question** |
+| `ambiguous_context` | A short question such as "Why?" could follow more than one earlier question | Remove the carried turns it does not follow, or ask with more detail |
+| `context_use_invalid` | A client sent an unknown `context_use` value | Send `include`, `omit` or leave it unset |
 | `no_matching_sources` / `question_not_curated` | The question is outside this release's documentation | Rephrase, or choose a suggested question |
 | `required_capability_not_compiled` | The topic needs a build tag this binary lacks | Rebuild with the named tag, or use a build that has it |
 | `credential_like_input`, `config_like_input`, `log_like_input`, `bundle_like_input`, `pasted_text_too_long` | The question looks like private material or a long paste (more than 12 lines) | Ask about the concept without pasting configuration, logs or secrets |

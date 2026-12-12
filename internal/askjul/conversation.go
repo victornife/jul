@@ -28,6 +28,99 @@ type Request struct {
 	QuestionID string  `json:"question_id,omitempty"`
 	Question   string  `json:"question,omitempty"`
 	Context    Context `json:"context"`
+	// ContextUse overrides Jul's reading of whether the question continues
+	// the carried context: "include" uses it all, "omit" asks the question on
+	// its own. Empty lets Jul decide and reports the decision in the result.
+	ContextUse string `json:"context_use,omitempty"`
+}
+
+// Operator overrides for Request.ContextUse.
+const (
+	ContextUseInclude = "include"
+	ContextUseOmit    = "omit"
+)
+
+// contextUse reports what happened to the carried context, so both surfaces
+// can show it and offer the opposite choice.
+type contextUse string
+
+const (
+	// contextNone means no earlier turns or topics were supplied.
+	contextNone contextUse = "none"
+	// contextIncluded means the carried context is part of the request.
+	contextIncluded contextUse = "included"
+	// contextOmitted means the question was asked on its own.
+	contextOmitted contextUse = "omitted"
+)
+
+// contextUseSource says who decided contextUse.
+type contextUseSource string
+
+const (
+	contextByJul      contextUseSource = "automatic"
+	contextByOperator contextUseSource = "operator"
+)
+
+type contextDecision struct {
+	use    contextUse
+	source contextUseSource
+}
+
+// chooseContext applies the operator's choice, or Jul's reading of the
+// question when there is none, and reports the outcome. It returns false for
+// an unknown choice.
+func chooseContext(question string, supplied Context, choice string) (Context, contextDecision, bool) {
+	var context Context
+	source := contextByOperator
+	switch choice {
+	case ContextUseInclude:
+		context = supplied
+	case ContextUseOmit:
+	case "":
+		source = contextByJul
+		context = effectiveContext(question, supplied)
+	default:
+		return Context{}, contextDecision{}, false
+	}
+	decision := contextDecision{use: contextNone, source: source}
+	switch {
+	case len(context.Turns) > 0 || len(context.TopicIDs) > 0:
+		decision.use = contextIncluded
+	case len(supplied.Turns) > 0 || len(supplied.TopicIDs) > 0:
+		decision.use = contextOmitted
+	}
+	return context, decision, true
+}
+
+// competingReferents reports whether the carried turns point at more than one
+// set of sources, so a question with no content of its own cannot tell which
+// earlier exchange it continues.
+func competingReferents(turns []Turn) bool {
+	// A turn without topics (an operator's own note) names no referent of
+	// its own; only turns about different topics compete.
+	var first []string
+	for _, turn := range turns {
+		switch {
+		case len(turn.TopicIDs) == 0:
+		case first == nil:
+			first = turn.TopicIDs
+		case !sameTopics(turn.TopicIDs, first):
+			return true
+		}
+	}
+	return false
+}
+
+func sameTopics(left, right []string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for _, id := range left {
+		if !slices.Contains(right, id) {
+			return false
+		}
+	}
+	return true
 }
 
 // Context is what the operator chose to carry into this question.

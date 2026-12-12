@@ -2108,6 +2108,8 @@ export const AskJulResultSchema = z.object({
   missing_capabilities: z.array(z.string()).optional(),
   carry_forward: AskJulTurnSchema.optional(),
   suggestions: z.array(z.object({ id: z.string(), text: z.string() })).optional(),
+  context_use: z.enum(["none", "included", "omitted"]).optional(),
+  context_use_source: z.enum(["automatic", "operator"]).optional(),
 });
 export type AskJulResult = z.infer<typeof AskJulResultSchema>;
 
@@ -2123,6 +2125,8 @@ export const AskJulPreviewSchema = z.object({
     .array(z.object({ question: z.string(), answer: z.string().optional() }))
     .optional(),
   carried_topic_ids: z.array(z.string()).optional(),
+  context_use: z.enum(["none", "included", "omitted"]).optional(),
+  context_use_source: z.enum(["automatic", "operator"]).optional(),
   payload: z.object({
     model: z.string(),
     messages: z.array(z.object({ role: z.string(), content: z.string() })),
@@ -2159,10 +2163,14 @@ export const AskJulPrepareResponseSchema = z.object({
 });
 export type AskJulPrepareResponse = z.infer<typeof AskJulPrepareResponseSchema>;
 
+/** Overrides Jul's reading of whether a question uses the earlier conversation. */
+export type AskJulContextChoice = "include" | "omit";
+
 export interface AskJulRequest {
   readonly question_id?: string;
   readonly question?: string;
   readonly context?: AskJulContext;
+  readonly context_use?: AskJulContextChoice;
 }
 
 export interface AskJulContext {

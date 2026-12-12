@@ -105,9 +105,12 @@ questions use deterministic local BM25 retrieval with a small curated synonym
 set, a relevance floor and an IDF-weighted coverage floor. Retrieval selects
 at most four supported sources and never reads the filesystem or fetches
 documentation at runtime. Unsupported top matches name the missing compiled
-capability and offer the local documentation excerpt. Ambiguous references
-without a carried conversation ask for clarification before retrieval; weak
-or off-topic matches return insufficient evidence and native help.
+capability and offer the local documentation excerpt. Without a carried
+conversation, a bare reference ("How do I validate that?") asks for
+clarification before retrieval, and a reference with content of its own asks
+only if retrieval finds nothing; either way the operator can look the question
+up as written instead. Weak or off-topic matches return insufficient evidence
+and native help.
 
 On a useful answer, Jul suggests one carry-forward turn with the question,
 answer excerpt and cited topic IDs. The CLI process or Console tab holds it in
@@ -310,7 +313,7 @@ sent.
 | Field in the user message | Source and bound | Operator visibility |
 | --- | --- | --- |
 | `question` | Current question, at most 2 KiB and 12 lines, after local refusal of credential-, config-, log- and bundle-like text | Shown verbatim under **Exact question** |
-| `conversation[]` | Included only when the current question refers back to prior context. At most 3 carried turns; each question at most 2 KiB; each answer one line of at most 600 bytes; at most 4 KiB in total. Jul generates each turn from its own result: local guidance carries `Local guidance: <headings>`, and a provider answer is folded to one line, clipped and dropped if it fails the same refusal screens. The operator can edit or remove any turn, and edited text is screened again. | Each included turn shown in the preview; editable before preparing |
+| `conversation[]` | Included when Jul reads the current question as a follow-up or the operator chooses to include it, never when the operator chooses to ask it on its own. At most 3 carried turns; each question at most 2 KiB; each answer one line of at most 600 bytes; at most 4 KiB in total. Jul generates each turn from its own result: local guidance carries `Local guidance: <headings>`, and a provider answer is folded to one line, clipped and dropped if it fails the same refusal screens. The operator can edit or remove any turn, and edited text is screened again. | **Earlier conversation: included / not included** and who decided, on every turn; each included turn shown in the preview; editable before preparing; one step switches the choice |
 | `build` | Product, version, source commit, dirty flag, OS, architecture, documentation-manifest digest and compiled capability booleans | **Build facts sent with request** |
 | `sources[]` | At most 4 release-embedded excerpts with topic ID, source path, anchor, digest and full content. The `build-capabilities` topic is generated from the running binary (source `jul capabilities --json`, no anchor). | Each excerpt expandable with its byte count |
 
@@ -323,45 +326,143 @@ upstream addresses, status, plans, logs, support bundles, the settings path,
 the credential reference or value, user or principal identity, hostname, local
 paths, clipboard contents or files.
 
-**Eligibility.** The current question must match release documentation on its
-own terms. Carried context can resolve a genuine follow-up such as "How do I
-validate that?", but it cannot make an unrelated question eligible: "What is
-the capital of France?" returns `insufficient_evidence` with no preview, both
-in a fresh session and after a successful turn. Context is validated,
-consulted for retrieval and included in the provider payload only when the
-current question refers back to an earlier turn. A self-contained question
-("How do I configure retries for an upstream?" after the first-proxy turn)
-does not carry the earlier conversation into its preview or provider request,
-and ranks exactly as it would in a fresh session. Whether a question refers
-back is decided per word from its grammatical role, using closed word classes
-rather than lists of features or phrasings. A complement "that" ("How can I be
-sure that HTTP/3 is enabled?"), a relative "that", a dummy subject ("Is it
-possible to validate a configuration?"), a pronoun whose antecedent is an
-earlier clause of the same question, and descriptive "same", "previous" or
-"above" ("the previous version", "Can two routes use the same port?") are not
-references. A bare "How do I validate that?", a demonstrative noun phrase ("if
-that route is checked", "configure that route for HTTPS traffic"), a
-referring "it" with a participle ("Is it configured to accept gRPC?") and "the
-same upstream" with nothing in the question for it to range over still need
-prior context. The decision is a shallow parse that applies three rules of
-English grammar. A demonstrative "that" takes a singular noun, so a plural
-after "that" begins a clause. A finite verb agrees with its subject's head
-noun, even across a prepositional phrase: "that requests with a trailing slash
-reach the upstream" is a clause, while "make that route match the upstream" is
-a noun phrase with a plural verb that cannot agree. The word after "to" is an
-infinitive or the object of "to" and is never finite, so "configure that route
-to have a 5s timeout" refers back. A clause runs to punctuation or a
-conjunction. "And" stays inside a clause when it joins nouns: names, acronyms,
-identifiers, plurals or words the release documentation itself uses as nouns
-("that gRPC and WASM are enabled", "for HTTP and HTTPS"). It ends the clause
-when a predicate follows ("and enable retries", "and set a timeout"). "The same
-N" needs a standard in its own clause: "as the admin API" or a set such as
-"two routes" or "for HTTP and HTTPS"; "as before" or "for WebSocket and enable
-retries" does not supply one. The documentation noun list comes from the
-embedded corpus, so it changes with the release rather than with a curated
-list. The labelled `reference_cases` in the evaluation pack test both
-directions under every sentence ending, and a fuzz target proves no input can
-make the parser fail. Generated carry-forward is valid by
+**Eligibility.** Carried context can resolve a genuine follow-up such as "How
+do I validate that?", "Why?" or "With TLS?", but it cannot make an unrelated
+question eligible. A carried topic qualifies the question only when the
+question names nothing of its own ("Why?") or shares a documentation term with
+that topic; otherwise the question must match release documentation on its own
+terms. "What is the capital of France?" returns `insufficient_evidence` with
+no preview in a fresh session, after a successful turn and when the operator
+explicitly includes the earlier conversation. A question with nothing of its
+own that could follow more than one earlier exchange (carried turns citing
+different sources; a turn without cited topics does not compete) returns `clarification_needed` with reason
+`ambiguous_context`, asking the operator to remove the turns it does not
+follow.
+
+**Context choice.** Each turn uses one context decision for validation,
+retrieval, the preview and the provider payload; retrieval ranks a question
+Jul reads as self-contained from its own words even when the operator
+includes the turns. The request field
+`context_use` selects it:
+
+| `context_use` | Behaviour |
+| --- | --- |
+| unset | Jul decides from the question, as described below. |
+| `include` | Use the selected, validated carried turns and topics. With none supplied, the result reports `none`. |
+| `omit` | Prepare the question on its own. Earlier turns have no effect on validation, retrieval, the preview or the provider payload, and Jul does not ask which earlier question it follows. |
+
+Any other value is refused with `context_use_invalid`. Every result after
+input screening and every preview report `context_use` (`none`, `included` or
+`omitted`) and `context_use_source` (`automatic` or `operator`). These describe
+how Jul prepared the turn; `provider_egress` alone reports whether anything was
+sent. The CLI and Console show **Earlier conversation** with that state on
+every turn and offer the opposite choice in one step: `c` at the CLI review,
+`/include` or `/standalone` after any other CLI result, and an include or
+leave-out control in the Console. Switching withdraws the reviewed approval,
+prepares a fresh preview and requires a fresh confirmation; the choice applies
+to that turn only. Both surfaces show the fresh preview only after Jul
+confirms the withdrawal; otherwise they withdraw the fresh one as well. The
+repeated turn replaces the one it corrects only when it carries a new turn
+forward; a repeat that is cancelled, fails, is declined, is interrupted by
+leaving the page, or carries nothing forward keeps the corrected turn, and
+both surfaces then show that turn's decision and reversal step. The CLI
+withdraws a review it switches or declines even if the operator interrupts it.
+In a fresh session, a clarification offers **Look this up
+as a standalone question** (`/standalone`, or `jul ask --standalone QUESTION`
+for one-shot use), which resubmits the same text with `omit`.
+
+**Automatic decision.** A self-contained question ("How do I configure retries
+for an upstream?" after the first-proxy turn) does not carry the earlier
+conversation into its preview or provider request, and ranks exactly as it
+would in a fresh session. When the operator includes the earlier conversation
+for a question Jul reads as self-contained, the turns reach the preview and
+payload, but retrieval still ranks the question from its own words, so an
+earlier topic cannot displace the sources it needs. A question with nothing of
+its own to look up ("Why?", "Anything else?") and a verbless fragment that
+opens with a preposition, an adverb, "instead of" or an -ing form ("With
+TLS?", "Even with HTTP/2?", "Using TOML?") continue an earlier question.
+Fillers, conversation words and lead-ins are not content of their own ("Ok
+why?", "Can you elaborate?", "So how do I do that?", "OK, and for
+upstreams?"), and neither is a leading acknowledgement ("Got it.", "Makes
+sense -", "Understood;"). A choice among options the question does not name
+refers back ("Which one should I use?", "Which is better?", "What would you
+recommend?", "the first one", "a different one", "the second option", "Can I
+set a timeout for each?"), while "Which one of the listeners…" or "Which is
+faster, HTTP/2 or HTTP/3?" names its options. A lone subordinate clause or
+short prepositional fragment ("Even if TLS is disabled?", "Unless I
+restart?", "Because of the timeout?", "Through the Console or the CLI?")
+continues an earlier question, as does "that" standing alone as a verb's
+object ("Doing that will break routes?"). A leading -ing word continues only
+when a short object ends the question ("Using TOML?"); "Running Jul in
+Docker?" is a topic of its own. "So" or "Then" before a statement draws a
+conclusion from earlier ("So the exact route wins?", "So TLS is required?");
+before a question it continues one unless the question names Jul, asks what a
+term is, or names at least two things to look up ("So what should I set?" and
+"So which port?" keep the context; "So how do I add a route?" stands alone). A
+trailing "instead" keeps the context when the operator weighs a choice
+("Should I reload instead?", "Is HTTP/2 better instead?") but not when it
+describes what Jul does ("Why does Jul return 502 instead?"), and "Did you say
+that…" reports the earlier answer. A pronoun after
+"before", "after", "until", "once" or "since" can point at the clause before
+it ("renew a certificate before it expires"), and options named after a comma
+or colon ("Which is faster, gzip or brotli?") answer a "which". Whether a question refers back cannot be decided perfectly by a
+local, offline parser: open-ended wording will always leave some ambiguity. The automatic decision is therefore a default
+that the operator can always see and reverse, not an authority. Each question
+has one of three outcomes, decided per word from its grammatical role using
+closed word classes rather than lists of features, phrasings or documentation
+terms:
+
+- **Self-contained.** Only a rule that proves a word is not a reference drops
+  context: a complement "that" after a verb that takes a clause ("check",
+  "verify", "confirm", "make sure", "ensure", "be sure") whose subject cannot
+  follow a demonstrative (a name, acronym, gerund or plural-headed compound:
+  "that gRPC and WASM are enabled", "that caching works", "that upstream
+  health checks run"); a plural or determiner after "that" ("that requests
+  passed through the WAF retain headers"); a relative "that" after a noun ("a
+  route that failed", "routes that never match"); a dummy subject linked by a
+  form of "be", including auxiliary and adverb chains ("Would it be possible
+  to reload Jul?"); a pronoun whose antecedent an
+  earlier clause of the same question names with a determiner, quantifier,
+  name or gerund ("I set a timeout on an upstream but it is ignored", "enable
+  caching and test it"); "the same N" with
+  a standard or a plural subject of its own ("as the proxy listener", "Can
+  routes share the same port?", "for HTTP and HTTPS"); and "previous",
+  "earlier" or "above" describing a version, release or number ("the previous
+  version", "ports above 1024").
+- **Reference with content.** A demonstrative noun phrase ("configure that
+  route to have a 5s timeout", "make that route set a response header",
+  "check that route is enabled"), "the same N" without a standard ("add
+  headers to the same upstream", "for WebSocket and enable retries"), a
+  referring "it" with a complement of its own ("Does it make sense to enable
+  retries?"), a pronoun after an earlier clause that names nothing ("For
+  production traffic, is it supported?"), and discourse words with content of
+  their own ("the above route", "the upstream you suggested", "the route from
+  before", "the other route", "Does the latter support retries?"), and an
+  elliptical continuation ("And for upstreams?", "What about TLS?") keep the
+  carried turns. In a fresh session the question has enough of its own to
+  look up, so Jul retrieves and asks for clarification only when retrieval
+  finds nothing.
+- **Bare reference.** A word with nothing of its own to look up ("How do I
+  validate that?", "Is that correct?", "Is it supported?", "as before", "as
+  you suggested", "do the same for upstreams", "Can you explain again?",
+  "the former", "the other one", "Why?") keeps the carried turns, and in a fresh session Jul asks the
+  operator to name what they mean before retrieval.
+
+Anything no rule proves self-contained is kept as a reference. The asymmetry is
+deliberate: misreading a self-contained question costs one carried turn that
+the operator sees in the preview and can leave out in one step before anything
+is sent, while a misread follow-up shows **not included** and can be included
+in one step. The labelled `reference_cases` in the evaluation pack and a
+generated grammar matrix (patterns crossed with slot fillers, over 1,000
+questions) test every outcome under every sentence ending, the turns kept,
+the fresh-session behaviour and, for each question that reaches a preview, the
+exact turns in the preview and the provider payload. A further list of
+operator wordings outside the matrix asserts that no follow-up drops its
+context and no self-contained question stops at clarification. A fuzz target
+gives evidence, not proof, that no input makes the parser fail. Service, CLI
+and Console tests switch the choice in both directions and check the actual
+preview, the provider payload and that the replaced approval can no longer
+send. Generated carry-forward is valid by
 construction, so a follow-up never fails because of context Jul created
 itself.
 

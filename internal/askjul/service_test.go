@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -395,92 +396,246 @@ func TestAskJulDemonstrativeRouteFollowUpRetainsContextAndSources(t *testing.T) 
 	}
 }
 
-// Each follow-up must ask for clarification in a fresh session and carry the
-// reviewed turn into the preview and payload in an ongoing one; each
-// standalone control must reach retrieval and carry no prior turn.
+// The reference decision must reach what the operator reviews and what would
+// be sent: a reference keeps the reviewed turn in the preview and payload, a
+// self-contained question carries none. The named rows are the wordings from
+// earlier reviews and must reach a preview; the grammar matrix and corpus add
+// every generated pattern, with a floor on previews reached per kind.
 func TestAskJulReferenceDecisionReachesPreviewAndPayload(t *testing.T) {
 	prior := Turn{
 		Question: "A broader route wins when I expected an exact match. Why?",
 		Answer:   "The exact route is checked before the prefix route.",
 		TopicIDs: []string{"route-selection"},
 	}
-	tests := []struct {
-		question    string
-		wantCarry   bool
-		wantPreview bool // the row must reach the preview and payload
-	}{
-		{question: "How can I tell if that route is checked before a prefix match?", wantCarry: true},
-		{question: "How do I configure that route for HTTPS traffic?", wantCarry: true},
-		{question: "How do I configure that upstream with health checks enabled?", wantCarry: true},
-		{question: "Is it configured to accept gRPC?", wantCarry: true},
-		{question: "Is it set to cache redirects?", wantCarry: true},
-		{question: "Can I use the same upstream for WebSocket traffic?", wantCarry: true},
-		{question: "Can I use the same upstream and enable retries?", wantCarry: true},
-		{question: "Can I use the same upstream as before?", wantCarry: true},
-		{question: "How do I validate that", wantCarry: true},
-		{question: "How do I validate that.", wantCarry: true},
-		{question: "How do I validate that?", wantCarry: true},
-		{question: "How do I verify that retries are enabled?", wantCarry: false},
-		{question: "How do I check that gRPC is enabled?", wantCarry: false},
-		{question: "How do I confirm that WASM is enabled?", wantCarry: false},
-		{question: "How can I be sure that TLS is enabled?", wantCarry: false},
-		{question: "How do I check that HTTP/3 is enabled?", wantCarry: false},
-		{question: "Is it possible to validate a configuration?", wantCarry: false},
-		{question: "Can two routes use the same port?", wantCarry: false},
-		{question: "How do I check that requests with a trailing slash are redirected?", wantCarry: false},
-		// The word after "to" is never the clause's finite verb.
-		{question: "How do I configure that route to have a 5s timeout?", wantCarry: true, wantPreview: true},
-		{question: "How do I configure that upstream to be used as a fallback?", wantCarry: true, wantPreview: true},
-		{question: "How do I check that requests to the upstream are retried?", wantCarry: false, wantPreview: true},
-		// A finite verb agrees with its subject's head, across a phrase.
-		{question: "How can I confirm that requests with a trailing slash reach the upstream?", wantCarry: false, wantPreview: true},
-		{question: "Can I make that route match the upstream?", wantCarry: true, wantPreview: true},
-		// "and" joins nouns within a phrase or clause, but a predicate ends it.
-		{question: "Can I use the same upstream for WebSocket and enable retries?", wantCarry: true, wantPreview: true},
-		{question: "Can I use the same port for HTTP and HTTPS?", wantCarry: false},
-		{question: "How do I check that gRPC and WASM are enabled?", wantCarry: false, wantPreview: true},
+	named := map[string]referenceKind{
+		"How do I configure that route to have a 5s timeout?":                       referenceWithContent,
+		"How do I configure that upstream to be used as a fallback?":                referenceWithContent,
+		"How do I make that route set a response header?":                           referenceWithContent,
+		"How do I configure that route with a rule that can match /api?":            referenceWithContent,
+		"Can I make that route match the upstream?":                                 referenceWithContent,
+		"Can I use the same upstream for WebSocket and enable retries?":             referenceWithContent,
+		"Can I use the same upstream for WebSocket and restart?":                    referenceWithContent,
+		"How can I tell if that route is checked before a prefix match?":            referenceWithContent,
+		"How do I check that requests to the upstream are retried?":                 referenceNone,
+		"How can I confirm that requests with a trailing slash reach the upstream?": referenceNone,
+		"How do I check that requests passed through the WAF retain headers?":       referenceNone,
+		"How do I check that gRPC and WASM are enabled?":                            referenceNone,
 	}
-	available := map[bool]int{}
-	for _, tt := range tests {
-		t.Run(tt.question, func(t *testing.T) {
-			fresh := testService(t, false, nil, nil, nil)
-			if _, first := fresh.prepareRequest(Request{Question: tt.question}, fresh.build, "operator"); (first.Status == statusClarification) != tt.wantCarry {
-				t.Fatalf("fresh status = %s/%s, want clarification=%t", first.Status, first.Reason, tt.wantCarry)
+	cases := referenceGrammar()
+	for _, testCase := range loadEvaluationPack(t).ReferenceCases {
+		cases[testCase.Query] = referenceLabels[testCase.Reference]
+	}
+	for question, kind := range named {
+		cases[question] = kind
+	}
+	s := testService(t, true, nil, &fakeCredential{data: []byte("test-secret")}, &fakeHelper{})
+	reached := map[referenceKind]int{}
+	for question, kind := range cases {
+		p, got := s.prepareRequest(Request{
+			Question: question,
+			Context:  Context{Turns: []Turn{prior}, TopicIDs: []string{"route-selection"}},
+		}, s.build, "operator")
+		if got.Status == statusClarification {
+			t.Errorf("%q: ongoing session requested clarification: %s", question, got.Reason)
+			continue
+		}
+		if got.Status != statusAvailable {
+			if _, ok := named[question]; ok {
+				t.Errorf("%q: status = %s/%s, want a preview to check the carried turns", question, got.Status, got.Reason)
+			} else if len(p.Conversation) != 0 || len(p.Payload.Messages) != 0 {
+				t.Errorf("%q: no preview expected for %s/%s, got %+v", question, got.Status, got.Reason, p)
 			}
-			s := testService(t, true, nil, &fakeCredential{data: []byte("test-secret")}, &fakeHelper{})
-			p, got := s.prepareRequest(Request{
-				Question: tt.question,
-				Context:  Context{Turns: []Turn{prior}, TopicIDs: []string{"route-selection"}},
-			}, s.build, "operator")
-			if got.Status == statusClarification {
-				t.Fatalf("ongoing session requested clarification: %s", got.Reason)
+			continue
+		}
+		reached[kind]++
+		// Withdrawing frees the slot for the next question.
+		if declined := s.confirm(context.Background(), p.Token, "operator", false, nil); declined.Status == statusAvailable {
+			t.Fatalf("%q: withdrawal = %s/%s", question, declined.Status, declined.Reason)
+		}
+		var sent providerQuestion
+		if err := json.Unmarshal([]byte(p.Payload.Messages[1].Content), &sent); err != nil {
+			t.Fatal(err)
+		}
+		if kind != referenceNone {
+			if len(p.Conversation) != 1 || p.Conversation[0] != (conversationTurn{Question: prior.Question, Answer: prior.Answer}) ||
+				len(sent.Conversation) != 1 || sent.Conversation[0].Question != prior.Question ||
+				sent.Conversation[0].Answer != prior.Answer {
+				t.Errorf("%q: preview=%+v sent=%+v, want the reviewed prior turn", question, p.Conversation, sent.Conversation)
+			}
+		} else if len(p.Conversation) != 0 || len(sent.Conversation) != 0 {
+			t.Errorf("%q: preview=%+v sent=%+v, want no carried turns", question, p.Conversation, sent.Conversation)
+		}
+	}
+	for kind, floor := range map[referenceKind]int{referenceNone: 150, referenceWithContent: 150, referenceBare: 10} {
+		if reached[kind] < floor {
+			t.Errorf("previews reached for kind %d = %d, want at least %d", kind, reached[kind], floor)
+		}
+	}
+	t.Logf("previews reached: none=%d with_content=%d bare=%d of %d questions",
+		reached[referenceNone], reached[referenceWithContent], reached[referenceBare], len(cases))
+}
+
+func TestAskJulOperatorContextChoiceShapesPreviewAndPayload(t *testing.T) {
+	route := Turn{
+		Question: "A broader route wins when I expected an exact match. Why?",
+		Answer:   "The exact route is checked before the prefix route.",
+		TopicIDs: []string{"route-selection"},
+	}
+	proxy := Turn{
+		Question: "How do I start a first reverse proxy?",
+		Answer:   "Write a minimal config and run jul check.",
+		TopicIDs: []string{"first-proxy"},
+	}
+	s := testService(t, true, nil, &fakeCredential{data: []byte("test-secret")}, &fakeHelper{})
+	type want struct {
+		status resultStatus
+		reason string
+		use    contextUse
+		source contextUseSource
+		turns  []Turn // carried turns expected in both preview and payload
+		topic  string // a source the preview must include
+	}
+	cases := []struct {
+		name string
+		req  Request
+		want want
+	}{
+		{"why after one turn, included by operator",
+			Request{Question: "Why?", Context: Context{Turns: []Turn{route}}, ContextUse: ContextUseInclude},
+			want{statusAvailable, "", contextIncluded, contextByOperator, []Turn{route}, "route-selection"}},
+		{"why after one turn, omitted by operator",
+			Request{Question: "Why?", Context: Context{Turns: []Turn{route}}, ContextUse: ContextUseOmit},
+			want{statusInsufficient, "no_matching_sources", contextOmitted, contextByOperator, nil, ""}},
+		{"with TLS after one turn, included by operator",
+			Request{Question: "With TLS?", Context: Context{Turns: []Turn{proxy}}, ContextUse: ContextUseInclude},
+			want{statusAvailable, "", contextIncluded, contextByOperator, []Turn{proxy}, ""}},
+		{"standalone topic switch, decided by Jul",
+			Request{Question: "How do I configure upstream retries?", Context: Context{Turns: []Turn{route}}},
+			want{statusAvailable, "", contextOmitted, contextByJul, nil, ""}},
+		{"follow-up, decided by Jul",
+			Request{Question: "Why does that route have priority?", Context: Context{Turns: []Turn{route}}},
+			want{statusAvailable, "", contextIncluded, contextByJul, []Turn{route}, "route-selection"}},
+		{"follow-up, omitted by operator",
+			Request{Question: "Why does that route have priority?", Context: Context{Turns: []Turn{route}}, ContextUse: ContextUseOmit},
+			want{statusInsufficient, "no_matching_sources", contextOmitted, contextByOperator, nil, ""}},
+		{"unrelated question cannot borrow the earlier topic",
+			Request{Question: "What is the weather in Paris tomorrow?", Context: Context{Turns: []Turn{route}}, ContextUse: ContextUseInclude},
+			want{statusInsufficient, "no_matching_sources", contextIncluded, contextByOperator, nil, ""}},
+		{"why after two different exchanges asks which one",
+			Request{Question: "Why?", Context: Context{Turns: []Turn{proxy, route}}, ContextUse: ContextUseInclude},
+			want{statusClarification, "ambiguous_context", contextIncluded, contextByOperator, nil, ""}},
+		{"bare reference in a fresh session asks for detail",
+			Request{Question: "How do I validate that?"},
+			want{statusClarification, "ambiguous_reference", contextNone, contextByJul, nil, ""}},
+		{"include with nothing to include reports none",
+			Request{Question: "How do I validate that?", ContextUse: ContextUseInclude},
+			want{statusClarification, "ambiguous_reference", contextNone, contextByOperator, nil, ""}},
+		{"standalone path skips the clarification",
+			Request{Question: "How do I validate that?", ContextUse: ContextUseOmit},
+			want{statusAvailable, "", contextNone, contextByOperator, nil, ""}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p, got := s.prepareRequest(tc.req, s.build, "operator")
+			if got.Status != tc.want.status || got.Reason != tc.want.reason ||
+				got.ContextUse != tc.want.use || got.ContextUseSource != tc.want.source {
+				t.Fatalf("result = %s/%s context %s/%s, want %s/%s context %s/%s", got.Status, got.Reason,
+					got.ContextUse, got.ContextUseSource, tc.want.status, tc.want.reason, tc.want.use, tc.want.source)
 			}
 			if got.Status != statusAvailable {
-				if tt.wantPreview {
-					t.Fatalf("status = %s/%s, want a preview to check the carried turns", got.Status, got.Reason)
-				}
-				if len(p.Conversation) != 0 || len(p.Payload.Messages) != 0 {
-					t.Fatalf("no preview expected for %s/%s, got %+v", got.Status, got.Reason, p)
+				if p.Token != "" || len(p.Payload.Messages) != 0 {
+					t.Fatalf("unexpected preview %+v", p)
 				}
 				return
 			}
-			available[tt.wantCarry]++
+			defer s.confirm(context.Background(), p.Token, "operator", false, nil)
+			if p.ContextUse != tc.want.use || p.ContextUseSource != tc.want.source {
+				t.Fatalf("preview context = %s/%s", p.ContextUse, p.ContextUseSource)
+			}
 			var sent providerQuestion
 			if err := json.Unmarshal([]byte(p.Payload.Messages[1].Content), &sent); err != nil {
 				t.Fatal(err)
 			}
-			if tt.wantCarry {
-				if len(p.Conversation) != 1 || p.Conversation[0].Question != prior.Question ||
-					len(sent.Conversation) != 1 || sent.Conversation[0].Question != prior.Question {
-					t.Fatalf("preview=%+v sent=%+v, want the reviewed prior turn", p.Conversation, sent.Conversation)
+			if len(p.Conversation) != len(tc.want.turns) || len(sent.Conversation) != len(tc.want.turns) {
+				t.Fatalf("preview=%+v sent=%+v, want %d carried turns", p.Conversation, sent.Conversation, len(tc.want.turns))
+			}
+			for i, turn := range tc.want.turns {
+				carried := conversationTurn{Question: turn.Question, Answer: turn.Answer}
+				if p.Conversation[i] != carried || sent.Conversation[i] != carried {
+					t.Fatalf("turn %d: preview=%+v sent=%+v, want %+v", i, p.Conversation[i], sent.Conversation[i], carried)
 				}
-			} else if len(p.Conversation) != 0 || len(sent.Conversation) != 0 {
-				t.Fatalf("preview=%+v sent=%+v, want no carried turns", p.Conversation, sent.Conversation)
+			}
+			if len(tc.want.turns) == 0 && len(p.CarriedTopics) != 0 {
+				t.Fatalf("carried topics %v leaked into an independent question", p.CarriedTopics)
+			}
+			if tc.want.topic != "" && !slices.ContainsFunc(p.Sources, func(c citation) bool { return c.TopicID == tc.want.topic }) {
+				t.Fatalf("sources %+v, want %s", p.Sources, tc.want.topic)
 			}
 		})
 	}
-	if available[true] == 0 || available[false] == 0 {
-		t.Fatalf("previews reached: follow-ups=%d standalone=%d, want both exercised", available[true], available[false])
+
+	for _, req := range []Request{
+		{Question: "Why?", ContextUse: "sometimes"},
+		{QuestionID: "not-a-curated-question", ContextUse: "Include"},
+	} {
+		if _, invalid := s.prepareRequest(req, s.build, "operator"); invalid.Status != statusInputRefused ||
+			invalid.Reason != "context_use_invalid" {
+			t.Fatalf("invalid choice %+v = %s/%s", req, invalid.Status, invalid.Reason)
+		}
+	}
+}
+
+// Including earlier turns for a question Jul reads as self-contained sends
+// them for review, but must not change which sources the question gets.
+func TestAskJulIncludedContextDoesNotCrowdOutOwnSources(t *testing.T) {
+	route := Turn{Question: "A broader route wins when I expected an exact match. Why?",
+		Answer: "The exact route is checked before the prefix route.", TopicIDs: []string{"route-selection"}}
+	proxy := Turn{Question: "How do I start a first reverse proxy?",
+		Answer: "Write a minimal config and run jul check.", TopicIDs: []string{"first-proxy", "cli-check"}}
+	s := testService(t, true, nil, &fakeCredential{data: []byte("test-secret")}, &fakeHelper{})
+	for _, question := range []string{"How do I configure upstream retries?", "How do I enable HTTP/3?",
+		"How do I enable caching?", "How do I rotate TLS certificates?", "How do I configure health checks?"} {
+		for _, turn := range []Turn{route, proxy} {
+			fresh, freshResult := s.prepareRequest(Request{Question: question}, s.build, "operator")
+			included, includedResult := s.prepareRequest(Request{Question: question,
+				Context: Context{Turns: []Turn{turn}}, ContextUse: ContextUseInclude}, s.build, "operator")
+			s.confirm(context.Background(), fresh.Token, "operator", false, nil)
+			s.confirm(context.Background(), included.Token, "operator", false, nil)
+			if freshResult.Status != includedResult.Status || freshResult.Reason != includedResult.Reason {
+				t.Errorf("%q after %q: status %s/%s, fresh %s/%s", question, turn.Question,
+					includedResult.Status, includedResult.Reason, freshResult.Status, freshResult.Reason)
+				continue
+			}
+			if got, want := citationIDs(includedResult.Citations), citationIDs(freshResult.Citations); got != want {
+				t.Errorf("%q after %q: sources %s, fresh %s", question, turn.Question, got, want)
+			}
+			if includedResult.Status == statusAvailable && len(included.Conversation) != 1 {
+				t.Errorf("%q: the included turn is missing from the preview", question)
+			}
+		}
+	}
+}
+
+// The answer to a confirmed or declined preview reports how its turn was
+// prepared, so both clients can show the decision after sending.
+func TestAskJulConfirmReportsContextUse(t *testing.T) {
+	route := Turn{Question: "A broader route wins when I expected an exact match. Why?",
+		Answer: "The exact route is checked before the prefix route.", TopicIDs: []string{"route-selection"}}
+	helper := &fakeHelper{result: helperResponse{Content: `{"answer":"A","citation_topic_ids":["route-selection"],"insufficient_evidence":false}`, Egress: egressSent}}
+	s := testService(t, true, nil, &fakeCredential{data: []byte("test-secret")}, helper)
+	allow := func(context.Context, string) bool { return true }
+	for _, confirmed := range []bool{true, false} {
+		p, prepared := s.prepareRequest(Request{Question: "Why?", Context: Context{Turns: []Turn{route}}}, s.build, "operator")
+		if prepared.Status != statusAvailable {
+			t.Fatalf("prepare = %s/%s", prepared.Status, prepared.Reason)
+		}
+		got := s.confirm(context.Background(), p.Token, "operator", confirmed, allow)
+		if got.ContextUse != contextIncluded || got.ContextUseSource != contextByJul {
+			t.Fatalf("confirmed=%t: context = %q/%q", confirmed, got.ContextUse, got.ContextUseSource)
+		}
+	}
+	if unknown := s.confirm(context.Background(), "unknown", "operator", true, allow); unknown.ContextUse != "" {
+		t.Fatalf("an unknown token reported context %q", unknown.ContextUse)
 	}
 }
 

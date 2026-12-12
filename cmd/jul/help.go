@@ -802,7 +802,7 @@ func allHelpTopics() []helpTopic {
 			Key:     "ask",
 			Summary: "ask version-aware documentation questions with optional, explicitly confirmed provider help",
 			Usage: []string{
-				"jul ask [--settings FILE] [QUESTION]",
+				"jul ask [--settings FILE] [--standalone] [QUESTION]",
 			},
 			Scope: "Local · uses the current binary's embedded documentation; contacts a provider only after an interactive per-request confirmation.",
 			BuildProfile: func(flags buildcaps.Flags) string {
@@ -813,6 +813,8 @@ func allHelpTopics() []helpTopic {
 			},
 			Details: []string{
 				"With no question on a terminal, starts a short in-memory conversation. Ask a follow-up such as \"How do I validate that?\"; Jul carries a short reference to earlier turns. Use /new, /context, and /quit; carried context is editable and is never saved by Jul.",
+				"Jul decides whether each question uses the earlier conversation and shows that decision on every turn. At a provider review, answer c to prepare the same question again with the opposite choice; the earlier review is withdrawn and needs no further action. After any other result, /include or /standalone asks that turn again with or without the earlier conversation.",
+				"Use --standalone with QUESTION, or a question piped on standard input, to look it up as written instead of being asked which earlier question it follows. It sends no earlier turns; if the documentation has nothing on it, Jul says so. In a session, use /standalone instead.",
 				"Ctrl+C during a request cancels only that request and keeps the conversation; Ctrl+C at the prompt ends the session.",
 				"With QUESTION, runs once. Non-interactive use reads local guidance only and never sends a provider request.",
 				"Use --settings FILE to select a private operator-local settings file. Each provider request shows the destination, exact question, carried context, build, and excerpts before confirmation.",
@@ -823,6 +825,7 @@ func allHelpTopics() []helpTopic {
 				"jul ask",
 				"jul ask \"How do I start and validate a first reverse proxy?\"",
 				"jul ask --settings ~/.config/jul/ask-jul.toml",
+				"jul ask --standalone \"Does it support TLS?\"",
 			},
 		},
 		{

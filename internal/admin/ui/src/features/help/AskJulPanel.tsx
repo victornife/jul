@@ -12,6 +12,7 @@ import {
   confirmAskJul,
   fetchAskJulOverview,
   prepareAskJul,
+  type AskJulContextChoice,
   type AskJulPreview,
   type AskJulResult,
   type AskJulTurn,
@@ -28,6 +29,58 @@ import {
 } from "@/features/help/askJulConversation.ts";
 
 const routeTopicID = "route-selection";
+
+type ContextUse = NonNullable<AskJulResult["context_use"]>;
+
+interface ContextDecision {
+  readonly use: ContextUse;
+  readonly source: NonNullable<AskJulResult["context_use_source"]>;
+}
+
+/** The last asked turn, kept so the operator can ask it again with the other context choice. */
+interface LastTurn {
+  readonly request: { readonly question_id?: string; readonly question?: string };
+  /** The conversation as it was before this turn. */
+  readonly context: ConversationState;
+  readonly decision?: ContextDecision;
+}
+
+/** Resolves undefined once signal aborts, so a wait can be cancelled. */
+function abortedBy(signal: AbortSignal): Promise<undefined> {
+  return new Promise((resolve) => {
+    if (signal.aborted) resolve(undefined);
+    else
+      signal.addEventListener(
+        "abort",
+        () => {
+          resolve(undefined);
+        },
+        { once: true },
+      );
+  });
+}
+
+/** What a context switch puts back if its repeat does not complete. */
+interface Restore {
+  readonly last: LastTurn;
+  readonly context: ConversationState;
+  readonly result: AskJulResult | undefined;
+}
+
+function decisionOf(value: {
+  context_use?: AskJulResult["context_use"];
+  context_use_source?: AskJulResult["context_use_source"];
+}): ContextDecision | undefined {
+  if (!value.context_use) return undefined;
+  return { use: value.context_use, source: value.context_use_source ?? "automatic" };
+}
+
+function contextState(decision: ContextDecision): string {
+  const by = decision.source === "operator" ? "chosen by you" : "chosen by Jul";
+  if (decision.use === "included") return `included (${by})`;
+  if (decision.use === "omitted") return `not included (${by})`;
+  return "none in this conversation";
+}
 function initialTopicFromState(state: unknown): string | undefined {
   if (typeof state !== "object" || state === null || !("askJulTopic" in state)) return undefined;
   return state.askJulTopic === routeTopicID ? routeTopicID : undefined;
@@ -147,6 +200,15 @@ export function AskJulPanel() {
   previewRef.current = preview;
   const mounted = useRef(true);
   const noticeSeq = useRef(0);
+  const lastTurn = useRef<LastTurn | undefined>(undefined);
+  // Reviews whose withdrawal is still in flight; page exit repeats it with
+  // keepalive so leaving mid-withdrawal cannot strand a sendable token.
+  const retiring = useRef(new Set<AskJulPreview>());
+  // The turn a context switch corrects, kept until the repeat carries a new
+  // turn forward; any other ending puts it back.
+  const switchRestore = useRef<Restore | undefined>(undefined);
+  const contextLine = useRef<HTMLDivElement>(null);
+  const focusContextLine = useRef(false);
   const preparedQuestion = useMemo(
     () => (preview ? safeProviderQuestion(preview) : undefined),
     [preview],
@@ -159,6 +221,8 @@ export function AskJulPanel() {
     // reviewed request sendable on Jul.
     void retirePreview(previewRef.current);
     previewRef.current = undefined;
+    lastTurn.current = undefined;
+    switchRestore.current = undefined;
     setContextState({ turns: [], topic_ids: initialTopicID ? [initialTopicID] : [] });
     setPreview(undefined);
     setResult(undefined);
@@ -174,13 +238,18 @@ export function AskJulPanel() {
     // consent token as a sendable review.
     const onPageHide = () => {
       abandonCurrentRequest();
+      for (const pending of retiring.current) void retirePreview(pending, true);
       const current = previewRef.current;
-      if (!current) return;
       previewRef.current = undefined;
-      setPreview(undefined);
-      setResult(undefined);
-      announce("The earlier review was dismissed when you left this page. Prepare again to review the current request.");
-      void retirePreview(current, true);
+      if (current) {
+        setPreview(undefined);
+        setResult(undefined);
+        announce(
+          "The earlier review was dismissed when you left this page. Prepare again to review the current request.",
+        );
+        void retirePreview(current, true);
+      }
+      putBackCorrectedTurn();
     };
     const onPageShow = (event: PageTransitionEvent) => {
       if (!event.persisted) return;
@@ -188,7 +257,10 @@ export function AskJulPanel() {
       previewRef.current = undefined;
       setPreview(undefined);
       setResult(undefined);
-      announce("You returned to Ask Jul. Any earlier review was cleared; prepare again to review the current request.");
+      announce(
+        "You returned to Ask Jul. Any earlier review was cleared; prepare again to review the current request.",
+      );
+      putBackCorrectedTurn();
     };
     window.addEventListener("pagehide", onPageHide);
     window.addEventListener("pageshow", onPageShow);
@@ -245,17 +317,22 @@ export function AskJulPanel() {
     keepalive = false,
   ): Promise<{ withdrawn: boolean; error: string }> {
     if (!target) return { withdrawn: true, error: "" };
+    if (!keepalive) retiring.current.add(target);
     let error = "";
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const outcome = await confirmAskJul(target.token, false, undefined, keepalive);
-        if (outcome.provider_egress === "not_sent") return { withdrawn: true, error: "" };
-        error = `unexpected withdrawal outcome ${outcome.status}`;
-      } catch (caught) {
-        error = errorMessage(caught);
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const outcome = await confirmAskJul(target.token, false, undefined, keepalive);
+          if (outcome.provider_egress === "not_sent") return { withdrawn: true, error: "" };
+          error = `unexpected withdrawal outcome ${outcome.status}`;
+        } catch (caught) {
+          error = errorMessage(caught);
+        }
       }
+      return { withdrawn: false, error };
+    } finally {
+      if (!keepalive) retiring.current.delete(target);
     }
-    return { withdrawn: false, error };
   }
 
   function reportRetirement(target: AskJulPreview, prefix: string) {
@@ -272,8 +349,34 @@ export function AskJulPanel() {
     });
   }
 
+  /** Puts back the turn a context switch corrected, with its decision and result. */
+  function putBackCorrectedTurn(): boolean {
+    const pending = switchRestore.current;
+    switchRestore.current = undefined;
+    if (!pending) return false;
+    setContextState(pending.context);
+    lastTurn.current = pending.last;
+    setResult(pending.result);
+    return true;
+  }
+
+  /**
+   * Settles a pending switch once its repeat has a final result. A repeat
+   * that carries nothing forward puts the kept turn back whole, so the
+   * decision line and its action describe the turn that stays.
+   */
+  function settleSwitch(next: AskJulResult) {
+    if (next.carry_forward) switchRestore.current = undefined;
+    else if (putBackCorrectedTurn())
+      announce(
+        `Asking again ended with ${next.status.replaceAll("_", " ")} and added no turn, so the earlier turn and its answer are kept.`,
+      );
+  }
+
   function changeContext(update: (current: ConversationState) => ConversationState) {
     contextGeneration.current += 1;
+    lastTurn.current = undefined;
+    switchRestore.current = undefined;
     const current = previewRef.current;
     if (current) {
       previewRef.current = undefined;
@@ -303,7 +406,7 @@ export function AskJulPanel() {
     });
   }
 
-  async function prepareQuestion() {
+  function prepareQuestion() {
     if (!overviewQuery.data) return;
     const value = question.trim();
     if (!value && !questionID) {
@@ -316,15 +419,61 @@ export function AskJulPanel() {
       );
       return;
     }
+    switchRestore.current = undefined;
+    void runPreparation(questionID ? { question_id: questionID } : { question: value }, context);
+  }
+
+  /**
+   * Asks the last turn again with the other context choice. The switched turn
+   * replaces the one it corrects, and an open review is withdrawn first: its
+   * approval covered only that exact request. The new review is shown only
+   * after Jul confirms that withdrawal, and the corrected turn comes back if
+   * the repeat does not complete.
+   */
+  function switchContext(choice: AskJulContextChoice) {
+    const last = lastTurn.current;
+    if (!last || busy) return;
+    contextGeneration.current += 1;
+    const open = previewRef.current;
+    // A switch of a switch still corrects the original turn.
+    switchRestore.current ??= { last, context, result };
+    previewRef.current = undefined;
+    setPreview(undefined);
+    setContextState(last.context);
+    focusContextLine.current = true;
+    void runPreparation(last.request, last.context, choice, open);
+  }
+
+  useEffect(() => {
+    // Return focus to the decision line after a switch, since the control
+    // that started it unmounts while Jul prepares.
+    if (busy || !focusContextLine.current) return;
+    focusContextLine.current = false;
+    contextLine.current?.focus();
+  }, [busy]);
+
+  async function runPreparation(
+    request: LastTurn["request"],
+    turnContext: ConversationState,
+    choice?: AskJulContextChoice,
+    replacing?: AskJulPreview,
+  ) {
     const active = beginRequest();
     const generation = contextGeneration.current;
+    let withdrawalReported = false;
+    const restoreTurn = () => {
+      if (generation === contextGeneration.current) putBackCorrectedTurn();
+    };
+    lastTurn.current = { request, context: turnContext };
     setPreview(undefined);
     setResult(undefined);
+    const withdrawal = replacing ? retirePreview(replacing) : undefined;
     try {
       const response = await prepareAskJul(
         {
-          ...(questionID ? { question_id: questionID } : { question: value }),
-          context: toRequestContext(context),
+          ...request,
+          context: toRequestContext(turnContext),
+          ...(choice ? { context_use: choice } : {}),
         },
         active.signal,
       );
@@ -335,19 +484,71 @@ export function AskJulPanel() {
         else announce(`${prefix} Prepare again to review the current request.`);
         return;
       }
+      if (response.preview && withdrawal) {
+        // Matches the CLI: a new review is never shown while the one it
+        // replaces might still be sendable. It is held like a withdrawal so
+        // leaving the page meanwhile retires it too.
+        retiring.current.add(response.preview);
+        let settled: Awaited<typeof withdrawal> | undefined;
+        try {
+          settled = await Promise.race([withdrawal, abortedBy(active.signal)]);
+        } finally {
+          retiring.current.delete(response.preview);
+        }
+        withdrawalReported = settled !== undefined;
+        if (generation !== contextGeneration.current) {
+          reportRetirement(
+            response.preview,
+            "Follow-up context changed while Jul was preparing, so that preparation was discarded.",
+          );
+          return;
+        }
+        if (!settled) {
+          restoreTurn();
+          reportRetirement(
+            response.preview,
+            "Preparation cancelled; no provider request was sent.",
+          );
+          return;
+        }
+        if (!settled.withdrawn && replacing) {
+          restoreTurn();
+          reportRetirement(
+            response.preview,
+            `Jul did not confirm that the earlier review was withdrawn (${settled.error}), so the new request was not shown. The earlier review cannot be sent from this page and expires on Jul at ${expiryTime(replacing.expires_at)}. Try the switch again.`,
+          );
+          return;
+        }
+      }
+      const decision = decisionOf(response.preview ?? response.result);
+      lastTurn.current = { request, context: turnContext, ...(decision ? { decision } : {}) };
       setResult(response.result);
       if (response.preview) {
         setPreview(response.preview);
       } else {
         addCarryForward(response.result);
+        settleSwitch(response.result);
       }
+      // The result section is a live region; the review section is not.
+      if (choice && decision && response.preview)
+        announce(
+          `Prepared again with the earlier conversation ${contextState(decision)}. Review the new request before sending.`,
+        );
     } catch (caught) {
       if (generation !== contextGeneration.current) return;
+      restoreTurn();
       if (active.signal.aborted) announce("Preparation cancelled; no provider request was sent.");
       else setError(errorMessage(caught));
     } finally {
       finishRequest(active);
     }
+    if (!withdrawal || !replacing || withdrawalReported) return;
+    const seq = noticeSeq.current;
+    const { withdrawn, error: reason } = await withdrawal;
+    if (!withdrawn && mounted.current && seq === noticeSeq.current)
+      announce(
+        `The earlier review was dismissed here, but Jul did not confirm the withdrawal (${reason}). It cannot be sent from this page and expires on Jul at ${expiryTime(replacing.expires_at)}.`,
+      );
   }
 
   async function confirmSend(confirmed: boolean) {
@@ -360,7 +561,12 @@ export function AskJulPanel() {
       setPreview(undefined);
       setResult(undefined);
       setError("");
-      reportRetirement(declined, "Cancelled. No provider request was sent.");
+      reportRetirement(
+        declined,
+        putBackCorrectedTurn()
+          ? "Cancelled. No provider request was sent, and the earlier turn is kept."
+          : "Cancelled. No provider request was sent.",
+      );
       return;
     }
     const active = beginRequest();
@@ -371,6 +577,7 @@ export function AskJulPanel() {
       setPreview(undefined);
       setResult(next);
       addCarryForward(next);
+      settleSwitch(next);
     } catch (caught) {
       if (generation !== contextGeneration.current || controller.current !== active) return;
       if (active.signal.aborted)
@@ -380,6 +587,7 @@ export function AskJulPanel() {
       else setError(errorMessage(caught));
       setPreview(undefined);
       setResult(undefined);
+      putBackCorrectedTurn();
     } finally {
       finishRequest(active);
     }
@@ -392,6 +600,8 @@ export function AskJulPanel() {
   function newConversation() {
     controller.current?.abort();
     contextGeneration.current += 1;
+    lastTurn.current = undefined;
+    switchRestore.current = undefined;
     const open = previewRef.current;
     previewRef.current = undefined;
     setContextState({ turns: [], topic_ids: initialTopicID ? [initialTopicID] : [] });
@@ -420,6 +630,42 @@ export function AskJulPanel() {
   }
 
   const providerQuestionValid = preview !== undefined && preparedQuestion !== undefined;
+  const decision = lastTurn.current?.decision;
+
+  function earlierConversation(clarification?: string) {
+    if (!decision) return null;
+    const standalone =
+      clarification === "ambiguous_reference" || clarification === "ambiguous_context";
+    // A first turn has nothing to include; say so only beside the standalone action.
+    if (decision.use === "none" && !standalone) return null;
+    let action: { choice: AskJulContextChoice; label: string } | undefined;
+    if (standalone) action = { choice: "omit", label: "Look this up as a standalone question" };
+    else if (decision.use === "included")
+      action = { choice: "omit", label: "Leave out earlier conversation" };
+    else if (decision.use === "omitted")
+      action = { choice: "include", label: "Include earlier conversation" };
+    return (
+      <div
+        ref={contextLine}
+        tabIndex={-1}
+        className="flex flex-wrap items-center gap-2 text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-jul-accent"
+      >
+        <p>
+          <span className="text-jul-muted">Earlier conversation:</span> {contextState(decision)}
+        </p>
+        {action && (
+          <Button
+            disabled={busy}
+            onClick={() => {
+              switchContext(action.choice);
+            }}
+          >
+            {action.label}
+          </Button>
+        )}
+      </div>
+    );
+  }
   const busyLabel = preview ? "Sending request…" : "Preparing sources…";
 
   return (
@@ -624,7 +870,7 @@ export function AskJulPanel() {
                 className="space-y-2"
                 onSubmit={(event) => {
                   event.preventDefault();
-                  void prepareQuestion();
+                  prepareQuestion();
                 }}
               >
                 <label htmlFor="ask-jul-question" className="block font-medium">
@@ -669,6 +915,7 @@ export function AskJulPanel() {
                 Nothing has been sent yet. Confirming sends only this question, the carried context
                 below, public build facts and the listed documentation excerpts.
               </p>
+              {earlierConversation()}
               <dl className="grid gap-2 text-sm sm:grid-cols-2">
                 <div>
                   <dt className="text-jul-muted">Provider destination</dt>
@@ -785,6 +1032,9 @@ export function AskJulPanel() {
               <p className="text-sm text-jul-muted">
                 Provider egress: <code>{result.provider_egress.replaceAll("_", " ")}</code>
               </p>
+              {earlierConversation(
+                result.status === "clarification_needed" ? result.reason : undefined,
+              )}
               {result.answer && <p className="whitespace-pre-wrap text-sm">{result.answer}</p>}
               {result.reason && <p className="text-sm text-jul-muted">Reason: {result.reason}</p>}
               {result.missing_capabilities && result.missing_capabilities.length > 0 && (
