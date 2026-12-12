@@ -405,8 +405,9 @@ func TestAskJulReferenceDecisionReachesPreviewAndPayload(t *testing.T) {
 		TopicIDs: []string{"route-selection"},
 	}
 	tests := []struct {
-		question  string
-		wantCarry bool
+		question    string
+		wantCarry   bool
+		wantPreview bool // the row must reach the preview and payload
 	}{
 		{question: "How can I tell if that route is checked before a prefix match?", wantCarry: true},
 		{question: "How do I configure that route for HTTPS traffic?", wantCarry: true},
@@ -427,6 +428,17 @@ func TestAskJulReferenceDecisionReachesPreviewAndPayload(t *testing.T) {
 		{question: "Is it possible to validate a configuration?", wantCarry: false},
 		{question: "Can two routes use the same port?", wantCarry: false},
 		{question: "How do I check that requests with a trailing slash are redirected?", wantCarry: false},
+		// The word after "to" is never the clause's finite verb.
+		{question: "How do I configure that route to have a 5s timeout?", wantCarry: true, wantPreview: true},
+		{question: "How do I configure that upstream to be used as a fallback?", wantCarry: true, wantPreview: true},
+		{question: "How do I check that requests to the upstream are retried?", wantCarry: false, wantPreview: true},
+		// A finite verb agrees with its subject's head, across a phrase.
+		{question: "How can I confirm that requests with a trailing slash reach the upstream?", wantCarry: false, wantPreview: true},
+		{question: "Can I make that route match the upstream?", wantCarry: true, wantPreview: true},
+		// "and" joins nouns within a phrase or clause, but a predicate ends it.
+		{question: "Can I use the same upstream for WebSocket and enable retries?", wantCarry: true, wantPreview: true},
+		{question: "Can I use the same port for HTTP and HTTPS?", wantCarry: false},
+		{question: "How do I check that gRPC and WASM are enabled?", wantCarry: false, wantPreview: true},
 	}
 	available := map[bool]int{}
 	for _, tt := range tests {
@@ -444,6 +456,9 @@ func TestAskJulReferenceDecisionReachesPreviewAndPayload(t *testing.T) {
 				t.Fatalf("ongoing session requested clarification: %s", got.Reason)
 			}
 			if got.Status != statusAvailable {
+				if tt.wantPreview {
+					t.Fatalf("status = %s/%s, want a preview to check the carried turns", got.Status, got.Reason)
+				}
 				if len(p.Conversation) != 0 || len(p.Payload.Messages) != 0 {
 					t.Fatalf("no preview expected for %s/%s, got %+v", got.Status, got.Reason, p)
 				}

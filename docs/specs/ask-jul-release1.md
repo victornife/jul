@@ -343,13 +343,23 @@ references. A bare "How do I validate that?", a demonstrative noun phrase ("if
 that route is checked", "configure that route for HTTPS traffic"), a
 referring "it" with a participle ("Is it configured to accept gRPC?") and "the
 same upstream" with nothing in the question for it to range over still need
-prior context. The decision is a shallow parse in which a clause runs to
-punctuation or a conjunction and a prepositional phrase never supplies the
-clause's verb ("that requests with a trailing slash are redirected" is a
-clause; "that upstream with health checks enabled" is a noun phrase). "The same
+prior context. The decision is a shallow parse that applies three rules of
+English grammar. A demonstrative "that" takes a singular noun, so a plural
+after "that" begins a clause. A finite verb agrees with its subject's head
+noun, even across a prepositional phrase: "that requests with a trailing slash
+reach the upstream" is a clause, while "make that route match the upstream" is
+a noun phrase with a plural verb that cannot agree. The word after "to" is an
+infinitive or the object of "to" and is never finite, so "configure that route
+to have a 5s timeout" refers back. A clause runs to punctuation or a
+conjunction. "And" stays inside a clause when it joins nouns: names, acronyms,
+identifiers, plurals or words the release documentation itself uses as nouns
+("that gRPC and WASM are enabled", "for HTTP and HTTPS"). It ends the clause
+when a predicate follows ("and enable retries", "and set a timeout"). "The same
 N" needs a standard in its own clause: "as the admin API" or a set such as
-"two routes" or "for HTTP and HTTPS"; "as before" or "and enable retries" does
-not supply one. The labelled `reference_cases` in the evaluation pack test both
+"two routes" or "for HTTP and HTTPS"; "as before" or "for WebSocket and enable
+retries" does not supply one. The documentation noun list comes from the
+embedded corpus, so it changes with the release rather than with a curated
+list. The labelled `reference_cases` in the evaluation pack test both
 directions under every sentence ending, and a fuzz target proves no input can
 make the parser fail. Generated carry-forward is valid by
 construction, so a follow-up never fails because of context Jul created

@@ -8,6 +8,7 @@ package askjul
 import (
 	"regexp"
 	"strings"
+	"sync"
 )
 
 // Whether a question leans on an earlier turn decides three things: whether a
@@ -17,15 +18,19 @@ import (
 //
 // The decision is a shallow parse over closed word classes (auxiliaries,
 // prepositions, conjunctions, determiners), which do not grow with the
-// documentation's vocabulary. Each candidate word is judged by its role in its
+// documentation's vocabulary. The one open-class judgement, whether a word
+// after "and" is a noun, uses the nouns of the embedded documentation. Each candidate word is judged by its role in its
 // own clause:
 //
-//   - A clause runs to punctuation or a conjunction. A prepositional phrase
-//     may separate a subject from its verb, but nothing inside it is the
-//     clause's verb ("requests with a trailing slash are redirected").
+//   - A clause runs to punctuation or a conjunction. "And" joining nouns
+//     ("gRPC and WASM") stays inside it; "and" before a predicate ("and
+//     enable retries") ends it.
 //   - "that" is a conjunction or relative pronoun when a finite verb of its
 //     own clause follows; otherwise it is a demonstrative ("that route for
-//     HTTPS traffic") or a pronoun ("validate that").
+//     HTTPS traffic") or a pronoun ("validate that"). A finite verb agrees
+//     with its subject's head, may follow a prepositional phrase ("requests
+//     with a trailing slash reach the upstream"), and is never the word after
+//     "to" ("that route to have a timeout").
 //   - Pronouns resolve within the question only to an earlier clause.
 //   - "the same N" needs a standard of comparison: an "as" complement naming
 //     something, or a set in its clause to range over.
@@ -102,6 +107,23 @@ var (
 		discouraged forbidden`)
 	irregularParticiples = wordSet(`set put made built meant used run kept sent bound held read shut cut let
 		split spread hit found left lost done got`)
+	// objectStarts begin an object: a determiner or an object pronoun.
+	objectStarts = wordSet(`the a an my your our their his her its this these those every each it them me us
+		him`)
+	determiners = wordSet(`the a an my your our their his her its this these those every each all both some
+		any no`)
+	articles = wordSet(`the a an`)
+	// adverbs may sit between a verb and its object ("only the", "also the").
+	adverbs = wordSet(`not only also just even still always never all both exactly really already then
+		up down out off back`)
+	singularAuxiliaries = wordSet(`is was has does isn't wasn't hasn't doesn't`)
+	pluralAuxiliaries   = wordSet(`are were have do aren't weren't haven't don't`)
+	// intransitiveVerbs commonly end a clause without an object ("redirects
+	// to HTTPS work", "the route matches").
+	intransitiveVerbs = wordSet(`work works happen happens fail fails succeed succeeds apply applies match
+		matches exist exists`)
+	// nonFiniteForms follow another verb ("can be", "has been").
+	nonFiniteForms = wordSet(`be been`)
 	// quantifiers give "the same N" a set to range over ("two routes").
 	quantifiers = wordSet(`two three four several multiple many all both each every different various`)
 	// anaphoricStandards make "the same ... as X" point back ("as before").
@@ -126,12 +148,35 @@ func (t refToken) clauseEnd() bool { return t.end() || in(conjunctions, t.word) 
 
 func (t refToken) finite() bool { return in(finiteVerbs, t.word) }
 
-// presentTense reports whether t could be a third-person verb ("matches",
-// "works"). An acronym ("HTTPS") or a possessive ("upstream's") cannot.
-func (t refToken) presentTense() bool {
+// lowerCase reports whether t is written as an ordinary word, not a name,
+// acronym, version or identifier ("gRPC", "HTTPS", "HTTP/3", "example.com",
+// "http_proxy").
+func (t refToken) lowerCase() bool {
+	return t.text == t.word && !strings.ContainsAny(t.word, "0123456789._/+-")
+}
+
+// closedClass reports whether t belongs to a closed word class, which never
+// heads a noun phrase or acts as an open-class verb.
+func (t refToken) closedClass() bool {
+	return in(objectStarts, t.word) || in(determiners, t.word) || in(adverbs, t.word) ||
+		in(clauseOpeners, t.word) || in(prepositions, t.word) || t.finite()
+}
+
+// sForm reports whether t could be a plural noun or a third-person verb
+// ("routes", "matches"). An acronym ("HTTPS"), a possessive ("upstream's") or
+// a singular -ss/-us/-is/-as word ("access", "status", "analysis", "alias")
+// cannot.
+func (t refToken) sForm() bool {
 	w := t.word
-	return strings.ToUpper(t.text) != t.text && len(w) > 3 && strings.HasSuffix(w, "s") &&
-		!strings.HasSuffix(w, "ss") && !strings.HasSuffix(w, "'s")
+	if strings.ToUpper(t.text) == t.text || len(w) <= 3 || !strings.HasSuffix(w, "s") {
+		return false
+	}
+	for _, singular := range []string{"ss", "us", "is", "as", "'s"} {
+		if strings.HasSuffix(w, singular) {
+			return false
+		}
+	}
+	return true
 }
 
 // effectiveContext is the carried conversation a question may use. A
@@ -164,7 +209,7 @@ func danglingReference(question string) (string, bool) {
 			if word == "this" && in(runningJul, q.at(i+1).word) {
 				continue
 			}
-			dangling = !(q.standsAlone(i) && q.hasAntecedent(i))
+			dangling = !q.standsAlone(i) || !q.hasAntecedent(i)
 		case "it", "its", "they", "them":
 			if word == "it" && q.dummyIt(i, contracted) {
 				continue
@@ -201,8 +246,13 @@ func (q parsedQuestion) thatRefersBack(i int, contracted bool) bool {
 		// After a content word, "that" with its own finite verb is a
 		// relative pronoun ("a route that matches every path") or a
 		// conjunction ("check that gRPC is enabled").
-		relative := next.finite() || (next.presentTense() && !q.at(i+2).clauseEnd() && !in(prepositions, q.at(i+2).word))
-		if relative || q.clauseHasVerb(i+2) {
+		// A demonstrative never takes a plural, so an -s word right after
+		// "that" is a relative verb when nothing follows it or it takes an
+		// object ("a route that matches?", "... that matches /api"). A
+		// following common noun makes it a modifier ("that settings
+		// file"), and a phrase makes it a subject ("that requests with").
+		relative := next.finite() || (next.sForm() && (q.at(i+2).clauseEnd() || q.takesObject(i+1)))
+		if relative || q.clauseHasVerb(i+1) {
 			return false
 		}
 	}
@@ -212,26 +262,144 @@ func (q parsedQuestion) thatRefersBack(i int, contracted bool) bool {
 	return true // a demonstrative: "that route"
 }
 
-// clauseHasVerb reports whether a finite verb follows from i within the same
-// clause, outside any prepositional phrase: "[requests] with a trailing slash
-// are redirected" has one, "[route] for HTTPS traffic" and "[upstream] with
-// health checks enabled" do not. An open-class -s word counts only with more
-// of the clause after it, since it may be a plural noun ("upstream retries?").
-func (q parsedQuestion) clauseHasVerb(i int) bool {
-	inPhrase := false
-	for j := i; !q.at(j).clauseEnd(); j++ {
+// clauseHasVerb reports whether the words from start form a clause with its
+// own finite verb, as they must after a conjunction "that". The scan tracks
+// the subject's head noun and its number, because a finite verb agrees with
+// it:
+//
+//   - "[requests] with a trailing slash are redirected" and "... reach the
+//     upstream" have verbs: a prepositional phrase may separate subject and
+//     verb, but nothing inside it is the verb unless it takes an object.
+//   - "[route] for HTTPS traffic" and "[route] to have a 5s timeout" do not:
+//     the word after "to" is an infinitive or the object of "to", never
+//     finite.
+//   - "[route] match the upstream" and "[route] have priority" do not: a
+//     plural verb cannot agree with a singular head, so "that" is a
+//     demonstrative ("make that route match ...").
+//   - "[gRPC] and WASM are enabled" coordinates nouns, so "and" stays within
+//     the clause and makes the subject plural.
+//
+// An open-class -s word outside a phrase counts as the verb only with more
+// of the clause after it, since it may be a plural noun ("upstream
+// retries?").
+func (q parsedQuestion) clauseHasVerb(start int) bool {
+	head, plural, coordinated, inPhrase := false, false, false, false
+	for j := start; ; j++ {
 		t := q.at(j)
+		if t.clauseEnd() {
+			if (t.word == "and" || t.word == "or") && head && q.nominalConjunct(j+1) {
+				if !inPhrase {
+					coordinated, plural = true, true
+				}
+				continue
+			}
+			return false
+		}
 		switch {
+		case j > start && q.at(j-1).word == "to":
+			// An infinitive ("to have") or the object of "to": never finite.
 		case t.finite():
-			return true
+			if in(nonFiniteForms, t.word) {
+				continue
+			}
+			return agrees(t.word, plural)
+		case head && (q.takesObject(j) || in(intransitiveVerbs, t.word)):
+			return t.verbAgrees(plural)
 		case in(prepositions, t.word):
 			inPhrase = true
-		case !inPhrase && t.presentTense() && (in(stopwords, t.word) || !q.at(j+1).clauseEnd()):
-			return true
+		case t.closedClass() || inPhrase:
+		case t.sForm():
+			if head && !plural && (in(stopwords, t.word) || !q.at(j+1).clauseEnd()) {
+				return true // "that route matches every path"
+			}
+			head, plural = true, true // a plural head or a compound ending in one
+		case head && t.participle():
+			// A participle after the head modifies it ("headers set by the
+			// upstream", "requests forwarded to it").
+		default:
+			head, plural = true, coordinated
 		}
 	}
-	return false
 }
+
+// takesObject reports whether the open-class word at j is a verb because an
+// object follows it directly: a common noun or adjective is not followed by
+// a determiner, an object pronoun or a name ("reach the upstream", "set a
+// timeout", "test it", "matches /api", "enable HTTP/3").
+func (q parsedQuestion) takesObject(j int) bool {
+	t := q.at(j)
+	next := q.at(j + 1)
+	return !t.end() && t.lowerCase() && !t.closedClass() && !strings.HasSuffix(t.word, "ly") &&
+		(in(objectStarts, next.word) || (!next.end() && !next.lowerCase()))
+}
+
+// verbAgrees reports whether t, known to be a verb, can be finite with a
+// subject of the given number: "matches" needs a singular subject, a bare
+// "reach" a plural one, and a past form either.
+func (t refToken) verbAgrees(plural bool) bool {
+	switch {
+	case t.sForm():
+		return !plural
+	case t.participle():
+		return true
+	default:
+		return plural
+	}
+}
+
+// participle reports whether t could be a past form ("redirected", "set").
+func (t refToken) participle() bool {
+	return strings.HasSuffix(t.word, "ed") || in(irregularParticiples, t.word)
+}
+
+func agrees(auxiliary string, plural bool) bool {
+	switch {
+	case in(singularAuxiliaries, auxiliary):
+		return !plural
+	case in(pluralAuxiliaries, auxiliary):
+		return plural
+	}
+	return true // modals and past "had"/"did" agree with either
+}
+
+// nominalConjunct reports whether the conjunct starting at k is a noun phrase
+// ("HTTP and HTTPS", "routes and upstreams", "the admin API") rather than a
+// predicate ("and enable retries", "and set a timeout"). Names, acronyms,
+// plurals and words the release documentation uses as nouns are nominal;
+// anything taking an object is a verb.
+func (q parsedQuestion) nominalConjunct(k int) bool {
+	t := q.at(k)
+	switch {
+	case t.clauseEnd() || q.takesObject(k):
+		return false
+	case in(determiners, t.word) || !t.lowerCase() || t.sForm():
+		return true
+	}
+	nouns := documentationNouns()
+	return in(nouns, t.word) || in(nouns, strings.TrimSuffix(t.word, "s"))
+}
+
+// documentationNouns are the words the embedded documentation uses after an
+// article, so they move with the release rather than with a curated list.
+var documentationNouns = sync.OnceValue(func() map[string]struct{} {
+	nouns := make(map[string]struct{})
+	c, err := loadCorpus()
+	if err != nil {
+		return nouns
+	}
+	for _, topic := range c.ordered {
+		prose := codeSpan.ReplaceAllString(topic.Content, " ")
+		words := referenceToken.FindAllString(strings.ToLower(prose), -1)
+		for n := 1; n < len(words); n++ {
+			if in(articles, words[n-1]) {
+				nouns[words[n]] = struct{}{}
+			}
+		}
+	}
+	return nouns
+})
+
+var codeSpan = regexp.MustCompile("(?s)```.*?```|`[^`\n]*`")
 
 // dummyIt recognizes an "it" that stands for what follows rather than for
 // anything said earlier: "Is it possible to validate…", "it's safe to…",
@@ -299,7 +467,7 @@ func (q parsedQuestion) sameRefersBack(i int) bool {
 	}
 	for k := i - 1; !q.at(k).clauseEnd(); k-- {
 		t := q.at(k)
-		if in(quantifiers, t.word) || (t.presentTense() && !in(stopwords, t.word)) {
+		if in(quantifiers, t.word) || (t.sForm() && !in(stopwords, t.word)) {
 			return false // "two routes", "Can routes share"
 		}
 	}
@@ -309,7 +477,7 @@ func (q parsedQuestion) sameRefersBack(i int) bool {
 		if t.word == "as" {
 			return in(anaphoricStandards, q.at(k+1).word) || q.at(k+1).end()
 		}
-		if in(quantifiers, t.word) || (inPhrase && t.word == "and" && !q.at(k+1).clauseEnd()) {
+		if in(quantifiers, t.word) || (inPhrase && (t.word == "and" || t.word == "or") && q.nominalConjunct(k+1)) {
 			return false // "for all routes", "for HTTP and HTTPS"
 		}
 		if t.clauseEnd() {

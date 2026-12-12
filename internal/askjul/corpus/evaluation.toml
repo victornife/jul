@@ -436,3 +436,126 @@ refers_back = false
 [[reference_cases]]
 query = "Can the admin API use the same port as the proxy listener?"
 refers_back = false
+[[reference_cases]]
+query = "How do I configure that route to have a 5s timeout?"
+refers_back = true
+[[reference_cases]]
+query = "How do I configure that upstream to be used as a fallback?"
+refers_back = true
+[[reference_cases]]
+query = "How can I confirm that requests with a trailing slash reach the upstream?"
+refers_back = false
+[[reference_cases]]
+query = "Can I use the same upstream for WebSocket and enable retries?"
+refers_back = true
+[[reference_cases]]
+query = "Can I use the same upstream for WebSocket and set a timeout?"
+refers_back = true
+[[reference_cases]]
+query = "Can I use the same port for HTTP and HTTPS?"
+refers_back = false
+[[reference_cases]]
+query = "Can I use the same port for HTTP and HTTPS traffic?"
+refers_back = false
+[[reference_cases]]
+query = "Can I use the same timeout for routes and upstreams?"
+refers_back = false
+[[reference_cases]]
+query = "Can I make that route match the upstream?"
+refers_back = true
+[[reference_cases]]
+query = "How do I make that route have priority?"
+refers_back = true
+[[reference_cases]]
+query = "How do I check that gRPC and WASM are enabled?"
+refers_back = false
+[[reference_cases]]
+query = "How do I check that requests to the upstream are retried?"
+refers_back = false
+[[reference_cases]]
+query = "Is there a route that matches every path?"
+refers_back = false
+[[reference_cases]]
+query = "How do I check that headers set by the upstream are forwarded?"
+refers_back = false
+[[reference_cases]]
+query = "How do I confirm that requests from the admin API reach the upstream?"
+refers_back = false
+[[reference_cases]]
+query = "Can I point that upstream at the same backend as the admin API?"
+refers_back = true
+[[reference_cases]]
+query = "How do I confirm that TLS reaches the upstream?"
+refers_back = false
+[[reference_cases]]
+query = "Can I enable HTTP/3 and test it?"
+refers_back = false
+[[reference_cases]]
+query = "How do I check that each route has a timeout?"
+refers_back = false
+[[reference_cases]]
+query = "How do I check that the status is healthy?"
+refers_back = false
+[[reference_cases]]
+query = "How do I make sure that requests reached the upstream?"
+refers_back = false
+[[reference_cases]]
+query = "How do I set the same header for GET and POST requests?"
+refers_back = false
+[[reference_cases]]
+query = "Can I use the same certificate for example.com and www.example.com?"
+refers_back = false
+[[reference_cases]]
+query = "Is the same upstream used for /api and /admin?"
+refers_back = false
+[[reference_cases]]
+query = "Should I use the same upstream for staging and production?"
+refers_back = false
+[[reference_cases]]
+query = "Can I use the same listener for http_proxy and grpc_proxy?"
+refers_back = false
+[[reference_cases]]
+query = "Can I use the same upstream for WebSocket or disable retries?"
+refers_back = true
+[[reference_cases]]
+query = "How do I confirm that requests reach the upstream?"
+refers_back = false
+[[reference_cases]]
+query = "How do I confirm that request reach the upstream?"
+refers_back = true
+[[reference_cases]]
+query = "How do I configure that listener to use HTTP/3?"
+refers_back = true
+[[reference_cases]]
+query = "How do I verify that upstreams for /api are healthy?"
+refers_back = false
+[[reference_cases]]
+query = "How do I check that redirects to HTTPS work?"
+refers_back = false
+[[reference_cases]]
+query = "Is there a route that matches?"
+refers_back = false
+[[reference_cases]]
+query = "How do I edit that settings file?"
+refers_back = true
+[[reference_cases]]
+query = "Is there a route that matches /api/v1?"
+refers_back = false
+[[reference_cases]]
+query = "Is there a route that matches every path?"
+refers_back = false
+[[reference_cases]]
+query = "How do I check that requests use HTTP/2?"
+refers_back = false
+[[reference_cases]]
+query = "Can I use the same upstream for WebSocket and enable HTTP/3?"
+refers_back = true
+[[reference_cases]]
+query = "How do I check that requests are routed to that upstream?"
+refers_back = true
+[[reference_cases]]
+query = "How do I check that requests forwarded to the upstream keep their headers?"
+refers_back = false
+[[reference_cases]]
+query = "How do I check that a request forwarded to that upstream is retried?"
+refers_back = true
