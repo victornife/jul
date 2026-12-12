@@ -672,12 +672,18 @@ func (q parsedQuestion) elliptical() bool {
 var genericVerbs = wordSet(`do does did doing set sets change changes need needs use uses be is are was were
 	have has get gets make makes fail fails work works happen happens break breaks go goes`)
 
+// howQuantifiers turn "how" into a question about amount or manner rather
+// than a topic ("how long", "how many", "how often").
+var howQuantifiers = wordSet(`long many much often far big large small soon fast slow come about`)
+
 // lookupWords counts the words from k on that name something to look up.
 func (q parsedQuestion) lookupWords(k int) int {
 	n := 0
 	for j := k; j < len(q); j++ {
-		// "how long", "how many" ask the question rather than name a topic.
-		if t := q[j]; !t.end() && q.at(j-1).word != "how" && !in(referenceWords, t.word) && !in(conversationWords, t.word) &&
+		// "how long", "how many" ask the question rather than name a topic;
+		// "how HTTP/3 works" names one.
+		if t := q[j]; !t.end() && (q.at(j-1).word != "how" || !in(howQuantifiers, t.word)) &&
+			!in(referenceWords, t.word) && !in(conversationWords, t.word) &&
 			!in(genericVerbs, t.word) && len(tokenize(t.word)) > 0 {
 			n++
 		}

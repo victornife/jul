@@ -333,11 +333,15 @@ question names nothing of its own ("Why?") or shares a documentation term with
 that topic; otherwise the question must match release documentation on its own
 terms. "What is the capital of France?" returns `insufficient_evidence` with
 no preview in a fresh session, after a successful turn and when the operator
-explicitly includes the earlier conversation. A question with nothing of its
-own that could follow more than one earlier exchange (carried turns citing
-different sources; a turn without cited topics does not compete) returns `clarification_needed` with reason
-`ambiguous_context`, asking the operator to remove the turns it does not
-follow.
+explicitly includes the earlier conversation. A question that refers back or
+has nothing of its own, and could follow more than one earlier exchange
+(carried turns citing different sources; a turn without cited topics does not
+compete), goes on only when its own words cover one exchange's topics better
+than every other's ("Why does that route have priority?" after the first-proxy
+and route-mismatch turns). Otherwise ("Why?", "Which is better?", "Is it
+supported?", "Is that the default?") it returns `clarification_needed` with
+reason `ambiguous_context`, asking the operator to remove the turns it does
+not follow.
 
 **Context choice.** Each turn uses one context decision for validation,
 retrieval, the preview and the provider payload; retrieval ranks a question
@@ -383,12 +387,19 @@ would in a fresh session. When the operator includes the earlier conversation
 for a question Jul reads as self-contained, the turns reach the preview and
 payload, but retrieval still ranks the question from its own words, so an
 earlier topic cannot displace the sources it needs; only when the question
-finds no sources alone is it resolved against the included turns, and an
-earlier topic still leads only when the question names nothing else or shares
-a term with it, so an unrelated question is not admitted. A question with
+finds no sources alone is it resolved against the included turns, and then an
+included topic qualifies it only when the question's own words already cover
+at least half the share a question needs on its own (25% of its informative
+weight), so an unrelated question that shares one incidental word ("What is
+the best route for a hiking trip in Patagonia?", about 6%) is not admitted
+while "Is prefix length the tiebreaker?" (about 46%) is. A follow-up Jul
+recognises needs only one shared term, and a bare reference ("Is it
+supported?", "Why does it fail?") says something about the earlier topic
+rather than naming a new one, so that topic qualifies it. A question with
 nothing of its own to look up ("Why?", "Anything else?"), including one whose
 only words are generic verbs or conversation words ("What should I change?",
-"Which is better?"), and a verbless fragment that
+"Which is better?"; "how" before a topic names it, so "How routing works?"
+stands alone, while "how long" or "how many" does not), and a verbless fragment that
 opens with a preposition, an adverb, "instead of" or an -ing form ("With
 TLS?", "Even with HTTP/2?", "Using TOML?") continue an earlier question.
 Fillers, conversation words and lead-ins are not content of their own ("Ok

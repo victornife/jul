@@ -38,6 +38,14 @@ const (
 	// that the best topic must contain. It rejects questions that match the
 	// corpus on one incidental word.
 	minCoverage = 0.5
+	// includedCoverage is the share of the question's own informative weight
+	// a carried topic must contain before it can stand in for the rest when
+	// the operator includes turns for a question Jul reads as self-contained.
+	// Unlike a follow-up, such a question gives no sign it refers back, so one
+	// incidental shared word ("the best route for a hiking trip") is not
+	// enough; at half of minCoverage the included turn supplies at most half
+	// the evidence the question would need on its own.
+	includedCoverage = minCoverage / 2
 	// synonymWeight scales curated synonyms added to a question.
 	synonymWeight = 0.6
 	bm25K1        = 1.2
@@ -328,6 +336,63 @@ func (idx *retrievalIndex) coverage(t indexedTopic, terms map[string]float64) fl
 // nothing of its own or shares a term with that topic, so an earlier topic can
 // neither admit an unrelated question nor crowd out a valid new one.
 func (idx *retrievalIndex) rank(question string, contextQuestions []string, carried []string) []scoredTopic {
+	return idx.rankCarried(question, contextQuestions, carried, 0)
+}
+
+// rankBare ranks a bare reference ("Is it supported?", "Why does it
+// fail?"): its own words say something about the earlier topic rather than
+// name a new one, so every carried topic qualifies it.
+func (idx *retrievalIndex) rankBare(question string, contextQuestions []string, carried []string) []scoredTopic {
+	return idx.rankCarried(question, contextQuestions, carried, anyShare)
+}
+
+// rankIncluded ranks a question Jul reads as self-contained against turns
+// the operator chose to include: a carried topic qualifies it only when the
+// question's own terms already cover includedCoverage of that topic.
+func (idx *retrievalIndex) rankIncluded(question string, contextQuestions []string, carried []string) []scoredTopic {
+	return idx.rankCarried(question, contextQuestions, carried, includedCoverage)
+}
+
+// singlesOut reports whether the question's own words point to one of the
+// distinct earlier exchanges: the topics of some turn cover them better than
+// those of every turn about different topics ("Why does that route have
+// priority?" after a first-proxy and a route-selection turn). Words that match
+// neither, or both equally ("Is that the default?"), leave it open.
+func (idx *retrievalIndex) singlesOut(question string, turns []Turn) bool {
+	own := queryTerms(question)
+	if len(own) == 0 {
+		return false
+	}
+	coverage := make(map[string]float64, len(idx.topics))
+	for _, t := range idx.topics {
+		coverage[t.topic.ID] = idx.coverage(t, own)
+	}
+	var best []string
+	bestShare, rival := 0.0, 0.0
+	for _, turn := range turns {
+		if len(turn.TopicIDs) == 0 {
+			continue
+		}
+		share := 0.0
+		for _, id := range turn.TopicIDs {
+			share = math.Max(share, coverage[id])
+		}
+		switch {
+		case best != nil && sameTopics(turn.TopicIDs, best):
+		case share > bestShare:
+			rival = math.Max(rival, bestShare)
+			best, bestShare = turn.TopicIDs, share
+		default:
+			rival = math.Max(rival, share)
+		}
+	}
+	return bestShare > 0 && bestShare > rival
+}
+
+// anyShare lets every carried topic qualify the question.
+const anyShare = -1
+
+func (idx *retrievalIndex) rankCarried(question string, contextQuestions []string, carried []string, minShare float64) []scoredTopic {
 	own := queryTerms(question)
 	questionTerms := expand(own)
 	contextTerms := expand(queryTerms(contextQuestions...))
@@ -345,11 +410,11 @@ func (idx *retrievalIndex) rank(question string, contextQuestions []string, carr
 	if len(carried) > 0 {
 		bonus := math.Max(best, minRelevance) * carriedBonus
 		// A carried topic stands in for the question's own evidence only when
-		// it names nothing of its own or shares a term with that topic.
+		// it names nothing of its own or shares more than minShare with it.
 		for i := range scored {
 			if slices.Contains(carried, scored[i].topic.ID) {
 				scored[i].score += bonus
-				if len(own) == 0 || scored[i].coverage > 0 {
+				if len(own) == 0 || minShare == anyShare || (scored[i].coverage > 0 && scored[i].coverage >= minShare) {
 					scored[i].coverage = 1
 				}
 			}

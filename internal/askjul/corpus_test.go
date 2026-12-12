@@ -905,8 +905,12 @@ func TestReferenceOperatorWordings(t *testing.T) {
 		// The sixth executed review.
 		"So that means I have to reload?", "Instead of restarting the whole server?", "Reloading instead?",
 		"For gRPC upstreams behind a load balancer in production on Kubernetes?",
+		// The seventh executed review: a bare pronoun with a generic verb.
+		"Is it supported?", "Does it work?", "Why does it fail?",
 	}
 	selfContained := []string{
+		// The seventh executed review: "how" before a topic names it.
+		"How HTTP/3 works?", "How routing works?", "How reload works?", "How TLS works?",
 		"How do I configure a reverse proxy?", "How do I validate a configuration?", "Is it possible to reload Jul without downtime?",
 		"Would it be possible to reload Jul?", "Is it safe to reload while serving traffic?", "It is required to set a timeout?",
 		"Is it necessary to restart after changing TLS?", "Is it recommended to enable HTTP/3?", "Is it true that routes are checked in order?",

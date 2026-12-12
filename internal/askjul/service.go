@@ -329,10 +329,12 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 	if unresolved && reference == referenceBare {
 		return clarify()
 	}
-	// A question with nothing of its own ("Why?") resolves only to the
-	// earlier exchange; with several distinct ones, the operator picks.
-	if req.QuestionID == "" && (len(queryTerms(question)) == 0 || ellipticalQuestion(question)) &&
-		competingReferents(context.Turns) {
+	// A question that refers back ("Is it supported?", "Is that the
+	// default?") or has nothing of its own ("Why?", "Which is better?")
+	// resolves to an earlier exchange. With several distinct ones it goes on
+	// only if its own words point to one of them; otherwise the operator picks.
+	if req.QuestionID == "" && (reference != referenceNone || len(queryTerms(question)) == 0 ||
+		ellipticalQuestion(question)) && competingReferents(context.Turns) && !s.index.singlesOut(question, context.Turns) {
 		base.Question = question
 		base.Status = statusClarification
 		base.Reason = "ambiguous_context"
@@ -369,8 +371,8 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 		// self-contained, they still reach the preview and payload, but the
 		// question ranks as in a fresh session so they cannot crowd out its
 		// own sources; only if it finds none alone is it resolved against
-		// them. Either way an earlier topic leads only when the question
-		// names nothing else or shares a term with it.
+		// them, and then only when its own words already cover a real share
+		// of an included topic. A follow-up needs one shared term.
 		contextQuestions := make([]string, 0, len(context.Turns))
 		rankCarried := carried
 		if reference != referenceNone {
@@ -397,14 +399,18 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 			}
 			topics = selected
 		} else {
-			chosen := selectOpen(s.index.rank(question, contextQuestions, rankCarried), s.build.Capabilities)
+			rank := s.index.rank
+			if reference == referenceBare {
+				rank = s.index.rankBare
+			}
+			chosen := selectOpen(rank(question, contextQuestions, rankCarried), s.build.Capabilities)
 			if len(chosen.topics) == 0 && len(chosen.missing) == 0 && reference == referenceNone &&
 				decided.source == contextByOperator && decided.use == contextIncluded {
 				turnQuestions := make([]string, 0, len(context.Turns))
 				for _, turn := range context.Turns {
 					turnQuestions = append(turnQuestions, turn.Question)
 				}
-				chosen = selectOpen(s.index.rank(question, turnQuestions, carried), s.build.Capabilities)
+				chosen = selectOpen(s.index.rankIncluded(question, turnQuestions, carried), s.build.Capabilities)
 			}
 			if len(chosen.topics) == 0 {
 				base.Question = question

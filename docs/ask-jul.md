@@ -160,16 +160,20 @@ reverse it in one step:
   If Jul reads the question as complete on its own, it still chooses the
   documentation from the question's own words, so an earlier topic cannot
   displace the sources the question needs. If it finds nothing on its own
-  words, Jul looks it up against the turns you included; an unrelated
-  question still finds nothing.
+  words, Jul looks it up against the turns you included, but only when its own
+  words already cover a real share of an included topic. An unrelated
+  question that shares one word, such as "What is the best route for a
+  hiking trip in Patagonia?" after a routing answer, still finds nothing.
 
 If there is no earlier turn and the question has nothing else to look up, as
 in "How do I validate that?", Jul asks you to name what you mean
 (`clarification_needed`). Type `/standalone` to look it up as written instead.
-If a short question such as "Why?", "What should I change?" or "Which is
-better?" could follow more than one earlier
-question, Jul asks which one (`ambiguous_context`); remove the others with
-`/context drop N`. `jul ask --standalone` needs a question; in a session, use
+If a question that refers back could follow more than one earlier question
+and its own words do not point to one of them, as with "Why?", "What should I
+change?", "Which is better?", "Is it supported?" or "Is that the default?"
+after answers about different topics, Jul asks which one
+(`ambiguous_context`); remove the others with `/context drop N`. "Why does
+that route have priority?" names the route answer, so it goes on. `jul ask --standalone` needs a question; in a session, use
 `/standalone` instead. A question such as "How do I configure that route for HTTPS
 traffic?" is looked up from its own words. A dummy "it", as in "Is it possible
 to validate a configuration?", is not a reference, so that question is
@@ -516,7 +520,7 @@ usage, oversized input or locally refused input; `130` Ctrl+C at the prompt.
 | `credential_missing` / `credential_invalid` / `credential_unavailable` | The referenced variable or file is empty, unreadable, or not 1–8,192 visible ASCII bytes | Fix the secret injection; never paste the key into a question |
 | `destination_refused` | The endpoint resolves to a loopback, private or otherwise refused address | Use a public HTTPS provider host |
 | `ambiguous_reference` | "that" or "it" points back to an earlier turn that does not exist ("How do I validate that?" as a first question). A dummy "it", as in "Is it possible to validate a configuration?", is not a reference and is answered directly | Name what you mean, for example "How do I validate a configuration with jul check?", or look it up as written with `/standalone`, `jul ask --standalone` or **Look this up as a standalone question** |
-| `ambiguous_context` | A short question such as "Why?" could follow more than one earlier question | Remove the carried turns it does not follow, or ask with more detail |
+| `ambiguous_context` | A question that refers back, such as "Why?" or "Is it supported?", could follow more than one earlier question and its own words do not point to one | Remove the carried turns it does not follow, or ask with more detail |
 | `context_use_invalid` | A client sent an unknown `context_use` value | Send `include`, `omit` or leave it unset |
 | `no_matching_sources` / `question_not_curated` | The question is outside this release's documentation | Rephrase, or choose a suggested question |
 | `required_capability_not_compiled` | The topic needs a build tag this binary lacks | Rebuild with the named tag, or use a build that has it |
