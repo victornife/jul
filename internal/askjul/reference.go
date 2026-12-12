@@ -13,13 +13,51 @@ import (
 // Whether a question leans on an earlier turn decides three things: whether a
 // fresh session must ask for clarification, whether carried turns are sent,
 // and whether carried terms steer retrieval. Getting it wrong either blocks a
-// self-contained question or drops a genuine follow-up's context, so the
-// decision is made per occurrence from the word's grammatical role rather than
-// from its mere presence. The role is read from closed word classes
-// (auxiliaries, prepositions, subordinators, determiners), which do not grow
-// with the documentation's vocabulary.
+// self-contained question or drops a genuine follow-up's context.
+//
+// The decision is a shallow parse over closed word classes (auxiliaries,
+// prepositions, conjunctions, determiners), which do not grow with the
+// documentation's vocabulary. Each candidate word is judged by its role in its
+// own clause:
+//
+//   - A clause runs to punctuation or a conjunction. A prepositional phrase
+//     may separate a subject from its verb, but nothing inside it is the
+//     clause's verb ("requests with a trailing slash are redirected").
+//   - "that" is a conjunction or relative pronoun when a finite verb of its
+//     own clause follows; otherwise it is a demonstrative ("that route for
+//     HTTPS traffic") or a pronoun ("validate that").
+//   - Pronouns resolve within the question only to an earlier clause.
+//   - "the same N" needs a standard of comparison: an "as" complement naming
+//     something, or a set in its clause to range over.
+//
+// Lookahead past either end of the question yields an end marker, so no rule
+// can index out of range.
 
 var referenceToken = regexp.MustCompile(`(?i)[a-z0-9]+(?:'[a-z]+)?(?:[_.\-/+][a-z0-9]+)*|[?!,;:()]`)
+
+type refToken struct {
+	text string // as written, for telling acronyms from verbs
+	word string // lower case
+}
+
+type parsedQuestion []refToken
+
+func parseQuestion(question string) parsedQuestion {
+	raw := referenceToken.FindAllString(strings.ReplaceAll(question, "’", "'"), -1)
+	q := make(parsedQuestion, len(raw))
+	for i, text := range raw {
+		q[i] = refToken{text: text, word: strings.ToLower(text)}
+	}
+	return q
+}
+
+// at returns the token at i, or the end marker (empty word) outside q.
+func (q parsedQuestion) at(i int) refToken {
+	if i < 0 || i >= len(q) {
+		return refToken{}
+	}
+	return q[i]
+}
 
 func wordSet(words string) map[string]struct{} {
 	set := make(map[string]struct{})
@@ -29,72 +67,71 @@ func wordSet(words string) map[string]struct{} {
 	return set
 }
 
-var (
-	// finiteVerbs are auxiliaries and copulas. One of them shortly after
-	// "that" shows a clause follows.
-	finiteVerbs = wordSet(`is are was were am be been do does did has have had can could will would shall
-		should may might must isn't aren't wasn't weren't doesn't don't didn't hasn't haven't hadn't
-		can't cannot won't wouldn't shouldn't mustn't`)
-	// pointingContext precedes a demonstrative or pronoun "that", never a
-	// complement clause: auxiliaries ("does that route"), prepositions
-	// ("of that"), subordinators and question words ("if that route").
-	prepositions = wordSet(`of for in on at with from about by to into onto over under after before without
-		via through like than between against across per within upon behind beyond toward towards`)
-	pointingContext = union(finiteVerbs, prepositions, wordSet(`if whether when whenever why how what where
-		which who whom whose because since while unless until and or but nor then also just only even`))
-	// extrapositionParticiples are the participles that, like an adjective,
-	// can follow a dummy "it" ("Is it required to restart?"). Other
-	// participles describe a thing already discussed ("Is it configured to
-	// accept gRPC?").
-	extrapositionParticiples = wordSet(`required recommended allowed permitted advised preferred
-		discouraged forbidden`)
-	// irregularParticiples have no -ed or -en ending.
-	irregularParticiples = wordSet(`set put made built meant used run kept sent bound held read shut cut let
-		split spread hit found left lost done got`)
-	// distributives give "the same N" something within the question to
-	// range over ("two routes", "both listeners", "HTTP and HTTPS").
-	distributives = wordSet(`two three four several multiple many all both each every different various
-		and`)
-	// clauseIntroducers make the following "that" a conjunction regardless
-	// of what precedes them ("so that", "given that").
-	clauseIntroducers = wordSet(`so such now given provided providing assuming except considering`)
-	// clauseOpeners cannot follow a demonstrative "that", so "that" before
-	// them starts a clause ("that the route is", "that it works").
-	clauseOpeners = wordSet(`the a an my your our their his her its this these those every each all no some
-		any i we you he she it they there jul it's there's`)
-	// discourseNouns are what "the previous/same/above ..." means when it
-	// refers to the conversation rather than to a version or a port.
-	discourseNouns = wordSet(`answer answers question questions reply replies response responses message
-		messages step steps suggestion suggestions command commands example examples one ones turn
-		output result results explanation advice`)
-	// reportingVerbs make a trailing "above"/"earlier" point at the conversation.
-	reportingVerbs = wordSet(`said mentioned suggested described shown showed listed gave given asked
-		answered explained wrote noted recommended`)
-	// clauseJoiners start a new clause within one question.
-	clauseJoiners = wordSet(`and but or so when whenever if because since while after before until though
-		although then`)
-	// runningJul is what "this ..." names when it means the running Jul.
-	runningJul = wordSet(`build binary jul release version package installation install instance server
-		console`)
-)
-
-func union(sets ...map[string]struct{}) map[string]struct{} {
-	out := make(map[string]struct{})
-	for _, set := range sets {
-		for w := range set {
-			out[w] = struct{}{}
-		}
-	}
-	return out
-}
-
 func in(set map[string]struct{}, word string) bool {
 	_, ok := set[word]
 	return ok
 }
 
-func isBoundary(tok string) bool {
-	return tok == "" || strings.ContainsAny(tok[:1], "?!,;:()")
+var (
+	finiteVerbs = wordSet(`is are was were am be been do does did has have had can could will would shall
+		should may might must isn't aren't wasn't weren't doesn't don't didn't hasn't haven't hadn't
+		can't cannot won't wouldn't shouldn't mustn't`)
+	prepositions = wordSet(`of for in on at with from about by to into onto over under after before without
+		via through like than between against across per within upon behind beyond toward towards`)
+	// conjunctions end a clause.
+	conjunctions = wordSet(`and but or nor so because although though unless whereas while if whether when
+		whenever then`)
+	// pointing words precede a demonstrative or pronoun "that", never a
+	// conjunction: "does that route", "of that", "if that route".
+	pointing = wordSet(`is are was were am be been do does did has have had can could will would shall should
+		may might must isn't aren't wasn't weren't doesn't don't didn't hasn't haven't hadn't can't cannot
+		won't wouldn't shouldn't mustn't of for in on at with from about by to into onto over under after
+		before without via through like than between against across per within upon if whether when
+		whenever why how what where which who whom whose because since while unless until and or but nor
+		then also just only even`)
+	// thatConjunctions make the following "that" a conjunction ("so that").
+	thatConjunctions = wordSet(`so such now given provided providing assuming except considering`)
+	// clauseOpeners cannot follow a demonstrative "that": "that the route is",
+	// "that it works".
+	clauseOpeners = wordSet(`the a an my your our their his her its this these those every each all no some
+		any i we you he she it they there jul it's there's`)
+	// extrapositionParticiples can follow a dummy "it" like an adjective
+	// ("Is it required to restart?"); other participles describe a thing
+	// already discussed ("Is it configured to accept gRPC?").
+	extrapositionParticiples = wordSet(`required recommended allowed permitted advised preferred
+		discouraged forbidden`)
+	irregularParticiples = wordSet(`set put made built meant used run kept sent bound held read shut cut let
+		split spread hit found left lost done got`)
+	// quantifiers give "the same N" a set to range over ("two routes").
+	quantifiers = wordSet(`two three four several multiple many all both each every different various`)
+	// anaphoricStandards make "the same ... as X" point back ("as before").
+	anaphoricStandards = wordSet(`before earlier above previously that this it last there`)
+	// discourseNouns are what "the previous/same/above ..." means when it
+	// refers to the conversation rather than to a version or a port.
+	discourseNouns = wordSet(`answer answers question questions reply replies response responses message
+		messages step steps suggestion suggestions command commands example examples one ones turn
+		output result results explanation advice`)
+	reportingVerbs = wordSet(`said mentioned suggested described shown showed listed gave given asked
+		answered explained wrote noted recommended`)
+	// runningJul is what "this ..." names when it means the running Jul.
+	runningJul = wordSet(`build binary jul release version package installation install instance server
+		console`)
+)
+
+func (t refToken) end() bool {
+	return t.word == "" || strings.ContainsAny(t.word[:1], "?!,;:()")
+}
+
+func (t refToken) clauseEnd() bool { return t.end() || in(conjunctions, t.word) }
+
+func (t refToken) finite() bool { return in(finiteVerbs, t.word) }
+
+// presentTense reports whether t could be a third-person verb ("matches",
+// "works"). An acronym ("HTTPS") or a possessive ("upstream's") cannot.
+func (t refToken) presentTense() bool {
+	w := t.word
+	return strings.ToUpper(t.text) != t.text && len(w) > 3 && strings.HasSuffix(w, "s") &&
+		!strings.HasSuffix(w, "ss") && !strings.HasSuffix(w, "'s")
 }
 
 // effectiveContext is the carried conversation a question may use. A
@@ -116,35 +153,27 @@ func refersBack(question string) bool {
 // danglingReference returns the first word in question that needs an earlier
 // turn to resolve, if any.
 func danglingReference(question string) (string, bool) {
-	raw := referenceToken.FindAllString(strings.ReplaceAll(question, "’", "'"), -1)
-	toks := make([]string, len(raw))
-	for i, tok := range raw {
-		toks[i] = strings.ToLower(tok)
-	}
-	at := func(i int) string {
-		if i < 0 || i >= len(toks) {
-			return ""
-		}
-		return toks[i]
-	}
-	for i, tok := range toks {
-		word, contracted := strings.CutSuffix(tok, "'s")
+	q := parseQuestion(question)
+	for i, t := range q {
+		word, contracted := strings.CutSuffix(t.word, "'s")
 		var dangling bool
 		switch word {
 		case "that":
-			dangling = thatRefersBack(toks, raw, i, contracted)
+			dangling = q.thatRefersBack(i, contracted)
 		case "this", "these", "those":
-			if word == "this" && in(runningJul, at(i+1)) {
+			if word == "this" && in(runningJul, q.at(i+1).word) {
 				continue
 			}
-			dangling = !(standsAlone(at(i+1)) && hasAntecedent(toks[:i]))
+			dangling = !(q.standsAlone(i) && q.hasAntecedent(i))
 		case "it", "its", "they", "them":
-			if word == "it" && dummyIt(toks, i, contracted) {
+			if word == "it" && q.dummyIt(i, contracted) {
 				continue
 			}
-			dangling = !hasAntecedent(toks[:i])
-		case "same", "previous", "earlier", "above", "former", "latter":
-			dangling = discourseReference(toks, raw, i)
+			dangling = !q.hasAntecedent(i)
+		case "same":
+			dangling = q.sameRefersBack(i)
+		case "previous", "earlier", "above", "former", "latter":
+			dangling = q.discourseReference(i)
 		}
 		if dangling {
 			return word, true
@@ -153,114 +182,86 @@ func danglingReference(question string) (string, bool) {
 	return "", false
 }
 
-// standsAlone reports whether a demonstrative is used as a pronoun ("validate
-// that?", "is this enabled") rather than before a noun ("that route").
-func standsAlone(next string) bool {
-	return isBoundary(next) || in(finiteVerbs, next)
+// standsAlone reports whether the demonstrative at i is a pronoun ("validate
+// that", "is this enabled") rather than a determiner ("that route").
+func (q parsedQuestion) standsAlone(i int) bool {
+	next := q.at(i + 1)
+	return next.end() || next.finite()
 }
 
-func thatRefersBack(toks, raw []string, i int, contracted bool) bool {
-	prev, next := "", ""
-	if i > 0 {
-		prev = toks[i-1]
+func (q parsedQuestion) thatRefersBack(i int, contracted bool) bool {
+	prev, next := q.at(i-1), q.at(i+1)
+	if contracted { // "that's" is a pronoun subject
+		return !q.hasAntecedent(i)
 	}
-	if i+1 < len(toks) {
-		next = toks[i+1]
-	}
-	if contracted {
-		// "that's" is a pronoun subject.
-		return !hasAntecedent(toks[:i])
-	}
-	if in(clauseIntroducers, prev) || in(clauseOpeners, next) {
+	if in(thatConjunctions, prev.word) || in(clauseOpeners, next.word) {
 		return false
 	}
-	afterContent := prev != "" && !isBoundary(prev) && !in(pointingContext, prev)
-	if afterContent {
-		// A relative pronoun ("a route that is first") or a complement clause
-		// ("check that gRPC is enabled", "be sure that HTTP/3 works") has its
-		// subject and verb in the question itself.
-		relative := in(finiteVerbs, next) ||
-			(presentTense(raw[i+1]) && i+2 < len(toks) && !isBoundary(toks[i+2]) && !in(prepositions, toks[i+2]))
-		if relative || startsClause(toks[i+1:], raw[i+1:]) {
+	if !prev.end() && !in(pointing, prev.word) {
+		// After a content word, "that" with its own finite verb is a
+		// relative pronoun ("a route that matches every path") or a
+		// conjunction ("check that gRPC is enabled").
+		relative := next.finite() || (next.presentTense() && !q.at(i+2).clauseEnd() && !in(prepositions, q.at(i+2).word))
+		if relative || q.clauseHasVerb(i+2) {
 			return false
 		}
 	}
-	if standsAlone(next) {
-		return !hasAntecedent(toks[:i])
+	if q.standsAlone(i) {
+		return !q.hasAntecedent(i)
 	}
-	// A determiner: "that route" names something from an earlier turn.
-	return true
+	return true // a demonstrative: "that route"
 }
 
-// startsClause reports whether toks opens with a short subject followed by a
-// finite verb: "retries are", "gRPC is", "HTTP/3 works", "route matches /api".
-// A possessive ("upstream's retries"), a trailing plural ("upstream
-// retries?") or a noun followed by a preposition ("that route for HTTPS
-// traffic", "that upstream with health checks") is a noun phrase: a clause's
-// subject is followed by its verb before any prepositional phrase.
-func startsClause(toks, raw []string) bool {
-	for j := 0; j < len(toks) && j <= 4; j++ {
-		tok := toks[j]
-		if isBoundary(tok) || strings.HasSuffix(tok, "'s") || in(prepositions, tok) {
-			return false
-		}
-		if j == 0 {
-			continue
-		}
-		if in(finiteVerbs, tok) {
+// clauseHasVerb reports whether a finite verb follows from i within the same
+// clause, outside any prepositional phrase: "[requests] with a trailing slash
+// are redirected" has one, "[route] for HTTPS traffic" and "[upstream] with
+// health checks enabled" do not. An open-class -s word counts only with more
+// of the clause after it, since it may be a plural noun ("upstream retries?").
+func (q parsedQuestion) clauseHasVerb(i int) bool {
+	inPhrase := false
+	for j := i; !q.at(j).clauseEnd(); j++ {
+		t := q.at(j)
+		switch {
+		case t.finite():
 			return true
-		}
-		if presentTense(raw[j]) && (in(stopwords, tok) || (j+1 < len(toks) && !isBoundary(toks[j+1]))) {
+		case in(prepositions, t.word):
+			inPhrase = true
+		case !inPhrase && t.presentTense() && (in(stopwords, t.word) || !q.at(j+1).clauseEnd()):
 			return true
 		}
 	}
 	return false
 }
 
-// presentTense reports whether tok could be a third-person verb. Words that
-// are also plural nouns are only accepted with more of the clause after them,
-// and an acronym ("HTTPS", "TLS") is never a verb.
-func presentTense(tok string) bool {
-	if strings.ToUpper(tok) == tok {
-		return false
-	}
-	tok = strings.ToLower(tok)
-	// A possessive ("upstream's") is a noun phrase.
-	return len(tok) > 3 && strings.HasSuffix(tok, "s") && !strings.HasSuffix(tok, "ss") &&
-		!strings.HasSuffix(tok, "'s")
-}
-
 // dummyIt recognizes an "it" that stands for what follows rather than for
 // anything said earlier: "Is it possible to validate…", "it's safe to…",
-// "Is it possible for Jul to…". "Is it supported?" and "Is it enabled for
-// routes?" still refer back.
-func dummyIt(toks []string, i int, contracted bool) bool {
+// "Is it possible for Jul to…". "Is it supported?", "Is it safe for
+// production?" and "Is it configured to accept gRPC?" still refer back.
+func (q parsedQuestion) dummyIt(i int, contracted bool) bool {
 	j := i + 1
+	prev := q.at(i - 1).word
 	switch {
-	case contracted: // "it's ADJ ..."
-	case j < len(toks) && (toks[j] == "is" || toks[j] == "was"):
+	case contracted:
+	case q.at(j).word == "is" || q.at(j).word == "was":
 		j++
-	case i > 0 && (toks[i-1] == "is" || toks[i-1] == "was" || toks[i-1] == "isn't" || toks[i-1] == "wasn't"):
+	case prev == "is" || prev == "was" || prev == "isn't" || prev == "wasn't":
 	default:
 		return false
 	}
-	if j+1 >= len(toks) || isBoundary(toks[j]) {
+	predicate := q.at(j)
+	if predicate.end() {
 		return false
 	}
-	if predicate := toks[j]; !in(extrapositionParticiples, predicate) &&
-		(in(irregularParticiples, predicate) || strings.HasSuffix(predicate, "ed") || strings.HasSuffix(predicate, "en")) {
-		// "Is it configured to…" asks about a thing, not about an action.
+	if p := predicate.word; !in(extrapositionParticiples, p) &&
+		(in(irregularParticiples, p) || strings.HasSuffix(p, "ed") || strings.HasSuffix(p, "en")) {
 		return false
 	}
-	switch toks[j+1] {
+	switch q.at(j + 1).word {
 	case "to", "that", "whether", "if":
 		return true
-	case "for":
-		for _, tok := range toks[j+2:] {
-			if isBoundary(tok) {
-				return false
-			}
-			if tok == "to" {
+	case "for": // "possible for Jul to reload"
+		for k := j + 2; !q.at(k).end(); k++ {
+			if q.at(k).word == "to" {
 				return true
 			}
 		}
@@ -269,63 +270,71 @@ func dummyIt(toks []string, i int, contracted bool) bool {
 }
 
 // hasAntecedent reports whether an earlier clause of the same question names
-// something a pronoun can stand for: "I set a timeout on an upstream but it is
-// ignored", "enable HTTP/3 and test it". Words in the pronoun's own clause do
-// not count ("What timeout should I set for it?"), nor does a lone verb.
-func hasAntecedent(before []string) bool {
-	for k := len(before) - 1; k > 0; k-- {
-		if isBoundary(before[k]) || in(clauseJoiners, before[k]) {
-			return len(tokenize(strings.Join(before[:k], " "))) >= 2
+// something the pronoun at i can stand for: "I set a timeout on an upstream
+// but it is ignored", "enable HTTP/3 and test it". Words in the pronoun's own
+// clause do not count ("What timeout should I set for it?"), nor does a lone
+// verb.
+func (q parsedQuestion) hasAntecedent(i int) bool {
+	for k := i - 1; k > 0; k-- {
+		if q[k].clauseEnd() {
+			words := make([]string, k)
+			for n := range k {
+				words[n] = q[n].word
+			}
+			return len(tokenize(strings.Join(words, " "))) >= 2
 		}
 	}
 	return false
 }
 
-// discourseReference reports whether same/previous/earlier/above/former/latter
-// points at the conversation ("the previous answer", "as mentioned above",
-// "the same?") rather than describing a thing ("the previous version", "the
-// same port", "above 1000").
-func discourseReference(toks, raw []string, i int) bool {
-	prev, next := "", ""
-	if i > 0 {
-		prev = toks[i-1]
-	}
-	if i+1 < len(toks) {
-		next = toks[i+1]
-	}
-	if in(reportingVerbs, prev) {
+// sameRefersBack decides "same". Like a pronoun it needs a standard of
+// comparison: "Is it the same?" and "do the same for upstreams" point back;
+// "the same port as the admin API" names its standard; "Can two routes use
+// the same port?" and "the same port for HTTP and HTTPS" compare members of a
+// set in their own clause. "the same upstream as before" and "the same
+// upstream and enable retries" supply neither.
+func (q parsedQuestion) sameRefersBack(i int) bool {
+	if in(reportingVerbs, q.at(i-1).word) || in(discourseNouns, q.at(i+1).word) {
 		return true
 	}
-	switch toks[i] {
-	case "above", "earlier":
-		// "above 1000" and "earlier releases" describe things.
-		return in(discourseNouns, next)
-	case "former", "latter":
-		// As nouns ("the former") they always point at earlier options.
-		if prev == "the" {
-			return true
-		}
-	case "same":
-		// "do the same for upstreams" repeats an earlier step.
-		if prev == "the" && next == "for" {
-			return true
-		}
-		if !isBoundary(next) && !in(discourseNouns, next) {
-			// "the same N" means the N already discussed unless the
-			// question gives it a set to range over: "Can two routes use
-			// the same port?", "the same port for HTTP and HTTPS", "the
-			// same port as the admin API".
-			for j, tok := range toks {
-				if j != i && (in(distributives, tok) || (j == i+2 && tok == "as")) {
-					return false
-				}
-				// An earlier plural: "Can routes share the same port?"
-				if j < i && presentTense(raw[j]) && !in(stopwords, tok) {
-					return false
-				}
-			}
-			return true
+	for k := i - 1; !q.at(k).clauseEnd(); k-- {
+		t := q.at(k)
+		if in(quantifiers, t.word) || (t.presentTense() && !in(stopwords, t.word)) {
+			return false // "two routes", "Can routes share"
 		}
 	}
-	return isBoundary(next) || in(discourseNouns, next)
+	inPhrase := false
+	for k := i + 1; ; k++ {
+		t := q.at(k)
+		if t.word == "as" {
+			return in(anaphoricStandards, q.at(k+1).word) || q.at(k+1).end()
+		}
+		if in(quantifiers, t.word) || (inPhrase && t.word == "and" && !q.at(k+1).clauseEnd()) {
+			return false // "for all routes", "for HTTP and HTTPS"
+		}
+		if t.clauseEnd() {
+			return true
+		}
+		if in(prepositions, t.word) {
+			inPhrase = true
+		}
+	}
+}
+
+// discourseReference decides previous/earlier/above/former/latter: they point
+// at the conversation in "the previous answer", "as mentioned above" or "the
+// former", and describe a thing in "the previous version", "above 1024" or
+// "earlier releases".
+func (q parsedQuestion) discourseReference(i int) bool {
+	prev, next := q.at(i-1), q.at(i+1)
+	if in(reportingVerbs, prev.word) || in(discourseNouns, next.word) {
+		return true
+	}
+	switch q[i].word {
+	case "above", "earlier":
+		return false
+	case "former", "latter":
+		return prev.word == "the"
+	}
+	return next.end()
 }

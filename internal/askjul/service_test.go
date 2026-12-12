@@ -414,6 +414,11 @@ func TestAskJulReferenceDecisionReachesPreviewAndPayload(t *testing.T) {
 		{question: "Is it configured to accept gRPC?", wantCarry: true},
 		{question: "Is it set to cache redirects?", wantCarry: true},
 		{question: "Can I use the same upstream for WebSocket traffic?", wantCarry: true},
+		{question: "Can I use the same upstream and enable retries?", wantCarry: true},
+		{question: "Can I use the same upstream as before?", wantCarry: true},
+		{question: "How do I validate that", wantCarry: true},
+		{question: "How do I validate that.", wantCarry: true},
+		{question: "How do I validate that?", wantCarry: true},
 		{question: "How do I verify that retries are enabled?", wantCarry: false},
 		{question: "How do I check that gRPC is enabled?", wantCarry: false},
 		{question: "How do I confirm that WASM is enabled?", wantCarry: false},
@@ -421,6 +426,7 @@ func TestAskJulReferenceDecisionReachesPreviewAndPayload(t *testing.T) {
 		{question: "How do I check that HTTP/3 is enabled?", wantCarry: false},
 		{question: "Is it possible to validate a configuration?", wantCarry: false},
 		{question: "Can two routes use the same port?", wantCarry: false},
+		{question: "How do I check that requests with a trailing slash are redirected?", wantCarry: false},
 	}
 	available := map[bool]int{}
 	for _, tt := range tests {

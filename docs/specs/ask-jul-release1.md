@@ -343,8 +343,15 @@ references. A bare "How do I validate that?", a demonstrative noun phrase ("if
 that route is checked", "configure that route for HTTPS traffic"), a
 referring "it" with a participle ("Is it configured to accept gRPC?") and "the
 same upstream" with nothing in the question for it to range over still need
-prior context. The labelled `reference_cases` in the evaluation pack test both
-directions. Generated carry-forward is valid by
+prior context. The decision is a shallow parse in which a clause runs to
+punctuation or a conjunction and a prepositional phrase never supplies the
+clause's verb ("that requests with a trailing slash are redirected" is a
+clause; "that upstream with health checks enabled" is a noun phrase). "The same
+N" needs a standard in its own clause: "as the admin API" or a set such as
+"two routes" or "for HTTP and HTTPS"; "as before" or "and enable retries" does
+not supply one. The labelled `reference_cases` in the evaluation pack test both
+directions under every sentence ending, and a fuzz target proves no input can
+make the parser fail. Generated carry-forward is valid by
 construction, so a follow-up never fails because of context Jul created
 itself.
 

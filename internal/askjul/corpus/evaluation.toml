@@ -421,3 +421,18 @@ refers_back = false
 [[reference_cases]]
 query = "How do I make sure that HTTPS works for every route?"
 refers_back = false
+[[reference_cases]]
+query = "How do I validate that"
+refers_back = true
+[[reference_cases]]
+query = "Can I use the same upstream and enable retries?"
+refers_back = true
+[[reference_cases]]
+query = "Can I use the same upstream as before?"
+refers_back = true
+[[reference_cases]]
+query = "How do I check that requests with a trailing slash are redirected?"
+refers_back = false
+[[reference_cases]]
+query = "Can the admin API use the same port as the proxy listener?"
+refers_back = false

@@ -617,6 +617,13 @@ func TestReferenceClassificationCorpus(t *testing.T) {
 	}
 	for _, testCase := range pack.ReferenceCases {
 		t.Run(testCase.Query, func(t *testing.T) {
+			// Operators end questions with "?", ".", "!" or nothing.
+			stem := strings.TrimRight(testCase.Query, "?.! ")
+			for _, variant := range []string{stem, stem + ".", stem + "?", stem + "!"} {
+				if got := refersBack(variant); got != testCase.RefersBack {
+					t.Errorf("refersBack(%q) = %t, want %t", variant, got, testCase.RefersBack)
+				}
+			}
 			if got := refersBack(testCase.Query); got != testCase.RefersBack {
 				word, _ := danglingReference(testCase.Query)
 				t.Fatalf("refersBack = %t (word %q), want %t", got, word, testCase.RefersBack)
@@ -637,4 +644,19 @@ func TestReferenceClassificationCorpus(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The classifier runs on every free-text question before any other check, so
+// no input may make it panic.
+func FuzzDanglingReference(f *testing.F) {
+	for _, seed := range []string{"", "that", "that's", "it", "same", "the same", "How do I validate that",
+		"Is it", "it is", "the same upstream as", "that route for", "above", "this", "’s"} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, question string) {
+		word, ok := danglingReference(question)
+		if ok != (word != "") {
+			t.Fatalf("danglingReference(%q) = %q, %t", question, word, ok)
+		}
+	})
 }
