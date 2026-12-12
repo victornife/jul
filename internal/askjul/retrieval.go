@@ -339,13 +339,6 @@ func (idx *retrievalIndex) rank(question string, contextQuestions []string, carr
 	return idx.rankCarried(question, contextQuestions, carried, 0)
 }
 
-// rankBare ranks a bare reference ("Is it supported?", "Why does it
-// fail?"): its own words say something about the earlier topic rather than
-// name a new one, so every carried topic qualifies it.
-func (idx *retrievalIndex) rankBare(question string, contextQuestions []string, carried []string) []scoredTopic {
-	return idx.rankCarried(question, contextQuestions, carried, anyShare)
-}
-
 // rankIncluded ranks a question Jul reads as self-contained against turns
 // the operator chose to include: a carried topic qualifies it only when the
 // question's own terms already cover includedCoverage of that topic.
@@ -389,9 +382,6 @@ func (idx *retrievalIndex) singlesOut(question string, turns []Turn) bool {
 	return bestShare > 0 && bestShare > rival
 }
 
-// anyShare lets every carried topic qualify the question.
-const anyShare = -1
-
 func (idx *retrievalIndex) rankCarried(question string, contextQuestions []string, carried []string, minShare float64) []scoredTopic {
 	own := queryTerms(question)
 	questionTerms := expand(own)
@@ -414,7 +404,7 @@ func (idx *retrievalIndex) rankCarried(question string, contextQuestions []strin
 		for i := range scored {
 			if slices.Contains(carried, scored[i].topic.ID) {
 				scored[i].score += bonus
-				if len(own) == 0 || minShare == anyShare || (scored[i].coverage > 0 && scored[i].coverage >= minShare) {
+				if len(own) == 0 || (scored[i].coverage > 0 && scored[i].coverage >= minShare) {
 					scored[i].coverage = 1
 				}
 			}

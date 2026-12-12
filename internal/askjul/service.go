@@ -399,11 +399,7 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 			}
 			topics = selected
 		} else {
-			rank := s.index.rank
-			if reference == referenceBare {
-				rank = s.index.rankBare
-			}
-			chosen := selectOpen(rank(question, contextQuestions, rankCarried), s.build.Capabilities)
+			chosen := selectOpen(s.index.rank(question, contextQuestions, rankCarried), s.build.Capabilities)
 			if len(chosen.topics) == 0 && len(chosen.missing) == 0 && reference == referenceNone &&
 				decided.source == contextByOperator && decided.use == contextIncluded {
 				turnQuestions := make([]string, 0, len(context.Turns))

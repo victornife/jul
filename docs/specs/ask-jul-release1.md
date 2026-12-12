@@ -393,9 +393,9 @@ at least half the share a question needs on its own (25% of its informative
 weight), so an unrelated question that shares one incidental word ("What is
 the best route for a hiking trip in Patagonia?", about 6%) is not admitted
 while "Is prefix length the tiebreaker?" (about 46%) is. A follow-up Jul
-recognises needs only one shared term, and a bare reference ("Is it
-supported?", "Why does it fail?") says something about the earlier topic
-rather than naming a new one, so that topic qualifies it. A question with
+recognises needs only one shared term; only a question with no words of its
+own ("Why?") is qualified by the earlier topic alone, so a pronoun does not
+admit an unrelated question ("Will it rain in Paris tomorrow?"). A question with
 nothing of its own to look up ("Why?", "Anything else?"), including one whose
 only words are generic verbs or conversation words ("What should I change?",
 "Which is better?"; "how" before a topic names it, so "How routing works?"
