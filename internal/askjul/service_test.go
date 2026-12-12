@@ -408,6 +408,8 @@ func TestAskJulThatClauseAndRouteReferenceSelectContextThroughService(t *testing
 		wantSource string
 	}{
 		{question: "How do I verify that retries are enabled?", wantCarry: false},
+		{question: "How do I check that gRPC is enabled?", wantCarry: false},
+		{question: "How do I confirm that WASM is enabled?", wantCarry: false},
 		{question: "How can I tell if that route is checked before a prefix match?", wantCarry: true, wantSource: "route-selection"},
 	}
 	for _, tt := range tests {
@@ -417,7 +419,21 @@ func TestAskJulThatClauseAndRouteReferenceSelectContextThroughService(t *testing
 				Question: tt.question,
 				Context:  Context{Turns: []Turn{prior}, TopicIDs: []string{"route-selection"}},
 			}, s.build, "operator")
-			if got.Status != statusAvailable {
+			if !tt.wantCarry {
+				fresh := testService(t, false, nil, nil, nil)
+				if _, first := fresh.prepareRequest(Request{Question: tt.question}, fresh.build, "operator"); first.Status == statusClarification {
+					t.Fatalf("fresh session requested clarification: %s", first.Reason)
+				}
+				if got.Status == statusClarification {
+					t.Fatalf("follow-up session requested clarification: %s", got.Reason)
+				}
+				if got.Status != statusAvailable {
+					if len(p.Conversation) != 0 {
+						t.Fatalf("preview=%+v, want no carried turns", p.Conversation)
+					}
+					return
+				}
+			} else if got.Status != statusAvailable {
 				t.Fatalf("status = %s/%s, want available", got.Status, got.Reason)
 			}
 			var sent providerQuestion

@@ -485,9 +485,11 @@ var (
 	clausalThat = regexp.MustCompile(`(?i)\bthat\s+(?:the|a|an|this|my|your|our|their|its)\s+[a-z][a-z0-9_-]*(?:\s+[a-z][a-z0-9_-]*)?\s+(?:is|are|was|were|has|have|had|does|do|did|can|could|will|would|should|must|might|may)\b`)
 	// A demonstrative "that" only takes a singular noun, so a bare subject
 	// with a plural verb forms a complement clause ("that retries are enabled").
-	// With "is"/"was" only gerunds and mass nouns do ("that TLS is enabled");
-	// "that route is checked" still needs the prior turn.
-	bareCopulaThat = regexp.MustCompile(`(?i)\bthat\s+(?:[a-z][a-z0-9_-]*\s+(?:are|were)|(?:[a-z][a-z0-9_-]*ing|tls|mtls|http2|http3|gzip|compression|auth|authentication|traffic|data)\s+(?:is|was))\b`)
+	bareCopulaThat = regexp.MustCompile(`(?i)\bthat\s+[a-z][a-z0-9_-]*\s+(?:are|were)\b`)
+	// Directly after a verb of checking or knowing, "that" introduces a
+	// clause whatever its subject ("check that gRPC is enabled"). After "if",
+	// "whether" or a question word it stays a reference ("if that route is").
+	verbClauseThat = regexp.MustCompile(`(?i)\b(?:check\w*|verif\w*|confirm\w*|ensur\w*|mak\w*\s+sure|prov\w*|test\w*|validat\w*|see|sees|seeing|know\w*|tell\w*|show\w*|assert\w*|determin\w*|guarant\w*|expect\w*|mean\w*)\s+that\s+[a-z][a-z0-9_.-]*\s+(?:is|was|has|does|can|will|works|runs|supports)\b`)
 )
 
 // refersBack reports whether a question leans on something said earlier.
@@ -496,5 +498,6 @@ func refersBack(question string) bool {
 	question = dummySubject.ReplaceAllString(question, " ")
 	question = clausalThat.ReplaceAllString(question, " ")
 	question = bareCopulaThat.ReplaceAllString(question, " ")
+	question = verbClauseThat.ReplaceAllString(question, " ")
 	return referencePattern.MatchString(question)
 }
