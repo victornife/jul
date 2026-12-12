@@ -230,8 +230,13 @@ func runAskJulChat(ctx context.Context, runtime *askjul.Runtime, interrupts <-ch
 				again.ContextUse = askjul.ContextUseInclude
 			}
 			// The repeated turn replaces the one it corrects; the corrected
-			// turn is put back if the repeat is cancelled or fails.
-			restore = &askJulRestore{conversation: conversation, retry: retry, result: retryResult}
+			// turn is put back if the repeat is cancelled or fails. A turn
+			// that added nothing (a clarification) has nothing to keep, so
+			// the repeat's own result stands.
+			restore = nil
+			if retryResult.CarryForward != nil {
+				restore = &askJulRestore{conversation: conversation, retry: retry, result: retryResult}
+			}
 			conversation = cloneAskJulContext(again.Context)
 			input = again.Question
 			retry = &again

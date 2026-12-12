@@ -1373,6 +1373,53 @@ describe("Ask Jul conversations", () => {
     });
   });
 
+  it("shows a failed standalone lookup instead of restoring the clarification", async () => {
+    let prepares = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const path = pathFromInput(input);
+        if (path === "/api/ask-jul") return Promise.resolve(response(overview));
+        prepares += 1;
+        if (prepares === 1)
+          return Promise.resolve(
+            response({
+              result: localAnswer({
+                question: "Why?",
+                status: "clarification_needed",
+                reason: "ambiguous_reference",
+                context_use: "none",
+                context_use_source: "automatic",
+                carry_forward: undefined,
+              }),
+            }),
+          );
+        return Promise.resolve(
+          response({
+            result: localAnswer({
+              question: "Why?",
+              status: "insufficient_evidence",
+              reason: "no_matching_sources",
+              context_use: "none",
+              context_use_source: "operator",
+              carry_forward: undefined,
+            }),
+          }),
+        );
+      }),
+    );
+    renderPanel();
+    await askFirstQuestion("Why?");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Look this up as a standalone question" }),
+    );
+    expect(await screen.findByText("Reason: no_matching_sources")).toBeInTheDocument();
+    expect(screen.queryByText(/added no turn/)).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Look this up as a standalone question" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("does not label a first turn that had no earlier conversation", async () => {
     vi.stubGlobal(
       "fetch",

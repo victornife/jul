@@ -435,8 +435,10 @@ export function AskJulPanel() {
     if (!last || busy) return;
     contextGeneration.current += 1;
     const open = previewRef.current;
-    // A switch of a switch still corrects the original turn.
-    switchRestore.current ??= { last, context, result };
+    // A switch of a switch still corrects the original turn. A finished turn
+    // that added nothing (a clarification) has nothing to keep, so the
+    // repeat's own result stands; an open review is still the turn to keep.
+    if (open || result?.carry_forward) switchRestore.current ??= { last, context, result };
     previewRef.current = undefined;
     setPreview(undefined);
     setContextState(last.context);

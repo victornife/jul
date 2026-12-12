@@ -365,11 +365,16 @@ confirms the withdrawal; otherwise they withdraw the fresh one as well. The
 repeated turn replaces the one it corrects only when it carries a new turn
 forward; a repeat that is cancelled, fails, is declined, is interrupted by
 leaving the page, or carries nothing forward keeps the corrected turn, and
-both surfaces then show that turn's decision and reversal step. The CLI
+both surfaces then show that turn's decision and reversal step. A
+clarification adds no turn, so there is nothing to keep: looking it up as a
+standalone question shows that lookup's own result. The CLI
 withdraws a review it switches or declines even if the operator interrupts it.
 In a fresh session, a clarification offers **Look this up
 as a standalone question** (`/standalone`, or `jul ask --standalone QUESTION`
-for one-shot use), which resubmits the same text with `omit`.
+for one-shot use), which resubmits the same text with `omit`. Such a
+question after earlier exchanges about different topics ("Which is better?"
+after the first-proxy and route-mismatch turns) asks which exchange it
+follows before any preview is prepared.
 
 **Automatic decision.** A self-contained question ("How do I configure retries
 for an upstream?" after the first-proxy turn) does not carry the earlier
@@ -377,8 +382,13 @@ conversation into its preview or provider request, and ranks exactly as it
 would in a fresh session. When the operator includes the earlier conversation
 for a question Jul reads as self-contained, the turns reach the preview and
 payload, but retrieval still ranks the question from its own words, so an
-earlier topic cannot displace the sources it needs. A question with nothing of
-its own to look up ("Why?", "Anything else?") and a verbless fragment that
+earlier topic cannot displace the sources it needs; only when the question
+finds no sources alone is it resolved against the included turns, and an
+earlier topic still leads only when the question names nothing else or shares
+a term with it, so an unrelated question is not admitted. A question with
+nothing of its own to look up ("Why?", "Anything else?"), including one whose
+only words are generic verbs or conversation words ("What should I change?",
+"Which is better?"), and a verbless fragment that
 opens with a preposition, an adverb, "instead of" or an -ing form ("With
 TLS?", "Even with HTTP/2?", "Using TOML?") continue an earlier question.
 Fillers, conversation words and lead-ins are not content of their own ("Ok

@@ -483,3 +483,24 @@ func TestAskJulChatKeepsTheCorrectedTurnWhenItsRepeatAddsNothing(t *testing.T) {
 		t.Errorf("corrected turn was lost after its repeat added nothing:\n%s", text)
 	}
 }
+
+// A clarification adds no turn, so looking it up as a standalone question
+// shows that lookup's own result instead of restoring the clarification.
+func TestAskJulChatShowsTheStandaloneResultAfterAClarification(t *testing.T) {
+	var out, errOut bytes.Buffer
+	useAskJulStreams(t, &out, &errOut, strings.NewReader("Why?\n/standalone\n/quit\n"))
+	if code := cmdAskJul(nil); code != 0 {
+		t.Fatalf("exit code = %d, stderr=%s", code, errOut.String())
+	}
+	text := out.String()
+	_, after, found := strings.Cut(text, "Type /standalone to look this up as a standalone question.\n")
+	if !found {
+		t.Fatalf("missing standalone lookup:\n%s", text)
+	}
+	if strings.Contains(after, "The repeat added no turn") || strings.Contains(after, "/standalone") {
+		t.Errorf("standalone lookup restored the clarification:\n%s", after)
+	}
+	if !strings.Contains(after, "Ask Jul: insufficient_evidence (no_matching_sources)") {
+		t.Errorf("standalone lookup result not shown:\n%s", after)
+	}
+}

@@ -553,7 +553,7 @@ func classifyReference(question string) (string, referenceKind) {
 	}
 	// A question with nothing of its own to look up ("Why?", "How?",
 	// "Anything else?") can only continue an earlier one.
-	if kind == referenceNone && len(q) > 0 && !q.ownContent(-1) && !q.namesJul() {
+	if kind == referenceNone && len(q) > 0 && (!q.ownContent(-1) || q.elliptical()) && !q.namesJul() {
 		return "", referenceBare
 	}
 	// A fragment that opens with a preposition and has no verb ("With
@@ -656,6 +656,15 @@ func (q parsedQuestion) fragment() (bool, int) {
 		}
 	}
 	return true, words
+}
+
+// ellipticalQuestion reports whether question names nothing to look up
+// beyond generic verbs and conversation words ("What should I change?",
+// "Which is better?"), so only an earlier turn can say what it is about.
+func ellipticalQuestion(question string) bool { return parseQuestion(question).elliptical() }
+
+func (q parsedQuestion) elliptical() bool {
+	return len(q) > 0 && !q.namesJul() && q.lookupWords(0) == 0
 }
 
 // genericVerbs say too little to name a topic after "so" or "then" ("So

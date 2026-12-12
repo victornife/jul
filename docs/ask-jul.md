@@ -159,12 +159,15 @@ reverse it in one step:
 - Including the earlier conversation sends it with the question for review.
   If Jul reads the question as complete on its own, it still chooses the
   documentation from the question's own words, so an earlier topic cannot
-  displace the sources the question needs.
+  displace the sources the question needs. If it finds nothing on its own
+  words, Jul looks it up against the turns you included; an unrelated
+  question still finds nothing.
 
 If there is no earlier turn and the question has nothing else to look up, as
 in "How do I validate that?", Jul asks you to name what you mean
 (`clarification_needed`). Type `/standalone` to look it up as written instead.
-If a short question such as "Why?" could follow more than one earlier
+If a short question such as "Why?", "What should I change?" or "Which is
+better?" could follow more than one earlier
 question, Jul asks which one (`ambiguous_context`); remove the others with
 `/context drop N`. `jul ask --standalone` needs a question; in a session, use
 `/standalone` instead. A question such as "How do I configure that route for HTTPS
@@ -446,7 +449,9 @@ The review always matches what will be sent:
   CLI. If Jul cannot confirm it, the new request is withdrawn too, nothing is
   shown to send, and the corrected turn stays so you can switch again. The
   corrected turn also stays, with its answer and decision, if you cancel the
-  fresh review, leave the page, or the repeat carries nothing forward.
+  fresh review, leave the page, or the repeat carries nothing forward. A
+  clarification adds no turn, so **Look this up as a standalone question**
+  shows that lookup's own result, even when it finds nothing.
 - **Cancel** on a review, **New conversation**, leaving Help, or closing the
   tab withdraws the same way. Withdrawal never needs a working provider: it
   succeeds even if the settings file is invalid, disabled or gone. Prepare
