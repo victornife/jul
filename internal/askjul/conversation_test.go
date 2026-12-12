@@ -124,6 +124,11 @@ func TestRefersBackDistinguishesThatClausesFromDemonstrativeReferences(t *testin
 		{question: "How do I check that the configuration is valid?", wantRefer: false},
 		{question: "How do I verify that retries are enabled?", wantRefer: false},
 		{question: "Why does that route have priority?", wantRefer: true},
+		{question: "How do I confirm that caching is enabled?", wantRefer: false},
+		{question: "How do I check that TLS was negotiated?", wantRefer: false},
+		{question: "How can I tell if that route is checked before a prefix match?", wantRefer: true},
+		{question: "Why was that route checked first?", wantRefer: true},
+		{question: "How do I see whether that upstream was selected?", wantRefer: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.question, func(t *testing.T) {
