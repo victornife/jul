@@ -1,0 +1,370 @@
+{
+  "failures": [],
+  "jul_version": "Jul.IA v2.4.0-116-gfbb4795b",
+  "kind": "native_tools_only",
+  "native_regression": {
+    "check_fixed.toml": 0,
+    "check_jul.toml": 0,
+    "recovered_marker": "API-EXPECTED",
+    "reload_changed_serving_version": true
+  },
+  "permissions": {
+    "admin_route_test": 200,
+    "anonymous_logs_tail": 401,
+    "reader_logs_tail": 200,
+    "reader_route_test": 403,
+    "reader_status": 200
+  },
+  "product_controls": {
+    "anonymous": [
+      401
+    ],
+    "ask_only": [
+      403
+    ],
+    "duplicate_request_id": [
+      200,
+      "evidence.ambiguous"
+    ],
+    "no_request_id": [
+      200,
+      "evidence.observation_unavailable",
+      true
+    ],
+    "sent_before_reload": [
+      200,
+      "evidence.stale_generation"
+    ],
+    "status_only": [
+      200,
+      "evidence.permission_denied",
+      false
+    ],
+    "target_mismatch": [
+      200,
+      "target.mismatch",
+      0
+    ]
+  },
+  "provider": "none",
+  "scenarios": [
+    {
+      "base_version": "5fd2e11d085754f4",
+      "boot_changed": false,
+      "boot_id": "3f547d32bd1f",
+      "config_state": "file_owned_clean",
+      "disk_simulated": null,
+      "file_record": {
+        "request_id": "diag-s1-wrong-route",
+        "status": 200,
+        "upstream_reason": null
+      },
+      "findings": {
+        "tail": {
+          "evidence": "outcome_observed_target_unattributed",
+          "finding": "evidence.target_unattributed"
+        },
+        "tail+fixture_marker": {
+          "evidence": "target_observed",
+          "finding": "route.unexpected_selection"
+        }
+      },
+      "id": "S1-wrong-route",
+      "observed": {
+        "source": "access_log.tail",
+        "status": 200,
+        "upstream_reason": null
+      },
+      "product": {
+        "api_seconds": 0.001,
+        "attribution": "unattributed",
+        "bytes_read": 235,
+        "cli_matches_api": true,
+        "code": "evidence.target_unattributed",
+        "conclusion": "unknown",
+        "intent": "differs",
+        "observed_status": 200,
+        "provider": "not_used",
+        "records_read": 1,
+        "server_duration_ms": 0,
+        "simulated": true,
+        "upstream_reason": null
+      },
+      "response": {
+        "marker": "PORTAL-FALLBACK",
+        "status": 200
+      },
+      "seconds": 0.037,
+      "serving_version_suffix": "0779f1a52de2",
+      "simulated": {
+        "match": "/api/",
+        "match_type": "exact",
+        "target": "http://127.0.0.1:18082"
+      },
+      "simulation_intent": "differs"
+    },
+    {
+      "base_version": "5fd2e11d085754f4",
+      "boot_changed": false,
+      "boot_id": "3f547d32bd1f",
+      "config_state": "file_owned_clean",
+      "disk_simulated": null,
+      "file_record": null,
+      "findings": {
+        "tail": {
+          "evidence": "simulated_only",
+          "finding": "evidence.observation_unavailable"
+        },
+        "tail+fixture_marker": {
+          "evidence": "simulated_only",
+          "finding": "evidence.observation_unavailable"
+        }
+      },
+      "id": "S4a-no-observation",
+      "observed": null,
+      "product": {
+        "api_seconds": 0.001,
+        "attribution": "unattributed",
+        "bytes_read": 682,
+        "cli_matches_api": true,
+        "code": "evidence.observation_unavailable",
+        "conclusion": "unknown",
+        "intent": "differs",
+        "observed_status": null,
+        "provider": "not_used",
+        "records_read": 3,
+        "server_duration_ms": 0,
+        "simulated": true,
+        "upstream_reason": null
+      },
+      "response": null,
+      "seconds": 0.018,
+      "serving_version_suffix": "0779f1a52de2",
+      "simulated": {
+        "match": "/api/",
+        "match_type": "exact",
+        "target": "http://127.0.0.1:18082"
+      },
+      "simulation_intent": "differs"
+    },
+    {
+      "base_version": "5fd2e11d085754f4",
+      "boot_changed": false,
+      "boot_id": "3f547d32bd1f",
+      "config_state": "file_owned_clean",
+      "disk_simulated": {
+        "match": "/api/",
+        "match_type": "prefix",
+        "target": "http://127.0.0.1:18083"
+      },
+      "file_record": {
+        "request_id": "diag-s3-divergence",
+        "status": 200,
+        "upstream_reason": null
+      },
+      "findings": {
+        "tail": {
+          "evidence": "disk_and_serving_simulations_differ",
+          "finding": "config.file_active_divergence"
+        },
+        "tail+fixture_marker": {
+          "evidence": "disk_and_serving_simulations_differ",
+          "finding": "config.file_active_divergence"
+        }
+      },
+      "id": "S3-file-active-divergence",
+      "observed": {
+        "source": "access_log.tail",
+        "status": 200,
+        "upstream_reason": null
+      },
+      "product": {
+        "api_seconds": 0.001,
+        "attribution": "unattributed",
+        "bytes_read": 915,
+        "cli_matches_api": true,
+        "code": "evidence.target_unattributed",
+        "conclusion": "unknown",
+        "intent": "differs",
+        "observed_status": 200,
+        "provider": "not_used",
+        "records_read": 4,
+        "server_duration_ms": 0,
+        "simulated": true,
+        "upstream_reason": null
+      },
+      "response": {
+        "marker": "PORTAL-FALLBACK",
+        "status": 200
+      },
+      "seconds": 0.03,
+      "serving_version_suffix": "0779f1a52de2",
+      "simulated": {
+        "match": "/api/",
+        "match_type": "exact",
+        "target": "http://127.0.0.1:18082"
+      },
+      "simulation_intent": "differs"
+    },
+    {
+      "base_version": "a1aa00c3eb0b7200",
+      "boot_changed": false,
+      "boot_id": "3f547d32bd1f",
+      "config_state": "file_owned_clean",
+      "disk_simulated": null,
+      "file_record": {
+        "request_id": "diag-s3b-after-reload",
+        "status": 200,
+        "upstream_reason": null
+      },
+      "findings": {
+        "tail": {
+          "evidence": "outcome_observed_target_unattributed",
+          "finding": "evidence.target_unattributed"
+        },
+        "tail+fixture_marker": {
+          "evidence": "target_observed",
+          "finding": null
+        }
+      },
+      "id": "S3b-after-reload",
+      "observed": {
+        "source": "access_log.tail",
+        "status": 200,
+        "upstream_reason": null
+      },
+      "product": {
+        "api_seconds": 0.001,
+        "attribution": "unattributed",
+        "bytes_read": 1152,
+        "cli_matches_api": true,
+        "code": "evidence.target_unattributed",
+        "conclusion": "unknown",
+        "intent": "matches",
+        "observed_status": 200,
+        "provider": "not_used",
+        "records_read": 5,
+        "server_duration_ms": 0,
+        "simulated": true,
+        "upstream_reason": null
+      },
+      "response": {
+        "marker": "API-EXPECTED",
+        "status": 200
+      },
+      "seconds": 0.148,
+      "serving_version_suffix": "a4101aeef0a0",
+      "simulated": {
+        "match": "/api/",
+        "match_type": "prefix",
+        "target": "http://127.0.0.1:18083"
+      },
+      "simulation_intent": "matches"
+    },
+    {
+      "base_version": "a1aa00c3eb0b7200",
+      "boot_changed": false,
+      "boot_id": "3f547d32bd1f",
+      "config_state": "file_owned_clean",
+      "disk_simulated": null,
+      "file_record": {
+        "request_id": "diag-s2-upstream-error",
+        "status": 502,
+        "upstream_reason": "upstream_connect_failed"
+      },
+      "findings": {
+        "tail": {
+          "evidence": "outcome_observed_target_unattributed",
+          "finding": "evidence.target_unattributed"
+        },
+        "tail+fixture_marker": {
+          "evidence": "outcome_observed_target_unattributed",
+          "finding": "evidence.target_unattributed"
+        }
+      },
+      "id": "S2-intended-route-upstream-error",
+      "observed": {
+        "source": "access_log.tail",
+        "status": 502,
+        "upstream_reason": "upstream_connect_failed"
+      },
+      "product": {
+        "api_seconds": 0.001,
+        "attribution": "unattributed",
+        "bytes_read": 1433,
+        "cli_matches_api": true,
+        "code": "evidence.target_unattributed",
+        "conclusion": "unknown",
+        "intent": "matches",
+        "observed_status": 502,
+        "provider": "not_used",
+        "records_read": 6,
+        "server_duration_ms": 0,
+        "simulated": true,
+        "upstream_reason": "upstream_connect_failed"
+      },
+      "response": {
+        "marker": null,
+        "status": 502
+      },
+      "seconds": 0.022,
+      "serving_version_suffix": "a4101aeef0a0",
+      "simulated": {
+        "match": "/api/",
+        "match_type": "prefix",
+        "target": "http://127.0.0.1:18083"
+      },
+      "simulation_intent": "matches"
+    },
+    {
+      "base_version": "a1aa00c3eb0b7200",
+      "boot_changed": true,
+      "boot_id": "a39680c3fcc8",
+      "config_state": "file_owned_clean",
+      "disk_simulated": null,
+      "file_record": {
+        "request_id": "diag-s2-upstream-error",
+        "status": 502,
+        "upstream_reason": "upstream_connect_failed"
+      },
+      "findings": {
+        "tail": {
+          "evidence": "stale",
+          "finding": "evidence.stale_generation"
+        },
+        "tail+fixture_marker": {
+          "evidence": "stale",
+          "finding": "evidence.stale_generation"
+        }
+      },
+      "id": "S4b-stale-after-restart",
+      "observed": null,
+      "product": {
+        "api_seconds": 0.002,
+        "attribution": "unattributed",
+        "bytes_read": 0,
+        "cli_matches_api": true,
+        "code": "evidence.stale_generation",
+        "conclusion": "unknown",
+        "intent": "matches",
+        "observed_status": null,
+        "provider": "not_used",
+        "records_read": 0,
+        "server_duration_ms": 0,
+        "simulated": true,
+        "upstream_reason": null
+      },
+      "response": null,
+      "seconds": 0.136,
+      "serving_version_suffix": "a4101aeef0a0",
+      "simulated": {
+        "match": "/api/",
+        "match_type": "prefix",
+        "target": "http://127.0.0.1:18083"
+      },
+      "simulation_intent": "matches"
+    }
+  ],
+  "schema": "jul.askjul.diagnose-native-evidence.v3",
+  "seconds": 0.732
+}
