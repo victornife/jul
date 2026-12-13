@@ -40,7 +40,7 @@
           "evidence": "target_observed"
         }
       },
-      "native_next_check": "The serving simulation selects the exact /api/ location (to 127.0.0.1:18082), not the intended target. Review that location with POST /api/v1/routes/test; to confirm which upstream answered, check 127.0.0.1:18082's own log for X-Request-ID diag-s1-wrong-route."
+      "native_next_check": "The serving simulation selects the exact /api/ location (to 127.0.0.1:18082), not the intended target; compare that location with the matching rules in docs/configuration.md. To confirm which upstream answered, check 127.0.0.1:18082's own log for X-Request-ID diag-s1-wrong-route. GET /api/v1/status confirms serving_version has not changed since the request."
     },
     {
       "id": "S4a-no-observation",
@@ -101,7 +101,7 @@
           "evidence": "disk_and_serving_simulations_differ"
         }
       },
-      "native_next_check": "jul status shows serving_version unchanged since the file was edited; reload the file-owned process, then repeat the request."
+      "native_next_check": "GET /api/v1/status shows serving_version unchanged since the file was edited; reload the file-owned process through its existing reload path, then repeat the request."
     },
     {
       "id": "S3b-after-reload",

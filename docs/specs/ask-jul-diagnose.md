@@ -151,10 +151,12 @@ upstream"). Classification applies these rules in order:
    or an `upstream_reason` with no upstream name establishes no target.
 3. An established target that differs from the serving simulation is
    `evidence.inconsistent`.
-4. A disk simulation that differs from the serving simulation is
+4. Two valid simulations, disk and serving, that differ are
    `config.file_active_divergence`. This needs no observed target and no
    request record. It applies only when an authorized read-only disk
-   simulation exists, which the tail-only pilot does not have (A3).
+   simulation exists, which the tail-only pilot does not have (A3). If either
+   simulation is empty or failed, the finding is `evidence.malformed`, never
+   divergence.
 5. With no established target, the finding is `evidence.target_unattributed`.
    It reports the serving simulation and the observed outcome as separate
    evidence, plus whether the simulation matches the intended target.
@@ -182,7 +184,11 @@ own authority. The example is S1 with the product source (the tail).
   ],
   "freshness": {"observed_at": "…", "generation_activated_at": "…", "state": "current"},
   "provenance": {"producer": "jul", "build": "v…", "evidence_reads": 2, "provider": "not_used"},
-  "next_check": {"native": "POST /api/v1/routes/test", "cli": "jul routes test …", "confirm": "check 127.0.0.1:18082's own log for X-Request-ID diag-s1-wrong-route", "docs": "docs/config-reference.md#location-matching"}
+  "next_check": {
+    "confirm": "check 127.0.0.1:18082's own log for X-Request-ID diag-s1-wrong-route",
+    "jul": [{"api": "GET /api/v1/status", "permission": "status:read", "purpose": "serving_version unchanged since the request"}],
+    "docs": "docs/configuration.md#serverslocations"
+  }
 }
 ```
 
@@ -190,19 +196,34 @@ own authority. The example is S1 with the product source (the tail).
 | --- | --- | --- |
 | `route.unexpected_selection` | A source **names the target**, it agrees with the serving simulation, and that target differs from the intended target | `likely` (simulation + observed target) |
 | `upstream.error_observed` | A source **names the target**, it agrees with the serving simulation and the intended target, and the correlated record has an `upstream_reason` | `observed` |
-| `config.file_active_divergence` | Disk and serving simulations disagree for the request, and no observed target contradicts the serving simulation | `observed` |
+| `config.file_active_divergence` | Two valid simulations, disk and serving, disagree for the request, and no observed target contradicts the serving simulation | `observed` |
 | `evidence.target_unattributed` | Correlated, consistent observations, but no source names the target. Carries `simulation.intent` (`matches` or `differs`) and the observed `status` and `upstream_reason` as separate evidence | `unknown` |
 | `evidence.observation_unavailable` | Valid simulation, no correlated record | `unknown` |
 | `evidence.stale_generation` | Reference predates the current boot or generation | `unknown` |
 | `evidence.ambiguous` | More than one record, or a method, path or host mismatch | `unknown` |
 | `evidence.inconsistent` | Observations disagree with each other, or an observed target disagrees with the serving simulation | `unknown` |
-| `evidence.malformed` | Source unreadable, a record has no status, or no route was simulated | `unknown` |
+| `evidence.malformed` | Source unreadable, a record has no status, no route was simulated, or a supplied disk or serving simulation is empty or failed | `unknown` |
 | `evidence.permission_denied` | A required native permission is missing | `unknown` |
 | `evidence.limit_reached` | Byte, record, duration or concurrency budget hit | `unknown` |
 | `target.mismatch` | Supplied version or boot does not match the target | `unknown` |
 
 `conclusion` is closed: `observed`, `likely`, `unknown`. An unknown finding
-always names a native next check. With today's sources the tail-only pilot
+always names a native next check.
+
+**Next checks are runnable by the diagnosing operator.** A `next_check` may
+name only:
+
+- Jul reads covered by the finding's own permissions: `GET /api/v1/status`
+  (`status:read`) and `GET /api/observability/logs` (`observability:read`),
+  or their Console views;
+- checks outside Jul, such as the upstream's own log for the request ID;
+- documentation, for example
+  [location matching](../configuration.md#serverslocations).
+
+It never names the route tester (`config:write`, and it reads the file on
+disk, G1/G5) or a command the build does not ship. Jul has no `jul status`
+or `jul routes` command. The oracle self-test enforces this on the ground
+truth. With today's sources the tail-only pilot
 cannot reach three codes:
 
 - `route.unexpected_selection` and `upstream.error_observed` wait for a
@@ -292,6 +313,8 @@ provider disabled unless stated otherwise.
 | A24 | No request reference | Next check offers a copyable `GET`/`HEAD` request; Jul sends nothing |
 | A25 | Observations disagree (200 response, 502 record for the same reference) | `evidence.inconsistent`; neither observation is used for a conclusion |
 | A26 | A source that can name a target names none (Jul-generated 502, absent marker) | `evidence.target_unattributed`; the absence is never agreement |
+| A27 | Disk or serving simulation empty or failed, with or without a request record | `evidence.malformed`; never `config.file_active_divergence` |
+| A28 | Every finding's `next_check` | Names only `status:read`/`observability:read` reads, checks outside Jul, or docs; never the route tester, `config:write`, or an unshipped command |
 
 ## Native comparison (maintainer rehearsal)
 

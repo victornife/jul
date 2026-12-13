@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -247,6 +248,10 @@ def simulated(result: dict) -> dict:
     return {k: result.get(k) for k in ("match_type", "match", "target")}
 
 
+def valid_simulation(sim) -> bool:
+    return isinstance(sim, dict) and bool(sim.get("match")) and sim.get("target") in TARGET_MARKER_FAMILY
+
+
 def classify(c: dict) -> tuple[str | None, str]:
     """Reference classifier for the draft finding contract (docs/specs/ask-jul-diagnose.md).
 
@@ -255,17 +260,22 @@ def classify(c: dict) -> tuple[str | None, str]:
     simulation; ``disk_simulated`` is present only when the file on disk was
     simulated separately. Every available observation must agree, and a fact a
     source does not carry (such as an absent marker) never counts as agreement.
-    Divergence compares two simulations and is reported with or without a
-    request record. The tail-only pilot has no authorized read-only disk
+    Divergence needs two valid simulations and is reported with or without a
+    request record; an empty or failed result on either side is malformed. The tail-only pilot has no authorized read-only disk
     simulation, so it defers that case (A3).
     """
     sim = c["simulated"]
     observations = c.get("observations")
+    disk = c.get("disk_simulated")
     targets: set = set()
+    # Divergence is concluded only from two valid simulations; a failed or empty
+    # result on either side supports no comparison.
+    if disk is not None and not (valid_simulation(sim) and valid_simulation(disk)):
+        return "evidence.malformed", "unknown"
     if observations:
         if any(o.get("ambiguous") for o in observations):
             return "evidence.ambiguous", "unknown"
-        if not sim.get("match") or sim.get("target") not in TARGET_MARKER_FAMILY:
+        if not valid_simulation(sim):
             # No route was simulated, so no routing conclusion is supported.
             return "evidence.malformed", "unknown"
         if any(not isinstance(o.get("status"), int) for o in observations):
@@ -276,7 +286,6 @@ def classify(c: dict) -> tuple[str | None, str]:
         if targets and targets != {sim["target"]}:
             return "evidence.inconsistent", "observation_contradicts_serving_simulation"
     # Divergence compares two simulations, so it needs no request record.
-    disk = c.get("disk_simulated")
     if disk is not None and disk != sim:
         return "config.file_active_divergence", "disk_and_serving_simulations_differ"
     if not observations:
@@ -377,6 +386,11 @@ SELF_TEST_CASES = (
     ("disk differs from serving, no record after restart", PORTAL, None,
      {"disk_simulated": {"match_type": "prefix", "match": "/api/", "target": API}, "boot_changed": True},
      "config.file_active_divergence"),
+    ("empty disk simulation", PORTAL, None, {"disk_simulated": {}}, "evidence.malformed"),
+    ("failed disk simulation, tail only", PORTAL, [tail_obs(200)],
+     {"disk_simulated": {"match_type": None, "match": None, "target": None}}, "evidence.malformed"),
+    ("empty serving simulation, valid disk", None, None,
+     {"disk_simulated": {"match_type": "prefix", "match": "/api/", "target": API}}, "evidence.malformed"),
     ("disk equals serving, no request record", API, None,
      {"disk_simulated": {"target": API, "match": "/api/"}}, "evidence.observation_unavailable"),
     ("ambiguous record", API, [{"ambiguous": "method, path or host mismatch"}], {}, "evidence.ambiguous"),
@@ -388,9 +402,30 @@ SELF_TEST_CASES = (
 )
 
 
+# Native checks a finding may recommend under the pilot's read permissions.
+NEXT_CHECK_APIS = {"GET /api/v1/status": "status:read", "GET /api/observability/logs": "observability:read"}
+
+
+def next_check_problems(text: str) -> list[str]:
+    """A next check must be runnable by the diagnosing operator on a shipped build."""
+    problems = [f"unsupported API {api}" for api in re.findall(r"\b(?:GET|POST|PUT|PATCH|DELETE) /api/\S+", text)
+                if api.rstrip(".,;)") not in NEXT_CHECK_APIS]
+    # The pilot ships no new CLI command, and `jul status` / `jul routes` do not exist.
+    problems += [f"unsupported command {cmd}" for cmd in re.findall(r"`?\bjul [a-z-]+", text)]
+    if re.search(r"route tester|config:write", text, re.I):
+        problems.append("route tester requires config:write")
+    return problems
+
+
 def self_test() -> int:
-    intended = json.loads((DIAGNOSE / "ground-truth.json").read_text())["intended_target"]
-    failures = []
+    truth = json.loads((DIAGNOSE / "ground-truth.json").read_text())
+    intended = truth["intended_target"]
+    failures = [f"{row['id']} next check: {p}" for row in truth["scenarios"]
+                for p in next_check_problems(row.get("native_next_check", ""))]
+    for bad in ("Review that location with POST /api/v1/routes/test.", "jul status shows it.",
+                "Use the Console route tester."):
+        if not next_check_problems(bad):
+            failures.append(f"next-check guard accepted {bad!r}")
     for name, target, observations, extra, want in SELF_TEST_CASES:
         got, _ = classify({"simulated": {"target": target, "match": "/api/" if target else None},
                            "observations": observations, "intended_target": intended, **extra})
@@ -404,7 +439,7 @@ def self_test() -> int:
     if failures:
         print("FAIL", *failures, sep="\n  ", file=sys.stderr)
         return 1
-    print(f"PASS self-test: {len(SELF_TEST_CASES) + 2} cases")
+    print(f"PASS self-test: {len(SELF_TEST_CASES) + 2} cases, next checks for {len(truth['scenarios'])} scenarios")
     return 0
 
 
