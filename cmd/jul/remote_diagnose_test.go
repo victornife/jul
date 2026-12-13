@@ -1,0 +1,131 @@
+// Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+// SPDX-License-Identifier: agpl
+
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"jul/internal/adminapi"
+)
+
+func TestRemoteDiagnoseCLI(t *testing.T) {
+	var got adminapi.DiagnoseRequest
+	var reply any
+	status := 200
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/diagnose" {
+			t.Errorf("wrong operation %s %s", r.Method, r.URL.Path)
+		}
+		got = adminapi.DiagnoseRequest{}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Error(err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(reply)
+	}))
+	defer ts.Close()
+	file := filepath.Join(t.TempDir(), "admin.token")
+	if err := os.WriteFile(file, []byte("test-diagnose-token-32-chars-00000"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	base := []string{"--endpoint", ts.URL, "--token-file", file}
+
+	observed := adminapi.Diagnosis{
+		Schema: adminapi.DiagnosisSchemaV1, Code: adminapi.DiagnosisTargetUnattributed, Conclusion: adminapi.ConclusionUnknown,
+		Summary:     "Jul answered 502; the access log names no upstream.",
+		Simulation:  adminapi.DiagnosisSimulation{Intent: "differs"},
+		Attribution: "unattributed",
+		Target:      adminapi.DiagnosisTarget{Kind: "serving", ServingVersion: "sv1", BootID: "boot1"},
+		Evidence: []adminapi.DiagnosisEvidence{
+			{Type: "simulated", Source: "router.explain", Against: "serving", Selected: &adminapi.DiagnosisSelection{Listen: "127.0.0.1:18081", MatchType: "exact", Match: "/api/", Action: "proxy", Target: "http://127.0.0.1:18082"}},
+			{Type: "simulated", Source: "router.explain", Against: "serving", Selected: &adminapi.DiagnosisSelection{Listen: "l", MatchType: "prefix", Match: "/", Action: "proxy", Upstream: "pool"}},
+			{Type: "simulated", Source: "router.explain", Against: "serving", Detail: "no listener accepts the host"},
+			{Type: "observed", Source: "access_log.tail", Method: "GET", Host: "h", Path: "/api/", Status: 502, UpstreamReason: "connect_refused", Time: "2026-01-01T00:00:00Z"},
+			{Type: "unavailable", Source: "access_log.tail", Detail: "access logging is disabled"},
+		},
+		Limitations: []string{"The access-log tail records no upstream identity."},
+		Freshness:   adminapi.DiagnosisFreshness{State: "current"},
+		Provenance:  adminapi.DiagnosisProvenance{Producer: "jul", EvidenceReads: 2, RecordsRead: 3, BytesRead: 900, Provider: "not_used"},
+		NextCheck: adminapi.DiagnosisNextCheck{
+			Confirm: "Check the upstream log.", Request: "curl -H 'X-Request-ID: diag-1' http://h/api/",
+			Jul:  []adminapi.DiagnosisNativeCheck{{CLI: "jul status --json", API: "GET /api/v1/status", Permission: "status:read", Purpose: "serving version"}, {API: "GET /api/observability/logs", Permission: "observability:read", Purpose: "tail"}},
+			Docs: "docs/ask-jul.md#diagnose-a-request",
+		},
+	}
+	reply = observed
+	withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
+		args := append(append([]string{}, base...), "--host", "127.0.0.1:18081", "--path", "/api/", "--request-id", "diag-1",
+			"--intended-target", "http://127.0.0.1:18083", "--sent-under-version", "sv1", "--sent-under-boot", "boot1", "--target-version", "sv1")
+		if code := cmdRemoteDiagnose(args); code != 0 {
+			t.Fatal(code, errOut.String())
+		}
+		if got.Method != "GET" || got.RequestID != "diag-1" || got.SentUnder == nil || got.SentUnder.BootID != "boot1" || got.Target == nil || got.Target.ServingVersion != "sv1" || got.Target.BootID != "" {
+			t.Fatalf("request = %+v", got)
+		}
+		text := out.String()
+		for _, want := range []string{
+			"Diagnosis: evidence.target_unattributed (conclusion: unknown)",
+			"exact /api/ on 127.0.0.1:18081 -> proxy http://127.0.0.1:18082 (intended target: differs)",
+			"-> proxy upstream pool",
+			"no route: no listener accepts the host",
+			"status 502 upstream_reason connect_refused at 2026-01-01T00:00:00Z",
+			"Unavailable (access_log.tail):  access logging is disabled",
+			"Upstream attribution:  unattributed",
+			"  - The access-log tail records no upstream identity.",
+			"Request (Jul sends nothing):  curl",
+			"jul status --json  (GET /api/v1/status)  [status:read]",
+			"GET /api/observability/logs  [observability:read]",
+			"Docs:  docs/ask-jul.md#diagnose-a-request",
+			"provider not_used",
+		} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("missing %q in:\n%s", want, text)
+			}
+		}
+	})
+	withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
+		if code := cmdRemoteDiagnose(append(append([]string{}, base...), "--host", "h", "--path", "/", "--json")); code != 0 {
+			t.Fatal(code, errOut.String())
+		}
+		if got.SentUnder != nil || got.Target != nil {
+			t.Fatalf("empty targets sent: %+v", got)
+		}
+		var v struct {
+			Command   string             `json:"command"`
+			OK        bool               `json:"ok"`
+			Diagnosis adminapi.Diagnosis `json:"diagnosis"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &v); err != nil || !v.OK || v.Command != "diagnose" || v.Diagnosis.Code != observed.Code || len(v.Diagnosis.Evidence) != 5 {
+			t.Fatal(err, out.String())
+		}
+	})
+	for _, args := range [][]string{{"--host", "h"}, {"--path", "/"}, {"--host", "h", "--path", "/", "extra"}} {
+		withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
+			if code := cmdRemoteDiagnose(append(append([]string{}, base...), args...)); code != 2 {
+				t.Fatalf("args %v exit %d", args, code)
+			}
+		})
+	}
+	status = http.StatusTooManyRequests
+	reply = map[string]any{"error": map[string]any{"code": "rate_limited", "message": "a diagnosis is already running for this principal"}}
+	for _, jsonMode := range []bool{false, true} {
+		withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
+			args := append(append([]string{}, base...), "--host", "h", "--path", "/")
+			if jsonMode {
+				args = append(args, "--json")
+			}
+			if code := cmdRemoteDiagnose(args); code == 0 || !strings.Contains(out.String()+errOut.String(), "already running") {
+				t.Fatal(code, out.String(), errOut.String())
+			}
+		})
+	}
+}

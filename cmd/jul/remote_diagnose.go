@@ -1,0 +1,138 @@
+// Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+// SPDX-License-Identifier: agpl
+
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"strings"
+
+	"jul/internal/adminapi"
+)
+
+type remoteDiagnoseFlags struct {
+	method, host, path, listen, requestID, intended  string
+	sentVersion, sentBoot, targetVersion, targetBoot string
+}
+
+func newRemoteDiagnoseFlagSet() (*flag.FlagSet, *remoteCommon, *remoteDiagnoseFlags) {
+	fs := flag.NewFlagSet("diagnose", flag.ContinueOnError)
+	common := &remoteCommon{}
+	f := &remoteDiagnoseFlags{}
+	fs.StringVar(&f.host, "host", "", "request Host, with an optional port (required)")
+	fs.StringVar(&f.path, "path", "", "request path without a query (required)")
+	fs.StringVar(&f.method, "method", "GET", "request method")
+	fs.StringVar(&f.listen, "listen", "", "listener address, when several accept the host")
+	fs.StringVar(&f.requestID, "request-id", "", "X-Request-ID the request carried")
+	fs.StringVar(&f.intended, "intended-target", "", "location target or upstream name the request should reach")
+	fs.StringVar(&f.sentVersion, "sent-under-version", "", "serving_version from 'jul status' before the request was sent")
+	fs.StringVar(&f.sentBoot, "sent-under-boot", "", "boot_id from 'jul status' before the request was sent")
+	fs.StringVar(&f.targetVersion, "target-version", "", "serving_version the diagnosis must run against")
+	fs.StringVar(&f.targetBoot, "target-boot", "", "boot_id the diagnosis must run against")
+	common.bind(fs)
+	return fs, common, f
+}
+
+func optionalTarget(version, boot string) *adminapi.DiagnosisTarget {
+	if version == "" && boot == "" {
+		return nil
+	}
+	return &adminapi.DiagnosisTarget{ServingVersion: version, BootID: boot}
+}
+
+func cmdRemoteDiagnose(args []string) int {
+	fs, commonPtr, f := newRemoteDiagnoseFlagSet()
+	client, code, ok := parseRemote(fs, args, commonPtr)
+	if !ok {
+		return code
+	}
+	common := *commonPtr
+	if strings.TrimSpace(f.host) == "" || strings.TrimSpace(f.path) == "" {
+		return renderUsageError(common.json, "diagnose", "--host and --path are required")
+	}
+	req := adminapi.DiagnoseRequest{
+		Method: f.method, Host: f.host, Path: f.path, Listen: f.listen,
+		RequestID: f.requestID, IntendedTarget: f.intended,
+		SentUnder: optionalTarget(f.sentVersion, f.sentBoot),
+		Target:    optionalTarget(f.targetVersion, f.targetBoot),
+	}
+	ctx, cancel := remoteContext()
+	defer cancel()
+	d, r, err := client.Diagnose(ctx, req)
+	if err != nil {
+		if errors.Is(err, context.Canceled) && !common.json {
+			fmt.Fprintln(stderr, "diagnose: cancelled before a finding was produced; nothing was changed.")
+			return 130
+		}
+		return renderRemoteError(common.json, "diagnose", err, r.RequestID)
+	}
+	if common.json {
+		return writeJSON(map[string]any{"command": "diagnose", "ok": true, "diagnosis": d, "error": nil}, 0)
+	}
+	renderDiagnosis(stdout, d)
+	return 0
+}
+
+// renderDiagnosis prints a jul.diagnosis.v1 finding. Simulation, observation,
+// attribution and confidence stay on separate lines.
+func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
+	fmt.Fprintf(w, "Diagnosis: %s (conclusion: %s)\n", d.Code, d.Conclusion)
+	fmt.Fprintln(w, d.Summary)
+	fmt.Fprintln(w)
+	for _, ev := range d.Evidence {
+		switch {
+		case ev.Type == "simulated" && ev.Selected != nil:
+			s := ev.Selected
+			dest := s.Target
+			if s.Upstream != "" {
+				dest = "upstream " + s.Upstream
+			}
+			fmt.Fprintf(w, "Simulated (%s):  %s %s on %s -> %s %s (intended target: %s)\n",
+				ev.Against, s.MatchType, s.Match, s.Listen, s.Action, emptyDash(dest), d.Simulation.Intent)
+		case ev.Type == "simulated":
+			fmt.Fprintf(w, "Simulated (%s):  no route: %s\n", ev.Against, ev.Detail)
+		case ev.Type == "observed":
+			line := fmt.Sprintf("Observed (%s):  %s %s %s status %d", ev.Source, ev.Method, ev.Host, ev.Path, ev.Status)
+			if ev.UpstreamReason != "" {
+				line += " upstream_reason " + ev.UpstreamReason
+			}
+			if ev.Time != "" {
+				line += " at " + ev.Time
+			}
+			fmt.Fprintln(w, line)
+		default:
+			fmt.Fprintf(w, "Unavailable (%s):  %s\n", ev.Source, ev.Detail)
+		}
+	}
+	fmt.Fprintf(w, "Upstream attribution:  %s\n", d.Attribution)
+	fmt.Fprintf(w, "Target:  serving_version %s, boot_id %s (freshness: %s)\n",
+		emptyDash(d.Target.ServingVersion), emptyDash(d.Target.BootID), d.Freshness.State)
+	if len(d.Limitations) > 0 {
+		fmt.Fprintln(w, "Limitations:")
+		for _, l := range d.Limitations {
+			fmt.Fprintf(w, "  - %s\n", l)
+		}
+	}
+	fmt.Fprintln(w, "Next check:")
+	fmt.Fprintf(w, "  %s\n", d.NextCheck.Confirm)
+	if d.NextCheck.Request != "" {
+		fmt.Fprintf(w, "  Request (Jul sends nothing):  %s\n", d.NextCheck.Request)
+	}
+	for _, c := range d.NextCheck.Jul {
+		name := c.API
+		if c.CLI != "" {
+			name = c.CLI + "  (" + c.API + ")"
+		}
+		fmt.Fprintf(w, "  %s  [%s]: %s\n", name, c.Permission, c.Purpose)
+	}
+	if d.NextCheck.Docs != "" {
+		fmt.Fprintf(w, "  Docs:  %s\n", d.NextCheck.Docs)
+	}
+	p := d.Provenance
+	fmt.Fprintf(w, "Read:  %d evidence reads, %d records, %d bytes, %d ms; provider %s\n",
+		p.EvidenceReads, p.RecordsRead, p.BytesRead, p.DurationMs, p.Provider)
+}

@@ -47,6 +47,7 @@ type Operation struct {
 
 var operations = []Operation{
 	{ID: "inspectCache", Method: http.MethodPost, Path: "/api/v1/cache/inspect", ContentType: "application/json"},
+	{ID: "diagnoseRequest", Method: http.MethodPost, Path: "/api/v1/diagnose", ContentType: "application/json"},
 	{ID: "getStatus", Method: http.MethodGet, Path: "/api/v1/status"},
 	{ID: "getCapabilities", Method: http.MethodGet, Path: "/api/v1/capabilities"},
 	{ID: "planConfig", Method: http.MethodPost, Path: "/api/v1/config/plan", ContentType: "application/toml"},
@@ -760,6 +761,21 @@ func OutcomeExit(outcome string, restored bool, restoreError string, degraded []
 }
 
 // CacheInspect reads one bounded metadata page without sending origin traffic.
+// Diagnose explains one request against the serving snapshot (#792). It
+// sends no traffic to the deployment's listeners and changes nothing.
+func (c *Client) Diagnose(ctx context.Context, req adminapi.DiagnoseRequest) (adminapi.Diagnosis, RawResponse, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return adminapi.Diagnosis{}, RawResponse{}, err
+	}
+	r, err := c.do(ctx, operation("diagnoseRequest"), nil, nil, body, "application/json", "")
+	if err != nil {
+		return adminapi.Diagnosis{}, r, err
+	}
+	v, err := decode[adminapi.Diagnosis](r)
+	return v, r, err
+}
+
 func (c *Client) CacheInspect(ctx context.Context, req adminapi.CacheInspectRequest) (adminapi.CacheInspectResponse, RawResponse, error) {
 	body, err := json.Marshal(req)
 	if err != nil {
