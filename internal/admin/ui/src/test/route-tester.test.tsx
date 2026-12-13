@@ -65,3 +65,64 @@ describe("Route Test quota classification", () => {
     expect(screen.getByText(/does not authenticate/i)).toBeTruthy();
   });
 });
+
+describe("Route Test provenance (#807)", () => {
+  const base = {
+    matched: true,
+    auth: false,
+    cache: false,
+    compression: false,
+    rate_limit: false,
+    secure: false,
+    explanation: "Matched route.",
+  };
+
+  async function runTest(result: Record<string, unknown>) {
+    mocks.testRoute.mockReset().mockResolvedValue({ ...base, ...result });
+    renderTester();
+    fireEvent.click(screen.getByRole("button", { name: "Test route" }));
+    return screen.findByTestId("route-test-provenance");
+  }
+
+  it("labels a managed result as the saved configuration and flags a serving mismatch", async () => {
+    const block = await runTest({
+      provenance: {
+        source: "saved_configuration",
+        config_authority: "managed",
+        source_version: "aaaa111122223333",
+        serving_base_version: "bbbb444455556666",
+      },
+    });
+    expect(block.textContent).toContain("Evaluated: Saved configuration");
+    expect(block.textContent).toContain("aaaa111122223333");
+    expect(block.textContent).toContain("serving configuration was version bbbb444455556666");
+    expect(block.textContent).toContain("Live traffic follows the serving configuration");
+    expect(block.textContent).toContain("GET /api/v1/status");
+  });
+
+  it("labels a file-owned result as the configuration source even when it matches serving", async () => {
+    const block = await runTest({
+      provenance: {
+        source: "configuration_source",
+        config_authority: "file_owned",
+        source_version: "cccc777788889999",
+        serving_base_version: "cccc777788889999",
+      },
+    });
+    expect(block.textContent).toContain("Evaluated: Configuration source");
+    expect(block.textContent).toContain("serving configuration was the same version");
+    expect(block.textContent).not.toContain("Live traffic follows");
+  });
+
+  it("falls back to the configuration source label when an older server omits provenance", async () => {
+    const block = await runTest({});
+    expect(block.textContent).toContain("Evaluated: Configuration source");
+    expect(block.textContent).toContain("serving configuration version was not available");
+  });
+
+  it("names the source rather than the serving configuration in the drawer copy", () => {
+    mocks.testRoute.mockReset();
+    renderTester();
+    expect(screen.getByText(/saved configuration or configuration source routes a request/)).toBeTruthy();
+  });
+});
