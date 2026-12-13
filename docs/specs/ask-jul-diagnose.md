@@ -1,10 +1,13 @@
 # Ask Jul read-only route/upstream diagnosis (#792): design and acceptance
 
-**Status: design, fixture and acceptance only. Not authorized for
-implementation or deployment evidence.** #792 may consume deployment
-evidence only after the #797 Release 1 record and a #62/#113 decision covering
-the evidence source, permissions, outbound contract, budgets and pilot below.
-This document is the exact scope proposed for that decision.
+**Status: Tranche 1 lab pilot implemented, pending review.** The
+[#62 GO](https://github.com/victornife/jul/issues/62#issuecomment-7679298203)
+selected the read-only, provider-off, disposable-fixture pilot in the
+[decision request](#decision-request-for-62--113) below, under the #113 slot.
+[Pilot implementation](#pilot-implementation-tranche-1) records what shipped
+and which test proves each acceptance row. Upstream attribution (G3) changes
+the runtime evidence contract. It needs its own recorded decision before
+implementation. Deployment evidence remains gated by #797.
 
 Related: [Release 1 decision](ask-jul-release1.md),
 [Release 1 ledger](../reviews/2026-12-13-797-release1-ledger.md),
@@ -350,6 +353,34 @@ The friction observed:
 The #792 target is one command or panel to the same next check, with the same
 correctness as the oracle script. Fresh-operator timing waits for authorized
 sessions.
+
+## Pilot implementation (Tranche 1)
+
+The pilot ships `POST /api/v1/diagnose` (`status:read`, plus
+`observability:read` for request evidence), `jul diagnose` with text and
+`--json` output, and **Operations → Diagnose** in the Console. All three use
+the single classifier in `internal/diagnose`. Sources: the serving snapshot's
+router (`ExplainListener`), the access-log tail, and the serving
+`serving_version`, `boot_id` and generation activation time. It reads no disk
+configuration, contacts no provider, and sends no traffic. Attribution is
+always `unattributed`.
+
+| Row | Proof |
+| --- | --- |
+| A1, A2, A4, A5, A6, A7, A8, A9, A10, A11, A14, A20, A24, A27 | `TestDiagnoseMatrix` (`internal/diagnose`) and `TestDiagnoseFindings` (`internal/admin`) |
+| A1, A2, A4, A5 (S4b), A6 (sent before the S3b reload), A7, A10, A11, A12, A18, A19, A28 | Live fixture on Full and Lean builds: `scripts/askjul-diagnose-fixture.py --jul …` (`product` column and product controls) |
+| A11, A12 | `TestDiagnosePermissionsThroughRoutes`; Console `diagnose.test.tsx` |
+| A13, A14 (concurrency, duration) | `TestDiagnoseConcurrencyDurationAndCancellation`; Console cancel test |
+| A15 | The fixture passes on a Lean build without `askjul` |
+| A29 | `TestCurrency` and the CLI's `freshness` line |
+| A3 | Deferred (no approved read-only disk simulation). The oracle keeps the case, and the product returns `evidence.target_unattributed` for S3 |
+| A1b, A2b, A21, A22, A25, A26 | Need a source that names the target (G3). Tranche 2, after its decision |
+| A16, A17, A23 | Provider rows. Out of scope: the pilot is provider-off and its finding records `provider: not_used` |
+
+Known limitation: a request that is still in flight on the previous
+generation when a reload activates the next one can be recorded after the new
+`generation_activated_at`. It is then compared with the new generation. The
+G3 generation stamp on the access record removes this window.
 
 ## Decision request for #62 / #113
 

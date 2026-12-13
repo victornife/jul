@@ -20,6 +20,7 @@ API. The sharing evaluator exception is described below.
 | `jul rollback` | history diff + `POST /api/v1/config/rollback` + polling |
 | `jul export` | `GET /api/v1/config/export` |
 | `jul diagnostics` | `GET /api/v1/status` + `GET /api/v1/capabilities` |
+| `jul diagnose` | `POST /api/v1/diagnose` (read-only; see [Diagnose a request](ask-jul.md#diagnose-a-request)) |
 | `jul postcondition` | `POST /api/sharing/postcondition/evaluate` (read-only sharing evaluator; outside `/api/v1`) |
 | `jul apply --adopt-external` | adoption preview + mutation + polling |
 | `jul cache inspect` | `POST /api/v1/cache/inspect` |

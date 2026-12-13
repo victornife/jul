@@ -972,6 +972,7 @@ func allHelpTopics() []helpTopic {
 				"Pass --sent-under-version and --sent-under-boot from 'jul status' taken before sending the request; a later reload or restart then makes the reference stale instead of misattributed.",
 				"Without observability:read the simulation is still shown and the finding is evidence.permission_denied. ask:use grants no evidence.",
 				"Every unknown finding names a next check that needs only status:read or observability:read.",
+				"Exits 0 whenever a finding is produced, whatever its code, and 130 when cancelled first. Walkthrough: docs/ask-jul.md#diagnose-a-request.",
 			},
 			FlagSet: func() *flag.FlagSet { fs, _, _ := newRemoteDiagnoseFlagSet(); return fs },
 			Examples: []string{

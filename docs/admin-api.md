@@ -192,6 +192,7 @@ route it asked for.
 | `/api/v1/cache/purge/preview` | POST | external | `cache:purge` |
 | `/api/v1/cache/purge` | POST | external | `cache:purge` |
 | `/api/v1/cache/purges/{operation_id}` | GET | external | any of `cache:purge`, `audit:read`, `admin:manage` |
+| `/api/v1/diagnose` | POST | external | `status:read`; request evidence also needs `observability:read` |
 
 The probes and the scrape target keep their **current unversioned paths**.
 Moving a liveness probe or a Prometheus target under `/api/v1` would break every
@@ -629,6 +630,43 @@ keeping `file_owned` configuration files strictly read-only remotely.
   256-entry ledger (persisted to `.jul-cache-purge-ledger` when
   `[cache].disk_path` is configured; returns `503 storage_unavailable` if the
   on-disk ledger is unreadable).
+
+### `POST /api/v1/diagnose`
+
+Explains one request (#792): which location and target the **serving**
+generation selects for its method, host and path, and what the access-log tail
+recorded for its `X-Request-ID`. The response is one `jul.diagnosis.v1`
+finding, the same object `jul diagnose --json` prints under `.diagnosis` and
+the Console's **Operations → Diagnose** renders. The call is read-only. It
+sends no traffic, never reads the configuration file on disk, and does not need
+`config:write`.
+
+- **Body:** `host` and `path` (required); `method` (default `GET`), `listen`,
+  `request_id`, `intended_target`, `sent_under` and `target` (each
+  `{serving_version, boot_id}`) are optional.
+- **Permissions:** `status:read` runs the simulation. Without
+  `observability:read` the finding is `evidence.permission_denied` and still
+  shows the simulation. `ask:use` grants nothing here.
+- **Binding:** `target` must equal the live `serving_version`/`boot_id`, or
+  the finding is `target.mismatch` and no evidence is read. If `sent_under`
+  differs from the live target, the request belongs to another generation and
+  the finding is `evidence.stale_generation`.
+- **Budgets:** one request ID, at most 512 tail records and 1 MiB of record
+  data, 2 seconds, and one diagnosis at a time per principal. Hitting a budget
+  yields `evidence.limit_reached` with no conclusion.
+- **Fields:** the finding keeps `simulation`, observed `evidence`,
+  `attribution` (always `unattributed` today, because the tail names no
+  upstream) and `conclusion` separate. It also carries `limitations`, a
+  `next_check` that needs only `status:read` or `observability:read`, and
+  `provenance` (`records_read`, `bytes_read`, `duration_ms`, `provider:
+  not_used`).
+- **Errors:** `400 invalid_request` for a missing host or path or a malformed
+  body, `401`/`403` per the route permission, and `operation_failed` if the
+  caller disconnects first, with no finding produced.
+
+The finding codes and rules are in the
+[diagnosis specification](specs/ask-jul-diagnose.md). The operator
+walkthrough is [Diagnose a request](ask-jul.md#diagnose-a-request).
 
 ## What is deliberately not published
 

@@ -23,9 +23,10 @@ This guide takes about ten minutes without a provider. It covers:
 6. [Optional: connect a provider](#optional-connect-a-provider)
 7. [Use Ask Jul in the Console](#use-ask-jul-in-the-console)
 8. [Read a result](#read-a-result)
-9. [Troubleshooting](#troubleshooting)
-10. [Turn it off or remove it](#turn-it-off-or-remove-it)
-11. [Privacy questions](#privacy-questions)
+9. [Diagnose a request](#diagnose-a-request)
+10. [Troubleshooting](#troubleshooting)
+11. [Turn it off or remove it](#turn-it-off-or-remove-it)
+12. [Privacy questions](#privacy-questions)
 
 A runnable, no-secret version of steps 3, 4 and 6 is in
 [`examples/ask-jul`](../examples/ask-jul/README.md).
@@ -43,7 +44,9 @@ A runnable, no-secret version of steps 3, 4 and 6 is in
 Ask Jul explains documentation. To check your own configuration, use the
 commands it points you to: `jul check`, `jul lint`, `jul doctor`, the
 Console route tester, and plan/apply. Those work whether or not Ask Jul is
-present.
+present. To ask why one request went to the wrong upstream or failed, use
+[Diagnose a request](#diagnose-a-request). It reads Jul's own evidence, is in
+every build, and never uses a provider.
 
 ## Check or build a binary with Ask Jul
 
@@ -517,6 +520,141 @@ Each source line says how far you can trust its provenance:
 Exit codes for `jul ask`: `0` help shown, request completed, or provider use
 cancelled; `1` Ask Jul unavailable or the provider request failed; `2` invalid
 usage, oversized input or locally refused input; `130` Ctrl+C at the prompt.
+
+## Diagnose a request
+
+> **Maturity:** lab pilot ([#792](https://github.com/victornife/jul/issues/792)),
+> qualified only on the [diagnosis fixture](../examples/ask-jul-baseline/diagnose/README.md).
+> It is not yet qualified on deployment data.
+
+`jul diagnose` and **Operations → Diagnose** in the Console answer one
+question about one request: *why did it go to the wrong upstream, or fail on
+the intended route?* Both return the same `jul.diagnosis.v1` finding from
+`POST /api/v1/diagnose`. The diagnosis is in every build and does not need the
+`askjul` tag, a provider or `ask:use`. It reads evidence only: it sends no
+traffic and changes nothing, and serving and reload do not wait for it.
+
+The finding keeps four facts apart:
+
+| Field | Source | Meaning |
+| --- | --- | --- |
+| Simulated | The serving configuration's router | The location and target the serving generation selects for this method, host and path now. This is not the configuration file on disk. |
+| Observed | The access-log tail | The status and `upstream_reason` that Jul recorded for this `X-Request-ID` |
+| Upstream attribution | — | `unattributed` in this release. The tail does not name the upstream that was attempted or responded, and Jul never guesses one. |
+| Conclusion | The rules in the [diagnosis specification](specs/ask-jul-diagnose.md) | `observed`, `likely` or `unknown`; with no attribution it is `unknown` |
+
+**Permissions.** `status:read` shows the simulation. `observability:read` adds
+the request's access record. Without it the finding is
+`evidence.permission_denied` and still shows the simulation. `config:write` is
+not needed, and `ask:use` alone grants nothing here (HTTP 403).
+
+**Limits.** One request ID, at most 512 records and 1 MiB read, 2 seconds,
+and one diagnosis at a time per principal.
+
+### First use
+
+You need a running Jul with access logging enabled, which also feeds the
+access-log tail. You also need a token with `status:read` and
+`observability:read`, and a request with a known `X-Request-ID`:
+
+```bash
+# 1. Note the serving target before you send the request.
+jul status --json --endpoint http://127.0.0.1:9090 --token-file ./reader.token \
+  | jq '{serving_version, boot_id}'
+
+# 2. Send the request with your own request ID.
+curl -sS -o /dev/null -w '%{http_code}\n' \
+  -H 'X-Request-ID: walk-1' http://127.0.0.1:18081/api/
+
+# 3. Ask why it went where it went.
+jul diagnose --endpoint http://127.0.0.1:9090 --token-file ./reader.token \
+  --host 127.0.0.1:18081 --path /api/ \
+  --request-id walk-1 --intended-target http://127.0.0.1:18083
+```
+
+On the [diagnosis fixture](../examples/ask-jul-baseline/diagnose/README.md),
+where `/api/` is wrongly captured by an exact location, the output is:
+
+```text
+Diagnosis: evidence.target_unattributed (conclusion: unknown)
+Request walk-1 returned 200. The serving configuration selects the exact location /api/ on 127.0.0.1:18081, which proxies to http://127.0.0.1:18082, not the intended target http://127.0.0.1:18083. No available source shows which upstream was attempted or responded.
+
+Simulated (serving):  exact /api/ on 127.0.0.1:18081 -> proxy http://127.0.0.1:18082 (intended target: differs)
+Observed (access_log.tail):  GET 127.0.0.1 /api/ status 200 at 2026-12-13T20:28:26.815490886Z
+Upstream attribution:  unattributed
+Target:  serving_version ev1:fe5f…f2d3, boot_id 50503dfacbb4 (freshness: current)
+Limitations:
+  - The access-log tail does not record which upstream was attempted or responded, so the target is unattributed.
+Next check:
+  Check http://127.0.0.1:18082's own log for X-Request-ID walk-1.
+  jul status --json  (GET /api/v1/status)  [status:read]: compare serving_version and boot_id with the finding's target: both equal is current, either different is superseded
+  Docs:  docs/configuration.md#serverslocations
+Read:  2 evidence reads, 1 records, 222 bytes, 0 ms; provider not_used
+```
+
+Read it top-down. The simulation shows that the serving configuration sends
+`/api/` to `:18082`, not the intended `:18083`. The request returned 200. Which
+upstream actually answered stays unattributed, so the next check says where to
+confirm it. If you pass `--sent-under-version` and `--sent-under-boot` from
+step 1 and the serving target has changed since, the finding becomes
+`evidence.stale_generation`. The request then belongs to an older generation,
+and the simulation no longer describes it.
+
+When the intended upstream is down, the same command reports the observed
+`502` and `upstream_reason upstream_connect_failed`, with the simulation
+matching the intended target. The upstream stays unattributed: a 502 that Jul
+generated itself does not show which upstream failed.
+
+### When the answer is unknown
+
+If no record carries the request ID, for example because it aged out of the
+tail or was never sent, Jul says so and draws no conclusion:
+
+```text
+Diagnosis: evidence.observation_unavailable (conclusion: unknown)
+The serving configuration selects the exact location /api/ on 127.0.0.1:18081, which proxies to http://127.0.0.1:18082, but no access record carries request ID walk-missing.
+...
+Next check:
+  Repeat the request with a fresh X-Request-ID and diagnose it promptly.
+  Request (Jul sends nothing):  curl -sS -o /dev/null -w '%{http_code}\n' -H 'Host: 127.0.0.1:18081' -H 'X-Request-ID: diag-…' 'http://127.0.0.1:18081/api/'
+  GET /api/observability/logs  [observability:read]: read the recent access records, including request_id, status and upstream_reason
+```
+
+| Code | Meaning | Next step |
+| --- | --- | --- |
+| `route.unexpected_selection` | A source shows the request reached a target other than the intended one | Fix the location that the simulation names |
+| `upstream.error_observed` | A source shows the intended upstream failed | Check that upstream |
+| `evidence.target_unattributed` | Outcome observed; the upstream is unknown | The next check names where to confirm it |
+| `evidence.observation_unavailable` | No record for the request ID | Resend with a fresh ID and diagnose promptly |
+| `evidence.stale_generation` | The request was sent under another serving version or boot | Resend under the current target |
+| `evidence.ambiguous` / `evidence.inconsistent` / `evidence.malformed` | Several records share the ID, the records contradict each other, or the tail cannot be read | Use a unique ID, or read the records directly |
+| `evidence.permission_denied` | Missing `observability:read` | Ask for it; the simulation is still shown |
+| `evidence.limit_reached` | A budget stopped the read, or another diagnosis by you is running | Retry when it finishes |
+| `target.mismatch` | `--target-version`/`--target-boot` is not the serving target | Read `jul status` and diagnose again |
+
+Exit codes for `jul diagnose`: `0` a finding was produced, whatever its code;
+`130` cancelled before a finding was produced. Other failures use the
+[automation exit codes](remote-cli.md#automation-exit-codes), for example `2`
+for invalid usage, `7` for a missing token or HTTP 403, and `8` for
+connectivity. Add `--json` for
+`{"command":"diagnose","ok":true,"diagnosis":{...},"error":null}`.
+
+### Native fallback
+
+Everything the diagnosis reads is available directly:
+
+```bash
+# Serving target (status:read)
+jul status --json --endpoint http://127.0.0.1:9090 --token-file ./reader.token
+# Recent access records (observability:read); find your request_id
+curl -sS -H "Authorization: Bearer $(cat ./reader.token)" \
+  'http://127.0.0.1:9090/api/observability/logs?limit=512' \
+  | jq '.[] | select(.request_id == "walk-1")'
+```
+
+To see which location a request would match in the configuration source,
+not the serving generation, use the Console route tester (`config:write`). It
+reports which source it evaluated.
 
 ## Troubleshooting
 

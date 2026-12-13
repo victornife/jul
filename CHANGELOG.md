@@ -9,6 +9,17 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ## [Unreleased]
 
+### Added
+
+- Add a read-only request diagnosis (#792, lab pilot): `jul diagnose`,
+  `POST /api/v1/diagnose` and **Operations → Diagnose** in the Console return
+  one `jul.diagnosis.v1` finding. The finding separates the route that the
+  serving generation selects, what the access-log tail recorded for one
+  `X-Request-ID`, upstream attribution (`unattributed` in this release) and
+  the conclusion, and it names a native next check. It needs `status:read`,
+  plus `observability:read` for request evidence, never `config:write`. It
+  contacts no provider and sends no traffic.
+
 ### Security
 
 - Require Go 1.27.5 for source builds and update `golang.org/x/net` to v0.64.0
