@@ -52,3 +52,8 @@ no marker, so even this profile cannot say which upstream failed.
 
 The finding codes come from the script's reference classifier, which is the
 acceptance oracle for #792. Jul does not ship a diagnosis command yet.
+
+S3 simulates the file on disk with the existing route tester, which needs
+`config:write`. The proposed tail-only pilot has no read-only disk simulation,
+so it defers divergence (A3). The oracle reports divergence with or without a
+request record, and the self-test covers both.

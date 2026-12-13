@@ -152,7 +152,9 @@ upstream"). Classification applies these rules in order:
 3. An established target that differs from the serving simulation is
    `evidence.inconsistent`.
 4. A disk simulation that differs from the serving simulation is
-   `config.file_active_divergence`. This needs no observed target.
+   `config.file_active_divergence`. This needs no observed target and no
+   request record. It applies only when an authorized read-only disk
+   simulation exists, which the tail-only pilot does not have (A3).
 5. With no established target, the finding is `evidence.target_unattributed`.
    It reports the serving simulation and the observed outcome as separate
    evidence, plus whether the simulation matches the intended target.
@@ -200,9 +202,29 @@ own authority. The example is S1 with the product source (the tail).
 | `target.mismatch` | Supplied version or boot does not match the target | `unknown` |
 
 `conclusion` is closed: `observed`, `likely`, `unknown`. An unknown finding
-always names a native next check. With today's sources the pilot can reach
-every code except `route.unexpected_selection` and `upstream.error_observed`,
-which wait for a target-identifying source (G3).
+always names a native next check. With today's sources the tail-only pilot
+cannot reach three codes:
+
+- `route.unexpected_selection` and `upstream.error_observed` wait for a
+  target-identifying source (G3).
+- `config.file_active_divergence` waits for an authorized read-only disk
+  simulation (see "Disk simulation source").
+
+## Disk simulation source
+
+Divergence (A3) needs a simulation of the file on disk next to the serving
+simulation. None of today's options fits a read-only pilot:
+
+| Option | Surface | Permission | Why it is not in the pilot |
+| --- | --- | --- | --- |
+| Existing route tester | Console, remote CLI | `config:write` | Write permission for a read (G5); it also silently simulates the file, not the serving snapshot (G1). |
+| New read-only disk simulation endpoint | Console, remote CLI | New permission, which also reads the managed file | Needs its own permission decision and review of what file contents it exposes. |
+| Local simulation of an explicitly selected file | CLI only | Local file read by the invoking user | Does not exist (G6), and cannot show the file is the one the target loads. |
+
+The pilot simulates the serving snapshot only and defers A3. The S3 scenario
+stays in the fixture as ground truth for the oracle, which reports divergence
+with or without a request record. A3 enters scope with its own decision
+naming one disk source and its permission.
 
 ## Permissions and data
 
@@ -246,7 +268,7 @@ provider disabled unless stated otherwise.
 | A1b | Wrong route with a source that names the target | `route.unexpected_selection`, `likely` |
 | A2 | Intended route, correlated upstream error (S2), tail only | `evidence.target_unattributed` carrying `upstream_connect_failed`; next check probes the simulated target |
 | A2b | Intended route, upstream error, with a source that names the target | `upstream.error_observed` |
-| A3 | File ≠ active (S3) | `config.file_active_divergence`, from disk and serving simulations, with no observed target required |
+| A3 | File ≠ active (S3), with or without a request record | `config.file_active_divergence`, from disk and serving simulations, with no observed target or request record required. **Deferred from the tail-only pilot** until a read-only disk simulation source is approved; the oracle and fixture keep the case |
 | A4 | Valid simulation, no observation (S4a) | `evidence.observation_unavailable`; next check: repeat with a fresh request ID |
 | A5 | Stale reference after restart (S4b) | `evidence.stale_generation` |
 | A6 | Reference older than a reload within one boot | `evidence.stale_generation` |
@@ -290,13 +312,15 @@ sessions.
 
 ## Decision request for #62 / #113
 
-Select #792 for implementation with this exact scope:
+Select #792 for implementation with this exact scope. This supersedes the
+request first posted in #62, which included a CLI access-log file adapter.
 
 1. **Evidence sources:** the log tail via `observability:read`, status via
    `status:read`, and the serving snapshot for simulation. The local
-   access-log file adapter is excluded until it can establish generation.
-2. **Permissions:** a read-only simulation permission that does not require
-   `config:write` (G5); no change to the existing tester.
+   access-log file adapter is excluded until it can establish generation. No
+   disk simulation is read in the pilot.
+2. **Permissions:** a read-only simulation of the serving snapshot that does
+   not require `config:write` (G5); no change to the existing tester.
 3. **Outbound contract:** none in the pilot, which runs with the provider
    off. Any later provider explanation is limited to the allowlist above (no
    request path or query) and the Release 1 consent flow, gated on #797.
@@ -305,12 +329,14 @@ Select #792 for implementation with this exact scope:
    is recorded.
 6. **Supported claims with the tail:** the correlated outcome (status and
    upstream error class); the serving simulation and whether it matches the
-   intended target; disk-versus-serving divergence; and every unknown code
-   with its native next check. The pilot does **not** claim which upstream
-   served or failed a request. `route.unexpected_selection` and
-   `upstream.error_observed` ship only with a target-identifying source (G3)
-   and their own review.
-7. **Follow-ups outside this scope:** G1 (tester source versus docs), G3 (route
+   intended target; and every unknown code with its native next check. The
+   pilot does **not** claim which upstream served or failed a request, and
+   does not claim disk-versus-serving divergence. `route.unexpected_selection`
+   and `upstream.error_observed` ship only with a target-identifying source
+   (G3) and their own review.
+7. **Deferred:** A3 (divergence), until a decision names one read-only disk
+   simulation source and its permission (see "Disk simulation source").
+8. **Follow-ups outside this scope:** G1 (tester source versus docs), G3 (route
    and generation on the access record) and G4 (file-owned divergence in
    status), each under its own issue.
 

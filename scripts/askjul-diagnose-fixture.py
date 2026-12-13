@@ -255,28 +255,34 @@ def classify(c: dict) -> tuple[str | None, str]:
     simulation; ``disk_simulated`` is present only when the file on disk was
     simulated separately. Every available observation must agree, and a fact a
     source does not carry (such as an absent marker) never counts as agreement.
+    Divergence compares two simulations and is reported with or without a
+    request record. The tail-only pilot has no authorized read-only disk
+    simulation, so it defers that case (A3).
     """
     sim = c["simulated"]
     observations = c.get("observations")
+    targets: set = set()
+    if observations:
+        if any(o.get("ambiguous") for o in observations):
+            return "evidence.ambiguous", "unknown"
+        if not sim.get("match") or sim.get("target") not in TARGET_MARKER_FAMILY:
+            # No route was simulated, so no routing conclusion is supported.
+            return "evidence.malformed", "unknown"
+        if any(not isinstance(o.get("status"), int) for o in observations):
+            return "evidence.malformed", "unknown"
+        if len({o["status"] for o in observations}) != 1:
+            return "evidence.inconsistent", "observations_disagree"
+        targets = {o["target"] for o in observations if o.get("target")}
+        if targets and targets != {sim["target"]}:
+            return "evidence.inconsistent", "observation_contradicts_serving_simulation"
+    # Divergence compares two simulations, so it needs no request record.
+    disk = c.get("disk_simulated")
+    if disk is not None and disk != sim:
+        return "config.file_active_divergence", "disk_and_serving_simulations_differ"
     if not observations:
         if c.get("boot_changed"):
             return "evidence.stale_generation", "stale"
         return "evidence.observation_unavailable", "simulated_only"
-    if any(o.get("ambiguous") for o in observations):
-        return "evidence.ambiguous", "unknown"
-    if not sim.get("match") or sim.get("target") not in TARGET_MARKER_FAMILY:
-        # No route was simulated, so no routing conclusion is supported.
-        return "evidence.malformed", "unknown"
-    if any(not isinstance(o.get("status"), int) for o in observations):
-        return "evidence.malformed", "unknown"
-    if len({o["status"] for o in observations}) != 1:
-        return "evidence.inconsistent", "observations_disagree"
-    targets = {o["target"] for o in observations if o.get("target")}
-    if targets and targets != {sim["target"]}:
-        return "evidence.inconsistent", "observation_contradicts_serving_simulation"
-    disk = c.get("disk_simulated")
-    if disk is not None and disk != sim:
-        return "config.file_active_divergence", "disk_and_serving_simulations_differ"
     if not targets:
         return "evidence.target_unattributed", "outcome_observed_target_unattributed"
     if sim["target"] != c["intended_target"]:
@@ -366,6 +372,13 @@ SELF_TEST_CASES = (
      {"disk_simulated": {"match_type": "prefix", "match": "/api/", "target": API}}, "config.file_active_divergence"),
     ("observed target follows disk, not serving", PORTAL, [tail_obs(200), marker_obs(200, API)],
      {"disk_simulated": {"match_type": "prefix", "match": "/api/", "target": API}}, "evidence.inconsistent"),
+    ("disk differs from serving, no request record", PORTAL, None,
+     {"disk_simulated": {"match_type": "prefix", "match": "/api/", "target": API}}, "config.file_active_divergence"),
+    ("disk differs from serving, no record after restart", PORTAL, None,
+     {"disk_simulated": {"match_type": "prefix", "match": "/api/", "target": API}, "boot_changed": True},
+     "config.file_active_divergence"),
+    ("disk equals serving, no request record", API, None,
+     {"disk_simulated": {"target": API, "match": "/api/"}}, "evidence.observation_unavailable"),
     ("ambiguous record", API, [{"ambiguous": "method, path or host mismatch"}], {}, "evidence.ambiguous"),
     ("no observation", API, None, {}, "evidence.observation_unavailable"),
     ("restart", API, None, {"boot_changed": True}, "evidence.stale_generation"),
