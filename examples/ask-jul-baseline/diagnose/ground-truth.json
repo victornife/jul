@@ -4,6 +4,7 @@
   "question": "Why did this request go to the wrong upstream, or fail on the intended route?",
   "fixture": "examples/ask-jul-baseline",
   "request": {"method": "GET", "host": "127.0.0.1:18081", "path": "/api/"},
+  "intended_target": "http://127.0.0.1:18083",
   "scenarios": [
     {
       "id": "S1-wrong-route",

@@ -88,7 +88,7 @@ def marker_of(body: bytes) -> str | None:
 
 def build_config(lab: Path, source: str) -> str:
     base = (FIXTURE / source).read_text()
-    overlay = (DIAGNOSE / "lab-overlay.toml").read_text().replace("@LAB@", str(lab))
+    overlay = (DIAGNOSE / "lab-overlay.toml.in").read_text().replace("@LAB@", str(lab))
     cut = base.index("[[servers]]")
     return base[:cut] + overlay + "\n" + base[cut:]
 
@@ -123,9 +123,7 @@ class Lab:
         self.wait_port(port)
 
     def stop_upstream(self, port: int) -> None:
-        proc = self.upstreams.pop(port)
-        proc.terminate()
-        proc.wait(timeout=10)
+        reap(self.upstreams.pop(port), timeout=10)
 
     def start_server(self) -> None:
         log = open(self.lab / "jul.log", "ab")
@@ -147,9 +145,8 @@ class Lab:
 
     def stop_server(self) -> None:
         if self.server is not None:
-            self.server.send_signal(signal.SIGTERM)
-            self.server.wait(timeout=20)
-            self.server = None
+            proc, self.server = self.server, None
+            reap(proc, timeout=20)
 
     def reload(self, before: str) -> str:
         assert self.server is not None
@@ -189,7 +186,7 @@ class Lab:
             raise FixtureError(f"log tail returned {code}")
         matches = [entry for entry in json.loads(body) if entry.get("request_id") == request_id]
         if len(matches) > 1:
-            raise FixtureError(f"request id {request_id} is ambiguous in the tail")
+            return {"ambiguous": "duplicate request id"}
         return matches[0] if matches else None
 
     def file_record(self, request_id: str) -> dict | None:
@@ -217,9 +214,25 @@ class Lab:
         return {"status": code, "marker": marker_of(body)}
 
     def close(self) -> None:
-        self.stop_server()
-        for port in list(self.upstreams):
-            self.stop_upstream(port)
+        # Each child is reaped independently so one stuck process cannot leak the others.
+        errors = []
+        for stop in [self.stop_server] + [lambda p=p: self.stop_upstream(p) for p in list(self.upstreams)]:
+            try:
+                stop()
+            except (OSError, subprocess.SubprocessError) as err:
+                errors.append(str(err))
+        if errors:
+            raise FixtureError("cleanup failed: " + "; ".join(errors))
+
+
+def reap(proc: subprocess.Popen, timeout: float) -> None:
+    if proc.poll() is None:
+        proc.send_signal(signal.SIGTERM)
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
 
 
 def simulated(result: dict) -> dict:
@@ -234,30 +247,91 @@ def classify(scenario_obs: dict) -> tuple[str | None, str]:
     """
     sim = scenario_obs["simulated"]
     observed = scenario_obs["observed"]
+    intended = scenario_obs["intended_target"]
     if scenario_obs.get("boot_changed") and observed is None:
         return "evidence.stale_generation", "stale"
     if observed is None:
         return "evidence.observation_unavailable", "simulated_only"
-    expected_family = TARGET_MARKER_FAMILY.get(sim.get("target"))
+    if observed.get("ambiguous"):
+        return "evidence.ambiguous", "unknown"
+    if not sim.get("match") or sim.get("target") not in TARGET_MARKER_FAMILY:
+        # No route was simulated, so no routing conclusion is supported.
+        return "evidence.malformed", "unknown"
+    simulated_family = TARGET_MARKER_FAMILY.get(sim.get("target"))
     observed_family = (observed.get("marker") or "").split("-")[0] or None
-    if (scenario_obs.get("simulation_source") == "disk" and scenario_obs.get("serving_unchanged_since_observation")
-            and observed_family and observed_family != expected_family):
+    disagree = observed_family is not None and observed_family != simulated_family
+    if disagree and scenario_obs.get("simulation_source") == "disk" and scenario_obs.get("serving_unchanged_since_observation"):
         return "config.file_active_divergence", "simulated_and_observed_disagree"
+    if disagree:
+        return "evidence.inconsistent", "unknown"
+    if sim.get("target") != intended:
+        return "route.unexpected_selection", "simulated_and_observed"
     if observed.get("upstream_reason"):
         return "upstream.error_observed", "simulated_and_observed"
-    if sim.get("match_type") == "exact" and observed.get("marker") == "PORTAL-FALLBACK":
-        return "route.unexpected_selection", "simulated_and_observed"
     return None, "simulated_and_observed"
+
+
+def correlate(tail: dict | None, req: dict) -> dict | None:
+    """Apply the correlation rule; a record for another method, path or host is ambiguous."""
+    if tail is None:
+        return None
+    if tail.get("ambiguous"):
+        return {"ambiguous": tail["ambiguous"]}
+    # The tail strips the port (G8); the fixture has one listener per host name.
+    want_host = req["host"].rsplit(":", 1)[0]
+    if (tail.get("method"), tail.get("path"), tail.get("host")) != (req["method"], req["path"], want_host):
+        return {"ambiguous": "method, path or host mismatch"}
+    return {"status": tail.get("status"), "upstream_reason": tail.get("upstream_reason")}
 
 
 def observe(lab: Lab, req: dict, request_id: str, *, send: bool = True) -> dict:
     response = lab.send(req, request_id) if send else None
     tail = lab.tail_record(request_id)
-    observed = None
-    if tail is not None:
-        observed = {"status": tail.get("status"), "upstream_reason": tail.get("upstream_reason"),
-                    "marker": response["marker"] if response else None}
+    observed = correlate(tail, req)
+    if observed is not None and not observed.get("ambiguous"):
+        observed["marker"] = response["marker"] if response else None
     return {"response": response, "tail": tail, "file": lab.file_record(request_id), "observed": observed}
+
+
+SELF_TEST_CASES = (
+    # (name, simulated target, observed, extra, expected finding)
+    ("wrong route", "http://127.0.0.1:18082", {"marker": "PORTAL-FALLBACK", "upstream_reason": None}, {},
+     "route.unexpected_selection"),
+    ("intended route, upstream error", "http://127.0.0.1:18083", {"marker": None, "upstream_reason": "upstream_connect_failed"}, {},
+     "upstream.error_observed"),
+    ("upstream error on an unintended route", "http://127.0.0.1:18082", {"marker": None, "upstream_reason": "upstream_connect_failed"}, {},
+     "route.unexpected_selection"),
+    ("simulation and observation disagree", "http://127.0.0.1:18083", {"marker": "PORTAL-FALLBACK", "upstream_reason": None}, {},
+     "evidence.inconsistent"),
+    ("disk differs from serving", "http://127.0.0.1:18083", {"marker": "PORTAL-FALLBACK", "upstream_reason": None},
+     {"simulation_source": "disk", "serving_unchanged_since_observation": True}, "config.file_active_divergence"),
+    ("disk simulation but serving changed", "http://127.0.0.1:18083", {"marker": "PORTAL-FALLBACK", "upstream_reason": None},
+     {"simulation_source": "disk", "serving_unchanged_since_observation": False}, "evidence.inconsistent"),
+    ("ambiguous record", "http://127.0.0.1:18083", {"ambiguous": "method, path or host mismatch"}, {}, "evidence.ambiguous"),
+    ("no observation", "http://127.0.0.1:18083", None, {}, "evidence.observation_unavailable"),
+    ("restart", "http://127.0.0.1:18083", None, {"boot_changed": True}, "evidence.stale_generation"),
+    ("no simulated route", None, {"marker": "API-EXPECTED", "upstream_reason": None}, {}, "evidence.malformed"),
+    ("healthy", "http://127.0.0.1:18083", {"marker": "API-EXPECTED", "upstream_reason": None}, {}, None),
+)
+
+
+def self_test() -> int:
+    intended = json.loads((DIAGNOSE / "ground-truth.json").read_text())["intended_target"]
+    failures = []
+    for name, target, observed, extra, want in SELF_TEST_CASES:
+        got, _ = classify({"simulated": {"target": target, "match": "/api/" if target else None}, "observed": observed, "intended_target": intended, **extra})
+        if got != want:
+            failures.append(f"{name}: got {got!r}, want {want!r}")
+    host_req = {"method": "GET", "host": "127.0.0.1:18081", "path": "/api/"}
+    if not correlate({"method": "GET", "path": "/api/", "host": "other.test", "status": 200}, host_req).get("ambiguous"):
+        failures.append("wrong host was correlated")
+    if correlate({"method": "GET", "path": "/api/", "host": "127.0.0.1", "status": 200}, host_req).get("ambiguous"):
+        failures.append("matching record was rejected")
+    if failures:
+        print("FAIL", *failures, sep="\n  ", file=sys.stderr)
+        return 1
+    print(f"PASS self-test: {len(SELF_TEST_CASES) + 2} cases")
+    return 0
 
 
 def check(failures: list[str], scenario: str, label: str, got, want) -> None:
@@ -267,10 +341,16 @@ def check(failures: list[str], scenario: str, label: str, got, want) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--jul", required=True, help="Full (console) Jul binary to exercise")
+    parser.add_argument("--jul", help="Jul binary to exercise (Lean or Full)")
     parser.add_argument("--evidence", help="write sanitized JSON evidence here")
     parser.add_argument("--keep", action="store_true", help="keep the disposable lab directory")
+    parser.add_argument("--self-test", action="store_true",
+                        help="check the reference classifier against counterexamples; starts nothing")
     args = parser.parse_args()
+    if args.self_test:
+        return self_test()
+    if not args.jul:
+        parser.error("--jul is required unless --self-test is given")
 
     busy = [port for port in PORTS if not port_free(port)]
     if busy:
@@ -303,7 +383,8 @@ def main() -> int:
 
         def record(sid: str, obs: dict, status: dict, sim_result: dict, t0: float, **extra) -> None:
             truth_row = next(s for s in truth["scenarios"] if s["id"] == sid)
-            finding, kind = classify({"simulated": simulated(sim_result), "observed": obs["observed"], **extra})
+            finding, kind = classify({"simulated": simulated(sim_result), "observed": obs["observed"],
+                                      "intended_target": truth["intended_target"], **extra})
             if "simulated" in truth_row:
                 check(failures, sid, "simulated", simulated(sim_result), truth_row["simulated"])
             if truth_row["observed"] is None:
@@ -395,18 +476,22 @@ def main() -> int:
         lab.start_upstream(18083, "api")
         evidence["native_regression"]["recovered_marker"] = lab.send(req, "diag-recovered")["marker"]
         check(failures, "native", "recovered marker", evidence["native_regression"]["recovered_marker"], "API-EXPECTED")
-    except FixtureError as err:
-        failures.append(f"fatal: {err}")
+    except (FixtureError, OSError, ValueError, KeyError, subprocess.SubprocessError) as err:
+        failures.append(f"fatal: {type(err).__name__}: {err}")
     finally:
-        lab.close()
-        os.umask(old_umask)
+        try:
+            lab.close()
+        finally:
+            os.umask(old_umask)
+            if not args.keep:
+                shutil.rmtree(lab_dir, ignore_errors=True)
 
     evidence["seconds"] = round(time.monotonic() - started, 3)
     evidence["failures"] = failures
     text = json.dumps(evidence, indent=2, sort_keys=True).replace(str(lab_dir), "$LAB")
-    for secret in (lab.admin_token, lab.reader_token):
-        if secret in text:
-            raise SystemExit("refusing to write evidence containing a token")
+    if any(secret in text for secret in (lab.admin_token, lab.reader_token)):
+        print("stop: refusing to write evidence containing a token", file=sys.stderr)
+        return 1
     if args.evidence:
         Path(args.evidence).write_text(text + "\n")
     for row in evidence["scenarios"]:
@@ -414,8 +499,6 @@ def main() -> int:
     print(f"permissions {evidence['permissions']}")
     if args.keep:
         print(f"lab kept at {lab_dir}")
-    else:
-        shutil.rmtree(lab_dir, ignore_errors=True)
     if failures:
         print("FAIL", *failures, sep="\n  ", file=sys.stderr)
         return 1

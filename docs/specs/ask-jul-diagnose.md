@@ -84,6 +84,7 @@ and free-text `jul.log` parsing (unstructured, not a contract).
 | G5 | The route tester requires `config:write` for a read-only simulation. A `status:read` + `observability:read` reader receives 403. | The diagnose permission must not require write. Proposal below. |
 | G6 | The CLI has no route simulation for a local file. | The CLI path adds one, reusing `router.Explain` on the explicitly selected file. |
 | G7 | The tail has no server-side request-ID filter and no generation. A reload inside one boot is invisible to it. | Correlation must bound time to after the current serving generation was activated, or return unknown. |
+| G8 | The tail's `host` drops the port (`127.0.0.1`), while the file sink keeps it (`127.0.0.1:18081`). | With more than one listener for one host name, the tail cannot attribute the listener; return unknown. |
 
 ## Source comparison
 
@@ -102,13 +103,27 @@ adapter only for an explicitly selected local file, and label its result
 `observed_unattributed` unless the operator confirms the run. Both sources
 feed one finding contract. Neither source is ever sent to a provider.
 
-**Correlation rule.** The operator supplies a request reference, or Jul
-issues one by repeating the request with a fresh `X-Request-ID`. A record
-correlates only when it has exactly one match, matches method and path, was
-produced in the current boot, and is newer than the current serving generation's
-activation (G7). Otherwise the result is unknown and names the next
-deterministic check. Concurrency is one diagnosis per principal. Cancellation
-stops before the next read and reports which reads completed.
+**Correlation rule.** The operator supplies a request reference. Jul never
+sends, repeats or replays traffic. When no reference exists, the finding's next
+check gives the operator a copyable request with a fresh `X-Request-ID`, for
+`GET` and `HEAD` only. For any other method, the operator gets the header to
+add to their own client. A record correlates only when all of these hold:
+
+- it is the only match for the reference;
+- it matches the method, path and host (the tail strips the port, so with more
+  than one listener for the same host name the listener is unattributable);
+- it was produced in the current boot;
+- it is newer than the activation of the current serving generation (G7).
+
+Otherwise the result is unknown and names the next deterministic check.
+Concurrency is one diagnosis per principal. Cancellation stops before the next
+read and reports which reads completed.
+
+The operator also states the **intended target** (for example "the API
+upstream"). A conclusion other than unknown requires the simulation and the
+observation to agree. For example, the observed response must come from the
+simulated target. Disagreement without a disk/serving explanation is
+`evidence.inconsistent`.
 
 ## Finding contract (draft `jul.diagnosis.v1`)
 
@@ -122,7 +137,7 @@ own authority.
   "code": "route.unexpected_selection",
   "conclusion": "likely",
   "summary": "GET /api/ on 127.0.0.1:18081 selects the exact location /api/, which proxies to http://127.0.0.1:18082.",
-  "scope": {"listen": "127.0.0.1:18081", "method": "GET", "path": "/api/"},
+  "scope": {"listen": "127.0.0.1:18081", "method": "GET", "path": "/api/", "intended_target": "http://127.0.0.1:18083"},
   "target": {"kind": "serving", "serving_version": "ev1:…", "boot_id": "…"},
   "evidence": [
     {"type": "simulated", "source": "router.explain", "against": "serving", "selected": {"match_type": "exact", "match": "/api/", "target": "http://127.0.0.1:18082"}, "candidates": 1},
@@ -136,12 +151,13 @@ own authority.
 
 | Code | When | Conclusion |
 | --- | --- | --- |
-| `route.unexpected_selection` | Simulation selects a location whose target differs from the operator's stated intent, and an observation agrees | `likely` (simulation + observation) |
-| `upstream.error_observed` | Simulation selects the intended location, and the correlated record has an `upstream_reason` | `observed` |
+| `route.unexpected_selection` | Simulation selects a location whose target differs from the operator's stated intended target, and the observation agrees with the simulation | `likely` (simulation + observation) |
+| `upstream.error_observed` | Simulation selects the intended target, and the correlated record has an `upstream_reason` | `observed` |
 | `config.file_active_divergence` | Disk and serving simulations disagree for the request | `observed` |
 | `evidence.observation_unavailable` | Valid simulation, no correlated record | `unknown` |
 | `evidence.stale_generation` | Reference predates the current boot or generation | `unknown` |
-| `evidence.ambiguous` | More than one record, or a method/path mismatch | `unknown` |
+| `evidence.ambiguous` | More than one record, or a method, path or host mismatch | `unknown` |
+| `evidence.inconsistent` | Simulation and observation disagree with no disk/serving explanation | `unknown` |
 | `evidence.malformed` | Source unreadable or records invalid | `unknown` |
 | `evidence.permission_denied` | A required native permission is missing | `unknown` |
 | `evidence.limit_reached` | Byte, record, duration or concurrency budget hit | `unknown` |
@@ -161,11 +177,17 @@ always names a native next check.
 - **Local only.** Raw configuration, log lines, credentials, headers, bodies
   and arbitrary files stay in authorized local views and are never placed in a
   finding.
-- **Provider assistance (separately gated).** If approved, the only shareable
-  fields are `code`, `conclusion`, `summary` and the `scope` method/path, plus
-  `selected.match_type`. Listener addresses, targets, versions and request IDs
-  are withheld. Sharing uses the Release 1 preview-and-confirm flow, and the
-  approval token is invalidated when the finding, target, serving version or
+- **Provider assistance (separately gated).** If approved, only a separate
+  `provider_view` is shareable. Jul builds it from closed fields only:
+  - `code` and `conclusion`;
+  - the scope method and path;
+  - `selected.match_type`;
+  - a templated sentence that interpolates nothing else.
+
+  The human `summary`, listener addresses, targets, versions, request IDs and
+  times are never shared. The serialized payload is tested with canary values
+  for each withheld field. Sharing uses the Release 1 preview-and-confirm flow.
+  The approval token is invalidated when the finding, target, serving version or
   permission changes. Tests use a deterministic fake provider.
 - **Absent or disabled builds.** Diagnosis does not depend on the `askjul` tag,
   because every owner above exists in Lean. Without it, only provider
@@ -197,6 +219,11 @@ provider disabled unless stated otherwise.
 | A17 | Provider confirmed, then serving version changes | Approval rejected; new preview required |
 | A18 | CLI and Console on the same fixture state | Byte-identical finding JSON except presentation |
 | A19 | Native regression | `jul check`, route tester, SIGHUP reload, status and the four fixture markers unchanged |
+| A20 | Same request ID, method and path on another host | `evidence.ambiguous` |
+| A21 | Simulation and observation disagree, no divergence (exact `/api/` → 18083 but `PORTAL-FALLBACK` observed) | `evidence.inconsistent` |
+| A22 | Upstream error while the simulation selects an unintended target | `route.unexpected_selection`, not `upstream.error_observed` |
+| A23 | Provider payload with canary listener, target, version, request ID and summary | None of the canaries appear in the captured request |
+| A24 | No request reference | Next check offers a copyable `GET`/`HEAD` request; Jul sends nothing |
 
 ## Native comparison (maintainer rehearsal)
 
@@ -235,4 +262,6 @@ Select #792 for implementation with this exact scope:
 
 Rejected options: correlating through request samples or failing-route
 aggregates; parsing free-text server logs; letting the provider choose sources;
-reusing `config:write` for read-only diagnosis.
+reusing `config:write` for read-only diagnosis; Jul replaying requests to
+obtain evidence (unsafe for non-idempotent methods); sharing the human summary
+with a provider.

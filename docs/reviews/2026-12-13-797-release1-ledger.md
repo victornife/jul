@@ -60,10 +60,10 @@ Release 1. The owner is the person or decision that closes the gap.
 
 | Gate | Evidence and result | Remaining gap | Owner |
 | --- | --- | --- | --- |
-| Shared path | **Source:** CLI and Console share the `internal/askjul` prepare path and outbound allowlist; Go, Vitest and Playwright tests at `638996a4`. **Offline package:** `outbound-allowlist`, `follow-up-uses-generated-context`, `cli-follow-up-uses-generated-context`, `self-contained-topic-switch-omits-context` pass on both surfaces. | Same semantic payload is shown with a fake receiver, not a provider. Met for Release 1 scope at source and offline-package level. | — |
+| Shared path | **Source:** CLI and Console share the `internal/askjul` prepare path and outbound allowlist; Go, Vitest and Playwright tests at `638996a4`. **Offline package:** `outbound-allowlist` asserts the keys of the Console **preview** (`build`, `conversation`, `question`, `sources`; no host or lab path). `cli-follow-up-uses-generated-context` asserts the CLI answered a follow-up locally. | **Open at package level.** No packaged check captures a fake receiver's request, and none compares the CLI and Console payloads for the same question. Needs a packaged same-payload check or the provider run. | @ChristinJK (check), maintainer (scope) |
 | Release/build accuracy | **Offline/hosted package:** `version-identity`, `capability-flag`, `only-ask-jul-differs`, `ordinary-help-unchanged`, `build-question`, `cli-build-question`, `console-route` (Lean+askjul returns 404) on four profiles and three OSes. | `verified_release` against a published signed release is not exercised; the harness builds a qualification version. Closes at the first release that ships the opt-in profiles. | Release owner |
 | Correct useful help | **Offline package:** `first-proxy-local-answer`, `clausal-that-is-self-contained`, `cli-example-*`. Curated prepare-path grounding is source- and package-tested. | Provider answer quality is unscored. Requires the authorized provider run. | Maintainer (authorization), @ChristinJK (run) |
-| Insufficient evidence | **Offline package:** `insufficient-evidence`, `unrelated-question-not-qualified`; live-diagnosis questions are refused with a normal-help next step. | None for Release 1 scope. Live diagnosis is #792. | — |
+| Insufficient evidence | **Offline package:** `insufficient-evidence` (an uncurated question returns `insufficient_evidence` with a `jul help` next step) and `unrelated-question-not-qualified` (an off-topic question, fresh and after a turn). | **Open at package level** for the rubric's missing-corpus, unknown-target and live-diagnosis-request cases. Those are source-tested only. | @ChristinJK (packaged checks) |
 | Provider/data negatives | **Source:** credential, permission, 429/5xx, invalid JSON, oversize, timeout, redirect and cancellation tests. **Offline package:** `consent-required`, `settings-change-invalidates`, `credential-unavailable`, `packaged-helper-refuses-private-destination`, `decline-retires-token`, `no-secret-or-path-disclosure`, `settings-privacy`. | In-flight cancellation of a sent provider call, helper RSS and latency under a real TLS exchange are source-only. The source-versus-package disposition is **open, not waived** (#797 comment of 2026-12-12). | Maintainer (authorization) |
 | Independent operation | **Offline/hosted package:** `proxy-independent` (×7), `runtime-disabled`, `settings-unselected`, `ordinary-help-unchanged` (byte-identical `jul help`). | Managed apply/stage/rollback with a slow or crashed provider are source-tested only. Accept as source evidence or add to the provider run. | Maintainer (scope decision) |
 | Accessibility | **Source:** Vitest keyboard and focus tests; Playwright Chromium (35 at the #803 local run) including Back-withdrawal; repository axe gate in CI. | No manual assistive-technology walkthrough is recorded. | @ChristinJK (walkthrough), maintainer (review) |
@@ -72,10 +72,16 @@ Release 1. The owner is the person or decision that closes the gap.
 | Budgets | **Offline package:** `size-budget` +983,040 / +917,504 bytes against 2,097,152. Corpus and request/response caps are source-tested. | Helper RSS ≤ 64 MiB and the 15 s deadline under a real provider are not measured. | Provider run |
 
 **Gate status:** Release 1 is **not met**. Source, offline-package and hosted
-package evidence covers every criterion it can. The open gates are the provider
-run, operator sessions, the assistive-technology walkthrough and the
-source-versus-package disposition. None of them can close without a recorded
-authorization or an owner decision accepting a narrower scope.
+package evidence covers every criterion it can. The open gates are:
+
+- the provider run;
+- the operator sessions;
+- the assistive-technology walkthrough;
+- packaged same-payload and insufficient-evidence checks;
+- the source-versus-package disposition.
+
+None of them can close without a recorded authorization, a new packaged check
+or an owner decision accepting a narrower scope.
 
 ## Prepared provider run
 

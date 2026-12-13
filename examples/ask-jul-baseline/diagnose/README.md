@@ -6,7 +6,7 @@ evidence only. It contacts no model provider and reads no deployment data.
 
 | File | Purpose |
 | --- | --- |
-| `lab-overlay.toml` | Fragment adding a JSON access-log file, a loopback admin listener on 18090 and two RBAC principals. Not a standalone configuration. |
+| `lab-overlay.toml.in` | Fragment adding a JSON access-log file, a loopback admin listener on 18090 and two RBAC principals. Not a standalone configuration. |
 | `ground-truth.json` | Expected native facts and finding code for each scenario, and the permission matrix |
 
 Run the oracle from the repository root with an extracted package binary:
@@ -22,6 +22,13 @@ script stops before starting anything. It builds `server.toml` from
 directory, validates each with `jul check`, generates per-run tokens in the
 environment only, and removes the directory unless `--keep` is given. The
 evidence file replaces the lab path with `$LAB` and never contains a token.
+
+To check the reference classifier against its counterexamples without a
+binary, ports or a lab directory, run:
+
+```bash
+python3 scripts/askjul-diagnose-fixture.py --self-test
+```
 
 Expected output ends with:
 
