@@ -309,7 +309,9 @@ func TestDiagnoseConcurrencyDurationAndCancellation(t *testing.T) {
 	s.diagnoses.Delete("shared")
 
 	prev := diagnoseBudget
-	diagnoseBudget = time.Nanosecond
+	// A zero budget expires synchronously; a 1ns timer can outlive the
+	// handler on coarse clocks (Windows).
+	diagnoseBudget = 0
 	_, d, _ = diagnoseRequest(t, s, s1Body, context.Background())
 	diagnoseBudget = prev
 	if d.Code != adminapi.DiagnosisLimitReached || !strings.Contains(d.Summary, "duration") {
