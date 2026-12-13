@@ -64,7 +64,7 @@ func RequestID() Middleware {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			values := r.Header.Values(HeaderRequestID)
 			id := ""
-			if len(values) == 1 && len(values[0]) <= 128 && isCORSToken(values[0]) {
+			if len(values) == 1 && ValidRequestID(values[0]) {
 				id = values[0]
 			}
 			if id == "" {
@@ -80,6 +80,12 @@ func RequestID() Middleware {
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
+}
+
+// ValidRequestID reports whether a client-supplied X-Request-ID is kept rather
+// than replaced: a non-empty token of at most 128 bytes.
+func ValidRequestID(id string) bool {
+	return id != "" && len(id) <= 128 && isCORSToken(id)
 }
 
 // WithRequestID returns a copy of ctx carrying the request id. It is used by

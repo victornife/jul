@@ -94,6 +94,18 @@ var schemaTypes = map[string]reflect.Type{
 	"CachePurgeRequest":         reflect.TypeFor[CachePurgeRequest](),
 	"CachePurgeResponse":        reflect.TypeFor[CachePurgeResponse](),
 
+	"DiagnoseRequest":      reflect.TypeFor[DiagnoseRequest](),
+	"Diagnosis":            reflect.TypeFor[Diagnosis](),
+	"DiagnosisScope":       reflect.TypeFor[DiagnosisScope](),
+	"DiagnosisSimulation":  reflect.TypeFor[DiagnosisSimulation](),
+	"DiagnosisTarget":      reflect.TypeFor[DiagnosisTarget](),
+	"DiagnosisEvidence":    reflect.TypeFor[DiagnosisEvidence](),
+	"DiagnosisSelection":   reflect.TypeFor[DiagnosisSelection](),
+	"DiagnosisFreshness":   reflect.TypeFor[DiagnosisFreshness](),
+	"DiagnosisProvenance":  reflect.TypeFor[DiagnosisProvenance](),
+	"DiagnosisNextCheck":   reflect.TypeFor[DiagnosisNextCheck](),
+	"DiagnosisNativeCheck": reflect.TypeFor[DiagnosisNativeCheck](),
+
 	"WAFEventsResponse":          reflect.TypeFor[WAFEventsResponse](),
 	"WAFEventRecord":             reflect.TypeFor[WAFEventRecord](),
 	"WAFMatchedRuleRecord":       reflect.TypeFor[WAFMatchedRuleRecord](),

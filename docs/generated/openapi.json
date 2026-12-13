@@ -2981,6 +2981,137 @@
         ]
       }
     },
+    "/api/v1/diagnose": {
+      "post": {
+        "operationId": "diagnoseRequest",
+        "summary": "Explain one request against the serving snapshot and the access-log tail without sending traffic or changing state. Request evidence additionally needs observability:read.",
+        "tags": [
+          "status"
+        ],
+        "requestBody": {
+          "description": "Request body. Maximum accepted size: 1048576 bytes; larger bodies return payload_too_large before unbounded allocation.",
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DiagnoseRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Server-minted correlation identifier for this request.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Diagnosis"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_request` — The request was malformed: an unparseable body, an unknown field, a bad parameter or a missing required parameter.\n\n`operation_failed` — A typed patch operation was rejected. The index identifies which operation in the batch failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated` — No credential was presented, or the credential is not valid. Carries no signal about whether the addressed resource exists.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`insecure_transport` — The request arrived in cleartext on a listener that is neither TLS-terminated nor bound to loopback, on a route that consumes an admin credential. Rejected before route lookup and before authentication.\n\n`forbidden` — The principal is authenticated but does not hold the required permission. The check runs before the resource is looked up, so this carries no existence signal either.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`payload_too_large` — The request body exceeded the admin body cap. The cap applies to every body-bearing /api/v1 request, not only mutations.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type` — The request Content-Type is not accepted for this operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` — The admin rate limit was exceeded. retry_after_seconds is a requirement, and is also sent as Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal_error` — An unexpected server failure. The request_id correlates the response with the server log, which holds the detail this response deliberately does not.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminToken": []
+          }
+        ],
+        "x-jul-stability": "external",
+        "x-jul-permissions": [
+          "status:read"
+        ],
+        "x-jul-max-body-bytes": 1048576,
+        "x-jul-error-codes": [
+          "insecure_transport",
+          "unauthenticated",
+          "forbidden",
+          "rate_limited",
+          "internal_error",
+          "invalid_request",
+          "operation_failed",
+          "payload_too_large",
+          "unsupported_media_type"
+        ]
+      }
+    },
     "/api/v1/listeners": {
       "get": {
         "operationId": "listListeners",
@@ -8043,6 +8174,348 @@
         "required": [
           "kind"
         ],
+        "additionalProperties": false
+      },
+      "DiagnoseRequest": {
+        "type": "object",
+        "properties": {
+          "host": {
+            "type": "string"
+          },
+          "intended_target": {
+            "type": "string"
+          },
+          "listen": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "sent_under": {
+            "$ref": "#/components/schemas/DiagnosisTarget"
+          },
+          "target": {
+            "$ref": "#/components/schemas/DiagnosisTarget"
+          }
+        },
+        "required": [
+          "host",
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "Diagnosis": {
+        "type": "object",
+        "properties": {
+          "attribution": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "conclusion": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DiagnosisEvidence"
+            }
+          },
+          "freshness": {
+            "$ref": "#/components/schemas/DiagnosisFreshness"
+          },
+          "limitations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "next_check": {
+            "$ref": "#/components/schemas/DiagnosisNextCheck"
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/DiagnosisProvenance"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/DiagnosisScope"
+          },
+          "simulation": {
+            "$ref": "#/components/schemas/DiagnosisSimulation"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "target": {
+            "$ref": "#/components/schemas/DiagnosisTarget"
+          }
+        },
+        "required": [
+          "attribution",
+          "code",
+          "conclusion",
+          "evidence",
+          "freshness",
+          "next_check",
+          "provenance",
+          "schema",
+          "scope",
+          "simulation",
+          "summary",
+          "target"
+        ],
+        "additionalProperties": false
+      },
+      "DiagnosisEvidence": {
+        "type": "object",
+        "properties": {
+          "against": {
+            "type": "string"
+          },
+          "candidates": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "selected": {
+            "$ref": "#/components/schemas/DiagnosisSelection"
+          },
+          "source": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "time": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "upstream_reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "type"
+        ],
+        "additionalProperties": false
+      },
+      "DiagnosisFreshness": {
+        "type": "object",
+        "properties": {
+          "generation_activated_at": {
+            "type": "string"
+          },
+          "observed_at": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "observed_at",
+          "state"
+        ],
+        "additionalProperties": false
+      },
+      "DiagnosisNativeCheck": {
+        "type": "object",
+        "properties": {
+          "api": {
+            "type": "string"
+          },
+          "cli": {
+            "type": "string"
+          },
+          "permission": {
+            "type": "string"
+          },
+          "purpose": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "api",
+          "permission",
+          "purpose"
+        ],
+        "additionalProperties": false
+      },
+      "DiagnosisNextCheck": {
+        "type": "object",
+        "properties": {
+          "confirm": {
+            "type": "string"
+          },
+          "docs": {
+            "type": "string"
+          },
+          "jul": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DiagnosisNativeCheck"
+            }
+          },
+          "request": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "confirm",
+          "jul"
+        ],
+        "additionalProperties": false
+      },
+      "DiagnosisProvenance": {
+        "type": "object",
+        "properties": {
+          "build": {
+            "type": "string"
+          },
+          "bytes_read": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "duration_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "evidence_reads": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "producer": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "records_read": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "bytes_read",
+          "duration_ms",
+          "evidence_reads",
+          "producer",
+          "provider",
+          "records_read"
+        ],
+        "additionalProperties": false
+      },
+      "DiagnosisScope": {
+        "type": "object",
+        "properties": {
+          "host": {
+            "type": "string"
+          },
+          "intended_target": {
+            "type": "string"
+          },
+          "listen": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "host",
+          "method",
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "DiagnosisSelection": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "listen": {
+            "type": "string"
+          },
+          "match": {
+            "type": "string"
+          },
+          "match_type": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "upstream": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "listen",
+          "match",
+          "match_type"
+        ],
+        "additionalProperties": false
+      },
+      "DiagnosisSimulation": {
+        "type": "object",
+        "properties": {
+          "intent": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "intent"
+        ],
+        "additionalProperties": false
+      },
+      "DiagnosisTarget": {
+        "type": "object",
+        "properties": {
+          "boot_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "serving_version": {
+            "type": "string"
+          }
+        },
         "additionalProperties": false
       },
       "DiffEntry": {

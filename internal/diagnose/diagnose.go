@@ -1,0 +1,464 @@
+// Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+// SPDX-License-Identifier: agpl
+
+// Package diagnose classifies one request against the serving simulation and
+// the evidence Jul already records, producing a jul.diagnosis.v1 finding. It is
+// pure: callers read the sources, apply the budgets and pass the results in.
+// The rule order mirrors the reference oracle in
+// scripts/askjul-diagnose-fixture.py (docs/specs/ask-jul-diagnose.md).
+package diagnose
+
+import (
+	"fmt"
+	"net/url"
+	"strings"
+	"time"
+
+	"jul/internal/adminapi"
+)
+
+// Budgets approved for the #792 pilot.
+const (
+	MaxRecords  = 512
+	MaxBytes    = 1 << 20
+	MaxDuration = 2 * time.Second
+)
+
+// Native reads and documentation a next check may name.
+const (
+	PermStatusRead        = "status:read"
+	PermObservabilityRead = "observability:read"
+	DocsLocations         = "docs/configuration.md#serverslocations"
+	DocsAccessLog         = "docs/configuration.md#observabilityaccess_log"
+	DocsDiagnose          = "docs/ask-jul.md#diagnose-a-request"
+	AccessLogEnabledField = "observability.access_log.enabled"
+)
+
+// Simulation is the serving-snapshot dry run of the request.
+type Simulation struct {
+	Selected   *adminapi.DiagnosisSelection
+	Candidates int
+	// Scheme is "https" when the selected server terminates TLS.
+	Scheme string
+	// Problem explains why no route was simulated; empty when Selected is set.
+	Problem string
+}
+
+// ObservationState says what the access-log tail read produced.
+type ObservationState int
+
+// Observation states.
+const (
+	// ObservationNotRequested means no request reference was supplied.
+	ObservationNotRequested ObservationState = iota
+	// ObservationRead means the tail was read within budget.
+	ObservationRead
+	// ObservationDenied means the caller lacks observability:read.
+	ObservationDenied
+	// ObservationDisabled means the serving config disables access records.
+	ObservationDisabled
+	// ObservationUnreadable means the tail source is absent.
+	ObservationUnreadable
+	// ObservationLimit means a budget stopped the read.
+	ObservationLimit
+)
+
+// Record is one access-log tail entry carrying the request reference.
+type Record struct {
+	Time           time.Time
+	Method         string
+	Host           string
+	Path           string
+	Status         int
+	UpstreamReason string
+}
+
+// Observation is the result of the bounded tail read.
+type Observation struct {
+	State ObservationState
+	// Matches are the records carrying the request ID, newest first.
+	Matches []Record
+	// Full reports that the tail was at capacity, so an older record may have
+	// been evicted.
+	Full bool
+	// Limit names the budget that stopped the read.
+	Limit string
+	// Records and Bytes measure what the read consumed.
+	Records, Bytes int
+}
+
+// Key is the request as the tail records it: the tail strips the port from
+// the host and redacts the path, so correlation compares those forms.
+type Key struct {
+	Method, Host, Path string
+}
+
+// Input is everything the classifier consumes. It performs no reads.
+type Input struct {
+	Scope       adminapi.DiagnosisScope
+	Key         Key
+	Simulation  Simulation
+	Target      adminapi.DiagnosisTarget
+	ActivatedAt time.Time
+	// TargetChanged reports the serving target changed while evidence was read.
+	TargetChanged bool
+	// HostListeners are the listeners that would accept Scope.Host. The tail
+	// records no listener, so a record for a host served by several is ambiguous.
+	HostListeners []string
+	SentUnder     *adminapi.DiagnosisTarget
+	Expected      *adminapi.DiagnosisTarget
+	Observation   Observation
+	Provenance    adminapi.DiagnosisProvenance
+	Now           time.Time
+	// FreshRequestID is used in a copyable request when one is offered.
+	FreshRequestID string
+}
+
+// Diagnose classifies in and returns the finding.
+func Diagnose(in Input) adminapi.Diagnosis {
+	d := adminapi.Diagnosis{
+		Schema:      adminapi.DiagnosisSchemaV1,
+		Conclusion:  adminapi.ConclusionUnknown,
+		Scope:       in.Scope,
+		Simulation:  adminapi.DiagnosisSimulation{Intent: intent(in)},
+		Attribution: "unattributed",
+		Target:      in.Target,
+		Evidence:    []adminapi.DiagnosisEvidence{},
+		Freshness: adminapi.DiagnosisFreshness{
+			ObservedAt: in.Now.UTC().Format(time.RFC3339Nano),
+			State:      "unknown",
+		},
+		Provenance: in.Provenance,
+	}
+	if !in.ActivatedAt.IsZero() {
+		d.Freshness.GenerationActivatedAt = in.ActivatedAt.UTC().Format(time.RFC3339Nano)
+	}
+	d.Provenance.Producer = "jul"
+	d.Provenance.RecordsRead = in.Observation.Records
+	d.Provenance.BytesRead = in.Observation.Bytes
+	d.Provenance.Provider = "not_used"
+
+	if TargetMismatch(in.Expected, in.Target) {
+		d.Code = adminapi.DiagnosisTargetMismatch
+		d.Summary = fmt.Sprintf("The supplied target (%s) is not the serving target (%s). No evidence was read.",
+			describeTarget(*in.Expected), describeTarget(in.Target))
+		d.NextCheck = next("Read the current target and diagnose again against it.", statusCheck())
+		return d
+	}
+
+	d.Evidence = append(d.Evidence, simulatedEvidence(in.Simulation))
+	d.Limitations = append(d.Limitations, "The access-log tail does not record which upstream was attempted or responded, so the target is unattributed.")
+
+	obs := in.Observation
+	switch obs.State {
+	case ObservationDenied:
+		d.Code = adminapi.DiagnosisPermissionDenied
+		d.Evidence = append(d.Evidence, unavailable("missing permission "+PermObservabilityRead))
+		d.Summary = "The serving simulation is shown, but reading request evidence needs " + PermObservabilityRead + ", which this principal does not hold."
+		d.NextCheck = next("Ask an administrator for "+PermObservabilityRead+", or have a holder diagnose the request.", statusCheck())
+		return d
+	case ObservationLimit:
+		d.Code = adminapi.DiagnosisLimitReached
+		d.Evidence = append(d.Evidence, unavailable("budget reached: "+obs.Limit))
+		d.Summary = "Diagnosis stopped at the " + obs.Limit + " budget before the evidence was complete. No conclusion is drawn."
+		d.NextCheck = next("Retry once your other diagnosis finishes, or read the recent records directly.", logsCheck())
+		return d
+	case ObservationUnreadable:
+		d.Code = adminapi.DiagnosisMalformed
+		d.Evidence = append(d.Evidence, unavailable("the access-log tail is not available in this process"))
+		d.Summary = "The access-log tail could not be read, so no conclusion is drawn."
+		d.NextCheck = next("Read the recent records directly.", statusCheck(), logsCheck())
+		return d
+	}
+
+	for _, r := range obs.Matches {
+		d.Evidence = append(d.Evidence, observedEvidence(in.Scope.RequestID, r))
+	}
+	if len(obs.Matches) > 0 {
+		if why := ambiguity(in, obs.Matches); why != "" {
+			d.Code = adminapi.DiagnosisAmbiguous
+			d.Summary = fmt.Sprintf("Request %s cannot be correlated to one record: %s. No conclusion is drawn.", in.Scope.RequestID, why)
+			d.NextCheck = next("Send the request again with a unique X-Request-ID and diagnose that ID; name the listener if several accept the host.", logsCheck())
+			d.NextCheck.Request = copyableRequest(in)
+			return d
+		}
+	}
+
+	if in.Simulation.Selected == nil {
+		d.Code = adminapi.DiagnosisMalformed
+		d.Summary = "No route was simulated: " + in.Simulation.Problem + " No routing conclusion is drawn."
+		d.NextCheck = next("Compare the host, path and listener with the serving configuration's server blocks.", statusCheck())
+		d.NextCheck.Docs = DocsLocations
+		return d
+	}
+	sel := in.Simulation.Selected
+
+	if len(obs.Matches) == 1 && obs.Matches[0].Status == 0 {
+		d.Code = adminapi.DiagnosisMalformed
+		d.Summary = fmt.Sprintf("The record for request %s has no status, so no conclusion is drawn.", in.Scope.RequestID)
+		d.NextCheck = next("Read the record directly.", logsCheck())
+		return d
+	}
+
+	if why := staleness(in); why != "" {
+		d.Code = adminapi.DiagnosisStaleGeneration
+		d.Freshness.State = "stale"
+		d.Summary = "The request reference predates the serving target: " + why + ". The simulation describes the current target, not necessarily the one that handled the request."
+		d.NextCheck = next("Send the request again under the current target and diagnose the new request ID.", statusCheck(), logsCheck())
+		d.NextCheck.Request = copyableRequest(in)
+		return d
+	}
+
+	if len(obs.Matches) == 0 {
+		d.Code = adminapi.DiagnosisObservationUnavailable
+		switch obs.State {
+		case ObservationDisabled:
+			d.Evidence = append(d.Evidence, unavailable("access records are disabled by "+AccessLogEnabledField))
+			d.Summary = fmt.Sprintf("The serving configuration selects %s, but access records are disabled (%s = false), so no request can be observed.", describeSelection(sel), AccessLogEnabledField)
+			d.NextCheck = next("Enable "+AccessLogEnabledField+" in the serving configuration, then send the request again.", statusCheck())
+			d.NextCheck.Docs = DocsAccessLog
+			return d
+		case ObservationNotRequested:
+			d.Summary = fmt.Sprintf("The serving configuration selects %s. No request reference was supplied, so nothing was observed.", describeSelection(sel))
+			d.NextCheck = next("Send a request with a unique X-Request-ID (Jul sends nothing itself), then diagnose that ID.", logsCheck(), statusCheck())
+		default:
+			d.Evidence = append(d.Evidence, unavailable("no record carries request ID "+in.Scope.RequestID))
+			d.Summary = fmt.Sprintf("The serving configuration selects %s, but no access record carries request ID %s.", describeSelection(sel), in.Scope.RequestID)
+			if obs.Full {
+				d.Limitations = append(d.Limitations, fmt.Sprintf("The tail holds only the newest %d records; an older record may have been evicted.", MaxRecords))
+			}
+			d.NextCheck = next("Repeat the request with a fresh X-Request-ID and diagnose it promptly.", logsCheck(), statusCheck())
+		}
+		d.NextCheck.Request = copyableRequest(in)
+		return d
+	}
+
+	r := obs.Matches[0]
+	d.Code = adminapi.DiagnosisTargetUnattributed
+	d.Freshness.State = "current"
+	var b strings.Builder
+	fmt.Fprintf(&b, "Request %s returned %d", in.Scope.RequestID, r.Status)
+	if r.UpstreamReason != "" {
+		fmt.Fprintf(&b, " with upstream error %s", r.UpstreamReason)
+	}
+	fmt.Fprintf(&b, ". The serving configuration selects %s", describeSelection(sel))
+	switch d.Simulation.Intent {
+	case "differs":
+		fmt.Fprintf(&b, ", not the intended target %s", in.Scope.IntendedTarget)
+	case "matches":
+		b.WriteString(", the intended target")
+	}
+	b.WriteString(". No available source shows which upstream was attempted or responded.")
+	d.Summary = b.String()
+	confirm := fmt.Sprintf("Check %s's own log for X-Request-ID %s.", targetName(sel), in.Scope.RequestID)
+	if r.UpstreamReason != "" {
+		confirm = fmt.Sprintf("Check whether %s accepts connections, and its own log for X-Request-ID %s.", targetName(sel), in.Scope.RequestID)
+	}
+	d.NextCheck = next(confirm, statusCheck())
+	d.NextCheck.Docs = DocsLocations
+	return d
+}
+
+func intent(in Input) string {
+	sel := in.Simulation.Selected
+	want := strings.TrimSpace(in.Scope.IntendedTarget)
+	if sel == nil || want == "" || (sel.Target == "" && sel.Upstream == "") {
+		return "unknown"
+	}
+	if strings.TrimRight(want, "/") == strings.TrimRight(sel.Target, "/") || (sel.Upstream != "" && want == sel.Upstream) {
+		return "matches"
+	}
+	return "differs"
+}
+
+func ambiguity(in Input, matches []Record) string {
+	if len(matches) > 1 {
+		return fmt.Sprintf("%d records carry it", len(matches))
+	}
+	r := matches[0]
+	switch {
+	case r.Method != in.Key.Method:
+		return "the record's method is " + r.Method + ", not " + in.Key.Method
+	case !strings.EqualFold(r.Host, in.Key.Host):
+		return "the record's host is " + r.Host + ", not " + in.Key.Host
+	case r.Path != in.Key.Path:
+		return "the record's path is " + r.Path + ", not " + in.Key.Path
+	case len(in.HostListeners) > 1:
+		return fmt.Sprintf("%d listeners accept host %s and the record names none", len(in.HostListeners), in.Key.Host)
+	}
+	return ""
+}
+
+func staleness(in Input) string {
+	if in.SentUnder != nil {
+		if in.SentUnder.BootID != "" && in.SentUnder.BootID != in.Target.BootID {
+			return "Jul restarted after it was sent (boot_id changed)"
+		}
+		if in.SentUnder.ServingVersion != "" && in.SentUnder.ServingVersion != in.Target.ServingVersion {
+			return "the serving configuration changed after it was sent (serving_version changed)"
+		}
+	}
+	if in.TargetChanged {
+		return "the serving target changed while evidence was read"
+	}
+	if m := in.Observation.Matches; len(m) == 1 && !in.ActivatedAt.IsZero() && m[0].Time.Before(in.ActivatedAt) {
+		return "the record is older than the serving generation's activation"
+	}
+	return ""
+}
+
+// TargetMismatch reports whether a supplied target names a serving_version or
+// boot_id other than the live one. A nil or empty target matches.
+func TargetMismatch(want *adminapi.DiagnosisTarget, have adminapi.DiagnosisTarget) bool {
+	if want == nil {
+		return false
+	}
+	return (want.ServingVersion != "" && want.ServingVersion != have.ServingVersion) ||
+		(want.BootID != "" && want.BootID != have.BootID)
+}
+
+// Currency compares a finding's recorded target with a fresh status read:
+// "current" only when serving_version and boot_id both match. It never
+// attributes an earlier request: a reload and revert restores the same version.
+func Currency(recorded, live adminapi.DiagnosisTarget) string {
+	if recorded.ServingVersion == "" || recorded.BootID == "" || live.ServingVersion == "" || live.BootID == "" {
+		return "unknown"
+	}
+	if recorded.ServingVersion == live.ServingVersion && recorded.BootID == live.BootID {
+		return "current"
+	}
+	return "superseded"
+}
+
+func simulatedEvidence(sim Simulation) adminapi.DiagnosisEvidence {
+	ev := adminapi.DiagnosisEvidence{Type: "simulated", Source: "router.explain", Against: "serving", Selected: sim.Selected, Candidates: sim.Candidates}
+	if sim.Selected == nil {
+		ev.Detail = sim.Problem
+	}
+	return ev
+}
+
+func observedEvidence(id string, r Record) adminapi.DiagnosisEvidence {
+	ev := adminapi.DiagnosisEvidence{
+		Type: "observed", Source: "access_log.tail", RequestID: id,
+		Method: r.Method, Host: r.Host, Path: r.Path,
+		Status: r.Status, UpstreamReason: r.UpstreamReason,
+	}
+	if !r.Time.IsZero() {
+		ev.Time = r.Time.UTC().Format(time.RFC3339Nano)
+	}
+	return ev
+}
+
+func unavailable(detail string) adminapi.DiagnosisEvidence {
+	return adminapi.DiagnosisEvidence{Type: "unavailable", Source: "access_log.tail", Detail: detail}
+}
+
+func next(confirm string, checks ...adminapi.DiagnosisNativeCheck) adminapi.DiagnosisNextCheck {
+	return adminapi.DiagnosisNextCheck{Confirm: confirm, Jul: checks, Docs: DocsDiagnose}
+}
+
+func statusCheck() adminapi.DiagnosisNativeCheck {
+	return adminapi.DiagnosisNativeCheck{
+		CLI: "jul status --json", API: "GET /api/v1/status", Permission: PermStatusRead,
+		Purpose: "compare serving_version and boot_id with the finding's target: both equal is current, either different is superseded",
+	}
+}
+
+func logsCheck() adminapi.DiagnosisNativeCheck {
+	return adminapi.DiagnosisNativeCheck{
+		API: "GET /api/observability/logs", Permission: PermObservabilityRead,
+		Purpose: "read the recent access records, including request_id, status and upstream_reason",
+	}
+}
+
+func describeSelection(sel *adminapi.DiagnosisSelection) string {
+	s := fmt.Sprintf("the %s location %s on %s", sel.MatchType, sel.Match, sel.Listen)
+	dest := sel.Target
+	if sel.Upstream != "" {
+		dest = "upstream " + sel.Upstream
+	}
+	switch {
+	case dest == "":
+		return s + " (" + sel.Action + ")"
+	case sel.Action == "redirect":
+		return s + ", which redirects to " + dest
+	case sel.Action == "static":
+		return s + ", which serves files from " + dest
+	case sel.Action == "return" || sel.Action == "plugin":
+		return s + " (" + sel.Action + " " + dest + ")"
+	}
+	return s + ", which proxies to " + dest
+}
+
+func targetName(sel *adminapi.DiagnosisSelection) string {
+	if sel.Upstream != "" {
+		return "upstream " + sel.Upstream
+	}
+	if sel.Target != "" {
+		return sel.Target
+	}
+	return "the selected location"
+}
+
+func describeTarget(t adminapi.DiagnosisTarget) string {
+	var parts []string
+	if t.ServingVersion != "" {
+		parts = append(parts, "serving_version "+t.ServingVersion)
+	}
+	if t.BootID != "" {
+		parts = append(parts, "boot_id "+t.BootID)
+	}
+	if len(parts) == 0 {
+		return "none"
+	}
+	return strings.Join(parts, ", ")
+}
+
+// copyableRequest returns a curl command the operator may run. It is offered
+// only for GET and HEAD, which are safe to repeat; Jul never sends it.
+func copyableRequest(in Input) string {
+	method := in.Scope.Method
+	if method != "GET" && method != "HEAD" {
+		return ""
+	}
+	listen := in.Scope.Listen
+	if listen == "" && in.Simulation.Selected != nil {
+		listen = in.Simulation.Selected.Listen
+	}
+	if listen == "" {
+		return ""
+	}
+	scheme := in.Simulation.Scheme
+	if scheme == "" {
+		scheme = "http"
+	}
+	id := in.FreshRequestID
+	if id == "" {
+		id = "diag-<unique>"
+	}
+	u := url.URL{Scheme: scheme, Host: dialAddress(listen), Path: in.Scope.Path}
+	flag := ""
+	if method == "HEAD" {
+		flag = " -I"
+	}
+	return fmt.Sprintf("curl -sS%s -o /dev/null -w '%%{http_code}\\n' -H 'Host: %s' -H 'X-Request-ID: %s' '%s'",
+		flag, in.Scope.Host, id, u.String())
+}
+
+// dialAddress turns a listen address into one a local client can dial.
+func dialAddress(listen string) string {
+	i := strings.LastIndex(listen, ":")
+	if i < 0 {
+		return listen
+	}
+	host, port := strings.Trim(listen[:i], "[]"), listen[i+1:]
+	switch host {
+	case "", "0.0.0.0", "::":
+		host = "127.0.0.1"
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	return host + ":" + port
+}
