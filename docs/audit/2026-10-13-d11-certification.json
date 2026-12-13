@@ -6814,7 +6814,7 @@
           }
         },
         {
-          "pr": "PENDING",
+          "pr": "https://github.com/victornife/jul/pull/809",
           "context": "Ask Jul Diagnose tab in Operations (#792 lab pilot); hosted asset paths only, not historical D11 recertification.",
           "path_changes": {
             "internal/admin/assets/dist/assets/AskJulPanel-DWLQwoU7.js": "internal/admin/assets/dist/assets/AskJulPanel-CUufBDFk.js",
