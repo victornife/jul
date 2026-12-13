@@ -512,6 +512,25 @@ revision. It exists because reading the four collections separately can straddle
 a reload and produce a document that never existed; everything here comes from a
 single read, so one `base_version` describes all of it.
 
+The export reads the **configuration source** — the saved configuration under
+managed authority, the configuration file under file-owned authority — not the
+generation serving traffic. Its `provenance` object says so: `source` is
+`saved_configuration` or `configuration_source`, `config_authority` names the
+authority mode, `source_version` equals `base_version`, and
+`serving_base_version` (when a serving generation exists) is the raw
+configuration revision of the serving snapshot when the export was read,
+computed the same way. Both hash unresolved configuration. A difference means
+the export describes a configuration that is not yet live. Equal values mean the
+source and the serving snapshot had the same raw configuration revision; resolved
+secret and environment values are not compared. The effective serving identity
+is `serving_version` in `GET /api/v1/status`, a separate namespace. `provenance` is an additive response field under the v1
+compatibility rule above: every existing field keeps its name, type and value,
+and clients must ignore fields they do not recognize. `jul export` prints the
+response body verbatim, so its output is the same JSON document with one extra
+top-level `provenance` key; nothing else in it changes. `POST /api/v1/routes/test` and the legacy
+`POST /api/routes/test` carry the same `provenance` object (see the Console
+guide's [Route tester](console.md#route-tester)).
+
 **This is an allow-list, and that is the point.** A field appears because it was
 reviewed and published, not because it exists in the configuration. The export
 composes the DTOs already published under their own operations — listeners,

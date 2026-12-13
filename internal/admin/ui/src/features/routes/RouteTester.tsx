@@ -44,9 +44,64 @@ function Flag({ on, label }: { readonly on: boolean; readonly label: string }) {
   );
 }
 
+const SOURCE_LABELS: Record<string, string> = {
+  saved_configuration: "Saved configuration",
+  configuration_source: "Configuration source",
+};
+
+/** Names what the dry run evaluated. Route Test reads the configuration source;
+ * live traffic follows the serving generation until a reload publishes it. */
+function Provenance({ res }: { readonly res: RouteTestResult }) {
+  const p = res.provenance;
+  const label = (p && SOURCE_LABELS[p.source]) ?? "Configuration source";
+  const serving = p?.serving_base_version;
+  const inSync = p !== undefined && serving !== undefined && serving === p.source_version;
+  return (
+    <div
+      data-testid="route-test-provenance"
+      className={`rounded-md border p-3 text-xs ${
+        p && serving && !inSync
+          ? "border-jul-warning/40 bg-jul-warning/10"
+          : "border-jul-border bg-jul-surface"
+      }`}
+    >
+      <p className="text-jul-text">
+        <span className="font-medium">Evaluated: {label}</span>
+        {p && <span className="font-mono text-jul-muted"> · version {p.source_version}</span>}
+      </p>
+      {p && serving && inSync && (
+        <p className="mt-1 text-jul-muted">
+          When this test ran, the serving configuration was the same version. Route Test still
+          reads the {label.toLowerCase()}, not the serving configuration.
+        </p>
+      )}
+      {p && serving && !inSync && (
+        <p className="mt-1 text-jul-text">
+          When this test ran, the serving configuration was version{" "}
+          <span className="font-mono">{serving}</span>. Live traffic follows the
+          serving configuration until a reload or apply publishes this one.
+        </p>
+      )}
+      {(!p || !serving) && (
+        <p className="mt-1 text-jul-muted">
+          The serving configuration version was not available. Route Test does not read the
+          serving configuration.
+        </p>
+      )}
+      <p className="mt-1 text-jul-muted">
+        To check what is serving, read the last reload result in <code>GET /api/v1/status</code>{" "}
+        (<code>jul status</code>), then run this test again: the two versions match once a reload or
+        apply has published this configuration. Status <code>serving_version</code> is a different
+        identifier and is not comparable with these versions.
+      </p>
+    </div>
+  );
+}
+
 function Result({ res }: { readonly res: RouteTestResult }) {
   return (
     <div className="space-y-3">
+      <Provenance res={res} />
       <div
         className={`rounded-md border p-3 text-sm ${
           res.matched
@@ -140,8 +195,9 @@ export interface RouteTesterProps {
   readonly onClose: () => void;
 }
 
-/** Route testing drawer (Milestone 2.3): a dry-run matcher that shows how Jul
- * would resolve a request before sending real traffic. */
+/** Route testing drawer (Milestone 2.3): a dry-run matcher that shows how the
+ * configuration source would resolve a request before sending real traffic. It
+ * does not read the serving generation; each result names what it evaluated. */
 export function RouteTester({ onClose }: RouteTesterProps) {
   const [method, setMethod] = useState("GET");
   const [path, setPath] = useState("/");
@@ -186,12 +242,13 @@ export function RouteTester({ onClose }: RouteTesterProps) {
   return (
     <Drawer
       title="Test a route"
-      subtitle="See how Jul will route a request without sending real traffic."
+      subtitle="See how the saved configuration or configuration source routes a request, without sending real traffic."
       onClose={onClose}
     >
       <div className="space-y-5">
         <p className="text-xs text-jul-muted">
-          Route Test is a dry run. Quota identity inputs below are hypothetical and are not
+          Route Test is a dry run against the configuration source, not the serving
+          configuration. Quota identity inputs below are hypothetical and are not
           authenticated; client-supplied headers are never trusted for classification.
         </p>
         <div className="grid grid-cols-[100px_1fr] gap-3">

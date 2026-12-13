@@ -1487,7 +1487,7 @@
     "/api/v1/config/export": {
       "get": {
         "operationId": "exportConfig",
-        "summary": "The whole configuration as a redacted structured projection, captured at one revision. Exact bytes are never returned: raw export is local-only in v1.",
+        "summary": "The whole configuration source as a redacted structured projection, captured at one revision. It is the saved configuration or configuration source named by provenance, not the serving generation. Exact bytes are never returned: raw export is local-only in v1.",
         "tags": [
           "configuration"
         ],
@@ -3532,7 +3532,7 @@
     "/api/v1/routes/test": {
       "post": {
         "operationId": "testRoute",
-        "summary": "Dry-run a synthetic request through the canonical router without sending traffic or mutating state.",
+        "summary": "Dry-run a synthetic request through the canonical router against the configuration source (the saved configuration under managed authority), not the serving generation, without sending traffic or mutating state. provenance names what was evaluated.",
         "tags": [
           "routes"
         ],
@@ -6753,6 +6753,29 @@
               "$ref": "#/components/schemas/Listener"
             }
           },
+          "provenance": {
+            "type": "object",
+            "properties": {
+              "config_authority": {
+                "type": "string"
+              },
+              "serving_base_version": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string"
+              },
+              "source_version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "config_authority",
+              "source",
+              "source_version"
+            ],
+            "additionalProperties": false
+          },
           "redacted": {
             "type": "boolean"
           },
@@ -6784,6 +6807,7 @@
           "base_version",
           "global",
           "listeners",
+          "provenance",
           "redacted",
           "routes",
           "secret_ref_count",
@@ -11677,6 +11701,29 @@
           "matched": {
             "type": "boolean"
           },
+          "provenance": {
+            "type": "object",
+            "properties": {
+              "config_authority": {
+                "type": "string"
+              },
+              "serving_base_version": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string"
+              },
+              "source_version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "config_authority",
+              "source",
+              "source_version"
+            ],
+            "additionalProperties": false
+          },
           "quota_classification": {
             "type": "object",
             "properties": {
@@ -11748,6 +11795,7 @@
           "compression",
           "explanation",
           "matched",
+          "provenance",
           "rate_limit",
           "secure"
         ],

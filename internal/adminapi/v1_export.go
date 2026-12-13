@@ -28,8 +28,9 @@ type ExportGlobal struct {
 	ErrorLogConfigured  bool   `json:"error_log_configured"`
 }
 
-// ConfigExportResponse is GET /api/v1/config/export: the whole configuration as
-// a redacted structured projection, read at one revision.
+// ConfigExportResponse is GET /api/v1/config/export: the whole configuration
+// source as a redacted structured projection, read at one revision. It is the
+// saved configuration or configuration source, not the serving generation.
 //
 // It exists because reading the four collections separately can straddle a
 // reload and produce a document that never existed. Everything here is captured
@@ -61,6 +62,9 @@ type ConfigExportResponse struct {
 	Routes    []Route      `json:"routes"`
 	Upstreams []Upstream   `json:"upstreams"`
 	Streams   []Stream     `json:"streams"`
+	// Provenance names the configuration this export read: the saved
+	// configuration or configuration source, never the serving generation.
+	Provenance ConfigProvenance `json:"provenance"`
 }
 
 // DiffEntry is one change in a configuration diff.

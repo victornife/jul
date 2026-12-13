@@ -385,7 +385,8 @@ var Catalog = []RouteSpec{
 		Operations: map[string]ExternalOperation{
 			http.MethodGet: {
 				ID: "exportConfig",
-				Summary: "The whole configuration as a redacted structured projection, captured at one revision. " +
+				Summary: "The whole configuration source as a redacted structured projection, captured at one revision. " +
+					"It is the saved configuration or configuration source named by provenance, not the serving generation. " +
 					"Exact bytes are never returned: raw export is local-only in v1.",
 				Response: "ConfigExportResponse",
 				Errors:   []string{"storage_unavailable"},

@@ -777,6 +777,8 @@ jobs:
         run: python scripts/test_sharing_f1_lab.py
       - name: run Authelia browser-auth composition tests (#627)
         run: python scripts/test_authelia_browser_auth.py
+      - name: test Route Tester reproduction cleanup (#807)
+        run: python scripts/test_route_tester_provenance_repro.py
       - name: test download pacing development fixture
         run: |
           sh -n examples/download-pacing/run.sh

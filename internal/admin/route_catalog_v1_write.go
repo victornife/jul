@@ -66,8 +66,10 @@ var v1WriteCatalog = []RouteSpec{
 		Permission: rbac.ConfigWrite,
 		Stability:  StabilityExternal,
 		Operations: map[string]ExternalOperation{http.MethodPost: {
-			ID:                  "testRoute",
-			Summary:             "Dry-run a synthetic request through the canonical router without sending traffic or mutating state.",
+			ID: "testRoute",
+			Summary: "Dry-run a synthetic request through the canonical router against the configuration source " +
+				"(the saved configuration under managed authority), not the serving generation, without sending traffic or mutating state. " +
+				"provenance names what was evaluated.",
 			RequestBody:         "RouteTestRequest",
 			RequestContentTypes: []string{"application/json"},
 			MaxBodyBytes:        v1BodyLimit,

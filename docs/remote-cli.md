@@ -26,7 +26,10 @@ API. The sharing evaluator exception is described below.
 | `jul cache purge` | `POST /api/v1/cache/purge/preview`, `POST /api/v1/cache/purge`, `GET /api/v1/cache/purges/{operation_id}` |
 | `jul waf events` | `GET /api/v1/waf/events` (bounded, read-only WAF event query) |
 
-Remote export is the redacted structured projection. Exact raw TOML remains a
+Remote export is the redacted structured projection of the configuration
+source (the saved configuration under managed authority, the configuration file
+under file-owned authority), not of the serving generation; its `provenance`
+object names which one and the serving version it was compared with. Exact raw TOML remains a
 local expert workflow and is deliberately not part of v1. Remote diagnostics is
 also deliberately smaller than local `jul doctor` / `jul support-bundle` because
 v1 does not publish a remote support-bundle endpoint.

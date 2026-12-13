@@ -50,6 +50,7 @@ type serveOptions struct {
 	logOutput      io.Writer
 	versions       *versionid.Context
 	versionKeyPath string
+	noConfigWatch  bool
 }
 
 func projectPluginInstanceStats(stats []plugins.InstanceStats) []observability.PluginInstanceStats {
@@ -96,6 +97,12 @@ func WithEffectiveVersions(versions *versionid.Context) ServeOption {
 // WithEffectiveVersionKeyFile selects a startup-only protected key path.
 func WithEffectiveVersionKeyFile(path string) ServeOption {
 	return func(o *serveOptions) { o.versionKeyPath = path }
+}
+
+// withoutConfigWatch leaves the config file unwatched, so a test can hold a
+// file-owned edit unpublished until it triggers a reload itself.
+func withoutConfigWatch() ServeOption {
+	return func(o *serveOptions) { o.noConfigWatch = true }
 }
 
 // Serve builds the runtime from a validated configuration and runs until
@@ -449,7 +456,7 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 	// have no file on disk, so file-watching is skipped for them.
 	var fileWatch <-chan [32]byte
 	tomlSrc, hasConfigPath := src.(*config.TOMLSource)
-	if hasConfigPath {
+	if hasConfigPath && !options.noConfigWatch {
 		fileWatch = watchConfig(ctx, tomlSrc.Path, log)
 		defer stopConfigWatcher(cancel, fileWatch)
 	}

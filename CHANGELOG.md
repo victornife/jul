@@ -17,6 +17,18 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   GHSA-w3gc-668g-rf8f (Windows command injection through eslint's process
   launcher). Build-time tooling only; no runtime or shipped asset change.
 
+### Fixed
+
+- Route Tester (`POST /api/routes/test`, `POST /api/v1/routes/test`) and
+  `GET /api/v1/config/export` no longer claim to evaluate the running
+  configuration. They read the configuration source, as before, and now return
+  an additive `provenance` object (`saved_configuration` under managed
+  authority, `configuration_source` under file-owned authority, with
+  `source_version` and the comparable `serving_base_version`, both raw
+  configuration revisions of unresolved configuration). The Console
+  shows it beside every route-test result and warns when the source is not the
+  serving configuration (#807).
+
 ## [2.4.0] - 2026-12-03
 
 ### Added

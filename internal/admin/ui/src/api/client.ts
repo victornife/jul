@@ -1818,6 +1818,15 @@ export const RouteTestResultSchema = z.object({
     .optional(),
   warnings: z.array(z.string()).optional(),
   explanation: z.string(),
+  /** What the dry run evaluated: the configuration source, never the serving generation (#807). */
+  provenance: z
+    .object({
+      source: z.string(),
+      config_authority: z.string(),
+      source_version: z.string(),
+      serving_base_version: z.string().optional(),
+    })
+    .optional(),
 });
 export type RouteTestResult = z.infer<typeof RouteTestResultSchema>;
 
