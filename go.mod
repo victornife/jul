@@ -30,6 +30,7 @@ require (
 	golang.org/x/crypto v0.61.0
 	golang.org/x/net v0.65.0
 	golang.org/x/sys v0.51.0
+	golang.org/x/term v0.49.0
 	golang.org/x/time v0.16.0
 	google.golang.org/genproto/googleapis/api v0.0.0-20261202194610-22e8acf14972
 	google.golang.org/grpc v1.85.1

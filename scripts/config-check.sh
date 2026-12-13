@@ -18,6 +18,8 @@
 # Deliberately out of scope:
 #   - examples/rust-proxy/Cargo.toml and examples/rust-proxy/.cargo/config.toml
 #     are Rust build files, not Jul configs — they merely share the extension.
+#   - examples/ask-jul/*.toml are Ask Jul help settings (`jul ask --settings`),
+#     not deployment config; cmd/jul/askjul_example_test.go validates them
 #   - testdata/*.toml are per-feature fixtures owned and already exercised by
 #     their respective Go test suites (some may gain deliberately-invalid
 #     siblings for negative tests); re-validating them here would duplicate
@@ -208,6 +210,11 @@ while IFS= read -r -d '' f; do
 		continue
 		;;
 	*/rust-proxy/Cargo.toml | */rust-proxy/.cargo/config.toml)
+		continue
+		;;
+	examples/ask-jul/*.toml)
+		# Ask Jul help settings, not deployment config; validated through
+		# `jul ask --settings` by TestAskJulExampleSettingsRunWithoutSecrets.
 		continue
 		;;
 	esac

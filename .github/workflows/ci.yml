@@ -534,7 +534,8 @@ jobs:
       - name: run fuzz harness
         env:
           FUZZTIME: 20s
-          FUZZ_TAGS: ${{ env.FULL_TAGS }}
+          # askjul is opt-in and outside FULL_TAGS; its question parser is fuzzed too.
+          FUZZ_TAGS: ${{ env.FULL_TAGS }} askjul
         run: scripts/fuzz.sh
       # A crasher is minimised into testdata/fuzz/<Target>/; upload it so the
       # input is reproducible and can be committed as a permanent regression seed.

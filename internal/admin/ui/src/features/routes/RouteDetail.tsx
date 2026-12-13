@@ -1133,6 +1133,17 @@ export function RouteDetail({ route, loc, onClose, onEdit }: RouteDetailProps) {
         <p className="rounded-md border border-jul-border bg-jul-surface p-3 text-xs text-jul-muted">
           {describe(loc.action)}
         </p>
+        <p className="text-sm text-jul-muted">
+          Need help with route matching?{" "}
+          <Link
+            to="/help"
+            state={{ askJulTopic: "route-selection" }}
+            className="font-medium text-jul-accent underline hover:no-underline"
+          >
+            Ask Jul about location selection
+          </Link>
+          . Only the approved documentation topic is carried; route values are not sent.
+        </p>
 
         {loc.warnings && loc.warnings.length > 0 && (
           <div className="space-y-1 rounded-md border border-jul-warning/40 bg-jul-warning/10 p-3">

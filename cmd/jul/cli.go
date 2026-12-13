@@ -68,6 +68,8 @@ func dispatchSubcommand(args []string) (handled bool, code int) {
 		return true, cmdCapabilities(args[1:])
 	case "completion":
 		return true, cmdCompletion(args[1:])
+	case "ask":
+		return true, cmdAskJul(args[1:])
 	default:
 		return false, 0
 	}

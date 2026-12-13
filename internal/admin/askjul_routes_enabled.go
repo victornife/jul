@@ -20,6 +20,13 @@ import (
 func askJulRouteSpecs() []RouteSpec {
 	return []RouteSpec{
 		{
+			Pattern:      "/api/ask-jul",
+			Methods:      []string{http.MethodGet},
+			Permission:   rbac.AskUse,
+			LimitClasses: map[string]limitKind{http.MethodGet: limitRead},
+			Handler:      func(s *Server) http.Handler { return http.HandlerFunc(s.handleAskJulOverview) },
+		},
+		{
 			Pattern:      "/api/ask-jul/prepare",
 			Methods:      []string{http.MethodPost},
 			Permission:   rbac.AskUse,
@@ -48,18 +55,32 @@ func initializeAskJul(s *Server) {
 }
 
 func init() {
+	internalRouteReasons["/api/ask-jul"] = "Secret-free Ask Jul entry metadata for the optional Console help surface."
 	internalRouteReasons["/api/ask-jul/prepare"] = "Curated, deployment-owned documentation context; request is internal to the optional Console help surface."
 	internalRouteReasons["/api/ask-jul/confirm"] = "Explicitly confirmed provider call; private server-owned settings and credentials never enter the deployment API."
+}
+
+func (s *Server) handleAskJulOverview(w http.ResponseWriter, r *http.Request) {
+	if !s.requireExplicitAskUse(w, r) {
+		return
+	}
+	runtime, ok := s.askJulRuntime.(*askjul.Runtime)
+	if !ok {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "ask_jul_unavailable"})
+		return
+	}
+	ctx, cancel := s.askJulContext(r)
+	defer cancel()
+	writeJSON(w, http.StatusOK, runtime.Overview(ctx))
 }
 
 func (s *Server) handleAskJulPrepare(w http.ResponseWriter, r *http.Request) {
 	if !s.requireExplicitAskUse(w, r) {
 		return
 	}
-	var req struct {
-		QuestionID string `json:"question_id"`
-	}
-	if err := decodeAskJulRequest(w, r, &req); err != nil || req.QuestionID == "" {
+	var req askjul.Request
+	if err := decodeAskJulRequest(w, r, 16<<10, &req); err != nil ||
+		(req.QuestionID == "" && req.Question == "") {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 		return
 	}
@@ -71,7 +92,7 @@ func (s *Server) handleAskJulPrepare(w http.ResponseWriter, r *http.Request) {
 	identity, _ := rbac.IdentityFromContext(r.Context())
 	ctx, cancel := s.askJulContext(r)
 	defer cancel()
-	preview, result := runtime.Prepare(ctx, req.QuestionID, identity.Principal)
+	preview, result := runtime.PrepareRequest(ctx, req, identity.Principal)
 	s.recordAskJulOutcome(r, "askjul.prepare", result)
 	writeJSON(w, http.StatusOK, struct {
 		Preview *askjul.Preview `json:"preview,omitempty"`
@@ -87,7 +108,7 @@ func (s *Server) handleAskJulConfirm(w http.ResponseWriter, r *http.Request) {
 		Token     string `json:"token"`
 		Confirmed bool   `json:"confirmed"`
 	}
-	if err := decodeAskJulRequest(w, r, &req); err != nil || req.Token == "" {
+	if err := decodeAskJulRequest(w, r, 2<<10, &req); err != nil || req.Token == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 		return
 	}
@@ -152,8 +173,8 @@ func hasExplicitAskUse(identity rbac.Identity) bool {
 	return false
 }
 
-func decodeAskJulRequest(w http.ResponseWriter, r *http.Request, dst any) error {
-	r.Body = http.MaxBytesReader(w, r.Body, 2<<10)
+func decodeAskJulRequest(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(dst); err != nil {

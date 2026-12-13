@@ -17,7 +17,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import type { ReactNode } from "react";
 
 // ── test wrapper ──────────────────────────────────────────────────────────────
@@ -466,6 +466,11 @@ describe("OverviewPanel", () => {
 
 import { RoutesPanel } from "@/features/routes/RoutesPanel.tsx";
 
+function HelpLocationStateProbe() {
+  const location = useLocation();
+  return <output data-testid="help-context">{JSON.stringify(location.state)}</output>;
+}
+
 describe("RoutesPanel", () => {
   beforeEach(() => {
     vi.stubGlobal(
@@ -519,6 +524,25 @@ describe("RoutesPanel", () => {
     });
     expect(screen.getByText("grpc_transcode")).toBeInTheDocument();
     expect(screen.queryByText("proxy")).not.toBeInTheDocument();
+  });
+
+  it("navigates to Ask Jul with only the vetted documentation topic", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/routes"]}>
+          <Routes>
+            <Route path="/routes" element={<RoutesPanel />} />
+            <Route path="/help" element={<HelpLocationStateProbe />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Ask Jul about route selection" }));
+    expect(await screen.findByTestId("help-context")).toHaveTextContent(
+      JSON.stringify({ askJulTopic: "route-selection" }),
+    );
   });
 });
 

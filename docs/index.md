@@ -46,6 +46,9 @@ inside the immutable release archives. They do not close the partial-audit ledge
   examples.
 - **[Local CLI reference](cli.md)** — local commands, flags, defaults, exit codes
   and troubleshooting.
+- **[Ask Jul first-time guide](ask-jul.md)** — optional, opt-in documentation
+  help in `jul ask` and the Console: build, first conversation, follow-ups,
+  provider setup, reading results and troubleshooting.
 - **[Configuration concepts](configuration.md)** — human-authored structure,
   examples, trade-offs and workflows.
 - **[Generated configuration reference](generated/config-reference.md)** —
@@ -62,7 +65,8 @@ inside the immutable release archives. They do not close the partial-audit ledge
 
 - **[First-proxy baseline and Ask Jul design (#787)](reviews/2026-12-10-787-first-proxy-baseline.md)** —
   replayable loopback route-mismatch fixture, predeclared operator protocol and
-  optional Release 1 documentation-help design; not a shipped help feature.
+  optional Release 1 design and candidate CLI/Console implementation tracked by
+  #790/#791; it is not release- or operator-qualified.
   The [qualification runbook](specs/ask-jul-qualification.md) and
   [operator trial kit](specs/ask-jul-trial-kit.md) cover the opt-in build.
 - **[Deployment](deployment.md)** — systemd, Windows service, Docker and log

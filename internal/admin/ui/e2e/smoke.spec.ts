@@ -39,22 +39,52 @@ const OVERVIEW = {
 };
 
 const OVERVIEW_STATS = {
-  available: true, uptimeSeconds: 30, requestsTotal: 0, requestsPerSec: 0,
-  inFlight: 0, connections: 0, errorRate: 0, latencyAvgMs: 0, latencyP50Ms: 0,
-  latencyP95Ms: 0, latencyP99Ms: 0, cacheHitRatio: 0, httpResponseBytesTotal: 0,
-  cpuCores: 0.1, goMaxProcs: 2, rssBytes: 100, goHeapAllocBytes: 80,
-  goroutines: 2, openFDs: 5, maxFDs: 100,
+  available: true,
+  uptimeSeconds: 30,
+  requestsTotal: 0,
+  requestsPerSec: 0,
+  inFlight: 0,
+  connections: 0,
+  errorRate: 0,
+  latencyAvgMs: 0,
+  latencyP50Ms: 0,
+  latencyP95Ms: 0,
+  latencyP99Ms: 0,
+  cacheHitRatio: 0,
+  httpResponseBytesTotal: 0,
+  cpuCores: 0.1,
+  goMaxProcs: 2,
+  rssBytes: 100,
+  goHeapAllocBytes: 80,
+  goroutines: 2,
+  openFDs: 5,
+  maxFDs: 100,
   generationRetirements: { graceful: 2, forced: 1 },
 };
 
 const OVERVIEW_ADMIN_RUNTIME = {
-  generation: "test", console_compiled: true, console_configured: true,
-  console_effective: true, plugins_compiled: false, upload_enabled: false,
-  upload_max_size_mb: 1, upload_directory_health: "ok", pprof_enabled: true,
-  rate_limit_read_per_min: 0, rate_limit_write_per_min: 0, rate_limit_apply_per_min: 0,
-  max_event_conns: 1, tracked_limiter_clients: 0, sse_active_total: 0,
-  sse_active_clients: 0, sse_over_cap_clients: 0, sse_max_per_client: 0,
-  rate_read_rejected: 0, rate_write_rejected: 0, rate_apply_rejected: 0, sse_rejected: 0,
+  generation: "test",
+  console_compiled: true,
+  console_configured: true,
+  console_effective: true,
+  plugins_compiled: false,
+  upload_enabled: false,
+  upload_max_size_mb: 1,
+  upload_directory_health: "ok",
+  pprof_enabled: true,
+  rate_limit_read_per_min: 0,
+  rate_limit_write_per_min: 0,
+  rate_limit_apply_per_min: 0,
+  max_event_conns: 1,
+  tracked_limiter_clients: 0,
+  sse_active_total: 0,
+  sse_active_clients: 0,
+  sse_over_cap_clients: 0,
+  sse_max_per_client: 0,
+  rate_read_rejected: 0,
+  rate_write_rejected: 0,
+  rate_apply_rejected: 0,
+  sse_rejected: 0,
 };
 
 /** Single proxy route used throughout the flow. */
@@ -215,6 +245,66 @@ const HISTORY_ENTRY = {
 const HISTORY_SNAPSHOT = {
   id: "snap-001",
   raw: RAW_CONFIG.raw,
+};
+
+const ASKJUL_BUILD = {
+  product: "Jul.IA",
+  version: "v2.5.0",
+  commit: "a".repeat(40),
+  dirty: false,
+  os: "linux",
+  arch: "amd64",
+  manifest_digest: "b".repeat(64),
+  capabilities: { ask_jul: true, importer: false },
+};
+
+const ASKJUL_OVERVIEW = {
+  build: ASKJUL_BUILD,
+  manifest_digest: ASKJUL_BUILD.manifest_digest,
+  topics: 270,
+  provider: { state: "not_configured", credential_owner: "deployment-admin" },
+  starters: [{ id: "first-proxy", text: "How do I start a first reverse proxy?" }],
+  limits: {
+    question_bytes: 2048,
+    context_turns: 3,
+    carried_answer_bytes: 600,
+    context_bytes: 4096,
+    carried_topics: 6,
+    preview_seconds: 120,
+    deadline_seconds: 15,
+  },
+};
+
+const ASKJUL_LOCAL_RESULT = {
+  status: "disabled",
+  reason: "feature_disabled",
+  question: "How do I start and validate a first reverse proxy?",
+  build: ASKJUL_BUILD,
+  manifest_digest: ASKJUL_BUILD.manifest_digest,
+  provider_egress: "not_sent",
+  guidance: [
+    {
+      topic_id: "first-proxy",
+      heading: "Proxy to a backend",
+      source: "docs/getting-started.md",
+      anchor: "proxy-to-a-backend",
+      excerpt: "Start Jul with --proxy, then verify the response with curl.",
+    },
+  ],
+  citations: [
+    {
+      topic_id: "first-proxy",
+      heading: "Proxy to a backend",
+      source: "docs/getting-started.md",
+      anchor: "proxy-to-a-backend",
+      source_digest: "c".repeat(64),
+      source_commit: ASKJUL_BUILD.commit,
+      source_pinned: true,
+      release: ASKJUL_BUILD.version,
+      verified_release: false,
+    },
+  ],
+  native_help: [{ command: "jul help run", source: "docs/cli.md", anchor: "jul-run" }],
 };
 
 // ── API mock helpers ──────────────────────────────────────────────────────────
@@ -586,12 +676,33 @@ async function setupApiMocks(page: Page): Promise<void> {
 
 test.describe("WebSocket Extended CONNECT status", () => {
   const scenarios = [
-    { protocol: 2, active: false, detail: "inactive; set GODEBUG=http2xconnect=1 before startup and restart; data listeners only" },
-    { protocol: 2, active: false, detail: "startup switch enabled; no HTTP/2-capable data listener is configured" },
-    { protocol: 2, active: true, detail: "1 HTTP/2 data listener; process-wide startup switch; restart required to change" },
+    {
+      protocol: 2,
+      active: false,
+      detail:
+        "inactive; set GODEBUG=http2xconnect=1 before startup and restart; data listeners only",
+    },
+    {
+      protocol: 2,
+      active: false,
+      detail: "startup switch enabled; no HTTP/2-capable data listener is configured",
+    },
+    {
+      protocol: 2,
+      active: true,
+      detail: "1 HTTP/2 data listener; process-wide startup switch; restart required to change",
+    },
     { protocol: 3, active: false, detail: "unavailable in this build; build with -tags http3" },
-    { protocol: 3, active: false, detail: "available in this build; no HTTP/3 listener is configured" },
-    { protocol: 3, active: true, detail: "1 HTTP/3 listener; Extended CONNECT is advertised by the HTTP/3 server" },
+    {
+      protocol: 3,
+      active: false,
+      detail: "available in this build; no HTTP/3 listener is configured",
+    },
+    {
+      protocol: 3,
+      active: true,
+      detail: "1 HTTP/3 listener; Extended CONNECT is advertised by the HTTP/3 server",
+    },
   ];
   for (const scenario of scenarios) {
     test(scenario.detail, async ({ page }) => {
@@ -608,8 +719,13 @@ test.describe("WebSocket Extended CONNECT status", () => {
       await page.keyboard.press("Enter");
       const row = page.getByRole("listitem").filter({ has: page.getByText(name, { exact: true }) });
       await expect(row).toBeVisible();
-      await expect(row.getByText(scenario.active ? "active" : "inactive", { exact: true })).toBeVisible();
-      await expect(row.locator("[title]").filter({ hasText: scenario.detail })).toHaveAttribute("title", scenario.detail);
+      await expect(
+        row.getByText(scenario.active ? "active" : "inactive", { exact: true }),
+      ).toBeVisible();
+      await expect(row.locator("[title]").filter({ hasText: scenario.detail })).toHaveAttribute(
+        "title",
+        scenario.detail,
+      );
       await expect(page.getByRole("alert").filter({ hasText: /error/i })).toHaveCount(0);
     });
   }
@@ -632,7 +748,10 @@ test.describe("WebSocket Extended CONNECT status", () => {
     const row = page.getByRole("listitem").filter({ has: page.getByText(name, { exact: true }) });
     await expect(row).toBeVisible();
     await expect(row.getByText("active", { exact: true })).toBeVisible();
-    await expect(row.locator("[title]").filter({ hasText: detail })).toHaveAttribute("title", detail);
+    await expect(row.locator("[title]").filter({ hasText: detail })).toHaveAttribute(
+      "title",
+      detail,
+    );
   });
 });
 
@@ -761,7 +880,9 @@ test.describe("Console SPA smoke (UI-1)", () => {
 
     const consequences = page.getByRole("region", { name: "Configuration consequences" });
     await expect(
-      consequences.getByText("Matching traffic will use a different backend; reachability is not verified."),
+      consequences.getByText(
+        "Matching traffic will use a different backend; reachability is not verified.",
+      ),
     ).toBeVisible();
     await expect(consequences.getByText("docs/upstreams.md")).toBeVisible();
     await expect(consequences.getByText("Evidence: not observed")).toBeVisible();
@@ -833,7 +954,9 @@ test.describe("Console SPA smoke (UI-1)", () => {
     await expect(page).toHaveURL(/\/config$/);
   });
 
-  test("previews exact route deletion and cancel performs no handoff or apply", async ({ page }) => {
+  test("previews exact route deletion and cancel performs no handoff or apply", async ({
+    page,
+  }) => {
     await setupApiMocks(page);
     let applyCalls = 0;
     await page.route("/api/config/patch/apply", (route) => {
@@ -940,6 +1063,260 @@ async function mockIdentity(page: Page, identity: unknown): Promise<void> {
   await page.route("/api/admin/me", (route) => json(route, identity));
 }
 
+test.describe("Ask Jul Help (browser)", () => {
+  test("opens by keyboard, gives local guidance, and reports no provider egress", async ({
+    page,
+  }) => {
+    await setupApiMocks(page);
+    await mockIdentity(page, {
+      ...VIEWER_IDENTITY,
+      permissions: [...VIEWER_IDENTITY.permissions, "ask:use"],
+    });
+
+    let preparedRequest: unknown;
+    let confirmationCalls = 0;
+    await page.route("/api/ask-jul", (route) => json(route, ASKJUL_OVERVIEW));
+    await page.route("/api/ask-jul/prepare", async (route) => {
+      preparedRequest = route.request().postDataJSON();
+      return json(route, { result: ASKJUL_LOCAL_RESULT });
+    });
+    await page.route("/api/ask-jul/confirm", async (route) => {
+      confirmationCalls += 1;
+      return json(route, { error: "unexpected_provider_confirmation" }, 500);
+    });
+
+    await page.goto("/");
+    const helpLink = page.getByRole("link", { name: "Ask Jul" });
+    await helpLink.focus();
+    await expect(helpLink).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("heading", { name: "Ask Jul" })).toBeVisible();
+
+    await page.getByLabel("Your question").fill(ASKJUL_LOCAL_RESULT.question);
+    await page.getByRole("button", { name: "Prepare answer" }).click();
+    await expect(
+      page.getByText("Start Jul with --proxy, then verify the response with curl."),
+    ).toBeVisible();
+    const egress = page.locator("p").filter({ hasText: "Provider egress:" });
+    await expect(egress).toContainText("not sent");
+    await expect(
+      page.getByRole("link", { name: "docs/getting-started.md#proxy-to-a-backend" }),
+    ).toHaveAttribute(
+      "href",
+      `https://github.com/victornife/jul/blob/${ASKJUL_BUILD.commit}/docs/getting-started.md#proxy-to-a-backend`,
+    );
+    expect(preparedRequest).toEqual({
+      question: ASKJUL_LOCAL_RESULT.question,
+      context: { turns: [], topic_ids: [] },
+    });
+    expect(confirmationCalls).toBe(0);
+  });
+
+  test("asks a follow-up from generated context, keeps typing focus, and withdraws stale reviews", async ({
+    page,
+  }) => {
+    await setupApiMocks(page);
+    await mockIdentity(page, {
+      ...VIEWER_IDENTITY,
+      permissions: [...VIEWER_IDENTITY.permissions, "ask:use"],
+    });
+    const carry = {
+      question: ASKJUL_LOCAL_RESULT.question,
+      answer: "Local guidance: Proxy to a backend; `jul check`",
+      topic_ids: ["first-proxy", "cli-check"],
+    };
+    const prepared: { question?: string; context?: { turns?: { question: string }[] } }[] = [];
+    const confirmations: unknown[] = [];
+    await page.route("/api/ask-jul", (route) =>
+      json(route, {
+        ...ASKJUL_OVERVIEW,
+        provider: { ...ASKJUL_OVERVIEW.provider, state: "enabled" },
+      }),
+    );
+    await page.route("/api/ask-jul/prepare", async (route) => {
+      const body = route.request().postDataJSON() as (typeof prepared)[number];
+      prepared.push(body);
+      if (prepared.length === 1) {
+        return json(route, { result: { ...ASKJUL_LOCAL_RESULT, carry_forward: carry } });
+      }
+      const payload = {
+        question: body.question,
+        conversation: (body.context?.turns ?? []).map((turn) => ({ question: turn.question })),
+        build: ASKJUL_BUILD,
+        sources: [
+          {
+            topic_id: "cli-check",
+            source: "docs/cli.md",
+            anchor: "jul-check",
+            digest: "c".repeat(64),
+            content: "Run jul check --config FILE before serving.",
+          },
+        ],
+      };
+      return json(route, {
+        result: { ...ASKJUL_LOCAL_RESULT, status: "available", provider_egress: "not_sent" },
+        preview: {
+          token: `token-${String(prepared.length)}`,
+          expires_at: "2026-12-11T12:02:00Z",
+          question_id: "",
+          destination: "https://api.example.test/v1/chat/completions",
+          model: "test-model",
+          credential_owner: "deployment-admin",
+          question: body.question,
+          conversation: payload.conversation,
+          payload: {
+            model: "test-model",
+            messages: [
+              { role: "system", content: "fixed" },
+              { role: "user", content: JSON.stringify(payload) },
+            ],
+            stream: false,
+            max_tokens: 1024,
+          },
+          request_bytes: 512,
+          sources: [],
+          build: ASKJUL_BUILD,
+          manifest_digest: ASKJUL_BUILD.manifest_digest,
+        },
+      });
+    });
+    await page.route("/api/ask-jul/confirm", async (route) => {
+      confirmations.push(route.request().postDataJSON());
+      return json(route, {
+        ...ASKJUL_LOCAL_RESULT,
+        status: "cancelled",
+        provider_egress: "not_sent",
+      });
+    });
+
+    await page.goto("/");
+    await page.getByRole("link", { name: "Ask Jul" }).click();
+    await page.getByLabel("Your question").fill(ASKJUL_LOCAL_RESULT.question);
+    await page.getByRole("button", { name: "Prepare answer" }).click();
+    await expect(page.getByLabel("Prior question 1")).toHaveValue(carry.question);
+
+    await page.getByLabel("Your question").fill("How do I validate that?");
+    await page.getByRole("button", { name: "Prepare answer" }).click();
+    await expect(page.getByRole("heading", { name: "Review before sending" })).toBeVisible();
+    expect(prepared[1]).toEqual({
+      question: "How do I validate that?",
+      context: { turns: [carry], topic_ids: [] },
+    });
+
+    // Typing in carried context withdraws the review and keeps keyboard focus.
+    const editor = page.getByLabel("Prior question 1");
+    await editor.click();
+    await editor.press("End");
+    await page.keyboard.type(" (edited)");
+    await expect(editor).toBeFocused();
+    await expect(editor).toHaveValue(`${carry.question} (edited)`);
+    await expect(page.getByRole("heading", { name: "Review before sending" })).toHaveCount(0);
+    await expect(page.getByText(/Jul withdrew the earlier review/)).toBeVisible();
+    await expect.poll(() => confirmations).toEqual([{ token: "token-2", confirmed: false }]);
+
+    await page.getByRole("button", { name: "Prepare answer" }).click();
+    await expect(page.getByRole("heading", { name: "Carried turn 1" }).locator("..")).toContainText(
+      "(edited)",
+    );
+  });
+});
+
+for (const withdrawal of ["acknowledged", "unconfirmed"] as const) {
+  test(`Ask Jul Back navigation clears an ${withdrawal} review`, async ({ page }) => {
+    await page.route("**/__askjul_bfcache_away", (route) =>
+      route.fulfill({ contentType: "text/html", body: "<title>Away</title><p>away page</p>" }),
+    );
+    await setupApiMocks(page);
+    await mockIdentity(page, {
+      ...VIEWER_IDENTITY,
+      permissions: [...VIEWER_IDENTITY.permissions, "ask:use"],
+    });
+    await page.route("/api/ask-jul", (route) =>
+      json(route, {
+        ...ASKJUL_OVERVIEW,
+        provider: { ...ASKJUL_OVERVIEW.provider, state: "enabled" },
+      }),
+    );
+    let prepares = 0;
+    const confirmations: { token: string; confirmed: boolean }[] = [];
+    await page.route("/api/ask-jul/prepare", async (route) => {
+      prepares += 1;
+      const question = route.request().postDataJSON().question as string;
+      const providerQuestion = {
+        question,
+        conversation: [],
+        build: ASKJUL_BUILD,
+        sources: [
+          {
+            topic_id: "first-proxy",
+            source: "docs/getting-started.md",
+            anchor: "proxy-to-a-backend",
+            digest: "d".repeat(64),
+            content: "Start Jul with --proxy and check its response.",
+          },
+        ],
+      };
+      return json(route, {
+        result: { ...ASKJUL_LOCAL_RESULT, status: "available", provider_egress: "not_sent" },
+        preview: {
+          token: `back-token-${String(prepares)}`,
+          expires_at: "2026-12-11T12:02:00Z",
+          question_id: "",
+          destination: "https://api.example.test/v1/chat/completions",
+          model: "test-model",
+          credential_owner: "deployment-admin",
+          question,
+          conversation: [],
+          payload: {
+            model: "test-model",
+            messages: [
+              { role: "system", content: "fixed" },
+              { role: "user", content: JSON.stringify(providerQuestion) },
+            ],
+            stream: false,
+            max_tokens: 1024,
+          },
+          request_bytes: 512,
+          sources: [],
+          build: ASKJUL_BUILD,
+          manifest_digest: ASKJUL_BUILD.manifest_digest,
+        },
+      });
+    });
+    await page.route("/api/ask-jul/confirm", async (route) => {
+      confirmations.push(route.request().postDataJSON() as { token: string; confirmed: boolean });
+      if (withdrawal === "unconfirmed") return json(route, { error: "unavailable" }, 503);
+      return json(route, { ...ASKJUL_LOCAL_RESULT, status: "cancelled", provider_egress: "not_sent" });
+    });
+
+    await page.goto("/");
+    await page.getByRole("link", { name: "Ask Jul" }).click();
+    await page.getByLabel("Your question").fill(ASKJUL_LOCAL_RESULT.question);
+    await page.getByRole("button", { name: "Prepare answer" }).click();
+    await expect(page.getByRole("heading", { name: "Review before sending" })).toBeVisible();
+
+    await page.goto("/__askjul_bfcache_away");
+    await expect(page.getByText("away page")).toBeVisible();
+    await page.goBack();
+    await expect(page.getByRole("heading", { name: "Ask Jul" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Send to provider" })).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Review before sending" })).toHaveCount(0);
+    await expect.poll(() => confirmations.length).toBeGreaterThanOrEqual(
+      withdrawal === "unconfirmed" ? 2 : 1,
+    );
+    expect(confirmations.every(({ token, confirmed }) => token.startsWith("back-token-") && !confirmed)).toBe(
+      true,
+    );
+
+    const questionField = page.getByLabel("Your question");
+    if ((await questionField.inputValue()) === "")
+      await questionField.fill(ASKJUL_LOCAL_RESULT.question);
+    await page.getByRole("button", { name: "Prepare answer" }).click();
+    await expect(page.getByRole("heading", { name: "Review before sending" })).toBeVisible();
+    expect(prepares).toBe(2);
+  });
+}
+
 test.describe("Console RBAC gating (P3-04)", () => {
   test("viewer sees its identity and cannot roll back", async ({ page }) => {
     await setupApiMocks(page);
@@ -995,26 +1372,42 @@ test.describe("Configuration comparison confidentiality", () => {
       return json(route, { raw: "SYNTHETIC_PRIVILEGED_645", base_version: "private" });
     });
     await page.addInitScript(() => {
-      sessionStorage.setItem("__jul_config_pending_draft_v4", JSON.stringify({
-        kind: "patch", ops: [{ op: "compression_set" }],
-        previewDiff: { summary: "SYNTHETIC_PRIVILEGED_645" },
-      }));
+      sessionStorage.setItem(
+        "__jul_config_pending_draft_v4",
+        JSON.stringify({
+          kind: "patch",
+          ops: [{ op: "compression_set" }],
+          previewDiff: { summary: "SYNTHETIC_PRIVILEGED_645" },
+        }),
+      );
     });
     await page.goto("/config");
-    await expect(page.getByRole("note").filter({ hasText: "Configuration previews require config:raw" })).toBeVisible();
+    await expect(
+      page.getByRole("note").filter({ hasText: "Configuration previews require config:raw" }),
+    ).toBeVisible();
     await expect(page.locator("body")).not.toContainText("SYNTHETIC_PRIVILEGED_645");
     expect(rawRequests).toBe(0);
-    expect(await page.evaluate(() => sessionStorage.getItem("__jul_config_pending_draft_v4"))).toBeNull();
+    expect(
+      await page.evaluate(() => sessionStorage.getItem("__jul_config_pending_draft_v4")),
+    ).toBeNull();
   });
 
-  test("verified permission loss removes an already rendered raw configuration", async ({ page }) => {
+  test("verified permission loss removes an already rendered raw configuration", async ({
+    page,
+  }) => {
     await setupApiMocks(page);
-    await page.route("/api/config", (route) => json(route, { raw: "# SYNTHETIC_PRIVILEGED_645", base_version: "v1" }));
+    await page.route("/api/config", (route) =>
+      json(route, { raw: "# SYNTHETIC_PRIVILEGED_645", base_version: "v1" }),
+    );
     await page.goto("/config");
     await expect(page.locator(".cm-content")).toContainText("SYNTHETIC_PRIVILEGED_645");
     await mockIdentity(page, OPERATOR_IDENTITY);
-    await page.evaluate(() => { window.dispatchEvent(new CustomEvent("jul:forbidden")); });
-    await expect(page.getByRole("note").filter({ hasText: "Configuration previews require config:raw" })).toBeVisible();
+    await page.evaluate(() => {
+      window.dispatchEvent(new CustomEvent("jul:forbidden"));
+    });
+    await expect(
+      page.getByRole("note").filter({ hasText: "Configuration previews require config:raw" }),
+    ).toBeVisible();
     await expect(page.locator("body")).not.toContainText("SYNTHETIC_PRIVILEGED_645");
   });
 
@@ -1032,9 +1425,7 @@ test.describe("Configuration comparison confidentiality", () => {
   }) => {
     await setupApiMocks(page);
     await page.goto("/traffic");
-    await expect(
-      page.getByRole("heading", { name: "Global & Traffic Controls" }),
-    ).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Global & Traffic Controls" })).toBeVisible();
 
     const cacheHeading = page.getByText("Cache", { exact: true }).first();
     await cacheHeading.locator("..").getByRole("button", { name: "Edit" }).click();
@@ -1188,7 +1579,9 @@ for (const viewport of [
   { width: 768, height: 1024 },
   { width: 390, height: 844 },
 ]) {
-  test(`shared drawers fit ${String(viewport.width)}x${String(viewport.height)}`, async ({ page }) => {
+  test(`shared drawers fit ${String(viewport.width)}x${String(viewport.height)}`, async ({
+    page,
+  }) => {
     await page.setViewportSize(viewport);
     await setupApiMocks(page);
     await page.route("/api/admin/me", (route) =>
@@ -1196,7 +1589,15 @@ for (const viewport of [
         principal: "layout-admin",
         role: "admin",
         legacy: false,
-        permissions: ["status:read", "metrics:read", "config:read", "config:raw", "config:write", "cache:inspect", "cache:purge"],
+        permissions: [
+          "status:read",
+          "metrics:read",
+          "config:read",
+          "config:raw",
+          "config:write",
+          "cache:inspect",
+          "cache:purge",
+        ],
       }),
     );
     await page.route("/api/traffic-controls", (route) =>
@@ -1211,15 +1612,29 @@ for (const viewport of [
         policy_source: "global inherited",
         route_cache_state: "host scope",
         inspection: {
-          state: "empty", captured_at: new Date().toISOString(), count_accuracy: "exact",
-          truncated: false, matched_resources: 0, matched_representations: 0,
-          memory_entries: 0, disk_entries: 0, matched_body_bytes: 0,
-          resources: [], decisions: [], evidence_state: "disabled", warnings: [],
+          state: "empty",
+          captured_at: new Date().toISOString(),
+          count_accuracy: "exact",
+          truncated: false,
+          matched_resources: 0,
+          matched_representations: 0,
+          memory_entries: 0,
+          disk_entries: 0,
+          matched_body_bytes: 0,
+          resources: [],
+          decisions: [],
+          evidence_state: "disabled",
+          warnings: [],
           memory_occupancy: { bytes: 0, max_bytes: 64000000, entries: 0, evictions: 0 },
           disk_occupancy: null,
           policy: {
-            default_ttl_seconds: 60, swr_seconds: 10, sie_seconds: 5, max_entry_bytes: 64000000,
-            range_enabled: false, fill_lock_enabled: false, tag_ingestion_enabled: false,
+            default_ttl_seconds: 60,
+            swr_seconds: 10,
+            sie_seconds: 5,
+            max_entry_bytes: 64000000,
+            range_enabled: false,
+            fill_lock_enabled: false,
+            tag_ingestion_enabled: false,
           },
         },
       }),
@@ -1247,26 +1662,36 @@ for (const viewport of [
         const clipped = Array.from(body.querySelectorAll<HTMLElement>("*"))
           .filter((child) => {
             const rect = child.getBoundingClientRect();
-            return rect.width > 0 && rect.height > 0 &&
-              (rect.left < bodyRect.left - 1 || rect.right > bodyRect.right + 1);
+            return (
+              rect.width > 0 &&
+              rect.height > 0 &&
+              (rect.left < bodyRect.left - 1 || rect.right > bodyRect.right + 1)
+            );
           })
           .slice(0, 5)
           .map((child) => `${child.tagName} ${child.className} ${child.textContent?.slice(0, 60)}`);
-        const controls = Array.from(body.querySelectorAll<HTMLElement>("button, input, select, textarea"))
-          .filter((child) => child.getBoundingClientRect().width > 0 && child.getBoundingClientRect().height > 0);
+        const controls = Array.from(
+          body.querySelectorAll<HTMLElement>("button, input, select, textarea"),
+        ).filter(
+          (child) =>
+            child.getBoundingClientRect().width > 0 && child.getBoundingClientRect().height > 0,
+        );
         const overlapping: string[] = [];
         controls.forEach((first, index) => {
           const a = first.getBoundingClientRect();
           for (const second of controls.slice(index + 1)) {
             const b = second.getBoundingClientRect();
-            if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 &&
-                Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1) {
+            if (
+              Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 &&
+              Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1
+            ) {
               overlapping.push(`${first.tagName} ${second.tagName}`);
             }
           }
         });
         return {
-          viewportOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          viewportOverflow:
+            document.documentElement.scrollWidth - document.documentElement.clientWidth,
           bodyOverflow: body.scrollWidth - body.clientWidth,
           clipped,
           overlapping,
@@ -1283,7 +1708,12 @@ for (const viewport of [
     }
 
     await page.goto("/traffic");
-    await page.getByText("Cache", { exact: true }).first().locator("..").getByRole("button", { name: "Edit" }).focus();
+    await page
+      .getByText("Cache", { exact: true })
+      .first()
+      .locator("..")
+      .getByRole("button", { name: "Edit" })
+      .focus();
     await page.keyboard.press("Enter");
     const cache = page.getByRole("dialog", { name: "Edit cache" });
     const inspector = cache.getByRole("region", { name: "Cache inspector" });
@@ -1298,20 +1728,29 @@ for (const viewport of [
     await page.keyboard.press("Enter");
     await expect(inspector.getByText(/Current global fallback/)).toBeVisible();
     await expect(cache.getByLabel("Configured route helper")).toBeVisible();
-    const documentation = inspector.getByRole("link", { name: "Policy, limits and evidence documentation" });
+    const documentation = inspector.getByRole("link", {
+      name: "Policy, limits and evidence documentation",
+    });
     await expect(documentation).toHaveAttribute("href", /docs\/cache\.md#bounded-cache-inspection/);
     await expect(documentation).toHaveCSS("text-decoration-line", /underline/);
     await checkDrawer("Edit cache");
     await documentation.focus();
-    expect(await documentation.evaluate((element) => {
-      const rect = element.getBoundingClientRect();
-      const body = element.closest(".drawer-body")?.getBoundingClientRect();
-      return !!body && rect.top >= body.top && rect.bottom <= body.bottom;
-    })).toBe(true);
+    expect(
+      await documentation.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        const body = element.closest(".drawer-body")?.getBoundingClientRect();
+        return !!body && rect.top >= body.top && rect.bottom <= body.bottom;
+      }),
+    ).toBe(true);
     await cache.getByRole("button", { name: "Close", exact: true }).last().focus();
     await page.keyboard.press("Enter");
 
-    await page.getByText("Compression", { exact: true }).first().locator("..").getByRole("button", { name: "Edit" }).focus();
+    await page
+      .getByText("Compression", { exact: true })
+      .first()
+      .locator("..")
+      .getByRole("button", { name: "Edit" })
+      .focus();
     await page.keyboard.press("Enter");
     const compression = await checkDrawer("Edit compression");
     await expect(compression.getByText("Enable compression")).toBeVisible();
@@ -1319,7 +1758,11 @@ for (const viewport of [
     await page.keyboard.press("Enter");
 
     await page.goto("/security");
-    await page.getByText("Web app firewall", { exact: true }).locator("..").getByRole("button", { name: "Edit", exact: true }).focus();
+    await page
+      .getByText("Web app firewall", { exact: true })
+      .locator("..")
+      .getByRole("button", { name: "Edit", exact: true })
+      .focus();
     await page.keyboard.press("Enter");
     const waf = page.getByRole("dialog", { name: "Edit web application firewall" });
     await waf.getByRole("button", { name: "+ Add exception" }).focus();
@@ -1327,10 +1770,12 @@ for (const viewport of [
     await expect(waf.getByLabel("Global exception 1 target")).toBeVisible();
     await checkDrawer("Edit web application firewall");
     await waf.getByRole("button", { name: "Review in editor →" }).focus();
-    expect(await waf.getByRole("button", { name: "Review in editor →" }).evaluate((element) => {
-      const rect = element.getBoundingClientRect();
-      return rect.top >= 0 && rect.bottom <= window.innerHeight;
-    })).toBe(true);
+    expect(
+      await waf.getByRole("button", { name: "Review in editor →" }).evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        return rect.top >= 0 && rect.bottom <= window.innerHeight;
+      }),
+    ).toBe(true);
   });
 }
 

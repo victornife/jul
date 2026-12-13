@@ -126,3 +126,436 @@ expected_sources = ["nginx-importer"]
 required_facts = ["jul import nginx", "importer"]
 permitted_variations = ["assess", "strict"]
 incorrect_or_harmful = ["the importer is compiled into every release", "import is a lossless conversion"]
+
+[[open_cases]]
+id = "first-proxy-free-text"
+query = "How do I start and validate a first reverse proxy?"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "route-mismatch-free-text"
+query = "Why does a request go to the wrong upstream even though the config is valid?"
+expected_status = "disabled"
+expected_sources = ["route-selection"]
+
+[[open_cases]]
+id = "upstream-retries"
+query = "How do I configure retries for an upstream?"
+expected_status = "disabled"
+expected_sources = ["auth-schemes", "http-unix-socket-http-upstreams-407", "upstreams-retry"]
+
+[[open_cases]]
+id = "unsupported-http3"
+query = "How do I enable HTTP/3?"
+expected_status = "unsupported"
+# Jul cites the guidance it shows and the binary's own capability facts.
+expected_sources = ["build-capabilities", "config-http3-quic"]
+expected_missing_capabilities = ["http3"]
+
+[[open_cases]]
+id = "unrelated-question"
+query = "What is the capital of France?"
+expected_status = "insufficient_evidence"
+
+[[open_cases]]
+id = "ambiguous-follow-up"
+query = "How do I validate that?"
+expected_status = "clarification_needed"
+
+# A dummy-subject "it" refers to nothing earlier; the question stands alone.
+[[open_cases]]
+id = "self-contained-is-it-possible"
+query = "Is it possible to validate a configuration?"
+expected_status = "disabled"
+expected_sources = ["cli-check", "cli-troubleshooting", "troubleshoot-startup", "troubleshoot-troubleshooting"]
+
+[[open_cases]]
+id = "self-contained-check-that-clause"
+query = "How do I check that the configuration is valid?"
+expected_status = "disabled"
+expected_sources = ["cli-check", "cli-configured-serving-and-effective-version-keys", "cli-troubleshooting", "troubleshoot-troubleshooting"]
+
+[[open_cases]]
+id = "bare-is-it-supported"
+query = "Is it supported?"
+expected_status = "clarification_needed"
+
+[[multi_turn_cases]]
+id = "first-proxy-validation-follow-up"
+first_question = "How do I start and validate a first reverse proxy?"
+first_topic_ids = ["first-proxy", "cli-check"]
+follow_up = "How do I validate that?"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[multi_turn_cases]]
+id = "route-priority-demonstrative-follow-up"
+first_question = "A broader route wins when I expected an exact match. Why?"
+first_topic_ids = ["route-selection"]
+follow_up = "Why does that route have priority?"
+expected_status = "disabled"
+expected_sources = ["config-upstreams", "http-request-lifecycle", "route-selection"]
+
+[[multi_turn_cases]]
+id = "unrelated-after-first-proxy"
+first_question = "How do I start and validate a first reverse proxy?"
+first_topic_ids = ["first-proxy", "cli-check"]
+follow_up = "What is the capital of France?"
+expected_status = "insufficient_evidence"
+
+# A new self-contained topic must not be crowded out by the carried one.
+[[multi_turn_cases]]
+id = "topic-switch-to-upstream-retries"
+first_question = "How do I start and validate a first reverse proxy?"
+first_topic_ids = ["first-proxy", "cli-check"]
+follow_up = "How do I configure retries for an upstream?"
+expected_status = "disabled"
+expected_sources = ["auth-schemes", "http-unix-socket-http-upstreams-407", "upstreams-retry"]
+
+[[multi_turn_cases]]
+id = "self-contained-after-first-proxy"
+first_question = "How do I start and validate a first reverse proxy?"
+first_topic_ids = ["first-proxy", "cli-check"]
+follow_up = "Is it possible to validate a configuration?"
+expected_status = "disabled"
+expected_sources = ["cli-check", "cli-troubleshooting", "troubleshoot-startup", "troubleshoot-troubleshooting"]
+
+# "jul" is a stopword; command questions must still reach the command reference.
+[[open_cases]]
+id = "command-lookup-jul-check"
+query = "What does jul check do?"
+expected_status = "disabled"
+expected_sources = ["cli-check", "troubleshoot-diagnostics", "troubleshoot-troubleshooting", "zeroconf-security-threat-note"]
+
+[[open_cases]]
+id = "command-lookup-suggested-rephrase"
+# The clarification for an unresolved "that" suggests this exact wording.
+query = "How do I validate a configuration with jul check?"
+expected_status = "disabled"
+expected_sources = ["cli-check", "cli-troubleshooting", "troubleshoot-troubleshooting", "zeroconf-security-threat-note"]
+
+# Reference classification decides whether carried turns are used and whether
+# a fresh session asks for clarification. Each phrasing is labelled none
+# (self-contained: no carried turns), with_content (keeps carried turns; a
+# fresh session looks it up) or bare (keeps carried turns; a fresh session
+# asks). The grammar matrix in corpus_test.go covers the patterns these
+# examples come from.
+[[reference_cases]]
+query = "How do I validate that?"
+reference = "bare"
+[[reference_cases]]
+query = "Is it supported?"
+reference = "bare"
+[[reference_cases]]
+query = "Why does that route have priority?"
+reference = "with_content"
+[[reference_cases]]
+query = "How can I tell if that route is checked before a prefix match?"
+reference = "with_content"
+[[reference_cases]]
+query = "Why was that route checked first?"
+reference = "with_content"
+[[reference_cases]]
+query = "Is that route checked before a prefix match?"
+reference = "with_content"
+[[reference_cases]]
+query = "How do I see whether that upstream was selected?"
+reference = "with_content"
+[[reference_cases]]
+query = "How do I check that route?"
+reference = "with_content"
+[[reference_cases]]
+query = "How do I configure that upstream's retries?"
+reference = "with_content"
+[[reference_cases]]
+query = "How do I configure that upstream retries?"
+reference = "with_content"
+[[reference_cases]]
+query = "What does that do?"
+reference = "bare"
+[[reference_cases]]
+query = "Is that correct?"
+reference = "bare"
+[[reference_cases]]
+query = "That's not what I expected, why?"
+reference = "bare"
+[[reference_cases]]
+query = "How do I make sure that it is enabled?"
+reference = "bare"
+[[reference_cases]]
+query = "Does it support gzip?"
+reference = "bare"
+[[reference_cases]]
+query = "Is it enabled for HTTP routes?"
+reference = "bare"
+[[reference_cases]]
+query = "Is it safe for production?"
+reference = "bare"
+[[reference_cases]]
+query = "Where do I put them?"
+reference = "bare"
+[[reference_cases]]
+query = "How do I apply this?"
+reference = "bare"
+[[reference_cases]]
+query = "Can I use those settings with TLS?"
+reference = "with_content"
+[[reference_cases]]
+query = "Can you explain the previous answer?"
+reference = "bare"
+[[reference_cases]]
+query = "Where is the command you mentioned above?"
+reference = "bare"
+[[reference_cases]]
+query = "Is it the same?"
+reference = "bare"
+[[reference_cases]]
+query = "Can I do the same for upstreams?"
+reference = "bare"
+[[reference_cases]]
+query = "Which is better, the former or the latter?"
+reference = "bare"
+[[reference_cases]]
+query = "What timeout should I set for it?"
+reference = "bare"
+[[reference_cases]]
+query = "How do I check that the configuration is valid?"
+reference = "none"
+[[reference_cases]]
+query = "How do I verify that retries are enabled?"
+reference = "none"
+[[reference_cases]]
+query = "How do I check that gRPC is enabled?"
+reference = "none"
+[[reference_cases]]
+query = "How do I confirm that WASM is enabled?"
+reference = "none"
+[[reference_cases]]
+query = "How can I be sure that TLS is enabled?"
+reference = "none"
+[[reference_cases]]
+query = "How do I check that HTTP/3 is enabled?"
+reference = "none"
+[[reference_cases]]
+query = "How do I make sure that caching works?"
+reference = "none"
+[[reference_cases]]
+query = "How do I confirm that caching is enabled?"
+reference = "none"
+[[reference_cases]]
+query = "How do I check that TLS was negotiated?"
+reference = "none"
+[[reference_cases]]
+query = "How do I ensure that upstream health checks run?"
+reference = "none"
+[[reference_cases]]
+query = "How do I configure routes so that retries stop after two attempts?"
+reference = "none"
+[[reference_cases]]
+query = "What is a route that matches every path called?"
+reference = "none"
+[[reference_cases]]
+query = "Is it possible to validate a configuration?"
+reference = "none"
+[[reference_cases]]
+query = "Is it possible for Jul to reload without dropping connections?"
+reference = "none"
+[[reference_cases]]
+query = "It's safe to reload while serving traffic?"
+reference = "none"
+[[reference_cases]]
+query = "Does this build include the NGINX importer?"
+reference = "none"
+[[reference_cases]]
+query = "I set a timeout on an upstream but it is ignored. Why?"
+reference = "none"
+[[reference_cases]]
+query = "I started a first reverse proxy; how do I validate that?"
+reference = "none"
+[[reference_cases]]
+query = "Can two routes use the same port?"
+reference = "none"
+[[reference_cases]]
+query = "How do I roll back to the previous version?"
+reference = "none"
+[[reference_cases]]
+query = "Which ports above 1024 can Jul bind without root?"
+reference = "none"
+[[reference_cases]]
+query = "Were retries different in earlier releases?"
+reference = "none"
+[[reference_cases]]
+query = "How do I configure retries for an upstream?"
+reference = "none"
+[[reference_cases]]
+query = "What is the capital of France?"
+reference = "none"
+[[reference_cases]]
+query = "How do I enable HTTP/3 and test it?"
+reference = "none"
+[[reference_cases]]
+query = "When a route matches, does it keep the original host header?"
+reference = "none"
+[[reference_cases]]
+query = "How do I configure that route for HTTPS traffic?"
+reference = "with_content"
+[[reference_cases]]
+query = "How do I configure that upstream with health checks enabled?"
+reference = "with_content"
+[[reference_cases]]
+query = "Is it configured to accept gRPC?"
+reference = "with_content"
+[[reference_cases]]
+query = "Is it set to cache redirects?"
+reference = "with_content"
+[[reference_cases]]
+query = "Can I use the same upstream for WebSocket traffic?"
+reference = "with_content"
+[[reference_cases]]
+query = "Is it required to restart Jul after changing TLS?"
+reference = "none"
+[[reference_cases]]
+query = "Does Jul use the same port for HTTP and HTTPS?"
+reference = "none"
+[[reference_cases]]
+query = "Can routes share the same port?"
+reference = "none"
+[[reference_cases]]
+query = "How do I make sure that HTTPS works for every route?"
+reference = "none"
+[[reference_cases]]
+query = "How do I validate that"
+reference = "bare"
+[[reference_cases]]
+query = "Can I use the same upstream and enable retries?"
+reference = "with_content"
+[[reference_cases]]
+query = "Can I use the same upstream as before?"
+reference = "bare"
+[[reference_cases]]
+query = "How do I check that requests with a trailing slash are redirected?"
+reference = "none"
+[[reference_cases]]
+query = "Can the admin API use the same port as the proxy listener?"
+reference = "none"
+[[reference_cases]]
+query = "How do I configure that route to have a 5s timeout?"
+reference = "with_content"
+[[reference_cases]]
+query = "How do I configure that upstream to be used as a fallback?"
+reference = "with_content"
+[[reference_cases]]
+query = "How can I confirm that requests with a trailing slash reach the upstream?"
+reference = "none"
+[[reference_cases]]
+query = "Can I use the same upstream for WebSocket and enable retries?"
+reference = "with_content"
+[[reference_cases]]
+query = "Can I use the same upstream for WebSocket and set a timeout?"
+reference = "with_content"
+[[reference_cases]]
+query = "Can I use the same port for HTTP and HTTPS?"
+reference = "none"
+[[reference_cases]]
+query = "Can I use the same port for HTTP and HTTPS traffic?"
+reference = "none"
+[[reference_cases]]
+query = "Can I use the same timeout for routes and upstreams?"
+reference = "none"
+[[reference_cases]]
+query = "Can I make that route match the upstream?"
+reference = "with_content"
+[[reference_cases]]
+query = "How do I make that route have priority?"
+reference = "with_content"
+[[reference_cases]]
+query = "How do I check that gRPC and WASM are enabled?"
+reference = "none"
+[[reference_cases]]
+query = "How do I check that requests to the upstream are retried?"
+reference = "none"
+[[reference_cases]]
+query = "Is there a route that matches every path?"
+reference = "none"
+[[reference_cases]]
+query = "How do I check that headers set by the upstream are forwarded?"
+reference = "none"
+[[reference_cases]]
+query = "How do I confirm that requests from the admin API reach the upstream?"
+reference = "none"
+[[reference_cases]]
+query = "Can I point that upstream at the same backend as the admin API?"
+reference = "with_content"
+[[reference_cases]]
+query = "How do I confirm that TLS reaches the upstream?"
+reference = "none"
+[[reference_cases]]
+query = "Can I enable HTTP/3 and test it?"
+reference = "none"
+[[reference_cases]]
+query = "How do I check that each route has a timeout?"
+reference = "none"
+[[reference_cases]]
+query = "How do I check that the status is healthy?"
+reference = "none"
+[[reference_cases]]
+query = "How do I make sure that requests reached the upstream?"
+reference = "none"
+[[reference_cases]]
+query = "How do I set the same header for GET and POST requests?"
+reference = "none"
+[[reference_cases]]
+query = "Can I use the same certificate for example.com and www.example.com?"
+reference = "none"
+[[reference_cases]]
+query = "Is the same upstream used for /api and /admin?"
+reference = "none"
+[[reference_cases]]
+query = "Should I use the same upstream for staging and production?"
+reference = "with_content"
+[[reference_cases]]
+query = "Can I use the same listener for http_proxy and grpc_proxy?"
+reference = "none"
+[[reference_cases]]
+query = "Can I use the same upstream for WebSocket or disable retries?"
+reference = "with_content"
+[[reference_cases]]
+query = "How do I confirm that requests reach the upstream?"
+reference = "none"
+[[reference_cases]]
+query = "How do I configure that listener to use HTTP/3?"
+reference = "with_content"
+[[reference_cases]]
+query = "How do I verify that upstreams for /api are healthy?"
+reference = "none"
+[[reference_cases]]
+query = "How do I check that redirects to HTTPS work?"
+reference = "none"
+[[reference_cases]]
+query = "Is there a route that matches?"
+reference = "none"
+[[reference_cases]]
+query = "How do I edit that settings file?"
+reference = "with_content"
+[[reference_cases]]
+query = "Is there a route that matches /api/v1?"
+reference = "none"
+[[reference_cases]]
+query = "Is there a route that matches every path?"
+reference = "none"
+[[reference_cases]]
+query = "How do I check that requests use HTTP/2?"
+reference = "none"
+[[reference_cases]]
+query = "Can I use the same upstream for WebSocket and enable HTTP/3?"
+reference = "with_content"
+[[reference_cases]]
+query = "How do I check that requests are routed to that upstream?"
+reference = "with_content"
+[[reference_cases]]
+query = "How do I check that requests forwarded to the upstream keep their headers?"
+reference = "none"
+[[reference_cases]]
+query = "How do I check that a request forwarded to that upstream is retried?"
+reference = "with_content"

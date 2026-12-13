@@ -1,0 +1,14 @@
+# Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+# SPDX-License-Identifier: agpl
+# Ask Jul provider settings: a no-secret example.
+#
+# Copy this file somewhere private (for example ~/.config/jul/ask-jul.toml),
+# make it readable only by you (chmod 600 on Linux and macOS), and replace the
+# reserved example host and model with an approved provider before use.
+# The credential is never written here: credential_ref names an environment
+# variable (or ${file:/path}) that Jul reads only after you confirm a send.
+enabled = true
+endpoint = "https://api.example.invalid/v1/chat/completions"
+allowed_host = "api.example.invalid"
+model = "YOUR_APPROVED_MODEL"
+credential_ref = "${env:JUL_ASK_JUL_CREDENTIAL}"

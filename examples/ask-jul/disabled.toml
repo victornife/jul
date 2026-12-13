@@ -1,0 +1,5 @@
+# Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+# SPDX-License-Identifier: agpl
+# Ask Jul settings that keep provider help switched off.
+# Jul still answers from the documentation embedded in the binary.
+enabled = false
