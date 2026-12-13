@@ -69,6 +69,9 @@ inside the immutable release archives. They do not close the partial-audit ledge
   #790/#791; it is not release- or operator-qualified.
   The [qualification runbook](specs/ask-jul-qualification.md) and
   [operator trial kit](specs/ask-jul-trial-kit.md) cover the opt-in build.
+  The [Release 1 ledger (#797)](reviews/2026-12-13-797-release1-ledger.md)
+  records gate status, and the [read-only diagnosis design (#792)](specs/ask-jul-diagnose.md)
+  is not implemented.
 - **[Deployment](deployment.md)** — systemd, Windows service, Docker and log
   rotation.
 - **[Standalone restricted & public sharing runbook (Fixture F1, #581)](sharing/f1-standalone-runbook.md)**

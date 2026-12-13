@@ -655,6 +655,9 @@ claiming comparative improvement or qualification.
 follow-ups under the approved outbound contract above, with local refusal
 screens and per-request preview. Promotion beyond that still requires the
 authorized real-provider run and fresh-operator trial recorded in #797.
+The [Release 1 ledger](../reviews/2026-12-13-797-release1-ledger.md) records
+per-criterion status at `5cce608e`. The [#792 diagnosis design](ask-jul-diagnose.md)
+is design-only pending its own #62/#113 decision.
 
 Maintainer review must settle before implementation: acceptance of these
 budgets and optional-profile policy; helper isolation limit; explicit
