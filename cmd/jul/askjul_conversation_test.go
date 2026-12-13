@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -50,19 +51,28 @@ func useAskJulStreams(t *testing.T, out, errOut io.Writer, input io.Reader) {
 
 // askJulAnswerer types each batch of answers only once a confirmation prompt
 // has been written, the way an operator answers a review they have seen.
+// "{code}" in an answer is replaced with the code that prompt displays;
+// codes records each displayed code in order.
 type askJulAnswerer struct {
 	bytes.Buffer
 	typeLine func(string)
 	answers  [][]string
+	codes    []string
 }
+
+var askJulPromptCode = regexp.MustCompile(`Send this request\? Type ([A-Z0-9]+) to send`)
 
 func (a *askJulAnswerer) Write(p []byte) (int, error) {
 	n, err := a.Buffer.Write(p)
-	if bytes.Contains(p, []byte("Send this request?")) && len(a.answers) > 0 {
-		for _, line := range a.answers[0] {
-			a.typeLine(line)
+	if match := askJulPromptCode.FindSubmatch(p); match != nil {
+		code := string(match[1])
+		a.codes = append(a.codes, code)
+		if len(a.answers) > 0 {
+			for _, line := range a.answers[0] {
+				a.typeLine(strings.ReplaceAll(line, "{code}", code))
+			}
+			a.answers = a.answers[1:]
 		}
-		a.answers = a.answers[1:]
 	}
 	return n, err
 }
@@ -121,7 +131,7 @@ func TestAskJulChatInterruptCancelsOnlyTheCurrentTurn(t *testing.T) {
 	}
 	waitForAskJulOutput(t, out, "ask> ", 1)
 	write("How do I start and validate a first reverse proxy?")
-	waitForAskJulOutput(t, out, "Send this request? [y/N]: ", 1)
+	waitForAskJulOutput(t, out, " to send, or press Enter to cancel: ", 1)
 	interrupts <- os.Interrupt
 	waitForAskJulOutput(t, out, "Request cancelled. Provider egress: not_sent. Your conversation is kept", 1)
 	waitForAskJulOutput(t, out, "ask> ", 2)
@@ -200,11 +210,11 @@ func TestAskJulBuildQuestionPreviewsGeneratedBuildSource(t *testing.T) {
 	if err := printAskJulPreview(preview); err != nil {
 		t.Fatalf("build source preview rejected: %v", err)
 	}
-	if err := printAskJulConfirmationPrompt(preview, 0); err != nil {
+	if err := printAskJulConfirmationPrompt(preview, "K7MX", 0); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "--- build-capabilities · jul capabilities --json ---") ||
-		!strings.Contains(out.String(), "Send this request? [y/N]: ") {
+		!strings.Contains(out.String(), "Send this request? Type K7MX to send, or press Enter to cancel: ") {
 		t.Fatalf("build source preview = %s", out.String())
 	}
 }
@@ -305,10 +315,10 @@ func TestAskJulPreviewSwitchesEarlierConversationAndRetiresOldApproval(t *testin
 	text := out.String()
 	for _, want := range []string{
 		"Earlier conversation: included (chosen by Jul)",
-		"Send this request? [y/N, c = prepare again without the earlier conversation]: ",
+		" to send, c to prepare again without the earlier conversation, or press Enter to cancel: ",
 		"Withdrew that review; nothing was sent. Preparing it again without the earlier conversation.",
 		"Earlier conversation: not included (chosen by you)",
-		"Send this request? [y/N, c = prepare again with the earlier conversation]: ",
+		" to send, c to prepare again with the earlier conversation, or press Enter to cancel: ",
 		"Earlier conversation: included (chosen by you)",
 		"Provider request cancelled; nothing was sent.",
 	} {
@@ -528,47 +538,108 @@ func TestAskJulChatShowsTheStandaloneResultAfterAClarification(t *testing.T) {
 	}
 }
 
-func TestAskJulConfirmationIgnoresLinesTypedBeforeEachReview(t *testing.T) {
-	path := askJulSettingsFile(t, `credential_ref = "${env:ASKJUL_TYPEAHEAD_CREDENTIAL}"`)
-	runtime, err := askjul.NewOperatorRuntime(path)
-	if err != nil {
-		t.Fatal(err)
+// Consent is bound to the review that displays it, not to when an answer
+// arrives: whatever is typed before a review, or delivered late by the
+// terminal after it appears, sends only if it is that review's own code.
+func TestAskJulConfirmationIsBoundToTheReviewItAnswers(t *testing.T) {
+	t.Setenv("ASKJUL_BOUND_CREDENTIAL", "")
+	const ignoredNotice = "Ignored 1 line(s) typed before this review was shown. Only an answer typed now counts.\nSend this request?"
+	const mismatch = "That answer was not this review's code"
+	cases := []struct {
+		name string
+		// typedAhead is entered while Jul prepares the first review.
+		typedAhead string
+		// answers are delivered once each review's prompt is shown; "{code}"
+		// is that review's code and "{first}" the first review's code.
+		answers  [][]string
+		previews int
+		reason   string
+		output   []string
+		ignored  int
+	}{
+		{
+			name:       "typed-ahead yes is ignored and a late yes declines",
+			typedAhead: "yes",
+			answers:    [][]string{{"yes"}},
+			previews:   1, reason: "operator_confirmation_required",
+			output:  []string{"Provider request cancelled; nothing was sent.", mismatch},
+			ignored: 1,
+		},
+		{
+			name:     "an earlier review's code cannot send a later review",
+			answers:  [][]string{{"c"}, {"{first}"}},
+			previews: 2, reason: "operator_confirmation_required",
+			output: []string{"Withdrew that review; nothing was sent.", mismatch},
+		},
+		{
+			name:       "a decision typed before the next review is ignored",
+			typedAhead: "yes",
+			answers:    [][]string{{"c", "{code}"}, {"n"}},
+			previews:   2, reason: "operator_confirmation_required",
+			output:  []string{"Provider request cancelled; nothing was sent."},
+			ignored: 2,
+		},
+		{
+			name:     "the review's own code sends, in any case",
+			answers:  [][]string{{"c"}, {"{lower}"}},
+			previews: 2, reason: "credential_unavailable",
+		},
 	}
-	var previews []askjul.Preview
-	oldPreviewed := askJulPreviewed
-	askJulPreviewed = func(p askjul.Preview) { previews = append(previews, p) }
-	t.Cleanup(func() { askJulPreviewed = oldPreviewed })
-	lines := newAskJulInputLines()
-	// "yes" is typed while Jul prepares the first review. At that review the
-	// operator switches with "c" and types "y" at once, before the second
-	// review exists; only the "n" typed at the second review counts.
-	lines.push("yes")
-	out := &askJulAnswerer{typeLine: lines.push, answers: [][]string{{"c", "y"}, {"n"}}}
-	useAskJulStreams(t, out, io.Discard, strings.NewReader(""))
 	route := askjul.Turn{
 		Question: "A broader route wins when I expected an exact match. Why?",
 		Answer:   "The exact route is checked before the prefix route.",
 		TopicIDs: []string{"route-selection"},
 	}
 	request := askjul.Request{Question: "How can I tell if that route is checked before a prefix match?", Context: askjul.Context{Turns: []askjul.Turn{route}}}
-	result, reviewed, err := askJulRequest(context.Background(), runtime, runtime.Overview(context.Background()), request, true, lines)
-	if err != nil || !reviewed || result.ProviderEgress != "not_sent" {
-		t.Fatalf("result = %+v, reviewed = %v, err = %v", result, reviewed, err)
-	}
-	text := out.String()
-	if n := strings.Count(text, "Ignored 1 line(s) typed before this review was shown. Only an answer typed now counts.\nSend this request?"); n != 2 {
-		t.Errorf("typed-ahead notice shown %d times before a prompt, want 2:\n%s", n, text)
-	}
-	if !strings.Contains(text, "Provider request cancelled; nothing was sent.") {
-		t.Errorf("the answer typed at the second review did not decide it:\n%s", text)
-	}
-	if len(previews) != 2 {
-		t.Fatalf("previews = %d, want 2", len(previews))
-	}
-	for i, preview := range previews {
-		if stale := runtime.Confirm(context.Background(), preview.Token, "operator-local", true, allowAskJul); stale.Reason != "preview_expired_or_unknown" {
-			t.Errorf("preview %d is still sendable: %+v", i, stale)
-		}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			runtime, err := askjul.NewOperatorRuntime(askJulSettingsFile(t, `credential_ref = "${env:ASKJUL_BOUND_CREDENTIAL}"`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var previews []askjul.Preview
+			oldPreviewed := askJulPreviewed
+			askJulPreviewed = func(p askjul.Preview) { previews = append(previews, p) }
+			t.Cleanup(func() { askJulPreviewed = oldPreviewed })
+			lines := newAskJulInputLines()
+			if tc.typedAhead != "" {
+				lines.push(tc.typedAhead)
+			}
+			out := &askJulAnswerer{}
+			out.typeLine = func(line string) {
+				line = strings.ReplaceAll(line, "{first}", out.codes[0])
+				lines.push(strings.ReplaceAll(line, "{lower}", strings.ToLower(out.codes[len(out.codes)-1])))
+			}
+			out.answers = tc.answers
+			useAskJulStreams(t, out, io.Discard, strings.NewReader(""))
+			result, reviewed, err := askJulRequest(context.Background(), runtime, runtime.Overview(context.Background()), request, true, lines)
+			if err != nil || !reviewed || result.Reason != tc.reason || result.ProviderEgress != "not_sent" {
+				t.Fatalf("result = %+v, reviewed = %v, err = %v\n%s", result, reviewed, err, out.String())
+			}
+			text := out.String()
+			for _, want := range tc.output {
+				if !strings.Contains(text, want) {
+					t.Errorf("output omitted %q:\n%s", want, text)
+				}
+			}
+			if tc.reason == "credential_unavailable" && strings.Contains(text, mismatch) {
+				t.Errorf("the review's own code was refused:\n%s", text)
+			}
+			if n := strings.Count(text, ignoredNotice); n != tc.ignored {
+				t.Errorf("typed-ahead notice shown %d times, want %d:\n%s", n, tc.ignored, text)
+			}
+			if len(previews) != tc.previews || len(out.codes) != tc.previews {
+				t.Fatalf("previews = %d with %d codes, want %d", len(previews), len(out.codes), tc.previews)
+			}
+			if len(out.codes) == 2 && out.codes[0] == out.codes[1] {
+				t.Errorf("two reviews shared code %s", out.codes[0])
+			}
+			for i, preview := range previews {
+				if stale := runtime.Confirm(context.Background(), preview.Token, "operator-local", true, allowAskJul); stale.Reason != "preview_expired_or_unknown" {
+					t.Errorf("preview %d is still sendable: %+v", i, stale)
+				}
+			}
+		})
 	}
 }
 
@@ -590,7 +661,7 @@ func TestAskJulChatConfirmationIgnoresTypeAhead(t *testing.T) {
 	if _, err := io.WriteString(writer, "How do I start and validate a first reverse proxy?\ny\n"); err != nil {
 		t.Fatal(err)
 	}
-	waitForAskJulOutput(t, out, "Ignored 1 line(s) typed before this review was shown. Only an answer typed now counts.\nSend this request? [y/N]: ", 1)
+	waitForAskJulOutput(t, out, "Ignored 1 line(s) typed before this review was shown. Only an answer typed now counts.\nSend this request? Type ", 1)
 	if strings.Contains(out.String(), "Provider egress: sent") || strings.Contains(out.String(), "Provider request cancelled") {
 		t.Fatalf("the typed-ahead line answered the review:\n%s", out.String())
 	}

@@ -343,10 +343,15 @@ jul ask --settings ~/.config/jul/ask-jul.toml
 Each question now stops at a review screen before anything is sent. The
 screen shows the destination, model, credential owner, exact question, every
 carried turn, the build facts and the complete documentation excerpts. Read
-it, then answer `Send this request? [y/N]:`. Only `y` or `yes` sends; any other
-answer, or Enter, cancels, retires that review and sends nothing. Only an
-answer typed after the review appears counts: lines typed while Jul prepares
-it, including after `c`, are ignored, and Jul says how many it ignored.
+it, then answer the prompt, for example
+`Send this request? Type K7MX to send, or press Enter to cancel:`. Each review
+shows its own fresh four-character code, and only typing that code (in either
+case) sends that request. Enter or `n` cancels; any other answer, including
+`y`, `yes` or an earlier review's code, also cancels and tells you so. A
+cancelled review is retired and nothing is sent. Because consent names the
+review it answers, nothing typed early, or delivered late by the terminal, can
+send a request you have not seen. Lines typed while Jul prepares a review,
+including after `c`, are also ignored, and Jul says how many it ignored.
 
 To check your settings without sending, run any question without a terminal.
 Jul parses the file and shows local help:

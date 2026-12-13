@@ -360,11 +360,14 @@ Provider errors do not affect ordinary help, startup, validation or direct Jul
 workflows. If the binary lacks the tag, use `jul help`, `jul check`,
 `jul capabilities` and the [Getting Started guide](getting-started.md).
 
-The confirmation prompt is `Send this request? [y/N]:`. It appears only when
-standard input and standard output are both interactive terminals and the
-complete review was written; only `y` or `yes` sends. Only an answer typed
-after that review is shown counts; lines typed while Jul prepared it are
-ignored and reported.
+The confirmation prompt is
+`Send this request? Type CODE to send, or press Enter to cancel:`, where CODE
+is a fresh four-character code shown only with that review. It appears only
+when standard input and standard output are both interactive terminals and the
+complete review was written. Only typing that review's code (case-insensitive)
+sends; Enter or `n` cancels, and any other answer, such as `y` or an earlier
+review's code, cancels with a note. Lines typed while Jul prepared the review
+are ignored and reported.
 
 Exit codes: `0` local help displayed, request completed, or provider use
 cancelled; `1` Ask Jul unavailable or provider request failed; `2` invalid

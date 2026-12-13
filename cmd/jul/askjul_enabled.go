@@ -8,6 +8,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -61,10 +62,40 @@ type askJulInputLines struct {
 	ended    bool
 	endTaken bool
 	wake     chan struct{}
+	// codes holds every confirmation code issued on this input, so an
+	// answer meant for one review can never match another.
+	codes map[string]bool
 }
 
 func newAskJulInputLines() *askJulInputLines {
-	return &askJulInputLines{wake: make(chan struct{}, 1)}
+	return &askJulInputLines{wake: make(chan struct{}, 1), codes: map[string]bool{}}
+}
+
+// askJulCodeAlphabet omits characters that are easily confused when read or
+// typed (0/O/Q, 1/I/L, 2/Z, 5/S, 6/G, 8/B).
+const askJulCodeAlphabet = "ACDEFHJKMNPRTUVWXY3479"
+
+const askJulCodeLength = 4
+
+// issueCode returns a fresh confirmation code for one review. Consent is
+// bound to the review that displays the code rather than to the moment an
+// answer arrives, so input typed earlier, or delivered late by the terminal,
+// cannot confirm a review the operator has not seen.
+func (l *askJulInputLines) issueCode() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for {
+		var raw [askJulCodeLength]byte
+		_, _ = rand.Read(raw[:]) // never fails; see crypto/rand.Read
+		code := make([]byte, askJulCodeLength)
+		for i, b := range raw {
+			code[i] = askJulCodeAlphabet[int(b)%len(askJulCodeAlphabet)]
+		}
+		if !l.codes[string(code)] {
+			l.codes[string(code)] = true
+			return string(code)
+		}
+	}
 }
 
 func (l *askJulInputLines) push(line string) {
@@ -445,16 +476,18 @@ func askJulRequest(
 			return result, false, fmt.Errorf("could not review the exact provider request; nothing was sent: %w", err)
 		}
 		askJulPreviewed(preview)
-		// Consent must follow this review, so anything typed while Jul was
-		// preparing it, including the answer meant for an earlier review, is
-		// dropped before the prompt appears.
+		// Consent names the review it answers: only the fresh code printed
+		// with this prompt sends. Lines already typed are dropped first, so a
+		// stale "n" or "c" cannot decide a review the operator has not seen,
+		// and anything delivered later that is not the code declines.
 		switchable := preview.ContextUse != "none"
-		if err := printAskJulConfirmationPrompt(preview, lines.discard()); err != nil {
+		code := lines.issueCode()
+		if err := printAskJulConfirmationPrompt(preview, code, lines.discard()); err != nil {
 			runtime.Confirm(context.WithoutCancel(ctx), preview.Token, "operator-local", false, allowAskJul)
 			result.ProviderEgress = "not_sent"
 			return result, true, fmt.Errorf("could not ask for confirmation; nothing was sent: %w", err)
 		}
-		answer, err := readAskJulConfirmation(ctx, lines, switchable)
+		answer, err := readAskJulConfirmation(ctx, lines, switchable, code)
 		if err != nil {
 			// Retire the preview so it can never be confirmed later.
 			runtime.Confirm(context.WithoutCancel(ctx), preview.Token, "operator-local", false, allowAskJul)
@@ -475,9 +508,12 @@ func askJulRequest(
 			}
 			fmt.Fprintln(stdout, "Withdrew that review; nothing was sent. Preparing it again "+askJulContextAction(string(preview.ContextUse))+".")
 			continue
-		case askJulDecline:
+		case askJulDecline, askJulMismatch:
 			result = runtime.Confirm(context.WithoutCancel(ctx), preview.Token, "operator-local", false, allowAskJul)
 			fmt.Fprintln(stdout, "Provider request cancelled; nothing was sent.")
+			if answer == askJulMismatch {
+				fmt.Fprintf(stdout, "That answer was not this review's code (%s). To send, ask again and type the code shown with the new review.\n", code)
+			}
 			return result, true, nil
 		}
 		result = runtime.Confirm(ctx, preview.Token, "operator-local", true, allowAskJul)
@@ -710,17 +746,18 @@ func printAskJulPreview(preview askjul.Preview) error {
 }
 
 // printAskJulConfirmationPrompt asks about the review just shown, first
-// reporting any lines that were typed before it and ignored.
-func printAskJulConfirmationPrompt(preview askjul.Preview, ignored int) error {
+// reporting any lines that were typed before it and ignored. code is the
+// review's own confirmation code; only typing it sends.
+func printAskJulConfirmationPrompt(preview askjul.Preview, code string, ignored int) error {
 	out := &askJulCheckedWriter{w: stdout}
 	if ignored > 0 {
 		fmt.Fprintf(out, "\nIgnored %d line(s) typed before this review was shown. Only an answer typed now counts.\n", ignored)
 	}
 	switch preview.ContextUse {
 	case "included", "omitted":
-		fmt.Fprintf(out, "Send this request? [y/N, c = prepare again %s]: ", askJulContextAction(string(preview.ContextUse)))
+		fmt.Fprintf(out, "Send this request? Type %s to send, c to prepare again %s, or press Enter to cancel: ", code, askJulContextAction(string(preview.ContextUse)))
 	default:
-		fmt.Fprint(out, "Send this request? [y/N]: ")
+		fmt.Fprintf(out, "Send this request? Type %s to send, or press Enter to cancel: ", code)
 	}
 	return out.err
 }
@@ -739,9 +776,12 @@ const (
 	askJulDecline askJulAnswer = iota
 	askJulSend
 	askJulSwitch
+	// askJulMismatch is any other answer, such as "yes" or another review's
+	// code. It declines, and the operator is told how to send.
+	askJulMismatch
 )
 
-func readAskJulConfirmation(ctx context.Context, lines *askJulInputLines, switchable bool) (askJulAnswer, error) {
+func readAskJulConfirmation(ctx context.Context, lines *askJulInputLines, switchable bool, code string) (askJulAnswer, error) {
 	line, ok, err := nextAskJulLine(ctx, lines)
 	if err != nil {
 		return askJulDecline, err
@@ -749,15 +789,16 @@ func readAskJulConfirmation(ctx context.Context, lines *askJulInputLines, switch
 	if !ok {
 		return askJulDecline, errors.New("confirmation input ended or was cancelled")
 	}
-	switch strings.ToLower(strings.TrimSpace(line)) {
-	case "y", "yes":
+	answer := strings.TrimSpace(line)
+	switch {
+	case code != "" && strings.EqualFold(answer, code):
 		return askJulSend, nil
-	case "c":
-		if switchable {
-			return askJulSwitch, nil
-		}
+	case strings.EqualFold(answer, "c") && switchable:
+		return askJulSwitch, nil
+	case answer == "", strings.EqualFold(answer, "n"), strings.EqualFold(answer, "no"):
+		return askJulDecline, nil
 	}
-	return askJulDecline, nil
+	return askJulMismatch, nil
 }
 
 // askJulLines reads input line by line for the life of the process.

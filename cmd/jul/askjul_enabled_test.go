@@ -139,7 +139,7 @@ func TestAskJulInteractiveCancelDoesNotResolveCredential(t *testing.T) {
 	if code := cmdAskJul([]string{"--settings", path, "How do I start and validate a first reverse proxy?"}); code != 0 {
 		t.Fatalf("exit code = %d, stderr=%s", code, errOut.String())
 	}
-	if !strings.Contains(out.String(), "Send this request? [y/N]:") ||
+	if !strings.Contains(out.String(), " to send, or press Enter to cancel: ") ||
 		!strings.Contains(out.String(), "Provider request cancelled; nothing was sent.") ||
 		strings.Contains(errOut.String(), "credential") {
 		t.Fatalf("cancel output = %s; stderr=%s", out.String(), errOut.String())
@@ -565,22 +565,39 @@ func TestAskJulInputAndOutputHelpers(t *testing.T) {
 		switchable bool
 		want       askJulAnswer
 	}{
-		{"YES\n", false, askJulSend},
+		{"k7mx\n", false, askJulSend},
+		{" K7MX \n", true, askJulSend},
+		{"\n", true, askJulDecline},
 		{"no\n", true, askJulDecline},
+		{"N\n", false, askJulDecline},
 		{"c\n", true, askJulSwitch},
-		{"c\n", false, askJulDecline},
+		{"c\n", false, askJulMismatch},
+		{"y\n", true, askJulMismatch},
+		{"YES\n", false, askJulMismatch},
+		{"K7M\n", false, askJulMismatch},
 	} {
-		if answer, err := readAskJulConfirmation(ctx, askJulLines(strings.NewReader(tc.input)), tc.switchable); err != nil || answer != tc.want {
+		if answer, err := readAskJulConfirmation(ctx, askJulLines(strings.NewReader(tc.input)), tc.switchable, "K7MX"); err != nil || answer != tc.want {
 			t.Fatalf("confirmation %q (switchable %t) = %d, %v", tc.input, tc.switchable, answer, err)
 		}
 	}
-	if answer, err := readAskJulConfirmation(ctx, closed, true); err == nil || answer != askJulDecline {
+	if answer, err := readAskJulConfirmation(ctx, closed, true, "K7MX"); err == nil || answer != askJulDecline {
 		t.Fatalf("closed confirmation = %d, %v", answer, err)
 	}
 	confirmationFailure := newAskJulInputLines()
 	confirmationFailure.finish(errors.New("confirmation input failed"))
-	if answer, err := readAskJulConfirmation(ctx, confirmationFailure, true); err == nil || answer != askJulDecline {
+	if answer, err := readAskJulConfirmation(ctx, confirmationFailure, true, "K7MX"); err == nil || answer != askJulDecline {
 		t.Fatalf("confirmation read error = %d, %v", answer, err)
+	}
+	// Codes are drawn from the unambiguous alphabet and never repeat on one
+	// input, so no answer meant for one review can match another.
+	issued := newAskJulInputLines()
+	seen := map[string]bool{}
+	for i := 0; i < 2000; i++ {
+		code := issued.issueCode()
+		if len(code) != askJulCodeLength || strings.Trim(code, askJulCodeAlphabet) != "" || seen[code] {
+			t.Fatalf("code %d = %q (repeat %t)", i, code, seen[code])
+		}
+		seen[code] = true
 	}
 	// Lines beyond the limit are dropped, reported once, and counted by a
 	// review that discards what was typed before it; end of input survives.

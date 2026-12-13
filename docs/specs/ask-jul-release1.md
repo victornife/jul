@@ -491,10 +491,12 @@ itself.
 canonical destination, model, credential owner, exact question, each included
 carried turn, build facts and complete excerpts. The confirmation token is single-use,
 bound to the preparing principal and expires after the preview window.
-Consent must follow the review it answers: the CLI reads the terminal
-continuously, discards every line entered before each review is shown
-(including after a context switch) and reports how many it ignored, so typed
-input can never confirm a review the operator has not seen. Returning to the
+Consent must name the review it answers: the CLI prints a fresh
+confirmation code with each review (never reused in the session, including
+after a context switch) and sends only when that code is typed, so input typed
+early or delivered late by the terminal can never confirm a review the operator
+has not seen; any other answer declines. It also discards lines entered before
+each review is shown and reports how many it ignored. Returning to the
 Console from the browser cache clears any review but keeps completed answers.
 Declining retires the token; retirement is idempotent and does not read
 provider settings, so it succeeds even when they are invalid, disabled or

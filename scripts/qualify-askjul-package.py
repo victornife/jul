@@ -23,6 +23,7 @@ import importlib.util
 import json
 import os
 import platform
+import re
 import secrets
 import shutil
 import signal
@@ -693,6 +694,9 @@ def cli_example_checks(evidence, packages, work):
 
 
 TYPE_AHEAD_NOTICE = "Ignored 1 line(s) typed before this review was shown. Only an answer typed now counts."
+REVIEW_PROMPT_END = "or press Enter to cancel: "
+REVIEW_CODE = re.compile(r"Send this request\? Type ([A-Z0-9]+) to send")
+CODE_MISMATCH = "That answer was not this review's code"
 
 
 class Terminal:
@@ -776,13 +780,26 @@ def cli_session_checks(evidence, packages, work):
     try:
         session.expect("ask> ")
         session.send(FIRST_PROXY_QUESTION)
-        outcome["preview"] = "Exact question: " + FIRST_PROXY_QUESTION in session.expect("Send this request? [y/N]: ")
+        outcome["preview"] = "Exact question: " + FIRST_PROXY_QUESTION in session.expect(REVIEW_PROMPT_END)
         session.interrupt()
         outcome["cancelled"] = session.expect("ask> ")
         # Terminal type-ahead: "y" is entered with the question, before the
-        # review exists, so it must not answer that review.
+        # review exists, so it must not answer that review. A "yes" delivered
+        # after the review appears is not its code either, so it declines.
         session.send("How do I validate a configuration with jul check?\ny")
-        outcome["type_ahead"] = session.expect("Send this request? [y/N]: ")
+        outcome["type_ahead"] = session.expect(REVIEW_PROMPT_END)
+        session.send("yes")
+        outcome["late_yes"] = session.expect("ask> ")
+        # Only the code displayed with a review sends it; the fake endpoint
+        # refuses the connection, so nothing leaves the host.
+        session.send("How do I validate a configuration with jul check?")
+        review = session.expect(REVIEW_PROMPT_END)
+        shown = REVIEW_CODE.search(review)
+        outcome["codes"] = [REVIEW_CODE.search(outcome["type_ahead"]), shown]
+        session.send(shown.group(1) if shown else "")
+        outcome["code_send"] = session.expect("ask> ")
+        session.send("How do I validate a configuration with jul check?")
+        session.expect(REVIEW_PROMPT_END)
         session.send("n")
         outcome["declined"] = session.expect("ask> ")
         session.interrupt()
@@ -796,11 +813,21 @@ def cli_session_checks(evidence, packages, work):
                     in outcome.get("cancelled", ""),
                     "Ctrl+C at the consent prompt cancels the turn, sends nothing and returns to ask>"
                     if "cancelled" in outcome else outcome.get("error", "no preview"))
+    late = outcome.get("late_yes", "")
     evidence.record("cli-confirmation-ignores-type-ahead", profile,
                     TYPE_AHEAD_NOTICE in outcome.get("type_ahead", "")
-                    and "Provider egress: sent" not in outcome.get("type_ahead", ""),
-                    "a line typed before the review is ignored and reported; only the answer typed at the prompt counts"
-                    if "type_ahead" in outcome else outcome.get("error", "no review"))
+                    and "Provider request cancelled; nothing was sent." in late and CODE_MISMATCH in late
+                    and "Provider egress: sent" not in outcome.get("type_ahead", "") + late,
+                    "a line typed before the review is ignored and reported; a later yes is not the review's code "
+                    "and declines" if "late_yes" in outcome else outcome.get("error", "no review"))
+    codes = [match.group(1) for match in outcome.get("codes", []) if match]
+    sent = outcome.get("code_send", "")
+    evidence.record("cli-confirmation-code-sends", profile,
+                    len(codes) == 2 and codes[0] != codes[1] and "nothing was sent" not in sent
+                    and CODE_MISMATCH not in sent and "Ask Jul: unavailable (destination_refused)" in sent,
+                    f"each review shows its own code ({len(set(codes))} distinct); typing it confirmed the request, "
+                    "which the refusing endpoint did not accept" if "code_send" in outcome
+                    else outcome.get("error", "no review"))
     evidence.record("cli-decline-and-exit", profile,
                     "Provider request cancelled; nothing was sent." in outcome.get("declined", "") and code == 130,
                     f"decline sends nothing; Ctrl+C at ask> ends the session with exit {code}")
