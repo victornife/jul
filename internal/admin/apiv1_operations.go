@@ -99,7 +99,9 @@ func (s *Server) handleV1RouteTest(w http.ResponseWriter, r *http.Request) {
 	if in.Path == "" {
 		in.Path = "/"
 	}
-	writeAPIJSON(w, http.StatusOK, testRoute(state.Config, in))
+	res := testRoute(state.Config, in)
+	res.Provenance = s.sourceProvenance(state.Version)
+	writeAPIJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleV1ConfigPatch(w http.ResponseWriter, r *http.Request) {

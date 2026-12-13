@@ -12,7 +12,8 @@ import (
 )
 
 // handleV1ConfigExport serves GET /api/v1/config/export: the whole
-// configuration as a redacted structured projection at one revision.
+// configuration source as a redacted structured projection at one revision.
+// It is not the serving generation; Provenance says which source it read.
 //
 // The four collections are captured from a single read, so reading them
 // together cannot straddle a reload and produce a document that never existed.
@@ -36,6 +37,7 @@ func (s *Server) handleV1ConfigExport(w http.ResponseWriter, r *http.Request) {
 		Routes:         v1Routes(c),
 		Upstreams:      s.v1Upstreams(c),
 		Streams:        v1Streams(c),
+		Provenance:     s.sourceProvenance(state.Version),
 	})
 }
 

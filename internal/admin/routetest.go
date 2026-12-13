@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"jul/internal/adminapi"
 	"jul/internal/config"
 	"jul/internal/middleware"
 	"jul/internal/router"
@@ -19,7 +20,8 @@ import (
 )
 
 // routeTestRequest is the input to POST /api/routes/test: a synthetic request
-// the operator wants to see resolved against the running configuration.
+// the operator wants to see resolved against the configuration source. The
+// source is not the serving generation; see routeTestResult.Provenance.
 //
 // Method and Headers predate route predicates and were accepted and discarded;
 // they are real inputs now. RawQuery and HeaderValues are the additive fields
@@ -107,6 +109,9 @@ type routeTestResult struct {
 	// rejected ones and the reason each was rejected.
 	Candidates          []routeTestCandidate          `json:"candidates,omitempty"`
 	QuotaClassification *routeTestQuotaClassification `json:"quota_classification,omitempty"`
+	// Provenance names the configuration this dry run evaluated: the saved
+	// configuration or configuration source, never the serving generation.
+	Provenance adminapi.ConfigProvenance `json:"provenance"`
 }
 
 type routeTestQuotaClassification struct {
@@ -119,9 +124,11 @@ type routeTestQuotaClassification struct {
 	Warnings    []string `json:"warnings,omitempty"`
 }
 
-// handleRouteTest resolves a synthetic request against the running config and
-// returns the matched server/location and its effective edge flags. It is a
-// pure dry-run: it never dials an upstream and never mutates state.
+// handleRouteTest resolves a synthetic request against the configuration source
+// and returns the matched server/location and its effective edge flags. It is a
+// pure dry-run: it never dials an upstream and never mutates state. Live traffic
+// follows the serving generation, which differs from the source until a reload
+// publishes it.
 // POST /api/routes/test
 func (s *Server) handleRouteTest(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -151,7 +158,9 @@ func (s *Server) handleRouteTest(w http.ResponseWriter, r *http.Request) {
 		path = "/"
 	}
 	in.Path = path
-	writeJSON(w, http.StatusOK, testRoute(cfg, in))
+	res := testRoute(cfg, in)
+	res.Provenance = s.sourceProvenance(server.CanonicalVersion(cfg))
+	writeJSON(w, http.StatusOK, res)
 }
 
 // syntheticRequest builds the http.Request the router will be asked to resolve.
@@ -188,7 +197,7 @@ func testRoute(c *config.Config, in routeTestRequest) routeTestResult {
 	if err != nil {
 		return routeTestResult{
 			Matched:     false,
-			Explanation: "The running configuration could not be compiled into a routing table: " + err.Error(),
+			Explanation: "The configuration source could not be compiled into a routing table: " + err.Error(),
 		}
 	}
 	ordinals := routeOrdinals(c)
@@ -525,4 +534,25 @@ func quote(s string) string {
 		return "—"
 	}
 	return "\"" + s + "\""
+}
+
+// sourceProvenance labels a read of the configuration source by authority and
+// pairs its version with the serving generation's, in the same namespace, so a
+// caller can tell whether what it read is what is serving (#807).
+func (s *Server) sourceProvenance(sourceVersion string) adminapi.ConfigProvenance {
+	authority := s.currentAuthority()
+	p := adminapi.ConfigProvenance{
+		Source:          adminapi.ProvenanceSavedConfiguration,
+		ConfigAuthority: authority.Mode,
+		SourceVersion:   sourceVersion,
+	}
+	if authority.IsFileOwned() {
+		p.Source = adminapi.ProvenanceConfigurationSource
+	} else if p.ConfigAuthority == "" {
+		p.ConfigAuthority = "managed"
+	}
+	if live := s.liveSnapshot(); live.RawConfig != nil {
+		p.ServingBaseVersion = server.CanonicalVersion(live.RawConfig)
+	}
+	return p
 }
