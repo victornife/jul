@@ -549,7 +549,24 @@ the request's access record. Without it the finding is
 not needed, and `ask:use` alone grants nothing here (HTTP 403).
 
 **Limits.** One request ID, at most 512 records and 1 MiB read, 2 seconds,
-and one diagnosis at a time per principal.
+and one diagnosis at a time per principal. The 2-second budget covers routing
+and the evidence read: when it expires, the finding is
+`evidence.limit_reached` without waiting for a slow read to finish, and that
+diagnosis keeps your slot until the read returns.
+
+**What the finding shows.** Targets appear as the published configuration
+writes them, as in `jul status`: a `${env:NAME}` or `${file:...}` reference
+stays unresolved, and URL userinfo, query and fragment become `REDACTED`.
+The finding never carries a resolved secret. If the published and serving
+configurations cannot be aligned, the simulation is withheld.
+
+**What it cannot decide.** The diagnosis takes no request headers or query
+string. When a location with `match.headers` or `match.query` could change
+the winner, the finding is `route.indeterminate` and names those predicates.
+It does not guess the fallback. The access-log tail stores a redacted or
+shortened path and only part of a bracketed IPv6 host. If the supplied path or
+host differs from what the tail can store, the match by request ID cannot be
+confirmed, and the finding is `evidence.ambiguous`.
 
 ### First use
 
@@ -616,13 +633,14 @@ The serving configuration selects the exact location /api/ on 127.0.0.1:18081, w
 ...
 Next check:
   Repeat the request with a fresh X-Request-ID and diagnose it promptly.
-  Request (Jul sends nothing):  curl -sS -o /dev/null -w '%{http_code}\n' -H 'Host: 127.0.0.1:18081' -H 'X-Request-ID: diag-…' 'http://127.0.0.1:18081/api/'
+  Request (Jul sends nothing):  curl -sS -o /dev/null -w '%{http_code}\n' -H 'Host: 127.0.0.1:18081' -H 'X-Request-ID: diag-…' -- 'http://127.0.0.1:18081/api/'
   GET /api/observability/logs  [observability:read]: read the recent access records, including request_id, status and upstream_reason
 ```
 
 | Code | Meaning | Next step |
 | --- | --- | --- |
 | `route.unexpected_selection` | A source shows the request reached a target other than the intended one | Fix the location that the simulation names |
+| `route.indeterminate` | A `match.headers` or `match.query` predicate could change the winner, and the diagnosis has no headers or query | Compare what the client sent with the named predicates, or use the Route Tester with them |
 | `upstream.error_observed` | A source shows the intended upstream failed | Check that upstream |
 | `evidence.target_unattributed` | Outcome observed; the upstream is unknown | The next check names where to confirm it |
 | `evidence.observation_unavailable` | No record for the request ID | Resend with a fresh ID and diagnose promptly |
@@ -638,6 +656,11 @@ Exit codes for `jul diagnose`: `0` a finding was produced, whatever its code;
 for invalid usage, `7` for a missing token or HTTP 403, and `8` for
 connectivity. Add `--json` for
 `{"command":"diagnose","ok":true,"diagnosis":{...},"error":null}`.
+
+The `Request` line appears only for `GET` and `HEAD`, a valid host and a
+listener address Jul can name. Each argument is single-quoted for a POSIX
+shell, and `--` ends the options, so the line is safe to paste. Jul never
+runs it.
 
 ### Native fallback
 

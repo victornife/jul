@@ -4,6 +4,8 @@
 package diagnose
 
 import (
+	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -205,7 +207,7 @@ func TestDiagnoseSummariesAndChecks(t *testing.T) {
 	in.Scope.RequestID = ""
 	in.FreshRequestID = "diag-fresh"
 	d = Diagnose(in)
-	want := "curl -sS -o /dev/null -w '%{http_code}\\n' -H 'Host: 127.0.0.1:18081' -H 'X-Request-ID: diag-fresh' 'http://127.0.0.1:18081/api/'"
+	want := "curl -sS -o /dev/null -w '%{http_code}\\n' -H 'Host: 127.0.0.1:18081' -H 'X-Request-ID: diag-fresh' -- 'http://127.0.0.1:18081/api/'"
 	if d.NextCheck.Request != want {
 		t.Errorf("A24 request:\n got %s\nwant %s", d.NextCheck.Request, want)
 	}
@@ -246,11 +248,78 @@ func TestCopyableRequestForms(t *testing.T) {
 	if got := Diagnose(in).NextCheck.Request; !strings.Contains(got, "curl -sS -I") || !strings.Contains(got, "'https://127.0.0.1:8443/api/'") || !strings.Contains(got, "diag-<unique>") {
 		t.Errorf("HEAD request: %s", got)
 	}
-	for listen, want := range map[string]string{"0.0.0.0:80": "127.0.0.1:80", "[::1]:81": "[::1]:81", "unix": "unix"} {
-		if got := dialAddress(listen); got != want {
+	for listen, want := range map[string]string{"0.0.0.0:80": "127.0.0.1:80", "[::1]:81": "[::1]:81", "unix": "", "h:0": "", "${env:L}:80": "", "a'b:80": ""} {
+		if got, _ := dialAddress(listen); got != want {
 			t.Errorf("dialAddress(%s) = %s, want %s", listen, got, want)
 		}
 	}
+}
+
+// TestCopyableRequestIsShellSafe feeds hostile request fields through the
+// copyable command and checks that a POSIX shell reads each back as one
+// literal argument, or that no command is offered at all.
+func TestCopyableRequestIsShellSafe(t *testing.T) {
+	for _, host := range []string{"h'; touch /tmp/pwned; '", "h$(id)", "h`id`:80", "h:80'", "[::1", "[nothost]:80", "h:99999"} {
+		in := base(api, read())
+		in.Scope.Host = host
+		if got := Diagnose(in).NextCheck.Request; got != "" {
+			t.Errorf("host %q must not yield a command: %s", host, got)
+		}
+	}
+	in := base(api, read())
+	in.Scope.Path = "/a'b/$(id)/`x`;&|"
+	in.FreshRequestID = "diag-1"
+	got := Diagnose(in).NextCheck.Request
+	want := []string{"-sS", "-o", "/dev/null", "-w", `%{http_code}\n`, "-H", "Host: 127.0.0.1:18081", "-H", "X-Request-ID: diag-1", "--",
+		"http://127.0.0.1:18081/a%27b/$%28id%29/%60x%60;&%7C"}
+	if args := shellWords(t, strings.TrimPrefix(got, "curl ")); args != nil && strings.Join(args, "\x00") != strings.Join(want, "\x00") {
+		t.Errorf("the shell reads %q from %s", args, got)
+	}
+	if args := shellWords(t, shellQuote("a'b $(id) `x`")); args != nil && (len(args) != 1 || args[0] != "a'b $(id) `x`") {
+		t.Errorf("shellQuote: %q", args)
+	}
+	for _, h := range []string{"example.com", "example.com:8080", "[::1]:80", "[::1]", "10.0.0.1"} {
+		in := base(api, read())
+		in.Scope.Host = h
+		if Diagnose(in).NextCheck.Request == "" {
+			t.Errorf("valid host %q got no command", h)
+		}
+	}
+	if shellQuote("") != "''" || shellQuote("/dev/null") != "/dev/null" {
+		t.Error("shellQuote edge cases")
+	}
+}
+
+// shellWords has /bin/sh split words exactly as an operator's shell would,
+// returning nil where no POSIX shell is available.
+func shellWords(t *testing.T, words string) []string {
+	t.Helper()
+	if _, err := exec.LookPath("sh"); err != nil || runtime.GOOS == "windows" {
+		return nil
+	}
+	out, err := exec.Command("sh", "-c", `eval "set -- $1"; for a in "$@"; do printf '%s\0' "$a"; done`, "sh", words).Output()
+	if err != nil {
+		t.Fatalf("sh: %v", err)
+	}
+	return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+}
+
+func TestIndeterminateAndInexactCorrelation(t *testing.T) {
+	in := base(api, read(record(200, "")))
+	in.Simulation = Simulation{Indeterminate: []string{"exact location /api/ match.headers"}, Problem: "depends on headers"}
+	d := Diagnose(in)
+	if d.Code != adminapi.DiagnosisRouteIndeterminate || d.Simulation.Intent != "unknown" || !strings.Contains(d.Summary, "match.headers") || d.NextCheck.Docs != DocsPredicates {
+		t.Fatalf("indeterminate: %+v", d)
+	}
+	assertInvariants(t, d)
+
+	in = base(api, read(record(200, "")))
+	in.Key.Inexact = "the tail records the path as /api/:id, a redacted or shortened form that other paths share"
+	d = Diagnose(in)
+	if d.Code != adminapi.DiagnosisAmbiguous || !strings.Contains(d.Summary, "other paths share") {
+		t.Fatalf("inexact key: %+v", d)
+	}
+	assertInvariants(t, d)
 }
 
 func TestDescribeSelection(t *testing.T) {

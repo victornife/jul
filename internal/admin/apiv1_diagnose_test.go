@@ -66,7 +66,7 @@ func (f *diagnoseFixture) deps() Deps {
 		Version: "v-test",
 		LiveSnapshot: func() server.LiveSnapshot {
 			gen := f.gen.Load()
-			return server.LiveSnapshot{EffectiveConfig: f.cfg, EffectiveVersion: "ev1:gen" + string(rune('0'+gen)), Generation: gen, ActivatedAt: f.activated}
+			return server.LiveSnapshot{EffectiveConfig: f.cfg, RawConfig: f.cfg, EffectiveVersion: "ev1:gen" + string(rune('0'+gen)), Generation: gen, ActivatedAt: f.activated}
 		},
 		BootID: func() string { return "boot-1" },
 		RecentLogs: func(limit int) []observability.LogEntry {
@@ -317,6 +317,7 @@ func TestDiagnoseConcurrencyDurationAndCancellation(t *testing.T) {
 	if d.Code != adminapi.DiagnosisLimitReached || !strings.Contains(d.Summary, "duration") {
 		t.Fatalf("duration budget: %+v", d)
 	}
+	waitDiagnosesIdle(t, s)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -324,8 +325,59 @@ func TestDiagnoseConcurrencyDurationAndCancellation(t *testing.T) {
 	if status == http.StatusOK || !strings.Contains(body, "no finding was produced") {
 		t.Fatalf("cancelled diagnosis: %d %s", status, body)
 	}
-	if _, busy := s.diagnoses.Load("shared"); busy {
-		t.Fatal("the principal's slot was not released")
+	waitDiagnosesIdle(t, s)
+}
+
+// TestDiagnoseBudgetExpiresDuringRead holds the tail read open past the
+// budget: the handler must answer at the deadline with the completed
+// simulation, and keep the principal's slot until the abandoned read ends.
+func TestDiagnoseBudgetExpiresDuringRead(t *testing.T) {
+	f := newDiagnoseFixture()
+	f.record("diag-s1", 200, "")
+	deps := f.deps()
+	entered, release := make(chan struct{}), make(chan struct{})
+	deps.RecentLogs = func(limit int) []observability.LogEntry {
+		close(entered)
+		<-release
+		return f.logs
+	}
+	s := newTestServer(t, config.AdminConfig{}, deps)
+	prev := diagnoseBudget
+	diagnoseBudget = 100 * time.Millisecond
+	defer func() { diagnoseBudget = prev }()
+
+	start := time.Now()
+	_, d, _ := diagnoseRequest(t, s, s1Body, context.Background())
+	<-entered
+	if d.Code != adminapi.DiagnosisLimitReached || !strings.Contains(d.Summary, "duration") || d.Provenance.EvidenceReads != 1 {
+		t.Fatalf("a read in progress at the deadline must yield the duration limit: %+v", d)
+	}
+	if d.Evidence[0].Selected == nil || d.Evidence[0].Selected.Target != diagPortal {
+		t.Fatalf("the completed simulation must still be shown: %+v", d.Evidence)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("handler waited %v for a blocked read", elapsed)
+	}
+	if _, d, _ = diagnoseRequest(t, s, s1Body, context.Background()); !strings.Contains(d.Summary, "concurrency") {
+		t.Fatalf("an abandoned read must keep the principal's slot: %+v", d)
+	}
+	close(release)
+	waitDiagnosesIdle(t, s)
+}
+
+func waitDiagnosesIdle(t *testing.T, s *Server) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		busy := false
+		s.diagnoses.Range(func(any, any) bool { busy = true; return false })
+		if !busy {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("a diagnosis slot was not released")
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
@@ -364,5 +416,165 @@ func TestDiagnoseWithoutTailOrConfig(t *testing.T) {
 	s = newTestServer(t, config.AdminConfig{}, Deps{RecentLogs: f.deps().RecentLogs})
 	if _, d, _ := diagnoseRequest(t, s, s1Body, context.Background()); d.Code != adminapi.DiagnosisMalformed || !strings.Contains(d.Summary, "no serving configuration") {
 		t.Fatalf("no snapshot: %s %s", d.Code, d.Summary)
+	}
+}
+
+// TestDiagnoseNeverShowsResolvedSecrets routes on a configuration whose
+// targets carry an expanded secret and checks that the finding shows only
+// the published, unresolved form, with literal URL credentials redacted.
+func TestDiagnoseNeverShowsResolvedSecrets(t *testing.T) {
+	const canary = "diag-canary-7f3a9c"
+	raw := diagnoseFixtureConfig()
+	raw.Servers[0].Locations[2].ProxyPass = "http://${env:DIAG_TARGET}"
+	raw.Servers[0].Locations[0].ProxyPass = "http://ops:" + canary + "@127.0.0.1:18082/?key=" + canary
+	eff := diagnoseFixtureConfig()
+	eff.Servers[0].Locations[2].ProxyPass = "http://" + canary + ".internal:18082"
+	eff.Servers[0].Locations[0].ProxyPass = raw.Servers[0].Locations[0].ProxyPass
+	f := newDiagnoseFixture()
+	f.record("diag-s1", 200, "")
+	f.record("diag-root", 502, "upstream_connect_failed")
+	f.logs[1].Path = "/"
+	deps := f.deps()
+	deps.LiveSnapshot = func() server.LiveSnapshot {
+		return server.LiveSnapshot{EffectiveConfig: eff, RawConfig: raw, EffectiveVersion: "ev1:gen1", Generation: 1, ActivatedAt: f.activated}
+	}
+	s := newTestServer(t, config.AdminConfig{}, deps)
+	for _, body := range []string{
+		s1Body,
+		`{"host":"127.0.0.1:18081","path":"/api/","intended_target":"http://` + canary + `.internal:18082"}`,
+		`{"host":"127.0.0.1:18081","path":"/","request_id":"diag-root"}`,
+	} {
+		_, d, out := diagnoseRequest(t, s, body, context.Background())
+		// The caller's own intended_target is echoed in the scope; nothing else
+		// may carry the canary.
+		out = strings.ReplaceAll(out, `"intended_target":"http://`+canary+`.internal:18082"`, "")
+		if strings.Contains(out, canary) {
+			t.Fatalf("finding discloses the canary:\n%s", out)
+		}
+		if d.Simulation.Intent == "matches" {
+			t.Fatalf("intent must not compare against the resolved target: %+v", d.Simulation)
+		}
+	}
+	_, d, _ := diagnoseRequest(t, s, s1Body, context.Background())
+	if got := d.Evidence[0].Selected.Target; got != "http://${env:DIAG_TARGET}" {
+		t.Fatalf("selection shows %q, want the unresolved reference", got)
+	}
+	_, d, _ = diagnoseRequest(t, s, `{"host":"127.0.0.1:18081","path":"/","request_id":"diag-root"}`, context.Background())
+	if got := d.Evidence[0].Selected.Target; got != "http://REDACTED@127.0.0.1:18082/?REDACTED" {
+		t.Fatalf("literal credentials: %q", got)
+	}
+
+	// Misaligned published and serving configurations show no selection.
+	short := diagnoseFixtureConfig()
+	short.Servers[0].Locations = short.Servers[0].Locations[:2]
+	deps.LiveSnapshot = func() server.LiveSnapshot {
+		return server.LiveSnapshot{EffectiveConfig: eff, RawConfig: short, Generation: 2}
+	}
+	s = newTestServer(t, config.AdminConfig{}, deps)
+	if _, d, out := diagnoseRequest(t, s, s1Body, context.Background()); d.Evidence[0].Selected != nil || strings.Contains(out, canary) {
+		t.Fatalf("misaligned configs must withhold the selection: %s", out)
+	}
+}
+
+// TestDiagnoseHeaderAndQueryPredicatesAreIndeterminate covers routes the
+// diagnosis cannot decide: it takes no headers or query, so a predicate on a
+// visited candidate could change the winner.
+func TestDiagnoseHeaderAndQueryPredicatesAreIndeterminate(t *testing.T) {
+	v := "canary"
+	cases := map[string]config.MatchConfig{
+		"header":  {Type: "exact", Path: "/api/", Headers: []config.HeaderMatch{{Name: "X-Tenant", Op: "exact", Value: &v}}},
+		"query":   {Type: "exact", Path: "/api/", Query: []config.QueryMatch{{Name: "tenant", Op: "exact", Value: &v}}},
+		"present": {Type: "exact", Path: "/api/", Headers: []config.HeaderMatch{{Name: "X-Tenant", Op: "present"}}},
+	}
+	for name, m := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newDiagnoseFixture()
+			f.cfg.Servers[0].Locations = append(f.cfg.Servers[0].Locations, config.LocationConfig{Match: m, ProxyPass: diagAPI})
+			f.cfg.Servers[0].Locations[2], f.cfg.Servers[0].Locations[3] = f.cfg.Servers[0].Locations[3], f.cfg.Servers[0].Locations[2]
+			f.record("diag-s1", 200, "")
+			s := newTestServer(t, config.AdminConfig{}, f.deps())
+			_, d, out := diagnoseRequest(t, s, s1Body, context.Background())
+			if d.Code != adminapi.DiagnosisRouteIndeterminate || d.Conclusion != adminapi.ConclusionUnknown || d.Evidence[0].Selected != nil {
+				t.Fatalf("got %s: %s", d.Code, out)
+			}
+			if !strings.Contains(d.Summary, "exact location /api/ match.") || d.NextCheck.Docs != diagnose.DocsPredicates || strings.Contains(out, v) {
+				t.Fatalf("summary/next check: %s", out)
+			}
+			if len(d.Evidence) != 2 || d.Evidence[1].Status != 200 {
+				t.Fatalf("the observed outcome must still be shown: %+v", d.Evidence)
+			}
+		})
+	}
+	// A method predicate is evaluated, because the scope carries the method.
+	f := newDiagnoseFixture()
+	f.cfg.Servers[0].Locations[2].Match.Methods = []string{"POST"}
+	s := newTestServer(t, config.AdminConfig{}, f.deps())
+	if _, d, _ := diagnoseRequest(t, s, s1Body, context.Background()); d.Code == adminapi.DiagnosisRouteIndeterminate || d.Evidence[0].Selected.Match != "/api/" || d.Evidence[0].Selected.MatchType != "prefix" {
+		t.Fatalf("method predicate: %+v", d)
+	}
+}
+
+// TestDiagnoseLossyTailFormsAreAmbiguous checks that equality on a redacted
+// path or a truncated IPv6 host is not treated as a correlation.
+func TestDiagnoseLossyTailFormsAreAmbiguous(t *testing.T) {
+	f := newDiagnoseFixture()
+	f.cfg.Servers[0].Listen = "[::1]:18081"
+	f.cfg.Servers[0].ServerNames = nil
+	s := newTestServer(t, config.AdminConfig{}, f.deps())
+	host, path := observability.TailForm("[::1]:18081", "/api/")
+	f.logs = append(f.logs, observability.LogEntry{Time: time.Now(), Method: "GET", Host: host, Path: path, Status: 200, RequestID: "diag-v6"})
+	_, d, out := diagnoseRequest(t, s, `{"host":"[::1]:18081","path":"/api/","request_id":"diag-v6"}`, context.Background())
+	if d.Code != adminapi.DiagnosisAmbiguous || !strings.Contains(d.Summary, "other hosts share") {
+		t.Fatalf("IPv6 host: %s", out)
+	}
+
+	f = newDiagnoseFixture()
+	s = newTestServer(t, config.AdminConfig{}, f.deps())
+	const id = "/api/550e8400-e29b-41d4-a716-446655440000"
+	_, redacted := observability.TailForm("h", id)
+	if redacted == id {
+		t.Fatal("the fixture path is not redacted by the tail")
+	}
+	f.logs = append(f.logs, observability.LogEntry{Time: time.Now(), Method: "GET", Host: "127.0.0.1", Path: redacted, Status: 200, RequestID: "diag-r"})
+	_, d, out = diagnoseRequest(t, s, `{"host":"127.0.0.1:18081","path":"`+id+`","request_id":"diag-r"}`, context.Background())
+	if d.Code != adminapi.DiagnosisAmbiguous || !strings.Contains(d.Summary, "other paths share") {
+		t.Fatalf("redacted path: %s", out)
+	}
+}
+
+func TestDiagnoseRouterCompiledOncePerGeneration(t *testing.T) {
+	var c diagnoseRouterCache
+	cfg := diagnoseFixtureConfig()
+	a, err := c.get(1, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := c.get(1, cfg); b != a {
+		t.Fatal("one generation must reuse its routing table")
+	}
+	if b, _ := c.get(2, diagnoseFixtureConfig()); b == a {
+		t.Fatal("a new generation must compile its own routing table")
+	}
+	bad := diagnoseFixtureConfig()
+	bad.Servers[0].Locations[0].Match = config.MatchConfig{Type: "regex", Path: "("}
+	if _, err := c.get(3, bad); err == nil {
+		t.Fatal("an invalid regex must fail the build")
+	}
+}
+
+func TestRedactTargetURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"http://127.0.0.1:18082":                 "http://127.0.0.1:18082",
+		"http://${env:HOST}:80/p":                "http://${env:HOST}:80/p",
+		"http://u:p{w@h:80/p?k=v#f":              "http://REDACTED@h:80/p?REDACTED",
+		"http://u:${env:PW}@h":                   "http://REDACTED@h",
+		"https://h/p#frag":                       "https://h/p?REDACTED",
+		"unix:/run/app.sock":                     "unix:/run/app.sock",
+		"/srv/www":                               "/srv/www",
+		"grpc://user@h:9000?token=secret-canary": "grpc://REDACTED@h:9000?REDACTED",
+	} {
+		if got := redactTargetURL(in); got != want {
+			t.Errorf("redactTargetURL(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

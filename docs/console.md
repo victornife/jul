@@ -822,7 +822,8 @@ not the configuration source, and needs no `config:write`. The tab needs
 `status:read`; without it the Console shows the denial and sends nothing.
 Without `observability:read` the finding is `evidence.permission_denied` and
 still shows the simulation. **Cancel** aborts an in-flight diagnosis, and the
-Console reports that no finding was produced. Upstream attribution is
+Console reports that no finding was produced. Targets are shown in their
+published form, never with a resolved secret. Upstream attribution is
 `unattributed` in this release; see
 [Diagnose a request](ask-jul.md#diagnose-a-request).
 

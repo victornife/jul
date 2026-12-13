@@ -756,6 +756,9 @@ type Server struct {
 	// diagnoses holds one entry per principal with a diagnosis in progress,
 	// enforcing the one-diagnosis-per-principal budget (#792).
 	diagnoses sync.Map
+	// diagnoseRouters holds the routing table compiled for the current serving
+	// generation, so diagnoses of one generation compile it once.
+	diagnoseRouters diagnoseRouterCache
 
 	applyMu sync.Mutex
 	// postureMu serializes API and scrape-driven evaluations of the same

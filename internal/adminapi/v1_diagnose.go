@@ -9,6 +9,7 @@ const DiagnosisSchemaV1 = "jul.diagnosis.v1"
 // Diagnosis codes. The set is closed; see docs/specs/ask-jul-diagnose.md.
 const (
 	DiagnosisRouteUnexpectedSelection = "route.unexpected_selection"
+	DiagnosisRouteIndeterminate       = "route.indeterminate"
 	DiagnosisUpstreamErrorObserved    = "upstream.error_observed"
 	DiagnosisTargetUnattributed       = "evidence.target_unattributed"
 	DiagnosisObservationUnavailable   = "evidence.observation_unavailable"

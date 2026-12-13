@@ -653,7 +653,19 @@ sends no traffic, never reads the configuration file on disk, and does not need
   the finding is `evidence.stale_generation`.
 - **Budgets:** one request ID, at most 512 tail records and 1 MiB of record
   data, 2 seconds, and one diagnosis at a time per principal. Hitting a budget
-  yields `evidence.limit_reached` with no conclusion.
+  yields `evidence.limit_reached` with no conclusion. The duration budget
+  covers routing and the evidence read: the response does not wait for a read
+  that is still running, and the principal's slot stays held until that read
+  returns. Routing reuses one compiled table per serving generation.
+- **Data:** selected targets are projected from the published (unresolved)
+  configuration, as `GET /api/v1/status` shows it. Secret references stay
+  unresolved, and URL userinfo, query and fragment read `REDACTED`. The
+  request takes no headers or query string, so a candidate location with
+  `match.headers` or `match.query` makes the finding `route.indeterminate`.
+  A path or host that the tail stores only in a redacted, shortened or
+  truncated form makes it `evidence.ambiguous`. `next_check.request` is
+  offered only for `GET`/`HEAD` with a valid host and listener, and each
+  argument is POSIX single-quoted.
 - **Fields:** the finding keeps `simulation`, observed `evidence`,
   `attribution` (always `unattributed` today, because the tail names no
   upstream) and `conclusion` separate. It also carries `limitations`, a

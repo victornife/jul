@@ -10,7 +10,9 @@ package diagnose
 
 import (
 	"fmt"
+	"net"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,6 +31,7 @@ const (
 	PermStatusRead        = "status:read"
 	PermObservabilityRead = "observability:read"
 	DocsLocations         = "docs/configuration.md#serverslocations"
+	DocsPredicates        = "docs/configuration.md#request-predicates"
 	DocsAccessLog         = "docs/configuration.md#observabilityaccess_log"
 	DocsDiagnose          = "docs/ask-jul.md#diagnose-a-request"
 	AccessLogEnabledField = "observability.access_log.enabled"
@@ -42,6 +45,10 @@ type Simulation struct {
 	Scheme string
 	// Problem explains why no route was simulated; empty when Selected is set.
 	Problem string
+	// Indeterminate names the header and query predicates on visited
+	// locations. A diagnosis takes no request headers or query, so when any
+	// exist the real winner may differ and Selected is nil.
+	Indeterminate []string
 }
 
 // ObservationState says what the access-log tail read produced.
@@ -91,6 +98,9 @@ type Observation struct {
 // the host and redacts the path, so correlation compares those forms.
 type Key struct {
 	Method, Host, Path string
+	// Inexact explains why the tail form cannot distinguish the supplied
+	// request from others, for example a redacted path; empty when it can.
+	Inexact string
 }
 
 // Input is everything the classifier consumes. It performs no reads.
@@ -182,6 +192,15 @@ func Diagnose(in Input) adminapi.Diagnosis {
 			d.NextCheck.Request = copyableRequest(in)
 			return d
 		}
+	}
+
+	if len(in.Simulation.Indeterminate) > 0 {
+		d.Code = adminapi.DiagnosisRouteIndeterminate
+		d.Summary = fmt.Sprintf("The serving selection depends on request headers or query parameters, which a diagnosis does not take (%s). The observed outcome is shown separately. No routing conclusion is drawn.",
+			strings.Join(in.Simulation.Indeterminate, ", "))
+		d.NextCheck = next("Compare the headers and query string the client sent with those predicates in the serving configuration.", statusCheck(), logsCheck())
+		d.NextCheck.Docs = DocsPredicates
+		return d
 	}
 
 	if in.Simulation.Selected == nil {
@@ -283,6 +302,8 @@ func ambiguity(in Input, matches []Record) string {
 		return "the record's host is " + r.Host + ", not " + in.Key.Host
 	case r.Path != in.Key.Path:
 		return "the record's path is " + r.Path + ", not " + in.Key.Path
+	case in.Key.Inexact != "":
+		return in.Key.Inexact
 	case len(in.HostListeners) > 1:
 		return fmt.Sprintf("%d listeners accept host %s and the record names none", len(in.HostListeners), in.Key.Host)
 	}
@@ -416,7 +437,9 @@ func describeTarget(t adminapi.DiagnosisTarget) string {
 }
 
 // copyableRequest returns a curl command the operator may run. It is offered
-// only for GET and HEAD, which are safe to repeat; Jul never sends it.
+// only for GET and HEAD, which are safe to repeat, and only when every part is
+// a well-formed request component; Jul never sends it. Each argument is
+// shell-quoted, so no request field can change what the shell runs.
 func copyableRequest(in Input) string {
 	method := in.Scope.Method
 	if method != "GET" && method != "HEAD" {
@@ -426,39 +449,91 @@ func copyableRequest(in Input) string {
 	if listen == "" && in.Simulation.Selected != nil {
 		listen = in.Simulation.Selected.Listen
 	}
-	if listen == "" {
-		return ""
-	}
 	scheme := in.Simulation.Scheme
 	if scheme == "" {
 		scheme = "http"
+	}
+	dial, ok := dialAddress(listen)
+	if !ok || (scheme != "http" && scheme != "https") || !validHostHeader(in.Scope.Host) || !strings.HasPrefix(in.Scope.Path, "/") {
+		return ""
 	}
 	id := in.FreshRequestID
 	if id == "" {
 		id = "diag-<unique>"
 	}
-	u := url.URL{Scheme: scheme, Host: dialAddress(listen), Path: in.Scope.Path}
-	flag := ""
+	u := url.URL{Scheme: scheme, Host: dial, Path: in.Scope.Path}
+	args := []string{"curl", "-sS"}
 	if method == "HEAD" {
-		flag = " -I"
+		args = append(args, "-I")
 	}
-	return fmt.Sprintf("curl -sS%s -o /dev/null -w '%%{http_code}\\n' -H 'Host: %s' -H 'X-Request-ID: %s' '%s'",
-		flag, in.Scope.Host, id, u.String())
+	args = append(args, "-o", "/dev/null", "-w", `%{http_code}\n`,
+		"-H", "Host: "+in.Scope.Host, "-H", "X-Request-ID: "+id, "--", u.String())
+	for i, a := range args {
+		args[i] = shellQuote(a)
+	}
+	return strings.Join(args, " ")
 }
 
-// dialAddress turns a listen address into one a local client can dial.
-func dialAddress(listen string) string {
-	i := strings.LastIndex(listen, ":")
-	if i < 0 {
-		return listen
+// shellQuote renders s as one POSIX shell word. Plain words stay bare; any
+// other value is single-quoted with embedded quotes closed and escaped.
+func shellQuote(s string) string {
+	if s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_./") == "" {
+		return s
 	}
-	host, port := strings.Trim(listen[:i], "[]"), listen[i+1:]
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// validHostHeader accepts a DNS name or IP literal with an optional port.
+func validHostHeader(h string) bool {
+	host, port := h, ""
+	if strings.HasPrefix(h, "[") || strings.Count(h, ":") == 1 {
+		var err error
+		if host, port, err = net.SplitHostPort(h); err != nil {
+			if !strings.HasPrefix(h, "[") || !strings.HasSuffix(h, "]") {
+				return false
+			}
+			host, port = h[1:len(h)-1], ""
+		}
+		if strings.HasPrefix(h, "[") && net.ParseIP(host) == nil {
+			return false
+		}
+	}
+	return validPort(port, true) && validHostName(host)
+}
+
+func validHostName(h string) bool {
+	if h == "" || len(h) > 253 {
+		return false
+	}
+	if net.ParseIP(h) != nil {
+		return true
+	}
+	return strings.Trim(h, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-.") == "" &&
+		!strings.HasPrefix(h, "-") && !strings.HasPrefix(h, ".")
+}
+
+func validPort(p string, optional bool) bool {
+	if p == "" {
+		return optional
+	}
+	n, err := strconv.Atoi(p)
+	return err == nil && n > 0 && n < 65536 && strconv.Itoa(n) == p
+}
+
+// dialAddress turns a host:port listen address into one a local client can
+// dial. It reports false for anything else, such as a unix socket or an
+// unresolved reference, so no command is offered for it.
+func dialAddress(listen string) (string, bool) {
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil || !validPort(port, false) {
+		return "", false
+	}
 	switch host {
 	case "", "0.0.0.0", "::":
 		host = "127.0.0.1"
 	}
-	if strings.Contains(host, ":") {
-		host = "[" + host + "]"
+	if !validHostName(host) {
+		return "", false
 	}
-	return host + ":" + port
+	return net.JoinHostPort(host, port), true
 }
