@@ -102,16 +102,20 @@ def build_config(lab: Path, source: str) -> str:
     return base[:cut] + overlay + "\n" + base[cut:]
 
 
+def lab_env(base) -> dict:
+    """The lab's base environment: no proxies and no caller Jul settings or credentials."""
+    return {k: v for k, v in base.items()
+            if not k.startswith("JUL_") and k not in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")}
+
+
 class Lab:
     def __init__(self, jul: str, lab: Path):
         self.jul = jul
         self.lab = lab
         self.admin_token = secrets.token_hex(24)
         self.reader_token = secrets.token_hex(24)
-        self.env = dict(os.environ, FIXTURE_ADMIN_TOKEN=self.admin_token,
+        self.env = dict(lab_env(os.environ), FIXTURE_ADMIN_TOKEN=self.admin_token,
                         FIXTURE_READER_TOKEN=self.reader_token)
-        for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "JUL_ENDPOINT"):
-            self.env.pop(name, None)
         self.upstreams: dict[int, subprocess.Popen] = {}
         self.server: subprocess.Popen | None = None
         self.server_toml = lab / "server.toml"
@@ -184,10 +188,16 @@ class Lab:
             raise FixtureError(f"status returned {code}")
         return json.loads(body)
 
-    def cli_status(self) -> dict:
-        """`jul status --json` as a `status:read` reader, the next check a finding names."""
-        res = subprocess.run([self.jul, "status", "--json"], capture_output=True, text=True, timeout=30,
-                             env={**self.env, "JUL_ENDPOINT": ADMIN, "JUL_TOKEN": self.reader_token})
+    def cli_status(self, caller_env: dict | None = None) -> dict:
+        """`jul status --json` as a `status:read` reader, the next check a finding names.
+
+        The reader token goes on stdin through ``--token-file -``, the highest
+        credential precedence, and the environment is scrubbed again, so an
+        operator's JUL_TOKEN_FILE, JUL_TOKEN or endpoint can never be used.
+        """
+        res = subprocess.run([self.jul, "status", "--json", "--endpoint", ADMIN, "--token-file", "-"],
+                             input=self.reader_token, capture_output=True, text=True, timeout=30,
+                             env=lab_env({**self.env, **(caller_env or {})}))
         out = json.loads(res.stdout or "{}")
         if res.returncode != 0 or not out.get("ok"):
             raise FixtureError(f"jul status --json failed ({res.returncode}): {out.get('error')}")
@@ -458,6 +468,10 @@ def self_test() -> int:
                            "observations": observations, "intended_target": intended, **extra})
         if got != want:
             failures.append(f"{name}: got {got!r}, want {want!r}")
+    scrubbed = lab_env({"PATH": "/bin", "JUL_TOKEN_FILE": "/x", "JUL_TOKEN": "t", "JUL_ADMIN_TOKEN": "a",
+                        "JUL_ENDPOINT": "https://e", "HTTPS_PROXY": "p"})
+    if scrubbed != {"PATH": "/bin"}:
+        failures.append(f"lab_env kept caller settings: {sorted(scrubbed)}")
     rec = {"serving_version": "ev1:a", "boot_id": "b1"}
     for live, want in (({**rec}, "current"), ({**rec, "serving_version": "ev1:b"}, "superseded"),
                        ({**rec, "boot_id": "b2"}, "superseded"), ({"serving_version": "ev1:a"}, "unknown")):
@@ -471,7 +485,7 @@ def self_test() -> int:
     if failures:
         print("FAIL", *failures, sep="\n  ", file=sys.stderr)
         return 1
-    print(f"PASS self-test: {len(SELF_TEST_CASES) + 6} cases, next checks for {len(truth['scenarios'])} scenarios")
+    print(f"PASS self-test: {len(SELF_TEST_CASES) + 7} cases, next checks for {len(truth['scenarios'])} scenarios")
     return 0
 
 
@@ -564,6 +578,11 @@ def main() -> int:
         obs = observe(lab, req, "diag-s1-wrong-route")
         code, sim = lab.route_test(req)
         status1 = lab.status()
+        # Regression: a caller's token file or token must never reach the lab CLI.
+        poisoned = {"JUL_TOKEN_FILE": str(lab.lab / "operator-token-must-not-be-read"), "JUL_TOKEN": "operator-token",
+                    "JUL_ENDPOINT": "https://operator.invalid"}
+        check(failures, "setup", "caller JUL_TOKEN_FILE/JUL_TOKEN/JUL_ENDPOINT ignored",
+              lab.cli_status(poisoned).get("serving_version"), status1["serving_version"])
         record("S1-wrong-route", obs, status1, sim, t0)
 
         # S4a: a valid simulation with no runtime observation for the reference.

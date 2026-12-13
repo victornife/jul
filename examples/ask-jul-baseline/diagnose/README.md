@@ -19,9 +19,13 @@ python3 scripts/askjul-diagnose-fixture.py --jul /absolute/path/to/jul \
 Ports 18081, 18082, 18083 and 18090 must be free. If any has a listener, the
 script stops before starting anything. It builds `server.toml` from
 `../jul.toml` or `../fixed.toml` plus the overlay inside a new `0700`
-directory, validates each with `jul check`, generates per-run tokens in the
-environment only, and removes the directory unless `--keep` is given. The
-evidence file replaces the lab path with `$LAB` and never contains a token.
+directory, validates each with `jul check`, generates per-run tokens that are
+never written to disk, and removes the directory unless `--keep` is given.
+Every `JUL_*` variable and proxy setting from your shell is removed before
+anything starts, so the lab never uses your `JUL_TOKEN_FILE`, `JUL_TOKEN` or
+endpoint. `jul status --json` receives the reader token on stdin
+(`--token-file -`). The evidence file replaces the lab path with `$LAB` and
+never contains a token.
 
 To check the reference classifier against its counterexamples without a
 binary, ports or a lab directory, run:
