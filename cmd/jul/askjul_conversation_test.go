@@ -48,6 +48,25 @@ func useAskJulStreams(t *testing.T, out, errOut io.Writer, input io.Reader) {
 	})
 }
 
+// askJulAnswerer types each batch of answers only once a confirmation prompt
+// has been written, the way an operator answers a review they have seen.
+type askJulAnswerer struct {
+	bytes.Buffer
+	typeLine func(string)
+	answers  [][]string
+}
+
+func (a *askJulAnswerer) Write(p []byte) (int, error) {
+	n, err := a.Buffer.Write(p)
+	if bytes.Contains(p, []byte("Send this request?")) && len(a.answers) > 0 {
+		for _, line := range a.answers[0] {
+			a.typeLine(line)
+		}
+		a.answers = a.answers[1:]
+	}
+	return n, err
+}
+
 func waitForAskJulOutput(t *testing.T, out *lockedBuffer, text string, count int) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
@@ -133,7 +152,7 @@ func TestAskJulCancelledConfirmationRetiresPreview(t *testing.T) {
 	overview := runtime.Overview(context.Background())
 	useAskJulStreams(t, io.Discard, io.Discard, strings.NewReader(""))
 	ctx, cancel := context.WithCancel(context.Background())
-	lines := make(chan askJulLine)
+	lines := newAskJulInputLines()
 	go func() {
 		time.Sleep(20 * time.Millisecond)
 		cancel()
@@ -211,11 +230,11 @@ func TestAskJulPreviewWriteFailureStopsBeforeConfirmation(t *testing.T) {
 	if err := printAskJulPreview(preview); err == nil || !strings.Contains(err.Error(), "preview could not be displayed") {
 		t.Fatalf("preview write failure = %v", err)
 	}
-	lines := make(chan askJulLine, 1)
-	lines <- askJulLine{text: "y"}
+	lines := newAskJulInputLines()
+	lines.push("y")
 	_, _, err = askJulRequest(context.Background(), runtime, runtime.Overview(context.Background()),
 		askjul.Request{QuestionID: "first-proxy"}, true, lines)
-	if err == nil || len(lines) != 1 {
+	if err == nil || lines.discard() != 1 {
 		t.Fatalf("confirmation was read after a failed preview: %v", err)
 	}
 }
@@ -265,16 +284,16 @@ func TestAskJulPreviewSwitchesEarlierConversationAndRetiresOldApproval(t *testin
 	oldPreviewed := askJulPreviewed
 	askJulPreviewed = func(p askjul.Preview) { previews = append(previews, p) }
 	t.Cleanup(func() { askJulPreviewed = oldPreviewed })
-	var out bytes.Buffer
-	useAskJulStreams(t, &out, io.Discard, strings.NewReader(""))
+	lines := newAskJulInputLines()
+	// Jul includes the turn for a follow-up; "c" drops it, a second "c"
+	// brings it back, and "n" declines the final review.
+	out := &askJulAnswerer{typeLine: lines.push, answers: [][]string{{"c"}, {"c"}, {"n"}}}
+	useAskJulStreams(t, out, io.Discard, strings.NewReader(""))
 	route := askjul.Turn{
 		Question: "A broader route wins when I expected an exact match. Why?",
 		Answer:   "The exact route is checked before the prefix route.",
 		TopicIDs: []string{"route-selection"},
 	}
-	// Jul includes the turn for a follow-up; "c" drops it, a second "c"
-	// brings it back, and "n" declines the final review.
-	lines := askJulLines(strings.NewReader("c\nc\nn\n"))
 	request := askjul.Request{Question: "How can I tell if that route is checked before a prefix match?", Context: askjul.Context{Turns: []askjul.Turn{route}}}
 	overview := runtime.Overview(context.Background())
 	if _, _, err := askJulRequest(context.Background(), runtime, overview, request, true, lines); err != nil {
@@ -403,7 +422,7 @@ func TestAskJulChatKeepsTheCorrectedTurnWhenItsRepeatFails(t *testing.T) {
 	old := askJulTurn
 	t.Cleanup(func() { askJulTurn = old })
 	askJulTurn = func(ctx context.Context, runtime *askjul.Runtime, overview askjul.Overview, request askjul.Request,
-		allow bool, lines <-chan askJulLine) (askjul.Result, bool, error) {
+		allow bool, lines *askJulInputLines) (askjul.Result, bool, error) {
 		if request.ContextUse != "" {
 			return askjul.Result{ProviderEgress: "not_sent"}, false, errors.New("injected repeat failure")
 		}
@@ -428,8 +447,9 @@ func TestAskJulReviewDoesNotRepeatTheContextDecision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out bytes.Buffer
-	useAskJulStreams(t, &out, io.Discard, strings.NewReader(""))
+	lines := newAskJulInputLines()
+	out := &askJulAnswerer{typeLine: lines.push, answers: [][]string{{"n"}}}
+	useAskJulStreams(t, out, io.Discard, strings.NewReader(""))
 	route := askjul.Turn{
 		Question: "A broader route wins when I expected an exact match. Why?",
 		Answer:   "The exact route is checked before the prefix route.",
@@ -437,7 +457,7 @@ func TestAskJulReviewDoesNotRepeatTheContextDecision(t *testing.T) {
 	}
 	request := askjul.Request{Question: "Why does that route have priority?", Context: askjul.Context{Turns: []askjul.Turn{route}}}
 	result, reviewed, err := askJulRequest(context.Background(), runtime, runtime.Overview(context.Background()),
-		request, true, askJulLines(strings.NewReader("n\n")))
+		request, true, lines)
 	if err != nil || !reviewed {
 		t.Fatalf("reviewed = %v, err = %v", reviewed, err)
 	}
@@ -458,7 +478,7 @@ func TestAskJulChatKeepsTheCorrectedTurnWhenItsRepeatAddsNothing(t *testing.T) {
 	old := askJulTurn
 	t.Cleanup(func() { askJulTurn = old })
 	askJulTurn = func(ctx context.Context, runtime *askjul.Runtime, overview askjul.Overview, request askjul.Request,
-		allow bool, lines <-chan askJulLine) (askjul.Result, bool, error) {
+		allow bool, lines *askJulInputLines) (askjul.Result, bool, error) {
 		if request.ContextUse != "" {
 			// A declined or unanswered repeat returns no carried turn.
 			return askjul.Result{Status: "cancelled", ProviderEgress: "not_sent",
@@ -502,5 +522,87 @@ func TestAskJulChatShowsTheStandaloneResultAfterAClarification(t *testing.T) {
 	}
 	if !strings.Contains(after, "Ask Jul: insufficient_evidence (no_matching_sources)") {
 		t.Errorf("standalone lookup result not shown:\n%s", after)
+	}
+}
+
+func TestAskJulConfirmationIgnoresLinesTypedBeforeEachReview(t *testing.T) {
+	path := askJulSettingsFile(t, `credential_ref = "${env:ASKJUL_TYPEAHEAD_CREDENTIAL}"`)
+	runtime, err := askjul.NewOperatorRuntime(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var previews []askjul.Preview
+	oldPreviewed := askJulPreviewed
+	askJulPreviewed = func(p askjul.Preview) { previews = append(previews, p) }
+	t.Cleanup(func() { askJulPreviewed = oldPreviewed })
+	lines := newAskJulInputLines()
+	// "yes" is typed while Jul prepares the first review. At that review the
+	// operator switches with "c" and types "y" at once, before the second
+	// review exists; only the "n" typed at the second review counts.
+	lines.push("yes")
+	out := &askJulAnswerer{typeLine: lines.push, answers: [][]string{{"c", "y"}, {"n"}}}
+	useAskJulStreams(t, out, io.Discard, strings.NewReader(""))
+	route := askjul.Turn{
+		Question: "A broader route wins when I expected an exact match. Why?",
+		Answer:   "The exact route is checked before the prefix route.",
+		TopicIDs: []string{"route-selection"},
+	}
+	request := askjul.Request{Question: "How can I tell if that route is checked before a prefix match?", Context: askjul.Context{Turns: []askjul.Turn{route}}}
+	result, reviewed, err := askJulRequest(context.Background(), runtime, runtime.Overview(context.Background()), request, true, lines)
+	if err != nil || !reviewed || result.ProviderEgress != "not_sent" {
+		t.Fatalf("result = %+v, reviewed = %v, err = %v", result, reviewed, err)
+	}
+	text := out.String()
+	if n := strings.Count(text, "Ignored 1 line(s) typed before this review was shown. Only an answer typed now counts.\nSend this request?"); n != 2 {
+		t.Errorf("typed-ahead notice shown %d times before a prompt, want 2:\n%s", n, text)
+	}
+	if !strings.Contains(text, "Provider request cancelled; nothing was sent.") {
+		t.Errorf("the answer typed at the second review did not decide it:\n%s", text)
+	}
+	if len(previews) != 2 {
+		t.Fatalf("previews = %d, want 2", len(previews))
+	}
+	for i, preview := range previews {
+		if stale := runtime.Confirm(context.Background(), preview.Token, "operator-local", true, allowAskJul); stale.Reason != "preview_expired_or_unknown" {
+			t.Errorf("preview %d is still sendable: %+v", i, stale)
+		}
+	}
+}
+
+func TestAskJulChatConfirmationIgnoresTypeAhead(t *testing.T) {
+	path := askJulSettingsFile(t, `credential_ref = "${env:ASKJUL_CHAT_TYPEAHEAD_CREDENTIAL}"`)
+	runtime, err := askjul.NewOperatorRuntime(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, writer := io.Pipe()
+	t.Cleanup(func() { _ = writer.Close() })
+	out := &lockedBuffer{}
+	useAskJulStreams(t, out, io.Discard, reader)
+	done := make(chan int, 1)
+	go func() { done <- runAskJulChat(context.Background(), runtime, make(chan os.Signal)) }()
+
+	waitForAskJulOutput(t, out, "ask> ", 1)
+	// The question and a "y" arrive together, before Jul shows the review.
+	if _, err := io.WriteString(writer, "How do I start and validate a first reverse proxy?\ny\n"); err != nil {
+		t.Fatal(err)
+	}
+	waitForAskJulOutput(t, out, "Ignored 1 line(s) typed before this review was shown. Only an answer typed now counts.\nSend this request? [y/N]: ", 1)
+	if strings.Contains(out.String(), "Provider egress: sent") || strings.Contains(out.String(), "Provider request cancelled") {
+		t.Fatalf("the typed-ahead line answered the review:\n%s", out.String())
+	}
+	if _, err := io.WriteString(writer, "n\n/quit\n"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("exit = %d:\n%s", code, out.String())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("session did not end")
+	}
+	if !strings.Contains(out.String(), "Provider request cancelled; nothing was sent.") {
+		t.Fatalf("the answer typed after the review did not decide it:\n%s", out.String())
 	}
 }

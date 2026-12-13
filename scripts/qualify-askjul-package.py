@@ -692,6 +692,9 @@ def cli_example_checks(evidence, packages, work):
                     f"exit {result.returncode}; importer absent from Lean+askjul")
 
 
+TYPE_AHEAD_NOTICE = "Ignored 1 line(s) typed before this review was shown. Only an answer typed now counts."
+
+
 class Terminal:
     """Runs a packaged `jul ask` session on a pseudo-terminal (POSIX only)."""
 
@@ -776,8 +779,10 @@ def cli_session_checks(evidence, packages, work):
         outcome["preview"] = "Exact question: " + FIRST_PROXY_QUESTION in session.expect("Send this request? [y/N]: ")
         session.interrupt()
         outcome["cancelled"] = session.expect("ask> ")
-        session.send("How do I validate a configuration with jul check?")
-        session.expect("Send this request? [y/N]: ")
+        # Terminal type-ahead: "y" is entered with the question, before the
+        # review exists, so it must not answer that review.
+        session.send("How do I validate a configuration with jul check?\ny")
+        outcome["type_ahead"] = session.expect("Send this request? [y/N]: ")
         session.send("n")
         outcome["declined"] = session.expect("ask> ")
         session.interrupt()
@@ -791,6 +796,11 @@ def cli_session_checks(evidence, packages, work):
                     in outcome.get("cancelled", ""),
                     "Ctrl+C at the consent prompt cancels the turn, sends nothing and returns to ask>"
                     if "cancelled" in outcome else outcome.get("error", "no preview"))
+    evidence.record("cli-confirmation-ignores-type-ahead", profile,
+                    TYPE_AHEAD_NOTICE in outcome.get("type_ahead", "")
+                    and "Provider egress: sent" not in outcome.get("type_ahead", ""),
+                    "a line typed before the review is ignored and reported; only the answer typed at the prompt counts"
+                    if "type_ahead" in outcome else outcome.get("error", "no review"))
     evidence.record("cli-decline-and-exit", profile,
                     "Provider request cancelled; nothing was sent." in outcome.get("declined", "") and code == 130,
                     f"decline sends nothing; Ctrl+C at ask> ends the session with exit {code}")

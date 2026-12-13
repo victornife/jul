@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"unicode"
 
@@ -41,9 +42,105 @@ var (
 	askJulTurn = askJulRequest
 )
 
-type askJulLine struct {
-	text string
-	err  error
+// askJulPendingLineLimit bounds the lines typed ahead of a prompt that a
+// session keeps; later ones are dropped and reported.
+const askJulPendingLineLimit = 64
+
+// askJulInputLines holds terminal lines as they are entered. Its reader never
+// waits for a consumer, so no typed line is left in the terminal or a reader
+// buffer where it could later pass for an answer to a review it predates.
+type askJulInputLines struct {
+	mu      sync.Mutex
+	pending []string
+	dropped int
+	// end is the final read error, or nil at EOF, once ended is set. It is
+	// reported once, as the line reader always has: EOF reads as one empty
+	// line (so Ctrl+D declines a review) and an error is returned; after
+	// that the input reads as closed.
+	end      error
+	ended    bool
+	endTaken bool
+	wake     chan struct{}
+}
+
+func newAskJulInputLines() *askJulInputLines {
+	return &askJulInputLines{wake: make(chan struct{}, 1)}
+}
+
+func (l *askJulInputLines) push(line string) {
+	l.mu.Lock()
+	if len(l.pending) < askJulPendingLineLimit {
+		l.pending = append(l.pending, line)
+	} else {
+		l.dropped++
+	}
+	l.mu.Unlock()
+	l.signal()
+}
+
+func (l *askJulInputLines) finish(err error) {
+	l.mu.Lock()
+	l.end, l.ended = err, true
+	l.mu.Unlock()
+	l.signal()
+}
+
+func (l *askJulInputLines) signal() {
+	select {
+	case l.wake <- struct{}{}:
+	default:
+	}
+}
+
+// next returns the oldest unread line. ok is false when ctx ends or the input
+// has ended; err reports a failed read.
+func (l *askJulInputLines) next(ctx context.Context) (string, bool, error) {
+	for {
+		l.mu.Lock()
+		if len(l.pending) > 0 {
+			line := l.pending[0]
+			l.pending = l.pending[1:]
+			l.mu.Unlock()
+			return line, true, nil
+		}
+		if l.ended {
+			end, first := l.end, !l.endTaken
+			l.endTaken = true
+			l.mu.Unlock()
+			if first && end == nil {
+				return "", true, nil
+			}
+			if first {
+				return "", false, end
+			}
+			return "", false, nil
+		}
+		l.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return "", false, nil
+		case <-l.wake:
+		}
+	}
+}
+
+// discard drops every line entered so far, including any dropped for the
+// limit, and reports how many there were. End of input is kept.
+func (l *askJulInputLines) discard() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := len(l.pending) + l.dropped
+	l.pending, l.dropped = nil, 0
+	return n
+}
+
+// takeDropped reports, once, how many lines were dropped for the limit.
+func (l *askJulInputLines) takeDropped() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := l.dropped
+	l.dropped = 0
+	return n
 }
 
 type askJulProviderQuestion struct {
@@ -119,7 +216,7 @@ func cmdAskJul(args []string) int {
 		return 2
 	}
 	overview := runtime.Overview(ctx)
-	var lines <-chan askJulLine
+	var lines *askJulInputLines
 	if terminal {
 		lines = askJulLines(askJulInput)
 	}
@@ -192,6 +289,9 @@ func runAskJulChat(ctx context.Context, runtime *askjul.Runtime, interrupts <-ch
 	var retryResult askjul.Result
 	var restore *askJulRestore
 	for {
+		if n := lines.takeDropped(); n > 0 {
+			fmt.Fprintf(stdout, "Ignored %d line(s) typed while Jul was busy; at most %d are kept.\n", n, askJulPendingLineLimit)
+		}
 		fmt.Fprint(stdout, "ask> ")
 		promptCtx, stopPrompt := withAskJulInterrupt(ctx, interrupts)
 		line, ok, err := nextAskJulLine(promptCtx, lines)
@@ -325,7 +425,7 @@ func askJulRequest(
 	overview askjul.Overview,
 	request askjul.Request,
 	allowConfirmation bool,
-	lines <-chan askJulLine,
+	lines *askJulInputLines,
 ) (askjul.Result, bool, error) {
 	for {
 		preview, result := runtime.PrepareRequest(ctx, request, "operator-local")
@@ -345,7 +445,15 @@ func askJulRequest(
 			return result, false, fmt.Errorf("could not review the exact provider request; nothing was sent: %w", err)
 		}
 		askJulPreviewed(preview)
+		// Consent must follow this review, so anything typed while Jul was
+		// preparing it, including the answer meant for an earlier review, is
+		// dropped before the prompt appears.
 		switchable := preview.ContextUse != "none"
+		if err := printAskJulConfirmationPrompt(preview, lines.discard()); err != nil {
+			runtime.Confirm(context.WithoutCancel(ctx), preview.Token, "operator-local", false, allowAskJul)
+			result.ProviderEgress = "not_sent"
+			return result, true, fmt.Errorf("could not ask for confirmation; nothing was sent: %w", err)
+		}
 		answer, err := readAskJulConfirmation(ctx, lines, switchable)
 		if err != nil {
 			// Retire the preview so it can never be confirmed later.
@@ -595,16 +703,26 @@ func printAskJulPreview(preview askjul.Preview) error {
 		fmt.Fprintf(out, "\n--- %s · %s ---\n%s\n", safeAskJulText(source.TopicID),
 			askJulSourceRef(source.Source, source.Anchor), safeAskJulText(source.Content))
 	}
+	if out.err != nil {
+		return fmt.Errorf("preview could not be displayed: %w", out.err)
+	}
+	return nil
+}
+
+// printAskJulConfirmationPrompt asks about the review just shown, first
+// reporting any lines that were typed before it and ignored.
+func printAskJulConfirmationPrompt(preview askjul.Preview, ignored int) error {
+	out := &askJulCheckedWriter{w: stdout}
+	if ignored > 0 {
+		fmt.Fprintf(out, "\nIgnored %d line(s) typed before this review was shown. Only an answer typed now counts.\n", ignored)
+	}
 	switch preview.ContextUse {
 	case "included", "omitted":
 		fmt.Fprintf(out, "Send this request? [y/N, c = prepare again %s]: ", askJulContextAction(string(preview.ContextUse)))
 	default:
 		fmt.Fprint(out, "Send this request? [y/N]: ")
 	}
-	if out.err != nil {
-		return fmt.Errorf("preview could not be displayed: %w", out.err)
-	}
-	return nil
+	return out.err
 }
 
 func sameAskJulBuild(left, right askjul.BuildInfo) bool {
@@ -623,7 +741,7 @@ const (
 	askJulSwitch
 )
 
-func readAskJulConfirmation(ctx context.Context, lines <-chan askJulLine, switchable bool) (askJulAnswer, error) {
+func readAskJulConfirmation(ctx context.Context, lines *askJulInputLines, switchable bool) (askJulAnswer, error) {
 	line, ok, err := nextAskJulLine(ctx, lines)
 	if err != nil {
 		return askJulDecline, err
@@ -642,33 +760,25 @@ func readAskJulConfirmation(ctx context.Context, lines <-chan askJulLine, switch
 	return askJulDecline, nil
 }
 
-func askJulLines(input io.Reader) <-chan askJulLine {
-	lines := make(chan askJulLine, 1)
+// askJulLines reads input line by line for the life of the process.
+func askJulLines(input io.Reader) *askJulInputLines {
+	lines := newAskJulInputLines()
 	go func() {
 		scanner := bufio.NewScanner(input)
 		scanner.Buffer(make([]byte, 1024), askJulQuestionLimit()+1)
 		for scanner.Scan() {
-			lines <- askJulLine{text: scanner.Text()}
+			lines.push(scanner.Text())
 		}
-		lines <- askJulLine{err: scanner.Err()}
-		close(lines)
+		lines.finish(scanner.Err())
 	}()
 	return lines
 }
 
-func nextAskJulLine(ctx context.Context, lines <-chan askJulLine) (string, bool, error) {
-	select {
-	case <-ctx.Done():
+func nextAskJulLine(ctx context.Context, lines *askJulInputLines) (string, bool, error) {
+	if ctx.Err() != nil {
 		return "", false, nil
-	case item, ok := <-lines:
-		if !ok {
-			return "", false, nil
-		}
-		if item.err != nil {
-			return "", false, item.err
-		}
-		return item.text, true, nil
 	}
+	return lines.next(ctx)
 }
 
 func readAskJulQuestion(input io.Reader) (string, error) {

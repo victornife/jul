@@ -234,33 +234,37 @@ export function AskJulPanel() {
 
   useEffect(() => {
     mounted.current = true;
-    // Invalidate locally before leaving so BFCache cannot restore a dead
-    // consent token as a sendable review.
-    const onPageHide = () => {
+    // Leaving or returning withdraws only what could still be sent: an
+    // in-flight request and a sendable review. A completed answer, its
+    // context decision and a corrected turn being put back are kept, so
+    // BFCache can never restore a dead consent token as a sendable review.
+    const dismissSendable = (): boolean => {
       abandonCurrentRequest();
-      for (const pending of retiring.current) void retirePreview(pending, true);
       const current = previewRef.current;
       previewRef.current = undefined;
       if (current) {
         setPreview(undefined);
         setResult(undefined);
-        announce(
-          "The earlier review was dismissed when you left this page. Prepare again to review the current request.",
-        );
         void retirePreview(current, true);
       }
       putBackCorrectedTurn();
+      return current !== undefined;
+    };
+    const onPageHide = () => {
+      for (const pending of retiring.current) void retirePreview(pending, true);
+      if (dismissSendable())
+        announce(
+          "The earlier review was dismissed when you left this page. Prepare again to review the current request.",
+        );
     };
     const onPageShow = (event: PageTransitionEvent) => {
       if (!event.persisted) return;
-      abandonCurrentRequest();
-      previewRef.current = undefined;
+      // A hidden page may resume before its pagehide render was committed.
       setPreview(undefined);
-      setResult(undefined);
+      dismissSendable();
       announce(
         "You returned to Ask Jul. Any earlier review was cleared; prepare again to review the current request.",
       );
-      putBackCorrectedTurn();
     };
     window.addEventListener("pagehide", onPageHide);
     window.addEventListener("pageshow", onPageShow);

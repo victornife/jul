@@ -124,13 +124,16 @@ func TestAskJulNonTTYWithConfiguredProviderNeverSends(t *testing.T) {
 func TestAskJulInteractiveCancelDoesNotResolveCredential(t *testing.T) {
 	t.Setenv("ASKJUL_CANCEL_CREDENTIAL", "")
 	path := askJulSettingsFile(t, `credential_ref = "${env:ASKJUL_CANCEL_CREDENTIAL}"`)
-	var out, errOut bytes.Buffer
+	var errOut bytes.Buffer
 	oldOut, oldErr, oldInput, oldTerminal := stdout, stderr, askJulInput, askJulTerminal
 	t.Cleanup(func() {
 		stdout, stderr, askJulInput, askJulTerminal = oldOut, oldErr, oldInput, oldTerminal
 	})
-	stdout, stderr = &out, &errOut
-	askJulInput = strings.NewReader("no\n")
+	reader, writer := io.Pipe()
+	t.Cleanup(func() { _ = writer.Close() })
+	out := &askJulAnswerer{typeLine: func(line string) { _, _ = io.WriteString(writer, line+"\n") }, answers: [][]string{{"no"}}}
+	stdout, stderr = out, &errOut
+	askJulInput = reader
 	askJulTerminal = func() bool { return true }
 
 	if code := cmdAskJul([]string{"--settings", path, "How do I start and validate a first reverse proxy?"}); code != 0 {
@@ -234,7 +237,6 @@ func TestAskJulPreviewShowsTheBuildFactsSentToProvider(t *testing.T) {
 		"Build capabilities sent:",
 		"Documentation manifest:",
 		"Exact question:",
-		"Send this request? [y/N]:",
 	} {
 		if !strings.Contains(out.String(), expected) {
 			t.Errorf("preview omitted %q: %s", expected, out.String())
@@ -518,21 +520,28 @@ func TestAskJulContextCommandsAndValidation(t *testing.T) {
 
 func TestAskJulInputAndOutputHelpers(t *testing.T) {
 	ctx := context.Background()
-	ready := make(chan askJulLine, 1)
-	ready <- askJulLine{text: "question"}
-	close(ready)
+	ready := newAskJulInputLines()
+	ready.push("question")
+	ready.finish(nil)
 	if line, ok, err := nextAskJulLine(ctx, ready); !ok || err != nil || line != "question" {
 		t.Fatalf("line read = %q, %t, %v", line, ok, err)
 	}
-	closed := make(chan askJulLine)
-	close(closed)
+	// EOF reads once as an empty line, then as closed.
+	closed := newAskJulInputLines()
+	closed.finish(nil)
+	if line, ok, err := nextAskJulLine(ctx, closed); !ok || err != nil || line != "" {
+		t.Fatalf("EOF line = %q, %t, %v", line, ok, err)
+	}
 	if _, ok, err := nextAskJulLine(ctx, closed); ok || err != nil {
 		t.Fatalf("closed line channel = %t, %v", ok, err)
 	}
-	readFailure := make(chan askJulLine, 1)
-	readFailure <- askJulLine{err: errors.New("line failure")}
+	readFailure := newAskJulInputLines()
+	readFailure.finish(errors.New("line failure"))
 	if _, ok, err := nextAskJulLine(ctx, readFailure); ok || err == nil {
 		t.Fatalf("line error was lost: %t, %v", ok, err)
+	}
+	if _, ok, err := nextAskJulLine(ctx, readFailure); ok || err != nil {
+		t.Fatalf("line error was reported twice: %t, %v", ok, err)
 	}
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
@@ -568,10 +577,27 @@ func TestAskJulInputAndOutputHelpers(t *testing.T) {
 	if answer, err := readAskJulConfirmation(ctx, closed, true); err == nil || answer != askJulDecline {
 		t.Fatalf("closed confirmation = %d, %v", answer, err)
 	}
-	confirmationFailure := make(chan askJulLine, 1)
-	confirmationFailure <- askJulLine{err: errors.New("confirmation input failed")}
+	confirmationFailure := newAskJulInputLines()
+	confirmationFailure.finish(errors.New("confirmation input failed"))
 	if answer, err := readAskJulConfirmation(ctx, confirmationFailure, true); err == nil || answer != askJulDecline {
 		t.Fatalf("confirmation read error = %d, %v", answer, err)
+	}
+	// Lines beyond the limit are dropped, reported once, and counted by a
+	// review that discards what was typed before it; end of input survives.
+	flood := newAskJulInputLines()
+	for i := 0; i <= askJulPendingLineLimit; i++ {
+		flood.push("y")
+	}
+	flood.finish(nil)
+	if dropped := flood.takeDropped(); dropped != 1 || flood.takeDropped() != 0 {
+		t.Fatalf("dropped lines = %d, want 1 reported once", dropped)
+	}
+	flood.push("y")
+	if discarded := flood.discard(); discarded != askJulPendingLineLimit+1 {
+		t.Fatalf("discarded lines = %d, want %d", discarded, askJulPendingLineLimit+1)
+	}
+	if line, ok, err := nextAskJulLine(ctx, flood); !ok || err != nil || line != "" {
+		t.Fatalf("input end was lost by discard: %q, %t, %v", line, ok, err)
 	}
 	if !allowAskJul(ctx, "operator-local") || allowAskJul(ctx, "viewer") {
 		t.Fatal("local CLI authorization accepted an unexpected principal")
@@ -686,5 +712,20 @@ func TestAskJulPreviewRejectsMismatchedRequestDetails(t *testing.T) {
 				t.Fatalf("invalid request displayed a confirmation prompt: %s", out.String())
 			}
 		})
+	}
+}
+
+func TestAskJulEndOfInputAtTheReviewDeclines(t *testing.T) {
+	path := askJulSettingsFile(t, `credential_ref = "${env:ASKJUL_EOF_CREDENTIAL}"`)
+	reader, writer := io.Pipe()
+	var errOut bytes.Buffer
+	// Ctrl+D at the prompt ends input after the review is shown.
+	out := &askJulAnswerer{typeLine: func(string) { _ = writer.Close() }, answers: [][]string{{""}}}
+	useAskJulStreams(t, out, &errOut, reader)
+	if code := cmdAskJul([]string{"--settings", path, "How do I start and validate a first reverse proxy?"}); code != 0 {
+		t.Fatalf("exit code = %d, stderr=%s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "Provider request cancelled; nothing was sent.") {
+		t.Fatalf("end of input did not decline the review:\n%s", out.String())
 	}
 }

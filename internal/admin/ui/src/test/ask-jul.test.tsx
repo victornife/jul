@@ -1584,7 +1584,7 @@ describe("Ask Jul conversations", () => {
   });
 
   it("keeps the corrected turn when its repeat is declined or the page is left", async () => {
-    for (const ending of ["decline", "pagehide"] as const) {
+    for (const ending of ["decline", "pagehide", "back"] as const) {
       let prepares = 0;
       vi.stubGlobal(
         "fetch",
@@ -1606,7 +1606,7 @@ describe("Ask Jul conversations", () => {
                 }),
               );
             // The repeat needs the provider, so it stops at a review.
-            if (ending === "pagehide") return new Promise<Response>(() => undefined);
+            if (ending !== "decline") return new Promise<Response>(() => undefined);
             return Promise.resolve(
               response({
                 preview: {
@@ -1639,8 +1639,18 @@ describe("Ask Jul conversations", () => {
       } else {
         await screen.findByRole("button", { name: "Cancel request" });
         fireEvent(window, new Event("pagehide"));
+        if (ending === "back") {
+          // Browser Back restores the page from BFCache after it was hidden.
+          const pageshow = new Event("pageshow");
+          Object.defineProperty(pageshow, "persisted", { value: true });
+          fireEvent(window, pageshow);
+          expect(screen.getByRole("status")).toHaveTextContent("Any earlier review was cleared");
+        }
       }
       expect(await screen.findByLabelText("Prior question 2")).toHaveValue("Why?");
+      expect(
+        screen.getByText("Run Jul with --proxy, then validate with jul check."),
+      ).toBeInTheDocument();
       expect(screen.getByText("not included (chosen by Jul)")).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Include earlier conversation" })).toBeEnabled();
       unmount();

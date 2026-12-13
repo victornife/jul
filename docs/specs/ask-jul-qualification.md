@@ -63,6 +63,7 @@ the extracted binary. It asserts:
 | `cli-build-question` | Lean+askjul | `jul ask` reports `unsupported (required_capability_not_compiled)` for the importer and cites the binary's generated capabilities |
 | `cli-follow-up-uses-generated-context` | Lean+askjul, Unix | in an interactive `jul ask` session on a pseudo-terminal, the first-proxy answer is followed by "How do I validate that?", answered from the unedited carried turn with a `cli-check` citation |
 | `cli-cancel-keeps-conversation`, `cli-decline-and-exit` | Lean+askjul, Unix | Ctrl+C at the consent prompt cancels only that turn, reports `not_sent` and returns to `ask>`; declining sends nothing; Ctrl+C at `ask>` ends the session with exit 130 |
+| `cli-confirmation-ignores-type-ahead` | Lean+askjul, Unix | A `y` entered with the question, before the review is shown, is ignored and reported; the review waits for an answer typed at its prompt, and `n` declines it |
 | `console-route` | Lean, Full, Lean+askjul | `/api/ask-jul/prepare` and `/confirm` return 404 in each, including Lean+askjul with an explicit `ask:use` principal |
 | `proxy-independent` | all | the first proxy keeps serving through every Ask Jul outcome |
 

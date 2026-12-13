@@ -362,7 +362,9 @@ workflows. If the binary lacks the tag, use `jul help`, `jul check`,
 
 The confirmation prompt is `Send this request? [y/N]:`. It appears only when
 standard input and standard output are both interactive terminals and the
-complete review was written; only `y` or `yes` sends.
+complete review was written; only `y` or `yes` sends. Only an answer typed
+after that review is shown counts; lines typed while Jul prepared it are
+ignored and reported.
 
 Exit codes: `0` local help displayed, request completed, or provider use
 cancelled; `1` Ask Jul unavailable or provider request failed; `2` invalid

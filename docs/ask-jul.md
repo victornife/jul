@@ -344,7 +344,9 @@ Each question now stops at a review screen before anything is sent. The
 screen shows the destination, model, credential owner, exact question, every
 carried turn, the build facts and the complete documentation excerpts. Read
 it, then answer `Send this request? [y/N]:`. Only `y` or `yes` sends; any other
-answer, or Enter, cancels, retires that review and sends nothing.
+answer, or Enter, cancels, retires that review and sends nothing. Only an
+answer typed after the review appears counts: lines typed while Jul prepares
+it, including after `c`, are ignored, and Jul says how many it ignored.
 
 To check your settings without sending, run any question without a terminal.
 Jul parses the file and shows local help:
@@ -462,7 +464,8 @@ The review always matches what will be sent:
   again to review the new request.
 - Leaving the page clears the local review before Jul is asked to withdraw
   it. Returning with browser Back also clears any restored review, including
-  when the withdrawal failed; prepare again for a fresh consent token.
+  when the withdrawal failed; prepare again for a fresh consent token. Answers
+  that had already arrived stay, with their decision and switch action.
 - If the context changes while Jul is still preparing, that preparation is
   discarded and withdrawn.
 - **Cancel request** while a send is in flight stops waiting and keeps the
