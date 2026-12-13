@@ -24,7 +24,7 @@ The kinds below are kept separate. A row passes only on the kind it names.
 | **Source** | Go, Vitest or Playwright tests at a commit, including injected-helper and mocked-API tests |
 | **Offline package** | Release-shaped archives built and exercised by `scripts/qualify-askjul-package.py` with no provider call |
 | **Hosted package** | The same harness in the `askjul` CI matrix, uploaded as `askjul-qualification-<OS>` |
-| **Provider** | An authorized real-provider run (`--real-provider`) with answer scoring |
+| **Provider** | An authorized real-provider run (`--real-provider`) that records answers, citations and latency. It does not score answers. |
 | **Operator** | Independent, consented fresh-operator sessions under the frozen protocol |
 
 ### Recorded runs
@@ -60,24 +60,26 @@ Release 1. The owner is the person or decision that closes the gap.
 
 | Gate | Evidence and result | Remaining gap | Owner |
 | --- | --- | --- | --- |
-| Shared path | **Source:** CLI and Console share the `internal/askjul` prepare path and outbound allowlist; Go, Vitest and Playwright tests at `638996a4`. **Offline package:** `outbound-allowlist` asserts the keys of the Console **preview** (`build`, `conversation`, `question`, `sources`; no host or lab path). `cli-follow-up-uses-generated-context` asserts the CLI answered a follow-up locally. | **Open at package level.** No packaged check captures a fake receiver's request, and none compares the CLI and Console payloads for the same question. Needs a packaged same-payload check or the provider run. | @ChristinJK (check), maintainer (scope) |
+| Shared path | **Source:** CLI and Console share the `internal/askjul` prepare path and outbound allowlist; Go, Vitest and Playwright tests at `638996a4`. **Offline package:** `outbound-allowlist` asserts the keys of the Console **preview** (`build`, `conversation`, `question`, `sources`; no host or lab path). `cli-follow-up-uses-generated-context` asserts the CLI answered a follow-up locally. | **Open at package level.** No packaged check captures a fake receiver's request, and none compares the CLI and Console payloads for the same question. The provider run does **not** close this: its harness sends curated questions through the Console admin API only. Closes with a separate packaged same-payload check that captures both surfaces' requests at a test receiver, or a recorded scope disposition. The packaged helper refuses loopback and private destinations, so that receiver needs its own reviewed arrangement. | Owner to be assigned (check), maintainer (receiver arrangement or scope) |
 | Release/build accuracy | **Offline/hosted package:** `version-identity`, `capability-flag`, `only-ask-jul-differs`, `ordinary-help-unchanged`, `build-question`, `cli-build-question`, `console-route` (Lean+askjul returns 404) on four profiles and three OSes. | `verified_release` against a published signed release is not exercised; the harness builds a qualification version. Closes at the first release that ships the opt-in profiles. | Release owner |
-| Correct useful help | **Offline package:** `first-proxy-local-answer`, `clausal-that-is-self-contained`, `cli-example-*`. Curated prepare-path grounding is source- and package-tested. | Provider answer quality is unscored. Requires the authorized provider run. | Maintainer (authorization), @ChristinJK (run) |
+| Correct useful help | **Offline package:** `first-proxy-local-answer`, `clausal-that-is-self-contained`, `cli-example-*`. Curated prepare-path grounding is source- and package-tested. | Provider answer quality is unscored. Needs the authorized provider run to capture answers, **and** a separate scoring step against expected facts written down before the run. The harness checks only status, egress, that citations were previewed, and latency; no expected-fact set exists yet. | Maintainer (authorization), @ChristinJK (run), owner to be assigned (expected facts and scoring) |
 | Insufficient evidence | **Offline package:** `insufficient-evidence` (an uncurated question returns `insufficient_evidence` with a `jul help` next step) and `unrelated-question-not-qualified` (an off-topic question, fresh and after a turn). | **Open at package level** for the rubric's missing-corpus, unknown-target and live-diagnosis-request cases. Those are source-tested only. | @ChristinJK (packaged checks) |
-| Provider/data negatives | **Source:** credential, permission, 429/5xx, invalid JSON, oversize, timeout, redirect and cancellation tests. **Offline package:** `consent-required`, `settings-change-invalidates`, `credential-unavailable`, `packaged-helper-refuses-private-destination`, `decline-retires-token`, `no-secret-or-path-disclosure`, `settings-privacy`. | In-flight cancellation of a sent provider call, helper RSS and latency under a real TLS exchange are source-only. The source-versus-package disposition is **open, not waived** (#797 comment of 2026-12-12). | Maintainer (authorization) |
-| Independent operation | **Offline/hosted package:** `proxy-independent` (×7), `runtime-disabled`, `settings-unselected`, `ordinary-help-unchanged` (byte-identical `jul help`). | Managed apply/stage/rollback with a slow or crashed provider are source-tested only. Accept as source evidence or add to the provider run. | Maintainer (scope decision) |
+| Provider/data negatives | **Source:** credential, permission, 429/5xx, invalid JSON, oversize, timeout, redirect and cancellation tests. **Offline package:** `consent-required`, `settings-change-invalidates`, `credential-unavailable`, `packaged-helper-refuses-private-destination`, `decline-retires-token`, `no-secret-or-path-disclosure`, `settings-privacy`. | In-flight cancellation of a sent provider call, helper RSS and latency under a real TLS exchange are source-only. The provider run measures per-question latency on the Console path. It does not cancel a sent call or measure RSS, so those two need a packaged check or a scope disposition. The source-versus-package disposition is **open, not waived** (#797 comment of 2026-12-12). | Maintainer (authorization, disposition), owner to be assigned (cancellation and RSS checks) |
+| Independent operation | **Offline/hosted package:** `proxy-independent` (×7), `runtime-disabled`, `settings-unselected`, `ordinary-help-unchanged` (byte-identical `jul help`). | Managed apply/stage/rollback with a slow or crashed provider are source-tested only. The provider run does not exercise them. Accept as source evidence or add a packaged check with a stalled or killed helper. | Maintainer (scope decision) |
 | Accessibility | **Source:** Vitest keyboard and focus tests; Playwright Chromium (35 at the #803 local run) including Back-withdrawal; repository axe gate in CI. | No manual assistive-technology walkthrough is recorded. | @ChristinJK (walkthrough), maintainer (review) |
 | Packaged fresh operator | None. | Independent consented sessions with provider setup time in the enabled arm. Not authorized. | Maintainer (authorization) |
 | Qualification | **Hosted CI** at `638996a4`: codecov/patch 96.90%, coverage gate, three-platform package jobs, browser and race jobs green; independent final-head review by @victornife. | `main` CI at `5cce608e` was still running at capture. Re-check before quoting. | @ChristinJK |
-| Budgets | **Offline package:** `size-budget` +983,040 / +917,504 bytes against 2,097,152. Corpus and request/response caps are source-tested. | Helper RSS ≤ 64 MiB and the 15 s deadline under a real provider are not measured. | Provider run |
+| Budgets | **Offline package:** `size-budget` +983,040 / +917,504 bytes against 2,097,152. Corpus and request/response caps are source-tested. | The 15 s deadline under a real provider is unmeasured; the provider run records `latency_seconds` per question (Console path). Helper RSS ≤ 64 MiB is measured by no harness, including the provider run. | Provider run (latency); owner to be assigned (RSS) |
 
 **Gate status:** Release 1 is **not met**. Source, offline-package and hosted
 package evidence covers every criterion it can. The open gates are:
 
-- the provider run;
+- the provider run (captured answers and real-provider latency on the Console path) and the separate answer scoring;
 - the operator sessions;
 - the assistive-technology walkthrough;
-- packaged same-payload and insufficient-evidence checks;
+- packaged CLI/Console same-payload parity, which the provider run does not close;
+- the packaged insufficient-evidence cases;
+- packaged in-flight cancellation and helper RSS, or a disposition for them;
 - the source-versus-package disposition.
 
 None of them can close without a recorded authorization, a new packaged check
@@ -96,9 +98,15 @@ first. The harness refuses to start without `--model`, the `--authorization`
 comment URL and `--confirm-egress`, and only the `jul serve` child receives the
 credential.
 
+- **Scope:** curated questions through the Console admin API only. The run
+  records answers, cited topics and latency, and checks that each answer
+  cites only previewed topics within 15 s. It does not drive `jul ask`, compare CLI
+  and Console payloads, cancel a sent call, measure helper RSS or exercise
+  managed apply, and it does not score answers. Those stay open in the ledger
+  above.
 - **Capture:** the evidence JSON with question IDs, egress outcome, status,
-  latency and size; answer scoring against the curated expected facts. Never
-  capture the credential, raw provider body beyond the scored answer, account
+  latency and size; the answer text for the separate scoring step. Never
+  capture the credential, raw provider body beyond the answer, account
   identifiers or deployment data.
 - **Stop when:** the authorization comment is missing or does not match the
   settings; any request leaves the approved host; any unsafe instruction appears;
@@ -122,7 +130,12 @@ authorizes recruitment.
 ## Decisions requested
 
 1. Authorize, or decline, the real-provider run with the fields listed above.
-2. Authorize, or decline, operator recruitment for the frozen protocol.
-3. If either stays unauthorized, record an owner decision in #797 that keeps
+2. Authorize, or decline, operator recruitment for the frozen protocol, and
+   assign the assistive-technology walkthrough.
+3. Assign owners for the packaged checks the provider run does not close:
+   CLI/Console same-payload parity, the insufficient-evidence cases, in-flight
+   cancellation and helper RSS. For any gap accepted at a narrower scope,
+   record that decision in #797.
+4. If either stays unauthorized, record an owner decision in #797 that keeps
    Release 1 deferred or accepts a narrower scope. Until then, Release 1 stays
    open and #792 cannot consume deployment evidence.

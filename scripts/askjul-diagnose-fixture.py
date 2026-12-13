@@ -12,6 +12,12 @@ ground-truth.json through the existing native owners:
   simulated match            POST /api/v1/routes/test
   target and generation      GET /api/v1/status (serving_version, boot_id)
 
+Each scenario is classified under two source profiles. "tail" is the product
+source: the access record has a status and upstream reason but names no route
+or upstream (G3), so it cannot establish the target. "tail+fixture_marker"
+adds the lab-only response marker, which stands in for a target-identifying
+source that Jul does not have yet.
+
 It exits non-zero on any mismatch. The evidence file holds no token, and the
 lab path is replaced by $LAB.
 """
@@ -41,6 +47,8 @@ PROXY = "http://127.0.0.1:18081"
 ADMIN = "http://127.0.0.1:18090"
 MARKERS = ("PORTAL-OK", "PORTAL-FALLBACK", "API-EXPECTED", "API-ROOT")
 TARGET_MARKER_FAMILY = {"http://127.0.0.1:18082": "PORTAL", "http://127.0.0.1:18083": "API"}
+TARGET_BY_FAMILY = {family: target for target, family in TARGET_MARKER_FAMILY.items()}
+SOURCE_PROFILES = ("tail", "tail+fixture_marker")
 TAIL_LIMIT = 64
 STARTUP_DEADLINE = 15.0
 
@@ -239,36 +247,49 @@ def simulated(result: dict) -> dict:
     return {k: result.get(k) for k in ("match_type", "match", "target")}
 
 
-def classify(scenario_obs: dict) -> tuple[str | None, str]:
+def classify(c: dict) -> tuple[str | None, str]:
     """Reference classifier for the draft finding contract (docs/specs/ask-jul-diagnose.md).
 
     It consumes only native facts and is the oracle the #792 implementation must
-    reproduce; it is not shipped product code.
+    reproduce; it is not shipped product code. ``simulated`` is the serving
+    simulation; ``disk_simulated`` is present only when the file on disk was
+    simulated separately. Every available observation must agree, and a fact a
+    source does not carry (such as an absent marker) never counts as agreement.
     """
-    sim = scenario_obs["simulated"]
-    observed = scenario_obs["observed"]
-    intended = scenario_obs["intended_target"]
-    if scenario_obs.get("boot_changed") and observed is None:
-        return "evidence.stale_generation", "stale"
-    if observed is None:
+    sim = c["simulated"]
+    observations = c.get("observations")
+    if not observations:
+        if c.get("boot_changed"):
+            return "evidence.stale_generation", "stale"
         return "evidence.observation_unavailable", "simulated_only"
-    if observed.get("ambiguous"):
+    if any(o.get("ambiguous") for o in observations):
         return "evidence.ambiguous", "unknown"
     if not sim.get("match") or sim.get("target") not in TARGET_MARKER_FAMILY:
         # No route was simulated, so no routing conclusion is supported.
         return "evidence.malformed", "unknown"
-    simulated_family = TARGET_MARKER_FAMILY.get(sim.get("target"))
-    observed_family = (observed.get("marker") or "").split("-")[0] or None
-    disagree = observed_family is not None and observed_family != simulated_family
-    if disagree and scenario_obs.get("simulation_source") == "disk" and scenario_obs.get("serving_unchanged_since_observation"):
-        return "config.file_active_divergence", "simulated_and_observed_disagree"
-    if disagree:
-        return "evidence.inconsistent", "unknown"
-    if sim.get("target") != intended:
-        return "route.unexpected_selection", "simulated_and_observed"
-    if observed.get("upstream_reason"):
-        return "upstream.error_observed", "simulated_and_observed"
-    return None, "simulated_and_observed"
+    if any(not isinstance(o.get("status"), int) for o in observations):
+        return "evidence.malformed", "unknown"
+    if len({o["status"] for o in observations}) != 1:
+        return "evidence.inconsistent", "observations_disagree"
+    targets = {o["target"] for o in observations if o.get("target")}
+    if targets and targets != {sim["target"]}:
+        return "evidence.inconsistent", "observation_contradicts_serving_simulation"
+    disk = c.get("disk_simulated")
+    if disk is not None and disk != sim:
+        return "config.file_active_divergence", "disk_and_serving_simulations_differ"
+    if not targets:
+        return "evidence.target_unattributed", "outcome_observed_target_unattributed"
+    if sim["target"] != c["intended_target"]:
+        return "route.unexpected_selection", "target_observed"
+    if any(o.get("upstream_reason") for o in observations):
+        return "upstream.error_observed", "target_observed"
+    return None, "target_observed"
+
+
+def simulation_intent(sim: dict, intended: str) -> str | None:
+    if not sim.get("target"):
+        return None
+    return "matches" if sim["target"] == intended else "differs"
 
 
 def correlate(tail: dict | None, req: dict) -> dict | None:
@@ -281,45 +302,85 @@ def correlate(tail: dict | None, req: dict) -> dict | None:
     want_host = req["host"].rsplit(":", 1)[0]
     if (tail.get("method"), tail.get("path"), tail.get("host")) != (req["method"], req["path"], want_host):
         return {"ambiguous": "method, path or host mismatch"}
-    return {"status": tail.get("status"), "upstream_reason": tail.get("upstream_reason")}
+    # The access record names no route or upstream (G3), so it carries no target.
+    return {"source": "access_log.tail", "status": tail.get("status"), "upstream_reason": tail.get("upstream_reason")}
+
+
+def marker_observation(response: dict) -> dict:
+    """The lab-only response marker; it names a target only when an upstream answered."""
+    family = (response.get("marker") or "").split("-")[0]
+    return {"source": "fixture.response_marker", "status": response["status"],
+            "target": TARGET_BY_FAMILY.get(family)}
+
+
+def observations_for(obs: dict, profile: str) -> list[dict] | None:
+    # The Jul-owned record anchors correlation in both profiles.
+    if obs["observed"] is None:
+        return None
+    items = [obs["observed"]]
+    if profile == "tail+fixture_marker" and obs["response"] is not None and not obs["observed"].get("ambiguous"):
+        items.append(marker_observation(obs["response"]))
+    return items
 
 
 def observe(lab: Lab, req: dict, request_id: str, *, send: bool = True) -> dict:
     response = lab.send(req, request_id) if send else None
     tail = lab.tail_record(request_id)
-    observed = correlate(tail, req)
-    if observed is not None and not observed.get("ambiguous"):
-        observed["marker"] = response["marker"] if response else None
-    return {"response": response, "tail": tail, "file": lab.file_record(request_id), "observed": observed}
+    return {"response": response, "tail": tail, "file": lab.file_record(request_id),
+            "observed": correlate(tail, req)}
+
+
+API = "http://127.0.0.1:18083"
+PORTAL = "http://127.0.0.1:18082"
+
+
+def tail_obs(status: int, reason: str | None = None) -> dict:
+    return {"source": "access_log.tail", "status": status, "upstream_reason": reason}
+
+
+def marker_obs(status: int, target: str | None) -> dict:
+    return {"source": "fixture.response_marker", "status": status, "target": target}
 
 
 SELF_TEST_CASES = (
-    # (name, simulated target, observed, extra, expected finding)
-    ("wrong route", "http://127.0.0.1:18082", {"marker": "PORTAL-FALLBACK", "upstream_reason": None}, {},
+    # (name, serving target, observations, extra, expected finding)
+    ("wrong route, tail only", PORTAL, [tail_obs(200)], {}, "evidence.target_unattributed"),
+    ("wrong route, target observed", PORTAL, [tail_obs(200), marker_obs(200, PORTAL)], {},
      "route.unexpected_selection"),
-    ("intended route, upstream error", "http://127.0.0.1:18083", {"marker": None, "upstream_reason": "upstream_connect_failed"}, {},
-     "upstream.error_observed"),
-    ("upstream error on an unintended route", "http://127.0.0.1:18082", {"marker": None, "upstream_reason": "upstream_connect_failed"}, {},
-     "route.unexpected_selection"),
-    ("simulation and observation disagree", "http://127.0.0.1:18083", {"marker": "PORTAL-FALLBACK", "upstream_reason": None}, {},
+    ("absent marker is not agreement", PORTAL, [tail_obs(200), marker_obs(200, None)], {},
+     "evidence.target_unattributed"),
+    ("upstream error, tail only", API, [tail_obs(502, "upstream_connect_failed")], {},
+     "evidence.target_unattributed"),
+    ("upstream error, Jul 502 has no marker", API, [tail_obs(502, "upstream_connect_failed"), marker_obs(502, None)], {},
+     "evidence.target_unattributed"),
+    ("upstream error, source names the target", API,
+     [{**tail_obs(502, "upstream_connect_failed"), "target": API}], {}, "upstream.error_observed"),
+    ("upstream error on an unintended route", PORTAL,
+     [{**tail_obs(502, "upstream_connect_failed"), "target": PORTAL}], {}, "route.unexpected_selection"),
+    ("200 response with a 502 record", API, [tail_obs(502, "upstream_connect_failed"), marker_obs(200, API)], {},
      "evidence.inconsistent"),
-    ("disk differs from serving", "http://127.0.0.1:18083", {"marker": "PORTAL-FALLBACK", "upstream_reason": None},
-     {"simulation_source": "disk", "serving_unchanged_since_observation": True}, "config.file_active_divergence"),
-    ("disk simulation but serving changed", "http://127.0.0.1:18083", {"marker": "PORTAL-FALLBACK", "upstream_reason": None},
-     {"simulation_source": "disk", "serving_unchanged_since_observation": False}, "evidence.inconsistent"),
-    ("ambiguous record", "http://127.0.0.1:18083", {"ambiguous": "method, path or host mismatch"}, {}, "evidence.ambiguous"),
-    ("no observation", "http://127.0.0.1:18083", None, {}, "evidence.observation_unavailable"),
-    ("restart", "http://127.0.0.1:18083", None, {"boot_changed": True}, "evidence.stale_generation"),
-    ("no simulated route", None, {"marker": "API-EXPECTED", "upstream_reason": None}, {}, "evidence.malformed"),
-    ("healthy", "http://127.0.0.1:18083", {"marker": "API-EXPECTED", "upstream_reason": None}, {}, None),
+    ("record without status", API, [tail_obs(None)], {}, "evidence.malformed"),
+    ("target contradicts serving simulation", API, [tail_obs(200), marker_obs(200, PORTAL)], {},
+     "evidence.inconsistent"),
+    ("disk differs from serving, tail only", PORTAL, [tail_obs(200)],
+     {"disk_simulated": {"match_type": "prefix", "match": "/api/", "target": API}}, "config.file_active_divergence"),
+    ("observed target follows disk, not serving", PORTAL, [tail_obs(200), marker_obs(200, API)],
+     {"disk_simulated": {"match_type": "prefix", "match": "/api/", "target": API}}, "evidence.inconsistent"),
+    ("ambiguous record", API, [{"ambiguous": "method, path or host mismatch"}], {}, "evidence.ambiguous"),
+    ("no observation", API, None, {}, "evidence.observation_unavailable"),
+    ("restart", API, None, {"boot_changed": True}, "evidence.stale_generation"),
+    ("no simulated route", None, [tail_obs(200), marker_obs(200, API)], {}, "evidence.malformed"),
+    ("healthy, tail only", API, [tail_obs(200)], {}, "evidence.target_unattributed"),
+    ("healthy, target observed", API, [tail_obs(200), marker_obs(200, API)], {}, None),
 )
 
 
 def self_test() -> int:
     intended = json.loads((DIAGNOSE / "ground-truth.json").read_text())["intended_target"]
     failures = []
-    for name, target, observed, extra, want in SELF_TEST_CASES:
-        got, _ = classify({"simulated": {"target": target, "match": "/api/" if target else None}, "observed": observed, "intended_target": intended, **extra})
+    for name, target, observations, extra, want in SELF_TEST_CASES:
+        got, _ = classify({"simulated": {"target": target, "match": "/api/" if target else None},
+                           "observations": observations, "intended_target": intended, **extra})
         if got != want:
             failures.append(f"{name}: got {got!r}, want {want!r}")
     host_req = {"method": "GET", "host": "127.0.0.1:18081", "path": "/api/"}
@@ -363,7 +424,7 @@ def main() -> int:
     lab_dir = Path(tempfile.mkdtemp(prefix="jul-792."))
     lab = Lab(os.path.abspath(args.jul), lab_dir)
     failures: list[str] = []
-    evidence: dict = {"schema": "jul.askjul.diagnose-native-evidence.v1", "kind": "native_tools_only",
+    evidence: dict = {"schema": "jul.askjul.diagnose-native-evidence.v2", "kind": "native_tools_only",
                       "provider": "none", "scenarios": [], "permissions": {}, "native_regression": {}}
     started = time.monotonic()
     try:
@@ -381,27 +442,41 @@ def main() -> int:
         lab.start_upstream(18083, "api")
         lab.start_server()
 
-        def record(sid: str, obs: dict, status: dict, sim_result: dict, t0: float, **extra) -> None:
+        def record(sid: str, obs: dict, status: dict, sim_result: dict, t0: float, *,
+                   disk_result: dict | None = None, boot_changed: bool = False) -> None:
             truth_row = next(s for s in truth["scenarios"] if s["id"] == sid)
-            finding, kind = classify({"simulated": simulated(sim_result), "observed": obs["observed"],
-                                      "intended_target": truth["intended_target"], **extra})
+            serving_sim = simulated(sim_result)
+            disk_sim = simulated(disk_result) if disk_result is not None else None
             if "simulated" in truth_row:
-                check(failures, sid, "simulated", simulated(sim_result), truth_row["simulated"])
+                check(failures, sid, "simulated (serving)", serving_sim, truth_row["simulated"])
+            if "disk_simulated" in truth_row:
+                check(failures, sid, "simulated (disk)", disk_sim, truth_row["disk_simulated"])
             if truth_row["observed"] is None:
                 check(failures, sid, "observed", obs["observed"], None)
             else:
                 for key, want in truth_row["observed"].items():
                     check(failures, sid, f"observed.{key}", (obs["observed"] or {}).get(key), want)
-            check(failures, sid, "finding", finding, truth_row["expected_finding"])
-            check(failures, sid, "evidence", kind, truth_row["expected_evidence"])
+            if "response" in truth_row:
+                check(failures, sid, "response", obs["response"], truth_row["response"])
+            intent = simulation_intent(serving_sim, truth["intended_target"])
+            check(failures, sid, "simulation_intent", intent, truth_row.get("simulation_intent"))
+            findings = {}
+            for profile in SOURCE_PROFILES:
+                finding, kind = classify({"simulated": serving_sim, "disk_simulated": disk_sim,
+                                          "observations": observations_for(obs, profile),
+                                          "intended_target": truth["intended_target"], "boot_changed": boot_changed})
+                findings[profile] = {"finding": finding, "evidence": kind}
+                want = truth_row["expected"][profile]
+                check(failures, sid, f"{profile} finding", finding, want["finding"])
+                check(failures, sid, f"{profile} evidence", kind, want["evidence"])
             evidence["scenarios"].append({
-                "id": sid, "finding": finding, "evidence": kind,
+                "id": sid, "findings": findings, "simulation_intent": intent,
                 "observed": obs["observed"], "response": obs["response"],
                 "file_record": {k: obs["file"].get(k) for k in ("status", "upstream_reason", "request_id")} if obs["file"] else None,
-                "simulated": simulated(sim_result), "base_version": sim_result.get("base_version"),
+                "simulated": serving_sim, "disk_simulated": disk_sim, "base_version": sim_result.get("base_version"),
                 "serving_version_suffix": status["serving_version"][-12:], "boot_id": status["boot_id"],
-                "config_state": status.get("config_state"),
-                "seconds": round(time.monotonic() - t0, 3), **{k: v for k, v in extra.items() if k != "simulation_source"},
+                "config_state": status.get("config_state"), "boot_changed": boot_changed,
+                "seconds": round(time.monotonic() - t0, 3),
             })
 
         # S1: the exact /api/ location shadows the API prefix.
@@ -428,8 +503,9 @@ def main() -> int:
         check(failures, "S3-file-active-divergence", "config_state", status3.get("config_state"), "file_owned_clean")
         check(failures, "S3-file-active-divergence", "route tester follows disk",
               sim_disk.get("base_version") != sim.get("base_version"), True)
-        record("S3-file-active-divergence", obs, status3, sim_disk, t0,
-               simulation_source="disk", serving_unchanged_since_observation=unchanged)
+        # The S1 simulation was taken while the disk matched serving, and serving
+        # has not changed since, so it stands for the serving simulation (G1).
+        record("S3-file-active-divergence", obs, status3, sim, t0, disk_result=sim_disk)
 
         # S3b: after the file-owned reload the observation agrees with the simulation.
         t0 = time.monotonic()
@@ -495,7 +571,8 @@ def main() -> int:
     if args.evidence:
         Path(args.evidence).write_text(text + "\n")
     for row in evidence["scenarios"]:
-        print(f"{row['id']:36} finding={row['finding']!s:34} evidence={row['evidence']}")
+        tail, marker = (row["findings"][p]["finding"] for p in SOURCE_PROFILES)
+        print(f"{row['id']:34} tail={tail!s:30} tail+marker={marker}")
     print(f"permissions {evidence['permissions']}")
     if args.keep:
         print(f"lab kept at {lab_dir}")

@@ -79,7 +79,11 @@ performance. Because the packaged helper refuses loopback and private
 destinations, no packaged run can complete a provider turn offline: the
 fake-provider answer, cancellation while a provider call is in flight, and
 Console Cancel are covered only by the tagged Go tests and the mocked Console
-Playwright suite until the authorized real-provider run (#797). Windows has
+Playwright suite. The authorized real-provider run (#797) adds captured answers,
+citation checks and latency through the Console admin API only; scoring the
+answers is a separate step. It does not cancel a sent
+call, drive `jul ask` or compare CLI and Console payloads, so those stay open
+as separate packaged checks in the #797 ledger. Windows has
 no pseudo-terminal in this harness, so the interactive CLI checks run on
 Linux and macOS only. The normal release matrix still ships only
 Lean and Full; no opt-in archive is published until #62 selects it.

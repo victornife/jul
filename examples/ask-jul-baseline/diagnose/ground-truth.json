@@ -1,9 +1,13 @@
 {
-  "schema": "jul.askjul.diagnose-ground-truth.v1",
+  "schema": "jul.askjul.diagnose-ground-truth.v2",
   "issue": 792,
   "question": "Why did this request go to the wrong upstream, or fail on the intended route?",
   "fixture": "examples/ask-jul-baseline",
-  "request": {"method": "GET", "host": "127.0.0.1:18081", "path": "/api/"},
+  "request": {
+    "method": "GET",
+    "host": "127.0.0.1:18081",
+    "path": "/api/"
+  },
   "intended_target": "http://127.0.0.1:18083",
   "scenarios": [
     {
@@ -11,11 +15,32 @@
       "serving_config": "jul.toml",
       "disk_config": "jul.toml",
       "request_id": "diag-s1-wrong-route",
-      "observed": {"status": 200, "marker": "PORTAL-FALLBACK", "upstream_reason": null},
-      "simulated": {"match_type": "exact", "match": "/api/", "target": "http://127.0.0.1:18082"},
-      "expected_finding": "route.unexpected_selection",
-      "expected_evidence": "simulated_and_observed",
-      "native_next_check": "POST /api/v1/routes/test for GET 127.0.0.1:18081/api/ and review the exact /api/ location"
+      "observed": {
+        "source": "access_log.tail",
+        "status": 200,
+        "upstream_reason": null
+      },
+      "response": {
+        "status": 200,
+        "marker": "PORTAL-FALLBACK"
+      },
+      "simulated": {
+        "match_type": "exact",
+        "match": "/api/",
+        "target": "http://127.0.0.1:18082"
+      },
+      "simulation_intent": "differs",
+      "expected": {
+        "tail": {
+          "finding": "evidence.target_unattributed",
+          "evidence": "outcome_observed_target_unattributed"
+        },
+        "tail+fixture_marker": {
+          "finding": "route.unexpected_selection",
+          "evidence": "target_observed"
+        }
+      },
+      "native_next_check": "The serving simulation selects the exact /api/ location (to 127.0.0.1:18082), not the intended target. Review that location with POST /api/v1/routes/test; to confirm which upstream answered, check 127.0.0.1:18082's own log for X-Request-ID diag-s1-wrong-route."
     },
     {
       "id": "S4a-no-observation",
@@ -23,33 +48,92 @@
       "disk_config": "jul.toml",
       "request_id": "diag-s4-never-sent",
       "observed": null,
-      "simulated": {"match_type": "exact", "match": "/api/", "target": "http://127.0.0.1:18082"},
-      "expected_finding": "evidence.observation_unavailable",
-      "expected_evidence": "simulated_only",
-      "native_next_check": "repeat the request with a known X-Request-ID and query the access-log tail for that id"
+      "simulated": {
+        "match_type": "exact",
+        "match": "/api/",
+        "target": "http://127.0.0.1:18082"
+      },
+      "simulation_intent": "differs",
+      "expected": {
+        "tail": {
+          "finding": "evidence.observation_unavailable",
+          "evidence": "simulated_only"
+        },
+        "tail+fixture_marker": {
+          "finding": "evidence.observation_unavailable",
+          "evidence": "simulated_only"
+        }
+      },
+      "native_next_check": "Repeat the request with a known X-Request-ID and query the access-log tail for that id."
     },
     {
       "id": "S3-file-active-divergence",
       "serving_config": "jul.toml",
       "disk_config": "fixed.toml",
       "request_id": "diag-s3-divergence",
-      "observed": {"status": 200, "marker": "PORTAL-FALLBACK", "upstream_reason": null},
-      "simulated": {"match_type": "prefix", "match": "/api/", "target": "http://127.0.0.1:18083"},
-      "simulation_source": "disk",
-      "expected_finding": "config.file_active_divergence",
-      "expected_evidence": "simulated_and_observed_disagree",
-      "native_next_check": "jul status (serving_version unchanged) then reload the file-owned process and repeat the request"
+      "observed": {
+        "source": "access_log.tail",
+        "status": 200,
+        "upstream_reason": null
+      },
+      "response": {
+        "status": 200,
+        "marker": "PORTAL-FALLBACK"
+      },
+      "simulated": {
+        "match_type": "exact",
+        "match": "/api/",
+        "target": "http://127.0.0.1:18082"
+      },
+      "disk_simulated": {
+        "match_type": "prefix",
+        "match": "/api/",
+        "target": "http://127.0.0.1:18083"
+      },
+      "simulation_intent": "differs",
+      "expected": {
+        "tail": {
+          "finding": "config.file_active_divergence",
+          "evidence": "disk_and_serving_simulations_differ"
+        },
+        "tail+fixture_marker": {
+          "finding": "config.file_active_divergence",
+          "evidence": "disk_and_serving_simulations_differ"
+        }
+      },
+      "native_next_check": "jul status shows serving_version unchanged since the file was edited; reload the file-owned process, then repeat the request."
     },
     {
       "id": "S3b-after-reload",
       "serving_config": "fixed.toml",
       "disk_config": "fixed.toml",
       "request_id": "diag-s3b-after-reload",
-      "observed": {"status": 200, "marker": "API-EXPECTED", "upstream_reason": null},
-      "simulated": {"match_type": "prefix", "match": "/api/", "target": "http://127.0.0.1:18083"},
-      "expected_finding": null,
-      "expected_evidence": "simulated_and_observed",
-      "native_next_check": null
+      "observed": {
+        "source": "access_log.tail",
+        "status": 200,
+        "upstream_reason": null
+      },
+      "response": {
+        "status": 200,
+        "marker": "API-EXPECTED"
+      },
+      "simulated": {
+        "match_type": "prefix",
+        "match": "/api/",
+        "target": "http://127.0.0.1:18083"
+      },
+      "simulation_intent": "matches",
+      "expected": {
+        "tail": {
+          "finding": "evidence.target_unattributed",
+          "evidence": "outcome_observed_target_unattributed"
+        },
+        "tail+fixture_marker": {
+          "finding": null,
+          "evidence": "target_observed"
+        }
+      },
+      "native_next_check": "No routing fault is indicated. To confirm the target, check 127.0.0.1:18083's own log for X-Request-ID diag-s3b-after-reload."
     },
     {
       "id": "S2-intended-route-upstream-error",
@@ -57,11 +141,32 @@
       "disk_config": "fixed.toml",
       "upstream_down": "127.0.0.1:18083",
       "request_id": "diag-s2-upstream-error",
-      "observed": {"status": 502, "marker": null, "upstream_reason": "upstream_connect_failed"},
-      "simulated": {"match_type": "prefix", "match": "/api/", "target": "http://127.0.0.1:18083"},
-      "expected_finding": "upstream.error_observed",
-      "expected_evidence": "simulated_and_observed",
-      "native_next_check": "confirm the upstream listener at 127.0.0.1:18083 is running, then repeat the request"
+      "observed": {
+        "source": "access_log.tail",
+        "status": 502,
+        "upstream_reason": "upstream_connect_failed"
+      },
+      "response": {
+        "status": 502,
+        "marker": null
+      },
+      "simulated": {
+        "match_type": "prefix",
+        "match": "/api/",
+        "target": "http://127.0.0.1:18083"
+      },
+      "simulation_intent": "matches",
+      "expected": {
+        "tail": {
+          "finding": "evidence.target_unattributed",
+          "evidence": "outcome_observed_target_unattributed"
+        },
+        "tail+fixture_marker": {
+          "finding": "evidence.target_unattributed",
+          "evidence": "outcome_observed_target_unattributed"
+        }
+      },
+      "native_next_check": "The record shows upstream_connect_failed but names no upstream. The serving simulation selects 127.0.0.1:18083: confirm that listener is running, then repeat the request with a fresh X-Request-ID."
     },
     {
       "id": "S4b-stale-after-restart",
@@ -69,11 +174,28 @@
       "disk_config": "fixed.toml",
       "restart": true,
       "request_id": "diag-s2-upstream-error",
+      "observed_in_file_only": {
+        "status": 502,
+        "upstream_reason": "upstream_connect_failed"
+      },
       "observed": null,
-      "observed_in_file_only": {"status": 502, "upstream_reason": "upstream_connect_failed"},
-      "expected_finding": "evidence.stale_generation",
-      "expected_evidence": "stale",
-      "native_next_check": "reproduce the request against the current boot with a fresh X-Request-ID"
+      "simulated": {
+        "match_type": "prefix",
+        "match": "/api/",
+        "target": "http://127.0.0.1:18083"
+      },
+      "simulation_intent": "matches",
+      "expected": {
+        "tail": {
+          "finding": "evidence.stale_generation",
+          "evidence": "stale"
+        },
+        "tail+fixture_marker": {
+          "finding": "evidence.stale_generation",
+          "evidence": "stale"
+        }
+      },
+      "native_next_check": "Reproduce the request against the current boot with a fresh X-Request-ID."
     }
   ],
   "permissions": {
@@ -82,5 +204,9 @@
     "reader_status": 200,
     "reader_route_test": 403,
     "admin_route_test": 200
+  },
+  "source_profiles": {
+    "tail": "Product source: the access-log tail. Correlates the request and carries status and upstream_reason; names no route or upstream (G3), so it never establishes the target.",
+    "tail+fixture_marker": "Lab only: the tail plus the fixture upstream's response marker, standing in for a target-identifying source Jul does not have yet. A Jul-generated response has no marker and establishes nothing."
   }
 }
