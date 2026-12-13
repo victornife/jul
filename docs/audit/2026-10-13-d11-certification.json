@@ -6770,7 +6770,7 @@
           }
         },
         {
-          "pr": "https://github.com/victornife/jul/pull/PENDING",
+          "pr": "https://github.com/victornife/jul/pull/808",
           "context": "Route Tester names the configuration source it evaluated (#807); hosted asset paths only, not historical D11 recertification.",
           "path_changes": {
             "internal/admin/assets/dist/assets/AskJulPanel-C4tKpadY.js": "internal/admin/assets/dist/assets/AskJulPanel-DWLQwoU7.js",
