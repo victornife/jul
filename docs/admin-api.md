@@ -659,7 +659,10 @@ sends no traffic, never reads the configuration file on disk, and does not need
   returns. Routing reuses one compiled table per serving generation.
 - **Data:** selected targets are projected from the published (unresolved)
   configuration, as `GET /api/v1/status` shows it. Secret references stay
-  unresolved, and URL userinfo, query and fragment read `REDACTED`. The
+  unresolved. URL userinfo and the query and fragment of any target, including
+a relative or protocol-relative redirect, read `REDACTED`. `upstream` is
+derived from the redacted target and set only when it names a configured
+pool. The
   request takes no headers or query string, so a candidate location with
   `match.headers` or `match.query` makes the finding `route.indeterminate`.
   A path or host that the tail stores only in a redacted, shortened or

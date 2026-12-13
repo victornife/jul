@@ -69,6 +69,16 @@ listen = "127.0.0.1:${servingPort}"
 [[servers.locations]]
 match = { type = "prefix", path = "/" }
 proxy_pass = "http://\${env:DIAG_E2E_TARGET}"
+[[servers.locations]]
+match = { type = "exact", path = "/pool/" }
+proxy_pass = "http://backend?token=${canary}"
+[[servers.locations]]
+match = { type = "exact", path = "/go/" }
+redirect = "/login?next=${canary}#${canary}"
+[[upstreams]]
+name = "backend"
+[[upstreams.servers]]
+address = "127.0.0.1:${originAddress.port}"
 [admin]
 enabled = true
 listen = "127.0.0.1:${adminPort}"
@@ -106,6 +116,20 @@ console = true
     expect(cli).toContain("${env:DIAG_E2E_TARGET}");
     expect(cli).not.toContain(canary);
 
+    for (const [path, target, upstream] of [
+      ["/pool/", "http://backend?REDACTED", "backend"],
+      ["/go/", "/login?REDACTED", undefined],
+    ] as const) {
+      const response = await api.post("/api/v1/diagnose", { data: { host: scope.host, path } });
+      const body = await response.text();
+      expect(response.status(), body).toBe(200);
+      expect(body).not.toContain(canary);
+      const selected = (JSON.parse(body) as { evidence: { selected?: { target?: string; upstream?: string } }[] })
+        .evidence[0].selected;
+      expect(selected?.target).toBe(target);
+      expect(selected?.upstream).toBe(upstream);
+    }
+
     await page.goto(`${adminURL}/operations/diagnose`);
     const tokenDialog = page.getByRole("dialog", { name: "Admin token required" });
     await tokenDialog.getByLabel("Token").fill(token);
@@ -118,6 +142,14 @@ console = true
     expect((await finding).status()).toBe(200);
     await expect(page.getByText("evidence.target_unattributed").first()).toBeVisible();
     await expect(page.getByText("${env:DIAG_E2E_TARGET}").first()).toBeVisible();
+    expect(await page.content()).not.toContain(canary);
+
+    await page.getByLabel("Path (no query)").fill("/go/");
+    await page.getByLabel("Request ID (X-Request-ID)").fill("");
+    const redirect = page.waitForResponse((r) => r.url().endsWith("/api/v1/diagnose"));
+    await page.getByRole("button", { name: "Diagnose" }).click();
+    expect((await redirect).status()).toBe(200);
+    await expect(page.getByText("/login?REDACTED").first()).toBeVisible();
     expect(await page.content()).not.toContain(canary);
   } finally {
     await traffic.dispose();

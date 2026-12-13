@@ -556,7 +556,9 @@ diagnosis keeps your slot until the read returns.
 
 **What the finding shows.** Targets appear as the published configuration
 writes them, as in `jul status`: a `${env:NAME}` or `${file:...}` reference
-stays unresolved, and URL userinfo, query and fragment become `REDACTED`.
+stays unresolved. URL userinfo and the query and fragment of any target,
+including a relative redirect, become `REDACTED`. An upstream pool is named
+only when the redacted target names a configured pool.
 The finding never carries a resolved secret. If the published and serving
 configurations cannot be aligned, the simulation is withheld.
 

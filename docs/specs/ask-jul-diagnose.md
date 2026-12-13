@@ -282,7 +282,10 @@ naming one disk source and its permission.
 - **Published form only.** Selected targets are projected from the published
   (unresolved) configuration that `status` uses, never from the effective
   configuration. A `${env:...}` or `${file:...}` reference stays unresolved.
-  URL userinfo, query and fragment are replaced with `REDACTED`. If the two
+  URL userinfo and the query and fragment of every target, including relative
+  and protocol-relative redirects, are replaced with `REDACTED`. The target
+  and the pool name come from one redacted projection: `upstream` is derived
+  from the redacted target and set only when it names a configured pool. If the two
   configurations do not align location by location, the selection is
   withheld.
 - **Provider assistance (separately gated).** If approved, only a separate
@@ -343,7 +346,7 @@ provider disabled unless stated otherwise.
 | A27 | Disk or serving simulation empty or failed, with or without a request record | `evidence.malformed`; never `config.file_active_divergence` |
 | A28 | Every finding's `next_check` | Names only `status:read`/`observability:read` reads (including `jul status`), checks outside Jul, or docs; never the route tester, `config:write`, or an unshipped command |
 | A29 | Live status compared with the finding's recorded target | `current` only when `serving_version` and `boot_id` both match; `superseded` after a reload or restart; `unknown` if either is missing. Never presented as attribution of the earlier request |
-| A30 | Serving target expanded from a `${env:...}` reference holding a canary; literal URL userinfo and query | The canary appears in no API, CLI or Console output; targets show the reference or `REDACTED` |
+| A30 | Serving target expanded from a `${env:...}` reference holding a canary; literal URL userinfo and query; a pool reference with a query; relative and protocol-relative redirects with a query or fragment | The canary appears in no API, CLI or Console output; targets show the reference or `REDACTED` |
 | A31 | A request field that would break shell quoting | No copyable request, or every argument POSIX single-quoted with `--` before the URL; a shell evaluation yields exactly the intended argument vector |
 | A32 | A visited location rejected or selected by `match.headers` or `match.query` | `route.indeterminate`; never the fallback as a selection. A `match.methods` rejection stays determinate |
 | A33 | Supplied path redacted or shortened by the tail; bracketed IPv6 host | `evidence.ambiguous` |
@@ -385,7 +388,7 @@ always `unattributed`.
 | A13, A14 (concurrency, duration) | `TestDiagnoseConcurrencyDurationAndCancellation`; Console cancel test |
 | A15 | The fixture passes on a Lean build without `askjul` |
 | A29 | `TestCurrency` and the CLI's `freshness` line |
-| A30 | `TestDiagnoseNeverShowsResolvedSecrets`, `TestRedactTargetURL` (`internal/admin`); `TestRemoteDiagnoseNeverPrintsResolvedSecrets` (`cmd/jul`, real admin route stack); Console `e2e/diagnose-real-server.spec.ts` (packaged binary: API, CLI and the rendered page) |
+| A30 | `TestDiagnoseNeverShowsResolvedSecrets`, `TestRedactTarget` (`internal/admin`); `TestRemoteDiagnoseNeverPrintsResolvedSecrets` (`cmd/jul`, real admin route stack); Console `e2e/diagnose-real-server.spec.ts` (packaged binary: API, CLI and the rendered page) |
 | A31 | `TestCopyableRequestIsShellSafe` (`internal/diagnose`, round-trips through `sh`) |
 | A32 | `TestDiagnoseHeaderAndQueryPredicatesAreIndeterminate` |
 | A33 | `TestDiagnoseLossyTailFormsAreAmbiguous`, `TestIndeterminateAndInexactCorrelation` |

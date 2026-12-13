@@ -33,6 +33,16 @@ proxy_pass = "http://ops:` + canary + `@127.0.0.1:18083/?key=` + canary + `"
 [[servers.locations]]
 match = { type = "prefix", path = "/" }
 proxy_pass = "http://${env:DIAG_CLI_TARGET}"
+[[servers.locations]]
+match = { type = "exact", path = "/pool/" }
+proxy_pass = "http://backend?token=` + canary + `"
+[[servers.locations]]
+match = { type = "exact", path = "/go/" }
+redirect = "/login?next=` + canary + `#` + canary + `"
+[[upstreams]]
+name = "backend"
+[[upstreams.servers]]
+address = "127.0.0.1:18083"
 `)
 	raw, err := config.Parse(src)
 	if err != nil {
@@ -64,23 +74,30 @@ proxy_pass = "http://${env:DIAG_CLI_TARGET}"
 	if err := os.WriteFile(file, []byte("diag-cli-secret-token-0000000000"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range [][]string{
-		{"--path", "/", "--request-id", "diag-root"},
-		{"--path", "/", "--request-id", "diag-root", "--json"},
-		{"--path", "/api/", "--request-id", "diag-api"},
-		{"--path", "/api/", "--request-id", "diag-api", "--json"},
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--path", "/", "--request-id", "diag-root"}, "${env:DIAG_CLI_TARGET}"},
+		{[]string{"--path", "/", "--request-id", "diag-root", "--json"}, "${env:DIAG_CLI_TARGET}"},
+		{[]string{"--path", "/api/", "--request-id", "diag-api"}, "http://REDACTED@127.0.0.1:18083/?REDACTED"},
+		{[]string{"--path", "/api/", "--request-id", "diag-api", "--json"}, "http://REDACTED@127.0.0.1:18083/?REDACTED"},
+		{[]string{"--path", "/pool/"}, "proxy upstream backend"},
+		{[]string{"--path", "/pool/", "--json"}, `"target":"http://backend?REDACTED","upstream":"backend"`},
+		{[]string{"--path", "/go/"}, "redirect /login?REDACTED"},
+		{[]string{"--path", "/go/", "--json"}, `"target":"/login?REDACTED"`},
 	} {
 		withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
-			args := append([]string{"--endpoint", ts.URL, "--token-file", file, "--host", "127.0.0.1:18081"}, tc...)
+			args := append([]string{"--endpoint", ts.URL, "--token-file", file, "--host", "127.0.0.1:18081"}, tc.args...)
 			if code := cmdRemoteDiagnose(args); code != 0 {
-				t.Fatalf("%v: exit %d: %s", tc, code, errOut.String())
+				t.Fatalf("%v: exit %d: %s", tc.args, code, errOut.String())
 			}
 			text := out.String() + errOut.String()
 			if strings.Contains(text, canary) {
-				t.Fatalf("%v leaked the secret:\n%s", tc, text)
+				t.Fatalf("%v leaked the secret:\n%s", tc.args, text)
 			}
-			if !strings.Contains(text, "${env:DIAG_CLI_TARGET}") && !strings.Contains(text, "REDACTED") {
-				t.Fatalf("%v shows no published target:\n%s", tc, text)
+			if !strings.Contains(text, tc.want) {
+				t.Fatalf("%v: missing %q in:\n%s", tc.args, tc.want, text)
 			}
 		})
 	}

@@ -430,6 +430,17 @@ func TestDiagnoseNeverShowsResolvedSecrets(t *testing.T) {
 	eff := diagnoseFixtureConfig()
 	eff.Servers[0].Locations[2].ProxyPass = "http://" + canary + ".internal:18082"
 	eff.Servers[0].Locations[0].ProxyPass = raw.Servers[0].Locations[0].ProxyPass
+	// A pool reference carrying a query, and absolute-path and
+	// protocol-relative redirects carrying credentials, query and fragment.
+	extra := []config.LocationConfig{
+		{Match: config.MatchConfig{Type: "exact", Path: "/pool/"}, ProxyPass: "http://backend?token=" + canary},
+		{Match: config.MatchConfig{Type: "exact", Path: "/go/"}, Redirect: "/login?next=" + canary + "#" + canary},
+		{Match: config.MatchConfig{Type: "exact", Path: "/away/"}, Redirect: "//ops:" + canary + "@example.test/x?k=" + canary},
+	}
+	for _, c := range []*config.Config{raw, eff} {
+		c.Servers[0].Locations = append(c.Servers[0].Locations, extra...)
+		c.Upstreams = []config.UpstreamConfig{{Name: "backend", Servers: []config.UpstreamServer{{Address: "127.0.0.1:18083"}}}}
+	}
 	f := newDiagnoseFixture()
 	f.record("diag-s1", 200, "")
 	f.record("diag-root", 502, "upstream_connect_failed")
@@ -443,6 +454,9 @@ func TestDiagnoseNeverShowsResolvedSecrets(t *testing.T) {
 		s1Body,
 		`{"host":"127.0.0.1:18081","path":"/api/","intended_target":"http://` + canary + `.internal:18082"}`,
 		`{"host":"127.0.0.1:18081","path":"/","request_id":"diag-root"}`,
+		`{"host":"127.0.0.1:18081","path":"/pool/"}`,
+		`{"host":"127.0.0.1:18081","path":"/go/"}`,
+		`{"host":"127.0.0.1:18081","path":"/away/"}`,
 	} {
 		_, d, out := diagnoseRequest(t, s, body, context.Background())
 		// The caller's own intended_target is echoed in the scope; nothing else
@@ -462,6 +476,16 @@ func TestDiagnoseNeverShowsResolvedSecrets(t *testing.T) {
 	_, d, _ = diagnoseRequest(t, s, `{"host":"127.0.0.1:18081","path":"/","request_id":"diag-root"}`, context.Background())
 	if got := d.Evidence[0].Selected.Target; got != "http://REDACTED@127.0.0.1:18082/?REDACTED" {
 		t.Fatalf("literal credentials: %q", got)
+	}
+	for path, want := range map[string]adminapi.DiagnosisSelection{
+		"/pool/": {Target: "http://backend?REDACTED", Upstream: "backend"},
+		"/go/":   {Target: "/login?REDACTED"},
+		"/away/": {Target: "//REDACTED@example.test/x?REDACTED"},
+	} {
+		_, d, _ = diagnoseRequest(t, s, `{"host":"127.0.0.1:18081","path":"`+path+`"}`, context.Background())
+		if sel := d.Evidence[0].Selected; sel == nil || sel.Target != want.Target || sel.Upstream != want.Upstream {
+			t.Fatalf("%s selection = %+v, want target %q upstream %q", path, sel, want.Target, want.Upstream)
+		}
 	}
 
 	// Misaligned published and serving configurations show no selection.
@@ -562,19 +586,39 @@ func TestDiagnoseRouterCompiledOncePerGeneration(t *testing.T) {
 	}
 }
 
-func TestRedactTargetURL(t *testing.T) {
+func TestRedactTarget(t *testing.T) {
 	for in, want := range map[string]string{
 		"http://127.0.0.1:18082":                 "http://127.0.0.1:18082",
 		"http://${env:HOST}:80/p":                "http://${env:HOST}:80/p",
 		"http://u:p{w@h:80/p?k=v#f":              "http://REDACTED@h:80/p?REDACTED",
 		"http://u:${env:PW}@h":                   "http://REDACTED@h",
 		"https://h/p#frag":                       "https://h/p?REDACTED",
+		"grpc://user@h:9000?token=secret-canary": "grpc://REDACTED@h:9000?REDACTED",
+		"http://pool?token=x":                    "http://pool?REDACTED",
+		"/login?next=x#y":                        "/login?REDACTED",
+		"login#x":                                "login?REDACTED",
+		"//u:p@h/x?y":                            "//REDACTED@h/x?REDACTED",
+		"/a/b?c=http://u:p@h":                    "/a/b?REDACTED",
+		"127.0.0.1:9000?x=1":                     "127.0.0.1:9000?REDACTED",
 		"unix:/run/app.sock":                     "unix:/run/app.sock",
 		"/srv/www":                               "/srv/www",
-		"grpc://user@h:9000?token=secret-canary": "grpc://REDACTED@h:9000?REDACTED",
+		"302":                                    "302",
 	} {
-		if got := redactTargetURL(in); got != want {
-			t.Errorf("redactTargetURL(%q) = %q, want %q", in, got, want)
+		if got := redactTarget(in); got != want {
+			t.Errorf("redactTarget(%q) = %q, want %q", in, got, want)
+		}
+	}
+	raw := &config.Config{Upstreams: []config.UpstreamConfig{{Name: "pool"}}}
+	for _, tc := range []struct{ action, target, want string }{
+		{"proxy", "http://pool?token=x", "pool"},
+		{"grpc", "grpc://pool/svc", "pool"},
+		{"proxy", "http://u:p@pool", ""},
+		{"proxy", "http://other", ""},
+		{"redirect", "http://pool", ""},
+		{"proxy", "/pool", ""},
+	} {
+		if _, got := diagnoseTarget(raw, tc.action, tc.target); got != tc.want {
+			t.Errorf("diagnoseTarget(%s, %q) upstream = %q, want %q", tc.action, tc.target, got, tc.want)
 		}
 	}
 }

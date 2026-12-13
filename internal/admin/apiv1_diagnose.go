@@ -306,10 +306,11 @@ func (s *Server) simulateServing(live server.LiveSnapshot, scope adminapi.Diagno
 	}
 	srv := &raw.Servers[ex.ServerIndex]
 	lp := projectLocation(raw, srv, &srv.Locations[selected.LocationIndex])
+	target, upstream := diagnoseTarget(raw, lp.Action, lp.Target)
 	sim := diagnose.Simulation{
 		Selected: &adminapi.DiagnosisSelection{
 			Listen: srv.Listen, MatchType: lp.Type, Match: lp.Match,
-			Action: lp.Action, Target: redactTargetURL(lp.Target), Upstream: lp.Upstream,
+			Action: lp.Action, Target: target, Upstream: upstream,
 		},
 		Candidates: len(ex.Candidates),
 		Scheme:     "http",
@@ -372,28 +373,65 @@ func normalizedMatchType(t string) string {
 	return t
 }
 
-// redactTargetURL hides credentials a URL target may carry literally: the
-// userinfo and everything after the path. It works on the text rather than a
-// parsed URL, so a value url.Parse rejects is still redacted. Unresolved
-// references elsewhere, such as a ${env:NAME} host, are shown as status
-// shows them.
-func redactTargetURL(target string) string {
-	scheme, rest, ok := strings.Cut(target, "://")
+// diagnoseTarget is the single projection of a selected target into a
+// finding. The target is redacted first, and the pool name is derived only
+// from that redacted text and shown only when it names a configured pool, so
+// neither field can carry credentials, a query or a fragment.
+func diagnoseTarget(raw *config.Config, action, target string) (string, string) {
+	safe := redactTarget(target)
+	if action != "proxy" && action != "grpc" {
+		return safe, ""
+	}
+	_, rest, ok := strings.Cut(safe, "://")
 	if !ok {
-		return target
+		return safe, ""
 	}
-	end := strings.IndexAny(rest, "/?#")
-	if end < 0 {
-		end = len(rest)
+	host := rest[:authorityEnd(rest)]
+	if strings.Contains(host, "@") {
+		return safe, ""
 	}
-	authority, tail := rest[:end], rest[end:]
-	if at := strings.LastIndex(authority, "@"); at >= 0 {
-		authority = "REDACTED" + authority[at:]
+	for i := range raw.Upstreams {
+		if raw.Upstreams[i].Name == host {
+			return safe, host
+		}
+	}
+	return safe, ""
+}
+
+// redactTarget hides what a target may carry literally: URL userinfo and
+// everything after the path. It works on the text rather than a parsed URL,
+// so absolute, protocol-relative ("//host/x") and relative ("/x?token=…")
+// redirect targets, socket addresses and values url.Parse rejects are all
+// redacted. Unresolved references, such as a ${env:NAME} host, are shown as
+// status shows them.
+func redactTarget(target string) string {
+	prefix, rest := "", target
+	if scheme, after, ok := strings.Cut(target, "://"); ok && !strings.ContainsAny(scheme, "/?#") {
+		prefix, rest = scheme+"://", after
+	} else if strings.HasPrefix(target, "//") {
+		prefix, rest = "//", target[2:]
+	}
+	tail := rest
+	if prefix != "" {
+		end := authorityEnd(rest)
+		authority := rest[:end]
+		if at := strings.LastIndex(authority, "@"); at >= 0 {
+			authority = "REDACTED" + authority[at:]
+		}
+		prefix += authority
+		tail = rest[end:]
 	}
 	if q := strings.IndexAny(tail, "?#"); q >= 0 {
 		tail = tail[:q] + "?REDACTED"
 	}
-	return scheme + "://" + authority + tail
+	return prefix + tail
+}
+
+func authorityEnd(s string) int {
+	if end := strings.IndexAny(s, "/?#"); end >= 0 {
+		return end
+	}
+	return len(s)
 }
 
 // diagnoseRouterCache compiles the routing table once per serving generation.
