@@ -4786,3 +4786,114 @@ export function inspectCache(
     ...(signal ? { signal } : {}),
   });
 }
+
+// ── Diagnose (jul.diagnosis.v1, #792) ────────────────────────────────────────
+// The same finding the CLI prints. Simulated route, observed outcome, upstream
+// attribution and conclusion are separate fields and are rendered separately.
+
+const DiagnosisTargetSchema = z.object({
+  kind: z.string().optional(),
+  serving_version: z.string().optional(),
+  boot_id: z.string().optional(),
+});
+export type DiagnosisTarget = z.infer<typeof DiagnosisTargetSchema>;
+
+const DiagnosisEvidenceSchema = z.object({
+  type: z.enum(["simulated", "observed", "unavailable"]),
+  source: z.string(),
+  against: z.string().optional(),
+  selected: z
+    .object({
+      listen: z.string(),
+      match_type: z.string(),
+      match: z.string(),
+      action: z.string(),
+      target: z.string().optional(),
+      upstream: z.string().optional(),
+    })
+    .optional(),
+  candidates: z.number().optional(),
+  request_id: z.string().optional(),
+  method: z.string().optional(),
+  host: z.string().optional(),
+  path: z.string().optional(),
+  status: z.number().optional(),
+  upstream_reason: z.string().optional(),
+  time: z.string().optional(),
+  detail: z.string().optional(),
+});
+export type DiagnosisEvidence = z.infer<typeof DiagnosisEvidenceSchema>;
+
+export const DiagnosisSchema = z.object({
+  schema: z.literal("jul.diagnosis.v1"),
+  code: z.string(),
+  conclusion: z.enum(["observed", "likely", "unknown"]),
+  summary: z.string(),
+  scope: z.object({
+    method: z.string(),
+    host: z.string(),
+    path: z.string(),
+    listen: z.string().optional(),
+    request_id: z.string().optional(),
+    intended_target: z.string().optional(),
+  }),
+  simulation: z.object({ intent: z.string() }),
+  attribution: z.string(),
+  target: DiagnosisTargetSchema,
+  evidence: z.array(DiagnosisEvidenceSchema),
+  limitations: z.array(z.string()).nullish(),
+  freshness: z.object({
+    observed_at: z.string(),
+    generation_activated_at: z.string().optional(),
+    state: z.string(),
+  }),
+  provenance: z.object({
+    producer: z.string(),
+    build: z.string().optional(),
+    evidence_reads: z.number(),
+    records_read: z.number(),
+    bytes_read: z.number(),
+    duration_ms: z.number(),
+    provider: z.string(),
+  }),
+  next_check: z.object({
+    confirm: z.string(),
+    request: z.string().optional(),
+    jul: z
+      .array(
+        z.object({
+          cli: z.string().optional(),
+          api: z.string(),
+          permission: z.string(),
+          purpose: z.string(),
+        }),
+      )
+      .nullish(),
+    docs: z.string().optional(),
+  }),
+});
+export type Diagnosis = z.infer<typeof DiagnosisSchema>;
+
+export interface DiagnoseInput {
+  method: string;
+  host: string;
+  path: string;
+  listen?: string;
+  request_id?: string;
+  intended_target?: string;
+  sent_under?: DiagnosisTarget;
+  target?: DiagnosisTarget;
+}
+
+export async function diagnoseRequest(
+  input: DiagnoseInput,
+  signal?: AbortSignal,
+): Promise<Diagnosis> {
+  const data = await api<unknown>("/v1/diagnose", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+    ...(signal ? { signal } : {}),
+  });
+  return DiagnosisSchema.parse(data);
+}

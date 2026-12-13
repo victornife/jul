@@ -1,0 +1,245 @@
+/**
+ * Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+ * SPDX-License-Identifier: agpl
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { DiagnosePanel } from "@/features/operations/DiagnosePanel.tsx";
+import { OperationsPanel } from "@/features/operations/OperationsPanel.tsx";
+import { PermissionContext } from "@/auth/usePermission.ts";
+import { authToken, type Diagnosis } from "@/api/client.ts";
+
+function finding(): Diagnosis {
+  return {
+    schema: "jul.diagnosis.v1",
+    code: "evidence.target_unattributed",
+    conclusion: "unknown",
+    summary: "Jul answered 200; the access log names no upstream.",
+    scope: { method: "GET", host: "127.0.0.1", path: "/api/", request_id: "diag-s1" },
+    simulation: { intent: "differs" },
+    attribution: "unattributed",
+    target: { kind: "serving", serving_version: "ev1:abc", boot_id: "boot-1" },
+    evidence: [
+      {
+        type: "simulated",
+        source: "router.explain",
+        against: "serving",
+        selected: {
+          listen: "127.0.0.1:18081",
+          match_type: "exact",
+          match: "/api/",
+          action: "proxy",
+          target: "http://127.0.0.1:18082",
+        },
+      },
+      {
+        type: "observed",
+        source: "access_log.tail",
+        method: "GET",
+        host: "127.0.0.1",
+        path: "/api/",
+        status: 502,
+        upstream_reason: "upstream_connect_failed",
+        time: "2026-12-13T20:00:00Z",
+      },
+      { type: "unavailable", source: "access_log.tail", detail: "tail evicted older records" },
+    ],
+    limitations: ["The access-log tail records no upstream identity."],
+    freshness: { observed_at: "2026-12-13T20:00:01Z", state: "current" },
+    provenance: {
+      producer: "jul",
+      evidence_reads: 2,
+      records_read: 3,
+      bytes_read: 900,
+      duration_ms: 1,
+      provider: "not_used",
+    },
+    next_check: {
+      confirm: "Search the upstream's own log for request ID diag-s1.",
+      request: "curl -H 'X-Request-ID: diag-1' http://127.0.0.1:18081/api/",
+      jul: [
+        {
+          cli: "jul status --json",
+          api: "GET /api/v1/status",
+          permission: "status:read",
+          purpose: "compare serving_version and boot_id",
+        },
+      ],
+      docs: "docs/ask-jul.md#diagnose-a-request",
+    },
+  };
+}
+
+const realFetch = globalThis.fetch;
+beforeEach(() => {
+  authToken.set("diagnose-test-token");
+});
+afterEach(() => {
+  cleanup();
+  globalThis.fetch = realFetch;
+  authToken.clear();
+  vi.restoreAllMocks();
+});
+function json(value: unknown, status = 200) {
+  return new Response(JSON.stringify(value), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+describe("diagnose panel", () => {
+  it("sends the scope and renders simulation, observation and attribution separately", async () => {
+    const bodies: unknown[] = [];
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      expect(input).toBe("/api/v1/diagnose");
+      if (typeof init?.body !== "string") throw new Error("expected JSON body");
+      bodies.push(JSON.parse(init.body));
+      return Promise.resolve(json(finding()));
+    });
+    render(<DiagnosePanel />);
+    fireEvent.change(screen.getByLabelText("Method"), { target: { value: "get" } });
+    fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
+      target: { value: " 127.0.0.1:18081 " },
+    });
+    fireEvent.change(screen.getByLabelText("Path (no query)"), { target: { value: "/api/" } });
+    fireEvent.change(screen.getByLabelText("Request ID (X-Request-ID)"), {
+      target: { value: "diag-s1" },
+    });
+    fireEvent.change(screen.getByLabelText("Intended target (optional)"), {
+      target: { value: "http://127.0.0.1:18083" },
+    });
+    fireEvent.change(screen.getByLabelText("Sent under boot_id (optional)"), {
+      target: { value: "boot-1" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    await screen.findByLabelText("Diagnosis finding");
+    expect(bodies[0]).toEqual({
+      method: "GET",
+      host: "127.0.0.1:18081",
+      path: "/api/",
+      request_id: "diag-s1",
+      intended_target: "http://127.0.0.1:18083",
+      sent_under: { boot_id: "boot-1" },
+    });
+    expect(screen.getByText("evidence.target_unattributed")).toBeInTheDocument();
+    expect(screen.getByLabelText("Simulated route")).toHaveTextContent(
+      "exact /api/ on 127.0.0.1:18081 → proxy http://127.0.0.1:18082 (intended target: differs)",
+    );
+    expect(screen.getByLabelText("Observed request")).toHaveTextContent(
+      "status 502 upstream_reason upstream_connect_failed",
+    );
+    expect(screen.getByLabelText("Observed request")).toHaveTextContent(
+      "tail evicted older records",
+    );
+    expect(screen.getByText("unattributed")).toBeInTheDocument();
+    expect(screen.getByLabelText("Limitations")).toHaveTextContent("no upstream identity");
+    expect(screen.getByLabelText("Next check")).toHaveTextContent("Jul sends nothing");
+    expect(screen.getByLabelText("Next check")).toHaveTextContent("[status:read]");
+    expect(screen.getByText(/provider not_used/)).toBeInTheDocument();
+  });
+
+  it("shows an upstream pool and a missing route without inventing a target", async () => {
+    const d = finding();
+    d.evidence = [
+      {
+        type: "simulated",
+        source: "router.explain",
+        against: "serving",
+        selected: {
+          listen: "l",
+          match_type: "prefix",
+          match: "/",
+          action: "proxy",
+          upstream: "pool",
+        },
+      },
+      { type: "simulated", source: "router.explain", detail: "no listener accepts the host" },
+    ];
+    d.limitations = null;
+    d.next_check = { confirm: "Check the listener.", jul: null };
+    globalThis.fetch = vi.fn(() => Promise.resolve(json(d)));
+    render(<DiagnosePanel />);
+    fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
+      target: { value: "h" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    await screen.findByLabelText("Diagnosis finding");
+    expect(screen.getByLabelText("Simulated route")).toHaveTextContent("upstream pool");
+    expect(screen.getByLabelText("Simulated route")).toHaveTextContent(
+      "No route selected: no listener accepts the host",
+    );
+    expect(screen.queryByLabelText("Limitations")).not.toBeInTheDocument();
+  });
+
+  it("reports server errors and rejects responses that are not a finding", async () => {
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(
+        json({ error: { code: "rate_limited", message: "a diagnosis is already running" } }, 429),
+      ),
+    );
+    render(<DiagnosePanel />);
+    fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
+      target: { value: "h" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("already running");
+
+    globalThis.fetch = vi.fn(() => Promise.resolve(json({ schema: "other" })));
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("not a jul.diagnosis.v1 finding");
+    });
+  });
+
+  it("cancels an in-flight diagnosis without producing a finding", async () => {
+    let aborted = false;
+    globalThis.fetch = vi.fn(
+      (_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            aborted = true;
+            reject(new DOMException("aborted", "AbortError"));
+          });
+        }),
+    );
+    render(<DiagnosePanel />);
+    fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
+      target: { value: "h" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    expect(screen.getByRole("status")).toHaveTextContent("Diagnosing");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => {
+      expect(aborted).toBe(true);
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("No finding was produced");
+    expect(screen.queryByLabelText("Diagnosis finding")).not.toBeInTheDocument();
+  });
+
+  it("is denied without status:read and sends nothing", () => {
+    const f = vi.fn();
+    globalThis.fetch = f;
+    render(
+      <PermissionContext.Provider
+        value={{ identity: null, isLoading: false, ready: true, has: () => false }}
+      >
+        <DiagnosePanel />
+      </PermissionContext.Provider>,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("status:read");
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(f).not.toHaveBeenCalled();
+  });
+
+  it("is reachable as an Operations tab", () => {
+    globalThis.fetch = vi.fn(() => Promise.resolve(json({})));
+    render(
+      <MemoryRouter>
+        <OperationsPanel tab="diagnose" />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole("link", { name: "Diagnose" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("heading", { name: "Diagnose a request" })).toBeInTheDocument();
+  });
+});
