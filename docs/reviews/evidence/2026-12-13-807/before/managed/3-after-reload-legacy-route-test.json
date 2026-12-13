@@ -1,0 +1,26 @@
+{
+    "base_version": "d649be311b4f05dc",
+    "matched": true,
+    "listen": "127.0.0.1:18081",
+    "match": "/api/",
+    "match_type": "prefix",
+    "action": "proxy",
+    "target": "http://127.0.0.1:18083",
+    "auth": false,
+    "cache": false,
+    "compression": false,
+    "rate_limit": false,
+    "secure": false,
+    "explanation": "Jul matches this request to the prefix location \"/api/\" on \"127.0.0.1:18081\". It proxies to \"http://127.0.0.1:18083\".",
+    "selector_version": "global-v1",
+    "candidates": [
+        {
+            "match_type": "prefix",
+            "match": "/api/",
+            "tier": 2,
+            "match_ordinal": 0,
+            "selector_version": "global-v1",
+            "selected": true
+        }
+    ]
+}

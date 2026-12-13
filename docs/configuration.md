@@ -714,7 +714,9 @@ route listing `["GET"]` says nothing about whether the upstream implements POST.
 
 Use the Console's route tester (`POST /api/routes/test`) to see which candidates
 a request produced and which predicate rejected each one; a predicate mismatch
-is never logged per request.
+is never logged per request. The tester evaluates the configuration source, not
+the serving generation; its `provenance` field says which (see
+[Route tester](console.md#route-tester)).
 
 ### Response headers and CORS
 

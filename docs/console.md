@@ -711,10 +711,44 @@ browser tab) cannot silently overwrite a change applied in between:
 
 ### Route tester
 
-`POST /api/routes/test` resolves a synthetic request against the running
-configuration using the router's own selection, so the answer cannot drift from
-what the server would actually do. It never dials an upstream, runs a handler or
-mutates anything.
+`POST /api/routes/test` resolves a synthetic request against the
+**configuration source** using the router's own selection logic. It never dials
+an upstream, runs a handler or mutates anything.
+
+**It does not read the serving configuration.** The tester compiles the
+configuration Jul would load next, not the generation live traffic is using, so
+it answers "what will this configuration do once it is serving?" — not "what is
+serving now?". The two differ whenever the source has changed but no reload or
+apply has published it:
+
+- under **managed** authority, a saved but not-yet-applied change, or an
+  external file edit awaiting adoption (the watcher only reports drift);
+- under **file-owned** authority, the short watcher debounce after an edit, a
+  reload that was rejected or failed, and an edit to a restart-required field.
+
+Every result therefore carries a `provenance` object naming what was evaluated,
+and the Console shows it beside the result:
+
+| Field | Meaning |
+| --- | --- |
+| `source` | `saved_configuration` under managed authority (shown as **Saved configuration**); `configuration_source` under file-owned authority (shown as **Configuration source**) |
+| `config_authority` | `managed` or `file_owned` |
+| `source_version` | the canonical version of the configuration that was simulated — the same `base_version` a typed patch binds to |
+| `serving_base_version` | the canonical version of the configuration serving traffic when the test ran, in the same namespace as `source_version`; omitted when no serving generation is available |
+
+When the two versions differ the Console warns that live traffic still follows
+the serving configuration. Equal versions mean the source was serving at the
+time of the test; the label still names the source, because the tester never
+reads the serving generation. `serving_base_version` is not the
+`serving_version` reported by `GET /api/v1/status` — that is an
+effective-version identifier in a different namespace and must not be compared
+with either field here.
+
+**Next check when you need to know what is serving:** read the last reload
+result in `GET /api/v1/status` (`jul status`), publish the source with a reload
+(file-owned) or an apply or adoption (managed), and run the test again; the
+versions match once the source is serving. Simulating against the serving
+snapshot itself is tracked separately in #792.
 
 The request carries `method`, `path`, `host` and, optionally:
 
@@ -738,7 +772,8 @@ metric label.
 
 `match_ordinal` is a revision-relative selector, not an identity. It is safe to
 feed back into a typed patch together with its `selector_version` and the
-`base_version` from that exact projection; it must not be stored or used to correlate a route across
+`base_version` from that exact projection (the tester's
+`provenance.source_version` names the same source revision); it must not be stored or used to correlate a route across
 revisions.
 
 For a selected, non-withdrawn route with `quota_policy`, the response also includes

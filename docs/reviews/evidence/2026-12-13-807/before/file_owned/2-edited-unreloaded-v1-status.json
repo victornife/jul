@@ -1,0 +1,6 @@
+{
+  "serving_version": "ev1:97934b35a6d2cea90dd7ae933dc46908:2fe57d548411b1bb40111f2e5136dfd778a4e51d844610cd99e57cdc4b9a5660",
+  "persisted_version": null,
+  "config_authority": "file_owned",
+  "config_state": "file_owned_clean"
+}

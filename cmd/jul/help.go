@@ -927,13 +927,17 @@ func allHelpTopics() []helpTopic {
 		},
 		{
 			Key:     "export",
-			Summary: "export the redacted structured configuration from a running server",
+			Summary: "export the redacted structured configuration source from a running server",
 			Usage: []string{
 				"jul export [--endpoint <url> | --profile <name>] [--token-file path] [--json]",
 			},
 			Scope:        "Remote (/api/v1) · requires admin endpoint · read-only (secrets are redacted by the server).",
 			RemoteCommon: true,
-			FlagSet:      func() *flag.FlagSet { fs, _ := newRemoteExportFlagSet(); return fs },
+			Details: []string{
+				"The export is the configuration source (saved configuration when managed, the configuration file when file-owned), not the serving generation.",
+				"Its provenance object names the source; when serving_base_version differs from source_version, the exported configuration is not live yet.",
+			},
+			FlagSet: func() *flag.FlagSet { fs, _ := newRemoteExportFlagSet(); return fs },
 			Examples: []string{
 				"jul export --endpoint http://127.0.0.1:9090 --token-file /etc/jul/admin.token",
 				"jul export --profile prod --json",

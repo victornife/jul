@@ -1,0 +1,6 @@
+{
+  "serving_version": "ev1:0bfeea33b6e852bd5b33061fb43f5d39:3620c54119d5c592ce8a9cafecf7f2a2adb34cbce9b77d7742b6634c64628b0a",
+  "persisted_version": "d649be311b4f05dc",
+  "config_authority": "managed",
+  "config_state": "managed_drift"
+}

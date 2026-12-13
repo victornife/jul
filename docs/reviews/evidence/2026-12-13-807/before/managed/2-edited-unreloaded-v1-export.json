@@ -1,0 +1,33 @@
+{
+  "api_version": "v1",
+  "base_version": "d649be311b4f05dc",
+  "redacted": true,
+  "secret_ref_count": 1,
+  "global": {
+    "log_level": "info",
+    "log_format": "text",
+    "config_authority": "managed",
+    "shutdown_timeout_ms": 30000,
+    "reload_timeout_ms": 10000,
+    "compression_enabled": false,
+    "cache_enabled": false,
+    "rate_limit_enabled": false,
+    "waf_enabled": false,
+    "tracing_enabled": false,
+    "access_log_configured": false,
+    "error_log_configured": false
+  },
+  "routes": [
+    {
+      "match": null,
+      "match_type": null,
+      "target": "http://127.0.0.1:18082"
+    },
+    {
+      "match": null,
+      "match_type": null,
+      "target": "http://127.0.0.1:18083"
+    }
+  ],
+  "streams": []
+}
