@@ -1,0 +1,181 @@
+{
+  "failures": [],
+  "jul_version": "Jul.IA v0.0.0-askjul-qualification",
+  "kind": "native_tools_only",
+  "native_regression": {
+    "check_fixed.toml": 0,
+    "check_jul.toml": 0,
+    "recovered_marker": "API-EXPECTED",
+    "reload_changed_serving_version": true
+  },
+  "permissions": {
+    "admin_route_test": 200,
+    "anonymous_logs_tail": 401,
+    "reader_logs_tail": 200,
+    "reader_route_test": 403,
+    "reader_status": 200
+  },
+  "provider": "none",
+  "scenarios": [
+    {
+      "base_version": "3f7c116a03d86531",
+      "boot_id": "95c33e02830e",
+      "config_state": "file_owned_clean",
+      "evidence": "simulated_and_observed",
+      "file_record": {
+        "request_id": "diag-s1-wrong-route",
+        "status": 200,
+        "upstream_reason": null
+      },
+      "finding": "route.unexpected_selection",
+      "id": "S1-wrong-route",
+      "observed": {
+        "marker": "PORTAL-FALLBACK",
+        "status": 200,
+        "upstream_reason": null
+      },
+      "response": {
+        "marker": "PORTAL-FALLBACK",
+        "status": 200
+      },
+      "seconds": 0.01,
+      "serving_version_suffix": "eecdd0bb1aa1",
+      "simulated": {
+        "match": "/api/",
+        "match_type": "exact",
+        "target": "http://127.0.0.1:18082"
+      }
+    },
+    {
+      "base_version": "3f7c116a03d86531",
+      "boot_id": "95c33e02830e",
+      "config_state": "file_owned_clean",
+      "evidence": "simulated_only",
+      "file_record": null,
+      "finding": "evidence.observation_unavailable",
+      "id": "S4a-no-observation",
+      "observed": null,
+      "response": null,
+      "seconds": 0.003,
+      "serving_version_suffix": "eecdd0bb1aa1",
+      "simulated": {
+        "match": "/api/",
+        "match_type": "exact",
+        "target": "http://127.0.0.1:18082"
+      }
+    },
+    {
+      "base_version": "0fb01ae66aa91a02",
+      "boot_id": "95c33e02830e",
+      "config_state": "file_owned_clean",
+      "evidence": "simulated_and_observed_disagree",
+      "file_record": {
+        "request_id": "diag-s3-divergence",
+        "status": 200,
+        "upstream_reason": null
+      },
+      "finding": "config.file_active_divergence",
+      "id": "S3-file-active-divergence",
+      "observed": {
+        "marker": "PORTAL-FALLBACK",
+        "status": 200,
+        "upstream_reason": null
+      },
+      "response": {
+        "marker": "PORTAL-FALLBACK",
+        "status": 200
+      },
+      "seconds": 0.006,
+      "serving_unchanged_since_observation": true,
+      "serving_version_suffix": "eecdd0bb1aa1",
+      "simulated": {
+        "match": "/api/",
+        "match_type": "prefix",
+        "target": "http://127.0.0.1:18083"
+      }
+    },
+    {
+      "base_version": "0fb01ae66aa91a02",
+      "boot_id": "95c33e02830e",
+      "config_state": "file_owned_clean",
+      "evidence": "simulated_and_observed",
+      "file_record": {
+        "request_id": "diag-s3b-after-reload",
+        "status": 200,
+        "upstream_reason": null
+      },
+      "finding": null,
+      "id": "S3b-after-reload",
+      "observed": {
+        "marker": "API-EXPECTED",
+        "status": 200,
+        "upstream_reason": null
+      },
+      "response": {
+        "marker": "API-EXPECTED",
+        "status": 200
+      },
+      "seconds": 0.113,
+      "serving_version_suffix": "b2aa22f30671",
+      "simulated": {
+        "match": "/api/",
+        "match_type": "prefix",
+        "target": "http://127.0.0.1:18083"
+      }
+    },
+    {
+      "base_version": "0fb01ae66aa91a02",
+      "boot_id": "95c33e02830e",
+      "config_state": "file_owned_clean",
+      "evidence": "simulated_and_observed",
+      "file_record": {
+        "request_id": "diag-s2-upstream-error",
+        "status": 502,
+        "upstream_reason": "upstream_connect_failed"
+      },
+      "finding": "upstream.error_observed",
+      "id": "S2-intended-route-upstream-error",
+      "observed": {
+        "marker": null,
+        "status": 502,
+        "upstream_reason": "upstream_connect_failed"
+      },
+      "response": {
+        "marker": null,
+        "status": 502
+      },
+      "seconds": 0.007,
+      "serving_version_suffix": "b2aa22f30671",
+      "simulated": {
+        "match": "/api/",
+        "match_type": "prefix",
+        "target": "http://127.0.0.1:18083"
+      }
+    },
+    {
+      "base_version": "0fb01ae66aa91a02",
+      "boot_changed": true,
+      "boot_id": "9032b29a404f",
+      "config_state": "file_owned_clean",
+      "evidence": "stale",
+      "file_record": {
+        "request_id": "diag-s2-upstream-error",
+        "status": 502,
+        "upstream_reason": "upstream_connect_failed"
+      },
+      "finding": "evidence.stale_generation",
+      "id": "S4b-stale-after-restart",
+      "observed": null,
+      "response": null,
+      "seconds": 0.115,
+      "serving_version_suffix": "b2aa22f30671",
+      "simulated": {
+        "match": "/api/",
+        "match_type": "prefix",
+        "target": "http://127.0.0.1:18083"
+      }
+    }
+  ],
+  "schema": "jul.askjul.diagnose-native-evidence.v1",
+  "seconds": 0.596
+}

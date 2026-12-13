@@ -1,0 +1,404 @@
+{
+  "kind": "packaged-offline",
+  "source_commit": "5cce608e3bfa290b069aa47b30be57df038eba95",
+  "source_dirty": false,
+  "version": "v0.0.0-askjul-qualification",
+  "platform": "linux/arm64",
+  "host": "Linux-6.18.58.1-microsoft-standard-WSL2-aarch64-with-glibc2.39",
+  "go": "go1.27.5",
+  "duration_seconds": 39.0,
+  "packages": {
+    "lean": {
+      "archive": "jul_v0.0.0-askjul-qualification_linux_arm64_lean.tar.gz",
+      "archive_sha256": "7a35a6405cef6517b58ee47b8f35dc2ef82cc48954a30b51b361c5a86e0b718f",
+      "binary_sha256": "b5007a4f3820d505357e14cac10477391a3b7c9854cdf7a92267582c8ebc2d90",
+      "binary_bytes": 19857568
+    },
+    "full": {
+      "archive": "jul_v0.0.0-askjul-qualification_linux_arm64_full.tar.gz",
+      "archive_sha256": "e7c7cd1166c8383ad8c20eaf206cbd48850949a072fc82cf13daddc13410155a",
+      "binary_sha256": "d3ca3a58f887b32ee777c8ab76076ee3a5fb8642f22da8071ccc145910b8aa63",
+      "binary_bytes": 48758944
+    },
+    "lean-askjul": {
+      "archive": "jul_v0.0.0-askjul-qualification_linux_arm64_lean-askjul.tar.gz",
+      "archive_sha256": "33b7943c41be32604a8d0bc488972c34e61b4ffcd2bf0e5f339b1feb512e405e",
+      "binary_sha256": "94371277392e7c208d3d684846f3223b3891db068cb1c03ea9f5f8ee3b436dfc",
+      "binary_bytes": 20840608
+    },
+    "full-askjul": {
+      "archive": "jul_v0.0.0-askjul-qualification_linux_arm64_full-askjul.tar.gz",
+      "archive_sha256": "c74e921e1267e8eb508145dc37c5591491a74ea402b3a7d2a791fdf9ca23fb22",
+      "binary_sha256": "f0c30c8d61068dc99925685dba39853cb6152ada3ec0d9260a507cd017a9ec67",
+      "binary_bytes": 49676448
+    }
+  },
+  "checks": [
+    {
+      "id": "version-identity",
+      "profile": "lean",
+      "result": "pass",
+      "detail": "version=v0.0.0-askjul-qualification commit=5cce608e3bfa"
+    },
+    {
+      "id": "capability-flag",
+      "profile": "lean",
+      "result": "pass",
+      "detail": "ask_jul=False console=False"
+    },
+    {
+      "id": "version-identity",
+      "profile": "full",
+      "result": "pass",
+      "detail": "version=v0.0.0-askjul-qualification commit=5cce608e3bfa"
+    },
+    {
+      "id": "capability-flag",
+      "profile": "full",
+      "result": "pass",
+      "detail": "ask_jul=False console=True"
+    },
+    {
+      "id": "version-identity",
+      "profile": "lean-askjul",
+      "result": "pass",
+      "detail": "version=v0.0.0-askjul-qualification commit=5cce608e3bfa"
+    },
+    {
+      "id": "capability-flag",
+      "profile": "lean-askjul",
+      "result": "pass",
+      "detail": "ask_jul=True console=False"
+    },
+    {
+      "id": "version-identity",
+      "profile": "full-askjul",
+      "result": "pass",
+      "detail": "version=v0.0.0-askjul-qualification commit=5cce608e3bfa"
+    },
+    {
+      "id": "capability-flag",
+      "profile": "full-askjul",
+      "result": "pass",
+      "detail": "ask_jul=True console=True"
+    },
+    {
+      "id": "only-ask-jul-differs",
+      "profile": "lean-askjul",
+      "result": "pass",
+      "detail": "all other compiled capabilities match the ordinary profile"
+    },
+    {
+      "id": "size-budget",
+      "profile": "lean-askjul",
+      "result": "pass",
+      "detail": "stripped binary delta 983040 bytes (budget 2097152)"
+    },
+    {
+      "id": "only-ask-jul-differs",
+      "profile": "full-askjul",
+      "result": "pass",
+      "detail": "all other compiled capabilities match the ordinary profile"
+    },
+    {
+      "id": "size-budget",
+      "profile": "full-askjul",
+      "result": "pass",
+      "detail": "stripped binary delta 917504 bytes (budget 2097152)"
+    },
+    {
+      "id": "ordinary-help-unchanged",
+      "profile": "lean-askjul",
+      "result": "pass",
+      "detail": "jul help output is byte-identical to the ordinary profile"
+    },
+    {
+      "id": "ordinary-help-unchanged",
+      "profile": "full-askjul",
+      "result": "pass",
+      "detail": "jul help output is byte-identical to the ordinary profile"
+    },
+    {
+      "id": "helper-entry-point",
+      "profile": "lean",
+      "result": "pass",
+      "detail": "helper entry point is not compiled in"
+    },
+    {
+      "id": "helper-entry-point",
+      "profile": "full",
+      "result": "pass",
+      "detail": "helper entry point is not compiled in"
+    },
+    {
+      "id": "helper-entry-point",
+      "profile": "lean-askjul",
+      "result": "pass",
+      "detail": "helper entry point rejects an empty frame without output or network"
+    },
+    {
+      "id": "helper-entry-point",
+      "profile": "full-askjul",
+      "result": "pass",
+      "detail": "helper entry point rejects an empty frame without output or network"
+    },
+    {
+      "id": "settings-unselected",
+      "profile": "full-askjul",
+      "result": "pass",
+      "detail": "no JUL_ASK_JUL_SETTINGS -> disabled/feature_disabled"
+    },
+    {
+      "id": "proxy-independent",
+      "profile": "full-askjul",
+      "result": "pass",
+      "detail": "first proxy serves with Ask Jul unselected"
+    },
+    {
+      "id": "runtime-disabled",
+      "profile": "full-askjul",
+      "result": "pass",
+      "detail": "enabled = false -> disabled/feature_disabled, no preview"
+    },
+    {
+      "id": "explicit-ask-use",
+      "profile": "full-askjul",
+      "result": "pass",
+      "detail": "status by principal {'anonymous': 401, 'viewer': 403, 'legacy': 403, 'operator': 403, 'asker': 200}"
+    },
+    {
+      "id": "preview-discloses-destination",
+      "profile": "full-askjul",
+      "result": "pass",
+      "detail": "destination=https://localhost/v1/chat/completions model=qualification-model owner=deployment-admin bytes=3706"
+    },
+    {
+      "id": "package-provenance",
+      "profile": "full-askjul",
+      "result": "pass",
+      "detail": "citations keep verified_release=false without package attestation"
+    },
+    {
+      "id": "consent-required",
+      "profile": "full-askjul",
+      "result": "pass",
+      "detail": "confirmed=false -> consent_required"
+    },
+    {
+      "id": "settings-change-invalidates",
+      "profile": "full-askjul",
+      "result": "pass",
+      "detail": "edit after preview -> unavailable/settings_changed"
+    },
+    {
+      "id": "credential-unavailable",
+      "profile": "full-askjul",
+      "result": "pass",
+      "detail": "missing credential -> unavailable/credential_unavailable"
+    },
+    {
+      "id": "packaged-helper-refuses-private-destination",
+      "profile": "full-askjul",
+      "result": "pass",
+      "detail": "loopback provider -> destination_refused/not_sent in 0.01s"
+    },
+    {
+      "id": "insufficient-evidence",
+      "profile": "full-askjul",
+      "result": "pass",
+      "detail": "uncurated question -> insufficient_evidence with jul help next step"
+    },
+    {
+      "id": "settings-privacy",
+      "profile": "full-askjul",
+      "result": "pass",
+      "detail": "group/other-readable settings refused"
+    },
+    {
+      "id": "proxy-independent",
+      "profile": "full-askjul",
+      "result": "pass",
+      "detail": "first proxy keeps serving across every Ask Jul outcome"
+    },
+    {
+      "id": "no-secret-or-path-disclosure",
+      "profile": "full-askjul",
+      "result": "pass",
+      "detail": "credential, credential reference and settings path absent from responses and server log"
+    },
+    {
+      "id": "first-proxy-local-answer",
+      "profile": "full-askjul",
+      "result": "pass",
+      "detail": "cited ['first-proxy', 'cli-check']; carry_forward answer 'Local guidance: Proxy to a backend; `jul check`'"
+    },
+    {
+      "id": "clausal-that-is-self-contained",
+      "profile": "full-askjul",
+      "result": "pass",
+      "detail": "disabled/feature_disabled cited ['cli-troubleshooting', 'cli-check', 'cli-configured-serving-and-effective-version-keys', 'troubleshoot-troubleshooting']"
+    },
+    {
+      "id": "follow-up-uses-generated-context",
+      "profile": "full-askjul",
+      "result": "pass",
+      "detail": "unedited carry_forward -> disabled/feature_disabled cited ['first-proxy', 'cli-check']"
+    },
+    {
+      "id": "unrelated-question-not-qualified",
+      "profile": "full-askjul",
+      "result": "pass",
+      "detail": "fresh session and after a turn -> ['insufficient_evidence', 'insufficient_evidence']"
+    },
+    {
+      "id": "build-question",
+      "profile": "full-askjul",
+      "result": "pass",
+      "detail": "importer compiled -> disabled cited ['nginx-importer', 'build-capabilities', 'cli-at-a-glance', 'http-scoped-mime-policy-and-response-expiration']"
+    },
+    {
+      "id": "proxy-independent",
+      "profile": "full-askjul",
+      "result": "pass",
+      "detail": "first proxy serves during the conversation"
+    },
+    {
+      "id": "outbound-allowlist",
+      "profile": "full-askjul",
+      "result": "pass",
+      "detail": "provider question keys ['build', 'conversation', 'question', 'sources']; 1 carried turn(s); no host or lab path"
+    },
+    {
+      "id": "self-contained-topic-switch-omits-context",
+      "profile": "full-askjul",
+      "result": "pass",
+      "detail": "0 carried turns and 0 carried topics"
+    },
+    {
+      "id": "edited-context-new-preview",
+      "profile": "full-askjul",
+      "result": "pass",
+      "detail": "an edited carried turn yields a fresh token whose payload shows the edit"
+    },
+    {
+      "id": "decline-retires-token",
+      "profile": "full-askjul",
+      "result": "pass",
+      "detail": "decline -> consent_required; reuse -> preview_expired_or_unknown"
+    },
+    {
+      "id": "proxy-independent",
+      "profile": "full-askjul",
+      "result": "pass",
+      "detail": "first proxy serves across previews"
+    },
+    {
+      "id": "no-secret-or-path-disclosure",
+      "profile": "full-askjul",
+      "result": "pass",
+      "detail": "credential, credential reference and settings path absent from responses and server log"
+    },
+    {
+      "id": "cli-example-provider-settings",
+      "profile": "lean-askjul",
+      "result": "pass",
+      "detail": "exit 0; settings parsed, nothing sent without a terminal"
+    },
+    {
+      "id": "cli-example-disabled",
+      "profile": "lean-askjul",
+      "result": "pass",
+      "detail": "exit 0; local help with enabled = false"
+    },
+    {
+      "id": "cli-build-question",
+      "profile": "lean-askjul",
+      "result": "pass",
+      "detail": "exit 0; importer absent from Lean+askjul"
+    },
+    {
+      "id": "cli-follow-up-uses-generated-context",
+      "profile": "lean-askjul",
+      "result": "pass",
+      "detail": "exit 0; unedited follow-up answered locally: True"
+    },
+    {
+      "id": "cli-cancel-keeps-conversation",
+      "profile": "lean-askjul",
+      "result": "pass",
+      "detail": "Ctrl+C at the consent prompt cancels the turn, sends nothing and returns to ask>"
+    },
+    {
+      "id": "cli-confirmation-ignores-type-ahead",
+      "profile": "lean-askjul",
+      "result": "pass",
+      "detail": "a line typed before the review is ignored and reported; a later yes is not the review's code and declines"
+    },
+    {
+      "id": "cli-confirmation-code-sends",
+      "profile": "lean-askjul",
+      "result": "pass",
+      "detail": "each review shows its own code (2 distinct); typing it confirmed the request, which the refusing endpoint did not accept"
+    },
+    {
+      "id": "cli-decline-and-exit",
+      "profile": "lean-askjul",
+      "result": "pass",
+      "detail": "decline sends nothing; Ctrl+C at ask> ends the session with exit 130"
+    },
+    {
+      "id": "console-route",
+      "profile": "full",
+      "result": "pass",
+      "detail": "/api/ask-jul/prepare -> HTTP 404"
+    },
+    {
+      "id": "console-route",
+      "profile": "full",
+      "result": "pass",
+      "detail": "/api/ask-jul/confirm -> HTTP 404"
+    },
+    {
+      "id": "proxy-independent",
+      "profile": "full",
+      "result": "pass",
+      "detail": "first proxy serves"
+    },
+    {
+      "id": "console-route",
+      "profile": "lean",
+      "result": "pass",
+      "detail": "/api/ask-jul/prepare -> HTTP 404"
+    },
+    {
+      "id": "console-route",
+      "profile": "lean",
+      "result": "pass",
+      "detail": "/api/ask-jul/confirm -> HTTP 404"
+    },
+    {
+      "id": "proxy-independent",
+      "profile": "lean",
+      "result": "pass",
+      "detail": "first proxy serves"
+    },
+    {
+      "id": "console-route",
+      "profile": "lean-askjul",
+      "result": "pass",
+      "detail": "/api/ask-jul/prepare -> HTTP 404"
+    },
+    {
+      "id": "console-route",
+      "profile": "lean-askjul",
+      "result": "pass",
+      "detail": "/api/ask-jul/confirm -> HTTP 404"
+    },
+    {
+      "id": "proxy-independent",
+      "profile": "lean-askjul",
+      "result": "pass",
+      "detail": "first proxy serves"
+    }
+  ]
+}

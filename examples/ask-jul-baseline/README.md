@@ -133,3 +133,9 @@ If `rmdir` fails, inspect the directory; do not recursively delete unknown
 contents. The downloaded package and repository are deliberately retained.
 Repeat with the other profile in a new lab directory. Missing Console/importer
 in Lean is expected, not a reason to rebuild or enable a provider.
+
+## Diagnosis variant (#792)
+
+[diagnose/](diagnose/README.md) adds a lab-only admin listener, JSON access log
+and ground truth for the read-only route/upstream diagnosis design. It is
+native-tool evidence only and needs no provider.

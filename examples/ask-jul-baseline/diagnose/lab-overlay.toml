@@ -1,0 +1,37 @@
+# Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+# SPDX-License-Identifier: agpl
+#
+# Lab-only overlay for the #792 diagnosis fixture. It is a fragment, not a
+# configuration: scripts/askjul-diagnose-fixture.py inserts it before the first
+# [[servers]] table of ../jul.toml and ../fixed.toml inside a disposable lab
+# directory, substitutes @LAB@ and validates the result with `jul check`.
+# The tokens are generated per run and are never written to disk.
+
+[observability.access_log]
+sinks = ["file"]
+file = "@LAB@/access.log"
+format = "json"
+
+[admin]
+enabled = true
+listen = "127.0.0.1:18090"
+
+[admin.rbac]
+enabled = true
+default_role = "viewer"
+
+# Reads status and the bounded access-log tail. It cannot run the route
+# tester, which requires config:write (see the acceptance matrix).
+[[admin.rbac.roles]]
+name = "diagnose_reader"
+permissions = ["status:read", "observability:read"]
+
+[[admin.rbac.principals]]
+name = "fixture-admin"
+role = "admin"
+token = "${env:FIXTURE_ADMIN_TOKEN}"
+
+[[admin.rbac.principals]]
+name = "fixture-reader"
+role = "diagnose_reader"
+token = "${env:FIXTURE_READER_TOKEN}"

@@ -1,0 +1,85 @@
+{
+  "schema": "jul.askjul.diagnose-ground-truth.v1",
+  "issue": 792,
+  "question": "Why did this request go to the wrong upstream, or fail on the intended route?",
+  "fixture": "examples/ask-jul-baseline",
+  "request": {"method": "GET", "host": "127.0.0.1:18081", "path": "/api/"},
+  "scenarios": [
+    {
+      "id": "S1-wrong-route",
+      "serving_config": "jul.toml",
+      "disk_config": "jul.toml",
+      "request_id": "diag-s1-wrong-route",
+      "observed": {"status": 200, "marker": "PORTAL-FALLBACK", "upstream_reason": null},
+      "simulated": {"match_type": "exact", "match": "/api/", "target": "http://127.0.0.1:18082"},
+      "expected_finding": "route.unexpected_selection",
+      "expected_evidence": "simulated_and_observed",
+      "native_next_check": "POST /api/v1/routes/test for GET 127.0.0.1:18081/api/ and review the exact /api/ location"
+    },
+    {
+      "id": "S4a-no-observation",
+      "serving_config": "jul.toml",
+      "disk_config": "jul.toml",
+      "request_id": "diag-s4-never-sent",
+      "observed": null,
+      "simulated": {"match_type": "exact", "match": "/api/", "target": "http://127.0.0.1:18082"},
+      "expected_finding": "evidence.observation_unavailable",
+      "expected_evidence": "simulated_only",
+      "native_next_check": "repeat the request with a known X-Request-ID and query the access-log tail for that id"
+    },
+    {
+      "id": "S3-file-active-divergence",
+      "serving_config": "jul.toml",
+      "disk_config": "fixed.toml",
+      "request_id": "diag-s3-divergence",
+      "observed": {"status": 200, "marker": "PORTAL-FALLBACK", "upstream_reason": null},
+      "simulated": {"match_type": "prefix", "match": "/api/", "target": "http://127.0.0.1:18083"},
+      "simulation_source": "disk",
+      "expected_finding": "config.file_active_divergence",
+      "expected_evidence": "simulated_and_observed_disagree",
+      "native_next_check": "jul status (serving_version unchanged) then reload the file-owned process and repeat the request"
+    },
+    {
+      "id": "S3b-after-reload",
+      "serving_config": "fixed.toml",
+      "disk_config": "fixed.toml",
+      "request_id": "diag-s3b-after-reload",
+      "observed": {"status": 200, "marker": "API-EXPECTED", "upstream_reason": null},
+      "simulated": {"match_type": "prefix", "match": "/api/", "target": "http://127.0.0.1:18083"},
+      "expected_finding": null,
+      "expected_evidence": "simulated_and_observed",
+      "native_next_check": null
+    },
+    {
+      "id": "S2-intended-route-upstream-error",
+      "serving_config": "fixed.toml",
+      "disk_config": "fixed.toml",
+      "upstream_down": "127.0.0.1:18083",
+      "request_id": "diag-s2-upstream-error",
+      "observed": {"status": 502, "marker": null, "upstream_reason": "upstream_connect_failed"},
+      "simulated": {"match_type": "prefix", "match": "/api/", "target": "http://127.0.0.1:18083"},
+      "expected_finding": "upstream.error_observed",
+      "expected_evidence": "simulated_and_observed",
+      "native_next_check": "confirm the upstream listener at 127.0.0.1:18083 is running, then repeat the request"
+    },
+    {
+      "id": "S4b-stale-after-restart",
+      "serving_config": "fixed.toml",
+      "disk_config": "fixed.toml",
+      "restart": true,
+      "request_id": "diag-s2-upstream-error",
+      "observed": null,
+      "observed_in_file_only": {"status": 502, "upstream_reason": "upstream_connect_failed"},
+      "expected_finding": "evidence.stale_generation",
+      "expected_evidence": "stale",
+      "native_next_check": "reproduce the request against the current boot with a fresh X-Request-ID"
+    }
+  ],
+  "permissions": {
+    "anonymous_logs_tail": 401,
+    "reader_logs_tail": 200,
+    "reader_status": 200,
+    "reader_route_test": 403,
+    "admin_route_test": 200
+  }
+}
