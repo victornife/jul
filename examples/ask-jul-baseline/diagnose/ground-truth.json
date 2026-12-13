@@ -40,7 +40,17 @@
           "evidence": "target_observed"
         }
       },
-      "native_next_check": "The serving simulation selects the exact /api/ location (to 127.0.0.1:18082), not the intended target; compare that location with the matching rules in docs/configuration.md. To confirm which upstream answered, check 127.0.0.1:18082's own log for X-Request-ID diag-s1-wrong-route. Compare `jul status --json` (status:read) serving_version and boot_id with the finding's recorded target: a match means the simulation describes the version still serving; attribution of the earlier request stays with the correlation rules."
+      "native_next_check": "The serving simulation selects the exact /api/ location (to 127.0.0.1:18082), not the intended target; compare that location with the matching rules in docs/configuration.md. To confirm which upstream answered, check 127.0.0.1:18082's own log for X-Request-ID diag-s1-wrong-route. Compare `jul status --json` (status:read) serving_version and boot_id with the finding's recorded target: a match means the simulation describes the version still serving; attribution of the earlier request stays with the correlation rules.",
+      "product": {
+        "code": "evidence.target_unattributed",
+        "conclusion": "unknown",
+        "intent": "differs",
+        "attribution": "unattributed",
+        "simulated": true,
+        "observed_status": 200,
+        "upstream_reason": null,
+        "provider": "not_used"
+      }
     },
     {
       "id": "S4a-no-observation",
@@ -64,7 +74,17 @@
           "evidence": "simulated_only"
         }
       },
-      "native_next_check": "Repeat the request with a known X-Request-ID and query the access-log tail for that id."
+      "native_next_check": "Repeat the request with a known X-Request-ID and query the access-log tail for that id.",
+      "product": {
+        "code": "evidence.observation_unavailable",
+        "conclusion": "unknown",
+        "intent": "differs",
+        "attribution": "unattributed",
+        "simulated": true,
+        "observed_status": null,
+        "upstream_reason": null,
+        "provider": "not_used"
+      }
     },
     {
       "id": "S3-file-active-divergence",
@@ -101,7 +121,17 @@
           "evidence": "disk_and_serving_simulations_differ"
         }
       },
-      "native_next_check": "Status alone cannot show this divergence (G4). Reload the file-owned process through its existing reload path, confirm `jul status --json` now reports a serving_version different from the finding's recorded target, then repeat the request with a fresh X-Request-ID."
+      "native_next_check": "Status alone cannot show this divergence (G4). Reload the file-owned process through its existing reload path, confirm `jul status --json` now reports a serving_version different from the finding's recorded target, then repeat the request with a fresh X-Request-ID.",
+      "product": {
+        "code": "evidence.target_unattributed",
+        "conclusion": "unknown",
+        "intent": "differs",
+        "attribution": "unattributed",
+        "simulated": true,
+        "observed_status": 200,
+        "upstream_reason": null,
+        "provider": "not_used"
+      }
     },
     {
       "id": "S3b-after-reload",
@@ -133,7 +163,17 @@
           "evidence": "target_observed"
         }
       },
-      "native_next_check": "No routing fault is indicated. To confirm the target, check 127.0.0.1:18083's own log for X-Request-ID diag-s3b-after-reload."
+      "native_next_check": "No routing fault is indicated. To confirm the target, check 127.0.0.1:18083's own log for X-Request-ID diag-s3b-after-reload.",
+      "product": {
+        "code": "evidence.target_unattributed",
+        "conclusion": "unknown",
+        "intent": "matches",
+        "attribution": "unattributed",
+        "simulated": true,
+        "observed_status": 200,
+        "upstream_reason": null,
+        "provider": "not_used"
+      }
     },
     {
       "id": "S2-intended-route-upstream-error",
@@ -166,7 +206,17 @@
           "evidence": "outcome_observed_target_unattributed"
         }
       },
-      "native_next_check": "The record shows upstream_connect_failed but names no upstream. The serving simulation selects 127.0.0.1:18083: confirm that listener is running, then repeat the request with a fresh X-Request-ID."
+      "native_next_check": "The record shows upstream_connect_failed but names no upstream. The serving simulation selects 127.0.0.1:18083: confirm that listener is running, then repeat the request with a fresh X-Request-ID.",
+      "product": {
+        "code": "evidence.target_unattributed",
+        "conclusion": "unknown",
+        "intent": "matches",
+        "attribution": "unattributed",
+        "simulated": true,
+        "observed_status": 502,
+        "upstream_reason": "upstream_connect_failed",
+        "provider": "not_used"
+      }
     },
     {
       "id": "S4b-stale-after-restart",
@@ -195,7 +245,17 @@
           "evidence": "stale"
         }
       },
-      "native_next_check": "Reproduce the request against the current boot with a fresh X-Request-ID."
+      "native_next_check": "Reproduce the request against the current boot with a fresh X-Request-ID.",
+      "product": {
+        "code": "evidence.stale_generation",
+        "conclusion": "unknown",
+        "intent": "matches",
+        "attribution": "unattributed",
+        "simulated": true,
+        "observed_status": null,
+        "upstream_reason": null,
+        "provider": "not_used"
+      }
     }
   ],
   "permissions": {
@@ -208,5 +268,38 @@
   "source_profiles": {
     "tail": "Product source: the access-log tail. Correlates the request and carries status and upstream_reason; names no route or upstream (G3), so it never establishes the target.",
     "tail+fixture_marker": "Lab only: the tail plus the fixture upstream's response marker, standing in for a target-identifying source Jul does not have yet. A Jul-generated response has no marker and establishes nothing."
+  },
+  "product_controls": {
+    "target_mismatch": [
+      200,
+      "target.mismatch",
+      0
+    ],
+    "status_only": [
+      200,
+      "evidence.permission_denied",
+      false
+    ],
+    "ask_only": [
+      403
+    ],
+    "anonymous": [
+      401
+    ],
+    "duplicate_request_id": [
+      200,
+      "evidence.ambiguous"
+    ],
+    "no_request_id": [
+      200,
+      "evidence.observation_unavailable",
+      true
+    ]
+  },
+  "product_controls_after_reload": {
+    "sent_before_reload": [
+      200,
+      "evidence.stale_generation"
+    ]
   }
 }
