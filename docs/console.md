@@ -734,20 +734,22 @@ and the Console shows it beside the result:
 | `source` | `saved_configuration` under managed authority (shown as **Saved configuration**); `configuration_source` under file-owned authority (shown as **Configuration source**) |
 | `config_authority` | `managed` or `file_owned` |
 | `source_version` | the canonical version of the configuration that was simulated — the same `base_version` a typed patch binds to |
-| `serving_base_version` | the canonical version of the configuration serving traffic when the test ran, in the same namespace as `source_version`; omitted when no serving generation is available |
+| `serving_base_version` | the raw configuration revision of the serving snapshot when the test ran, computed the same way as `source_version`; omitted when no serving generation is available |
 
-When the two versions differ the Console warns that live traffic still follows
-the serving configuration. Equal versions mean the source was serving at the
-time of the test; the label still names the source, because the tester never
-reads the serving generation. `serving_base_version` is not the
-`serving_version` reported by `GET /api/v1/status` — that is an
-effective-version identifier in a different namespace and must not be compared
-with either field here.
+Both versions are raw configuration revisions: they hash the unresolved
+configuration, before secret and environment references are resolved. When
+they differ the Console warns that live traffic still follows the serving
+configuration. Equal versions mean the source and the serving snapshot had the
+same raw configuration revision when the test ran. They do not compare resolved
+values, and the label still names the source, because the tester never reads
+the serving generation. Jul tracks the effective serving identity separately as
+the `serving_version` reported by `GET /api/v1/status`; that is a different
+namespace and must not be compared with either field here.
 
 **Next check when you need to know what is serving:** read the last reload
 result in `GET /api/v1/status` (`jul status`), publish the source with a reload
-(file-owned) or an apply or adoption (managed), and run the test again; the
-versions match once the source is serving. Simulating against the serving
+(file-owned) or an apply or adoption (managed), and run the test again; the two
+raw revisions match once the source is published. Simulating against the serving
 snapshot itself is tracked separately in #792.
 
 The request carries `method`, `path`, `host` and, optionally:

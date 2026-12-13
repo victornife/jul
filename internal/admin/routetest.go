@@ -537,8 +537,9 @@ func quote(s string) string {
 }
 
 // sourceProvenance labels a read of the configuration source by authority and
-// pairs its version with the serving generation's, in the same namespace, so a
-// caller can tell whether what it read is what is serving (#807).
+// pairs its version with the serving snapshot's raw configuration revision, in
+// the same namespace, so a caller can tell whether the source it read has been
+// published (#807).
 func (s *Server) sourceProvenance(sourceVersion string) adminapi.ConfigProvenance {
 	authority := s.currentAuthority()
 	p := adminapi.ConfigProvenance{

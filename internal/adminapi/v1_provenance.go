@@ -19,8 +19,9 @@ const (
 // The source and the serving generation are different things. They differ
 // until a reload or apply publishes the source, and they also differ while a
 // reload is pending, refused, failed or waiting for a restart. A client that
-// needs to know what is serving compares ServingBaseVersion with
-// SourceVersion, or reads GET /api/v1/status.
+// needs to know whether the source is published compares ServingBaseVersion
+// with SourceVersion (raw configuration revisions); the effective serving
+// identity is serving_version in GET /api/v1/status.
 type ConfigProvenance struct {
 	// Source is saved_configuration under managed authority and
 	// configuration_source under file-owned authority. It never names the
@@ -31,11 +32,12 @@ type ConfigProvenance struct {
 	// SourceVersion is the canonical version of the configuration that was
 	// read. It is the same value as the response's base_version.
 	SourceVersion string `json:"source_version"`
-	// ServingBaseVersion is the canonical version of the serving generation's
-	// raw configuration, read when this response was built. It uses the same
-	// namespace as SourceVersion, so equal values mean the source is what is
-	// serving. It is not GET /api/v1/status serving_version, which identifies
-	// the effective configuration. Empty when no serving generation is
-	// observable.
+	// ServingBaseVersion is the raw configuration revision of the serving
+	// snapshot, read when this response was built. It hashes unresolved
+	// configuration the same way as SourceVersion, so equal values mean the
+	// source and the serving snapshot had the same raw configuration revision;
+	// resolved secret and environment values are not compared. It is not
+	// GET /api/v1/status serving_version, which identifies the effective
+	// configuration. Empty when no serving generation is observable.
 	ServingBaseVersion string `json:"serving_base_version,omitempty"`
 }

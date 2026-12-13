@@ -53,7 +53,19 @@ is unadopted it shows:
 > follows the serving configuration until a reload or apply publishes this one.
 
 and after adoption it keeps the label and says the serving configuration was
-the same version.
+the same version. Both versions are raw configuration revisions (hashes of the
+unresolved configuration), so "source = serving" in the table means the source
+and the serving snapshot had the same raw configuration revision. The effective
+serving identity is `serving_version` in `GET /api/v1/status`, a separate
+namespace.
+
+`repro.sh` installs its cleanup trap before the first upstream starts, so a
+failure at any step stops every child and removes the lab directory.
+`scripts/test_route_tester_provenance_repro.py` covers that early-failure path.
+The trap was moved after this evidence was captured. A rerun of both authority
+modes with the updated script reproduced the same tester targets, provenance,
+exports and upstreams; the only difference was the license header in the
+upstream HTML, which the committed live-traffic files omit.
 
 The #806 oracle (`scripts/askjul-diagnose-fixture.py`, from PR #806) passes all
 six scenarios on both builds; its permission probe still reports

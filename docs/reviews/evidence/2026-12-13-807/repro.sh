@@ -4,6 +4,21 @@
 set -euo pipefail
 JUL=$1 OUT=$2 AUTH=${AUTH:-file_owned} REPO=${REPO:-$(git rev-parse --show-toplevel)/examples/ask-jul-baseline}
 LAB=$(mktemp -d) TOKEN=repro-$RANDOM$RANDOM
+P1= P2= PJ=
+# Installed before the first child starts, so a failure at any step stops every
+# child started so far and removes the lab directory.
+cleanup() {
+  local rc=$?
+  set +e
+  [ "$rc" -ne 0 ] && [ -s "$LAB/jul.out" ] && cat "$LAB/jul.out" >&2
+  for p in $PJ $P2 $P1; do kill "$p" 2>/dev/null; done
+  for p in $PJ $P2 $P1; do wait "$p" 2>/dev/null; done
+  rm -rf "$LAB"
+  return "$rc"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 mkdir -p "$OUT"
 overlay() {
   cat <<EOF
@@ -20,7 +35,6 @@ build "$REPO/fixed.toml" > "$LAB/fixed.toml"
 (cd "$REPO/api" && exec python3 -m http.server 18083 --bind 127.0.0.1) >/dev/null 2>&1 & P2=$!
 "$JUL" version-key init -file "$LAB/vk" >/dev/null
 REPRO_TOKEN=$TOKEN "$JUL" -config "$LAB/jul.toml" -effective-version-key-file "$LAB/vk" >"$LAB/jul.out" 2>&1 & PJ=$!
-trap 'cat "$LAB/jul.out" >&2; kill $P1 $P2 $PJ 2>/dev/null; rm -rf "$LAB"' EXIT
 for _ in $(seq 50); do curl -fsS http://127.0.0.1:18090/healthz >/dev/null 2>&1 && break; sleep 0.1; done
 A=(-sS -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json")
 adopt() {
