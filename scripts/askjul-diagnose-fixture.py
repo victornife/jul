@@ -184,6 +184,15 @@ class Lab:
             raise FixtureError(f"status returned {code}")
         return json.loads(body)
 
+    def cli_status(self) -> dict:
+        """`jul status --json` as a `status:read` reader, the next check a finding names."""
+        res = subprocess.run([self.jul, "status", "--json"], capture_output=True, text=True, timeout=30,
+                             env={**self.env, "JUL_ENDPOINT": ADMIN, "JUL_TOKEN": self.reader_token})
+        out = json.loads(res.stdout or "{}")
+        if res.returncode != 0 or not out.get("ok"):
+            raise FixtureError(f"jul status --json failed ({res.returncode}): {out.get('error')}")
+        return out
+
     def route_test(self, req: dict, token: str | None = None) -> tuple[int, dict]:
         code, _, body = http("POST", ADMIN + "/api/v1/routes/test", token=token or self.admin_token,
                              body={"method": req["method"], "host": req["host"], "path": req["path"]})
@@ -246,6 +255,20 @@ def reap(proc: subprocess.Popen, timeout: float) -> None:
 
 def simulated(result: dict) -> dict:
     return {k: result.get(k) for k in ("match_type", "match", "target")}
+
+
+def target_currency(recorded: dict, live: dict) -> str:
+    """Compare a finding's recorded target with a fresh status read (`jul status --json`).
+
+    ``current`` means the same process still serves the same version. It does
+    not attribute an earlier request: a reload and revert inside one boot can
+    restore the same version (G7), so historical attribution stays with the
+    correlation rules.
+    """
+    keys = ("serving_version", "boot_id")
+    if any(not recorded.get(k) or not live.get(k) for k in keys):
+        return "unknown"
+    return "current" if all(recorded[k] == live[k] for k in keys) else "superseded"
 
 
 def valid_simulation(sim) -> bool:
@@ -404,14 +427,18 @@ SELF_TEST_CASES = (
 
 # Native checks a finding may recommend under the pilot's read permissions.
 NEXT_CHECK_APIS = {"GET /api/v1/status": "status:read", "GET /api/observability/logs": "observability:read"}
+NEXT_CHECK_COMMANDS = {"jul status": "status:read"}
 
 
 def next_check_problems(text: str) -> list[str]:
     """A next check must be runnable by the diagnosing operator on a shipped build."""
     problems = [f"unsupported API {api}" for api in re.findall(r"\b(?:GET|POST|PUT|PATCH|DELETE) /api/\S+", text)
                 if api.rstrip(".,;)") not in NEXT_CHECK_APIS]
-    # The pilot ships no new CLI command, and `jul status` / `jul routes` do not exist.
-    problems += [f"unsupported command {cmd}" for cmd in re.findall(r"`?\bjul [a-z-]+", text)]
+    problems += [f"unsupported command {cmd}" for cmd in re.findall(r"\bjul [a-z-]+", text)
+                 if cmd not in NEXT_CHECK_COMMANDS]
+    # One status read shows only the current version; it must be compared with the finding's record.
+    if re.search(r"(unchanged|has not changed|not changed) since", text, re.I):
+        problems.append("a single status read cannot show the version stayed unchanged")
     if re.search(r"route tester|config:write", text, re.I):
         problems.append("route tester requires config:write")
     return problems
@@ -422,8 +449,8 @@ def self_test() -> int:
     intended = truth["intended_target"]
     failures = [f"{row['id']} next check: {p}" for row in truth["scenarios"]
                 for p in next_check_problems(row.get("native_next_check", ""))]
-    for bad in ("Review that location with POST /api/v1/routes/test.", "jul status shows it.",
-                "Use the Console route tester."):
+    for bad in ("Review that location with POST /api/v1/routes/test.", "jul routes test shows it.",
+                "Use the Console route tester.", "jul status shows serving_version unchanged since the request."):
         if not next_check_problems(bad):
             failures.append(f"next-check guard accepted {bad!r}")
     for name, target, observations, extra, want in SELF_TEST_CASES:
@@ -431,6 +458,11 @@ def self_test() -> int:
                            "observations": observations, "intended_target": intended, **extra})
         if got != want:
             failures.append(f"{name}: got {got!r}, want {want!r}")
+    rec = {"serving_version": "ev1:a", "boot_id": "b1"}
+    for live, want in (({**rec}, "current"), ({**rec, "serving_version": "ev1:b"}, "superseded"),
+                       ({**rec, "boot_id": "b2"}, "superseded"), ({"serving_version": "ev1:a"}, "unknown")):
+        if target_currency(rec, live) != want:
+            failures.append(f"target_currency({live}) != {want}")
     host_req = {"method": "GET", "host": "127.0.0.1:18081", "path": "/api/"}
     if not correlate({"method": "GET", "path": "/api/", "host": "other.test", "status": 200}, host_req).get("ambiguous"):
         failures.append("wrong host was correlated")
@@ -439,7 +471,7 @@ def self_test() -> int:
     if failures:
         print("FAIL", *failures, sep="\n  ", file=sys.stderr)
         return 1
-    print(f"PASS self-test: {len(SELF_TEST_CASES) + 2} cases, next checks for {len(truth['scenarios'])} scenarios")
+    print(f"PASS self-test: {len(SELF_TEST_CASES) + 6} cases, next checks for {len(truth['scenarios'])} scenarios")
     return 0
 
 
@@ -545,8 +577,8 @@ def main() -> int:
         obs = observe(lab, req, "diag-s3-divergence")
         code, sim_disk = lab.route_test(req)
         status3 = lab.status()
-        unchanged = status3["serving_version"] == status1["serving_version"]
-        check(failures, "S3-file-active-divergence", "serving_version unchanged", unchanged, True)
+        # The S1 finding's recorded target, compared with a fresh status read.
+        check(failures, "S3-file-active-divergence", "S1 target currency", target_currency(status1, lab.cli_status()), "current")
         # Native status cannot see a file-owned divergence; the finding must not rely on it.
         check(failures, "S3-file-active-divergence", "config_state", status3.get("config_state"), "file_owned_clean")
         check(failures, "S3-file-active-divergence", "route tester follows disk",
@@ -560,7 +592,9 @@ def main() -> int:
         new_version = lab.reload(status3["serving_version"])
         obs = observe(lab, req, "diag-s3b-after-reload")
         code, sim = lab.route_test(req)
-        record("S3b-after-reload", obs, lab.status(), sim, t0)
+        status3b = lab.status()
+        check(failures, "S3b-after-reload", "S3 target currency", target_currency(status3, lab.cli_status()), "superseded")
+        record("S3b-after-reload", obs, status3b, sim, t0)
         evidence["native_regression"]["reload_changed_serving_version"] = new_version != status3["serving_version"]
 
         # S2: the intended route is selected but its upstream refuses connections.
@@ -579,6 +613,7 @@ def main() -> int:
         status4 = lab.status()
         boot_changed = status4["boot_id"] != status2["boot_id"]
         check(failures, "S4b-stale-after-restart", "boot_id changed", boot_changed, True)
+        check(failures, "S4b-stale-after-restart", "S2 target currency", target_currency(status2, lab.cli_status()), "superseded")
         file_only = obs["file"]
         truth_row = next(s for s in truth["scenarios"] if s["id"] == "S4b-stale-after-restart")
         check(failures, "S4b-stale-after-restart", "file record",

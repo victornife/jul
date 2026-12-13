@@ -80,7 +80,7 @@ below exist in both profiles.
 | --- | --- | --- | --- | --- |
 | Local file parses and validates | `config.Parse`, validator | `jul check`, `jul doctor --json` | local file read | Doctor emits versioned checks (`schema_version`, `code`, `status`, `evidence`, `remediation`) |
 | Simulated match | `router.Explain` via `testRoute` | `POST /api/v1/routes/test`, Console route tester | `config:write` | Simulates the **source file** (`LoadConfig`), see G1 |
-| Serving generation | live snapshot | `GET /api/v1/status` `serving_version`, `boot_id` | `status:read` | `ev1:` HMAC form |
+| Serving generation | live snapshot | `jul status`, `GET /api/v1/status` `serving_version`, `boot_id` | `status:read` | `ev1:` HMAC form |
 | Persisted / drift | authority state | `GET /api/v1/status`, `/api/v1/config` | `status:read`, `config:read` | Managed authority only, see G4 |
 | Observed outcome | `middleware.AccessRecord` | Log tail `GET /api/observability/logs` (512-entry ring, process-local) | `observability:read` | `request_id`, `status`, `upstream_reason`, `time`, redacted path. **No route, upstream or generation** (G3) |
 | Observed outcome (file) | access-log JSON file sink | `[observability.access_log]` with `sinks=["file"]`, `format="json"` | local file read | Survives restart; has no boot or generation |
@@ -186,7 +186,7 @@ own authority. The example is S1 with the product source (the tail).
   "provenance": {"producer": "jul", "build": "v…", "evidence_reads": 2, "provider": "not_used"},
   "next_check": {
     "confirm": "check 127.0.0.1:18082's own log for X-Request-ID diag-s1-wrong-route",
-    "jul": [{"api": "GET /api/v1/status", "permission": "status:read", "purpose": "serving_version unchanged since the request"}],
+    "jul": [{"cli": "jul status --json", "api": "GET /api/v1/status", "permission": "status:read", "purpose": "compare serving_version and boot_id with target"}],
     "docs": "docs/configuration.md#serverslocations"
   }
 }
@@ -213,17 +213,34 @@ always names a native next check.
 **Next checks are runnable by the diagnosing operator.** A `next_check` may
 name only:
 
-- Jul reads covered by the finding's own permissions: `GET /api/v1/status`
-  (`status:read`) and `GET /api/observability/logs` (`observability:read`),
-  or their Console views;
+- Jul reads covered by the finding's own permissions: `jul status` or
+  `GET /api/v1/status` (`status:read`), and `GET /api/observability/logs`
+  (`observability:read`), or their Console views;
 - checks outside Jul, such as the upstream's own log for the request ID;
 - documentation, for example
   [location matching](../configuration.md#serverslocations).
 
 It never names the route tester (`config:write`, and it reads the file on
-disk, G1/G5) or a command the build does not ship. Jul has no `jul status`
-or `jul routes` command. The oracle self-test enforces this on the ground
-truth. With today's sources the tail-only pilot
+disk, G1/G5) or a command the build does not ship, such as `jul routes`. The
+oracle self-test enforces this on the ground truth.
+
+**Status is compared with the finding, not read alone.** A status read
+reports only the current `serving_version` and `boot_id`, so it cannot show
+that nothing changed since an earlier request. A next check that uses status
+compares the live values with the finding's recorded `target`:
+
+| Live versus recorded `target` | Meaning |
+| --- | --- |
+| Both `serving_version` and `boot_id` equal | `current`: the finding's simulation describes the version still serving |
+| Either differs | `superseded`: diagnose again against the current target |
+| Either missing | `unknown` |
+
+`current` does not attribute the earlier request. A reload and revert within
+one boot can restore the same version (G7), so which configuration served a
+past request stays subject to the correlation rules. The fixture checks this
+comparison against real status reads: S1's target is `current` before the S3
+reload, S3's is `superseded` after it, and S2's is `superseded` after the
+restart. With today's sources the tail-only pilot
 cannot reach three codes:
 
 - `route.unexpected_selection` and `upstream.error_observed` wait for a
@@ -314,7 +331,8 @@ provider disabled unless stated otherwise.
 | A25 | Observations disagree (200 response, 502 record for the same reference) | `evidence.inconsistent`; neither observation is used for a conclusion |
 | A26 | A source that can name a target names none (Jul-generated 502, absent marker) | `evidence.target_unattributed`; the absence is never agreement |
 | A27 | Disk or serving simulation empty or failed, with or without a request record | `evidence.malformed`; never `config.file_active_divergence` |
-| A28 | Every finding's `next_check` | Names only `status:read`/`observability:read` reads, checks outside Jul, or docs; never the route tester, `config:write`, or an unshipped command |
+| A28 | Every finding's `next_check` | Names only `status:read`/`observability:read` reads (including `jul status`), checks outside Jul, or docs; never the route tester, `config:write`, or an unshipped command |
+| A29 | Live status compared with the finding's recorded target | `current` only when `serving_version` and `boot_id` both match; `superseded` after a reload or restart; `unknown` if either is missing. Never presented as attribution of the earlier request |
 
 ## Native comparison (maintainer rehearsal)
 

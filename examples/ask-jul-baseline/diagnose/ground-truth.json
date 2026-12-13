@@ -40,7 +40,7 @@
           "evidence": "target_observed"
         }
       },
-      "native_next_check": "The serving simulation selects the exact /api/ location (to 127.0.0.1:18082), not the intended target; compare that location with the matching rules in docs/configuration.md. To confirm which upstream answered, check 127.0.0.1:18082's own log for X-Request-ID diag-s1-wrong-route. GET /api/v1/status confirms serving_version has not changed since the request."
+      "native_next_check": "The serving simulation selects the exact /api/ location (to 127.0.0.1:18082), not the intended target; compare that location with the matching rules in docs/configuration.md. To confirm which upstream answered, check 127.0.0.1:18082's own log for X-Request-ID diag-s1-wrong-route. Compare `jul status --json` (status:read) serving_version and boot_id with the finding's recorded target: a match means the simulation describes the version still serving; attribution of the earlier request stays with the correlation rules."
     },
     {
       "id": "S4a-no-observation",
@@ -101,7 +101,7 @@
           "evidence": "disk_and_serving_simulations_differ"
         }
       },
-      "native_next_check": "GET /api/v1/status shows serving_version unchanged since the file was edited; reload the file-owned process through its existing reload path, then repeat the request."
+      "native_next_check": "Status alone cannot show this divergence (G4). Reload the file-owned process through its existing reload path, confirm `jul status --json` now reports a serving_version different from the finding's recorded target, then repeat the request with a fresh X-Request-ID."
     },
     {
       "id": "S3b-after-reload",
