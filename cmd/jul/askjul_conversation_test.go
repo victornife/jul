@@ -200,6 +200,9 @@ func TestAskJulBuildQuestionPreviewsGeneratedBuildSource(t *testing.T) {
 	if err := printAskJulPreview(preview); err != nil {
 		t.Fatalf("build source preview rejected: %v", err)
 	}
+	if err := printAskJulConfirmationPrompt(preview, 0); err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(out.String(), "--- build-capabilities · jul capabilities --json ---") ||
 		!strings.Contains(out.String(), "Send this request? [y/N]: ") {
 		t.Fatalf("build source preview = %s", out.String())
