@@ -1,6 +1,6 @@
 {
   "failures": [],
-  "jul_version": "Jul.IA v2.4.0-120-g5b1b9508",
+  "jul_version": "Jul.IA v2.4.0-122-gd5e184c7",
   "kind": "native_tools_only",
   "native_regression": {
     "check_fixed.toml": 0,
@@ -49,9 +49,9 @@
   "provider": "none",
   "scenarios": [
     {
-      "base_version": "758c627a174e4781",
+      "base_version": "20ee1928574f8f5b",
       "boot_changed": false,
-      "boot_id": "d35755f93363",
+      "boot_id": "c0508678d71b",
       "config_state": "file_owned_clean",
       "disk_simulated": null,
       "file_record": {
@@ -76,9 +76,9 @@
         "upstream_reason": null
       },
       "product": {
-        "api_seconds": 0.001,
+        "api_seconds": 0.002,
         "attribution": "unattributed",
-        "bytes_read": 235,
+        "bytes_read": 236,
         "cli_matches_api": true,
         "code": "evidence.target_unattributed",
         "conclusion": "unknown",
@@ -94,8 +94,8 @@
         "marker": "PORTAL-FALLBACK",
         "status": 200
       },
-      "seconds": 0.052,
-      "serving_version_suffix": "36dd9befd5df",
+      "seconds": 0.059,
+      "serving_version_suffix": "01cda909cdd3",
       "simulated": {
         "match": "/api/",
         "match_type": "exact",
@@ -104,9 +104,9 @@
       "simulation_intent": "differs"
     },
     {
-      "base_version": "758c627a174e4781",
+      "base_version": "20ee1928574f8f5b",
       "boot_changed": false,
-      "boot_id": "d35755f93363",
+      "boot_id": "c0508678d71b",
       "config_state": "file_owned_clean",
       "disk_simulated": null,
       "file_record": null,
@@ -125,7 +125,7 @@
       "product": {
         "api_seconds": 0.001,
         "attribution": "unattributed",
-        "bytes_read": 682,
+        "bytes_read": 684,
         "cli_matches_api": true,
         "code": "evidence.observation_unavailable",
         "conclusion": "unknown",
@@ -138,8 +138,8 @@
         "upstream_reason": null
       },
       "response": null,
-      "seconds": 0.021,
-      "serving_version_suffix": "36dd9befd5df",
+      "seconds": 0.025,
+      "serving_version_suffix": "01cda909cdd3",
       "simulated": {
         "match": "/api/",
         "match_type": "exact",
@@ -148,9 +148,9 @@
       "simulation_intent": "differs"
     },
     {
-      "base_version": "758c627a174e4781",
+      "base_version": "20ee1928574f8f5b",
       "boot_changed": false,
-      "boot_id": "d35755f93363",
+      "boot_id": "c0508678d71b",
       "config_state": "file_owned_clean",
       "disk_simulated": {
         "match": "/api/",
@@ -181,7 +181,7 @@
       "product": {
         "api_seconds": 0.001,
         "attribution": "unattributed",
-        "bytes_read": 916,
+        "bytes_read": 918,
         "cli_matches_api": true,
         "code": "evidence.target_unattributed",
         "conclusion": "unknown",
@@ -197,8 +197,8 @@
         "marker": "PORTAL-FALLBACK",
         "status": 200
       },
-      "seconds": 0.038,
-      "serving_version_suffix": "36dd9befd5df",
+      "seconds": 0.043,
+      "serving_version_suffix": "01cda909cdd3",
       "simulated": {
         "match": "/api/",
         "match_type": "exact",
@@ -207,9 +207,9 @@
       "simulation_intent": "differs"
     },
     {
-      "base_version": "0446a63eef271421",
+      "base_version": "29315cda9a88fba2",
       "boot_changed": false,
-      "boot_id": "d35755f93363",
+      "boot_id": "c0508678d71b",
       "config_state": "file_owned_clean",
       "disk_simulated": null,
       "file_record": {
@@ -236,7 +236,7 @@
       "product": {
         "api_seconds": 0.001,
         "attribution": "unattributed",
-        "bytes_read": 1153,
+        "bytes_read": 1155,
         "cli_matches_api": true,
         "code": "evidence.target_unattributed",
         "conclusion": "unknown",
@@ -252,8 +252,8 @@
         "marker": "API-EXPECTED",
         "status": 200
       },
-      "seconds": 0.147,
-      "serving_version_suffix": "6ae27145c37e",
+      "seconds": 0.157,
+      "serving_version_suffix": "a26d24802b1a",
       "simulated": {
         "match": "/api/",
         "match_type": "prefix",
@@ -262,9 +262,9 @@
       "simulation_intent": "matches"
     },
     {
-      "base_version": "0446a63eef271421",
+      "base_version": "29315cda9a88fba2",
       "boot_changed": false,
-      "boot_id": "d35755f93363",
+      "boot_id": "c0508678d71b",
       "config_state": "file_owned_clean",
       "disk_simulated": null,
       "file_record": {
@@ -307,8 +307,8 @@
         "marker": null,
         "status": 502
       },
-      "seconds": 0.024,
-      "serving_version_suffix": "6ae27145c37e",
+      "seconds": 0.028,
+      "serving_version_suffix": "a26d24802b1a",
       "simulated": {
         "match": "/api/",
         "match_type": "prefix",
@@ -317,9 +317,9 @@
       "simulation_intent": "matches"
     },
     {
-      "base_version": "0446a63eef271421",
+      "base_version": "29315cda9a88fba2",
       "boot_changed": true,
-      "boot_id": "c60634fddfb6",
+      "boot_id": "65563e4df793",
       "config_state": "file_owned_clean",
       "disk_simulated": null,
       "file_record": {
@@ -355,8 +355,8 @@
         "upstream_reason": null
       },
       "response": null,
-      "seconds": 0.156,
-      "serving_version_suffix": "6ae27145c37e",
+      "seconds": 0.149,
+      "serving_version_suffix": "a26d24802b1a",
       "simulated": {
         "match": "/api/",
         "match_type": "prefix",
@@ -366,5 +366,5 @@
     }
   ],
   "schema": "jul.askjul.diagnose-native-evidence.v3",
-  "seconds": 0.797
+  "seconds": 0.816
 }
