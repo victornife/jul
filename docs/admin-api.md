@@ -520,8 +520,11 @@ authority mode, `source_version` equals `base_version`, and
 `serving_base_version` (when a serving generation exists) is the canonical
 version that was serving when the export was read, in the same namespace. A
 difference between the two means the export describes a configuration that is
-not yet live. The field is additive; every other field and the `jul export`
-output format are unchanged. `POST /api/v1/routes/test` and the legacy
+not yet live. `provenance` is an additive response field under the v1
+compatibility rule above: every existing field keeps its name, type and value,
+and clients must ignore fields they do not recognize. `jul export` prints the
+response body verbatim, so its output is the same JSON document with one extra
+top-level `provenance` key; nothing else in it changes. `POST /api/v1/routes/test` and the legacy
 `POST /api/routes/test` carry the same `provenance` object (see the Console
 guide's [Route tester](console.md#route-tester)).
 

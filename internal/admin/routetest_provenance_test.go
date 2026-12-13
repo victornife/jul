@@ -130,6 +130,31 @@ func TestSourceReadsNameTheirProvenance(t *testing.T) {
 	}
 }
 
+// The export document keeps every pre-#807 key and value shape; provenance is
+// the only addition, so clients that ignore unknown fields (ADR 0019 §25) and
+// `jul export`, which prints the body verbatim, see the same document as before.
+func TestConfigExportProvenanceIsTheOnlyAddedKey(t *testing.T) {
+	s, sourceVersion := provenanceServer(t, nil, provenanceServingTOML)
+	_, raw := provenanceOf(t, s, http.MethodGet, "/api/v1/config/export")
+	want := []string{"api_version", "base_version", "redacted", "secret_ref_count",
+		"global", "listeners", "routes", "upstreams", "streams", "provenance"}
+	if len(raw) != len(want) {
+		t.Fatalf("export keys = %v, want exactly %v", raw, want)
+	}
+	for _, k := range want {
+		if _, ok := raw[k]; !ok {
+			t.Fatalf("export lost key %q: %v", k, raw)
+		}
+	}
+	if raw["api_version"] != adminapi.APIVersion || raw["redacted"] != true || raw["base_version"] != sourceVersion {
+		t.Fatalf("export header changed: api_version=%v redacted=%v base_version=%v", raw["api_version"], raw["redacted"], raw["base_version"])
+	}
+	routes, _ := raw["routes"].([]any)
+	if len(routes) != 2 {
+		t.Fatalf("export routes = %v, want the source's two locations", raw["routes"])
+	}
+}
+
 func TestSourceProvenanceWithoutOrMatchingServing(t *testing.T) {
 	s, sourceVersion := provenanceServer(t, nil, "")
 	p, _ := provenanceOf(t, s, http.MethodPost, "/api/v1/routes/test")
