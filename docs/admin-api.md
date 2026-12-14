@@ -662,9 +662,9 @@ sends no traffic, never reads the configuration file on disk, and does not need
   unresolved. URL userinfo and the query and fragment of any target, including
 a relative or protocol-relative redirect, read `REDACTED`. `upstream` is
 derived from the redacted target and set only when it names a configured
-pool. When redaction changes a target, `simulation.intent` is `unknown` for
-a supplied URL; a matching configured `upstream` pool name remains
-comparable. The
+pool. When redaction changes a target or the target contains an unresolved
+reference, `simulation.intent` is `unknown` for a supplied URL; a matching
+configured `upstream` pool name remains comparable. The
   request takes no headers or query string, so a candidate location with
   `match.headers` or `match.query` makes the finding `route.indeterminate`.
   A path or host that the tail stores only in a redacted, shortened or

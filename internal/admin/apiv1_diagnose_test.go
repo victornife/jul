@@ -510,6 +510,38 @@ func TestDiagnoseNeverShowsResolvedSecrets(t *testing.T) {
 	}
 }
 
+func TestDiagnoseUnresolvedTargetIntent(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw, effective, intended string
+	}{
+		{"whole environment reference", "${env:TARGET_URL}", diagPortal, diagPortal},
+		{"embedded environment reference", "http://${env:TARGET_HOST}:18082", diagPortal, diagPortal},
+		{"file reference", "http://${file:/target-host}:18082", diagPortal, diagPortal},
+		{"different intended target", "${env:TARGET_URL}", diagPortal, diagAPI},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDiagnoseFixture()
+			raw, effective := diagnoseFixtureConfig(), diagnoseFixtureConfig()
+			raw.Servers[0].Locations[2].ProxyPass = tc.raw
+			effective.Servers[0].Locations[2].ProxyPass = tc.effective
+			f.record("diag-s1", 200, "")
+			deps := f.deps()
+			deps.LiveSnapshot = func() server.LiveSnapshot {
+				return server.LiveSnapshot{EffectiveConfig: effective, RawConfig: raw, EffectiveVersion: "ev1:gen1", Generation: 1, ActivatedAt: f.activated}
+			}
+			s := newTestServer(t, config.AdminConfig{}, deps)
+			body := `{"host":"127.0.0.1:18081","path":"/api/","request_id":"diag-s1","intended_target":"` + tc.intended + `"}`
+			status, d, out := diagnoseRequest(t, s, body, context.Background())
+			if status != 200 || d.Simulation.Intent != "unknown" || d.Code != adminapi.DiagnosisTargetUnattributed {
+				t.Fatalf("unresolved target must not be compared: %s", out)
+			}
+			if d.Evidence[0].Selected == nil || d.Evidence[0].Selected.Target != tc.raw {
+				t.Fatalf("selection does not retain the published target: %s", out)
+			}
+		})
+	}
+}
+
 // TestDiagnoseHeaderAndQueryPredicatesAreIndeterminate covers routes the
 // diagnosis cannot decide: it takes no headers or query, so a predicate on a
 // visited candidate could change the winner.

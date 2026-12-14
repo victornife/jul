@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"jul/internal/adminapi"
+	"jul/internal/config"
 )
 
 // Budgets approved for the #792 pilot.
@@ -290,7 +291,7 @@ func intent(in Input) string {
 	if sel.Upstream != "" && want == sel.Upstream {
 		return "matches"
 	}
-	if in.Simulation.TargetRedacted {
+	if in.Simulation.TargetRedacted || config.ContainsSecretRef(sel.Target) {
 		return "unknown"
 	}
 	if strings.TrimRight(want, "/") == strings.TrimRight(sel.Target, "/") {

@@ -359,6 +359,30 @@ func TestDescribeSelection(t *testing.T) {
 	}
 }
 
+func TestIntentWithUnresolvedTarget(t *testing.T) {
+	cases := []struct {
+		name, target, upstream, intended, want string
+	}{
+		{"environment reference", "${env:TARGET}", "", "http://127.0.0.1:8080", "unknown"},
+		{"embedded file reference", "http://${file:/target}:8080", "", "http://127.0.0.1:8080", "unknown"},
+		{"reference supplied as intent", "${env:TARGET}", "", "${env:TARGET}", "unknown"},
+		{"known pool with unresolved path", "http://api/${env:PATH}", "api", "api", "matches"},
+		{"literal target matches", "http://127.0.0.1:8080", "", "http://127.0.0.1:8080", "matches"},
+		{"literal target differs", "http://127.0.0.1:8080", "", "http://127.0.0.1:8081", "differs"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			in := base("", read())
+			in.Simulation.Selected.Target = tc.target
+			in.Simulation.Selected.Upstream = tc.upstream
+			in.Scope.IntendedTarget = tc.intended
+			if got := intent(in); got != tc.want {
+				t.Errorf("intent = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestCurrency(t *testing.T) {
 	cases := []struct {
 		recorded, live adminapi.DiagnosisTarget
