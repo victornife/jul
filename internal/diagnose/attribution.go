@@ -108,7 +108,11 @@ func attributedFinding(d *adminapi.Diagnosis, in Input, r Record, contradiction 
 		d.Code = adminapi.DiagnosisTargetUnattributed
 		if r.AttemptsTotal == 0 {
 			d.Summary = fmt.Sprintf("%s %s The record contains no upstream attempt details, so neither an attempt nor its absence can be established.", outcome, selection)
-			d.NextCheck = next("Read the upstream logs for X-Request-ID "+in.Scope.RequestID+" to establish whether an upstream was attempted.", logsCheck())
+			if check, ok := terminalActionCheck(sel.Action); ok {
+				d.NextCheck = check
+			} else {
+				d.NextCheck = next("Read the upstream logs for X-Request-ID "+in.Scope.RequestID+" to establish whether an upstream was attempted.", logsCheck())
+			}
 			return
 		}
 		d.Summary = fmt.Sprintf("%s %s Not every attempt is recorded, so no target is concluded.", outcome, selection)
@@ -131,11 +135,11 @@ func attributedFinding(d *adminapi.Diagnosis, in Input, r Record, contradiction 
 		}
 	}
 
-	if in.Simulation.TargetRedacted && strings.TrimSpace(in.Scope.IntendedTarget) != "" && d.Simulation.Intent == "unknown" {
+	if strings.TrimSpace(in.Scope.IntendedTarget) != "" && d.Simulation.Intent == "unknown" {
 		d.Code = adminapi.DiagnosisTargetUnattributed
-		d.Limitations = append(d.Limitations, "Target redaction prevents comparing the configured URL with the intended target.")
-		d.Summary = fmt.Sprintf("%s %s The recorded attempts agree with the serving simulation, but the redacted target cannot be compared with the intended target.", outcome, selection)
-		d.NextCheck = next("Compare the published target with the intended URL, then check the upstream logs for X-Request-ID "+in.Scope.RequestID+".", statusCheck(), logsCheck())
+		d.Limitations = append(d.Limitations, "The published target cannot be compared with the supplied intended target.")
+		d.Summary = fmt.Sprintf("%s %s The recorded attempts agree with the serving simulation, but the intended target cannot be confirmed.", outcome, selection)
+		d.NextCheck = next("Check the configured target and the upstream logs for X-Request-ID "+in.Scope.RequestID+".", statusCheck(), logsCheck())
 		return
 	}
 

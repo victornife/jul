@@ -311,7 +311,8 @@ func (s *Server) simulateServing(live server.LiveSnapshot, scope adminapi.Diagno
 				Listen: raw.Servers[ex.ServerIndex].Listen, MatchType: "listener",
 				Action: adminapi.DiagnosisActionRedirectHTTPS,
 			},
-			Scheme: "http",
+			Scheme:        "http",
+			BackendsKnown: true,
 		}, listeners
 	}
 	if why := unevaluatedPredicates(raw, cfg, ex, scope.Method); len(why) > 0 {
@@ -325,13 +326,17 @@ func (s *Server) simulateServing(live server.LiveSnapshot, scope adminapi.Diagno
 	lp := projectLocation(raw, srv, &srv.Locations[selected.LocationIndex])
 	selection := &adminapi.DiagnosisSelection{Listen: srv.Listen, MatchType: lp.Type, Match: lp.Match}
 	var targetRedacted bool
-	if cfg.Servers[ex.ServerIndex].Locations[selected.LocationIndex].Withdrawn {
+	var backends []string
+	backendsKnown := true
+	effectiveLoc := &cfg.Servers[ex.ServerIndex].Locations[selected.LocationIndex]
+	if effectiveLoc.Withdrawn {
 		selection.Action = adminapi.DiagnosisActionWithdrawn
 	} else if ex.RewriteRedirect {
 		selection.Action = adminapi.DiagnosisActionRewriteRedirect
 	} else {
 		selection.Action = lp.Action
 		selection.Target, selection.Upstream, targetRedacted = diagnoseTarget(raw, lp.Action, lp.Target)
+		backends, backendsKnown = servingBackends(cfg, effectiveLoc)
 	}
 	sim := diagnose.Simulation{
 		Selected:       selection,
@@ -339,8 +344,9 @@ func (s *Server) simulateServing(live server.LiveSnapshot, scope adminapi.Diagno
 		TargetRedacted: targetRedacted,
 		Scheme:         "http",
 		Generation:     live.Generation,
+		Backends:       backends,
+		BackendsKnown:  backendsKnown,
 	}
-	sim.Backends, sim.BackendsKnown = servingBackends(cfg, &cfg.Servers[ex.ServerIndex].Locations[selected.LocationIndex])
 	if lp.Secure {
 		sim.Scheme = "https"
 	}

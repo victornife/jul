@@ -12,6 +12,7 @@ import (
 	"jul/internal/config"
 	"jul/internal/observability"
 	"jul/internal/redact"
+	"jul/internal/server"
 )
 
 const (
@@ -120,7 +121,7 @@ func TestDiagnoseAttribution(t *testing.T) {
 				if d.Simulation.Intent != "unknown" {
 					t.Errorf("redacted URL comparison intent = %q, want unknown", d.Simulation.Intent)
 				}
-				if len(d.Limitations) != 1 || !strings.Contains(d.Limitations[0], "redaction prevents comparing") {
+				if len(d.Limitations) != 1 || !strings.Contains(d.Limitations[0], "cannot be compared") {
 					t.Errorf("target comparison limitation: %v", d.Limitations)
 				}
 			}},
@@ -251,6 +252,64 @@ func TestDiagnoseAttribution(t *testing.T) {
 			}
 			if tc.check != nil {
 				tc.check(t, d)
+			}
+		})
+	}
+}
+
+func TestDiagnoseUnresolvedIntendedTargetPreservesFailedAttempt(t *testing.T) {
+	f := newDiagnoseFixture()
+	f.record("diag-s1", 502, "upstream_connect_failed")
+	f.attribute(1, "", attempted(1, diagPortalAddr, "upstream_connect_failed", 0))
+	raw := diagnoseFixtureConfig()
+	raw.Servers[0].Locations[2].ProxyPass = "${env:TARGET_URL}"
+	deps := f.deps()
+	snapshot := deps.LiveSnapshot
+	deps.LiveSnapshot = func() server.LiveSnapshot {
+		live := snapshot()
+		live.RawConfig = raw
+		return live
+	}
+	s := newTestServer(t, config.AdminConfig{}, deps)
+	status, d, out := diagnoseRequest(t, s, s1Body, context.Background())
+	if status != 200 || d.Code != adminapi.DiagnosisTargetUnattributed || d.Conclusion != adminapi.ConclusionUnknown ||
+		d.Attribution != adminapi.AttributionObserved || d.Simulation.Intent != "unknown" {
+		t.Fatalf("incomparable intent must not classify the observed failure: %s", out)
+	}
+	attempts := evidenceFacts(d, "attempt")
+	if len(attempts) != 1 || attempts[0].Attempt == nil || attempts[0].Attempt.Backend != diagPortalAddr ||
+		attempts[0].Attempt.Outcome != "upstream_connect_failed" || len(evidenceFacts(d, "responder")) != 0 {
+		t.Fatalf("failed attempt was not preserved: %s", out)
+	}
+}
+
+func TestDiagnoseTerminalActionWithMissingAttempts(t *testing.T) {
+	for _, tt := range []struct {
+		action, check string
+		status        int
+		configure     func(*config.ServerConfig)
+	}{
+		{adminapi.DiagnosisActionRedirectHTTPS, "redirect_https", 308, func(s *config.ServerConfig) {
+			s.RedirectHTTPS = 308
+		}},
+		{adminapi.DiagnosisActionRewriteRedirect, "rewrite rules", 302, func(s *config.ServerConfig) {
+			s.Locations[2].Rewrites = []config.RewriteConfig{{Pattern: "^/api/$", Replacement: "/login", Flag: "redirect"}}
+		}},
+		{adminapi.DiagnosisActionWithdrawn, "withdrawn", 403, func(s *config.ServerConfig) {
+			s.Locations[2].Withdrawn = true
+		}},
+	} {
+		t.Run(tt.action, func(t *testing.T) {
+			f := newDiagnoseFixture()
+			tt.configure(&f.cfg.Servers[0])
+			f.record("diag-s1", tt.status, "")
+			f.attribute(1, "")
+			s := newTestServer(t, config.AdminConfig{}, f.deps())
+			status, d, out := diagnoseRequest(t, s, s1Body, context.Background())
+			if status != 200 || d.Code != adminapi.DiagnosisTargetUnattributed ||
+				d.Attribution != adminapi.AttributionUnknown || !strings.Contains(d.NextCheck.Confirm, tt.check) ||
+				strings.Contains(d.NextCheck.Confirm, "upstream logs") {
+				t.Fatalf("terminal action must retain its next check: %s", out)
 			}
 		})
 	}

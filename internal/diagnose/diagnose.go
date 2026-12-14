@@ -312,19 +312,8 @@ func Diagnose(in Input) adminapi.Diagnosis {
 	}
 	b.WriteString(". No available source shows which upstream was attempted or responded.")
 	d.Summary = b.String()
-	if sel.Action == adminapi.DiagnosisActionRewriteRedirect {
-		d.NextCheck = next("Check the matched location's rewrite rules and the redirect response's Location header.", statusCheck())
-		d.NextCheck.Docs = DocsLocations
-		return d
-	}
-	if sel.Action == adminapi.DiagnosisActionRedirectHTTPS {
-		d.NextCheck = next("Check the selected server block's redirect_https setting and send the request to its HTTPS endpoint.", statusCheck())
-		d.NextCheck.Docs = DocsLocations
-		return d
-	}
-	if sel.Action == adminapi.DiagnosisActionWithdrawn {
-		d.NextCheck = next("Check whether this location is intentionally withdrawn in the serving configuration.", statusCheck())
-		d.NextCheck.Docs = DocsLocations
+	if check, ok := terminalActionCheck(sel.Action); ok {
+		d.NextCheck = check
 		return d
 	}
 	confirm := fmt.Sprintf("Check %s's own log for X-Request-ID %s.", targetName(sel), in.Scope.RequestID)
@@ -334,6 +323,23 @@ func Diagnose(in Input) adminapi.Diagnosis {
 	d.NextCheck = next(confirm, statusCheck())
 	d.NextCheck.Docs = DocsLocations
 	return d
+}
+
+func terminalActionCheck(action string) (adminapi.DiagnosisNextCheck, bool) {
+	var confirm string
+	switch action {
+	case adminapi.DiagnosisActionRewriteRedirect:
+		confirm = "Check the matched location's rewrite rules and the redirect response's Location header."
+	case adminapi.DiagnosisActionRedirectHTTPS:
+		confirm = "Check the selected server block's redirect_https setting and send the request to its HTTPS endpoint."
+	case adminapi.DiagnosisActionWithdrawn:
+		confirm = "Check whether this location is intentionally withdrawn in the serving configuration."
+	default:
+		return adminapi.DiagnosisNextCheck{}, false
+	}
+	check := next(confirm, statusCheck())
+	check.Docs = DocsLocations
+	return check, true
 }
 
 func intent(in Input) string {

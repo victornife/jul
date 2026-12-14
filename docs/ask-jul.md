@@ -602,7 +602,7 @@ It does not guess the fallback. The access-log tail stores a redacted or
 shortened path and only part of a bracketed IPv6 host. If the supplied path or
 host differs from what the tail can store, the match by request ID cannot be
 confirmed, and the finding is `evidence.ambiguous`.
-When target redaction makes a supplied URL incomparable, Diagnose does not
+When a supplied intended target cannot be compared, Diagnose does not
 conclude whether the simulated route is right or wrong; it reports
 `evidence.target_unattributed` and a native next check. A matching configured
 pool name remains comparable.
@@ -716,7 +716,7 @@ Next check:
 | `route.selection_observed` | The recorded attempts went to the simulated target, which is the intended one (or none was stated), with no upstream error | Confirm in the responder's own log |
 | `route.indeterminate` | A header or query predicate or CORS preflight could change the winner, and the diagnosis has no headers or query | Compare what the client sent with the named routing conditions, or use the Route Tester with those inputs |
 | `upstream.error_observed` | The recorded attempts went to the intended upstream, and the call failed | Check the last attempted backend |
-| `evidence.target_unattributed` | The upstream is unknown, or redaction prevents comparing the simulated URL with the intended target | The next check names where to confirm it |
+| `evidence.target_unattributed` | The upstream is unknown, or the supplied intended target cannot be compared; any observed attempts are shown separately | The next check names where to confirm it |
 | `evidence.observation_unavailable` | No record for the request ID | Resend with a fresh ID and diagnose promptly |
 | `evidence.stale_generation` | The request was sent under another serving version or boot | Resend under the current target |
 | `evidence.ambiguous` / `evidence.inconsistent` / `evidence.malformed` | Several records share the ID; the records contradict each other or the simulation (an attempt outside the simulated target); or the tail cannot be read | Use a unique ID, or read the records directly |
