@@ -69,7 +69,7 @@ _jul() {
         COMPREPLY=( $(compgen -W "${subcmds} -config --config -check --check -version --version -h -help --help" -- "${cur}") ); return 0
     fi
     case "${prev}" in
-        -config|--config|-output|--output|-o|--file|--diagnosis-file|-settings|--settings|-token-file|--token-file|-ca-file|--ca-file|-client-cert|--client-cert|-client-key|--client-key|-fixtures|--fixtures|-baseline|--baseline|-manifest|--manifest|-out|--out|--report|--input|--root|--include-root|-effective-version-key-file|--effective-version-key-file|-version-key-file|--version-key-file)
+        -config|--config|-output|--output|-o|--file|--diagnosis-file|--review-file|-settings|--settings|-token-file|--token-file|-ca-file|--ca-file|-client-cert|--client-cert|-client-key|--client-key|-fixtures|--fixtures|-baseline|--baseline|-manifest|--manifest|-out|--out|--report|--input|--root|--include-root|-effective-version-key-file|--effective-version-key-file|-version-key-file|--version-key-file)
             COMPREPLY=( $(compgen -f -- "${cur}") ); return 0 ;;
     esac
     case "${COMP_WORDS[1]}" in
@@ -142,7 +142,7 @@ _jul() {
         postcondition) COMPREPLY=( $(compgen -W "${remote_common} --file" -- "${cur}") ) ;;
         export|diagnostics) COMPREPLY=( $(compgen -W "${remote_common}" -- "${cur}") ) ;;
         diagnose) COMPREPLY=( $(compgen -W "${remote_common} --host --path --method --listen --request-id --intended-target --sent-under-version --sent-under-boot --target-version --target-boot" -- "${cur}") ) ;;
-        propose) COMPREPLY=( $(compgen -W "${remote_common} --diagnosis-file --export" -- "${cur}") ) ;;
+        propose) COMPREPLY=( $(compgen -W "${remote_common} --diagnosis-file --review-file --export" -- "${cur}") ) ;;
         *) COMPREPLY=( $(compgen -f -- "${cur}") ) ;;
     esac
 }
@@ -157,7 +157,7 @@ _jul() {
     remote_common=(--endpoint --profile --token-file --ca-file --client-cert --client-key --timeout --json --verbose -h --help)
     if (( CURRENT == 2 )); then _describe -t commands 'jul command' subcmds; return; fi
     case ${words[CURRENT-1]} in
-        -config|--config|-output|--output|-o|--file|--diagnosis-file|-settings|--settings|-token-file|--token-file|-ca-file|--ca-file|-client-cert|--client-cert|-client-key|--client-key|-fixtures|--fixtures|-baseline|--baseline|-manifest|--manifest|-out|--out|--report|--input|--root|--include-root|-effective-version-key-file|--effective-version-key-file|-version-key-file|--version-key-file)
+        -config|--config|-output|--output|-o|--file|--diagnosis-file|--review-file|-settings|--settings|-token-file|--token-file|-ca-file|--ca-file|-client-cert|--client-cert|-client-key|--client-key|-fixtures|--fixtures|-baseline|--baseline|-manifest|--manifest|-out|--out|--report|--input|--root|--include-root|-effective-version-key-file|--effective-version-key-file|-version-key-file|--version-key-file)
             _files; return ;;
     esac
     case ${words[2]} in
@@ -217,7 +217,7 @@ _jul() {
         postcondition) compadd -- $remote_common --file ;;
         export|diagnostics) compadd -- $remote_common ;;
         diagnose) compadd -- $remote_common --host --path --method --listen --request-id --intended-target --sent-under-version --sent-under-boot --target-version --target-boot ;;
-        propose) compadd -- $remote_common --diagnosis-file --export ;;
+        propose) compadd -- $remote_common --diagnosis-file --review-file --export ;;
         *) _files ;;
     esac
 }
@@ -299,6 +299,7 @@ complete -c jul -n 'not __fish_seen_subcommand_from help; and __fish_seen_subcom
 complete -c jul -n 'not __fish_seen_subcommand_from help; and __fish_seen_subcommand_from status' -l apply-id -r -d 'Managed transaction id'
 complete -c jul -n 'not __fish_seen_subcommand_from help; and __fish_seen_subcommand_from rollback diff' -l history-id -r -d 'Configuration history id'
 complete -c jul -n 'not __fish_seen_subcommand_from help; and __fish_seen_subcommand_from propose' -l diagnosis-file -r -d 'jul.diagnosis.v1 finding JSON'
+complete -c jul -n 'not __fish_seen_subcommand_from help; and __fish_seen_subcommand_from propose' -l review-file -r -d 'Saved jul propose --json review'
 complete -c jul -n 'not __fish_seen_subcommand_from help; and __fish_seen_subcommand_from propose' -l export -d 'Revalidate and print typed patch handoff'
 `
 
@@ -371,7 +372,7 @@ Register-ArgumentCompleter -Native -CommandName jul -ScriptBlock {
         'export' { $remote }
         'diagnostics' { $remote }
         'diagnose' { $remote + @('--host','--path','--method','--listen','--request-id','--intended-target','--sent-under-version','--sent-under-boot','--target-version','--target-boot') }
-        'propose' { $remote + @('--diagnosis-file','--export') }
+        'propose' { $remote + @('--diagnosis-file','--review-file','--export') }
         default { @() }
     }
     $candidates | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object { [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_) }

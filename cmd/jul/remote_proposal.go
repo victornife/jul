@@ -19,6 +19,7 @@ import (
 
 type remoteProposalFlags struct {
 	diagnosisFile string
+	reviewFile    string
 	export        bool
 }
 
@@ -27,7 +28,8 @@ func newRemoteProposalFlagSet() (*flag.FlagSet, *remoteCommon, *remoteProposalFl
 	common := &remoteCommon{}
 	flags := &remoteProposalFlags{}
 	fs.StringVar(&flags.diagnosisFile, "diagnosis-file", "", "jul.diagnosis.v1 JSON file from 'jul diagnose --json' (required)")
-	fs.BoolVar(&flags.export, "export", false, "revalidate and print the typed patch handoff; does not apply or stage")
+	fs.StringVar(&flags.reviewFile, "review-file", "", "saved JSON output from 'jul propose --json' (required with --export)")
+	fs.BoolVar(&flags.export, "export", false, "revalidate a saved review and print the typed patch handoff; does not apply or stage")
 	common.bind(fs)
 	return fs, common, flags
 }
@@ -47,44 +49,82 @@ func cmdRemoteProposal(args []string) int {
 		return renderUsageError(common.json, "propose", err.Error())
 	}
 
+	request := adminapi.RouteCorrectionProposalRequest{
+		Action: adminapi.RouteCorrectionProposalReview, Finding: finding,
+	}
+	if flags.export != (strings.TrimSpace(flags.reviewFile) != "") {
+		return renderUsageError(common.json, "propose", "--export and --review-file must be used together")
+	}
+	if flags.export {
+		review, err := readProposalReview(flags.reviewFile, finding)
+		if err != nil {
+			return renderUsageError(common.json, "propose", err.Error())
+		}
+		request.Action = adminapi.RouteCorrectionProposalExport
+		request.BaseVersion, request.Authority = review.BaseVersion, &review.Authority
+	}
+
 	ctx, cancel := remoteContext()
 	defer cancel()
-	review, raw, err := client.RouteCorrectionProposal(ctx, adminapi.RouteCorrectionProposalRequest{
-		Action: adminapi.RouteCorrectionProposalReview, Finding: finding,
-	})
+	result, raw, err := client.RouteCorrectionProposal(ctx, request)
 	if err != nil {
 		if errors.Is(err, context.Canceled) && !common.json {
-			fmt.Fprintln(stderr, "propose: cancelled before review completed; nothing was changed.")
+			fmt.Fprintf(stderr, "propose: cancelled before %s completed; nothing was changed.\n", request.Action)
 			return 130
 		}
 		return renderRemoteError(common.json, "propose", err, raw.RequestID)
 	}
-	result := review
-	if review.State != "reviewed" || !proposalAssessmentValid(review.Assessment) {
-		return renderRouteProposal(common.json, review, nil, 4)
-	}
 	if flags.export {
-		exported, response, exportErr := client.RouteCorrectionProposal(ctx, adminapi.RouteCorrectionProposalRequest{
-			Action: adminapi.RouteCorrectionProposalExport, Finding: finding,
-			BaseVersion: review.BaseVersion, Authority: &review.Authority,
-		})
-		if exportErr != nil {
-			if errors.Is(exportErr, context.Canceled) && !common.json {
-				fmt.Fprintln(stderr, "propose: cancelled before export completed; nothing was changed.")
-				return 130
-			}
-			return renderRemoteError(common.json, "propose", exportErr, response.RequestID)
-		}
-		if exported.State != "exported" || exported.Operation == nil ||
-			exported.BaseVersion != review.BaseVersion ||
-			exported.Authority != review.Authority ||
-			exported.Target != review.Target {
+		if result.State != "exported" || result.Operation == nil ||
+			result.BaseVersion != request.BaseVersion ||
+			result.Authority != *request.Authority ||
+			result.Target != finding.Target {
 			return renderUsageError(common.json, "propose",
 				"the server returned a different export binding; rerun Diagnose and review the proposal again")
 		}
-		result = exported
+		return renderRouteProposal(common.json, result, proposalPatch(result), 0)
 	}
-	return renderRouteProposal(common.json, result, proposalPatch(result), 0)
+	if result.State != "reviewed" || !proposalAssessmentValid(result.Assessment) {
+		return renderRouteProposal(common.json, result, nil, 4)
+	}
+	return renderRouteProposal(common.json, result, nil, 0)
+}
+
+func readProposalReview(path string, finding adminapi.Diagnosis) (adminclient.RouteCorrectionProposalResponse, error) {
+	var envelope struct {
+		Command  string                                      `json:"command"`
+		OK       bool                                        `json:"ok"`
+		Proposal adminclient.RouteCorrectionProposalResponse `json:"proposal"`
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return envelope.Proposal, fmt.Errorf("cannot open review file: %w", err)
+	}
+	defer f.Close()
+	const maxReviewBytes = 8 << 20
+	raw, err := io.ReadAll(io.LimitReader(f, maxReviewBytes+1))
+	if err != nil {
+		return envelope.Proposal, fmt.Errorf("cannot read review file: %w", err)
+	}
+	if len(raw) > maxReviewBytes {
+		return envelope.Proposal, errors.New("review file exceeds 8 MiB")
+	}
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		return envelope.Proposal, fmt.Errorf("review file is not valid proposal JSON: %w", err)
+	}
+	review := envelope.Proposal
+	if envelope.Command != "propose" || !envelope.OK ||
+		review.Schema != adminapi.RouteCorrectionProposalSchemaV1 ||
+		review.Action != adminapi.RouteCorrectionProposalReview || review.State != "reviewed" ||
+		review.Operation != nil || !proposalAssessmentValid(review.Assessment) ||
+		strings.TrimSpace(review.BaseVersion) == "" ||
+		(review.Authority.Mode != "managed" && review.Authority.Mode != "file_owned") {
+		return review, errors.New("review file must contain a successful review from 'jul propose --json'")
+	}
+	if review.Target != finding.Target || review.RequestID != finding.Scope.RequestID || review.FindingCode != finding.Code {
+		return review, errors.New("review file belongs to a different diagnosis; review the supplied finding before exporting")
+	}
+	return review, nil
 }
 
 func readProposalFinding(path string) (adminapi.Diagnosis, error) {

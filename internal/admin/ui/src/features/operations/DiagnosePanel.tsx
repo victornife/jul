@@ -13,9 +13,11 @@ import {
   type DiagnoseInput,
   type Diagnosis,
   type DiagnosisEvidence,
-  type RouteCorrectionProposal,
-  type RouteCorrectionProposalInput,
 } from "@/api/client.ts";
+import type {
+  RouteCorrectionProposal,
+  RouteCorrectionProposalInput,
+} from "@/api/routeCorrectionProposal.ts";
 import { usePermission } from "@/auth/usePermission.ts";
 
 function optionalTarget(version: string, boot: string) {

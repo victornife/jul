@@ -56,7 +56,7 @@ func TestRemoteRouteCorrectionProposalCLI(t *testing.T) {
 		}
 		if request.Action == adminapi.RouteCorrectionProposalExport &&
 			(request.BaseVersion != "source-1" || request.Authority == nil ||
-				request.Authority.Mode != "file_owned") {
+				*request.Authority != (adminapi.ProposalAuthority{Mode: "file_owned", Source: "explicit"})) {
 			t.Errorf("export binding missing: %+v", request)
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -92,8 +92,17 @@ func TestRemoteRouteCorrectionProposalCLI(t *testing.T) {
 			}
 		}
 	})
+	reviewPath := filepath.Join(t.TempDir(), "review.json")
 	withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
-		if code := cmdRemoteProposal(append(append([]string{}, base...), "--export", "--json")); code != 0 {
+		if code := cmdRemoteProposal(append(append([]string{}, base...), "--json")); code != 0 {
+			t.Fatal(code, out.String(), errOut.String())
+		}
+		if err := os.WriteFile(reviewPath, out.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
+	withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
+		if code := cmdRemoteProposal(append(append([]string{}, base...), "--export", "--review-file", reviewPath, "--json")); code != 0 {
 			t.Fatal(code, out.String(), errOut.String())
 		}
 		var output struct {
@@ -161,6 +170,36 @@ func TestReadProposalFindingRejectsInvalidAndOversizedFiles(t *testing.T) {
 	}
 }
 
+func TestReadProposalReviewRejectsUnusableFiles(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "review.json")
+	finding := adminapi.Diagnosis{Scope: adminapi.DiagnosisScope{RequestID: "different-request"}}
+	for _, tt := range []struct {
+		name, input, message string
+	}{
+		{"malformed", `{"command":`, "not valid proposal JSON"},
+		{"blocked", `{"command":"propose","ok":false,"proposal":{"state":"blocked"}}`, "successful review"},
+		{"different diagnosis", savedProposalReview, "different diagnosis"},
+		{"oversized", strings.Repeat("x", (8<<20)+1), "exceeds"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := os.WriteFile(path, []byte(tt.input), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := readProposalReview(path, finding); err == nil || !strings.Contains(err.Error(), tt.message) {
+				t.Fatalf("read review: %v, want %q", err, tt.message)
+			}
+		})
+	}
+	for _, unavailable := range []string{dir, filepath.Join(dir, "missing.json")} {
+		if _, err := readProposalReview(unavailable, finding); err == nil {
+			t.Fatalf("accepted unavailable review file %q", unavailable)
+		}
+	}
+}
+
+const savedProposalReview = `{"command":"propose","ok":true,"proposal":{"schema":"jul.route-correction-proposal.v1","action":"review","state":"reviewed","base_version":"source-1","authority":{"config_authority":"file_owned","config_authority_source":"explicit"},"assessment":{"valid":true}}}`
+
 func TestRemoteRouteCorrectionProposalRefusesFailedReviewAndExport(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "finding.json")
@@ -171,18 +210,24 @@ func TestRemoteRouteCorrectionProposalRefusesFailedReviewAndExport(t *testing.T)
 	if err := os.WriteFile(tokenPath, []byte("proposal-error-test-token-0123456789"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	reviewPath := filepath.Join(dir, "review.json")
+	if err := os.WriteFile(reviewPath, []byte(savedProposalReview), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for _, tt := range []struct {
 		name        string
 		reviewState string
 		exportBody  string
-		failAction  string
+		export      bool
+		failure     adminapi.Code
 		code        int
 	}{
 		{name: "blocked review", reviewState: "blocked", code: 4},
-		{name: "stale review", failAction: "review", code: 5},
-		{name: "stale export", failAction: "export", code: 5},
-		{name: "wrong export base", exportBody: `{"state":"exported","base_version":"changed","operation":{"op":"location_remove"}}`, code: 2},
-		{name: "missing exported operation", exportBody: `{"state":"exported","base_version":"source-1"}`, code: 2},
+		{name: "stale review", failure: adminapi.CodeStaleEvidence, code: 5},
+		{name: "source changed since review", export: true, failure: adminapi.CodeStaleBaseVersion, code: 5},
+		{name: "authority changed since review", export: true, failure: adminapi.CodeStaleEvidence, code: 5},
+		{name: "wrong export base", export: true, exportBody: `{"state":"exported","base_version":"changed","operation":{"op":"location_remove"},"authority":{"config_authority":"file_owned","config_authority_source":"explicit"}}`, code: 2},
+		{name: "missing exported operation", export: true, exportBody: `{"state":"exported","base_version":"source-1","authority":{"config_authority":"file_owned","config_authority_source":"explicit"}}`, code: 2},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var actions []string
@@ -194,9 +239,14 @@ func TestRemoteRouteCorrectionProposalRefusesFailedReviewAndExport(t *testing.T)
 				}
 				actions = append(actions, request.Action)
 				w.Header().Set("Content-Type", "application/json")
-				if request.Action == tt.failAction {
+				if request.Action == "export" &&
+					(request.BaseVersion != "source-1" || request.Authority == nil ||
+						*request.Authority != (adminapi.ProposalAuthority{Mode: "file_owned", Source: "explicit"})) {
+					t.Errorf("export did not use the saved review binding: %+v", request)
+				}
+				if tt.failure != "" {
 					w.WriteHeader(http.StatusConflict)
-					fmt.Fprint(w, `{"error":{"code":"stale_evidence","message":"Run Diagnose again."}}`)
+					fmt.Fprintf(w, `{"error":{"code":%q,"message":"Review the proposal again."}}`, tt.failure)
 					return
 				}
 				if request.Action == "export" {
@@ -211,16 +261,23 @@ func TestRemoteRouteCorrectionProposalRefusesFailedReviewAndExport(t *testing.T)
 			}))
 			defer ts.Close()
 			withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
-				code := cmdRemoteProposal([]string{
+				args := []string{
 					"--endpoint", ts.URL, "--token-file", tokenPath,
-					"--diagnosis-file", path, "--export", "--json",
-				})
+					"--diagnosis-file", path, "--json",
+				}
+				if tt.export {
+					args = append(args, "--export", "--review-file", reviewPath)
+				}
+				code := cmdRemoteProposal(args)
 				if code != tt.code {
 					t.Fatalf("exit = %d, want %d: %s %s", code, tt.code, out.String(), errOut.String())
 				}
 				var result struct {
 					OK    bool `json:"ok"`
 					Patch any  `json:"patch"`
+					Error struct {
+						Code adminapi.Code `json:"code"`
+					} `json:"error"`
 				}
 				if err := json.Unmarshal(out.Bytes(), &result); err != nil {
 					t.Fatal(err)
@@ -228,9 +285,16 @@ func TestRemoteRouteCorrectionProposalRefusesFailedReviewAndExport(t *testing.T)
 				if result.OK || result.Patch != nil {
 					t.Fatalf("failure exported a successful patch: %s", out.String())
 				}
+				if tt.failure != "" && result.Error.Code != tt.failure {
+					t.Fatalf("error = %q, want %q", result.Error.Code, tt.failure)
+				}
 			})
-			if (tt.reviewState != "" || tt.failAction == "review") && len(actions) != 1 {
-				t.Fatalf("export attempted after failed review: %v", actions)
+			want := adminapi.RouteCorrectionProposalReview
+			if tt.export {
+				want = adminapi.RouteCorrectionProposalExport
+			}
+			if !reflect.DeepEqual(actions, []string{want}) {
+				t.Fatalf("actions = %v, want only %q", actions, want)
 			}
 		})
 	}
@@ -238,6 +302,8 @@ func TestRemoteRouteCorrectionProposalRefusesFailedReviewAndExport(t *testing.T)
 		for _, flags := range [][]string{
 			{"--endpoint", "http://127.0.0.1:1", "--token-file", tokenPath},
 			{"--endpoint", "http://127.0.0.1:1", "--token-file", tokenPath, "--diagnosis-file", filepath.Join(dir, "missing")},
+			{"--endpoint", "http://127.0.0.1:1", "--token-file", tokenPath, "--diagnosis-file", path, "--export"},
+			{"--endpoint", "http://127.0.0.1:1", "--token-file", tokenPath, "--diagnosis-file", path, "--review-file", reviewPath},
 		} {
 			if code := cmdRemoteProposal(flags); code != 2 {
 				t.Fatalf("missing finding exit = %d: %s %s", code, out.String(), errOut.String())

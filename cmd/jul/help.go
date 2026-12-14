@@ -1002,21 +1002,21 @@ func allHelpTopics() []helpTopic {
 			Key:     "propose",
 			Summary: "review or export the fixed S1 wrong-route correction from a diagnosis finding",
 			Usage: []string{
-				"jul propose [--endpoint <url> | --profile <name>] --diagnosis-file <finding.json> [--export] [--json]",
+				"jul propose [--endpoint <url> | --profile <name>] --diagnosis-file <finding.json> [--export --review-file <review.json>] [--json]",
 			},
 			Scope:        "Remote (/api/v1/diagnose/proposal) · read-only; requires status:read, observability:read, config:write and config:raw.",
 			RemoteCommon: true,
 			Details: []string{
 				"The server revalidates the supplied jul.diagnosis.v1 finding, serving target, source route, authority and base_version before returning one exact /api/ location_remove patch.",
-				"Without --export, Jul returns the native patch assessment only. --export repeats the checks and prints the typed patch handoff; it never writes, applies, stages or reloads configuration.",
+				"Without --export, Jul returns the native patch assessment only. Save and inspect that assessment with --json, then pass it to --export --review-file. Export revalidates the saved base and authority; it never writes, applies, stages or reloads configuration.",
 				"Only the S1 wrong-route case is supported. Stale, ambiguous, unsupported, invalid or non-matching candidates block export. Managed mode hands off to the normal operator-owned workflow; file-owned mode leaves source edits to source control.",
 				"Use 'jul diagnose --json' to create the input file. Walkthrough: docs/ask-jul.md#review-a-route-correction.",
 			},
 			FlagSet: func() *flag.FlagSet { fs, _, _ := newRemoteProposalFlagSet(); return fs },
 			Examples: []string{
 				"jul diagnose --profile lab --host 127.0.0.1:18081 --path /api/ --request-id diag-s1 --intended-target http://127.0.0.1:18083 --json > finding.json",
-				"jul propose --profile lab --diagnosis-file finding.json",
-				"jul propose --profile lab --diagnosis-file finding.json --export",
+				"jul propose --profile lab --diagnosis-file finding.json --json > review.json",
+				"jul propose --profile lab --diagnosis-file finding.json --export --review-file review.json",
 			},
 		},
 		{

@@ -400,7 +400,7 @@ func TestHelpEdgeCasesAndFlagBoundaries(t *testing.T) {
 				t.Errorf("%s completion missing %q", shell, token)
 			}
 		}
-		for _, name := range []string{"diagnosis-file", "export"} {
+		for _, name := range []string{"diagnosis-file", "review-file", "export"} {
 			token := "--" + name
 			if shell == "fish" {
 				token = "-l " + name

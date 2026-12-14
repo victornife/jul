@@ -15,6 +15,7 @@ import (
 	"jul/internal/adminapi"
 	"jul/internal/config"
 	"jul/internal/rbac"
+	"jul/internal/server"
 )
 
 func TestRouteCorrectionProposalReviewAndExportAreReadOnly(t *testing.T) {
@@ -84,6 +85,43 @@ func TestRouteCorrectionProposalReviewAndExportAreReadOnly(t *testing.T) {
 					string(before) != string(after), fixture.gen.Load(), writes, reloads)
 			}
 		})
+	}
+}
+
+func TestRouteCorrectionProposalRejectsSourceEditDuringPreview(t *testing.T) {
+	for _, mode := range []string{"managed", "file_owned"} {
+		for _, action := range []string{adminapi.RouteCorrectionProposalReview, adminapi.RouteCorrectionProposalExport} {
+			t.Run(mode+"/"+action, func(t *testing.T) {
+				s, fixture, source, finding := newRouteProposalTestServer(t, mode)
+				base := server.CanonicalVersion(source)
+				current := source
+				edited := diagnoseFixtureConfig()
+				edited.Global.LogLevel = "debug"
+				authority := s.deps.Authority
+				reads := 0
+				s.deps.LoadConfig = func() (*config.Config, error) {
+					snapshot := current
+					reads++
+					if reads == 2 {
+						// The patch executor receives this snapshot while the source changes.
+						current = edited
+					}
+					return snapshot, nil
+				}
+				req := adminapi.RouteCorrectionProposalRequest{Action: action, Finding: finding}
+				if action == adminapi.RouteCorrectionProposalExport {
+					binding := proposalAuthority(authority())
+					req.BaseVersion, req.Authority = base, &binding
+				}
+				got := callRouteProposalError(t, s, req)
+				if got.Error.Code != adminapi.CodeStaleBaseVersion ||
+					got.Error.Details.BaseVersion != base ||
+					got.Error.Details.CurrentVersion != server.CanonicalVersion(edited) ||
+					fixture.gen.Load() != finding.Target.Generation {
+					t.Fatalf("source edit with unchanged serving generation: %+v", got)
+				}
+			})
+		}
 	}
 }
 

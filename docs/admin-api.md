@@ -726,7 +726,8 @@ clients cannot choose another operation or target.
 - **Review:** sends `action: "review"` and receives the source `base_version`,
   authority fence, and the native typed-patch assessment: diff, validation and
   lifecycle. No operation, candidate bytes or configuration values are returned
-  during review.
+  during review. Jul rechecks the authoritative source version after preview
+  before returning a reviewed proposal or export.
 - **Export:** send `action: "export"` with the reviewed `base_version` and
   complete authority fence. Jul reruns Diagnose and the native plan, then
   returns the exact typed operation only if the serving target, authorization,
@@ -738,8 +739,9 @@ clients cannot choose another operation or target.
   reload, or persist a candidate. Export is a handoff for a separate approved
   workflow, not authorization to apply it.
 
-The CLI flow is `jul propose --diagnosis-file finding.json`, optionally with
-`--export`; the Console exposes review, revalidated export/copy and reject from
+The CLI saves the review with `jul propose --diagnosis-file finding.json --json`
+and exports with `--export --review-file review.json`; the Console exposes
+review, revalidated export/copy and reject from
 **Operations → Diagnose**. See the [bounded S1 walkthrough](ask-jul.md#review-a-route-correction).
 
 ## What is deliberately not published

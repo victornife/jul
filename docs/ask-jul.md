@@ -775,10 +775,14 @@ jul diagnose --endpoint http://127.0.0.1:9090 --token-file ./proposal.token \
   --host 127.0.0.1:18081 --path /api/ --request-id diag-s1 \
   --intended-target http://127.0.0.1:18083 --json > finding.json
 jul propose --endpoint http://127.0.0.1:9090 --token-file ./proposal.token \
-  --diagnosis-file finding.json
+  --diagnosis-file finding.json --json > review.json
+# Inspect review.json before exporting.
 jul propose --endpoint http://127.0.0.1:9090 --token-file ./proposal.token \
-  --diagnosis-file finding.json --export
+  --diagnosis-file finding.json --export --review-file review.json
 ```
+
+The CLI uses the base version and authority from the saved review. If either
+changes, export is refused; generate and inspect a new review before retrying.
 
 In the Console, open **Operations → Diagnose**, run the same request, choose
 **Review route correction**, then either **Revalidate and export patch**,

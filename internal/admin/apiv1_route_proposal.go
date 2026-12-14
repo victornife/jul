@@ -132,15 +132,15 @@ func (s *Server) handleV1RouteCorrectionProposal(w http.ResponseWriter, r *http.
 		s.writeV1PatchExecutionError(w, r, &patchBaselineError{Err: err}, req.BaseVersion)
 		return
 	}
-	if !approvedS1SourceRoute(state.Config) {
-		writeAPIError(w, r, adminapi.Errorf(adminapi.CodeStaleEvidence,
-			"The editable source no longer contains the unmodified S1 route. Inspect the source and run Diagnose again."))
-		return
-	}
 	if bound && req.BaseVersion != state.Version {
 		writeAPIError(w, r, adminapi.Errorf(adminapi.CodeStaleBaseVersion,
 			"The editable configuration changed after review. Rebuild the proposal against the current source.").
 			WithDetails(adminapi.Details{BaseVersion: req.BaseVersion, CurrentVersion: state.Version}))
+		return
+	}
+	if !approvedS1SourceRoute(state.Config) {
+		writeAPIError(w, r, adminapi.Errorf(adminapi.CodeStaleEvidence,
+			"The editable source no longer contains the unmodified S1 route. Inspect the source and run Diagnose again."))
 		return
 	}
 
@@ -208,6 +208,16 @@ func (s *Server) handleV1RouteCorrectionProposal(w http.ResponseWriter, r *http.
 			Op: "location_remove", Listen: proposalListen, ServerNames: []string{},
 			MatchType: "exact", Path: proposalPath,
 		}
+	}
+	// Source edits need not change the serving generation.
+	current, err := s.currentWriteState(false)
+	if err != nil {
+		s.writeV1PatchExecutionError(w, r, &patchBaselineError{Err: err}, state.Version)
+		return
+	}
+	if current.Version != execution.BaseVersion {
+		s.writeV1PatchExecutionError(w, r, &patchVersionConflictError{CurrentVersion: current.Version}, execution.BaseVersion)
+		return
 	}
 	writeAPIJSON(w, http.StatusOK, response)
 }

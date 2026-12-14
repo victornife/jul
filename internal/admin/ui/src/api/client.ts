@@ -4808,7 +4808,7 @@ export function inspectCache(
 // The same finding the CLI prints. Simulated route, observed outcome, upstream
 // attribution and conclusion are separate fields and are rendered separately.
 
-const DiagnosisTargetSchema = z.object({
+export const DiagnosisTargetSchema = z.object({
   kind: z.string().optional(),
   serving_version: z.string().optional(),
   boot_id: z.string().optional(),
@@ -4931,59 +4931,16 @@ export async function diagnoseRequest(
   return DiagnosisSchema.parse(data);
 }
 
-export const RouteCorrectionOperationSchema = z.object({
-  op: z.literal("location_remove"),
-  listen: z.string(),
-  server_names: z.array(z.string()),
-  match_type: z.literal("exact"),
-  path: z.literal("/api/"),
-});
-export type RouteCorrectionOperation = z.infer<typeof RouteCorrectionOperationSchema>;
-
-export const ProposalAuthoritySchema = z.object({
-  config_authority: z.enum(["managed", "file_owned"]),
-  config_authority_source: z.string(),
-  config_state: z.string().optional(),
-  drift: z.boolean(),
-});
-export type ProposalAuthority = z.infer<typeof ProposalAuthoritySchema>;
-
-const RouteCorrectionAssessmentSchema = PatchResultSchema.extend({
-  lifecycle: PatchLifecycleSchema,
-  sharing: SharingPlanReportSchema.optional(),
-});
-
-export const RouteCorrectionProposalSchema = z.object({
-  schema: z.literal("jul.route-correction-proposal.v1"),
-  action: z.enum(["review", "export"]),
-  state: z.enum(["reviewed", "invalid", "blocked", "exported"]),
-  finding_code: z.string(),
-  request_id: z.string(),
-  target: DiagnosisTargetSchema,
-  authority: ProposalAuthoritySchema,
-  base_version: z.string(),
-  operation: RouteCorrectionOperationSchema.optional(),
-  assessment: RouteCorrectionAssessmentSchema,
-  handoff: z.string(),
-});
-export type RouteCorrectionProposal = z.infer<typeof RouteCorrectionProposalSchema>;
-
-export interface RouteCorrectionProposalInput {
-  action: "review" | "export";
-  finding: Diagnosis;
-  base_version?: string;
-  authority?: ProposalAuthority;
-}
-
 export async function routeCorrectionProposal(
-  input: RouteCorrectionProposalInput,
+  input: import("./routeCorrectionProposal.ts").RouteCorrectionProposalInput,
   signal?: AbortSignal,
-): Promise<RouteCorrectionProposal> {
+): Promise<import("./routeCorrectionProposal.ts").RouteCorrectionProposal> {
   const data = await api<unknown>("/v1/diagnose/proposal", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
     ...(signal ? { signal } : {}),
   });
+  const { RouteCorrectionProposalSchema } = await import("./routeCorrectionProposal.ts");
   return RouteCorrectionProposalSchema.parse(data);
 }

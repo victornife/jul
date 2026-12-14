@@ -40,15 +40,17 @@ v1 does not publish a remote support-bundle endpoint.
 
 `jul propose --diagnosis-file finding.json` asks Jul to revalidate a
 `jul.diagnosis.v1` finding and review the native plan for the one supported S1
-operation: removing the exact `/api/` location on `127.0.0.1:18081`. Add
-`--export` to repeat those checks and print the typed patch handoff. The
-endpoint requires `status:read`, `observability:read`, `config:write` and
+operation: removing the exact `/api/` location on `127.0.0.1:18081`. Save the
+JSON review and inspect it before running `--export --review-file` to revalidate
+that review and print the typed patch handoff. The endpoint requires
+`status:read`, `observability:read`, `config:write` and
 `config:raw`.
 
 The command never applies, stages, writes or reloads configuration. Export is
 bound to the reviewed source `base_version` and authority; if the diagnosis,
-serving target or authority is stale, rerun Diagnose. A changed source returns
-`stale_base_version`; changed diagnosis/serving/auth/authority returns
+serving target or authority is stale, rerun Diagnose. If the base or authority
+changed, save and inspect a fresh review before retrying export. A changed
+source returns `stale_base_version`; changed diagnosis/serving/auth/authority returns
 `stale_evidence` (exit 5). Managed and file-owned modes both stop at the
 review/export boundary. The assessment shows the full native diff, including
 the 65 value-free wildcard lifecycle projections emitted for this route
@@ -59,9 +61,10 @@ jul diagnose --endpoint http://127.0.0.1:9090 --token-file ./proposal.token \
   --host 127.0.0.1:18081 --path /api/ --request-id diag-s1 \
   --intended-target http://127.0.0.1:18083 --json > finding.json
 jul propose --endpoint http://127.0.0.1:9090 --token-file ./proposal.token \
-  --diagnosis-file finding.json
+  --diagnosis-file finding.json --json > review.json
+# Inspect review.json before exporting.
 jul propose --endpoint http://127.0.0.1:9090 --token-file ./proposal.token \
-  --diagnosis-file finding.json --export
+  --diagnosis-file finding.json --export --review-file review.json
 ```
 
 See the [full review, export and rejection flow](ask-jul.md#review-a-route-correction).
