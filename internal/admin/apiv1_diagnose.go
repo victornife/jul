@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +25,7 @@ import (
 	"jul/internal/rbac"
 	"jul/internal/router"
 	"jul/internal/server"
+	"jul/internal/upstream"
 )
 
 // diagnoseBudget is the approved duration budget; tests shorten it.
@@ -201,7 +203,7 @@ func (s *Server) diagnoseStopped(ctx context.Context, in diagnose.Input, reads i
 }
 
 func (s *Server) diagnosisTarget(live server.LiveSnapshot) adminapi.DiagnosisTarget {
-	return adminapi.DiagnosisTarget{Kind: "serving", ServingVersion: s.servingVersionOf(live), BootID: s.bootID()}
+	return adminapi.DiagnosisTarget{Kind: "serving", ServingVersion: s.servingVersionOf(live), BootID: s.bootID(), Generation: live.Generation}
 }
 
 // tailAccess decides, before any read, whether request evidence may be read:
@@ -242,10 +244,16 @@ func (s *Server) observeTail(ctx context.Context, access diagnose.ObservationSta
 			return diagnose.Observation{State: diagnose.ObservationLimit, Limit: "bytes", Records: i, Bytes: bytes - len(raw)}
 		}
 		if e.RequestID == id {
-			obs.Matches = append(obs.Matches, diagnose.Record{
+			rec := diagnose.Record{
 				Time: e.Time, Method: e.Method, Host: e.Host, Path: e.Path,
 				Status: e.Status, UpstreamReason: e.UpstreamReason,
-			})
+				Generation: e.Generation, AttemptsTotal: e.AttemptsTotal,
+				AttemptsTruncated: e.AttemptsTruncated, Responder: e.Responder,
+			}
+			for _, at := range e.Attempts {
+				rec.Attempts = append(rec.Attempts, adminapi.DiagnosisAttempt{N: at.N, Backend: at.Backend, Outcome: at.Outcome, Status: at.Status})
+			}
+			obs.Matches = append(obs.Matches, rec)
 		}
 	}
 	obs.Records, obs.Bytes = len(entries), bytes
@@ -303,7 +311,8 @@ func (s *Server) simulateServing(live server.LiveSnapshot, scope adminapi.Diagno
 				Listen: raw.Servers[ex.ServerIndex].Listen, MatchType: "listener",
 				Action: adminapi.DiagnosisActionRedirectHTTPS,
 			},
-			Scheme: "http",
+			Scheme:        "http",
+			BackendsKnown: true,
 		}, listeners
 	}
 	if why := unevaluatedPredicates(raw, cfg, ex, scope.Method); len(why) > 0 {
@@ -317,19 +326,26 @@ func (s *Server) simulateServing(live server.LiveSnapshot, scope adminapi.Diagno
 	lp := projectLocation(raw, srv, &srv.Locations[selected.LocationIndex])
 	selection := &adminapi.DiagnosisSelection{Listen: srv.Listen, MatchType: lp.Type, Match: lp.Match}
 	var targetRedacted bool
-	if cfg.Servers[ex.ServerIndex].Locations[selected.LocationIndex].Withdrawn {
+	var backends []string
+	backendsKnown := true
+	effectiveLoc := &cfg.Servers[ex.ServerIndex].Locations[selected.LocationIndex]
+	if effectiveLoc.Withdrawn {
 		selection.Action = adminapi.DiagnosisActionWithdrawn
 	} else if ex.RewriteRedirect {
 		selection.Action = adminapi.DiagnosisActionRewriteRedirect
 	} else {
 		selection.Action = lp.Action
 		selection.Target, selection.Upstream, targetRedacted = diagnoseTarget(raw, lp.Action, lp.Target)
+		backends, backendsKnown = servingBackends(cfg, effectiveLoc)
 	}
 	sim := diagnose.Simulation{
 		Selected:       selection,
 		Candidates:     len(ex.Candidates),
 		TargetRedacted: targetRedacted,
 		Scheme:         "http",
+		Generation:     live.Generation,
+		Backends:       backends,
+		BackendsKnown:  backendsKnown,
 	}
 	if lp.Secure {
 		sim.Scheme = "https"
@@ -414,6 +430,35 @@ func diagnoseTarget(raw *config.Config, action, target string) (string, string, 
 		}
 	}
 	return safe, "", safe != target
+}
+
+// servingBackends returns the attempt labels the location can reach in the
+// effective configuration, as the proxy records them. The set is used only for
+// comparison and is never shown, so resolved addresses stay out of the
+// finding. A discovered pool has no static set.
+func servingBackends(cfg *config.Config, loc *config.LocationConfig) ([]string, bool) {
+	if loc.ProxyPass == "" {
+		return nil, true
+	}
+	u, err := url.Parse(loc.ProxyPass)
+	if err != nil || u.Host == "" {
+		return nil, true
+	}
+	for i := range cfg.Upstreams {
+		up := &cfg.Upstreams[i]
+		if up.Name != u.Host {
+			continue
+		}
+		if up.Discovery != nil && up.Discovery.Type != "" && up.Discovery.Type != "static" {
+			return nil, false
+		}
+		labels := make([]string, 0, len(up.Servers))
+		for _, srv := range up.Servers {
+			labels = append(labels, upstream.ServerLabel(srv.Address, u.Scheme))
+		}
+		return labels, true
+	}
+	return []string{upstream.ServerLabel(u.Host, u.Scheme)}, true
 }
 
 // redactTarget hides what a target may carry literally: URL userinfo and

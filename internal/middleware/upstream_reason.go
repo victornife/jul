@@ -18,16 +18,20 @@ type upstreamReasonHolder struct{ v atomic.Pointer[string] }
 func enableUpstreamReason(r *http.Request) *http.Request {
 	if scope := requestScopeFrom(r.Context()); scope != nil && scope.upstreamReason == nil {
 		scope.upstreamReason = &scope.reasonBuf
+		if scope.attempts == nil {
+			scope.attempts = &scope.attemptsBuf
+		}
 		return r
 	}
 	return r.WithContext(WithUpstreamReason(r.Context()))
 }
 
 // WithUpstreamReason returns a context that can carry an upstream failure
-// reason set by a handler further down the chain.
+// reason and attempt history set by a handler further down the chain.
 func WithUpstreamReason(ctx context.Context) context.Context {
 	scope := cloneRequestScope(ctx)
 	scope.upstreamReason = &scope.reasonBuf
+	scope.attempts = &scope.attemptsBuf
 	return context.WithValue(ctx, requestScopeKey{}, scope)
 }
 

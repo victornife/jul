@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"jul/internal/middleware"
 	"jul/internal/respwriter"
 	"jul/internal/websocketx"
 )
@@ -71,7 +72,7 @@ func (h *proxyHandler) serveExtendedWebSocket(w http.ResponseWriter, r *http.Req
 			if h.ErrorHandler != nil {
 				h.ErrorHandler(w, r, err)
 			} else {
-				http.Error(w, "upstream WebSocket handshake failed", http.StatusBadGateway)
+				rejectWebSocketHandshake(w, r, "upstream WebSocket handshake failed", http.StatusBadGateway)
 			}
 		}
 		return
@@ -86,24 +87,24 @@ func (h *proxyHandler) serveExtendedWebSocket(w http.ResponseWriter, r *http.Req
 		if h.ErrorHandler != nil {
 			h.ErrorHandler(w, r, fmt.Errorf("upstream did not accept a valid WebSocket handshake"))
 		} else {
-			http.Error(w, "upstream did not accept a valid WebSocket handshake", http.StatusBadGateway)
+			rejectWebSocketHandshake(w, r, "upstream did not accept a valid WebSocket handshake", http.StatusBadGateway)
 		}
 		return
 	}
 	if !validSelectedSubprotocol(r.Header, response.Header) {
 		_ = response.Body.Close()
-		http.Error(w, "upstream selected an unoffered WebSocket subprotocol", http.StatusBadGateway)
+		rejectWebSocketHandshake(w, r, "upstream selected an unoffered WebSocket subprotocol", http.StatusBadGateway)
 		return
 	}
 	if !validSelectedExtensions(r.Header, response.Header) {
 		_ = response.Body.Close()
-		http.Error(w, "upstream selected an unoffered WebSocket extension", http.StatusBadGateway)
+		rejectWebSocketHandshake(w, r, "upstream selected an unoffered WebSocket extension", http.StatusBadGateway)
 		return
 	}
 	backend, ok := response.Body.(io.ReadWriteCloser)
 	if !ok {
 		_ = response.Body.Close()
-		http.Error(w, "upstream WebSocket stream is unavailable", http.StatusBadGateway)
+		rejectWebSocketHandshake(w, r, "upstream WebSocket stream is unavailable", http.StatusBadGateway)
 		return
 	}
 	backend = respwriter.AttachUpgradedBackend(r.Context(), backend, true)
@@ -112,14 +113,14 @@ func (h *proxyHandler) serveExtendedWebSocket(w http.ResponseWriter, r *http.Req
 	if r.ProtoMajor == 2 {
 		if err := controller.EnableFullDuplex(); err != nil {
 			_ = backend.Close()
-			http.Error(w, "HTTP/2 WebSocket full-duplex mode is unavailable", http.StatusInternalServerError)
+			rejectWebSocketHandshake(w, r, "HTTP/2 WebSocket full-duplex mode is unavailable", http.StatusInternalServerError)
 			return
 		}
 	}
 	front, err := extendedFrontendStream(w, r, controller)
 	if err != nil {
 		_ = backend.Close()
-		http.Error(w, "WebSocket frontend stream is unavailable", http.StatusBadGateway)
+		rejectWebSocketHandshake(w, r, "WebSocket frontend stream is unavailable", http.StatusBadGateway)
 		if h.logger != nil {
 			h.logger.Error("proxy WebSocket stream setup failed", "path", r.URL.Path, "error", err)
 		}
@@ -141,6 +142,13 @@ func (h *proxyHandler) serveExtendedWebSocket(w http.ResponseWriter, r *http.Req
 	if err := relayExtendedWebSocket(front, backend); err != nil && h.logger != nil {
 		h.logger.Error("proxy WebSocket tunnel ended with an error", "path", r.URL.Path, "error", err)
 	}
+}
+
+// rejectWebSocketHandshake writes a Jul-generated error after the backend
+// answered the handshake, so that backend is no longer the responder.
+func rejectWebSocketHandshake(w http.ResponseWriter, r *http.Request, msg string, code int) {
+	middleware.ClearUpstreamResponder(r.Context())
+	http.Error(w, msg, code)
 }
 
 func validBackendWebSocketResponse(response *http.Response, key string) bool {

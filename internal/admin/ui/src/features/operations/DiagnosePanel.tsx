@@ -33,6 +33,30 @@ function EvidenceLine({ ev, intent }: { readonly ev: DiagnosisEvidence; readonly
       </li>
     );
   }
+  if (ev.fact === "attempt" && ev.attempt) {
+    const at = ev.attempt;
+    return (
+      <li>
+        Attempt {at.n}: <code>{at.backend}</code>{" "}
+        {at.outcome === "response" ? (
+          <>
+            response <strong>{at.status}</strong>
+          </>
+        ) : (
+          <>
+            <code>{at.outcome}</code> (no response)
+          </>
+        )}
+      </li>
+    );
+  }
+  if (ev.fact === "responder") {
+    return (
+      <li>
+        Responded: <code>{ev.responder}</code>
+      </li>
+    );
+  }
   if (ev.type === "observed") {
     return (
       <li>
@@ -44,6 +68,15 @@ function EvidenceLine({ ev, intent }: { readonly ev: DiagnosisEvidence; readonly
           </>
         ) : null}
         {ev.time ? ` at ${ev.time}` : ""}
+        {ev.generation
+          ? ` in generation ${String(ev.generation)}${
+              ev.attempts_total != null && ev.attempts_total > 0
+                ? `; ${String(ev.attempts_total)} upstream attempt(s)${
+                    ev.attempts_truncated ? " (truncated)" : ""
+                  }`
+                : "; upstream attempt count unavailable"
+            }`
+          : ""}
       </li>
     );
   }
@@ -56,7 +89,9 @@ function EvidenceLine({ ev, intent }: { readonly ev: DiagnosisEvidence; readonly
 
 function Finding({ d }: { readonly d: Diagnosis }) {
   const simulated = d.evidence.filter((e) => e.type === "simulated");
-  const observed = d.evidence.filter((e) => e.type !== "simulated");
+  const isAttempt = (e: DiagnosisEvidence) => e.fact === "attempt" || e.fact === "responder";
+  const observed = d.evidence.filter((e) => e.type !== "simulated" && !isAttempt(e));
+  const attempts = d.evidence.filter(isAttempt);
   return (
     <article aria-label="Diagnosis finding" className="space-y-3 text-sm">
       <header className="space-y-1">
@@ -81,12 +116,23 @@ function Finding({ d }: { readonly d: Diagnosis }) {
           ))}
         </ul>
       </section>
+      {attempts.length > 0 ? (
+        <section aria-label="Upstream attempts">
+          <h3 className="font-medium">Upstream attempts (access-log tail)</h3>
+          <ul className="list-disc pl-5">
+            {attempts.map((ev, i) => (
+              <EvidenceLine key={i} ev={ev} intent={d.simulation.intent} />
+            ))}
+          </ul>
+        </section>
+      ) : null}
       <p>
         Upstream attribution: <strong>{d.attribution}</strong>
       </p>
       <p className="text-xs text-jul-muted">
-        Target serving_version {d.target.serving_version ?? "-"}, boot_id {d.target.boot_id ?? "-"}{" "}
-        · freshness {d.freshness.state}
+        Target serving_version {d.target.serving_version ?? "-"}, boot_id {d.target.boot_id ?? "-"}
+        {d.target.generation ? `, generation ${String(d.target.generation)}` : ""} · freshness{" "}
+        {d.freshness.state}
       </p>
       {d.limitations && d.limitations.length > 0 ? (
         <section aria-label="Limitations">

@@ -53,6 +53,12 @@ type AccessRecord struct {
 	PacingReason string
 	UserAgent    string
 	Proto        string
+	// Generation is the serving handler generation that dispatched the
+	// request, or 0 when the request was not dispatched by a serving generation.
+	Generation uint64
+	// Upstream is the ordered, bounded attempt history and the backend whose
+	// response Jul relayed. The text, file and syslog sinks do not render it.
+	Upstream UpstreamAttempts
 }
 
 // AccessSink consumes completed access-log records. The access-log middleware
@@ -292,6 +298,8 @@ func AccessLogSet(set *AccessSinkSet) Middleware {
 				if id, ok := clientaddr.FromContext(r.Context()); ok {
 					record.ClientSource, record.ClientResult = id.Source.String(), id.Result.String()
 				}
+				_, record.Generation = respwriter.ExchangeRegistryFrom(r.Context())
+				record.Upstream = UpstreamAttemptsFrom(r.Context())
 				emit := func() {
 					record.PacingReason = PacingReasonFrom(r.Context())
 					for i, s := range sinks {

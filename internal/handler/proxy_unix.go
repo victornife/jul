@@ -5,8 +5,6 @@ package handler
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"net/http"
 	"strings"
@@ -75,7 +73,7 @@ func prepareProxyAttempt(req *http.Request, b upstream.Attempt, tlsBackend bool)
 			req.Host = originalProxyHost(req.Context())
 		}
 		req = req.WithContext(context.WithValue(req.Context(), unixDialTargetKey{}, b.Address))
-		return req, "unix:" + strings.TrimSuffix(strings.TrimPrefix(key, "jul-unix-"), ".invalid"), nil
+		return req, upstream.AttemptLabel(b.Identity()), nil
 	default:
 		return req, "", fmt.Errorf("unsupported backend network %q", b.Network)
 	}
@@ -86,8 +84,7 @@ func prepareProxyAttempt(req *http.Request, b upstream.Attempt, tlsBackend bool)
 // not become an HTTP authority, trace attribute, metric label, or forwarded
 // header. Each key is stable for one backend identity within a handler generation.
 func unixHTTPPoolKey(id upstream.BackendIdentity) string {
-	sum := sha256.Sum256([]byte(id.Scheme + "\x00" + id.Network + "\x00" + id.Address))
-	return "jul-unix-" + hex.EncodeToString(sum[:8]) + ".invalid"
+	return "jul-unix-" + upstream.UnixLabelHash(id) + ".invalid"
 }
 
 // validateHTTPPoolNetwork rejects unsupported HTTPS-over-Unix before a handler

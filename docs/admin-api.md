@@ -647,10 +647,12 @@ sends no traffic, never reads the configuration file on disk, and does not need
 - **Permissions:** `status:read` runs the simulation. Without
   `observability:read` the finding is `evidence.permission_denied` and still
   shows the simulation. `ask:use` grants nothing here.
-- **Binding:** `target` must equal the live `serving_version`/`boot_id`, or
+- **Binding:** `target` must equal the live `serving_version`/`boot_id` (and
+  `generation`, when given), or
   the finding is `target.mismatch` and no evidence is read. If `sent_under`
-  differs from the live target, the request belongs to another generation and
-  the finding is `evidence.stale_generation`.
+  differs from the live target, or the record's own `generation` is not the
+  serving one, the request belongs to another generation and the finding is
+  `evidence.stale_generation`.
 - **Budgets:** one request ID, at most 512 tail records and 1 MiB of record
   data, 2 seconds, and one diagnosis at a time per principal. Hitting a budget
   yields `evidence.limit_reached` with no conclusion. The duration budget
@@ -662,9 +664,10 @@ sends no traffic, never reads the configuration file on disk, and does not need
   unresolved. URL userinfo and the query and fragment of any target, including
 a relative or protocol-relative redirect, read `REDACTED`. `upstream` is
 derived from the redacted target and set only when it names a configured
-pool. When redaction changes a target or the target contains an unresolved
-reference, `simulation.intent` is `unknown` for a supplied URL; a matching
-configured `upstream` pool name remains comparable. The
+ pool. When redaction changes a target or the target contains an unresolved
+ reference, `simulation.intent` is `unknown` for a supplied URL; a matching
+ configured `upstream` pool name remains comparable. A supplied target that
+ cannot be compared does not establish an intended-target conclusion. The
   request takes no headers or query string. The finding is `route.indeterminate`
   when `match.headers`, `match.query`, or the CORS preflight headers on an
   `OPTIONS` request could change the winner. A matched withdrawn location
@@ -683,8 +686,20 @@ configured `upstream` pool name remains comparable. The
   URL and uses `--connect-to` to dial the listener directly without disabling
   certificate verification.
 - **Fields:** the finding keeps `simulation`, observed `evidence`,
-  `attribution` (always `unattributed` today, because the tail names no
-  upstream) and `conclusion` separate. It also carries `limitations`, a
+  `attribution` (`observed`, `unattributed` or `unknown`) and `conclusion`
+  separate. Observed evidence from the tail is split by `fact`: `outcome`
+  (status, `upstream_reason`, the handling `generation`, `attempts_total`,
+  `attempts_truncated`), one `attempt` per recorded upstream attempt in order
+  (`n`, `backend`, `outcome`, `status`), and `responder` only when an upstream
+  response was relayed. A record without these fields keeps the earlier
+  output. An absent `attempts_total` is unavailable, not zero; CLI and Console
+  preserve that distinction. `target.generation` is the serving generation
+  simulated; a supplied `target.generation` that differs is `target.mismatch`.
+  A backend masked as
+  `***` (secret-sourced) is not compared. A recorded attempt status does not
+  make that backend the responder: `responder` is present only when Jul relays
+  that response. An empty attempt list does not prove that no attempt occurred;
+  attribution remains `unknown`. It also carries `limitations`, a
   `next_check` that needs only `status:read` or `observability:read`, and
   `provenance` (`records_read`, `bytes_read`, `duration_ms`, `provider:
   not_used`).

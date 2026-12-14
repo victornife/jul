@@ -129,3 +129,44 @@ func TestRemoteDiagnoseCLI(t *testing.T) {
 		})
 	}
 }
+
+func TestRenderDiagnosisAttemptHistory(t *testing.T) {
+	var out bytes.Buffer
+	renderDiagnosis(&out, adminapi.Diagnosis{
+		Code: adminapi.DiagnosisRouteSelectionObserved, Conclusion: adminapi.ConclusionObserved, Attribution: adminapi.AttributionObserved,
+		Target: adminapi.DiagnosisTarget{ServingVersion: "sv1", BootID: "b1", Generation: 3},
+		Evidence: []adminapi.DiagnosisEvidence{
+			{Type: "observed", Source: "access_log.tail", Fact: "outcome", Method: "GET", Host: "h", Path: "/api/", Status: 200, Generation: 3, AttemptsTotal: 5, AttemptsTruncated: true},
+			{Type: "observed", Source: "access_log.tail", Fact: "attempt", Attempt: &adminapi.DiagnosisAttempt{N: 1, Backend: "10.0.0.1:80", Outcome: "upstream_connect_failed"}},
+			{Type: "observed", Source: "access_log.tail", Fact: "attempt", Attempt: &adminapi.DiagnosisAttempt{N: 2, Backend: "10.0.0.2:80", Outcome: adminapi.AttemptOutcomeResponse, Status: 200}},
+			{Type: "observed", Source: "access_log.tail", Fact: "responder", Responder: "10.0.0.2:80"},
+		},
+	})
+	for _, want := range []string{
+		"status 200 in generation 3; 5 upstream attempt(s) (truncated)",
+		"  Attempt 1:  10.0.0.1:80 upstream_connect_failed (no response)",
+		"  Attempt 2:  10.0.0.2:80 response 200",
+		"  Responded:  10.0.0.2:80",
+		"Upstream attribution:  observed",
+		"boot_id b1, generation 3 (freshness: ",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("missing %q in:\n%s", want, out.String())
+		}
+	}
+}
+
+func TestRenderDiagnosisMissingAttemptCountAsUnavailable(t *testing.T) {
+	var out bytes.Buffer
+	renderDiagnosis(&out, adminapi.Diagnosis{
+		Evidence: []adminapi.DiagnosisEvidence{
+			{Type: "observed", Source: "access_log.tail", Fact: "outcome", Method: "GET", Host: "h", Path: "/", Status: 200, Generation: 3},
+		},
+	})
+	if !strings.Contains(out.String(), "in generation 3; upstream attempt count unavailable") {
+		t.Fatalf("missing unavailable attempt count in:\n%s", out.String())
+	}
+	if strings.Contains(out.String(), "0 upstream attempt(s)") {
+		t.Fatalf("rendered missing attempt count as zero:\n%s", out.String())
+	}
+}

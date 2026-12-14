@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"jul/internal/middleware"
+	"jul/internal/redact"
 )
 
 func TestLogTailSnapshotNewestFirstAndLimit(t *testing.T) {
@@ -152,5 +153,62 @@ func TestLogTailSubscribeDropsForSlowReader(t *testing.T) {
 	// The buffer holds at most its capacity; the rest were dropped, not blocked.
 	if len(ch) > cap(ch) {
 		t.Fatalf("channel len %d exceeds cap %d", len(ch), cap(ch))
+	}
+}
+
+func TestLogTailRendersAttemptHistory(t *testing.T) {
+	tail := NewLogTail(4)
+	rec := middleware.AccessRecord{Time: time.Now(), Status: 200, Generation: 9}
+	for i, b := range []string{"a:1", "b:1", "c:1", "d:1"} {
+		outcome := "upstream_connect_failed"
+		if i == 1 {
+			outcome = "invented_reason"
+		}
+		if i == 3 {
+			outcome = middleware.AttemptOutcomeResponse
+		}
+		rec.Upstream.List[i] = middleware.UpstreamAttempt{Backend: b, Outcome: outcome}
+	}
+	rec.Upstream.List[3].Status = 200
+	rec.Upstream.N, rec.Upstream.Total, rec.Upstream.Responder = 4, 5, "e:1"
+	tail.Log(rec)
+	tail.Log(middleware.AccessRecord{Time: time.Now(), Status: 200})
+
+	got := tail.Snapshot(0)
+	old, e := got[0], got[1]
+	if old.Attempts != nil || old.AttemptsTotal != 0 || old.AttemptsTruncated || old.Responder != "" || old.Generation != 0 {
+		t.Fatalf("record without attribution rendered %+v, want no attribution fields", old)
+	}
+	if e.Generation != 9 || e.AttemptsTotal != 5 || !e.AttemptsTruncated || e.Responder != "e:1" || len(e.Attempts) != 4 {
+		t.Fatalf("entry = %+v, want generation 9, 5 total, truncated, responder e:1, 4 attempts", e)
+	}
+	want := []UpstreamAttemptEntry{
+		{N: 1, Backend: "a:1", Outcome: "upstream_connect_failed"},
+		{N: 2, Backend: "b:1", Outcome: "unrecognized"},
+		{N: 3, Backend: "c:1", Outcome: "upstream_connect_failed"},
+		{N: 4, Backend: "d:1", Outcome: "response", Status: 200},
+	}
+	for i := range want {
+		if e.Attempts[i] != want[i] {
+			t.Fatalf("attempt %d = %+v, want %+v", i, e.Attempts[i], want[i])
+		}
+	}
+}
+
+func TestLogTailMasksSecretSourcedBackends(t *testing.T) {
+	prev := redact.Global()
+	t.Cleanup(func() { redact.Install(prev) })
+	redact.Install(redact.NewState([]string{"10.9.8.7:8443/tenant-canary"}, 0))
+
+	tail := NewLogTail(2)
+	rec := middleware.AccessRecord{Time: time.Now(), Status: 200}
+	rec.Upstream.List[0] = middleware.UpstreamAttempt{Backend: "127.0.0.1:18083", Outcome: "upstream_connect_failed"}
+	rec.Upstream.List[1] = middleware.UpstreamAttempt{Backend: "10.9.8.7:8443", Outcome: middleware.AttemptOutcomeResponse, Status: 200}
+	rec.Upstream.N, rec.Upstream.Total, rec.Upstream.Responder = 2, 2, "10.9.8.7:8443"
+	tail.Log(rec)
+
+	e := tail.Snapshot(0)[0]
+	if e.Attempts[0].Backend != "127.0.0.1:18083" || e.Attempts[1].Backend != redact.Mask || e.Responder != redact.Mask {
+		t.Fatalf("entry = %+v, want only the secret-sourced backend masked", e)
 	}
 }

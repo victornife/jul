@@ -1,0 +1,125 @@
+// Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+// SPDX-License-Identifier: agpl
+
+package middleware
+
+import (
+	"context"
+	"sync"
+)
+
+// MaxRecordedAttempts bounds the upstream attempts one access record retains.
+// Later attempts are counted in UpstreamAttempts.Total but not described, so a
+// record never grows with a retry policy.
+const MaxRecordedAttempts = 4
+
+// AttemptOutcomeResponse marks an attempt that received an upstream HTTP
+// response. Every other outcome is a reason from internal/upstream.
+const AttemptOutcomeResponse = "response"
+
+// UpstreamAttempt is one backend attempt as the proxy observed it. Backend is
+// the bounded label the proxy uses for the attempt (host:port, or an opaque
+// unix:<hash>); Status is set only for a response outcome.
+type UpstreamAttempt struct {
+	Backend string
+	Outcome string
+	Status  int
+}
+
+// UpstreamAttempts is the bounded, ordered attempt history of one request and
+// the backend whose response Jul relayed, if any. Responder is set only when
+// an upstream produced the response; a Jul-generated error leaves it empty.
+type UpstreamAttempts struct {
+	List      [MaxRecordedAttempts]UpstreamAttempt
+	N         int
+	Total     int
+	Responder string
+}
+
+// Recorded returns the attempts retained in order.
+func (a *UpstreamAttempts) Recorded() []UpstreamAttempt { return a.List[:a.N] }
+
+// Truncated reports whether attempts happened that the record does not describe.
+func (a *UpstreamAttempts) Truncated() bool { return a.Total > a.N }
+
+// upstreamAttemptsHolder keeps the attempt list and responder consistent when
+// multiple request paths share the scope.
+type upstreamAttemptsHolder struct {
+	mu sync.Mutex
+	v  UpstreamAttempts
+}
+
+func (h *upstreamAttemptsHolder) snapshot() UpstreamAttempts {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.v
+}
+
+// CarryUpstreamAttempts shares only the attempt history with a detached
+// context used for synchronous work on behalf of the same request.
+func CarryUpstreamAttempts(ctx, src context.Context) context.Context {
+	parent := requestScopeFrom(src)
+	if parent == nil || parent.attempts == nil {
+		return ctx
+	}
+	scope := cloneRequestScope(ctx)
+	scope.attempts = parent.attempts
+	return context.WithValue(ctx, requestScopeKey{}, scope)
+}
+
+// RecordUpstreamAttempt appends one attempt to the request's history. It is a
+// no-op without an access-log scope or without a backend label, so an attempt
+// that never reached a backend is not described as one.
+func RecordUpstreamAttempt(ctx context.Context, backend, outcome string, status int) {
+	if backend == "" || outcome == "" {
+		return
+	}
+	scope := requestScopeFrom(ctx)
+	if scope == nil || scope.attempts == nil {
+		return
+	}
+	h := scope.attempts
+	h.mu.Lock()
+	h.v.Total++
+	if h.v.N < MaxRecordedAttempts {
+		if outcome != AttemptOutcomeResponse {
+			status = 0
+		}
+		h.v.List[h.v.N] = UpstreamAttempt{Backend: backend, Outcome: outcome, Status: status}
+		h.v.N++
+	}
+	h.mu.Unlock()
+}
+
+// SetUpstreamResponder records the backend whose response Jul relayed.
+func SetUpstreamResponder(ctx context.Context, backend string) {
+	if backend == "" {
+		return
+	}
+	scope := requestScopeFrom(ctx)
+	if scope == nil || scope.attempts == nil {
+		return
+	}
+	scope.attempts.mu.Lock()
+	scope.attempts.v.Responder = backend
+	scope.attempts.mu.Unlock()
+}
+
+// ClearUpstreamResponder removes a response candidate that Jul did not relay.
+func ClearUpstreamResponder(ctx context.Context) {
+	scope := requestScopeFrom(ctx)
+	if scope == nil || scope.attempts == nil {
+		return
+	}
+	scope.attempts.mu.Lock()
+	scope.attempts.v.Responder = ""
+	scope.attempts.mu.Unlock()
+}
+
+// UpstreamAttemptsFrom returns a copy of the request's attempt history.
+func UpstreamAttemptsFrom(ctx context.Context) UpstreamAttempts {
+	if scope := requestScopeFrom(ctx); scope != nil && scope.attempts != nil {
+		return scope.attempts.snapshot()
+	}
+	return UpstreamAttempts{}
+}

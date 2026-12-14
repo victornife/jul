@@ -318,6 +318,9 @@ func (f *Firewall) serveHTTP(w http.ResponseWriter, r *http.Request, next http.H
 		if ic.errCategory != "" && errorCategory == "" {
 			errorCategory = ic.errCategory
 		}
+		if ic.responseInterrupted || ic.responseFailed || ic.errCategory != "" {
+			middleware.ClearUpstreamResponder(r.Context())
+		}
 		if ic.admissionRefused && outcome == "" {
 			outcome = OutcomeInspectionRefused
 		}

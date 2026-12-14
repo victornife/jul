@@ -833,6 +833,39 @@ func TestResponsePhaseReject(t *testing.T) {
 	}
 }
 
+type responsePhaseAccessSink func(middleware.AccessRecord)
+
+func (f responsePhaseAccessSink) Log(record middleware.AccessRecord) { f(record) }
+
+func TestResponsePhaseRejectDoesNotRecordOriginResponder(t *testing.T) {
+	s, _ := singleV2(t)
+	var record middleware.AccessRecord
+	origin := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		middleware.RecordUpstreamAttempt(r.Context(), "origin:80", middleware.AttemptOutcomeResponse, http.StatusOK)
+		middleware.SetUpstreamResponder(r.Context(), "origin:80")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "origin response")
+	})
+	h := middleware.AccessLog(responsePhaseAccessSink(func(got middleware.AccessRecord) {
+		record = got
+	}))(chainFor(s, origin, "p"))
+
+	w := serve(h, req(http.MethodGet, "/", "X-Op", "reject", "X-Mode", "body"))
+	if w.Code != http.StatusBadGateway {
+		t.Fatalf("plugin response status = %d, want %d", w.Code, http.StatusBadGateway)
+	}
+	if record.Status != http.StatusBadGateway {
+		t.Fatalf("logged status = %d, want %d", record.Status, http.StatusBadGateway)
+	}
+	if record.Upstream.N != 1 || record.Upstream.List[0].Outcome != middleware.AttemptOutcomeResponse ||
+		record.Upstream.List[0].Status != http.StatusOK {
+		t.Fatalf("origin attempt was not retained: %+v", record.Upstream)
+	}
+	if record.Upstream.Responder != "" {
+		t.Fatalf("plugin-generated response attributed to origin: %+v", record.Upstream)
+	}
+}
+
 func TestResponsePhaseFailuresFailClosed(t *testing.T) {
 	s, hooks := singleV2(t, func(pc *config.PluginConfig) { pc.Timeout = config.Duration(100 * time.Millisecond) })
 	for _, op := range []string{"trap", "loop", "oob", "wrong-phase", "resp-badresult"} {

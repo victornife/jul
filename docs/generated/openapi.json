@@ -8281,12 +8281,51 @@
           "against": {
             "type": "string"
           },
+          "attempt": {
+            "type": "object",
+            "properties": {
+              "backend": {
+                "type": "string"
+              },
+              "n": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "outcome": {
+                "type": "string"
+              },
+              "status": {
+                "type": "integer",
+                "format": "int64"
+              }
+            },
+            "required": [
+              "backend",
+              "n",
+              "outcome"
+            ],
+            "additionalProperties": false
+          },
+          "attempts_total": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "attempts_truncated": {
+            "type": "boolean"
+          },
           "candidates": {
             "type": "integer",
             "format": "int64"
           },
           "detail": {
             "type": "string"
+          },
+          "fact": {
+            "type": "string"
+          },
+          "generation": {
+            "type": "integer",
+            "format": "int64"
           },
           "host": {
             "type": "string"
@@ -8298,6 +8337,9 @@
             "type": "string"
           },
           "request_id": {
+            "type": "string"
+          },
+          "responder": {
             "type": "string"
           },
           "selected": {
@@ -8508,6 +8550,10 @@
         "properties": {
           "boot_id": {
             "type": "string"
+          },
+          "generation": {
+            "type": "integer",
+            "format": "int64"
           },
           "kind": {
             "type": "string"

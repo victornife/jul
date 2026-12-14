@@ -6,6 +6,8 @@
 package upstream
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"net/url"
 	"strings"
 	"sync/atomic"
@@ -39,6 +41,31 @@ func ParseSocketAddress(pass string) (network, address string) {
 	default:
 		return NetworkTCP, pass
 	}
+}
+
+// UnixLabelHash is the opaque digest that stands in for a unix socket path
+// wherever a backend is named, so the path never becomes an HTTP authority,
+// trace attribute, metric label or log field.
+func UnixLabelHash(id BackendIdentity) string {
+	sum := sha256.Sum256([]byte(id.Scheme + "\x00" + id.Network + "\x00" + id.Address))
+	return hex.EncodeToString(sum[:8])
+}
+
+// AttemptLabel is the bounded label the proxy records for an attempt against
+// a backend: host:port for TCP and an opaque unix:<hash> for a unix socket.
+func AttemptLabel(id BackendIdentity) string {
+	if id.Network == NetworkUnix {
+		return "unix:" + UnixLabelHash(id)
+	}
+	return id.Address
+}
+
+// ServerLabel is AttemptLabel for a configured server address under the
+// proxy_pass scheme, so a reader of the configuration can name the same
+// backend the proxy records.
+func ServerLabel(rawAddress, scheme string) string {
+	network, address := ParseSocketAddress(rawAddress)
+	return AttemptLabel(BackendIdentity{Scheme: scheme, Network: network, Address: address})
 }
 
 // BackendIdentity is a stable identity for a backend that survives discovery

@@ -15,7 +15,7 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   `POST /api/v1/diagnose` and **Operations → Diagnose** in the Console return
   one `jul.diagnosis.v1` finding. The finding separates the route that the
   serving generation selects, what the access-log tail recorded for one
-  `X-Request-ID`, upstream attribution (`unattributed` in this release) and
+  `X-Request-ID`, upstream attribution and
   the conclusion, and it names a native next check. It needs `status:read`,
   plus `observability:read` for request evidence, never `config:write`. It
   contacts no provider and sends no traffic. Targets appear in their published
@@ -26,7 +26,19 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   match is reported as `evidence.ambiguous`, and the copyable request is
   shell-quoted. If target
   redaction prevents comparing the intended URL, `simulation.intent` is
-  `unknown`; a matching configured pool name remains comparable.
+  `unknown` and Diagnose draws no conclusion; a matching configured pool name
+  remains comparable.
+- Add observed upstream attribution to request diagnosis (#792 G3, lab
+  pilot). The Operations access-log tail entry gains `generation`, up to 4
+  ordered `attempts` (backend, outcome, status), `attempts_total`,
+  `attempts_truncated` and `responder`. Stdout, file and syslog records are
+  unchanged. `jul diagnose` and the Console list each attempt and the upstream
+  that responded, compare them with the simulated route, and add the finding
+  `route.selection_observed`. A Jul-generated error names no responder. A
+  record from another generation is `evidence.stale_generation`, and a
+  truncated, contradictory, secret-masked (`***`) or older record leaves
+  attribution `unknown` or `unattributed`. **Format-contract addition** for
+  consumers of `GET /api/observability/logs` and `jul.diagnosis.v1`.
 
 ### Security
 

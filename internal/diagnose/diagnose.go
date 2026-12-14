@@ -53,6 +53,13 @@ type Simulation struct {
 	// locations. A diagnosis takes no request headers or query, so when any
 	// exist the real winner may differ and Selected is nil.
 	Indeterminate []string
+	// Generation is the serving handler generation simulated.
+	Generation uint64
+	// Backends are the attempt labels the selected location can reach in that
+	// generation. BackendsKnown is false when the set is discovered at
+	// runtime, so an attempt cannot be compared with it.
+	Backends      []string
+	BackendsKnown bool
 }
 
 // ObservationState says what the access-log tail read produced.
@@ -82,7 +89,17 @@ type Record struct {
 	Path           string
 	Status         int
 	UpstreamReason string
+	// Generation, Attempts, AttemptsTotal, AttemptsTruncated and Responder
+	// are absent from records written before attribution existed.
+	Generation        uint64
+	Attempts          []adminapi.DiagnosisAttempt
+	AttemptsTotal     int
+	AttemptsTruncated bool
+	Responder         string
 }
+
+// attributed reports whether the record carries the attribution fields.
+func (r Record) attributed() bool { return r.Generation != 0 }
 
 // Observation is the result of the bounded tail read.
 type Observation struct {
@@ -161,7 +178,6 @@ func Diagnose(in Input) adminapi.Diagnosis {
 	}
 
 	d.Evidence = append(d.Evidence, simulatedEvidence(in.Simulation))
-	d.Limitations = append(d.Limitations, "The access-log tail does not record which upstream was attempted or responded, so the target is unattributed.")
 
 	obs := in.Observation
 	switch obs.State {
@@ -197,6 +213,34 @@ func Diagnose(in Input) adminapi.Diagnosis {
 			return d
 		}
 	}
+	var rec *Record
+	if len(obs.Matches) == 1 {
+		rec = &obs.Matches[0]
+	}
+	contradiction := ""
+	if rec == nil || !rec.attributed() {
+		d.Limitations = append(d.Limitations, "The access-log tail does not record which upstream was attempted or responded, so the target is unattributed.")
+	} else {
+		d.Evidence = append(d.Evidence, attemptEvidence(*rec)...)
+		d.Attribution, contradiction = attribution(*rec)
+		if rec.AttemptsTotal == 0 {
+			d.Limitations = append(d.Limitations, "The access-log record contains no upstream attempt details; this does not establish that no upstream attempt occurred.")
+		} else if rec.AttemptsTruncated {
+			d.Limitations = append(d.Limitations, fmt.Sprintf("The request made %d upstream attempts; the record keeps the first %d, so no target is concluded.", rec.AttemptsTotal, len(rec.Attempts)))
+		}
+	}
+
+	if why := staleness(in); why != "" {
+		d.Code = adminapi.DiagnosisStaleGeneration
+		d.Freshness.State = "stale"
+		d.Summary = "The request reference predates the serving target: " + why + ". The simulation describes the current target, not necessarily the one that handled the request."
+		if rec != nil && rec.attributed() && len(rec.Attempts) > 0 {
+			d.Summary += " The recorded attempts are shown as observed but are not compared with the simulation."
+		}
+		d.NextCheck = next("Send the request again under the current target and diagnose the new request ID.", statusCheck(), logsCheck())
+		d.NextCheck.Request = copyableRequest(in)
+		return d
+	}
 
 	if len(in.Simulation.Indeterminate) > 0 {
 		d.Code = adminapi.DiagnosisRouteIndeterminate
@@ -220,15 +264,6 @@ func Diagnose(in Input) adminapi.Diagnosis {
 		d.Code = adminapi.DiagnosisMalformed
 		d.Summary = fmt.Sprintf("The record for request %s has no status, so no conclusion is drawn.", in.Scope.RequestID)
 		d.NextCheck = next("Read the record directly.", logsCheck())
-		return d
-	}
-
-	if why := staleness(in); why != "" {
-		d.Code = adminapi.DiagnosisStaleGeneration
-		d.Freshness.State = "stale"
-		d.Summary = "The request reference predates the serving target: " + why + ". The simulation describes the current target, not necessarily the one that handled the request."
-		d.NextCheck = next("Send the request again under the current target and diagnose the new request ID.", statusCheck(), logsCheck())
-		d.NextCheck.Request = copyableRequest(in)
 		return d
 	}
 
@@ -257,8 +292,12 @@ func Diagnose(in Input) adminapi.Diagnosis {
 	}
 
 	r := obs.Matches[0]
-	d.Code = adminapi.DiagnosisTargetUnattributed
 	d.Freshness.State = "current"
+	if r.attributed() {
+		attributedFinding(&d, in, r, contradiction)
+		return d
+	}
+	d.Code = adminapi.DiagnosisTargetUnattributed
 	var b strings.Builder
 	fmt.Fprintf(&b, "Request %s returned %d", in.Scope.RequestID, r.Status)
 	if r.UpstreamReason != "" {
@@ -273,19 +312,8 @@ func Diagnose(in Input) adminapi.Diagnosis {
 	}
 	b.WriteString(". No available source shows which upstream was attempted or responded.")
 	d.Summary = b.String()
-	if sel.Action == adminapi.DiagnosisActionRewriteRedirect {
-		d.NextCheck = next("Check the matched location's rewrite rules and the redirect response's Location header.", statusCheck())
-		d.NextCheck.Docs = DocsLocations
-		return d
-	}
-	if sel.Action == adminapi.DiagnosisActionRedirectHTTPS {
-		d.NextCheck = next("Check the selected server block's redirect_https setting and send the request to its HTTPS endpoint.", statusCheck())
-		d.NextCheck.Docs = DocsLocations
-		return d
-	}
-	if sel.Action == adminapi.DiagnosisActionWithdrawn {
-		d.NextCheck = next("Check whether this location is intentionally withdrawn in the serving configuration.", statusCheck())
-		d.NextCheck.Docs = DocsLocations
+	if check, ok := terminalActionCheck(sel.Action); ok {
+		d.NextCheck = check
 		return d
 	}
 	confirm := fmt.Sprintf("Check %s's own log for X-Request-ID %s.", targetName(sel), in.Scope.RequestID)
@@ -295,6 +323,23 @@ func Diagnose(in Input) adminapi.Diagnosis {
 	d.NextCheck = next(confirm, statusCheck())
 	d.NextCheck.Docs = DocsLocations
 	return d
+}
+
+func terminalActionCheck(action string) (adminapi.DiagnosisNextCheck, bool) {
+	var confirm string
+	switch action {
+	case adminapi.DiagnosisActionRewriteRedirect:
+		confirm = "Check the matched location's rewrite rules and the redirect response's Location header."
+	case adminapi.DiagnosisActionRedirectHTTPS:
+		confirm = "Check the selected server block's redirect_https setting and send the request to its HTTPS endpoint."
+	case adminapi.DiagnosisActionWithdrawn:
+		confirm = "Check whether this location is intentionally withdrawn in the serving configuration."
+	default:
+		return adminapi.DiagnosisNextCheck{}, false
+	}
+	check := next(confirm, statusCheck())
+	check.Docs = DocsLocations
+	return check, true
 }
 
 func intent(in Input) string {
@@ -347,6 +392,19 @@ func staleness(in Input) string {
 	if in.TargetChanged {
 		return "the serving target changed while evidence was read"
 	}
+	if m := in.Observation.Matches; len(m) == 1 && m[0].attributed() {
+		// The record names the generation that dispatched it, which binds
+		// more tightly than a time bound: a request in flight across a reload
+		// finishes after the activation but was not handled by it.
+		currentGeneration := in.Target.Generation
+		if currentGeneration == 0 {
+			currentGeneration = in.Simulation.Generation
+		}
+		if currentGeneration != 0 && m[0].Generation != currentGeneration {
+			return fmt.Sprintf("serving generation %d handled it, and the simulation describes generation %d", m[0].Generation, currentGeneration)
+		}
+		return ""
+	}
 	if m := in.Observation.Matches; len(m) == 1 && !in.ActivatedAt.IsZero() && m[0].Time.Before(in.ActivatedAt) {
 		return "the record is older than the serving generation's activation"
 	}
@@ -360,7 +418,8 @@ func TargetMismatch(want *adminapi.DiagnosisTarget, have adminapi.DiagnosisTarge
 		return false
 	}
 	return (want.ServingVersion != "" && want.ServingVersion != have.ServingVersion) ||
-		(want.BootID != "" && want.BootID != have.BootID)
+		(want.BootID != "" && want.BootID != have.BootID) ||
+		(want.Generation != 0 && want.Generation != have.Generation)
 }
 
 // Currency compares a finding's recorded target with a fresh status read:
@@ -393,6 +452,10 @@ func observedEvidence(id string, r Record) adminapi.DiagnosisEvidence {
 	if !r.Time.IsZero() {
 		ev.Time = r.Time.UTC().Format(time.RFC3339Nano)
 	}
+	if r.attributed() {
+		ev.Fact, ev.Generation = "outcome", r.Generation
+		ev.AttemptsTotal, ev.AttemptsTruncated = r.AttemptsTotal, r.AttemptsTruncated
+	}
 	return ev
 }
 
@@ -414,7 +477,7 @@ func statusCheck() adminapi.DiagnosisNativeCheck {
 func logsCheck() adminapi.DiagnosisNativeCheck {
 	return adminapi.DiagnosisNativeCheck{
 		API: "GET /api/observability/logs", Permission: PermObservabilityRead,
-		Purpose: "read the recent access records, including request_id, status and upstream_reason",
+		Purpose: "read the recent access records, including request_id, status, upstream_reason, the upstream attempts and the responder",
 	}
 }
 

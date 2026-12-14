@@ -814,8 +814,10 @@ also returns `base_version` alongside emitted candidate selectors.
 the wrong upstream or failed on the intended route. It posts the method, host,
 path, optional `X-Request-ID` and intended target to `POST /api/v1/diagnose`.
 It renders the same `jul.diagnosis.v1` finding as `jul diagnose`, with
-separate **Simulated route**, **Observed request**, **Limitations** and
-**Next check** sections, and the raw finding under **Diagnosis finding**.
+separate **Simulated route**, **Observed request**, **Upstream attempts**,
+**Limitations** and **Next check** sections, and the raw finding under
+**Diagnosis finding**. **Upstream attempts** lists each attempt the access
+record holds, in order, then the backend that responded, if any.
 
 Unlike the route tester above, the simulation uses the **serving** generation,
 not the configuration source, and needs no `config:write`. The tab needs
@@ -823,9 +825,9 @@ not the configuration source, and needs no `config:write`. The tab needs
 Without `observability:read` the finding is `evidence.permission_denied` and
 still shows the simulation. **Cancel** aborts an in-flight diagnosis, and the
 Console reports that no finding was produced. Targets are shown in their
-published form, never with a resolved secret. Upstream attribution is
-`unattributed` in this release; see
-[Diagnose a request](ask-jul.md#diagnose-a-request).
+published form, never with a resolved secret, and a secret-sourced backend
+address reads `***`. Upstream attribution is `observed` only when the record
+lists every attempt; see [Diagnose a request](ask-jul.md#diagnose-a-request).
 
 ### Match predicates, response headers and CORS
 

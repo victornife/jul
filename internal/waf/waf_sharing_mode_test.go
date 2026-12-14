@@ -17,8 +17,13 @@ import (
 	"testing"
 
 	"jul/internal/config"
+	"jul/internal/middleware"
 	"jul/internal/waf"
 )
+
+type accessSinkFunc func(middleware.AccessRecord)
+
+func (f accessSinkFunc) Log(rec middleware.AccessRecord) { f(rec) }
 
 // TestWAFSharingModeBlockVsDetectOversizedBody pins the SD-14 / spec §9.5 WAF
 // mode rules against the real Coraza engine over HTTP:
@@ -155,6 +160,48 @@ func TestWAFSharingModeBlockVsDetectOversizedBody(t *testing.T) {
 			t.Fatalf("status = %d, want 403 when ctl:ruleEngine=On triggers in detect mode", resp.StatusCode)
 		}
 	})
+}
+
+func TestWAFResponseInterventionDoesNotRecordOriginAsResponder(t *testing.T) {
+	fw, err := waf.New(context.Background(), config.WAFConfig{
+		Enabled:     true,
+		Mode:        "block",
+		BlockStatus: http.StatusForbidden,
+		InlineRules: `SecRule RESPONSE_STATUS "@streq 200" "id:3001,phase:3,deny,status:403"`,
+	}, waf.Options{})
+	if err != nil {
+		t.Fatalf("waf.New: %v", err)
+	}
+
+	var got middleware.AccessRecord
+	handler := middleware.AccessLog(accessSinkFunc(func(rec middleware.AccessRecord) {
+		got = rec
+	}))(fw.Middleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		middleware.RecordUpstreamAttempt(r.Context(), "127.0.0.1:18083", middleware.AttemptOutcomeResponse, http.StatusOK)
+		middleware.SetUpstreamResponder(r.Context(), "127.0.0.1:18083")
+		w.WriteHeader(http.StatusOK)
+	})))
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	resp, err := srv.Client().Get(srv.URL + "/")
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("client status = %d, want WAF 403", resp.StatusCode)
+	}
+	if got.Status != http.StatusForbidden {
+		t.Fatalf("access status = %d, want WAF 403", got.Status)
+	}
+	attempts := got.Upstream.Recorded()
+	if len(attempts) != 1 || attempts[0].Outcome != middleware.AttemptOutcomeResponse || attempts[0].Status != http.StatusOK {
+		t.Fatalf("origin attempt = %+v, want retained 200 attempt", attempts)
+	}
+	if got.Upstream.Responder != "" {
+		t.Fatalf("responder = %q, want none because WAF replaced the origin response", got.Upstream.Responder)
+	}
 }
 
 type errReader struct{}

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"jul/internal/middleware"
+	"jul/internal/redact"
 	"jul/internal/upstream"
 )
 
@@ -39,6 +40,26 @@ type LogEntry struct {
 	PacingReason   string    `json:"pacing_reason,omitempty"`
 	UserAgent      string    `json:"user_agent,omitempty"` // coarse family only
 	Proto          string    `json:"proto,omitempty"`
+	// Generation is the serving handler generation that dispatched the request.
+	Generation uint64 `json:"generation,omitempty"`
+	// Attempts are the first middleware.MaxRecordedAttempts upstream attempts in
+	// order; AttemptsTotal counts every attempt and AttemptsTruncated marks a
+	// history the entry does not fully describe.
+	Attempts          []UpstreamAttemptEntry `json:"attempts,omitempty"`
+	AttemptsTotal     int                    `json:"attempts_total,omitempty"`
+	AttemptsTruncated bool                   `json:"attempts_truncated,omitempty"`
+	// Responder is the backend whose response Jul relayed. It is empty when Jul
+	// generated the response or no upstream answered.
+	Responder string `json:"responder,omitempty"`
+}
+
+// UpstreamAttemptEntry is one upstream attempt in a log-tail entry. Outcome is
+// "response" (with Status) or a reason from the upstream taxonomy.
+type UpstreamAttemptEntry struct {
+	N       int    `json:"n"`
+	Backend string `json:"backend"`
+	Outcome string `json:"outcome"`
+	Status  int    `json:"status,omitempty"`
 }
 
 // LogTail is a fixed-size circular buffer of the most recent access-log entries
@@ -79,23 +100,59 @@ func (t *LogTail) Log(rec middleware.AccessRecord) {
 	if pacingReason != "" && !middleware.ValidPacingReason(pacingReason) {
 		pacingReason = "unrecognized"
 	}
+	// Draining generations keep their secrets in the installed union, so the
+	// state current at completion covers the generation that served the request.
+	secrets := redact.Global()
 	t.record(LogEntry{
-		Time:           rec.Time.UTC(),
-		Method:         rec.Method,
-		Host:           hostLabel(rec.Host),
-		Path:           SanitizePath(rec.Path),
-		Status:         rec.Status,
-		Bytes:          rec.Bytes,
-		DurationMs:     float64(rec.Duration.Microseconds()) / 1000.0,
-		ClientIP:       rec.Client,
-		PeerIP:         peerIfDifferent(rec),
-		RequestID:      rec.RequestID,
-		TraceID:        rec.TraceID,
-		UpstreamReason: reason,
-		PacingReason:   pacingReason,
-		UserAgent:      userAgentFamily(rec.UserAgent),
-		Proto:          rec.Proto,
+		Time:              rec.Time.UTC(),
+		Method:            rec.Method,
+		Host:              hostLabel(rec.Host),
+		Path:              SanitizePath(rec.Path),
+		Status:            rec.Status,
+		Bytes:             rec.Bytes,
+		DurationMs:        float64(rec.Duration.Microseconds()) / 1000.0,
+		ClientIP:          rec.Client,
+		PeerIP:            peerIfDifferent(rec),
+		RequestID:         rec.RequestID,
+		TraceID:           rec.TraceID,
+		UpstreamReason:    reason,
+		PacingReason:      pacingReason,
+		UserAgent:         userAgentFamily(rec.UserAgent),
+		Proto:             rec.Proto,
+		Generation:        rec.Generation,
+		Attempts:          attemptEntries(&rec.Upstream, secrets),
+		AttemptsTotal:     rec.Upstream.Total,
+		AttemptsTruncated: rec.Upstream.Truncated(),
+		Responder:         backendLabel(secrets, rec.Upstream.Responder),
 	})
+}
+
+// attemptEntries renders the recorded attempts, replacing an outcome outside
+// the closed set so a malformed value cannot reach a reader as a reason.
+func attemptEntries(a *middleware.UpstreamAttempts, secrets redact.State) []UpstreamAttemptEntry {
+	recorded := a.Recorded()
+	if len(recorded) == 0 {
+		return nil
+	}
+	out := make([]UpstreamAttemptEntry, len(recorded))
+	for i, at := range recorded {
+		outcome := at.Outcome
+		if outcome != middleware.AttemptOutcomeResponse && !upstream.Reason(outcome).Valid() {
+			outcome = "unrecognized"
+		}
+		out[i] = UpstreamAttemptEntry{N: i + 1, Backend: backendLabel(secrets, at.Backend), Outcome: outcome, Status: at.Status}
+	}
+	return out
+}
+
+// backendLabel masks a backend label resolved from a secret reference. The
+// label is host:port, so it can be a fragment of the secret value rather than
+// contain it; any overlap with a live secret masks the whole label.
+func backendLabel(secrets redact.State, label string) string {
+	if secrets.Overlaps(label) {
+		return redact.Mask
+	}
+	return label
 }
 
 // TailForm returns host and path as the tail records them: the host without
