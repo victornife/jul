@@ -513,7 +513,7 @@ func TestAttributionStates(t *testing.T) {
 		name, want, why string
 		r               Record
 	}{
-		{"none", adminapi.AttributionUnattributed, "", rec(0, false, "")},
+		{"empty attempt evidence", adminapi.AttributionUnknown, "", rec(0, false, "")},
 		{"retry", adminapi.AttributionObserved, "", rec(2, false, "b", fail(1, "a"), resp(2, "b"))},
 		{"failed only", adminapi.AttributionObserved, "", rec(1, false, "", fail(1, "a"))},
 		{"truncated", adminapi.AttributionUnknown, "", rec(5, true, "", fail(1, "a"))},
@@ -535,7 +535,7 @@ func TestAttributionStates(t *testing.T) {
 			t.Errorf("%s: %s %q, want %s %q", tc.name, got, why, tc.want, tc.why)
 		}
 	}
-	if h := describeHistory(rec(0, false, "")); h != "The record shows no upstream attempt." {
+	if h := describeHistory(rec(0, false, "")); !strings.Contains(h, "does not establish that no attempt occurred") {
 		t.Errorf("empty history: %q", h)
 	}
 }

@@ -694,7 +694,10 @@ derived from the redacted target and set only when it names a configured
   response was relayed. A record without these fields keeps the earlier
   output. `target.generation` is the serving generation simulated; a supplied
   `target.generation` that differs is `target.mismatch`. A backend masked as
-  `***` (secret-sourced) is not compared. It also carries `limitations`, a
+  `***` (secret-sourced) is not compared. A recorded attempt status does not
+  make that backend the responder: `responder` is present only when Jul relays
+  that response. An empty attempt list does not prove that no attempt occurred;
+  attribution remains `unknown`. It also carries `limitations`, a
   `next_check` that needs only `status:read` or `observability:read`, and
   `provenance` (`records_read`, `bytes_read`, `duration_ms`, `provider:
   not_used`).

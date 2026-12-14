@@ -223,9 +223,23 @@ func Diagnose(in Input) adminapi.Diagnosis {
 	} else {
 		d.Evidence = append(d.Evidence, attemptEvidence(*rec)...)
 		d.Attribution, contradiction = attribution(*rec)
-		if rec.AttemptsTruncated {
+		if rec.AttemptsTotal == 0 {
+			d.Limitations = append(d.Limitations, "The access-log record contains no upstream attempt details; this does not establish that no upstream attempt occurred.")
+		} else if rec.AttemptsTruncated {
 			d.Limitations = append(d.Limitations, fmt.Sprintf("The request made %d upstream attempts; the record keeps the first %d, so no target is concluded.", rec.AttemptsTotal, len(rec.Attempts)))
 		}
+	}
+
+	if why := staleness(in); why != "" {
+		d.Code = adminapi.DiagnosisStaleGeneration
+		d.Freshness.State = "stale"
+		d.Summary = "The request reference predates the serving target: " + why + ". The simulation describes the current target, not necessarily the one that handled the request."
+		if rec != nil && rec.attributed() && len(rec.Attempts) > 0 {
+			d.Summary += " The recorded attempts are shown as observed but are not compared with the simulation."
+		}
+		d.NextCheck = next("Send the request again under the current target and diagnose the new request ID.", statusCheck(), logsCheck())
+		d.NextCheck.Request = copyableRequest(in)
+		return d
 	}
 
 	if len(in.Simulation.Indeterminate) > 0 {
@@ -250,18 +264,6 @@ func Diagnose(in Input) adminapi.Diagnosis {
 		d.Code = adminapi.DiagnosisMalformed
 		d.Summary = fmt.Sprintf("The record for request %s has no status, so no conclusion is drawn.", in.Scope.RequestID)
 		d.NextCheck = next("Read the record directly.", logsCheck())
-		return d
-	}
-
-	if why := staleness(in); why != "" {
-		d.Code = adminapi.DiagnosisStaleGeneration
-		d.Freshness.State = "stale"
-		d.Summary = "The request reference predates the serving target: " + why + ". The simulation describes the current target, not necessarily the one that handled the request."
-		if rec != nil && rec.attributed() && len(rec.Attempts) > 0 {
-			d.Summary += " The recorded attempts are shown as observed but are not compared with the simulation."
-		}
-		d.NextCheck = next("Send the request again under the current target and diagnose the new request ID.", statusCheck(), logsCheck())
-		d.NextCheck.Request = copyableRequest(in)
 		return d
 	}
 
@@ -384,12 +386,16 @@ func staleness(in Input) string {
 	if in.TargetChanged {
 		return "the serving target changed while evidence was read"
 	}
-	if m := in.Observation.Matches; len(m) == 1 && m[0].attributed() && in.Simulation.Generation != 0 {
+	if m := in.Observation.Matches; len(m) == 1 && m[0].attributed() {
 		// The record names the generation that dispatched it, which binds
 		// more tightly than a time bound: a request in flight across a reload
 		// finishes after the activation but was not handled by it.
-		if m[0].Generation != in.Simulation.Generation {
-			return fmt.Sprintf("serving generation %d handled it, and the simulation describes generation %d", m[0].Generation, in.Simulation.Generation)
+		currentGeneration := in.Target.Generation
+		if currentGeneration == 0 {
+			currentGeneration = in.Simulation.Generation
+		}
+		if currentGeneration != 0 && m[0].Generation != currentGeneration {
+			return fmt.Sprintf("serving generation %d handled it, and the simulation describes generation %d", m[0].Generation, currentGeneration)
 		}
 		return ""
 	}

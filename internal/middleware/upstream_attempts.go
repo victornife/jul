@@ -95,6 +95,17 @@ func SetUpstreamResponder(ctx context.Context, backend string) {
 	scope.attempts.mu.Unlock()
 }
 
+// ClearUpstreamResponder removes a response candidate that Jul did not relay.
+func ClearUpstreamResponder(ctx context.Context) {
+	scope := requestScopeFrom(ctx)
+	if scope == nil || scope.attempts == nil {
+		return
+	}
+	scope.attempts.mu.Lock()
+	scope.attempts.v.Responder = ""
+	scope.attempts.mu.Unlock()
+}
+
 // UpstreamAttemptsFrom returns a copy of the request's attempt history.
 func UpstreamAttemptsFrom(ctx context.Context) UpstreamAttempts {
 	if scope := requestScopeFrom(ctx); scope != nil && scope.attempts != nil {

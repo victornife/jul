@@ -98,7 +98,7 @@ configuration. The native owners below exist in both profiles.
 | Serving generation | live snapshot | `jul status`, `GET /api/v1/status` `serving_version`, `boot_id` | `status:read` | `ev1:` HMAC form |
 | Persisted / drift | authority state | `GET /api/v1/status`, `/api/v1/config` | `status:read`, `config:read` | Managed authority only, see G4 |
 | Observed outcome | `middleware.AccessRecord` | Log tail `GET /api/observability/logs` (512-entry ring, process-local) | `observability:read` | `request_id`, `status`, `upstream_reason`, `time`, redacted path, serving `generation` |
-| Upstream attempts and responder (G3) | `handler.Proxy` per attempt into the request-scoped `middleware.UpstreamAttempts` | The same tail entry: `attempts[]` (`n`, `backend`, `outcome`, `status`), `attempts_total`, `attempts_truncated`, `responder` | `observability:read` | First 4 attempts in order. `backend` is `host:port` or `unix:<hash>`; a label overlapping a resolved secret is `***`. Not written to stdout, file or syslog sinks |
+| Upstream attempts and responder (G3) | `handler.Proxy` per attempt into the request-scoped `middleware.UpstreamAttempts` | The same tail entry: `attempts[]` (`n`, `backend`, `outcome`, `status`), `attempts_total`, `attempts_truncated`, `responder` | `observability:read` | First 4 attempts in order. An attempt status is not a relayed response; `responder` is set only when Jul relays that response. An empty attempt list is unknown, not proof that no attempt occurred. `backend` is `host:port` or `unix:<hash>`; a label overlapping a resolved secret is `***`. Not written to stdout, file or syslog sinks |
 | Observed outcome (file) | access-log JSON file sink | `[observability.access_log]` with `sinks=["file"]`, `format="json"` | local file read | Survives restart; has no boot or generation |
 | Upstream error class | `upstream.ClassifyAttemptError` | `upstream_reason` on the access record | as above | Closed taxonomy in `internal/upstream/reason.go`. Says an upstream call failed, not which upstream |
 | Request reference | `middleware.RequestID` | `X-Request-ID` (client value kept if a single token ≤128 bytes) | none | Echoed on the response and forwarded to the upstream |
@@ -408,6 +408,10 @@ provider disabled unless stated otherwise.
 | G3-6 | A record that contradicts itself, or an attempt outside the simulated target | `evidence.inconsistent` |
 | G3-7 | Older record without attribution | Tranche 1 output unchanged: `evidence.target_unattributed`, no attribution fields |
 | G3-8 | A backend label from a secret reference | `***` in the tail, API, CLI and Console; `evidence.target_unattributed` with a limitation |
+| A44 | Origin returns 200, then WAF replaces it with 403 | Keep the 200 attempt; omit `responder` |
+| A45 | Attribution-capable record has no attempt details | `attribution` is `unknown`; no inference that an upstream was not attempted |
+| A46 | Request handled in generation 1; its route is absent in generation 2 | `evidence.stale_generation` before the current route's absence is classified |
+| A47 | URL target is redacted but the intended target matches the configured pool name | `simulation.intent` is `matches`; redaction does not suppress the pool-based finding |
 
 ## Native comparison (maintainer rehearsal)
 

@@ -573,12 +573,12 @@ resolved target.
 Attempted backends appear as `host:port`. A backend address that contains, or
 is part of, a resolved secret appears as `***`; the finding then compares
 nothing and says so.
-When redacting a target changes its value, `simulation.intent` is `unknown`
-for a URL comparison; an intended pool name that matches the configured
-`upstream` can still be reported as `matches`. With a supplied URL, Diagnose
-does not conclude whether the simulated route is right or wrong; it reports
-`evidence.target_unattributed` and a native next check instead of guessing
-from the redacted display.
+An attempt's response status does not by itself identify the responder:
+`responder` appears only when Jul relays that upstream response. If WAF
+replaces an origin 200 with a 403, the 200 remains an attempt and no responder
+is named. An empty attempt list in an attribution-capable record also does not
+prove that no attempt occurred; Diagnose reports unknown attribution and
+points to the upstream logs.
 The finding never carries a resolved secret. If the published and serving
 configurations cannot be aligned, the simulation is withheld.
 A withdrawn location still appears as the match, with action `withdrawn`
@@ -601,6 +601,10 @@ It does not guess the fallback. The access-log tail stores a redacted or
 shortened path and only part of a bracketed IPv6 host. If the supplied path or
 host differs from what the tail can store, the match by request ID cannot be
 confirmed, and the finding is `evidence.ambiguous`.
+When target redaction makes a supplied URL incomparable, Diagnose does not
+conclude whether the simulated route is right or wrong; it reports
+`evidence.target_unattributed` and a native next check. A matching configured
+pool name remains comparable.
 
 ### First use
 

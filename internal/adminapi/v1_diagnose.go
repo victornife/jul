@@ -28,10 +28,10 @@ const (
 	// AttributionObserved means the record names the attempted upstreams, and
 	// the responder when one answered, consistently.
 	AttributionObserved = "observed"
-	// AttributionUnattributed means no source names an upstream: the record
-	// predates attribution or no upstream was attempted.
+	// AttributionUnattributed means the record predates upstream attribution.
 	AttributionUnattributed = "unattributed"
-	// AttributionUnknown means the attempts are truncated or contradictory.
+	// AttributionUnknown means the record cannot establish the attempts, or
+	// its attempt evidence is truncated or contradictory.
 	AttributionUnknown = "unknown"
 )
 

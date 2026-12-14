@@ -35,7 +35,7 @@ func attribution(r Record) (string, string) {
 	}
 	switch {
 	case r.AttemptsTotal == 0:
-		return adminapi.AttributionUnattributed, ""
+		return adminapi.AttributionUnknown, ""
 	case r.AttemptsTruncated:
 		return adminapi.AttributionUnknown, ""
 	case redactedBackend(r):
@@ -104,14 +104,13 @@ func attributedFinding(d *adminapi.Diagnosis, in Input, r Record, contradiction 
 		return
 	}
 	switch d.Attribution {
-	case adminapi.AttributionUnattributed:
-		d.Code = adminapi.DiagnosisTargetUnattributed
-		d.Summary = fmt.Sprintf("%s %s No upstream was attempted, so no upstream handled it.", outcome, selection)
-		d.NextCheck = next("Check the location's action and the upstream's availability in status.", statusCheck(), logsCheck())
-		d.NextCheck.Docs = DocsLocations
-		return
 	case adminapi.AttributionUnknown:
 		d.Code = adminapi.DiagnosisTargetUnattributed
+		if r.AttemptsTotal == 0 {
+			d.Summary = fmt.Sprintf("%s %s The record contains no upstream attempt details, so neither an attempt nor its absence can be established.", outcome, selection)
+			d.NextCheck = next("Read the upstream logs for X-Request-ID "+in.Scope.RequestID+" to establish whether an upstream was attempted.", logsCheck())
+			return
+		}
 		d.Summary = fmt.Sprintf("%s %s Not every attempt is recorded, so no target is concluded.", outcome, selection)
 		d.NextCheck = next("Read the upstream logs for X-Request-ID "+in.Scope.RequestID+" to see every attempt.", logsCheck())
 		return
@@ -132,7 +131,7 @@ func attributedFinding(d *adminapi.Diagnosis, in Input, r Record, contradiction 
 		}
 	}
 
-	if in.Simulation.TargetRedacted && strings.TrimSpace(in.Scope.IntendedTarget) != "" {
+	if in.Simulation.TargetRedacted && strings.TrimSpace(in.Scope.IntendedTarget) != "" && d.Simulation.Intent == "unknown" {
 		d.Code = adminapi.DiagnosisTargetUnattributed
 		d.Limitations = append(d.Limitations, "Target redaction prevents comparing the configured URL with the intended target.")
 		d.Summary = fmt.Sprintf("%s %s The recorded attempts agree with the serving simulation, but the redacted target cannot be compared with the intended target.", outcome, selection)
@@ -180,7 +179,7 @@ func redactedBackend(r Record) bool {
 // them; an empty responder is stated, never filled from a status.
 func describeHistory(r Record) string {
 	if r.AttemptsTotal == 0 {
-		return "The record shows no upstream attempt."
+		return "The record contains no upstream attempt details; this does not establish that no attempt occurred."
 	}
 	parts := make([]string, len(r.Attempts))
 	for i, at := range r.Attempts {

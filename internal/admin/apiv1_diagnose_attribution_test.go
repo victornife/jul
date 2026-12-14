@@ -124,6 +124,19 @@ func TestDiagnoseAttribution(t *testing.T) {
 					t.Errorf("target comparison limitation: %v", d.Limitations)
 				}
 			}},
+		{"matching pool name remains comparable after target redaction", func(f *diagnoseFixture) {
+			f.cfg = retryPoolConfig()
+			f.cfg.Servers[0].Locations[1].ProxyPass = "http://api?token=secret"
+			f.record("diag-retry", 200, "")
+			f.logs[0].Path = "/api/v1"
+			f.attribute(1, diagAPIAddr, attempted(1, diagAPIAddr, "response", 200))
+		}, `{"host":"127.0.0.1:18081","path":"/api/v1","request_id":"diag-retry","intended_target":"api"}`,
+			adminapi.DiagnosisRouteSelectionObserved, adminapi.ConclusionObserved, adminapi.AttributionObserved,
+			func(t *testing.T, d adminapi.Diagnosis) {
+				if d.Simulation.Intent != "matches" || len(d.Limitations) != 0 {
+					t.Errorf("known pool comparison was suppressed: intent=%q limitations=%v", d.Simulation.Intent, d.Limitations)
+				}
+			}},
 		{"A38 request crossing a reload", func(f *diagnoseFixture) {
 			f.record("diag-s1", 200, "")
 			f.attribute(1, diagPortalAddr, attempted(1, diagPortalAddr, "response", 200))
@@ -132,6 +145,17 @@ func TestDiagnoseAttribution(t *testing.T) {
 			func(t *testing.T, d adminapi.Diagnosis) {
 				if d.Freshness.State != "stale" || len(evidenceFacts(d, "attempt")) != 1 || !strings.Contains(d.Summary, "generation 1 handled it") || !strings.Contains(d.Summary, "not compared") {
 					t.Errorf("stale finding: %+v", d)
+				}
+			}},
+		{"removed route still reports known generation mismatch", func(f *diagnoseFixture) {
+			f.record("diag-s1", 200, "")
+			f.attribute(1, diagPortalAddr, attempted(1, diagPortalAddr, "response", 200))
+			f.cfg.Servers[0].Locations = nil
+			f.gen.Store(2)
+		}, s1Body, adminapi.DiagnosisStaleGeneration, adminapi.ConclusionUnknown, adminapi.AttributionObserved,
+			func(t *testing.T, d adminapi.Diagnosis) {
+				if d.Evidence[0].Selected != nil || !strings.Contains(d.Summary, "generation 1 handled it") {
+					t.Errorf("removed route hid the generation mismatch: %+v", d)
 				}
 			}},
 		{"A39 truncated attempts", func(f *diagnoseFixture) {
@@ -168,13 +192,16 @@ func TestDiagnoseAttribution(t *testing.T) {
 					}
 				}
 			}},
-		{"no upstream attempted", func(f *diagnoseFixture) {
+		{"empty attempt evidence does not establish no attempt", func(f *diagnoseFixture) {
 			f.record("diag-s1", 503, "upstream_unavailable")
 			f.attribute(1, "")
-		}, s1Body, adminapi.DiagnosisTargetUnattributed, adminapi.ConclusionUnknown, adminapi.AttributionUnattributed,
+		}, s1Body, adminapi.DiagnosisTargetUnattributed, adminapi.ConclusionUnknown, adminapi.AttributionUnknown,
 			func(t *testing.T, d adminapi.Diagnosis) {
-				if !strings.Contains(d.Summary, "No upstream was attempted") {
-					t.Errorf("summary: %q", d.Summary)
+				if strings.Contains(d.Summary, "No upstream was attempted") || !strings.Contains(d.Summary, "neither an attempt nor its absence can be established") {
+					t.Errorf("empty attempt evidence was treated as proof: %q", d.Summary)
+				}
+				if len(d.Limitations) != 1 || !strings.Contains(d.Limitations[0], "does not establish that no upstream attempt occurred") {
+					t.Errorf("limitation: %v", d.Limitations)
 				}
 			}},
 		{"A22 upstream error on an unintended target", func(f *diagnoseFixture) {
