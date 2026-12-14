@@ -6859,7 +6859,7 @@
           }
         },
         {
-          "pr": "PENDING",
+          "pr": "https://github.com/victornife/jul/pull/810",
           "context": "Ask Jul Diagnose upstream attempts in Operations (#792 G3 attribution); hosted asset paths only, not historical D11 recertification.",
           "path_changes": {
             "internal/admin/assets/dist/assets/AskJulPanel-CUufBDFk.js": "internal/admin/assets/dist/assets/AskJulPanel-CmKdWILA.js",
