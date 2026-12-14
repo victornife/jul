@@ -578,7 +578,8 @@ An attempt's response status does not by itself identify the responder:
 replaces an origin 200 with a 403, the 200 remains an attempt and no responder
 is named. An empty attempt list in an attribution-capable record also does not
 prove that no attempt occurred; Diagnose reports unknown attribution and
-points to the upstream logs.
+points to the upstream logs. When the record has no attempt count, CLI and
+Console say the count is unavailable rather than displaying zero.
 The finding never carries a resolved secret. If the published and serving
 configurations cannot be aligned, the simulation is withheld.
 A withdrawn location still appears as the match, with action `withdrawn`

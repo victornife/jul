@@ -231,6 +231,34 @@ describe("diagnose panel", () => {
     expect(screen.getByText(/generation 3 · freshness/)).toBeInTheDocument();
   });
 
+  it("does not render a missing attempt count as zero", async () => {
+    const d = finding();
+    d.evidence = [
+      {
+        type: "observed",
+        source: "access_log.tail",
+        fact: "outcome",
+        method: "GET",
+        host: "127.0.0.1",
+        path: "/api/v1",
+        status: 200,
+        generation: 3,
+      },
+    ];
+    globalThis.fetch = vi.fn(() => Promise.resolve(json(d)));
+    render(<DiagnosePanel />);
+    fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
+      target: { value: "h" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    await screen.findByLabelText("Diagnosis finding");
+    const observed = screen.getByLabelText("Observed request");
+    expect(observed).toHaveTextContent(
+      "status 200 in generation 3; upstream attempt count unavailable",
+    );
+    expect(observed).not.toHaveTextContent("0 upstream attempt(s)");
+  });
+
   it("reports server errors and rejects responses that are not a finding", async () => {
     globalThis.fetch = vi.fn(() =>
       Promise.resolve(

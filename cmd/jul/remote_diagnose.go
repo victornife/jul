@@ -113,9 +113,14 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 				line += " at " + ev.Time
 			}
 			if ev.Generation != 0 {
-				line += fmt.Sprintf(" in generation %d; %d upstream attempt(s)", ev.Generation, ev.AttemptsTotal)
-				if ev.AttemptsTruncated {
-					line += " (truncated)"
+				line += fmt.Sprintf(" in generation %d", ev.Generation)
+				if ev.AttemptsTotal > 0 {
+					line += fmt.Sprintf("; %d upstream attempt(s)", ev.AttemptsTotal)
+					if ev.AttemptsTruncated {
+						line += " (truncated)"
+					}
+				} else {
+					line += "; upstream attempt count unavailable"
 				}
 			}
 			fmt.Fprintln(w, line)

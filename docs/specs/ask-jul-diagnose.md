@@ -409,7 +409,7 @@ provider disabled unless stated otherwise.
 | G3-7 | Older record without attribution | Tranche 1 output unchanged: `evidence.target_unattributed`, no attribution fields |
 | G3-8 | A backend label from a secret reference | `***` in the tail, API, CLI and Console; `evidence.target_unattributed` with a limitation |
 | A44 | Origin returns 200, then WAF replaces it with 403 | Keep the 200 attempt; omit `responder` |
-| A45 | Attribution-capable record has no attempt details | `attribution` is `unknown`; no inference that an upstream was not attempted |
+| A45 | Attribution-capable record has no attempt details | `attribution` is `unknown`; no inference that an upstream was not attempted; CLI and Console show the count as unavailable, not zero |
 | A46 | Request handled in generation 1; its route is absent in generation 2 | `evidence.stale_generation` before the current route's absence is classified |
 | A47 | URL target is redacted but the intended target matches the configured pool name | `simulation.intent` is `matches`; redaction does not suppress the pool-based finding |
 

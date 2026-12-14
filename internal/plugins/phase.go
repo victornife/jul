@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"jul/internal/inspection"
+	"jul/internal/middleware"
 	"jul/internal/respwriter"
 	"jul/internal/websocketx"
 )
@@ -325,6 +326,9 @@ func (l *responseLayer) decide(state uint32, body []byte) (*responseView, bool) 
 
 func (l *responseLayer) decideWithReason(state uint32, body []byte, reason string) (*responseView, bool) {
 	view, res, err := l.runWithReason(state, body, false, reason)
+	if err != nil || res == responseReject || view.status != view.origStatus || view.replaced {
+		middleware.ClearUpstreamResponder(l.req.Context())
+	}
 	switch {
 	case err != nil:
 		l.final, l.failed = http.StatusInternalServerError, true
@@ -372,6 +376,7 @@ func (l *responseLayer) runWithReason(state uint32, body []byte, committed bool,
 // writeFinal replaces the action's response: the header map returns to what it
 // was before the action ran, and the status/body are the rejection or failure.
 func (l *responseLayer) writeFinal() {
+	middleware.ClearUpstreamResponder(l.req.Context())
 	l.releaseBuffer()
 	h := l.Header()
 	for k := range h {

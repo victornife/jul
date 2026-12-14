@@ -69,8 +69,12 @@ function EvidenceLine({ ev, intent }: { readonly ev: DiagnosisEvidence; readonly
         ) : null}
         {ev.time ? ` at ${ev.time}` : ""}
         {ev.generation
-          ? ` in generation ${String(ev.generation)}; ${String(ev.attempts_total ?? 0)} upstream attempt(s)${
-              ev.attempts_truncated ? " (truncated)" : ""
+          ? ` in generation ${String(ev.generation)}${
+              ev.attempts_total != null && ev.attempts_total > 0
+                ? `; ${String(ev.attempts_total)} upstream attempt(s)${
+                    ev.attempts_truncated ? " (truncated)" : ""
+                  }`
+                : "; upstream attempt count unavailable"
             }`
           : ""}
       </li>

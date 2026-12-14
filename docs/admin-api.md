@@ -692,8 +692,10 @@ derived from the redacted target and set only when it names a configured
   `attempts_truncated`), one `attempt` per recorded upstream attempt in order
   (`n`, `backend`, `outcome`, `status`), and `responder` only when an upstream
   response was relayed. A record without these fields keeps the earlier
-  output. `target.generation` is the serving generation simulated; a supplied
-  `target.generation` that differs is `target.mismatch`. A backend masked as
+  output. An absent `attempts_total` is unavailable, not zero; CLI and Console
+  preserve that distinction. `target.generation` is the serving generation
+  simulated; a supplied `target.generation` that differs is `target.mismatch`.
+  A backend masked as
   `***` (secret-sourced) is not compared. A recorded attempt status does not
   make that backend the responder: `responder` is present only when Jul relays
   that response. An empty attempt list does not prove that no attempt occurred;

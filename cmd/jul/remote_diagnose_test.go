@@ -155,3 +155,18 @@ func TestRenderDiagnosisAttemptHistory(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderDiagnosisMissingAttemptCountAsUnavailable(t *testing.T) {
+	var out bytes.Buffer
+	renderDiagnosis(&out, adminapi.Diagnosis{
+		Evidence: []adminapi.DiagnosisEvidence{
+			{Type: "observed", Source: "access_log.tail", Fact: "outcome", Method: "GET", Host: "h", Path: "/", Status: 200, Generation: 3},
+		},
+	})
+	if !strings.Contains(out.String(), "in generation 3; upstream attempt count unavailable") {
+		t.Fatalf("missing unavailable attempt count in:\n%s", out.String())
+	}
+	if strings.Contains(out.String(), "0 upstream attempt(s)") {
+		t.Fatalf("rendered missing attempt count as zero:\n%s", out.String())
+	}
+}
