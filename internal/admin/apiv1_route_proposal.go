@@ -156,7 +156,7 @@ func (s *Server) handleV1RouteCorrectionProposal(w http.ResponseWriter, r *http.
 		s.writeV1PatchExecutionError(w, r, err, state.Version)
 		return
 	}
-	evidenceCurrent := func() bool {
+	evidenceCurrent := func(authority ConfigAuthorityStatus) bool {
 		live := s.liveSnapshot()
 		return execution.BaseVersion == state.Version &&
 			requestContext.LiveGeneration == fresh.Target.Generation &&
@@ -165,9 +165,9 @@ func (s *Server) handleV1RouteCorrectionProposal(w http.ResponseWriter, r *http.
 			s.bootID() == fresh.Target.BootID &&
 			requestContext.AuthGeneration == authGenerationBefore &&
 			requestContext.AuthGeneration == s.AuthGeneration() &&
-			authorityBefore == proposalAuthority(s.currentAuthority())
+			authorityBefore == proposalAuthority(authority)
 	}
-	if !evidenceCurrent() {
+	if !evidenceCurrent(s.currentAuthority()) {
 		writeAPIError(w, r, adminapi.Errorf(adminapi.CodeStaleEvidence,
 			"The serving target, authorization, or configuration authority changed during review. Run Diagnose again."))
 		return
@@ -222,7 +222,8 @@ func (s *Server) handleV1RouteCorrectionProposal(w http.ResponseWriter, r *http.
 		s.writeV1PatchExecutionError(w, r, &patchVersionConflictError{CurrentVersion: current.Version}, execution.BaseVersion)
 		return
 	}
-	if !evidenceCurrent() {
+	authorityAfter := s.currentAuthorityForConfig(current.Config)
+	if !evidenceCurrent(authorityAfter) {
 		writeAPIError(w, r, adminapi.Errorf(adminapi.CodeStaleEvidence,
 			"The serving target, authorization, or configuration authority changed during review. Run Diagnose again."))
 		return

@@ -6,6 +6,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -515,6 +516,36 @@ func TestFileOwnedConfigStateCleanForValidFileOrNoConfigPath(t *testing.T) {
 	c.Path = ""
 	if state := c.fileOwnedConfigState(); state != ConfigStateFileOwnedClean {
 		t.Errorf("fileOwnedConfigState() = %v, want file_owned_clean with no config path", state)
+	}
+}
+
+func TestFileOwnedConfigStateUsesSuppliedSourceWithoutReadingDisk(t *testing.T) {
+	for _, validSource := range []bool{true, false} {
+		t.Run(fmt.Sprint(validSource), func(t *testing.T) {
+			c, _ := newAuthorityTestCoordinator(t, AuthorityFileOwned, nil, nil)
+			source := config.ProxyTarget("127.0.0.1:9000", ":8080")
+			disk := config.ProxyTarget("127.0.0.1:9000", ":8080")
+			want := ConfigStateFileOwnedClean
+			if validSource {
+				disk.Servers[0].Locations[0].ProxyPass = "http://ghost-upstream"
+			} else {
+				source.Servers[0].Locations[0].ProxyPass = "http://ghost-upstream"
+				want = ConfigStateFileOwnedInvalid
+			}
+			diskRaw, err := config.Marshal(disk)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reads := 0
+			c.ReadConfigRaw = func() ([]byte, error) {
+				reads++
+				return diskRaw, nil
+			}
+			state, _ := c.currentConfigStateForConfig(source)
+			if state != want || reads != 0 {
+				t.Fatalf("state=%s want=%s disk reads=%d", state, want, reads)
+			}
+		})
 	}
 }
 

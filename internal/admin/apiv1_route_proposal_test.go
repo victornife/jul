@@ -6,6 +6,7 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -159,6 +160,68 @@ func TestRouteCorrectionProposalRejectsEvidenceChangeDuringFinalSourceRead(t *te
 					if reads != 3 || got.Error.Code != adminapi.CodeStaleEvidence ||
 						server.CanonicalVersion(source) != review.BaseVersion {
 						t.Fatalf("changed evidence with unchanged source: reads=%d response=%+v", reads, got)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestRouteCorrectionProposalRejectsChangeDuringFinalAuthorityCheck(t *testing.T) {
+	for _, action := range []string{adminapi.RouteCorrectionProposalReview, adminapi.RouteCorrectionProposalExport} {
+		for _, snapshotAuthority := range []bool{false, true} {
+			for _, change := range []string{"serving generation", "authorization", "authority"} {
+				t.Run(action+"/"+fmt.Sprint(snapshotAuthority)+"/"+change, func(t *testing.T) {
+					s, fixture, source, finding := newRouteProposalTestServer(t, "file_owned")
+					review := callRouteProposal(t, s, adminapi.RouteCorrectionProposalRequest{
+						Action: adminapi.RouteCorrectionProposalReview, Finding: finding,
+					})
+					req := adminapi.RouteCorrectionProposalRequest{Action: action, Finding: finding}
+					if action == adminapi.RouteCorrectionProposalExport {
+						req.BaseVersion, req.Authority = review.BaseVersion, &review.Authority
+					}
+					finalSource := diagnoseFixtureConfig()
+					reads, finalChecks := 0, 0
+					s.deps.LoadConfig = func() (*config.Config, error) {
+						reads++
+						if reads == 3 {
+							return finalSource, nil
+						}
+						return source, nil
+					}
+					authority := s.deps.Authority
+					finalAuthority := func() ConfigAuthorityStatus {
+						finalChecks++
+						status := authority()
+						switch change {
+						case "serving generation":
+							fixture.gen.Add(1)
+						case "authorization":
+							s.CommitPreparedAuth(PrepareAuth(config.AdminConfig{Token: "changed-authorization"}, nil))
+						case "authority":
+							status.Source = "changed"
+						}
+						return status
+					}
+					if snapshotAuthority {
+						s.deps.AuthorityForConfig = func(got *config.Config) ConfigAuthorityStatus {
+							if reads != 3 || got != finalSource {
+								t.Fatal("authority did not receive the final source snapshot")
+							}
+							return finalAuthority()
+						}
+					} else {
+						s.deps.Authority = func() ConfigAuthorityStatus {
+							if reads == 3 {
+								return finalAuthority()
+							}
+							return authority()
+						}
+					}
+					got := callRouteProposalError(t, s, req)
+					if reads != 3 || finalChecks != 1 || got.Error.Code != adminapi.CodeStaleEvidence ||
+						server.CanonicalVersion(finalSource) != review.BaseVersion {
+						t.Fatalf("final authority fence: reads=%d checks=%d response=%+v", reads, finalChecks, got)
 					}
 				})
 			}

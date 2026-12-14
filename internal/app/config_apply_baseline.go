@@ -146,8 +146,12 @@ func (c *ConfigApplyCoordinator) managedBaselineBlockMessage() (string, bool) {
 // defines managed_pending_restart for "a staged restart is durable"
 // regardless of what the baseline separately shows in those cases.
 func (c *ConfigApplyCoordinator) currentConfigState() (ConfigState, ManagedInconsistentReason) {
+	return c.currentConfigStateForConfig(nil)
+}
+
+func (c *ConfigApplyCoordinator) currentConfigStateForConfig(source *config.Config) (ConfigState, ManagedInconsistentReason) {
 	if c.Authority == AuthorityFileOwned {
-		return c.fileOwnedConfigState(), ""
+		return c.fileOwnedConfigStateForConfig(source), ""
 	}
 	if c.ManagedBaseline == nil {
 		return "", ""
@@ -173,6 +177,10 @@ func (c *ConfigApplyCoordinator) currentConfigState() (ConfigState, ManagedIncon
 // an unresolvable upstream reference) — file_owned_clean is everything else,
 // including a process with no configuration file at all (ADR 0019 §9.1.1).
 func (c *ConfigApplyCoordinator) fileOwnedConfigState() ConfigState {
+	return c.fileOwnedConfigStateForConfig(nil)
+}
+
+func (c *ConfigApplyCoordinator) fileOwnedConfigStateForConfig(source *config.Config) ConfigState {
 	if c.PlannedRestart != nil {
 		if st := c.PlannedRestart.State(); st.State == PlannedRestartStateExternalDivergence {
 			return ConfigStateFileOwnedDesiredAhead
@@ -181,18 +189,21 @@ func (c *ConfigApplyCoordinator) fileOwnedConfigState() ConfigState {
 	if c.Path == "" {
 		return ConfigStateFileOwnedClean
 	}
-	raw, err := c.readConfigRaw()
-	if err != nil {
-		// A read failure says nothing about the content's validity; report
-		// the least-alarming state rather than asserting invalidity we did
-		// not observe.
-		return ConfigStateFileOwnedClean
+	if source == nil {
+		raw, err := c.readConfigRaw()
+		if err != nil {
+			// A read failure says nothing about the content's validity; report
+			// the least-alarming state rather than asserting invalidity we did
+			// not observe.
+			return ConfigStateFileOwnedClean
+		}
+		var perr error
+		source, perr = config.Parse(raw)
+		if perr != nil {
+			return ConfigStateFileOwnedInvalid
+		}
 	}
-	cfg, perr := config.Parse(raw)
-	if perr != nil {
-		return ConfigStateFileOwnedInvalid
-	}
-	if verr := config.Validate(cfg); verr != nil {
+	if verr := config.Validate(source); verr != nil {
 		return ConfigStateFileOwnedInvalid
 	}
 	return ConfigStateFileOwnedClean

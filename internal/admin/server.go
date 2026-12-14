@@ -587,6 +587,12 @@ type Deps struct {
 	// banner and the runtime overview surface it read-only.
 	Authority func() ConfigAuthorityStatus
 
+	// AuthorityForConfig uses an already-read source for file-owned validation,
+	// so a proposal's final source and authority checks share one snapshot.
+	// Nil falls back to Authority; callers must finish this check before
+	// capturing the final serving and authorization generations.
+	AuthorityForConfig func(*config.Config) ConfigAuthorityStatus
+
 	// BootID returns the process's apply-instance identity, which delimits the
 	// terminal ledger and every idempotency binding (ADR 0019 §27.2). The apply
 	// coordinator mints it and embeds it in every apply id, so wiring its value

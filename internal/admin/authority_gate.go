@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"jul/internal/adminapi"
+	"jul/internal/config"
 )
 
 // configAuthorityErrorCode is the one stable typed error used by every
@@ -39,6 +40,13 @@ func (s *Server) currentAuthority() ConfigAuthorityStatus {
 		return ConfigAuthorityStatus{Mode: "managed", Source: "explicit"}
 	}
 	return s.deps.Authority()
+}
+
+func (s *Server) currentAuthorityForConfig(source *config.Config) ConfigAuthorityStatus {
+	if s.deps.AuthorityForConfig != nil {
+		return s.deps.AuthorityForConfig(source)
+	}
+	return s.currentAuthority()
 }
 
 // denyIfFileOwned is the single authority gate for both Console and v1. The
