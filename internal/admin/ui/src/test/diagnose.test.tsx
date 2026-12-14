@@ -555,6 +555,60 @@ describe("diagnose panel", () => {
     expect(calls).toEqual(["review", "review"]);
   });
 
+  it.each(["review", "export"] as const)(
+    "discards a pending %s when Diagnose runs again",
+    async (action) => {
+      let diagnoses = 0;
+      let aborted = false;
+      let release: (() => void) | undefined;
+      globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        if (requestPath(input) === "/api/v1/diagnose") {
+          diagnoses++;
+          const next = s1Finding();
+          next.target = { ...next.target, generation: 3 + diagnoses };
+          return Promise.resolve(json(next));
+        }
+        const requested = requestBody(init).action as "review" | "export";
+        if (requested !== action) return Promise.resolve(json(routeProposal(requested)));
+        init?.signal?.addEventListener("abort", () => {
+          aborted = true;
+        });
+        // The stale response still arrives after the new finding.
+        return new Promise<Response>((resolve) => {
+          release = () => {
+            resolve(json(routeProposal(action)));
+          };
+        });
+      });
+      render(<DiagnosePanel />);
+      fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
+        target: { value: "127.0.0.1:18081" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Review route correction" }));
+      if (action === "export") {
+        fireEvent.click(await screen.findByRole("button", { name: "Revalidate and export patch" }));
+      }
+      await waitFor(() => {
+        expect(release).toBeDefined();
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+      await waitFor(() => {
+        expect(diagnoses).toBe(2);
+      });
+      expect(aborted).toBe(true);
+      await screen.findByRole("button", { name: "Review route correction" });
+      release?.();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(screen.queryByText("Full native diff, validation and lifecycle")).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Revalidate and export patch" }),
+      ).not.toBeInTheDocument();
+      expect(screen.queryByLabelText("Typed patch export")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Review route correction" })).toBeEnabled();
+    },
+  );
+
   it("clears a reviewed proposal when the permission identity changes", async () => {
     const makeIdentity = (principal: string, permissions: string[]): Identity => ({
       principal,

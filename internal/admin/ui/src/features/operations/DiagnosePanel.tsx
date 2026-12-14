@@ -459,9 +459,12 @@ export function DiagnosePanel() {
   async function submit(e: SyntheticEvent) {
     e.preventDefault();
     request.current?.abort();
+    proposalRequest.current?.abort();
+    proposalRequest.current = null;
     const controller = new AbortController();
     request.current = controller;
     setLoading(true);
+    setProposalLoading(false);
     setError("");
     setProposalError("");
     setFinding(undefined);
