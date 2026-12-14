@@ -6,6 +6,7 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -123,6 +124,52 @@ func TestRouteCorrectionProposalRejectsSourceEditDuringPreview(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestRouteCorrectionProposalRefusesExportWhenSourceCannotBeRead(t *testing.T) {
+	for i, phase := range []string{"initial baseline", "patch preview", "final source check"} {
+		t.Run(phase, func(t *testing.T) {
+			s, fixture, source, finding := newRouteProposalTestServer(t, "file_owned")
+			review := callRouteProposal(t, s, adminapi.RouteCorrectionProposalRequest{
+				Action: adminapi.RouteCorrectionProposalReview, Finding: finding,
+			})
+			readErr := errors.New("editable source is unreadable")
+			reads := 0
+			s.deps.LoadConfig = func() (*config.Config, error) {
+				reads++
+				if reads >= i+1 {
+					return nil, readErr
+				}
+				return source, nil
+			}
+			got := callRouteProposalError(t, s, adminapi.RouteCorrectionProposalRequest{
+				Action: adminapi.RouteCorrectionProposalExport, Finding: finding,
+				BaseVersion: review.BaseVersion, Authority: &review.Authority,
+			})
+			if reads != i+1 || got.Error.Code != adminapi.CodeInternalError ||
+				strings.Contains(got.Error.Message, readErr.Error()) ||
+				fixture.gen.Load() != finding.Target.Generation {
+				t.Fatalf("source read failure: reads=%d response=%+v", reads, got)
+			}
+		})
+	}
+}
+
+func TestRouteCorrectionProposalRejectsMalformedJSONBeforeReadingEvidence(t *testing.T) {
+	s, fixture, _, _ := newRouteProposalTestServer(t, "file_owned")
+	reads := fixture.logReads.Load()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/diagnose/proposal", strings.NewReader(`{"action":`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	s.routes().ServeHTTP(rec, req)
+	var got adminapi.Envelope
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode proposal error: %v: %s", err, rec.Body.String())
+	}
+	if rec.Code != http.StatusBadRequest || got.Error.Code != adminapi.CodeInvalidRequest ||
+		fixture.logReads.Load() != reads {
+		t.Fatalf("malformed proposal: status=%d response=%s", rec.Code, rec.Body.String())
 	}
 }
 
