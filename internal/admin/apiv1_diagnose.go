@@ -297,7 +297,7 @@ func (s *Server) simulateServing(live server.LiveSnapshot, scope adminapi.Diagno
 	if !alignedServer(raw, cfg, ex.ServerIndex) {
 		return diagnose.Simulation{Problem: "the published configuration does not align with the serving one, so the selection is not shown.", Candidates: len(ex.Candidates)}, listeners
 	}
-	if why := unevaluatedPredicates(raw, ex); len(why) > 0 {
+	if why := unevaluatedPredicates(raw, cfg, ex, scope.Method); len(why) > 0 {
 		return diagnose.Simulation{Indeterminate: why, Problem: "the selection depends on request headers or query parameters.", Candidates: len(ex.Candidates)}, listeners
 	}
 	selected, ok := ex.SelectedCandidate()
@@ -306,12 +306,16 @@ func (s *Server) simulateServing(live server.LiveSnapshot, scope adminapi.Diagno
 	}
 	srv := &raw.Servers[ex.ServerIndex]
 	lp := projectLocation(raw, srv, &srv.Locations[selected.LocationIndex])
-	target, upstream, targetRedacted := diagnoseTarget(raw, lp.Action, lp.Target)
+	selection := &adminapi.DiagnosisSelection{Listen: srv.Listen, MatchType: lp.Type, Match: lp.Match}
+	var targetRedacted bool
+	if cfg.Servers[ex.ServerIndex].Locations[selected.LocationIndex].Withdrawn {
+		selection.Action = adminapi.DiagnosisActionWithdrawn
+	} else {
+		selection.Action = lp.Action
+		selection.Target, selection.Upstream, targetRedacted = diagnoseTarget(raw, lp.Action, lp.Target)
+	}
 	sim := diagnose.Simulation{
-		Selected: &adminapi.DiagnosisSelection{
-			Listen: srv.Listen, MatchType: lp.Type, Match: lp.Match,
-			Action: lp.Action, Target: target, Upstream: upstream,
-		},
+		Selected:       selection,
 		Candidates:     len(ex.Candidates),
 		TargetRedacted: targetRedacted,
 		Scheme:         "http",
@@ -341,28 +345,30 @@ func alignedServer(raw, eff *config.Config, si int) bool {
 	return true
 }
 
-// unevaluatedPredicates names the header and query predicates on the visited
-// candidates. A diagnosis takes no headers or query, so a candidate rejected
-// by one might have won the real request, and a winner that has one might
-// have lost it.
-func unevaluatedPredicates(raw *config.Config, ex router.Explanation) []string {
+// unevaluatedPredicates names the missing routing inputs on visited candidates,
+// including the headers that let a CORS preflight bypass a methods rejection.
+func unevaluatedPredicates(raw, effective *config.Config, ex router.Explanation, method string) []string {
 	var out []string
 	for _, c := range ex.Candidates {
 		m := raw.Servers[c.ServerIndex].Locations[c.LocationIndex].Match
-		if !c.Selected && !strings.HasPrefix(c.Rejection, "match.headers") && !strings.HasPrefix(c.Rejection, "match.query") {
-			continue
-		}
-		if len(m.Headers) == 0 && len(m.Query) == 0 {
+		preflight := method == http.MethodOptions && c.Rejection == "match.methods" &&
+			config.LocationPreflightWidening(effective.Servers[c.ServerIndex].Locations[c.LocationIndex])
+		if !preflight && !c.Selected && !strings.HasPrefix(c.Rejection, "match.headers") && !strings.HasPrefix(c.Rejection, "match.query") {
 			continue
 		}
 		var fields []string
+		if preflight {
+			fields = append(fields, "CORS preflight (Origin and Access-Control-Request-Method)")
+		}
 		if len(m.Headers) > 0 {
 			fields = append(fields, "match.headers")
 		}
 		if len(m.Query) > 0 {
 			fields = append(fields, "match.query")
 		}
-		out = append(out, fmt.Sprintf("%s location %s %s", normalizedMatchType(m.Type), m.Path, strings.Join(fields, " and ")))
+		if len(fields) > 0 {
+			out = append(out, fmt.Sprintf("%s location %s %s", normalizedMatchType(m.Type), m.Path, strings.Join(fields, " and ")))
+		}
 	}
 	return out
 }

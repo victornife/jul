@@ -198,7 +198,7 @@ own authority. The example is S1 with the product source (the tail).
 | Code | When | Conclusion |
 | --- | --- | --- |
 | `route.unexpected_selection` | A source **names the target**, it agrees with the serving simulation, and that target differs from the intended target | `likely` (simulation + observed target) |
-| `route.indeterminate` | The serving simulation visited a location whose `match.headers` or `match.query` the diagnosis cannot evaluate, so the winner could differ for the actual request | `unknown` |
+| `route.indeterminate` | The serving simulation visited a location where `match.headers`, `match.query` or CORS preflight headers could change the winner for the actual request | `unknown` |
 | `upstream.error_observed` | A source **names the target**, it agrees with the serving simulation and the intended target, and the correlated record has an `upstream_reason` | `observed` |
 | `config.file_active_divergence` | Two valid simulations, disk and serving, disagree for the request, and no observed target contradicts the serving simulation | `observed` |
 | `evidence.target_unattributed` | Correlated, consistent observations, but no source names the target. Carries `simulation.intent` (`matches` or `differs`) and the observed `status` and `upstream_reason` as separate evidence | `unknown` |
@@ -348,9 +348,10 @@ provider disabled unless stated otherwise.
 | A29 | Live status compared with the finding's recorded target | `current` only when `serving_version` and `boot_id` both match; `superseded` after a reload or restart; `unknown` if either is missing. Never presented as attribution of the earlier request |
 | A30 | Serving target expanded from a `${env:...}` reference holding a canary; literal URL userinfo and query; a pool reference with a query; relative and protocol-relative redirects with a query or fragment | The canary appears in no API, CLI or Console output; targets show the reference or `REDACTED` |
 | A31 | A request field that would break shell quoting | No copyable request, or every argument POSIX single-quoted with `--` before the URL; a shell evaluation yields exactly the intended argument vector |
-| A32 | A visited location rejected or selected by `match.headers` or `match.query` | `route.indeterminate`; never the fallback as a selection. A `match.methods` rejection stays determinate |
+| A32 | A visited location rejected or selected by `match.headers` or `match.query`, or an `OPTIONS` method rejection that CORS preflight could bypass | `route.indeterminate`; never the fallback as a selection. A method rejection without preflight widening stays determinate |
 | A33 | Supplied path redacted or shortened by the tail; bracketed IPv6 host | `evidence.ambiguous` |
 | A34 | Evidence read still in progress when the 2-second budget expires | `evidence.limit_reached` at the deadline; the simulation is kept; the principal's slot is held until the read returns |
+| A34a | The selected location is withdrawn | Show the matched location with action `withdrawn`, no target or upstream, and a separate observed outcome if available |
 | A35 | An intended target exactly equals a configured URL with query or userinfo that Diagnose redacts | `simulation.intent` is `unknown`, not `differs`; an intended known pool name still matches |
 | A36 | The published target contains an unresolved environment or file reference | `simulation.intent` is `unknown` for a supplied URL, not `differs`; a known pool name still matches |
 
@@ -392,9 +393,10 @@ always `unattributed`.
 | A29 | `TestCurrency` and the CLI's `freshness` line |
 | A30 | `TestDiagnoseNeverShowsResolvedSecrets`, `TestRedactTarget` (`internal/admin`); `TestRemoteDiagnoseNeverPrintsResolvedSecrets` (`cmd/jul`, real admin route stack); Console `e2e/diagnose-real-server.spec.ts` (packaged binary: API, CLI and the rendered page) |
 | A31 | `TestCopyableRequestIsShellSafe` (`internal/diagnose`, round-trips through `sh`) |
-| A32 | `TestDiagnoseHeaderAndQueryPredicatesAreIndeterminate` |
+| A32 | `TestDiagnoseHeaderAndQueryPredicatesAreIndeterminate`, `TestDiagnoseOPTIONSWithPotentialCORSPreflight` |
 | A33 | `TestDiagnoseLossyTailFormsAreAmbiguous`, `TestIndeterminateAndInexactCorrelation` |
 | A34 | `TestDiagnoseBudgetExpiresDuringRead`; routing reuses one compiled table per serving generation (`TestDiagnoseRouterCompiledOncePerGeneration`) |
+| A34a | `TestDiagnoseReportsEffectiveWithdrawal` |
 | A3 | Deferred (no approved read-only disk simulation). The oracle keeps the case, and the product returns `evidence.target_unattributed` for S3 |
 | A1b, A2b, A21, A22, A25, A26 | Need a source that names the target (G3). Tranche 2, after its decision |
 | A16, A17, A23 | Provider rows. Out of scope: the pilot is provider-off and its finding records `provider: not_used` |

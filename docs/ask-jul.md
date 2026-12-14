@@ -566,10 +566,13 @@ pool name that matches the configured `upstream` can still be reported as
 resolved target.
 The finding never carries a resolved secret. If the published and serving
 configurations cannot be aligned, the simulation is withheld.
+A withdrawn location still appears as the match, with action `withdrawn`
+and no upstream target: the withdrawal gate returns 403 before proxying.
 
 **What it cannot decide.** The diagnosis takes no request headers or query
-string. When a location with `match.headers` or `match.query` could change
-the winner, the finding is `route.indeterminate` and names those predicates.
+string. When `match.headers`, `match.query`, or the CORS preflight headers
+`Origin` and `Access-Control-Request-Method` could change the winner, the
+finding is `route.indeterminate` and names the missing routing inputs.
 It does not guess the fallback. The access-log tail stores a redacted or
 shortened path and only part of a bracketed IPv6 host. If the supplied path or
 host differs from what the tail can store, the match by request ID cannot be
@@ -647,7 +650,7 @@ Next check:
 | Code | Meaning | Next step |
 | --- | --- | --- |
 | `route.unexpected_selection` | A source shows the request reached a target other than the intended one | Fix the location that the simulation names |
-| `route.indeterminate` | A `match.headers` or `match.query` predicate could change the winner, and the diagnosis has no headers or query | Compare what the client sent with the named predicates, or use the Route Tester with them |
+| `route.indeterminate` | A header or query predicate or CORS preflight could change the winner, and the diagnosis has no headers or query | Compare what the client sent with the named routing conditions, or use the Route Tester with those inputs |
 | `upstream.error_observed` | A source shows the intended upstream failed | Check that upstream |
 | `evidence.target_unattributed` | Outcome observed; the upstream is unknown | The next check names where to confirm it |
 | `evidence.observation_unavailable` | No record for the request ID | Resend with a fresh ID and diagnose promptly |

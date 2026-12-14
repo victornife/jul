@@ -18,6 +18,7 @@ import (
 	"jul/internal/diagnose"
 	"jul/internal/observability"
 	"jul/internal/rbac"
+	"jul/internal/router"
 	"jul/internal/server"
 )
 
@@ -577,6 +578,83 @@ func TestDiagnoseHeaderAndQueryPredicatesAreIndeterminate(t *testing.T) {
 	s := newTestServer(t, config.AdminConfig{}, f.deps())
 	if _, d, _ := diagnoseRequest(t, s, s1Body, context.Background()); d.Code == adminapi.DiagnosisRouteIndeterminate || d.Evidence[0].Selected.Match != "/api/" || d.Evidence[0].Selected.MatchType != "prefix" {
 		t.Fatalf("method predicate: %+v", d)
+	}
+}
+
+func TestDiagnoseOPTIONSWithPotentialCORSPreflight(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		name := "CORS disabled"
+		if enabled {
+			name = "CORS enabled"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newDiagnoseFixture()
+			srv := &f.cfg.Servers[0]
+			srv.Locations[2].Match.Methods = []string{http.MethodGet}
+			srv.Locations[2].CORS = &config.CORSConfig{
+				Enabled: enabled, AllowedOrigins: []string{"https://app.example.test"},
+			}
+			rt, err := router.New(f.cfg, nil, nil, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := httptest.NewRequest(http.MethodOptions, "http://"+srv.Listen+"/api/", nil)
+			r.Header.Set("Origin", "https://app.example.test")
+			r.Header.Set("Access-Control-Request-Method", http.MethodGet)
+			wantLocation := 1
+			if enabled {
+				wantLocation = 2
+			}
+			if _, loc, ok := rt.Select(srv.Listen, r); !ok || loc != wantLocation {
+				t.Fatalf("serving router selected location %d (matched %v), want %d", loc, ok, wantLocation)
+			}
+			f.record("diag-options", http.StatusNoContent, "")
+			f.logs[0].Method = http.MethodOptions
+			s := newTestServer(t, config.AdminConfig{}, f.deps())
+			status, d, out := diagnoseRequest(t, s, `{"method":"OPTIONS","host":"127.0.0.1:18081","path":"/api/","request_id":"diag-options"}`, context.Background())
+			if status != http.StatusOK || len(d.Evidence) != 2 || d.Evidence[1].Status != http.StatusNoContent {
+				t.Fatalf("missing observed outcome: %d %s", status, out)
+			}
+			sel := d.Evidence[0].Selected
+			if enabled {
+				if d.Code != adminapi.DiagnosisRouteIndeterminate || d.Conclusion != adminapi.ConclusionUnknown ||
+					sel != nil || !strings.Contains(d.Summary, "CORS preflight (Origin and Access-Control-Request-Method)") {
+					t.Fatalf("expected indeterminate preflight selection: %s", out)
+				}
+			} else if sel == nil || sel.MatchType != "prefix" || sel.Target != diagAPI {
+				t.Fatalf("expected determinate fallback with CORS disabled: %s", out)
+			}
+		})
+	}
+}
+
+func TestDiagnoseReportsEffectiveWithdrawal(t *testing.T) {
+	f := newDiagnoseFixture()
+	srv := &f.cfg.Servers[0]
+	srv.Locations[2].Withdrawn = true
+	rt, err := router.New(f.cfg, nil, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	rt.For(srv.Listen).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://"+srv.Listen+"/api/", nil))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("serving router returned %d, want 403", rec.Code)
+	}
+	f.record("diag-s1", rec.Code, "")
+	s := newTestServer(t, config.AdminConfig{}, f.deps())
+	status, d, out := diagnoseRequest(t, s, s1Body, context.Background())
+	if status != http.StatusOK || len(d.Evidence) != 2 || d.Evidence[1].Status != http.StatusForbidden {
+		t.Fatalf("missing observed outcome: %d %s", status, out)
+	}
+	sel := d.Evidence[0].Selected
+	if sel == nil || sel.Action != "withdrawn" || sel.MatchType != "exact" || sel.Match != "/api/" ||
+		sel.Listen != srv.Listen || sel.Target != "" || sel.Upstream != "" || d.Simulation.Intent != "unknown" {
+		t.Fatalf("expected matched withdrawal without an upstream target: %s", out)
+	}
+	if !strings.Contains(d.Summary, "withdrawn and returns 403") ||
+		!strings.Contains(d.NextCheck.Confirm, "intentionally withdrawn") || strings.Contains(out, diagPortal) {
+		t.Fatalf("expected withdrawal summary and next check: %s", out)
 	}
 }
 

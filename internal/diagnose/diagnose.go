@@ -49,7 +49,7 @@ type Simulation struct {
 	Scheme string
 	// Problem explains why no route was simulated; empty when Selected is set.
 	Problem string
-	// Indeterminate names the header and query predicates on visited
+	// Indeterminate names the missing header and query inputs on visited
 	// locations. A diagnosis takes no request headers or query, so when any
 	// exist the real winner may differ and Selected is nil.
 	Indeterminate []string
@@ -202,7 +202,7 @@ func Diagnose(in Input) adminapi.Diagnosis {
 		d.Code = adminapi.DiagnosisRouteIndeterminate
 		d.Summary = fmt.Sprintf("The serving selection depends on request headers or query parameters, which a diagnosis does not take (%s). The observed outcome is shown separately. No routing conclusion is drawn.",
 			strings.Join(in.Simulation.Indeterminate, ", "))
-		d.NextCheck = next("Compare the headers and query string the client sent with those predicates in the serving configuration.", statusCheck(), logsCheck())
+		d.NextCheck = next("Compare the client headers and query string with the named routing conditions in the serving configuration.", statusCheck(), logsCheck())
 		d.NextCheck.Docs = DocsPredicates
 		return d
 	}
@@ -273,6 +273,11 @@ func Diagnose(in Input) adminapi.Diagnosis {
 	}
 	b.WriteString(". No available source shows which upstream was attempted or responded.")
 	d.Summary = b.String()
+	if sel.Action == adminapi.DiagnosisActionWithdrawn {
+		d.NextCheck = next("Check whether this location is intentionally withdrawn in the serving configuration.", statusCheck())
+		d.NextCheck.Docs = DocsLocations
+		return d
+	}
 	confirm := fmt.Sprintf("Check %s's own log for X-Request-ID %s.", targetName(sel), in.Scope.RequestID)
 	if r.UpstreamReason != "" {
 		confirm = fmt.Sprintf("Check whether %s accepts connections, and its own log for X-Request-ID %s.", targetName(sel), in.Scope.RequestID)
@@ -410,6 +415,8 @@ func describeSelection(sel *adminapi.DiagnosisSelection) string {
 		dest = "upstream " + sel.Upstream
 	}
 	switch {
+	case sel.Action == adminapi.DiagnosisActionWithdrawn:
+		return s + ", which is withdrawn and returns 403 before running its configured action"
 	case dest == "":
 		return s + " (" + sel.Action + ")"
 	case sel.Action == "redirect":

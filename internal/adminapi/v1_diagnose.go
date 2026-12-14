@@ -114,7 +114,11 @@ type DiagnosisEvidence struct {
 	Detail         string              `json:"detail,omitempty"`
 }
 
+// DiagnosisActionWithdrawn is the effective action for a withdrawn location.
+const DiagnosisActionWithdrawn = "withdrawn"
+
 // DiagnosisSelection is the location the serving simulation selected.
+// A withdrawn location has no Target or Upstream because the gate returns 403.
 type DiagnosisSelection struct {
 	Listen    string `json:"listen"`
 	MatchType string `json:"match_type"`

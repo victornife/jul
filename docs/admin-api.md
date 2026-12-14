@@ -665,8 +665,11 @@ derived from the redacted target and set only when it names a configured
 pool. When redaction changes a target or the target contains an unresolved
 reference, `simulation.intent` is `unknown` for a supplied URL; a matching
 configured `upstream` pool name remains comparable. The
-  request takes no headers or query string, so a candidate location with
-  `match.headers` or `match.query` makes the finding `route.indeterminate`.
+  request takes no headers or query string. The finding is `route.indeterminate`
+  when `match.headers`, `match.query`, or the CORS preflight headers on an
+  `OPTIONS` request could change the winner. A matched withdrawn location
+  has `selected.action: "withdrawn"` and omits `target` and `upstream`; the
+  serving withdrawal gate returns 403 instead of running the configured action.
   A path or host that the tail stores only in a redacted, shortened or
   truncated form makes it `evidence.ambiguous`. `next_check.request` is
   offered only for `GET`/`HEAD` with a valid host and listener, and each
