@@ -5,7 +5,8 @@ package diagnose
 
 import (
 	"context"
-	"crypto/ed25519"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
@@ -274,7 +275,7 @@ func TestCopyableHTTPSRequestVerifiesHostname(t *testing.T) {
 	if err != nil {
 		t.Skip("curl is not installed")
 	}
-	public, private, err := ed25519.GenerateKey(rand.Reader)
+	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +286,7 @@ func TestCopyableHTTPSRequestVerifiesHostname(t *testing.T) {
 		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, IsCA: true, BasicConstraintsValid: true,
 	}
-	der, err := x509.CreateCertificate(rand.Reader, cert, cert, public, private)
+	der, err := x509.CreateCertificate(rand.Reader, cert, cert, &private.PublicKey, private)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,8 +316,8 @@ func TestCopyableHTTPSRequestVerifiesHostname(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			cmd := exec.CommandContext(ctx, curl, args...)
-			cmd.Env = append(os.Environ(), "CURL_CA_BUNDLE="+caFile,
+			cmd := exec.CommandContext(ctx, curl, append([]string{"-q", "--cacert", caFile}, args...)...)
+			cmd.Env = append(os.Environ(),
 				"HTTPS_PROXY=http://127.0.0.1:1", "ALL_PROXY=http://127.0.0.1:1", "NO_PROXY=")
 			out, err := cmd.CombinedOutput()
 			if host == "wrong.example.test" {
