@@ -125,6 +125,47 @@ func TestRouteCorrectionProposalRejectsSourceEditDuringPreview(t *testing.T) {
 	}
 }
 
+func TestRouteCorrectionProposalRejectsEvidenceChangeDuringFinalSourceRead(t *testing.T) {
+	for _, mode := range []string{"managed", "file_owned"} {
+		for _, action := range []string{adminapi.RouteCorrectionProposalReview, adminapi.RouteCorrectionProposalExport} {
+			for _, change := range []string{"serving generation", "authorization", "authority"} {
+				t.Run(mode+"/"+action+"/"+change, func(t *testing.T) {
+					s, fixture, source, finding := newRouteProposalTestServer(t, mode)
+					review := callRouteProposal(t, s, adminapi.RouteCorrectionProposalRequest{
+						Action: adminapi.RouteCorrectionProposalReview, Finding: finding,
+					})
+					req := adminapi.RouteCorrectionProposalRequest{Action: action, Finding: finding}
+					if action == adminapi.RouteCorrectionProposalExport {
+						req.BaseVersion, req.Authority = review.BaseVersion, &review.Authority
+					}
+					reads := 0
+					s.deps.LoadConfig = func() (*config.Config, error) {
+						reads++
+						if reads == 3 {
+							switch change {
+							case "serving generation":
+								fixture.gen.Add(1)
+							case "authorization":
+								s.CommitPreparedAuth(PrepareAuth(config.AdminConfig{Token: "changed-authorization"}, nil))
+							case "authority":
+								s.deps.Authority = func() ConfigAuthorityStatus {
+									return ConfigAuthorityStatus{Mode: mode, Source: "changed"}
+								}
+							}
+						}
+						return source, nil
+					}
+					got := callRouteProposalError(t, s, req)
+					if reads != 3 || got.Error.Code != adminapi.CodeStaleEvidence ||
+						server.CanonicalVersion(source) != review.BaseVersion {
+						t.Fatalf("changed evidence with unchanged source: reads=%d response=%+v", reads, got)
+					}
+				})
+			}
+		}
+	}
+}
+
 func TestRouteCorrectionProposalRejectsStaleAndUnsafeTargets(t *testing.T) {
 	t.Run("stale base", func(t *testing.T) {
 		s, fixture, source, finding := newRouteProposalTestServer(t, "file_owned")

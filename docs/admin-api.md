@@ -727,7 +727,8 @@ clients cannot choose another operation or target.
   authority fence, and the native typed-patch assessment: diff, validation and
   lifecycle. No operation, candidate bytes or configuration values are returned
   during review. Jul rechecks the authoritative source version after preview
-  before returning a reviewed proposal or export.
+  before returning a reviewed proposal or export, then rechecks the serving
+  target, authorization generation and authority immediately before responding.
 - **Export:** send `action: "export"` with the reviewed `base_version` and
   complete authority fence. Jul reruns Diagnose and the native plan, then
   returns the exact typed operation only if the serving target, authorization,
