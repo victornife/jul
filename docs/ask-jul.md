@@ -571,6 +571,12 @@ and no upstream target: the withdrawal gate returns 403 before proxying.
 The simulation uses HTTP. If the server block enables `redirect_https`, the
 finding instead shows the listener's `redirect_https` action with no location
 or upstream target; the redirect runs before location selection.
+A redirecting location rewrite shows action `rewrite_redirect`, retaining
+the matched location but omitting its configured target and upstream. Internal
+rewrites that continue to the configured action still show that action.
+Suggested HTTPS requests preserve the request hostname in the URL for TLS SNI
+and certificate verification, using `--connect-to` to dial the selected listener
+directly. They do not disable certificate verification.
 
 **What it cannot decide.** The diagnosis takes no request headers or query
 string. When `match.headers`, `match.query`, or the CORS preflight headers

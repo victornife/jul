@@ -120,9 +120,13 @@ const DiagnosisActionWithdrawn = "withdrawn"
 // DiagnosisActionRedirectHTTPS is a listener's HTTP-to-HTTPS redirect.
 const DiagnosisActionRedirectHTTPS = "redirect_https"
 
+// DiagnosisActionRewriteRedirect is a redirect from location rewrite rules.
+const DiagnosisActionRewriteRedirect = "rewrite_redirect"
+
 // DiagnosisSelection is the listener action or location the simulation selected.
 // A listener redirect has MatchType "listener", an empty Match and no target.
 // A withdrawn location has no Target or Upstream because the gate returns 403.
+// A redirecting rewrite likewise omits the configured action's target.
 type DiagnosisSelection struct {
 	Listen    string `json:"listen"`
 	MatchType string `json:"match_type"`

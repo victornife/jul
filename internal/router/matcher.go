@@ -55,7 +55,16 @@ type compiledRewrite struct {
 // do not trigger a fresh location search; the already-matched location handles
 // the (rewritten) request.
 func applyRewrites(rules []compiledRewrite, w http.ResponseWriter, r *http.Request) bool {
-	path := r.URL.Path
+	path, target, status := evaluateRewrites(rules, r.URL.Path)
+	r.URL.Path = path
+	if status != 0 {
+		respwriter.Redirect(w, r, target, status)
+		return true
+	}
+	return false
+}
+
+func evaluateRewrites(rules []compiledRewrite, path string) (string, string, int) {
 	for _, rw := range rules {
 		if !rw.re.MatchString(path) {
 			continue
@@ -63,20 +72,17 @@ func applyRewrites(rules []compiledRewrite, w http.ResponseWriter, r *http.Reque
 		target := rw.re.ReplaceAllString(path, rw.replacement)
 		switch rw.flag {
 		case "redirect":
-			respwriter.Redirect(w, r, localRedirectTarget(target), http.StatusFound)
-			return true
+			return path, localRedirectTarget(target), http.StatusFound
 		case "permanent":
-			respwriter.Redirect(w, r, localRedirectTarget(target), http.StatusMovedPermanently)
-			return true
+			return path, localRedirectTarget(target), http.StatusMovedPermanently
 		default: // "", "last", "break"
 			path = target
-			r.URL.Path = target
 			if rw.flag == "last" || rw.flag == "break" {
-				return false
+				return path, "", 0
 			}
 		}
 	}
-	return false
+	return path, "", 0
 }
 
 // localRedirectTarget keeps a path-relative rewrite target on this origin. The

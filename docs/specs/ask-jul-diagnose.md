@@ -355,6 +355,8 @@ provider disabled unless stated otherwise.
 | A35 | An intended target exactly equals a configured URL with query or userinfo that Diagnose redacts | `simulation.intent` is `unknown`, not `differs`; an intended known pool name still matches |
 | A36 | The published target contains an unresolved environment or file reference | `simulation.intent` is `unknown` for a supplied URL, not `differs`; a known pool name still matches |
 | A37 | An HTTP listener enables `redirect_https`, with a matching proxy location | Show the listener's `redirect_https` action with no matched location, target, upstream or visited candidates; location predicates do not make the redirect indeterminate |
+| A38 | A location rewrite returns a redirect before the proxy action | Show the matched location with action `rewrite_redirect`, no configured target or upstream; the next check names rewrite rules, not upstream logs. Internal rewrites, `last`/`break`, and withdrawal retain serving behavior |
+| A39 | A suggested HTTPS request uses a hostname certificate while the listener is an IP address | Preserve the hostname in the URL for SNI and certificate verification, dial the selected listener directly with `--connect-to`, and reject a mismatched certificate |
 
 ## Native comparison (maintainer rehearsal)
 
@@ -399,6 +401,8 @@ always `unattributed`.
 | A34 | `TestDiagnoseBudgetExpiresDuringRead`; routing reuses one compiled table per serving generation (`TestDiagnoseRouterCompiledOncePerGeneration`) |
 | A34a | `TestDiagnoseReportsEffectiveWithdrawal` |
 | A37 | `TestDiagnoseReportsListenerHTTPSRedirect` |
+| A38 | `TestDiagnoseReportsRedirectingRewrite`, `TestApplyRewritesRedirect`, `TestApplyRewritesPermanent`, `TestApplyRewritesLastBreak`, `TestApplyRewritesDefaultRewrite` |
+| A39 | `TestCopyableHTTPSRequestVerifiesHostname`, `TestCopyableRequestForms` |
 | A3 | Deferred (no approved read-only disk simulation). The oracle keeps the case, and the product returns `evidence.target_unattributed` for S3 |
 | A1b, A2b, A21, A22, A25, A26 | Need a source that names the target (G3). Tranche 2, after its decision |
 | A16, A17, A23 | Provider rows. Out of scope: the pilot is provider-off and its finding records `provider: not_used` |

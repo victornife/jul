@@ -319,6 +319,8 @@ func (s *Server) simulateServing(live server.LiveSnapshot, scope adminapi.Diagno
 	var targetRedacted bool
 	if cfg.Servers[ex.ServerIndex].Locations[selected.LocationIndex].Withdrawn {
 		selection.Action = adminapi.DiagnosisActionWithdrawn
+	} else if ex.RewriteRedirect {
+		selection.Action = adminapi.DiagnosisActionRewriteRedirect
 	} else {
 		selection.Action = lp.Action
 		selection.Target, selection.Upstream, targetRedacted = diagnoseTarget(raw, lp.Action, lp.Target)

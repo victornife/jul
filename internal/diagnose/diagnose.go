@@ -273,6 +273,11 @@ func Diagnose(in Input) adminapi.Diagnosis {
 	}
 	b.WriteString(". No available source shows which upstream was attempted or responded.")
 	d.Summary = b.String()
+	if sel.Action == adminapi.DiagnosisActionRewriteRedirect {
+		d.NextCheck = next("Check the matched location's rewrite rules and the redirect response's Location header.", statusCheck())
+		d.NextCheck.Docs = DocsLocations
+		return d
+	}
 	if sel.Action == adminapi.DiagnosisActionRedirectHTTPS {
 		d.NextCheck = next("Check the selected server block's redirect_https setting and send the request to its HTTPS endpoint.", statusCheck())
 		d.NextCheck.Docs = DocsLocations
@@ -423,6 +428,8 @@ func describeSelection(sel *adminapi.DiagnosisSelection) string {
 		dest = "upstream " + sel.Upstream
 	}
 	switch {
+	case sel.Action == adminapi.DiagnosisActionRewriteRedirect:
+		return s + ", which redirects through a matching rewrite before running its configured action"
 	case sel.Action == adminapi.DiagnosisActionWithdrawn:
 		return s + ", which is withdrawn and returns 403 before running its configured action"
 	case dest == "":
@@ -490,6 +497,13 @@ func copyableRequest(in Input) string {
 	args := []string{"curl", "-sS"}
 	if method == "HEAD" {
 		args = append(args, "-I")
+	}
+	if scheme == "https" {
+		u.Host = in.Scope.Host
+		if ip := net.ParseIP(u.Host); ip != nil && strings.Contains(u.Host, ":") {
+			u.Host = "[" + u.Host + "]"
+		}
+		args = append(args, "--noproxy", "*", "--connect-to", "::"+dial)
 	}
 	args = append(args, "-o", "/dev/null", "-w", `%{http_code}\n`,
 		"-H", "Host: "+in.Scope.Host, "-H", "X-Request-ID: "+id, "--", u.String())

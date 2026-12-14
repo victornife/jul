@@ -674,10 +674,14 @@ configured `upstream` pool name remains comparable. The
   reports `selected.match_type: "listener"`, an empty `match`, and action
   `redirect_https`, with no target or upstream: the listener redirects before
   evaluating any location.
+  A redirecting location rewrite reports `selected.action: "rewrite_redirect"`
+  and the matched location, without the configured target or upstream.
   A path or host that the tail stores only in a redacted, shortened or
   truncated form makes it `evidence.ambiguous`. `next_check.request` is
   offered only for `GET`/`HEAD` with a valid host and listener, and each
-  argument is POSIX single-quoted.
+  argument is POSIX single-quoted. For HTTPS it preserves the hostname in the
+  URL and uses `--connect-to` to dial the listener directly without disabling
+  certificate verification.
 - **Fields:** the finding keeps `simulation`, observed `evidence`,
   `attribution` (always `unattributed` today, because the tail names no
   upstream) and `conclusion` separate. It also carries `limitations`, a

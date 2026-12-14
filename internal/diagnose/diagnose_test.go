@@ -4,7 +4,19 @@
 package diagnose
 
 import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -243,15 +255,88 @@ func TestCopyableRequestForms(t *testing.T) {
 	}
 	in = base(api, read())
 	in.Scope.Method = "HEAD"
+	in.Scope.Host = "app.example.test"
 	in.Simulation.Scheme = "https"
 	in.Simulation.Selected.Listen = "[::]:8443"
-	if got := Diagnose(in).NextCheck.Request; !strings.Contains(got, "curl -sS -I") || !strings.Contains(got, "'https://127.0.0.1:8443/api/'") || !strings.Contains(got, "diag-<unique>") {
+	if got := Diagnose(in).NextCheck.Request; !strings.Contains(got, "curl -sS -I") || !strings.Contains(got, "'https://app.example.test/api/'") ||
+		!strings.Contains(got, "--connect-to '::127.0.0.1:8443'") || !strings.Contains(got, "diag-<unique>") {
 		t.Errorf("HEAD request: %s", got)
 	}
 	for listen, want := range map[string]string{"0.0.0.0:80": "127.0.0.1:80", "[::1]:81": "[::1]:81", "unix": "", "h:0": "", "${env:L}:80": "", "a'b:80": ""} {
 		if got, _ := dialAddress(listen); got != want {
 			t.Errorf("dialAddress(%s) = %s, want %s", listen, got, want)
 		}
+	}
+}
+
+func TestCopyableHTTPSRequestVerifiesHostname(t *testing.T) {
+	curl, err := exec.LookPath("curl")
+	if err != nil {
+		t.Skip("curl is not installed")
+	}
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := &x509.Certificate{
+		Subject:      pkix.Name{CommonName: "Diagnose TLS test"},
+		SerialNumber: big.NewInt(1), DNSNames: []string{"app.example.test"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, IsCA: true, BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, cert, cert, public, private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caFile := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	type request struct{ host, sni string }
+	requests := make(chan request, 2)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- request{r.Host, r.TLS.ServerName}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: private}}}
+	srv.StartTLS()
+	defer srv.Close()
+	for _, host := range []string{"app.example.test", "app.example.test:9443", "wrong.example.test"} {
+		t.Run(host, func(t *testing.T) {
+			in := base(api, read())
+			in.Scope.Host = host
+			in.Simulation.Scheme = "https"
+			in.Simulation.Selected.Listen = srv.Listener.Addr().String()
+			command := Diagnose(in).NextCheck.Request
+			args := shellWords(t, strings.TrimPrefix(command, "curl "))
+			if args == nil {
+				t.Skip("POSIX shell is not available")
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, curl, args...)
+			cmd.Env = append(os.Environ(), "CURL_CA_BUNDLE="+caFile,
+				"HTTPS_PROXY=http://127.0.0.1:1", "ALL_PROXY=http://127.0.0.1:1", "NO_PROXY=")
+			out, err := cmd.CombinedOutput()
+			if host == "wrong.example.test" {
+				if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 60 {
+					t.Fatalf("hostname mismatch must fail verification: err=%v output=%s", err, out)
+				}
+				return
+			}
+			if err != nil || strings.TrimSpace(string(out)) != "204" {
+				t.Fatalf("generated request failed: %s\nerr=%v output=%s", command, err, out)
+			}
+			select {
+			case got := <-requests:
+				if got.host != host || got.sni != "app.example.test" {
+					t.Fatalf("request host/SNI = %+v, want host=%q SNI=app.example.test", got, host)
+				}
+			default:
+				t.Fatal("selected listener received no request")
+			}
+		})
 	}
 }
 

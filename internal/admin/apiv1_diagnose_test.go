@@ -683,6 +683,82 @@ func TestDiagnoseReportsListenerHTTPSRedirect(t *testing.T) {
 	})
 }
 
+func TestDiagnoseReportsRedirectingRewrite(t *testing.T) {
+	redirect := config.RewriteConfig{Pattern: "^/api/$", Replacement: "/login", Flag: "redirect"}
+	permanent := redirect
+	permanent.Flag = "permanent"
+	for _, tt := range []struct {
+		name      string
+		rules     []config.RewriteConfig
+		withdrawn bool
+		status    int
+		action    string
+	}{
+		{"redirect", []config.RewriteConfig{redirect}, false, http.StatusFound, adminapi.DiagnosisActionRewriteRedirect},
+		{"permanent", []config.RewriteConfig{permanent}, false, http.StatusMovedPermanently, adminapi.DiagnosisActionRewriteRedirect},
+		{"unmatched", []config.RewriteConfig{{Pattern: "^/other$", Replacement: "/login", Flag: "redirect"}}, false, http.StatusNoContent, "proxy"},
+		{"internal then redirect", []config.RewriteConfig{
+			{Pattern: "^/api/$", Replacement: "/stage"},
+			{Pattern: "^/stage$", Replacement: "/login", Flag: "redirect"},
+		}, false, http.StatusFound, adminapi.DiagnosisActionRewriteRedirect},
+		{"break stops rewriting", []config.RewriteConfig{
+			{Pattern: "^/api/$", Replacement: "/stage", Flag: "break"},
+			{Pattern: "^/stage$", Replacement: "/login", Flag: "redirect"},
+		}, false, http.StatusNoContent, "proxy"},
+		{"last stops rewriting", []config.RewriteConfig{
+			{Pattern: "^/api/$", Replacement: "/stage", Flag: "last"},
+			{Pattern: "^/stage$", Replacement: "/login", Flag: "redirect"},
+		}, false, http.StatusNoContent, "proxy"},
+		{"withdrawal precedes rewrite", []config.RewriteConfig{redirect}, true, http.StatusForbidden, adminapi.DiagnosisActionWithdrawn},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newDiagnoseFixture()
+			srv := &f.cfg.Servers[0]
+			srv.Locations[2].Rewrites = tt.rules
+			srv.Locations[2].Withdrawn = tt.withdrawn
+			called := false
+			rt, err := router.New(f.cfg, map[string]router.Builder{
+				router.ActionProxy: func(config.ServerConfig, config.LocationConfig) (http.Handler, error) {
+					return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+						called = true
+						w.WriteHeader(http.StatusNoContent)
+					}), nil
+				},
+			}, nil, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := httptest.NewRecorder()
+			rt.For(srv.Listen).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://"+srv.Listen+"/api/", nil))
+			if rec.Code != tt.status || called != (tt.action == "proxy") {
+				t.Fatalf("serving status=%d proxy called=%v", rec.Code, called)
+			}
+			if tt.action == adminapi.DiagnosisActionRewriteRedirect && rec.Header().Get("Location") != "/login" {
+				t.Fatalf("redirect location=%q", rec.Header().Get("Location"))
+			}
+			f.record("diag-s1", rec.Code, "")
+			s := newTestServer(t, config.AdminConfig{}, f.deps())
+			status, d, out := diagnoseRequest(t, s, s1Body, context.Background())
+			if status != http.StatusOK || len(d.Evidence) != 2 || d.Evidence[1].Status != tt.status {
+				t.Fatalf("missing observed response: %d %s", status, out)
+			}
+			sel := d.Evidence[0].Selected
+			if sel == nil || sel.MatchType != "exact" || sel.Match != "/api/" || sel.Action != tt.action {
+				t.Fatalf("incorrect effective action: %s", out)
+			}
+			if tt.action == adminapi.DiagnosisActionRewriteRedirect {
+				if sel.Target != "" || sel.Upstream != "" || d.Simulation.Intent != "unknown" ||
+					strings.Contains(out, diagPortal) || strings.Contains(d.Summary, "proxies") ||
+					!strings.Contains(d.NextCheck.Confirm, "rewrite") {
+					t.Fatalf("rewrite must not be reported as proxying: %s", out)
+				}
+			} else if tt.action == "proxy" && sel.Target != diagPortal {
+				t.Fatalf("non-redirecting rewrite must retain proxy target: %s", out)
+			}
+		})
+	}
+}
+
 func TestDiagnoseReportsEffectiveWithdrawal(t *testing.T) {
 	f := newDiagnoseFixture()
 	srv := &f.cfg.Servers[0]

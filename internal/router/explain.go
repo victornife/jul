@@ -57,6 +57,9 @@ type Explanation struct {
 	// Selected indexes Candidates, or is -1 when nothing matched and the request
 	// would be answered with the router's ordinary 404.
 	Selected int
+	// RewriteRedirect reports a redirecting rewrite before the location action,
+	// unless a listener redirect or withdrawal gate takes precedence.
+	RewriteRedirect bool
 }
 
 // SelectedCandidate returns the winning candidate, if any.
@@ -126,6 +129,10 @@ func explainServer(srv *serverRoute, req *http.Request) Explanation {
 			candidate.Selected = true
 			out.Candidates = append(out.Candidates, candidate)
 			out.Selected = len(out.Candidates) - 1
+			if loc.withdrawn == nil && (srv.redirectHTTPS == 0 || req.TLS != nil) {
+				_, _, status := evaluateRewrites(loc.rewrites, canonicalPath(req.URL.Path))
+				out.RewriteRedirect = status != 0
+			}
 			return true
 		}
 		candidate.Rejection = failure.field()
