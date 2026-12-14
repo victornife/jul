@@ -1,6 +1,6 @@
 # Jul.IA — compatibility & versioning policy
 
-> Version 1.12 · Updated 2026-10-10
+> Version 1.13 · Updated 2026-12-14
 
 This document defines what "stable" means for Jul.IA and what a **GA** label
 guarantees about a feature's contract. It is the fleet-wide answer to GA
@@ -450,6 +450,7 @@ cut at the first GA release.
 
 | Date | Ver | What changed | What stayed | Source |
 | --- | --- | --- | --- | --- |
+| 2026-12-14 | 1.13 | Added the additive `POST /api/v1/diagnose/proposal` review/export endpoint and the `409 stale_evidence` response for its evidence fence. | Existing error meanings/statuses, Diagnose behavior, and all apply/stage/reload paths are unchanged; proposal review/export never mutates configuration. | #793; [ADR 0019](adr/0019-configuration-authority-generated-contracts-and-resource-identity.md) |
 | 2026-09-29 | 1.11 | Selected **v2.1.0** as the next stable tag and recorded the upgrade corrections. | v2.0.0 remains the published baseline until that tag is published. GA contracts are not removed. #434 is not activated. | [#480](https://github.com/victornife/jul/issues/480); [status.md](status.md) |
 | 2026-09-27 | 1.10 | Distinguished the dated v2.0.0 version decision from the subsequently published stable tag. | The decision rationale and every v1 GA contract remain unchanged. | [v2.0.0](https://github.com/victornife/jul/releases/tag/v2.0.0); [status.md](status.md) |
 | 2026-09-17 | 1.9 | Recorded the decision to cut **v2.0.0** rather than v1.33.0 as the next tag, and why: [see above](#version-decision-on-2026-09-17-v200-rather-than-v1330). | Every v1 GA contract already covered by this policy keeps its stated guarantees under the same deprecation rules on entry to the v2.0.0 line. | v2.0.0-rc.1; pre-soak readiness audit backlog BL-09 |

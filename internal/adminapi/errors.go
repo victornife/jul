@@ -39,6 +39,7 @@ const (
 	CodeNotFound              Code = "not_found"
 	CodeConfigAuthorityRO     Code = "config_authority_read_only"
 	CodeStaleBaseVersion      Code = "stale_base_version"
+	CodeStaleEvidence         Code = "stale_evidence"
 	CodeDriftDetected         Code = "drift_detected"
 	CodePendingRestartConf    Code = "pending_restart_conflict"
 	CodeRestartRequired       Code = "restart_required"
@@ -126,6 +127,10 @@ var catalog = map[Code]CodeSpec{
 		Status:     http.StatusConflict,
 		Meaning:    "Optimistic-concurrency failure: the configuration changed since base_version was observed.",
 		DetailKeys: []string{"base_version", "current_version"},
+	},
+	CodeStaleEvidence: {
+		Status:  http.StatusConflict,
+		Meaning: "The diagnosis, serving target, configuration authority, or authorization changed after the proposal was reviewed. Rerun Diagnose.",
 	},
 	CodeDriftDetected: {
 		Status: http.StatusConflict,

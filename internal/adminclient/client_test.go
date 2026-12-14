@@ -643,6 +643,7 @@ func TestDiagnoseSendsScopeAndDecodesFinding(t *testing.T) {
 			got.RequestID != "diag-1" || got.SentUnder == nil || got.SentUnder.BootID != "b1" {
 			t.Errorf("unexpected request %s %s %+v", r.Method, r.URL.Path, got)
 		}
+
 		w.Header().Set("Content-Type", "application/json")
 		if mode == "denied" {
 			w.WriteHeader(http.StatusForbidden)
@@ -664,5 +665,40 @@ func TestDiagnoseSendsScopeAndDecodesFinding(t *testing.T) {
 	mode = "denied"
 	if _, _, err := c.Diagnose(context.Background(), req); err == nil {
 		t.Fatal("a 403 must surface as an error, not an empty finding")
+	}
+}
+
+func TestRouteCorrectionProposalSendsServerVerifiedBinding(t *testing.T) {
+	wantFinding := adminapi.Diagnosis{
+		Schema: adminapi.DiagnosisSchemaV1,
+		Code:   adminapi.DiagnosisRouteUnexpectedSelection,
+		Scope:  adminapi.DiagnosisScope{Method: "GET", Host: "127.0.0.1:18081", Path: "/api/", RequestID: "diag-s1"},
+		Target: adminapi.DiagnosisTarget{Kind: "serving", ServingVersion: "ev1:one", BootID: "boot-1", Generation: 1},
+	}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var got adminapi.RouteCorrectionProposalRequest
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/diagnose/proposal" ||
+			json.NewDecoder(r.Body).Decode(&got) != nil ||
+			got.Action != adminapi.RouteCorrectionProposalExport ||
+			got.BaseVersion != "source-1" || got.Authority == nil ||
+			got.Authority.Mode != "file_owned" || got.Finding.Scope.RequestID != wantFinding.Scope.RequestID {
+			t.Errorf("unexpected proposal request %s %s %+v", r.Method, r.URL.Path, got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"schema":"jul.route-correction-proposal.v1","action":"export","state":"exported","finding_code":"route.unexpected_selection","request_id":"diag-s1","target":{"kind":"serving","serving_version":"ev1:one","boot_id":"boot-1","generation":1},"authority":{"config_authority":"file_owned","config_authority_source":"explicit","drift":false},"base_version":"source-1","operation":{"op":"location_remove","listen":"127.0.0.1:18081","server_names":[],"match_type":"exact","path":"/api/"},"assessment":{"valid":true}}`))
+	}))
+	defer ts.Close()
+	c, err := New(Config{Endpoint: ts.URL, Token: "test-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, _, err := c.RouteCorrectionProposal(context.Background(), adminapi.RouteCorrectionProposalRequest{
+		Action: adminapi.RouteCorrectionProposalExport, Finding: wantFinding,
+		BaseVersion: "source-1",
+		Authority:   &adminapi.ProposalAuthority{Mode: "file_owned", Source: "explicit"},
+	})
+	if err != nil || response.State != "exported" || response.Operation == nil ||
+		response.Operation.MatchType != "exact" || len(response.Operation.ServerNames) != 0 {
+		t.Fatalf("proposal response %+v, error %v", response, err)
 	}
 }

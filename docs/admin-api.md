@@ -193,6 +193,7 @@ route it asked for.
 | `/api/v1/cache/purge` | POST | external | `cache:purge` |
 | `/api/v1/cache/purges/{operation_id}` | GET | external | any of `cache:purge`, `audit:read`, `admin:manage` |
 | `/api/v1/diagnose` | POST | external | `status:read`; request evidence also needs `observability:read` |
+| `/api/v1/diagnose/proposal` | POST | external | `config:write`, `config:raw`, `status:read`, `observability:read` |
 
 The probes and the scrape target keep their **current unversioned paths**.
 Moving a liveness probe or a Prometheus target under `/api/v1` would break every
@@ -710,6 +711,36 @@ derived from the redacted target and set only when it names a configured
 The finding codes and rules are in the
 [diagnosis specification](specs/ask-jul-diagnose.md). The operator
 walkthrough is [Diagnose a request](ask-jul.md#diagnose-a-request).
+
+### `POST /api/v1/diagnose/proposal`
+
+Reviews or exports the single bounded S1 correction for a current
+`route.unexpected_selection` finding on `GET /api/`: remove the exact
+`/api/` location on `127.0.0.1:18081`, leaving the existing prefix route to
+`127.0.0.1:18083`. The request carries the selected `jul.diagnosis.v1` finding;
+clients cannot choose another operation or target.
+
+- **Permissions:** `config:write`, `config:raw`, `status:read` and
+  `observability:read`. The server also checks the route's current authorization
+  generation while building the response.
+- **Review:** sends `action: "review"` and receives the source `base_version`,
+  authority fence, and the native typed-patch assessment: diff, validation and
+  lifecycle. No operation, candidate bytes or configuration values are returned
+  during review.
+- **Export:** send `action: "export"` with the reviewed `base_version` and
+  complete authority fence. Jul reruns Diagnose and the native plan, then
+  returns the exact typed operation only if the serving target, authorization,
+  authority, source route and candidate postcondition still match. A changed
+  diagnosis/serving/authority/authentication returns `409 stale_evidence`; a
+  changed editable source returns `409 stale_base_version`; drift remains
+  `409 drift_detected`.
+- **No mutation:** both actions are read-only. They never apply, stage, write,
+  reload, or persist a candidate. Export is a handoff for a separate approved
+  workflow, not authorization to apply it.
+
+The CLI flow is `jul propose --diagnosis-file finding.json`, optionally with
+`--export`; the Console exposes review, revalidated export/copy and reject from
+**Operations → Diagnose**. See the [bounded S1 walkthrough](ask-jul.md#review-a-route-correction).
 
 ## What is deliberately not published
 

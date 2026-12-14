@@ -392,7 +392,19 @@ func TestHelpEdgeCasesAndFlagBoundaries(t *testing.T) {
 		if code != 0 || errOut != "" {
 			t.Fatalf("completion %s: code=%d stderr=%q", shell, code, errOut)
 		}
-		for _, token := range []string{"help", "posture", "waf", "postcondition", "inspect", "purge", "verify-assets"} {
+		for _, token := range []string{
+			"help", "posture", "waf", "postcondition", "inspect", "purge",
+			"verify-assets", "propose",
+		} {
+			if !strings.Contains(out, token) {
+				t.Errorf("%s completion missing %q", shell, token)
+			}
+		}
+		for _, name := range []string{"diagnosis-file", "export"} {
+			token := "--" + name
+			if shell == "fish" {
+				token = "-l " + name
+			}
 			if !strings.Contains(out, token) {
 				t.Errorf("%s completion missing %q", shell, token)
 			}

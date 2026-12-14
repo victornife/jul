@@ -8,7 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 import { DiagnosePanel } from "@/features/operations/DiagnosePanel.tsx";
 import { OperationsPanel } from "@/features/operations/OperationsPanel.tsx";
 import { PermissionContext } from "@/auth/usePermission.ts";
-import { authToken, type Diagnosis } from "@/api/client.ts";
+import { authToken, type Diagnosis, type Identity } from "@/api/client.ts";
 
 function finding(): Diagnosis {
   return {
@@ -71,6 +71,122 @@ function finding(): Diagnosis {
   };
 }
 
+function s1Finding(): Diagnosis {
+  const d = finding();
+  d.code = "route.unexpected_selection";
+  d.conclusion = "likely";
+  d.scope = {
+    method: "GET",
+    host: "127.0.0.1:18081",
+    path: "/api/",
+    listen: "127.0.0.1:18081",
+    request_id: "diag-s1",
+    intended_target: "http://127.0.0.1:18083",
+  };
+  d.simulation = { intent: "differs" };
+  d.attribution = "observed";
+  d.target = { kind: "serving", serving_version: "ev1:abc", boot_id: "boot-1", generation: 3 };
+  d.evidence = [
+    {
+      type: "simulated",
+      source: "router.explain",
+      against: "serving",
+      selected: {
+        listen: "127.0.0.1:18081",
+        match_type: "exact",
+        match: "/api/",
+        action: "proxy",
+        target: "http://127.0.0.1:18082",
+      },
+    },
+    {
+      type: "observed",
+      source: "access_log.tail",
+      fact: "outcome",
+      method: "GET",
+      host: "127.0.0.1",
+      path: "/api/",
+      status: 200,
+      generation: 3,
+      attempts_total: 1,
+      attempts_truncated: false,
+    },
+    {
+      type: "observed",
+      source: "access_log.tail",
+      fact: "attempt",
+      attempt: { n: 1, backend: "127.0.0.1:18082", outcome: "response", status: 200 },
+    },
+    {
+      type: "observed",
+      source: "access_log.tail",
+      fact: "responder",
+      responder: "127.0.0.1:18082",
+    },
+  ];
+  d.freshness = { observed_at: "2026-12-13T20:00:01Z", state: "current" };
+  return d;
+}
+
+function routeProposal(action: "review" | "export" = "review") {
+  return {
+    schema: "jul.route-correction-proposal.v1",
+    action,
+    state: action === "export" ? "exported" : "reviewed",
+    finding_code: "route.unexpected_selection",
+    request_id: "diag-s1",
+    target: { kind: "serving", serving_version: "ev1:abc", boot_id: "boot-1", generation: 3 },
+    authority: {
+      config_authority: "file_owned",
+      config_authority_source: "file",
+      drift: false,
+    },
+    base_version: "base-123",
+    ...(action === "export"
+      ? {
+          operation: {
+            op: "location_remove",
+            listen: "127.0.0.1:18081",
+            server_names: [],
+            match_type: "exact",
+            path: "/api/",
+          },
+        }
+      : {}),
+    assessment: {
+      ok: true,
+      summary: "The S1 route can be removed without validation errors.",
+      operation_summaries: [],
+      base_version: "base-123",
+      valid: true,
+      diff: {
+        summary: "1 route removal; 65 value-free lifecycle projections.",
+        removals: [{ kind: "location", name: "127.0.0.1:18081 exact /api/" }],
+        modifications: Array.from({ length: 65 }, (_, i) => ({
+          kind: "lifecycle",
+          name: `servers.*.locations.*.projection_${String(i)}`,
+          before: "",
+          after: "",
+        })),
+      },
+      validation_errors: [],
+      lifecycle: {
+        changes: [],
+        can_apply_hot: true,
+        can_stage_restart: true,
+        hot_paths: [],
+        restart_required_paths: [],
+        new_listener_only_paths: [],
+        ignored_deprecated_paths: [],
+        validation_rejected_paths: [],
+        pending_subsystems: [],
+      },
+    },
+    handoff:
+      "This proposal is review-only and must be applied through a separate approved workflow.",
+  };
+}
+
 const realFetch = globalThis.fetch;
 beforeEach(() => {
   authToken.set("diagnose-test-token");
@@ -86,6 +202,17 @@ function json(value: unknown, status = 200) {
     status,
     headers: { "Content-Type": "application/json" },
   });
+}
+
+function requestPath(input: RequestInfo | URL): string {
+  if (typeof input === "string") return input;
+  if (input instanceof URL) return input.href;
+  return input.url;
+}
+
+function requestBody(init?: RequestInit): Record<string, unknown> {
+  if (typeof init?.body !== "string") throw new Error("expected JSON request body");
+  return JSON.parse(init.body) as Record<string, unknown>;
 }
 
 describe("diagnose panel", () => {
@@ -302,6 +429,182 @@ describe("diagnose panel", () => {
     });
     expect(screen.getByRole("alert")).toHaveTextContent("No finding was produced");
     expect(screen.queryByLabelText("Diagnosis finding")).not.toBeInTheDocument();
+  });
+
+  it("revalidates, displays the full native assessment, and exports only the typed patch", async () => {
+    const calls: Array<{ path: string; body: Record<string, unknown> }> = [];
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const path = requestPath(input);
+      const body = requestBody(init);
+      calls.push({ path, body });
+      if (path === "/api/v1/diagnose") return Promise.resolve(json(s1Finding()));
+      return Promise.resolve(json(routeProposal(body.action as "review" | "export")));
+    });
+    render(<DiagnosePanel />);
+    fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
+      target: { value: "127.0.0.1:18081" },
+    });
+    fireEvent.change(screen.getByLabelText("Path (no query)"), { target: { value: "/api/" } });
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    await screen.findByLabelText("Diagnosis finding");
+    fireEvent.click(screen.getByRole("button", { name: "Review route correction" }));
+    expect(
+      await screen.findAllByText(/1 route removal; 65 value-free lifecycle projections/),
+    ).not.toHaveLength(0);
+    expect(
+      screen.getByText(/Native diff also contains 65 modification entries/),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/value-free wildcard lifecycle projections/)).toBeInTheDocument();
+    expect(screen.getByText("Full native diff, validation and lifecycle")).toBeInTheDocument();
+    expect(screen.getByText(/never applies, stages, reloads or persists/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Revalidate and export patch" }));
+    expect(await screen.findByLabelText("Typed patch export")).toHaveTextContent(
+      '"op": "location_remove"',
+    );
+    expect(calls.map((call) => call.path)).toEqual([
+      "/api/v1/diagnose",
+      "/api/v1/diagnose/proposal",
+      "/api/v1/diagnose/proposal",
+    ]);
+    expect(calls[1]?.body).toMatchObject({ action: "review" });
+    expect(calls[2]?.body).toMatchObject({
+      action: "export",
+      base_version: "base-123",
+      authority: { config_authority: "file_owned", drift: false },
+    });
+    expect(calls.some((call) => call.path.includes("/apply") || call.path.includes("/stage"))).toBe(
+      false,
+    );
+  });
+
+  it("invalidates proposal evidence when diagnosis inputs change", async () => {
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const path = requestPath(input);
+      if (path === "/api/v1/diagnose") return Promise.resolve(json(s1Finding()));
+      const body = requestBody(init) as { action: "review" | "export" };
+      return Promise.resolve(json(routeProposal(body.action)));
+    });
+    render(<DiagnosePanel />);
+    fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
+      target: { value: "127.0.0.1:18081" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    await screen.findByLabelText("Diagnosis finding");
+    fireEvent.click(screen.getByRole("button", { name: "Review route correction" }));
+    await screen.findByLabelText("Route correction proposal");
+    fireEvent.change(screen.getByLabelText("Path (no query)"), { target: { value: "/other/" } });
+    expect(screen.queryByLabelText("Route correction proposal")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Diagnosis finding")).not.toBeInTheDocument();
+  });
+
+  it("reports stale export evidence without exposing a patch", async () => {
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (requestPath(input) === "/api/v1/diagnose") return Promise.resolve(json(s1Finding()));
+      if (requestBody(init).action === "export") {
+        return Promise.resolve(
+          json({ error: { code: "stale_evidence", message: "Run Diagnose again." } }, 409),
+        );
+      }
+      return Promise.resolve(json(routeProposal("review")));
+    });
+    render(<DiagnosePanel />);
+    fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
+      target: { value: "127.0.0.1:18081" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Review route correction" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Revalidate and export patch" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Run Diagnose again.");
+    expect(screen.queryByLabelText("Typed patch export")).not.toBeInTheDocument();
+  });
+
+  it("cancels a pending proposal and can reject a later review without exporting", async () => {
+    let aborted = false;
+    let pending = true;
+    const calls: string[] = [];
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (requestPath(input) === "/api/v1/diagnose") return Promise.resolve(json(s1Finding()));
+      calls.push(String(requestBody(init).action));
+      if (pending) {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            aborted = true;
+            reject(new DOMException("aborted", "AbortError"));
+          });
+        });
+      }
+      return Promise.resolve(json(routeProposal("review")));
+    });
+    render(<DiagnosePanel />);
+    fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
+      target: { value: "127.0.0.1:18081" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Review route correction" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    await waitFor(() => {
+      expect(aborted).toBe(true);
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("No patch was exported");
+    pending = false;
+    fireEvent.click(screen.getByRole("button", { name: "Review route correction" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Reject proposal" }));
+    expect(screen.queryByRole("button", { name: "Revalidate and export patch" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Typed patch export")).not.toBeInTheDocument();
+    expect(calls).toEqual(["review", "review"]);
+  });
+
+  it("clears a reviewed proposal when the permission identity changes", async () => {
+    const makeIdentity = (principal: string, permissions: string[]): Identity => ({
+      principal,
+      role: "operator",
+      token_id: principal,
+      permissions,
+      legacy: false,
+    });
+    const renderAs = (identity: Identity) => (
+      <PermissionContext.Provider
+        value={{
+          identity,
+          isLoading: false,
+          ready: true,
+          has: (permission) => identity.permissions.includes(permission),
+        }}
+      >
+        <DiagnosePanel />
+      </PermissionContext.Provider>
+    );
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const path = requestPath(input);
+      if (path === "/api/v1/diagnose") return Promise.resolve(json(s1Finding()));
+      const body = requestBody(init) as { action: "review" | "export" };
+      return Promise.resolve(json(routeProposal(body.action)));
+    });
+    const { rerender } = render(
+      renderAs(
+        makeIdentity("operator-a", [
+          "status:read",
+          "observability:read",
+          "config:write",
+          "config:raw",
+        ]),
+      ),
+    );
+    fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
+      target: { value: "127.0.0.1:18081" },
+    });
+    fireEvent.change(screen.getByLabelText("Path (no query)"), { target: { value: "/api/" } });
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    await screen.findByLabelText("Diagnosis finding");
+    fireEvent.click(screen.getByRole("button", { name: "Review route correction" }));
+    await screen.findByLabelText("Route correction proposal");
+
+    rerender(renderAs(makeIdentity("operator-b", ["status:read", "observability:read"])));
+    await waitFor(() => {
+      expect(screen.queryByLabelText("Route correction proposal")).not.toBeInTheDocument();
+      expect(screen.queryByLabelText("Diagnosis finding")).not.toBeInTheDocument();
+    });
   });
 
   it("is denied without status:read and sends nothing", () => {

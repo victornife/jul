@@ -3,7 +3,11 @@
 
 package admin
 
-import "reflect"
+import (
+	"reflect"
+
+	"jul/internal/adminapi"
+)
 
 // ExternalSchemaTypes deliberately registers canonical admin-package wire types
 // used by the v1 adapters. This avoids Go -> OpenAPI -> duplicate Go models and
@@ -12,15 +16,17 @@ import "reflect"
 // structs remain absent.
 func ExternalSchemaTypes() map[string]reflect.Type {
 	return map[string]reflect.Type{
-		"ConfigValidationResponse":     reflect.TypeFor[v1ValidationResponse](),
-		"ConfigPlanResponse":           reflect.TypeFor[rawConfigPreviewResponse](),
-		"RouteTestRequest":             reflect.TypeFor[routeTestRequest](),
-		"RouteTestResponse":            reflect.TypeFor[routeTestResult](),
-		"PatchApplyRequest":            reflect.TypeFor[patchApplyRequest](),
-		"PatchPreviewResponse":         reflect.TypeFor[patchPreviewResponse](),
-		"ConfigRollbackRequest":        reflect.TypeFor[v1RollbackRequest](),
-		"AdoptExternalRequest":         reflect.TypeFor[AdoptExternalRequest](),
-		"AdoptPreviewResult":           reflect.TypeFor[AdoptPreviewResult](),
-		"ListenerClientAddressRequest": reflect.TypeFor[listenerClientAddressRequest](),
+		"ConfigValidationResponse":        reflect.TypeFor[v1ValidationResponse](),
+		"ConfigPlanResponse":              reflect.TypeFor[rawConfigPreviewResponse](),
+		"RouteTestRequest":                reflect.TypeFor[routeTestRequest](),
+		"RouteTestResponse":               reflect.TypeFor[routeTestResult](),
+		"RouteCorrectionProposalRequest":  reflect.TypeFor[adminapi.RouteCorrectionProposalRequest](),
+		"RouteCorrectionProposalResponse": reflect.TypeFor[routeCorrectionProposalResponse](),
+		"PatchApplyRequest":               reflect.TypeFor[patchApplyRequest](),
+		"PatchPreviewResponse":            reflect.TypeFor[patchPreviewResponse](),
+		"ConfigRollbackRequest":           reflect.TypeFor[v1RollbackRequest](),
+		"AdoptExternalRequest":            reflect.TypeFor[AdoptExternalRequest](),
+		"AdoptPreviewResult":              reflect.TypeFor[AdoptPreviewResult](),
+		"ListenerClientAddressRequest":    reflect.TypeFor[listenerClientAddressRequest](),
 	}
 }
