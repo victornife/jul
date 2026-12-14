@@ -376,11 +376,17 @@ jobs:
           askjul_coverage=$(awk 'NR > 1 && index($1, "jul/internal/askjul/") == 1 { statements += $2; if ($3 > 0) hit += $2 } END { if (statements > 0) printf "%.1f", hit*100/statements; else print "0.0" }' askjul.cover)
           echo "internal/askjul coverage: ${askjul_coverage}% (floor: 90%)"
           awk -v coverage="$askjul_coverage" 'BEGIN { if (coverage < 90) exit 1 }'
+          # Diagnose and response-attribution regressions exercise these packages through their callers.
+          go test -buildvcs=true -tags "askjul console waf wasmplugins" -count=1 \
+            -coverpkg jul/internal/diagnose,jul/internal/middleware,jul/internal/upstream \
+            -coverprofile diagnose-integration.cover \
+            -run '^Test(Diagnose|SynchronousValidationRecordsAttemptWithoutNamingCachedResponse$|ProxyUnixHTTP|WAFResponseInterventionDoesNotRecordOriginAsResponder$|ResponsePhaseRejectDoesNotRecordOriginResponder$)' \
+            ./internal/admin ./internal/cache ./internal/handler ./internal/waf ./internal/plugins
           python3 scripts/test_check_added_go_coverage.py
           (cd examples/plugins && go test -count=1 -coverprofile=../../inspect-load.cover ./inspect-load/inspect ./inspect-nobody/nobody)
           sed -i 's|^juliaplugins/|examples/plugins/|' inspect-load.cover
           git diff --unified=0 origin/main...HEAD -- '*.go' | python3 scripts/strip_moved_lines.py > stream-load.diff
-          python3 scripts/check-added-go-coverage.py --diff stream-load.diff --profile cover.out --profile askjul.cover --profile stream-load.cover --profile http-load.cover --profile inspect-load.cover --profile native-coverage/windows-lean.cover --profile native-coverage/windows-full.cover > stream-load-coverage.json
+          python3 scripts/check-added-go-coverage.py --diff stream-load.diff --profile cover.out --profile askjul.cover --profile diagnose-integration.cover --profile stream-load.cover --profile http-load.cover --profile inspect-load.cover --profile native-coverage/windows-lean.cover --profile native-coverage/windows-full.cover > stream-load-coverage.json
       - name: signed-URL policy coverage (separate guest module)
         shell: bash
         run: |
@@ -479,6 +485,7 @@ jobs:
           path: |
             cover.out
             askjul.cover
+            diagnose-integration.cover
             stream-load.cover
             http-load.cover
             stream-load.diff
@@ -487,7 +494,7 @@ jobs:
       - name: upload to Codecov
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5  # v7.1.1
         with:
-          files: ./cover.out,./askjul.cover,./signed-url-policy.cover,./stream-load.cover,./http-load.cover,./native-coverage/windows-lean.cover,./native-coverage/windows-full.cover,./pacing-fixture-coverage.xml
+          files: ./cover.out,./askjul.cover,./diagnose-integration.cover,./signed-url-policy.cover,./stream-load.cover,./http-load.cover,./native-coverage/windows-lean.cover,./native-coverage/windows-full.cover,./pacing-fixture-coverage.xml
           disable_search: true
           fail_ci_if_error: true
           token: ${{ secrets.CODECOV_TOKEN }}
