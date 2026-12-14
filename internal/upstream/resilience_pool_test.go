@@ -6,6 +6,7 @@ package upstream
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -192,6 +193,33 @@ func TestParseSocketAddressForms(t *testing.T) {
 			network, address := ParseSocketAddress(c.in)
 			if network != c.network || address != c.address {
 				t.Fatalf("ParseSocketAddress(%q) = (%q, %q), want (%q, %q)", c.in, network, address, c.network, c.address)
+			}
+		})
+	}
+}
+
+func TestServerLabelMatchesAttemptWithoutExposingSocketPath(t *testing.T) {
+	const socket = "/run/fpm.sock"
+	for _, tt := range []struct {
+		address string
+		wantTCP string
+	}{
+		{address: "tcp://[::1]:9000", wantTCP: "[::1]:9000"},
+		{address: "unix:" + socket},
+	} {
+		t.Run(tt.address, func(t *testing.T) {
+			backend := newBackend(config.UpstreamServer{Address: tt.address, Weight: 1}, "http", circuitParams{})
+			label := ServerLabel(tt.address, "http")
+			if attempt := AttemptLabel(backend.Identity()); label != attempt {
+				t.Fatalf("configured label %q does not match attempt label %q", label, attempt)
+			}
+			if tt.wantTCP != "" {
+				if label != tt.wantTCP {
+					t.Fatalf("TCP label = %q, want %q", label, tt.wantTCP)
+				}
+			} else if !strings.HasPrefix(label, "unix:") || strings.Contains(label, socket) ||
+				label == ServerLabel("unix:/run/another.sock", "http") {
+				t.Fatalf("Unix label %q must hide the path and distinguish sockets", label)
 			}
 		})
 	}
