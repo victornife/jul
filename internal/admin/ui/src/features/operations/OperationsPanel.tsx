@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: agpl
  */
 
+import { lazy, Suspense } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -22,7 +23,13 @@ import {
 import { TimelinePanel } from "@/features/observability/TimelinePanel.tsx";
 import { ObservabilityPanel } from "@/features/observability/ObservabilityPanel.tsx";
 import { LogTailPanel } from "@/features/observability/LogTailPanel.tsx";
-import { DiagnosePanel } from "@/features/operations/DiagnosePanel.tsx";
+import { Loading } from "@/components/ui.tsx";
+
+const DiagnosePanel = lazy(() =>
+  import("@/features/operations/DiagnosePanel.tsx").then((m) => ({
+    default: m.DiagnosePanel,
+  })),
+);
 
 // ── small presentational helpers ─────────────────────────────────────────────
 
@@ -501,7 +508,11 @@ export function OperationsPanel({ tab = "diagnostics" }: { readonly tab?: Operat
       </nav>
 
       {tab === "diagnostics" && <DiagnosticsTab />}
-      {tab === "diagnose" && <DiagnosePanel />}
+      {tab === "diagnose" && (
+        <Suspense fallback={<Loading label="Loading Diagnose…" />}>
+          <DiagnosePanel />
+        </Suspense>
+      )}
       {tab === "events" && <ObservabilityPanel />}
       {tab === "logs" && <LogTailPanel />}
       {tab === "timeline" && <TimelinePanel />}

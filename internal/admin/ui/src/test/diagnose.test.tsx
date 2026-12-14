@@ -622,7 +622,7 @@ describe("diagnose panel", () => {
     expect(f).not.toHaveBeenCalled();
   });
 
-  it("is reachable as an Operations tab", () => {
+  it("loads Diagnose as an Operations tab", async () => {
     globalThis.fetch = vi.fn(() => Promise.resolve(json({})));
     render(
       <MemoryRouter>
@@ -630,6 +630,6 @@ describe("diagnose panel", () => {
       </MemoryRouter>,
     );
     expect(screen.getByRole("link", { name: "Diagnose" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("heading", { name: "Diagnose a request" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Diagnose a request" })).toBeInTheDocument();
   });
 });

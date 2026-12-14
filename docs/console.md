@@ -813,6 +813,7 @@ also returns `base_version` alongside emitted candidate selectors.
 **Operations → Diagnose** (`/operations/diagnose`) asks why one request went to
 the wrong upstream or failed on the intended route. It posts the method, host,
 path, optional `X-Request-ID` and intended target to `POST /api/v1/diagnose`.
+The Console loads the Diagnose panel only when you open this tab.
 It renders the same `jul.diagnosis.v1` finding as `jul diagnose`, with
 separate **Simulated route**, **Observed request**, **Upstream attempts**,
 **Limitations** and **Next check** sections, and the raw finding under
