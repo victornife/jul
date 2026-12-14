@@ -205,6 +205,9 @@ order to a current record that carries them:
 A record from another generation is `evidence.stale_generation`: its attempts
 are shown but compared with nothing. The responder is never inferred from a
 status, a Jul-generated error or an absent response.
+Synchronous cache validation can record an origin attempt without naming a
+responder when Jul serves a stored representation instead. Detached background
+refreshes do not add attempts to the client request.
 
 ## Finding contract (draft `jul.diagnosis.v1`)
 

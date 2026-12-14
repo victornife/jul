@@ -42,10 +42,8 @@ func (a *UpstreamAttempts) Recorded() []UpstreamAttempt { return a.List[:a.N] }
 // Truncated reports whether attempts happened that the record does not describe.
 func (a *UpstreamAttempts) Truncated() bool { return a.Total > a.N }
 
-// upstreamAttemptsHolder lives inline in the request scope. A mutex rather than
-// an atomic, because work that continues after the request (stale
-// revalidation) shares the scope and may still be proxying while the access
-// record is built.
+// upstreamAttemptsHolder keeps the attempt list and responder consistent when
+// multiple request paths share the scope.
 type upstreamAttemptsHolder struct {
 	mu sync.Mutex
 	v  UpstreamAttempts
@@ -55,6 +53,18 @@ func (h *upstreamAttemptsHolder) snapshot() UpstreamAttempts {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.v
+}
+
+// CarryUpstreamAttempts shares only the attempt history with a detached
+// context used for synchronous work on behalf of the same request.
+func CarryUpstreamAttempts(ctx, src context.Context) context.Context {
+	parent := requestScopeFrom(src)
+	if parent == nil || parent.attempts == nil {
+		return ctx
+	}
+	scope := cloneRequestScope(ctx)
+	scope.attempts = parent.attempts
+	return context.WithValue(ctx, requestScopeKey{}, scope)
 }
 
 // RecordUpstreamAttempt appends one attempt to the request's history. It is a

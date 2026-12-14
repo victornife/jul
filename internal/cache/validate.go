@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"jul/internal/background"
+	"jul/internal/middleware"
 	"jul/internal/respwriter"
 )
 
@@ -53,7 +54,7 @@ func (c *Cache) leadValidation(w http.ResponseWriter, r *http.Request, next http
 	vctx := r.Context()
 	if ctx, release, ok := background.Acquire(r.Context(), background.OpCacheRevalidate); ok {
 		defer release()
-		vctx = ctx
+		vctx = middleware.CarryUpstreamAttempts(ctx, r.Context())
 	}
 
 	defer func() {
@@ -108,6 +109,7 @@ func (c *Cache) leadValidation(w http.ResponseWriter, r *http.Request, next http
 
 	_, isRange := rangeSpecFromRequest(r)
 	fallbackAfterValidation := func() {
+		middleware.ClearUpstreamResponder(r.Context())
 		if isRange {
 			c.observeRange(rangeOutcomeFallback)
 			w.Header().Set("X-Cache", stateBypass)
@@ -119,6 +121,7 @@ func (c *Cache) leadValidation(w http.ResponseWriter, r *http.Request, next http
 
 	switch {
 	case rec.status == http.StatusNotModified:
+		middleware.ClearUpstreamResponder(r.Context())
 		refreshed, action, reason := c.merge304DecisionWithPolicy(r, stored, rec.header, now, pol)
 		if reason != "" {
 			c.recordDecision(r, reason)
@@ -163,6 +166,7 @@ func (c *Cache) leadValidation(w http.ResponseWriter, r *http.Request, next http
 				if !c.setIfNotFenced(k.key, refreshed, startGen, stored.Tags) {
 					c.recordDecision(r, "stale_if_error_extended")
 					c.finishValidation(call, refreshed, outcomeOriginError)
+					middleware.ClearUpstreamResponder(r.Context())
 					if c.serve(w, r, refreshed, stateStale, now) {
 						return
 					}
@@ -200,11 +204,12 @@ func (c *Cache) leadValidation(w http.ResponseWriter, r *http.Request, next http
 		} else {
 			c.finishValidation(call, e, outcomeStored)
 			if isRange {
+				middleware.ClearUpstreamResponder(r.Context())
 				if !c.serve(w, r, e, stateMiss, now) {
 					fallbackAfterValidation()
 				}
 			} else if !writeRecorded(w, r, rec, e, stateMiss) {
-				c.fetchAndStoreWithPolicy(w, r, next, c.clock(), pol, nil)
+				fallbackAfterValidation()
 			}
 		}
 	}
