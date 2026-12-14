@@ -753,6 +753,13 @@ type Server struct {
 	// history rollback) so optimistic-concurrency checks and the write they guard
 	// are atomic, closing the read-modify-write race between concurrent edits
 	// (P2-12).
+	// diagnoses holds one entry per principal with a diagnosis in progress,
+	// enforcing the one-diagnosis-per-principal budget (#792).
+	diagnoses sync.Map
+	// diagnoseRouters holds the routing table compiled for the current serving
+	// generation, so diagnoses of one generation compile it once.
+	diagnoseRouters diagnoseRouterCache
+
 	applyMu sync.Mutex
 	// postureMu serializes API and scrape-driven evaluations of the same
 	// current-finding gauges; it retains no reports or configuration copies.

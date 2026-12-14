@@ -99,6 +99,7 @@ func TestRouteTransportPolicyInventory(t *testing.T) {
 		"/api/v1/config/validate":                 "tls_or_loopback",
 		"/api/v1/config/plan":                     "tls_or_loopback",
 		"/api/v1/routes/test":                     "tls_or_loopback",
+		"/api/v1/diagnose":                        "tls_or_loopback",
 		"/api/v1/config/patch":                    "tls_or_loopback",
 		"/api/v1/config/apply":                    "tls_or_loopback",
 		"/api/v1/config/patch/apply":              "tls_or_loopback",

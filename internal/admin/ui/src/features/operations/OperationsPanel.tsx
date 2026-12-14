@@ -22,6 +22,7 @@ import {
 import { TimelinePanel } from "@/features/observability/TimelinePanel.tsx";
 import { ObservabilityPanel } from "@/features/observability/ObservabilityPanel.tsx";
 import { LogTailPanel } from "@/features/observability/LogTailPanel.tsx";
+import { DiagnosePanel } from "@/features/operations/DiagnosePanel.tsx";
 
 // ── small presentational helpers ─────────────────────────────────────────────
 
@@ -437,7 +438,7 @@ function DiagnosticsTab() {
 
 // ── Operations workspace (C-4: Events + Timeline folded in as tabs) ──────────
 
-export type OperationsTab = "diagnostics" | "events" | "logs" | "timeline";
+export type OperationsTab = "diagnostics" | "diagnose" | "events" | "logs" | "timeline";
 
 const TABS: ReadonlyArray<{ id: OperationsTab; label: string; to: string; hint: string }> = [
   {
@@ -445,6 +446,12 @@ const TABS: ReadonlyArray<{ id: OperationsTab; label: string; to: string; hint: 
     label: "Diagnostics",
     to: "/operations",
     hint: "samples, failing routes, health",
+  },
+  {
+    id: "diagnose",
+    label: "Diagnose",
+    to: "/operations/diagnose",
+    hint: "explain one request against the serving routes",
   },
   { id: "events", label: "Events", to: "/operations/events", hint: "live SSE stream" },
   { id: "logs", label: "Logs", to: "/operations/logs", hint: "live access-log tail" },
@@ -494,6 +501,7 @@ export function OperationsPanel({ tab = "diagnostics" }: { readonly tab?: Operat
       </nav>
 
       {tab === "diagnostics" && <DiagnosticsTab />}
+      {tab === "diagnose" && <DiagnosePanel />}
       {tab === "events" && <ObservabilityPanel />}
       {tab === "logs" && <LogTailPanel />}
       {tab === "timeline" && <TimelinePanel />}

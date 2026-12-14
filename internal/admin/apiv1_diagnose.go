@@ -1,0 +1,499 @@
+// Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+// SPDX-License-Identifier: agpl
+
+package admin
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"jul/internal/adminapi"
+	"jul/internal/config"
+	"jul/internal/diagnose"
+	"jul/internal/middleware"
+	"jul/internal/observability"
+	"jul/internal/rbac"
+	"jul/internal/router"
+	"jul/internal/server"
+)
+
+// diagnoseBudget is the approved duration budget; tests shorten it.
+var diagnoseBudget = diagnose.MaxDuration
+
+// handleV1Diagnose explains one request against the serving snapshot and the
+// access-log tail (#792). It reads evidence only: it sends no traffic, changes
+// no state and never consults the configuration file on disk. The route needs
+// status:read; request evidence additionally needs observability:read, and a
+// caller without it still receives the simulation.
+func (s *Server) handleV1Diagnose(w http.ResponseWriter, r *http.Request) {
+	if !requireExternalMethod(w, r, http.MethodPost) {
+		return
+	}
+	var req adminapi.DiagnoseRequest
+	if _, e := readV1JSON(w, r, &req); e != nil {
+		writeAPIError(w, r, adminapi.Errorf(e.Code, "Invalid diagnosis request body."))
+		return
+	}
+	scope, msg := normalizeDiagnoseScope(req)
+	if msg != "" {
+		writeAPIError(w, r, adminapi.Errorf(adminapi.CodeInvalidRequest, "%s", msg))
+		return
+	}
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(r.Context(), diagnoseBudget)
+	defer cancel()
+	d, reads, err := s.diagnose(ctx, r, scope, req)
+	if err != nil && r.Context().Err() != nil {
+		// The caller went away: report what completed and draw no finding.
+		writeAPIError(w, r, adminapi.Errorf(adminapi.CodeOperationFailed,
+			"Diagnosis cancelled after %d completed evidence reads; no finding was produced.", reads))
+		return
+	}
+	d.Provenance.DurationMs = time.Since(start).Milliseconds()
+	writeAPIJSON(w, http.StatusOK, d)
+}
+
+func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisScope, string) {
+	sc := adminapi.DiagnosisScope{
+		Method:         strings.ToUpper(strings.TrimSpace(req.Method)),
+		Host:           strings.TrimSpace(req.Host),
+		Path:           req.Path,
+		Listen:         strings.TrimSpace(req.Listen),
+		RequestID:      strings.TrimSpace(req.RequestID),
+		IntendedTarget: strings.TrimSpace(req.IntendedTarget),
+	}
+	if sc.Method == "" {
+		sc.Method = http.MethodGet
+	}
+	switch {
+	case len(sc.Method) > 16 || strings.Trim(sc.Method, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") != "":
+		return sc, "method must be an HTTP method name of at most 16 letters"
+	case sc.Host == "" || len(sc.Host) > 261 || strings.ContainsAny(sc.Host, " \t\r\n/"):
+		return sc, "host is required and must be a host name with an optional port"
+	case !strings.HasPrefix(sc.Path, "/") || len(sc.Path) > 2048 || strings.ContainsAny(sc.Path, "?# \t\r\n"):
+		return sc, "path is required, must start with / and must not include a query or fragment"
+	case sc.RequestID != "" && !middleware.ValidRequestID(sc.RequestID):
+		return sc, "request_id must be a token of at most 128 bytes, as Jul keeps in X-Request-ID"
+	case len(sc.Listen) > 261 || len(sc.IntendedTarget) > 2048:
+		return sc, "listen or intended_target is too long"
+	}
+	return sc, ""
+}
+
+// diagnose gathers the bounded evidence and classifies it. The error is
+// non-nil only when the caller cancelled; reads counts the reads that
+// completed.
+//
+// The reads run in a worker so the duration budget holds even while one is in
+// progress: at the deadline the handler answers with what completed and
+// abandons the rest. The worker keeps the principal's slot until it finishes,
+// so an abandoned read still counts against the one-diagnosis limit.
+func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.DiagnosisScope, req adminapi.DiagnoseRequest) (adminapi.Diagnosis, int, error) {
+	live := s.liveSnapshot()
+	in := diagnose.Input{
+		Scope:       scope,
+		Target:      s.diagnosisTarget(live),
+		ActivatedAt: live.ActivatedAt,
+		SentUnder:   req.SentUnder,
+		Expected:    req.Target,
+		Now:         time.Now(),
+		Provenance:  adminapi.DiagnosisProvenance{Build: s.deps.Version},
+	}
+	in.Key = diagnoseKey(scope)
+	if diagnose.TargetMismatch(req.Target, in.Target) {
+		return diagnose.Diagnose(in), 0, nil
+	}
+
+	principal := s.callerPrincipal(r)
+	if _, busy := s.diagnoses.LoadOrStore(principal, struct{}{}); busy {
+		in.Simulation.Problem = "not run: another diagnosis by this principal is in progress."
+		in.Observation = diagnose.Observation{State: diagnose.ObservationLimit, Limit: "concurrency"}
+		return diagnose.Diagnose(in), 0, nil
+	}
+
+	type simulated struct {
+		sim       diagnose.Simulation
+		listeners []string
+	}
+	simc := make(chan simulated, 1)
+	obsc := make(chan diagnose.Observation, 1)
+	evidence := s.tailAccess(r, scope.RequestID, live.EffectiveConfig)
+	go func() {
+		sim, listeners := s.simulateServing(live, scope)
+		simc <- simulated{sim, listeners}
+		var obs diagnose.Observation
+		if ctx.Err() == nil {
+			obs = s.observeTail(ctx, evidence, scope.RequestID)
+		}
+		// Release before delivering, so the principal's next diagnosis,
+		// sent once this one answers, never sees its own slot still held.
+		s.diagnoses.Delete(principal)
+		obsc <- obs
+	}()
+
+	reads := 0
+	select {
+	case got := <-simc:
+		in.Simulation, in.HostListeners = got.sim, got.listeners
+		reads++
+	case <-ctx.Done():
+	}
+	if ctx.Err() != nil {
+		return s.diagnoseStopped(ctx, in, reads)
+	}
+	in.FreshRequestID = freshRequestID()
+	select {
+	case in.Observation = <-obsc:
+		if in.Observation.State == diagnose.ObservationRead {
+			reads++
+		}
+	case <-ctx.Done():
+	}
+	if ctx.Err() != nil {
+		return s.diagnoseStopped(ctx, in, reads)
+	}
+	after := s.liveSnapshot()
+	in.TargetChanged = after.Generation != live.Generation || s.servingVersionOf(after) != in.Target.ServingVersion
+	in.Provenance.EvidenceReads = reads
+	return diagnose.Diagnose(in), reads, nil
+}
+
+// diagnoseKey is the request as the tail records it, and why that form cannot
+// tell it apart from other requests when it cannot. The tail redacts path
+// segments and strips the port with a helper that also truncates IPv6
+// literals, so equality on a lossy form is not a correlation.
+func diagnoseKey(scope adminapi.DiagnosisScope) diagnose.Key {
+	k := diagnose.Key{Method: scope.Method}
+	k.Host, k.Path = observability.TailForm(scope.Host, scope.Path)
+	host := scope.Host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	} else {
+		host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	}
+	switch {
+	case k.Path != scope.Path:
+		k.Inexact = "the tail records the path as " + k.Path + ", a redacted or shortened form that other paths share"
+	case !strings.EqualFold(k.Host, host):
+		k.Inexact = "the tail records the host as " + k.Host + ", a form that other hosts share"
+	}
+	return k
+}
+
+// diagnoseStopped turns an ended context into the duration budget, or into
+// an error when the caller cancelled.
+func (s *Server) diagnoseStopped(ctx context.Context, in diagnose.Input, reads int) (adminapi.Diagnosis, int, error) {
+	if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return adminapi.Diagnosis{}, reads, ctx.Err()
+	}
+	in.Observation = diagnose.Observation{State: diagnose.ObservationLimit, Limit: "duration"}
+	in.Provenance.EvidenceReads = reads
+	return diagnose.Diagnose(in), reads, nil
+}
+
+func (s *Server) diagnosisTarget(live server.LiveSnapshot) adminapi.DiagnosisTarget {
+	return adminapi.DiagnosisTarget{Kind: "serving", ServingVersion: s.servingVersionOf(live), BootID: s.bootID()}
+}
+
+// tailAccess decides, before any read, whether request evidence may be read:
+// it returns the observation to report instead, or ObservationRead when the
+// read may proceed. It runs on the handler goroutine, which owns r.
+func (s *Server) tailAccess(r *http.Request, id string, cfg *config.Config) diagnose.ObservationState {
+	switch {
+	case id == "":
+		return diagnose.ObservationNotRequested
+	case !callerHas(r, rbac.ObservabilityRead):
+		return diagnose.ObservationDenied
+	case cfg != nil && !cfg.Observability.AccessLog.IsEnabled():
+		return diagnose.ObservationDisabled
+	case s.deps.RecentLogs == nil:
+		return diagnose.ObservationUnreadable
+	}
+	return diagnose.ObservationRead
+}
+
+// observeTail reads at most diagnose.MaxRecords tail entries and
+// diagnose.MaxBytes of their serialized form, keeping those that carry id.
+func (s *Server) observeTail(ctx context.Context, access diagnose.ObservationState, id string) diagnose.Observation {
+	if access != diagnose.ObservationRead {
+		return diagnose.Observation{State: access}
+	}
+	entries := s.deps.RecentLogs(diagnose.MaxRecords)
+	obs := diagnose.Observation{State: diagnose.ObservationRead, Full: len(entries) >= diagnose.MaxRecords}
+	bytes := 0
+	for i, e := range entries {
+		if i%64 == 0 && ctx.Err() != nil {
+			return diagnose.Observation{State: diagnose.ObservationLimit, Limit: "duration", Records: i, Bytes: bytes}
+		}
+		raw, err := json.Marshal(e)
+		if err != nil {
+			return diagnose.Observation{State: diagnose.ObservationUnreadable}
+		}
+		if bytes += len(raw); bytes > diagnose.MaxBytes {
+			return diagnose.Observation{State: diagnose.ObservationLimit, Limit: "bytes", Records: i, Bytes: bytes - len(raw)}
+		}
+		if e.RequestID == id {
+			obs.Matches = append(obs.Matches, diagnose.Record{
+				Time: e.Time, Method: e.Method, Host: e.Host, Path: e.Path,
+				Status: e.Status, UpstreamReason: e.UpstreamReason,
+			})
+		}
+	}
+	obs.Records, obs.Bytes = len(entries), bytes
+	return obs
+}
+
+// callerHas reports whether the request's principal holds perm. A caller
+// with no RBAC identity authenticated through the legacy shared token, which
+// already passed the route's own gate and holds every permission.
+func callerHas(r *http.Request, perm rbac.Permission) bool {
+	id, ok := rbacIdentityFromRequest(r)
+	return !ok || id.Has(perm)
+}
+
+// simulateServing resolves the request against the serving configuration with
+// the router itself, scoped to one listener. It returns the listeners that
+// accept the host, because the tail records none.
+//
+// Routing uses the effective configuration, so the selection is the one that
+// serves; everything shown is projected from the published, unresolved
+// configuration at the same coordinates, as status does, so an expanded
+// secret reference never reaches a status:read caller.
+func (s *Server) simulateServing(live server.LiveSnapshot, scope adminapi.DiagnosisScope) (diagnose.Simulation, []string) {
+	cfg := live.EffectiveConfig
+	if cfg == nil {
+		return diagnose.Simulation{Problem: "no serving configuration is published."}, nil
+	}
+	rt, err := s.diagnoseRouters.get(live.Generation, cfg)
+	if err != nil {
+		return diagnose.Simulation{Problem: "the serving configuration could not be compiled into a routing table."}, nil
+	}
+	listeners := rt.ListenersForHost(scope.Host)
+	listen := scope.Listen
+	if listen == "" {
+		switch len(listeners) {
+		case 0:
+			return diagnose.Simulation{Problem: "no listener accepts host " + scope.Host + "."}, listeners
+		case 1:
+			listen = listeners[0]
+		default:
+			return diagnose.Simulation{Problem: fmt.Sprintf("%d listeners accept host %s; name one with listen.", len(listeners), scope.Host)}, listeners
+		}
+	}
+	ex := rt.ExplainListener(listen, scope.Host, syntheticRequest(routeTestRequest{Method: scope.Method, Host: scope.Host, Path: scope.Path}))
+	if !ex.ServerMatched {
+		return diagnose.Simulation{Problem: "no server block on the selected listener accepts host " + scope.Host + "."}, listeners
+	}
+	raw := live.RawConfig
+	if !alignedServer(raw, cfg, ex.ServerIndex) {
+		return diagnose.Simulation{Problem: "the published configuration does not align with the serving one, so the selection is not shown.", Candidates: len(ex.Candidates)}, listeners
+	}
+	if cfg.Servers[ex.ServerIndex].RedirectHTTPS != 0 {
+		return diagnose.Simulation{
+			Selected: &adminapi.DiagnosisSelection{
+				Listen: raw.Servers[ex.ServerIndex].Listen, MatchType: "listener",
+				Action: adminapi.DiagnosisActionRedirectHTTPS,
+			},
+			Scheme: "http",
+		}, listeners
+	}
+	if why := unevaluatedPredicates(raw, cfg, ex, scope.Method); len(why) > 0 {
+		return diagnose.Simulation{Indeterminate: why, Problem: "the selection depends on request headers or query parameters.", Candidates: len(ex.Candidates)}, listeners
+	}
+	selected, ok := ex.SelectedCandidate()
+	if !ok {
+		return diagnose.Simulation{Problem: "no location matches " + scope.Path + ".", Candidates: len(ex.Candidates)}, listeners
+	}
+	srv := &raw.Servers[ex.ServerIndex]
+	lp := projectLocation(raw, srv, &srv.Locations[selected.LocationIndex])
+	selection := &adminapi.DiagnosisSelection{Listen: srv.Listen, MatchType: lp.Type, Match: lp.Match}
+	var targetRedacted bool
+	if cfg.Servers[ex.ServerIndex].Locations[selected.LocationIndex].Withdrawn {
+		selection.Action = adminapi.DiagnosisActionWithdrawn
+	} else if ex.RewriteRedirect {
+		selection.Action = adminapi.DiagnosisActionRewriteRedirect
+	} else {
+		selection.Action = lp.Action
+		selection.Target, selection.Upstream, targetRedacted = diagnoseTarget(raw, lp.Action, lp.Target)
+	}
+	sim := diagnose.Simulation{
+		Selected:       selection,
+		Candidates:     len(ex.Candidates),
+		TargetRedacted: targetRedacted,
+		Scheme:         "http",
+	}
+	if lp.Secure {
+		sim.Scheme = "https"
+	}
+	return sim, listeners
+}
+
+// alignedServer reports whether the published configuration has the same
+// server block and locations at index si as the serving one, so a coordinate
+// the router returns names the same location in both.
+func alignedServer(raw, eff *config.Config, si int) bool {
+	if raw == nil || si >= len(raw.Servers) || si >= len(eff.Servers) {
+		return false
+	}
+	a, b := raw.Servers[si].Locations, eff.Servers[si].Locations
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Match.Type != b[i].Match.Type || len(a[i].Match.Headers) != len(b[i].Match.Headers) || len(a[i].Match.Query) != len(b[i].Match.Query) {
+			return false
+		}
+	}
+	return true
+}
+
+// unevaluatedPredicates names the missing routing inputs on visited candidates,
+// including the headers that let a CORS preflight bypass a methods rejection.
+func unevaluatedPredicates(raw, effective *config.Config, ex router.Explanation, method string) []string {
+	var out []string
+	for _, c := range ex.Candidates {
+		m := raw.Servers[c.ServerIndex].Locations[c.LocationIndex].Match
+		preflight := method == http.MethodOptions && c.Rejection == "match.methods" &&
+			config.LocationPreflightWidening(effective.Servers[c.ServerIndex].Locations[c.LocationIndex])
+		if !preflight && !c.Selected && !strings.HasPrefix(c.Rejection, "match.headers") && !strings.HasPrefix(c.Rejection, "match.query") {
+			continue
+		}
+		var fields []string
+		if preflight {
+			fields = append(fields, "CORS preflight (Origin and Access-Control-Request-Method)")
+		}
+		if len(m.Headers) > 0 {
+			fields = append(fields, "match.headers")
+		}
+		if len(m.Query) > 0 {
+			fields = append(fields, "match.query")
+		}
+		if len(fields) > 0 {
+			out = append(out, fmt.Sprintf("%s location %s %s", normalizedMatchType(m.Type), m.Path, strings.Join(fields, " and ")))
+		}
+	}
+	return out
+}
+
+func normalizedMatchType(t string) string {
+	if t == "" {
+		return "prefix"
+	}
+	return t
+}
+
+// diagnoseTarget is the single projection of a selected target into a
+// finding. The target is redacted first, and the pool name is derived only
+// from that redacted text and shown only when it names a configured pool, so
+// neither field can carry credentials, a query or a fragment.
+func diagnoseTarget(raw *config.Config, action, target string) (string, string, bool) {
+	safe := redactTarget(target)
+	if action != "proxy" && action != "grpc" {
+		return safe, "", safe != target
+	}
+	_, rest, ok := strings.Cut(safe, "://")
+	if !ok {
+		return safe, "", safe != target
+	}
+	host := rest[:authorityEnd(rest)]
+	if strings.Contains(host, "@") {
+		return safe, "", safe != target
+	}
+	for i := range raw.Upstreams {
+		if raw.Upstreams[i].Name == host {
+			return safe, host, safe != target
+		}
+	}
+	return safe, "", safe != target
+}
+
+// redactTarget hides what a target may carry literally: URL userinfo and
+// everything after the path. It works on the text rather than a parsed URL,
+// so absolute, protocol-relative ("//host/x") and relative ("/x?token=…")
+// redirect targets, socket addresses and values url.Parse rejects are all
+// redacted. Unresolved references, such as a ${env:NAME} host, are shown as
+// status shows them.
+func redactTarget(target string) string {
+	prefix, rest := "", target
+	if scheme, after, ok := strings.Cut(target, "://"); ok && !strings.ContainsAny(scheme, "/?#") {
+		prefix, rest = scheme+"://", after
+	} else if strings.HasPrefix(target, "//") {
+		prefix, rest = "//", target[2:]
+	}
+	tail := rest
+	if prefix != "" {
+		end := authorityEnd(rest)
+		authority := rest[:end]
+		if at := strings.LastIndex(authority, "@"); at >= 0 {
+			authority = "REDACTED" + authority[at:]
+		}
+		prefix += authority
+		tail = rest[end:]
+	}
+	if q := strings.IndexAny(tail, "?#"); q >= 0 {
+		tail = tail[:q] + "?REDACTED"
+	}
+	return prefix + tail
+}
+
+func authorityEnd(s string) int {
+	if end := strings.IndexAny(s, "/?#"); end >= 0 {
+		return end
+	}
+	return len(s)
+}
+
+// diagnoseRouterCache compiles the routing table once per serving generation.
+// Concurrent diagnoses of a generation share one build.
+type diagnoseRouterCache struct {
+	mu    sync.Mutex
+	gen   uint64
+	cfg   *config.Config
+	ready chan struct{}
+	rt    *router.Router
+	err   error
+}
+
+func (c *diagnoseRouterCache) get(gen uint64, cfg *config.Config) (*router.Router, error) {
+	c.mu.Lock()
+	if c.ready == nil || c.gen != gen || c.cfg != cfg {
+		c.gen, c.cfg, c.ready = gen, cfg, make(chan struct{})
+		ready := c.ready
+		c.mu.Unlock()
+		rt, err := router.New(cfg, nil, nil, nil, nil)
+		c.mu.Lock()
+		if c.ready == ready {
+			c.rt, c.err = rt, err
+		}
+		c.mu.Unlock()
+		close(ready)
+		return rt, err
+	}
+	ready := c.ready
+	c.mu.Unlock()
+	<-ready
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ready != ready {
+		// A newer generation replaced the entry; compile this one directly.
+		return router.New(cfg, nil, nil, nil, nil)
+	}
+	return c.rt, c.err
+}
+
+func freshRequestID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return ""
+	}
+	return "diag-" + hex.EncodeToString(b[:])
+}

@@ -808,6 +808,25 @@ a batch requires a new projection before another ordinal edit. These refusals
 occur before persistence and do not change serving traffic. The route tester
 also returns `base_version` alongside emitted candidate selectors.
 
+### Diagnose a request
+
+**Operations → Diagnose** (`/operations/diagnose`) asks why one request went to
+the wrong upstream or failed on the intended route. It posts the method, host,
+path, optional `X-Request-ID` and intended target to `POST /api/v1/diagnose`.
+It renders the same `jul.diagnosis.v1` finding as `jul diagnose`, with
+separate **Simulated route**, **Observed request**, **Limitations** and
+**Next check** sections, and the raw finding under **Diagnosis finding**.
+
+Unlike the route tester above, the simulation uses the **serving** generation,
+not the configuration source, and needs no `config:write`. The tab needs
+`status:read`; without it the Console shows the denial and sends nothing.
+Without `observability:read` the finding is `evidence.permission_denied` and
+still shows the simulation. **Cancel** aborts an in-flight diagnosis, and the
+Console reports that no finding was produced. Targets are shown in their
+published form, never with a resolved secret. Upstream attribution is
+`unattributed` in this release; see
+[Diagnose a request](ask-jul.md#diagnose-a-request).
+
 ### Match predicates, response headers and CORS
 
 A route projection (`GET /api/routes`) reports a location's method predicate
@@ -1395,7 +1414,7 @@ consumes the endpoints below.
 | Streams | `GET /api/streams` |
 | Transcode | `POST /api/transcode/descriptor-upload` |
 | Search & Discovery | `GET /api/search` |
-| Operations | `GET /api/observability/{requests,failing-routes,timeline,upstream-history,cert-history,logs}`, `GET /api/observability/logs/stream` (SSE), `GET /api/admin/health`, `POST /api/admin/client-errors`, `GET /api/events` (SSE) |
+| Operations | `GET /api/observability/{requests,failing-routes,timeline,upstream-history,cert-history,logs}`, `POST /api/v1/diagnose` (Diagnose tab), `GET /api/observability/logs/stream` (SSE), `GET /api/admin/health`, `POST /api/admin/client-errors`, `GET /api/events` (SSE) |
 | Audit | `GET /api/audit`, `GET /api/audit/export` |
 | Config editor / History | `GET /api/config`, `GET /api/config/history[/{id}]`, `POST /api/config/{raw,validate,preview,diff,apply,patch,patch/preview,patch/candidate,patch/apply,rollback}` |
 | Setup Wizard | `GET /api/wizard`, `POST /api/wizard/generate` |

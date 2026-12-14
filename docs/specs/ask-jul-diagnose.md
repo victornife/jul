@@ -1,10 +1,13 @@
 # Ask Jul read-only route/upstream diagnosis (#792): design and acceptance
 
-**Status: design, fixture and acceptance only. Not authorized for
-implementation or deployment evidence.** #792 may consume deployment
-evidence only after the #797 Release 1 record and a #62/#113 decision covering
-the evidence source, permissions, outbound contract, budgets and pilot below.
-This document is the exact scope proposed for that decision.
+**Status: Tranche 1 lab pilot implemented, pending review.** The
+[#62 GO](https://github.com/victornife/jul/issues/62#issuecomment-7679298203)
+selected the read-only, provider-off, disposable-fixture pilot in the
+[decision request](#decision-request-for-62--113) below, under the #113 slot.
+[Pilot implementation](#pilot-implementation-tranche-1) records what shipped
+and which test proves each acceptance row. Upstream attribution (G3) changes
+the runtime evidence contract. It needs its own recorded decision before
+implementation. Deployment evidence remains gated by #797.
 
 Related: [Release 1 decision](ask-jul-release1.md),
 [Release 1 ledger](../reviews/2026-12-13-797-release1-ledger.md),
@@ -195,12 +198,13 @@ own authority. The example is S1 with the product source (the tail).
 | Code | When | Conclusion |
 | --- | --- | --- |
 | `route.unexpected_selection` | A source **names the target**, it agrees with the serving simulation, and that target differs from the intended target | `likely` (simulation + observed target) |
+| `route.indeterminate` | The serving simulation visited a location where `match.headers`, `match.query` or CORS preflight headers could change the winner for the actual request | `unknown` |
 | `upstream.error_observed` | A source **names the target**, it agrees with the serving simulation and the intended target, and the correlated record has an `upstream_reason` | `observed` |
 | `config.file_active_divergence` | Two valid simulations, disk and serving, disagree for the request, and no observed target contradicts the serving simulation | `observed` |
 | `evidence.target_unattributed` | Correlated, consistent observations, but no source names the target. Carries `simulation.intent` (`matches` or `differs`) and the observed `status` and `upstream_reason` as separate evidence | `unknown` |
 | `evidence.observation_unavailable` | Valid simulation, no correlated record | `unknown` |
 | `evidence.stale_generation` | Reference predates the current boot or generation | `unknown` |
-| `evidence.ambiguous` | More than one record, or a method, path or host mismatch | `unknown` |
+| `evidence.ambiguous` | More than one record; a method, path or host mismatch; or a supplied path or host that the tail stores only in a lossy form (redacted or shortened path, bracketed IPv6 host), so equality does not identify the request | `unknown` |
 | `evidence.inconsistent` | Observations disagree with each other, or an observed target disagrees with the serving simulation | `unknown` |
 | `evidence.malformed` | Source unreadable, a record has no status, no route was simulated, or a supplied disk or serving simulation is empty or failed | `unknown` |
 | `evidence.permission_denied` | A required native permission is missing | `unknown` |
@@ -275,6 +279,15 @@ naming one disk source and its permission.
 - **Local only.** Raw configuration, log lines, credentials, headers, bodies
   and arbitrary files stay in authorized local views and are never placed in a
   finding.
+- **Published form only.** Selected targets are projected from the published
+  (unresolved) configuration that `status` uses, never from the effective
+  configuration. A `${env:...}` or `${file:...}` reference stays unresolved.
+  URL userinfo and the query and fragment of every target, including relative
+  and protocol-relative redirects, are replaced with `REDACTED`. The target
+  and the pool name come from one redacted projection: `upstream` is derived
+  from the redacted target and set only when it names a configured pool. If the two
+  configurations do not align location by location, the selection is
+  withheld.
 - **Provider assistance (separately gated).** If approved, only a separate
   `provider_view` is shareable. Jul builds it from closed fields only:
   - `code` and `conclusion`;
@@ -333,6 +346,17 @@ provider disabled unless stated otherwise.
 | A27 | Disk or serving simulation empty or failed, with or without a request record | `evidence.malformed`; never `config.file_active_divergence` |
 | A28 | Every finding's `next_check` | Names only `status:read`/`observability:read` reads (including `jul status`), checks outside Jul, or docs; never the route tester, `config:write`, or an unshipped command |
 | A29 | Live status compared with the finding's recorded target | `current` only when `serving_version` and `boot_id` both match; `superseded` after a reload or restart; `unknown` if either is missing. Never presented as attribution of the earlier request |
+| A30 | Serving target expanded from a `${env:...}` reference holding a canary; literal URL userinfo and query; a pool reference with a query; relative and protocol-relative redirects with a query or fragment | The canary appears in no API, CLI or Console output; targets show the reference or `REDACTED` |
+| A31 | A request field that would break shell quoting | No copyable request, or every argument POSIX single-quoted with `--` before the URL; a shell evaluation yields exactly the intended argument vector |
+| A32 | A visited location rejected or selected by `match.headers` or `match.query`, or an `OPTIONS` method rejection that CORS preflight could bypass | `route.indeterminate`; never the fallback as a selection. A method rejection without preflight widening stays determinate |
+| A33 | Supplied path redacted or shortened by the tail; bracketed IPv6 host | `evidence.ambiguous` |
+| A34 | Evidence read still in progress when the 2-second budget expires | `evidence.limit_reached` at the deadline; the simulation is kept; the principal's slot is held until the read returns |
+| A34a | The selected location is withdrawn | Show the matched location with action `withdrawn`, no target or upstream, and a separate observed outcome if available |
+| A35 | An intended target exactly equals a configured URL with query or userinfo that Diagnose redacts | `simulation.intent` is `unknown`, not `differs`; an intended known pool name still matches |
+| A36 | The published target contains an unresolved environment or file reference | `simulation.intent` is `unknown` for a supplied URL, not `differs`; a known pool name still matches |
+| A37 | An HTTP listener enables `redirect_https`, with a matching proxy location | Show the listener's `redirect_https` action with no matched location, target, upstream or visited candidates; location predicates do not make the redirect indeterminate |
+| A38 | A location rewrite returns a redirect before the proxy action | Show the matched location with action `rewrite_redirect`, no configured target or upstream; the next check names rewrite rules, not upstream logs. Internal rewrites, `last`/`break`, and withdrawal retain serving behavior |
+| A39 | A suggested HTTPS request uses a hostname certificate while the listener is an IP address | Preserve the hostname in the URL for SNI and certificate verification, dial the selected listener directly with `--connect-to`, and reject a mismatched certificate |
 
 ## Native comparison (maintainer rehearsal)
 
@@ -350,6 +374,43 @@ The friction observed:
 The #792 target is one command or panel to the same next check, with the same
 correctness as the oracle script. Fresh-operator timing waits for authorized
 sessions.
+
+## Pilot implementation (Tranche 1)
+
+The pilot ships `POST /api/v1/diagnose` (`status:read`, plus
+`observability:read` for request evidence), `jul diagnose` with text and
+`--json` output, and **Operations → Diagnose** in the Console. All three use
+the single classifier in `internal/diagnose`. Sources: the serving snapshot's
+router (`ExplainListener`), the access-log tail, and the serving
+`serving_version`, `boot_id` and generation activation time. It reads no disk
+configuration, contacts no provider, and sends no traffic. Attribution is
+always `unattributed`.
+
+| Row | Proof |
+| --- | --- |
+| A1, A2, A4, A5, A6, A7, A8, A9, A10, A11, A14, A20, A24, A27 | `TestDiagnoseMatrix` (`internal/diagnose`) and `TestDiagnoseFindings` (`internal/admin`) |
+| A1, A2, A4, A5 (S4b), A6 (sent before the S3b reload), A7, A10, A11, A12, A18, A19, A28 | Live fixture on Full and Lean builds: `scripts/askjul-diagnose-fixture.py --jul …` (`product` column and product controls) |
+| A11, A12 | `TestDiagnosePermissionsThroughRoutes`; Console `diagnose.test.tsx` |
+| A13, A14 (concurrency, duration) | `TestDiagnoseConcurrencyDurationAndCancellation`; Console cancel test |
+| A15 | The fixture passes on a Lean build without `askjul` |
+| A29 | `TestCurrency` and the CLI's `freshness` line |
+| A30 | `TestDiagnoseNeverShowsResolvedSecrets`, `TestRedactTarget` (`internal/admin`); `TestRemoteDiagnoseNeverPrintsResolvedSecrets` (`cmd/jul`, real admin route stack); Console `e2e/diagnose-real-server.spec.ts` (packaged binary: API, CLI and the rendered page) |
+| A31 | `TestCopyableRequestIsShellSafe` (`internal/diagnose`, round-trips through `sh`) |
+| A32 | `TestDiagnoseHeaderAndQueryPredicatesAreIndeterminate`, `TestDiagnoseOPTIONSWithPotentialCORSPreflight` |
+| A33 | `TestDiagnoseLossyTailFormsAreAmbiguous`, `TestIndeterminateAndInexactCorrelation` |
+| A34 | `TestDiagnoseBudgetExpiresDuringRead`; routing reuses one compiled table per serving generation (`TestDiagnoseRouterCompiledOncePerGeneration`) |
+| A34a | `TestDiagnoseReportsEffectiveWithdrawal` |
+| A37 | `TestDiagnoseReportsListenerHTTPSRedirect` |
+| A38 | `TestDiagnoseReportsRedirectingRewrite`, `TestApplyRewritesRedirect`, `TestApplyRewritesPermanent`, `TestApplyRewritesLastBreak`, `TestApplyRewritesDefaultRewrite` |
+| A39 | `TestCopyableHTTPSRequestVerifiesHostname`, `TestCopyableRequestForms` |
+| A3 | Deferred (no approved read-only disk simulation). The oracle keeps the case, and the product returns `evidence.target_unattributed` for S3 |
+| A1b, A2b, A21, A22, A25, A26 | Need a source that names the target (G3). Tranche 2, after its decision |
+| A16, A17, A23 | Provider rows. Out of scope: the pilot is provider-off and its finding records `provider: not_used` |
+
+Known limitation: a request that is still in flight on the previous
+generation when a reload activates the next one can be recorded after the new
+`generation_activated_at`. It is then compared with the new generation. The
+G3 generation stamp on the access record removes this window.
 
 ## Decision request for #62 / #113
 

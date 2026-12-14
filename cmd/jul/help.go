@@ -260,6 +260,7 @@ Inspect or preview a running deployment (remote — requires admin endpoint; rea
   jul diff              Compare a candidate TOML or history revision against active state
   jul export            Export the redacted structured configuration from the live server
   jul diagnostics       Fetch live remote status and capabilities (/api/v1)
+  jul diagnose          Explain one request against the serving routes and access-log tail
   jul cache inspect     Inspect cached HTTP resources without mutating cache state
   jul waf events        Query bounded runtime WAF events (/api/v1/waf/events; --url/--token-file)
   jul postcondition     Evaluate a sharing postcondition (/api/sharing/postcondition/evaluate)
@@ -955,6 +956,28 @@ func allHelpTopics() []helpTopic {
 			Examples: []string{
 				"jul diagnostics --endpoint http://127.0.0.1:9090 --token-file /etc/jul/admin.token",
 				"jul diagnostics --profile prod --json",
+			},
+		},
+		{
+			Key:     "diagnose",
+			Summary: "explain which route the serving configuration selects for a request and what was observed",
+			Usage: []string{
+				"jul diagnose [--endpoint <url> | --profile <name>] --host <host[:port]> --path <path> [--method GET] [--listen addr] [--request-id id] [--intended-target target] [--json]",
+			},
+			Scope:        "Remote (/api/v1/diagnose) · requires admin endpoint · read-only; sends no traffic. Needs status:read; request evidence also needs observability:read.",
+			RemoteCommon: true,
+			Details: []string{
+				"Simulates the request against the serving snapshot (never the file on disk) and correlates one --request-id with the bounded access-log tail (512 records, 1 MiB, 2 s, one diagnosis per principal).",
+				"The finding (jul.diagnosis.v1) keeps the simulated route, the observed status and upstream_reason, upstream attribution and the conclusion separate. The access-log tail names no upstream, so attribution is reported as unattributed.",
+				"Pass --sent-under-version and --sent-under-boot from 'jul status' taken before sending the request; a later reload or restart then makes the reference stale instead of misattributed.",
+				"Without observability:read the simulation is still shown and the finding is evidence.permission_denied. ask:use grants no evidence.",
+				"Every unknown finding names a next check that needs only status:read or observability:read.",
+				"Exits 0 whenever a finding is produced, whatever its code, and 130 when cancelled first. Walkthrough: docs/ask-jul.md#diagnose-a-request.",
+			},
+			FlagSet: func() *flag.FlagSet { fs, _, _ := newRemoteDiagnoseFlagSet(); return fs },
+			Examples: []string{
+				"jul diagnose --profile lab --host 127.0.0.1:18081 --path /api/ --request-id diag-s1 --intended-target http://127.0.0.1:18083",
+				"jul diagnose --profile lab --host 127.0.0.1:18081 --path /api/ --json",
 			},
 		},
 		{

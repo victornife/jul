@@ -192,6 +192,7 @@ route it asked for.
 | `/api/v1/cache/purge/preview` | POST | external | `cache:purge` |
 | `/api/v1/cache/purge` | POST | external | `cache:purge` |
 | `/api/v1/cache/purges/{operation_id}` | GET | external | any of `cache:purge`, `audit:read`, `admin:manage` |
+| `/api/v1/diagnose` | POST | external | `status:read`; request evidence also needs `observability:read` |
 
 The probes and the scrape target keep their **current unversioned paths**.
 Moving a liveness probe or a Prometheus target under `/api/v1` would break every
@@ -629,6 +630,71 @@ keeping `file_owned` configuration files strictly read-only remotely.
   256-entry ledger (persisted to `.jul-cache-purge-ledger` when
   `[cache].disk_path` is configured; returns `503 storage_unavailable` if the
   on-disk ledger is unreadable).
+
+### `POST /api/v1/diagnose`
+
+Explains one request (#792): which location and target the **serving**
+generation selects for its method, host and path, and what the access-log tail
+recorded for its `X-Request-ID`. The response is one `jul.diagnosis.v1`
+finding, the same object `jul diagnose --json` prints under `.diagnosis` and
+the Console's **Operations → Diagnose** renders. The call is read-only. It
+sends no traffic, never reads the configuration file on disk, and does not need
+`config:write`.
+
+- **Body:** `host` and `path` (required); `method` (default `GET`), `listen`,
+  `request_id`, `intended_target`, `sent_under` and `target` (each
+  `{serving_version, boot_id}`) are optional.
+- **Permissions:** `status:read` runs the simulation. Without
+  `observability:read` the finding is `evidence.permission_denied` and still
+  shows the simulation. `ask:use` grants nothing here.
+- **Binding:** `target` must equal the live `serving_version`/`boot_id`, or
+  the finding is `target.mismatch` and no evidence is read. If `sent_under`
+  differs from the live target, the request belongs to another generation and
+  the finding is `evidence.stale_generation`.
+- **Budgets:** one request ID, at most 512 tail records and 1 MiB of record
+  data, 2 seconds, and one diagnosis at a time per principal. Hitting a budget
+  yields `evidence.limit_reached` with no conclusion. The duration budget
+  covers routing and the evidence read: the response does not wait for a read
+  that is still running, and the principal's slot stays held until that read
+  returns. Routing reuses one compiled table per serving generation.
+- **Data:** selected targets are projected from the published (unresolved)
+  configuration, as `GET /api/v1/status` shows it. Secret references stay
+  unresolved. URL userinfo and the query and fragment of any target, including
+a relative or protocol-relative redirect, read `REDACTED`. `upstream` is
+derived from the redacted target and set only when it names a configured
+pool. When redaction changes a target or the target contains an unresolved
+reference, `simulation.intent` is `unknown` for a supplied URL; a matching
+configured `upstream` pool name remains comparable. The
+  request takes no headers or query string. The finding is `route.indeterminate`
+  when `match.headers`, `match.query`, or the CORS preflight headers on an
+  `OPTIONS` request could change the winner. A matched withdrawn location
+  has `selected.action: "withdrawn"` and omits `target` and `upstream`; the
+  serving withdrawal gate returns 403 instead of running the configured action.
+  The simulation uses an HTTP request. With `redirect_https` enabled, it
+  reports `selected.match_type: "listener"`, an empty `match`, and action
+  `redirect_https`, with no target or upstream: the listener redirects before
+  evaluating any location.
+  A redirecting location rewrite reports `selected.action: "rewrite_redirect"`
+  and the matched location, without the configured target or upstream.
+  A path or host that the tail stores only in a redacted, shortened or
+  truncated form makes it `evidence.ambiguous`. `next_check.request` is
+  offered only for `GET`/`HEAD` with a valid host and listener, and each
+  argument is POSIX single-quoted. For HTTPS it preserves the hostname in the
+  URL and uses `--connect-to` to dial the listener directly without disabling
+  certificate verification.
+- **Fields:** the finding keeps `simulation`, observed `evidence`,
+  `attribution` (always `unattributed` today, because the tail names no
+  upstream) and `conclusion` separate. It also carries `limitations`, a
+  `next_check` that needs only `status:read` or `observability:read`, and
+  `provenance` (`records_read`, `bytes_read`, `duration_ms`, `provider:
+  not_used`).
+- **Errors:** `400 invalid_request` for a missing host or path or a malformed
+  body, `401`/`403` per the route permission, and `operation_failed` if the
+  caller disconnects first, with no finding produced.
+
+The finding codes and rules are in the
+[diagnosis specification](specs/ask-jul-diagnose.md). The operator
+walkthrough is [Diagnose a request](ask-jul.md#diagnose-a-request).
 
 ## What is deliberately not published
 

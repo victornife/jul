@@ -589,7 +589,7 @@ func (p *ReloadPlan) Publish() (retirePrev func(), err error) {
 		p.s.rawCfg = p.Candidate.Raw
 		state := p.runtimeState(current.genID)
 		commitPacingPublications(pacingPublications, func() {
-			p.s.runtimeState.Store(state)
+			p.s.storeRuntimeState(state)
 		})
 		return nil, nil
 	}
@@ -697,7 +697,7 @@ func (p *ReloadPlan) Publish() (retirePrev func(), err error) {
 		state := p.runtimeState(p.GenID)
 		commitPacingPublications(pacingPublications, func() {
 			p.s.handlers.Store(newGen)
-			p.s.runtimeState.Store(state)
+			p.s.storeRuntimeState(state)
 		})
 	} else {
 		p.s.handlers.Store(newGen)
@@ -789,7 +789,7 @@ func (p *ReloadPlan) publishRuntimeState() {
 	if g := p.s.handlers.Load(); g != nil {
 		gen = g.genID
 	}
-	p.s.runtimeState.Store(p.runtimeState(gen))
+	p.s.storeRuntimeState(p.runtimeState(gen))
 }
 
 func (p *ReloadPlan) runtimeState(gen uint64) *runtimeState {

@@ -18,6 +18,12 @@ or upstream (G3), so it cannot establish the target. "tail+fixture_marker"
 adds the lab-only response marker, which stands in for a target-identifying
 source that Jul does not have yet.
 
+Each scenario is also diagnosed by the shipped product as the reader
+principal, through POST /api/v1/diagnose (the Console's source) and
+`jul diagnose --json`. Both findings must match the ground truth's "product"
+row and each other apart from volatile fields (A18), and a diagnosis must not
+change status, the access-log tail or serving (A19).
+
 It exits non-zero on any mismatch. The evidence file holds no token, and the
 lab path is replaced by $LAB.
 """
@@ -114,8 +120,11 @@ class Lab:
         self.lab = lab
         self.admin_token = secrets.token_hex(24)
         self.reader_token = secrets.token_hex(24)
+        self.status_token = secrets.token_hex(24)
+        self.ask_token = secrets.token_hex(24)
         self.env = dict(lab_env(os.environ), FIXTURE_ADMIN_TOKEN=self.admin_token,
-                        FIXTURE_READER_TOKEN=self.reader_token)
+                        FIXTURE_READER_TOKEN=self.reader_token, FIXTURE_STATUS_TOKEN=self.status_token,
+                        FIXTURE_ASK_TOKEN=self.ask_token)
         self.upstreams: dict[int, subprocess.Popen] = {}
         self.server: subprocess.Popen | None = None
         self.server_toml = lab / "server.toml"
@@ -208,11 +217,37 @@ class Lab:
                              body={"method": req["method"], "host": req["host"], "path": req["path"]})
         return code, (json.loads(body) if code == 200 else {})
 
-    def tail_record(self, request_id: str) -> dict | None:
+    def tail(self) -> list[dict]:
         code, _, body = http("GET", f"{ADMIN}/api/observability/logs?limit={TAIL_LIMIT}", token=self.reader_token)
         if code != 200:
             raise FixtureError(f"log tail returned {code}")
-        matches = [entry for entry in json.loads(body) if entry.get("request_id") == request_id]
+        return json.loads(body)
+
+    def diagnose_api(self, body: dict, token: str | None = None) -> tuple[int, dict]:
+        code, _, raw = http("POST", ADMIN + "/api/v1/diagnose", token=token if token is not None else self.reader_token,
+                            body=body)
+        return code, json.loads(raw or b"{}")
+
+    def diagnose_cli(self, body: dict) -> dict:
+        """`jul diagnose --json` as the reader; the token goes on stdin, as for `jul status`."""
+        args = [self.jul, "diagnose", "--json", "--endpoint", ADMIN, "--token-file", "-",
+                "--method", body["method"], "--host", body["host"], "--path", body["path"]]
+        for flag, key in (("--request-id", "request_id"), ("--intended-target", "intended_target")):
+            if body.get(key):
+                args += [flag, body[key]]
+        for prefix, key in (("--sent-under", "sent_under"), ("--target", "target")):
+            for suffix, field in (("-version", "serving_version"), ("-boot", "boot_id")):
+                if (body.get(key) or {}).get(field):
+                    args += [prefix + suffix, body[key][field]]
+        res = subprocess.run(args, input=self.reader_token, capture_output=True, text=True, timeout=30,
+                             env=lab_env(self.env))
+        out = json.loads(res.stdout or "{}")
+        if res.returncode != 0 or not out.get("ok"):
+            raise FixtureError(f"jul diagnose --json failed ({res.returncode}): {out.get('error')}")
+        return out["diagnosis"]
+
+    def tail_record(self, request_id: str) -> dict | None:
+        matches = [entry for entry in self.tail() if entry.get("request_id") == request_id]
         if len(matches) > 1:
             return {"ambiguous": "duplicate request id"}
         return matches[0] if matches else None
@@ -494,6 +529,67 @@ def check(failures: list[str], scenario: str, label: str, got, want) -> None:
         failures.append(f"{scenario}: {label}: got {got!r}, want {want!r}")
 
 
+# Fields that legitimately differ between two diagnoses of the same evidence:
+# when it ran, how long it took, and the fresh request ID in a suggested request.
+VOLATILE = (("freshness", "observed_at"), ("provenance", "duration_ms"), ("next_check", "request"))
+
+
+def comparable(finding: dict) -> dict:
+    out = json.loads(json.dumps(finding))
+    for section, key in VOLATILE:
+        (out.get(section) or {}).pop(key, None)
+    return out
+
+
+def finding_summary(finding: dict) -> dict:
+    observed = [e for e in finding.get("evidence", []) if e.get("type") == "observed"]
+    return {
+        "code": finding.get("code"),
+        "conclusion": finding.get("conclusion"),
+        "intent": finding.get("simulation", {}).get("intent"),
+        "attribution": finding.get("attribution"),
+        "simulated": any(e.get("type") == "simulated" and e.get("selected") for e in finding.get("evidence", [])),
+        "observed_status": observed[0].get("status") if observed else None,
+        "upstream_reason": observed[0].get("upstream_reason") if observed else None,
+        "provider": finding.get("provenance", {}).get("provider"),
+    }
+
+
+def next_check_text(finding: dict) -> str:
+    nc = finding.get("next_check", {})
+    parts = [nc.get("confirm", "")]
+    for c in nc.get("jul") or []:
+        parts += [c.get("cli", ""), c.get("api", "")]
+    return " ".join(parts)
+
+
+def diagnose_product(lab: "Lab", failures: list[str], sid: str, body: dict, want: dict) -> dict:
+    """Diagnose through the API and the CLI as the reader; both must agree with the truth and each other."""
+    before_status = lab.status()
+    before_tail = len(lab.tail())
+    t0 = time.monotonic()
+    code, api = lab.diagnose_api(body)
+    api_seconds = time.monotonic() - t0
+    check(failures, sid, "product API status", code, 200)
+    cli = lab.diagnose_cli(body)
+    summary = finding_summary(api)
+    for key, value in want.items():
+        check(failures, sid, f"product.{key}", summary.get(key), value)
+    check(failures, sid, "product schema", api.get("schema"), "jul.diagnosis.v1")
+    check(failures, sid, "A18 CLI equals API finding", comparable(cli), comparable(api))
+    for problem in next_check_problems(next_check_text(api)):
+        failures.append(f"{sid}: product next check: {problem}")
+    after_status = lab.status()
+    check(failures, sid, "A19 diagnosis leaves serving_version", after_status["serving_version"],
+          before_status["serving_version"])
+    check(failures, sid, "A19 diagnosis leaves boot_id", after_status["boot_id"], before_status["boot_id"])
+    check(failures, sid, "A19 diagnosis sends no traffic", len(lab.tail()), before_tail)
+    prov = api.get("provenance", {})
+    return {**summary, "records_read": prov.get("records_read"), "bytes_read": prov.get("bytes_read"),
+            "server_duration_ms": prov.get("duration_ms"), "api_seconds": round(api_seconds, 3),
+            "cli_matches_api": comparable(cli) == comparable(api)}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--jul", help="Jul binary to exercise (Lean or Full)")
@@ -518,7 +614,7 @@ def main() -> int:
     lab_dir = Path(tempfile.mkdtemp(prefix="jul-792."))
     lab = Lab(os.path.abspath(args.jul), lab_dir)
     failures: list[str] = []
-    evidence: dict = {"schema": "jul.askjul.diagnose-native-evidence.v2", "kind": "native_tools_only",
+    evidence: dict = {"schema": "jul.askjul.diagnose-native-evidence.v3", "kind": "native_tools_only",
                       "provider": "none", "scenarios": [], "permissions": {}, "native_regression": {}}
     started = time.monotonic()
     try:
@@ -537,8 +633,13 @@ def main() -> int:
         lab.start_server()
 
         def record(sid: str, obs: dict, status: dict, sim_result: dict, t0: float, *,
-                   disk_result: dict | None = None, boot_changed: bool = False) -> None:
+                   disk_result: dict | None = None, boot_changed: bool = False,
+                   sent_under: dict | None = None) -> None:
             truth_row = next(s for s in truth["scenarios"] if s["id"] == sid)
+            body = {**req, "request_id": truth_row["request_id"], "intended_target": truth["intended_target"]}
+            if sent_under is not None:
+                body["sent_under"] = {k: sent_under[k] for k in ("serving_version", "boot_id")}
+            product = diagnose_product(lab, failures, sid, body, truth_row["product"])
             serving_sim = simulated(sim_result)
             disk_sim = simulated(disk_result) if disk_result is not None else None
             if "simulated" in truth_row:
@@ -570,11 +671,12 @@ def main() -> int:
                 "simulated": serving_sim, "disk_simulated": disk_sim, "base_version": sim_result.get("base_version"),
                 "serving_version_suffix": status["serving_version"][-12:], "boot_id": status["boot_id"],
                 "config_state": status.get("config_state"), "boot_changed": boot_changed,
-                "seconds": round(time.monotonic() - t0, 3),
+                "product": product, "seconds": round(time.monotonic() - t0, 3),
             })
 
         # S1: the exact /api/ location shadows the API prefix.
         t0 = time.monotonic()
+        pre1 = lab.status()
         obs = observe(lab, req, "diag-s1-wrong-route")
         code, sim = lab.route_test(req)
         status1 = lab.status()
@@ -583,7 +685,27 @@ def main() -> int:
                     "JUL_ENDPOINT": "https://operator.invalid"}
         check(failures, "setup", "caller JUL_TOKEN_FILE/JUL_TOKEN/JUL_ENDPOINT ignored",
               lab.cli_status(poisoned).get("serving_version"), status1["serving_version"])
-        record("S1-wrong-route", obs, status1, sim, t0)
+        record("S1-wrong-route", obs, status1, sim, t0, sent_under=pre1)
+
+        # Product-only negative controls on the S1 generation (A11-A16).
+        s1_body = {**req, "request_id": "diag-s1-wrong-route", "intended_target": truth["intended_target"]}
+        controls = {}
+        code, found = lab.diagnose_api({**s1_body, "target": {"serving_version": "ev1:not-serving"}})
+        controls["target_mismatch"] = [code, found.get("code"), len(found.get("evidence") or [])]
+        code, found = lab.diagnose_api(s1_body, token=lab.status_token)
+        controls["status_only"] = [code, found.get("code"),
+                                   any(e.get("type") == "observed" for e in found.get("evidence") or [])]
+        controls["ask_only"] = [lab.diagnose_api(s1_body, token=lab.ask_token)[0]]
+        controls["anonymous"] = [lab.diagnose_api(s1_body, token="")[0]]
+        lab.send(req, "diag-dup")
+        lab.send(req, "diag-dup")
+        code, found = lab.diagnose_api({**s1_body, "request_id": "diag-dup"})
+        controls["duplicate_request_id"] = [code, found.get("code")]
+        code, found = lab.diagnose_api({**req, "intended_target": truth["intended_target"]})
+        controls["no_request_id"] = [code, found.get("code"), bool(found.get("next_check", {}).get("request"))]
+        evidence["product_controls"] = controls
+        for key, want in truth["product_controls"].items():
+            check(failures, "product controls", key, controls.get(key), want)
 
         # S4a: a valid simulation with no runtime observation for the reference.
         t0 = time.monotonic()
@@ -604,7 +726,7 @@ def main() -> int:
               sim_disk.get("base_version") != sim.get("base_version"), True)
         # The S1 simulation was taken while the disk matched serving, and serving
         # has not changed since, so it stands for the serving simulation (G1).
-        record("S3-file-active-divergence", obs, status3, sim, t0, disk_result=sim_disk)
+        record("S3-file-active-divergence", obs, status3, sim, t0, disk_result=sim_disk, sent_under=status1)
 
         # S3b: after the file-owned reload the observation agrees with the simulation.
         t0 = time.monotonic()
@@ -613,7 +735,13 @@ def main() -> int:
         code, sim = lab.route_test(req)
         status3b = lab.status()
         check(failures, "S3b-after-reload", "S3 target currency", target_currency(status3, lab.cli_status()), "superseded")
-        record("S3b-after-reload", obs, status3b, sim, t0)
+        record("S3b-after-reload", obs, status3b, sim, t0, sent_under=status3b)
+        code, found = lab.diagnose_api({**req, "request_id": "diag-s3-divergence",
+                                        "intended_target": truth["intended_target"],
+                                        "sent_under": {k: status3[k] for k in ("serving_version", "boot_id")}})
+        evidence["product_controls"]["sent_before_reload"] = [code, found.get("code")]
+        check(failures, "product controls", "sent_before_reload", [code, found.get("code")],
+              truth["product_controls_after_reload"]["sent_before_reload"])
         evidence["native_regression"]["reload_changed_serving_version"] = new_version != status3["serving_version"]
 
         # S2: the intended route is selected but its upstream refuses connections.
@@ -622,7 +750,7 @@ def main() -> int:
         obs = observe(lab, req, "diag-s2-upstream-error")
         code, sim = lab.route_test(req)
         status2 = lab.status()
-        record("S2-intended-route-upstream-error", obs, status2, sim, t0)
+        record("S2-intended-route-upstream-error", obs, status2, sim, t0, sent_under=status2)
 
         # S4b: after a restart the process-local tail no longer holds the record.
         t0 = time.monotonic()
@@ -637,7 +765,7 @@ def main() -> int:
         truth_row = next(s for s in truth["scenarios"] if s["id"] == "S4b-stale-after-restart")
         check(failures, "S4b-stale-after-restart", "file record",
               {k: (file_only or {}).get(k) for k in ("status", "upstream_reason")}, truth_row["observed_in_file_only"])
-        record("S4b-stale-after-restart", obs, status4, sim, t0, boot_changed=boot_changed)
+        record("S4b-stale-after-restart", obs, status4, sim, t0, boot_changed=boot_changed, sent_under=status2)
 
         # Native evidence permissions are independent of any provider permission.
         perms = truth["permissions"]
@@ -667,15 +795,16 @@ def main() -> int:
     evidence["seconds"] = round(time.monotonic() - started, 3)
     evidence["failures"] = failures
     text = json.dumps(evidence, indent=2, sort_keys=True).replace(str(lab_dir), "$LAB")
-    if any(secret in text for secret in (lab.admin_token, lab.reader_token)):
+    if any(secret in text for secret in (lab.admin_token, lab.reader_token, lab.status_token, lab.ask_token)):
         print("stop: refusing to write evidence containing a token", file=sys.stderr)
         return 1
     if args.evidence:
         Path(args.evidence).write_text(text + "\n")
     for row in evidence["scenarios"]:
         tail, marker = (row["findings"][p]["finding"] for p in SOURCE_PROFILES)
-        print(f"{row['id']:34} tail={tail!s:30} tail+marker={marker}")
+        print(f"{row['id']:34} tail={tail!s:30} tail+marker={marker!s:30} product={row['product']['code']}")
     print(f"permissions {evidence['permissions']}")
+    print(f"product controls {evidence.get('product_controls')}")
     if args.keep:
         print(f"lab kept at {lab_dir}")
     if failures:

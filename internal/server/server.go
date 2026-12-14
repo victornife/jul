@@ -386,6 +386,23 @@ type runtimeState struct {
 	Listeners map[string]BoundListenerInfo
 	// Generation is the current handler generation ID.
 	Generation uint64
+	// ActivatedAt is when this generation and effective version began serving.
+	// It is stamped after the handler swap, so a request record older than it
+	// may belong to an earlier generation.
+	ActivatedAt time.Time
+}
+
+// storeRuntimeState publishes state, stamping when it began serving. A
+// republication of the same generation and effective version, such as a
+// listener-set refresh, keeps the earlier activation time.
+func (s *Server) storeRuntimeState(state *runtimeState) {
+	if prev := s.runtimeState.Load(); prev != nil && !prev.ActivatedAt.IsZero() &&
+		prev.Generation == state.Generation && prev.EffectiveVersion == state.EffectiveVersion {
+		state.ActivatedAt = prev.ActivatedAt
+	} else {
+		state.ActivatedAt = time.Now()
+	}
+	s.runtimeState.Store(state)
 }
 
 // LastReload returns a copy of the most recent reload outcome. It returns nil
@@ -627,6 +644,10 @@ type LiveSnapshot struct {
 
 	// Exchanges is the process-lifetime active exchange and upgrade registry (#642).
 	Exchanges *respwriter.ExchangeRegistry
+
+	// ActivatedAt is when Generation and EffectiveVersion began serving. A
+	// request recorded before it cannot be attributed to this snapshot.
+	ActivatedAt time.Time
 }
 
 // Exchanges returns the server's active exchange and upgrade registry.
@@ -651,6 +672,7 @@ func (s *Server) LiveSnapshot() LiveSnapshot {
 			Listeners:        copyListenerMap(rs.Listeners),
 			Generation:       rs.Generation,
 			Exchanges:        s.exchanges,
+			ActivatedAt:      rs.ActivatedAt,
 		}
 	}
 	return LiveSnapshot{Listeners: map[string]BoundListenerInfo{}, Exchanges: s.exchanges}
@@ -668,7 +690,7 @@ func (s *Server) RawConfigForGeneration(generation uint64) *config.Config {
 // publishRuntimeStateDirect atomically publishes a runtimeState from the
 // server's current fields. It is used by Run before serving begins.
 func (s *Server) publishRuntimeStateDirect(gen uint64) {
-	s.runtimeState.Store(&runtimeState{
+	s.storeRuntimeState(&runtimeState{
 		PluginModules:    s.loadedPluginModuleDigests(),
 		EffectiveConfig:  s.cfg,
 		EffectiveVersion: s.versions.Config(s.cfg),
@@ -750,7 +772,7 @@ func New(cfg *config.Config, rawStartupCfg *config.Config, startupFP lifecycle.F
 		loadedAccessFiles: captureLoadedAccessFiles(cfg),
 		serveErr:          make(chan error, 8),
 	}
-	s.runtimeState.Store(&runtimeState{EffectiveConfig: cfg, EffectiveVersion: versions.Config(cfg), RawConfig: rawStartupCfg, Listeners: map[string]BoundListenerInfo{}})
+	s.storeRuntimeState(&runtimeState{EffectiveConfig: cfg, EffectiveVersion: versions.Config(cfg), RawConfig: rawStartupCfg, Listeners: map[string]BoundListenerInfo{}})
 	return s
 }
 

@@ -634,3 +634,35 @@ func TestX509SystemPoolSanityForCoverage(t *testing.T) {
 		t.Logf("system pool unavailable in this environment: %v", err)
 	}
 }
+
+func TestDiagnoseSendsScopeAndDecodesFinding(t *testing.T) {
+	mode := "ok"
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var got adminapi.DiagnoseRequest
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/diagnose" || json.NewDecoder(r.Body).Decode(&got) != nil ||
+			got.RequestID != "diag-1" || got.SentUnder == nil || got.SentUnder.BootID != "b1" {
+			t.Errorf("unexpected request %s %s %+v", r.Method, r.URL.Path, got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if mode == "denied" {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"code":"forbidden","message":"denied"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"schema":"jul.diagnosis.v1","code":"evidence.target_unattributed","attribution":"unattributed"}`))
+	}))
+	defer ts.Close()
+	c, err := New(Config{Endpoint: ts.URL, Token: "test-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := adminapi.DiagnoseRequest{Host: "h", Path: "/", RequestID: "diag-1", SentUnder: &adminapi.DiagnosisTarget{BootID: "b1"}}
+	d, _, err := c.Diagnose(context.Background(), req)
+	if err != nil || d.Code != adminapi.DiagnosisTargetUnattributed || d.Attribution != "unattributed" {
+		t.Fatal(d, err)
+	}
+	mode = "denied"
+	if _, _, err := c.Diagnose(context.Background(), req); err == nil {
+		t.Fatal("a 403 must surface as an error, not an empty finding")
+	}
+}

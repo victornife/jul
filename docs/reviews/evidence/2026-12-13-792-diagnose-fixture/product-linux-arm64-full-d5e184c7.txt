@@ -1,0 +1,9 @@
+S1-wrong-route                     tail=evidence.target_unattributed   tail+marker=route.unexpected_selection     product=evidence.target_unattributed
+S4a-no-observation                 tail=evidence.observation_unavailable tail+marker=evidence.observation_unavailable product=evidence.observation_unavailable
+S3-file-active-divergence          tail=config.file_active_divergence  tail+marker=config.file_active_divergence  product=evidence.target_unattributed
+S3b-after-reload                   tail=evidence.target_unattributed   tail+marker=None                           product=evidence.target_unattributed
+S2-intended-route-upstream-error   tail=evidence.target_unattributed   tail+marker=evidence.target_unattributed   product=evidence.target_unattributed
+S4b-stale-after-restart            tail=evidence.stale_generation      tail+marker=evidence.stale_generation      product=evidence.stale_generation
+permissions {'anonymous_logs_tail': 401, 'reader_logs_tail': 200, 'reader_status': 200, 'reader_route_test': 403, 'admin_route_test': 200}
+product controls {'target_mismatch': [200, 'target.mismatch', 0], 'status_only': [200, 'evidence.permission_denied', False], 'ask_only': [403], 'anonymous': [401], 'duplicate_request_id': [200, 'evidence.ambiguous'], 'no_request_id': [200, 'evidence.observation_unavailable', True], 'sent_before_reload': [200, 'evidence.stale_generation']}
+PASS 6 scenarios in 0.816s

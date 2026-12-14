@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"sort"
 
 	"jul/internal/config"
 )
@@ -56,6 +57,9 @@ type Explanation struct {
 	// Selected indexes Candidates, or is -1 when nothing matched and the request
 	// would be answered with the router's ordinary 404.
 	Selected int
+	// RewriteRedirect reports a redirecting rewrite before the location action,
+	// unless a listener redirect or withdrawal gate takes precedence.
+	RewriteRedirect bool
 }
 
 // SelectedCandidate returns the winning candidate, if any.
@@ -75,8 +79,36 @@ func (e Explanation) SelectedCandidate() (RouteCandidate, bool) {
 // connection, so every configured block is considered and a block with no
 // server_names acts as the default. Location selection is identical code.
 func (r *Router) Explain(host string, req *http.Request) Explanation {
+	return explainServer(r.bestServerForHost(host), req)
+}
+
+// ExplainListener resolves req exactly as For(addr) would. Server selection is
+// scoped to the listen address, so a block on another address is never
+// considered. An address with no compiled server matches nothing.
+func (r *Router) ExplainListener(addr, host string, req *http.Request) Explanation {
+	ar := r.byAddr[addr]
+	if ar == nil {
+		return Explanation{Selected: -1}
+	}
+	srv, _ := ar.match(host)
+	return explainServer(srv, req)
+}
+
+// ListenersForHost returns, sorted, every listen address that would accept a
+// request for host, by server_name or as the address's default server.
+func (r *Router) ListenersForHost(host string) []string {
+	var out []string
+	for addr, ar := range r.byAddr {
+		if srv, _ := ar.match(host); srv != nil {
+			out = append(out, addr)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func explainServer(srv *serverRoute, req *http.Request) Explanation {
 	out := Explanation{Selected: -1}
-	srv := r.bestServerForHost(host)
 	if srv == nil {
 		return out
 	}
@@ -97,6 +129,10 @@ func (r *Router) Explain(host string, req *http.Request) Explanation {
 			candidate.Selected = true
 			out.Candidates = append(out.Candidates, candidate)
 			out.Selected = len(out.Candidates) - 1
+			if loc.withdrawn == nil && (srv.redirectHTTPS == 0 || req.TLS != nil) {
+				_, _, status := evaluateRewrites(loc.rewrites, canonicalPath(req.URL.Path))
+				out.RewriteRedirect = status != 0
+			}
 			return true
 		}
 		candidate.Rejection = failure.field()

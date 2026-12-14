@@ -115,6 +115,7 @@ export function App() {
         />
         <Route path="/search" element={<SearchPanel />} />
         <Route path="/operations" element={<OperationsPanel tab="diagnostics" />} />
+        <Route path="/operations/diagnose" element={<OperationsPanel tab="diagnose" />} />
         <Route path="/operations/events" element={<OperationsPanel tab="events" />} />
         <Route path="/operations/logs" element={<OperationsPanel tab="logs" />} />
         <Route path="/operations/timeline" element={<OperationsPanel tab="timeline" />} />

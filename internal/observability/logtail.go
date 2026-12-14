@@ -98,6 +98,13 @@ func (t *LogTail) Log(rec middleware.AccessRecord) {
 	})
 }
 
+// TailForm returns host and path as the tail records them: the host without
+// its port and the path redacted, so a caller can correlate a request with a
+// tail entry without reproducing the redaction.
+func TailForm(host, path string) (string, string) {
+	return hostLabel(host), SanitizePath(path)
+}
+
 // peerIfDifferent returns the direct transport peer only when it differs from
 // the canonical client, so an ordinary direct request carries one address
 // rather than the same value twice.

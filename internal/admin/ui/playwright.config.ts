@@ -60,6 +60,7 @@ export default defineConfig({
       // real-server project: API-level and browser tests against a real jul binary.
       name: "real-server",
       testMatch: [
+        "e2e/diagnose-real-server.spec.ts",
         "e2e/inspection-real-server.spec.ts",
         "e2e/real-server.spec.ts",
         "e2e/quota-real-server.spec.ts",
@@ -74,6 +75,11 @@ export default defineConfig({
         baseURL: realServerURL,
         extraHTTPHeaders: { Authorization: "Bearer jul-e2e-test-token" },
       },
+    },
+    {
+      name: "diagnose-real-server",
+      testMatch: ["e2e/diagnose-real-server.spec.ts"],
+      use: { ...devices["Desktop Chrome"] },
     },
     {
       name: "inspection-real-server",

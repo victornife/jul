@@ -26,6 +26,16 @@ default_role = "viewer"
 name = "diagnose_reader"
 permissions = ["status:read", "observability:read"]
 
+# Negative controls for the product diagnosis: status without evidence, and the
+# Ask Jul provider permission alone, which grants no evidence access.
+[[admin.rbac.roles]]
+name = "status_only"
+permissions = ["status:read"]
+
+[[admin.rbac.roles]]
+name = "ask_only"
+permissions = ["ask:use"]
+
 [[admin.rbac.principals]]
 name = "fixture-admin"
 role = "admin"
@@ -35,3 +45,13 @@ token = "${env:FIXTURE_ADMIN_TOKEN}"
 name = "fixture-reader"
 role = "diagnose_reader"
 token = "${env:FIXTURE_READER_TOKEN}"
+
+[[admin.rbac.principals]]
+name = "fixture-status-only"
+role = "status_only"
+token = "${env:FIXTURE_STATUS_TOKEN}"
+
+[[admin.rbac.principals]]
+name = "fixture-ask-only"
+role = "ask_only"
+token = "${env:FIXTURE_ASK_TOKEN}"

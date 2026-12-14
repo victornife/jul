@@ -86,6 +86,9 @@ func TestLogTailLogRedactsAndNormalizes(t *testing.T) {
 	if e.PeerIP != "" {
 		t.Errorf("peer_ip = %q, want omitted when it equals the client", e.PeerIP)
 	}
+	if h, p := TailForm("api.example.com:8443", "/users/12345/orders?token=secret"); h != e.Host || p != e.Path {
+		t.Errorf("TailForm = %q %q, want the recorded %q %q", h, p, e.Host, e.Path)
+	}
 }
 
 func TestLogTailUpstreamReasonIsBounded(t *testing.T) {
