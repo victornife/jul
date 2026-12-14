@@ -351,6 +351,7 @@ provider disabled unless stated otherwise.
 | A32 | A visited location rejected or selected by `match.headers` or `match.query` | `route.indeterminate`; never the fallback as a selection. A `match.methods` rejection stays determinate |
 | A33 | Supplied path redacted or shortened by the tail; bracketed IPv6 host | `evidence.ambiguous` |
 | A34 | Evidence read still in progress when the 2-second budget expires | `evidence.limit_reached` at the deadline; the simulation is kept; the principal's slot is held until the read returns |
+| A35 | An intended target exactly equals a configured URL with query or userinfo that Diagnose redacts | `simulation.intent` is `unknown`, not `differs`; an intended known pool name still matches |
 
 ## Native comparison (maintainer rehearsal)
 

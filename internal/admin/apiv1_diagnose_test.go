@@ -469,7 +469,17 @@ func TestDiagnoseNeverShowsResolvedSecrets(t *testing.T) {
 			t.Fatalf("intent must not compare against the resolved target: %+v", d.Simulation)
 		}
 	}
-	_, d, _ := diagnoseRequest(t, s, s1Body, context.Background())
+	queryTarget := `{"host":"127.0.0.1:18081","path":"/pool/","intended_target":"http://backend?token=` + canary + `"}`
+	_, d, out := diagnoseRequest(t, s, queryTarget, context.Background())
+	out = strings.ReplaceAll(out, `"intended_target":"http://backend?token=`+canary+`"`, "")
+	if strings.Contains(out, canary) || d.Simulation.Intent != "unknown" {
+		t.Fatalf("redaction must prevent an intent comparison without exposing the target: %s", out)
+	}
+	_, d, _ = diagnoseRequest(t, s, `{"host":"127.0.0.1:18081","path":"/pool/","intended_target":"backend"}`, context.Background())
+	if d.Simulation.Intent != "matches" {
+		t.Fatalf("a known pool name remains comparable after target redaction: %+v", d.Simulation)
+	}
+	_, d, _ = diagnoseRequest(t, s, s1Body, context.Background())
 	if got := d.Evidence[0].Selected.Target; got != "http://${env:DIAG_TARGET}" {
 		t.Fatalf("selection shows %q, want the unresolved reference", got)
 	}
@@ -617,7 +627,7 @@ func TestRedactTarget(t *testing.T) {
 		{"redirect", "http://pool", ""},
 		{"proxy", "/pool", ""},
 	} {
-		if _, got := diagnoseTarget(raw, tc.action, tc.target); got != tc.want {
+		if _, got, _ := diagnoseTarget(raw, tc.action, tc.target); got != tc.want {
 			t.Errorf("diagnoseTarget(%s, %q) upstream = %q, want %q", tc.action, tc.target, got, tc.want)
 		}
 	}

@@ -559,6 +559,10 @@ writes them, as in `jul status`: a `${env:NAME}` or `${file:...}` reference
 stays unresolved. URL userinfo and the query and fragment of any target,
 including a relative redirect, become `REDACTED`. An upstream pool is named
 only when the redacted target names a configured pool.
+When redaction changes a target, `simulation.intent` is `unknown` for a URL
+comparison; an intended pool name that matches the configured `upstream` can
+still be reported as `matches`. This prevents a redacted display from being
+mistaken for the configured target.
 The finding never carries a resolved secret. If the published and serving
 configurations cannot be aligned, the simulation is withheld.
 

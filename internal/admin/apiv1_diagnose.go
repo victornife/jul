@@ -306,14 +306,15 @@ func (s *Server) simulateServing(live server.LiveSnapshot, scope adminapi.Diagno
 	}
 	srv := &raw.Servers[ex.ServerIndex]
 	lp := projectLocation(raw, srv, &srv.Locations[selected.LocationIndex])
-	target, upstream := diagnoseTarget(raw, lp.Action, lp.Target)
+	target, upstream, targetRedacted := diagnoseTarget(raw, lp.Action, lp.Target)
 	sim := diagnose.Simulation{
 		Selected: &adminapi.DiagnosisSelection{
 			Listen: srv.Listen, MatchType: lp.Type, Match: lp.Match,
 			Action: lp.Action, Target: target, Upstream: upstream,
 		},
-		Candidates: len(ex.Candidates),
-		Scheme:     "http",
+		Candidates:     len(ex.Candidates),
+		TargetRedacted: targetRedacted,
+		Scheme:         "http",
 	}
 	if lp.Secure {
 		sim.Scheme = "https"
@@ -377,25 +378,25 @@ func normalizedMatchType(t string) string {
 // finding. The target is redacted first, and the pool name is derived only
 // from that redacted text and shown only when it names a configured pool, so
 // neither field can carry credentials, a query or a fragment.
-func diagnoseTarget(raw *config.Config, action, target string) (string, string) {
+func diagnoseTarget(raw *config.Config, action, target string) (string, string, bool) {
 	safe := redactTarget(target)
 	if action != "proxy" && action != "grpc" {
-		return safe, ""
+		return safe, "", safe != target
 	}
 	_, rest, ok := strings.Cut(safe, "://")
 	if !ok {
-		return safe, ""
+		return safe, "", safe != target
 	}
 	host := rest[:authorityEnd(rest)]
 	if strings.Contains(host, "@") {
-		return safe, ""
+		return safe, "", safe != target
 	}
 	for i := range raw.Upstreams {
 		if raw.Upstreams[i].Name == host {
-			return safe, host
+			return safe, host, safe != target
 		}
 	}
-	return safe, ""
+	return safe, "", safe != target
 }
 
 // redactTarget hides what a target may carry literally: URL userinfo and

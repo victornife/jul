@@ -347,6 +347,16 @@ func TestDescribeSelection(t *testing.T) {
 	if intent(in) != "matches" {
 		t.Error("an upstream name must match the intended target")
 	}
+	in.Simulation.Selected.Target = "http://api-pool?REDACTED"
+	in.Simulation.TargetRedacted = true
+	in.Scope.IntendedTarget = "http://api-pool?token=value"
+	if got := intent(in); got != "unknown" {
+		t.Errorf("redacted target intent = %q, want unknown", got)
+	}
+	in.Scope.IntendedTarget = "api-pool"
+	if got := intent(in); got != "matches" {
+		t.Errorf("known pool name intent = %q, want matches", got)
+	}
 }
 
 func TestCurrency(t *testing.T) {

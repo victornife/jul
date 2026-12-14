@@ -41,6 +41,9 @@ const (
 type Simulation struct {
 	Selected   *adminapi.DiagnosisSelection
 	Candidates int
+	// TargetRedacted means the displayed target differs from the configured
+	// value, so intent cannot be compared against that display.
+	TargetRedacted bool
 	// Scheme is "https" when the selected server terminates TLS.
 	Scheme string
 	// Problem explains why no route was simulated; empty when Selected is set.
@@ -284,7 +287,13 @@ func intent(in Input) string {
 	if sel == nil || want == "" || (sel.Target == "" && sel.Upstream == "") {
 		return "unknown"
 	}
-	if strings.TrimRight(want, "/") == strings.TrimRight(sel.Target, "/") || (sel.Upstream != "" && want == sel.Upstream) {
+	if sel.Upstream != "" && want == sel.Upstream {
+		return "matches"
+	}
+	if in.Simulation.TargetRedacted {
+		return "unknown"
+	}
+	if strings.TrimRight(want, "/") == strings.TrimRight(sel.Target, "/") {
 		return "matches"
 	}
 	return "differs"

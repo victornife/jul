@@ -22,7 +22,9 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   form, never with a resolved secret, and URL credentials are redacted. A
   route that `match.headers` or `match.query` could change is reported as
   `route.indeterminate`, a lossy access-log path or host match as
-  `evidence.ambiguous`, and the copyable request is shell-quoted.
+  `evidence.ambiguous`, and the copyable request is shell-quoted. If target
+  redaction prevents comparing the intended URL, `simulation.intent` is
+  `unknown`; a matching configured pool name remains comparable.
 
 ### Security
 
