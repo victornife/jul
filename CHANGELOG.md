@@ -26,7 +26,8 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   match is reported as `evidence.ambiguous`, and the copyable request is
   shell-quoted. If target
   redaction prevents comparing the intended URL, `simulation.intent` is
-  `unknown`; a matching configured pool name remains comparable.
+  `unknown` and Diagnose draws no conclusion; a matching configured pool name
+  remains comparable.
 - Add observed upstream attribution to request diagnosis (#792 G3, lab
   pilot). The Operations access-log tail entry gains `generation`, up to 4
   ordered `attempts` (backend, outcome, status), `attempts_total`,

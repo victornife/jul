@@ -1,7 +1,8 @@
 Ask Jul Diagnose G3 disposable fixture evidence
 Date: 2026-12-14
 Source base: f7bbf1d1ea80021093ffe543efd3c1d9c8767a1f (#809 corrected head)
-The working tree included the G3 implementation and its final classifier tests.
+The working tree included G3, the redaction-safe intended-target comparison,
+and their focused tests.
 
 Build commands:
   make build-full

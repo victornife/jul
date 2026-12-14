@@ -1,6 +1,6 @@
 {
   "failures": [],
-  "jul_version": "Jul.IA v2.4.0-123-gf7bbf1d1-dirty",
+  "jul_version": "Jul.IA v2.4.0-125-g080516c9-dirty",
   "kind": "native_tools_only",
   "native_regression": {
     "check_diagnose/retry.toml": 0,
@@ -58,9 +58,9 @@
           "status": 200
         }
       ],
-      "base_version": "3eb4b7e34780af1f",
+      "base_version": "1da88513278aadc4",
       "boot_changed": false,
-      "boot_id": "ae58ca5bdee4",
+      "boot_id": "ee8759dddbcd",
       "config_state": "file_owned_clean",
       "disk_simulated": null,
       "file_record": {
@@ -96,7 +96,7 @@
           ]
         ],
         "attribution": "observed",
-        "bytes_read": 381,
+        "bytes_read": 382,
         "cli_matches_api": true,
         "code": "route.unexpected_selection",
         "conclusion": "likely",
@@ -114,8 +114,8 @@
         "marker": "PORTAL-FALLBACK",
         "status": 200
       },
-      "seconds": 0.05,
-      "serving_version_suffix": "78c258604c29",
+      "seconds": 0.046,
+      "serving_version_suffix": "fa714841133c",
       "simulated": {
         "match": "/api/",
         "match_type": "exact",
@@ -125,9 +125,9 @@
     },
     {
       "attempts": null,
-      "base_version": "3eb4b7e34780af1f",
+      "base_version": "1da88513278aadc4",
       "boot_changed": false,
-      "boot_id": "ae58ca5bdee4",
+      "boot_id": "ee8759dddbcd",
       "config_state": "file_owned_clean",
       "disk_simulated": null,
       "file_record": null,
@@ -148,7 +148,7 @@
         "api_seconds": 0.001,
         "attempts": [],
         "attribution": "unattributed",
-        "bytes_read": 1122,
+        "bytes_read": 1124,
         "cli_matches_api": true,
         "code": "evidence.observation_unavailable",
         "conclusion": "unknown",
@@ -164,7 +164,7 @@
       "responder": null,
       "response": null,
       "seconds": 0.02,
-      "serving_version_suffix": "78c258604c29",
+      "serving_version_suffix": "fa714841133c",
       "simulated": {
         "match": "/api/",
         "match_type": "exact",
@@ -181,9 +181,9 @@
           "status": 200
         }
       ],
-      "base_version": "3eb4b7e34780af1f",
+      "base_version": "1da88513278aadc4",
       "boot_changed": false,
-      "boot_id": "ae58ca5bdee4",
+      "boot_id": "ee8759dddbcd",
       "config_state": "file_owned_clean",
       "disk_simulated": {
         "match": "/api/",
@@ -223,7 +223,7 @@
           ]
         ],
         "attribution": "observed",
-        "bytes_read": 1502,
+        "bytes_read": 1505,
         "cli_matches_api": true,
         "code": "route.unexpected_selection",
         "conclusion": "likely",
@@ -241,8 +241,8 @@
         "marker": "PORTAL-FALLBACK",
         "status": 200
       },
-      "seconds": 0.056,
-      "serving_version_suffix": "78c258604c29",
+      "seconds": 0.052,
+      "serving_version_suffix": "fa714841133c",
       "simulated": {
         "match": "/api/",
         "match_type": "exact",
@@ -259,9 +259,9 @@
           "status": 200
         }
       ],
-      "base_version": "d549552ab695da44",
+      "base_version": "8e7e117998e1c099",
       "boot_changed": false,
-      "boot_id": "ae58ca5bdee4",
+      "boot_id": "ee8759dddbcd",
       "config_state": "file_owned_clean",
       "disk_simulated": null,
       "file_record": {
@@ -297,7 +297,7 @@
           ]
         ],
         "attribution": "observed",
-        "bytes_read": 1886,
+        "bytes_read": 1889,
         "cli_matches_api": true,
         "code": "route.selection_observed",
         "conclusion": "observed",
@@ -316,7 +316,7 @@
         "status": 200
       },
       "seconds": 0.148,
-      "serving_version_suffix": "cbf2bfb2872f",
+      "serving_version_suffix": "ee8cc6203a49",
       "simulated": {
         "match": "/api/",
         "match_type": "prefix",
@@ -332,9 +332,9 @@
           "outcome": "upstream_connect_failed"
         }
       ],
-      "base_version": "d549552ab695da44",
+      "base_version": "8e7e117998e1c099",
       "boot_changed": false,
-      "boot_id": "ae58ca5bdee4",
+      "boot_id": "ee8759dddbcd",
       "config_state": "file_owned_clean",
       "disk_simulated": null,
       "file_record": {
@@ -370,7 +370,7 @@
           ]
         ],
         "attribution": "observed",
-        "bytes_read": 2284,
+        "bytes_read": 2289,
         "cli_matches_api": true,
         "code": "upstream.error_observed",
         "conclusion": "observed",
@@ -388,8 +388,8 @@
         "marker": null,
         "status": 502
       },
-      "seconds": 0.029,
-      "serving_version_suffix": "cbf2bfb2872f",
+      "seconds": 0.026,
+      "serving_version_suffix": "ee8cc6203a49",
       "simulated": {
         "match": "/api/",
         "match_type": "prefix",
@@ -399,9 +399,9 @@
     },
     {
       "attempts": null,
-      "base_version": "d549552ab695da44",
+      "base_version": "8e7e117998e1c099",
       "boot_changed": true,
-      "boot_id": "f3273ba080d1",
+      "boot_id": "9e023d60f14f",
       "config_state": "file_owned_clean",
       "disk_simulated": null,
       "file_record": {
@@ -441,8 +441,8 @@
       },
       "responder": null,
       "response": null,
-      "seconds": 0.144,
-      "serving_version_suffix": "cbf2bfb2872f",
+      "seconds": 0.158,
+      "serving_version_suffix": "ee8cc6203a49",
       "simulated": {
         "match": "/api/",
         "match_type": "prefix",
@@ -464,9 +464,9 @@
           "status": 200
         }
       ],
-      "base_version": "f5980b8c33ee6cf1",
+      "base_version": "b36d13949d54cefe",
       "boot_changed": false,
-      "boot_id": "f3273ba080d1",
+      "boot_id": "9e023d60f14f",
       "config_state": "file_owned_clean",
       "disk_simulated": null,
       "file_record": {
@@ -507,7 +507,7 @@
           ]
         ],
         "attribution": "observed",
-        "bytes_read": 1277,
+        "bytes_read": 1276,
         "cli_matches_api": true,
         "code": "route.selection_observed",
         "conclusion": "observed",
@@ -525,8 +525,8 @@
         "marker": "API-EXPECTED",
         "status": 200
       },
-      "seconds": 0.247,
-      "serving_version_suffix": "33779ef969bf",
+      "seconds": 0.255,
+      "serving_version_suffix": "b8ab4387a239",
       "simulated": {
         "match": "/api/",
         "match_type": "prefix",
@@ -543,9 +543,9 @@
           "status": 200
         }
       ],
-      "base_version": "515643e501559327",
+      "base_version": "ccdb4560a84dcfef",
       "boot_changed": false,
-      "boot_id": "f3273ba080d1",
+      "boot_id": "9e023d60f14f",
       "config_state": "file_owned_clean",
       "disk_simulated": null,
       "file_record": {
@@ -581,7 +581,7 @@
           ]
         ],
         "attribution": "observed",
-        "bytes_read": 2033,
+        "bytes_read": 2032,
         "cli_matches_api": true,
         "code": "evidence.stale_generation",
         "conclusion": "unknown",
@@ -600,7 +600,7 @@
         "status": 200
       },
       "seconds": 6.039,
-      "serving_version_suffix": "f39252bda2de",
+      "serving_version_suffix": "febe02d98de0",
       "simulated": {
         "match": "/slow/",
         "match_type": "prefix",
@@ -610,5 +610,5 @@
     }
   ],
   "schema": "jul.askjul.diagnose-native-evidence.v4",
-  "seconds": 7.105
+  "seconds": 7.111
 }

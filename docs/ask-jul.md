@@ -573,6 +573,12 @@ resolved target.
 Attempted backends appear as `host:port`. A backend address that contains, or
 is part of, a resolved secret appears as `***`; the finding then compares
 nothing and says so.
+When redacting a target changes its value, `simulation.intent` is `unknown`
+for a URL comparison; an intended pool name that matches the configured
+`upstream` can still be reported as `matches`. With a supplied URL, Diagnose
+does not conclude whether the simulated route is right or wrong; it reports
+`evidence.target_unattributed` and a native next check instead of guessing
+from the redacted display.
 The finding never carries a resolved secret. If the published and serving
 configurations cannot be aligned, the simulation is withheld.
 A withdrawn location still appears as the match, with action `withdrawn`
@@ -681,6 +687,11 @@ members are discovered at runtime, or the record was written by a build
 without attribution. The finding then lists what it has and points to the
 upstream's own log for the request ID.
 
+Attempts may be observed while the intent comparison is still unknown. If
+redaction changed the configured URL, Diagnose does not compare the redacted
+display with the supplied intended URL and does not conclude the route is
+right or wrong. A matching configured pool name remains comparable.
+
 If no record carries the request ID, for example because it aged out of the
 tail or was never sent, Jul says so and draws no conclusion:
 
@@ -700,7 +711,7 @@ Next check:
 | `route.selection_observed` | The recorded attempts went to the simulated target, which is the intended one (or none was stated), with no upstream error | Confirm in the responder's own log |
 | `route.indeterminate` | A header or query predicate or CORS preflight could change the winner, and the diagnosis has no headers or query | Compare what the client sent with the named routing conditions, or use the Route Tester with those inputs |
 | `upstream.error_observed` | The recorded attempts went to the intended upstream, and the call failed | Check the last attempted backend |
-| `evidence.target_unattributed` | Outcome observed; no attempt can be compared (none made, truncated, masked, discovered pool, or an older record) | The next check names where to confirm it |
+| `evidence.target_unattributed` | The upstream is unknown, or redaction prevents comparing the simulated URL with the intended target | The next check names where to confirm it |
 | `evidence.observation_unavailable` | No record for the request ID | Resend with a fresh ID and diagnose promptly |
 | `evidence.stale_generation` | The request was sent under another serving version or boot | Resend under the current target |
 | `evidence.ambiguous` / `evidence.inconsistent` / `evidence.malformed` | Several records share the ID; the records contradict each other or the simulation (an attempt outside the simulated target); or the tail cannot be read | Use a unique ID, or read the records directly |

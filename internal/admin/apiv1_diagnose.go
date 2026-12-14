@@ -338,7 +338,7 @@ func (s *Server) simulateServing(live server.LiveSnapshot, scope adminapi.Diagno
 		Candidates:     len(ex.Candidates),
 		TargetRedacted: targetRedacted,
 		Scheme:         "http",
-		Generation: live.Generation,
+		Generation:     live.Generation,
 	}
 	sim.Backends, sim.BackendsKnown = servingBackends(cfg, &cfg.Servers[ex.ServerIndex].Locations[selected.LocationIndex])
 	if lp.Secure {

@@ -108,6 +108,22 @@ func TestDiagnoseAttribution(t *testing.T) {
 					t.Errorf("summary: %q", d.Summary)
 				}
 			}},
+		{"redacted target query does not produce a wrong-target finding", func(f *diagnoseFixture) {
+			f.cfg = retryPoolConfig()
+			f.cfg.Servers[0].Locations[1].ProxyPass = "http://api?token=secret"
+			f.record("diag-retry", 200, "")
+			f.logs[0].Path = "/api/v1"
+			f.attribute(1, diagAPIAddr, attempted(1, diagAPIAddr, "response", 200))
+		}, `{"host":"127.0.0.1:18081","path":"/api/v1","request_id":"diag-retry","intended_target":"http://api?token=secret"}`,
+			adminapi.DiagnosisTargetUnattributed, adminapi.ConclusionUnknown, adminapi.AttributionObserved,
+			func(t *testing.T, d adminapi.Diagnosis) {
+				if d.Simulation.Intent != "unknown" {
+					t.Errorf("redacted URL comparison intent = %q, want unknown", d.Simulation.Intent)
+				}
+				if len(d.Limitations) != 1 || !strings.Contains(d.Limitations[0], "redaction prevents comparing") {
+					t.Errorf("target comparison limitation: %v", d.Limitations)
+				}
+			}},
 		{"A38 request crossing a reload", func(f *diagnoseFixture) {
 			f.record("diag-s1", 200, "")
 			f.attribute(1, diagPortalAddr, attempted(1, diagPortalAddr, "response", 200))

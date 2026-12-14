@@ -664,9 +664,10 @@ sends no traffic, never reads the configuration file on disk, and does not need
   unresolved. URL userinfo and the query and fragment of any target, including
 a relative or protocol-relative redirect, read `REDACTED`. `upstream` is
 derived from the redacted target and set only when it names a configured
-pool. When redaction changes a target or the target contains an unresolved
-reference, `simulation.intent` is `unknown` for a supplied URL; a matching
-configured `upstream` pool name remains comparable. The
+ pool. When redaction changes a target or the target contains an unresolved
+ reference, `simulation.intent` is `unknown` for a supplied URL; a matching
+ configured `upstream` pool name remains comparable. A supplied target that
+ cannot be compared does not establish an intended-target conclusion. The
   request takes no headers or query string. The finding is `route.indeterminate`
   when `match.headers`, `match.query`, or the CORS preflight headers on an
   `OPTIONS` request could change the winner. A matched withdrawn location

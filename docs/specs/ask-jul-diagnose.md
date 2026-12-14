@@ -175,7 +175,9 @@ upstream"). Classification applies these rules in order:
    divergence.
 5. With no established target, the finding is `evidence.target_unattributed`.
    It reports the serving simulation and the observed outcome as separate
-   evidence, plus whether the simulation matches the intended target.
+   evidence, plus whether the simulation matches the intended target. Intent
+   is `unknown` if redaction changed the target and the supplied intent is not
+   the selected known pool name.
 6. Only with an established target that agrees with the simulation can the
    finding be `route.unexpected_selection`, `upstream.error_observed` or
    `route.selection_observed`.
@@ -191,10 +193,14 @@ order to a current record that carries them:
    with the simulation: `evidence.target_unattributed` with a limitation.
 4. An attempt outside the simulated target's members in this generation is
    `evidence.inconsistent`.
-5. Simulated target differs from the intended target:
+5. If target redaction prevents comparing a supplied intended URL, the
+   finding is `evidence.target_unattributed` with `conclusion: unknown`, even
+   when attempts agree with the simulated target. A matching configured pool
+   name remains comparable.
+6. A simulated target that is known to differ from the intended target:
    `route.unexpected_selection` (`likely`), even with an upstream error (A22).
-6. An `upstream_reason` on the record: `upstream.error_observed` (`observed`).
-7. Otherwise `route.selection_observed` (`observed`).
+7. An `upstream_reason` on the record: `upstream.error_observed` (`observed`).
+8. Otherwise `route.selection_observed` (`observed`).
 
 A record from another generation is `evidence.stale_generation`: its attempts
 are shown but compared with nothing. The responder is never inferred from a
@@ -236,7 +242,7 @@ own authority. The example is S1 with the product source (the tail).
 | `route.indeterminate` | The serving simulation visited a location where `match.headers`, `match.query` or CORS preflight headers could change the winner for the actual request | `unknown` |
 | `upstream.error_observed` | The recorded attempts agree with the serving simulation and the intended target, and the correlated record has an `upstream_reason` | `observed` |
 | `config.file_active_divergence` | Two valid simulations, disk and serving, disagree for the request, and no observed target contradicts the serving simulation | `observed` |
-| `evidence.target_unattributed` | Correlated, consistent observations, but no recorded attempt can be compared: none was made, the list is truncated, a backend is masked, the pool is discovered, or the record predates G3. Carries `simulation.intent` (`matches` or `differs`) and the observed `status` and `upstream_reason` as separate evidence | `unknown` |
+| `evidence.target_unattributed` | Correlated, consistent observations, but no recorded attempt can be compared: none was made, the list is truncated, a backend is masked, the pool is discovered, the record predates G3, or target redaction prevents comparing a supplied intended URL. Carries `simulation.intent` (`matches`, `differs` or `unknown`) and the observed `status` and `upstream_reason` as separate evidence | `unknown` |
 | `evidence.observation_unavailable` | Valid simulation, no correlated record | `unknown` |
 | `evidence.stale_generation` | Reference predates the current boot or generation | `unknown` |
 | `evidence.ambiguous` | More than one record; a method, path or host mismatch; or a supplied path or host that the tail stores only in a lossy form (redacted or shortened path, bracketed IPv6 host), so equality does not identify the request | `unknown` |
@@ -317,7 +323,8 @@ naming one disk source and its permission.
   and the pool name come from one redacted projection: `upstream` is derived
   from the redacted target and set only when it names a configured pool. If the two
   configurations do not align location by location, the selection is
-  withheld.
+  withheld. If redaction changes the target, `simulation.intent` is `unknown`
+  for a URL comparison; the selected known pool name remains comparable.
 - **Attempt labels.** The tail records each attempted backend as `host:port`
   (or `unix:<hash>`) from the effective configuration, so a label can be a
   resolved address. When it records an entry, the tail masks any label that
@@ -507,7 +514,7 @@ access-log path carries about 400 more bytes per request for the attempt array.
 
 | Row | Proof |
 | --- | --- |
-| A1b, A35 | Fixture S1 (Full, Lean); `TestDiagnoseAttribution` "A35" |
+| A1b, G3-1 | Fixture S1 (Full, Lean); `TestDiagnoseAttribution` "A35" |
 | A2b, G3-2, A26 | Fixture S2; "A36" (a Jul-generated 502 names no responder); `TestProxyRecordsFailedAttemptWithoutResponder` |
 | G3-3 | Fixture R1; "A37"; `TestProxyRecordsRetryOrderAndResponder` (`internal/handler`) |
 | G3-4, A6 | Fixture R2; "A38"; `TestAttributedRecordWithoutBinding` |
@@ -516,6 +523,7 @@ access-log path carries about 400 more bytes per request for the attempt array.
 | A22 | "A22 upstream error on an unintended target" |
 | G3-7 | "A41"; Tranche 1 matrix unchanged |
 | G3-8 | `TestLogTailMasksSecretSourcedBackends`, `TestStateOverlaps`, "masked secret-sourced backend"; Console `e2e/diagnose-real-server.spec.ts` |
+| A35 | `TestDiagnoseNeverShowsResolvedSecrets`, `TestDiagnoseAttribution` redacted URL query case; `TestDescribeSelection` pool-name comparison |
 | A11 | `TestDiagnosePermissionsThroughRoutes` (status-only: no attempt, responder or outcome evidence) |
 | A18 | Fixture `cli_matches_api` for every scenario; the real-server Playwright spec compares CLI JSON and API attempts and renders them in the Console |
 

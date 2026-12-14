@@ -132,6 +132,14 @@ func attributedFinding(d *adminapi.Diagnosis, in Input, r Record, contradiction 
 		}
 	}
 
+	if in.Simulation.TargetRedacted && strings.TrimSpace(in.Scope.IntendedTarget) != "" {
+		d.Code = adminapi.DiagnosisTargetUnattributed
+		d.Limitations = append(d.Limitations, "Target redaction prevents comparing the configured URL with the intended target.")
+		d.Summary = fmt.Sprintf("%s %s The recorded attempts agree with the serving simulation, but the redacted target cannot be compared with the intended target.", outcome, selection)
+		d.NextCheck = next("Compare the published target with the intended URL, then check the upstream logs for X-Request-ID "+in.Scope.RequestID+".", statusCheck(), logsCheck())
+		return
+	}
+
 	last := r.Attempts[len(r.Attempts)-1]
 	switch {
 	case d.Simulation.Intent == "differs":
