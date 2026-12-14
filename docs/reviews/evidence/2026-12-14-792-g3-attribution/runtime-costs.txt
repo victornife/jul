@@ -1,0 +1,16 @@
+Ask Jul Diagnose G3 runtime cost comparison
+Platform: linux/arm64
+Method: interleaved Tranche 1 and G3 builds; benchstat comparison
+Raw runs: baseline n=10 for proxy round trips, n=8 for access-log tail runs
+
+Benchmark                                  Before -> G3                 B/op          allocs/op
+ProxyRoundTrip                             412.7 us -> 400.2 us         8.160 Ki -> 8.167 Ki  96 -> 96
+ProxyRoundTripParallel                     60.37 us -> 59.87 us         8.299 Ki -> 8.320 Ki  91 -> 91
+ProxyRoundTripAccessLog/tail-disabled      373.0 us -> 354.2 us         +4.7%           108 -> 108
+ProxyRoundTripAccessLog/tail-enabled       361.3 us -> 361.3 us         +5.9%           109 -> 110
+ProxyRoundTripAccessLog/tail-secrets       not present -> 370.9 us      8.990 Ki        110
+
+The two named proxy gate benchmarks show no ns/op regression, no extra
+allocation with the tail disabled and one extra allocation with it enabled.
+The access-log path carries about 400 more bytes per request for the bounded
+attempt array. The tail-secrets case installed three secret values.

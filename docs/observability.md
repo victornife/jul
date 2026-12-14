@@ -689,6 +689,25 @@ query strings dropped and User-Agents reduced to a coarse family; it carries
 and filters the bounded `upstream_reason` and `pacing_reason` when present. A value outside the
 known taxonomy is shown as `unrecognized`, not as raw text.
 
+The tail entry (`GET /api/observability/logs`, `observability:read`) also
+carries upstream attribution, used by [Diagnose](ask-jul.md#diagnose-a-request).
+These fields exist only in the tail: stdout, file and syslog records are
+unchanged.
+
+- `generation` — the serving handler generation that dispatched the request
+- `attempts` — the first 4 upstream attempts in order, each with `n`,
+  `backend` (`host:port`, or `unix:<hash>` for a socket), `outcome`
+  (`response` or a [failure taxonomy](core-http.md#upstream-failure-taxonomy)
+  reason) and, for a response, `status`
+- `attempts_total` and `attempts_truncated` — every attempt counted, and
+  whether `attempts` lists fewer
+- `responder` — the backend whose response Jul relayed. Omitted when Jul
+  generated the response or no upstream answered
+
+A `backend` or `responder` that contains, or is part of, a resolved secret
+value of a live generation is shown as `***`. A request that is not proxied
+carries none of the attempt fields.
+
 ### WAF matched-rule logs
 
 A WAF match emits `waf rule matched` at warning level with bounded fields:

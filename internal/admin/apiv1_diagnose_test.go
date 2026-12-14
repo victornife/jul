@@ -106,6 +106,7 @@ const s1Body = `{"host":"127.0.0.1:18081","path":"/api/","request_id":"diag-s1",
 func TestDiagnosePermissionsThroughRoutes(t *testing.T) {
 	f := newDiagnoseFixture()
 	f.record("diag-s1", 200, "")
+	f.attribute(1, diagPortalAddr, attempted(1, diagPortalAddr, "response", 200))
 	s := newTestServer(t, config.AdminConfig{RBAC: config.AdminRBACConfig{Enabled: true}}, f.deps())
 	tokens := map[string]string{
 		"reader":      "diagnose-reader-token-0123456789ab",
@@ -143,7 +144,7 @@ func TestDiagnosePermissionsThroughRoutes(t *testing.T) {
 	}
 
 	code, d := call("reader")
-	if code != http.StatusOK || d.Code != adminapi.DiagnosisTargetUnattributed || d.Simulation.Intent != "differs" {
+	if code != http.StatusOK || d.Code != adminapi.DiagnosisRouteUnexpectedSelection || d.Attribution != adminapi.AttributionObserved || d.Simulation.Intent != "differs" {
 		t.Fatalf("reader: %d %+v", code, d)
 	}
 	if sel := d.Evidence[0].Selected; sel == nil || sel.MatchType != "exact" || sel.Target != diagPortal {
@@ -156,6 +157,14 @@ func TestDiagnosePermissionsThroughRoutes(t *testing.T) {
 	code, d = call("status-only")
 	if code != http.StatusOK || d.Code != adminapi.DiagnosisPermissionDenied || d.Evidence[0].Selected == nil {
 		t.Fatalf("status-only must get the simulation and permission_denied: %d %+v", code, d)
+	}
+	for _, ev := range d.Evidence {
+		if ev.Type == "observed" || ev.Attempt != nil || ev.Responder != "" {
+			t.Fatalf("status-only received request evidence: %+v", ev)
+		}
+	}
+	if d.Attribution != adminapi.AttributionUnattributed || strings.Contains(d.Summary, diagPortalAddr) {
+		t.Fatalf("status-only attribution leaked: %s %q", d.Attribution, d.Summary)
 	}
 	if code, _ = call("ask-only"); code != http.StatusForbidden {
 		t.Fatalf("ask-only status = %d, want 403", code)
@@ -181,7 +190,7 @@ func TestDiagnoseFindings(t *testing.T) {
 				if d.Provenance.EvidenceReads != 2 || d.Provenance.RecordsRead != 1 || d.Provenance.BytesRead == 0 || d.Provenance.Build != "v-test" {
 					t.Errorf("provenance: %+v", d.Provenance)
 				}
-				if d.Target != (adminapi.DiagnosisTarget{Kind: "serving", ServingVersion: "ev1:gen1", BootID: "boot-1"}) || d.Freshness.State != "current" {
+				if d.Target != (adminapi.DiagnosisTarget{Kind: "serving", ServingVersion: "ev1:gen1", BootID: "boot-1", Generation: 1}) || d.Freshness.State != "current" {
 					t.Errorf("target/freshness: %+v %+v", d.Target, d.Freshness)
 				}
 			}},
@@ -255,6 +264,9 @@ func TestDiagnoseFindings(t *testing.T) {
 		}, `{"host":"127.0.0.1","path":"/other"}`, adminapi.DiagnosisMalformed, nil},
 		{"A10 wrong target reads nothing", func(f *diagnoseFixture) { f.record("diag-s1", 200, "") },
 			`{"host":"127.0.0.1","path":"/api/","request_id":"diag-s1","target":{"serving_version":"ev1:other"}}`,
+			adminapi.DiagnosisTargetMismatch, nil},
+		{"A10 pinned generation reads nothing", func(f *diagnoseFixture) { f.record("diag-s1", 200, "") },
+			`{"host":"127.0.0.1","path":"/api/","request_id":"diag-s1","target":{"serving_version":"ev1:gen1","generation":2}}`,
 			adminapi.DiagnosisTargetMismatch, nil},
 		{"A14 byte budget", func(f *diagnoseFixture) {
 			big := strings.Repeat("x", 4096)

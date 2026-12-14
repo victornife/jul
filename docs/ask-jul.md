@@ -540,8 +540,14 @@ The finding keeps four facts apart:
 | --- | --- | --- |
 | Simulated | The serving configuration's router | The location and target the serving generation selects for this method, host and path now. This is not the configuration file on disk. |
 | Observed | The access-log tail | The status and `upstream_reason` that Jul recorded for this `X-Request-ID` |
-| Upstream attribution | — | `unattributed` in this release. The tail does not name the upstream that was attempted or responded, and Jul never guesses one. |
-| Conclusion | The rules in the [diagnosis specification](specs/ask-jul-diagnose.md) | `observed`, `likely` or `unknown`; with no attribution it is `unknown` |
+| Upstream attribution | The same access record: each upstream attempt in order, and the responder | `observed` when the record lists every attempt; `unattributed` when no attempt was made or the record predates attribution; `unknown` when attempts were truncated or the record contradicts itself. Jul never infers a responder from a status or a Jul-generated error. |
+| Conclusion | The rules in the [diagnosis specification](specs/ask-jul-diagnose.md) | `observed`, `likely` or `unknown`; without observed attribution it is `unknown` |
+
+The record states attempts and the responder separately: a backend that was
+attempted but failed is not the responder, and a 502 that Jul generated has no
+responder. The record also carries the generation that handled the request. A
+request that a reload overtook is compared with nothing in the new generation:
+the finding is `evidence.stale_generation` and still lists its attempts.
 
 **Permissions.** `status:read` shows the simulation. `observability:read` adds
 the request's access record. Without it the finding is
@@ -564,6 +570,9 @@ reference, `simulation.intent` is `unknown` for a URL comparison; an intended
 pool name that matches the configured `upstream` can still be reported as
 `matches`. The published display is not compared as though it were the
 resolved target.
+Attempted backends appear as `host:port`. A backend address that contains, or
+is part of, a resolved secret appears as `***`; the finding then compares
+nothing and says so.
 The finding never carries a resolved secret. If the published and serving
 configurations cannot be aligned, the simulation is withheld.
 A withdrawn location still appears as the match, with action `withdrawn`
@@ -612,36 +621,65 @@ On the [diagnosis fixture](../examples/ask-jul-baseline/diagnose/README.md),
 where `/api/` is wrongly captured by an exact location, the output is:
 
 ```text
-Diagnosis: evidence.target_unattributed (conclusion: unknown)
-Request walk-1 returned 200. The serving configuration selects the exact location /api/ on 127.0.0.1:18081, which proxies to http://127.0.0.1:18082, not the intended target http://127.0.0.1:18083. No available source shows which upstream was attempted or responded.
+Diagnosis: route.unexpected_selection (conclusion: likely)
+Request walk-1 returned 200. Jul attempted 127.0.0.1:18082 (response 200); 127.0.0.1:18082 produced the response Jul relayed. The serving configuration selects the exact location /api/ on 127.0.0.1:18081, which proxies to http://127.0.0.1:18082, not the intended target http://127.0.0.1:18083.
 
 Simulated (serving):  exact /api/ on 127.0.0.1:18081 -> proxy http://127.0.0.1:18082 (intended target: differs)
-Observed (access_log.tail):  GET 127.0.0.1 /api/ status 200 at 2026-12-13T20:28:26.815490886Z
-Upstream attribution:  unattributed
-Target:  serving_version ev1:fe5f…f2d3, boot_id 50503dfacbb4 (freshness: current)
-Limitations:
-  - The access-log tail does not record which upstream was attempted or responded, so the target is unattributed.
+Observed (access_log.tail):  GET 127.0.0.1 /api/ status 200 at 2026-12-13T23:48:44.455099078Z in generation 1; 1 upstream attempt(s)
+  Attempt 1:  127.0.0.1:18082 response 200
+  Responded:  127.0.0.1:18082
+Upstream attribution:  observed
+Target:  serving_version ev1:8934…32b7, boot_id 1307d710c7ae, generation 1 (freshness: current)
 Next check:
-  Check http://127.0.0.1:18082's own log for X-Request-ID walk-1.
+  Change the exact location /api/, or add a more specific one, so /api/ reaches http://127.0.0.1:18083; then send the request again.
+  Request (Jul sends nothing):  curl -sS -o /dev/null -w '%{http_code}\n' -H 'Host: 127.0.0.1:18081' -H 'X-Request-ID: diag-…' -- 'http://127.0.0.1:18081/api/'
   jul status --json  (GET /api/v1/status)  [status:read]: compare serving_version and boot_id with the finding's target: both equal is current, either different is superseded
   Docs:  docs/configuration.md#serverslocations
-Read:  2 evidence reads, 1 records, 222 bytes, 0 ms; provider not_used
+Read:  2 evidence reads, 1 records, 369 bytes, 0 ms; provider not_used
 ```
 
 Read it top-down. The simulation shows that the serving configuration sends
-`/api/` to `:18082`, not the intended `:18083`. The request returned 200. Which
-upstream actually answered stays unattributed, so the next check says where to
-confirm it. If you pass `--sent-under-version` and `--sent-under-boot` from
-step 1 and the serving target has changed since, the finding becomes
+`/api/` to `:18082`, not the intended `:18083`, and the record agrees: Jul
+attempted `:18082` once, and `:18082` answered. Because the attempts match the
+simulation and the simulation misses the intended target, the conclusion is
+`likely` rather than `observed`: the route choice is what you change. If you
+pass `--sent-under-version` and `--sent-under-boot` from step 1 and the
+serving target has changed since, the finding becomes
 `evidence.stale_generation`. The request then belongs to an older generation,
 and the simulation no longer describes it.
 
-When the intended upstream is down, the same command reports the observed
-`502` and `upstream_reason upstream_connect_failed`, with the simulation
-matching the intended target. The upstream stays unattributed: a 502 that Jul
-generated itself does not show which upstream failed.
+When the intended upstream is down, the same command reports what Jul
+attempted and that nothing answered:
+
+```text
+Diagnosis: upstream.error_observed (conclusion: observed)
+Request walk-3 returned 502 with upstream error upstream_connect_failed. Jul attempted 127.0.0.1:18083 (upstream_connect_failed); no upstream response was relayed. ...
+  Attempt 1:  127.0.0.1:18083 upstream_connect_failed (no response)
+Upstream attribution:  observed
+Next check:
+  Check whether 127.0.0.1:18083 accepts connections, and its own log for X-Request-ID walk-3.
+```
+
+With a pool, a retry shows each attempt in order, then the member that
+answered:
+
+```text
+Diagnosis: route.selection_observed (conclusion: observed)
+Request walk-2a returned 200. Jul attempted 127.0.0.1:18084 (upstream_connect_failed), then 127.0.0.1:18083 (response 200); 127.0.0.1:18083 produced the response Jul relayed. The serving configuration selects the prefix location /api/ on 127.0.0.1:18081, which proxies to upstream apipool, the intended target. The recorded attempts agree with it.
+...
+  Attempt 1:  127.0.0.1:18084 upstream_connect_failed (no response)
+  Attempt 2:  127.0.0.1:18083 response 200
+  Responded:  127.0.0.1:18083
+```
 
 ### When the answer is unknown
+
+Attribution stays `unknown` or `unattributed`, and the conclusion `unknown`,
+when the record cannot name the upstream: Jul retried more than the 4
+attempts a record keeps, the backend address is masked as a secret, the pool's
+members are discovered at runtime, or the record was written by a build
+without attribution. The finding then lists what it has and points to the
+upstream's own log for the request ID.
 
 If no record carries the request ID, for example because it aged out of the
 tail or was never sent, Jul says so and draws no conclusion:
@@ -653,18 +691,19 @@ The serving configuration selects the exact location /api/ on 127.0.0.1:18081, w
 Next check:
   Repeat the request with a fresh X-Request-ID and diagnose it promptly.
   Request (Jul sends nothing):  curl -sS -o /dev/null -w '%{http_code}\n' -H 'Host: 127.0.0.1:18081' -H 'X-Request-ID: diag-…' -- 'http://127.0.0.1:18081/api/'
-  GET /api/observability/logs  [observability:read]: read the recent access records, including request_id, status and upstream_reason
+  GET /api/observability/logs  [observability:read]: read the recent access records, including request_id, status, upstream_reason, the upstream attempts and the responder
 ```
 
 | Code | Meaning | Next step |
 | --- | --- | --- |
-| `route.unexpected_selection` | A source shows the request reached a target other than the intended one | Fix the location that the simulation names |
+| `route.unexpected_selection` | The recorded attempts went to the simulated target, which is not the intended one | Fix the location that the simulation names |
+| `route.selection_observed` | The recorded attempts went to the simulated target, which is the intended one (or none was stated), with no upstream error | Confirm in the responder's own log |
 | `route.indeterminate` | A header or query predicate or CORS preflight could change the winner, and the diagnosis has no headers or query | Compare what the client sent with the named routing conditions, or use the Route Tester with those inputs |
-| `upstream.error_observed` | A source shows the intended upstream failed | Check that upstream |
-| `evidence.target_unattributed` | Outcome observed; the upstream is unknown | The next check names where to confirm it |
+| `upstream.error_observed` | The recorded attempts went to the intended upstream, and the call failed | Check the last attempted backend |
+| `evidence.target_unattributed` | Outcome observed; no attempt can be compared (none made, truncated, masked, discovered pool, or an older record) | The next check names where to confirm it |
 | `evidence.observation_unavailable` | No record for the request ID | Resend with a fresh ID and diagnose promptly |
 | `evidence.stale_generation` | The request was sent under another serving version or boot | Resend under the current target |
-| `evidence.ambiguous` / `evidence.inconsistent` / `evidence.malformed` | Several records share the ID, the records contradict each other, or the tail cannot be read | Use a unique ID, or read the records directly |
+| `evidence.ambiguous` / `evidence.inconsistent` / `evidence.malformed` | Several records share the ID; the records contradict each other or the simulation (an attempt outside the simulated target); or the tail cannot be read | Use a unique ID, or read the records directly |
 | `evidence.permission_denied` | Missing `observability:read` | Ask for it; the simulation is still shown |
 | `evidence.limit_reached` | A budget stopped the read, or another diagnosis by you is running | Retry when it finishes |
 | `target.mismatch` | `--target-version`/`--target-boot` is not the serving target | Read `jul status` and diagnose again |
@@ -691,7 +730,8 @@ jul status --json --endpoint http://127.0.0.1:9090 --token-file ./reader.token
 # Recent access records (observability:read); find your request_id
 curl -sS -H "Authorization: Bearer $(cat ./reader.token)" \
   'http://127.0.0.1:9090/api/observability/logs?limit=512' \
-  | jq '.[] | select(.request_id == "walk-1")'
+  | jq '.[] | select(.request_id == "walk-1")
+         | {status, upstream_reason, generation, attempts, attempts_total, responder}'
 ```
 
 To see which location a request would match in the configuration source,

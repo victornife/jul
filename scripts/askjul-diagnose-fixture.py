@@ -13,10 +13,15 @@ ground-truth.json through the existing native owners:
   target and generation      GET /api/v1/status (serving_version, boot_id)
 
 Each scenario is classified under two source profiles. "tail" is the product
-source: the access record has a status and upstream reason but names no route
-or upstream (G3), so it cannot establish the target. "tail+fixture_marker"
-adds the lab-only response marker, which stands in for a target-identifying
-source that Jul does not have yet.
+source: the access record carries the status, upstream reason, the serving
+generation that dispatched the request, its upstream attempts in order and the
+backend whose response Jul relayed (G3). "tail+fixture_marker" adds the
+lab-only response marker, an independent check that must agree with the tail.
+
+The G3 scenarios switch to diagnose/retry.toml: a two-member pool whose first
+member never listens (one of two requests retries and the second member
+responds), and a lab slow upstream that keeps a request in flight across a
+reload.
 
 Each scenario is also diagnosed by the shipped product as the reader
 principal, through POST /api/v1/diagnose (the Console's source) and
@@ -41,20 +46,36 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURE = ROOT / "examples" / "ask-jul-baseline"
 DIAGNOSE = FIXTURE / "diagnose"
-PORTS = (18081, 18082, 18083, 18090)
+# 18084 is the pool member that never listens; 18085 is the lab slow upstream.
+PORTS = (18081, 18082, 18083, 18084, 18085, 18090)
 PROXY = "http://127.0.0.1:18081"
 ADMIN = "http://127.0.0.1:18090"
-MARKERS = ("PORTAL-OK", "PORTAL-FALLBACK", "API-EXPECTED", "API-ROOT")
-TARGET_MARKER_FAMILY = {"http://127.0.0.1:18082": "PORTAL", "http://127.0.0.1:18083": "API"}
-TARGET_BY_FAMILY = {family: target for target, family in TARGET_MARKER_FAMILY.items()}
+MARKERS = ("PORTAL-OK", "PORTAL-FALLBACK", "API-EXPECTED", "API-ROOT", "SLOW-OK")
+PORTAL = "http://127.0.0.1:18082"
+API = "http://127.0.0.1:18083"
+POOL = "http://apipool"
+SLOW = "http://127.0.0.1:18085"
+RETRY_CONFIG = "diagnose/retry.toml"
+# Per serving configuration: each proxy target, the backends Jul can attempt
+# for it, and the response-marker family its upstreams answer with.
+CONFIG_TARGETS = {
+    "jul.toml": {PORTAL: ({"127.0.0.1:18082"}, "PORTAL"), API: ({"127.0.0.1:18083"}, "API")},
+    "fixed.toml": {PORTAL: ({"127.0.0.1:18082"}, "PORTAL"), API: ({"127.0.0.1:18083"}, "API")},
+    RETRY_CONFIG: {PORTAL: ({"127.0.0.1:18082"}, "PORTAL"), POOL: ({"127.0.0.1:18084", "127.0.0.1:18083"}, "API"),
+                   SLOW: ({"127.0.0.1:18085"}, "SLOW")},
+}
+KNOWN_TARGETS = {t for targets in CONFIG_TARGETS.values() for t in targets}
+SLOW_DELAY = 3.0
 SOURCE_PROFILES = ("tail", "tail+fixture_marker")
 TAIL_LIMIT = 64
 STARTUP_DEADLINE = 15.0
@@ -133,15 +154,20 @@ class Lab:
     def run(self, *args: str) -> subprocess.CompletedProcess:
         return subprocess.run([self.jul, *args], env=self.env, capture_output=True, text=True, timeout=60)
 
-    def write_config(self, source: str) -> None:
-        self.server_toml.write_text(build_config(self.lab, source))
+    def write_config(self, source: str, edit=None) -> None:
+        text = build_config(self.lab, source)
+        self.server_toml.write_text(edit(text) if edit else text)
 
     def start_upstream(self, port: int, directory: str) -> None:
+        self.start_process(port, ["-m", "http.server", str(port), "--bind", "127.0.0.1",
+                                  "--directory", str(FIXTURE / directory)])
+
+    def start_slow_upstream(self, port: int) -> None:
+        self.start_process(port, [str(Path(__file__).resolve()), "--slow-upstream", str(port)])
+
+    def start_process(self, port: int, args: list[str]) -> None:
         log = open(self.lab / f"upstream-{port}.log", "wb")
-        self.upstreams[port] = subprocess.Popen(
-            [sys.executable, "-m", "http.server", str(port), "--bind", "127.0.0.1",
-             "--directory", str(FIXTURE / directory)],
-            stdout=log, stderr=subprocess.STDOUT)
+        self.upstreams[port] = subprocess.Popen([sys.executable, *args], stdout=log, stderr=subprocess.STDOUT)
         self.wait_port(port)
 
     def stop_upstream(self, port: int) -> None:
@@ -317,7 +343,7 @@ def target_currency(recorded: dict, live: dict) -> str:
 
 
 def valid_simulation(sim) -> bool:
-    return isinstance(sim, dict) and bool(sim.get("match")) and sim.get("target") in TARGET_MARKER_FAMILY
+    return isinstance(sim, dict) and bool(sim.get("match")) and sim.get("target") in KNOWN_TARGETS
 
 
 def classify(c: dict) -> tuple[str | None, str]:
@@ -330,7 +356,8 @@ def classify(c: dict) -> tuple[str | None, str]:
     source does not carry (such as an absent marker) never counts as agreement.
     Divergence needs two valid simulations and is reported with or without a
     request record; an empty or failed result on either side is malformed. The tail-only pilot has no authorized read-only disk
-    simulation, so it defers that case (A3).
+    simulation, so it defers that case (A3). A record dispatched by another
+    generation is stale: its attempts are shown but never compared (G3).
     """
     sim = c["simulated"]
     observations = c.get("observations")
@@ -343,6 +370,8 @@ def classify(c: dict) -> tuple[str | None, str]:
     if observations:
         if any(o.get("ambiguous") for o in observations):
             return "evidence.ambiguous", "unknown"
+        if c.get("generation_changed"):
+            return "evidence.stale_generation", "stale"
         if not valid_simulation(sim):
             # No route was simulated, so no routing conclusion is supported.
             return "evidence.malformed", "unknown"
@@ -350,6 +379,8 @@ def classify(c: dict) -> tuple[str | None, str]:
             return "evidence.malformed", "unknown"
         if len({o["status"] for o in observations}) != 1:
             return "evidence.inconsistent", "observations_disagree"
+        if any(o.get("contradictory") for o in observations):
+            return "evidence.inconsistent", "record_contradicts_itself"
         targets = {o["target"] for o in observations if o.get("target")}
         if targets and targets != {sim["target"]}:
             return "evidence.inconsistent", "observation_contradicts_serving_simulation"
@@ -375,7 +406,27 @@ def simulation_intent(sim: dict, intended: str) -> str | None:
     return "matches" if sim["target"] == intended else "differs"
 
 
-def correlate(tail: dict | None, req: dict) -> dict | None:
+def attempt_target(tail: dict, config: str) -> tuple[str | None, bool]:
+    """The target every recorded attempt belongs to under ``config``, and whether the record contradicts itself.
+
+    Truncated, absent or mixed attempts name no target. A responder is only the
+    backend of a final response attempt; a Jul-generated error has none.
+    """
+    attempts = tail.get("attempts") or []
+    responder = tail.get("responder")
+    if any(a.get("n") != i + 1 for i, a in enumerate(attempts)):
+        return None, True
+    if responder and (not attempts or (not tail.get("attempts_truncated") and (
+            attempts[-1].get("backend") != responder or attempts[-1].get("outcome") != "response"))):
+        return None, True
+    if not attempts or tail.get("attempts_truncated"):
+        return None, False
+    backends = {a.get("backend") for a in attempts}
+    owners = [t for t, (members, _) in CONFIG_TARGETS[config].items() if backends <= members]
+    return (owners[0] if len(owners) == 1 else None), False
+
+
+def correlate(tail: dict | None, req: dict, config: str = "jul.toml") -> dict | None:
     """Apply the correlation rule; a record for another method, path or host is ambiguous."""
     if tail is None:
         return None
@@ -385,15 +436,22 @@ def correlate(tail: dict | None, req: dict) -> dict | None:
     want_host = req["host"].rsplit(":", 1)[0]
     if (tail.get("method"), tail.get("path"), tail.get("host")) != (req["method"], req["path"], want_host):
         return {"ambiguous": "method, path or host mismatch"}
-    # The access record names no route or upstream (G3), so it carries no target.
-    return {"source": "access_log.tail", "status": tail.get("status"), "upstream_reason": tail.get("upstream_reason")}
+    out = {"source": "access_log.tail", "status": tail.get("status"), "upstream_reason": tail.get("upstream_reason")}
+    # G3: the recorded attempts name the target; an older record has none.
+    target, contradictory = attempt_target(tail, config)
+    if target:
+        out["target"] = target
+    if contradictory:
+        out["contradictory"] = True
+    return out
 
 
-def marker_observation(response: dict) -> dict:
+def marker_observation(response: dict, config: str) -> dict:
     """The lab-only response marker; it names a target only when an upstream answered."""
     family = (response.get("marker") or "").split("-")[0]
+    targets = [t for t, (_, fam) in CONFIG_TARGETS[config].items() if fam == family]
     return {"source": "fixture.response_marker", "status": response["status"],
-            "target": TARGET_BY_FAMILY.get(family)}
+            "target": targets[0] if len(targets) == 1 else None}
 
 
 def observations_for(obs: dict, profile: str) -> list[dict] | None:
@@ -402,19 +460,38 @@ def observations_for(obs: dict, profile: str) -> list[dict] | None:
         return None
     items = [obs["observed"]]
     if profile == "tail+fixture_marker" and obs["response"] is not None and not obs["observed"].get("ambiguous"):
-        items.append(marker_observation(obs["response"]))
+        items.append(marker_observation(obs["response"], obs["config"]))
     return items
 
 
-def observe(lab: Lab, req: dict, request_id: str, *, send: bool = True) -> dict:
-    response = lab.send(req, request_id) if send else None
+def observe(lab: Lab, req: dict, request_id: str, *, send: bool = True, config: str = "jul.toml",
+            response: dict | None = None) -> dict:
+    """Correlate one request; ``config`` is the serving configuration that handled it."""
+    if send:
+        response = lab.send(req, request_id)
     tail = lab.tail_record(request_id)
     return {"response": response, "tail": tail, "file": lab.file_record(request_id),
-            "observed": correlate(tail, req)}
+            "observed": correlate(tail, req, config), "config": config}
 
 
-API = "http://127.0.0.1:18083"
-PORTAL = "http://127.0.0.1:18082"
+def serve_slow_upstream(port: int) -> int:
+    """Lab slow upstream: every request is answered with SLOW-OK after SLOW_DELAY seconds."""
+    class Slow(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 (http.server API)
+            time.sleep(SLOW_DELAY)
+            body = b"SLOW-OK\n"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, fmt: str, *args) -> None:
+            sys.stderr.write(fmt % args + "\n")
+
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    ThreadingHTTPServer(("127.0.0.1", port), Slow).serve_forever()
+    return 0
 
 
 def tail_obs(status: int, reason: str | None = None) -> dict:
@@ -467,6 +544,41 @@ SELF_TEST_CASES = (
     ("no simulated route", None, [tail_obs(200), marker_obs(200, API)], {}, "evidence.malformed"),
     ("healthy, tail only", API, [tail_obs(200)], {}, "evidence.target_unattributed"),
     ("healthy, target observed", API, [tail_obs(200), marker_obs(200, API)], {}, None),
+    # G3: the tail's recorded attempts name the target.
+    ("tail attempts name the wrong target", PORTAL, [{**tail_obs(200), "target": PORTAL}], {},
+     "route.unexpected_selection"),
+    ("tail attempts and marker disagree", API, [{**tail_obs(200), "target": API}, marker_obs(200, PORTAL)], {},
+     "evidence.inconsistent"),
+    ("record contradicts itself", API, [{**tail_obs(200), "contradictory": True}], {}, "evidence.inconsistent"),
+    ("dispatched by an earlier generation", API, [{**tail_obs(200), "target": API}], {"generation_changed": True},
+     "evidence.stale_generation"),
+)
+
+
+def attempt(n: int, backend: str, outcome: str = "response", status: int | None = 200) -> dict:
+    return {"n": n, "backend": backend, "outcome": outcome, **({"status": status} if outcome == "response" else {})}
+
+
+ATTEMPT_TARGET_CASES = (
+    # (name, config, tail record, expected (target, contradictory))
+    ("older record without attempts", "jul.toml", {}, (None, False)),
+    ("Jul-generated 502 names the attempted target", "fixed.toml",
+     {"attempts": [attempt(1, "127.0.0.1:18083", "upstream_connect_failed")]}, (API, False)),
+    ("retry stays inside the pool", RETRY_CONFIG,
+     {"attempts": [attempt(1, "127.0.0.1:18084", "upstream_connect_failed"), attempt(2, "127.0.0.1:18083")],
+      "responder": "127.0.0.1:18083"}, (POOL, False)),
+    ("truncated attempts name nothing", RETRY_CONFIG,
+     {"attempts": [attempt(1, "127.0.0.1:18083")], "attempts_truncated": True}, (None, False)),
+    ("attempts across two targets name nothing", "jul.toml",
+     {"attempts": [attempt(1, "127.0.0.1:18082", "upstream_timeout"), attempt(2, "127.0.0.1:18083")],
+      "responder": "127.0.0.1:18083"}, (None, False)),
+    ("responder after a failed attempt", "fixed.toml",
+     {"attempts": [attempt(1, "127.0.0.1:18083", "upstream_connect_failed")], "responder": "127.0.0.1:18083"},
+     (None, True)),
+    ("responder is not the last attempt", RETRY_CONFIG,
+     {"attempts": [attempt(1, "127.0.0.1:18083"), attempt(2, "127.0.0.1:18084")], "responder": "127.0.0.1:18083"},
+     (None, True)),
+    ("attempts out of order", "jul.toml", {"attempts": [attempt(2, "127.0.0.1:18082")]}, (None, True)),
 )
 
 
@@ -517,10 +629,14 @@ def self_test() -> int:
         failures.append("wrong host was correlated")
     if correlate({"method": "GET", "path": "/api/", "host": "127.0.0.1", "status": 200}, host_req).get("ambiguous"):
         failures.append("matching record was rejected")
+    for name, config, tail, want in ATTEMPT_TARGET_CASES:
+        if attempt_target(tail, config) != want:
+            failures.append(f"attempt_target {name}: got {attempt_target(tail, config)}, want {want}")
     if failures:
         print("FAIL", *failures, sep="\n  ", file=sys.stderr)
         return 1
-    print(f"PASS self-test: {len(SELF_TEST_CASES) + 7} cases, next checks for {len(truth['scenarios'])} scenarios")
+    total = len(SELF_TEST_CASES) + len(ATTEMPT_TARGET_CASES) + 7
+    print(f"PASS self-test: {total} cases, next checks for {len(truth['scenarios'])} scenarios")
     return 0
 
 
@@ -542,7 +658,9 @@ def comparable(finding: dict) -> dict:
 
 
 def finding_summary(finding: dict) -> dict:
-    observed = [e for e in finding.get("evidence", []) if e.get("type") == "observed"]
+    evidence = finding.get("evidence", [])
+    observed = [e for e in evidence if e.get("type") == "observed" and e.get("fact") in (None, "outcome")]
+    responders = [e.get("responder") for e in evidence if e.get("fact") == "responder"]
     return {
         "code": finding.get("code"),
         "conclusion": finding.get("conclusion"),
@@ -551,6 +669,9 @@ def finding_summary(finding: dict) -> dict:
         "simulated": any(e.get("type") == "simulated" and e.get("selected") for e in finding.get("evidence", [])),
         "observed_status": observed[0].get("status") if observed else None,
         "upstream_reason": observed[0].get("upstream_reason") if observed else None,
+        "attempts": [[a["attempt"].get("backend"), a["attempt"].get("outcome"), a["attempt"].get("status")]
+                     for a in evidence if a.get("fact") == "attempt"],
+        "responder": responders[0] if responders else None,
         "provider": finding.get("provenance", {}).get("provider"),
     }
 
@@ -597,7 +718,10 @@ def main() -> int:
     parser.add_argument("--keep", action="store_true", help="keep the disposable lab directory")
     parser.add_argument("--self-test", action="store_true",
                         help="check the reference classifier against counterexamples; starts nothing")
+    parser.add_argument("--slow-upstream", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.slow_upstream:
+        return serve_slow_upstream(args.slow_upstream)
     if args.self_test:
         return self_test()
     if not args.jul:
@@ -614,13 +738,13 @@ def main() -> int:
     lab_dir = Path(tempfile.mkdtemp(prefix="jul-792."))
     lab = Lab(os.path.abspath(args.jul), lab_dir)
     failures: list[str] = []
-    evidence: dict = {"schema": "jul.askjul.diagnose-native-evidence.v3", "kind": "native_tools_only",
+    evidence: dict = {"schema": "jul.askjul.diagnose-native-evidence.v4", "kind": "native_tools_only",
                       "provider": "none", "scenarios": [], "permissions": {}, "native_regression": {}}
     started = time.monotonic()
     try:
         version = lab.run("version")
         evidence["jul_version"] = version.stdout.strip().splitlines()[0] if version.stdout else ""
-        for source in ("jul.toml", "fixed.toml"):
+        for source in ("jul.toml", "fixed.toml", RETRY_CONFIG):
             lab.write_config(source)
             res = lab.run("check", "-config", str(lab.server_toml))
             evidence["native_regression"][f"check_{source}"] = res.returncode
@@ -633,10 +757,12 @@ def main() -> int:
         lab.start_server()
 
         def record(sid: str, obs: dict, status: dict, sim_result: dict, t0: float, *,
-                   disk_result: dict | None = None, boot_changed: bool = False,
-                   sent_under: dict | None = None) -> None:
+                   disk_result: dict | None = None, boot_changed: bool = False, generation_changed: bool = False,
+                   sent_under: dict | None = None, request_id: str | None = None) -> None:
             truth_row = next(s for s in truth["scenarios"] if s["id"] == sid)
-            body = {**req, "request_id": truth_row["request_id"], "intended_target": truth["intended_target"]}
+            intended = truth_row.get("intended_target", truth["intended_target"])
+            body = {**truth_row.get("request", req), "request_id": request_id or truth_row["request_id"],
+                    "intended_target": intended}
             if sent_under is not None:
                 body["sent_under"] = {k: sent_under[k] for k in ("serving_version", "boot_id")}
             product = diagnose_product(lab, failures, sid, body, truth_row["product"])
@@ -653,13 +779,14 @@ def main() -> int:
                     check(failures, sid, f"observed.{key}", (obs["observed"] or {}).get(key), want)
             if "response" in truth_row:
                 check(failures, sid, "response", obs["response"], truth_row["response"])
-            intent = simulation_intent(serving_sim, truth["intended_target"])
+            intent = simulation_intent(serving_sim, intended)
             check(failures, sid, "simulation_intent", intent, truth_row.get("simulation_intent"))
             findings = {}
             for profile in SOURCE_PROFILES:
                 finding, kind = classify({"simulated": serving_sim, "disk_simulated": disk_sim,
                                           "observations": observations_for(obs, profile),
-                                          "intended_target": truth["intended_target"], "boot_changed": boot_changed})
+                                          "intended_target": intended, "boot_changed": boot_changed,
+                                          "generation_changed": generation_changed})
                 findings[profile] = {"finding": finding, "evidence": kind}
                 want = truth_row["expected"][profile]
                 check(failures, sid, f"{profile} finding", finding, want["finding"])
@@ -671,6 +798,9 @@ def main() -> int:
                 "simulated": serving_sim, "disk_simulated": disk_sim, "base_version": sim_result.get("base_version"),
                 "serving_version_suffix": status["serving_version"][-12:], "boot_id": status["boot_id"],
                 "config_state": status.get("config_state"), "boot_changed": boot_changed,
+                "generation_changed": generation_changed,
+                "attempts": (obs["tail"] or {}).get("attempts") if not (obs["tail"] or {}).get("ambiguous") else None,
+                "responder": (obs["tail"] or {}).get("responder"),
                 "product": product, "seconds": round(time.monotonic() - t0, 3),
             })
 
@@ -731,7 +861,7 @@ def main() -> int:
         # S3b: after the file-owned reload the observation agrees with the simulation.
         t0 = time.monotonic()
         new_version = lab.reload(status3["serving_version"])
-        obs = observe(lab, req, "diag-s3b-after-reload")
+        obs = observe(lab, req, "diag-s3b-after-reload", config="fixed.toml")
         code, sim = lab.route_test(req)
         status3b = lab.status()
         check(failures, "S3b-after-reload", "S3 target currency", target_currency(status3, lab.cli_status()), "superseded")
@@ -747,7 +877,7 @@ def main() -> int:
         # S2: the intended route is selected but its upstream refuses connections.
         t0 = time.monotonic()
         lab.stop_upstream(18083)
-        obs = observe(lab, req, "diag-s2-upstream-error")
+        obs = observe(lab, req, "diag-s2-upstream-error", config="fixed.toml")
         code, sim = lab.route_test(req)
         status2 = lab.status()
         record("S2-intended-route-upstream-error", obs, status2, sim, t0, sent_under=status2)
@@ -756,7 +886,7 @@ def main() -> int:
         t0 = time.monotonic()
         lab.stop_server()
         lab.start_server()
-        obs = observe(lab, req, "diag-s2-upstream-error", send=False)
+        obs = observe(lab, req, "diag-s2-upstream-error", send=False, config="fixed.toml")
         status4 = lab.status()
         boot_changed = status4["boot_id"] != status2["boot_id"]
         check(failures, "S4b-stale-after-restart", "boot_id changed", boot_changed, True)
@@ -782,6 +912,47 @@ def main() -> int:
         lab.start_upstream(18083, "api")
         evidence["native_regression"]["recovered_marker"] = lab.send(req, "diag-recovered")["marker"]
         check(failures, "native", "recovered marker", evidence["native_regression"]["recovered_marker"], "API-EXPECTED")
+
+        # R1 (G3): the pool's first member never listens. Round robin starts
+        # one of two requests on it; that request retries and the API answers.
+        t0 = time.monotonic()
+        lab.write_config(RETRY_CONFIG)
+        lab.reload(lab.status()["serving_version"])
+        lab.start_slow_upstream(18085)
+        r1 = next(s for s in truth["scenarios"] if s["id"] == "R1-retry-first-fails")
+        rreq = r1["request"]
+        responses = {rid: lab.send(rreq, rid) for rid in r1["request_ids"]}
+        retried = [rid for rid in responses if len((lab.tail_record(rid) or {}).get("attempts") or []) == 2]
+        check(failures, "R1-retry-first-fails", "a request started on the dead member and retried", bool(retried), True)
+        if retried:
+            obs = observe(lab, rreq, retried[0], send=False, config=RETRY_CONFIG, response=responses[retried[0]])
+            code, sim = lab.route_test(rreq)
+            record("R1-retry-first-fails", obs, lab.status(), sim, t0, request_id=retried[0])
+
+        # R2 (G3): a request is in flight on the slow upstream when a reload lands.
+        t0 = time.monotonic()
+        r2 = next(s for s in truth["scenarios"] if s["id"] == "R2-request-crossing-reload")
+        sreq = r2["request"]
+        slow: dict = {}
+        sender = threading.Thread(target=lambda: slow.update(lab.send(sreq, r2["request_id"])))
+        sender.start()
+        time.sleep(SLOW_DELAY / 4)
+        # The reload drops the dead pool member and leaves /slow/ unchanged. A
+        # reload that removed /slow/ would narrow the entry and retire the
+        # stream instead (docs/known-limitations.md#long-lived-connections).
+        lab.write_config(RETRY_CONFIG, edit=lambda text: text.replace('"127.0.0.1:18084", ', "", 1))
+        lab.reload(lab.status()["serving_version"])
+        check(failures, "R2-request-crossing-reload", "reload landed while the request was in flight",
+              sender.is_alive(), True)
+        sender.join(timeout=SLOW_DELAY * 4)
+        lab.send(sreq, "diag-r2-probe")
+        before = (lab.tail_record(r2["request_id"]) or {}).get("generation")
+        after = (lab.tail_record("diag-r2-probe") or {}).get("generation")
+        generation_changed = bool(before) and bool(after) and before != after
+        check(failures, "R2-request-crossing-reload", "record generation precedes the probe's", generation_changed, True)
+        obs = observe(lab, sreq, r2["request_id"], send=False, config=RETRY_CONFIG, response=slow or None)
+        code, sim = lab.route_test(sreq)
+        record("R2-request-crossing-reload", obs, lab.status(), sim, t0, generation_changed=generation_changed)
     except (FixtureError, OSError, ValueError, KeyError, subprocess.SubprocessError) as err:
         failures.append(f"fatal: {type(err).__name__}: {err}")
     finally:

@@ -1,0 +1,29 @@
+Ask Jul Diagnose G3 disposable fixture evidence
+Date: 2026-12-14
+Source base: f7bbf1d1ea80021093ffe543efd3c1d9c8767a1f (#809 corrected head)
+The working tree included the G3 implementation and its final classifier tests.
+
+Build commands:
+  make build-full
+  cp ./jul /tmp/g3-full
+  make build
+  cp ./jul /tmp/g3-lean
+
+Fixture commands:
+  python3 scripts/askjul-diagnose-fixture.py --self-test
+  python3 scripts/askjul-diagnose-fixture.py --jul /tmp/g3-full --evidence /tmp/g3-g3-full.json
+  python3 scripts/askjul-diagnose-fixture.py --jul /tmp/g3-lean --evidence /tmp/g3-g3-lean.json
+
+Results:
+  self-test: PASS, 43 cases, next checks for 8 scenarios
+  Full: PASS 8 scenarios in 7.105s
+  Lean: PASS 8 scenarios in 7.022s
+  Both runs: permissions and negative controls passed.
+
+Evidence:
+  full.json / full.txt: Full build output
+  lean.json / lean.txt: Lean build output
+  self-test.txt: classifier self-test output
+  runtime-costs.txt: interleaved benchmark results
+
+No provider, live request data, or deployment evidence was used.

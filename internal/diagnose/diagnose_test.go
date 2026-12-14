@@ -170,12 +170,21 @@ func assertInvariants(t *testing.T, d adminapi.Diagnosis) {
 	if d.Schema != adminapi.DiagnosisSchemaV1 || d.Provenance.Producer != "jul" || d.Provenance.Provider != "not_used" {
 		t.Fatalf("schema/provenance: %+v %+v", d.Schema, d.Provenance)
 	}
-	// No source in the pilot names a target, so nothing may be concluded.
-	if d.Conclusion != adminapi.ConclusionUnknown || d.Attribution != "unattributed" {
-		t.Fatalf("conclusion=%s attribution=%s", d.Conclusion, d.Attribution)
+	// Only recorded attempts conclude anything; without them nothing may be.
+	attempts := 0
+	for _, ev := range d.Evidence {
+		if ev.Fact == "attempt" {
+			attempts++
+		}
+	}
+	if d.Conclusion != adminapi.ConclusionUnknown && (d.Attribution != adminapi.AttributionObserved || attempts == 0) {
+		t.Fatalf("conclusion=%s attribution=%s attempts=%d", d.Conclusion, d.Attribution, attempts)
+	}
+	if (d.Attribution == adminapi.AttributionObserved) != (attempts > 0 && !strings.Contains(d.Summary, "more not recorded")) && d.Code != adminapi.DiagnosisPermissionDenied {
+		t.Fatalf("attribution=%s with %d attempt facts", d.Attribution, attempts)
 	}
 	if d.Summary == "" || d.NextCheck.Confirm == "" || len(d.NextCheck.Jul) == 0 {
-		t.Fatalf("unknown finding without a native next check: %+v", d.NextCheck)
+		t.Fatalf("finding without a native next check: %+v", d.NextCheck)
 	}
 	// A28: next checks name only status and access-log reads, never the route
 	// tester, config:write or an unshipped command.
@@ -488,4 +497,60 @@ func TestCurrency(t *testing.T) {
 	if describeTarget(adminapi.DiagnosisTarget{}) != "none" {
 		t.Error("empty target")
 	}
+}
+
+func TestAttributionStates(t *testing.T) {
+	resp := func(n int, b string) adminapi.DiagnosisAttempt {
+		return adminapi.DiagnosisAttempt{N: n, Backend: b, Outcome: adminapi.AttemptOutcomeResponse, Status: 200}
+	}
+	fail := func(n int, b string) adminapi.DiagnosisAttempt {
+		return adminapi.DiagnosisAttempt{N: n, Backend: b, Outcome: "upstream_connect_failed"}
+	}
+	rec := func(total int, trunc bool, responder string, at ...adminapi.DiagnosisAttempt) Record {
+		return Record{Generation: 1, AttemptsTotal: total, AttemptsTruncated: trunc, Responder: responder, Attempts: at}
+	}
+	cases := []struct {
+		name, want, why string
+		r               Record
+	}{
+		{"none", adminapi.AttributionUnattributed, "", rec(0, false, "")},
+		{"retry", adminapi.AttributionObserved, "", rec(2, false, "b", fail(1, "a"), resp(2, "b"))},
+		{"failed only", adminapi.AttributionObserved, "", rec(1, false, "", fail(1, "a"))},
+		{"truncated", adminapi.AttributionUnknown, "", rec(5, true, "", fail(1, "a"))},
+		{"truncated responder not listed", adminapi.AttributionUnknown, "", rec(5, true, "z", fail(1, "a"))},
+		{"fewer counted than listed", adminapi.AttributionUnknown, "counts 1 attempts but lists 2", rec(1, false, "", fail(1, "a"), fail(2, "a"))},
+		{"unflagged truncation", adminapi.AttributionUnknown, "counts 3 attempts but lists 1", rec(3, false, "", fail(1, "a"))},
+		{"flag without truncation", adminapi.AttributionUnknown, "counts 1 attempts but lists 1", rec(1, true, "", fail(1, "a"))},
+		{"out of order", adminapi.AttributionUnknown, "attempt 1 is out of order", rec(1, false, "", fail(2, "a"))},
+		{"empty backend", adminapi.AttributionUnknown, "attempt 1 is out of order or incomplete", rec(1, false, "", fail(1, ""))},
+		{"status on a failure", adminapi.AttributionUnknown, "attempt 1 states a status", rec(1, false, "", adminapi.DiagnosisAttempt{N: 1, Backend: "a", Outcome: "upstream_timeout", Status: 504})},
+		{"response without status", adminapi.AttributionUnknown, "attempt 1 states a status", rec(1, false, "", adminapi.DiagnosisAttempt{N: 1, Backend: "a", Outcome: adminapi.AttemptOutcomeResponse})},
+		{"responder without attempts", adminapi.AttributionUnknown, "without any attempt", rec(0, false, "a")},
+		{"responder is not the last", adminapi.AttributionUnknown, "but the last attempt is b (response 200)", rec(2, false, "a", resp(1, "a"), resp(2, "b"))},
+		{"responder after a failure", adminapi.AttributionUnknown, "but the last attempt is a (upstream_connect_failed)", rec(1, false, "a", fail(1, "a"))},
+	}
+	for _, tc := range cases {
+		got, why := attribution(tc.r)
+		if got != tc.want || (tc.why == "") != (why == "") || !strings.Contains(why, tc.why) {
+			t.Errorf("%s: %s %q, want %s %q", tc.name, got, why, tc.want, tc.why)
+		}
+	}
+	if h := describeHistory(rec(0, false, "")); h != "The record shows no upstream attempt." {
+		t.Errorf("empty history: %q", h)
+	}
+}
+
+// TestAttributedRecordWithoutBinding keeps an attributed record from a
+// different generation stale even when its time falls inside this one.
+func TestAttributedRecordWithoutBinding(t *testing.T) {
+	r := record(200, "")
+	r.Generation, r.AttemptsTotal, r.Responder = 3, 1, "127.0.0.1:18082"
+	r.Attempts = []adminapi.DiagnosisAttempt{{N: 1, Backend: "127.0.0.1:18082", Outcome: adminapi.AttemptOutcomeResponse, Status: 200}}
+	in := base(portal, read(r))
+	in.Simulation.Generation = 4
+	d := Diagnose(in)
+	if d.Code != adminapi.DiagnosisStaleGeneration || d.Attribution != adminapi.AttributionObserved {
+		t.Fatalf("got %s/%s: %s", d.Code, d.Attribution, d.Summary)
+	}
+	assertInvariants(t, d)
 }

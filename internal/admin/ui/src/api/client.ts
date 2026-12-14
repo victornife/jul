@@ -4263,6 +4263,23 @@ export const LogEntrySchema = z.object({
   trace_id: z.string().optional(),
   upstream_reason: z.string().optional(),
   pacing_reason: z.string().optional(),
+  // Upstream attribution (#792 G3): the dispatching serving generation, the
+  // first attempts in order, and the backend whose response Jul relayed.
+  // Older records omit them.
+  generation: z.number().optional(),
+  attempts: z
+    .array(
+      z.object({
+        n: z.number(),
+        backend: z.string(),
+        outcome: z.string(),
+        status: z.number().optional(),
+      }),
+    )
+    .optional(),
+  attempts_total: z.number().optional(),
+  attempts_truncated: z.boolean().optional(),
+  responder: z.string().optional(),
   user_agent: z.string().optional(),
   proto: z.string().optional(),
 });
@@ -4795,12 +4812,16 @@ const DiagnosisTargetSchema = z.object({
   kind: z.string().optional(),
   serving_version: z.string().optional(),
   boot_id: z.string().optional(),
+  generation: z.number().optional(),
 });
 export type DiagnosisTarget = z.infer<typeof DiagnosisTargetSchema>;
 
 const DiagnosisEvidenceSchema = z.object({
   type: z.enum(["simulated", "observed", "unavailable"]),
   source: z.string(),
+  // fact separates an observed record's outcome, its attempts and the
+  // responder; records without attribution omit it.
+  fact: z.enum(["outcome", "attempt", "responder"]).optional(),
   against: z.string().optional(),
   selected: z
     .object({
@@ -4821,6 +4842,18 @@ const DiagnosisEvidenceSchema = z.object({
   upstream_reason: z.string().optional(),
   time: z.string().optional(),
   detail: z.string().optional(),
+  generation: z.number().optional(),
+  attempts_total: z.number().optional(),
+  attempts_truncated: z.boolean().optional(),
+  attempt: z
+    .object({
+      n: z.number(),
+      backend: z.string(),
+      outcome: z.string(),
+      status: z.number().optional(),
+    })
+    .optional(),
+  responder: z.string().optional(),
 });
 export type DiagnosisEvidence = z.infer<typeof DiagnosisEvidenceSchema>;
 

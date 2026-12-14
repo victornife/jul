@@ -10,6 +10,7 @@ const DiagnosisSchemaV1 = "jul.diagnosis.v1"
 const (
 	DiagnosisRouteUnexpectedSelection = "route.unexpected_selection"
 	DiagnosisRouteIndeterminate       = "route.indeterminate"
+	DiagnosisRouteSelectionObserved   = "route.selection_observed"
 	DiagnosisUpstreamErrorObserved    = "upstream.error_observed"
 	DiagnosisTargetUnattributed       = "evidence.target_unattributed"
 	DiagnosisObservationUnavailable   = "evidence.observation_unavailable"
@@ -21,6 +22,22 @@ const (
 	DiagnosisLimitReached             = "evidence.limit_reached"
 	DiagnosisTargetMismatch           = "target.mismatch"
 )
+
+// Attribution states.
+const (
+	// AttributionObserved means the record names the attempted upstreams, and
+	// the responder when one answered, consistently.
+	AttributionObserved = "observed"
+	// AttributionUnattributed means no source names an upstream: the record
+	// predates attribution or no upstream was attempted.
+	AttributionUnattributed = "unattributed"
+	// AttributionUnknown means the attempts are truncated or contradictory.
+	AttributionUnknown = "unknown"
+)
+
+// Attempt outcome for an attempt that received an upstream HTTP response.
+// Every other outcome is an upstream_reason.
+const AttemptOutcomeResponse = "response"
 
 // Diagnosis conclusions.
 const (
@@ -60,8 +77,8 @@ type Diagnosis struct {
 	Summary    string              `json:"summary"`
 	Scope      DiagnosisScope      `json:"scope"`
 	Simulation DiagnosisSimulation `json:"simulation"`
-	// Attribution states whether any source names the upstream that handled
-	// the request. Without such a source it is "unattributed".
+	// Attribution states whether the correlated record names the upstreams
+	// the request attempted: "observed", "unattributed" or "unknown".
 	Attribution string              `json:"attribution"`
 	Target      DiagnosisTarget     `json:"target"`
 	Evidence    []DiagnosisEvidence `json:"evidence"`
@@ -92,6 +109,9 @@ type DiagnosisTarget struct {
 	Kind           string `json:"kind,omitempty"`
 	ServingVersion string `json:"serving_version,omitempty"`
 	BootID         string `json:"boot_id,omitempty"`
+	// Generation is the serving handler generation the simulation used. A
+	// record dispatched by another generation is stale.
+	Generation uint64 `json:"generation,omitempty"`
 }
 
 // DiagnosisEvidence is one simulated or observed fact, or the reason a source
@@ -100,7 +120,11 @@ type DiagnosisEvidence struct {
 	// Type is "simulated", "observed" or "unavailable".
 	Type string `json:"type"`
 	// Source is "router.explain" or "access_log.tail".
-	Source         string              `json:"source"`
+	Source string `json:"source"`
+	// Fact separates observed facts from one record: "outcome" (status and
+	// upstream_reason), "attempt" (one upstream attempt, in order) or
+	// "responder" (the upstream whose response Jul relayed).
+	Fact           string              `json:"fact,omitempty"`
 	Against        string              `json:"against,omitempty"`
 	Selected       *DiagnosisSelection `json:"selected,omitempty"`
 	Candidates     int                 `json:"candidates,omitempty"`
@@ -111,7 +135,25 @@ type DiagnosisEvidence struct {
 	Status         int                 `json:"status,omitempty"`
 	UpstreamReason string              `json:"upstream_reason,omitempty"`
 	Time           string              `json:"time,omitempty"`
-	Detail         string              `json:"detail,omitempty"`
+	// Generation is the serving generation that dispatched the request.
+	Generation uint64 `json:"generation,omitempty"`
+	// AttemptsTotal counts every upstream attempt; AttemptsTruncated marks an
+	// outcome whose attempts are not all recorded.
+	AttemptsTotal     int               `json:"attempts_total,omitempty"`
+	AttemptsTruncated bool              `json:"attempts_truncated,omitempty"`
+	Attempt           *DiagnosisAttempt `json:"attempt,omitempty"`
+	Responder         string            `json:"responder,omitempty"`
+	Detail            string            `json:"detail,omitempty"`
+}
+
+// DiagnosisAttempt is one upstream attempt as the record names it. Backend is
+// host:port, or an opaque unix:<hash> for a unix socket. Outcome is "response"
+// with Status, or an upstream_reason.
+type DiagnosisAttempt struct {
+	N       int    `json:"n"`
+	Backend string `json:"backend"`
+	Outcome string `json:"outcome"`
+	Status  int    `json:"status,omitempty"`
 }
 
 // DiagnosisActionWithdrawn is the effective action for a withdrawn location.

@@ -172,6 +172,65 @@ describe("diagnose panel", () => {
     expect(screen.queryByLabelText("Limitations")).not.toBeInTheDocument();
   });
 
+  it("renders attempts and the responder apart from the outcome", async () => {
+    const d = finding();
+    d.code = "route.selection_observed";
+    d.conclusion = "observed";
+    d.attribution = "observed";
+    d.target = { ...d.target, generation: 3 };
+    d.evidence = [
+      {
+        type: "observed",
+        source: "access_log.tail",
+        fact: "outcome",
+        method: "GET",
+        host: "127.0.0.1",
+        path: "/api/v1",
+        status: 200,
+        generation: 3,
+        attempts_total: 5,
+        attempts_truncated: true,
+      },
+      {
+        type: "observed",
+        source: "access_log.tail",
+        fact: "attempt",
+        attempt: { n: 1, backend: "127.0.0.1:18083", outcome: "upstream_connect_failed" },
+      },
+      {
+        type: "observed",
+        source: "access_log.tail",
+        fact: "attempt",
+        attempt: { n: 2, backend: "127.0.0.1:18084", outcome: "response", status: 200 },
+      },
+      {
+        type: "observed",
+        source: "access_log.tail",
+        fact: "responder",
+        responder: "127.0.0.1:18084",
+      },
+    ];
+    globalThis.fetch = vi.fn(() => Promise.resolve(json(d)));
+    render(<DiagnosePanel />);
+    fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
+      target: { value: "h" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    await screen.findByLabelText("Diagnosis finding");
+    const observed = screen.getByLabelText("Observed request");
+    expect(observed).toHaveTextContent(
+      "status 200 in generation 3; 5 upstream attempt(s) (truncated)",
+    );
+    expect(observed).not.toHaveTextContent("127.0.0.1:18084");
+    const attempts = screen.getByLabelText("Upstream attempts");
+    expect(attempts).toHaveTextContent(
+      "Attempt 1: 127.0.0.1:18083 upstream_connect_failed (no response)",
+    );
+    expect(attempts).toHaveTextContent("Attempt 2: 127.0.0.1:18084 response 200");
+    expect(attempts).toHaveTextContent("Responded: 127.0.0.1:18084");
+    expect(screen.getByText(/generation 3 · freshness/)).toBeInTheDocument();
+  });
+
   it("reports server errors and rejects responses that are not a finding", async () => {
     globalThis.fetch = vi.fn(() =>
       Promise.resolve(

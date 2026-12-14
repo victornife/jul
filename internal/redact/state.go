@@ -115,6 +115,21 @@ func (s State) Apply(input string) string {
 	return input
 }
 
+// Overlaps reports whether input contains a registered secret value or is
+// itself part of one. A derived label such as a backend's host:port can be a
+// fragment of a longer secret that Apply would leave visible.
+func (s State) Overlaps(input string) bool {
+	if input == "" {
+		return false
+	}
+	for _, v := range s.sortedValues() {
+		if strings.Contains(input, v) || strings.Contains(v, input) {
+			return true
+		}
+	}
+	return false
+}
+
 // ApplyQuoted returns input with every registered secret value and its Go
 // %q / QuoteToASCII interior form replaced by Mask, longest-first. It is used
 // on formatted error strings where %q escaping would otherwise leave quotes,

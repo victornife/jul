@@ -572,6 +572,7 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 		if err == nil {
 			aspan.SetStatus(r.StatusCode)
 			aspan.End()
+			middleware.RecordUpstreamAttempt(req.Context(), backendLabel, middleware.AttemptOutcomeResponse, r.StatusCode)
 			if r.Body == nil {
 				r.Body = http.NoBody
 			}
@@ -579,6 +580,9 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 			if outClass == upstream.OutcomeNone || !rr.RetryOn.Contains(outClass) {
 				t.wrapRetainedResponse(req.Context(), actx, responseInbound, b, r, rr.RetryOn, backendLabel, &finishRetryContext)
 				resp = r
+				// A retained final response is the one Jul relays, so this
+				// backend is the responder; a Jul-generated error never is.
+				middleware.SetUpstreamResponder(req.Context(), backendLabel)
 				return upstream.AttemptResult{Retain: true, RetainContext: &finishRetryContext}
 			}
 
@@ -588,6 +592,7 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 				if berr != nil {
 					t.wrapRetainedResponse(req.Context(), actx, responseInbound, b, r, rr.RetryOn, backendLabel, &finishRetryContext)
 					resp = r
+					middleware.SetUpstreamResponder(req.Context(), backendLabel)
 					rewindStopped = true
 					return upstream.AttemptResult{Retain: true, RetainContext: &finishRetryContext}
 				}
@@ -609,6 +614,7 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 					if retainedStopResp != nil {
 						*retainedStopResp = r
 					}
+					middleware.SetUpstreamResponder(req.Context(), backendLabel)
 				},
 				Abandon: func() {
 					_ = r.Body.Close()
@@ -619,6 +625,7 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 		aspan.RecordError(err)
 		aspan.End()
 		err = inbound.Attribute(err)
+		middleware.RecordUpstreamAttempt(req.Context(), backendLabel, string(upstream.ReasonFor(err, req.Context())), 0)
 		if errors.Is(err, errExtendedConnectUnsupported) || errors.Is(err, errWebSocketH3StreamUnavailable) {
 			t.pool.RecordAttempt(b, upstream.JulPolicyFailure(""))
 			return upstream.AttemptResult{Err: err, Terminal: true}

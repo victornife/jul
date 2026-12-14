@@ -1,0 +1,144 @@
+// Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+// SPDX-License-Identifier: agpl
+
+package handler
+
+import (
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"jul/internal/config"
+	"jul/internal/middleware"
+	"jul/internal/upstream"
+)
+
+func closedAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	return addr
+}
+
+func recordAttempts(t *testing.T, h http.Handler, n int) []middleware.AccessRecord {
+	t.Helper()
+	var records []middleware.AccessRecord
+	front := httptest.NewServer(middleware.AccessLog(sinkFunc(func(rec middleware.AccessRecord) {
+		records = append(records, rec)
+	}))(h))
+	defer front.Close()
+	for i := 0; i < n; i++ {
+		resp, err := front.Client().Get(front.URL + "/attempt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+	}
+	front.Close()
+	if len(records) != n {
+		t.Fatalf("got %d records, want %d", len(records), n)
+	}
+	return records
+}
+
+func TestProxyRecordsFailedAttemptWithoutResponder(t *testing.T) {
+	dead := closedAddr(t)
+	rec := recordAttempts(t, newProxy(t, config.LocationConfig{ProxyPass: "http://" + dead}, nil), 1)[0]
+	got := rec.Upstream.Recorded()
+	if len(got) != 1 || got[0].Backend != dead || got[0].Outcome != string(upstream.ReasonUpstreamConnectFailed) || got[0].Status != 0 {
+		t.Fatalf("attempts = %+v, want one connect failure against %s", got, dead)
+	}
+	if rec.Upstream.Responder != "" {
+		t.Fatalf("responder = %q for a Jul-generated %d, want none", rec.Upstream.Responder, rec.Status)
+	}
+	if rec.Status != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502", rec.Status)
+	}
+}
+
+func TestProxyRecordsRetryOrderAndResponder(t *testing.T) {
+	live := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer live.Close()
+	busy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer busy.Close()
+	liveAddr := strings.TrimPrefix(live.URL, "http://")
+	busyAddr := strings.TrimPrefix(busy.URL, "http://")
+	dead := closedAddr(t)
+
+	cases := []struct {
+		name      string
+		first     string
+		retryOn   []string
+		wantFirst middleware.UpstreamAttempt
+	}{
+		{"connect failure then response", dead, nil, middleware.UpstreamAttempt{Backend: dead, Outcome: string(upstream.ReasonUpstreamConnectFailed)}},
+		{"retried 503 then response", busyAddr, []string{"http_503"}, middleware.UpstreamAttempt{Backend: busyAddr, Outcome: middleware.AttemptOutcomeResponse, Status: http.StatusServiceUnavailable}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ups := map[string]config.UpstreamConfig{"pool": {
+				Name:     "pool",
+				Strategy: "round_robin",
+				Servers:  []config.UpstreamServer{{Address: tc.first, Weight: 1}, {Address: liveAddr, Weight: 1}},
+				Resilience: &config.ResilienceConfig{
+					MaxFails: 100,
+					RetryOn:  tc.retryOn,
+				},
+			}}
+			// Round robin starts each request on a different member, so one of
+			// two requests begins on the failing one.
+			records := recordAttempts(t, newProxy(t, config.LocationConfig{ProxyPass: "http://pool"}, ups), 2)
+			var retried *middleware.AccessRecord
+			for i := range records {
+				if records[i].Upstream.Total == 2 {
+					retried = &records[i]
+				}
+			}
+			if retried == nil {
+				t.Fatalf("no record retried: %+v", records)
+			}
+			want := []middleware.UpstreamAttempt{tc.wantFirst, {Backend: liveAddr, Outcome: middleware.AttemptOutcomeResponse, Status: http.StatusOK}}
+			got := retried.Upstream.Recorded()
+			if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+				t.Fatalf("attempts = %+v, want %+v", got, want)
+			}
+			if retried.Upstream.Responder != liveAddr || retried.Status != http.StatusOK || retried.Upstream.Truncated() {
+				t.Fatalf("responder = %q status = %d truncated = %v, want %s 200 complete", retried.Upstream.Responder, retried.Status, retried.Upstream.Truncated(), liveAddr)
+			}
+		})
+	}
+}
+
+func TestProxyRecordsRetainedStopResponder(t *testing.T) {
+	busy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer busy.Close()
+	busyAddr := strings.TrimPrefix(busy.URL, "http://")
+	ups := map[string]config.UpstreamConfig{"pool": {
+		Name:       "pool",
+		Servers:    []config.UpstreamServer{{Address: busyAddr, Weight: 1}},
+		Resilience: &config.ResilienceConfig{MaxFails: 100, RetryOn: []string{"http_503"}, RetryAttempts: 2},
+	}}
+	rec := recordAttempts(t, newProxy(t, config.LocationConfig{ProxyPass: "http://pool"}, ups), 1)[0]
+	if rec.Status != http.StatusServiceUnavailable || rec.Upstream.Responder != busyAddr {
+		t.Fatalf("status = %d responder = %q, want the relayed upstream 503 from %s", rec.Status, rec.Upstream.Responder, busyAddr)
+	}
+	for _, at := range rec.Upstream.Recorded() {
+		if at.Backend != busyAddr || at.Outcome != middleware.AttemptOutcomeResponse || at.Status != http.StatusServiceUnavailable {
+			t.Fatalf("attempt = %+v, want a 503 response from %s", at, busyAddr)
+		}
+	}
+}

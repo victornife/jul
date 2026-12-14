@@ -968,7 +968,7 @@ func allHelpTopics() []helpTopic {
 			RemoteCommon: true,
 			Details: []string{
 				"Simulates the request against the serving snapshot (never the file on disk) and correlates one --request-id with the bounded access-log tail (512 records, 1 MiB, 2 s, one diagnosis per principal).",
-				"The finding (jul.diagnosis.v1) keeps the simulated route, the observed status and upstream_reason, upstream attribution and the conclusion separate. The access-log tail names no upstream, so attribution is reported as unattributed.",
+				"The finding (jul.diagnosis.v1) keeps the simulated route, the observed status and upstream_reason, each upstream attempt the access record holds (in order), the upstream that responded, attribution and the conclusion separate. A Jul-generated error names no responder. Truncated, masked or older records leave attribution unknown or unattributed.",
 				"Pass --sent-under-version and --sent-under-boot from 'jul status' taken before sending the request; a later reload or restart then makes the reference stale instead of misattributed.",
 				"Without observability:read the simulation is still shown and the finding is evidence.permission_denied. ask:use grants no evidence.",
 				"Every unknown finding names a next check that needs only status:read or observability:read.",

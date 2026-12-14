@@ -95,6 +95,15 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 				ev.Against, s.MatchType, s.Match, s.Listen, s.Action, emptyDash(dest), d.Simulation.Intent)
 		case ev.Type == "simulated":
 			fmt.Fprintf(w, "Simulated (%s):  no route: %s\n", ev.Against, ev.Detail)
+		case ev.Fact == "attempt" && ev.Attempt != nil:
+			at := ev.Attempt
+			if at.Outcome == adminapi.AttemptOutcomeResponse {
+				fmt.Fprintf(w, "  Attempt %d:  %s response %d\n", at.N, at.Backend, at.Status)
+			} else {
+				fmt.Fprintf(w, "  Attempt %d:  %s %s (no response)\n", at.N, at.Backend, at.Outcome)
+			}
+		case ev.Fact == "responder":
+			fmt.Fprintf(w, "  Responded:  %s\n", ev.Responder)
 		case ev.Type == "observed":
 			line := fmt.Sprintf("Observed (%s):  %s %s %s status %d", ev.Source, ev.Method, ev.Host, ev.Path, ev.Status)
 			if ev.UpstreamReason != "" {
@@ -103,14 +112,24 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 			if ev.Time != "" {
 				line += " at " + ev.Time
 			}
+			if ev.Generation != 0 {
+				line += fmt.Sprintf(" in generation %d; %d upstream attempt(s)", ev.Generation, ev.AttemptsTotal)
+				if ev.AttemptsTruncated {
+					line += " (truncated)"
+				}
+			}
 			fmt.Fprintln(w, line)
 		default:
 			fmt.Fprintf(w, "Unavailable (%s):  %s\n", ev.Source, ev.Detail)
 		}
 	}
 	fmt.Fprintf(w, "Upstream attribution:  %s\n", d.Attribution)
-	fmt.Fprintf(w, "Target:  serving_version %s, boot_id %s (freshness: %s)\n",
-		emptyDash(d.Target.ServingVersion), emptyDash(d.Target.BootID), d.Freshness.State)
+	gen := ""
+	if d.Target.Generation != 0 {
+		gen = fmt.Sprintf(", generation %d", d.Target.Generation)
+	}
+	fmt.Fprintf(w, "Target:  serving_version %s, boot_id %s%s (freshness: %s)\n",
+		emptyDash(d.Target.ServingVersion), emptyDash(d.Target.BootID), gen, d.Freshness.State)
 	if len(d.Limitations) > 0 {
 		fmt.Fprintln(w, "Limitations:")
 		for _, l := range d.Limitations {

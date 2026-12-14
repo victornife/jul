@@ -1,13 +1,17 @@
 # Ask Jul read-only route/upstream diagnosis (#792): design and acceptance
 
-**Status: Tranche 1 lab pilot implemented, pending review.** The
+**Status: Tranche 1 lab pilot and Tranche 2 upstream attribution implemented,
+pending review.** The
 [#62 GO](https://github.com/victornife/jul/issues/62#issuecomment-7679298203)
 selected the read-only, provider-off, disposable-fixture pilot in the
 [decision request](#decision-request-for-62--113) below, under the #113 slot.
 [Pilot implementation](#pilot-implementation-tranche-1) records what shipped
 and which test proves each acceptance row. Upstream attribution (G3) changes
-the runtime evidence contract. It needs its own recorded decision before
-implementation. Deployment evidence remains gated by #797.
+the runtime evidence contract. Its scope was approved separately
+([#62](https://github.com/victornife/jul/issues/62#issuecomment-7681445492),
+[#113](https://github.com/victornife/jul/issues/113#issuecomment-7681448397)),
+and [Upstream attribution](#upstream-attribution-tranche-2) records it.
+Deployment evidence remains gated by #797.
 
 Related: [Release 1 decision](ask-jul-release1.md),
 [Release 1 ledger](../reviews/2026-12-13-797-release1-ledger.md),
@@ -39,43 +43,51 @@ python3 scripts/askjul-diagnose-fixture.py --jul /path/to/extracted/jul \
   --evidence /tmp/diagnose-native.json
 ```
 
-It uses loopback ports 18081–18083 and 18090 in a disposable `0700`
+It uses loopback ports 18081–18085 and 18090 in a disposable `0700`
 directory, generates per-run tokens that are never written to disk, contacts no
 provider and exits non-zero on any mismatch. It stops without starting anything
 if a port already has a listener.
 
 Each scenario is classified under two source profiles:
 
-- **Tail** is the recommended product source. The access record correlates the
-  request and carries `status` and `upstream_reason`, but it names no route or
-  upstream (G3), so it never establishes which target handled the request.
+- **Tail** is the product source. The access record correlates the request
+  and carries `status`, `upstream_reason`, the serving generation, every
+  upstream attempt it recorded and the responder (G3), so it establishes which
+  backends were attempted and which one answered.
 - **Tail + fixture marker** is lab-only. The fixture upstreams return a body
-  marker that stands in for a target-identifying source Jul does not have
-  yet. A response that Jul generates itself, such as a 502, has no marker and
-  establishes nothing.
+  marker, checked against the recorded responder. A response that Jul
+  generates itself, such as a 502, has no marker and establishes nothing.
 
-| Scenario | Serving | On disk | Request | Tail record | Response (lab) | Serving simulation | Finding: tail | Finding: tail + marker |
+The table states the product finding (`jul diagnose` and the Console) next to
+the oracle's. They differ only where the oracle has no code for an agreeing
+attribution (`route.selection_observed`) and for A3, whose disk simulation is
+deferred.
+
+| Scenario | Serving | On disk | Request | Tail record (attempts → responder) | Response (lab) | Serving simulation | Product finding | Oracle (both profiles) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| S1 wrong route | `jul.toml` | `jul.toml` | `diag-s1-wrong-route` | 200 | 200 `PORTAL-FALLBACK` | exact `/api/` → 18082 | `evidence.target_unattributed` | `route.unexpected_selection` |
+| S1 wrong route | `jul.toml` | `jul.toml` | `diag-s1-wrong-route` | 200; 18082 response 200 → 18082 | 200 `PORTAL-FALLBACK` | exact `/api/` → 18082 | `route.unexpected_selection` | same |
 | S4a no observation | `jul.toml` | `jul.toml` | never sent | none | — | exact `/api/` → 18082 | `evidence.observation_unavailable` | same |
-| S3 file ≠ active | `jul.toml` | `fixed.toml` | `diag-s3-divergence` | 200 | 200 `PORTAL-FALLBACK` | exact `/api/` → 18082; disk: prefix `/api/` → 18083 | `config.file_active_divergence` | same |
-| S3b after reload | `fixed.toml` | `fixed.toml` | `diag-s3b-after-reload` | 200 | 200 `API-EXPECTED` | prefix `/api/` → 18083 | `evidence.target_unattributed` | none |
-| S2 upstream error | `fixed.toml`, 18083 stopped | `fixed.toml` | `diag-s2-upstream-error` | 502, `upstream_connect_failed` | 502, no marker | prefix `/api/` → 18083 | `evidence.target_unattributed` | same |
+| S3 file ≠ active | `jul.toml` | `fixed.toml` | `diag-s3-divergence` | 200; 18082 response 200 → 18082 | 200 `PORTAL-FALLBACK` | exact `/api/` → 18082; disk: prefix `/api/` → 18083 | `route.unexpected_selection` (A3 deferred) | `config.file_active_divergence` |
+| S3b after reload | `fixed.toml` | `fixed.toml` | `diag-s3b-after-reload` | 200; 18083 response 200 → 18083 | 200 `API-EXPECTED` | prefix `/api/` → 18083 | `route.selection_observed` | none |
+| S2 upstream error | `fixed.toml`, 18083 stopped | `fixed.toml` | `diag-s2-upstream-error` | 502, `upstream_connect_failed`; 18083 `upstream_connect_failed` → none | 502, no marker | prefix `/api/` → 18083 | `upstream.error_observed` | same |
 | S4b stale after restart | `fixed.toml` (new boot) | `fixed.toml` | `diag-s2-upstream-error` | not in tail; still in the file sink | — | prefix `/api/` → 18083 | `evidence.stale_generation` | same |
+| R1 retry | `retry.toml` | `retry.toml` | `diag-r1-retry-a`, `-b` | 200; 18084 `upstream_connect_failed`, then 18083 response 200 → 18083 | 200 `API-EXPECTED` | prefix `/api/` → pool `apipool` (18084, 18083) | `route.selection_observed` | none |
+| R2 request crossing a reload | `retry.toml` → reload during the request | `retry.toml` minus 18084 | `diag-r2-reload` | 200, generation before the reload; 18085 response 200 → 18085 | 200 `SLOW-OK` | prefix `/slow/` → 18085 | `evidence.stale_generation`, attempts shown | same |
 
-No fixture scenario reaches `upstream.error_observed`: neither source names
-the upstream that a failed request attempted. That code becomes reachable only
-with a target-identifying source (G3). Until then, the oracle self-test covers
-its rule with a synthetic record that names the target.
+`retry.toml` adds a pool whose first member (18084) never listens and a
+`/slow/` location whose upstream (18085) answers after 3 seconds. R1 sends two
+`/api/` requests across the round-robin pool and diagnoses one that was
+retried. R2 starts a `/slow/` request, reloads to
+a configuration that keeps `/slow/` but drops 18084, and diagnoses the request
+after it completes: its record carries the generation that handled it, so it
+is compared with nothing in the new generation.
 
-Recorded runs at `5cce608e`, linux/arm64:
-[Full](../reviews/evidence/2026-12-13-792-diagnose-fixture/native-linux-arm64-full-5cce608e.json)
-and [Lean](../reviews/evidence/2026-12-13-792-diagnose-fixture/native-linux-arm64-lean-5cce608e.json),
-6/6 scenarios under both source profiles and the permission matrix, about
-0.6 s each. `python3 scripts/askjul-diagnose-fixture.py --self-test` checks the
-classifier against 20 counterexamples, including a 200 response with a 502
-record and an absent marker. The native owners
-below exist in both profiles.
+Recorded runs and costs are in
+[Upstream attribution](#upstream-attribution-tranche-2).
+`python3 scripts/askjul-diagnose-fixture.py --self-test` checks the
+classifier against 43 counterexamples, including a 200 response with a 502
+record, an absent marker, and attempt targets derived from each
+configuration. The native owners below exist in both profiles.
 
 ## Evidence owners
 
@@ -85,7 +97,8 @@ below exist in both profiles.
 | Simulated match | `router.Explain` via `testRoute` | `POST /api/v1/routes/test`, Console route tester | `config:write` | Simulates the **source file** (`LoadConfig`), see G1 |
 | Serving generation | live snapshot | `jul status`, `GET /api/v1/status` `serving_version`, `boot_id` | `status:read` | `ev1:` HMAC form |
 | Persisted / drift | authority state | `GET /api/v1/status`, `/api/v1/config` | `status:read`, `config:read` | Managed authority only, see G4 |
-| Observed outcome | `middleware.AccessRecord` | Log tail `GET /api/observability/logs` (512-entry ring, process-local) | `observability:read` | `request_id`, `status`, `upstream_reason`, `time`, redacted path. **No route, upstream or generation** (G3) |
+| Observed outcome | `middleware.AccessRecord` | Log tail `GET /api/observability/logs` (512-entry ring, process-local) | `observability:read` | `request_id`, `status`, `upstream_reason`, `time`, redacted path, serving `generation` |
+| Upstream attempts and responder (G3) | `handler.Proxy` per attempt into the request-scoped `middleware.UpstreamAttempts` | The same tail entry: `attempts[]` (`n`, `backend`, `outcome`, `status`), `attempts_total`, `attempts_truncated`, `responder` | `observability:read` | First 4 attempts in order. `backend` is `host:port` or `unix:<hash>`; a label overlapping a resolved secret is `***`. Not written to stdout, file or syslog sinks |
 | Observed outcome (file) | access-log JSON file sink | `[observability.access_log]` with `sinks=["file"]`, `format="json"` | local file read | Survives restart; has no boot or generation |
 | Upstream error class | `upstream.ClassifyAttemptError` | `upstream_reason` on the access record | as above | Closed taxonomy in `internal/upstream/reason.go`. Says an upstream call failed, not which upstream |
 | Request reference | `middleware.RequestID` | `X-Request-ID` (client value kept if a single token ≤128 bytes) | none | Echoed on the response and forwarded to the upstream |
@@ -100,7 +113,7 @@ and free-text `jul.log` parsing (unstructured, not a contract).
 | --- | --- | --- |
 | G1 | The route tester and `/api/v1/config/export` read the configuration **source**, not the serving snapshot. [console.md](../console.md#route-tester) says "running configuration". In file-owned mode, an edited but unreloaded file is what the tester simulates (S3). | Console diagnosis must simulate the live snapshot, the existing owner of `serving_version`. The docs or the tester need a follow-up. |
 | G2 | The tester's `base_version` is a canonical digest. Status reports an `ev1:` HMAC. The two cannot be compared. | The finding must carry the serving version from the same snapshot it simulated. |
-| G3 | The access record has no route, upstream name or generation. | With the tail alone, Jul cannot establish which target handled a request. `route.unexpected_selection` and `upstream.error_observed` need a target-identifying source; until one exists, the finding is `evidence.target_unattributed` (unknown) with the simulation and the observed outcome as separate evidence. |
+| G3 | The access record had no upstream or generation. | **Resolved in Tranche 2.** The tail entry carries the serving generation, the ordered attempts and the responder. Records without them (older builds, no proxy) stay `evidence.target_unattributed`. |
 | G4 | File-owned status reports `file_owned_clean` while the file differs from what is serving (S3). | Divergence is detected only by comparing a disk simulation with a serving simulation, never from status alone. |
 | G5 | The route tester requires `config:write` for a read-only simulation. A `status:read` + `observability:read` reader receives 403. | The diagnose permission must not require write. Proposal below. |
 | G6 | The CLI has no route simulation for a local file. | The CLI path adds one, reusing `router.Explain` on the explicitly selected file. |
@@ -117,8 +130,8 @@ and free-text `jul.log` parsing (unstructured, not a contract).
 | Permission | `observability:read` | Local file read by the invoking user |
 | Ambiguity | More than one match → unknown | More than one match, or rotation mid-read → unknown |
 | Budget | 1 request, ≤512 records, ≤1 MiB, 2 s | Last ≤8 MiB of the file, ≤10,000 lines, 2 s |
-| Generation | Current boot; after-reload bound needs G7 | Not attributable |
-| Establishes target | No (G3) | No |
+| Generation | Current boot; the record's own `generation` | Not attributable |
+| Establishes target | Attempted backends and responder (G3) | No |
 
 **Recommendation.** Use the structured tail in Console and in the remote CLI.
 The local file adapter stays out of the pilot until it can establish boot and
@@ -164,7 +177,28 @@ upstream"). Classification applies these rules in order:
    It reports the serving simulation and the observed outcome as separate
    evidence, plus whether the simulation matches the intended target.
 6. Only with an established target that agrees with the simulation can the
-   finding be `route.unexpected_selection` or `upstream.error_observed`.
+   finding be `route.unexpected_selection`, `upstream.error_observed` or
+   `route.selection_observed`.
+
+With G3 the established target is the record's attempts. These rules apply in
+order to a current record that carries them:
+
+1. A record that contradicts itself (counts that disagree with the list, a
+   gap in attempt order, a status on a failed attempt, a responder that is not
+   the last attempt's response) is `evidence.inconsistent`.
+2. No attempt, or a truncated list, is `evidence.target_unattributed`.
+3. A masked (secret-sourced) backend or a discovered pool cannot be compared
+   with the simulation: `evidence.target_unattributed` with a limitation.
+4. An attempt outside the simulated target's members in this generation is
+   `evidence.inconsistent`.
+5. Simulated target differs from the intended target:
+   `route.unexpected_selection` (`likely`), even with an upstream error (A22).
+6. An `upstream_reason` on the record: `upstream.error_observed` (`observed`).
+7. Otherwise `route.selection_observed` (`observed`).
+
+A record from another generation is `evidence.stale_generation`: its attempts
+are shown but compared with nothing. The responder is never inferred from a
+status, a Jul-generated error or an absent response.
 
 ## Finding contract (draft `jul.diagnosis.v1`)
 
@@ -197,15 +231,16 @@ own authority. The example is S1 with the product source (the tail).
 
 | Code | When | Conclusion |
 | --- | --- | --- |
-| `route.unexpected_selection` | A source **names the target**, it agrees with the serving simulation, and that target differs from the intended target | `likely` (simulation + observed target) |
+| `route.unexpected_selection` | The recorded attempts agree with the serving simulation, and that target differs from the intended target | `likely` (simulation + observed attempts) |
+| `route.selection_observed` | The recorded attempts agree with the serving simulation, which matches the intended target or none was stated, and the record has no `upstream_reason` (G3) | `observed` |
 | `route.indeterminate` | The serving simulation visited a location where `match.headers`, `match.query` or CORS preflight headers could change the winner for the actual request | `unknown` |
-| `upstream.error_observed` | A source **names the target**, it agrees with the serving simulation and the intended target, and the correlated record has an `upstream_reason` | `observed` |
+| `upstream.error_observed` | The recorded attempts agree with the serving simulation and the intended target, and the correlated record has an `upstream_reason` | `observed` |
 | `config.file_active_divergence` | Two valid simulations, disk and serving, disagree for the request, and no observed target contradicts the serving simulation | `observed` |
-| `evidence.target_unattributed` | Correlated, consistent observations, but no source names the target. Carries `simulation.intent` (`matches` or `differs`) and the observed `status` and `upstream_reason` as separate evidence | `unknown` |
+| `evidence.target_unattributed` | Correlated, consistent observations, but no recorded attempt can be compared: none was made, the list is truncated, a backend is masked, the pool is discovered, or the record predates G3. Carries `simulation.intent` (`matches` or `differs`) and the observed `status` and `upstream_reason` as separate evidence | `unknown` |
 | `evidence.observation_unavailable` | Valid simulation, no correlated record | `unknown` |
 | `evidence.stale_generation` | Reference predates the current boot or generation | `unknown` |
 | `evidence.ambiguous` | More than one record; a method, path or host mismatch; or a supplied path or host that the tail stores only in a lossy form (redacted or shortened path, bracketed IPv6 host), so equality does not identify the request | `unknown` |
-| `evidence.inconsistent` | Observations disagree with each other, or an observed target disagrees with the serving simulation | `unknown` |
+| `evidence.inconsistent` | Observations disagree with each other, a record contradicts itself, or an attempted backend is not a member of the simulated target | `unknown` |
 | `evidence.malformed` | Source unreadable, a record has no status, no route was simulated, or a supplied disk or serving simulation is empty or failed | `unknown` |
 | `evidence.permission_denied` | A required native permission is missing | `unknown` |
 | `evidence.limit_reached` | Byte, record, duration or concurrency budget hit | `unknown` |
@@ -244,13 +279,8 @@ one boot can restore the same version (G7), so which configuration served a
 past request stays subject to the correlation rules. The fixture checks this
 comparison against real status reads: S1's target is `current` before the S3
 reload, S3's is `superseded` after it, and S2's is `superseded` after the
-restart. With today's sources the tail-only pilot
-cannot reach three codes:
-
-- `route.unexpected_selection` and `upstream.error_observed` wait for a
-  target-identifying source (G3).
-- `config.file_active_divergence` waits for an authorized read-only disk
-  simulation (see "Disk simulation source").
+restart. `config.file_active_divergence` remains unreachable: it waits for an
+authorized read-only disk simulation (see "Disk simulation source").
 
 ## Disk simulation source
 
@@ -288,6 +318,12 @@ naming one disk source and its permission.
   from the redacted target and set only when it names a configured pool. If the two
   configurations do not align location by location, the selection is
   withheld.
+- **Attempt labels.** The tail records each attempted backend as `host:port`
+  (or `unix:<hash>`) from the effective configuration, so a label can be a
+  resolved address. When it records an entry, the tail masks any label that
+  contains, or is part of, a secret value of a live generation with `***`.
+  Diagnose then compares nothing for that record (rule 3). The member set it
+  compares against is never shown.
 - **Provider assistance (separately gated).** If approved, only a separate
   `provider_view` is shareable. Jul builds it from closed fields only:
   - `code` and `conclusion`;
@@ -357,6 +393,14 @@ provider disabled unless stated otherwise.
 | A37 | An HTTP listener enables `redirect_https`, with a matching proxy location | Show the listener's `redirect_https` action with no matched location, target, upstream or visited candidates; location predicates do not make the redirect indeterminate |
 | A38 | A location rewrite returns a redirect before the proxy action | Show the matched location with action `rewrite_redirect`, no configured target or upstream; the next check names rewrite rules, not upstream logs. Internal rewrites, `last`/`break`, and withdrawal retain serving behavior |
 | A39 | A suggested HTTPS request uses a hostname certificate while the listener is an IP address | Preserve the hostname in the URL for SNI and certificate verification, dial the selected listener directly with `--connect-to`, and reject a mismatched certificate |
+| G3-1 | Observed wrong upstream (S1) | `route.unexpected_selection`, `likely`; attempt 18082 response 200; responder 18082 |
+| G3-2 | Identified attempt that fails without a response (S2) | `upstream.error_observed`; attempt 18083 `upstream_connect_failed`; no responder |
+| G3-3 | Retry: first member fails, second responds (R1) | Attempts in order, then the responder; `route.selection_observed` |
+| G3-4 | Request that crosses a reload (R2) | `evidence.stale_generation`; the record's generation, attempts and responder shown, compared with nothing |
+| G3-5 | More attempts than recorded | `evidence.target_unattributed`, `attribution` `unknown`, the count not recorded stated |
+| G3-6 | A record that contradicts itself, or an attempt outside the simulated target | `evidence.inconsistent` |
+| G3-7 | Older record without attribution | Tranche 1 output unchanged: `evidence.target_unattributed`, no attribution fields |
+| G3-8 | A backend label from a secret reference | `***` in the tail, API, CLI and Console; `evidence.target_unattributed` with a limitation |
 
 ## Native comparison (maintainer rehearsal)
 
@@ -383,8 +427,8 @@ The pilot ships `POST /api/v1/diagnose` (`status:read`, plus
 the single classifier in `internal/diagnose`. Sources: the serving snapshot's
 router (`ExplainListener`), the access-log tail, and the serving
 `serving_version`, `boot_id` and generation activation time. It reads no disk
-configuration, contacts no provider, and sends no traffic. Attribution is
-always `unattributed`.
+configuration, contacts no provider, and sends no traffic. In Tranche 1,
+attribution is always `unattributed`; Tranche 2 adds it.
 
 | Row | Proof |
 | --- | --- |
@@ -404,13 +448,88 @@ always `unattributed`.
 | A38 | `TestDiagnoseReportsRedirectingRewrite`, `TestApplyRewritesRedirect`, `TestApplyRewritesPermanent`, `TestApplyRewritesLastBreak`, `TestApplyRewritesDefaultRewrite` |
 | A39 | `TestCopyableHTTPSRequestVerifiesHostname`, `TestCopyableRequestForms` |
 | A3 | Deferred (no approved read-only disk simulation). The oracle keeps the case, and the product returns `evidence.target_unattributed` for S3 |
-| A1b, A2b, A21, A22, A25, A26 | Need a source that names the target (G3). Tranche 2, after its decision |
+| A1b, A2b, A21, A22, A25, A26 | Tranche 2, below |
 | A16, A17, A23 | Provider rows. Out of scope: the pilot is provider-off and its finding records `provider: not_used` |
 
-Known limitation: a request that is still in flight on the previous
-generation when a reload activates the next one can be recorded after the new
-`generation_activated_at`. It is then compared with the new generation. The
-G3 generation stamp on the access record removes this window.
+Tranche 1 limitation, closed by Tranche 2: a request still in flight on the
+previous generation when a reload activates the next one could be recorded
+after the new `generation_activated_at` and compared with the new generation.
+A record that carries its generation is now bound to it (G3-4); an older record
+without one keeps the time bound.
+
+## Upstream attribution (Tranche 2)
+
+Approved scope: one draft PR stacked on #809, the disposable fixture, the
+provider disabled. It adds the observed upstream to the shared finding without
+changing Tranche 1 output for records that lack it.
+
+**Source.** Extending the structured access record was chosen over joining a
+separate request-scoped observation. The proxy already knows each attempt and
+the access record is already the correlated, permissioned source. A join would
+add a second store, a second correlation rule and a second retention bound.
+`handler.Proxy` appends each attempt (backend label, outcome from the closed
+upstream taxonomy, status when a response arrived) to a fixed array in the
+request scope, and sets the responder only when it relays an upstream
+response. The access-log middleware copies it, with the dispatching
+generation, into the record. Only the log tail renders it.
+
+**Four facts, kept separate.** The finding states them as distinct evidence:
+
+- `simulated`: the target the serving simulation selects;
+- `fact: "attempt"`: each attempt the record holds, in order;
+- `fact: "responder"`: the backend whose response Jul relayed, only when one did;
+- `fact: "outcome"`: Jul's terminal status, `upstream_reason`, the handling
+  generation and the attempt count.
+
+**Permissions, retention, payload.** Attempts need `observability:read`. A
+`status:read`-only caller gets the simulation and `evidence.permission_denied`
+with no attempts. Retention is the 512-entry in-memory tail only. Stdout, file
+and syslog formats are unchanged. A record grows by at most about 300 bytes of
+JSON (4 attempts, a generation and a responder), within the 1 MiB read budget.
+
+**Runtime cost** (`internal/handler`, linux/arm64, interleaved runs of the
+#809 head and this head, `benchstat`):
+
+The final fixture commands and outputs, plus the measured costs, are recorded
+in [`docs/reviews/evidence/2026-12-14-792-g3-attribution/`](../reviews/evidence/2026-12-14-792-g3-attribution/).
+
+| Benchmark | Before → after (ns/op) | B/op | allocs/op |
+| --- | --- | --- | --- |
+| `ProxyRoundTrip` (n=10) | 412.7µ → 400.2µ, ~ (p=0.97) | 8.160Ki → 8.167Ki, ~ | 96 → 96 |
+| `ProxyRoundTripParallel` (n=10) | 60.37µ → 59.87µ, ~ (p=0.80) | 8.299Ki → 8.320Ki, ~ | 91 → 91 |
+| `ProxyRoundTripAccessLog/tail-disabled` (n=8) | 373.0µ → 354.2µ, ~ | +4.7% | 108 → 108 |
+| `ProxyRoundTripAccessLog/tail-enabled` (n=8) | 361.3µ → 361.3µ, ~ | +5.9% | 109 → 110 |
+| `ProxyRoundTripAccessLog/tail-secrets` (new, 3 secrets) | 370.9µ | 8.990Ki | 110 |
+
+The decision's budget holds: no ns/op regression on the two gate benchmarks,
+no extra allocation with the tail disabled and one with it enabled. The
+access-log path carries about 400 more bytes per request for the attempt array.
+
+| Row | Proof |
+| --- | --- |
+| A1b, A35 | Fixture S1 (Full, Lean); `TestDiagnoseAttribution` "A35" |
+| A2b, G3-2, A26 | Fixture S2; "A36" (a Jul-generated 502 names no responder); `TestProxyRecordsFailedAttemptWithoutResponder` |
+| G3-3 | Fixture R1; "A37"; `TestProxyRecordsRetryOrderAndResponder` (`internal/handler`) |
+| G3-4, A6 | Fixture R2; "A38"; `TestAttributedRecordWithoutBinding` |
+| G3-5 | "A39"; `TestAttributionStates` |
+| A21, A25, G3-6 | "A40", "A40b"; `TestAttributionStates` |
+| A22 | "A22 upstream error on an unintended target" |
+| G3-7 | "A41"; Tranche 1 matrix unchanged |
+| G3-8 | `TestLogTailMasksSecretSourcedBackends`, `TestStateOverlaps`, "masked secret-sourced backend"; Console `e2e/diagnose-real-server.spec.ts` |
+| A11 | `TestDiagnosePermissionsThroughRoutes` (status-only: no attempt, responder or outcome evidence) |
+| A18 | Fixture `cli_matches_api` for every scenario; the real-server Playwright spec compares CLI JSON and API attempts and renders them in the Console |
+
+**Limitations.**
+
+- Only the first 4 attempts are kept; a longer history is `unknown`.
+- A discovered (DNS) pool has no static member set to compare.
+- A masked backend cannot be compared or named.
+- The responder is a backend, not a location; with two locations sharing one
+  backend, the simulation decides which location applies.
+- The tail is process-local: a restart or 512 newer records lose the evidence
+  (`evidence.observation_unavailable` or `stale_generation`).
+- File and syslog sinks do not carry attempts; the file adapter stays
+  deferred.
 
 ## Decision request for #62 / #113
 

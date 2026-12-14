@@ -1,5 +1,5 @@
 {
-  "schema": "jul.askjul.diagnose-ground-truth.v2",
+  "schema": "jul.askjul.diagnose-ground-truth.v3",
   "issue": 792,
   "question": "Why did this request go to the wrong upstream, or fail on the intended route?",
   "fixture": "examples/ask-jul-baseline",
@@ -32,23 +32,31 @@
       "simulation_intent": "differs",
       "expected": {
         "tail": {
-          "finding": "evidence.target_unattributed",
-          "evidence": "outcome_observed_target_unattributed"
+          "finding": "route.unexpected_selection",
+          "evidence": "target_observed"
         },
         "tail+fixture_marker": {
           "finding": "route.unexpected_selection",
           "evidence": "target_observed"
         }
       },
-      "native_next_check": "The serving simulation selects the exact /api/ location (to 127.0.0.1:18082), not the intended target; compare that location with the matching rules in docs/configuration.md. To confirm which upstream answered, check 127.0.0.1:18082's own log for X-Request-ID diag-s1-wrong-route. Compare `jul status --json` (status:read) serving_version and boot_id with the finding's recorded target: a match means the simulation describes the version still serving; attribution of the earlier request stays with the correlation rules.",
+      "native_next_check": "The serving simulation selects the exact /api/ location (to 127.0.0.1:18082), not the intended target, and the record shows 127.0.0.1:18082 produced the response; compare that location with the matching rules in docs/configuration.md. Compare `jul status --json` (status:read) serving_version and boot_id with the finding's recorded target: a match means the simulation describes the version still serving.",
       "product": {
-        "code": "evidence.target_unattributed",
-        "conclusion": "unknown",
+        "code": "route.unexpected_selection",
+        "conclusion": "likely",
         "intent": "differs",
-        "attribution": "unattributed",
+        "attribution": "observed",
         "simulated": true,
         "observed_status": 200,
         "upstream_reason": null,
+        "attempts": [
+          [
+            "127.0.0.1:18082",
+            "response",
+            200
+          ]
+        ],
+        "responder": "127.0.0.1:18082",
         "provider": "not_used"
       }
     },
@@ -83,6 +91,8 @@
         "simulated": true,
         "observed_status": null,
         "upstream_reason": null,
+        "attempts": [],
+        "responder": null,
         "provider": "not_used"
       }
     },
@@ -123,13 +133,21 @@
       },
       "native_next_check": "Status alone cannot show this divergence (G4). Reload the file-owned process through its existing reload path, confirm `jul status --json` now reports a serving_version different from the finding's recorded target, then repeat the request with a fresh X-Request-ID.",
       "product": {
-        "code": "evidence.target_unattributed",
-        "conclusion": "unknown",
+        "code": "route.unexpected_selection",
+        "conclusion": "likely",
         "intent": "differs",
-        "attribution": "unattributed",
+        "attribution": "observed",
         "simulated": true,
         "observed_status": 200,
         "upstream_reason": null,
+        "attempts": [
+          [
+            "127.0.0.1:18082",
+            "response",
+            200
+          ]
+        ],
+        "responder": "127.0.0.1:18082",
         "provider": "not_used"
       }
     },
@@ -155,23 +173,31 @@
       "simulation_intent": "matches",
       "expected": {
         "tail": {
-          "finding": "evidence.target_unattributed",
-          "evidence": "outcome_observed_target_unattributed"
+          "finding": null,
+          "evidence": "target_observed"
         },
         "tail+fixture_marker": {
           "finding": null,
           "evidence": "target_observed"
         }
       },
-      "native_next_check": "No routing fault is indicated. To confirm the target, check 127.0.0.1:18083's own log for X-Request-ID diag-s3b-after-reload.",
+      "native_next_check": "No routing fault is indicated: the record shows 127.0.0.1:18083 produced the response. To confirm, check 127.0.0.1:18083's own log for X-Request-ID diag-s3b-after-reload.",
       "product": {
-        "code": "evidence.target_unattributed",
-        "conclusion": "unknown",
+        "code": "route.selection_observed",
+        "conclusion": "observed",
         "intent": "matches",
-        "attribution": "unattributed",
+        "attribution": "observed",
         "simulated": true,
         "observed_status": 200,
         "upstream_reason": null,
+        "attempts": [
+          [
+            "127.0.0.1:18083",
+            "response",
+            200
+          ]
+        ],
+        "responder": "127.0.0.1:18083",
         "provider": "not_used"
       }
     },
@@ -198,23 +224,31 @@
       "simulation_intent": "matches",
       "expected": {
         "tail": {
-          "finding": "evidence.target_unattributed",
-          "evidence": "outcome_observed_target_unattributed"
+          "finding": "upstream.error_observed",
+          "evidence": "target_observed"
         },
         "tail+fixture_marker": {
-          "finding": "evidence.target_unattributed",
-          "evidence": "outcome_observed_target_unattributed"
+          "finding": "upstream.error_observed",
+          "evidence": "target_observed"
         }
       },
-      "native_next_check": "The record shows upstream_connect_failed but names no upstream. The serving simulation selects 127.0.0.1:18083: confirm that listener is running, then repeat the request with a fresh X-Request-ID.",
+      "native_next_check": "The record shows one attempt to 127.0.0.1:18083 that failed with upstream_connect_failed and no upstream response. Confirm that listener is running, then repeat the request with a fresh X-Request-ID.",
       "product": {
-        "code": "evidence.target_unattributed",
-        "conclusion": "unknown",
+        "code": "upstream.error_observed",
+        "conclusion": "observed",
         "intent": "matches",
-        "attribution": "unattributed",
+        "attribution": "observed",
         "simulated": true,
         "observed_status": 502,
         "upstream_reason": "upstream_connect_failed",
+        "attempts": [
+          [
+            "127.0.0.1:18083",
+            "upstream_connect_failed",
+            null
+          ]
+        ],
+        "responder": null,
         "provider": "not_used"
       }
     },
@@ -254,8 +288,132 @@
         "simulated": true,
         "observed_status": null,
         "upstream_reason": null,
+        "attempts": [],
+        "responder": null,
         "provider": "not_used"
       }
+    },
+    {
+      "id": "R1-retry-first-fails",
+      "serving_config": "diagnose/retry.toml",
+      "disk_config": "diagnose/retry.toml",
+      "request": {
+        "method": "GET",
+        "host": "127.0.0.1:18081",
+        "path": "/api/"
+      },
+      "intended_target": "http://apipool",
+      "request_ids": [
+        "diag-r1-retry-a",
+        "diag-r1-retry-b"
+      ],
+      "request_id": "the first of request_ids whose record shows two attempts",
+      "observed": {
+        "source": "access_log.tail",
+        "status": 200,
+        "target": "http://apipool"
+      },
+      "response": {
+        "status": 200,
+        "marker": "API-EXPECTED"
+      },
+      "simulated": {
+        "match_type": "prefix",
+        "match": "/api/",
+        "target": "http://apipool"
+      },
+      "simulation_intent": "matches",
+      "expected": {
+        "tail": {
+          "finding": null,
+          "evidence": "target_observed"
+        },
+        "tail+fixture_marker": {
+          "finding": null,
+          "evidence": "target_observed"
+        }
+      },
+      "native_next_check": "The record shows 127.0.0.1:18084 failed with upstream_connect_failed, then 127.0.0.1:18083 produced the response. Check whether 127.0.0.1:18084 accepts connections; `jul status --json` shows the pool's members.",
+      "product": {
+        "code": "route.selection_observed",
+        "conclusion": "observed",
+        "intent": "matches",
+        "attribution": "observed",
+        "simulated": true,
+        "observed_status": 200,
+        "upstream_reason": null,
+        "attempts": [
+          [
+            "127.0.0.1:18084",
+            "upstream_connect_failed",
+            null
+          ],
+          [
+            "127.0.0.1:18083",
+            "response",
+            200
+          ]
+        ],
+        "responder": "127.0.0.1:18083",
+        "provider": "not_used"
+      }
+    },
+    {
+      "id": "R2-request-crossing-reload",
+      "serving_config": "diagnose/retry.toml",
+      "disk_config": "diagnose/retry.toml",
+      "request": {
+        "method": "GET",
+        "host": "127.0.0.1:18081",
+        "path": "/slow/"
+      },
+      "intended_target": "http://127.0.0.1:18085",
+      "request_id": "diag-r2-reload",
+      "observed": {
+        "source": "access_log.tail",
+        "status": 200,
+        "target": "http://127.0.0.1:18085"
+      },
+      "response": {
+        "status": 200,
+        "marker": "SLOW-OK"
+      },
+      "simulated": {
+        "match_type": "prefix",
+        "match": "/slow/",
+        "target": "http://127.0.0.1:18085"
+      },
+      "simulation_intent": "matches",
+      "expected": {
+        "tail": {
+          "finding": "evidence.stale_generation",
+          "evidence": "stale"
+        },
+        "tail+fixture_marker": {
+          "finding": "evidence.stale_generation",
+          "evidence": "stale"
+        }
+      },
+      "native_next_check": "The request was dispatched by the generation before the reload; its attempts are shown but not compared with the current simulation. Repeat the request with a fresh X-Request-ID.",
+      "product": {
+        "code": "evidence.stale_generation",
+        "conclusion": "unknown",
+        "intent": "matches",
+        "attribution": "observed",
+        "simulated": true,
+        "observed_status": 200,
+        "upstream_reason": null,
+        "attempts": [
+          [
+            "127.0.0.1:18085",
+            "response",
+            200
+          ]
+        ],
+        "responder": "127.0.0.1:18085",
+        "provider": "not_used"
+      },
+      "reload": "diagnose/retry.toml without the dead pool member; /slow/ is unchanged, so the in-flight request completes on the generation that dispatched it"
     }
   ],
   "permissions": {
@@ -266,8 +424,8 @@
     "admin_route_test": 200
   },
   "source_profiles": {
-    "tail": "Product source: the access-log tail. Correlates the request and carries status and upstream_reason; names no route or upstream (G3), so it never establishes the target.",
-    "tail+fixture_marker": "Lab only: the tail plus the fixture upstream's response marker, standing in for a target-identifying source Jul does not have yet. A Jul-generated response has no marker and establishes nothing."
+    "tail": "Product source: the access-log tail. Correlates the request and carries status, upstream_reason, the dispatching serving generation, the first four upstream attempts in order and the responder (G3). The attempts name a target only when every recorded attempt belongs to one target of the serving configuration that handled the request; truncated, absent or contradictory attempts name none.",
+    "tail+fixture_marker": "Lab only: the tail plus the fixture upstream's response marker, an independent check that must agree with the tail's target. A Jul-generated response has no marker and establishes nothing."
   },
   "product_controls": {
     "target_mismatch": [

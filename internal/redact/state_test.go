@@ -315,3 +315,20 @@ func TestStateApplyQuotedPreservesUnicodeDiagnosticOffsets(t *testing.T) {
 		}
 	}
 }
+
+func TestStateOverlaps(t *testing.T) {
+	s := NewState([]string{"db.internal", "10.0.0.5:8080/path"}, 0)
+	for in, want := range map[string]bool{
+		"db.internal:5432": true,  // contains a secret
+		"10.0.0.5:8080":    true,  // a fragment of a secret
+		"127.0.0.1:8080":   false, // unrelated
+		"":                 false,
+	} {
+		if got := s.Overlaps(in); got != want {
+			t.Errorf("Overlaps(%q) = %v, want %v", in, got, want)
+		}
+	}
+	if EmptyState().Overlaps("db.internal") {
+		t.Error("empty state overlaps")
+	}
+}
