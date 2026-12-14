@@ -670,6 +670,10 @@ configured `upstream` pool name remains comparable. The
   `OPTIONS` request could change the winner. A matched withdrawn location
   has `selected.action: "withdrawn"` and omits `target` and `upstream`; the
   serving withdrawal gate returns 403 instead of running the configured action.
+  The simulation uses an HTTP request. With `redirect_https` enabled, it
+  reports `selected.match_type: "listener"`, an empty `match`, and action
+  `redirect_https`, with no target or upstream: the listener redirects before
+  evaluating any location.
   A path or host that the tail stores only in a redacted, shortened or
   truncated form makes it `evidence.ambiguous`. `next_check.request` is
   offered only for `GET`/`HEAD` with a valid host and listener, and each

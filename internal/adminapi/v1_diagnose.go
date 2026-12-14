@@ -117,7 +117,11 @@ type DiagnosisEvidence struct {
 // DiagnosisActionWithdrawn is the effective action for a withdrawn location.
 const DiagnosisActionWithdrawn = "withdrawn"
 
-// DiagnosisSelection is the location the serving simulation selected.
+// DiagnosisActionRedirectHTTPS is a listener's HTTP-to-HTTPS redirect.
+const DiagnosisActionRedirectHTTPS = "redirect_https"
+
+// DiagnosisSelection is the listener action or location the simulation selected.
+// A listener redirect has MatchType "listener", an empty Match and no target.
 // A withdrawn location has no Target or Upstream because the gate returns 403.
 type DiagnosisSelection struct {
 	Listen    string `json:"listen"`

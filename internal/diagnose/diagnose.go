@@ -273,6 +273,11 @@ func Diagnose(in Input) adminapi.Diagnosis {
 	}
 	b.WriteString(". No available source shows which upstream was attempted or responded.")
 	d.Summary = b.String()
+	if sel.Action == adminapi.DiagnosisActionRedirectHTTPS {
+		d.NextCheck = next("Check the selected server block's redirect_https setting and send the request to its HTTPS endpoint.", statusCheck())
+		d.NextCheck.Docs = DocsLocations
+		return d
+	}
 	if sel.Action == adminapi.DiagnosisActionWithdrawn {
 		d.NextCheck = next("Check whether this location is intentionally withdrawn in the serving configuration.", statusCheck())
 		d.NextCheck.Docs = DocsLocations
@@ -409,6 +414,9 @@ func logsCheck() adminapi.DiagnosisNativeCheck {
 }
 
 func describeSelection(sel *adminapi.DiagnosisSelection) string {
+	if sel.Action == adminapi.DiagnosisActionRedirectHTTPS {
+		return fmt.Sprintf("the listener on %s, which redirects HTTP to HTTPS before selecting a location", sel.Listen)
+	}
 	s := fmt.Sprintf("the %s location %s on %s", sel.MatchType, sel.Match, sel.Listen)
 	dest := sel.Target
 	if sel.Upstream != "" {

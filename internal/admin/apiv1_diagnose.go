@@ -297,6 +297,15 @@ func (s *Server) simulateServing(live server.LiveSnapshot, scope adminapi.Diagno
 	if !alignedServer(raw, cfg, ex.ServerIndex) {
 		return diagnose.Simulation{Problem: "the published configuration does not align with the serving one, so the selection is not shown.", Candidates: len(ex.Candidates)}, listeners
 	}
+	if cfg.Servers[ex.ServerIndex].RedirectHTTPS != 0 {
+		return diagnose.Simulation{
+			Selected: &adminapi.DiagnosisSelection{
+				Listen: raw.Servers[ex.ServerIndex].Listen, MatchType: "listener",
+				Action: adminapi.DiagnosisActionRedirectHTTPS,
+			},
+			Scheme: "http",
+		}, listeners
+	}
 	if why := unevaluatedPredicates(raw, cfg, ex, scope.Method); len(why) > 0 {
 		return diagnose.Simulation{Indeterminate: why, Problem: "the selection depends on request headers or query parameters.", Candidates: len(ex.Candidates)}, listeners
 	}

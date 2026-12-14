@@ -628,6 +628,61 @@ func TestDiagnoseOPTIONSWithPotentialCORSPreflight(t *testing.T) {
 	}
 }
 
+func TestDiagnoseReportsListenerHTTPSRedirect(t *testing.T) {
+	for _, code := range []int{http.StatusMovedPermanently, http.StatusPermanentRedirect} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			f := newDiagnoseFixture()
+			srv := &f.cfg.Servers[0]
+			srv.RedirectHTTPS = code
+			called := false
+			rt, err := router.New(f.cfg, map[string]router.Builder{
+				router.ActionProxy: func(config.ServerConfig, config.LocationConfig) (http.Handler, error) {
+					return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+						called = true
+						w.WriteHeader(http.StatusOK)
+					}), nil
+				},
+			}, nil, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := httptest.NewRecorder()
+			rt.For(srv.Listen).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://"+srv.Listen+"/api/", nil))
+			if rec.Code != code || rec.Header().Get("Location") != "https://127.0.0.1/api/" || called {
+				t.Fatalf("serving response: status=%d location=%q proxy called=%v", rec.Code, rec.Header().Get("Location"), called)
+			}
+			f.record("diag-s1", rec.Code, "")
+			s := newTestServer(t, config.AdminConfig{}, f.deps())
+			status, d, out := diagnoseRequest(t, s, s1Body, context.Background())
+			if status != http.StatusOK || len(d.Evidence) != 2 || d.Evidence[1].Status != code {
+				t.Fatalf("missing observed redirect: %d %s", status, out)
+			}
+			sel := d.Evidence[0].Selected
+			if sel == nil || sel.Listen != srv.Listen || sel.MatchType != "listener" || sel.Match != "" ||
+				sel.Action != adminapi.DiagnosisActionRedirectHTTPS || sel.Target != "" || sel.Upstream != "" ||
+				d.Evidence[0].Candidates != 0 || d.Simulation.Intent != "unknown" {
+				t.Fatalf("expected listener redirect, not proxy selection: %s", out)
+			}
+			if !strings.Contains(d.Summary, "redirects HTTP to HTTPS before selecting a location") ||
+				!strings.Contains(d.NextCheck.Confirm, "redirect_https") || strings.Contains(out, diagPortal) {
+				t.Fatalf("expected listener redirect explanation: %s", out)
+			}
+		})
+	}
+
+	t.Run("redirect precedes unevaluated predicates", func(t *testing.T) {
+		f := newDiagnoseFixture()
+		f.cfg.Servers[0].RedirectHTTPS = http.StatusPermanentRedirect
+		f.cfg.Servers[0].Locations[2].Match.Headers = []config.HeaderMatch{{Name: "X-Tenant", Op: "present"}}
+		s := newTestServer(t, config.AdminConfig{}, f.deps())
+		_, d, out := diagnoseRequest(t, s, s1Body, context.Background())
+		if d.Code == adminapi.DiagnosisRouteIndeterminate || d.Evidence[0].Selected == nil ||
+			d.Evidence[0].Selected.Action != adminapi.DiagnosisActionRedirectHTTPS {
+			t.Fatalf("listener redirect must precede location predicates: %s", out)
+		}
+	})
+}
+
 func TestDiagnoseReportsEffectiveWithdrawal(t *testing.T) {
 	f := newDiagnoseFixture()
 	srv := &f.cfg.Servers[0]

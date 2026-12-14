@@ -568,6 +568,9 @@ The finding never carries a resolved secret. If the published and serving
 configurations cannot be aligned, the simulation is withheld.
 A withdrawn location still appears as the match, with action `withdrawn`
 and no upstream target: the withdrawal gate returns 403 before proxying.
+The simulation uses HTTP. If the server block enables `redirect_https`, the
+finding instead shows the listener's `redirect_https` action with no location
+or upstream target; the redirect runs before location selection.
 
 **What it cannot decide.** The diagnosis takes no request headers or query
 string. When `match.headers`, `match.query`, or the CORS preflight headers
