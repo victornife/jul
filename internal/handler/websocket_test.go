@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"jul/internal/middleware"
 	"jul/internal/websocketx"
 )
 
@@ -103,6 +104,8 @@ func TestExtendedWebSocketRejectsHandshakeFailures(t *testing.T) {
 					if tt.response != nil {
 						tt.response(response)
 					}
+					// The real transport names the backend whose response it returns.
+					middleware.SetUpstreamResponder(r.Context(), "backend")
 					return response, nil
 				}),
 			}}
@@ -119,8 +122,12 @@ func TestExtendedWebSocketRejectsHandshakeFailures(t *testing.T) {
 			if tt.invalidRequest {
 				request = httptest.NewRequest(http.MethodGet, "https://example.test/ws", nil)
 			}
+			request = request.WithContext(middleware.WithUpstreamReason(request.Context()))
 			recorder := httptest.NewRecorder()
 			h.serveExtendedWebSocket(recorder, request)
+			if responder := middleware.UpstreamAttemptsFrom(request.Context()).Responder; responder != "" {
+				t.Errorf("responder = %q for a Jul-generated %d, want none", responder, recorder.Code)
+			}
 			if recorder.Code != tt.wantStatus || !strings.Contains(recorder.Body.String(), tt.wantMessage) {
 				t.Errorf("response status=%d body=%q, want %d containing %q", recorder.Code, recorder.Body.String(), tt.wantStatus, tt.wantMessage)
 			}

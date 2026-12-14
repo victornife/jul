@@ -124,6 +124,9 @@ func NewProxy(ctx context.Context, _ config.ServerConfig, loc config.LocationCon
 			applyCompiledProxyHeaders(pr, compiledHeaders, &vars)
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			// The transport may have retained a backend response (for example
+			// a 101 that Jul then rejects); the error Jul writes replaces it.
+			middleware.ClearUpstreamResponder(r.Context())
 			code := proxyErrorStatus(err, r.Context())
 			if log != nil {
 				// A dial/connect-shaped failure was already counted (and, if new,

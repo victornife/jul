@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"jul/internal/middleware"
 	"jul/internal/respwriter"
 	"jul/internal/tracing"
 )
@@ -549,6 +550,9 @@ func (c *Cache) performRangeFill(origReq *http.Request, next http.Handler, base 
 	defer rec.releaseCapture()
 
 	next.ServeHTTP(rec, fillReq)
+	// The fill is internal: whatever Jul sends next (a synthetic 206/416 or a
+	// fallback fetch that records its own responder) is never this 200.
+	middleware.ClearUpstreamResponder(origReq.Context())
 	if tagSkipReason != "" {
 		c.tagSkipped(tagSkipReason)
 		return nil

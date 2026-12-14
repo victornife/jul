@@ -101,6 +101,57 @@ func TestSynchronousValidationRecordsAttemptWithoutNamingCachedResponse(t *testi
 	}
 }
 
+func TestColdRangeFillKeepsAttemptWithoutNamingSyntheticResponse(t *testing.T) {
+	const backend = "127.0.0.1:8080"
+	tests := []struct {
+		name         string
+		lock         bool
+		cacheControl string
+		code         int
+		body         string
+		attempts     int
+		responder    string
+	}{
+		{name: "unlocked fill", cacheControl: "max-age=60", code: http.StatusPartialContent, body: "fr", attempts: 1},
+		{name: "locked fill", lock: true, cacheControl: "max-age=60", code: http.StatusPartialContent, body: "fr", attempts: 1},
+		// An uncacheable fill falls back to relaying the origin's own answer.
+		{name: "fallback relay", cacheControl: "no-store", code: http.StatusPartialContent, body: "fr", attempts: 2, responder: backend},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			origin := &originStub{handler: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Cache-Control", tt.cacheControl)
+				status := http.StatusOK
+				if r.Header.Get("Range") != "" {
+					status = http.StatusPartialContent
+					w.Header().Set("Content-Range", "bytes 0-1/5")
+				}
+				middleware.RecordUpstreamAttempt(r.Context(), backend, middleware.AttemptOutcomeResponse, status)
+				middleware.SetUpstreamResponder(r.Context(), backend)
+				w.WriteHeader(status)
+				if status == http.StatusPartialContent {
+					_, _ = w.Write([]byte("fr"))
+					return
+				}
+				_, _ = w.Write([]byte("fresh"))
+			}}
+			c, _ := conformanceCache(t, config.CacheConfig{MemoryMaxSize: 1 << 20, RangeEnabled: true, Lock: tt.lock})
+			h, g := c.Handler(origin), testLease(t, 1)
+			req := leased(httptest.NewRequest(http.MethodGet, "http://x/doc", nil), g)
+			req.Header.Set("Range", "bytes=0-1")
+			req = req.WithContext(middleware.WithUpstreamReason(req.Context()))
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			got := middleware.UpstreamAttemptsFrom(req.Context())
+			if rec.Code != tt.code || rec.Body.String() != tt.body || got.Total != tt.attempts ||
+				got.List[0] != (middleware.UpstreamAttempt{Backend: backend, Outcome: middleware.AttemptOutcomeResponse, Status: http.StatusOK}) ||
+				got.Responder != tt.responder {
+				t.Fatalf("status=%d body=%q attempts=%+v, want %d %q with responder %q", rec.Code, rec.Body.String(), got, tt.code, tt.body, tt.responder)
+			}
+		})
+	}
+}
+
 // TestConcurrentMandatoryValidatorsIssueOneOriginRequest proves the synchronous
 // path joins #131's call state instead of adding a second singleflight.
 func TestConcurrentMandatoryValidatorsIssueOneOriginRequest(t *testing.T) {

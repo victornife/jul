@@ -142,3 +142,27 @@ func TestProxyRecordsRetainedStopResponder(t *testing.T) {
 		}
 	}
 }
+
+func TestProxyRejectedUpgradeKeepsAttemptWithoutResponder(t *testing.T) {
+	switcher := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, buf, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		_, _ = buf.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+		_ = buf.Flush()
+	}))
+	defer switcher.Close()
+	addr := strings.TrimPrefix(switcher.URL, "http://")
+	// The client asked for no upgrade, so Jul rejects the backend's 101.
+	rec := recordAttempts(t, newProxy(t, config.LocationConfig{ProxyPass: switcher.URL}, nil), 1)[0]
+	got := rec.Upstream.Recorded()
+	if len(got) != 1 || got[0] != (middleware.UpstreamAttempt{Backend: addr, Outcome: middleware.AttemptOutcomeResponse, Status: http.StatusSwitchingProtocols}) {
+		t.Fatalf("attempts = %+v, want one 101 response from %s", got, addr)
+	}
+	if rec.Status != http.StatusBadGateway || rec.Upstream.Responder != "" {
+		t.Fatalf("status = %d responder = %q, want a Jul-generated 502 with no responder", rec.Status, rec.Upstream.Responder)
+	}
+}
