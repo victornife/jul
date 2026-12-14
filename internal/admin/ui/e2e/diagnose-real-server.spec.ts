@@ -198,12 +198,26 @@ console = true
     await expect(attemptsSection).toContainText(`Attempt 1: ${plainBackend} response 200`);
     await expect(attemptsSection).toContainText(`Responded: ${plainBackend}`);
 
+    const redirectID = "diag-e2e-redirect";
+    const redirectTraffic = await traffic.get(`http://127.0.0.1:${servingPort}/go/`, {
+      headers: { "X-Request-ID": redirectID }, maxRedirects: 0,
+    });
+    expect(redirectTraffic.status()).toBe(302);
+    await expect.poll(async () => {
+      const response = await api.post("/api/v1/diagnose", {
+        data: { host: scope.host, path: "/go/", request_id: redirectID },
+      });
+      return (await response.json() as Finding).code;
+    }).toBe("evidence.target_unattributed");
     await page.getByLabel("Path (no query)").fill("/go/");
-    await page.getByLabel("Request ID (X-Request-ID)").fill("");
+    await page.getByLabel("Request ID (X-Request-ID)").fill(redirectID);
     const redirect = page.waitForResponse((r) => r.url().endsWith("/api/v1/diagnose"));
     await page.getByRole("button", { name: "Diagnose" }).click();
     expect((await redirect).status()).toBe(200);
     await expect(page.getByText("/login?REDACTED").first()).toBeVisible();
+    const observedSection = page.getByRole("region", { name: "Observed request" });
+    await expect(observedSection).toContainText("upstream attempt count unavailable");
+    await expect(observedSection).not.toContainText("0 upstream attempt");
     expect(await page.content()).not.toContain(canary);
   } finally {
     await traffic.dispose();
