@@ -494,7 +494,14 @@ selected documentation context and public build facts can be sent. Ask Jul can
 explain release-matched documentation, but it does not analyze that request.
 Use **Ask about route selection** to prepare a general documentation question;
 provider use still requires the usual exact-request review and confirmation.
-Refreshing or changing the Console identity clears the in-memory handoff.
+Your Ask Jul conversation, its answers and editable follow-up context stay in
+the same Console memory while you visit Diagnose or another page, so reopening
+Ask Jul continues where you left off. A review that was open when you left is
+withdrawn and must be prepared again; Ask Jul says so when you return.
+**Remove local finding** detaches only the finding and keeps the conversation;
+use **New conversation** to start over.
+Refreshing or changing the Console identity clears the in-memory handoff and
+the conversation.
 Diagnose and its direct workflow remain usable without `ask:use` or an Ask Jul
 build, and returning to a finding does not make it fresh; choose **Diagnose**
 again when you need current evidence.

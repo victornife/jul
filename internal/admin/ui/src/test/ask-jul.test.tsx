@@ -1187,6 +1187,151 @@ async function askFirstQuestion(text: string) {
 }
 
 describe("Ask Jul conversations", () => {
+  const findingPermissions = ["status:read", "observability:read", "ask:use"];
+  const findingPermission: PermissionState = {
+    identity: {
+      principal: "operator-a",
+      role: "admin",
+      token_id: "token-a",
+      permissions: findingPermissions,
+      legacy: false,
+    },
+    isLoading: false,
+    ready: true,
+    has: (value) => findingPermissions.includes(value),
+  };
+
+  async function openFinding() {
+    fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
+      target: { value: "127.0.0.1:18081" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    await screen.findByLabelText("Diagnosis finding");
+    fireEvent.click(screen.getByRole("button", { name: "Open Ask Jul with this finding" }));
+    await screen.findByLabelText("Related diagnosis");
+  }
+
+  function stubFindingFetch(prepare: (body: { question?: string }) => unknown) {
+    const bodies: { question?: string; context?: unknown }[] = [];
+    const confirms: unknown[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = pathFromInput(input);
+        if (path === "/api/v1/diagnose") return Promise.resolve(response(routeFinding()));
+        if (path === "/api/ask-jul") return Promise.resolve(response(overview));
+        if (path === "/api/ask-jul/confirm") {
+          confirms.push(JSON.parse(requestBody(init?.body)));
+          return Promise.resolve(
+            response({ ...localAnswer(), status: "cancelled", carry_forward: undefined }),
+          );
+        }
+        const body = JSON.parse(requestBody(init?.body)) as (typeof bodies)[number];
+        bodies.push(body);
+        return Promise.resolve(response(prepare(body)));
+      }),
+    );
+    return { bodies, confirms };
+  }
+
+  it("keeps the conversation across a Diagnose round trip and when the finding is removed", async () => {
+    const { bodies } = stubFindingFetch((body) => ({
+      result: localAnswer({ carry_forward: { ...firstProxyCarry, question: body.question } }),
+    }));
+    renderDiagnosisFlow(findingPermission);
+    await openFinding();
+    await askFirstQuestion(firstProxyCarry.question);
+    expect(await screen.findByLabelText("Prior question 1")).toHaveValue(firstProxyCarry.question);
+    expect(screen.getByText(/Run Jul with --proxy, then validate/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Return to Diagnose" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open Ask Jul with this finding" }));
+    expect(await screen.findByLabelText("Prior question 1")).toHaveValue(firstProxyCarry.question);
+    expect(screen.getByText(/Run Jul with --proxy, then validate/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Related diagnosis")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove local finding" }));
+    expect(screen.queryByLabelText("Related diagnosis")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Prior question 1")).toHaveValue(firstProxyCarry.question);
+    expect(screen.getByText(/Run Jul with --proxy, then validate/)).toBeInTheDocument();
+    expect(screen.getByText("route-selection")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Your question"), {
+      target: { value: "How do I validate that?" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Prepare answer" }));
+    await waitFor(() => {
+      expect(bodies).toHaveLength(2);
+    });
+    expect(bodies[1]).toEqual({
+      question: "How do I validate that?",
+      context: { turns: [firstProxyCarry], topic_ids: ["route-selection"] },
+    });
+    expect(await screen.findByLabelText("Prior question 2")).toHaveValue("How do I validate that?");
+  });
+
+  it("does not show a kept conversation to a different Console identity", async () => {
+    stubFindingFetch((body) => ({
+      result: localAnswer({ carry_forward: { ...firstProxyCarry, question: body.question } }),
+    }));
+    const flow = renderDiagnosisFlow(findingPermission);
+    await openFinding();
+    await askFirstQuestion(firstProxyCarry.question);
+    await screen.findByLabelText("Prior question 1");
+    fireEvent.click(screen.getByRole("button", { name: "Return to Diagnose" }));
+    await screen.findByLabelText("Diagnosis finding");
+
+    const otherPermission: PermissionState = {
+      ...findingPermission,
+      identity: {
+        principal: "operator-b",
+        role: "admin",
+        token_id: "token-b",
+        permissions: findingPermissions,
+        legacy: false,
+      },
+    };
+    flow.rerender(flow.tree(otherPermission));
+    await waitFor(() => {
+      expect(screen.queryByLabelText("Diagnosis finding")).not.toBeInTheDocument();
+    });
+    await openFinding();
+    expect(await screen.findByLabelText("Your question")).toHaveValue("");
+    expect(screen.queryByLabelText("Prior question 1")).toBeNull();
+    expect(screen.queryByText(/Run Jul with --proxy, then validate/)).toBeNull();
+  });
+
+  it("withdraws an open review on leaving and keeps the earlier conversation", async () => {
+    const { confirms } = stubFindingFetch((body) =>
+      body.question === firstProxyCarry.question
+        ? { result: localAnswer() }
+        : {
+            preview: previewFor("open-review", body.question ?? "", []),
+            result: answer,
+          },
+    );
+    renderDiagnosisFlow(findingPermission);
+    await openFinding();
+    await askFirstQuestion(firstProxyCarry.question);
+    await screen.findByLabelText("Prior question 1");
+    await askFirstQuestion("Why does my request match this route?");
+    expect(await screen.findByRole("button", { name: "Send to provider" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Return to Diagnose" }));
+    await waitFor(() => {
+      expect(confirms).toEqual([
+        expect.objectContaining({ token: "open-review", confirmed: false }),
+      ]);
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Open Ask Jul with this finding" }));
+    expect(await screen.findByLabelText("Prior question 1")).toHaveValue(firstProxyCarry.question);
+    expect(screen.queryByRole("button", { name: "Send to provider" })).toBeNull();
+    expect(screen.getByText(/The review you had open was withdrawn/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Your question")).toHaveValue(
+      "Why does my request match this route?",
+    );
+  });
+
   it("asks a follow-up with the generated carry-forward and no manual editing", async () => {
     const bodies: { question?: string; context?: { turns?: unknown[] } }[] = [];
     vi.stubGlobal(

@@ -1155,6 +1155,19 @@ test.describe("Ask Jul Help (browser)", () => {
     await expect(page.getByLabel("Host (with port when not 80/443)")).toHaveValue(
       "127.0.0.1:18081",
     );
+
+    await page.getByRole("button", { name: "Open Ask Jul with this finding" }).press("Enter");
+    await expect(page.locator("p").filter({ hasText: "Provider egress:" })).toContainText(
+      "not sent",
+    );
+    await expect(page.getByLabel("Your question")).toHaveValue("How does Jul select a route?");
+    await page.getByRole("button", { name: "Remove local finding" }).press("Enter");
+    await expect(page.getByLabel("Related diagnosis")).toHaveCount(0);
+    await expect(page.locator("p").filter({ hasText: "Provider egress:" })).toContainText(
+      "not sent",
+    );
+    await expect(page.getByText("route-selection", { exact: true })).toBeVisible();
+    expect(prepared).toHaveLength(1);
   });
 
   test("opens by keyboard, gives local guidance, and reports no provider egress", async ({

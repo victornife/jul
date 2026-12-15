@@ -7,10 +7,11 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react
 import { UNAUTHORIZED_EVENT, type Diagnosis } from "@/api/client.ts";
 import { DiagnosisHandoffContext } from "@/features/operations/diagnosisHandoff.ts";
 import { usePermission } from "@/auth/usePermission.ts";
+import type { AskJulSnapshot } from "@/features/help/askJulConversation.ts";
 
-interface StoredFinding {
+interface Scoped<T> {
   readonly identityKey: string;
-  readonly diagnosis: Diagnosis;
+  readonly value: T;
 }
 
 function identityKey(identity: ReturnType<typeof usePermission>["identity"]): string {
@@ -26,34 +27,53 @@ function identityKey(identity: ReturnType<typeof usePermission>["identity"]): st
 export function DiagnosisHandoffProvider({ children }: { readonly children: ReactNode }) {
   const { identity } = usePermission();
   const currentIdentityKey = identityKey(identity);
-  const [stored, setStored] = useState<StoredFinding>();
+  const [stored, setStored] = useState<Scoped<Diagnosis>>();
+  const [conversation, setConversation] = useState<Scoped<AskJulSnapshot>>();
   const clearDiagnosis = useCallback(() => {
     setStored(undefined);
   }, []);
+  const clearAll = useCallback(() => {
+    setStored(undefined);
+    setConversation(undefined);
+  }, []);
   const setDiagnosis = useCallback(
     (diagnosis: Diagnosis) => {
-      setStored({ identityKey: currentIdentityKey, diagnosis });
+      setStored({ identityKey: currentIdentityKey, value: diagnosis });
     },
     [currentIdentityKey],
   );
-  const diagnosis = stored?.identityKey === currentIdentityKey ? stored.diagnosis : undefined;
+  const saveAskJulConversation = useCallback(
+    (snapshot: AskJulSnapshot | undefined) => {
+      setConversation(snapshot ? { identityKey: currentIdentityKey, value: snapshot } : undefined);
+    },
+    [currentIdentityKey],
+  );
+  const diagnosis = stored?.identityKey === currentIdentityKey ? stored.value : undefined;
+  const askJulConversation =
+    conversation?.identityKey === currentIdentityKey ? conversation.value : undefined;
 
   useEffect(() => {
-    setStored(undefined);
-  }, [currentIdentityKey]);
+    clearAll();
+  }, [currentIdentityKey, clearAll]);
 
   useEffect(() => {
-    window.addEventListener(UNAUTHORIZED_EVENT, clearDiagnosis);
-    window.addEventListener("jul:credential-changed", clearDiagnosis);
+    window.addEventListener(UNAUTHORIZED_EVENT, clearAll);
+    window.addEventListener("jul:credential-changed", clearAll);
     return () => {
-      window.removeEventListener(UNAUTHORIZED_EVENT, clearDiagnosis);
-      window.removeEventListener("jul:credential-changed", clearDiagnosis);
+      window.removeEventListener(UNAUTHORIZED_EVENT, clearAll);
+      window.removeEventListener("jul:credential-changed", clearAll);
     };
-  }, [clearDiagnosis]);
+  }, [clearAll]);
 
   const value = useMemo(
-    () => ({ diagnosis, clearDiagnosis, setDiagnosis }),
-    [diagnosis, clearDiagnosis, setDiagnosis],
+    () => ({
+      diagnosis,
+      clearDiagnosis,
+      setDiagnosis,
+      askJulConversation,
+      saveAskJulConversation,
+    }),
+    [diagnosis, clearDiagnosis, setDiagnosis, askJulConversation, saveAskJulConversation],
   );
   return (
     <DiagnosisHandoffContext.Provider value={value}>{children}</DiagnosisHandoffContext.Provider>
