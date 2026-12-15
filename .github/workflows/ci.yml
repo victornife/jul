@@ -786,6 +786,8 @@ jobs:
         run: python scripts/test_authelia_browser_auth.py
       - name: test Route Tester reproduction cleanup (#807)
         run: python scripts/test_route_tester_provenance_repro.py
+      - name: test Ask Jul verification outcomes and bounded probe (#814)
+        run: python3 -B scripts/test_askjul_verify_fixture.py
       - name: test download pacing development fixture
         run: |
           sh -n examples/download-pacing/run.sh

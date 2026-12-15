@@ -6,12 +6,14 @@ evidence plus the shipped `jul diagnose` product. It contacts no model
 provider and reads no deployment data.
 
 To continue the approved S1 route correction through verification and
-human-operated recovery, use the [#794 verify/recover runbook](verify-recover.md).
+human-operated recovery, and to verify the operator-authored P1 change (#814),
+use the [verify/recover runbook](verify-recover.md).
 
 | File | Purpose |
 | --- | --- |
 | `lab-overlay.toml.in` | Fragment adding a JSON access-log file, a loopback admin listener on 18090 and four RBAC principals: an admin, the diagnosis reader (`status:read` and `observability:read`), and two negative controls holding only `status:read` or only `ask:use`. Not a standalone configuration. |
 | `retry.toml` | Serving configuration for R1 and R2 (G3): `/api/` proxies to the pool `apipool`, whose first member, 18084, never listens, with one retry to 18083 |
+| `pool.toml` | Operator-authored P1 change for the [verification runbook](verify-recover.md#verify-an-operator-authored-change-p1): starting from `../fixed.toml`, `/api/` moves to the pool `apipool` (dead 18084, then 18083). Diagnose never proposes it. |
 | `ground-truth.json` | Expected native facts and the finding code for each scenario under each source profile, the expected product finding (`product`), the product negative controls, and the permission matrix |
 
 Run the oracle from the repository root with an extracted package binary:

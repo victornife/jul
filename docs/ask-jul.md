@@ -837,7 +837,13 @@ For the disposable S1 fixture only, follow the
 [verify and recover runbook](../examples/ask-jul-baseline/diagnose/verify-recover.md)
 to separate native validation, persisted and serving state, and the result of a
 fresh observed request. The operator owns both the correction and recovery;
-Diagnose and the proposal do not perform either.
+Diagnose and the proposal do not perform either. The same runbook verifies an
+operator-authored route change beyond S1 (P1, a named upstream pool), which
+verifies only when one correlated request shows the failed attempt on the
+dead pool member before the responder. It keeps `verified`, `changed`,
+`stale`, `unknown`, `denied`, `unavailable`, `pending` and `recovery_failed`
+outcomes distinct; the controls never send a request, and losing Jul
+mid-stage is `unavailable` without a second one.
 
 **Separate post-change check:** only after a separately approved correction
 has been applied to the disposable fixture, send a fresh labeled `GET
