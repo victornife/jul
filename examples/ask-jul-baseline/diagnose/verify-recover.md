@@ -235,7 +235,9 @@ request is `changed` and sends nothing. A native read refused with HTTP 401 or
 403 (status, Route Test, Diagnose or the access-log tail) is `denied`: the
 evidence records the read, its HTTP status and the permission it needs
 (`status:read`, `config:write` or `observability:read`), and the next check
-says to re-authenticate (401) or restore that permission (403). Any other
+says to re-authenticate (401) or restore that permission (403). After the
+request it points to Diagnose for the recorded request ID; before the request
+it says to restart verification, because no request ID exists yet. Any other
 native read that fails while Jul still answers is `partial`. Each stop keeps
 whatever was already collected (identity, request ID, response, dispatch
 record), records the `phase`, `reason` and `requests_sent`, and never sends

@@ -378,11 +378,13 @@ def stopped(lab, entry, label, exc):
         fix = (f"Re-authenticate with a valid credential that has {denied.permission}, because the verification "
                "credential is no longer accepted" if denied.http_status == 401 else
                f"Restore {denied.permission} for the verification credential")
+        after = ("then read jul status and rerun Diagnose for the recorded request ID; the denied read proves "
+                 "nothing about serving, and the request is not repeated." if entry["requests_sent"] else
+                 "then restart verification from jul status; there is no request ID to diagnose yet.")
         halt(entry, label, "denied", "native_read_denied",
              f"{denied.read} was denied (HTTP {denied.http_status}) during {entry['phase']}; "
-             "no further request was sent",
-             f"{fix}, then read jul status and rerun Diagnose for the recorded request ID; the denied read "
-             "proves nothing about serving, and the request is not repeated.")
+             + ("no further request was sent" if entry["requests_sent"] else "no request was sent"),
+             f"{fix}, {after}")
     if unreachable:
         halt(entry, label, unreachable, "jul_unreachable",
              f"Jul became unreachable during {entry['phase']}; no further request was sent")

@@ -260,6 +260,19 @@ class DisconnectTest(unittest.TestCase):
                 self.assertIn(permission, entry["next_check"])
                 self.assertEqual("Re-authenticate" in entry["next_check"], entry["denied_read"]["http_status"] == 401)
                 self.assertEqual(entry["response"]["status"], 200)
+                self.assertIn("recorded request ID", entry["next_check"])
+
+        class RouteForbidden(self.Lab):
+            def read_route(self):
+                raise denied("POST", "/api/v1/routes/test", 403)
+
+        with self.assertRaisesRegex(S1["FixtureError"], r"HTTP 403\) during pre_request; no request was sent"):
+            S1["observe"](RouteForbidden(None, None), evidence := {}, "stage", "base", S1["API"], S1["API"])
+        entry = evidence["stage"]
+        self.assertEqual((entry["outcome"], entry["requests_sent"], entry["denied_read"]["permission"]),
+                         ("denied", 0, "config:write"))
+        self.assertNotIn("recorded request ID", entry["next_check"])
+        self.assertIn("restart verification", entry["next_check"])
 
     def test_unauthorized_native_reads_raise_typed_denials(self):
         lab = S1["S1Lab"].__new__(S1["S1Lab"])
