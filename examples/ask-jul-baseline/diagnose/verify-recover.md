@@ -229,10 +229,13 @@ responder are different facts; only the observed sequence and responder
 verify.
 
 If Jul stops answering at any native read in a stage, before or after the
-request, the stage ends as `unavailable` with its next check. It keeps
+request, the stage ends as `unavailable` with its next check. Every other stop
+is typed too: a serving identity, route or simulation that shifts before the
+request is `changed` and sends nothing, and a native read that fails while Jul
+still answers (for example the access-log tail) is `partial`. Each stop keeps
 whatever was already collected (identity, request ID, response, dispatch
-record), records the `phase` and `requests_sent`, and never sends another
-request.
+record), records the `phase`, `reason` and `requests_sent`, and never sends
+another request.
 
 Recovery is explicit and reviewed like S1: a managed rollback of the P1
 history entry, or a file-owned restore of the corrected source. The

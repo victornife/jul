@@ -172,7 +172,7 @@ class DisconnectTest(unittest.TestCase):
                 self.assertEqual((entry["outcome"], entry["phase"], entry["requests_sent"]),
                                  ("unavailable", "pre_request", 0))
 
-    def test_failures_while_jul_answers_keep_their_own_outcome(self):
+    def test_every_stop_while_jul_answers_is_typed(self):
         class TailFails(self.Lab):
             def tail_record(self, request_id):
                 raise S1["FixtureError"]("log tail returned 500")
@@ -181,10 +181,33 @@ class DisconnectTest(unittest.TestCase):
             def identity(self, *, role="reader"):
                 return {**DisconnectTest.STATUS, "pending": True}
 
-        entry, sent = self.run_observe(None, False, lab=TailFails(None, None), raises="log tail")
-        self.assertEqual((len(sent), "outcome" in entry, entry["requests_sent"]), (1, False, 1))
-        entry, sent = self.run_observe(None, False, lab=Staged(None, None), raises="not confirmed serving")
-        self.assertEqual((sent, entry["outcome"]), ([], "pending"))
+        class Restarted(self.Lab):
+            reads = 0
+
+            def identity(self, *, role="reader"):
+                self.reads += 1
+                return {**DisconnectTest.STATUS, "boot_id": "boot" if self.reads == 1 else "next"}
+
+        class Rerouted(self.Lab):
+            def find(self, status, request_id=None, intended=None, sent_under=None):
+                return {**super().find(status), "simulation": {"intent": "differs"}}
+
+        for label, lab, sends, want, reason in (
+            ("log_read_failed", TailFails, 1, "partial", "native_read_failed"),
+            ("staged_only", Staged, 0, "pending", "serving_not_confirmed"),
+            ("identity_shift", Restarted, 0, "changed", "identity_changed_before_request"),
+            ("simulation_differs", Rerouted, 0, "changed", "serving_simulation_mismatch"),
+        ):
+            with self.subTest(label=label):
+                entry, sent = self.run_observe(None, False, lab=lab(None, None), raises="")
+                self.assertEqual((len(sent), entry["requests_sent"]), (sends, sends))
+                self.assertEqual((entry["outcome"], entry["reason"]), (want, reason))
+                self.assertEqual(entry["next_check"], S1["NEXT_CHECK"][want])
+                self.assertEqual(entry["status"]["boot_id"], "boot")
+                if sends:
+                    self.assertEqual((entry["response"]["status"], entry["phase"]), (200, "evidence_read"))
+                if label == "identity_shift":
+                    self.assertEqual(entry["identity_before_request"]["boot_id"], "next")
 
 
 class DeployGateTest(unittest.TestCase):

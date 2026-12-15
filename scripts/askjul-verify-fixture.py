@@ -314,8 +314,14 @@ def read_identity(lab):
         return None, "unavailable"
 
 
+def halt(entry, label, outcome, reason, message):
+    """End a stage with a typed outcome and next check; collected facts stay in the entry."""
+    entry.update(outcome=outcome, reason=reason, next_check=NEXT_CHECK[outcome])
+    raise FixtureError(f"{label}: {message}; {entry['next_check']}")
+
+
 def observe(lab, evidence, label, base, expected_target, intended, expected_outcome="verified", receipt=None):
-    """Observe one stage; losing Jul at any native read keeps collected facts and types the outcome."""
+    """Observe one stage; every stop keeps collected facts, types the outcome and never resends."""
     entry = evidence[label] = {"expected_base": base, "target_instance": ADMIN, "request": REQUEST,
                                "intended_target": intended, "phase": "pre_request", "requests_sent": 0}
     try:
@@ -324,11 +330,12 @@ def observe(lab, evidence, label, base, expected_target, intended, expected_outc
         if "outcome" in entry:
             raise
         _, unreachable = read_identity(lab)
-        if not unreachable:
-            raise
-        entry.update(outcome=unreachable, reason="jul_unreachable", next_check=NEXT_CHECK[unreachable])
-        raise FixtureError(f"{label}: Jul became unreachable during {entry['phase']}; "
-                           f"no further request was sent; {entry['next_check']}") from None
+        if unreachable:
+            halt(entry, label, unreachable, "jul_unreachable",
+                 f"Jul became unreachable during {entry['phase']}; no further request was sent")
+        # Jul still answers, but a native read failed: the evidence is incomplete, not unavailable.
+        halt(entry, label, "partial", "native_read_failed",
+             f"a native read failed during {entry['phase']}; no further request was sent")
 
 
 def observe_stage(lab, entry, label, base, expected_target, intended, expected_outcome, receipt):
@@ -337,18 +344,22 @@ def observe_stage(lab, entry, label, base, expected_target, intended, expected_o
     match, marker, responder = ROUTES[expected_target]
     outcome = serving_outcome(route, status, base, lab.authority, expected_target, receipt)
     if outcome:
-        entry.update(outcome=outcome, next_check=NEXT_CHECK[outcome])
-        raise FixtureError(f"{label}: intended source is not confirmed serving; {entry['next_check']}")
+        halt(entry, label, outcome, "serving_not_confirmed", "intended source is not confirmed serving")
     pre = lab.find(status, intended=expected_target)
     target = entry["target"] = pre["target"]
     entry["serving_simulation"] = next((e["selected"] for e in pre["evidence"] if e.get("selected")), {})
-    require(select(target, "serving_version", "boot_id") == select(status, "serving_version", "boot_id")
-            and target.get("generation") and pre["simulation"]["intent"] == "matches",
-            f"{label}: serving simulation does not confirm the intended route")
-    require(select(entry["serving_simulation"], "listen", "match", "match_type", "target") ==
-            select(route, "listen", "match", "match_type", "target"),
-            f"{label}: serving simulation and source route disagree")
-    require(lab.identity() == status, f"{label}: native identity changed before the request")
+    if not (select(target, "serving_version", "boot_id") == select(status, "serving_version", "boot_id")
+            and target.get("generation") and pre["simulation"]["intent"] == "matches"):
+        halt(entry, label, "changed", "serving_simulation_mismatch",
+             "serving simulation does not confirm the intended route")
+    if select(entry["serving_simulation"], "listen", "match", "match_type", "target") != \
+            select(route, "listen", "match", "match_type", "target"):
+        halt(entry, label, "changed", "simulation_source_mismatch", "serving simulation and source route disagree")
+    latest = lab.identity()
+    if latest != status:
+        entry["identity_before_request"] = latest
+        halt(entry, label, "changed", "identity_changed_before_request",
+             "native identity changed before the request; no request was sent")
     request_id = entry["request_id"] = reference(label)
     entry["phase"], entry["requests_sent"] = "request", 1
     response = entry["response"] = probe(request_id, lab.lab)
