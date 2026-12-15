@@ -132,8 +132,8 @@ class DisconnectTest(unittest.TestCase):
             self.check("tail")
             return {"request_id": request_id, "status": 200, "attempts": []}
 
-    def run_observe(self, down_on, after_request, error=ConnectionRefusedError):
-        lab, sent = self.Lab(down_on, error), []
+    def run_observe(self, down_on, after_request, error=ConnectionRefusedError, lab=None, raises="unreachable"):
+        lab, sent = lab or self.Lab(down_on, error), []
         observe_globals = S1["observe"].__globals__
         original = observe_globals["probe"]
 
@@ -145,7 +145,7 @@ class DisconnectTest(unittest.TestCase):
         observe_globals["probe"] = probe
         evidence = {}
         try:
-            with self.assertRaisesRegex(S1["FixtureError"], "unreachable"):
+            with self.assertRaisesRegex(S1["FixtureError"], raises):
                 S1["observe"](lab, evidence, "stage", "base", S1["API"], S1["API"])
         finally:
             observe_globals["probe"] = original
@@ -172,6 +172,20 @@ class DisconnectTest(unittest.TestCase):
                 self.assertEqual((entry["outcome"], entry["phase"], entry["requests_sent"]),
                                  ("unavailable", "pre_request", 0))
 
+    def test_failures_while_jul_answers_keep_their_own_outcome(self):
+        class TailFails(self.Lab):
+            def tail_record(self, request_id):
+                raise S1["FixtureError"]("log tail returned 500")
+
+        class Staged(self.Lab):
+            def identity(self, *, role="reader"):
+                return {**DisconnectTest.STATUS, "pending": True}
+
+        entry, sent = self.run_observe(None, False, lab=TailFails(None, None), raises="log tail")
+        self.assertEqual((len(sent), "outcome" in entry, entry["requests_sent"]), (1, False, 1))
+        entry, sent = self.run_observe(None, False, lab=Staged(None, None), raises="not confirmed serving")
+        self.assertEqual((sent, entry["outcome"]), ([], "pending"))
+
 
 class DeployGateTest(unittest.TestCase):
     def test_refused_source_never_stops_jul_or_writes_the_source(self):
@@ -186,6 +200,19 @@ class DeployGateTest(unittest.TestCase):
             with self.assertRaises(S1["RecoveryRefused"]):
                 lab.deploy_file(b"broken")
             self.assertEqual((stopped, lab.server_toml.read_bytes()), ([], b"serving"))
+
+    def test_restore_refused_by_the_native_plan_never_stops_jul(self):
+        with tempfile.TemporaryDirectory() as directory:
+            lab = S1["S1Lab"].__new__(S1["S1Lab"])
+            lab.lab = Path(directory)
+            stopped = []
+            lab.run = lambda *args: subprocess.CompletedProcess(args, 0)
+            lab.cli = lambda *args, **kwargs: {"valid": False}
+            lab.stop_server = lambda: stopped.append(True)
+            with self.assertRaisesRegex(S1["RecoveryRefused"], "native plan refused"):
+                S1["file_recovery"](lab, {}, "restore", b"source", b"serving", "base", {}, lambda diff: None,
+                                    False, "")
+            self.assertEqual(stopped, [])
 
 
 class FindingTest(unittest.TestCase):
