@@ -35,6 +35,22 @@ import {
 } from "@/features/help/askJulConversation.ts";
 
 const routeTopicID = "route-selection";
+const cacheTopicID = "cache-observed-decisions";
+
+/** The documentation topic and starter question for a Diagnose finding. */
+function findingTopic(question: string | undefined) {
+  return question === "cache"
+    ? {
+        id: cacheTopicID,
+        label: "Ask about cache decisions",
+        question: "How do I read Jul's recent cache decisions?",
+      }
+    : {
+        id: routeTopicID,
+        label: "Ask about route selection",
+        question: "How does Jul select a route?",
+      };
+}
 
 /** Resolves undefined once signal aborts, so a wait can be cancelled. */
 function abortedBy(signal: AbortSignal): Promise<undefined> {
@@ -163,7 +179,8 @@ export function AskJulPanel() {
   const navigate = useNavigate();
   const handoff = useDiagnosisHandoff();
   const routesTopicID = initialTopicFromState(location.state);
-  const initialTopicID = handoff.diagnosis ? routeTopicID : routesTopicID;
+  const topic = findingTopic(handoff.diagnosis?.scope.question);
+  const initialTopicID = handoff.diagnosis ? topic.id : routesTopicID;
   // Read once: the conversation kept while the operator visited another page.
   const [saved] = useState(() => handoff.askJulConversation);
   const { identity, has } = usePermission();
@@ -794,13 +811,13 @@ export function AskJulPanel() {
             <Button
               variant="ghost"
               onClick={() => {
-                if (limits) attachTopic(routeTopicID, limits);
-                setQuestion("How does Jul select a route?");
+                if (limits) attachTopic(topic.id, limits);
+                setQuestion(topic.question);
                 setQuestionID(undefined);
               }}
               disabled={!canAsk || busy}
             >
-              Ask about route selection
+              {topic.label}
             </Button>
             <Button variant="ghost" onClick={handoff.clearDiagnosis}>
               Remove local finding

@@ -29,6 +29,21 @@ const (
 	DiagnosisPermissionDenied         = "evidence.permission_denied"
 	DiagnosisLimitReached             = "evidence.limit_reached"
 	DiagnosisTargetMismatch           = "target.mismatch"
+	// Cache question codes (#804). Cache decisions are path-level samples:
+	// none of these names the cache outcome of one specific request.
+	DiagnosisCacheDisabled       = "cache.disabled"
+	DiagnosisCacheBypassObserved = "cache.bypass_observed"
+	DiagnosisCacheNotStored      = "cache.not_stored_observed"
+	DiagnosisCacheStoredObserved = "cache.stored_observed"
+	DiagnosisCacheReuseObserved  = "cache.reuse_observed"
+	DiagnosisCacheReuseRefused   = "cache.reuse_refused_observed"
+	DiagnosisCacheNoEvidence     = "cache.no_evidence"
+)
+
+// Diagnosis questions. The empty question is the route question.
+const (
+	DiagnosisQuestionRoute = "route"
+	DiagnosisQuestionCache = "cache"
 )
 
 // Attribution states.
@@ -74,6 +89,10 @@ type DiagnoseRequest struct {
 	// Target is the serving_version and boot_id the operator expects to diagnose.
 	// A difference from the live target is target.mismatch and reads no evidence.
 	Target *DiagnosisTarget `json:"target,omitempty"`
+	// Question selects what to explain: "route" (the default) or "cache",
+	// which also reads the serving cache policy and, with cache:inspect, the
+	// opt-in cache decision samples for the path.
+	Question string `json:"question,omitempty"`
 }
 
 // RouteCorrectionProposalRequest asks Jul to revalidate one selected finding
@@ -134,6 +153,8 @@ type DiagnosisScope struct {
 	Path           string `json:"path"`
 	RequestID      string `json:"request_id,omitempty"`
 	IntendedTarget string `json:"intended_target,omitempty"`
+	// Question is "cache" for a cache diagnosis; omitted for the route question.
+	Question string `json:"question,omitempty"`
 }
 
 // DiagnosisSimulation compares the serving simulation with the intended
@@ -157,11 +178,13 @@ type DiagnosisTarget struct {
 type DiagnosisEvidence struct {
 	// Type is "simulated", "observed" or "unavailable".
 	Type string `json:"type"`
-	// Source is "router.explain" or "access_log.tail".
+	// Source is "router.explain", "access_log.tail", "cache.policy" or
+	// "cache.decisions".
 	Source string `json:"source"`
 	// Fact separates observed facts from one record: "outcome" (status and
-	// upstream_reason), "attempt" (one upstream attempt, in order) or
-	// "responder" (the upstream whose response Jul relayed).
+	// upstream_reason), "attempt" (one upstream attempt, in order),
+	// "responder" (the upstream whose response Jul relayed) or "decision"
+	// (one sampled cache decision for the path).
 	Fact           string              `json:"fact,omitempty"`
 	Against        string              `json:"against,omitempty"`
 	Selected       *DiagnosisSelection `json:"selected,omitempty"`
@@ -181,7 +204,39 @@ type DiagnosisEvidence struct {
 	AttemptsTruncated bool              `json:"attempts_truncated,omitempty"`
 	Attempt           *DiagnosisAttempt `json:"attempt,omitempty"`
 	Responder         string            `json:"responder,omitempty"`
-	Detail            string            `json:"detail,omitempty"`
+	// CachePolicy is the serving cache policy for the selected location.
+	CachePolicy *DiagnosisCachePolicy `json:"cache_policy,omitempty"`
+	// Decision is one sampled cache decision for the path.
+	Decision *DiagnosisCacheDecision `json:"decision,omitempty"`
+	Detail   string                  `json:"detail,omitempty"`
+}
+
+// DiagnosisCachePolicy is whether the serving configuration lets the cache
+// handle the request. It carries switches only: no cookie names, keys or
+// cached values.
+type DiagnosisCachePolicy struct {
+	// Enabled is [cache].enabled.
+	Enabled bool `json:"enabled"`
+	// Route is the selected location's cache switch.
+	Route bool `json:"route"`
+	// ActionCacheable is true for the proxy, FastCGI and plugin actions,
+	// the only ones the cache wraps.
+	ActionCacheable bool `json:"action_cacheable"`
+	// MethodCacheable is true for GET and HEAD.
+	MethodCacheable bool `json:"method_cacheable"`
+	// CookieBypass is true when the location bypasses the cache for
+	// configured cookies or for any cookie.
+	CookieBypass bool `json:"cookie_bypass"`
+	// DecisionSamples is [cache].decision_samples.
+	DecisionSamples bool `json:"decision_samples"`
+}
+
+// DiagnosisCacheDecision is one sampled cache decision, as cache inspection
+// reports it. It names no request: samples are recorded per path.
+type DiagnosisCacheDecision struct {
+	Reason   string `json:"reason"`
+	Stage    string `json:"stage"`
+	HasQuery bool   `json:"has_query,omitempty"`
 }
 
 // DiagnosisAttempt is one upstream attempt as the record names it. Backend is
@@ -236,7 +291,7 @@ type DiagnosisProvenance struct {
 }
 
 // DiagnosisNextCheck is runnable by the diagnosing operator. Jul checks name
-// only status and access-log reads; the rest is outside Jul or documentation.
+// only status, access-log and cache-inspection reads; the rest is outside Jul or documentation.
 type DiagnosisNextCheck struct {
 	Confirm string `json:"confirm"`
 	// Request is a copyable request the operator may send; Jul sends nothing.

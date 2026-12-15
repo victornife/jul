@@ -263,7 +263,8 @@ name only:
 
 - Jul reads covered by the finding's own permissions: `jul status` or
   `GET /api/v1/status` (`status:read`), and `GET /api/observability/logs`
-  (`observability:read`), or their Console views;
+  (`observability:read`), or their Console views; for the cache question,
+  also `jul cache inspect` or `POST /api/v1/cache/inspect` (`cache:inspect`);
 - checks outside Jul, such as the upstream's own log for the request ID;
 - documentation, for example
   [location matching](../configuration.md#serverslocations).
@@ -546,6 +547,71 @@ access-log path carries about 400 more bytes per request for the attempt array.
   (`evidence.observation_unavailable` or `stale_generation`).
 - File and syslog sinks do not carry attempts; the file adapter stays
   deferred.
+
+## Cache question (#804)
+
+`"question": "cache"` (CLI `--question cache`) asks why the response cache
+bypassed, did not store, stored, reused or refused to reuse a response for one
+method, host and path. The omitted or `"route"` question is unchanged.
+`intended_target` is rejected with `invalid_request` on the cache question,
+because it compares no upstream. `request_id` and `sent_under` stay optional
+context. The finding adds two evidence kinds:
+
+| Evidence | Source | Meaning |
+| --- | --- | --- |
+| `cache_policy` (simulated) | `cache.policy`, against the serving generation | `enabled`, `route`, `action_cacheable` (proxy, FastCGI, plugin), `method_cacheable` (GET, HEAD), `cookie_bypass` (`bypass_cookies` or `bypass_any_cookie`), `decision_samples` |
+| `decision` (observed) | `cache.decisions`, the inspection decision buffer | Up to 8 decisions for the exact host and path, newest first: `reason`, `stage`, `has_query` and time |
+
+Rules, applied in order. The first that matches decides the finding:
+
+1. Diagnosis or cache-inspection budget reached: `evidence.limit_reached`.
+2. A correlated request record, when `request_id` is given, adds attempts and
+   responder as context. Several records: `evidence.ambiguous`. A missing
+   `observability:read` or an unreadable tail is reported, not fatal.
+3. `sent_under` or record staleness: `evidence.stale_generation`.
+4. A header, query or CORS predicate could change the location:
+   `route.indeterminate`.
+5. No location or no policy: `evidence.malformed`.
+6. The first policy switch that keeps the cache from handling the request,
+   checked as `enabled`, `action_cacheable`, `route`, `method_cacheable`:
+   `cache.disabled` (`likely`), naming the setting.
+7. Decision read state: no `cache:inspect`, `evidence.permission_denied`, with
+   the policy still shown; inspector absent or failed, `evidence.malformed`;
+   host not named by a server block, or samples off, `cache.no_evidence`.
+8. The newest decision whose reason records an outcome:
+   `cache.bypass_observed`, `cache.not_stored_observed`,
+   `cache.stored_observed`, `cache.reuse_observed` or
+   `cache.reuse_refused_observed` (`likely`). Context-only reasons
+   (`revalidation_required`, `vary_changed`, `stale_if_error_extended`,
+   `memory_eviction`, `disk_eviction`) never decide. With no outcome decision
+   the finding is `cache.no_evidence`.
+9. The conclusion becomes `unknown`, with a copyable request, when that
+   decision predates the serving generation's activation, or when it is a
+   reuse and the correlated record names an upstream responder.
+
+Every decision reason in the cache's catalogue is either classified or listed
+as context. A Go test fails when a new reason is neither. Observed cache codes
+are never `observed`, because samples carry no request ID and are kept per
+host and path for 60 seconds.
+
+**Permissions and data.** The policy needs `status:read`, like the route
+simulation. Decisions need `cache:inspect`, checked exactly as cache
+inspection checks it. Under RBAC the live bearer or OIDC session is
+re-authenticated and must be the same principal. Legacy mode needs the admin
+token. Each decision read is audited as a `cache.inspect` event and uses one
+cache-inspection builder slot, so it shares that concurrency budget. Decisions
+retain no cookie, query value, header or body, and neither does the finding.
+The next check is the read-only `jul cache inspect` for the path (`--prefix`,
+or `--uri` for `/` and paths a prefix selector refuses).
+
+**Acceptance.** The fixture's C1 to C5 scenarios
+([README](../../examples/ask-jul-baseline/diagnose/README.md)) cover bypass,
+store then reuse, an uncached location, a caller without `cache:inspect` and
+samples off. Lean and Full binaries both pass, with the CLI equal to the API
+and an independent stage-based oracle. Console tests cover the question
+selector, the policy and decision sections, the missing-permission note and
+the cache-topic handoff to Ask Jul. Packaged run evidence:
+[2026-12-16-804-cache-diagnose](../reviews/evidence/2026-12-16-804-cache-diagnose/run-commands.txt).
 
 ## Decision request for #62 / #113
 

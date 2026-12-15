@@ -68,7 +68,7 @@ func TestRemoteDiagnoseCLI(t *testing.T) {
 		if code := cmdRemoteDiagnose(args); code != 0 {
 			t.Fatal(code, errOut.String())
 		}
-		if got.Method != "GET" || got.RequestID != "diag-1" || got.SentUnder == nil || got.SentUnder.BootID != "boot1" || got.Target == nil || got.Target.ServingVersion != "sv1" || got.Target.BootID != "" {
+		if got.Question != "route" || got.Method != "GET" || got.RequestID != "diag-1" || got.SentUnder == nil || got.SentUnder.BootID != "boot1" || got.Target == nil || got.Target.ServingVersion != "sv1" || got.Target.BootID != "" {
 			t.Fatalf("request = %+v", got)
 		}
 		text := out.String()
@@ -93,10 +93,10 @@ func TestRemoteDiagnoseCLI(t *testing.T) {
 		}
 	})
 	withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
-		if code := cmdRemoteDiagnose(append(append([]string{}, base...), "--host", "h", "--path", "/", "--json")); code != 0 {
+		if code := cmdRemoteDiagnose(append(append([]string{}, base...), "--host", "h", "--path", "/", "--question", "cache", "--json")); code != 0 {
 			t.Fatal(code, errOut.String())
 		}
-		if got.SentUnder != nil || got.Target != nil {
+		if got.Question != "cache" || got.SentUnder != nil || got.Target != nil {
 			t.Fatalf("empty targets sent: %+v", got)
 		}
 		var v struct {
@@ -168,5 +168,34 @@ func TestRenderDiagnosisMissingAttemptCountAsUnavailable(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "0 upstream attempt(s)") {
 		t.Fatalf("rendered missing attempt count as zero:\n%s", out.String())
+	}
+}
+
+func TestRenderDiagnosisCacheQuestion(t *testing.T) {
+	var out bytes.Buffer
+	renderDiagnosis(&out, adminapi.Diagnosis{
+		Code: adminapi.DiagnosisCacheBypassObserved, Conclusion: adminapi.ConclusionLikely,
+		Scope:      adminapi.DiagnosisScope{Question: adminapi.DiagnosisQuestionCache},
+		Simulation: adminapi.DiagnosisSimulation{Intent: "unknown"},
+		Evidence: []adminapi.DiagnosisEvidence{
+			{Type: "simulated", Source: "router.explain", Against: "serving", Selected: &adminapi.DiagnosisSelection{Listen: "l", MatchType: "prefix", Match: "/api/", Action: "proxy", Target: "http://u"}},
+			{Type: "simulated", Source: "cache.policy", Against: "serving", CachePolicy: &adminapi.DiagnosisCachePolicy{Enabled: true, Route: true, ActionCacheable: true, MethodCacheable: true, CookieBypass: true}},
+			{Type: "simulated", Source: "cache.policy", Against: "serving", CachePolicy: &adminapi.DiagnosisCachePolicy{DecisionSamples: true}},
+			{Type: "observed", Source: "cache.decisions", Fact: "decision", Host: "h", Path: "/api/", Time: "2026-01-01T00:00:00Z", Decision: &adminapi.DiagnosisCacheDecision{Reason: "cookie_bypass", Stage: "bypass", HasQuery: true}},
+		},
+	})
+	text := out.String()
+	for _, want := range []string{
+		"Simulated (serving):  prefix /api/ on l -> proxy http://u\n",
+		"Simulated (serving):  cache policy: cache enabled, location cache on, action cacheable, method cacheable, cookie bypass configured, decision samples off",
+		"cache policy: cache disabled, location cache off, action not cacheable, method not cacheable, no cookie bypass, decision samples on",
+		"Observed (cache.decisions):  h /api/ decision cookie_bypass (bypass stage) with a query at 2026-01-01T00:00:00Z",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing %q in:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "Upstream attribution") || strings.Contains(text, "intended target") {
+		t.Fatalf("cache finding shows upstream attribution or an intended target:\n%s", text)
 	}
 }

@@ -4820,8 +4820,9 @@ const DiagnosisEvidenceSchema = z.object({
   type: z.enum(["simulated", "observed", "unavailable"]),
   source: z.string(),
   // fact separates an observed record's outcome, its attempts and the
-  // responder; records without attribution omit it.
-  fact: z.enum(["outcome", "attempt", "responder"]).optional(),
+  // responder, and a sampled cache decision; records without attribution
+  // omit it.
+  fact: z.enum(["outcome", "attempt", "responder", "decision"]).optional(),
   against: z.string().optional(),
   selected: z
     .object({
@@ -4854,6 +4855,25 @@ const DiagnosisEvidenceSchema = z.object({
     })
     .optional(),
   responder: z.string().optional(),
+  // The cache question (#804): the switches the cache handler checks, and
+  // one of the cache's own sampled decisions for the host and path.
+  cache_policy: z
+    .object({
+      enabled: z.boolean(),
+      route: z.boolean(),
+      action_cacheable: z.boolean(),
+      method_cacheable: z.boolean(),
+      cookie_bypass: z.boolean(),
+      decision_samples: z.boolean(),
+    })
+    .optional(),
+  decision: z
+    .object({
+      reason: z.string(),
+      stage: z.string(),
+      has_query: z.boolean().optional(),
+    })
+    .optional(),
 });
 export type DiagnosisEvidence = z.infer<typeof DiagnosisEvidenceSchema>;
 
@@ -4869,6 +4889,7 @@ export const DiagnosisSchema = z.object({
     listen: z.string().optional(),
     request_id: z.string().optional(),
     intended_target: z.string().optional(),
+    question: z.enum(["route", "cache"]).optional(),
   }),
   simulation: z.object({ intent: z.string() }),
   attribution: z.string(),
@@ -4907,7 +4928,10 @@ export const DiagnosisSchema = z.object({
 });
 export type Diagnosis = z.infer<typeof DiagnosisSchema>;
 
+export type DiagnoseQuestion = "route" | "cache";
+
 export interface DiagnoseInput {
+  question?: DiagnoseQuestion;
   method: string;
   host: string;
   path: string;

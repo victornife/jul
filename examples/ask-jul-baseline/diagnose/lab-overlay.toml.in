@@ -32,6 +32,12 @@ permissions = ["status:read", "observability:read"]
 name = "status_only"
 permissions = ["status:read"]
 
+# The diagnose reader plus cache:inspect, for the #804 cache question: it
+# may read the cache's sampled decisions for the diagnosed host and path.
+[[admin.rbac.roles]]
+name = "cache_reader"
+permissions = ["status:read", "observability:read", "cache:inspect"]
+
 [[admin.rbac.roles]]
 name = "ask_only"
 permissions = ["ask:use"]
@@ -50,6 +56,11 @@ token = "${env:FIXTURE_READER_TOKEN}"
 name = "fixture-status-only"
 role = "status_only"
 token = "${env:FIXTURE_STATUS_TOKEN}"
+
+[[admin.rbac.principals]]
+name = "fixture-cache-reader"
+role = "cache_reader"
+token = "${env:FIXTURE_CACHE_TOKEN}"
 
 [[admin.rbac.principals]]
 name = "fixture-ask-only"

@@ -129,6 +129,55 @@ function s1Finding(): Diagnosis {
   return d;
 }
 
+function cacheFinding(): Diagnosis {
+  const d = finding();
+  d.code = "cache.bypass_observed";
+  d.conclusion = "likely";
+  d.summary = "The newest cache decision for this path is cookie_bypass (bypass stage).";
+  d.scope = { method: "GET", host: "127.0.0.1:18081", path: "/api/", question: "cache" };
+  d.simulation = { intent: "unknown" };
+  d.attribution = "unknown";
+  d.evidence = [
+    ...d.evidence.slice(0, 1),
+    {
+      type: "simulated",
+      source: "cache.policy",
+      against: "serving",
+      cache_policy: {
+        enabled: true,
+        route: true,
+        action_cacheable: true,
+        method_cacheable: true,
+        cookie_bypass: true,
+        decision_samples: true,
+      },
+    },
+    {
+      type: "observed",
+      source: "cache.decisions",
+      fact: "decision",
+      host: "127.0.0.1:18081",
+      path: "/api/",
+      time: "2026-12-13T20:00:00Z",
+      decision: { reason: "cookie_bypass", stage: "bypass", has_query: true },
+    },
+  ];
+  d.limitations = ["Cache decisions are sampled per host and path for 60 seconds."];
+  d.next_check = {
+    confirm: "Inspect the route's cache_policy.bypass_cookies.",
+    jul: [
+      {
+        cli: "jul cache inspect --host 127.0.0.1:18081 --prefix /api/ --json",
+        api: "POST /api/v1/cache/inspect",
+        permission: "cache:inspect",
+        purpose: "read the sampled decisions",
+      },
+    ],
+    docs: "docs/cache.md#diagnose-a-cache-outcome",
+  };
+  return d;
+}
+
 function routeProposal(action: "review" | "export" = "review") {
   return {
     schema: "jul.route-correction-proposal.v1",
@@ -275,6 +324,76 @@ describe("diagnose panel", () => {
     expect(screen.getByLabelText("Next check")).toHaveTextContent("Jul sends nothing");
     expect(screen.getByLabelText("Next check")).toHaveTextContent("[status:read]");
     expect(screen.getByText(/provider not_used/)).toBeInTheDocument();
+  });
+
+  it("asks the cache question and renders policy and decisions apart from the route", async () => {
+    const bodies: unknown[] = [];
+    globalThis.fetch = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      bodies.push(requestBody(init));
+      return Promise.resolve(json(cacheFinding()));
+    });
+    renderDiagnosePanel();
+    fireEvent.change(screen.getByLabelText("Intended target (optional)"), {
+      target: { value: "http://127.0.0.1:18083" },
+    });
+    fireEvent.click(screen.getByLabelText("Why did the cache bypass, store or reuse it?"));
+    expect(screen.queryByLabelText("Intended target (optional)")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Sent under boot_id (optional)")).not.toBeInTheDocument();
+    expect(screen.queryByRole("note")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
+      target: { value: "127.0.0.1:18081" },
+    });
+    fireEvent.change(screen.getByLabelText("Path (no query)"), { target: { value: "/api/" } });
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    await screen.findByLabelText("Diagnosis finding");
+    expect(bodies[0]).toEqual({
+      question: "cache",
+      method: "GET",
+      host: "127.0.0.1:18081",
+      path: "/api/",
+    });
+    expect(screen.getByLabelText("Simulated route")).toHaveTextContent("exact /api/");
+    expect(screen.getByLabelText("Simulated route")).not.toHaveTextContent("cache enabled");
+    expect(screen.getByLabelText("Simulated route")).not.toHaveTextContent("intended target");
+    expect(screen.getByLabelText("Cache policy")).toHaveTextContent(
+      "cache enabled, location cache on, action cacheable, method cacheable, cookie bypass configured, decision samples on",
+    );
+    expect(screen.getByLabelText("Cache decisions")).toHaveTextContent(
+      "cookie_bypass (bypass stage) for 127.0.0.1:18081 /api/ with a query at 2026-12-13T20:00:00Z",
+    );
+    expect(screen.queryByText(/Upstream attribution/)).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Next check")).toHaveTextContent("[cache:inspect]");
+    expect(screen.queryByLabelText("Route correction proposal")).toBeNull();
+
+    fireEvent.click(screen.getByLabelText("Which route and upstream handled it?"));
+    expect(screen.queryByLabelText("Diagnosis finding")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Intended target (optional)")).toHaveValue(
+      "http://127.0.0.1:18083",
+    );
+  });
+
+  it("explains that a cache diagnosis without cache:inspect shows the policy only", () => {
+    const permissions = ["status:read", "observability:read"];
+    render(
+      <PermissionContext.Provider
+        value={{
+          identity: null,
+          isLoading: false,
+          ready: true,
+          has: (p) => permissions.includes(p),
+        }}
+      >
+        <MemoryRouter>
+          <DiagnosisHandoffProvider>
+            <DiagnosePanel />
+          </DiagnosisHandoffProvider>
+        </MemoryRouter>
+      </PermissionContext.Provider>,
+    );
+    fireEvent.click(screen.getByLabelText("Why did the cache bypass, store or reuse it?"));
+    expect(screen.getByRole("note")).toHaveTextContent(
+      "Without cache:inspect the finding shows the serving cache policy only",
+    );
   });
 
   it("shows an upstream pool and a missing route without inventing a target", async () => {

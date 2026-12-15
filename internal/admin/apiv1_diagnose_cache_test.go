@@ -1,0 +1,313 @@
+// Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+// SPDX-License-Identifier: agpl
+
+package admin
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"jul/internal/adminapi"
+	"jul/internal/cache"
+	"jul/internal/config"
+	"jul/internal/diagnose"
+	"jul/internal/rbac"
+	"jul/internal/server"
+)
+
+// cacheDiagnoseConfig serves example.com with one cached proxy location.
+func cacheDiagnoseConfig(samples bool) *config.Config {
+	return &config.Config{
+		Cache: config.CacheConfig{Enabled: true, MemoryMaxSize: 1 << 20, DefaultTTL: config.Duration(time.Minute), DecisionSamples: samples},
+		Servers: []config.ServerConfig{{
+			Listen: "127.0.0.1:18081", ServerNames: []string{"example.com"},
+			Locations: []config.LocationConfig{
+				{Match: config.MatchConfig{Type: "prefix", Path: "/"}, Root: "/srv/www"},
+				{Match: config.MatchConfig{Type: "prefix", Path: "/app/"}, ProxyPass: diagAPI, Cache: true,
+					CachePolicy: &config.LocationCachePolicy{BypassCookies: []string{"session"}}},
+			},
+		}},
+	}
+}
+
+func cacheDiagnoseDeps(cfg *config.Config, c Purger) Deps {
+	return Deps{
+		Version: "v-test",
+		Cache:   c,
+		LiveSnapshot: func() server.LiveSnapshot {
+			return server.LiveSnapshot{EffectiveConfig: cfg, RawConfig: cfg, EffectiveVersion: "ev1:cache", Generation: 1, ActivatedAt: time.Now().Add(-time.Hour)}
+		},
+		BootID: func() string { return "boot-1" },
+	}
+}
+
+// countingInspector records the reads diagnosis makes through cache inspection.
+type countingInspector struct {
+	inspectionFake
+	calls     int
+	decisions []cache.CacheDecision
+	selectors []cache.NormalizedSelector
+}
+
+func (f *countingInspector) InspectScope(ctx context.Context, sel cache.NormalizedSelector) (cache.Inspection, error) {
+	f.calls++
+	f.selectors = append(f.selectors, sel)
+	d, err := f.inspectionFake.InspectScope(ctx, sel)
+	d.Decisions = append(d.Decisions, f.decisions...)
+	return d, err
+}
+
+func cacheDiagnose(t *testing.T, handler http.Handler, token, body string) (int, adminapi.Diagnosis, string) {
+	t.Helper()
+	req := withLocalAddr(httptest.NewRequest(http.MethodPost, "/api/v1/diagnose", strings.NewReader(body)), "127.0.0.1:43210")
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	var d adminapi.Diagnosis
+	if rec.Code == http.StatusOK {
+		if err := json.Unmarshal(rec.Body.Bytes(), &d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return rec.Code, d, rec.Body.String()
+}
+
+const cacheBody = `{"question":"cache","host":"example.com","path":"/app/page"}`
+
+// TestDiagnoseCacheThroughRoutes runs the cache question against a real
+// cache on the real route table: cache:inspect reads the path's decisions,
+// status:read alone receives only the serving policy, and the read is audited.
+func TestDiagnoseCacheThroughRoutes(t *testing.T) {
+	cfg := cacheDiagnoseConfig(true)
+	c, err := cache.New(cfg.Cache, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := c.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("x")) }))
+	for _, path := range []string{"/app/page?debug=1", "/app/other"} {
+		req := httptest.NewRequest("GET", "http://example.com"+path, nil)
+		req.Header.Set("Cache-Control", "no-store")
+		h.ServeHTTP(httptest.NewRecorder(), req)
+	}
+	s := newTestServer(t, config.AdminConfig{RBAC: config.AdminRBACConfig{Enabled: true}}, cacheDiagnoseDeps(cfg, c))
+	tokens := map[string]string{
+		"cache-reader": "diagnose-cache-reader-0123456789abc",
+		"status-only":  "diagnose-cache-status-0123456789abc",
+	}
+	policy, err := rbac.Build(true, rbac.RoleViewer, map[string][]string{
+		"cache-reader": {string(rbac.StatusRead), string(rbac.CacheInspect)},
+		"status-only":  {string(rbac.StatusRead)},
+	}, []rbac.PrincipalDef{
+		{Name: "root", Role: rbac.RoleAdmin, Token: "diagnose-cache-root-0123456789abcde"},
+		{Name: "cache-reader", Role: "cache-reader", Token: tokens["cache-reader"]},
+		{Name: "status-only", Role: "status-only", Token: tokens["status-only"]},
+	}, "", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.UpdatePolicy(policy)
+	handler := s.routes()
+
+	code, d, body := cacheDiagnose(t, handler, tokens["cache-reader"], cacheBody)
+	if code != http.StatusOK || d.Code != adminapi.DiagnosisCacheBypassObserved || d.Conclusion != adminapi.ConclusionLikely || d.Scope.Question != "cache" {
+		t.Fatalf("cache reader: %d %s", code, body)
+	}
+	var decisions, policies int
+	for _, ev := range d.Evidence {
+		switch {
+		case ev.Source == "cache.decisions" && ev.Decision != nil:
+			decisions++
+			if ev.Decision.Reason != "request_no_store" || !ev.Decision.HasQuery || ev.Path != "/app/page" {
+				t.Fatalf("decision: %+v", ev)
+			}
+		case ev.Source == "cache.policy":
+			policies++
+			if p := ev.CachePolicy; p == nil || !p.Enabled || !p.Route || !p.ActionCacheable || !p.CookieBypass || !p.DecisionSamples {
+				t.Fatalf("policy: %+v", ev.CachePolicy)
+			}
+		}
+	}
+	if decisions != 1 || policies != 1 || d.Provenance.EvidenceReads != 2 || d.Provenance.Provider != "not_used" {
+		t.Fatalf("decisions=%d policies=%d reads=%d: %s", decisions, policies, d.Provenance.EvidenceReads, body)
+	}
+	if strings.Contains(body, "session") || strings.Contains(body, "debug") {
+		t.Fatalf("finding leaks a cookie name or query: %s", body)
+	}
+	if n := len(s.audit.snapshot("cache.inspect", "success", 0)); n != 1 {
+		t.Fatalf("cache.inspect audit events = %d, want 1", n)
+	}
+
+	code, d, body = cacheDiagnose(t, handler, tokens["status-only"], cacheBody)
+	if code != http.StatusOK || d.Code != adminapi.DiagnosisPermissionDenied || !strings.Contains(d.Summary, "cache:inspect") {
+		t.Fatalf("status-only: %d %s", code, body)
+	}
+	for _, ev := range d.Evidence {
+		if ev.Decision != nil {
+			t.Fatalf("status-only received a decision: %+v", ev)
+		}
+	}
+	if n := len(s.audit.snapshot("cache.inspect", "success", 0)); n != 1 {
+		t.Fatalf("a denied caller was audited as inspecting: %d", n)
+	}
+
+	if code, _, _ = cacheDiagnose(t, handler, tokens["cache-reader"], `{"question":"latency","host":"example.com","path":"/"}`); code != http.StatusBadRequest {
+		t.Fatalf("unknown question: %d", code)
+	}
+	if code, _, body := cacheDiagnose(t, handler, tokens["cache-reader"], `{"question":"cache","host":"example.com","path":"/","intended_target":"http://u"}`); code != http.StatusBadRequest || !strings.Contains(body, "route question only") {
+		t.Fatalf("intended_target on the cache question: %d %s", code, body)
+	}
+}
+
+func TestDiagnoseCacheReadDecisions(t *testing.T) {
+	post := func(s *Server, body string) adminapi.Diagnosis {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/diagnose", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+cacheLegacyToken)
+		rec := httptest.NewRecorder()
+		s.handleV1Diagnose(rec, req)
+		var d adminapi.Diagnosis
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &d) != nil {
+			t.Fatalf("%d %s", rec.Code, rec.Body.String())
+		}
+		return d
+	}
+	legacy := config.AdminConfig{Token: cacheLegacyToken}
+	now := time.Now()
+
+	t.Run("newest decision for the exact path", func(t *testing.T) {
+		cfg := cacheDiagnoseConfig(true)
+		fake := &countingInspector{decisions: []cache.CacheDecision{
+			{Reason: "response_stored", Stage: "publication", Path: "/app/page", ObservedAt: now.Add(-2 * time.Second)},
+			{Reason: "fresh_hit", Stage: "reuse", Path: "/app/page", ObservedAt: now.Add(-time.Second), NextStep: "Inspect its age."},
+			{Reason: "cookie_bypass", Stage: "bypass", Path: "/app/page2", ObservedAt: now},
+		}}
+		s := newTestServer(t, legacy, cacheDiagnoseDeps(cfg, fake))
+		d := post(s, cacheBody)
+		if d.Code != adminapi.DiagnosisCacheReuseObserved || d.NextCheck.Confirm != "Inspect its age." || fake.calls != 1 {
+			t.Fatalf("%s %q calls=%d", d.Code, d.NextCheck.Confirm, fake.calls)
+		}
+		if sel := fake.selectors[0]; sel.Kind != cache.SelectorPrefix || sel.Prefix != "/app/page" {
+			t.Fatalf("selector: %+v", sel)
+		}
+	})
+
+	t.Run("root path falls back to the host selector", func(t *testing.T) {
+		cfg := cacheDiagnoseConfig(true)
+		cfg.Servers[0].Locations[1].Match.Path = "/"
+		cfg.Servers[0].Locations = cfg.Servers[0].Locations[1:]
+		fake := &countingInspector{decisions: []cache.CacheDecision{{Reason: "response_private", Stage: "admission", Path: "/", ObservedAt: now}}}
+		s := newTestServer(t, legacy, cacheDiagnoseDeps(cfg, fake))
+		d := post(s, `{"question":"cache","host":"example.com","path":"/"}`)
+		if d.Code != adminapi.DiagnosisCacheNotStored || fake.selectors[0].Kind != cache.SelectorHost {
+			t.Fatalf("%s %+v", d.Code, fake.selectors)
+		}
+	})
+
+	for _, c := range []struct {
+		name  string
+		cfg   func(*config.Config)
+		body  string
+		code  string
+		calls int
+	}{
+		{"samples off reads nothing", func(*config.Config) {}, cacheBody, adminapi.DiagnosisCacheNoEvidence, 0},
+		{"static location is not cached", func(*config.Config) {}, `{"question":"cache","host":"example.com","path":"/index.html"}`, adminapi.DiagnosisCacheDisabled, 0},
+		{"global cache off", func(c *config.Config) { c.Cache.Enabled = false }, cacheBody, adminapi.DiagnosisCacheDisabled, 0},
+		{"unsafe method", func(*config.Config) {}, `{"question":"cache","method":"POST","host":"example.com","path":"/app/page"}`, adminapi.DiagnosisCacheDisabled, 0},
+		{"unnamed host is not inspected", func(c *config.Config) { c.Cache.DecisionSamples = true; c.Servers[0].ServerNames = nil }, `{"question":"cache","host":"other.test","path":"/app/page"}`, adminapi.DiagnosisCacheNoEvidence, 0},
+		{"no route", func(*config.Config) {}, `{"question":"cache","host":"example.com:9","listen":"127.0.0.1:1","path":"/app/page"}`, adminapi.DiagnosisMalformed, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cfg := cacheDiagnoseConfig(false)
+			c.cfg(cfg)
+			fake := &countingInspector{}
+			s := newTestServer(t, legacy, cacheDiagnoseDeps(cfg, fake))
+			if d := post(s, c.body); d.Code != c.code || fake.calls != c.calls {
+				t.Fatalf("got %s with %d reads: %s", d.Code, fake.calls, d.Summary)
+			}
+		})
+	}
+
+	t.Run("inspector failure, absence and busy", func(t *testing.T) {
+		cfg := cacheDiagnoseConfig(true)
+		s := newTestServer(t, legacy, cacheDiagnoseDeps(cfg, &countingInspector{inspectionFake: inspectionFake{fail: true}}))
+		if d := post(s, cacheBody); d.Code != adminapi.DiagnosisMalformed || strings.Contains(d.Summary+d.Evidence[len(d.Evidence)-1].Detail, "SECRET") {
+			t.Fatalf("failure: %s %+v", d.Code, d.Evidence)
+		}
+		s = newTestServer(t, legacy, cacheDiagnoseDeps(cfg, nil))
+		if d := post(s, cacheBody); d.Code != adminapi.DiagnosisMalformed {
+			t.Fatalf("absent inspector: %s", d.Code)
+		}
+		s = newTestServer(t, legacy, cacheDiagnoseDeps(cfg, &countingInspector{}))
+		s.inspectionBuilders.Add(2)
+		if d := post(s, cacheBody); d.Code != adminapi.DiagnosisLimitReached {
+			t.Fatalf("busy: %s", d.Code)
+		}
+		if s.inspectionBuilders.Load() != 2 {
+			t.Fatalf("builder slot leaked: %d", s.inspectionBuilders.Load())
+		}
+	})
+}
+
+const cacheLegacyToken = "diagnose-cache-legacy-0123456789abc"
+
+func TestCacheDecisionAccessModes(t *testing.T) {
+	req := func(token string) *http.Request {
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/diagnose", nil)
+		if token != "" {
+			r.Header.Set("Authorization", "Bearer "+token)
+		}
+		return r
+	}
+	open := newTestServer(t, config.AdminConfig{}, Deps{})
+	if st, detail := open.cacheDecisionAccess(req("")); st != diagnose.CacheDenied || !strings.Contains(detail, "admin token or RBAC") {
+		t.Fatalf("open mode: %d %q", st, detail)
+	}
+	legacy := newTestServer(t, config.AdminConfig{Token: cacheLegacyToken}, Deps{})
+	if st, _ := legacy.cacheDecisionAccess(req(cacheLegacyToken)); st != diagnose.CacheRead {
+		t.Fatalf("legacy token: %d", st)
+	}
+	if st, _ := legacy.cacheDecisionAccess(req("wrong")); st != diagnose.CacheDenied {
+		t.Fatalf("wrong legacy token: %d", st)
+	}
+	rbacServer := newTestServer(t, config.AdminConfig{RBAC: config.AdminRBACConfig{Enabled: true}}, Deps{})
+	policy, err := rbac.Build(true, rbac.RoleViewer, nil, []rbac.PrincipalDef{{Name: "root", Role: rbac.RoleAdmin, Token: "diagnose-cache-root-0123456789abcde"}}, "", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rbacServer.UpdatePolicy(policy)
+	r := req("diagnose-cache-root-0123456789abcde")
+	if st, _ := rbacServer.cacheDecisionAccess(r); st != diagnose.CacheDenied {
+		t.Fatalf("no context identity must be denied: %d", st)
+	}
+	r = r.WithContext(rbac.WithIdentity(r.Context(), rbac.Identity{Principal: "someone-else"}))
+	if st, _ := rbacServer.cacheDecisionAccess(r); st != diagnose.CacheDenied {
+		t.Fatalf("principal mismatch must be denied: %d", st)
+	}
+}
+
+func TestDiagnoseCachePolicyNonServingSelections(t *testing.T) {
+	cfg := cacheDiagnoseConfig(true)
+	if diagnoseCachePolicy(cfg, diagnose.Simulation{}, "GET") != nil || diagnoseCachePolicy(nil, diagnose.Simulation{}, "GET") != nil {
+		t.Fatal("policy without a selection")
+	}
+	loc := cfg.Servers[0].Locations[1]
+	for _, action := range []string{adminapi.DiagnosisActionRedirectHTTPS, adminapi.DiagnosisActionRewriteRedirect, adminapi.DiagnosisActionWithdrawn} {
+		p := diagnoseCachePolicy(cfg, diagnose.Simulation{Selected: &adminapi.DiagnosisSelection{Action: action}, Location: &loc}, "GET")
+		if p == nil || !p.Enabled || p.Route || p.ActionCacheable {
+			t.Fatalf("%s: %+v", action, p)
+		}
+	}
+	if p := diagnoseCachePolicy(cfg, diagnose.Simulation{Selected: &adminapi.DiagnosisSelection{Action: "proxy"}}, "HEAD"); p == nil || p.Route || !p.MethodCacheable {
+		t.Fatalf("selection without a location: %+v", p)
+	}
+}

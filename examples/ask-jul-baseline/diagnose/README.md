@@ -1,4 +1,4 @@
-# Route/upstream diagnosis fixture (#792)
+# Route/upstream and cache diagnosis fixture (#792, #804)
 
 Lab-only additions to the [#787 first-proxy fixture](../README.md) for the
 [#792 diagnosis design](../../../docs/specs/ask-jul-diagnose.md). This is native-tool
@@ -11,9 +11,10 @@ use the [verify/recover runbook](verify-recover.md).
 
 | File | Purpose |
 | --- | --- |
-| `lab-overlay.toml.in` | Fragment adding a JSON access-log file, a loopback admin listener on 18090 and four RBAC principals: an admin, the diagnosis reader (`status:read` and `observability:read`), and two negative controls holding only `status:read` or only `ask:use`. Not a standalone configuration. |
+| `lab-overlay.toml.in` | Fragment adding a JSON access-log file, a loopback admin listener on 18090 and five RBAC principals: an admin, the diagnosis reader (`status:read` and `observability:read`), the cache reader (adds `cache:inspect`), and two negative controls holding only `status:read` or only `ask:use`. Not a standalone configuration. |
 | `retry.toml` | Serving configuration for R1 and R2 (G3): `/api/` proxies to the pool `apipool`, whose first member, 18084, never listens, with one retry to 18083 |
 | `pool.toml` | Operator-authored P1 change for the [verification runbook](verify-recover.md#verify-an-operator-authored-change-p1): starting from `../fixed.toml`, `/api/` moves to the pool `apipool` (dead 18084, then 18083). Diagnose never proposes it. |
+| `cache.toml` | Serving configuration for the cache scenarios C1 to C5 (#804): the response cache with `decision_samples = true`; `/` proxies to 18082 uncached, and `/api/` proxies to 18083 with `cache = true` and `bypass_cookies = ["session"]` |
 | `ground-truth.json` | Expected native facts and the finding code for each scenario under each source profile, the expected product finding (`product`), the product negative controls, and the permission matrix |
 
 Run the oracle from the repository root with an extracted package binary:
@@ -52,9 +53,14 @@ S2-intended-route-upstream-error   tail=upstream.error_observed        tail+mark
 S4b-stale-after-restart            tail=evidence.stale_generation      tail+marker=evidence.stale_generation      product=evidence.stale_generation
 R1-retry-first-fails               tail=None                           tail+marker=None                           product=route.selection_observed
 R2-request-crossing-reload         tail=evidence.stale_generation      tail+marker=evidence.stale_generation      product=evidence.stale_generation
+C1-cookie-bypass                   oracle=cache.bypass_observed          product=cache.bypass_observed
+C2-stored-then-reused              oracle=cache.reuse_observed           product=cache.reuse_observed
+C3-location-not-cached             oracle=cache.disabled                 product=cache.disabled
+C4-no-cache-inspect                oracle=evidence.permission_denied     product=evidence.permission_denied
+C5-samples-off                     oracle=cache.no_evidence              product=cache.no_evidence
 permissions {'anonymous_logs_tail': 401, 'reader_logs_tail': 200, 'reader_status': 200, 'reader_route_test': 403, 'admin_route_test': 200}
 product controls {'target_mismatch': [200, 'target.mismatch', 0], 'status_only': [200, 'evidence.permission_denied', False], 'ask_only': [403], 'anonymous': [401], 'duplicate_request_id': [200, 'evidence.ambiguous'], 'no_request_id': [200, 'evidence.observation_unavailable', True], 'sent_before_reload': [200, 'evidence.stale_generation']}
-PASS 8 scenarios in 7.2s
+PASS 8 route and 5 cache scenarios in 7.5s
 ```
 
 Each scenario is classified twice. The `tail` column uses only the product
@@ -94,6 +100,25 @@ The product controls cover a target that is not serving, the status-only and
 `ask:use`-only principals, an anonymous call, a duplicated request ID, a
 diagnosis with no request ID, and a request sent before a reload. The reader
 diagnoses without `config:write`, which the route tester needs.
+
+The cache scenarios (#804) restart Jul into `cache.toml`, because enabling
+`[cache]` needs a restart, and diagnose each as the cache reader with
+`question = "cache"`:
+
+| Scenario | Request | Expected finding |
+| --- | --- | --- |
+| C1 | `/api/` with `Cookie: session=fixture` | `cache.bypass_observed` (`cookie_bypass`) |
+| C2 | `/api/` twice: stored, then reused | `cache.reuse_observed` (`fresh_hit`, then `response_stored`, then the C1 bypass) |
+| C3 | `/index.html`, an uncached location | `cache.disabled`, naming `cache = false` |
+| C4 | `/api/`, diagnosed by the reader without `cache:inspect` | `evidence.permission_denied`, with the policy still shown |
+| C5 | A reload sets `decision_samples = false`, then a request | `cache.no_evidence`, with a copyable request |
+
+The cache oracle classifies each decision by its stage, independently of the
+product's reason table, and reads the decisions itself through
+`POST /api/v1/cache/inspect`. The product finding must match the oracle code,
+the serving cache policy and the newest-first decision list, and the CLI must
+equal the API. Cache decisions carry no request ID, so the scenarios run in
+order on one path and each expects only the decisions it caused.
 
 The product does not simulate the file on disk, so S3 reports the serving
 route it observed rather than divergence. The S3 row is diagnosed against the

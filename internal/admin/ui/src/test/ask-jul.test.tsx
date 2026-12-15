@@ -207,6 +207,71 @@ afterEach(() => {
 });
 
 describe("Ask Jul Help", () => {
+  it("attaches the cache decisions topic for a cache finding and keeps the finding local", async () => {
+    const permissions = ["status:read", "observability:read", "cache:inspect", "ask:use"];
+    const permission: PermissionState = {
+      identity: {
+        principal: "operator-c",
+        role: "admin",
+        token_id: "t",
+        permissions,
+        legacy: false,
+      },
+      isLoading: false,
+      ready: true,
+      has: (value) => permissions.includes(value),
+    };
+    const diagnosis = {
+      ...routeFinding(),
+      code: "cache.bypass_observed",
+      summary: "The newest cache decision for this path is cookie_bypass.",
+      scope: { method: "GET", host: "127.0.0.1:18081", path: "/api/", question: "cache" },
+    };
+    const prepareBodies: Record<string, unknown>[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = pathFromInput(input);
+        if (path === "/api/v1/diagnose") return Promise.resolve(response(diagnosis));
+        if (path === "/api/ask-jul") return Promise.resolve(response(overview));
+        if (path === "/api/ask-jul/prepare") {
+          prepareBodies.push(JSON.parse(requestBody(init?.body)) as Record<string, unknown>);
+          return Promise.resolve(response({ error: "unavailable" }, 503));
+        }
+        return Promise.resolve(response({ error: "not_found" }, 404));
+      }),
+    );
+    renderDiagnosisFlow(permission);
+    fireEvent.click(screen.getByLabelText("Why did the cache bypass, store or reuse it?"));
+    fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
+      target: { value: "127.0.0.1:18081" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    await screen.findByLabelText("Diagnosis finding");
+    fireEvent.click(screen.getByRole("button", { name: "Open Ask Jul with this finding" }));
+    expect(await screen.findByLabelText("Related diagnosis")).toHaveTextContent(
+      "cache.bypass_observed",
+    );
+    expect(screen.queryByRole("button", { name: "Ask about route selection" })).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "Ask about cache decisions" }));
+    fireEvent.click(screen.getByRole("button", { name: "Prepare answer" }));
+    await waitFor(() => {
+      expect(prepareBodies).toHaveLength(1);
+    });
+    expect(prepareBodies[0]).toMatchObject({
+      question: "How do I read Jul's recent cache decisions?",
+      context: { turns: [], topic_ids: ["cache-observed-decisions"] },
+    });
+    const serialized = JSON.stringify(prepareBodies[0]);
+    expect(serialized).not.toContain("127.0.0.1:18081");
+    expect(serialized).not.toContain("cookie_bypass");
+
+    fireEvent.click(screen.getByRole("button", { name: "Return to Diagnose" }));
+    expect(
+      await screen.findByLabelText("Why did the cache bypass, store or reuse it?"),
+    ).toBeChecked();
+  });
+
   it("keeps a route finding local while moving between Diagnose and provider-off Ask Jul", async () => {
     const permissions = ["status:read", "observability:read", "ask:use"];
     const permission: PermissionState = {

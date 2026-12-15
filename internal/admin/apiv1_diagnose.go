@@ -13,11 +13,14 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"jul/internal/adminapi"
+	"jul/internal/adminoidc"
+	"jul/internal/cache"
 	"jul/internal/config"
 	"jul/internal/diagnose"
 	"jul/internal/middleware"
@@ -73,6 +76,13 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 		RequestID:      strings.TrimSpace(req.RequestID),
 		IntendedTarget: strings.TrimSpace(req.IntendedTarget),
 	}
+	switch q := strings.ToLower(strings.TrimSpace(req.Question)); q {
+	case "", adminapi.DiagnosisQuestionRoute:
+	case adminapi.DiagnosisQuestionCache:
+		sc.Question = q
+	default:
+		return sc, "question must be route or cache"
+	}
 	if sc.Method == "" {
 		sc.Method = http.MethodGet
 	}
@@ -87,6 +97,8 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 		return sc, "request_id must be a token of at most 128 bytes, as Jul keeps in X-Request-ID"
 	case len(sc.Listen) > 261 || len(sc.IntendedTarget) > 2048:
 		return sc, "listen or intended_target is too long"
+	case sc.Question == adminapi.DiagnosisQuestionCache && sc.IntendedTarget != "":
+		return sc, "intended_target applies to the route question only"
 	}
 	return sc, ""
 }
@@ -127,19 +139,32 @@ func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.D
 		listeners []string
 	}
 	simc := make(chan simulated, 1)
-	obsc := make(chan diagnose.Observation, 1)
+	type observed struct {
+		obs   diagnose.Observation
+		cache diagnose.CacheInput
+		read  bool
+	}
+	obsc := make(chan observed, 1)
 	evidence := s.tailAccess(r, scope.RequestID, live.EffectiveConfig)
+	cacheAccess := diagnose.CacheNotRead
+	cacheDetail := ""
+	if scope.Question == adminapi.DiagnosisQuestionCache {
+		cacheAccess, cacheDetail = s.cacheDecisionAccess(r)
+	}
 	go func() {
 		sim, listeners := s.simulateServing(live, scope)
 		simc <- simulated{sim, listeners}
-		var obs diagnose.Observation
+		var o observed
 		if ctx.Err() == nil {
-			obs = s.observeTail(ctx, evidence, scope.RequestID)
+			o.obs = s.observeTail(ctx, evidence, scope.RequestID)
+		}
+		if scope.Question == adminapi.DiagnosisQuestionCache && ctx.Err() == nil {
+			o.cache, o.read = s.observeCache(ctx, live.EffectiveConfig, sim, scope, cacheAccess, cacheDetail)
 		}
 		// Release before delivering, so the principal's next diagnosis,
 		// sent once this one answers, never sees its own slot still held.
 		s.diagnoses.Delete(principal)
-		obsc <- obs
+		obsc <- o
 	}()
 
 	reads := 0
@@ -154,9 +179,14 @@ func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.D
 	}
 	in.FreshRequestID = freshRequestID()
 	select {
-	case in.Observation = <-obsc:
+	case o := <-obsc:
+		in.Observation, in.Cache = o.obs, o.cache
 		if in.Observation.State == diagnose.ObservationRead {
 			reads++
+		}
+		if o.read {
+			reads++
+			s.recordAudit(r, "cache.inspect", "cache", "success", "bounded decision read for a cache diagnosis")
 		}
 	case <-ctx.Done():
 	}
@@ -346,6 +376,7 @@ func (s *Server) simulateServing(live server.LiveSnapshot, scope adminapi.Diagno
 		Generation:     live.Generation,
 		Backends:       backends,
 		BackendsKnown:  backendsKnown,
+		Location:       effectiveLoc,
 	}
 	if lp.Secure {
 		sim.Scheme = "https"
@@ -541,4 +572,114 @@ func freshRequestID() string {
 		return ""
 	}
 	return "diag-" + hex.EncodeToString(b[:])
+}
+
+// cacheDecisionAccess decides on the handler goroutine whether the caller may
+// read cache decisions. It mirrors POST /api/v1/cache/inspect: inspection
+// needs cache:inspect and an admin token or RBAC, never open access.
+func (s *Server) cacheDecisionAccess(r *http.Request) (diagnose.CacheReadState, string) {
+	snap := s.currentAuth()
+	denied := "missing permission " + diagnose.PermCacheInspect
+	switch snap.mode {
+	case authModeRBAC:
+		// Like cache inspection, authorize the live credential against the
+		// current policy rather than the identity the route gate attached.
+		ctxID, ok := rbacIdentityFromRequest(r)
+		bearer := adminAuthorization(r)
+		if !ok || (bearer == "" && !adminoidc.CookiePresented(r)) {
+			return diagnose.CacheDenied, denied
+		}
+		authID, err := authenticateAdminRBAC(r, snap, bearer, time.Now())
+		if err != nil || (ctxID.Principal != "" && authID.Principal != ctxID.Principal) || !snap.policy.Authorize(authID, rbac.CacheInspect) {
+			return diagnose.CacheDenied, denied
+		}
+		return diagnose.CacheRead, ""
+	case authModeLegacy:
+		if checkLegacyToken(r, snap.cfg.Token) {
+			return diagnose.CacheRead, ""
+		}
+		return diagnose.CacheDenied, denied
+	}
+	return diagnose.CacheDenied, "cache inspection requires an admin token or RBAC authentication"
+}
+
+// diagnoseCachePolicy projects whether the serving configuration lets the
+// cache handle the request, as the handler factory wraps it. It reports
+// switches only.
+func diagnoseCachePolicy(cfg *config.Config, sim diagnose.Simulation, method string) *adminapi.DiagnosisCachePolicy {
+	if cfg == nil || sim.Selected == nil {
+		return nil
+	}
+	p := &adminapi.DiagnosisCachePolicy{
+		Enabled:         cfg.Cache.Enabled,
+		DecisionSamples: cfg.Cache.DecisionSamples,
+		MethodCacheable: method == http.MethodGet || method == http.MethodHead,
+	}
+	switch sim.Selected.Action {
+	case adminapi.DiagnosisActionRedirectHTTPS, adminapi.DiagnosisActionRewriteRedirect, adminapi.DiagnosisActionWithdrawn:
+		return p
+	}
+	loc := sim.Location
+	if loc == nil {
+		return p
+	}
+	action, _ := router.ActionOf(*loc)
+	p.ActionCacheable = action == router.ActionProxy || action == router.ActionFastCGI || action == router.ActionPlugin
+	p.Route = loc.Cache && !loc.Withdrawn
+	p.CookieBypass = loc.CachePolicy != nil && (len(loc.CachePolicy.BypassCookies) > 0 || loc.CachePolicy.BypassAnyCookie)
+	return p
+}
+
+// observeCache reads the sampled cache decisions for the diagnosed host and
+// path through the same bounded inspector as cache inspection. It reads
+// nothing when the cache does not handle the request, the caller may not
+// inspect, or samples are off. read reports whether the decisions were read.
+func (s *Server) observeCache(ctx context.Context, cfg *config.Config, sim diagnose.Simulation, scope adminapi.DiagnosisScope, access diagnose.CacheReadState, detail string) (in diagnose.CacheInput, read bool) {
+	in.Policy = diagnoseCachePolicy(cfg, sim, scope.Method)
+	p := in.Policy
+	if p == nil || !p.Enabled || !p.Route || !p.ActionCacheable || !p.MethodCacheable {
+		return in, false
+	}
+	if access != diagnose.CacheRead {
+		in.State, in.Detail = access, detail
+		return in, false
+	}
+	if !p.DecisionSamples {
+		return in, false
+	}
+	inspector, ok := s.deps.Cache.(cacheInspector)
+	if !ok {
+		in.State = diagnose.CacheUnavailable
+		return in, false
+	}
+	sel, err := cache.ParseInspectionSelector(cache.Selector{Kind: cache.SelectorPrefix, Host: scope.Host, Prefix: scope.Path}, cfg)
+	if err != nil {
+		// A prefix refuses "/" and some literal paths; the host selector
+		// reads the same decisions, filtered to the path below.
+		sel, err = cache.ParseInspectionSelector(cache.Selector{Kind: cache.SelectorHost, Host: scope.Host}, cfg)
+	}
+	if err != nil || !configuredInspectionScope(sel, cfg) {
+		in.State, in.Detail = diagnose.CacheUnscoped, "cache inspection needs a server block that names host "+scope.Host+" explicitly"
+		return in, false
+	}
+	if s.inspectionBuilders.Add(1) > 2 {
+		s.inspectionBuilders.Add(-1)
+		in.State = diagnose.CacheBusy
+		return in, false
+	}
+	data, err := inspector.InspectScope(ctx, sel)
+	s.inspectionBuilders.Add(-1)
+	if err != nil {
+		in.State, in.Detail = diagnose.CacheUnavailable, "cache inspection was cancelled or unavailable"
+		return in, false
+	}
+	for _, d := range data.Decisions {
+		if d.Path != scope.Path {
+			continue
+		}
+		in.Decisions = append(in.Decisions, diagnose.CacheDecision{Reason: d.Reason, Stage: d.Stage, NextStep: d.NextStep, Time: d.ObservedAt, HasQuery: d.HasQuery})
+	}
+	sort.SliceStable(in.Decisions, func(i, j int) bool { return in.Decisions[i].Time.After(in.Decisions[j].Time) })
+	in.State = diagnose.CacheRead
+	return in, true
 }

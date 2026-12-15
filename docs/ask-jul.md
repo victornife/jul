@@ -856,6 +856,51 @@ listener address Jul can name. Each argument is single-quoted for a POSIX
 shell, and `--` ends the options, so the line is safe to paste. Jul never
 runs it.
 
+### Ask about the cache
+
+> **Maturity:** lab pilot ([#804](https://github.com/victornife/jul/issues/804)),
+> qualified only on the cache scenarios of the
+> [diagnosis fixture](../examples/ask-jul-baseline/diagnose/README.md).
+
+A second question, `--question cache` (Console: *Why did the cache bypass,
+store or reuse it?*), asks why the response cache bypassed, did not store,
+stored or reused a response for the host and path. It shows the serving cache
+policy for the selected location and up to 8 recent sampled cache decisions
+for that exact path. The decisions need `[cache].decision_samples = true` and
+`cache:inspect`, and they are path-level samples kept for 60 seconds without a
+request ID, so a cache finding is `likely` at best. `--request-id` and
+`--sent-under-*` are optional context; `--intended-target` applies to the
+route question only and is refused with the cache question.
+
+```bash
+jul diagnose --question cache --endpoint http://127.0.0.1:9090 \
+  --token-file ./cache-reader.token --host 127.0.0.1:18081 --path /api/
+```
+
+```text
+Diagnosis: cache.bypass_observed (conclusion: likely)
+The serving configuration selects the prefix location /api/ on 127.0.0.1:18081, which proxies to http://127.0.0.1:18083, which the cache handles. The newest cache decision for this path is cookie_bypass (bypass stage): the request skipped cache lookup and storage.
+
+Simulated (serving):  prefix /api/ on 127.0.0.1:18081 -> proxy http://127.0.0.1:18083
+Simulated (serving):  cache policy: cache enabled, location cache on, action cacheable, method cacheable, cookie bypass configured, decision samples on
+Observed (cache.decisions):  127.0.0.1:18081 /api/ decision cookie_bypass (bypass stage) at 2026-12-15T23:08:23.77744486Z
+Target:  serving_version ev1:8327…f4eb, boot_id 60323ab3c7d0, generation 1 (freshness: current)
+Limitations:
+  - Cache decisions are sampled per host and path for 60 seconds and carry no request ID, so the newest decision may belong to another request to the same path.
+  - Aggregate cache counters are not used.
+Next check:
+  Inspect the route's cache_policy.bypass_cookies or bypass_any_cookie settings; cookie values are never recorded.
+  jul cache inspect --host '127.0.0.1:18081' --prefix /api/ --json  (POST /api/v1/cache/inspect)  [cache:inspect]: read the cached representations and the sampled decisions for the path; inspection changes nothing
+  Docs:  docs/cache.md#diagnose-a-cache-outcome
+Read:  2 evidence reads, 0 records, 0 bytes, 0 ms; provider not_used
+```
+
+The codes, permissions and limits are in
+[Diagnose a cache outcome](cache.md#diagnose-a-cache-outcome). In the Console,
+**Open Ask Jul with this finding** attaches the *cache decisions*
+documentation topic instead of route selection; the finding stays in the
+browser.
+
 ### Native fallback
 
 Everything the diagnosis reads is available directly:

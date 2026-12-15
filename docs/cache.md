@@ -35,6 +35,8 @@ large-object/range and cache-operations additions; see their separate
 - [Eviction and overflow](#eviction-and-overflow)
 - [Scoped cache invalidation and origin grouping tags](#scoped-cache-invalidation-and-origin-grouping-tags)
 - [Known limitations](#known-limitations)
+- [Bounded cache inspection](#bounded-cache-inspection)
+- [Diagnose a cache outcome](#diagnose-a-cache-outcome)
 - [Benchmarks](#benchmarks)
 - [Threat note](#threat-note)
 
@@ -1826,3 +1828,73 @@ reuse/expiry policy. A successful 304 or replacement resets the deadline basis.
 
 Unknown insertion/validation dates are omitted from inspection JSON; a missing
 date is not a validation in year 0001. Known timestamps retain RFC3339 encoding.
+
+## Diagnose a cache outcome
+
+`jul diagnose --question cache` (and the Console **Diagnose** panel's
+"Why did the cache bypass, store or reuse it?" question) answers why the
+response cache bypassed, did not store, stored, reused or refused to reuse a
+response for one host and path (#804). It is read-only: it sends no request,
+changes no configuration, purges nothing and calls no model provider.
+
+```sh
+jul diagnose --question cache --host 127.0.0.1:18081 --path /api/
+```
+
+The finding has two separate parts:
+
+1. **Cache policy (simulated).** For the location the serving configuration
+   selects, the finding reports each switch: `[cache].enabled`, the location's
+   `cache`, whether the action is cacheable (proxy, FastCGI and plugin only),
+   whether the method is cacheable (GET and HEAD), whether `bypass_cookies` is
+   configured, and whether `decision_samples` is on. The first switch that
+   keeps the cache from handling the request gives `cache.disabled` and names
+   the setting.
+2. **Cache decisions (observed).** When the cache handles the request and
+   `decision_samples = true`, the finding lists up to 8 recent sampled
+   decisions for the exact host and path, newest first. The newest decision
+   that records an outcome sets the code. Evictions and validation steps
+   (`revalidation_required`, `vary_changed`, `stale_if_error_extended`,
+   `memory_eviction`, `disk_eviction`) are shown as context but never decide
+   the finding.
+
+| Code | Newest outcome decision |
+|---|---|
+| `cache.bypass_observed` | Bypass stage, such as `cookie_bypass`, `request_no_store` or `range_bypass` |
+| `cache.not_stored_observed` | The response was not stored, such as `response_private`, `vary_star` or `capture_oversize` |
+| `cache.stored_observed` | `response_stored` |
+| `cache.reuse_observed` | Reuse, such as `fresh_hit`, `validated_reuse` or `stale_reuse` |
+| `cache.reuse_refused_observed` | A cached response existed but was not reused, such as `auth_reuse_restricted` or `fill_lock_timeout` |
+| `cache.no_evidence` | Samples are off, no decision was recorded in the last 60 seconds, or the host is not named by a server block |
+| `cache.disabled` | A policy switch keeps the cache from handling the request |
+
+Observed codes are `likely`, never `observed`. Decision samples are kept per
+host and path for 60 seconds and carry no request ID, so the newest decision
+may belong to another request to the same path. A decision recorded before the
+serving generation activated, or a `--request-id` record that names an upstream
+responder when the newest decision is a reuse, lowers the conclusion to
+`unknown` and adds a copyable request to send again. Aggregate cache counters
+are never used.
+
+Reading decisions needs `cache:inspect` on top of `status:read`; without it
+the finding shows the policy and returns `evidence.permission_denied` naming
+the missing permission. `observability:read` is only needed when you also pass
+`--request-id`. Each decision read is audited as a `cache.inspect` event and
+shares the cache-inspection concurrency budget; when that budget is in use the
+finding is `evidence.limit_reached`. The next check is always the read-only
+`jul cache inspect --host … --prefix … --json` (or `--uri` for `/`).
+
+To record decisions, enable sampling (hot-reloadable), send the request, then
+diagnose within 60 seconds:
+
+```toml
+[cache]
+enabled = true
+decision_samples = true
+```
+
+The Console can hand a cache finding to Ask Jul, which attaches the
+provider-safe "cache decisions" documentation topic. The finding itself,
+including host, path and decisions, stays in the browser and is never sent to
+a provider. See [Ask Jul](ask-jul.md#diagnose-a-request) and the
+[diagnosis contract](specs/ask-jul-diagnose.md#cache-question-804).

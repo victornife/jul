@@ -1,0 +1,404 @@
+// Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+// SPDX-License-Identifier: agpl
+
+package diagnose
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"jul/internal/adminapi"
+)
+
+// Cache question constants (#804).
+const (
+	PermCacheInspect = "cache:inspect"
+	// MaxCacheDecisions bounds the decisions shown in one finding.
+	MaxCacheDecisions   = 8
+	DocsCacheDiagnose   = "docs/cache.md#diagnose-a-cache-outcome"
+	DocsCacheConfig     = "docs/configuration.md#cache"
+	DecisionSamplesKey  = "cache.decision_samples"
+	decisionWindowLabel = "60 seconds"
+)
+
+// CacheReadState says what the cache decision read produced.
+type CacheReadState int
+
+// Cache read states.
+const (
+	// CacheNotRead means the read was not attempted: no cache question, no
+	// cacheable selection, or decision samples are off.
+	CacheNotRead CacheReadState = iota
+	// CacheRead means the decision samples were read within budget.
+	CacheRead
+	// CacheDenied means the caller may not inspect the cache.
+	CacheDenied
+	// CacheUnscoped means cache inspection refuses the host, because no
+	// server block names it explicitly.
+	CacheUnscoped
+	// CacheUnavailable means the cache inspector is absent or failed.
+	CacheUnavailable
+	// CacheBusy means the shared cache-inspection concurrency budget was in use.
+	CacheBusy
+)
+
+// CacheDecision is one sampled decision for the diagnosed path.
+type CacheDecision struct {
+	Reason, Stage string
+	// NextStep is the cache catalog's guidance for the reason.
+	NextStep string
+	Time     time.Time
+	HasQuery bool
+}
+
+// CacheInput is the cache question's evidence. Decisions are newest first
+// and already restricted to the diagnosed host and path.
+type CacheInput struct {
+	// Policy is nil when no location was selected.
+	Policy    *adminapi.DiagnosisCachePolicy
+	State     CacheReadState
+	Detail    string
+	Decisions []CacheDecision
+}
+
+type cacheOutcome int
+
+const (
+	cacheContext cacheOutcome = iota
+	cacheBypass
+	cacheNotStored
+	cacheStored
+	cacheReused
+	cacheReuseRefused
+)
+
+// cacheOutcomes classifies the cache's decision reasons. A reason absent
+// here is context, such as an eviction or a validation step whose outcome a
+// companion decision records, and never decides the finding.
+var cacheOutcomes = map[string]cacheOutcome{
+	"request_no_store":             cacheBypass,
+	"upgrade_bypass":               cacheBypass,
+	"range_bypass":                 cacheBypass,
+	"sse_bypass":                   cacheBypass,
+	"cookie_bypass":                cacheBypass,
+	"cookie_bypass_malformed":      cacheBypass,
+	"response_no_store":            cacheNotStored,
+	"response_private":             cacheNotStored,
+	"response_set_cookie":          cacheNotStored,
+	"auth_storage_restricted":      cacheNotStored,
+	"response_policy_rejected":     cacheNotStored,
+	"vary_request_mismatch":        cacheNotStored,
+	"vary_star":                    cacheNotStored,
+	"vary_sensitive_rejected":      cacheNotStored,
+	"vary_proxy_rewrite_rejected":  cacheNotStored,
+	"vary_cgi_rewrite_rejected":    cacheNotStored,
+	"capture_incomplete":           cacheNotStored,
+	"tag_capture_rejected":         cacheNotStored,
+	"capture_oversize":             cacheNotStored,
+	"capture_budget":               cacheNotStored,
+	"capture_not_stored":           cacheNotStored,
+	"disk_capture_failed":          cacheNotStored,
+	"publication_failed_or_fenced": cacheNotStored,
+	"fill_lock_uncacheable":        cacheNotStored,
+	"response_stored":              cacheStored,
+	"fresh_hit":                    cacheReused,
+	"stale_while_revalidate":       cacheReused,
+	"stale_reuse":                  cacheReused,
+	"stale_if_error":               cacheReused,
+	"stale_if_error_reuse":         cacheReused,
+	"stale_basis_unavailable":      cacheReused,
+	"validated_reuse":              cacheReused,
+	"auth_reuse_restricted":        cacheReuseRefused,
+	"route_ownership_mismatch":     cacheReuseRefused,
+	"route_policy_mismatch":        cacheReuseRefused,
+	"disk_read_failed":             cacheReuseRefused,
+	"fill_lock_timeout":            cacheReuseRefused,
+	"fill_lock_not_reusable":       cacheReuseRefused,
+}
+
+// cacheFinding completes d for the cache question. d already carries the
+// simulated route evidence; the rule order is in docs/specs/ask-jul-diagnose.md.
+func cacheFinding(d *adminapi.Diagnosis, in Input) {
+	obs := in.Observation
+	if obs.State == ObservationLimit {
+		d.Code = adminapi.DiagnosisLimitReached
+		d.Evidence = append(d.Evidence, unavailable("budget reached: "+obs.Limit))
+		d.Summary = "Diagnosis stopped at the " + obs.Limit + " budget before the evidence was complete. No conclusion is drawn."
+		d.NextCheck = next("Retry once your other diagnosis finishes, or inspect the cache directly.", cacheInspectCheck(in.Scope))
+		d.NextCheck.Docs = DocsCacheDiagnose
+		return
+	}
+	if in.Cache.State == CacheBusy {
+		d.Code = adminapi.DiagnosisLimitReached
+		d.Evidence = append(d.Evidence, cacheUnavailable("budget reached: cache inspection concurrency"))
+		d.Summary = "Diagnosis stopped at the cache inspection concurrency budget before the evidence was complete. No conclusion is drawn."
+		d.NextCheck = next("Retry once the other cache inspections finish.", cacheInspectCheck(in.Scope))
+		d.NextCheck.Docs = DocsCacheDiagnose
+		return
+	}
+	if p := in.Cache.Policy; p != nil {
+		d.Evidence = append(d.Evidence, adminapi.DiagnosisEvidence{Type: "simulated", Source: "cache.policy", Against: "serving", CachePolicy: p})
+	}
+
+	// The request record is optional context for the cache question: a
+	// source the caller cannot read is reported but does not stop it.
+	var rec *Record
+	switch obs.State {
+	case ObservationDenied:
+		d.Evidence = append(d.Evidence, unavailable("missing permission "+PermObservabilityRead))
+	case ObservationUnreadable:
+		d.Evidence = append(d.Evidence, unavailable("the access-log tail is not available in this process"))
+	case ObservationDisabled:
+		d.Evidence = append(d.Evidence, unavailable("access records are disabled by "+AccessLogEnabledField))
+	case ObservationRead:
+		for _, r := range obs.Matches {
+			d.Evidence = append(d.Evidence, observedEvidence(in.Scope.RequestID, r))
+		}
+		if len(obs.Matches) == 0 {
+			d.Evidence = append(d.Evidence, unavailable("no record carries request ID "+in.Scope.RequestID))
+		} else if why := ambiguity(in, obs.Matches); why != "" {
+			d.Code = adminapi.DiagnosisAmbiguous
+			d.Summary = fmt.Sprintf("Request %s cannot be correlated to one record: %s. No conclusion is drawn.", in.Scope.RequestID, why)
+			d.NextCheck = next("Send the request again with a unique X-Request-ID and diagnose that ID; name the listener if several accept the host.", logsCheck())
+			d.NextCheck.Request = copyableRequest(in)
+			return
+		} else {
+			rec = &obs.Matches[0]
+			if rec.attributed() {
+				d.Evidence = append(d.Evidence, attemptEvidence(*rec)...)
+				d.Attribution, _ = attribution(*rec)
+			}
+		}
+	}
+
+	if why := staleness(in); why != "" {
+		d.Code = adminapi.DiagnosisStaleGeneration
+		d.Freshness.State = "stale"
+		d.Summary = "The request reference predates the serving target: " + why + ". The cache policy describes the current target, not necessarily the one that handled the request."
+		d.NextCheck = next("Send the request again under the current target and diagnose it.", statusCheck(), cacheInspectCheck(in.Scope))
+		d.NextCheck.Request = copyableRequest(in)
+		return
+	}
+	if len(in.Simulation.Indeterminate) > 0 {
+		d.Code = adminapi.DiagnosisRouteIndeterminate
+		d.Summary = fmt.Sprintf("The cache policy depends on the selected location, and the selection depends on request headers or query parameters, which a diagnosis does not take (%s). No cache conclusion is drawn.",
+			strings.Join(in.Simulation.Indeterminate, ", "))
+		d.NextCheck = next("Compare the client headers and query string with the named routing conditions, then inspect the cache for the path.", statusCheck(), cacheInspectCheck(in.Scope))
+		d.NextCheck.Docs = DocsPredicates
+		return
+	}
+	sel := in.Simulation.Selected
+	p := in.Cache.Policy
+	if sel == nil || p == nil {
+		d.Code = adminapi.DiagnosisMalformed
+		problem := in.Simulation.Problem
+		if problem == "" {
+			problem = "the serving cache policy for the selection is not available."
+		}
+		d.Summary = "No route was simulated: " + problem + " No cache conclusion is drawn."
+		d.NextCheck = next("Compare the host, path and listener with the serving configuration's server blocks.", statusCheck())
+		d.NextCheck.Docs = DocsLocations
+		return
+	}
+
+	if why := cacheIneligible(*p, sel, in.Scope.Method); why != "" {
+		d.Code = adminapi.DiagnosisCacheDisabled
+		d.Conclusion = adminapi.ConclusionLikely
+		d.Summary = fmt.Sprintf("The serving configuration selects %s, and the response cache does not handle this request: %s.", describeSelection(sel), why)
+		if rec != nil && rec.Responder != "" {
+			d.Summary += fmt.Sprintf(" The record for request %s also names the upstream that responded.", in.Scope.RequestID)
+		}
+		d.NextCheck = next("If this response should be cached, change the named setting in the serving configuration; otherwise no cache action is needed.", statusCheck())
+		d.NextCheck.Docs = DocsCacheConfig
+		return
+	}
+
+	switch in.Cache.State {
+	case CacheDenied:
+		d.Code = adminapi.DiagnosisPermissionDenied
+		detail := in.Cache.Detail
+		if detail == "" {
+			detail = "missing permission " + PermCacheInspect
+		}
+		d.Evidence = append(d.Evidence, cacheUnavailable(detail))
+		d.Summary = "The serving cache policy is shown, but reading cache decisions needs " + PermCacheInspect + ", which this caller does not hold (" + detail + ")."
+		d.NextCheck = next("Ask an administrator for "+PermCacheInspect+", or have a holder diagnose the request.", statusCheck())
+		d.NextCheck.Docs = DocsCacheDiagnose
+		return
+	case CacheUnavailable:
+		d.Code = adminapi.DiagnosisMalformed
+		d.Evidence = append(d.Evidence, cacheUnavailable(orDefault(in.Cache.Detail, "the cache inspector is not available in this process")))
+		d.Summary = "The cache decision samples could not be read, so no cache conclusion is drawn."
+		d.NextCheck = next("Inspect the cache directly.", statusCheck(), cacheInspectCheck(in.Scope))
+		d.NextCheck.Docs = DocsCacheDiagnose
+		return
+	case CacheUnscoped:
+		d.Code = adminapi.DiagnosisCacheNoEvidence
+		d.Evidence = append(d.Evidence, cacheUnavailable(orDefault(in.Cache.Detail, "cache inspection needs a server block that names the host explicitly")))
+		d.Summary = fmt.Sprintf("The serving configuration selects %s, which the cache handles, but cache inspection does not read decisions for host %s because no server block names it explicitly.", describeSelection(sel), in.Scope.Host)
+		d.NextCheck = next("Diagnose the request with the host as a server block names it.", statusCheck())
+		d.NextCheck.Docs = DocsCacheDiagnose
+		return
+	case CacheNotRead:
+		d.Code = adminapi.DiagnosisCacheNoEvidence
+		d.Evidence = append(d.Evidence, cacheUnavailable("decision samples are disabled by "+DecisionSamplesKey))
+		d.Summary = fmt.Sprintf("The serving configuration selects %s, which the cache handles, but decision samples are off (%s = false), so no cache decision for this path is recorded.", describeSelection(sel), DecisionSamplesKey)
+		d.NextCheck = next("Enable "+DecisionSamplesKey+" in the serving configuration, send the request again, and diagnose it within "+decisionWindowLabel+".", statusCheck())
+		d.NextCheck.Request = copyableRequest(in)
+		d.NextCheck.Docs = DocsCacheDiagnose
+		return
+	}
+
+	decisionFinding(d, in, sel, rec)
+}
+
+// decisionFinding classifies the newest decision that records an outcome.
+func decisionFinding(d *adminapi.Diagnosis, in Input, sel *adminapi.DiagnosisSelection, rec *Record) {
+	ds := in.Cache.Decisions
+	shown := ds
+	if len(shown) > MaxCacheDecisions {
+		shown = shown[:MaxCacheDecisions]
+		d.Limitations = append(d.Limitations, fmt.Sprintf("%d cache decisions match the path; the newest %d are shown.", len(ds), MaxCacheDecisions))
+	}
+	for _, c := range shown {
+		ev := adminapi.DiagnosisEvidence{Type: "observed", Source: "cache.decisions", Fact: "decision",
+			Host: in.Scope.Host, Path: in.Scope.Path,
+			Decision: &adminapi.DiagnosisCacheDecision{Reason: c.Reason, Stage: c.Stage, HasQuery: c.HasQuery}}
+		if !c.Time.IsZero() {
+			ev.Time = c.Time.UTC().Format(time.RFC3339Nano)
+		}
+		d.Evidence = append(d.Evidence, ev)
+	}
+	d.Limitations = append(d.Limitations,
+		"Cache decisions are sampled per host and path for "+decisionWindowLabel+" and carry no request ID, so the newest decision may belong to another request to the same path.",
+		"Aggregate cache counters are not used.")
+
+	var newest *CacheDecision
+	var outcome cacheOutcome
+	for i := range ds {
+		if o := cacheOutcomes[ds[i].Reason]; o != cacheContext {
+			newest, outcome = &ds[i], o
+			break
+		}
+	}
+	if newest == nil {
+		d.Code = adminapi.DiagnosisCacheNoEvidence
+		if len(ds) == 0 {
+			d.Evidence = append(d.Evidence, cacheUnavailable("no decision for this path in the last "+decisionWindowLabel))
+			d.Summary = fmt.Sprintf("The serving configuration selects %s, which the cache handles, but no cache decision for this path was recorded in the last %s.", describeSelection(sel), decisionWindowLabel)
+		} else {
+			d.Summary = fmt.Sprintf("The serving configuration selects %s, which the cache handles. The recorded decisions for this path (evictions or validation steps) do not show whether a response was stored or reused.", describeSelection(sel))
+		}
+		d.NextCheck = next("Send the request again and diagnose it within "+decisionWindowLabel+".", cacheInspectCheck(in.Scope))
+		d.NextCheck.Request = copyableRequest(in)
+		d.NextCheck.Docs = DocsCacheDiagnose
+		return
+	}
+
+	d.Conclusion = adminapi.ConclusionLikely
+	d.Freshness.State = "current"
+	what := "the newest cache decision for this path"
+	if newest.HasQuery {
+		what += " (a request with a query string)"
+	}
+	head := fmt.Sprintf("The serving configuration selects %s, which the cache handles. %s is %s (%s stage)",
+		describeSelection(sel), capitalize(what), newest.Reason, newest.Stage)
+	switch outcome {
+	case cacheBypass:
+		d.Code = adminapi.DiagnosisCacheBypassObserved
+		d.Summary = head + ": the request skipped cache lookup and storage."
+	case cacheNotStored:
+		d.Code = adminapi.DiagnosisCacheNotStored
+		d.Summary = head + ": the response was not stored."
+	case cacheStored:
+		d.Code = adminapi.DiagnosisCacheStoredObserved
+		d.Summary = head + ": the response came from the upstream and was stored."
+	case cacheReused:
+		d.Code = adminapi.DiagnosisCacheReuseObserved
+		d.Summary = head + ": a cached response was reused."
+	case cacheReuseRefused:
+		d.Code = adminapi.DiagnosisCacheReuseRefused
+		d.Summary = head + ": a cached response existed but was not reused."
+	}
+	if !in.ActivatedAt.IsZero() && newest.Time.Before(in.ActivatedAt) {
+		d.Conclusion = adminapi.ConclusionUnknown
+		d.Freshness.State = "stale"
+		d.Summary += " That decision predates the serving generation's activation, so it may describe an earlier configuration."
+	}
+	if outcome == cacheReused && rec != nil && rec.Responder != "" {
+		d.Conclusion = adminapi.ConclusionUnknown
+		d.Summary += fmt.Sprintf(" The record for request %s names upstream %s as the responder, so that request was not served from the cache.", in.Scope.RequestID, rec.Responder)
+	}
+	confirm := newest.NextStep
+	if confirm == "" {
+		confirm = "Inspect the cache for the path."
+	}
+	d.NextCheck = next(confirm, cacheInspectCheck(in.Scope))
+	if d.Conclusion == adminapi.ConclusionUnknown {
+		d.NextCheck.Request = copyableRequest(in)
+	}
+	d.NextCheck.Docs = DocsCacheDiagnose
+}
+
+// cacheIneligible names the first serving switch that keeps the cache from
+// handling the request, or "" when the cache wraps it.
+func cacheIneligible(p adminapi.DiagnosisCachePolicy, sel *adminapi.DiagnosisSelection, method string) string {
+	switch {
+	case !p.Enabled:
+		return "the response cache is disabled ([cache].enabled = false)"
+	case !p.ActionCacheable:
+		return "the cache wraps only proxy, FastCGI and plugin locations, and this selection " + actionPhrase(sel)
+	case !p.Route:
+		return "the location does not enable caching (cache = false)"
+	case !p.MethodCacheable:
+		return "only GET and HEAD responses are cached, and the method is " + method
+	}
+	return ""
+}
+
+func actionPhrase(sel *adminapi.DiagnosisSelection) string {
+	switch sel.Action {
+	case adminapi.DiagnosisActionRedirectHTTPS:
+		return "redirects HTTP to HTTPS"
+	case adminapi.DiagnosisActionRewriteRedirect:
+		return "redirects through a rewrite"
+	case adminapi.DiagnosisActionWithdrawn:
+		return "is withdrawn"
+	}
+	return "uses the " + sel.Action + " action"
+}
+
+func cacheUnavailable(detail string) adminapi.DiagnosisEvidence {
+	return adminapi.DiagnosisEvidence{Type: "unavailable", Source: "cache.decisions", Detail: detail}
+}
+
+// cacheInspectCheck names the read-only cache inspection for the path.
+func cacheInspectCheck(sc adminapi.DiagnosisScope) adminapi.DiagnosisNativeCheck {
+	// A prefix selector also shows query variants; it refuses "/", "*"
+	// and "//", where the exact URI is inspected instead.
+	flag := " --prefix "
+	if sc.Path == "/" || strings.Contains(sc.Path, "*") || strings.Contains(sc.Path, "//") {
+		flag = " --uri "
+	}
+	return adminapi.DiagnosisNativeCheck{
+		CLI:        "jul cache inspect --host " + shellQuote(sc.Host) + flag + shellQuote(sc.Path) + " --json",
+		API:        "POST /api/v1/cache/inspect",
+		Permission: PermCacheInspect,
+		Purpose:    "read the cached representations and the sampled decisions for the path; inspection changes nothing",
+	}
+}
+
+func orDefault(s, def string) string {
+	if s == "" {
+		return def
+	}
+	return s
+}
+
+func capitalize(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}

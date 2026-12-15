@@ -1,0 +1,326 @@
+// Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+// SPDX-License-Identifier: agpl
+
+package diagnose
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"jul/internal/adminapi"
+	"jul/internal/cache"
+)
+
+func cachePolicy() *adminapi.DiagnosisCachePolicy {
+	return &adminapi.DiagnosisCachePolicy{Enabled: true, Route: true, ActionCacheable: true, MethodCacheable: true, DecisionSamples: true}
+}
+
+func decision(reason, stage string, age time.Duration) CacheDecision {
+	return CacheDecision{Reason: reason, Stage: stage, NextStep: "Inspect " + reason + ".", Time: activated.Add(time.Minute - age)}
+}
+
+func cacheBase(obs Observation, ds ...CacheDecision) Input {
+	in := base(api, obs)
+	in.Scope.Question = adminapi.DiagnosisQuestionCache
+	in.Scope.RequestID, in.Scope.IntendedTarget = "", ""
+	in.Cache = CacheInput{Policy: cachePolicy(), State: CacheRead, Decisions: ds}
+	return in
+}
+
+func TestCacheDiagnoseMatrix(t *testing.T) {
+	notRequested := Observation{State: ObservationNotRequested}
+	cases := []struct {
+		name       string
+		in         func() Input
+		code       string
+		conclusion string
+		summary    string
+	}{
+		{"bypass observed", func() Input {
+			return cacheBase(notRequested, decision("cookie_bypass", "bypass", time.Second))
+		}, adminapi.DiagnosisCacheBypassObserved, "likely", "cookie_bypass (bypass stage)"},
+		{"not stored", func() Input {
+			return cacheBase(notRequested, decision("response_private", "admission", time.Second))
+		}, adminapi.DiagnosisCacheNotStored, "likely", "was not stored"},
+		{"stored", func() Input {
+			return cacheBase(notRequested, decision("response_stored", "publication", time.Second))
+		}, adminapi.DiagnosisCacheStoredObserved, "likely", "was stored"},
+		{"reuse newest wins over older store", func() Input {
+			return cacheBase(notRequested, decision("fresh_hit", "reuse", time.Second), decision("response_stored", "publication", 5*time.Second))
+		}, adminapi.DiagnosisCacheReuseObserved, "likely", "was reused"},
+		{"reuse refused", func() Input {
+			return cacheBase(notRequested, decision("route_policy_mismatch", "reuse", time.Second))
+		}, adminapi.DiagnosisCacheReuseRefused, "likely", "not reused"},
+		{"context decisions skipped", func() Input {
+			return cacheBase(notRequested, decision("memory_eviction", "eviction", time.Second), decision("request_no_store", "bypass", 2*time.Second))
+		}, adminapi.DiagnosisCacheBypassObserved, "likely", "request_no_store"},
+		{"only context decisions", func() Input {
+			return cacheBase(notRequested, decision("memory_eviction", "eviction", time.Second))
+		}, adminapi.DiagnosisCacheNoEvidence, "unknown", "do not show"},
+		{"no decision in window", func() Input { return cacheBase(notRequested) },
+			adminapi.DiagnosisCacheNoEvidence, "unknown", "no cache decision for this path"},
+		{"samples disabled", func() Input {
+			in := cacheBase(notRequested)
+			in.Cache.Policy.DecisionSamples = false
+			in.Cache.State = CacheNotRead
+			return in
+		}, adminapi.DiagnosisCacheNoEvidence, "unknown", "decision samples are off"},
+		{"cache disabled globally", func() Input {
+			in := cacheBase(notRequested)
+			in.Cache = CacheInput{Policy: &adminapi.DiagnosisCachePolicy{MethodCacheable: true, Route: true, ActionCacheable: true}}
+			return in
+		}, adminapi.DiagnosisCacheDisabled, "likely", "[cache].enabled = false"},
+		{"route not cached", func() Input {
+			in := cacheBase(notRequested)
+			in.Cache.Policy.Route = false
+			return in
+		}, adminapi.DiagnosisCacheDisabled, "likely", "cache = false"},
+		{"static action", func() Input {
+			in := cacheBase(notRequested)
+			in.Simulation.Selected.Action = "static"
+			in.Cache.Policy.ActionCacheable = false
+			return in
+		}, adminapi.DiagnosisCacheDisabled, "likely", "uses the static action"},
+		{"unsafe method", func() Input {
+			in := cacheBase(notRequested)
+			in.Scope.Method = "POST"
+			in.Cache.Policy.MethodCacheable = false
+			return in
+		}, adminapi.DiagnosisCacheDisabled, "likely", "the method is POST"},
+		{"cache permission denied", func() Input {
+			in := cacheBase(notRequested)
+			in.Cache = CacheInput{Policy: cachePolicy(), State: CacheDenied, Detail: "missing permission cache:inspect"}
+			return in
+		}, adminapi.DiagnosisPermissionDenied, "unknown", "needs cache:inspect"},
+		{"inspector unavailable", func() Input {
+			in := cacheBase(notRequested)
+			in.Cache.State = CacheUnavailable
+			return in
+		}, adminapi.DiagnosisMalformed, "unknown", "could not be read"},
+		{"unscoped host", func() Input {
+			in := cacheBase(notRequested)
+			in.Cache.State = CacheUnscoped
+			return in
+		}, adminapi.DiagnosisCacheNoEvidence, "unknown", "names it explicitly"},
+		{"busy inspector", func() Input {
+			in := cacheBase(notRequested)
+			in.Cache.State = CacheBusy
+			return in
+		}, adminapi.DiagnosisLimitReached, "unknown", "concurrency budget"},
+		{"duration budget", func() Input {
+			return cacheBase(Observation{State: ObservationLimit, Limit: "duration"})
+		}, adminapi.DiagnosisLimitReached, "unknown", "duration budget"},
+		{"indeterminate selection", func() Input {
+			in := cacheBase(notRequested)
+			in.Simulation = Simulation{Indeterminate: []string{"prefix location /api/ match.headers"}}
+			return in
+		}, adminapi.DiagnosisRouteIndeterminate, "unknown", "No cache conclusion"},
+		{"no route", func() Input {
+			in := cacheBase(notRequested)
+			in.Simulation = Simulation{Problem: "no location matches /api/."}
+			in.Cache.Policy = nil
+			return in
+		}, adminapi.DiagnosisMalformed, "unknown", "no location matches"},
+		{"decision predates activation", func() Input {
+			return cacheBase(notRequested, CacheDecision{Reason: "fresh_hit", Stage: "reuse", Time: activated.Add(-time.Second)})
+		}, adminapi.DiagnosisCacheReuseObserved, "unknown", "predates the serving generation"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			d := Diagnose(c.in())
+			if d.Code != c.code || d.Conclusion != c.conclusion || !strings.Contains(d.Summary, c.summary) {
+				t.Fatalf("got %s/%s %q; want %s/%s containing %q", d.Code, d.Conclusion, d.Summary, c.code, c.conclusion, c.summary)
+			}
+			assertCacheInvariants(t, d)
+		})
+	}
+}
+
+// assertCacheInvariants checks what every cache finding must hold: a native
+// next check limited to the finding's own reads, no request correlation and
+// a likely conclusion only from serving policy or an observed decision.
+func assertCacheInvariants(t *testing.T, d adminapi.Diagnosis) {
+	t.Helper()
+	if d.Scope.Question != adminapi.DiagnosisQuestionCache || d.Provenance.Provider != "not_used" {
+		t.Fatalf("scope/provenance: %+v %+v", d.Scope, d.Provenance)
+	}
+	if d.Summary == "" || d.NextCheck.Confirm == "" || len(d.NextCheck.Jul) == 0 {
+		t.Fatalf("finding without a native next check: %+v", d.NextCheck)
+	}
+	for _, c := range d.NextCheck.Jul {
+		switch c.Permission {
+		case PermStatusRead, PermObservabilityRead, PermCacheInspect:
+		default:
+			t.Fatalf("next check needs %s", c.Permission)
+		}
+		if strings.Contains(c.CLI, "purge") {
+			t.Fatalf("next check mutates the cache: %+v", c)
+		}
+	}
+	decisions := 0
+	for _, ev := range d.Evidence {
+		if ev.Source == "cache.decisions" && ev.Type == "observed" {
+			decisions++
+			if ev.RequestID != "" || ev.Decision == nil {
+				t.Fatalf("decision evidence claims a request or lacks the decision: %+v", ev)
+			}
+		}
+	}
+	if d.Conclusion == adminapi.ConclusionLikely && decisions == 0 && d.Code != adminapi.DiagnosisCacheDisabled {
+		t.Fatalf("likely %s without an observed decision", d.Code)
+	}
+	if decisions > 0 && !strings.Contains(strings.Join(d.Limitations, " "), "carry no request ID") {
+		t.Fatalf("decision evidence without the correlation limitation: %v", d.Limitations)
+	}
+	if d.Conclusion == adminapi.ConclusionObserved {
+		t.Fatalf("a cache finding never concludes observed")
+	}
+}
+
+func TestCacheDiagnoseWithRequestRecord(t *testing.T) {
+	attributedRecord := func(responder string) Record {
+		r := record(200, "")
+		r.Generation, r.AttemptsTotal, r.Responder = 7, 1, responder
+		r.Attempts = []adminapi.DiagnosisAttempt{{N: 1, Backend: "127.0.0.1:18083", Outcome: "response", Status: 200}}
+		return r
+	}
+	in := cacheBase(read(attributedRecord("127.0.0.1:18083")), decision("fresh_hit", "reuse", time.Second))
+	in.Scope.RequestID = "diag-1"
+	in.Target.Generation = 7
+	d := Diagnose(in)
+	if d.Code != adminapi.DiagnosisCacheReuseObserved || d.Conclusion != adminapi.ConclusionUnknown ||
+		!strings.Contains(d.Summary, "was not served from the cache") || d.NextCheck.Request == "" {
+		t.Fatalf("an origin responder must contradict reuse: %s %s %q", d.Code, d.Conclusion, d.Summary)
+	}
+	assertCacheInvariants(t, d)
+
+	// A missing observability:read is reported but does not stop the answer.
+	in = cacheBase(Observation{State: ObservationDenied}, decision("cookie_bypass", "bypass", time.Second))
+	in.Scope.RequestID = "diag-1"
+	d = Diagnose(in)
+	if d.Code != adminapi.DiagnosisCacheBypassObserved || !hasUnavailable(d, "access_log.tail", "observability:read") {
+		t.Fatalf("denied tail must not stop the cache answer: %s %+v", d.Code, d.Evidence)
+	}
+
+	for _, state := range []ObservationState{ObservationDisabled, ObservationUnreadable} {
+		in = cacheBase(Observation{State: state}, decision("cookie_bypass", "bypass", time.Second))
+		in.Scope.RequestID = "diag-1"
+		if d = Diagnose(in); d.Code != adminapi.DiagnosisCacheBypassObserved || !hasUnavailable(d, "access_log.tail", "") {
+			t.Fatalf("state %d: %s %+v", state, d.Code, d.Evidence)
+		}
+	}
+
+	in = cacheBase(read(), decision("cookie_bypass", "bypass", time.Second))
+	in.Scope.RequestID = "diag-1"
+	if d = Diagnose(in); !hasUnavailable(d, "access_log.tail", "no record carries") {
+		t.Fatalf("missing record not reported: %+v", d.Evidence)
+	}
+
+	in = cacheBase(read(record(200, ""), record(200, "")), decision("cookie_bypass", "bypass", time.Second))
+	in.Scope.RequestID = "diag-1"
+	if d = Diagnose(in); d.Code != adminapi.DiagnosisAmbiguous {
+		t.Fatalf("two records must be ambiguous: %s", d.Code)
+	}
+
+	in = cacheBase(notRequested(), decision("cookie_bypass", "bypass", time.Second))
+	in.SentUnder = &adminapi.DiagnosisTarget{BootID: "boot-old"}
+	if d = Diagnose(in); d.Code != adminapi.DiagnosisStaleGeneration {
+		t.Fatalf("restart must be stale: %s", d.Code)
+	}
+
+	in = cacheBase(notRequested(), decision("response_stored", "publication", time.Second))
+	in.Cache.Policy.Route = false
+	in.Observation = read(attributedRecord("127.0.0.1:18083"))
+	in.Scope.RequestID = "diag-1"
+	in.Target.Generation = 7
+	if d = Diagnose(in); d.Code != adminapi.DiagnosisCacheDisabled || !strings.Contains(d.Summary, "names the upstream that responded") {
+		t.Fatalf("disabled with responder: %s %q", d.Code, d.Summary)
+	}
+}
+
+func notRequested() Observation { return Observation{State: ObservationNotRequested} }
+
+func hasUnavailable(d adminapi.Diagnosis, source, detail string) bool {
+	for _, ev := range d.Evidence {
+		if ev.Type == "unavailable" && ev.Source == source && strings.Contains(ev.Detail, detail) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestCacheDecisionsAreBounded(t *testing.T) {
+	var ds []CacheDecision
+	for i := range MaxCacheDecisions + 3 {
+		ds = append(ds, decision("cookie_bypass", "bypass", time.Duration(i)*time.Second))
+	}
+	ds[0].HasQuery = true
+	d := Diagnose(cacheBase(notRequested(), ds...))
+	shown := 0
+	for _, ev := range d.Evidence {
+		if ev.Fact == "decision" {
+			shown++
+		}
+	}
+	if shown != MaxCacheDecisions || !strings.Contains(strings.Join(d.Limitations, " "), "the newest 8 are shown") ||
+		!strings.Contains(d.Summary, "a request with a query string") {
+		t.Fatalf("shown=%d limitations=%v summary=%q", shown, d.Limitations, d.Summary)
+	}
+	if d.NextCheck.Confirm != "Inspect cookie_bypass." {
+		t.Fatalf("confirm should follow the cache catalog: %q", d.NextCheck.Confirm)
+	}
+}
+
+func TestCacheInspectCheckSelector(t *testing.T) {
+	for path, want := range map[string]string{
+		"/api/":  "--prefix /api/",
+		"/":      "--uri /",
+		"/a//b":  "--uri /a//b",
+		"/x y's": `--prefix '/x y'\''s'`,
+		"/glob*": "--uri '/glob*'",
+	} {
+		got := cacheInspectCheck(adminapi.DiagnosisScope{Host: "example.com", Path: path}).CLI
+		if !strings.Contains(got, want) || !strings.HasPrefix(got, "jul cache inspect --host example.com ") {
+			t.Fatalf("%s: %s", path, got)
+		}
+	}
+}
+
+func TestCacheIneligibleRedirects(t *testing.T) {
+	p := adminapi.DiagnosisCachePolicy{Enabled: true, Route: true, MethodCacheable: true}
+	for action, want := range map[string]string{
+		adminapi.DiagnosisActionRedirectHTTPS:   "redirects HTTP to HTTPS",
+		adminapi.DiagnosisActionRewriteRedirect: "redirects through a rewrite",
+		adminapi.DiagnosisActionWithdrawn:       "is withdrawn",
+	} {
+		if got := cacheIneligible(p, &adminapi.DiagnosisSelection{Action: action}, "GET"); !strings.Contains(got, want) {
+			t.Fatalf("%s: %q", action, got)
+		}
+	}
+	if capitalize("") != "" || orDefault("", "x") != "x" {
+		t.Fatal("helpers")
+	}
+}
+
+// TestCacheOutcomesCoverCatalog fails when the cache gains a decision reason
+// that Diagnose neither classifies nor deliberately treats as context.
+func TestCacheOutcomesCoverCatalog(t *testing.T) {
+	context := map[string]bool{
+		"revalidation_required": true, "vary_changed": true, "stale_if_error_extended": true, "memory_eviction": true, "disk_eviction": true,
+	}
+	for _, reason := range cache.DecisionReasons() {
+		if _, ok := cacheOutcomes[reason]; ok == context[reason] {
+			t.Errorf("reason %q: classified=%v context=%v; it must be exactly one", reason, ok, context[reason])
+		}
+	}
+	known := map[string]bool{}
+	for _, reason := range cache.DecisionReasons() {
+		known[reason] = true
+	}
+	for reason := range cacheOutcomes {
+		if !known[reason] {
+			t.Errorf("classified reason %q is not a cache decision reason", reason)
+		}
+	}
+}

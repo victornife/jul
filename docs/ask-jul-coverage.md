@@ -40,7 +40,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 | --- | --- | --- | --- | --- | --- |
 | [Routing and core HTTP](#routes) | all builds; optional `http3` | qualified | qualified | partial | partial |
 | [Upstreams, health and resilience](#upstreams) | all builds; optional `stream_proxy`, `grpc`, `console`, `importer` | qualified | partial | unavailable | partial |
-| [Response cache](#caching) | all builds; optional `console` | qualified | deferred | unavailable | unavailable |
+| [Response cache](#caching) | all builds; optional `console` | qualified | qualified | unavailable | unavailable |
 | [Web application firewall](#waf) | needs `waf`; optional `console` | qualified | deferred | deferred | deferred |
 | [WebAssembly plugins](#wasm) | needs `wasm_plugins`; optional `console` | qualified | deferred | deferred | deferred |
 | [gRPC passthrough and transcoding](#grpc) | needs `grpc` | qualified | deferred | deferred | deferred |
@@ -101,14 +101,14 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 - **Features:** core-cache (Response cache (memory + disk)), CACHE-LARGE-RANGE (Large-object fill lock, disk streaming, and Option A range caching), CACHE-OPS-01 (Scoped URL, prefix, pattern, tag, and hostname cache invalidation), CACHE-OPS-02 (Bounded cache inspection and observed decisions), CACHE-OPS-03 (Route-scoped cache policy and conservative reuse guards), CACHE-OPS-04 (Cache purge recovery and route/backend cutover)
 - **Build:** all builds; optional `console`
 - **Documents:** [cache.md](cache.md), [configuration.md](configuration.md), [remote-cli.md](remote-cli.md)
-- **CLI:** `jul cache inspect`, `jul cache purge`
-- **API:** `/api/v1/cache/inspect`, `/api/v1/cache/purge/preview`
-- **Console:** Traffic → Cache inspector, Traffic → Cache invalidation
+- **CLI:** `jul cache inspect`, `jul cache purge`, `jul diagnose`
+- **API:** `/api/v1/cache/inspect`, `/api/v1/cache/purge/preview`, `/api/v1/diagnose`
+- **Console:** Traffic → Cache inspector, Traffic → Cache invalidation, Operations → Diagnose
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
 | Explain | qualified | Cases: `cache-why-not-served`, `cache-recent-decisions`, `cache-bypass-meaning`, `cache-bypass-follow-up`, `cache-switch-from-check`. | [#804](https://github.com/victornife/jul/issues/804) |
-| Diagnose | deferred | Route-scoped cache miss or bypass diagnosis is the Track B tranche of issue 804. Use jul cache inspect meanwhile. | [#804](https://github.com/victornife/jul/issues/804) |
+| Diagnose | qualified | The cache question (jul diagnose --question cache) for the C1 to C5 scenarios in the Diagnose fixture ground truth - bypass, store then reuse, an uncached location, a caller without cache:inspect and samples off. Not-stored and refused-reuse outcomes are unit-tested only. | [ground-truth.json](../examples/ask-jul-baseline/diagnose/ground-truth.json) |
 | Propose | unavailable | Purge stays on its native preview and confirmation workflow (jul cache purge --preview) under cache:purge. |  |
 | Apply/Verify | unavailable | Re-read jul cache inspect after a native purge or configuration change. |  |
 

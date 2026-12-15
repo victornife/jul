@@ -604,6 +604,17 @@ func (c *Cache) InspectionSequence() uint64 {
 
 type decisionDescription struct{ stage, summary, next string }
 
+// DecisionReasons returns every decision reason the cache can record, sorted,
+// so consumers that classify reasons can prove they cover each one.
+func DecisionReasons() []string {
+	out := make([]string, 0, len(decisionCatalog))
+	for reason := range decisionCatalog {
+		out = append(out, reason)
+	}
+	sort.Strings(out)
+	return out
+}
+
 var decisionCatalog = map[string]decisionDescription{
 	"disk_capture_failed":          {"capture", "A disk operation prevented response capture or publication.", "Inspect disk availability, permissions and write-health counters; raw filesystem errors are not exposed."},
 	"fresh_hit":                    {"reuse", "A fresh cached representation was reused.", "Inspect its age and validation restrictions; future reuse is not guaranteed."},

@@ -60,6 +60,8 @@ type Simulation struct {
 	// runtime, so an attempt cannot be compared with it.
 	Backends      []string
 	BackendsKnown bool
+	// Location is the selected effective location; never shown.
+	Location *config.LocationConfig
 }
 
 // ObservationState says what the access-log tail read produced.
@@ -143,6 +145,8 @@ type Input struct {
 	Now           time.Time
 	// FreshRequestID is used in a copyable request when one is offered.
 	FreshRequestID string
+	// Cache is the cache question's evidence; unused for the route question.
+	Cache CacheInput
 }
 
 // Diagnose classifies in and returns the finding.
@@ -178,6 +182,10 @@ func Diagnose(in Input) adminapi.Diagnosis {
 	}
 
 	d.Evidence = append(d.Evidence, simulatedEvidence(in.Simulation))
+	if in.Scope.Question == adminapi.DiagnosisQuestionCache {
+		cacheFinding(&d, in)
+		return d
+	}
 
 	obs := in.Observation
 	switch obs.State {

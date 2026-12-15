@@ -69,6 +69,21 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   follow-up such as "Where do I see that?" after a cache bypass question now
   cites the observed cache decisions.
 
+- Add a cache question to request diagnosis (#804, lab pilot):
+  `jul diagnose --question cache`, `"question": "cache"` on
+  `POST /api/v1/diagnose`, and a question selector in **Operations →
+  Diagnose**. The finding shows the serving cache policy for the selected
+  location and up to 8 recent sampled cache decisions for the exact path. It
+  then reports `cache.disabled`, `cache.bypass_observed`,
+  `cache.not_stored_observed`, `cache.stored_observed`, `cache.reuse_observed`,
+  `cache.reuse_refused_observed` or `cache.no_evidence`. Decisions need
+  `cache.decision_samples` and `cache:inspect`. Without `cache:inspect` the
+  finding is `evidence.permission_denied` and still shows the policy. Each
+  read is audited as `cache.inspect`. Samples carry no request ID, so cache
+  findings are `likely` at most. In the Console, a cache finding hands off to
+  Ask Jul with the cache decisions documentation topic. The finding stays in
+  the browser. Route diagnosis is unchanged.
+
 - Add a read-only request diagnosis (#792, lab pilot): `jul diagnose`,
   `POST /api/v1/diagnose` and **Operations → Diagnose** in the Console return
   one `jul.diagnosis.v1` finding. The finding separates the route that the

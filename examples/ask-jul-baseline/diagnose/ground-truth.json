@@ -1,5 +1,5 @@
 {
-  "schema": "jul.askjul.diagnose-ground-truth.v3",
+  "schema": "jul.askjul.diagnose-ground-truth.v4",
   "issue": 792,
   "question": "Why did this request go to the wrong upstream, or fail on the intended route?",
   "fixture": "examples/ask-jul-baseline",
@@ -459,5 +459,166 @@
       200,
       "evidence.stale_generation"
     ]
-  }
+  },
+  "cache_question": "Why did the response cache bypass, store or reuse this request?",
+  "cache_scenarios": [
+    {
+      "id": "C1-cookie-bypass",
+      "request_id": "diag-c1-cookie-bypass",
+      "send": [
+        {
+          "Cookie": "session=fixture"
+        }
+      ],
+      "expected": [
+        "cache.bypass_observed",
+        "likely"
+      ],
+      "product": {
+        "code": "cache.bypass_observed",
+        "conclusion": "likely",
+        "question": "cache",
+        "policy": {
+          "enabled": true,
+          "route": true,
+          "action_cacheable": true,
+          "method_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true
+        },
+        "decisions": [
+          [
+            "cookie_bypass",
+            "bypass"
+          ]
+        ],
+        "provider": "not_used"
+      }
+    },
+    {
+      "id": "C2-stored-then-reused",
+      "request_id": "diag-c2-reused",
+      "send": [
+        {},
+        {}
+      ],
+      "expected": [
+        "cache.reuse_observed",
+        "likely"
+      ],
+      "product": {
+        "code": "cache.reuse_observed",
+        "conclusion": "likely",
+        "question": "cache",
+        "policy": {
+          "enabled": true,
+          "route": true,
+          "action_cacheable": true,
+          "method_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true
+        },
+        "decisions": [
+          [
+            "fresh_hit",
+            "reuse"
+          ],
+          [
+            "response_stored",
+            "publication"
+          ],
+          [
+            "cookie_bypass",
+            "bypass"
+          ]
+        ],
+        "provider": "not_used"
+      }
+    },
+    {
+      "id": "C3-location-not-cached",
+      "request_id": "diag-c3-portal",
+      "request": {
+        "path": "/index.html"
+      },
+      "send": [
+        {}
+      ],
+      "expected": [
+        "cache.disabled",
+        "likely"
+      ],
+      "product": {
+        "code": "cache.disabled",
+        "conclusion": "likely",
+        "question": "cache",
+        "policy": {
+          "enabled": true,
+          "route": false,
+          "action_cacheable": true,
+          "method_cacheable": true,
+          "cookie_bypass": false,
+          "decision_samples": true
+        },
+        "decisions": [],
+        "provider": "not_used"
+      }
+    },
+    {
+      "id": "C4-no-cache-inspect",
+      "request_id": "diag-c2-reused",
+      "caller": "reader",
+      "expected": [
+        "evidence.permission_denied",
+        "unknown"
+      ],
+      "product": {
+        "code": "evidence.permission_denied",
+        "conclusion": "unknown",
+        "question": "cache",
+        "policy": {
+          "enabled": true,
+          "route": true,
+          "action_cacheable": true,
+          "method_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true
+        },
+        "decisions": [],
+        "provider": "not_used"
+      }
+    },
+    {
+      "id": "C5-samples-off",
+      "request_id": "diag-c5-samples-off",
+      "edit": [
+        "decision_samples = true",
+        "decision_samples = false"
+      ],
+      "send": [
+        {
+          "Cookie": "session=fixture"
+        }
+      ],
+      "expected": [
+        "cache.no_evidence",
+        "unknown"
+      ],
+      "product": {
+        "code": "cache.no_evidence",
+        "conclusion": "unknown",
+        "question": "cache",
+        "policy": {
+          "enabled": true,
+          "route": true,
+          "action_cacheable": true,
+          "method_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": false
+        },
+        "decisions": [],
+        "provider": "not_used"
+      }
+    }
+  ]
 }

@@ -1,0 +1,27 @@
+Ask Jul Diagnose #804 cache-question disposable fixture evidence
+Date: 2026-12-16
+Source base: 1ba837e78fd50e05fbffe759f1115bd3e56d8b10 (#818 coverage-manifest head)
+The working tree included the #804 cache question (contract, classifier,
+admin/CLI/Console wiring), the cache fixture and their focused tests.
+
+Build commands:
+  go build -buildvcs=true -o /tmp/jul804 ./cmd/jul
+  go build -buildvcs=true -tags "brotli zstd acme console otel grpc http3 importer wasmplugins stream consul kubernetes waf" -o /tmp/jul804full ./cmd/jul
+
+Fixture commands:
+  python3 scripts/askjul-diagnose-fixture.py --self-test
+  python3 scripts/askjul-diagnose-fixture.py --jul /tmp/jul804 --evidence /tmp/ev804f/lean.json
+  python3 scripts/askjul-diagnose-fixture.py --jul /tmp/jul804full --evidence /tmp/ev804f/full.json
+
+Results:
+  self-test: PASS, 65 cases, next checks for 8 scenarios
+  Lean: PASS 8 route and 5 cache scenarios in 7.745s
+  Full: PASS 8 route and 5 cache scenarios in 8.117s
+  Both runs: permissions and negative controls passed.
+
+Evidence:
+  full.json / full.txt: Full build output
+  lean.json / lean.txt: Lean build output
+  self-test.txt: classifier self-test output
+
+No provider, live request data, or deployment evidence was used.
