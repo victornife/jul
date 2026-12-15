@@ -149,7 +149,11 @@ history; the apply receipt creates the pre-apply snapshot. Select by the
 correction's apply ID and the original `previous_version`, never simply
 “latest.” Review the inverse diff with `jul diff --history-id "$history_id"
 --json` (`history:rollback` and `config:raw`) and require that only the original
-exact route will be put back. Confirm the current base and authority; apply
+exact route will be put back. In `--operator` mode, open the private rollback
+preview path printed before confirmation and inspect the native diff and
+warnings before typing `yes`. The runner checks the preview and serving
+identity again after confirmation and removes the private preview at teardown.
+Confirm the current base and authority; apply
 permission alone is not rollback permission. Continue via Console **History**
 or `jul rollback --history-id "$history_id" --base-version "$current_base"
 --idempotency-key "$recovery_operation" --poll-timeout 10s --json` with the

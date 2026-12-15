@@ -501,7 +501,13 @@ def journey(lab, evidence, interactive):
         stale = lab.api("POST", V1 + "/config/rollback", role="rollback",
                         body={**rollback, "base_version": base}, expect=409)
         controls["rollback_stale_base"] = stale["error"]["code"]
-        confirm(interactive, f"Restore confirmed history entry {history_id} against {candidate_base}?")
+        if interactive:
+            rollback_preview = lab.lab / "rollback-preview.json"
+            rollback_preview.write_text(json.dumps({**preview, "warnings": preview.get("warnings") or []},
+                                                   indent=2) + "\n")
+            confirm(interactive, "Review the native rollback diff and warnings before restoring.\n"
+                    f"Private rollback preview: {rollback_preview}\n"
+                    f"Restore history entry {history_id} against {candidate_base}?")
         require(lab.cli("diff", *diff_args, role="rollback") == preview and
                 lab.identity() == evidence["corrected"]["status"], "rollback target or identity changed")
         restored = lab.cli("rollback", *diff_args, "--base-version", candidate_base, "--poll-timeout", "10s",
