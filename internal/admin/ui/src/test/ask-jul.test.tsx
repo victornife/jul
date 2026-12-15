@@ -5,11 +5,13 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PermissionContext, type PermissionState } from "@/auth/usePermission.ts";
 import { AskJulPanel } from "@/features/help/AskJulPanel.tsx";
 import { citationProvenance, fitConversation } from "@/features/help/askJulConversation.ts";
+import { DiagnosisHandoffProvider } from "@/features/operations/DiagnosisHandoffProvider.tsx";
+import { DiagnosePanel } from "@/features/operations/DiagnosePanel.tsx";
 
 const build = {
   product: "Jul.IA",
@@ -109,6 +111,36 @@ const answer = {
   provider_egress: "sent",
 };
 
+function routeFinding() {
+  return {
+    schema: "jul.diagnosis.v1",
+    code: "route.unexpected_selection",
+    conclusion: "likely",
+    summary: "The serving route differs from the intended target.",
+    scope: {
+      method: "GET",
+      host: "127.0.0.1:18081",
+      path: "/api/",
+      request_id: "private-diagnosis-id",
+    },
+    simulation: { intent: "differs" },
+    attribution: "unknown",
+    target: { kind: "serving", serving_version: "ev1:abc", boot_id: "boot-1" },
+    evidence: [],
+    limitations: [],
+    freshness: { observed_at: "2026-12-15T12:00:00Z", state: "current" },
+    provenance: {
+      producer: "jul",
+      evidence_reads: 1,
+      records_read: 0,
+      bytes_read: 0,
+      duration_ms: 1,
+      provider: "not_used",
+    },
+    next_check: { confirm: "Compare the selected route with the intended target." },
+  };
+}
+
 function response(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,
@@ -140,11 +172,34 @@ function renderPanel(state?: unknown, permission?: PermissionState) {
     <QueryClientProvider client={queryClient}>
       <PermissionContext.Provider value={permission ?? defaultPermission}>
         <MemoryRouter initialEntries={[{ pathname: "/help", state }]}>
-          <AskJulPanel />
+          <DiagnosisHandoffProvider>
+            <AskJulPanel />
+          </DiagnosisHandoffProvider>
         </MemoryRouter>
       </PermissionContext.Provider>
     </QueryClientProvider>,
   );
+}
+
+function renderDiagnosisFlow(permission: PermissionState) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const tree = (currentPermission: PermissionState) => (
+    <QueryClientProvider client={queryClient}>
+      <PermissionContext.Provider value={currentPermission}>
+        <MemoryRouter initialEntries={["/operations/diagnose"]}>
+          <DiagnosisHandoffProvider>
+            <Routes>
+              <Route path="/operations/diagnose" element={<DiagnosePanel />} />
+              <Route path="/help" element={<AskJulPanel />} />
+            </Routes>
+          </DiagnosisHandoffProvider>
+        </MemoryRouter>
+      </PermissionContext.Provider>
+    </QueryClientProvider>
+  );
+  return { ...render(tree(permission)), tree };
 }
 
 afterEach(() => {
@@ -152,6 +207,154 @@ afterEach(() => {
 });
 
 describe("Ask Jul Help", () => {
+  it("keeps a route finding local while moving between Diagnose and provider-off Ask Jul", async () => {
+    const permissions = ["status:read", "observability:read", "ask:use"];
+    const permission: PermissionState = {
+      identity: {
+        principal: "operator-a",
+        role: "admin",
+        token_id: "token-a",
+        permissions,
+        legacy: false,
+      },
+      isLoading: false,
+      ready: true,
+      has: (value) => permissions.includes(value),
+    };
+    const disabledOverview = {
+      ...overview,
+      provider: { state: "not_configured", credential_owner: "deployment-admin" },
+    };
+    const diagnosis = routeFinding();
+    const prepareBodies: Record<string, unknown>[] = [];
+    const requestPaths: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = pathFromInput(input);
+        requestPaths.push(path);
+        if (path === "/api/v1/diagnose") return Promise.resolve(response(diagnosis));
+        if (path === "/api/ask-jul") return Promise.resolve(response(disabledOverview));
+        if (path === "/api/ask-jul/prepare") {
+          prepareBodies.push(JSON.parse(requestBody(init?.body)) as Record<string, unknown>);
+          return Promise.resolve(
+            response({
+              result: {
+                ...answer,
+                status: "disabled",
+                reason: "provider_not_configured",
+                provider_egress: "not_sent",
+                guidance: [],
+                citations: [],
+              },
+            }),
+          );
+        }
+        return Promise.resolve(response({ error: "not_found" }, 404));
+      }),
+    );
+
+    const flow = renderDiagnosisFlow(permission);
+    fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
+      target: { value: "127.0.0.1:18081" },
+    });
+    fireEvent.change(screen.getByLabelText("Path (no query)"), {
+      target: { value: "/api/" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    await screen.findByLabelText("Diagnosis finding");
+    fireEvent.click(screen.getByRole("button", { name: "Open Ask Jul with this finding" }));
+
+    expect(await screen.findByLabelText("Related diagnosis")).toHaveTextContent(
+      "The serving route differs from the intended target.",
+    );
+    expect(screen.getByLabelText("Related diagnosis")).toHaveTextContent("freshness current");
+    expect(screen.getByLabelText("Related diagnosis")).toHaveTextContent(
+      "This finding stays in browser memory and is not sent to Ask Jul.",
+    );
+    expect(screen.queryByText(/Ask Jul requires an explicit ask:use/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Ask about route selection" }));
+    fireEvent.click(screen.getByRole("button", { name: "Prepare answer" }));
+    expect(await screen.findByText("Provider egress:")).toHaveTextContent("not sent");
+    expect(prepareBodies).toHaveLength(1);
+    expect(prepareBodies[0]).toMatchObject({
+      question: "How does Jul select a route?",
+      context: { turns: [], topic_ids: ["route-selection"] },
+    });
+    const serializedRequest = JSON.stringify(prepareBodies[0]);
+    expect(serializedRequest).not.toContain("private-diagnosis-id");
+    expect(serializedRequest).not.toContain("127.0.0.1:18081");
+    expect(serializedRequest).not.toContain("ev1:abc");
+    expect(requestPaths).not.toContain("/api/ask-jul/confirm");
+
+    fireEvent.click(screen.getByRole("button", { name: "Return to Diagnose" }));
+    expect(await screen.findByLabelText("Diagnosis finding")).toHaveTextContent(
+      "The serving route differs from the intended target.",
+    );
+    expect(screen.getByLabelText("Host (with port when not 80/443)")).toHaveValue(
+      "127.0.0.1:18081",
+    );
+
+    const deniedPermission: PermissionState = {
+      identity: {
+        principal: "operator-b",
+        role: "viewer",
+        token_id: "token-b",
+        permissions: ["observability:read"],
+        legacy: false,
+      },
+      isLoading: false,
+      ready: true,
+      has: (value) => value === "observability:read",
+    };
+    flow.rerender(flow.tree(deniedPermission));
+    await waitFor(() => {
+      expect(screen.queryByLabelText("Diagnosis finding")).not.toBeInTheDocument();
+      expect(screen.getByRole("status")).toHaveTextContent("status:read");
+    });
+  });
+
+  it("keeps Diagnose usable and offers return when Ask Jul permission is absent", async () => {
+    const permissions = ["status:read", "observability:read"];
+    const permission: PermissionState = {
+      identity: {
+        principal: "diagnose-only",
+        role: "diagnose",
+        token_id: "diagnose-token",
+        permissions,
+        legacy: false,
+      },
+      isLoading: false,
+      ready: true,
+      has: (value) => permissions.includes(value),
+    };
+    const requestPaths: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const path = pathFromInput(input);
+        requestPaths.push(path);
+        if (path === "/api/v1/diagnose") return Promise.resolve(response(routeFinding()));
+        return Promise.resolve(response({ error: "not_found" }, 404));
+      }),
+    );
+
+    renderDiagnosisFlow(permission);
+    fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
+      target: { value: "127.0.0.1:18081" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    await screen.findByLabelText("Diagnosis finding");
+    fireEvent.click(screen.getByRole("button", { name: "Open Ask Jul with this finding" }));
+
+    expect(await screen.findByLabelText("Related diagnosis")).toBeInTheDocument();
+    expect(screen.getByText(/requires an explicit/)).toBeInTheDocument();
+    expect(requestPaths).toEqual(["/api/v1/diagnose"]);
+    fireEvent.click(screen.getByRole("button", { name: "Return to Diagnose" }));
+    expect(await screen.findByLabelText("Diagnosis finding")).toBeInTheDocument();
+  });
+
   it("keeps the ordinary Help path and performs no request without ask:use", () => {
     const fetch = vi.fn();
     vi.stubGlobal("fetch", fetch);

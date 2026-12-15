@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: agpl
  */
 import { useEffect, useId, useRef, useState, type SyntheticEvent } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   ApiError,
   FORBIDDEN_EVENT,
@@ -19,6 +20,7 @@ import type {
   RouteCorrectionProposalInput,
 } from "@/api/routeCorrectionProposal.ts";
 import { usePermission } from "@/auth/usePermission.ts";
+import { useDiagnosisHandoff } from "@/features/operations/diagnosisHandoff.ts";
 
 function optionalTarget(version: string, boot: string) {
   const v = version.trim();
@@ -373,6 +375,12 @@ function RouteProposal({
 // reads evidence only: it sends no traffic and changes nothing.
 export function DiagnosePanel() {
   const { has, identity } = usePermission();
+  const navigate = useNavigate();
+  const {
+    diagnosis: handoffDiagnosis,
+    clearDiagnosis,
+    setDiagnosis: saveDiagnosis,
+  } = useDiagnosisHandoff();
   const id = useId();
   const identityKey =
     identity === null
@@ -384,15 +392,15 @@ export function DiagnosePanel() {
           [...identity.permissions].sort(),
         ]);
   const previousIdentity = useRef(identityKey);
-  const [method, setMethod] = useState("GET");
-  const [host, setHost] = useState("");
-  const [path, setPath] = useState("/");
-  const [listen, setListen] = useState("");
-  const [requestId, setRequestId] = useState("");
-  const [intended, setIntended] = useState("");
+  const [method, setMethod] = useState(() => handoffDiagnosis?.scope.method ?? "GET");
+  const [host, setHost] = useState(() => handoffDiagnosis?.scope.host ?? "");
+  const [path, setPath] = useState(() => handoffDiagnosis?.scope.path ?? "/");
+  const [listen, setListen] = useState(() => handoffDiagnosis?.scope.listen ?? "");
+  const [requestId, setRequestId] = useState(() => handoffDiagnosis?.scope.request_id ?? "");
+  const [intended, setIntended] = useState(() => handoffDiagnosis?.scope.intended_target ?? "");
   const [sentVersion, setSentVersion] = useState("");
   const [sentBoot, setSentBoot] = useState("");
-  const [finding, setFinding] = useState<Diagnosis>();
+  const [finding, setFinding] = useState<Diagnosis | undefined>(() => handoffDiagnosis);
   const [proposal, setProposal] = useState<RouteCorrectionProposal>();
   const [error, setError] = useState("");
   const [proposalError, setProposalError] = useState("");
@@ -406,6 +414,7 @@ export function DiagnosePanel() {
       request.current?.abort();
       proposalRequest.current?.abort();
       setFinding(undefined);
+      clearDiagnosis();
       setProposal(undefined);
       setLoading(false);
       setProposalLoading(false);
@@ -432,7 +441,7 @@ export function DiagnosePanel() {
       window.removeEventListener(UNAUTHORIZED_EVENT, revoke);
       window.removeEventListener("jul:credential-changed", identityChanged);
     };
-  }, []);
+  }, [clearDiagnosis]);
 
   useEffect(() => {
     if (previousIdentity.current === identityKey) return;
@@ -440,12 +449,13 @@ export function DiagnosePanel() {
     request.current?.abort();
     proposalRequest.current?.abort();
     setFinding(undefined);
+    clearDiagnosis();
     setProposal(undefined);
     setLoading(false);
     setProposalLoading(false);
     setError("Access identity changed. Diagnose again before reviewing or exporting.");
     setProposalError("");
-  }, [identityKey]);
+  }, [clearDiagnosis, identityKey]);
 
   if (!has("status:read")) {
     return (
@@ -468,6 +478,7 @@ export function DiagnosePanel() {
     setError("");
     setProposalError("");
     setFinding(undefined);
+    clearDiagnosis();
     setProposal(undefined);
     const sentUnder = optionalTarget(sentVersion, sentBoot);
     const input: DiagnoseInput = {
@@ -481,7 +492,10 @@ export function DiagnosePanel() {
     };
     try {
       const d = await diagnoseRequest(input, controller.signal);
-      if (!controller.signal.aborted) setFinding(d);
+      if (!controller.signal.aborted) {
+        setFinding(d);
+        saveDiagnosis(d);
+      }
     } catch (err) {
       if (controller.signal.aborted) return;
       setError(
@@ -566,6 +580,7 @@ export function DiagnosePanel() {
           setLoading(false);
           setProposalLoading(false);
           setFinding(undefined);
+          clearDiagnosis();
           setProposal(undefined);
           setProposalError("");
         }}
@@ -625,6 +640,18 @@ export function DiagnosePanel() {
       {loading ? <p role="status">Diagnosing…</p> : null}
       {error ? <p role="alert">{error}</p> : null}
       {finding ? <Finding d={finding} /> : null}
+      {finding ? (
+        <button
+          type="button"
+          onClick={() => {
+            saveDiagnosis(finding);
+            void navigate("/help");
+          }}
+          className="rounded border border-jul-border px-3 py-1 text-sm"
+        >
+          Open Ask Jul with this finding
+        </button>
+      ) : null}
       {finding?.code === "route.unexpected_selection" ? (
         <RouteProposal
           proposal={proposal}

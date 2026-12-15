@@ -4,7 +4,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
   ApiError,
@@ -18,6 +18,7 @@ import {
   type AskJulTurn,
 } from "@/api/client.ts";
 import { usePermission } from "@/auth/usePermission.ts";
+import { useDiagnosisHandoff } from "@/features/operations/diagnosisHandoff.ts";
 import { Button, Loading, PageHeader } from "@/components/ui.tsx";
 import {
   buildTopicID,
@@ -169,7 +170,9 @@ function expiryTime(expiresAt: string): string {
 
 export function AskJulPanel() {
   const location = useLocation();
-  const initialTopicID = initialTopicFromState(location.state);
+  const navigate = useNavigate();
+  const handoff = useDiagnosisHandoff();
+  const initialTopicID = handoff.diagnosis ? routeTopicID : initialTopicFromState(location.state);
   const { identity, has } = usePermission();
   const principal = identity?.principal ?? "";
   const canAsk = has("ask:use");
@@ -690,6 +693,58 @@ export function AskJulPanel() {
         Ask Jul does not inspect deployment configuration, logs, route values or support bundles.
         Never paste private data. Answers are guidance only; Jul does not execute model output.
       </p>
+
+      {handoff.diagnosis ? (
+        <section
+          aria-label="Related diagnosis"
+          className="space-y-2 rounded-md border border-jul-border bg-jul-surface p-4"
+        >
+          <h2 className="font-medium">Related Diagnose finding (local to this Console)</h2>
+          <p>
+            <code>{handoff.diagnosis.code}</code> · {handoff.diagnosis.conclusion}
+          </p>
+          <p className="text-sm">{handoff.diagnosis.summary}</p>
+          <p className="text-xs text-jul-muted">
+            Target {handoff.diagnosis.target.serving_version ?? "-"} · freshness{" "}
+            {handoff.diagnosis.freshness.state} · observed {handoff.diagnosis.freshness.observed_at}
+          </p>
+          <p className="text-sm">Next check: {handoff.diagnosis.next_check.confirm}</p>
+          <p className="text-xs text-jul-muted">
+            This finding stays in browser memory and is not sent to Ask Jul. Ask Jul can explain
+            release-matched documentation, but it does not analyze this request. A question you
+            prepare follows the normal exact-request review and confirmation flow.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="secondary"
+              onClick={() => {
+                void navigate("/operations/diagnose");
+              }}
+            >
+              Return to Diagnose
+            </Button>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                changeContext((current) => ({
+                  ...current,
+                  topic_ids: current.topic_ids.includes(routeTopicID)
+                    ? current.topic_ids
+                    : [...current.topic_ids, routeTopicID],
+                }));
+                setQuestion("How does Jul select a route?");
+                setQuestionID(undefined);
+              }}
+              disabled={!canAsk || busy}
+            >
+              Ask about route selection
+            </Button>
+            <Button variant="ghost" onClick={handoff.clearDiagnosis}>
+              Remove local finding
+            </Button>
+          </div>
+        </section>
+      ) : null}
 
       {!canAsk ? (
         <div
