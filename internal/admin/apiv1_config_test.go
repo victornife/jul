@@ -15,6 +15,7 @@ import (
 	"jul/internal/adminapi"
 	"jul/internal/config"
 	"jul/internal/rbac"
+	"jul/internal/server"
 )
 
 // TestV1ConfigReportsMetadataAndNoBytes is the property that keeps this
@@ -75,6 +76,50 @@ func TestV1PendingRestart(t *testing.T) {
 			t.Fatalf("response = %+v", got)
 		}
 	})
+}
+
+func TestV1RollbackProjectsTerminalReceipt(t *testing.T) {
+	current := closureConfigBytes(t)
+	previous, err := config.Marshal(config.ProxyTarget("127.0.0.1:9001", ":8080"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const applyID = "rl_aaaaaaaaaaaa_1"
+	calls := 0
+	s := newTestServer(t, config.AdminConfig{HistoryDir: t.TempDir(), HistoryKeep: 10}, Deps{
+		Authority:     func() ConfigAuthorityStatus { return ConfigAuthorityStatus{Mode: "managed"} },
+		ReadConfigRaw: func() ([]byte, error) { return current, nil },
+		LoadConfig:    func() (*config.Config, error) { return config.Parse(current) },
+		ApplyConfigRaw: func(ctx ApplyRequestContext, raw []byte, mode string) (ConfigApplyResult, error) {
+			calls++
+			if ctx.Operation != ApplyOperationRollback || mode != "hot" || string(raw) != string(previous) {
+				t.Fatal("rollback did not use the reviewed history revision")
+			}
+			return ConfigApplyResult{
+				ApplyID: applyID, OK: true, Mode: "hot", FinalDiskVersion: "restored",
+				FinalServingVersion: "ev1:restored",
+				Reload:              &server.ReloadResult{Outcome: server.ReloadAppliedLive},
+			}, nil
+		},
+	})
+	id, err := s.hist.snapshot(previous)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := s.currentWriteState(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr := callV1OperationHandler(t, s.handleV1Rollback, http.MethodPost, "/api/v1/config/rollback",
+		"application/json", fmt.Sprintf(`{"id":%q,"base_version":%q}`, id, state.Version))
+	if rr.Code != http.StatusOK || calls != 1 {
+		t.Fatalf("status=%d calls=%d body=%s", rr.Code, calls, rr.Body.String())
+	}
+	got := decodeInto[adminapi.ConfigApplyResponse](t, rr)
+	if !got.OK || !got.Terminal || got.ApplyID != applyID || got.Outcome != adminapi.OutcomeAppliedLive ||
+		got.PersistedVersion != "restored" || got.ServingVersion != "ev1:restored" {
+		t.Fatalf("rollback receipt = %+v", got)
+	}
 }
 
 // TestV1ApplyGetDistinguishesPendingFromTerminal is the assertion the whole

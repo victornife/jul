@@ -256,7 +256,8 @@ ledger. Drift/adoption rules remain server-owned.
 ## Sharing postcondition evaluation (`jul postcondition`)
 
 This read-only command evaluates a plan's sharing postcondition against the
-server's current serving snapshot. It requires `status:read` and uses
+server's current serving snapshot. It requires `status:read` and `config:read`
+(`config:raw` for privileged access facts), and uses
 `POST /api/sharing/postcondition/evaluate`, outside the versioned `/api/v1`
 control plane.
 
@@ -273,7 +274,10 @@ jul postcondition --endpoint https://jul-admin.example.net \
 `--file` accepts either a direct postcondition JSON object or plan JSON
 containing `.sharing.postcondition`; use `--file -` to read JSON from stdin
 (stdin reader limited to 2 MiB). The result reports candidate and access
-state, with a summary and recovery guidance when available. Common endpoint,
+state, with a summary and recovery guidance when available. It compares a
+process-keyed configuration digest and configured sharing facts, not an
+observed response or responder. Reuse across boots cannot verify the old
+plan's keyed digest. Common endpoint,
 profile, credential and TLS flags apply.
 
 ## Authority modes

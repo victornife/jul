@@ -806,6 +806,12 @@ returns `drift_detected`. Diagnose and review again instead of reusing stale
 output. Export is not approval to apply. Managed apply or file-owned source
 control changes are separate, explicitly authorized workflows.
 
+For the disposable S1 fixture only, follow the
+[verify and recover runbook](../examples/ask-jul-baseline/diagnose/verify-recover.md)
+to separate native validation, persisted and serving state, and the result of a
+fresh observed request. The operator owns both the correction and recovery;
+Diagnose and the proposal do not perform either.
+
 **Separate post-change check:** only after a separately approved correction
 has been applied to the disposable fixture, send a fresh labeled `GET
 /api/` through `127.0.0.1:18081` and require `API-EXPECTED` with the observed
