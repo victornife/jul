@@ -51,15 +51,16 @@ python3 -B scripts/test_askjul_verify_fixture.py
 python3 -B scripts/askjul-diagnose-fixture.py --self-test
 python3 -B scripts/qualify-askjul-package.py --out "$work/packages" \
   --version v0.0.0-s1-verify --keep
+target="$(go env GOOS)_$(go env GOARCH)"
 (
   set -e
   for profile in lean full; do
     python3 -B scripts/askjul-verify-fixture.py \
-      --jul "$work/packages/extracted/$profile/jul" \
+      --jul "$work/packages/extracted/$profile/jul_v0.0.0-s1-verify_${target}_${profile}/jul" \
       --evidence "$work/s1-$profile.json" --rehearse
   done
 )
-JUL_S1_CONSOLE_BIN="$work/packages/extracted/full/jul" \
+JUL_S1_CONSOLE_BIN="$work/packages/extracted/full/jul_v0.0.0-s1-verify_${target}_full/jul" \
   xvfb-run -a pnpm --dir internal/admin/ui exec playwright test \
     --project=diagnose-real-server --headed
 ```
