@@ -19,9 +19,13 @@ builds, and through which surfaces. Each Ask Jul stage is tracked separately:
 
 Explain `qualified` means held-out questions in
 [`evaluation.toml`](../internal/askjul/corpus/evaluation.toml) select the right
-sources and report the right availability on Lean and Full builds. It does not
-grade provider answers. A family that needs a capability is answered as
-`unsupported` on a build without it, naming the capability; check yours with
+sources and report the right availability on Lean and Full builds. That covers
+standalone questions and conversations: a follow-up that stays on the family and
+a switch to it from another topic. The conversations are replayed through
+`jul ask` and the Console API, which carry context the way each client does, and
+must match the direct prepare. It does not grade provider answers. A family that
+needs a capability is answered as `unsupported` on a build without it, naming
+the capability, even when the question names the feature in words; check yours with
 `jul capabilities --json`. Console surfaces need a build with `console`, and
 Ask Jul itself needs `askjul` (see [Ask Jul](ask-jul.md)).
 
@@ -67,7 +71,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
-| Explain | qualified | Cases: `route-mismatch-free-text`, `route-prefix-lean`, `route-prefix-full`. | [#804](https://github.com/victornife/jul/issues/804) |
+| Explain | qualified | Cases: `route-mismatch-free-text`, `route-prefix-lean`, `route-prefix-full`, `routes-follow-up-test`, `routes-switch-from-cache`. | [#804](https://github.com/victornife/jul/issues/804) |
 | Diagnose | qualified | Route selection and upstream attribution for the scenarios in the Diagnose fixture ground truth. | [ground-truth.json](../examples/ask-jul-baseline/diagnose/ground-truth.json) |
 | Propose | partial | Only the fixed S1 route-removal correction, revalidated against one finding. Jul never applies it. | [#792](https://github.com/victornife/jul/issues/792) |
 | Apply/Verify | partial | Native apply or file edit, then operator-triggered verification and explicit recovery for S1 and the P1 pool change, in both authority modes. | [verify-recover.md](../examples/ask-jul-baseline/diagnose/verify-recover.md) |
@@ -85,7 +89,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
-| Explain | qualified | Cases: `upstream-retries`. | [#804](https://github.com/victornife/jul/issues/804) |
+| Explain | qualified | Cases: `upstream-retries`, `upstreams-follow-up`, `upstreams-switch-from-routes`. | [#804](https://github.com/victornife/jul/issues/804) |
 | Diagnose | partial | Upstream attempts and the responding backend inside a route finding; no standalone upstream or health diagnosis. | [ground-truth.json](../examples/ask-jul-baseline/diagnose/ground-truth.json) |
 | Propose | unavailable | Edit the pool with jul plan and jul apply or the file-owned source. |  |
 | Apply/Verify | partial | Verification of one operator-authored pool change (P1) that must show the ordered retry; Jul authors no upstream change. | [#814](https://github.com/victornife/jul/issues/814) |
@@ -103,7 +107,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
-| Explain | qualified | Cases: `cache-why-not-served`, `cache-recent-decisions`, `cache-bypass-meaning`. | [#804](https://github.com/victornife/jul/issues/804) |
+| Explain | qualified | Cases: `cache-why-not-served`, `cache-recent-decisions`, `cache-bypass-meaning`, `cache-bypass-follow-up`, `cache-switch-from-check`. | [#804](https://github.com/victornife/jul/issues/804) |
 | Diagnose | deferred | Route-scoped cache miss or bypass diagnosis is the Track B tranche of issue 804. Use jul cache inspect meanwhile. | [#804](https://github.com/victornife/jul/issues/804) |
 | Propose | unavailable | Purge stays on its native preview and confirmation workflow (jul cache purge --preview) under cache:purge. |  |
 | Apply/Verify | unavailable | Re-read jul cache inspect after a native purge or configuration change. |  |
@@ -121,7 +125,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
-| Explain | qualified | Cases: `waf-location-lean`, `waf-location-full`, `waf-mode-lean`, `waf-mode-full`. | [#804](https://github.com/victornife/jul/issues/804) |
+| Explain | qualified | Cases: `waf-location-lean`, `waf-location-full`, `waf-mode-lean`, `waf-mode-full`, `waf-config-spelled-out-lean`, `waf-config-spelled-out-full`, `waf-follow-up-full`, `waf-switch-full`, `waf-switch-lean`. | [#804](https://github.com/victornife/jul/issues/804) |
 | Diagnose | deferred | Needs its own feature-domain tranche once operator tasks and evidence owners are known. Use jul waf events meanwhile. | [#804](https://github.com/victornife/jul/issues/804) |
 | Propose | deferred | Tuning stays on jul waf evaluate and its reviewable exceptions. | [#804](https://github.com/victornife/jul/issues/804) |
 | Apply/Verify | deferred | Native WAF promotion and asset verification remain the owners. | [#804](https://github.com/victornife/jul/issues/804) |
@@ -138,7 +142,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
-| Explain | qualified | Cases: `wasm-response-lean`, `wasm-response-full`, `wasm-abi-full`. | [#804](https://github.com/victornife/jul/issues/804) |
+| Explain | qualified | Cases: `wasm-response-lean`, `wasm-response-full`, `wasm-abi-full`, `wasm-follow-up-full`, `wasm-switch-full`, `wasm-switch-lean`. | [#804](https://github.com/victornife/jul/issues/804) |
 | Diagnose | deferred | Needs its own feature-domain tranche. | [#804](https://github.com/victornife/jul/issues/804) |
 | Propose | deferred | Needs its own feature-domain tranche. | [#804](https://github.com/victornife/jul/issues/804) |
 | Apply/Verify | deferred | Module upload and pinning stay on their native workflow. | [#804](https://github.com/victornife/jul/issues/804) |
@@ -154,7 +158,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
-| Explain | qualified | Cases: `grpc-rest-lean`, `grpc-transcoding-limits-full`. | [#804](https://github.com/victornife/jul/issues/804) |
+| Explain | qualified | Cases: `grpc-rest-lean`, `grpc-transcoding-limits-full`, `grpc-follow-up-full`, `grpc-switch-full`, `grpc-switch-lean`. | [#804](https://github.com/victornife/jul/issues/804) |
 | Diagnose | deferred | Needs its own feature-domain tranche. | [#804](https://github.com/victornife/jul/issues/804) |
 | Propose | deferred | Needs its own feature-domain tranche. | [#804](https://github.com/victornife/jul/issues/804) |
 | Apply/Verify | deferred | Needs its own feature-domain tranche. | [#804](https://github.com/victornife/jul/issues/804) |
@@ -186,7 +190,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
-| Explain | qualified | Cases: `unsupported-http3`, `http3-enable-full`. | [#804](https://github.com/victornife/jul/issues/804) |
+| Explain | qualified | Cases: `unsupported-http3`, `http3-enable-full`, `http3-follow-up-full`, `http3-switch-full`, `http3-switch-lean`. | [#804](https://github.com/victornife/jul/issues/804) |
 | Diagnose | unavailable | Use jul check and the HTTP/3 metrics. |  |
 | Propose | unavailable | Edit listeners with jul plan and jul apply. |  |
 | Apply/Verify | unavailable | Use jul status after a native apply. |  |
@@ -286,7 +290,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
-| Explain | qualified | Cases: `self-contained-check-that-clause`, `command-lookup-jul-check`. | [#804](https://github.com/victornife/jul/issues/804) |
+| Explain | qualified | Cases: `self-contained-check-that-clause`, `command-lookup-jul-check`, `lifecycle-follow-up`, `lifecycle-switch-from-cache`. | [#804](https://github.com/victornife/jul/issues/804) |
 | Diagnose | unavailable | Use jul status and jul diff. |  |
 | Propose | unavailable | Use jul plan. |  |
 | Apply/Verify | partial | Rollback preview and recovery are exercised only by the S1 fixture. | [verify-recover.md](../examples/ask-jul-baseline/diagnose/verify-recover.md) |
@@ -377,7 +381,8 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 A new row in [feature status](feature-status.yaml) fails CI until it is assigned
 to one family in [`ask-jul-coverage.yaml`](ask-jul-coverage.yaml). A new build
 capability fails until a family names it. A family that needs a capability may
-only cite embedded sections gated on that capability. Gate them with
+only cite embedded sections gated on that capability, and must require it when
+every one of its feature rows is tagged for it. Gate sections with
 `capabilities` or `section_capabilities` in
 [`selection.toml`](../internal/askjul/corpus/selection.toml). Then run
 `python3 scripts/generate-askjul-corpus.py` and

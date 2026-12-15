@@ -399,14 +399,21 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 			}
 			topics = selected
 		} else {
-			chosen := selectOpen(s.index.rank(question, contextQuestions, rankCarried), s.build.Capabilities)
+			ranked := preferNamed(question, s.index.rank(question, contextQuestions, rankCarried), s.build.Capabilities)
+			chosen := selectOpen(ranked, s.build.Capabilities)
 			if len(chosen.topics) == 0 && len(chosen.missing) == 0 && reference == referenceNone &&
 				decided.source == contextByOperator && decided.use == contextIncluded {
 				turnQuestions := make([]string, 0, len(context.Turns))
 				for _, turn := range context.Turns {
 					turnQuestions = append(turnQuestions, turn.Question)
 				}
-				chosen = selectOpen(s.index.rankIncluded(question, turnQuestions, carried), s.build.Capabilities)
+				ranked = preferNamed(question, s.index.rankIncluded(question, turnQuestions, carried), s.build.Capabilities)
+				chosen = selectOpen(ranked, s.build.Capabilities)
+			}
+			// A question that names a feature this build lacks is about that
+			// feature, whichever general page ranks first.
+			if named, ok := namedUnsupported(question, ranked, s.build.Capabilities); ok {
+				chosen = named
 			}
 			if len(chosen.topics) == 0 {
 				base.Question = question

@@ -71,7 +71,54 @@ class CoverageCheckTest(unittest.TestCase):
 
         def full_only(manifest):
             family(manifest, "waf")["explain"]["cases"] = ["waf-location-full"]
-        self.assertFails(self.check(full_only), "needs a case reporting ['waf'] as missing")
+        self.assertFails(self.check(full_only), "needs a Lean case reporting ['waf'] as missing")
+
+    def test_unrelated_case_is_not_family_evidence(self):
+        def mutate(manifest):
+            family(manifest, "caching")["explain"]["cases"] = ["upstreams-follow-up"]
+        errors = self.check(mutate)
+        self.assertFails(errors, "family caching explain: case upstreams-follow-up cites none of the family's topics")
+
+    def test_required_capability_cannot_be_downgraded_to_optional(self):
+        def downgrade(manifest):
+            waf = family(manifest, "waf")
+            waf["requires"], waf["optional"] = [], ["waf", "console"]
+        errors = self.check(downgrade)
+        self.assertFails(errors, "family waf: every feature needs 'waf', so the family must require it")
+
+        def both(manifest):
+            family(manifest, "waf")["optional"].append("waf")
+        self.assertFails(self.check(both), "capability 'waf' is both required and optional")
+
+        def overclaim(manifest):
+            family(manifest, "caching")["requires"] = ["console"]
+        self.assertFails(self.check(overclaim), "family caching: requires 'console', which not every feature row")
+
+    def test_any_of_and_console_tags_gate_nothing_in_particular(self):
+        gate = COVERAGE["feature_gate"]
+        self.assertEqual(gate({"tags": ["waf", "console"]}), {"waf"})
+        self.assertEqual(gate({"tags": ["console"]}), {"console"})
+        self.assertEqual(gate({"tags": ["brotli", "zstd"]}), set())
+        self.assertEqual(gate({"tags": ["core"]}), set())
+
+    def test_qualified_explain_needs_follow_up_and_switch_conversations(self):
+        def standalone_only(manifest):
+            family(manifest, "caching")["explain"]["cases"] = ["cache-why-not-served", "cache-bypass-meaning"]
+        errors = self.check(standalone_only)
+        self.assertFails(errors, "family caching explain: qualified explain needs a conversation case whose follow-up")
+        self.assertFails(errors, "family caching explain: qualified explain needs a conversation case that switches")
+
+        def follow_up_only(manifest):
+            family(manifest, "caching")["explain"]["cases"] = ["cache-bypass-follow-up"]
+        errors = self.check(follow_up_only)
+        self.assertFalse(any("follow-up stays" in error for error in errors), errors)
+        self.assertFails(errors, "family caching explain: qualified explain needs a conversation case that switches")
+
+    def test_conversation_cases_load_every_turn(self):
+        case = OWNERS.cases["cache-bypass-follow-up"]
+        self.assertEqual((case.kind, case.build), ("conversation_cases", "any"))
+        self.assertGreaterEqual(len(case.turns), 3)
+        self.assertIn("cache-observed-decisions", set().union(*(t.sources for t in case.turns)))
 
     def test_unknown_case_and_level(self):
         def mutate(manifest):

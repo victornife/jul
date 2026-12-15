@@ -19,9 +19,16 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   transcoding, routes, the importer and HTTP/3. CI fails when a new feature row
   or build capability has no family. It also fails when a gated family cites an
   embedded section that would be answered on a build without the feature.
-  Lean builds now answer WAF and WASM plugin questions as `unsupported` and
-  name the missing capability. Previously they answered from unrelated
-  sections.
+  CI also fails when a family stops requiring a capability that every one of
+  its features needs, or cites a case that never selects the family's
+  sections. Lean builds now answer WAF and WASM plugin questions as
+  `unsupported` and name the missing capability, including when the question
+  spells the feature out ("Web Application Firewall"). Previously they
+  answered from unrelated sections. Held-out conversations now cover a
+  follow-up and a topic switch for each qualified family. CI replays them
+  through `jul ask` and the Console API, which must match each other. A
+  follow-up such as "Where do I see that?" after a cache bypass question now
+  cites the observed cache decisions.
 
 - Add a read-only request diagnosis (#792, lab pilot): `jul diagnose`,
   `POST /api/v1/diagnose` and **Operations → Diagnose** in the Console return

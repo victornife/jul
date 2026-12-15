@@ -38,14 +38,15 @@ families:
   requires: []
   optional: [http3]
   docs: [core-http.md, configuration.md, unix-http-upstreams.md]
-  topics: [route-selection, 'http-*', config-servers, config-serverslocations]
+  topics: [route-selection, 'http-*', config-servers, config-serverslocations, route-tester, diagnose-first-use]
   surfaces:
     cli: [jul check, jul diagnose, jul propose, jul apply, jul rollback]
     api: [/api/v1/routes/test, /api/v1/diagnose, /api/v1/diagnose/proposal]
     console: [Operations → Diagnose, Help → Ask Jul]
   explain:
     level: qualified
-    cases: [route-mismatch-free-text, route-prefix-lean, route-prefix-full]
+    cases: [route-mismatch-free-text, route-prefix-lean, route-prefix-full, routes-follow-up-test,
+      routes-switch-from-cache]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose:
     level: qualified
@@ -76,7 +77,7 @@ families:
     console: [Operations → Diagnose]
   explain:
     level: qualified
-    cases: [upstream-retries]
+    cases: [upstream-retries, upstreams-follow-up, upstreams-switch-from-routes]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose:
     level: partial
@@ -106,7 +107,8 @@ families:
     console: [Traffic → Cache inspector, Traffic → Cache invalidation]
   explain:
     level: qualified
-    cases: [cache-why-not-served, cache-recent-decisions, cache-bypass-meaning]
+    cases: [cache-why-not-served, cache-recent-decisions, cache-bypass-meaning, cache-bypass-follow-up,
+      cache-switch-from-check]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose:
     level: deferred
@@ -134,7 +136,8 @@ families:
     console: [Security → WAF]
   explain:
     level: qualified
-    cases: [waf-location-lean, waf-location-full, waf-mode-lean, waf-mode-full]
+    cases: [waf-location-lean, waf-location-full, waf-mode-lean, waf-mode-full, waf-config-spelled-out-lean,
+      waf-config-spelled-out-full, waf-follow-up-full, waf-switch-full, waf-switch-lean]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose:
     level: deferred
@@ -163,7 +166,8 @@ families:
     console: [Plugins]
   explain:
     level: qualified
-    cases: [wasm-response-lean, wasm-response-full, wasm-abi-full]
+    cases: [wasm-response-lean, wasm-response-full, wasm-abi-full, wasm-follow-up-full, wasm-switch-full,
+      wasm-switch-lean]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose:
     level: deferred
@@ -191,7 +195,7 @@ families:
     console: []
   explain:
     level: qualified
-    cases: [grpc-rest-lean, grpc-transcoding-limits-full]
+    cases: [grpc-rest-lean, grpc-transcoding-limits-full, grpc-follow-up-full, grpc-switch-full, grpc-switch-lean]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose:
     level: deferred
@@ -238,7 +242,7 @@ families:
     console: []
   explain:
     level: qualified
-    cases: [unsupported-http3, http3-enable-full]
+    cases: [unsupported-http3, http3-enable-full, http3-follow-up-full, http3-switch-full, http3-switch-lean]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose: {level: unavailable, note: Use jul check and the HTTP/3 metrics.}
   propose: {level: unavailable, note: Edit listeners with jul plan and jul apply.}
@@ -357,7 +361,8 @@ families:
     console: [Configuration]
   explain:
     level: qualified
-    cases: [self-contained-check-that-clause, command-lookup-jul-check]
+    cases: [self-contained-check-that-clause, command-lookup-jul-check, lifecycle-follow-up,
+      lifecycle-switch-from-cache]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose: {level: unavailable, note: Use jul status and jul diff.}
   propose: {level: unavailable, note: Use jul plan.}

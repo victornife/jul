@@ -8,6 +8,7 @@ package askjul
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"maps"
 	"math"
 	"regexp"
 	"slices"
@@ -79,7 +80,7 @@ func init() {
 		{"validate", "check", "lint", "valid", "jul:check"},
 		{"verify", "check", "validate", "jul:check"},
 		{"valid", "check", "validate", "jul:check"},
-		{"test", "check", "probe"},
+		{"test", "check", "probe", "tester", "simulate"},
 		{"backend", "upstream"},
 		{"upstream", "backend"},
 		{"route", "location", "match"},
@@ -107,6 +108,13 @@ func init() {
 		{"down", "health", "unhealthy"},
 		{"login", "auth"},
 		{"authenticat", "auth"},
+		{"firewall", "waf"},
+		{"turn", "enable"},
+		{"configure", "config", "configuration"},
+		{"configuration", "config", "configure"},
+		{"see", "inspect", "observ", "view"},
+		{"view", "inspect", "observ"},
+		{"webassembly", "wasm"},
 	} {
 		head := stem(group[0])
 		for _, word := range group[1:] {
@@ -177,6 +185,8 @@ func stem(word string) string {
 		word = word[:len(word)-3]
 	case len(word) > 5 && strings.HasSuffix(word, "ing"):
 		word = word[:len(word)-3]
+	case len(word) > 4 && strings.HasSuffix(word, "ied"):
+		word = word[:len(word)-3] + "y"
 	case len(word) > 4 && strings.HasSuffix(word, "ed"):
 		word = word[:len(word)-2]
 	case len(word) > 3 && strings.HasSuffix(word, "s") && !strings.HasSuffix(word, "ss"):
@@ -306,12 +316,18 @@ func (idx *retrievalIndex) idf(term string) float64 {
 	return math.Log(1 + (n-df+0.5)/(df+0.5))
 }
 
-// coverage is the IDF-weighted share of the question's own terms that a
-// topic contains, directly or through a synonym.
+// coverage is the IDF-weighted share of the question's terms that a topic
+// contains, directly or through a synonym. Each term also counts by its
+// weight in terms.
 func (idx *retrievalIndex) coverage(t indexedTopic, terms map[string]float64) float64 {
 	total, matched := 0.0, 0.0
-	for term := range terms {
-		weight := idx.idf(term)
+	for term, share := range terms {
+		// A derived command token ("jul retry") the corpus never uses says
+		// nothing beyond its word, which is counted on its own.
+		if strings.HasPrefix(term, "jul:") && idx.df[term] == 0 {
+			continue
+		}
+		weight := idx.idf(term) * share
 		total += weight
 		if t.weights[term] > 0 {
 			matched += weight
@@ -389,12 +405,34 @@ func (idx *retrievalIndex) rankCarried(question string, contextQuestions []strin
 	for term := range questionTerms {
 		delete(contextTerms, term)
 	}
+	// A follow-up that refers back is read as asking about its referent: a
+	// topic the conversation has not carried must cover the question with
+	// the earlier questions' words filled in, so a generic verb ("How do I
+	// test that?") cannot select a page about something else.
+	resolved := own
+	if minShare == 0 && len(contextQuestions) > 0 {
+		resolved = maps.Clone(own)
+		for term := range queryTerms(contextQuestions...) {
+			if _, ok := resolved[term]; !ok {
+				resolved[term] = contextWeight
+			}
+		}
+	}
 	scored := make([]scoredTopic, 0, len(idx.topics))
 	best := 0.0
 	for _, t := range idx.topics {
 		q := idx.score(t, questionTerms)
 		c := idx.score(t, contextTerms)
-		scored = append(scored, scoredTopic{topic: t.topic, question: q, score: q + contextWeight*c, coverage: idx.coverage(t, own)})
+		coverage := idx.coverage(t, own)
+		score := q + contextWeight*c
+		if !slices.Contains(carried, t.topic.ID) && len(resolved) != len(own) {
+			// Rank by how much of the resolved question the page answers,
+			// so a page that repeats the verb cannot outrank one about the
+			// referent.
+			coverage = idx.coverage(t, resolved)
+			score *= coverage
+		}
+		scored = append(scored, scoredTopic{topic: t.topic, question: q, score: score, coverage: coverage})
 		best = math.Max(best, q)
 	}
 	if len(carried) > 0 {
@@ -467,12 +505,127 @@ func selectOpen(ranked []scoredTopic, compiled map[string]bool) selection {
 		if len(missingCapabilities(candidate.topic.Capabilities, compiled)) > 0 {
 			continue
 		}
+		// A supporting source may use only its share of what the lead left,
+		// so one long general page cannot crowd out several focused ones.
 		size := len(candidate.topic.Content)
+		if i > 0 && size > (maxSourceBytes-total)/(maxSources-len(out.topics)) {
+			continue
+		}
 		if total+size > maxSourceBytes {
 			continue
 		}
 		out.topics = append(out.topics, candidate.topic)
 		total += size
+	}
+	return out
+}
+
+// capabilityNames are phrases that name an optional build capability. A
+// question that names one asks about that feature, so a build without it
+// answers unsupported even when a general page that mentions the feature
+// ranks first. Only unambiguous names are listed: core features share words
+// with some capabilities (gRPC passthrough, HTTP streaming, Kubernetes
+// deployment), and Console questions are answered on every build.
+var capabilityNames = map[string][]string{
+	"acme":         {"acme", "let's encrypt", "letsencrypt"},
+	"brotli":       {"brotli"},
+	"consul":       {"consul"},
+	"grpc":         {"transcoding", "transcode"},
+	"http3":        {"http3", "http/3", "quic"},
+	"importer":     {"importer", "nginx import"},
+	"kubernetes":   {"kubernetes discovery", "kubernetes endpoints"},
+	"otel":         {"otel", "opentelemetry", "otlp"},
+	"stream_proxy": {"stream_proxy", "tcp proxy", "udp proxy", "l4 proxy"},
+	"waf":          {"waf", "web application firewall", "coraza", "modsecurity"},
+	"wasm_plugins": {"wasm", "webassembly"},
+	"zstd":         {"zstd", "zstandard"},
+}
+
+// capabilityPhrases holds capabilityNames tokenized like a question.
+var capabilityPhrases = map[string][][]string{}
+
+func init() {
+	for capability, phrases := range capabilityNames {
+		for _, phrase := range phrases {
+			capabilityPhrases[capability] = append(capabilityPhrases[capability], tokenize(phrase))
+		}
+	}
+}
+
+// namedCapabilities returns, sorted, the capabilities the question names
+// that this build does not compile in.
+// namedCapabilities lists the optional capabilities the question names.
+func namedCapabilities(question string) []string {
+	own := queryTerms(question)
+	var out []string
+	for capability, phrases := range capabilityPhrases {
+		for _, terms := range phrases {
+			if len(terms) > 0 && !slices.ContainsFunc(terms, func(term string) bool { return own[term] == 0 }) {
+				out = append(out, capability)
+				break
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func gatedOn(topic corpusTopic, capabilities []string) bool {
+	return slices.ContainsFunc(topic.Capabilities, func(capability string) bool {
+		return slices.Contains(capabilities, capability)
+	})
+}
+
+// namedUnsupported reports the question as unsupported when it names a
+// capability this build lacks and a source gated on that capability shares
+// evidence with the question. The best-ranked such source is the guidance.
+func namedUnsupported(question string, ranked []scoredTopic, compiled map[string]bool) (selection, bool) {
+	var missing []string
+	for _, capability := range namedCapabilities(question) {
+		if !compiled[capability] {
+			missing = append(missing, capability)
+		}
+	}
+	if len(missing) == 0 {
+		return selection{}, false
+	}
+	for _, candidate := range ranked {
+		if candidate.coverage > 0 && gatedOn(candidate.topic, missing) {
+			return selection{missing: missing, blocked: []corpusTopic{candidate.topic}}, true
+		}
+	}
+	return selection{}, false
+}
+
+// preferNamed ranks the sources of a compiled capability the question names
+// ahead of general pages that mention it, so "Where do I put the Web
+// Application Firewall configuration?" leads with the WAF documentation. It
+// changes nothing unless one of those sources could lead on its own merits.
+func preferNamed(question string, ranked []scoredTopic, compiled map[string]bool) []scoredTopic {
+	var named []string
+	for _, capability := range namedCapabilities(question) {
+		if compiled[capability] {
+			named = append(named, capability)
+		}
+	}
+	if len(named) == 0 || !slices.ContainsFunc(ranked, func(candidate scoredTopic) bool {
+		return gatedOn(candidate.topic, named) && candidate.score >= minRelevance && candidate.coverage >= minCoverage
+	}) {
+		return ranked
+	}
+	front := func(candidate scoredTopic) bool {
+		return gatedOn(candidate.topic, named) && candidate.score >= minRelevance
+	}
+	out := make([]scoredTopic, 0, len(ranked))
+	for _, candidate := range ranked {
+		if front(candidate) {
+			out = append(out, candidate)
+		}
+	}
+	for _, candidate := range ranked {
+		if !front(candidate) {
+			out = append(out, candidate)
+		}
 	}
 	return out
 }

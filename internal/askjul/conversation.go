@@ -94,21 +94,29 @@ func chooseContext(question string, supplied Context, choice string) (Context, c
 
 // competingReferents reports whether the carried turns point at more than one
 // set of sources, so a question with no content of its own cannot tell which
-// earlier exchange it continues.
+// earlier exchange it continues. Turns that share a source are one thread
+// ("What does a cache bypass mean?" then "Where do I see that?"), so only
+// turns about disjoint topics compete.
 func competingReferents(turns []Turn) bool {
 	// A turn without topics (an operator's own note) names no referent of
-	// its own; only turns about different topics compete.
-	var first []string
+	// its own.
+	var threads [][]string
 	for _, turn := range turns {
-		switch {
-		case len(turn.TopicIDs) == 0:
-		case first == nil:
-			first = turn.TopicIDs
-		case !sameTopics(turn.TopicIDs, first):
-			return true
+		if len(turn.TopicIDs) == 0 {
+			continue
 		}
+		merged := append([]string(nil), turn.TopicIDs...)
+		kept := threads[:0]
+		for _, thread := range threads {
+			if slices.ContainsFunc(thread, func(id string) bool { return slices.Contains(turn.TopicIDs, id) }) {
+				merged = append(merged, thread...)
+				continue
+			}
+			kept = append(kept, thread)
+		}
+		threads = append(kept, merged)
 	}
-	return false
+	return len(threads) > 1
 }
 
 func sameTopics(left, right []string) bool {

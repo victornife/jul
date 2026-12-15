@@ -239,7 +239,9 @@ Source: jul capabilities --json (generated from this binary, Jul dev)
 but not in this binary, and the cited section tells you which build tag adds
 it. In a build that includes the importer, the same question returns the
 importer guidance. Jul never sends documentation for a feature your binary
-lacks.
+lacks. Naming the feature in words works the same way: "Web Application
+Firewall", "WebAssembly" and "QUIC" are read as `waf`, `wasm_plugins` and
+`http3`.
 
 [Ask Jul feature coverage](ask-jul-coverage.md) lists each feature family and
 the builds that include it. It also shows how far Ask Jul goes for that family:

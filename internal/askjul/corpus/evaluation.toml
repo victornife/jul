@@ -143,7 +143,7 @@ expected_sources = ["route-selection"]
 id = "upstream-retries"
 query = "How do I configure retries for an upstream?"
 expected_status = "disabled"
-expected_sources = ["auth-schemes", "http-unix-socket-http-upstreams-407", "upstreams-retry"]
+expected_sources = ["config-upstreams", "upstreams-rollout-and-rollback-for-retry-on-and-circuit-on", "upstreams-the-budget-is-what-actually-bounds-amplification", "upstreams-what-is-retried-and-what-is-not"]
 
 [[open_cases]]
 id = "unsupported-http3"
@@ -168,13 +168,13 @@ expected_status = "clarification_needed"
 id = "self-contained-is-it-possible"
 query = "Is it possible to validate a configuration?"
 expected_status = "disabled"
-expected_sources = ["cli-check", "cli-troubleshooting", "troubleshoot-startup", "troubleshoot-troubleshooting"]
+expected_sources = ["cli-check", "config-configuration-reference", "start-validate-and-format-configs", "troubleshoot-troubleshooting"]
 
 [[open_cases]]
 id = "self-contained-check-that-clause"
 query = "How do I check that the configuration is valid?"
 expected_status = "disabled"
-expected_sources = ["cli-check", "cli-configured-serving-and-effective-version-keys", "cli-troubleshooting", "troubleshoot-troubleshooting"]
+expected_sources = ["cli-check", "cli-configured-serving-and-effective-version-keys", "cli-troubleshooting", "guide-configure-a-deployment-and-the-console"]
 
 [[open_cases]]
 id = "bare-is-it-supported"
@@ -195,7 +195,7 @@ first_question = "A broader route wins when I expected an exact match. Why?"
 first_topic_ids = ["route-selection"]
 follow_up = "Why does that route have priority?"
 expected_status = "disabled"
-expected_sources = ["config-upstreams", "http-request-lifecycle", "route-selection"]
+expected_sources = ["route-selection"]
 
 [[multi_turn_cases]]
 id = "unrelated-after-first-proxy"
@@ -211,7 +211,7 @@ first_question = "How do I start and validate a first reverse proxy?"
 first_topic_ids = ["first-proxy", "cli-check"]
 follow_up = "How do I configure retries for an upstream?"
 expected_status = "disabled"
-expected_sources = ["auth-schemes", "http-unix-socket-http-upstreams-407", "upstreams-retry"]
+expected_sources = ["config-upstreams", "upstreams-rollout-and-rollback-for-retry-on-and-circuit-on", "upstreams-the-budget-is-what-actually-bounds-amplification", "upstreams-what-is-retried-and-what-is-not"]
 
 [[multi_turn_cases]]
 id = "self-contained-after-first-proxy"
@@ -219,7 +219,7 @@ first_question = "How do I start and validate a first reverse proxy?"
 first_topic_ids = ["first-proxy", "cli-check"]
 follow_up = "Is it possible to validate a configuration?"
 expected_status = "disabled"
-expected_sources = ["cli-check", "cli-troubleshooting", "troubleshoot-startup", "troubleshoot-troubleshooting"]
+expected_sources = ["cli-check", "config-configuration-reference", "start-validate-and-format-configs", "troubleshoot-troubleshooting"]
 
 # "jul" is a stopword; command questions must still reach the command reference.
 [[open_cases]]
@@ -233,7 +233,7 @@ id = "command-lookup-suggested-rephrase"
 # The clarification for an unresolved "that" suggests this exact wording.
 query = "How do I validate a configuration with jul check?"
 expected_status = "disabled"
-expected_sources = ["cli-check", "cli-troubleshooting", "troubleshoot-troubleshooting", "zeroconf-security-threat-note"]
+expected_sources = ["cli-check", "config-configuration-reference", "start-validate-and-format-configs", "troubleshoot-troubleshooting"]
 
 # Reference classification decides whether carried turns are used and whether
 # a fresh session asks for clarification. Each phrasing is labelled none
@@ -570,14 +570,14 @@ id = "cache-why-not-served"
 query = "Why was my response not served from the cache?"
 build = "lean"
 expected_status = "disabled"
-expected_sources = ["reload-two-states-applied-vs-serving", "config-cache", "cache-result-values", "cache-observed-decisions"]
+expected_sources = ["cache-configuration", "cache-result-values", "config-cache", "reload-two-states-applied-vs-serving"]
 
 [[open_cases]]
 id = "cache-recent-decisions"
 query = "How can I see recent cache decisions for a path?"
 build = "full"
 expected_status = "disabled"
-expected_sources = ["config-opt-in-cache-decision-evidence", "cache-observed-decisions", "diagnostics-cache-decision-evidence", "troubleshoot-egress-allow-list"]
+expected_sources = ["cache-inspect-metadata", "cache-observed-decisions", "config-opt-in-cache-decision-evidence", "diagnostics-cache-decision-evidence"]
 
 [[open_cases]]
 id = "cache-bypass-meaning"
@@ -599,7 +599,24 @@ id = "waf-location-full"
 query = "How do I turn on the web application firewall for one location?"
 build = "full"
 expected_status = "disabled"
-expected_sources = ["waf-per-location-policy", "guide-what-you-can-use-today", "guide-choose-how-people-reach-your-application", "auth-application-route-limits"]
+expected_sources = ["waf-per-location-policy"]
+
+# The capability spelled out in words ("Web Application Firewall") names it
+# as surely as the tag does.
+[[open_cases]]
+id = "waf-config-spelled-out-lean"
+query = "Where do I put the Web Application Firewall configuration?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["waf-per-location-policy", "build-capabilities"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "waf-config-spelled-out-full"
+query = "Where do I put the Web Application Firewall configuration?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["waf-per-location-policy", "cli-jul-waf"]
 
 [[open_cases]]
 id = "waf-mode-lean"
@@ -614,7 +631,7 @@ id = "waf-mode-full"
 query = "Should I use detection or blocking mode for the WAF?"
 build = "full"
 expected_status = "disabled"
-expected_sources = ["waf-modes", "waf-per-location-policy", "config-global"]
+expected_sources = ["waf-modes", "waf-per-location-policy"]
 
 [[open_cases]]
 id = "wasm-response-lean"
@@ -636,7 +653,7 @@ id = "wasm-abi-full"
 query = "Which WASM ABI version should my plugin use?"
 build = "full"
 expected_status = "disabled"
-expected_sources = ["wasm-abi-choice", "troubleshoot-plugin-development", "troubleshoot-plugins", "build-capabilities"]
+expected_sources = ["troubleshoot-plugin-development", "troubleshoot-plugins", "wasm-abi-choice", "wasm-concepts"]
 
 [[open_cases]]
 id = "grpc-rest-lean"
@@ -679,11 +696,355 @@ id = "importer-import-full"
 query = "How do I import an existing NGINX configuration?"
 build = "full"
 expected_status = "disabled"
-expected_sources = ["cli-at-a-glance", "guide-how-we-compare-and-combine-with-other-tools", "http-scoped-mime-policy-and-response-expiration", "nginx-importer"]
+expected_sources = ["cli-at-a-glance", "config-admin-oidc", "http-scoped-mime-policy-and-response-expiration", "nginx-importer"]
 
 [[open_cases]]
 id = "http3-enable-full"
 query = "How do I enable HTTP/3?"
 build = "full"
 expected_status = "disabled"
-expected_sources = ["acme-behaviour-matrix", "acme-build-tags", "config-http3-quic", "http3-http3-over-quic"]
+expected_sources = ["config-http3-quic", "http3-behaviour-matrix", "http3-http3-over-quic", "http3-known-limitations"]
+
+# Held-out conversations (#804), replayed as the CLI and Console carry them:
+# each turn sends the previous carry_forward and drops the oldest turns that
+# no longer fit. Every Explain-qualified family has a follow-up that refers
+# back to it and a topic switch into it from another family; a family gated
+# on a capability also switches into it on a build that lacks it.
+# internal/admin replays the same turns through POST /api/ask-jul/prepare
+# and cmd/jul through the CLI context fitting.
+
+[[conversation_cases]]
+id = "routes-follow-up-test"
+build = "lean"
+
+[[conversation_cases.turns]]
+query = "Which location handles a request when two prefixes match?"
+expected_status = "disabled"
+expected_sources = ["route-selection", "start-reverse-proxy-with-load-balancing", "http-request-lifecycle", "config-servers"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "How do I test that?"
+expected_status = "disabled"
+expected_sources = ["route-tester", "diagnose-first-use"]
+expected_context_use = "included"
+
+[[conversation_cases]]
+id = "routes-switch-from-cache"
+build = "any"
+
+[[conversation_cases.turns]]
+query = "What does a cache bypass mean?"
+expected_status = "disabled"
+expected_sources = ["cache-result-values", "cache-observed-decisions", "cache-configuration", "remote-authority-modes"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "Why does my exact location win over a longer prefix?"
+expected_status = "disabled"
+expected_sources = ["http-request-lifecycle", "route-selection", "auth-quick-start", "diagnose-first-use"]
+expected_context_use = "omitted"
+
+[[conversation_cases]]
+id = "upstreams-follow-up"
+build = "any"
+
+[[conversation_cases.turns]]
+query = "How does Jul retry a failed upstream request?"
+expected_status = "disabled"
+expected_sources = ["config-upstreams", "upstreams-rollout-and-rollback-for-retry-on-and-circuit-on", "upstreams-what-is-retried-and-what-is-not", "upstreams-the-budget-is-what-actually-bounds-amplification"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "How do I see if that happened for a request?"
+expected_status = "disabled"
+expected_sources = ["config-upstreams", "upstreams-rollout-and-rollback-for-retry-on-and-circuit-on", "upstreams-what-is-retried-and-what-is-not", "upstreams-the-budget-is-what-actually-bounds-amplification"]
+expected_context_use = "included"
+
+[[conversation_cases]]
+id = "upstreams-switch-from-routes"
+build = "lean"
+
+[[conversation_cases.turns]]
+query = "Which location handles a request when two prefixes match?"
+expected_status = "disabled"
+expected_sources = ["route-selection", "start-reverse-proxy-with-load-balancing", "http-request-lifecycle", "config-servers"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "How do I see if a request was retried?"
+expected_status = "disabled"
+expected_sources = ["http-reverse-proxy", "cache-observed-decisions", "diagnose-first-use", "upstreams-rollout-and-rollback-for-retry-on-and-circuit-on"]
+expected_context_use = "omitted"
+
+[[conversation_cases]]
+id = "cache-bypass-follow-up"
+build = "any"
+
+[[conversation_cases.turns]]
+query = "What does a cache bypass mean?"
+expected_status = "disabled"
+expected_sources = ["cache-result-values", "cache-observed-decisions", "cache-configuration", "remote-authority-modes"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "Where do I see that?"
+expected_status = "disabled"
+expected_sources = ["cache-observed-decisions", "cache-configuration"]
+expected_context_use = "included"
+
+[[conversation_cases.turns]]
+query = "How do I turn that on?"
+expected_status = "disabled"
+expected_sources = ["cache-observed-decisions", "cache-result-values", "cache-configuration"]
+expected_context_use = "included"
+
+[[conversation_cases]]
+id = "cache-switch-from-check"
+build = "any"
+
+[[conversation_cases.turns]]
+query = "How do I check my configuration before reloading?"
+expected_status = "disabled"
+expected_sources = ["reload-configuration-reload-semantics", "guide-configure-a-deployment-and-the-console", "troubleshoot-reloads", "health-reload-behaviour"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "Why was my response not served from the cache?"
+expected_status = "disabled"
+expected_sources = ["reload-two-states-applied-vs-serving", "config-cache", "cache-result-values", "cache-configuration"]
+expected_context_use = "omitted"
+
+[[conversation_cases]]
+id = "waf-follow-up-full"
+build = "full"
+
+[[conversation_cases.turns]]
+query = "Should I use detection or blocking mode for the WAF?"
+expected_status = "disabled"
+expected_sources = ["waf-modes", "waf-per-location-policy"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "How do I set that for one location only?"
+expected_status = "disabled"
+expected_sources = ["waf-per-location-policy", "waf-modes"]
+expected_context_use = "included"
+
+[[conversation_cases]]
+id = "waf-switch-full"
+build = "full"
+
+[[conversation_cases.turns]]
+query = "Which location handles a request when two prefixes match?"
+expected_status = "disabled"
+expected_sources = ["route-selection", "start-reverse-proxy-with-load-balancing", "http-request-lifecycle", "grpc-routing-alongside-http"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "Where do I put the Web Application Firewall configuration?"
+expected_status = "disabled"
+expected_sources = ["waf-per-location-policy", "cli-jul-waf"]
+expected_context_use = "omitted"
+
+[[conversation_cases]]
+id = "waf-switch-lean"
+build = "lean"
+
+[[conversation_cases.turns]]
+query = "Which location handles a request when two prefixes match?"
+expected_status = "disabled"
+expected_sources = ["route-selection", "start-reverse-proxy-with-load-balancing", "http-request-lifecycle", "config-servers"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "Where do I put the Web Application Firewall configuration?"
+expected_status = "unsupported"
+expected_sources = ["waf-per-location-policy", "build-capabilities"]
+expected_missing_capabilities = ["waf"]
+expected_context_use = "omitted"
+
+[[conversation_cases]]
+id = "wasm-follow-up-full"
+build = "full"
+
+[[conversation_cases.turns]]
+query = "How do I change a response body with a WebAssembly plugin?"
+expected_status = "disabled"
+expected_sources = ["wasm-concepts", "config-plugins", "troubleshoot-plugins", "wasm-abi-choice"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "Which ABI should I use for that?"
+expected_status = "disabled"
+expected_sources = ["wasm-abi-choice"]
+expected_context_use = "included"
+
+[[conversation_cases]]
+id = "wasm-switch-full"
+build = "full"
+
+[[conversation_cases.turns]]
+query = "What does a cache bypass mean?"
+expected_status = "disabled"
+expected_sources = ["cache-result-values", "cache-observed-decisions", "cache-configuration", "remote-authority-modes"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "How do I load a WASM plugin for one location?"
+expected_status = "disabled"
+expected_sources = ["config-plugins", "wasm-concepts", "troubleshoot-plugin-development", "wasm-abi-choice"]
+expected_context_use = "omitted"
+
+[[conversation_cases]]
+id = "wasm-switch-lean"
+build = "lean"
+
+[[conversation_cases.turns]]
+query = "What does a cache bypass mean?"
+expected_status = "disabled"
+expected_sources = ["cache-result-values", "cache-observed-decisions", "cache-configuration", "remote-authority-modes"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "How do I load a WASM plugin for one location?"
+expected_status = "unsupported"
+expected_sources = ["config-plugins", "build-capabilities"]
+expected_missing_capabilities = ["wasm_plugins"]
+expected_context_use = "omitted"
+
+[[conversation_cases]]
+id = "grpc-follow-up-full"
+build = "full"
+
+[[conversation_cases.turns]]
+query = "How do I expose a gRPC service as a JSON REST API?"
+expected_status = "disabled"
+expected_sources = ["grpc-grpc-passthrough-vs-transcoding", "config-grpc-json-transcoding-grpc-build-tag", "grpc-native-grpc-passthrough", "remote-json-output"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "How do I configure it?"
+expected_status = "disabled"
+expected_sources = ["config-grpc-json-transcoding-grpc-build-tag"]
+expected_context_use = "included"
+
+[[conversation_cases.turns]]
+query = "What are its limitations?"
+expected_status = "disabled"
+expected_sources = ["grpc-transcoding-limitations"]
+expected_context_use = "included"
+
+[[conversation_cases]]
+id = "grpc-switch-full"
+build = "full"
+
+[[conversation_cases.turns]]
+query = "How do I check my configuration before reloading?"
+expected_status = "disabled"
+expected_sources = ["reload-configuration-reload-semantics", "guide-configure-a-deployment-and-the-console", "troubleshoot-reloads", "health-reload-behaviour"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "How do I set up gRPC transcoding?"
+expected_status = "disabled"
+expected_sources = ["config-grpc-json-transcoding-grpc-build-tag", "grpc-grpc-passthrough-vs-transcoding", "grpc-transcoding-quick-start", "grpc-native-grpc-passthrough"]
+expected_context_use = "omitted"
+
+[[conversation_cases]]
+id = "grpc-switch-lean"
+build = "lean"
+
+[[conversation_cases.turns]]
+query = "How do I check my configuration before reloading?"
+expected_status = "disabled"
+expected_sources = ["reload-configuration-reload-semantics", "guide-configure-a-deployment-and-the-console", "troubleshoot-reloads", "health-reload-behaviour"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "How do I set up gRPC transcoding?"
+expected_status = "unsupported"
+expected_sources = ["config-grpc-json-transcoding-grpc-build-tag", "build-capabilities"]
+expected_missing_capabilities = ["grpc"]
+expected_context_use = "omitted"
+
+[[conversation_cases]]
+id = "http3-follow-up-full"
+build = "full"
+
+[[conversation_cases.turns]]
+query = "How do I enable HTTP/3 on a listener?"
+expected_status = "disabled"
+expected_sources = ["config-http3-quic", "http3-known-limitations", "http3-http3-over-quic", "http3-behaviour-matrix"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "Which UDP port does that need?"
+expected_status = "disabled"
+expected_sources = ["config-http3-quic", "http3-behaviour-matrix", "http3-known-limitations", "http3-http3-over-quic"]
+expected_context_use = "included"
+
+[[conversation_cases]]
+id = "http3-switch-full"
+build = "full"
+
+[[conversation_cases.turns]]
+query = "What does a cache bypass mean?"
+expected_status = "disabled"
+expected_sources = ["cache-result-values", "cache-observed-decisions", "cache-configuration", "remote-authority-modes"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "How do I serve QUIC to browsers?"
+expected_status = "disabled"
+expected_sources = ["http3-http3-over-quic", "http3-threat-note", "http3-behaviour-matrix", "config-http3-quic"]
+expected_context_use = "omitted"
+
+[[conversation_cases]]
+id = "http3-switch-lean"
+build = "lean"
+
+[[conversation_cases.turns]]
+query = "What does a cache bypass mean?"
+expected_status = "disabled"
+expected_sources = ["cache-result-values", "cache-observed-decisions", "cache-configuration", "remote-authority-modes"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "How do I serve QUIC to browsers?"
+expected_status = "unsupported"
+expected_sources = ["http3-http3-over-quic", "build-capabilities"]
+expected_missing_capabilities = ["http3"]
+expected_context_use = "omitted"
+
+[[conversation_cases]]
+id = "lifecycle-follow-up"
+build = "any"
+
+[[conversation_cases.turns]]
+query = "How do I check my configuration before reloading?"
+expected_status = "disabled"
+expected_sources = ["reload-configuration-reload-semantics", "guide-configure-a-deployment-and-the-console", "troubleshoot-reloads", "health-reload-behaviour"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "What happens if that fails?"
+expected_status = "disabled"
+expected_sources = ["reload-configuration-reload-semantics", "troubleshoot-reloads", "cli-troubleshooting"]
+expected_context_use = "included"
+
+[[conversation_cases]]
+id = "lifecycle-switch-from-cache"
+build = "lean"
+
+[[conversation_cases.turns]]
+query = "What does a cache bypass mean?"
+expected_status = "disabled"
+expected_sources = ["cache-result-values", "cache-observed-decisions", "cache-configuration", "remote-authority-modes"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "Which changes need a restart instead of a reload?"
+expected_status = "disabled"
+expected_sources = ["reload-console-planned-restart-action-selection-81", "remote-cache-cutover-on-configuration-changes", "reload-managed-apply-coordinator", "troubleshoot-reloads"]
+expected_context_use = "omitted"

@@ -35,6 +35,18 @@ capabilities = ["importer"]
 # documents do not fit the corpus budget. docs/ask-jul-coverage.yaml maps
 # each family to these topic ids and checks their capabilities.
 [[topics]]
+id = "route-tester"
+source = "docs/console.md"
+heading = "Route tester"
+capabilities = []
+
+[[topics]]
+id = "diagnose-first-use"
+source = "docs/ask-jul.md"
+heading = "First use"
+capabilities = []
+
+[[topics]]
 id = "cache-configuration"
 source = "docs/cache.md"
 heading = "Configuration"
@@ -134,9 +146,10 @@ capabilities = ["importer"]
 # sections out of the 512 KiB budget. A section that documents an optional
 # build feature names the compiled capability it requires.
 
-# docs/ask-jul.md is deliberately not selected: its sample transcripts quote
-# evaluation and held-out questions verbatim, which would make unrelated
-# questions look like documented topics.
+# docs/ask-jul.md is deliberately not selected as a document: its sample
+# transcripts quote evaluation and held-out questions verbatim, which would
+# make unrelated questions look like documented topics. Only its Diagnose
+# walkthrough is carved out above, as the diagnose-first-use topic.
 
 [[documents]]
 source = "docs/getting-started.md"
@@ -156,6 +169,7 @@ prefix = "cli"
 [[documents]]
 source = "docs/zeroconf.md"
 prefix = "zeroconf"
+exclude = ["Benchmarks"]
 
 [[documents]]
 source = "docs/practical-guide.md"
@@ -205,11 +219,12 @@ prefix = "config"
 [[documents]]
 source = "docs/core-http.md"
 prefix = "http"
-exclude = ["Metrics", "Benchmarks"]
+exclude = ["Metrics", "Benchmarks", "See also"]
 
 [[documents]]
 source = "docs/upstreams.md"
 prefix = "upstreams"
+split = ["Retry"]
 
 [[documents]]
 source = "docs/reload-semantics.md"
@@ -228,26 +243,30 @@ exclude = [
 [[documents]]
 source = "docs/secrets.md"
 prefix = "secrets"
+exclude = ["Benchmarks"]
 
 
 [[documents]]
 source = "docs/auth.md"
 prefix = "auth"
+exclude = ["Benchmarks", "See also"]
 
 [[documents]]
 source = "docs/tls-acme.md"
 prefix = "acme"
 capabilities = ["acme"]
-exclude = ["Metrics", "Benchmarks"]
+exclude = ["Metrics", "Benchmarks", "See also"]
 
 [[documents]]
 source = "docs/http3.md"
 prefix = "http3"
+exclude = ["Benchmarks"]
 capabilities = ["http3"]
 
 [[documents]]
 source = "docs/grpc-proxy.md"
 prefix = "grpc"
+exclude = ["Benchmarks", "See also"]
 capabilities = ["grpc"]
 
 [[documents]]
@@ -258,4 +277,5 @@ capabilities = ["stream_proxy"]
 [[documents]]
 source = "docs/otel.md"
 prefix = "otel"
+exclude = ["Benchmarks"]
 capabilities = ["otel"]

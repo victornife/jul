@@ -46,15 +46,64 @@ EVIDENCE_URL = re.compile(r"https://github\.com/victornife/jul/(issues|pull)/\d+
 
 
 @dataclass
+class Turn:
+    status: str
+    sources: set[str]
+    missing: set[str]
+
+
+@dataclass
+class Case:
+    """One held-out evaluation case, normalized across the pack's case kinds.
+
+    build is the profile it runs on ("lean", "full", "any", or "" for the
+    default test build); turns are in order, one for single-question kinds.
+    """
+
+    id: str
+    kind: str
+    build: str
+    turns: list[Turn]
+
+
+@dataclass
 class Owners:
     features: dict[str, dict]
     capabilities: set[str]
     topics: dict[str, dict]
-    open_cases: dict[str, dict]
-    other_cases: set[str]
+    cases: dict[str, Case]
     cli: set[str]
     api: set[str]
     docs: set[str] = field(default_factory=set)
+
+
+def load_cases(evaluation: dict) -> dict[str, Case]:
+    def turn(entry: dict) -> Turn:
+        return Turn(entry.get("expected_status", ""), set(entry.get("expected_sources", [])),
+                    set(entry.get("expected_missing_capabilities", [])))
+
+    cases: dict[str, Case] = {}
+    for kind in ("prepare_cases", "open_cases", "multi_turn_cases"):
+        for entry in evaluation.get(kind, []):
+            cases[entry["id"]] = Case(entry["id"], kind, entry.get("build", ""), [turn(entry)])
+    for entry in evaluation.get("conversation_cases", []):
+        cases[entry["id"]] = Case(entry["id"], "conversation_cases", entry.get("build", ""),
+                                  [turn(t) for t in entry.get("turns", [])])
+    return cases
+
+
+def feature_gate(row: dict) -> set[str]:
+    """The capability a feature row cannot work without, if any.
+
+    A row tagged with one capability needs it. A row tagged with several
+    (brotli and zstd, consul and kubernetes) works with any of them, so it
+    needs none in particular. console is the operating surface of a feature
+    whose capability is something else, so it gates only console-only rows.
+    """
+    gated = {TAG_CAPABILITY[tag] for tag in row.get("tags", []) if tag in TAG_CAPABILITY}
+    if gated - {"console"}:
+        gated -= {"console"}
+    return gated if len(gated) == 1 else set()
 
 
 def load_owners(root: Path = ROOT) -> Owners:
@@ -73,15 +122,14 @@ def load_owners(root: Path = ROOT) -> Owners:
     topics = {topic["id"]: topic for topic in corpus["topics"]}
 
     evaluation = tomllib.loads((root / "internal/askjul/corpus/evaluation.toml").read_text(encoding="utf-8"))
-    open_cases = {case["id"]: case for case in evaluation.get("open_cases", [])}
-    other_cases = {case["id"] for key in ("prepare_cases", "multi_turn_cases") for case in evaluation.get(key, [])}
+    cases = load_cases(evaluation)
 
     help_text = (root / "cmd/jul/help.go").read_text(encoding="utf-8")
     cli = {match.strip() for match in re.findall(r"^  (jul [^\s]+(?: [a-z<][^\s]*)?)\s{2,}", help_text, re.M)}
 
     openapi = json.loads((root / "docs/generated/openapi.json").read_text(encoding="utf-8"))
     docs = {str(path.relative_to(root / "docs")) for path in (root / "docs").rglob("*.md")}
-    return Owners(features, capabilities, topics, open_cases, other_cases, cli, set(openapi["paths"]), docs)
+    return Owners(features, capabilities, topics, cases, cli, set(openapi["paths"]), docs)
 
 
 def check(manifest: dict, owners: Owners) -> list[str]:
@@ -93,9 +141,15 @@ def check(manifest: dict, owners: Owners) -> list[str]:
     assigned: dict[str, str] = {}
     covered_capabilities: set[str] = set()
     doc_families: dict[str, set[str]] = {}
+    # Topics an ungated family cites, so a gated family's document may hold a
+    # section every build serves, such as the route tester API in console.md.
+    ungated_topics: set[str] = set()
     for family in families:
         for doc in family.get("docs", []):
             doc_families.setdefault(doc, set()).add(family.get("id", ""))
+        if not family.get("requires"):
+            for pattern in family.get("topics", []):
+                ungated_topics.update(fnmatch.filter(owners.topics, pattern))
 
     for family in families:
         fid = family.get("id", "")
@@ -107,7 +161,17 @@ def check(manifest: dict, owners: Owners) -> list[str]:
         optional = set(family.get("optional", []))
         for capability in sorted((requires | optional) - owners.capabilities):
             errors.append(f"{where}: unknown build capability {capability!r}")
+        for capability in sorted(requires & optional):
+            errors.append(f"{where}: capability {capability!r} is both required and optional")
         covered_capabilities |= requires | optional
+
+        gates = [feature_gate(owners.features[f]) for f in family.get("features", []) if f in owners.features]
+        needed = set.intersection(*gates) if gates else set()
+        for capability in sorted(needed - requires):
+            errors.append(f"{where}: every feature needs {capability!r}, so the family must require it; "
+                          "listing it as optional would claim the family on builds without it")
+        for capability in sorted(requires - needed):
+            errors.append(f"{where}: requires {capability!r}, which not every feature row is gated on")
 
         docs = family.get("docs", [])
         for doc in docs:
@@ -145,6 +209,8 @@ def check(manifest: dict, owners: Owners) -> list[str]:
                 if doc_families.get(doc) != {fid}:
                     continue
                 for topic_id, topic in sorted(owners.topics.items()):
+                    if topic_id in ungated_topics:
+                        continue
                     if topic["source"] == f"docs/{doc}" and requires - set(topic["capabilities"]):
                         errors.append(f"{where}: embedded section {topic_id} of docs/{doc} is not gated on "
                                       f"{sorted(requires)}")
@@ -189,32 +255,44 @@ def check_stage(where: str, stage: str, entry: dict | None, requires: set[str], 
     if level != "qualified" and not entry.get("note"):
         errors.append(f"{where}: {level} needs a note stating the scope or the native alternative")
 
-    cases = entry.get("cases", [])
-    for case_id in cases:
-        if case_id not in owners.open_cases and case_id not in owners.other_cases:
+    cited = entry.get("cases", [])
+    for case_id in cited:
+        if case_id not in owners.cases:
             errors.append(f"{where}: evaluation case {case_id} does not exist")
     if stage != "explain":
-        if cases:
+        if cited:
             errors.append(f"{where}: only explain cites evaluation cases")
         return errors
     if level in ("qualified", "partial") and not matched:
         errors.append(f"{where}: {level} explain needs embedded corpus topics")
+    cases = [owners.cases[c] for c in cited if c in owners.cases]
+    for case in cases:
+        if not any(turn.sources & matched for turn in case.turns):
+            errors.append(f"{where}: case {case.id} cites none of the family's topics")
     if level != "qualified":
         return errors
-    open_cases = [owners.open_cases[c] for c in cases if c in owners.open_cases]
-    if not cases:
+    if not cited:
         errors.append(f"{where}: qualified explain needs held-out evaluation cases")
-    for case in open_cases:
-        if not set(case.get("expected_sources", [])) & matched:
-            errors.append(f"{where}: case {case['id']} cites none of the family's topics")
     if requires:
-        lacking = [c for c in open_cases if c.get("expected_status") == "unsupported"
-                   and requires <= set(c.get("expected_missing_capabilities", []))]
-        having = [c for c in open_cases if c.get("build") == "full" and c.get("expected_status") != "unsupported"]
+        lacking = [c for c in cases if c.build in ("lean", "any") and any(
+            t.status == "unsupported" and requires <= t.missing for t in c.turns)]
+        having = [c for c in cases if c.build in ("full", "any") and any(
+            t.status != "unsupported" and t.sources & matched for t in c.turns)]
         if not lacking:
-            errors.append(f"{where}: qualified explain needs a case reporting {sorted(requires)} as missing")
+            errors.append(f"{where}: qualified explain needs a Lean case reporting {sorted(requires)} as missing")
         if not having:
             errors.append(f"{where}: qualified explain needs a full-build case that is grounded")
+    conversations = [c for c in cases if c.kind == "conversation_cases"]
+    follow_up = any(prev.sources & matched and turn.sources & matched
+                    for c in conversations for prev, turn in zip(c.turns, c.turns[1:]))
+    switch = any(prev.sources and not prev.sources & matched and turn.sources & matched
+                 for c in conversations for prev, turn in zip(c.turns, c.turns[1:]))
+    if not follow_up:
+        errors.append(f"{where}: qualified explain needs a conversation case whose follow-up stays on the "
+                      "family's topics")
+    if not switch:
+        errors.append(f"{where}: qualified explain needs a conversation case that switches to the family "
+                      "from another topic")
     return errors
 
 
@@ -260,9 +338,13 @@ def render(manifest: dict, owners: Owners) -> str:
         "",
         "Explain `qualified` means held-out questions in",
         "[`evaluation.toml`](../internal/askjul/corpus/evaluation.toml) select the right",
-        "sources and report the right availability on Lean and Full builds. It does not",
-        "grade provider answers. A family that needs a capability is answered as",
-        "`unsupported` on a build without it, naming the capability; check yours with",
+        "sources and report the right availability on Lean and Full builds. That covers",
+        "standalone questions and conversations: a follow-up that stays on the family and",
+        "a switch to it from another topic. The conversations are replayed through",
+        "`jul ask` and the Console API, which carry context the way each client does, and",
+        "must match the direct prepare. It does not grade provider answers. A family that",
+        "needs a capability is answered as `unsupported` on a build without it, naming",
+        "the capability, even when the question names the feature in words; check yours with",
         "`jul capabilities --json`. Console surfaces need a build with `console`, and",
         "Ask Jul itself needs `askjul` (see [Ask Jul](ask-jul.md)).",
         "",
@@ -304,7 +386,8 @@ def render(manifest: dict, owners: Owners) -> str:
         "A new row in [feature status](feature-status.yaml) fails CI until it is assigned",
         "to one family in [`ask-jul-coverage.yaml`](ask-jul-coverage.yaml). A new build",
         "capability fails until a family names it. A family that needs a capability may",
-        "only cite embedded sections gated on that capability. Gate them with",
+        "only cite embedded sections gated on that capability, and must require it when",
+        "every one of its feature rows is tagged for it. Gate sections with",
         "`capabilities` or `section_capabilities` in",
         "[`selection.toml`](../internal/askjul/corpus/selection.toml). Then run",
         "`python3 scripts/generate-askjul-corpus.py` and",

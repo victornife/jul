@@ -213,7 +213,25 @@ type evaluationPack struct {
 	RankerFixtures        []rankerFixture       `toml:"ranker_fixtures"`
 	OpenCases             []openEvaluation      `toml:"open_cases"`
 	MultiTurnCases        []multiTurnEvaluation `toml:"multi_turn_cases"`
+	ConversationCases     []conversationCase    `toml:"conversation_cases"`
 	ReferenceCases        []referenceEvaluation `toml:"reference_cases"`
+}
+
+// conversationCase is a held-out conversation replayed as a client does:
+// each turn carries the previous result's carry_forward, oldest turns
+// dropped until the context is within limits.
+type conversationCase struct {
+	ID    string                 `toml:"id"`
+	Build string                 `toml:"build"`
+	Turns []conversationTurnCase `toml:"turns"`
+}
+
+type conversationTurnCase struct {
+	Query                       string   `toml:"query"`
+	ExpectedStatus              string   `toml:"expected_status"`
+	ExpectedSources             []string `toml:"expected_sources"`
+	ExpectedMissingCapabilities []string `toml:"expected_missing_capabilities"`
+	ExpectedContextUse          string   `toml:"expected_context_use"`
 }
 
 type referenceEvaluation struct {
@@ -415,14 +433,7 @@ func TestOpenQuestionGroundingEvaluation(t *testing.T) {
 	if len(pack.OpenCases) < 5 {
 		t.Fatalf("open-question cases = %d, want at least 5", len(pack.OpenCases))
 	}
-	services := map[string]*service{"": testService(t, false, nil, nil, nil)}
-	for _, profile := range []string{"lean", "full"} {
-		caps := map[string]bool{}
-		for _, flag := range (buildcaps.Flags{}).Named() {
-			caps[flag.Name] = profile == "full"
-		}
-		services[profile] = testService(t, false, caps, nil, nil)
-	}
+	services := evaluationServices(t)
 	for _, testCase := range pack.OpenCases {
 		t.Run(testCase.ID, func(t *testing.T) {
 			s, ok := services[testCase.Build]
@@ -455,6 +466,90 @@ func TestOpenQuestionGroundingEvaluation(t *testing.T) {
 			}
 		})
 	}
+}
+
+// evaluationServices returns the default service and services whose build
+// compiles no ("lean") or every ("full") optional capability.
+func evaluationServices(t *testing.T) map[string]*service {
+	t.Helper()
+	services := map[string]*service{"": testService(t, false, nil, nil, nil)}
+	for _, profile := range []string{"lean", "full"} {
+		caps := map[string]bool{}
+		for _, flag := range (buildcaps.Flags{}).Named() {
+			caps[flag.Name] = profile == "full"
+		}
+		services[profile] = testService(t, false, caps, nil, nil)
+	}
+	return services
+}
+
+// TestConversationGroundingEvaluation replays the held-out follow-up and
+// topic-switch conversations through the production prepare path, carrying
+// context the way the CLI and Console do, and checks every turn's sources and
+// build availability. Cases built for "any" run on both profiles.
+func TestConversationGroundingEvaluation(t *testing.T) {
+	pack := loadEvaluationPack(t)
+	if len(pack.ConversationCases) == 0 {
+		t.Fatal("evaluation pack has no conversation cases")
+	}
+	services := evaluationServices(t)
+	for _, testCase := range pack.ConversationCases {
+		t.Run(testCase.ID, func(t *testing.T) {
+			builds := []string{testCase.Build}
+			if testCase.Build == "any" {
+				builds = []string{"lean", "full"}
+			}
+			if len(testCase.Turns) < 2 {
+				t.Fatalf("conversation has %d turns, want at least 2", len(testCase.Turns))
+			}
+			for _, build := range builds {
+				s, ok := services[build]
+				if !ok || build == "" || build == "default" {
+					t.Fatalf("conversation case needs a lean, full, or any build, got %q", testCase.Build)
+				}
+				var context Context
+				for i, turn := range testCase.Turns {
+					_, got := s.prepareRequest(Request{Question: turn.Query, Context: context}, s.build, "evaluation")
+					if problem := conversationMismatch(turn, got); problem != "" {
+						t.Fatalf("%s turn %d %q: %s", build, i+1, turn.Query, problem)
+					}
+					if got.CarryForward == nil {
+						continue
+					}
+					context.Turns = append(context.Turns, *got.CarryForward)
+					for len(context.Turns) > 0 {
+						if _, reason := s.corpus.validateContext(context); reason == "" {
+							break
+						}
+						context.Turns = context.Turns[1:]
+					}
+				}
+			}
+		})
+	}
+}
+
+func conversationMismatch(want conversationTurnCase, got Result) string {
+	if string(got.Status) != want.ExpectedStatus {
+		return fmt.Sprintf("status = %s/%s, want %s", got.Status, got.Reason, want.ExpectedStatus)
+	}
+	gotSources := make([]string, 0, len(got.Citations))
+	for _, citation := range got.Citations {
+		gotSources = append(gotSources, citation.TopicID)
+	}
+	sort.Strings(gotSources)
+	wantSources := append([]string(nil), want.ExpectedSources...)
+	sort.Strings(wantSources)
+	if strings.Join(gotSources, ",") != strings.Join(wantSources, ",") {
+		return fmt.Sprintf("sources = %v, want %v", gotSources, wantSources)
+	}
+	if strings.Join(got.MissingCapabilities, ",") != strings.Join(want.ExpectedMissingCapabilities, ",") {
+		return fmt.Sprintf("missing capabilities = %v, want %v", got.MissingCapabilities, want.ExpectedMissingCapabilities)
+	}
+	if want.ExpectedContextUse != "" && string(got.ContextUse) != want.ExpectedContextUse {
+		return fmt.Sprintf("context use = %s, want %s", got.ContextUse, want.ExpectedContextUse)
+	}
+	return ""
 }
 
 func TestMultiTurnGroundingEvaluation(t *testing.T) {
