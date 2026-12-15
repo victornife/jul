@@ -1,10 +1,12 @@
-# Verify and recover the S1 route correction
+# Verify and recover route changes in the S1 fixture
 
 This runbook is for the disposable, provider-off [S1 fixture](README.md) only.
 It continues the [#793 review/export handoff][handoff] under the [#794 GO][go]
 and [active slot][slot]. Do not reuse the handoff's expired IDs, substitute a
 deployment, enable a provider, or approve any different change. Verification
-does not apply anything or trigger recovery.
+does not apply anything or trigger recovery. [#814][g814] extends the same
+checks to one operator-authored change beyond S1 ([P1](#verify-an-operator-authored-change-p1))
+and to explicit outcomes for every case that cannot be verified.
 
 ## Run a fresh rehearsal
 
@@ -32,9 +34,10 @@ python3 -B scripts/askjul-verify-fixture.py \
   --jul "$work/jul" --evidence "$work/s1-operator.json" --operator
 ```
 
-`--operator` requires a terminal and asks separately before correction and
-recovery; managed setup also needs explicit adoption of the unchanged initial
-source. Inspect the private native plan at the printed path before typing
+`--operator` requires a terminal and asks separately before the S1
+correction, the P1 change, and each recovery; managed setup also needs explicit
+adoption of the unchanged initial source. Each prompt prints a private native
+plan, rollback or restore preview path to inspect first. Inspect the private native plan at the printed path before typing
 `yes`. Decline or interrupt to end the rehearsal; the runner tears down the
 lab, not a deployment. On an uncertain native result, reconcile inside the
 still-running lab if operating manually; the automated runner records the
@@ -45,6 +48,8 @@ contain configuration, credentials, or raw logs.
 For automation, substitute `--rehearse` and a new evidence path. It runs the
 same native paths without prompts, then checks the failing-backend and
 managed staging/discard controls. It is not independent operator evidence.
+Each authority ends with a one-line summary of every observed stage and the
+distinct control outcomes; the evidence schema is `jul.fixture.verify.v2`.
 
 ```sh
 python3 -B scripts/test_askjul_verify_fixture.py
@@ -180,10 +185,71 @@ transient failure, timeout, body limit, wrong marker/status, or unexpected
 responder, retain the native and partial observed facts. Use Diagnose's
 read-only next check; never infer that recovery is authorized or automatic.
 
+## Verify an operator-authored change (P1)
+
+After the S1 correction is verified, and the failing-backend control in
+`--rehearse`, the runner verifies one change that Diagnose never proposes.
+[`pool.toml`](pool.toml) moves `/api/` from `http://127.0.0.1:18083` to the
+named pool `http://apipool`, whose dead first member `18084` may record a
+failed attempt before `18083` responds. Before formatting, the runner requires
+the operator source to equal the corrected source plus exactly that pool: the
+two loopback members in order, `max_fails = 100`, and no health checks,
+discovery or other routes. The operator formats it with
+`jul fmt`, so the candidate's SHA-256 prefix is its canonical revision, checks
+it, and reviews `jul plan` against the corrected base. The native diff must
+add only the upstream `apipool` and change only the `/api/` prefix target;
+the other rows are value-free `upstreams.*` projections. After confirmation,
+managed mode uses `jul apply` with the `config:apply` credential and its own
+terminal receipt. File-owned mode stops, writes, checks and restarts the
+owned source.
+
+Verification then reads only native state before the operator's one request:
+
+- Route Test and serving Diagnose must select prefix `/api/` to
+  `http://apipool` on the new canonical revision, in the receipt's boot and
+  version (managed), with nothing staged and no drift.
+- The fresh labeled request must return `API-EXPECTED` with responder
+  `127.0.0.1:18083` in the same generation, and Diagnose must report
+  `route.selection_observed` for intended target `http://apipool`.
+
+The evidence's `postcondition` object keeps three facts apart: the
+`target_identity` (boot, effective serving version and generation), what was
+`intended` (target, canonical source version and configured route), and what
+was `observed` (status, marker, responder and each upstream attempt). A pool
+target, an attempt, and a responder are different facts; only the observed
+responder verifies.
+
+Recovery is explicit and reviewed like S1: a managed rollback of the P1
+history entry, or a file-owned restore of the corrected source after a
+read-only `jul plan` preview. The runner then requires the corrected S1 route
+to be observed again before the S1 recovery.
+
+## Read verification outcomes
+
+Only `verified` proves the observed postcondition. The other outcomes say why
+not, and the controls below show them without sending any request.
+
+| Outcome | Meaning | Fixture control |
+| --- | --- | --- |
+| `verified` | One fresh request in the reviewed generation shows the intended route, marker and responder | Every observed stage |
+| `changed` | Serving identity, route or receipt no longer matches the reviewed intent, or changed during the check | Previous intent (`18083` direct) after P1 is live |
+| `pending` | Persisted or staged only; nothing new serves | Managed stage/discard control |
+| `stale` | The evidence belongs to an earlier boot or serving version (`evidence.stale_generation`) | S1 request ID read under the P1 target |
+| `unknown` | No record carries the request ID (`evidence.observation_unavailable`) | Diagnose with a never-sent ID |
+| `denied` | The credential lacks evidence permission (`evidence.permission_denied`) | `status:read`-only principal |
+| `unavailable` | Jul's admin endpoint does not answer | Owned server stopped (file-owned P1 restart; both modes at teardown) |
+| `backend_failure` | The intended route was selected but its upstream failed | `18083` stopped after the S1 correction |
+| `recovery_failed` | Native recovery was refused and serving is unchanged | Managed rollback with a stale base; file-owned restore that fails `jul check` |
+| `partial`, `probe_failed` | Conflicting or missing correlation, or the bounded client failed | Unit tests in `scripts/test_askjul_verify_fixture.py` |
+
+Every outcome other than `verified` records a native next check. None
+authorizes another write, retry, or recovery.
+
 This document and the fixture evidence's `finding_reference`, `review`,
-`corrected`, and `recovered` objects are the stable handoff to #796 and a
+`corrected`, `pool`, and `recovered` objects are the stable handoff to #796 and a
 future Watch link. No Ask Jul conversation or Watch workflow is activated here.
 
 [go]: https://github.com/victornife/jul/issues/62#issuecomment-7732203027
 [slot]: https://github.com/victornife/jul/issues/113#issuecomment-7732209526
 [handoff]: https://github.com/victornife/jul/issues/794#issuecomment-7730631999
+[g814]: https://github.com/victornife/jul/issues/814

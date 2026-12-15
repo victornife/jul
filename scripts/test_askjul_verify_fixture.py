@@ -26,8 +26,8 @@ class ObservationTest(unittest.TestCase):
                   "generation": 2, "responder": "127.0.0.1:18083"}
         for label, after, seen, dispatch, want in (
             ("current", target, response, record, "verified"),
-            ("wrong_boot", {**target, "boot_id": "next"}, response, record, "stale"),
-            ("reload", {**target, "generation": 3}, response, record, "stale"),
+            ("wrong_boot", {**target, "boot_id": "next"}, response, record, "changed"),
+            ("reload", {**target, "generation": 3}, response, record, "changed"),
             ("previous_dispatch", target, response, {**record, "generation": 1}, "stale"),
             ("previous_request", target, response, {**record, "request_id": "other"}, "partial"),
             ("wrong_host", target, response, {**record, "host": "other"}, "partial"),
@@ -45,6 +45,112 @@ class ObservationTest(unittest.TestCase):
                 result, _ = S1["assess_observation"](target, after, seen, dispatch, "one",
                                                       "API-EXPECTED", record["responder"], "2026-12-15T10:00:02Z")
                 self.assertEqual(result, want)
+
+    def test_serving_outcomes_stay_distinguishable_before_any_request(self):
+        status = {"ready": True, "config_authority": "managed", "pending": False, "drift": False,
+                  "boot_id": "boot", "serving_version": "ev1:pool", "persisted_version": "base"}
+        route = {"matched": True, "listen": "127.0.0.1:18081", "match": "/api/", "match_type": "prefix",
+                 "target": S1["POOL"], "source": "saved_configuration", "config_authority": "managed",
+                 "source_version": "base", "serving_base_version": "base"}
+        receipt = {k: status[k] for k in ("boot_id", "serving_version", "persisted_version")}
+        for label, seen, target, bound, want in (
+            ("serving", status, S1["POOL"], receipt, None),
+            ("previous_intent", status, S1["API"], receipt, "changed"),
+            ("superseded_receipt", {**status, "serving_version": "ev1:next"}, S1["POOL"], receipt, "changed"),
+            ("staged_only", {**status, "pending": True}, S1["POOL"], None, "pending"),
+            ("drift", {**status, "drift": True}, S1["POOL"], None, "changed"),
+        ):
+            with self.subTest(label=label):
+                self.assertEqual(S1["serving_outcome"](route, seen, "base", "managed", target, bound), want)
+
+    def test_native_evidence_codes_never_verify(self):
+        for code, want in (("evidence.observation_unavailable", "unknown"),
+                           ("evidence.permission_denied", "denied"),
+                           ("evidence.stale_generation", "stale"),
+                           ("route.selection_observed", None)):
+            with self.subTest(code=code):
+                self.assertEqual(S1["evidence_outcome"]({"code": code}), want)
+
+
+class FindingTest(unittest.TestCase):
+    def test_native_finding_can_only_lower_the_client_assessment(self):
+        observed = {"code": "route.selection_observed", "attribution": "observed",
+                    "freshness": {"state": "current"}}
+        for label, outcome, finding, want in (
+            ("verified", "verified", observed, "verified"),
+            ("unknown", "verified", {"code": "evidence.observation_unavailable"}, "unknown"),
+            ("denied", "verified", {"code": "evidence.permission_denied"}, "denied"),
+            ("stale", "partial", {"code": "evidence.stale_generation"}, "stale"),
+            ("changed_wins", "changed", {"code": "evidence.stale_generation"}, "changed"),
+            ("other_code", "verified", {**observed, "code": "route.unexpected_selection"}, "partial"),
+            ("superseded", "verified", {**observed, "freshness": {"state": "superseded"}}, "partial"),
+            ("unattributed", "verified", {**observed, "attribution": "unattributed"}, "partial"),
+            ("client_partial", "partial", observed, "partial"),
+        ):
+            with self.subTest(label=label):
+                got, _ = S1["classify_finding"](outcome, "client", finding, "route.selection_observed")
+                self.assertEqual(got, want)
+
+
+class PoolCandidateTest(unittest.TestCase):
+    CORRECTED = """[[servers]]
+listen = "127.0.0.1:18081"
+  [[servers.locations]]
+  match = { type = "prefix", path = "/api/" }
+  proxy_pass = "http://127.0.0.1:18083"
+"""
+    POOL = """[[upstreams]]
+name = "apipool"
+strategy = "round_robin"
+servers = [%s]
+  [upstreams.resilience]
+  max_fails = 100
+%s
+[[servers]]
+listen = "127.0.0.1:18081"
+  [[servers.locations]]
+  match = { type = "prefix", path = "/api/" }
+  proxy_pass = "http://apipool"
+"""
+    MEMBERS = '"127.0.0.1:18084", "127.0.0.1:18083"'
+
+    def test_only_the_fixture_pool_is_accepted(self):
+        S1["require_pool_candidate"](self.POOL % (self.MEMBERS, ""), self.CORRECTED)
+        S1["require_pool_candidate"](
+            (Path(__file__).resolve().parent.parent / "examples/ask-jul-baseline/diagnose/pool.toml").read_text(),
+            (Path(__file__).resolve().parent.parent / "examples/ask-jul-baseline/fixed.toml").read_text())
+        for label, candidate in (
+            ("external_member", self.POOL % ('"127.0.0.1:18084", "203.0.113.7:443"', "")),
+            ("reordered", self.POOL % ('"127.0.0.1:18083", "127.0.0.1:18084"', "")),
+            ("active_probe", self.POOL % (self.MEMBERS, '  [upstreams.health_check]\n  path = "/"\n')),
+            ("other_route", (self.POOL % (self.MEMBERS, "")).replace('"/api/"', '"/v2/"')),
+        ):
+            with self.subTest(label=label), self.assertRaises(S1["FixtureError"]):
+                S1["require_pool_candidate"](candidate, self.CORRECTED)
+
+
+class PoolDeltaTest(unittest.TestCase):
+    ROUTE = {"kind": "location", "name": "127.0.0.1:18081 prefix /api/",
+             "before": S1["API"], "after": S1["POOL"]}
+    POOL = {"kind": "upstream", "name": "apipool", "after": "2 backends"}
+
+    def test_only_the_operator_pool_change_is_accepted(self):
+        wildcard = {"name": "upstreams.*.resilience.max_fails"}
+        S1["require_pool_delta"]({"additions": [self.POOL], "modifications": [self.ROUTE, wildcard]})
+        S1["require_pool_delta"]({"removals": [{**self.POOL, "before": "2 backends", "after": None}],
+                                  "modifications": [{**self.ROUTE, "before": S1["POOL"], "after": S1["API"]}]},
+                                 restoring=True)
+        for label, diff in (
+            ("extra_route", {"additions": [self.POOL], "modifications": [self.ROUTE, {**self.ROUTE, "name": "x"}]}),
+            ("exact_route_removed", {"additions": [self.POOL], "removals": [{"name": "exact"}],
+                                     "modifications": [self.ROUTE]}),
+            ("other_wildcard", {"additions": [self.POOL],
+                                "modifications": [self.ROUTE, {"name": "servers.*.listen"}]}),
+            ("wrong_target", {"additions": [self.POOL], "modifications": [{**self.ROUTE, "after": S1["PORTAL"]}]}),
+            ("no_pool", {"modifications": [self.ROUTE]}),
+        ):
+            with self.subTest(label=label), self.assertRaises(S1["FixtureError"]):
+                S1["require_pool_delta"](diff)
 
 
 class ProbeTest(unittest.TestCase):

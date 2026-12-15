@@ -1,0 +1,33 @@
+# Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+# SPDX-License-Identifier: agpl
+#
+# Operator-authored P1 change for the #814 verification runbook
+# (verify-recover.md). Starting from the corrected fixed.toml, the operator
+# moves the /api/ prefix from the API upstream to the named pool "apipool".
+# Its first member (127.0.0.1:18084) never listens, so a request can record a
+# failed attempt before 127.0.0.1:18083 responds: the configured target, the
+# attempts and the responder are different facts. Diagnose never proposes this
+# change. Nothing here is a production recommendation.
+
+[global]
+config_authority = "file_owned"
+
+[[upstreams]]
+name = "apipool"
+strategy = "round_robin"
+servers = ["127.0.0.1:18084", "127.0.0.1:18083"]
+
+  # Keep the dead member in rotation so a retry stays possible.
+  [upstreams.resilience]
+  max_fails = 100
+
+[[servers]]
+listen = "127.0.0.1:18081"
+
+  [[servers.locations]]
+  match = { type = "prefix", path = "/" }
+  proxy_pass = "http://127.0.0.1:18082"
+
+  [[servers.locations]]
+  match = { type = "prefix", path = "/api/" }
+  proxy_pass = "http://apipool"
