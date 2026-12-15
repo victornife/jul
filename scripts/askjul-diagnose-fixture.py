@@ -80,7 +80,12 @@ SOURCE_PROFILES = ("tail", "tail+fixture_marker")
 TAIL_LIMIT = 64
 STARTUP_DEADLINE = 15.0
 
-OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 
 
 class FixtureError(Exception):

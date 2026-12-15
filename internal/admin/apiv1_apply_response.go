@@ -30,7 +30,12 @@ func (s *Server) runExternalMutationV1(
 }
 
 func (s *Server) projectV1MutationCapture(cap *v1Capture, r *http.Request) {
-	var result ConfigApplyResult
+	var result struct {
+		ConfigApplyResult
+		// Console mutations can send either a feature status array or a legacy
+		// status string (rollback). Neither belongs in the v1 apply result.
+		Status json.RawMessage `json:"status"`
+	}
 	if err := json.Unmarshal(cap.body.Bytes(), &result); err != nil {
 		cap.reset()
 		writeAPIError(cap, r, adminapi.Errorf(adminapi.CodeInternalError,
@@ -38,7 +43,7 @@ func (s *Server) projectV1MutationCapture(cap *v1Capture, r *http.Request) {
 		return
 	}
 
-	response := s.v1ConfigApplyResponse(result, cap.status)
+	response := s.v1ConfigApplyResponse(result.ConfigApplyResult, cap.status)
 	body, err := json.Marshal(response)
 	if err != nil {
 		cap.reset()

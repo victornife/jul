@@ -5,6 +5,9 @@ Lab-only additions to the [#787 first-proxy fixture](../README.md) for the
 evidence plus the shipped `jul diagnose` product. It contacts no model
 provider and reads no deployment data.
 
+To continue the approved S1 route correction through verification and
+human-operated recovery, use the [#794 verify/recover runbook](verify-recover.md).
+
 | File | Purpose |
 | --- | --- |
 | `lab-overlay.toml.in` | Fragment adding a JSON access-log file, a loopback admin listener on 18090 and four RBAC principals: an admin, the diagnosis reader (`status:read` and `observability:read`), and two negative controls holding only `status:read` or only `ask:use`. Not a standalone configuration. |
