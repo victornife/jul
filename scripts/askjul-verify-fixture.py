@@ -74,6 +74,25 @@ class RecoveryRefused(FixtureError):
     """A native check refused a restore before anything was stopped or written."""
 
 
+# Admin read -> permission it needs (internal/admin/route_catalog*.go).
+READ_PERMISSIONS = {
+    "/api/v1/status": "status:read",
+    "/api/v1/diagnose": "status:read",
+    "/api/v1/routes/test": "config:write",
+    "/api/observability/logs": "observability:read",
+}
+
+
+class NativeDenied(FixtureError):
+    """A native read returned 401/403: the credential lost a permission, which proves nothing about serving."""
+
+    def __init__(self, method, path, code):
+        self.read = f"{method} {path.split('?')[0]}"
+        self.http_status = code
+        self.permission = READ_PERMISSIONS.get(path.split("?")[0], "the endpoint's documented permission")
+        super().__init__(f"{self.read} returned HTTP {code}; {self.permission} is required")
+
+
 def require(condition, message):
     if not condition:
         raise FixtureError(message)
@@ -130,6 +149,8 @@ token = "${{env:S1_{role.upper()}_TOKEN}}"
                                        body=body, headers=headers)
         out = json.loads(raw)
         expected = (expect,) if isinstance(expect, int) else expect
+        if code in (401, 403) and code not in expected:
+            raise NativeDenied(method, path, code)
         require(code in expected, f"{method} {path}: HTTP {code}, expected {expected}")
         return out
 
@@ -183,6 +204,14 @@ token = "${{env:S1_{role.upper()}_TOKEN}}"
         return {**select(route, "matched", "listen", "match", "match_type", "target"),
                 **route["provenance"]}
 
+    def tail(self):
+        path = "/api/observability/logs?limit=" + str(FIXTURE["TAIL_LIMIT"])
+        code, _, body = FIXTURE["http"]("GET", ADMIN + path, token=self.reader_token)
+        if code in (401, 403):
+            raise NativeDenied("GET", path, code)
+        require(code == 200, f"log tail returned {code}")
+        return json.loads(body)
+
     def find(self, target, request_id=None, intended=API, sent_under=None):
         body = {**REQUEST, "target": select(target, "serving_version", "boot_id"),
                 "intended_target": intended}
@@ -190,6 +219,8 @@ token = "${{env:S1_{role.upper()}_TOKEN}}"
             body.update(request_id=request_id,
                         sent_under=select(sent_under, "serving_version", "boot_id") if sent_under else body["target"])
         code, api = self.diagnose_api(body)
+        if code in (401, 403):
+            raise NativeDenied("POST", V1 + "/diagnose", code)
         require(code == 200, f"Diagnose HTTP {code}")
         cli = self.diagnose_cli(body)
         require(FIXTURE["comparable"](cli) == FIXTURE["comparable"](api), "CLI/API Diagnose disagree")
@@ -314,9 +345,9 @@ def read_identity(lab):
         return None, "unavailable"
 
 
-def halt(entry, label, outcome, reason, message):
+def halt(entry, label, outcome, reason, message, next_check=None):
     """End a stage with a typed outcome and next check; collected facts stay in the entry."""
-    entry.update(outcome=outcome, reason=reason, next_check=NEXT_CHECK[outcome])
+    entry.update(outcome=outcome, reason=reason, next_check=next_check or NEXT_CHECK[outcome])
     raise FixtureError(f"{label}: {message}; {entry['next_check']}")
 
 
@@ -326,16 +357,38 @@ def observe(lab, evidence, label, base, expected_target, intended, expected_outc
                                "intended_target": intended, "phase": "pre_request", "requests_sent": 0}
     try:
         return observe_stage(lab, entry, label, base, expected_target, intended, expected_outcome, receipt)
-    except (OSError, http.client.HTTPException, FixtureError, subprocess.SubprocessError, json.JSONDecodeError):
+    except (NativeDenied, OSError, http.client.HTTPException, FixtureError, subprocess.SubprocessError,
+            json.JSONDecodeError) as exc:
         if "outcome" in entry:
             raise
-        _, unreachable = read_identity(lab)
-        if unreachable:
-            halt(entry, label, unreachable, "jul_unreachable",
-                 f"Jul became unreachable during {entry['phase']}; no further request was sent")
-        # Jul still answers, but a native read failed: the evidence is incomplete, not unavailable.
-        halt(entry, label, "partial", "native_read_failed",
-             f"a native read failed during {entry['phase']}; no further request was sent")
+        stopped(lab, entry, label, exc)
+
+
+def stopped(lab, entry, label, exc):
+    """Type a stage stop from the native state now readable; nothing here sends a request."""
+    denied, unreachable = (exc, None) if isinstance(exc, NativeDenied) else (None, None)
+    if not denied:
+        try:
+            _, unreachable = read_identity(lab)
+        except NativeDenied as lost:
+            denied = lost
+    if denied:
+        entry["denied_read"] = {"read": denied.read, "http_status": denied.http_status,
+                                "permission": denied.permission}
+        fix = (f"Re-authenticate with a valid credential that has {denied.permission}, because the verification "
+               "credential is no longer accepted" if denied.http_status == 401 else
+               f"Restore {denied.permission} for the verification credential")
+        halt(entry, label, "denied", "native_read_denied",
+             f"{denied.read} was denied (HTTP {denied.http_status}) during {entry['phase']}; "
+             "no further request was sent",
+             f"{fix}, then read jul status and rerun Diagnose for the recorded request ID; the denied read "
+             "proves nothing about serving, and the request is not repeated.")
+    if unreachable:
+        halt(entry, label, unreachable, "jul_unreachable",
+             f"Jul became unreachable during {entry['phase']}; no further request was sent")
+    # Jul still answers, but a native read failed: the evidence is incomplete, not unavailable.
+    halt(entry, label, "partial", "native_read_failed",
+         f"a native read failed during {entry['phase']}; no further request was sent")
 
 
 def observe_stage(lab, entry, label, base, expected_target, intended, expected_outcome, receipt):

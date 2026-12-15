@@ -231,8 +231,12 @@ verify.
 If Jul stops answering at any native read in a stage, before or after the
 request, the stage ends as `unavailable` with its next check. Every other stop
 is typed too: a serving identity, route or simulation that shifts before the
-request is `changed` and sends nothing, and a native read that fails while Jul
-still answers (for example the access-log tail) is `partial`. Each stop keeps
+request is `changed` and sends nothing. A native read refused with HTTP 401 or
+403 (status, Route Test, Diagnose or the access-log tail) is `denied`: the
+evidence records the read, its HTTP status and the permission it needs
+(`status:read`, `config:write` or `observability:read`), and the next check
+says to re-authenticate (401) or restore that permission (403). Any other
+native read that fails while Jul still answers is `partial`. Each stop keeps
 whatever was already collected (identity, request ID, response, dispatch
 record), records the `phase`, `reason` and `requests_sent`, and never sends
 another request.
@@ -256,7 +260,7 @@ not, and the controls below show them without sending any request.
 | `pending` | Persisted or staged only; nothing new serves | Managed stage/discard control |
 | `stale` | The evidence belongs to an earlier boot or serving version (`evidence.stale_generation`) | S1 request ID read under the P1 target |
 | `unknown` | No record carries the request ID (`evidence.observation_unavailable`) | Diagnose with a never-sent ID |
-| `denied` | The credential lacks evidence permission (`evidence.permission_denied`) | `status:read`-only principal |
+| `denied` | The credential lacks evidence permission (`evidence.permission_denied`), or a native read returned 401/403 mid-stage | `status:read`-only principal; mid-stage 401/403 in unit tests |
 | `unavailable` | Jul's admin endpoint does not answer, at any native read in a stage | Owned server stopped (file-owned P1 restart; both modes at teardown); mid-stage disconnects in unit tests |
 | `backend_failure` | The intended route was selected but its upstream failed | `18083` stopped after the S1 correction |
 | `recovery_failed` | Native recovery was refused and serving is unchanged | Managed rollback with a stale base; a damaged file-owned restore refused by the same restore path before Jul stops, with the source unchanged |

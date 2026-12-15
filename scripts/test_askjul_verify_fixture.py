@@ -216,6 +216,75 @@ class DisconnectTest(unittest.TestCase):
                 if label == "identity_shift":
                     self.assertEqual(entry["identity_before_request"]["boot_id"], "next")
 
+    def test_permission_loss_after_the_request_is_denied(self):
+        denied = S1["NativeDenied"]
+
+        class StatusLost(self.Lab):
+            reads = 0
+
+            def identity(self, *, role="reader"):
+                self.reads += 1
+                if self.reads > 2:
+                    raise denied("GET", "/api/v1/status", 401 if self.reads % 2 else 403)
+                return dict(DisconnectTest.STATUS)
+
+            def find(self, status, request_id=None, intended=None, sent_under=None):
+                found = super().find(status)
+                return {**found, "schema": "diagnosis", "code": "route.selection_observed", "scope": {}} \
+                    if request_id else found
+
+        class TailForbidden(self.Lab):
+            def tail_record(self, request_id):
+                raise denied("GET", "/api/observability/logs?limit=64", 403)
+
+        class FindFailsThenStatusForbidden(StatusLost):
+            def find(self, status, request_id=None, intended=None, sent_under=None):
+                if request_id:
+                    raise S1["FixtureError"]("jul diagnose --json failed (3)")
+                return super().find(status)
+
+        summary = S1["FIXTURE"]["finding_summary"]
+        S1["FIXTURE"]["finding_summary"] = lambda finding: {"code": finding["code"]}
+        self.addCleanup(S1["FIXTURE"].__setitem__, "finding_summary", summary)
+        for label, lab, read, permission in (
+            ("status_recheck", StatusLost, "GET /api/v1/status", "status:read"),
+            ("log_tail", TailForbidden, "GET /api/observability/logs", "observability:read"),
+            ("found_by_fallback", FindFailsThenStatusForbidden, "GET /api/v1/status", "status:read"),
+        ):
+            with self.subTest(label=label):
+                entry, sent = self.run_observe(None, False, lab=lab(None, None), raises="denied")
+                self.assertEqual((len(sent), entry["requests_sent"], entry["phase"]), (1, 1, "evidence_read"))
+                self.assertEqual((entry["outcome"], entry["reason"]), ("denied", "native_read_denied"))
+                self.assertEqual({k: entry["denied_read"][k] for k in ("read", "permission")},
+                                 {"read": read, "permission": permission})
+                self.assertIn(permission, entry["next_check"])
+                self.assertEqual("Re-authenticate" in entry["next_check"], entry["denied_read"]["http_status"] == 401)
+                self.assertEqual(entry["response"]["status"], 200)
+
+    def test_unauthorized_native_reads_raise_typed_denials(self):
+        lab = S1["S1Lab"].__new__(S1["S1Lab"])
+        lab.reader_token = lab.admin_token = "token"
+        lab.tokens = {"review": "review"}
+        lab.status_token = "status"
+        lab.diagnose_api = lambda body: (403, {})
+        http_fn = S1["FIXTURE"]["http"]
+        try:
+            for code in (401, 403):
+                S1["FIXTURE"]["http"] = lambda *args, code=code, **kwargs: (code, {}, b"{}")
+                with self.subTest(code=code):
+                    for call, permission in ((lab.identity, "status:read"), (lab.tail, "observability:read"),
+                                             (lambda: lab.find({}), "status:read"),
+                                             (lab.read_route, "config:write")):
+                        with self.assertRaises(S1["NativeDenied"]) as raised:
+                            call()
+                        self.assertEqual(raised.exception.permission, permission)
+            S1["FIXTURE"]["http"] = lambda *args, **kwargs: (500, {}, b"{}")
+            with self.assertRaises(S1["FixtureError"]) as raised:
+                lab.tail()
+            self.assertNotIsInstance(raised.exception, S1["NativeDenied"])
+        finally:
+            S1["FIXTURE"]["http"] = http_fn
+
 
 class DeployGateTest(unittest.TestCase):
     def test_refused_source_never_stops_jul_or_writes_the_source(self):
