@@ -559,3 +559,131 @@ reference = "none"
 [[reference_cases]]
 query = "How do I check that a request forwarded to that upstream is retried?"
 reference = "with_content"
+
+# Held-out feature-family questions (#804). Each phrasing differs from the
+# curated topic headings. "lean" compiles no optional capability and "full"
+# compiles all of them, so the same question must be grounded on a build that
+# has the feature and reported unsupported, naming the capability, on one that
+# lacks it. docs/ask-jul-coverage.yaml cites these ids as Explain evidence.
+[[open_cases]]
+id = "cache-why-not-served"
+query = "Why was my response not served from the cache?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["reload-two-states-applied-vs-serving", "config-cache", "cache-result-values", "cache-observed-decisions"]
+
+[[open_cases]]
+id = "cache-recent-decisions"
+query = "How can I see recent cache decisions for a path?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["config-opt-in-cache-decision-evidence", "cache-observed-decisions", "diagnostics-cache-decision-evidence", "troubleshoot-egress-allow-list"]
+
+[[open_cases]]
+id = "cache-bypass-meaning"
+query = "What does a cache bypass mean?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cache-result-values", "cache-observed-decisions", "cache-configuration", "remote-authority-modes"]
+
+[[open_cases]]
+id = "waf-location-lean"
+query = "How do I turn on the web application firewall for one location?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["waf-per-location-policy", "build-capabilities"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "waf-location-full"
+query = "How do I turn on the web application firewall for one location?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["waf-per-location-policy", "guide-what-you-can-use-today", "guide-choose-how-people-reach-your-application", "auth-application-route-limits"]
+
+[[open_cases]]
+id = "waf-mode-lean"
+query = "Should I use detection or blocking mode for the WAF?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["waf-modes", "build-capabilities"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "waf-mode-full"
+query = "Should I use detection or blocking mode for the WAF?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["waf-modes", "waf-per-location-policy", "config-global"]
+
+[[open_cases]]
+id = "wasm-response-lean"
+query = "Can I run a WebAssembly plugin on responses?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["wasm-concepts", "build-capabilities"]
+expected_missing_capabilities = ["wasm_plugins"]
+
+[[open_cases]]
+id = "wasm-response-full"
+query = "Can I run a WebAssembly plugin on responses?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["wasm-concepts", "troubleshoot-plugins", "config-plugins", "troubleshoot-plugin-development"]
+
+[[open_cases]]
+id = "wasm-abi-full"
+query = "Which WASM ABI version should my plugin use?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["wasm-abi-choice", "troubleshoot-plugin-development", "troubleshoot-plugins", "build-capabilities"]
+
+[[open_cases]]
+id = "grpc-rest-lean"
+query = "How do I expose a gRPC service as a REST JSON API?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["grpc-grpc-passthrough-vs-transcoding", "build-capabilities"]
+expected_missing_capabilities = ["grpc"]
+
+[[open_cases]]
+id = "grpc-transcoding-limits-full"
+query = "What are the limits of gRPC transcoding?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["grpc-grpc-passthrough-vs-transcoding", "config-grpc-json-transcoding-grpc-build-tag", "grpc-transcoding-quick-start", "grpc-transcoding-limitations"]
+
+[[open_cases]]
+id = "route-prefix-lean"
+query = "Which location handles a request when two prefixes match?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["route-selection", "start-reverse-proxy-with-load-balancing", "http-request-lifecycle", "config-servers"]
+
+[[open_cases]]
+id = "route-prefix-full"
+query = "Which location handles a request when two prefixes match?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["route-selection", "start-reverse-proxy-with-load-balancing", "http-request-lifecycle", "grpc-routing-alongside-http"]
+[[open_cases]]
+id = "importer-import-lean"
+query = "How do I import an existing NGINX configuration?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "nginx-importer"]
+expected_missing_capabilities = ["importer"]
+
+[[open_cases]]
+id = "importer-import-full"
+query = "How do I import an existing NGINX configuration?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["cli-at-a-glance", "guide-how-we-compare-and-combine-with-other-tools", "http-scoped-mime-policy-and-response-expiration", "nginx-importer"]
+
+[[open_cases]]
+id = "http3-enable-full"
+query = "How do I enable HTTP/3?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["acme-behaviour-matrix", "acme-build-tags", "config-http3-quic", "http3-http3-over-quic"]

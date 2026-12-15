@@ -764,6 +764,10 @@ jobs:
         run: python scripts/docs-check.py
       - name: check Ask Jul generated corpus
         run: python3 scripts/generate-askjul-corpus.py --check
+      - name: check Ask Jul feature coverage (#804)
+        run: |
+          python3 scripts/askjul-coverage.py --check
+          python3 -B scripts/test_askjul_coverage.py
       - name: Ask Jul trial summarizer self-test
         run: python3 scripts/summarize-askjul-trials.py --self-test
       - name: Ask Jul qualification harness self-test

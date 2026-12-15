@@ -16,6 +16,8 @@ import (
 	"testing"
 
 	"github.com/pelletier/go-toml/v2"
+
+	"jul/internal/buildcaps"
 )
 
 func TestEmbeddedCorpusIsBoundedAndDeterministic(t *testing.T) {
@@ -233,6 +235,9 @@ type openEvaluation struct {
 	ExpectedStatus              string   `toml:"expected_status"`
 	ExpectedSources             []string `toml:"expected_sources"`
 	ExpectedMissingCapabilities []string `toml:"expected_missing_capabilities"`
+	// Build is "lean" (no optional capability), "full" (every capability) or
+	// empty for the default test build.
+	Build string `toml:"build"`
 }
 
 type multiTurnEvaluation struct {
@@ -410,9 +415,20 @@ func TestOpenQuestionGroundingEvaluation(t *testing.T) {
 	if len(pack.OpenCases) < 5 {
 		t.Fatalf("open-question cases = %d, want at least 5", len(pack.OpenCases))
 	}
-	s := testService(t, false, nil, nil, nil)
+	services := map[string]*service{"": testService(t, false, nil, nil, nil)}
+	for _, profile := range []string{"lean", "full"} {
+		caps := map[string]bool{}
+		for _, flag := range (buildcaps.Flags{}).Named() {
+			caps[flag.Name] = profile == "full"
+		}
+		services[profile] = testService(t, false, caps, nil, nil)
+	}
 	for _, testCase := range pack.OpenCases {
 		t.Run(testCase.ID, func(t *testing.T) {
+			s, ok := services[testCase.Build]
+			if !ok {
+				t.Fatalf("unknown build profile %q", testCase.Build)
+			}
 			context := Context{TopicIDs: testCase.ContextTopicIDs}
 			for _, question := range testCase.ContextQuestions {
 				context.Turns = append(context.Turns, Turn{Question: question})

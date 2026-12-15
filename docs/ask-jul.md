@@ -241,6 +241,11 @@ it. In a build that includes the importer, the same question returns the
 importer guidance. Jul never sends documentation for a feature your binary
 lacks.
 
+[Ask Jul feature coverage](ask-jul-coverage.md) lists each feature family and
+the builds that include it. It also shows how far Ask Jul goes for that family:
+whether it explains, diagnoses, proposes or verifies. Where Ask Jul stops, the
+page names the native command to use instead.
+
 ## Edit or clear the conversation
 
 Jul keeps up to three earlier turns. For each one it keeps the question, a

@@ -31,6 +31,75 @@ source = "docs/cli.md"
 heading = "`jul import nginx`"
 capabilities = ["importer"]
 
+# Feature-family coverage (#804). Operator-facing excerpts only: the full
+# documents do not fit the corpus budget. docs/ask-jul-coverage.yaml maps
+# each family to these topic ids and checks their capabilities.
+[[topics]]
+id = "cache-configuration"
+source = "docs/cache.md"
+heading = "Configuration"
+capabilities = []
+
+[[topics]]
+id = "cache-result-values"
+source = "docs/cache.md"
+heading = "Cache result values"
+capabilities = []
+
+[[topics]]
+id = "cache-inspect-metadata"
+source = "docs/cache.md"
+heading = "Reading metadata and policy"
+capabilities = []
+
+[[topics]]
+id = "cache-observed-decisions"
+source = "docs/cache.md"
+heading = "Recent observed decisions and privacy"
+capabilities = []
+
+[[topics]]
+id = "waf-build-tag"
+source = "docs/waf.md"
+heading = "Build tag"
+capabilities = ["waf"]
+
+[[topics]]
+id = "waf-modes"
+source = "docs/waf.md"
+heading = "Modes"
+capabilities = ["waf"]
+
+[[topics]]
+id = "waf-per-location-policy"
+source = "docs/waf.md"
+heading = "Per-location policy"
+capabilities = ["waf"]
+
+[[topics]]
+id = "wasm-concepts"
+source = "docs/plugins.md"
+heading = "Concepts"
+capabilities = ["wasm_plugins"]
+
+[[topics]]
+id = "wasm-abi-choice"
+source = "docs/plugins.md"
+heading = "Which ABI? v1 or v2"
+capabilities = ["wasm_plugins"]
+
+[[topics]]
+id = "grpc-transcoding-quick-start"
+source = "docs/grpc-transcoding.md"
+heading = "Quick start"
+capabilities = ["grpc"]
+
+[[topics]]
+id = "grpc-transcoding-limitations"
+source = "docs/grpc-transcoding.md"
+heading = "Known limitations"
+capabilities = ["grpc"]
+
 [[questions]]
 id = "first-proxy"
 text = "How do I start and validate a first reverse proxy?"
@@ -73,9 +142,16 @@ capabilities = ["importer"]
 source = "docs/getting-started.md"
 prefix = "start"
 
+[documents.section_capabilities]
+"Enable the admin console" = ["console"]
+
+
 [[documents]]
 source = "docs/cli.md"
 prefix = "cli"
+
+[documents.section_capabilities]
+"`jul waf`" = ["waf"]
 
 [[documents]]
 source = "docs/zeroconf.md"
@@ -85,13 +161,20 @@ prefix = "zeroconf"
 source = "docs/practical-guide.md"
 prefix = "guide"
 
+
 [[documents]]
 source = "docs/troubleshooting.md"
 prefix = "troubleshoot"
 
+[documents.section_capabilities]
+"Admin Console" = ["console"]
+"Plugins" = ["wasm_plugins"]
+"Plugin Development" = ["wasm_plugins"]
+
 [[documents]]
 source = "docs/diagnostics.md"
 prefix = "diagnostics"
+
 
 [[documents]]
 source = "docs/health.md"
@@ -100,6 +183,9 @@ prefix = "health"
 [[documents]]
 source = "docs/remote-cli.md"
 prefix = "remote"
+
+[documents.section_capabilities]
+"WAF outcome events (`jul waf events`)" = ["waf"]
 
 [[documents]]
 source = "docs/deployment-journeys.md"
@@ -138,9 +224,11 @@ exclude = [
   "Final bounded runtime-policy transitions (#106)",
 ]
 
+
 [[documents]]
 source = "docs/secrets.md"
 prefix = "secrets"
+
 
 [[documents]]
 source = "docs/auth.md"

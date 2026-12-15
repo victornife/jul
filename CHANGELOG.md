@@ -11,6 +11,18 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ### Added
 
+- Add [Ask Jul feature coverage](docs/ask-jul-coverage.md) (#804). For every
+  shipped feature family it shows the builds that include it and the surfaces
+  that expose it. It also gives the Explain, Diagnose, Propose and
+  Apply/Verify level, with the native alternative where Ask Jul stops. Held-out
+  Lean and Full questions now cover caching, WAF, WASM plugins, gRPC
+  transcoding, routes, the importer and HTTP/3. CI fails when a new feature row
+  or build capability has no family. It also fails when a gated family cites an
+  embedded section that would be answered on a build without the feature.
+  Lean builds now answer WAF and WASM plugin questions as `unsupported` and
+  name the missing capability. Previously they answered from unrelated
+  sections.
+
 - Add a read-only request diagnosis (#792, lab pilot): `jul diagnose`,
   `POST /api/v1/diagnose` and **Operations → Diagnose** in the Console return
   one `jul.diagnosis.v1` finding. The finding separates the route that the
