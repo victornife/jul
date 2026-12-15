@@ -5,6 +5,7 @@
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -28,6 +29,11 @@ ROUTES = {
     PORTAL: ("exact", "PORTAL-FALLBACK", "127.0.0.1:18082"),
     API: ("prefix", "API-EXPECTED", "127.0.0.1:18083"),
     POOL: ("prefix", "API-EXPECTED", "127.0.0.1:18083"),
+}
+# P1 qualifies only with a retry: the new pool's round robin starts at the dead
+# member, so one correlated request must fail there before 18083 responds.
+ATTEMPTS = {
+    POOL: (("127.0.0.1:18084", "upstream_connect_failed"), ("127.0.0.1:18083", "response")),
 }
 # The only pool P1 may add: fixture loopback members, no probes or discovery.
 POOL_UPSTREAM = {"name": "apipool", "strategy": "round_robin",
@@ -55,12 +61,17 @@ NEXT_CHECK = {
     "stale": "Read jul status, then rerun Diagnose with a fresh request ID on the intended generation.",
     "unknown": "No request carries this ID; send one fixture request with a fresh ID, then rerun Diagnose.",
     "denied": "Use a credential with observability:read; the denied read proves nothing about serving.",
-    "unavailable": "Wait for readiness and read jul status; nothing was observed while Jul was unreachable.",
+    "unavailable": "Wait for readiness and read jul status; facts collected before Jul became unreachable stay "
+                   "recorded but verify nothing, and the request is not repeated.",
     "recovery_failed": "Leave the current state intact; review a fresh history diff or the source check failure.",
     "partial": "Open the native receipt or Diagnose and inspect the missing evidence before retrying.",
     "backend_failure": "Inspect the upstream attempt in jul diagnose; review recovery separately.",
     "probe_failed": "Check the loopback fixture and retry only with a fresh request ID.",
 }
+
+
+class RecoveryRefused(FixtureError):
+    """A native check refused a restore before anything was stopped or written."""
 
 
 def require(condition, message):
@@ -140,10 +151,21 @@ token = "${{env:S1_{role.upper()}_TOKEN}}"
         require(out.get("ok"), f"jul {command} did not confirm success")
         return out
 
-    def deploy_file(self, raw):
+    def check_source(self, raw):
+        """Run jul check on exactly these bytes in a private copy; nothing serving is touched."""
+        staged = self.lab / "deploy-check.toml"
+        staged.write_bytes(raw)
+        if self.run("check", "-config", str(staged)).returncode != 0:
+            raise RecoveryRefused("jul check refused the source before the stop; Jul and its source are unchanged")
+        return staged
+
+    def deploy_file(self, raw, while_stopped=None):
+        """Check these exact bytes before the stop, so a refused source never interrupts serving."""
+        self.check_source(raw)
         self.stop_server()
+        if while_stopped:
+            while_stopped()
         self.server_toml.write_bytes(raw)
-        require(self.run("check", "-config", str(self.server_toml)).returncode == 0, "jul check failed")
         self.start_server()
 
     def identity(self, *, role="reader"):
@@ -206,7 +228,8 @@ def probe(request_id, work):
     return response
 
 
-def assess_observation(before, after, response, record, request_id, expected_marker, responder, end):
+def assess_observation(before, after, response, record, request_id, expected_marker, responder, end,
+                       attempts=None):
     if before != after or not before.get("generation"):
         return "changed", "identity_changed"
     if response["curl_exit"]:
@@ -236,6 +259,9 @@ def assess_observation(before, after, response, record, request_id, expected_mar
         return "partial", "body_marker_conflict"
     if record.get("responder") != responder:
         return "partial", "missing_or_conflicting_responder"
+    if attempts and tuple((a.get("backend"), a.get("outcome"))
+                          for a in record.get("attempts") or []) != attempts:
+        return "partial", "attempt_sequence_not_observed"
     return "verified", "all_observed_conditions_match"
 
 
@@ -284,18 +310,29 @@ def classify_finding(outcome, reason, finding, expected_code):
 def read_identity(lab):
     try:
         return lab.identity(), None
-    except OSError:
+    except (OSError, http.client.HTTPException):
         return None, "unavailable"
 
 
 def observe(lab, evidence, label, base, expected_target, intended, expected_outcome="verified", receipt=None):
+    """Observe one stage; losing Jul at any native read keeps collected facts and types the outcome."""
     entry = evidence[label] = {"expected_base": base, "target_instance": ADMIN, "request": REQUEST,
-                               "intended_target": intended}
-    status, unreachable = read_identity(lab)
-    if unreachable:
-        entry.update(outcome=unreachable, next_check=NEXT_CHECK[unreachable])
-        raise FixtureError(f"{label}: Jul is unreachable; {entry['next_check']}")
-    entry["status"] = status
+                               "intended_target": intended, "phase": "pre_request", "requests_sent": 0}
+    try:
+        return observe_stage(lab, entry, label, base, expected_target, intended, expected_outcome, receipt)
+    except (OSError, http.client.HTTPException, FixtureError, subprocess.SubprocessError, json.JSONDecodeError):
+        if "outcome" in entry:
+            raise
+        _, unreachable = read_identity(lab)
+        if not unreachable:
+            raise
+        entry.update(outcome=unreachable, reason="jul_unreachable", next_check=NEXT_CHECK[unreachable])
+        raise FixtureError(f"{label}: Jul became unreachable during {entry['phase']}; "
+                           f"no further request was sent; {entry['next_check']}") from None
+
+
+def observe_stage(lab, entry, label, base, expected_target, intended, expected_outcome, receipt):
+    status = entry["status"] = lab.identity()
     route = entry["source_simulation"] = lab.read_route()
     match, marker, responder = ROUTES[expected_target]
     outcome = serving_outcome(route, status, base, lab.authority, expected_target, receipt)
@@ -313,7 +350,9 @@ def observe(lab, evidence, label, base, expected_target, intended, expected_outc
             f"{label}: serving simulation and source route disagree")
     require(lab.identity() == status, f"{label}: native identity changed before the request")
     request_id = entry["request_id"] = reference(label)
+    entry["phase"], entry["requests_sent"] = "request", 1
     response = entry["response"] = probe(request_id, lab.lab)
+    entry["phase"] = "evidence_read"
     # The response may finish before middleware emits the record. Only poll the
     # tail, never repeat the request, and keep the original dispatch fence.
     end = time.monotonic() + 1
@@ -330,7 +369,7 @@ def observe(lab, evidence, label, base, expected_target, intended, expected_outc
                                   "scope": finding["scope"], "target": finding["target"]}
     after = finding["target"] if lab.identity() == status and lab.read_route() == route else {}
     outcome, reason = assess_observation(target, after, response, record, request_id, marker,
-                                         responder, read_at)
+                                         responder, read_at, ATTEMPTS.get(expected_target))
     expected_code = ("upstream.error_observed" if expected_outcome == "backend_failure" else
                      "route.selection_observed" if expected_target == intended else "route.unexpected_selection")
     outcome, reason = classify_finding(outcome, reason, finding, expected_code)
@@ -338,13 +377,15 @@ def observe(lab, evidence, label, base, expected_target, intended, expected_outc
     entry["postcondition"] = {
         "target_identity": select(target, "boot_id", "serving_version", "generation"),
         "intended": {"target": intended, "source_version": base,
-                     "route": select(route, "match", "match_type", "target")},
+                     "route": select(route, "match", "match_type", "target"),
+                     "required_attempts": [dict(zip(("backend", "outcome"), a))
+                                           for a in ATTEMPTS.get(expected_target, ())]},
         "observed": {"status": response["status"], "marker": response["marker"],
                      "responder": (record or {}).get("responder"),
                      "attempts": [select(a, "backend", "outcome", "status")
                                   for a in (record or {}).get("attempts") or []]},
     }
-    entry.update(outcome=outcome, reason=reason)
+    entry.update(outcome=outcome, reason=reason, phase="assessed")
     if outcome != "verified":
         entry["next_check"] = NEXT_CHECK[outcome]
     require(outcome == expected_outcome, f"{label}: {outcome}; {NEXT_CHECK.get(outcome, 'inspect native evidence')}")
@@ -522,18 +563,43 @@ def managed_recovery(lab, evidence, receipt, current_base, restoring_base, curre
     return terminal(lab, evidence, "rollback", restored)
 
 
-def file_restore_review(lab, evidence, label, raw, current_base, check_delta):
-    """Plan a file-owned restore read-only and keep a private preview for the confirmation."""
-    source = lab.lab / f"{label}-restore.toml"
-    source.write_bytes(raw)
+def file_recovery(lab, evidence, label, raw, current_raw, current_base, current_status, check_delta, interactive,
+                  prompt):
+    """Check, plan, confirm and restore one file-owned source; refusal never stops Jul or writes the source."""
+    source = lab.check_source(raw)
     plan = lab.cli("plan", "--config", str(source), "--base-version", current_base, role="review")
-    require(plan["valid"], f"{label}: restore source is not valid")
+    if not plan["valid"]:
+        raise RecoveryRefused(f"{label}: native plan refused the restore source; Jul and its source are unchanged")
     check_delta(plan["diff"])
     preview = lab.lab / f"{label}-restore-preview.json"
     preview.write_text(json.dumps({k: v for k, v in plan.items() if k != "command"}, indent=2) + "\n")
     evidence["recovery_review"] = {"base_version": current_base, "restoring_sha256": digest(raw),
                                    "summary": plan["diff"]["summary"], "warnings": plan["diff"].get("warnings")}
-    return preview
+    confirm(interactive, "Review the native restore diff and warnings before restarting.\n"
+            f"Private restore preview: {preview}\n{prompt}")
+    require(lab.server_toml.read_bytes() == current_raw and lab.identity() == current_status,
+            f"{label}: file or serving identity changed before recovery")
+    # Deploy the same in-memory bytes that were checked and previewed; no copy is reread.
+    lab.deploy_file(raw)
+
+
+def file_recovery_control(lab, controls, raw, current_raw, current_base, current_status):
+    """A damaged restore (duplicate [global]) must be refused by the real recovery path and its deploy gate."""
+    broken = raw + b"\n[global]\n"
+    refusals = []
+    for attempt in (lambda: file_recovery(lab, {}, "refused", broken, current_raw, current_base, current_status,
+                                          lambda diff: None, False, ""),
+                    lambda: lab.deploy_file(broken)):
+        try:
+            attempt()
+        except RecoveryRefused as exc:
+            refusals.append(str(exc))
+        require(lab.server_toml.read_bytes() == current_raw and lab.identity() == current_status,
+                "a refused restore stopped Jul or changed its source")
+    require(len(refusals) == 2, "a damaged restore source was not refused before the stop")
+    controls["recovery_failed"] = {"outcome": "recovery_failed", "code": "check_failed", "refused_before_stop": True,
+                                   "serving_unchanged": True, "source_unchanged": True,
+                                   "next_check": NEXT_CHECK["recovery_failed"]}
 
 
 def require_pool_candidate(candidate, corrected):
@@ -597,13 +663,11 @@ def pool_scenario(lab, evidence, interactive, base, fixed):
                           "--idempotency-key", reference("pool"), role="apply")
         receipt = terminal(lab, stage, "apply", applied)
     else:
-        lab.stop_server()
-        _, unreachable = read_identity(lab)
-        require(unreachable == "unavailable", "stopped fixture still answered status")
-        controls["unavailable"] = {"outcome": unreachable, "next_check": NEXT_CHECK[unreachable]}
-        lab.server_toml.write_bytes(raw)
-        require(lab.run("check", "-config", str(lab.server_toml)).returncode == 0, "jul check failed")
-        lab.start_server()
+        def stopped():
+            _, unreachable = read_identity(lab)
+            require(unreachable == "unavailable", "stopped fixture still answered status")
+            controls["unavailable"] = {"outcome": unreachable, "next_check": NEXT_CHECK[unreachable]}
+        lab.deploy_file(raw, while_stopped=stopped)
         receipt = None
 
     # Controls read native state only; none of them sends a request.
@@ -627,20 +691,11 @@ def pool_scenario(lab, evidence, interactive, base, fixed):
         recovery = managed_recovery(lab, stage, receipt, pool_base, base, stage["verified"]["status"], interactive,
                                     lambda diff: require_pool_delta(diff, restoring=True), "pool-recover")
     else:
-        broken = lab.lab / "restore-check.toml"
-        # A damaged restore copy (duplicate [global]) must be refused before the stop.
-        broken.write_bytes(fixed + b"\n[global]\n")
-        require(lab.run("check", "-config", str(broken)).returncode != 0 and
-                lab.identity() == stage["verified"]["status"], "invalid restore was not refused before restart")
-        controls["recovery_failed"] = {"outcome": "recovery_failed", "code": "check_failed",
-                                       "serving_unchanged": True, "next_check": NEXT_CHECK["recovery_failed"]}
-        preview = file_restore_review(lab, stage, "pool", fixed, pool_base,
-                                      lambda diff: require_pool_delta(diff, restoring=True))
-        confirm(interactive, "Review the native restore diff and warnings before restarting.\n"
-                f"Private restore preview: {preview}\nRestore the corrected source and check/restart the owned file fixture?")
-        require(lab.server_toml.read_bytes() == raw and lab.identity() == stage["verified"]["status"],
-                "file or serving identity changed before recovery")
-        lab.deploy_file(fixed)
+        current = stage["verified"]["status"]
+        file_recovery_control(lab, controls, fixed, raw, pool_base, current)
+        file_recovery(lab, stage, "pool", fixed, raw, pool_base, current,
+                      lambda diff: require_pool_delta(diff, restoring=True), interactive,
+                      "Restore the corrected source and check/restart the owned file fixture?")
         recovery = None
     observe(lab, stage, "restored", base, API, API, receipt=recovery)
 
@@ -718,15 +773,9 @@ def journey(lab, evidence, interactive):
             lab, evidence, receipt, candidate_base, base, current, interactive,
             lambda diff: require_route_delta(diff, restoring=True), "recover")
     else:
-        # Preview and deploy the same in-memory bytes; the private copy is never reread.
-        preview = file_restore_review(lab, evidence, "recover", original, candidate_base,
-                                      lambda diff: require_route_delta(diff, restoring=True))
-        confirm(interactive, "Review the native restore diff and warnings before restarting.\n"
-                f"Private restore preview: {preview}\n"
-                "Restore the original privately captured source and check/restart the owned file fixture?")
-        require(lab.server_toml.read_bytes() == fixed and lab.identity() == current,
-                "file or serving identity changed before recovery")
-        lab.deploy_file(original)
+        file_recovery(lab, evidence, "recover", original, fixed, candidate_base, current,
+                      lambda diff: require_route_delta(diff, restoring=True), interactive,
+                      "Restore the original privately captured source and check/restart the owned file fixture?")
         recovery_receipt = None
     observe(lab, evidence, "recovered", base, PORTAL, PORTAL, receipt=recovery_receipt)
     if recovery_receipt:
@@ -801,8 +850,8 @@ def main():
                         lab.close()
                         result["seconds"] = round(time.monotonic() - t0, 3)
                 print(f"{authority}: {summary(result)}")
-        except (FixtureError, OSError, subprocess.SubprocessError, KeyboardInterrupt, EOFError,
-                json.JSONDecodeError, tomllib.TOMLDecodeError) as exc:
+        except (FixtureError, OSError, http.client.HTTPException, subprocess.SubprocessError, KeyboardInterrupt,
+                EOFError, json.JSONDecodeError, tomllib.TOMLDecodeError) as exc:
             # Only fixture assertions are safe to publish; exceptions from tools
             # can embed a local path, payload, or captured subprocess output.
             evidence["error"] = str(exc) if isinstance(exc, FixtureError) else type(exc).__name__

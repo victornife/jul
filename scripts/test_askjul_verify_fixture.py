@@ -3,6 +3,7 @@
 
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import http.client
 from pathlib import Path
 import runpy
 import signal
@@ -70,6 +71,121 @@ class ObservationTest(unittest.TestCase):
                            ("route.selection_observed", None)):
             with self.subTest(code=code):
                 self.assertEqual(S1["evidence_outcome"]({"code": code}), want)
+
+    def test_pool_verifies_only_after_the_ordered_retry(self):
+        target = {"boot_id": "boot", "serving_version": "ev1:pool", "generation": 4}
+        response = {"curl_exit": 0, "vantage": "loopback_through_jul", "echo_matches": True,
+                    "status": 200, "marker": "API-EXPECTED", "started": "2026-12-15T10:00:00Z"}
+        record = {"request_id": "one", "time": "2026-12-15T10:00:01Z", "method": "GET",
+                  "host": "127.0.0.1", "path": "/api/", "client_ip": "127.0.0.1", "status": 200,
+                  "generation": 4, "responder": "127.0.0.1:18083"}
+        failed = {"backend": "127.0.0.1:18084", "outcome": "upstream_connect_failed"}
+        served = {"backend": "127.0.0.1:18083", "outcome": "response", "status": 200}
+        for label, attempts, want in (
+            ("retry", [failed, served], "verified"),
+            ("single_success", [served], "partial"),
+            ("reversed", [served, failed], "partial"),
+            ("no_attempts", None, "partial"),
+        ):
+            with self.subTest(label=label):
+                got, _ = S1["assess_observation"](target, target, response, {**record, "attempts": attempts}, "one",
+                                                   "API-EXPECTED", "127.0.0.1:18083", "2026-12-15T10:00:02Z",
+                                                   S1["ATTEMPTS"][S1["POOL"]])
+                self.assertEqual(got, want)
+
+
+class DisconnectTest(unittest.TestCase):
+    """Losing Jul mid-verification is a typed outcome that keeps facts and never resends."""
+
+    STATUS = {"ready": True, "config_authority": "managed", "pending": False, "drift": False,
+              "boot_id": "boot", "serving_version": "ev1:api", "persisted_version": "base"}
+
+    class Lab:
+        authority = "managed"
+
+        def __init__(self, down_on, error):
+            self.down_on, self.error, self.down, self.lab = down_on, error, False, Path(tempfile.gettempdir())
+
+        def check(self, step):
+            self.down = self.down or step == self.down_on
+            if self.down:
+                raise self.error()
+
+        def identity(self, *, role="reader"):
+            self.check("identity")
+            return dict(DisconnectTest.STATUS)
+
+        def read_route(self):
+            self.check("route")
+            return {"matched": True, "listen": "127.0.0.1:18081", "match": "/api/", "match_type": "prefix",
+                    "target": S1["API"], "source": "saved_configuration", "config_authority": "managed",
+                    "source_version": "base", "serving_base_version": "base"}
+
+        def find(self, status, request_id=None, intended=None, sent_under=None):
+            self.check("find")
+            return {"target": {"boot_id": "boot", "serving_version": "ev1:api", "generation": 1},
+                    "simulation": {"intent": "matches"},
+                    "evidence": [{"selected": {"listen": "127.0.0.1:18081", "match": "/api/",
+                                               "match_type": "prefix", "target": S1["API"]}}]}
+
+        def tail_record(self, request_id):
+            self.check("tail")
+            return {"request_id": request_id, "status": 200, "attempts": []}
+
+    def run_observe(self, down_on, after_request, error=ConnectionRefusedError):
+        lab, sent = self.Lab(down_on, error), []
+        observe_globals = S1["observe"].__globals__
+        original = observe_globals["probe"]
+
+        def probe(request_id, _):
+            sent.append(request_id)
+            lab.down = after_request
+            return {"curl_exit": 0, "status": 200, "marker": "API-EXPECTED", "echo_matches": True,
+                    "vantage": "loopback_through_jul", "started": S1["utc_now"]()}
+        observe_globals["probe"] = probe
+        evidence = {}
+        try:
+            with self.assertRaisesRegex(S1["FixtureError"], "unreachable"):
+                S1["observe"](lab, evidence, "stage", "base", S1["API"], S1["API"])
+        finally:
+            observe_globals["probe"] = original
+        return evidence["stage"], sent
+
+    def test_disconnect_after_the_request_keeps_its_facts(self):
+        for name, error in (("refused", ConnectionRefusedError),
+                            ("truncated_body", lambda: http.client.IncompleteRead(b""))):
+            with self.subTest(error=name):
+                entry, sent = self.run_observe(None, True, error)
+                self.assertEqual(len(sent), 1)
+                self.assertEqual((entry["outcome"], entry["phase"], entry["requests_sent"]),
+                                 ("unavailable", "evidence_read", 1))
+                self.assertEqual(entry["request_id"], sent[0])
+                self.assertEqual(entry["response"]["status"], 200)
+                self.assertEqual(entry["status"]["boot_id"], "boot")
+                self.assertEqual(entry["next_check"], S1["NEXT_CHECK"]["unavailable"])
+
+    def test_disconnect_before_the_request_sends_nothing(self):
+        for down_on in ("identity", "route", "find"):
+            with self.subTest(down_on=down_on):
+                entry, sent = self.run_observe(down_on, False)
+                self.assertEqual(sent, [])
+                self.assertEqual((entry["outcome"], entry["phase"], entry["requests_sent"]),
+                                 ("unavailable", "pre_request", 0))
+
+
+class DeployGateTest(unittest.TestCase):
+    def test_refused_source_never_stops_jul_or_writes_the_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            lab = S1["S1Lab"].__new__(S1["S1Lab"])
+            lab.lab = Path(directory)
+            lab.server_toml = lab.lab / "server.toml"
+            lab.server_toml.write_bytes(b"serving")
+            stopped = []
+            lab.run = lambda *args: subprocess.CompletedProcess(args, 1)
+            lab.stop_server = lambda: stopped.append(True)
+            with self.assertRaises(S1["RecoveryRefused"]):
+                lab.deploy_file(b"broken")
+            self.assertEqual((stopped, lab.server_toml.read_bytes()), ([], b"serving"))
 
 
 class FindingTest(unittest.TestCase):
