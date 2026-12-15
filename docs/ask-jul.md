@@ -487,8 +487,10 @@ value. To test a real route, use the route tester on that page.
 
 From a Diagnose finding, **Open Ask Jul with this finding** moves to Help while
 keeping the finding in the current Console session's memory. The related
-finding stays visible with its target, freshness and next check, and **Return
-to Diagnose** restores the same view without rereading evidence. This does not
+finding stays visible with its target, its freshness at capture and its next
+check. Ask Jul does not recheck the target, so a reload or new traffic can make
+the finding stale; the panel says so. **Return to Diagnose** restores the same
+view without rereading evidence. This does not
 make the finding part of an Ask Jul request: only the normal reviewed question,
 selected documentation context and public build facts can be sent. Ask Jul can
 explain release-matched documentation, but it does not analyze that request.
@@ -498,6 +500,10 @@ Your Ask Jul conversation, its answers and editable follow-up context stay in
 the same Console memory while you visit Diagnose or another page, so reopening
 Ask Jul continues where you left off. A review that was open when you left is
 withdrawn and must be prepared again; Ask Jul says so when you return.
+Reopening Ask Jul from a finding adds the route-selection topic to a kept
+conversation only when it fits the published carried-topic limit. When the
+conversation already carries the maximum, Ask Jul leaves the conversation
+unchanged and says so; remove a topic or start a new conversation to add it.
 **Remove local finding** detaches only the finding and keeps the conversation;
 use **New conversation** to start over.
 Refreshing or changing the Console identity clears the in-memory handoff and

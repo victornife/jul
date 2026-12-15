@@ -79,16 +79,35 @@ export function toRequestContext(state: ConversationState): AskJulContext {
   return { turns: state.turns.map((item) => item.turn), topic_ids: [...state.topic_ids] };
 }
 
+function carriedTopics(state: ConversationState): Set<string> {
+  const topics = new Set(state.topic_ids);
+  for (const { turn } of state.turns) for (const id of turn.topic_ids ?? []) topics.add(id);
+  return topics;
+}
+
 function contextFits(state: ConversationState, limits: ContextLimits): boolean {
   if (state.turns.length > limits.context_turns) return false;
   let total = 0;
-  const topics = new Set(state.topic_ids);
   for (const { turn } of state.turns) {
     if (byteLength(turn.answer ?? "") > limits.carried_answer_bytes) return false;
     total += byteLength(turn.question) + byteLength(turn.answer ?? "");
-    for (const id of turn.topic_ids ?? []) topics.add(id);
   }
-  return total <= limits.context_bytes && topics.size <= limits.carried_topics;
+  return total <= limits.context_bytes && carriedTopics(state).size <= limits.carried_topics;
+}
+
+/**
+ * Adds a source topic without touching carried turns. Returns undefined when
+ * the topic would take the carried context past the published topic limit,
+ * which Jul would refuse as context_too_large.
+ */
+export function withTopic(
+  state: ConversationState,
+  id: string,
+  limits: Pick<ContextLimits, "carried_topics">,
+): ConversationState | undefined {
+  if (state.topic_ids.includes(id)) return state;
+  const next = { ...state, topic_ids: [...state.topic_ids, id] };
+  return carriedTopics(next).size <= limits.carried_topics ? next : undefined;
 }
 
 /** Drops the oldest carried turns until generated context is within the published limits. */

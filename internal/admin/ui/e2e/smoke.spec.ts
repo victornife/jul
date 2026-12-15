@@ -1129,7 +1129,8 @@ test.describe("Ask Jul Help (browser)", () => {
 
     const related = page.getByLabel("Related diagnosis");
     await expect(related).toContainText("route.unexpected_selection");
-    await expect(related).toContainText("freshness current");
+    await expect(related).toContainText("freshness at capture: current");
+    await expect(related.getByRole("note")).toContainText("run Diagnose again");
     await expect(related).toContainText("not sent to Ask Jul");
     await page.getByRole("button", { name: "Ask about route selection" }).press("Enter");
     await expect(page.getByLabel("Your question")).toHaveValue("How does Jul select a route?");

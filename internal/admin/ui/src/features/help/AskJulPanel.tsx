@@ -27,6 +27,7 @@ import {
   interruptionNotice,
   nextTurnKeyOf,
   sourceRef,
+  withTopic,
   toRequestContext,
   type ContextDecision,
   type ConversationState,
@@ -164,18 +165,7 @@ export function AskJulPanel() {
   const routesTopicID = initialTopicFromState(location.state);
   const initialTopicID = handoff.diagnosis ? routeTopicID : routesTopicID;
   // Read once: the conversation kept while the operator visited another page.
-  const [saved] = useState(() => {
-    const snapshot = handoff.askJulConversation;
-    if (!snapshot || !initialTopicID || snapshot.context.topic_ids.includes(initialTopicID))
-      return snapshot;
-    return {
-      ...snapshot,
-      context: {
-        ...snapshot.context,
-        topic_ids: [...snapshot.context.topic_ids, initialTopicID],
-      },
-    };
-  });
+  const [saved] = useState(() => handoff.askJulConversation);
   const { identity, has } = usePermission();
   const principal = identity?.principal ?? "";
   const canAsk = has("ask:use");
@@ -200,6 +190,13 @@ export function AskJulPanel() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState(() => interruptionNotice(saved?.interrupted));
   const [busy, setBusy] = useState(false);
+  // A topic to attach to a kept conversation once the published limits are
+  // known, so attaching never pushes valid context past them.
+  const [pendingTopic, setPendingTopic] = useState(() =>
+    saved && initialTopicID && !saved.context.topic_ids.includes(initialTopicID)
+      ? initialTopicID
+      : undefined,
+  );
   const controller = useRef<AbortController | undefined>(undefined);
   const nextTurnKey = useRef(saved ? nextTurnKeyOf(saved.context) : 0);
   // Increments on every context change so a preparation started against an
@@ -237,13 +234,16 @@ export function AskJulPanel() {
     startedTopic.current = initialTopicID;
     // A newly attached topic joins the conversation; detaching a finding
     // removes only the finding, never the conversation or its topics.
-    if (initialTopicID && !context.topic_ids.includes(initialTopicID))
-      changeContext((current) => ({
-        ...current,
-        topic_ids: [...current.topic_ids, initialTopicID],
-      }));
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- react only to a newly attached topic
+    if (initialTopicID) setPendingTopic(initialTopicID);
   }, [initialTopicID]);
+
+  const limits = overviewQuery.data?.limits;
+  useEffect(() => {
+    if (!pendingTopic || !limits) return;
+    setPendingTopic(undefined);
+    attachTopic(pendingTopic, limits);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- attach once per pending topic, against the current context
+  }, [pendingTopic, limits]);
 
   useEffect(() => {
     if (startedPrincipal.current === principal) return;
@@ -436,6 +436,22 @@ export function AskJulPanel() {
       reportRetirement(current, "Follow-up context changed.");
     }
     setContextState(update);
+  }
+
+  /**
+   * Adds a source topic only when it fits the published topic limit; the
+   * conversation and its turns are never trimmed to make room.
+   */
+  function attachTopic(id: string, published: { carried_topics: number }): boolean {
+    if (context.topic_ids.includes(id)) return true;
+    if (!withTopic(context, id, published)) {
+      announce(
+        `The ${id} topic was not added: this conversation already carries the maximum of ${String(published.carried_topics)} source topics. Your conversation is unchanged; remove a topic to make room, or start a new conversation.`,
+      );
+      return false;
+    }
+    changeContext((current) => withTopic(current, id, published) ?? current);
+    return true;
   }
 
   function addCarryForward(next: AskJulResult) {
@@ -749,8 +765,16 @@ export function AskJulPanel() {
           </p>
           <p className="text-sm">{handoff.diagnosis.summary}</p>
           <p className="text-xs text-jul-muted">
-            Target {handoff.diagnosis.target.serving_version ?? "-"} · freshness{" "}
-            {handoff.diagnosis.freshness.state} · observed {handoff.diagnosis.freshness.observed_at}
+            Target {handoff.diagnosis.target.serving_version ?? "-"} · freshness at capture:{" "}
+            {handoff.diagnosis.freshness.state} · captured {handoff.diagnosis.freshness.observed_at}
+          </p>
+          <p
+            role="note"
+            className="rounded-md border border-jul-warning/40 bg-jul-warning/10 p-2 text-sm"
+          >
+            Ask Jul does not recheck this target. A reload or new traffic since capture can make
+            this finding stale; return to Diagnose and run <strong>Diagnose</strong> again before
+            acting on it.
           </p>
           <p className="text-sm">Next check: {handoff.diagnosis.next_check.confirm}</p>
           <p className="text-xs text-jul-muted">
@@ -770,12 +794,7 @@ export function AskJulPanel() {
             <Button
               variant="ghost"
               onClick={() => {
-                changeContext((current) => ({
-                  ...current,
-                  topic_ids: current.topic_ids.includes(routeTopicID)
-                    ? current.topic_ids
-                    : [...current.topic_ids, routeTopicID],
-                }));
+                if (limits) attachTopic(routeTopicID, limits);
                 setQuestion("How does Jul select a route?");
                 setQuestionID(undefined);
               }}

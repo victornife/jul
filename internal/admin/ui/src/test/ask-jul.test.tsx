@@ -268,7 +268,10 @@ describe("Ask Jul Help", () => {
     expect(await screen.findByLabelText("Related diagnosis")).toHaveTextContent(
       "The serving route differs from the intended target.",
     );
-    expect(screen.getByLabelText("Related diagnosis")).toHaveTextContent("freshness current");
+    expect(screen.getByLabelText("Related diagnosis")).toHaveTextContent(
+      "freshness at capture: current",
+    );
+    expect(screen.getByRole("note")).toHaveTextContent("Ask Jul does not recheck this target.");
     expect(screen.getByLabelText("Related diagnosis")).toHaveTextContent(
       "This finding stays in browser memory and is not sent to Ask Jul.",
     );
@@ -1268,6 +1271,53 @@ describe("Ask Jul conversations", () => {
       context: { turns: [firstProxyCarry], topic_ids: ["route-selection"] },
     });
     expect(await screen.findByLabelText("Prior question 2")).toHaveValue("How do I validate that?");
+  });
+
+  it("attaches the finding topic to a kept conversation only within the topic limit", async () => {
+    const sixTopics = ["first-proxy", "cli-check", "tls", "cache", "waf", "upstreams"];
+    const { bodies } = stubFindingFetch((body) => ({
+      result: localAnswer({
+        carry_forward: { ...firstProxyCarry, question: body.question, topic_ids: sixTopics },
+      }),
+    }));
+    renderDiagnosisFlow(findingPermission);
+    await openFinding();
+    fireEvent.click(await screen.findByRole("button", { name: "Clear context" }));
+    await askFirstQuestion(firstProxyCarry.question);
+    await screen.findByLabelText("Prior question 1");
+    fireEvent.click(screen.getByRole("button", { name: "Return to Diagnose" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open Ask Jul with this finding" }));
+
+    expect(await screen.findByText(/route-selection topic was not added/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Prior question 1")).toHaveValue(firstProxyCarry.question);
+    expect(screen.queryByText("route-selection")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Ask about route selection" }));
+    expect(screen.queryByText("route-selection")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Prepare answer" }));
+    await waitFor(() => {
+      expect(bodies).toHaveLength(2);
+    });
+    expect(bodies[1]).toEqual({
+      question: "How does Jul select a route?",
+      context: { turns: [{ ...firstProxyCarry, topic_ids: sixTopics }], topic_ids: [] },
+    });
+  });
+
+  it("adds the finding topic back to a kept conversation when it fits", async () => {
+    const { bodies } = stubFindingFetch((body) => ({
+      result: localAnswer({ carry_forward: { ...firstProxyCarry, question: body.question } }),
+    }));
+    renderDiagnosisFlow(findingPermission);
+    await openFinding();
+    fireEvent.click(await screen.findByRole("button", { name: "Clear context" }));
+    await askFirstQuestion(firstProxyCarry.question);
+    await screen.findByLabelText("Prior question 1");
+    expect(bodies[0]).toMatchObject({ context: { topic_ids: [] } });
+    fireEvent.click(screen.getByRole("button", { name: "Return to Diagnose" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open Ask Jul with this finding" }));
+
+    expect(await screen.findByText("route-selection")).toBeInTheDocument();
+    expect(screen.getByLabelText("Prior question 1")).toHaveValue(firstProxyCarry.question);
   });
 
   it("does not show a kept conversation to a different Console identity", async () => {
