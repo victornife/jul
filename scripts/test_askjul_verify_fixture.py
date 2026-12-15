@@ -192,11 +192,18 @@ class DisconnectTest(unittest.TestCase):
             def find(self, status, request_id=None, intended=None, sent_under=None):
                 return {**super().find(status), "simulation": {"intent": "differs"}}
 
+        class Disagrees(self.Lab):
+            def find(self, status, request_id=None, intended=None, sent_under=None):
+                found = super().find(status)
+                found["evidence"][0]["selected"]["target"] = S1["PORTAL"]
+                return found
+
         for label, lab, sends, want, reason in (
             ("log_read_failed", TailFails, 1, "partial", "native_read_failed"),
             ("staged_only", Staged, 0, "pending", "serving_not_confirmed"),
             ("identity_shift", Restarted, 0, "changed", "identity_changed_before_request"),
             ("simulation_differs", Rerouted, 0, "changed", "serving_simulation_mismatch"),
+            ("source_disagrees", Disagrees, 0, "changed", "simulation_source_mismatch"),
         ):
             with self.subTest(label=label):
                 entry, sent = self.run_observe(None, False, lab=lab(None, None), raises="")
