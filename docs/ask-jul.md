@@ -482,8 +482,35 @@ The review always matches what will be sent:
   may already have received the request.
 
 The **Routes** page links to Ask Jul with the route-selection topic
-preselected. The link carries no route, host, upstream or configuration
+preselected. That link carries no route, host, upstream or configuration
 value. To test a real route, use the route tester on that page.
+
+From a Diagnose finding, **Open Ask Jul with this finding** moves to Help while
+keeping the finding in the current Console session's memory. The related
+finding stays visible with its target, its freshness at capture and its next
+check. Ask Jul does not recheck the target, so a reload or new traffic can make
+the finding stale; the panel says so. **Return to Diagnose** restores the same
+view without rereading evidence. This does not
+make the finding part of an Ask Jul request: only the normal reviewed question,
+selected documentation context and public build facts can be sent. Ask Jul can
+explain release-matched documentation, but it does not analyze that request.
+Use **Ask about route selection** to prepare a general documentation question;
+provider use still requires the usual exact-request review and confirmation.
+Your Ask Jul conversation, its answers and editable follow-up context stay in
+the same Console memory while you visit Diagnose or another page, so reopening
+Ask Jul continues where you left off. A review that was open when you left is
+withdrawn and must be prepared again; Ask Jul says so when you return.
+Reopening Ask Jul from a finding adds the route-selection topic to a kept
+conversation only when it fits the published carried-topic limit. When the
+conversation already carries the maximum, Ask Jul leaves the conversation
+unchanged and says so; remove a topic or start a new conversation to add it.
+**Remove local finding** detaches only the finding and keeps the conversation;
+use **New conversation** to start over.
+Refreshing or changing the Console identity clears the in-memory handoff and
+the conversation.
+Diagnose and its direct workflow remain usable without `ask:use` or an Ask Jul
+build, and returning to a finding does not make it fresh; choose **Diagnose**
+again when you need current evidence.
 
 ## Read a result
 

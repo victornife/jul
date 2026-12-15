@@ -7,6 +7,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { MemoryRouter } from "react-router-dom";
 import { DiagnosePanel } from "@/features/operations/DiagnosePanel.tsx";
 import { OperationsPanel } from "@/features/operations/OperationsPanel.tsx";
+import { DiagnosisHandoffProvider } from "@/features/operations/DiagnosisHandoffProvider.tsx";
 import { PermissionContext } from "@/auth/usePermission.ts";
 import { authToken, type Diagnosis, type Identity } from "@/api/client.ts";
 
@@ -215,6 +216,16 @@ function requestBody(init?: RequestInit): Record<string, unknown> {
   return JSON.parse(init.body) as Record<string, unknown>;
 }
 
+function renderDiagnosePanel() {
+  return render(
+    <MemoryRouter>
+      <DiagnosisHandoffProvider>
+        <DiagnosePanel />
+      </DiagnosisHandoffProvider>
+    </MemoryRouter>,
+  );
+}
+
 describe("diagnose panel", () => {
   it("sends the scope and renders simulation, observation and attribution separately", async () => {
     const bodies: unknown[] = [];
@@ -224,7 +235,7 @@ describe("diagnose panel", () => {
       bodies.push(JSON.parse(init.body));
       return Promise.resolve(json(finding()));
     });
-    render(<DiagnosePanel />);
+    renderDiagnosePanel();
     fireEvent.change(screen.getByLabelText("Method"), { target: { value: "get" } });
     fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
       target: { value: " 127.0.0.1:18081 " },
@@ -286,7 +297,7 @@ describe("diagnose panel", () => {
     d.limitations = null;
     d.next_check = { confirm: "Check the listener.", jul: null };
     globalThis.fetch = vi.fn(() => Promise.resolve(json(d)));
-    render(<DiagnosePanel />);
+    renderDiagnosePanel();
     fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
       target: { value: "h" },
     });
@@ -338,7 +349,7 @@ describe("diagnose panel", () => {
       },
     ];
     globalThis.fetch = vi.fn(() => Promise.resolve(json(d)));
-    render(<DiagnosePanel />);
+    renderDiagnosePanel();
     fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
       target: { value: "h" },
     });
@@ -373,7 +384,7 @@ describe("diagnose panel", () => {
       },
     ];
     globalThis.fetch = vi.fn(() => Promise.resolve(json(d)));
-    render(<DiagnosePanel />);
+    renderDiagnosePanel();
     fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
       target: { value: "h" },
     });
@@ -392,7 +403,7 @@ describe("diagnose panel", () => {
         json({ error: { code: "rate_limited", message: "a diagnosis is already running" } }, 429),
       ),
     );
-    render(<DiagnosePanel />);
+    renderDiagnosePanel();
     fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
       target: { value: "h" },
     });
@@ -417,7 +428,7 @@ describe("diagnose panel", () => {
           });
         }),
     );
-    render(<DiagnosePanel />);
+    renderDiagnosePanel();
     fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
       target: { value: "h" },
     });
@@ -440,7 +451,7 @@ describe("diagnose panel", () => {
       if (path === "/api/v1/diagnose") return Promise.resolve(json(s1Finding()));
       return Promise.resolve(json(routeProposal(body.action as "review" | "export")));
     });
-    render(<DiagnosePanel />);
+    renderDiagnosePanel();
     fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
       target: { value: "127.0.0.1:18081" },
     });
@@ -485,7 +496,7 @@ describe("diagnose panel", () => {
       const body = requestBody(init) as { action: "review" | "export" };
       return Promise.resolve(json(routeProposal(body.action)));
     });
-    render(<DiagnosePanel />);
+    renderDiagnosePanel();
     fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
       target: { value: "127.0.0.1:18081" },
     });
@@ -508,7 +519,7 @@ describe("diagnose panel", () => {
       }
       return Promise.resolve(json(routeProposal("review")));
     });
-    render(<DiagnosePanel />);
+    renderDiagnosePanel();
     fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
       target: { value: "127.0.0.1:18081" },
     });
@@ -536,7 +547,7 @@ describe("diagnose panel", () => {
       }
       return Promise.resolve(json(routeProposal("review")));
     });
-    render(<DiagnosePanel />);
+    renderDiagnosePanel();
     fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
       target: { value: "127.0.0.1:18081" },
     });
@@ -550,7 +561,9 @@ describe("diagnose panel", () => {
     pending = false;
     fireEvent.click(screen.getByRole("button", { name: "Review route correction" }));
     fireEvent.click(await screen.findByRole("button", { name: "Reject proposal" }));
-    expect(screen.queryByRole("button", { name: "Revalidate and export patch" })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Revalidate and export patch" }),
+    ).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Typed patch export")).not.toBeInTheDocument();
     expect(calls).toEqual(["review", "review"]);
   });
@@ -580,7 +593,7 @@ describe("diagnose panel", () => {
           };
         });
       });
-      render(<DiagnosePanel />);
+      renderDiagnosePanel();
       fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
         target: { value: "127.0.0.1:18081" },
       });
@@ -600,7 +613,9 @@ describe("diagnose panel", () => {
       await screen.findByRole("button", { name: "Review route correction" });
       release?.();
       await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(screen.queryByText("Full native diff, validation and lifecycle")).not.toBeInTheDocument();
+      expect(
+        screen.queryByText("Full native diff, validation and lifecycle"),
+      ).not.toBeInTheDocument();
       expect(
         screen.queryByRole("button", { name: "Revalidate and export patch" }),
       ).not.toBeInTheDocument();
@@ -626,7 +641,11 @@ describe("diagnose panel", () => {
           has: (permission) => identity.permissions.includes(permission),
         }}
       >
-        <DiagnosePanel />
+        <MemoryRouter>
+          <DiagnosisHandoffProvider>
+            <DiagnosePanel />
+          </DiagnosisHandoffProvider>
+        </MemoryRouter>
       </PermissionContext.Provider>
     );
     globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
@@ -665,11 +684,15 @@ describe("diagnose panel", () => {
     const f = vi.fn();
     globalThis.fetch = f;
     render(
-      <PermissionContext.Provider
-        value={{ identity: null, isLoading: false, ready: true, has: () => false }}
-      >
-        <DiagnosePanel />
-      </PermissionContext.Provider>,
+      <MemoryRouter>
+        <PermissionContext.Provider
+          value={{ identity: null, isLoading: false, ready: true, has: () => false }}
+        >
+          <DiagnosisHandoffProvider>
+            <DiagnosePanel />
+          </DiagnosisHandoffProvider>
+        </PermissionContext.Provider>
+      </MemoryRouter>,
     );
     expect(screen.getByRole("status")).toHaveTextContent("status:read");
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
@@ -680,7 +703,9 @@ describe("diagnose panel", () => {
     globalThis.fetch = vi.fn(() => Promise.resolve(json({})));
     render(
       <MemoryRouter>
-        <OperationsPanel tab="diagnose" />
+        <DiagnosisHandoffProvider>
+          <OperationsPanel tab="diagnose" />
+        </DiagnosisHandoffProvider>
       </MemoryRouter>,
     );
     expect(screen.getByRole("link", { name: "Diagnose" })).toHaveAttribute("aria-current", "page");

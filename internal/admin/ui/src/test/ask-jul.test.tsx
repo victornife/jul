@@ -5,11 +5,13 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PermissionContext, type PermissionState } from "@/auth/usePermission.ts";
 import { AskJulPanel } from "@/features/help/AskJulPanel.tsx";
 import { citationProvenance, fitConversation } from "@/features/help/askJulConversation.ts";
+import { DiagnosisHandoffProvider } from "@/features/operations/DiagnosisHandoffProvider.tsx";
+import { DiagnosePanel } from "@/features/operations/DiagnosePanel.tsx";
 
 const build = {
   product: "Jul.IA",
@@ -109,6 +111,36 @@ const answer = {
   provider_egress: "sent",
 };
 
+function routeFinding() {
+  return {
+    schema: "jul.diagnosis.v1",
+    code: "route.unexpected_selection",
+    conclusion: "likely",
+    summary: "The serving route differs from the intended target.",
+    scope: {
+      method: "GET",
+      host: "127.0.0.1:18081",
+      path: "/api/",
+      request_id: "private-diagnosis-id",
+    },
+    simulation: { intent: "differs" },
+    attribution: "unknown",
+    target: { kind: "serving", serving_version: "ev1:abc", boot_id: "boot-1" },
+    evidence: [],
+    limitations: [],
+    freshness: { observed_at: "2026-12-15T12:00:00Z", state: "current" },
+    provenance: {
+      producer: "jul",
+      evidence_reads: 1,
+      records_read: 0,
+      bytes_read: 0,
+      duration_ms: 1,
+      provider: "not_used",
+    },
+    next_check: { confirm: "Compare the selected route with the intended target." },
+  };
+}
+
 function response(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,
@@ -140,11 +172,34 @@ function renderPanel(state?: unknown, permission?: PermissionState) {
     <QueryClientProvider client={queryClient}>
       <PermissionContext.Provider value={permission ?? defaultPermission}>
         <MemoryRouter initialEntries={[{ pathname: "/help", state }]}>
-          <AskJulPanel />
+          <DiagnosisHandoffProvider>
+            <AskJulPanel />
+          </DiagnosisHandoffProvider>
         </MemoryRouter>
       </PermissionContext.Provider>
     </QueryClientProvider>,
   );
+}
+
+function renderDiagnosisFlow(permission: PermissionState) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const tree = (currentPermission: PermissionState) => (
+    <QueryClientProvider client={queryClient}>
+      <PermissionContext.Provider value={currentPermission}>
+        <MemoryRouter initialEntries={["/operations/diagnose"]}>
+          <DiagnosisHandoffProvider>
+            <Routes>
+              <Route path="/operations/diagnose" element={<DiagnosePanel />} />
+              <Route path="/help" element={<AskJulPanel />} />
+            </Routes>
+          </DiagnosisHandoffProvider>
+        </MemoryRouter>
+      </PermissionContext.Provider>
+    </QueryClientProvider>
+  );
+  return { ...render(tree(permission)), tree };
 }
 
 afterEach(() => {
@@ -152,6 +207,157 @@ afterEach(() => {
 });
 
 describe("Ask Jul Help", () => {
+  it("keeps a route finding local while moving between Diagnose and provider-off Ask Jul", async () => {
+    const permissions = ["status:read", "observability:read", "ask:use"];
+    const permission: PermissionState = {
+      identity: {
+        principal: "operator-a",
+        role: "admin",
+        token_id: "token-a",
+        permissions,
+        legacy: false,
+      },
+      isLoading: false,
+      ready: true,
+      has: (value) => permissions.includes(value),
+    };
+    const disabledOverview = {
+      ...overview,
+      provider: { state: "not_configured", credential_owner: "deployment-admin" },
+    };
+    const diagnosis = routeFinding();
+    const prepareBodies: Record<string, unknown>[] = [];
+    const requestPaths: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = pathFromInput(input);
+        requestPaths.push(path);
+        if (path === "/api/v1/diagnose") return Promise.resolve(response(diagnosis));
+        if (path === "/api/ask-jul") return Promise.resolve(response(disabledOverview));
+        if (path === "/api/ask-jul/prepare") {
+          prepareBodies.push(JSON.parse(requestBody(init?.body)) as Record<string, unknown>);
+          return Promise.resolve(
+            response({
+              result: {
+                ...answer,
+                status: "disabled",
+                reason: "provider_not_configured",
+                provider_egress: "not_sent",
+                guidance: [],
+                citations: [],
+              },
+            }),
+          );
+        }
+        return Promise.resolve(response({ error: "not_found" }, 404));
+      }),
+    );
+
+    const flow = renderDiagnosisFlow(permission);
+    fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
+      target: { value: "127.0.0.1:18081" },
+    });
+    fireEvent.change(screen.getByLabelText("Path (no query)"), {
+      target: { value: "/api/" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    await screen.findByLabelText("Diagnosis finding");
+    fireEvent.click(screen.getByRole("button", { name: "Open Ask Jul with this finding" }));
+
+    expect(await screen.findByLabelText("Related diagnosis")).toHaveTextContent(
+      "The serving route differs from the intended target.",
+    );
+    expect(screen.getByLabelText("Related diagnosis")).toHaveTextContent(
+      "freshness at capture: current",
+    );
+    expect(screen.getByRole("note")).toHaveTextContent("Ask Jul does not recheck this target.");
+    expect(screen.getByLabelText("Related diagnosis")).toHaveTextContent(
+      "This finding stays in browser memory and is not sent to Ask Jul.",
+    );
+    expect(screen.queryByText(/Ask Jul requires an explicit ask:use/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Ask about route selection" }));
+    fireEvent.click(screen.getByRole("button", { name: "Prepare answer" }));
+    expect(await screen.findByText("Provider egress:")).toHaveTextContent("not sent");
+    expect(prepareBodies).toHaveLength(1);
+    expect(prepareBodies[0]).toMatchObject({
+      question: "How does Jul select a route?",
+      context: { turns: [], topic_ids: ["route-selection"] },
+    });
+    const serializedRequest = JSON.stringify(prepareBodies[0]);
+    expect(serializedRequest).not.toContain("private-diagnosis-id");
+    expect(serializedRequest).not.toContain("127.0.0.1:18081");
+    expect(serializedRequest).not.toContain("ev1:abc");
+    expect(requestPaths).not.toContain("/api/ask-jul/confirm");
+
+    fireEvent.click(screen.getByRole("button", { name: "Return to Diagnose" }));
+    expect(await screen.findByLabelText("Diagnosis finding")).toHaveTextContent(
+      "The serving route differs from the intended target.",
+    );
+    expect(screen.getByLabelText("Host (with port when not 80/443)")).toHaveValue(
+      "127.0.0.1:18081",
+    );
+
+    const deniedPermission: PermissionState = {
+      identity: {
+        principal: "operator-b",
+        role: "viewer",
+        token_id: "token-b",
+        permissions: ["observability:read"],
+        legacy: false,
+      },
+      isLoading: false,
+      ready: true,
+      has: (value) => value === "observability:read",
+    };
+    flow.rerender(flow.tree(deniedPermission));
+    await waitFor(() => {
+      expect(screen.queryByLabelText("Diagnosis finding")).not.toBeInTheDocument();
+      expect(screen.getByRole("status")).toHaveTextContent("status:read");
+    });
+  });
+
+  it("keeps Diagnose usable and offers return when Ask Jul permission is absent", async () => {
+    const permissions = ["status:read", "observability:read"];
+    const permission: PermissionState = {
+      identity: {
+        principal: "diagnose-only",
+        role: "diagnose",
+        token_id: "diagnose-token",
+        permissions,
+        legacy: false,
+      },
+      isLoading: false,
+      ready: true,
+      has: (value) => permissions.includes(value),
+    };
+    const requestPaths: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const path = pathFromInput(input);
+        requestPaths.push(path);
+        if (path === "/api/v1/diagnose") return Promise.resolve(response(routeFinding()));
+        return Promise.resolve(response({ error: "not_found" }, 404));
+      }),
+    );
+
+    renderDiagnosisFlow(permission);
+    fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
+      target: { value: "127.0.0.1:18081" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    await screen.findByLabelText("Diagnosis finding");
+    fireEvent.click(screen.getByRole("button", { name: "Open Ask Jul with this finding" }));
+
+    expect(await screen.findByLabelText("Related diagnosis")).toBeInTheDocument();
+    expect(screen.getByText(/requires an explicit/)).toBeInTheDocument();
+    expect(requestPaths).toEqual(["/api/v1/diagnose"]);
+    fireEvent.click(screen.getByRole("button", { name: "Return to Diagnose" }));
+    expect(await screen.findByLabelText("Diagnosis finding")).toBeInTheDocument();
+  });
+
   it("keeps the ordinary Help path and performs no request without ask:use", () => {
     const fetch = vi.fn();
     vi.stubGlobal("fetch", fetch);
@@ -984,6 +1190,198 @@ async function askFirstQuestion(text: string) {
 }
 
 describe("Ask Jul conversations", () => {
+  const findingPermissions = ["status:read", "observability:read", "ask:use"];
+  const findingPermission: PermissionState = {
+    identity: {
+      principal: "operator-a",
+      role: "admin",
+      token_id: "token-a",
+      permissions: findingPermissions,
+      legacy: false,
+    },
+    isLoading: false,
+    ready: true,
+    has: (value) => findingPermissions.includes(value),
+  };
+
+  async function openFinding() {
+    fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
+      target: { value: "127.0.0.1:18081" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    await screen.findByLabelText("Diagnosis finding");
+    fireEvent.click(screen.getByRole("button", { name: "Open Ask Jul with this finding" }));
+    await screen.findByLabelText("Related diagnosis");
+  }
+
+  function stubFindingFetch(prepare: (body: { question?: string }) => unknown) {
+    const bodies: { question?: string; context?: unknown }[] = [];
+    const confirms: unknown[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = pathFromInput(input);
+        if (path === "/api/v1/diagnose") return Promise.resolve(response(routeFinding()));
+        if (path === "/api/ask-jul") return Promise.resolve(response(overview));
+        if (path === "/api/ask-jul/confirm") {
+          confirms.push(JSON.parse(requestBody(init?.body)));
+          return Promise.resolve(
+            response({ ...localAnswer(), status: "cancelled", carry_forward: undefined }),
+          );
+        }
+        const body = JSON.parse(requestBody(init?.body)) as (typeof bodies)[number];
+        bodies.push(body);
+        return Promise.resolve(response(prepare(body)));
+      }),
+    );
+    return { bodies, confirms };
+  }
+
+  it("keeps the conversation across a Diagnose round trip and when the finding is removed", async () => {
+    const { bodies } = stubFindingFetch((body) => ({
+      result: localAnswer({ carry_forward: { ...firstProxyCarry, question: body.question } }),
+    }));
+    renderDiagnosisFlow(findingPermission);
+    await openFinding();
+    await askFirstQuestion(firstProxyCarry.question);
+    expect(await screen.findByLabelText("Prior question 1")).toHaveValue(firstProxyCarry.question);
+    expect(screen.getByText(/Run Jul with --proxy, then validate/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Return to Diagnose" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open Ask Jul with this finding" }));
+    expect(await screen.findByLabelText("Prior question 1")).toHaveValue(firstProxyCarry.question);
+    expect(screen.getByText(/Run Jul with --proxy, then validate/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Related diagnosis")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove local finding" }));
+    expect(screen.queryByLabelText("Related diagnosis")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Prior question 1")).toHaveValue(firstProxyCarry.question);
+    expect(screen.getByText(/Run Jul with --proxy, then validate/)).toBeInTheDocument();
+    expect(screen.getByText("route-selection")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Your question"), {
+      target: { value: "How do I validate that?" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Prepare answer" }));
+    await waitFor(() => {
+      expect(bodies).toHaveLength(2);
+    });
+    expect(bodies[1]).toEqual({
+      question: "How do I validate that?",
+      context: { turns: [firstProxyCarry], topic_ids: ["route-selection"] },
+    });
+    expect(await screen.findByLabelText("Prior question 2")).toHaveValue("How do I validate that?");
+  });
+
+  it("attaches the finding topic to a kept conversation only within the topic limit", async () => {
+    const sixTopics = ["first-proxy", "cli-check", "tls", "cache", "waf", "upstreams"];
+    const { bodies } = stubFindingFetch((body) => ({
+      result: localAnswer({
+        carry_forward: { ...firstProxyCarry, question: body.question, topic_ids: sixTopics },
+      }),
+    }));
+    renderDiagnosisFlow(findingPermission);
+    await openFinding();
+    fireEvent.click(await screen.findByRole("button", { name: "Clear context" }));
+    await askFirstQuestion(firstProxyCarry.question);
+    await screen.findByLabelText("Prior question 1");
+    fireEvent.click(screen.getByRole("button", { name: "Return to Diagnose" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open Ask Jul with this finding" }));
+
+    expect(await screen.findByText(/route-selection topic was not added/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Prior question 1")).toHaveValue(firstProxyCarry.question);
+    expect(screen.queryByText("route-selection")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Ask about route selection" }));
+    expect(screen.queryByText("route-selection")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Prepare answer" }));
+    await waitFor(() => {
+      expect(bodies).toHaveLength(2);
+    });
+    expect(bodies[1]).toEqual({
+      question: "How does Jul select a route?",
+      context: { turns: [{ ...firstProxyCarry, topic_ids: sixTopics }], topic_ids: [] },
+    });
+  });
+
+  it("adds the finding topic back to a kept conversation when it fits", async () => {
+    const { bodies } = stubFindingFetch((body) => ({
+      result: localAnswer({ carry_forward: { ...firstProxyCarry, question: body.question } }),
+    }));
+    renderDiagnosisFlow(findingPermission);
+    await openFinding();
+    fireEvent.click(await screen.findByRole("button", { name: "Clear context" }));
+    await askFirstQuestion(firstProxyCarry.question);
+    await screen.findByLabelText("Prior question 1");
+    expect(bodies[0]).toMatchObject({ context: { topic_ids: [] } });
+    fireEvent.click(screen.getByRole("button", { name: "Return to Diagnose" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open Ask Jul with this finding" }));
+
+    expect(await screen.findByText("route-selection")).toBeInTheDocument();
+    expect(screen.getByLabelText("Prior question 1")).toHaveValue(firstProxyCarry.question);
+  });
+
+  it("does not show a kept conversation to a different Console identity", async () => {
+    stubFindingFetch((body) => ({
+      result: localAnswer({ carry_forward: { ...firstProxyCarry, question: body.question } }),
+    }));
+    const flow = renderDiagnosisFlow(findingPermission);
+    await openFinding();
+    await askFirstQuestion(firstProxyCarry.question);
+    await screen.findByLabelText("Prior question 1");
+    fireEvent.click(screen.getByRole("button", { name: "Return to Diagnose" }));
+    await screen.findByLabelText("Diagnosis finding");
+
+    const otherPermission: PermissionState = {
+      ...findingPermission,
+      identity: {
+        principal: "operator-b",
+        role: "admin",
+        token_id: "token-b",
+        permissions: findingPermissions,
+        legacy: false,
+      },
+    };
+    flow.rerender(flow.tree(otherPermission));
+    await waitFor(() => {
+      expect(screen.queryByLabelText("Diagnosis finding")).not.toBeInTheDocument();
+    });
+    await openFinding();
+    expect(await screen.findByLabelText("Your question")).toHaveValue("");
+    expect(screen.queryByLabelText("Prior question 1")).toBeNull();
+    expect(screen.queryByText(/Run Jul with --proxy, then validate/)).toBeNull();
+  });
+
+  it("withdraws an open review on leaving and keeps the earlier conversation", async () => {
+    const { confirms } = stubFindingFetch((body) =>
+      body.question === firstProxyCarry.question
+        ? { result: localAnswer() }
+        : {
+            preview: previewFor("open-review", body.question ?? "", []),
+            result: answer,
+          },
+    );
+    renderDiagnosisFlow(findingPermission);
+    await openFinding();
+    await askFirstQuestion(firstProxyCarry.question);
+    await screen.findByLabelText("Prior question 1");
+    await askFirstQuestion("Why does my request match this route?");
+    expect(await screen.findByRole("button", { name: "Send to provider" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Return to Diagnose" }));
+    await waitFor(() => {
+      expect(confirms).toEqual([
+        expect.objectContaining({ token: "open-review", confirmed: false }),
+      ]);
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Open Ask Jul with this finding" }));
+    expect(await screen.findByLabelText("Prior question 1")).toHaveValue(firstProxyCarry.question);
+    expect(screen.queryByRole("button", { name: "Send to provider" })).toBeNull();
+    expect(screen.getByText(/The review you had open was withdrawn/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Your question")).toHaveValue(
+      "Why does my request match this route?",
+    );
+  });
+
   it("asks a follow-up with the generated carry-forward and no manual editing", async () => {
     const bodies: { question?: string; context?: { turns?: unknown[] } }[] = [];
     vi.stubGlobal(

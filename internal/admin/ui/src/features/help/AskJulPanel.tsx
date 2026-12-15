@@ -4,7 +4,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
   ApiError,
@@ -18,32 +18,23 @@ import {
   type AskJulTurn,
 } from "@/api/client.ts";
 import { usePermission } from "@/auth/usePermission.ts";
+import { useDiagnosisHandoff } from "@/features/operations/diagnosisHandoff.ts";
 import { Button, Loading, PageHeader } from "@/components/ui.tsx";
 import {
   buildTopicID,
   citationProvenance,
   fitConversation,
+  interruptionNotice,
+  nextTurnKeyOf,
   sourceRef,
+  withTopic,
   toRequestContext,
+  type ContextDecision,
   type ConversationState,
+  type LastTurn,
 } from "@/features/help/askJulConversation.ts";
 
 const routeTopicID = "route-selection";
-
-type ContextUse = NonNullable<AskJulResult["context_use"]>;
-
-interface ContextDecision {
-  readonly use: ContextUse;
-  readonly source: NonNullable<AskJulResult["context_use_source"]>;
-}
-
-/** The last asked turn, kept so the operator can ask it again with the other context choice. */
-interface LastTurn {
-  readonly request: { readonly question_id?: string; readonly question?: string };
-  /** The conversation as it was before this turn. */
-  readonly context: ConversationState;
-  readonly decision?: ContextDecision;
-}
 
 /** Resolves undefined once signal aborts, so a wait can be cancelled. */
 function abortedBy(signal: AbortSignal): Promise<undefined> {
@@ -169,7 +160,12 @@ function expiryTime(expiresAt: string): string {
 
 export function AskJulPanel() {
   const location = useLocation();
-  const initialTopicID = initialTopicFromState(location.state);
+  const navigate = useNavigate();
+  const handoff = useDiagnosisHandoff();
+  const routesTopicID = initialTopicFromState(location.state);
+  const initialTopicID = handoff.diagnosis ? routeTopicID : routesTopicID;
+  // Read once: the conversation kept while the operator visited another page.
+  const [saved] = useState(() => handoff.askJulConversation);
   const { identity, has } = usePermission();
   const principal = identity?.principal ?? "";
   const canAsk = has("ask:use");
@@ -180,19 +176,29 @@ export function AskJulPanel() {
     retry: false,
     refetchOnWindowFocus: false,
   });
-  const [question, setQuestion] = useState("");
-  const [questionID, setQuestionID] = useState<string | undefined>();
-  const [context, setContextState] = useState<ConversationState>(() => ({
-    turns: [],
-    topic_ids: initialTopicID ? [initialTopicID] : [],
-  }));
+  const [question, setQuestion] = useState(saved?.question ?? "");
+  const [questionID, setQuestionID] = useState<string | undefined>(saved?.questionID);
+  const [context, setContextState] = useState<ConversationState>(
+    () =>
+      saved?.context ?? {
+        turns: [],
+        topic_ids: initialTopicID ? [initialTopicID] : [],
+      },
+  );
   const [preview, setPreview] = useState<AskJulPreview>();
-  const [result, setResult] = useState<AskJulResult>();
+  const [result, setResult] = useState<AskJulResult | undefined>(saved?.result);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState(() => interruptionNotice(saved?.interrupted));
   const [busy, setBusy] = useState(false);
+  // A topic to attach to a kept conversation once the published limits are
+  // known, so attaching never pushes valid context past them.
+  const [pendingTopic, setPendingTopic] = useState(() =>
+    saved && initialTopicID && !saved.context.topic_ids.includes(initialTopicID)
+      ? initialTopicID
+      : undefined,
+  );
   const controller = useRef<AbortController | undefined>(undefined);
-  const nextTurnKey = useRef(0);
+  const nextTurnKey = useRef(saved ? nextTurnKeyOf(saved.context) : 0);
   // Increments on every context change so a preparation started against an
   // earlier context can never become the reviewed request.
   const contextGeneration = useRef(0);
@@ -200,7 +206,7 @@ export function AskJulPanel() {
   previewRef.current = preview;
   const mounted = useRef(true);
   const noticeSeq = useRef(0);
-  const lastTurn = useRef<LastTurn | undefined>(undefined);
+  const lastTurn = useRef<LastTurn | undefined>(saved?.lastTurn);
   // Reviews whose withdrawal is still in flight; page exit repeats it with
   // keepalive so leaving mid-withdrawal cannot strand a sendable token.
   const retiring = useRef(new Set<AskJulPreview>());
@@ -214,23 +220,51 @@ export function AskJulPanel() {
     [preview],
   );
 
+  // The latest state, saved when Ask Jul unmounts so a visit to Diagnose or
+  // another page keeps the conversation.
+  const latest = useRef({ context, question, questionID, result, busy });
+  latest.current = { context, question, questionID, result, busy };
+  const saveConversation = useRef(handoff.saveAskJulConversation);
+  saveConversation.current = handoff.saveAskJulConversation;
+  const startedPrincipal = useRef(principal);
+  const startedTopic = useRef(initialTopicID);
+
   useEffect(() => {
+    if (startedTopic.current === initialTopicID) return;
+    startedTopic.current = initialTopicID;
+    // A newly attached topic joins the conversation; detaching a finding
+    // removes only the finding, never the conversation or its topics.
+    if (initialTopicID) setPendingTopic(initialTopicID);
+  }, [initialTopicID]);
+
+  const limits = overviewQuery.data?.limits;
+  useEffect(() => {
+    if (!pendingTopic || !limits) return;
+    setPendingTopic(undefined);
+    attachTopic(pendingTopic, limits);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- attach once per pending topic, against the current context
+  }, [pendingTopic, limits]);
+
+  useEffect(() => {
+    if (startedPrincipal.current === principal) return;
+    startedPrincipal.current = principal;
     controller.current?.abort();
     contextGeneration.current += 1;
-    // A different principal or Routes topic starts over; never leave the old
-    // reviewed request sendable on Jul.
+    // A different principal starts over; never leave the old reviewed
+    // request sendable on Jul.
     void retirePreview(previewRef.current);
     previewRef.current = undefined;
     lastTurn.current = undefined;
     switchRestore.current = undefined;
-    setContextState({ turns: [], topic_ids: initialTopicID ? [initialTopicID] : [] });
+    const topic = startedTopic.current;
+    setContextState({ turns: [], topic_ids: topic ? [topic] : [] });
     setPreview(undefined);
     setResult(undefined);
     setQuestion("");
     setQuestionID(undefined);
     setError("");
     announce("");
-  }, [principal, initialTopicID]);
+  }, [principal]);
 
   useEffect(() => {
     mounted.current = true;
@@ -272,8 +306,21 @@ export function AskJulPanel() {
       mounted.current = false;
       window.removeEventListener("pagehide", onPageHide);
       window.removeEventListener("pageshow", onPageShow);
-      controller.current?.abort();
       const current = previewRef.current;
+      const state = latest.current;
+      const restore = switchRestore.current;
+      let interrupted: "prepare" | "review" | "send" | undefined;
+      if (current) interrupted = state.busy ? "send" : "review";
+      else if (state.busy) interrupted = "prepare";
+      saveConversation.current({
+        context: restore?.context ?? state.context,
+        question: state.question,
+        questionID: state.questionID,
+        result: restore ? restore.result : current ? undefined : state.result,
+        lastTurn: restore ? restore.last : interrupted ? undefined : lastTurn.current,
+        interrupted,
+      });
+      controller.current?.abort();
       previewRef.current = undefined;
       void retirePreview(current, true);
     };
@@ -389,6 +436,22 @@ export function AskJulPanel() {
       reportRetirement(current, "Follow-up context changed.");
     }
     setContextState(update);
+  }
+
+  /**
+   * Adds a source topic only when it fits the published topic limit; the
+   * conversation and its turns are never trimmed to make room.
+   */
+  function attachTopic(id: string, published: { carried_topics: number }): boolean {
+    if (context.topic_ids.includes(id)) return true;
+    if (!withTopic(context, id, published)) {
+      announce(
+        `The ${id} topic was not added: this conversation already carries the maximum of ${String(published.carried_topics)} source topics. Your conversation is unchanged; remove a topic to make room, or start a new conversation.`,
+      );
+      return false;
+    }
+    changeContext((current) => withTopic(current, id, published) ?? current);
+    return true;
   }
 
   function addCarryForward(next: AskJulResult) {
@@ -691,6 +754,61 @@ export function AskJulPanel() {
         Never paste private data. Answers are guidance only; Jul does not execute model output.
       </p>
 
+      {handoff.diagnosis ? (
+        <section
+          aria-label="Related diagnosis"
+          className="space-y-2 rounded-md border border-jul-border bg-jul-surface p-4"
+        >
+          <h2 className="font-medium">Related Diagnose finding (local to this Console)</h2>
+          <p>
+            <code>{handoff.diagnosis.code}</code> · {handoff.diagnosis.conclusion}
+          </p>
+          <p className="text-sm">{handoff.diagnosis.summary}</p>
+          <p className="text-xs text-jul-muted">
+            Target {handoff.diagnosis.target.serving_version ?? "-"} · freshness at capture:{" "}
+            {handoff.diagnosis.freshness.state} · captured {handoff.diagnosis.freshness.observed_at}
+          </p>
+          <p
+            role="note"
+            className="rounded-md border border-jul-warning/40 bg-jul-warning/10 p-2 text-sm"
+          >
+            Ask Jul does not recheck this target. A reload or new traffic since capture can make
+            this finding stale; return to Diagnose and run <strong>Diagnose</strong> again before
+            acting on it.
+          </p>
+          <p className="text-sm">Next check: {handoff.diagnosis.next_check.confirm}</p>
+          <p className="text-xs text-jul-muted">
+            This finding stays in browser memory and is not sent to Ask Jul. Ask Jul can explain
+            release-matched documentation, but it does not analyze this request. A question you
+            prepare follows the normal exact-request review and confirmation flow.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="secondary"
+              onClick={() => {
+                void navigate("/operations/diagnose");
+              }}
+            >
+              Return to Diagnose
+            </Button>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                if (limits) attachTopic(routeTopicID, limits);
+                setQuestion("How does Jul select a route?");
+                setQuestionID(undefined);
+              }}
+              disabled={!canAsk || busy}
+            >
+              Ask about route selection
+            </Button>
+            <Button variant="ghost" onClick={handoff.clearDiagnosis}>
+              Remove local finding
+            </Button>
+          </div>
+        </section>
+      ) : null}
+
       {!canAsk ? (
         <div
           role="status"
@@ -757,7 +875,7 @@ export function AskJulPanel() {
             </details>
           </section>
 
-          {initialTopicID && (
+          {routesTopicID && !handoff.diagnosis && (
             <p className="text-sm text-jul-accent">
               Context from Routes: Location selection only. No configured route values were sent.
             </p>

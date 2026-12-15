@@ -1064,6 +1064,113 @@ async function mockIdentity(page: Page, identity: unknown): Promise<void> {
 }
 
 test.describe("Ask Jul Help (browser)", () => {
+  test("opens a route finding in Ask Jul without sending the finding", async ({ page }) => {
+    await setupApiMocks(page);
+    await mockIdentity(page, {
+      ...VIEWER_IDENTITY,
+      permissions: [...VIEWER_IDENTITY.permissions, "ask:use"],
+    });
+
+    const finding = {
+      schema: "jul.diagnosis.v1",
+      code: "route.unexpected_selection",
+      conclusion: "likely",
+      summary: "The serving route differs from the intended target.",
+      scope: {
+        method: "GET",
+        host: "127.0.0.1:18081",
+        path: "/api/",
+        request_id: "private-diagnosis-id",
+      },
+      simulation: { intent: "differs" },
+      attribution: "unknown",
+      target: { kind: "serving", serving_version: "ev1:abc", boot_id: "boot-1" },
+      evidence: [],
+      limitations: [],
+      freshness: { observed_at: "2026-12-15T12:00:00Z", state: "current" },
+      provenance: {
+        producer: "jul",
+        evidence_reads: 1,
+        records_read: 0,
+        bytes_read: 0,
+        duration_ms: 1,
+        provider: "not_used",
+      },
+      next_check: { confirm: "Compare the selected route with the intended target." },
+    };
+    const prepared: unknown[] = [];
+    let confirmations = 0;
+    await page.route("/api/v1/diagnose", (route) => json(route, finding));
+    await page.route("/api/ask-jul", (route) => json(route, ASKJUL_OVERVIEW));
+    await page.route("/api/ask-jul/prepare", async (route) => {
+      prepared.push(route.request().postDataJSON());
+      return json(route, {
+        result: {
+          ...ASKJUL_LOCAL_RESULT,
+          question: "How does Jul select a route?",
+          guidance: [],
+          citations: [],
+        },
+      });
+    });
+    await page.route("/api/ask-jul/confirm", async (route) => {
+      confirmations += 1;
+      return json(route, { error: "unexpected_provider_confirmation" }, 500);
+    });
+
+    await page.goto("/operations/diagnose");
+    await page.getByLabel("Host (with port when not 80/443)").fill("127.0.0.1:18081");
+    await page.getByLabel("Path (no query)").fill("/api/");
+    await page.getByLabel("Path (no query)").press("Enter");
+    await expect(page.getByLabel("Diagnosis finding")).toContainText(
+      "The serving route differs from the intended target.",
+    );
+    await page.getByRole("button", { name: "Open Ask Jul with this finding" }).press("Enter");
+
+    const related = page.getByLabel("Related diagnosis");
+    await expect(related).toContainText("route.unexpected_selection");
+    await expect(related).toContainText("freshness at capture: current");
+    await expect(related.getByRole("note")).toContainText("run Diagnose again");
+    await expect(related).toContainText("not sent to Ask Jul");
+    await page.getByRole("button", { name: "Ask about route selection" }).press("Enter");
+    await expect(page.getByLabel("Your question")).toHaveValue("How does Jul select a route?");
+    await page.getByRole("button", { name: "Prepare answer" }).press("Enter");
+    await expect(page.locator("p").filter({ hasText: "Provider egress:" })).toContainText(
+      "not sent",
+    );
+    expect(prepared).toEqual([
+      {
+        question: "How does Jul select a route?",
+        context: { turns: [], topic_ids: ["route-selection"] },
+      },
+    ]);
+    expect(JSON.stringify(prepared)).not.toContain("private-diagnosis-id");
+    expect(JSON.stringify(prepared)).not.toContain("127.0.0.1:18081");
+    expect(JSON.stringify(prepared)).not.toContain("ev1:abc");
+    expect(confirmations).toBe(0);
+
+    await page.getByRole("button", { name: "Return to Diagnose" }).press("Enter");
+    await expect(page.getByLabel("Diagnosis finding")).toContainText(
+      "The serving route differs from the intended target.",
+    );
+    await expect(page.getByLabel("Host (with port when not 80/443)")).toHaveValue(
+      "127.0.0.1:18081",
+    );
+
+    await page.getByRole("button", { name: "Open Ask Jul with this finding" }).press("Enter");
+    await expect(page.locator("p").filter({ hasText: "Provider egress:" })).toContainText(
+      "not sent",
+    );
+    await expect(page.getByLabel("Your question")).toHaveValue("How does Jul select a route?");
+    await page.getByRole("button", { name: "Remove local finding" }).press("Enter");
+    await expect(page.getByLabel("Related diagnosis")).toHaveCount(0);
+    await expect(page.locator("p").filter({ hasText: "Provider egress:" })).toContainText(
+      "not sent",
+    );
+    await expect(page.getByText("route-selection", { exact: true })).toBeVisible();
+    expect(prepared).toHaveLength(1);
+  });
+
   test("opens by keyboard, gives local guidance, and reports no provider egress", async ({
     page,
   }) => {
@@ -1286,7 +1393,11 @@ for (const withdrawal of ["acknowledged", "unconfirmed"] as const) {
     await page.route("/api/ask-jul/confirm", async (route) => {
       confirmations.push(route.request().postDataJSON() as { token: string; confirmed: boolean });
       if (withdrawal === "unconfirmed") return json(route, { error: "unavailable" }, 503);
-      return json(route, { ...ASKJUL_LOCAL_RESULT, status: "cancelled", provider_egress: "not_sent" });
+      return json(route, {
+        ...ASKJUL_LOCAL_RESULT,
+        status: "cancelled",
+        provider_egress: "not_sent",
+      });
     });
 
     await page.goto("/");
@@ -1301,12 +1412,12 @@ for (const withdrawal of ["acknowledged", "unconfirmed"] as const) {
     await expect(page.getByRole("heading", { name: "Ask Jul" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Send to provider" })).toHaveCount(0);
     await expect(page.getByRole("heading", { name: "Review before sending" })).toHaveCount(0);
-    await expect.poll(() => confirmations.length).toBeGreaterThanOrEqual(
-      withdrawal === "unconfirmed" ? 2 : 1,
-    );
-    expect(confirmations.every(({ token, confirmed }) => token.startsWith("back-token-") && !confirmed)).toBe(
-      true,
-    );
+    await expect
+      .poll(() => confirmations.length)
+      .toBeGreaterThanOrEqual(withdrawal === "unconfirmed" ? 2 : 1);
+    expect(
+      confirmations.every(({ token, confirmed }) => token.startsWith("back-token-") && !confirmed),
+    ).toBe(true);
 
     const questionField = page.getByLabel("Your question");
     if ((await questionField.inputValue()) === "")

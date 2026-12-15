@@ -15,6 +15,7 @@ import { PluginsPanel } from "@/features/plugins/PluginsPanel.tsx";
 import { StreamsPanel } from "@/features/streams/StreamsPanel.tsx";
 import { SearchPanel } from "@/features/search/SearchPanel.tsx";
 import { OperationsPanel } from "@/features/operations/OperationsPanel.tsx";
+import { DiagnosisHandoffProvider } from "@/features/operations/DiagnosisHandoffProvider.tsx";
 import { AuditPanel } from "@/features/security/AuditPanel.tsx";
 import { ConfigPanel } from "@/features/config/ConfigPanel.tsx";
 import { Button, Loading } from "@/components/ui.tsx";
@@ -77,7 +78,13 @@ const AskJulPanel = lazy(() =>
 export function App() {
   return (
     <Routes>
-      <Route element={<Layout />}>
+      <Route
+        element={
+          <DiagnosisHandoffProvider>
+            <Layout />
+          </DiagnosisHandoffProvider>
+        }
+      >
         <Route path="/" element={<OverviewPanel />} />
         <Route path="/routes" element={<RoutesPanel />} />
         <Route
