@@ -82,6 +82,8 @@ func dispatchRemoteSubcommand(args []string) (handled bool, code int) {
 		return true, cmdRemoteDiagnostics(args[1:])
 	case "diagnose":
 		return true, cmdRemoteDiagnose(args[1:])
+	case "propose":
+		return true, cmdRemoteProposal(args[1:])
 	case "cache":
 		return true, cmdRemoteCache(args[1:])
 	default:

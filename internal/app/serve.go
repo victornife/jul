@@ -929,13 +929,13 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 	// (a process with no config file is file_owned/no_config_file, ADR 0019
 	// §9.1.1). It never gates anything itself — the coordinator and the admin
 	// denial gate are the enforcement points — so a nil dependency is safe.
-	deps.Authority = func() admin.ConfigAuthorityStatus {
+	deps.AuthorityForConfig = func(source *config.Config) admin.ConfigAuthorityStatus {
 		status := admin.ConfigAuthorityStatus{
 			Mode:   authority.String(),
 			Source: string(authoritySource),
 		}
 		if coordinator != nil {
-			state, reason := coordinator.currentConfigState()
+			state, reason := coordinator.currentConfigStateForConfig(source)
 			status.ConfigState = string(state)
 			status.InconsistentReason = string(reason)
 		}
@@ -955,6 +955,9 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 			status.DiskRawDigest = truncatedDigest(bst.DiskRawSHA256)
 		}
 		return status
+	}
+	deps.Authority = func() admin.ConfigAuthorityStatus {
+		return deps.AuthorityForConfig(nil)
 	}
 	// ADR 0019 §12's fourth event-driven drift trigger: an explicit,
 	// operator- or Console-initiated refresh, distinct from the other three

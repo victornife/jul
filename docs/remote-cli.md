@@ -21,6 +21,7 @@ API. The sharing evaluator exception is described below.
 | `jul export` | `GET /api/v1/config/export` |
 | `jul diagnostics` | `GET /api/v1/status` + `GET /api/v1/capabilities` |
 | `jul diagnose` | `POST /api/v1/diagnose` (read-only; see [Diagnose a request](ask-jul.md#diagnose-a-request)) |
+| `jul propose` | `POST /api/v1/diagnose/proposal` (fixed S1 review/export; see [route-correction walkthrough](ask-jul.md#review-a-route-correction)) |
 | `jul postcondition` | `POST /api/sharing/postcondition/evaluate` (read-only sharing evaluator; outside `/api/v1`) |
 | `jul apply --adopt-external` | adoption preview + mutation + polling |
 | `jul cache inspect` | `POST /api/v1/cache/inspect` |
@@ -34,6 +35,39 @@ object names which one and the serving version it was compared with. Exact raw T
 local expert workflow and is deliberately not part of v1. Remote diagnostics is
 also deliberately smaller than local `jul doctor` / `jul support-bundle` because
 v1 does not publish a remote support-bundle endpoint.
+
+### Route-correction proposal (`jul propose`)
+
+`jul propose --diagnosis-file finding.json` asks Jul to revalidate a
+`jul.diagnosis.v1` finding and review the native plan for the one supported S1
+operation: removing the exact `/api/` location on `127.0.0.1:18081`. Save the
+JSON review and inspect it before running `--export --review-file` to revalidate
+that review and print the typed patch handoff. The endpoint requires
+`status:read`, `observability:read`, `config:write` and
+`config:raw`.
+
+The command never applies, stages, writes or reloads configuration. Export is
+bound to the reviewed source `base_version` and authority; if the diagnosis,
+serving target or authority is stale, rerun Diagnose. If the base or authority
+changed, save and inspect a fresh review before retrying export. A changed
+source returns `stale_base_version`; changed diagnosis/serving/auth/authority returns
+`stale_evidence` (exit 5). Managed and file-owned modes both stop at the
+review/export boundary. The assessment shows the full native diff, including
+the 65 value-free wildcard lifecycle projections emitted for this route
+removal; those are not additional route edits.
+
+```bash
+jul diagnose --endpoint http://127.0.0.1:9090 --token-file ./proposal.token \
+  --host 127.0.0.1:18081 --path /api/ --request-id diag-s1 \
+  --intended-target http://127.0.0.1:18083 --json > finding.json
+jul propose --endpoint http://127.0.0.1:9090 --token-file ./proposal.token \
+  --diagnosis-file finding.json --json > review.json
+# Inspect review.json before exporting.
+jul propose --endpoint http://127.0.0.1:9090 --token-file ./proposal.token \
+  --diagnosis-file finding.json --export --review-file review.json
+```
+
+See the [full review, export and rejection flow](ask-jul.md#review-a-route-correction).
 
 Run `jul help` (or `jul --help`) for the full command overview separating
 read-only inspection commands from live deployment mutations, and `jul help

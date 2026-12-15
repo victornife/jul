@@ -8,10 +8,16 @@ import {
   FORBIDDEN_EVENT,
   UNAUTHORIZED_EVENT,
   diagnoseRequest,
+  routeCorrectionProposal,
+  captureAdminIdentity,
   type DiagnoseInput,
   type Diagnosis,
   type DiagnosisEvidence,
 } from "@/api/client.ts";
+import type {
+  RouteCorrectionProposal,
+  RouteCorrectionProposalInput,
+} from "@/api/routeCorrectionProposal.ts";
 import { usePermission } from "@/auth/usePermission.ts";
 
 function optionalTarget(version: string, boot: string) {
@@ -93,7 +99,7 @@ function Finding({ d }: { readonly d: Diagnosis }) {
   const observed = d.evidence.filter((e) => e.type !== "simulated" && !isAttempt(e));
   const attempts = d.evidence.filter(isAttempt);
   return (
-    <article aria-label="Diagnosis finding" className="space-y-3 text-sm">
+    <article id="diagnosis-finding" aria-label="Diagnosis finding" className="space-y-3 text-sm">
       <header className="space-y-1">
         <p>
           <code>{d.code}</code> · conclusion <strong>{d.conclusion}</strong>
@@ -171,11 +177,213 @@ function Finding({ d }: { readonly d: Diagnosis }) {
   );
 }
 
+function RouteProposal({
+  proposal,
+  loading,
+  error,
+  canPropose,
+  onReview,
+  onExport,
+  onCancel,
+  onReject,
+}: {
+  readonly proposal: RouteCorrectionProposal | undefined;
+  readonly loading: boolean;
+  readonly error: string;
+  readonly canPropose: boolean;
+  readonly onReview: () => void;
+  readonly onExport: () => void;
+  readonly onCancel: () => void;
+  readonly onReject: () => void;
+}) {
+  const [copyMessage, setCopyMessage] = useState("");
+  const modifications = proposal?.assessment.diff.modifications ?? [];
+  const valueFreeLifecycleProjections =
+    modifications.length > 0 &&
+    modifications.every(
+      (entry) =>
+        entry.before === "" &&
+        entry.after === "" &&
+        entry.name?.startsWith("servers.*.locations.*.") === true,
+    );
+
+  async function copyPatch() {
+    if (!proposal?.operation) return;
+    try {
+      const assertIdentity = captureAdminIdentity();
+      await navigator.clipboard.writeText(
+        JSON.stringify({ base_version: proposal.base_version, ops: [proposal.operation] }, null, 2),
+      );
+      assertIdentity();
+      setCopyMessage("Typed patch copied. It remains a review artifact.");
+    } catch (err) {
+      setCopyMessage(
+        err instanceof Error
+          ? `Copy failed: ${err.message}`
+          : "Copy failed. Select the patch JSON below.",
+      );
+    }
+  }
+
+  return (
+    <section
+      aria-label="Route correction proposal"
+      className="space-y-3 rounded border border-jul-border p-3"
+    >
+      <h3 className="font-medium">Review one route correction</h3>
+      <p className="text-sm">
+        The bounded S1 proposal removes only the competing exact <code>/api/</code> route on{" "}
+        <code>127.0.0.1:18081</code>. Jul revalidates the finding and native plan before export.
+      </p>
+      {!canPropose ? (
+        <p role="status" className="text-sm text-jul-muted">
+          Review/export needs status:read, observability:read, config:write and config:raw.
+        </p>
+      ) : null}
+      {!proposal ? (
+        <button
+          type="button"
+          onClick={onReview}
+          disabled={loading || !canPropose}
+          className="rounded border border-jul-border px-3 py-1 text-sm disabled:opacity-50"
+        >
+          Review route correction
+        </button>
+      ) : (
+        <div className="space-y-3 text-sm">
+          <p>
+            Proposal state: <strong>{proposal.state}</strong> · authority{" "}
+            <strong>{proposal.authority.config_authority}</strong> (
+            {proposal.authority.config_authority_source})
+          </p>
+          <p>
+            Base version <code>{proposal.base_version}</code> · serving generation{" "}
+            <code>{String(proposal.target.generation ?? "-")}</code>
+          </p>
+          <p>{proposal.assessment.summary}</p>
+          <p aria-label="Native diff">{proposal.assessment.diff.summary}</p>
+          {proposal.assessment.diff.removals?.map((entry, index) => (
+            <p key={`${entry.name ?? entry.kind}-${String(index)}`}>
+              Removal: <code>{entry.name ?? entry.kind}</code> — {entry.detail}
+            </p>
+          ))}
+          {modifications.length > 0 ? (
+            <p>
+              Native diff also contains {modifications.length} modification entries
+              {valueFreeLifecycleProjections
+                ? " — value-free wildcard lifecycle projections with empty before/after values."
+                : "; inspect each entry in the full diff below."}
+            </p>
+          ) : null}
+          {proposal.assessment.diff.warnings?.map((warning) => (
+            <p key={warning} role="note" className="text-jul-warning">
+              Plan warning: {warning}
+            </p>
+          ))}
+          <p>
+            Lifecycle metadata: hot={String(proposal.assessment.lifecycle.can_apply_hot)}, restart
+            staging={String(proposal.assessment.lifecycle.can_stage_restart)}. Sharing
+            acknowledgement required=
+            {String(proposal.assessment.sharing?.requires_acknowledgement ?? false)}.
+          </p>
+          <details>
+            <summary>Full native diff, validation and lifecycle</summary>
+            <pre className="max-h-80 overflow-auto whitespace-pre-wrap text-xs">
+              {JSON.stringify(
+                {
+                  diff: proposal.assessment.diff,
+                  validation_errors: proposal.assessment.validation_errors,
+                  lifecycle: proposal.assessment.lifecycle,
+                  sharing: proposal.assessment.sharing,
+                },
+                null,
+                2,
+              )}
+            </pre>
+          </details>
+          <p>{proposal.handoff}</p>
+          {proposal.operation ? (
+            <div className="space-y-2">
+              <p>Typed patch handoff (no candidate source bytes are included):</p>
+              <pre
+                aria-label="Typed patch export"
+                className="overflow-auto whitespace-pre-wrap text-xs"
+              >
+                {JSON.stringify(
+                  { base_version: proposal.base_version, ops: [proposal.operation] },
+                  null,
+                  2,
+                )}
+              </pre>
+              <button
+                type="button"
+                onClick={() => void copyPatch()}
+                className="rounded border border-jul-border px-3 py-1 text-sm"
+              >
+                Copy patch JSON
+              </button>
+              {copyMessage ? <p role="status">{copyMessage}</p> : null}
+            </div>
+          ) : null}
+          <div className="flex gap-2">
+            {proposal.state === "reviewed" ? (
+              <button
+                type="button"
+                onClick={onExport}
+                disabled={loading || !proposal.assessment.valid}
+                className="rounded bg-jul-accent px-3 py-1 text-sm text-white disabled:opacity-50"
+              >
+                Revalidate and export patch
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={onReject}
+              className="rounded border border-jul-border px-3 py-1 text-sm"
+            >
+              Reject proposal
+            </button>
+            <a href="#diagnosis-finding" className="self-center text-sm underline">
+              Back to finding
+            </a>
+          </div>
+        </div>
+      )}
+      {loading ? (
+        <div className="flex items-center gap-2">
+          <p role="status">Revalidating proposal…</p>
+          <button
+            type="button"
+            onClick={onCancel}
+            className="rounded border border-jul-border px-3 py-1 text-sm"
+          >
+            Cancel
+          </button>
+        </div>
+      ) : null}
+      {error ? <p role="alert">{error}</p> : null}
+      <p className="text-xs text-jul-muted">
+        Review/export never applies, stages, reloads or persists a candidate.
+      </p>
+    </section>
+  );
+}
+
 // DiagnosePanel explains one request against the serving configuration. It
 // reads evidence only: it sends no traffic and changes nothing.
 export function DiagnosePanel() {
-  const { has } = usePermission();
+  const { has, identity } = usePermission();
   const id = useId();
+  const identityKey =
+    identity === null
+      ? "anonymous"
+      : JSON.stringify([
+          identity.principal,
+          identity.token_id,
+          identity.role,
+          [...identity.permissions].sort(),
+        ]);
+  const previousIdentity = useRef(identityKey);
   const [method, setMethod] = useState("GET");
   const [host, setHost] = useState("");
   const [path, setPath] = useState("/");
@@ -185,25 +393,59 @@ export function DiagnosePanel() {
   const [sentVersion, setSentVersion] = useState("");
   const [sentBoot, setSentBoot] = useState("");
   const [finding, setFinding] = useState<Diagnosis>();
+  const [proposal, setProposal] = useState<RouteCorrectionProposal>();
   const [error, setError] = useState("");
+  const [proposalError, setProposalError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [proposalLoading, setProposalLoading] = useState(false);
   const request = useRef<AbortController | null>(null);
+  const proposalRequest = useRef<AbortController | null>(null);
 
   useEffect(() => {
     const revoke = () => {
       request.current?.abort();
+      proposalRequest.current?.abort();
       setFinding(undefined);
+      setProposal(undefined);
       setLoading(false);
+      setProposalLoading(false);
       setError("Access changed. Refresh your credentials and diagnose again.");
+      setProposalError("");
+    };
+    const identityChanged = () => {
+      request.current?.abort();
+      proposalRequest.current?.abort();
+      setFinding(undefined);
+      setProposal(undefined);
+      setLoading(false);
+      setProposalLoading(false);
+      setError("Credentials changed. Diagnose again before reviewing or exporting.");
+      setProposalError("");
     };
     window.addEventListener(FORBIDDEN_EVENT, revoke);
     window.addEventListener(UNAUTHORIZED_EVENT, revoke);
+    window.addEventListener("jul:credential-changed", identityChanged);
     return () => {
       request.current?.abort();
+      proposalRequest.current?.abort();
       window.removeEventListener(FORBIDDEN_EVENT, revoke);
       window.removeEventListener(UNAUTHORIZED_EVENT, revoke);
+      window.removeEventListener("jul:credential-changed", identityChanged);
     };
   }, []);
+
+  useEffect(() => {
+    if (previousIdentity.current === identityKey) return;
+    previousIdentity.current = identityKey;
+    request.current?.abort();
+    proposalRequest.current?.abort();
+    setFinding(undefined);
+    setProposal(undefined);
+    setLoading(false);
+    setProposalLoading(false);
+    setError("Access identity changed. Diagnose again before reviewing or exporting.");
+    setProposalError("");
+  }, [identityKey]);
 
   if (!has("status:read")) {
     return (
@@ -217,11 +459,16 @@ export function DiagnosePanel() {
   async function submit(e: SyntheticEvent) {
     e.preventDefault();
     request.current?.abort();
+    proposalRequest.current?.abort();
+    proposalRequest.current = null;
     const controller = new AbortController();
     request.current = controller;
     setLoading(true);
+    setProposalLoading(false);
     setError("");
+    setProposalError("");
     setFinding(undefined);
+    setProposal(undefined);
     const sentUnder = optionalTarget(sentVersion, sentBoot);
     const input: DiagnoseInput = {
       method: method.trim().toUpperCase(),
@@ -257,6 +504,53 @@ export function DiagnosePanel() {
     setError("Cancelled. No finding was produced and nothing was changed.");
   }
 
+  async function runProposal(action: RouteCorrectionProposalInput["action"]) {
+    if (!finding) return;
+    proposalRequest.current?.abort();
+    const controller = new AbortController();
+    proposalRequest.current = controller;
+    setProposalLoading(true);
+    setProposalError("");
+    try {
+      const input: RouteCorrectionProposalInput = {
+        action,
+        finding,
+        ...(action === "export" && proposal
+          ? { base_version: proposal.base_version, authority: proposal.authority }
+          : {}),
+      };
+      const next = await routeCorrectionProposal(input, controller.signal);
+      if (!controller.signal.aborted) setProposal(next);
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      setProposalError(
+        err instanceof ApiError
+          ? err.message
+          : "Proposal unavailable: Jul could not revalidate the finding and native plan.",
+      );
+    } finally {
+      if (proposalRequest.current === controller) {
+        proposalRequest.current = null;
+        setProposalLoading(false);
+      }
+    }
+  }
+
+  function cancelProposal() {
+    proposalRequest.current?.abort();
+    proposalRequest.current = null;
+    setProposalLoading(false);
+    setProposalError("Cancelled. No patch was exported and nothing was changed.");
+  }
+
+  function rejectProposal() {
+    proposalRequest.current?.abort();
+    proposalRequest.current = null;
+    setProposal(undefined);
+    setProposalLoading(false);
+    setProposalError("");
+  }
+
   const field = (label: string, key: string, value: string, set: (v: string) => void) => (
     <div className="flex flex-col gap-1">
       <label htmlFor={`${id}-${key}`} className="text-xs text-jul-muted">
@@ -267,6 +561,13 @@ export function DiagnosePanel() {
         value={value}
         onChange={(e) => {
           set(e.target.value);
+          request.current?.abort();
+          proposalRequest.current?.abort();
+          setLoading(false);
+          setProposalLoading(false);
+          setFinding(undefined);
+          setProposal(undefined);
+          setProposalError("");
         }}
         className="rounded border border-jul-border bg-transparent px-2 py-1 text-sm"
       />
@@ -324,6 +625,23 @@ export function DiagnosePanel() {
       {loading ? <p role="status">Diagnosing…</p> : null}
       {error ? <p role="alert">{error}</p> : null}
       {finding ? <Finding d={finding} /> : null}
+      {finding?.code === "route.unexpected_selection" ? (
+        <RouteProposal
+          proposal={proposal}
+          loading={proposalLoading}
+          error={proposalError}
+          canPropose={
+            has("status:read") &&
+            has("observability:read") &&
+            has("config:write") &&
+            has("config:raw")
+          }
+          onReview={() => void runProposal("review")}
+          onExport={() => void runProposal("export")}
+          onCancel={cancelProposal}
+          onReject={rejectProposal}
+        />
+      ) : null}
     </div>
   );
 }

@@ -123,6 +123,7 @@ describe("reviewed Console write inventory", () => {
       previewCachePurge: ["POST"],
       inspectCache: ["POST"], // read-only JSON operation; preserves normal POST/CSRF policy
       diagnoseRequest: ["POST"], // read-only diagnosis (#792); sends no traffic, changes nothing
+      routeCorrectionProposal: ["POST"], // read-only review/export; never applies or stages
       executeCachePurge: ["POST"],
       rollback: ["POST"],
       discardPendingRestart: ["POST"],

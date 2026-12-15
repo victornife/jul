@@ -813,6 +813,7 @@ also returns `base_version` alongside emitted candidate selectors.
 **Operations → Diagnose** (`/operations/diagnose`) asks why one request went to
 the wrong upstream or failed on the intended route. It posts the method, host,
 path, optional `X-Request-ID` and intended target to `POST /api/v1/diagnose`.
+The Console loads the Diagnose panel only when you open this tab.
 It renders the same `jul.diagnosis.v1` finding as `jul diagnose`, with
 separate **Simulated route**, **Observed request**, **Upstream attempts**,
 **Limitations** and **Next check** sections, and the raw finding under
@@ -828,6 +829,21 @@ Console reports that no finding was produced. Targets are shown in their
 published form, never with a resolved secret, and a secret-sourced backend
 address reads `***`. Upstream attribution is `observed` only when the record
 lists every attempt; see [Diagnose a request](ask-jul.md#diagnose-a-request).
+
+For the bounded S1 finding `route.unexpected_selection`, the panel also offers
+**Review route correction**. It posts the selected finding to
+`POST /api/v1/diagnose/proposal`; review shows Jul's full native diff,
+validation, lifecycle and sharing/postcondition details. The current fixture
+diff is one route removal plus 65 value-free wildcard lifecycle projections.
+**Revalidate and export patch** reruns the evidence and source checks before
+showing the typed operation; **Copy patch JSON** copies only that handoff, and
+**Reject proposal** clears it. Editing diagnosis inputs or changing the
+credential/permission identity invalidates both finding and proposal.
+
+The proposal needs `status:read`, `observability:read`, `config:write` and
+`config:raw`. It never applies, stages, writes or reloads configuration. Export
+is not approval to apply; managed apply or file-owned source-control changes
+remain separate, operator-owned workflows. See the [bounded S1 walkthrough](ask-jul.md#review-a-route-correction).
 
 ### Match predicates, response headers and CORS
 
@@ -1416,7 +1432,7 @@ consumes the endpoints below.
 | Streams | `GET /api/streams` |
 | Transcode | `POST /api/transcode/descriptor-upload` |
 | Search & Discovery | `GET /api/search` |
-| Operations | `GET /api/observability/{requests,failing-routes,timeline,upstream-history,cert-history,logs}`, `POST /api/v1/diagnose` (Diagnose tab), `GET /api/observability/logs/stream` (SSE), `GET /api/admin/health`, `POST /api/admin/client-errors`, `GET /api/events` (SSE) |
+| Operations | `GET /api/observability/{requests,failing-routes,timeline,upstream-history,cert-history,logs}`, `POST /api/v1/diagnose` (Diagnose tab), `POST /api/v1/diagnose/proposal` (S1 review/export), `GET /api/observability/logs/stream` (SSE), `GET /api/admin/health`, `POST /api/admin/client-errors`, `GET /api/events` (SSE) |
 | Audit | `GET /api/audit`, `GET /api/audit/export` |
 | Config editor / History | `GET /api/config`, `GET /api/config/history[/{id}]`, `POST /api/config/{raw,validate,preview,diff,apply,patch,patch/preview,patch/candidate,patch/apply,rollback}` |
 | Setup Wizard | `GET /api/wizard`, `POST /api/wizard/generate` |

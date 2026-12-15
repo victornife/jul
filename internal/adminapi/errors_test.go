@@ -19,7 +19,7 @@ import (
 var allCodes = []Code{
 	CodeInvalidRequest, CodeValidationFailed, CodeOperationFailed,
 	CodeUnauthenticated, CodeForbidden, CodeInsecureTransport, CodeNotFound,
-	CodeConfigAuthorityRO, CodeStaleBaseVersion, CodeDriftDetected,
+	CodeConfigAuthorityRO, CodeStaleBaseVersion, CodeStaleEvidence, CodeDriftDetected,
 	CodePendingRestartConf, CodeRestartRequired, CodeAdminReachabilityConf,
 	CodeIdempotencyKeyReused, CodeIdempotencyKeyInUse, CodePayloadTooLarge,
 	CodeUnsupportedMediaType, CodeRateLimited, CodeInternalError,
@@ -31,7 +31,7 @@ var allCodes = []Code{
 // compatibility document and the contract tests together; this is where that
 // starts failing if it does not.
 func TestCatalogueIsClosedAndComplete(t *testing.T) {
-	if got, want := len(allCodes), 22; got != want {
+	if got, want := len(allCodes), 23; got != want {
 		t.Fatalf("the declared catalogue has %d codes, ADR 0019 §26 fixes it at %d.\n"+
 			"Adding one is an additive API change: update §26, docs/admin-api.md, docs/compatibility.md and this count together.", got, want)
 	}
@@ -72,6 +72,7 @@ func TestOneCodeOneStatus(t *testing.T) {
 		CodeNotFound:              http.StatusNotFound,
 		CodeConfigAuthorityRO:     http.StatusConflict,
 		CodeStaleBaseVersion:      http.StatusConflict,
+		CodeStaleEvidence:         http.StatusConflict,
 		CodeDriftDetected:         http.StatusConflict,
 		CodePendingRestartConf:    http.StatusConflict,
 		CodeRestartRequired:       http.StatusConflict,

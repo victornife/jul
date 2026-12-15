@@ -175,7 +175,7 @@ func TestWithDetailsCopies(t *testing.T) {
 }
 
 // TestStatusForEveryCatalogueMember complements the unknown-code test: the
-// lookup branch has to work for all 22, not only the fallback.
+// lookup branch has to work for all 23, not only the fallback.
 func TestStatusForEveryCatalogueMember(t *testing.T) {
 	for _, c := range Codes() {
 		spec, _ := Spec(c)

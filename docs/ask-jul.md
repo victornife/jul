@@ -24,9 +24,10 @@ This guide takes about ten minutes without a provider. It covers:
 7. [Use Ask Jul in the Console](#use-ask-jul-in-the-console)
 8. [Read a result](#read-a-result)
 9. [Diagnose a request](#diagnose-a-request)
-10. [Troubleshooting](#troubleshooting)
-11. [Turn it off or remove it](#turn-it-off-or-remove-it)
-12. [Privacy questions](#privacy-questions)
+10. [Review a route correction](#review-a-route-correction)
+11. [Troubleshooting](#troubleshooting)
+12. [Turn it off or remove it](#turn-it-off-or-remove-it)
+13. [Privacy questions](#privacy-questions)
 
 A runnable, no-secret version of steps 3, 4 and 6 is in
 [`examples/ask-jul`](../examples/ask-jul/README.md).
@@ -753,6 +754,67 @@ curl -sS -H "Authorization: Bearer $(cat ./reader.token)" \
 To see which location a request would match in the configuration source,
 not the serving generation, use the Console route tester (`config:write`). It
 reports which source it evaluated.
+
+## Review a route correction
+
+> **Maturity:** bounded S1 pilot (#793). This is a separate native Jul workflow,
+> not an Ask Jul action. It stops at review/export and never applies, stages,
+> writes or reloads configuration.
+
+For the approved fixture case only, Jul can review the proposed removal of the
+competing exact `/api/` route on `127.0.0.1:18081`. The existing prefix
+`/api/` route to `127.0.0.1:18083` remains. The server accepts no client-chosen
+operation or target, and reruns the diagnosis and native plan before review
+and again before export.
+
+You need one token holding `status:read`, `observability:read`, `config:write`
+and `config:raw`, plus the `jul.diagnosis.v1` JSON from a current finding:
+
+```bash
+jul diagnose --endpoint http://127.0.0.1:9090 --token-file ./proposal.token \
+  --host 127.0.0.1:18081 --path /api/ --request-id diag-s1 \
+  --intended-target http://127.0.0.1:18083 --json > finding.json
+jul propose --endpoint http://127.0.0.1:9090 --token-file ./proposal.token \
+  --diagnosis-file finding.json --json > review.json
+# Inspect review.json before exporting.
+jul propose --endpoint http://127.0.0.1:9090 --token-file ./proposal.token \
+  --diagnosis-file finding.json --export --review-file review.json
+```
+
+The CLI uses the base version and authority from the saved review. If either
+changes, export is refused; generate and inspect a new review before retrying.
+
+In the Console, open **Operations → Diagnose**, run the same request, choose
+**Review route correction**, then either **Revalidate and export patch**,
+**Copy patch JSON**, or **Reject proposal**. Changing the diagnosis inputs,
+credentials or permission identity clears the finding and its proposal.
+
+Read the complete native assessment, not just the headline. For this fixture,
+the native diff contains one exact route removal and 65 value-free
+`servers.*.locations.*.*` lifecycle projections with empty before/after
+values. Those projections are part of the native plan; they are not 65 extra
+route edits. Review also displays native warnings, validation, lifecycle
+metadata and sharing/postcondition details. Direct `jul plan`/`jul diff` output
+is authoritative; representation-specific postcondition fields need not be
+byte-for-byte identical to the typed preview.
+
+The exported payload is only the typed `location_remove` operation pinned to
+the reviewed source `base_version`; it contains no candidate TOML or resolved
+secrets. A changed diagnosis, serving target, authorization or authority
+returns `stale_evidence`; changed source returns `stale_base_version`; drift
+returns `drift_detected`. Diagnose and review again instead of reusing stale
+output. Export is not approval to apply. Managed apply or file-owned source
+control changes are separate, explicitly authorized workflows.
+
+**Separate post-change check:** only after a separately approved correction
+has been applied to the disposable fixture, send a fresh labeled `GET
+/api/` through `127.0.0.1:18081` and require `API-EXPECTED` with the observed
+responder `127.0.0.1:18083`. Diagnose that request against the serving
+generation. The expected route selection alone is not proof of an observed
+response. For recovery in the file-owned fixture, stop Jul, restore the
+original `jul.toml`, run `jul check`, restart, and confirm `PORTAL-FALLBACK`;
+managed rollback is a separate human-owned operation. Neither this proposal
+flow nor a failed/unknown post-change check performs automatic recovery.
 
 ## Troubleshooting
 

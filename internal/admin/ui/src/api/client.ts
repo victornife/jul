@@ -4808,7 +4808,7 @@ export function inspectCache(
 // The same finding the CLI prints. Simulated route, observed outcome, upstream
 // attribution and conclusion are separate fields and are rendered separately.
 
-const DiagnosisTargetSchema = z.object({
+export const DiagnosisTargetSchema = z.object({
   kind: z.string().optional(),
   serving_version: z.string().optional(),
   boot_id: z.string().optional(),
@@ -4929,4 +4929,18 @@ export async function diagnoseRequest(
     ...(signal ? { signal } : {}),
   });
   return DiagnosisSchema.parse(data);
+}
+
+export async function routeCorrectionProposal(
+  input: import("./routeCorrectionProposal.ts").RouteCorrectionProposalInput,
+  signal?: AbortSignal,
+): Promise<import("./routeCorrectionProposal.ts").RouteCorrectionProposal> {
+  const data = await api<unknown>("/v1/diagnose/proposal", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+    ...(signal ? { signal } : {}),
+  });
+  const { RouteCorrectionProposalSchema } = await import("./routeCorrectionProposal.ts");
+  return RouteCorrectionProposalSchema.parse(data);
 }

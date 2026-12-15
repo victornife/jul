@@ -6,6 +6,14 @@ package adminapi
 // DiagnosisSchemaV1 versions the shared finding consumed by the CLI and Console.
 const DiagnosisSchemaV1 = "jul.diagnosis.v1"
 
+// RouteCorrectionProposalSchemaV1 versions the bounded S1 proposal contract.
+const RouteCorrectionProposalSchemaV1 = "jul.route-correction-proposal.v1"
+
+const (
+	RouteCorrectionProposalReview = "review"
+	RouteCorrectionProposalExport = "export"
+)
+
 // Diagnosis codes. The set is closed; see docs/specs/ask-jul-diagnose.md.
 const (
 	DiagnosisRouteUnexpectedSelection = "route.unexpected_selection"
@@ -66,6 +74,36 @@ type DiagnoseRequest struct {
 	// Target is the serving_version and boot_id the operator expects to diagnose.
 	// A difference from the live target is target.mismatch and reads no evidence.
 	Target *DiagnosisTarget `json:"target,omitempty"`
+}
+
+// RouteCorrectionProposalRequest asks Jul to revalidate one selected finding
+// and preview or export the fixed S1 route-removal operation. It never applies
+// or stages configuration.
+type RouteCorrectionProposalRequest struct {
+	Action      string             `json:"action"`
+	Finding     Diagnosis          `json:"finding"`
+	BaseVersion string             `json:"base_version,omitempty"`
+	Authority   *ProposalAuthority `json:"authority,omitempty"`
+}
+
+// ProposalAuthority is the non-sensitive authority fence echoed from review
+// when exporting a proposal.
+type ProposalAuthority struct {
+	Mode   string `json:"config_authority"`
+	Source string `json:"config_authority_source"`
+	State  string `json:"config_state,omitempty"`
+	Drift  bool   `json:"drift"`
+}
+
+// RouteCorrectionOperation is the only operation supported by the S1 pilot.
+// ServerNames is intentionally always present so the catch-all vhost selector
+// remains distinct from an omitted selector.
+type RouteCorrectionOperation struct {
+	Op          string   `json:"op"`
+	Listen      string   `json:"listen"`
+	ServerNames []string `json:"server_names"`
+	MatchType   string   `json:"match_type"`
+	Path        string   `json:"path"`
 }
 
 // Diagnosis is one jul.diagnosis.v1 finding. Simulated route selection,

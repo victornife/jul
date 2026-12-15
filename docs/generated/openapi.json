@@ -3112,6 +3112,163 @@
         ]
       }
     },
+    "/api/v1/diagnose/proposal": {
+      "post": {
+        "operationId": "reviewRouteCorrectionProposal",
+        "summary": "Revalidate an observed S1 unexpected-route finding and assess exactly one location removal. Review and export are read-only; apply, stage and reload are unavailable.",
+        "tags": [
+          "status"
+        ],
+        "requestBody": {
+          "description": "Request body. Maximum accepted size: 1048576 bytes; larger bodies return payload_too_large before unbounded allocation.",
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RouteCorrectionProposalRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Server-minted correlation identifier for this request.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RouteCorrectionProposalResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_request` — The request was malformed: an unparseable body, an unknown field, a bad parameter or a missing required parameter.\n\n`validation_failed` — The candidate configuration is not valid. Findings carry the exact configuration path that failed.\n\n`operation_failed` — A typed patch operation was rejected. The index identifies which operation in the batch failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated` — No credential was presented, or the credential is not valid. Carries no signal about whether the addressed resource exists.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`insecure_transport` — The request arrived in cleartext on a listener that is neither TLS-terminated nor bound to loopback, on a route that consumes an admin credential. Rejected before route lookup and before authentication.\n\n`forbidden` — The principal is authenticated but does not hold the required permission. The check runs before the resource is looked up, so this carries no existence signal either.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`stale_base_version` — Optimistic-concurrency failure: the configuration changed since base_version was observed.\n\n`stale_evidence` — The diagnosis, serving target, configuration authority, or authorization changed after the proposal was reviewed. Rerun Diagnose.\n\n`drift_detected` — Managed authority with an external write present on disk — including an adoption whose bytes changed under it at the verification fence.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`payload_too_large` — The request body exceeded the admin body cap. The cap applies to every body-bearing /api/v1 request, not only mutations.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type` — The request Content-Type is not accepted for this operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` — The admin rate limit was exceeded. retry_after_seconds is a requirement, and is also sent as Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal_error` — An unexpected server failure. The request_id correlates the response with the server log, which holds the detail this response deliberately does not.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "`not_implemented` — The capability is not compiled into this build. Returned instead of 404 so a client never has to infer capability from a missing route.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminToken": []
+          }
+        ],
+        "x-jul-stability": "external",
+        "x-jul-permissions": [
+          "config:write"
+        ],
+        "x-jul-requires-config-raw": true,
+        "x-jul-max-body-bytes": 1048576,
+        "x-jul-error-codes": [
+          "insecure_transport",
+          "unauthenticated",
+          "forbidden",
+          "rate_limited",
+          "internal_error",
+          "invalid_request",
+          "validation_failed",
+          "stale_base_version",
+          "stale_evidence",
+          "drift_detected",
+          "operation_failed",
+          "not_implemented",
+          "payload_too_large",
+          "unsupported_media_type"
+        ]
+      }
+    },
     "/api/v1/listeners": {
       "get": {
         "operationId": "listListeners",
@@ -8685,7 +8842,7 @@
       },
       "ErrorCode": {
         "type": "string",
-        "description": "The bounded external error-code catalogue. `code` is the machine contract; `message` is human text.\n\n- `admin_reachability_confirmation_required` (409): The change would alter admin reachability and must be confirmed explicitly.\n- `config_authority_read_only` (409): The server is in file_owned authority and does not write configuration. This is a property of the server, identical for every principal including a wildcard admin, which is why it is 409 and not 403.\n- `drift_detected` (409): Managed authority with an external write present on disk — including an adoption whose bytes changed under it at the verification fence.\n- `forbidden` (403): The principal is authenticated but does not hold the required permission. The check runs before the resource is looked up, so this carries no existence signal either.\n- `idempotency_key_in_flight` (409): The Idempotency-Key matches an operation that has not reached a terminal state. Poll the named apply_id rather than retrying.\n- `idempotency_key_reused` (409): The Idempotency-Key matches a recorded operation with a different request fingerprint. The recorded operation is named by its route template, never by a concrete path.\n- `insecure_transport` (403): The request arrived in cleartext on a listener that is neither TLS-terminated nor bound to loopback, on a route that consumes an admin credential. Rejected before route lookup and before authentication.\n- `internal_error` (500): An unexpected server failure. The request_id correlates the response with the server log, which holds the detail this response deliberately does not.\n- `invalid_request` (400): The request was malformed: an unparseable body, an unknown field, a bad parameter or a missing required parameter.\n- `not_found` (404): The addressed resource does not exist. Returned only to a caller that already holds the required permission.\n- `not_implemented` (501): The capability is not compiled into this build. Returned instead of 404 so a client never has to infer capability from a missing route.\n- `operation_failed` (400): A typed patch operation was rejected. The index identifies which operation in the batch failed.\n- `operation_timeout` (504): reload_timeout was exceeded before the operation reached a terminal state.\n- `payload_too_large` (413): The request body exceeded the admin body cap. The cap applies to every body-bearing /api/v1 request, not only mutations.\n- `pending_restart_conflict` (409): A staged planned restart blocks this operation.\n- `rate_limited` (429): The admin rate limit was exceeded. retry_after_seconds is a requirement, and is also sent as Retry-After.\n- `restart_required` (409): The candidate cannot be hot-applied. The named subsystems require a restart.\n- `stale_base_version` (409): Optimistic-concurrency failure: the configuration changed since base_version was observed.\n- `storage_unavailable` (503): The configuration or history store cannot be read or written.\n- `unauthenticated` (401): No credential was presented, or the credential is not valid. Carries no signal about whether the addressed resource exists.\n- `unsupported_media_type` (415): The request Content-Type is not accepted for this operation.\n- `validation_failed` (400): The candidate configuration is not valid. Findings carry the exact configuration path that failed.",
+        "description": "The bounded external error-code catalogue. `code` is the machine contract; `message` is human text.\n\n- `admin_reachability_confirmation_required` (409): The change would alter admin reachability and must be confirmed explicitly.\n- `config_authority_read_only` (409): The server is in file_owned authority and does not write configuration. This is a property of the server, identical for every principal including a wildcard admin, which is why it is 409 and not 403.\n- `drift_detected` (409): Managed authority with an external write present on disk — including an adoption whose bytes changed under it at the verification fence.\n- `forbidden` (403): The principal is authenticated but does not hold the required permission. The check runs before the resource is looked up, so this carries no existence signal either.\n- `idempotency_key_in_flight` (409): The Idempotency-Key matches an operation that has not reached a terminal state. Poll the named apply_id rather than retrying.\n- `idempotency_key_reused` (409): The Idempotency-Key matches a recorded operation with a different request fingerprint. The recorded operation is named by its route template, never by a concrete path.\n- `insecure_transport` (403): The request arrived in cleartext on a listener that is neither TLS-terminated nor bound to loopback, on a route that consumes an admin credential. Rejected before route lookup and before authentication.\n- `internal_error` (500): An unexpected server failure. The request_id correlates the response with the server log, which holds the detail this response deliberately does not.\n- `invalid_request` (400): The request was malformed: an unparseable body, an unknown field, a bad parameter or a missing required parameter.\n- `not_found` (404): The addressed resource does not exist. Returned only to a caller that already holds the required permission.\n- `not_implemented` (501): The capability is not compiled into this build. Returned instead of 404 so a client never has to infer capability from a missing route.\n- `operation_failed` (400): A typed patch operation was rejected. The index identifies which operation in the batch failed.\n- `operation_timeout` (504): reload_timeout was exceeded before the operation reached a terminal state.\n- `payload_too_large` (413): The request body exceeded the admin body cap. The cap applies to every body-bearing /api/v1 request, not only mutations.\n- `pending_restart_conflict` (409): A staged planned restart blocks this operation.\n- `rate_limited` (429): The admin rate limit was exceeded. retry_after_seconds is a requirement, and is also sent as Retry-After.\n- `restart_required` (409): The candidate cannot be hot-applied. The named subsystems require a restart.\n- `stale_base_version` (409): Optimistic-concurrency failure: the configuration changed since base_version was observed.\n- `stale_evidence` (409): The diagnosis, serving target, configuration authority, or authorization changed after the proposal was reviewed. Rerun Diagnose.\n- `storage_unavailable` (503): The configuration or history store cannot be read or written.\n- `unauthenticated` (401): No credential was presented, or the credential is not valid. Carries no signal about whether the addressed resource exists.\n- `unsupported_media_type` (415): The request Content-Type is not accepted for this operation.\n- `validation_failed` (400): The candidate configuration is not valid. Findings carry the exact configuration path that failed.",
         "enum": [
           "admin_reachability_confirmation_required",
           "config_authority_read_only",
@@ -8705,6 +8862,7 @@
           "rate_limited",
           "restart_required",
           "stale_base_version",
+          "stale_evidence",
           "storage_unavailable",
           "unauthenticated",
           "unsupported_media_type",
@@ -11996,6 +12154,1292 @@
         },
         "additionalProperties": false
       },
+      "RouteCorrectionProposalRequest": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "authority": {
+            "type": "object",
+            "properties": {
+              "config_authority": {
+                "type": "string"
+              },
+              "config_authority_source": {
+                "type": "string"
+              },
+              "config_state": {
+                "type": "string"
+              },
+              "drift": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "config_authority",
+              "config_authority_source",
+              "drift"
+            ],
+            "additionalProperties": false
+          },
+          "base_version": {
+            "type": "string"
+          },
+          "finding": {
+            "$ref": "#/components/schemas/Diagnosis"
+          }
+        },
+        "required": [
+          "action",
+          "finding"
+        ],
+        "additionalProperties": false
+      },
+      "RouteCorrectionProposalResponse": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "assessment": {
+            "type": "object",
+            "properties": {
+              "base_version": {
+                "type": "string"
+              },
+              "diff": {
+                "type": "object",
+                "properties": {
+                  "additions": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "after": {
+                          "type": "string"
+                        },
+                        "before": {
+                          "type": "string"
+                        },
+                        "detail": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "type": "string"
+                        },
+                        "lifecycle_class": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "affected": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "cache_cutover": {
+                    "type": "object",
+                    "properties": {
+                      "broadened_to_host_or_all": {
+                        "type": "boolean"
+                      },
+                      "default_policy": {
+                        "type": "string"
+                      },
+                      "disposition": {
+                        "type": "string"
+                      },
+                      "invalidated_scopes": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "retained_scopes": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "required": [
+                      "default_policy",
+                      "disposition"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "explanations": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "documentation": {
+                          "type": "string"
+                        },
+                        "evidence_source": {
+                          "type": "string"
+                        },
+                        "evidence_state": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "next_action": {
+                          "type": "string"
+                        },
+                        "scope": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "evidence_source",
+                        "evidence_state",
+                        "kind",
+                        "message",
+                        "scope"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "modifications": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "after": {
+                          "type": "string"
+                        },
+                        "before": {
+                          "type": "string"
+                        },
+                        "detail": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "type": "string"
+                        },
+                        "lifecycle_class": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "removals": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "after": {
+                          "type": "string"
+                        },
+                        "before": {
+                          "type": "string"
+                        },
+                        "detail": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "type": "string"
+                        },
+                        "lifecycle_class": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "sharing": {
+                    "type": "object",
+                    "properties": {
+                      "acknowledgement_entries": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "entries": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "class": {
+                              "type": "string"
+                            },
+                            "declared_mode_after": {
+                              "type": "string"
+                            },
+                            "declared_mode_before": {
+                              "type": "string"
+                            },
+                            "declared_mode_widened": {
+                              "type": "boolean"
+                            },
+                            "display_label": {
+                              "type": "string"
+                            },
+                            "expect": {
+                              "type": "string"
+                            },
+                            "intent_findings": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "code": {
+                                    "type": "string"
+                                  },
+                                  "created": {
+                                    "type": "boolean"
+                                  },
+                                  "field": {
+                                    "type": "string"
+                                  },
+                                  "hint": {
+                                    "type": "string"
+                                  },
+                                  "message": {
+                                    "type": "string"
+                                  },
+                                  "severity": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "code",
+                                  "created",
+                                  "message",
+                                  "severity"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "keep_open_eligible": {
+                              "type": "boolean"
+                            },
+                            "open_exchanges_snapshot": {
+                              "type": "integer",
+                              "format": "int64"
+                            },
+                            "provider_checklist_required": {
+                              "type": "boolean"
+                            },
+                            "reasons": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "ref": {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string"
+                                },
+                                "position": {
+                                  "type": "object",
+                                  "properties": {
+                                    "block_index": {
+                                      "type": "integer",
+                                      "format": "int64"
+                                    },
+                                    "location_index": {
+                                      "type": "integer",
+                                      "format": "int64"
+                                    },
+                                    "revision": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "block_index",
+                                    "location_index"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "route_id": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "kind"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "requires_acknowledgement": {
+                              "type": "boolean"
+                            },
+                            "retirement_bound": {
+                              "type": "string"
+                            },
+                            "triggers_retirement": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "class",
+                            "declared_mode_after",
+                            "declared_mode_before",
+                            "declared_mode_widened",
+                            "display_label",
+                            "expect",
+                            "keep_open_eligible",
+                            "open_exchanges_snapshot",
+                            "provider_checklist_required",
+                            "ref",
+                            "requires_acknowledgement",
+                            "triggers_retirement"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "file_backed_entries": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "display_label": {
+                              "type": "string"
+                            },
+                            "input_kinds": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "ref": {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string"
+                                },
+                                "position": {
+                                  "type": "object",
+                                  "properties": {
+                                    "block_index": {
+                                      "type": "integer",
+                                      "format": "int64"
+                                    },
+                                    "location_index": {
+                                      "type": "integer",
+                                      "format": "int64"
+                                    },
+                                    "revision": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "block_index",
+                                    "location_index"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "route_id": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "kind"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "required": [
+                            "display_label",
+                            "input_kinds",
+                            "ref"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "file_backed_entries_truncated": {
+                        "type": "boolean"
+                      },
+                      "file_backed_entry_count": {
+                        "type": "integer",
+                        "format": "int64"
+                      },
+                      "file_backed_inputs_notice": {
+                        "type": "string"
+                      },
+                      "intent_findings": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "code": {
+                              "type": "string"
+                            },
+                            "created": {
+                              "type": "boolean"
+                            },
+                            "field": {
+                              "type": "string"
+                            },
+                            "hint": {
+                              "type": "string"
+                            },
+                            "message": {
+                              "type": "string"
+                            },
+                            "severity": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "code",
+                            "created",
+                            "message",
+                            "severity"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "postcondition": {
+                        "type": "object",
+                        "properties": {
+                          "base_config_digest": {
+                            "type": "string"
+                          },
+                          "candidate_config_digest": {
+                            "type": "string"
+                          },
+                          "entries": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "expect": {
+                                  "type": "string"
+                                },
+                                "expected": {
+                                  "type": "object",
+                                  "properties": {
+                                    "access_fingerprint": {
+                                      "type": "string"
+                                    },
+                                    "bind_scope": {
+                                      "type": "string"
+                                    },
+                                    "client_certificate": {
+                                      "type": "string"
+                                    },
+                                    "credential_check": {
+                                      "type": "string"
+                                    },
+                                    "declared_intent": {
+                                      "type": "string"
+                                    },
+                                    "network_check": {
+                                      "type": "string"
+                                    },
+                                    "omitted_file_facts": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "withdrawn": {
+                                      "type": "boolean"
+                                    }
+                                  },
+                                  "required": [
+                                    "access_fingerprint"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "external_inputs": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
+                                  }
+                                },
+                                "ref": {
+                                  "type": "object",
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string"
+                                    },
+                                    "position": {
+                                      "type": "object",
+                                      "properties": {
+                                        "block_index": {
+                                          "type": "integer",
+                                          "format": "int64"
+                                        },
+                                        "location_index": {
+                                          "type": "integer",
+                                          "format": "int64"
+                                        },
+                                        "revision": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "block_index",
+                                        "location_index"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    "route_id": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "kind"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "required": [
+                                "expect",
+                                "ref"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "key_id": {
+                            "type": "string"
+                          },
+                          "postcondition_version": {
+                            "type": "integer",
+                            "format": "int64"
+                          },
+                          "repeatable": {
+                            "type": "boolean"
+                          },
+                          "status": {
+                            "type": "string"
+                          },
+                          "unavailable_reason": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "repeatable",
+                          "status"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "provider_checklist_notice": {
+                        "type": "string"
+                      },
+                      "requires_acknowledgement": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "entries",
+                      "file_backed_entries_truncated",
+                      "file_backed_entry_count",
+                      "requires_acknowledgement"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "summary": {
+                    "type": "string"
+                  },
+                  "warnings": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "summary"
+                ],
+                "additionalProperties": false
+              },
+              "lifecycle": {
+                "type": "object",
+                "properties": {
+                  "can_apply_hot": {
+                    "type": "boolean"
+                  },
+                  "can_stage_restart": {
+                    "type": "boolean"
+                  },
+                  "changes": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "declared": {
+                          "type": "string"
+                        },
+                        "detail": {
+                          "type": "string"
+                        },
+                        "effective": {
+                          "type": "string"
+                        },
+                        "ignored": {
+                          "type": "boolean"
+                        },
+                        "path": {
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        },
+                        "reserved": {
+                          "type": "boolean"
+                        },
+                        "subsystem": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "declared",
+                        "effective",
+                        "ignored",
+                        "path",
+                        "reason",
+                        "reserved",
+                        "subsystem"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "hot_paths": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "ignored_deprecated_paths": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "new_listener_only_paths": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "pending_subsystems": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "restart_required_paths": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "validation_rejected_paths": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "can_apply_hot",
+                  "can_stage_restart",
+                  "changes",
+                  "hot_paths",
+                  "ignored_deprecated_paths",
+                  "new_listener_only_paths",
+                  "pending_subsystems",
+                  "restart_required_paths",
+                  "validation_rejected_paths"
+                ],
+                "additionalProperties": false
+              },
+              "ok": {
+                "type": "boolean"
+              },
+              "operation_summaries": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "op": {
+                      "type": "string"
+                    },
+                    "op_index": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "resource_id": {
+                      "type": "string"
+                    },
+                    "selector": {
+                      "type": "string"
+                    },
+                    "summary": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "op",
+                    "op_index",
+                    "summary"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "sharing": {
+                "type": "object",
+                "properties": {
+                  "acknowledgement_entries": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "entries": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "class": {
+                          "type": "string"
+                        },
+                        "declared_mode_after": {
+                          "type": "string"
+                        },
+                        "declared_mode_before": {
+                          "type": "string"
+                        },
+                        "declared_mode_widened": {
+                          "type": "boolean"
+                        },
+                        "display_label": {
+                          "type": "string"
+                        },
+                        "expect": {
+                          "type": "string"
+                        },
+                        "intent_findings": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string"
+                              },
+                              "created": {
+                                "type": "boolean"
+                              },
+                              "field": {
+                                "type": "string"
+                              },
+                              "hint": {
+                                "type": "string"
+                              },
+                              "message": {
+                                "type": "string"
+                              },
+                              "severity": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "created",
+                              "message",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "keep_open_eligible": {
+                          "type": "boolean"
+                        },
+                        "open_exchanges_snapshot": {
+                          "type": "integer",
+                          "format": "int64"
+                        },
+                        "provider_checklist_required": {
+                          "type": "boolean"
+                        },
+                        "reasons": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "ref": {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string"
+                            },
+                            "position": {
+                              "type": "object",
+                              "properties": {
+                                "block_index": {
+                                  "type": "integer",
+                                  "format": "int64"
+                                },
+                                "location_index": {
+                                  "type": "integer",
+                                  "format": "int64"
+                                },
+                                "revision": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "block_index",
+                                "location_index"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "route_id": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "kind"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "requires_acknowledgement": {
+                          "type": "boolean"
+                        },
+                        "retirement_bound": {
+                          "type": "string"
+                        },
+                        "triggers_retirement": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "class",
+                        "declared_mode_after",
+                        "declared_mode_before",
+                        "declared_mode_widened",
+                        "display_label",
+                        "expect",
+                        "keep_open_eligible",
+                        "open_exchanges_snapshot",
+                        "provider_checklist_required",
+                        "ref",
+                        "requires_acknowledgement",
+                        "triggers_retirement"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "file_backed_entries": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "display_label": {
+                          "type": "string"
+                        },
+                        "input_kinds": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "ref": {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string"
+                            },
+                            "position": {
+                              "type": "object",
+                              "properties": {
+                                "block_index": {
+                                  "type": "integer",
+                                  "format": "int64"
+                                },
+                                "location_index": {
+                                  "type": "integer",
+                                  "format": "int64"
+                                },
+                                "revision": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "block_index",
+                                "location_index"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "route_id": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "kind"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "display_label",
+                        "input_kinds",
+                        "ref"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "file_backed_entries_truncated": {
+                    "type": "boolean"
+                  },
+                  "file_backed_entry_count": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "file_backed_inputs_notice": {
+                    "type": "string"
+                  },
+                  "intent_findings": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "created": {
+                          "type": "boolean"
+                        },
+                        "field": {
+                          "type": "string"
+                        },
+                        "hint": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "severity": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "created",
+                        "message",
+                        "severity"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "postcondition": {
+                    "type": "object",
+                    "properties": {
+                      "base_config_digest": {
+                        "type": "string"
+                      },
+                      "candidate_config_digest": {
+                        "type": "string"
+                      },
+                      "entries": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "expect": {
+                              "type": "string"
+                            },
+                            "expected": {
+                              "type": "object",
+                              "properties": {
+                                "access_fingerprint": {
+                                  "type": "string"
+                                },
+                                "bind_scope": {
+                                  "type": "string"
+                                },
+                                "client_certificate": {
+                                  "type": "string"
+                                },
+                                "credential_check": {
+                                  "type": "string"
+                                },
+                                "declared_intent": {
+                                  "type": "string"
+                                },
+                                "network_check": {
+                                  "type": "string"
+                                },
+                                "omitted_file_facts": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
+                                  }
+                                },
+                                "withdrawn": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "access_fingerprint"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "external_inputs": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "ref": {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string"
+                                },
+                                "position": {
+                                  "type": "object",
+                                  "properties": {
+                                    "block_index": {
+                                      "type": "integer",
+                                      "format": "int64"
+                                    },
+                                    "location_index": {
+                                      "type": "integer",
+                                      "format": "int64"
+                                    },
+                                    "revision": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "block_index",
+                                    "location_index"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "route_id": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "kind"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "required": [
+                            "expect",
+                            "ref"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "key_id": {
+                        "type": "string"
+                      },
+                      "postcondition_version": {
+                        "type": "integer",
+                        "format": "int64"
+                      },
+                      "repeatable": {
+                        "type": "boolean"
+                      },
+                      "status": {
+                        "type": "string"
+                      },
+                      "unavailable_reason": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "repeatable",
+                      "status"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "provider_checklist_notice": {
+                    "type": "string"
+                  },
+                  "requires_acknowledgement": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "entries",
+                  "file_backed_entries_truncated",
+                  "file_backed_entry_count",
+                  "requires_acknowledgement"
+                ],
+                "additionalProperties": false
+              },
+              "summary": {
+                "type": "string"
+              },
+              "valid": {
+                "type": "boolean"
+              },
+              "validation_errors": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "severity": {
+                      "type": "string"
+                    },
+                    "summary": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "severity",
+                    "summary"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "base_version",
+              "diff",
+              "lifecycle",
+              "ok",
+              "operation_summaries",
+              "summary",
+              "valid",
+              "validation_errors"
+            ],
+            "additionalProperties": false
+          },
+          "authority": {
+            "type": "object",
+            "properties": {
+              "config_authority": {
+                "type": "string"
+              },
+              "config_authority_source": {
+                "type": "string"
+              },
+              "config_state": {
+                "type": "string"
+              },
+              "drift": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "config_authority",
+              "config_authority_source",
+              "drift"
+            ],
+            "additionalProperties": false
+          },
+          "base_version": {
+            "type": "string"
+          },
+          "finding_code": {
+            "type": "string"
+          },
+          "handoff": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "object",
+            "properties": {
+              "listen": {
+                "type": "string"
+              },
+              "match_type": {
+                "type": "string"
+              },
+              "op": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "server_names": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "listen",
+              "match_type",
+              "op",
+              "path",
+              "server_names"
+            ],
+            "additionalProperties": false
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "target": {
+            "$ref": "#/components/schemas/DiagnosisTarget"
+          }
+        },
+        "required": [
+          "action",
+          "assessment",
+          "authority",
+          "base_version",
+          "finding_code",
+          "handoff",
+          "request_id",
+          "schema",
+          "state",
+          "target"
+        ],
+        "additionalProperties": false
+      },
       "RouteResponse": {
         "type": "object",
         "properties": {
@@ -13635,6 +15079,24 @@
       },
       "StaleBaseVersion": {
         "description": "`stale_base_version` — Optimistic-concurrency failure: the configuration changed since base_version was observed.",
+        "headers": {
+          "X-Request-ID": {
+            "description": "Server-minted correlation identifier, identical to error.request_id.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            }
+          }
+        }
+      },
+      "StaleEvidence": {
+        "description": "`stale_evidence` — The diagnosis, serving target, configuration authority, or authorization changed after the proposal was reviewed. Rerun Diagnose.",
         "headers": {
           "X-Request-ID": {
             "description": "Server-minted correlation identifier, identical to error.request_id.",

@@ -337,6 +337,7 @@ func TestRemoteAPIErrorExitClassesAndJSON(t *testing.T) {
 		{adminapi.CodeValidationFailed, 1},
 		{adminapi.CodeInvalidRequest, 2},
 		{adminapi.CodeStaleBaseVersion, 5},
+		{adminapi.CodeStaleEvidence, 5},
 		{adminapi.CodeConfigAuthorityRO, 6},
 		{adminapi.CodeForbidden, 7},
 		{adminapi.CodeRateLimited, 8},

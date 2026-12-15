@@ -48,6 +48,7 @@ type Operation struct {
 var operations = []Operation{
 	{ID: "inspectCache", Method: http.MethodPost, Path: "/api/v1/cache/inspect", ContentType: "application/json"},
 	{ID: "diagnoseRequest", Method: http.MethodPost, Path: "/api/v1/diagnose", ContentType: "application/json"},
+	{ID: "reviewRouteCorrectionProposal", Method: http.MethodPost, Path: "/api/v1/diagnose/proposal", ContentType: "application/json"},
 	{ID: "getStatus", Method: http.MethodGet, Path: "/api/v1/status"},
 	{ID: "getCapabilities", Method: http.MethodGet, Path: "/api/v1/capabilities"},
 	{ID: "planConfig", Method: http.MethodPost, Path: "/api/v1/config/plan", ContentType: "application/toml"},
@@ -712,7 +713,7 @@ func ErrorExit(code adminapi.Code) (exit int, ok bool) {
 		return 1, true
 	case adminapi.CodeInvalidRequest, adminapi.CodeUnsupportedMediaType, adminapi.CodePayloadTooLarge, adminapi.CodeNotFound:
 		return 2, true
-	case adminapi.CodeStaleBaseVersion, adminapi.CodeDriftDetected, adminapi.CodePendingRestartConf, adminapi.CodeRestartRequired, adminapi.CodeAdminReachabilityConf, adminapi.CodeIdempotencyKeyReused, adminapi.CodeIdempotencyKeyInUse:
+	case adminapi.CodeStaleBaseVersion, adminapi.CodeStaleEvidence, adminapi.CodeDriftDetected, adminapi.CodePendingRestartConf, adminapi.CodeRestartRequired, adminapi.CodeAdminReachabilityConf, adminapi.CodeIdempotencyKeyReused, adminapi.CodeIdempotencyKeyInUse:
 		return 5, true
 	case adminapi.CodeConfigAuthorityRO:
 		return 6, true
