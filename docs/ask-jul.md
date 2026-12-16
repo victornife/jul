@@ -290,9 +290,13 @@ certificates without ACME failing?", "How do I avoid WAF blocking uploads?")
 is the subject, not an exclusion, while "avoid a Consul dependency" or "avoid
 WASM lock-in" excludes it. Only words in the same clause qualify the feature:
 "How do I serve HTTPS without ACME? Failing that, how do I use my own
-certificate?" excludes ACME. A list of excluded features may continue past
-a parenthesis or a sentence break: "without WAF (or WebAssembly)" and
-"Without WAF. Or WebAssembly." exclude both. A feature
+certificate?" excludes ACME. A list of excluded features continues into a
+parenthesis ("without WAF (or WebAssembly)", "with WAF (and WASM) disabled")
+and past a sentence break only for "nor" or for "or" and a feature that ends
+the sentence ("Without WAF. Or WebAssembly." excludes both). A new sentence
+starts a new question: "How do I serve HTTPS without ACME? And HTTP/3 too?"
+asks about HTTP/3, and "I run Jul with Consul. Removed services still get
+traffic, why?" asks about Consul. A feature
 you leave out never blocks the answer and its pages are left out ("How do I
 monitor latency without OpenTelemetry traces?" answers from the metrics and
 tracing configuration on a build without `otel`; "How do I serve HTTPS without

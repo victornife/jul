@@ -684,7 +684,8 @@ var (
 	freeSuffix  = regexp.MustCompile(`\b([a-z0-9/]+)-(?:free|less)\b`)
 	nonWord     = regexp.MustCompile(`[^a-z0-9/',.]+`)
 	ellipsis    = regexp.MustCompile(`\.{2,}|…`)
-	clauseBreak = regexp.MustCompile(`[;.?!:(]+`)
+	clauseBreak = regexp.MustCompile(`[;.?!:]+`)
+	parenOpen   = regexp.MustCompile(`\(`)
 	listComma   = regexp.MustCompile(`,+`)
 )
 
@@ -717,23 +718,47 @@ func questionWords(question string) []string {
 	// An ellipsis is a pause, not a clause break: "without WAF... or WASM".
 	text = ellipsis.ReplaceAllString(text, " ")
 	text = clauseBreak.ReplaceAllString(text, " . ")
+	// ".." marks an opening parenthesis: it survives nonWord and cannot
+	// come from the question, whose dots are already single breaks.
+	text = parenOpen.ReplaceAllString(text, " .. ")
 	text = listComma.ReplaceAllString(text, " , ")
 	words := strings.Fields(nonWord.ReplaceAllString(text, " "))
-	// A break that a list word or state continues does not end the clause:
-	// "without WAF (or WASM)", "without WAF. Nor WASM.", "with WAF (and
-	// WASM) disabled", "with WAF (disabled)". A closing parenthesis never
-	// does.
-	kept := words[:0]
+	kept := make([]string, 0, len(words))
 	for i, w := range words {
-		if w == "." && i+1 < len(words) {
-			if next := words[i+1]; in(exclusionLists, next) || in(exclusionStates, next) ||
-				in(exclusionOnStates, next) || in(exclusionStateVerbs, next) {
-				continue
-			}
+		if w != "." && w != ".." {
+			kept = append(kept, w)
+			continue
 		}
-		kept = append(kept, w)
+		if i+1 < len(words) && continuesList(words, i, w == "..") {
+			continue
+		}
+		kept = append(kept, ".")
 	}
 	return kept
+}
+
+// continuesList reports whether the break at words[at] continues the clause
+// before it. An opening parenthesis continues it for a list word or state
+// ("without WAF (or WASM)", "with WAF (and WASM) disabled", "with WAF
+// (disabled)"); a closing one is never a break. A sentence break continues
+// it only for "nor" or for "or" and a capability that ends the sentence
+// ("Without WAF. Nor WASM.", "Without WAF. Or WebAssembly."): "And HTTP/3
+// too?" or "Removed services still get traffic" starts a new question.
+func continuesList(words []string, at int, paren bool) bool {
+	next := words[at+1]
+	if paren {
+		return in(exclusionLists, next) || in(exclusionStates, next) ||
+			in(exclusionOnStates, next) || in(exclusionStateVerbs, next)
+	}
+	switch next {
+	case "nor":
+		return true
+	case "or":
+		n := capabilityAt(words, at+2)
+		end := at + 2 + n
+		return n > 0 && (end == len(words) || words[end] == "." || words[end] == ".." || words[end] == ",")
+	}
+	return false
 }
 
 // capabilityWord reports whether word alone names a capability.

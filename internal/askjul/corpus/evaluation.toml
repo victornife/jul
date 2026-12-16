@@ -1846,6 +1846,37 @@ build = "lean"
 expected_status = "disabled"
 expected_sources = ["config-rate-limit", "guide-what-you-can-use-today", "http-limits", "troubleshoot-start-with-deterministic-diagnostics"]
 
+[[open_cases]]
+id = "without-acme-then-and-http3-lean"
+query = "How do I serve HTTPS without ACME? And HTTP/3 too?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "config-http3-quic"]
+expected_missing_capabilities = ["http3"]
+
+[[open_cases]]
+id = "no-waf-then-and-wasm-plugins-lean"
+query = "No need for WAF. And WebAssembly plugins, where do I put them?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "troubleshoot-plugins"]
+expected_missing_capabilities = ["wasm_plugins"]
+
+[[open_cases]]
+id = "with-consul-then-removed-services-lean"
+query = "I run Jul with Consul. Removed services still get traffic, why?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities"]
+expected_missing_capabilities = ["consul"]
+
+[[open_cases]]
+id = "with-wasm-then-unused-plugins-full"
+query = "Running with WASM plugins. Unused plugins, do they cost memory?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["config-plugins", "troubleshoot-plugin-development", "troubleshoot-plugins", "wasm-concepts"]
+
 [[conversation_cases]]
 id = "not-using-http3-follow-up-stays-on-http3"
 build = "full"
