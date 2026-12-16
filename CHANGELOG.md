@@ -47,7 +47,10 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   compress" or "add them to a pool" keeps the exclusion. DNS or Consul
   discovery on Kubernetes is not gated on `kubernetes`, "avoid ACME rate
   limits" and "Why is my browser not using HTTP/3?" ask about the feature, and "Optionally with zstd?" as a
-  follow-up stays on the earlier topic. Held-out conversations now cover a
+  follow-up stays on the earlier topic. An excluded feature's pages are left
+  out of the answer ("monitor latency without OpenTelemetry traces"), and
+  "without Consul yet", "without Brotli first" or "without WAF protection"
+  still exclude it. Held-out conversations now cover a
   follow-up and a topic switch for each qualified family. CI replays them
   through `jul ask` and the Console API, which must match each other. A
   follow-up such as "Where do I see that?" after a cache bypass question now

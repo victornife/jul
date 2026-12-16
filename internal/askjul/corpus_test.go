@@ -1309,6 +1309,12 @@ func TestCapabilityMentionKinds(t *testing.T) {
 	if _, left := lookupTerms("How do I set up HTTP/3?", map[string]bool{"http3": true}); !left {
 		t.Error("lookupTerms dropped a question with nothing optional")
 	}
+	if got, _ := rankingTerms("How do I monitor latency without OpenTelemetry traces?", nil); !strings.Contains(got, "opentelemetry") {
+		t.Errorf("rankingTerms dropped the excluded feature's name: %q", got)
+	}
+	if got, _ := lookupTerms("How do I monitor latency without OpenTelemetry traces?", nil); strings.Contains(got, "opentelemetry") {
+		t.Errorf("lookupTerms kept the excluded feature's name: %q", got)
+	}
 	for question, want := range map[string]string{
 		"How do I proxy without having to enable WAF & WASM?":       "waf,wasm_plugins",
 		"How do I proxy when WAF isn't enabled?":                    "waf",
@@ -1329,6 +1335,11 @@ func TestCapabilityMentionKinds(t *testing.T) {
 		"Without WAF, how do I enable it to rewrite headers?":       "waf",
 		"I don't have WAF yet, how do I turn it on?":                "",
 		"We don't have WAF yet, how do I add an optional one?":      "",
+		"How do I monitor latency without OpenTelemetry traces?":    "otel",
+		"How do I load balance without Consul yet?":                 "consul",
+		"How do I compress responses without Brotli first?":         "brotli",
+		"How do I set up rate limiting without WAF protection?":     "waf",
+		"How do I avoid WebAssembly plugin timeouts?":               "",
 	} {
 		if got := strings.Join(excludedCapabilities(question), ","); got != want {
 			t.Errorf("excludedCapabilities(%q) = %q, want %q", question, got, want)

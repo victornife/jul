@@ -756,7 +756,8 @@ var (
 	// "WebAssembly plugins", "WAF rules".
 	exclusionTail = wordSet("plugin plugins module modules support filter filters extension extensions runtime " +
 		"runtimes rule rules ruleset rulesets engine engines feature features integration compression discovery " +
-		"endpoints certificates certificate")
+		"endpoints certificates certificate exporter exporters traces tracing metrics sink sinks protection automation " +
+		"extras")
 	// exclusionLists continue an exclusion to the next capability: "without
 	// WAF or WebAssembly", "neither WAF nor WASM".
 	exclusionLists = wordSet(", or and nor")
@@ -778,6 +779,14 @@ var (
 	exclusionPronouns     = wordSet("it them one")
 	// exclusionPronounParticles may complete the request: "turn it on".
 	exclusionPronounParticles = wordSet("on up back in enabled working")
+	// qualifiedNouns are what a question can ask about a feature while
+	// naming it after an exclusion cue: "avoid ACME rate limits".
+	qualifiedNouns = wordSet("rate limits limit timeouts timeout errors error failures failure issues problems " +
+		"bugs crashes outages delays retries quotas quota penalties warnings conflicts")
+	// exclusionSubjects are feature nouns that name the subject rather than
+	// the excluded capability: "without Brotli compression" still asks about
+	// compression.
+	exclusionSubjects = wordSet("compression discovery certificates certificate endpoints")
 	// behaviourClauseStarts end a backward scan for the clause a "not use"
 	// cue sits in.
 	behaviourClauseStarts = wordSet(". , when while if and but without so")
@@ -887,20 +896,13 @@ func capabilityList(words []string, end int, verbs bool) int {
 // modifiesNoun reports whether the excluded list ending at words[end] only
 // qualifies the noun after it: "avoid ACME rate limits" and "avoid
 // WebAssembly plugin timeouts" ask about the feature's limits, not how to do
-// without it. A state ("without WAF enabled"), a gerund ("without WAF
-// interfering") or a function word ends the exclusion as usual.
+// without it. Any other word ("without OpenTelemetry traces", "without Consul
+// yet") ends the exclusion as usual.
 func modifiesNoun(words []string, end int) bool {
 	if end < 0 || end >= len(words) {
 		return false
 	}
-	w := words[end]
-	if _, stop := stopwords[w]; stop || len(w) < 2 || strings.ContainsAny(w, "'.,") ||
-		strings.HasSuffix(w, "ing") || in(exclusionLists, w) || in(exclusionVerbs, w) ||
-		in(exclusionStates, w) || in(exclusionOnStates, w) || in(exclusionStateVerbs, w) ||
-		in(exclusionStateLinks, w) || in(exclusionNegations, w) {
-		return false
-	}
-	return w[0] >= 'a' && w[0] <= 'z'
+	return in(qualifiedNouns, words[end])
 }
 
 // describesBehaviour reports whether the "not use" cue at words[at] describes
@@ -1082,8 +1084,30 @@ func lookupQuestion(question string, compiled map[string]bool) string {
 // to look up: "Optionally with zstd?" on a build without zstd leaves nothing,
 // and a follow-up like that is about the earlier turns alone.
 func lookupTerms(question string, compiled map[string]bool) (string, bool) {
+	return lookupWords(question, compiled, false)
+}
+
+// rankingTerms is the open-question lookup: an excluded feature's words stay,
+// because they still describe the subject ("monitor latency without
+// OpenTelemetry traces" is about tracing), while the pages that need the
+// feature are dropped from the ranking instead.
+func rankingTerms(question string, compiled map[string]bool) (string, bool) {
+	return lookupWords(question, compiled, true)
+}
+
+func lookupWords(question string, compiled map[string]bool, keepExcluded bool) (string, bool) {
 	words := questionWords(question)
 	excluded := exclusionMask(words)
+	if keepExcluded {
+		for i := 0; i < len(words); i++ {
+			if n := capabilityAt(words, i); excluded[i] && n > 0 {
+				for j := i; j < i+n; j++ {
+					excluded[j] = false
+				}
+				i += n - 1
+			}
+		}
+	}
 	if compiled != nil {
 		optionalAt := optionalMask(words)
 		// An optional span that names only missing capabilities is dropped
@@ -1130,6 +1154,10 @@ func lookupTerms(question string, compiled map[string]bool) (string, bool) {
 	changed := false
 	for i := 0; i < len(words); i++ {
 		switch {
+		case excluded[i] && in(exclusionSubjects, words[i]):
+			// "without Kubernetes discovery" still asks about discovery.
+			kept = append(kept, words[i])
+			changed = true
 		case excluded[i]:
 			changed = true
 		case words[i] == "," || words[i] == ".":
@@ -1301,4 +1329,18 @@ func buildTopic(build buildIdentity) corpusTopic {
 		SHA256:  hex.EncodeToString(sum[:]),
 		Content: content,
 	}
+}
+
+// strayGated reports whether the pages needing missing are a stray match
+// rather than the subject: fewer than two of the three best pages need them.
+// "How do I proxy TCP?" ranks stream pages throughout; "How do I monitor
+// latency?" ranks one HTTP/3 page above the metrics pages.
+func strayGated(ranked []scoredTopic, missing []string) bool {
+	gated := 0
+	for _, candidate := range ranked[:min(3, len(ranked))] {
+		if slices.ContainsFunc(candidate.topic.Capabilities, func(c string) bool { return slices.Contains(missing, c) }) {
+			gated++
+		}
+	}
+	return gated < 2
 }

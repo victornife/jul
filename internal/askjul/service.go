@@ -408,6 +408,13 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 		if reference == referenceNone {
 			avoid = nil
 		}
+		// The question's own exclusions drop the pages that need them too:
+		// "without ACME certificates" asks about certificates, not ACME.
+		for _, capability := range excludedCapabilities(question) {
+			if !slices.Contains(avoid, capability) {
+				avoid = append(slices.Clip(avoid), capability)
+			}
+		}
 		// The curated match ignores exclusions too, so "without WAF" does
 		// not change the answer to a reverse proxy question.
 		matched := matchCuratedQuestion(s.corpus, lookupQuestion(question, s.build.Capabilities), contextQuestions)
@@ -446,6 +453,21 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 			}
 			ranked := preferNamed(question, withoutGated(s.index.rank(lookup, contextQuestions, rankCarried), avoid), s.build.Capabilities)
 			chosen := selectOpen(ranked, s.build.Capabilities)
+			if named, _ := rankingTerms(question, s.build.Capabilities); named != lookup && left &&
+				len(chosen.topics) == 0 && len(chosen.missing) > 0 &&
+				!slices.ContainsFunc(chosen.missing, func(c string) bool {
+					return slices.Contains(required, c) || slices.Contains(optional, c)
+				}) && strayGated(ranked, chosen.missing) {
+				// Without the excluded feature's name the rest of the question
+				// can be too generic ("How do I monitor latency without
+				// OpenTelemetry traces?" ranks an HTTP/3 page the question
+				// never asked about). Rank again with the name: pages that
+				// need the excluded feature stay dropped.
+				reranked := preferNamed(question, withoutGated(s.index.rank(named, contextQuestions, rankCarried), avoid), s.build.Capabilities)
+				if again := selectOpen(reranked, s.build.Capabilities); len(again.topics) > 0 {
+					ranked, chosen = reranked, again
+				}
+			}
 			if len(chosen.topics) == 0 && len(chosen.missing) == 0 && reference == referenceNone &&
 				decided.source == contextByOperator && decided.use == contextIncluded {
 				turnQuestions := make([]string, 0, len(context.Turns))

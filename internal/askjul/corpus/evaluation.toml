@@ -1600,6 +1600,49 @@ build = "lean"
 expected_status = "disabled"
 expected_sources = ["cli-check", "first-proxy"]
 
+[[open_cases]]
+id = "otel-traces-excluded-monitor-latency-lean"
+query = "How do I monitor latency without OpenTelemetry traces?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-observabilitytracing", "health-metrics"]
+
+[[open_cases]]
+id = "otel-metrics-excluded-tcp-still-needs-stream-lean"
+query = "How do I proxy TCP without OpenTelemetry metrics?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "stream-tcp-proxying"]
+expected_missing_capabilities = ["stream_proxy"]
+
+[[open_cases]]
+id = "consul-not-yet-load-balance-lean"
+query = "How do I load balance without Consul yet?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["health-integration-with-load-balancing", "http-build-tags", "http-load-balancing", "start-reverse-proxy-with-load-balancing"]
+
+[[open_cases]]
+id = "brotli-not-first-compress-lean"
+query = "How do I compress responses without Brotli first?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-compression", "config-mime-policy-and-response-expiration", "diagnose-first-use", "http-core-middleware"]
+
+[[open_cases]]
+id = "kubernetes-discovery-excluded-lean"
+query = "Can I discover upstreams without Kubernetes discovery?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-upstreams", "secrets-linting-literal-secrets", "secrets-where-references-work", "troubleshoot-service-discovery"]
+
+[[open_cases]]
+id = "waf-extras-excluded-proxy-lean"
+query = "Can I keep my reverse proxy simple, without WAF extras?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-jul-run", "http-reverse-proxy", "upstreams-http-over-unix-domain-sockets-407", "upstreams-what-enforces-the-policy-today"]
+
 [[conversation_cases]]
 id = "not-using-http3-follow-up-stays-on-http3"
 build = "full"
