@@ -46,7 +46,7 @@ the extracted binary. It asserts:
 | `ordinary-help-unchanged` | opt-in | `jul help` is byte-identical to the ordinary profile |
 | `helper-entry-point` | all | helper is absent from ordinary builds and rejects an empty frame without output in opt-in builds |
 | `settings-unselected`, `runtime-disabled` | Full+askjul | no settings path or `enabled = false` gives `disabled`, no preview, `not_sent` |
-| `explicit-ask-use` | Full+askjul | anonymous 401; viewer, legacy shared token and wildcard admin 403; explicit `ask:use` 200 |
+| `explicit-ask-use` | Full+askjul | Bodyless denied probes: anonymous 401; viewer, legacy shared token and wildcard admin 403. A valid JSON request with explicit `ask:use` returns 200. |
 | `preview-discloses-destination` | Full+askjul | the preview shows the destination, model, credential owner and request bytes before any send |
 | `package-provenance` | Full+askjul | citations keep `verified_release = false` without package attestation |
 | `consent-required`, `settings-change-invalidates`, `credential-unavailable` | Full+askjul | no send without consent, after a settings edit or without a credential |
@@ -65,7 +65,7 @@ the extracted binary. It asserts:
 | `cli-cancel-keeps-conversation`, `cli-decline-and-exit` | Lean+askjul, Unix | Ctrl+C at the consent prompt cancels only that turn, reports `not_sent` and returns to `ask>`; declining sends nothing; Ctrl+C at `ask>` ends the session with exit 130 |
 | `cli-confirmation-ignores-type-ahead` | Lean+askjul, Unix | A `y` entered with the question, before the review is shown, is ignored and reported; a `yes` delivered after the review appears is not that review's code, so it declines and says so |
 | `cli-confirmation-code-sends` | Lean+askjul, Unix | Each review shows its own code, distinct from the previous review's; typing it confirms the request, which the qualification endpoint refuses (`destination_refused`), so nothing leaves the host |
-| `console-route` | Lean, Full, Lean+askjul | `/api/ask-jul/prepare` and `/confirm` return 404 in each, including Lean+askjul with an explicit `ask:use` principal |
+| `console-route` | Lean, Full, Lean+askjul | Authenticated, bodyless POSTs to `/api/ask-jul/prepare` and `/confirm` return 404 in each, including Lean+askjul with an explicit `ask:use` principal |
 | `proxy-independent` | all | the first proxy keeps serving through every Ask Jul outcome |
 
 CI runs this in the `askjul` matrix of [`ci.yml`](../../.github/workflows/ci.yml)

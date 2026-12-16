@@ -6,6 +6,8 @@
 package askjul
 
 import (
+	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -15,10 +17,11 @@ import (
 // tab keeps the transcript in memory and sends only the carried-forward turns
 // the operator kept. Jul stores no conversation.
 const (
-	maxContextTurns       = 3
-	maxCarriedAnswerBytes = 600
-	maxContextBytes       = 4 << 10
-	maxCarriedTopics      = 6
+	maxContextTurns        = 3
+	maxCarriedAnswerBytes  = 600
+	maxContextBytes        = 4 << 10
+	maxCarriedTopics       = 6
+	maxFindingContextBytes = 4 << 10
 )
 
 // Request is one question with the operator-reviewed context to carry.
@@ -32,6 +35,157 @@ type Request struct {
 	// the carried context: "include" uses it all, "omit" asks the question on
 	// its own. Empty lets Jul decide and reports the decision in the result.
 	ContextUse string `json:"context_use,omitempty"`
+	// FindingContext is an optional categorical projection of a current
+	// native Diagnose finding. Free-form finding data is never accepted here.
+	FindingContext *FindingContext `json:"finding_context,omitempty"`
+	// FindingBinding stays private to Jul and is never part of the provider payload.
+	FindingBinding *FindingBinding `json:"finding_binding,omitempty"`
+}
+
+// FindingBinding identifies the serving snapshot and evidence scope under review.
+type FindingBinding struct {
+	Question       string        `json:"question"`
+	Target         FindingTarget `json:"target"`
+	ActivatedAt    string        `json:"activated_at"`
+	AuthGeneration string        `json:"-"`
+}
+
+type FindingTarget struct {
+	Kind           string `json:"kind"`
+	ServingVersion string `json:"serving_version"`
+	BootID         string `json:"boot_id"`
+	Generation     uint64 `json:"generation,omitempty"`
+}
+
+// FindingContext is the only Diagnose data that may cross the provider
+// boundary. Its closed fields intentionally exclude request and deployment
+// details.
+type FindingContext struct {
+	Schema     string            `json:"schema"`
+	Code       string            `json:"code"`
+	Conclusion string            `json:"conclusion"`
+	Freshness  string            `json:"freshness"`
+	Evidence   []FindingEvidence `json:"evidence"`
+}
+
+// FindingEvidence is one allowlisted categorical fact from a Diagnose result.
+type FindingEvidence struct {
+	Kind     string `json:"kind"`
+	SourceID string `json:"source_id"`
+	FactCode string `json:"fact_code"`
+}
+
+func findingContextBytes(f FindingContext) (int, error) {
+	raw, err := json.Marshal(f)
+	if err != nil {
+		return 0, err
+	}
+	return len(raw), nil
+}
+
+func validateFindingContext(f FindingContext) string {
+	if f.Schema != "jul.diagnosis.v1" ||
+		!slices.Contains([]string{
+			"route.unexpected_selection", "route.indeterminate", "route.selection_observed",
+			"upstream.error_observed", "evidence.target_unattributed", "evidence.observation_unavailable",
+			"evidence.stale_generation", "evidence.ambiguous", "evidence.inconsistent",
+			"evidence.malformed", "evidence.permission_denied", "evidence.limit_reached",
+			"target.mismatch", "cache.disabled", "cache.bypass_observed",
+			"cache.not_stored_observed", "cache.stored_observed", "cache.reuse_observed",
+			"cache.reuse_refused_observed", "cache.no_evidence",
+		}, f.Code) ||
+		!slices.Contains([]string{"observed", "likely", "unknown"}, f.Conclusion) {
+		return "finding_invalid"
+	}
+	if f.Freshness != "current" {
+		return "finding_stale"
+	}
+	if len(f.Evidence) > 8 {
+		return "finding_invalid"
+	}
+	for _, ev := range f.Evidence {
+		valid := false
+		switch ev.Kind {
+		case "simulated":
+			valid = (ev.SourceID == "router.explain" &&
+				slices.Contains([]string{"route_selection", "route_unavailable"}, ev.FactCode)) ||
+				(ev.SourceID == "cache.policy" && ev.FactCode == "cache_policy")
+		case "observed":
+			valid = (ev.SourceID == "access_log.tail" &&
+				slices.Contains([]string{"response_outcome", "upstream_attempt", "upstream_responder"}, ev.FactCode)) ||
+				(ev.SourceID == "cache.decisions" && ev.FactCode == "cache_decision")
+		case "unavailable":
+			valid = slices.Contains([]string{"router.explain", "access_log.tail", "cache.policy", "cache.decisions"}, ev.SourceID) &&
+				ev.FactCode == "unavailable"
+		}
+		if !valid {
+			return "finding_invalid"
+		}
+	}
+	size, err := findingContextBytes(f)
+	if err != nil || size > maxFindingContextBytes {
+		return "finding_invalid"
+	}
+	return ""
+}
+
+// Validate reports whether the finding is safe to project into a provider
+// request.
+func (f FindingContext) Validate() error {
+	if reason := validateFindingContext(f); reason != "" {
+		return errors.New(reason)
+	}
+	return nil
+}
+
+func findingNextCheckQuestion(question string) bool {
+	words := strings.ToLower(strings.TrimSpace(strings.TrimRight(strings.TrimSpace(question), "?.!")))
+	return slices.Contains([]string{
+		"what should i check next", "what do i check next", "what can i check next",
+		"what should i do next", "what next",
+	}, words)
+}
+
+func namesFinding(question string) bool {
+	for _, token := range parseQuestion(question) {
+		if slices.Contains([]string{"finding", "diagnosis", "diagnose"}, token.word) {
+			return true
+		}
+	}
+	return false
+}
+
+func findingTopic(f *FindingContext) string {
+	if strings.HasPrefix(f.Code, "cache.") {
+		return "cache-observed-decisions"
+	}
+	for _, ev := range f.Evidence {
+		if ev.SourceID == "cache.policy" || ev.SourceID == "cache.decisions" {
+			return "cache-observed-decisions"
+		}
+	}
+	if strings.HasPrefix(f.Code, "route.") || strings.HasPrefix(f.Code, "upstream.") {
+		return "route-selection"
+	}
+	return "diagnose-first-use"
+}
+
+func findingLocalAnswer(f *FindingContext) string {
+	check := "Review the finding's limitations and repeat Diagnose if its evidence is incomplete."
+	switch f.Code {
+	case "route.unexpected_selection", "route.selection_observed":
+		check = "Compare the selected route with the intended route and the route-selection rules."
+	case "upstream.error_observed":
+		check = "Check the upstream attempt and response evidence, then verify the upstream independently."
+	case "cache.bypass_observed", "cache.not_stored_observed", "cache.reuse_refused_observed":
+		check = "Review the cache decision and effective cache policy for the request."
+	case "cache.stored_observed", "cache.reuse_observed":
+		check = "Review the observed cache decision and verify it matches the intended behavior."
+	case "cache.disabled", "cache.no_evidence":
+		check = "Check whether caching and decision evidence are enabled before drawing a conclusion."
+	}
+	return "Finding " + f.Code + " (conclusion: " + f.Conclusion + "). " + check +
+		" The finding is current only at capture; re-run Diagnose before acting."
 }
 
 // Operator overrides for Request.ContextUse.

@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -306,6 +307,224 @@ func TestAskJulPreviewAndConfirmedRequestUseOnlyCuratedPayload(t *testing.T) {
 		if bytes.Contains(helper.request.Payload, []byte(forbidden)) {
 			t.Errorf("provider payload contains forbidden context %q", forbidden)
 		}
+	}
+}
+
+func TestAskJulFindingContextIsBoundedAndProviderReviewed(t *testing.T) {
+	finding := FindingContext{
+		Schema: "jul.diagnosis.v1", Code: "route.unexpected_selection",
+		Conclusion: "likely", Freshness: "current",
+		Evidence: []FindingEvidence{
+			{Kind: "simulated", SourceID: "router.explain", FactCode: "route_selection"},
+			{Kind: "observed", SourceID: "access_log.tail", FactCode: "response_outcome"},
+		},
+	}
+	credential := &fakeCredential{data: []byte("test-secret")}
+	helper := &fakeHelper{}
+	s := testService(t, true, nil, credential, helper)
+	preview, prepared := s.prepareRequest(Request{
+		Question:       "Why did this request select an unexpected route?",
+		FindingContext: &finding,
+	}, s.build, "operator")
+	if prepared.Status != statusAvailable || preview.Token == "" {
+		t.Fatalf("prepared result = %+v, preview = %+v", prepared, preview)
+	}
+	var payload providerQuestion
+	if err := json.Unmarshal([]byte(preview.Payload.Messages[1].Content), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.FindingContext == nil || !reflect.DeepEqual(*payload.FindingContext, finding) {
+		t.Fatalf("provider finding projection = %+v, want %+v", payload.FindingContext, finding)
+	}
+	raw := []byte(preview.Payload.Messages[1].Content)
+	rawFinding, err := json.Marshal(finding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(raw, rawFinding) {
+		t.Fatal("provider payload did not contain exactly the bounded finding projection")
+	}
+	size, err := findingContextBytes(finding)
+	if err != nil || size > maxFindingContextBytes {
+		t.Fatalf("serialized finding size = %d, err = %v", size, err)
+	}
+	if credential.calls != 0 || helper.calls != 0 {
+		t.Fatal("preparing the reviewed finding read credentials or contacted the provider")
+	}
+
+	for name, invalid := range map[string]FindingContext{
+		"stale": func() FindingContext {
+			copy := finding
+			copy.Freshness = "stale"
+			return copy
+		}(),
+		"unknown evidence": func() FindingContext {
+			copy := finding
+			copy.Evidence = []FindingEvidence{{Kind: "observed", SourceID: "access_log.tail", FactCode: "private_path"}}
+			return copy
+		}(),
+		"too many evidence entries": func() FindingContext {
+			copy := finding
+			copy.Evidence = make([]FindingEvidence, 9)
+			return copy
+		}(),
+	} {
+		_, refused := s.prepareRequest(Request{Question: "How do I fix this?", FindingContext: &invalid}, s.build, "operator")
+		if refused.Status != statusInputRefused || refused.ProviderEgress != egressNotSent {
+			t.Errorf("%s finding result = %+v", name, refused)
+		}
+	}
+	if credential.calls != 0 || helper.calls != 0 {
+		t.Fatal("invalid finding reached credential or provider handling")
+	}
+	for _, tc := range []struct {
+		name    string
+		finding FindingContext
+		want    string
+	}{
+		{"valid", finding, ""},
+		{"stale", FindingContext{Schema: finding.Schema, Code: finding.Code, Conclusion: finding.Conclusion, Freshness: "stale"}, "finding_stale"},
+		{"invalid code", FindingContext{Schema: finding.Schema, Code: "private", Conclusion: finding.Conclusion, Freshness: "current"}, "finding_invalid"},
+		{"invalid kind", FindingContext{Schema: finding.Schema, Code: finding.Code, Conclusion: finding.Conclusion, Freshness: "current", Evidence: []FindingEvidence{{Kind: "private"}}}, "finding_invalid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.finding.Validate()
+			if (err == nil && tc.want != "") || (err != nil && err.Error() != tc.want) {
+				t.Fatalf("Validate() = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestAskJulProviderOffKeepsFindingLocal(t *testing.T) {
+	finding := FindingContext{
+		Schema: "jul.diagnosis.v1", Code: "cache.bypass_observed",
+		Conclusion: "likely", Freshness: "current",
+		Evidence: []FindingEvidence{{Kind: "observed", SourceID: "cache.decisions", FactCode: "cache_decision"}},
+	}
+	s := testService(t, false, nil, nil, nil)
+	_, result := s.prepareRequest(Request{
+		Question:       "What does this cache finding mean?",
+		FindingContext: &finding,
+	}, s.build, "operator")
+	if result.Status != statusDisabled || result.ProviderEgress != egressNotSent {
+		t.Fatalf("provider-off result = %+v", result)
+	}
+}
+
+func TestAskJulFindingGroundsFirstFollowUp(t *testing.T) {
+	for _, tc := range []struct {
+		code, conclusion, topic, localCheck string
+	}{
+		{"route.unexpected_selection", "likely", "route-selection", "Compare the selected route"},
+		{"cache.bypass_observed", "observed", "cache-observed-decisions", "Review the cache decision"},
+		{"upstream.error_observed", "observed", "route-selection", "Check the upstream attempt"},
+		{"cache.stored_observed", "observed", "cache-observed-decisions", "Review the observed cache decision"},
+		{"cache.disabled", "unknown", "cache-observed-decisions", "Check whether caching"},
+		{"evidence.ambiguous", "unknown", "diagnose-first-use", "Review the finding's limitations"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			finding := FindingContext{
+				Schema: "jul.diagnosis.v1", Code: tc.code,
+				Conclusion: tc.conclusion, Freshness: "current",
+			}
+			req := Request{Question: "What should I check next?", FindingContext: &finding}
+			local := testService(t, false, nil, nil, nil)
+			_, got := local.prepareRequest(req, local.build, "operator")
+			if got.Status != statusDisabled || got.ProviderEgress != egressNotSent ||
+				!strings.Contains(got.Answer, tc.localCheck) || !strings.Contains(got.Answer, tc.conclusion) ||
+				!slices.Contains(citedTopics(got), tc.topic) {
+				t.Fatalf("local result = %+v", got)
+			}
+			provider := testService(t, true, nil, &fakeCredential{data: []byte("secret")}, &fakeHelper{})
+			preview, prepared := provider.prepareRequest(req, provider.build, "operator")
+			if prepared.Status != statusAvailable || preview.Token == "" ||
+				!strings.Contains(preview.Payload.Messages[0].Content, "categorical finding_context") ||
+				!slices.Contains(citedTopics(prepared), tc.topic) {
+				t.Fatalf("provider preview = %+v, result = %+v", preview, prepared)
+			}
+		})
+	}
+}
+
+func TestAskJulFindingBindingIsPrivateAndPrincipalScoped(t *testing.T) {
+	s := testService(t, true, nil, &fakeCredential{data: []byte("secret")}, &fakeHelper{})
+	runtime := &Runtime{service: s}
+	finding := &FindingContext{Schema: "jul.diagnosis.v1", Code: "evidence.ambiguous", Conclusion: "unknown", Freshness: "current",
+		Evidence: []FindingEvidence{{Kind: "unavailable", SourceID: "cache.decisions", FactCode: "unavailable"}}}
+	binding := &FindingBinding{Question: "cache", AuthGeneration: "private-generation", Target: FindingTarget{BootID: "private-boot"}}
+	preview, result := s.prepareRequest(Request{Question: "What should I check next?", FindingContext: finding, FindingBinding: binding}, s.build, "operator")
+	if result.Status != statusAvailable || !slices.Contains(citedTopics(result), "cache-observed-decisions") {
+		t.Fatalf("cache evidence follow-up: %+v", result)
+	}
+	if runtime.FindingBinding(preview.Token, "other") != nil || runtime.FindingBinding("unknown", "operator") != nil {
+		t.Fatal("binding exposed to another principal or unknown token")
+	}
+	got := runtime.FindingBinding(preview.Token, "operator")
+	if got == nil || got.Target.BootID != "private-boot" {
+		t.Fatalf("missing private binding: %+v", got)
+	}
+	got.Target.BootID = "changed"
+	if runtime.FindingBinding(preview.Token, "operator").Target.BootID != "private-boot" {
+		t.Fatal("caller mutated the pending binding")
+	}
+	for _, message := range preview.Payload.Messages {
+		if strings.Contains(message.Content, "private-boot") || strings.Contains(message.Content, "private-generation") {
+			t.Fatal("private binding leaked into provider payload")
+		}
+	}
+}
+
+func TestAskJulFindingDoesNotOverrideUnrelatedQuestion(t *testing.T) {
+	finding := FindingContext{Schema: "jul.diagnosis.v1", Code: "cache.bypass_observed", Conclusion: "observed", Freshness: "current"}
+	s := testService(t, false, nil, nil, nil)
+	_, result := s.prepareRequest(Request{
+		Question: "How do I configure TLS certificates?", FindingContext: &finding,
+	}, s.build, "operator")
+	_, without := s.prepareRequest(Request{Question: "How do I configure TLS certificates?"}, s.build, "operator")
+	if result.Status != without.Status || !slices.Equal(citedTopics(result), citedTopics(without)) {
+		t.Fatalf("unrelated question was overridden: %+v", result)
+	}
+}
+
+func TestAskJulFindingDoesNotOverrideConversationReferent(t *testing.T) {
+	finding := FindingContext{Schema: "jul.diagnosis.v1", Code: "cache.bypass_observed", Conclusion: "observed", Freshness: "current"}
+	local := testService(t, false, map[string]bool{"acme": true}, nil, nil)
+	_, first := local.prepareRequest(Request{Question: "How do I configure TLS certificates?"}, local.build, "operator")
+	if first.CarryForward == nil {
+		t.Fatalf("no TLS context: %+v", first)
+	}
+	for _, enabled := range []bool{false, true} {
+		s := testService(t, enabled, map[string]bool{"acme": true}, &fakeCredential{data: []byte("secret")}, &fakeHelper{})
+		req := Request{Question: "How do I validate that?", Context: Context{Turns: []Turn{*first.CarryForward}}}
+		_, without := s.prepareRequest(req, s.build, "operator")
+		req.FindingContext = &finding
+		preview, got := s.prepareRequest(req, s.build, "operator")
+		if got.Status != without.Status || got.Answer != without.Answer || !slices.Equal(citedTopics(got), citedTopics(without)) {
+			t.Fatalf("provider enabled=%t: finding overrode conversation: got=%+v want=%+v", enabled, got, without)
+		}
+		if enabled && strings.Contains(preview.Payload.Messages[1].Content, `"finding_context"`) {
+			t.Fatal("unrelated finding reached the provider")
+		}
+		req.Question = "What does this finding mean?"
+		explicit, got := s.prepareRequest(req, s.build, "operator")
+		if !enabled && !strings.Contains(got.Answer, finding.Code) {
+			t.Fatalf("explicit finding reference was lost: %+v", got)
+		}
+		if enabled && (got.Status != statusAvailable || !strings.Contains(explicit.Payload.Messages[1].Content, `"finding_context"`)) {
+			t.Fatalf("explicit finding was not sent: %+v", got)
+		}
+	}
+}
+
+func TestAskJulFindingGroundsSpecificFollowUp(t *testing.T) {
+	finding := FindingContext{Schema: "jul.diagnosis.v1", Code: "route.unexpected_selection", Conclusion: "likely", Freshness: "current"}
+	s := testService(t, false, nil, nil, nil)
+	_, result := s.prepareRequest(Request{
+		Question: "How do I configure that route to have a 5s timeout?", FindingContext: &finding,
+	}, s.build, "operator")
+	if result.Status != statusDisabled || !strings.Contains(result.Answer, finding.Code) || len(result.Guidance) == 0 {
+		t.Fatalf("specific follow-up lost its finding or documentation: %+v", result)
 	}
 }
 

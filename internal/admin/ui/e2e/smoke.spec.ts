@@ -1064,7 +1064,7 @@ async function mockIdentity(page: Page, identity: unknown): Promise<void> {
 }
 
 test.describe("Ask Jul Help (browser)", () => {
-  test("opens a route finding in Ask Jul without sending the finding", async ({ page }) => {
+  test("opens a route finding in Ask Jul with only its bounded projection", async ({ page }) => {
     await setupApiMocks(page);
     await mockIdentity(page, {
       ...VIEWER_IDENTITY,
@@ -1087,7 +1087,11 @@ test.describe("Ask Jul Help (browser)", () => {
       target: { kind: "serving", serving_version: "ev1:abc", boot_id: "boot-1" },
       evidence: [],
       limitations: [],
-      freshness: { observed_at: "2026-12-15T12:00:00Z", state: "current" },
+      freshness: {
+        observed_at: "2026-12-15T12:00:00Z",
+        generation_activated_at: "2026-12-15T11:00:00Z",
+        state: "current",
+      },
       provenance: {
         producer: "jul",
         evidence_reads: 1,
@@ -1131,7 +1135,7 @@ test.describe("Ask Jul Help (browser)", () => {
     await expect(related).toContainText("route.unexpected_selection");
     await expect(related).toContainText("freshness at capture: current");
     await expect(related.getByRole("note")).toContainText("run Diagnose again");
-    await expect(related).toContainText("not sent to Ask Jul");
+    await expect(related).toContainText("Only its allowlisted code, conclusion, freshness");
     await page.getByRole("button", { name: "Ask about route selection" }).press("Enter");
     await expect(page.getByLabel("Your question")).toHaveValue("How does Jul select a route?");
     await page.getByRole("button", { name: "Prepare answer" }).press("Enter");
@@ -1142,11 +1146,25 @@ test.describe("Ask Jul Help (browser)", () => {
       {
         question: "How does Jul select a route?",
         context: { turns: [], topic_ids: ["route-selection"] },
+        finding_context: {
+          schema: "jul.diagnosis.v1",
+          code: "route.unexpected_selection",
+          conclusion: "likely",
+          freshness: "current",
+          evidence: [],
+        },
+        finding_binding: {
+          question: "route",
+          target: finding.target,
+          activated_at: finding.freshness.generation_activated_at,
+        },
       },
     ]);
     expect(JSON.stringify(prepared)).not.toContain("private-diagnosis-id");
     expect(JSON.stringify(prepared)).not.toContain("127.0.0.1:18081");
-    expect(JSON.stringify(prepared)).not.toContain("ev1:abc");
+    expect(
+      JSON.stringify((prepared[0] as { finding_context: unknown }).finding_context),
+    ).not.toContain("ev1:abc");
     expect(confirmations).toBe(0);
 
     await page.getByRole("button", { name: "Return to Diagnose" }).press("Enter");

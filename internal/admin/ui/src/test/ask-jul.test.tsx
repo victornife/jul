@@ -7,9 +7,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { DiagnosisSchema } from "@/api/client.ts";
 import { PermissionContext, type PermissionState } from "@/auth/usePermission.ts";
 import { AskJulPanel } from "@/features/help/AskJulPanel.tsx";
 import { citationProvenance, fitConversation } from "@/features/help/askJulConversation.ts";
+import { findingContextForAskJul } from "@/features/operations/diagnosisHandoff.ts";
 import { DiagnosisHandoffProvider } from "@/features/operations/DiagnosisHandoffProvider.tsx";
 import { DiagnosePanel } from "@/features/operations/DiagnosePanel.tsx";
 
@@ -128,7 +130,11 @@ function routeFinding() {
     target: { kind: "serving", serving_version: "ev1:abc", boot_id: "boot-1" },
     evidence: [],
     limitations: [],
-    freshness: { observed_at: "2026-12-15T12:00:00Z", state: "current" },
+    freshness: {
+      observed_at: "2026-12-15T12:00:00Z",
+      generation_activated_at: "2026-12-15T11:00:00Z",
+      state: "current",
+    },
     provenance: {
       producer: "jul",
       evidence_reads: 1,
@@ -140,6 +146,78 @@ function routeFinding() {
     next_check: { confirm: "Compare the selected route with the intended target." },
   };
 }
+
+it("projects only categorical Diagnose fields and rejects stale or unknown findings", () => {
+  const diagnosis = DiagnosisSchema.parse({
+    ...routeFinding(),
+    evidence: [
+      {
+        type: "simulated",
+        source: "router.explain",
+        selected: {
+          listen: "127.0.0.1:18081",
+          match_type: "prefix",
+          match: "/private/",
+          action: "proxy",
+          upstream: "secret-upstream",
+        },
+      },
+      {
+        type: "observed",
+        source: "access_log.tail",
+        fact: "outcome",
+        request_id: "private-diagnosis-id",
+        method: "GET",
+        host: "private.example",
+        path: "/private/",
+        status: 502,
+        upstream_reason: "secret-reason",
+      },
+      {
+        type: "observed",
+        source: "cache.decisions",
+        fact: "decision",
+        decision: { reason: "cookie_bypass", stage: "request" },
+      },
+    ],
+  });
+  expect(findingContextForAskJul(diagnosis)).toEqual({
+    schema: "jul.diagnosis.v1",
+    code: "route.unexpected_selection",
+    conclusion: "likely",
+    freshness: "current",
+    evidence: [
+      { kind: "simulated", source_id: "router.explain", fact_code: "route_selection" },
+      { kind: "observed", source_id: "access_log.tail", fact_code: "response_outcome" },
+      { kind: "observed", source_id: "cache.decisions", fact_code: "cache_decision" },
+    ],
+  });
+  const serialized = JSON.stringify(findingContextForAskJul(diagnosis));
+  for (const forbidden of [
+    "127.0.0.1:18081",
+    "/private/",
+    "secret-upstream",
+    "private-diagnosis-id",
+    "private.example",
+    "secret-reason",
+    "cookie_bypass",
+  ]) {
+    expect(serialized).not.toContain(forbidden);
+  }
+  expect(
+    findingContextForAskJul({
+      ...diagnosis,
+      freshness: { ...diagnosis.freshness, state: "stale" },
+    }),
+  ).toBeUndefined();
+  expect(findingContextForAskJul({ ...diagnosis, code: "unexpected.freeform" })).toBeUndefined();
+  const many = {
+    ...diagnosis,
+    evidence: [...diagnosis.evidence, ...Array.from({ length: 8 }).flatMap(() => diagnosis.evidence.slice(2))],
+  };
+  expect(findingContextForAskJul(many)?.evidence).toHaveLength(8);
+  expect(many.evidence).toHaveLength(11);
+});
 
 function response(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -207,7 +285,54 @@ afterEach(() => {
 });
 
 describe("Ask Jul Help", () => {
-  it("attaches the cache decisions topic for a cache finding and keeps the finding local", async () => {
+  it("shows the exact bounded finding projection before provider confirmation", async () => {
+    const finding_context = {
+      schema: "jul.diagnosis.v1",
+      code: "cache.bypass_observed",
+      conclusion: "likely",
+      freshness: "current",
+      evidence: [{ kind: "observed", source_id: "cache.decisions", fact_code: "cache_decision" }],
+    };
+    const question = "Why does my request match this route?";
+    const projectedQuestion = { ...providerQuestion(), finding_context };
+    const projectedPreview = {
+      ...preview,
+      question,
+      payload: {
+        ...preview.payload,
+        messages: [
+          preview.payload.messages[0],
+          { role: "user", content: JSON.stringify(projectedQuestion) },
+        ],
+      },
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const path = pathFromInput(input);
+        if (path === "/api/ask-jul") return Promise.resolve(response(overview));
+        if (path === "/api/ask-jul/prepare")
+          return Promise.resolve(response({ preview: projectedPreview, result: answer }));
+        return Promise.resolve(response({ error: "not_found" }, 404));
+      }),
+    );
+    renderPanel();
+    fireEvent.change(await screen.findByLabelText("Your question"), {
+      target: { value: question },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Prepare answer" }));
+    expect(
+      await screen.findByRole("heading", { name: "Review before sending" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Bounded Diagnose finding")).toBeInTheDocument();
+    expect(
+      screen.getByText(/cache\.bypass_observed · likely · freshness current/),
+    ).toBeInTheDocument();
+    expect(screen.getByText("observed · cache.decisions · cache_decision")).toBeInTheDocument();
+    expect(screen.getByText(/Nothing has been sent yet/)).toBeInTheDocument();
+  });
+
+  it("attaches cache guidance and projects only allowlisted finding categories", async () => {
     const permissions = ["status:read", "observability:read", "cache:inspect", "ask:use"];
     const permission: PermissionState = {
       identity: {
@@ -261,15 +386,75 @@ describe("Ask Jul Help", () => {
     expect(prepareBodies[0]).toMatchObject({
       question: "How do I read Jul's recent cache decisions?",
       context: { turns: [], topic_ids: ["cache-observed-decisions"] },
+      finding_context: {
+        schema: "jul.diagnosis.v1",
+        code: "cache.bypass_observed",
+        conclusion: "likely",
+        freshness: "current",
+        evidence: [],
+      },
+      finding_binding: {
+        question: "cache",
+        target: routeFinding().target,
+        activated_at: routeFinding().freshness.generation_activated_at,
+      },
     });
     const serialized = JSON.stringify(prepareBodies[0]);
     expect(serialized).not.toContain("127.0.0.1:18081");
     expect(serialized).not.toContain("cookie_bypass");
+    expect(serialized).not.toContain("private-diagnosis-id");
 
     fireEvent.click(screen.getByRole("button", { name: "Return to Diagnose" }));
     expect(
       await screen.findByLabelText("Why did the cache bypass, store or reuse it?"),
     ).toBeChecked();
+  });
+
+  it("does not prepare a provider request from a stale finding", async () => {
+    const permissions = ["status:read", "observability:read", "ask:use"];
+    const permission: PermissionState = {
+      identity: {
+        principal: "operator-stale",
+        role: "admin",
+        token_id: "stale-token",
+        permissions,
+        legacy: false,
+      },
+      isLoading: false,
+      ready: true,
+      has: (value) => permissions.includes(value),
+    };
+    const staleDiagnosis = {
+      ...routeFinding(),
+      freshness: { observed_at: "2026-12-15T12:00:00Z", state: "stale" },
+    };
+    const prepareRequests: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const path = pathFromInput(input);
+        if (path === "/api/v1/diagnose") return Promise.resolve(response(staleDiagnosis));
+        if (path === "/api/ask-jul") return Promise.resolve(response(overview));
+        if (path === "/api/ask-jul/prepare") {
+          prepareRequests.push(path);
+          return Promise.resolve(response({ error: "unexpected" }, 503));
+        }
+        return Promise.resolve(response({ error: "not_found" }, 404));
+      }),
+    );
+    renderDiagnosisFlow(permission);
+    fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
+      target: { value: "127.0.0.1:18081" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    await screen.findByLabelText("Diagnosis finding");
+    fireEvent.click(screen.getByRole("button", { name: "Open Ask Jul with this finding" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Ask about route selection" }));
+    fireEvent.click(screen.getByRole("button", { name: "Prepare answer" }));
+    expect(
+      await screen.findByText(/This finding is stale or cannot be safely projected/),
+    ).toBeInTheDocument();
+    expect(prepareRequests).toEqual([]);
   });
 
   it("keeps a route finding local while moving between Diagnose and provider-off Ask Jul", async () => {
@@ -336,9 +521,9 @@ describe("Ask Jul Help", () => {
     expect(screen.getByLabelText("Related diagnosis")).toHaveTextContent(
       "freshness at capture: current",
     );
-    expect(screen.getByRole("note")).toHaveTextContent("Ask Jul does not recheck this target.");
+    expect(screen.getByRole("note")).toHaveTextContent("Jul checks the serving target");
     expect(screen.getByLabelText("Related diagnosis")).toHaveTextContent(
-      "This finding stays in browser memory and is not sent to Ask Jul.",
+      "Only its allowlisted code, conclusion, freshness and evidence categories can be sent.",
     );
     expect(screen.queryByText(/Ask Jul requires an explicit ask:use/)).not.toBeInTheDocument();
 
@@ -349,11 +534,22 @@ describe("Ask Jul Help", () => {
     expect(prepareBodies[0]).toMatchObject({
       question: "How does Jul select a route?",
       context: { turns: [], topic_ids: ["route-selection"] },
+      finding_context: {
+        schema: "jul.diagnosis.v1",
+        code: "route.unexpected_selection",
+        conclusion: "likely",
+        freshness: "current",
+        evidence: [],
+      },
+      finding_binding: {
+        question: "route",
+        target: routeFinding().target,
+        activated_at: routeFinding().freshness.generation_activated_at,
+      },
     });
     const serializedRequest = JSON.stringify(prepareBodies[0]);
     expect(serializedRequest).not.toContain("private-diagnosis-id");
     expect(serializedRequest).not.toContain("127.0.0.1:18081");
-    expect(serializedRequest).not.toContain("ev1:abc");
     expect(requestPaths).not.toContain("/api/ask-jul/confirm");
 
     fireEvent.click(screen.getByRole("button", { name: "Return to Diagnose" }));
@@ -1279,14 +1475,17 @@ describe("Ask Jul conversations", () => {
     await screen.findByLabelText("Related diagnosis");
   }
 
-  function stubFindingFetch(prepare: (body: { question?: string }) => unknown) {
+  function stubFindingFetch(
+    prepare: (body: { question?: string }) => unknown,
+    diagnosis: () => unknown = routeFinding,
+  ) {
     const bodies: { question?: string; context?: unknown }[] = [];
     const confirms: unknown[] = [];
     vi.stubGlobal(
       "fetch",
       vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
         const path = pathFromInput(input);
-        if (path === "/api/v1/diagnose") return Promise.resolve(response(routeFinding()));
+        if (path === "/api/v1/diagnose") return Promise.resolve(response(diagnosis()));
         if (path === "/api/ask-jul") return Promise.resolve(response(overview));
         if (path === "/api/ask-jul/confirm") {
           confirms.push(JSON.parse(requestBody(init?.body)));
@@ -1301,6 +1500,38 @@ describe("Ask Jul conversations", () => {
     );
     return { bodies, confirms };
   }
+
+  it("invalidates the prior finding retry when Diagnose returns another finding in the same family", async () => {
+    let runs = 0;
+    const { bodies } = stubFindingFetch(
+      () => ({
+        result: localAnswer({ context_use: "included", context_use_source: "automatic" }),
+      }),
+      () => ({
+        ...routeFinding(),
+        code: ++runs === 1 ? "route.unexpected_selection" : "route.selection_observed",
+      }),
+    );
+    renderDiagnosisFlow(findingPermission);
+    await openFinding();
+    await askFirstQuestion("What should I check next?");
+    expect(
+      await screen.findByRole("button", { name: "Leave out earlier conversation" }),
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Return to Diagnose" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Diagnose" }));
+    await waitFor(() => {
+      expect(screen.getByLabelText("Diagnosis finding")).toHaveTextContent(
+        "route.selection_observed",
+      );
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Open Ask Jul with this finding" }));
+    expect(await screen.findByLabelText("Related diagnosis")).toHaveTextContent(
+      "route.selection_observed",
+    );
+    expect(screen.queryByRole("button", { name: "Leave out earlier conversation" })).toBeNull();
+    expect(bodies).toHaveLength(1);
+  });
 
   it("keeps the conversation across a Diagnose round trip and when the finding is removed", async () => {
     const { bodies } = stubFindingFetch((body) => ({
@@ -1365,6 +1596,18 @@ describe("Ask Jul conversations", () => {
     expect(bodies[1]).toEqual({
       question: "How does Jul select a route?",
       context: { turns: [{ ...firstProxyCarry, topic_ids: sixTopics }], topic_ids: [] },
+      finding_context: {
+        schema: "jul.diagnosis.v1",
+        code: "route.unexpected_selection",
+        conclusion: "likely",
+        freshness: "current",
+        evidence: [],
+      },
+      finding_binding: {
+        question: "route",
+        target: routeFinding().target,
+        activated_at: routeFinding().freshness.generation_activated_at,
+      },
     });
   });
 

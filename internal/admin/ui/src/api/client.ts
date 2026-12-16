@@ -2096,6 +2096,62 @@ export const AskJulTurnSchema = z.object({
 });
 export type AskJulTurn = z.infer<typeof AskJulTurnSchema>;
 
+export const AskJulFindingContextSchema = z
+  .object({
+    schema: z.literal("jul.diagnosis.v1"),
+    code: z.enum([
+      "route.unexpected_selection",
+      "route.indeterminate",
+      "route.selection_observed",
+      "upstream.error_observed",
+      "evidence.target_unattributed",
+      "evidence.observation_unavailable",
+      "evidence.stale_generation",
+      "evidence.ambiguous",
+      "evidence.inconsistent",
+      "evidence.malformed",
+      "evidence.permission_denied",
+      "evidence.limit_reached",
+      "target.mismatch",
+      "cache.disabled",
+      "cache.bypass_observed",
+      "cache.not_stored_observed",
+      "cache.stored_observed",
+      "cache.reuse_observed",
+      "cache.reuse_refused_observed",
+      "cache.no_evidence",
+    ]),
+    conclusion: z.enum(["observed", "likely", "unknown"]),
+    freshness: z.literal("current"),
+    evidence: z
+      .array(
+        z
+          .object({
+            kind: z.enum(["simulated", "observed", "unavailable"]),
+            source_id: z.enum([
+              "router.explain",
+              "access_log.tail",
+              "cache.policy",
+              "cache.decisions",
+            ]),
+            fact_code: z.enum([
+              "route_selection",
+              "route_unavailable",
+              "cache_policy",
+              "response_outcome",
+              "upstream_attempt",
+              "upstream_responder",
+              "cache_decision",
+              "unavailable",
+            ]),
+          })
+          .strict(),
+      )
+      .max(8),
+  })
+  .strict();
+export type AskJulFindingContext = z.infer<typeof AskJulFindingContextSchema>;
+
 export const AskJulResultSchema = z.object({
   status: z.string(),
   reason: z.string().optional(),
@@ -2149,22 +2205,27 @@ export const AskJulPreviewSchema = z.object({
 });
 export type AskJulPreview = z.infer<typeof AskJulPreviewSchema>;
 
-export const AskJulProviderQuestionSchema = z.object({
-  question: z.string(),
-  conversation: z
-    .array(z.object({ question: z.string(), answer: z.string().optional() }))
-    .optional(),
-  build: AskJulBuildSchema,
-  sources: z.array(
-    z.object({
-      topic_id: z.string(),
-      source: z.string(),
-      anchor: z.string(),
-      digest: z.string(),
-      content: z.string(),
-    }),
-  ),
-});
+export const AskJulProviderQuestionSchema = z
+  .object({
+    question: z.string(),
+    conversation: z
+      .array(z.object({ question: z.string(), answer: z.string().optional() }).strict())
+      .optional(),
+    finding_context: AskJulFindingContextSchema.optional(),
+    build: AskJulBuildSchema.strict(),
+    sources: z.array(
+      z
+        .object({
+          topic_id: z.string(),
+          source: z.string(),
+          anchor: z.string(),
+          digest: z.string(),
+          content: z.string(),
+        })
+        .strict(),
+    ),
+  })
+  .strict();
 
 export const AskJulPrepareResponseSchema = z.object({
   preview: AskJulPreviewSchema.optional(),
@@ -2180,6 +2241,12 @@ export interface AskJulRequest {
   readonly question?: string;
   readonly context?: AskJulContext;
   readonly context_use?: AskJulContextChoice;
+  readonly finding_context?: AskJulFindingContext;
+  readonly finding_binding?: {
+    readonly question: string;
+    readonly target: DiagnosisTarget;
+    readonly activated_at?: string;
+  };
 }
 
 export interface AskJulContext {

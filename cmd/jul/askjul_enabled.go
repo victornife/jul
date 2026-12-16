@@ -27,6 +27,7 @@ import (
 
 	"golang.org/x/term"
 
+	"jul/internal/adminapi"
 	"jul/internal/askjul"
 )
 
@@ -175,9 +176,10 @@ func (l *askJulInputLines) takeDropped() int {
 }
 
 type askJulProviderQuestion struct {
-	Question     string           `json:"question"`
-	Build        askjul.BuildInfo `json:"build"`
-	Conversation []struct {
+	Question       string                 `json:"question"`
+	Build          askjul.BuildInfo       `json:"build"`
+	FindingContext *askjul.FindingContext `json:"finding_context,omitempty"`
+	Conversation   []struct {
 		Question string `json:"question"`
 		Answer   string `json:"answer"`
 	} `json:"conversation"`
@@ -185,6 +187,7 @@ type askJulProviderQuestion struct {
 		TopicID string `json:"topic_id"`
 		Source  string `json:"source"`
 		Anchor  string `json:"anchor"`
+		Digest  string `json:"digest"`
 		Content string `json:"content"`
 	} `json:"sources"`
 }
@@ -277,6 +280,84 @@ func cmdAskJul(args []string) int {
 	return 0
 }
 
+func runAskJulFinding(d adminapi.Diagnosis, settingsPath string) int {
+	return runAskJulFindingWithCheck(d, settingsPath, nil)
+}
+
+type askJulFindingCheckKey struct{}
+
+func runAskJulFindingWithCheck(d adminapi.Diagnosis, settingsPath string, check func(context.Context, bool) error) int {
+	finding, err := findingContextFromDiagnosis(d)
+	if err != nil {
+		fmt.Fprintln(stderr, "Ask Jul cannot use this finding:", err)
+		return 2
+	}
+	if !askJulTerminal() {
+		fmt.Fprintln(stderr, "Ask Jul finding handoff requires an interactive terminal. Run `jul ask` separately to continue.")
+		return 2
+	}
+	runtime, err := askjul.NewOperatorRuntime(settingsPath)
+	if err != nil {
+		fmt.Fprintln(stderr, "Ask Jul is unavailable:", safeAskJulText(err.Error()))
+		return 1
+	}
+	interrupts := make(chan os.Signal, 1)
+	signal.Notify(interrupts, os.Interrupt)
+	defer signal.Stop(interrupts)
+	ctx := context.WithValue(context.Background(), askJulFindingCheckKey{}, check)
+	return runAskJulChatWithFinding(ctx, runtime, interrupts, &finding)
+}
+
+func findingContextFromDiagnosis(d adminapi.Diagnosis) (askjul.FindingContext, error) {
+	if d.Schema != adminapi.DiagnosisSchemaV1 || d.Freshness.State != "current" {
+		return askjul.FindingContext{}, errors.New("finding is stale or invalid; diagnose again")
+	}
+	finding := askjul.FindingContext{
+		Schema:     d.Schema,
+		Code:       d.Code,
+		Conclusion: d.Conclusion,
+		Freshness:  d.Freshness.State,
+		Evidence:   make([]askjul.FindingEvidence, 0, min(len(d.Evidence), 8)),
+	}
+	for _, ev := range d.Evidence {
+		if len(finding.Evidence) == 8 {
+			break
+		}
+		fact := ""
+		switch {
+		case ev.Type == "unavailable":
+			fact = "unavailable"
+		case ev.CachePolicy != nil:
+			fact = "cache_policy"
+		case ev.Decision != nil:
+			fact = "cache_decision"
+		case ev.Fact == "outcome":
+			fact = "response_outcome"
+		case ev.Fact == "attempt":
+			fact = "upstream_attempt"
+		case ev.Fact == "responder":
+			fact = "upstream_responder"
+		case ev.Type == "simulated" && ev.Selected != nil:
+			fact = "route_selection"
+		case ev.Type == "simulated":
+			fact = "route_unavailable"
+		}
+		if fact == "" {
+			return askjul.FindingContext{}, errors.New("finding contains unsupported evidence; diagnose again")
+		}
+		finding.Evidence = append(finding.Evidence, askjul.FindingEvidence{
+			Kind: ev.Type, SourceID: ev.Source, FactCode: fact,
+		})
+	}
+	if err := finding.Validate(); err != nil {
+		if err.Error() == "finding_stale" {
+			return askjul.FindingContext{}, errors.New("finding is stale; diagnose again")
+		}
+		return askjul.FindingContext{}, errors.New("finding is invalid; diagnose again")
+	}
+	return finding, nil
+}
+
 // withAskJulInterrupt scopes the next interrupt to one step of a session. The
 // returned stop function reports whether that step was interrupted.
 func withAskJulInterrupt(parent context.Context, interrupts <-chan os.Signal) (context.Context, func() bool) {
@@ -309,7 +390,20 @@ type askJulRestore struct {
 }
 
 func runAskJulChat(ctx context.Context, runtime *askjul.Runtime, interrupts <-chan os.Signal) int {
+	return runAskJulChatWithFinding(ctx, runtime, interrupts, nil)
+}
+
+func runAskJulChatWithFinding(
+	ctx context.Context,
+	runtime *askjul.Runtime,
+	interrupts <-chan os.Signal,
+	finding *askjul.FindingContext,
+) int {
 	printAskJulWelcome(runtime.Overview(ctx))
+	if finding != nil {
+		fmt.Fprintf(stdout, "Diagnose finding attached: %s (%s, freshness %s). Its bounded categories appear in each provider review.\n",
+			safeAskJulText(finding.Code), safeAskJulText(finding.Conclusion), safeAskJulText(finding.Freshness))
+	}
 	lines := askJulLines(askJulInput)
 	var conversation askjul.Context
 	// retry is the last turn that can be asked again with the other context
@@ -347,7 +441,22 @@ func runAskJulChat(ctx context.Context, runtime *askjul.Runtime, interrupts <-ch
 		case input == "/new":
 			conversation = askjul.Context{}
 			retry, retryResult = nil, askjul.Result{}
-			fmt.Fprintln(stdout, "Started a new conversation.")
+			detached := finding != nil
+			finding = nil
+			if detached {
+				fmt.Fprintln(stdout, "Started a new conversation and detached the Diagnose finding.")
+			} else {
+				fmt.Fprintln(stdout, "Started a new conversation.")
+			}
+			continue
+		case input == "/finding clear":
+			if finding == nil {
+				fmt.Fprintln(stdout, "No Diagnose finding is attached.")
+				continue
+			}
+			finding = nil
+			retry, retryResult, restore = nil, askjul.Result{}, nil
+			fmt.Fprintln(stdout, "Detached the Diagnose finding; future requests will not include it.")
 			continue
 		case input == "/include" || input == "/standalone":
 			if retry == nil {
@@ -386,11 +495,15 @@ func runAskJulChat(ctx context.Context, runtime *askjul.Runtime, interrupts <-ch
 			fmt.Fprintln(stdout, askJulCommands)
 			continue
 		default:
-			retry = &askjul.Request{Question: input, Context: cloneAskJulContext(conversation)}
+			retry = &askjul.Request{
+				Question: input, Context: cloneAskJulContext(conversation), FindingContext: finding,
+			}
 			retryResult = askjul.Result{}
 		}
 		overview := runtime.Overview(ctx)
-		request := askjul.Request{Question: input, Context: conversation, ContextUse: retry.ContextUse}
+		request := askjul.Request{
+			Question: input, Context: conversation, ContextUse: retry.ContextUse, FindingContext: finding,
+		}
 		turnCtx, stopTurn := withAskJulInterrupt(ctx, interrupts)
 		result, reviewed, err := askJulTurn(turnCtx, runtime, overview, request, true, lines)
 		interrupted := stopTurn()
@@ -459,6 +572,12 @@ func askJulRequest(
 	lines *askJulInputLines,
 ) (askjul.Result, bool, error) {
 	for {
+		check, _ := ctx.Value(askJulFindingCheckKey{}).(func(context.Context, bool) error)
+		if request.FindingContext != nil && check != nil {
+			if err := check(ctx, true); err != nil {
+				return askjul.Result{ProviderEgress: "not_sent"}, false, err
+			}
+		}
 		preview, result := runtime.PrepareRequest(ctx, request, "operator-local")
 		if result.Status != "available" {
 			printAskJulResult(result, overview)
@@ -516,6 +635,12 @@ func askJulRequest(
 			}
 			return result, true, nil
 		}
+		if request.FindingContext != nil && check != nil {
+			if err := check(ctx, true); err != nil {
+				runtime.Confirm(context.WithoutCancel(ctx), preview.Token, "operator-local", false, allowAskJul)
+				return askjul.Result{ProviderEgress: "not_sent"}, true, err
+			}
+		}
 		result = runtime.Confirm(ctx, preview.Token, "operator-local", true, allowAskJul)
 		printAskJulResult(result, overview)
 		return result, true, nil
@@ -535,7 +660,7 @@ func printAskJulContextState(result askjul.Result, reviewed bool) {
 }
 
 // askJulCommands lists the interactive session commands.
-const askJulCommands = "Commands: /new, /context, /include, /standalone, /quit"
+const askJulCommands = "Commands: /new, /context, /include, /standalone, /finding clear, /quit"
 
 // askJulContextState describes how a turn used the earlier conversation.
 func askJulContextState(use, source string) string {
@@ -688,8 +813,13 @@ func printAskJulPreview(preview askjul.Preview) error {
 		return errors.New("provider payload has an unexpected shape")
 	}
 	var prepared askJulProviderQuestion
-	if err := json.Unmarshal([]byte(preview.Payload.Messages[1].Content), &prepared); err != nil {
+	decoder := json.NewDecoder(strings.NewReader(preview.Payload.Messages[1].Content))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&prepared); err != nil {
 		return fmt.Errorf("decode user request: %w", err)
+	}
+	if decoder.Decode(new(any)) != io.EOF {
+		return errors.New("provider request contains trailing data")
 	}
 	if prepared.Question == "" || prepared.Question != preview.Question ||
 		preview.Destination == "" || preview.CredentialOwner == "" ||
@@ -707,6 +837,18 @@ func printAskJulPreview(preview askjul.Preview) error {
 		}
 	}
 	out := &askJulCheckedWriter{w: stdout}
+	if prepared.FindingContext != nil {
+		if err := prepared.FindingContext.Validate(); err != nil {
+			return errors.New("provider request contains an invalid Diagnose projection")
+		}
+		fmt.Fprintf(out, "Diagnose finding projection: schema %s, code %s, conclusion %s, freshness %s\n",
+			safeAskJulText(prepared.FindingContext.Schema), safeAskJulText(prepared.FindingContext.Code),
+			safeAskJulText(prepared.FindingContext.Conclusion), safeAskJulText(prepared.FindingContext.Freshness))
+		for _, evidence := range prepared.FindingContext.Evidence {
+			fmt.Fprintf(out, "  %s · %s · %s\n", safeAskJulText(evidence.Kind),
+				safeAskJulText(evidence.SourceID), safeAskJulText(evidence.FactCode))
+		}
+	}
 	fmt.Fprintf(out, "\nProvider: %s\nModel: %s\nCredential owner: %s\n",
 		safeAskJulText(preview.Destination), safeAskJulText(preview.Model), safeAskJulText(preview.CredentialOwner))
 	fmt.Fprintf(out, "Build: %s %s, commit %s, %s/%s\n",

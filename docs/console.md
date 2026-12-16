@@ -102,7 +102,10 @@ as generated from the running binary. Source pinning is shown separately from
 package verification.
 
 Ask Jul does not inspect deployment TOML, routes, logs, support bundles or
-browser state. Do not paste private material. The Console user must have the
+browser state. When an operator explicitly continues from a current Diagnose
+finding, only its bounded categorical projection can enter the exact
+per-request provider review; free-form finding text and request details stay
+local. Do not paste private material. The Console user must have the
 explicit `ask:use` permission, which no built-in role (including `admin`)
 grants; the server checks it during preparation and
 again before provider dispatch. A denied user is not sent to Ask Jul endpoints.

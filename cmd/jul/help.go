@@ -814,13 +814,14 @@ func allHelpTopics() []helpTopic {
 				return "Provider help is optional. Without configured settings, Ask Jul returns local documentation guidance."
 			},
 			Details: []string{
-				"With no question on a terminal, starts a short in-memory conversation. Ask a follow-up such as \"How do I validate that?\"; Jul carries a short reference to earlier turns. Use /new, /context, and /quit; carried context is editable and is never saved by Jul.",
+				"With no question on a terminal, starts a short in-memory conversation. Ask a follow-up such as \"How do I validate that?\"; Jul carries a short reference to earlier turns. Use /new, /context, /finding clear, and /quit; carried context is editable and is never saved by Jul.",
+				"A current Diagnose finding can be attached by `jul diagnose --ask`; use /finding clear to detach it or /new to clear the finding and conversation. The provider projection is categorical and is shown in every exact request review.",
 				"Jul decides whether each question uses the earlier conversation and shows that decision on every turn. At a provider review, answer c to prepare the same question again with the opposite choice; the earlier review is withdrawn and needs no further action. After any other result, /include or /standalone asks that turn again with or without the earlier conversation.",
 				"Use --standalone with QUESTION, or a question piped on standard input, to look it up as written instead of being asked which earlier question it follows. It sends no earlier turns; if the documentation has nothing on it, Jul says so. In a session, use /standalone instead.",
 				"Ctrl+C during a request cancels only that request and keeps the conversation; Ctrl+C at the prompt ends the session.",
 				"With QUESTION, runs once. Non-interactive use reads local guidance only and never sends a provider request.",
-				"Use --settings FILE to select a private operator-local settings file. Each provider request shows the destination, exact question, carried context, build, and excerpts before confirmation.",
-				"Ask Jul never reads deployment configuration, logs, support bundles, or clipboard contents, and never executes model output.",
+				"Use --settings FILE to select a private operator-local settings file. Each provider request shows the destination, exact question, carried context, optional bounded finding categories, build, and excerpts before confirmation.",
+				"Ask Jul itself never reads deployment configuration, logs, support bundles, or clipboard contents, and never executes model output. An explicit Diagnose handoff may include only allowlisted categorical finding data.",
 				"First-time guide for the CLI and Console: docs/ask-jul.md.",
 			},
 			Examples: []string{
@@ -963,7 +964,7 @@ func allHelpTopics() []helpTopic {
 			Key:     "diagnose",
 			Summary: "explain which route the serving configuration selects for a request, or why the cache did or did not reuse it, and what was observed",
 			Usage: []string{
-				"jul diagnose [--endpoint <url> | --profile <name>] --host <host[:port]> --path <path> [--question route|cache] [--method GET] [--scheme http|https] [--listen addr] [--request-id id] [--intended-target target] [--json]",
+				"jul diagnose [--endpoint <url> | --profile <name>] --host <host[:port]> --path <path> [--question route|cache] [--method GET] [--scheme http|https] [--listen addr] [--request-id id] [--intended-target target] [--ask [--ask-settings FILE]] [--json]",
 				"Use --scheme https when the diagnosed request arrived over TLS; the default is http.",
 			},
 			Scope:        "Remote (/api/v1/diagnose) · requires admin endpoint · read-only; sends no traffic. Needs status:read; request evidence also needs observability:read, and --question cache decisions need cache:inspect.",
@@ -975,11 +976,13 @@ func allHelpTopics() []helpTopic {
 				"Without observability:read the simulation is still shown and the finding is evidence.permission_denied. ask:use grants no evidence.",
 				"Every unknown route finding names a next check that needs only status:read or observability:read.",
 				"--question cache shows whether the serving configuration lets the cache handle the request, then reads the cache's own sampled decisions for that host and path (cache:inspect; [cache].decision_samples, kept 60 s). With --request-id, only a decision the cache made for that request ID, method and listener decides, and a decision for no such request leaves the outcome unknown with the samples as path context; without it, the newest decision for the method, listener and path is likely, not certain, to be the request's. --intended-target applies to the route question only and is refused with --question cache. Walkthrough: docs/cache.md#diagnose-a-cache-outcome.",
-				"Exits 0 whenever a finding is produced, whatever its code, and 130 when cancelled first. Walkthrough: docs/ask-jul.md#diagnose-a-request.",
+				"--ask prints the finding and opens an interactive Ask Jul session (requires the askjul build tag); only the finding schema, allowlisted code, conclusion, freshness and up to eight categorical evidence entries can be included in a provider review. The free-form finding and request details stay local. Every send still requires exact review and confirmation. --ask-settings FILE selects the private operator settings file; --ask cannot be combined with --json.",
+				"Without --ask, exits 0 whenever a finding is produced, whatever its code, and 130 when cancelled first. With --ask, the subsequent Ask Jul session uses its own exit codes; the finding was already printed. Walkthrough: docs/ask-jul.md#diagnose-a-request.",
 			},
 			FlagSet: func() *flag.FlagSet { fs, _, _ := newRemoteDiagnoseFlagSet(); return fs },
 			Examples: []string{
 				"jul diagnose --profile lab --host 127.0.0.1:18081 --path /api/ --request-id diag-s1 --intended-target http://127.0.0.1:18083",
+				"jul diagnose --profile lab --host 127.0.0.1:18081 --path /api/ --ask --ask-settings ~/.config/jul/ask-jul.toml",
 				"jul diagnose --profile lab --host 127.0.0.1:18081 --path /api/ --json",
 				"jul diagnose --profile lab --question cache --host 127.0.0.1:18081 --path /api/",
 			},

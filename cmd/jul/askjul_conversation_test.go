@@ -428,6 +428,47 @@ func TestAskJulChatIncludeWithNoEarlierConversationSaysSo(t *testing.T) {
 	}
 }
 
+func TestAskJulFindingStaysAttachedUntilExplicitlyCleared(t *testing.T) {
+	runtime, err := askjul.NewOperatorRuntime("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	useAskJulStreams(t, &out, &errOut, strings.NewReader(
+		"Why did this request select an unexpected route?\n/finding clear\nHow do I validate that?\n/quit\n"))
+	finding := &askjul.FindingContext{
+		Schema: "jul.diagnosis.v1", Code: "route.unexpected_selection",
+		Conclusion: "likely", Freshness: "current",
+		Evidence: []askjul.FindingEvidence{{Kind: "simulated", SourceID: "router.explain", FactCode: "route_selection"}},
+	}
+	var requests []askjul.Request
+	old := askJulTurn
+	t.Cleanup(func() { askJulTurn = old })
+	askJulTurn = func(_ context.Context, _ *askjul.Runtime, _ askjul.Overview, request askjul.Request,
+		_ bool, _ *askJulInputLines) (askjul.Result, bool, error) {
+		requests = append(requests, request)
+		return askjul.Result{
+			Status: "disabled", ProviderEgress: "not_sent",
+			CarryForward: &askjul.Turn{
+				Question: request.Question, Answer: "Local documentation guidance.",
+				TopicIDs: []string{"route-selection"},
+			},
+		}, false, nil
+	}
+	if code := runAskJulChatWithFinding(context.Background(), runtime, make(chan os.Signal), finding); code != 0 {
+		t.Fatalf("exit code = %d, stderr=%s", code, errOut.String())
+	}
+	if len(requests) != 2 || requests[0].FindingContext == nil || requests[1].FindingContext != nil {
+		t.Fatalf("finding attachment across requests = %+v", requests)
+	}
+	if !strings.Contains(out.String(), "Detached the Diagnose finding") {
+		t.Fatalf("explicit detach was not reported:\n%s", out.String())
+	}
+	if len(requests[1].Context.Turns) != 1 {
+		t.Fatalf("detaching finding changed the carried conversation: %+v", requests[1].Context)
+	}
+}
+
 func TestAskJulChatKeepsTheCorrectedTurnWhenItsRepeatFails(t *testing.T) {
 	var out, errOut bytes.Buffer
 	useAskJulStreams(t, &out, &errOut, strings.NewReader(

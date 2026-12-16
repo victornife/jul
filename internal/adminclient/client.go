@@ -306,9 +306,13 @@ func ValidIdempotencyKey(s string) bool {
 // RawResponse retains exact server bytes so machine mode can project stable API
 // shapes without exposing Go internals.
 type RawResponse struct {
-	Status    int
-	RequestID string
-	Body      []byte
+	Status                  int
+	RequestID               string
+	Body                    []byte
+	AskJulHandoffAuthorized bool
+	AskJulHandoffRoute      bool
+	AskJulHandoffGeneration string
+	AskJulHandoffActivated  string
 }
 
 func (c *Client) endpoint(op Operation, params map[string]string, query url.Values) string {
@@ -354,7 +358,13 @@ func (c *Client) do(ctx context.Context, op Operation, params map[string]string,
 	if len(data) > maxResponseBytes {
 		return zero, &TransportError{Phase: "response", Err: errors.New("response exceeds client safety limit")}
 	}
-	out := RawResponse{Status: resp.StatusCode, RequestID: resp.Header.Get("X-Request-ID"), Body: data}
+	out := RawResponse{
+		Status: resp.StatusCode, RequestID: resp.Header.Get("X-Request-ID"), Body: data,
+		AskJulHandoffAuthorized: resp.Header.Get(adminapi.DiagnosisAskJulHandoffHeader) == "allowed",
+		AskJulHandoffRoute:      resp.Header.Get(adminapi.DiagnosisAskJulHandoffHeader) == "route",
+		AskJulHandoffGeneration: resp.Header.Get(adminapi.DiagnosisHandoffGenerationHeader),
+		AskJulHandoffActivated:  resp.Header.Get(adminapi.DiagnosisHandoffActivatedHeader),
+	}
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		return out, &TransportError{Phase: "redirect", Err: fmt.Errorf("unexpected HTTP redirect (%d)", resp.StatusCode)}
 	}

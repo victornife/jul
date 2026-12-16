@@ -3,7 +3,13 @@
  * SPDX-License-Identifier: agpl
  */
 
-import type { AskJulContext, AskJulResult, AskJulTurn } from "@/api/client.ts";
+import type {
+  AskJulContext,
+  AskJulFindingContext,
+  DiagnosisTarget,
+  AskJulResult,
+  AskJulTurn,
+} from "@/api/client.ts";
 
 // The generated build topic comes from this binary, not from a documentation
 // file, so it is the only source without an anchor.
@@ -28,7 +34,16 @@ export interface ContextDecision {
 
 /** The last asked turn, kept so the operator can ask it again with the other context choice. */
 export interface LastTurn {
-  readonly request: { readonly question_id?: string; readonly question?: string };
+  readonly request: {
+    readonly question_id?: string;
+    readonly question?: string;
+    readonly finding_context?: AskJulFindingContext;
+    readonly finding_binding?: {
+      readonly question: string;
+      readonly target: DiagnosisTarget;
+      readonly activated_at?: string;
+    };
+  };
   /** The conversation as it was before this turn. */
   readonly context: ConversationState;
   readonly decision?: ContextDecision;

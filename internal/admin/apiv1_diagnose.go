@@ -66,7 +66,26 @@ func (s *Server) handleV1Diagnose(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.Provenance.DurationMs = time.Since(start).Milliseconds()
+	permission := s.askJulHandoffPermission(r)
+	if (permission == "allowed" || (permission == "route" && scope.Question != adminapi.DiagnosisQuestionCache)) &&
+		d.Code != adminapi.DiagnosisPermissionDenied {
+		w.Header().Set(adminapi.DiagnosisAskJulHandoffHeader, "allowed")
+	}
 	writeAPIJSON(w, http.StatusOK, d)
+}
+
+func (s *Server) askJulHandoffPermission(r *http.Request) string {
+	identity, ok := rbac.IdentityFromContext(r.Context())
+	snapshot := s.requestAdminSnapshot(r)
+	if snapshot.mode != authModeRBAC || snapshot != s.currentAuth() || !ok || identity.Legacy ||
+		identity.Principal == "" || !hasExplicitAskUse(identity) || !identity.Has(rbac.StatusRead) ||
+		!identity.Has(rbac.ObservabilityRead) {
+		return ""
+	}
+	if identity.Has(rbac.CacheInspect) {
+		return "allowed"
+	}
+	return "route"
 }
 
 func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisScope, string) {

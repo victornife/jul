@@ -9,15 +9,19 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 
 	"jul/internal/adminapi"
+	"jul/internal/adminclient"
 )
 
 type remoteDiagnoseFlags struct {
 	method, scheme, host, path, listen, requestID, intended string
 	question                                                string
 	sentVersion, sentBoot, targetVersion, targetBoot        string
+	askJul                                                  bool
+	askSettings                                             string
 }
 
 func newRemoteDiagnoseFlagSet() (*flag.FlagSet, *remoteCommon, *remoteDiagnoseFlags) {
@@ -38,6 +42,8 @@ func newRemoteDiagnoseFlagSet() (*flag.FlagSet, *remoteCommon, *remoteDiagnoseFl
 	fs.StringVar(&f.sentBoot, "sent-under-boot", "", "boot_id from 'jul status' before the request was sent")
 	fs.StringVar(&f.targetVersion, "target-version", "", "serving_version the diagnosis must run against")
 	fs.StringVar(&f.targetBoot, "target-boot", "", "boot_id the diagnosis must run against")
+	fs.BoolVar(&f.askJul, "ask", false, "continue interactively with Ask Jul using a bounded projection of this finding")
+	fs.StringVar(&f.askSettings, "ask-settings", "", "private operator-local Ask Jul settings file (requires --ask)")
 	common.bind(fs)
 	return fs, common, f
 }
@@ -59,6 +65,9 @@ func cmdRemoteDiagnose(args []string) int {
 	if strings.TrimSpace(f.host) == "" || strings.TrimSpace(f.path) == "" {
 		return renderUsageError(common.json, "diagnose", "--host and --path are required")
 	}
+	if (f.askSettings != "" && !f.askJul) || (f.askJul && common.json) {
+		return renderUsageError(common.json, "diagnose", "--ask-settings requires --ask, and --ask cannot be combined with --json")
+	}
 	req := adminapi.DiagnoseRequest{
 		Question: f.question, Method: f.method, Scheme: f.scheme, Host: f.host, Path: f.path, Listen: f.listen,
 		RequestID: f.requestID, IntendedTarget: f.intended,
@@ -79,7 +88,46 @@ func cmdRemoteDiagnose(args []string) int {
 		return writeJSON(map[string]any{"command": "diagnose", "ok": true, "diagnosis": d, "error": nil}, 0)
 	}
 	renderDiagnosis(stdout, d)
+	if f.askJul {
+		check := func(ctx context.Context, refresh bool) error {
+			return checkAskJulHandoff(ctx, client, d, r, refresh)
+		}
+		if err := check(ctx, false); err != nil {
+			fmt.Fprintln(stderr, "Ask Jul handoff unavailable:", err)
+			return 1
+		}
+		return runAskJulFindingWithCheck(d, f.askSettings, check)
+	}
 	return 0
+}
+
+func checkAskJulHandoff(ctx context.Context, client *adminclient.Client, finding adminapi.Diagnosis, response adminclient.RawResponse, refresh bool) error {
+	if finding.Target.Kind != "serving" || finding.Target.BootID == "" || finding.Target.ServingVersion == "" {
+		return errors.New("the finding has no verifiable serving target; diagnose again")
+	}
+	if finding.Freshness.GenerationActivatedAt == "" {
+		return errors.New("the finding has no verifiable activation time; diagnose again")
+	}
+	if !response.AskJulHandoffAuthorized {
+		return errors.New("explicit ask:use and full Diagnose evidence permissions are required")
+	}
+	if finding.Code == adminapi.DiagnosisPermissionDenied {
+		return errors.New("the finding lacks permission to access evidence; diagnose again")
+	}
+	if refresh {
+		current, currentResponse, err := client.Status(ctx)
+		if err != nil {
+			return fmt.Errorf("cannot verify the serving target: %w", err)
+		}
+		allowed := currentResponse.AskJulHandoffAuthorized ||
+			(currentResponse.AskJulHandoffRoute && finding.Scope.Question != adminapi.DiagnosisQuestionCache)
+		if !allowed || current.BootID != finding.Target.BootID || current.ServingVersion != finding.Target.ServingVersion ||
+			currentResponse.AskJulHandoffGeneration != strconv.FormatUint(finding.Target.Generation, 10) ||
+			currentResponse.AskJulHandoffActivated != finding.Freshness.GenerationActivatedAt {
+			return errors.New("the serving target or handoff permissions changed; diagnose again")
+		}
+	}
+	return nil
 }
 
 // renderDiagnosis prints a jul.diagnosis.v1 finding. Simulation, observation,

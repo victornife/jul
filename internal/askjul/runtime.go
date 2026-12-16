@@ -209,6 +209,18 @@ func (r *Runtime) Confirm(
 		})
 }
 
+// FindingBinding returns a copy of the private target bound to a preview.
+func (r *Runtime) FindingBinding(token, principal string) *FindingBinding {
+	r.service.mu.Lock()
+	defer r.service.mu.Unlock()
+	item, ok := r.service.pending[token]
+	if !ok || item.principal != principal || item.findingBinding == nil {
+		return nil
+	}
+	binding := *item.findingBinding
+	return &binding
+}
+
 func (r *Runtime) loadSettings(ctx context.Context) (settings, credentialSource, string, error) {
 	if r.path == "" {
 		sum := sha256.Sum256(nil)
