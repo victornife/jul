@@ -123,16 +123,9 @@ func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.D
 		Now:         time.Now(),
 		Provenance:  adminapi.DiagnosisProvenance{Build: s.deps.Version},
 	}
-	// The router canonicalizes the path in place before the access log
-	// records it, so a record of /app//page reads /app/page.
-	keyScope := scope
-	keyScope.Path = router.CanonicalPath(scope.Path)
-	in.Key = diagnoseKey(keyScope)
+	in.Key = diagnoseKey(scope)
 	if scope.Question == adminapi.DiagnosisQuestionCache {
 		in.CacheInspect = inspectionHost(scope.Host, live.EffectiveConfig)
-		if routed := router.CanonicalPath(scope.Path); routed != scope.Path {
-			in.RoutedPath = routed
-		}
 	}
 	if diagnose.TargetMismatch(req.Target, in.Target) {
 		return diagnose.Diagnose(in), 0, nil
@@ -183,6 +176,17 @@ func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.D
 	select {
 	case got := <-simc:
 		in.Simulation, in.HostListeners = got.sim, got.listeners
+		if got.sim.Canonicalizes {
+			// The router canonicalizes the path in place before the
+			// access log records it, so a record of /app//page reads
+			// /app/page; an HTTPS redirect is answered before that.
+			keyScope := scope
+			keyScope.Path = router.CanonicalPath(scope.Path)
+			in.Key = diagnoseKey(keyScope)
+			if scope.Question == adminapi.DiagnosisQuestionCache && keyScope.Path != scope.Path {
+				in.RoutedPath = keyScope.Path
+			}
+		}
 		reads++
 	case <-ctx.Done():
 	}
@@ -359,11 +363,11 @@ func (s *Server) simulateServing(live server.LiveSnapshot, scope adminapi.Diagno
 		}, listeners
 	}
 	if why := unevaluatedPredicates(raw, cfg, ex, scope.Method); len(why) > 0 {
-		return diagnose.Simulation{Indeterminate: why, Problem: "the selection depends on request headers or query parameters.", Candidates: len(ex.Candidates)}, listeners
+		return diagnose.Simulation{Indeterminate: why, Problem: "the selection depends on request headers or query parameters.", Candidates: len(ex.Candidates), Canonicalizes: true}, listeners
 	}
 	selected, ok := ex.SelectedCandidate()
 	if !ok {
-		return diagnose.Simulation{Problem: "no location matches " + scope.Path + ".", Candidates: len(ex.Candidates)}, listeners
+		return diagnose.Simulation{Problem: "no location matches " + scope.Path + ".", Candidates: len(ex.Candidates), Canonicalizes: true}, listeners
 	}
 	srv := &raw.Servers[ex.ServerIndex]
 	lp := projectLocation(raw, srv, &srv.Locations[selected.LocationIndex])
@@ -392,6 +396,7 @@ func (s *Server) simulateServing(live server.LiveSnapshot, scope adminapi.Diagno
 		Location:       effectiveLoc,
 		ServingListen:  cfg.Servers[ex.ServerIndex].Listen,
 		CachePath:      ex.RewrittenPath,
+		Canonicalizes:  true,
 	}
 	if lp.Secure {
 		sim.Scheme = "https"
@@ -713,7 +718,10 @@ func (s *Server) observeCache(ctx context.Context, cfg *config.Config, sim diagn
 	// decision there records the path its client sent.
 	// The router canonicalizes the path before selection, so the cache records
 	// /app//page as /app/page.
-	path := router.CanonicalPath(scope.Path)
+	path := scope.Path
+	if sim.Canonicalizes {
+		path = router.CanonicalPath(path)
+	}
 	if sim.CachePath != "" {
 		path = sim.CachePath
 	}

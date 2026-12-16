@@ -1958,7 +1958,9 @@ is routed to the listener's default server, so its decisions are not read for
 (`/app//page`, `/app/./page`) under its canonical form, and the access log
 records that form, so decisions, the access-log record a request ID names,
 request binding and the suggested inspection use `/app/page`, and a
-limitation says so.
+limitation says so. A server that redirects to HTTPS answers before
+canonicalizing, so a route diagnosis there binds a request ID to the path as
+sent.
 
 To record decisions, enable sampling (hot-reloadable), send the request, then
 diagnose within 60 seconds:

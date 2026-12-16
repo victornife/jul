@@ -72,6 +72,10 @@ type Simulation struct {
 	// cache, or "" when they do not change the diagnosed path. The cache
 	// records decisions under this path.
 	CachePath string
+	// Canonicalizes reports that the selected server serves the path in its
+	// canonical form, as the access log then records it: a server that
+	// redirects to HTTPS answers before canonicalizing; never shown.
+	Canonicalizes bool
 }
 
 // ObservationState says what the access-log tail read produced.

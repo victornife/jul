@@ -418,6 +418,20 @@ func TestDiagnoseRejectsInvalidScope(t *testing.T) {
 	}
 }
 
+// TestDiagnoseRedirectRecordKeepsTheSentPath: a server that redirects to
+// HTTPS answers before the router canonicalizes, so its record keeps
+// /api//x and a request ID binds to it as sent.
+func TestDiagnoseRedirectRecordKeepsTheSentPath(t *testing.T) {
+	f := newDiagnoseFixture()
+	f.cfg.Servers[0].RedirectHTTPS = 443
+	f.logs = append(f.logs, observability.LogEntry{Time: time.Now(), Method: "GET", Host: "127.0.0.1", Path: "/api//x", Status: 301, RequestID: "r1"})
+	s := newTestServer(t, config.AdminConfig{}, f.deps())
+	_, d, body := diagnoseRequest(t, s, `{"host":"127.0.0.1:18081","path":"/api//x","request_id":"r1"}`, context.Background())
+	if d.Code == adminapi.DiagnosisAmbiguous {
+		t.Fatalf("redirect record: %s", body)
+	}
+}
+
 func TestDiagnoseWithoutTailOrConfig(t *testing.T) {
 	f := newDiagnoseFixture()
 	deps := f.deps()
