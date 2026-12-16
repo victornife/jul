@@ -31,6 +31,8 @@ func TestAskJulHandlersValidateRequestsAndExposeDisabledState(t *testing.T) {
 		`{"question_id":""}`,
 		`{"question_id":"first-proxy","extra":true}`,
 		`{"question_id":"first-proxy"} {}`,
+		`{"question":"Explain this","finding_context":{"schema":"jul.diagnosis.v1","code":"evidence.ambiguous","conclusion":"unknown","freshness":"current","evidence":[]}}`,
+		`{"question":"Explain this","finding_binding":{"question":"route","target":{"kind":"serving"}}}`,
 		strings.Repeat("x", 4096),
 	} {
 		response := askJulRequest(handler, token, "/api/ask-jul/prepare", body)
@@ -157,6 +159,16 @@ func TestAskJulFindingReviewRequiresPermissionsAndCurrentTarget(t *testing.T) {
 	spoof := strings.Replace(body, `"question":"cache","target"`, `"question":"route","target"`, 1)
 	if got := askJulRequest(handler, routeToken, "/api/ask-jul/prepare", spoof); got.Code != http.StatusConflict {
 		t.Fatalf("cache finding with route binding: %d %s", got.Code, got.Body.String())
+	}
+	spoofEvidence := strings.Replace(spoof, `"code":"cache.bypass_observed"`, `"code":"evidence.ambiguous"`, 1)
+	spoofEvidence = strings.Replace(spoofEvidence, `"evidence":[]`, `"evidence":[{"kind":"unavailable","source_id":"cache.decisions","fact_code":"unavailable"}]`, 1)
+	if got := askJulRequest(handler, routeToken, "/api/ask-jul/prepare", spoofEvidence); got.Code != http.StatusConflict {
+		t.Fatalf("cache evidence with route binding: %d %s", got.Code, got.Body.String())
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/ask-jul/confirm", nil)
+	request.Header.Set("Authorization", "Bearer "+routeToken)
+	if s.currentAskJulFinding(request, &askjul.FindingBinding{Question: "cache", AuthGeneration: s.currentAuth().gen}) {
+		t.Fatal("cache review authorized without cache:inspect")
 	}
 	prepare := func() string {
 		t.Helper()
