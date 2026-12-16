@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -162,6 +163,21 @@ type Input struct {
 	FreshRequestID string
 	// Cache is the cache question's evidence; unused for the route question.
 	Cache CacheInput
+	// CacheInspect is the host a cache inspection for Scope selects, known
+	// before any evidence is read.
+	CacheInspect CacheInspectTarget
+}
+
+// CacheInspectTarget is how cache inspection selects the diagnosed host.
+type CacheInspectTarget struct {
+	// Host is the selected spelling; empty when not worked out, in which
+	// case the routed form of Scope.Host is named.
+	Host string
+	// Routed reports that inspection refuses the client's spelling, so Host
+	// is the routed host and may not list entries stored under the spelling.
+	Routed bool
+	// Refused reports that inspection selects no spelling of the host.
+	Refused bool
 }
 
 // Diagnose classifies in and returns the finding.
@@ -491,7 +507,9 @@ func unavailable(detail string) adminapi.DiagnosisEvidence {
 	return adminapi.DiagnosisEvidence{Type: "unavailable", Source: "access_log.tail", Detail: detail}
 }
 
+// next drops empty checks: a cache inspection the host cannot be selected for.
 func next(confirm string, checks ...adminapi.DiagnosisNativeCheck) adminapi.DiagnosisNextCheck {
+	checks = slices.DeleteFunc(checks, func(c adminapi.DiagnosisNativeCheck) bool { return c.CLI == "" && c.API == "" })
 	return adminapi.DiagnosisNextCheck{Confirm: confirm, Jul: checks, Docs: DocsDiagnose}
 }
 

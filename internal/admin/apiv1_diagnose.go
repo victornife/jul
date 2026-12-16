@@ -124,6 +124,9 @@ func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.D
 		Provenance:  adminapi.DiagnosisProvenance{Build: s.deps.Version},
 	}
 	in.Key = diagnoseKey(scope)
+	if scope.Question == adminapi.DiagnosisQuestionCache {
+		in.CacheInspect = inspectionHost(scope.Host, live.EffectiveConfig)
+	}
 	if diagnose.TargetMismatch(req.Target, in.Target) {
 		return diagnose.Diagnose(in), 0, nil
 	}
@@ -656,15 +659,25 @@ func diagnoseCachePolicy(cfg *config.Config, sim diagnose.Simulation, method str
 
 // inspectionHost is the spelling cache inspection lists host's entries
 // under: the client's Host, port included, when a host selector accepts it,
-// else the routed host ("example.com." and "example.com:080" are refused).
-func inspectionHost(host string, cfg *config.Config) string {
-	if sel, err := cache.ParseInspectionSelector(cache.Selector{Kind: cache.SelectorHost, Host: host}, cfg); err == nil && configuredInspectionScope(sel, cfg) {
-		return sel.Host
+// else the routed host ("example.com." and "example.com:080" are refused),
+// else none.
+func inspectionHost(host string, cfg *config.Config) diagnose.CacheInspectTarget {
+	if cfg == nil {
+		return diagnose.CacheInspectTarget{}
+	}
+	selects := func(h string) (string, bool) {
+		sel, err := cache.ParseInspectionSelector(cache.Selector{Kind: cache.SelectorHost, Host: h}, cfg)
+		return sel.Host, err == nil && configuredInspectionScope(sel, cfg)
+	}
+	if h, ok := selects(host); ok {
+		return diagnose.CacheInspectTarget{Host: h}
 	}
 	if canonical := middleware.CanonicalHTTPHost(host); canonical != "" {
-		return canonical
+		if h, ok := selects(canonical); ok {
+			return diagnose.CacheInspectTarget{Host: h, Routed: true}
+		}
 	}
-	return host
+	return diagnose.CacheInspectTarget{Refused: true}
 }
 
 // observeCache reads the sampled cache decisions for the diagnosed host and
@@ -673,7 +686,6 @@ func inspectionHost(host string, cfg *config.Config) string {
 // inspect, or samples are off. read reports whether the decisions were read.
 func (s *Server) observeCache(ctx context.Context, cfg *config.Config, sim diagnose.Simulation, scope adminapi.DiagnosisScope, access diagnose.CacheReadState, detail string) (in diagnose.CacheInput, read bool) {
 	in.Policy = diagnoseCachePolicy(cfg, sim, scope.Method)
-	in.InspectHost = inspectionHost(scope.Host, cfg)
 	p := in.Policy
 	if p == nil || !p.Enabled || !p.Route || !p.ActionCacheable || !p.MethodCacheable {
 		return in, false

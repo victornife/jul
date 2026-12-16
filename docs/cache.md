@@ -1948,7 +1948,10 @@ question. No host selector names such a spelling, so the check names the
 configured host and says that inspection may not list the decision. When no
 decision was read, the check names the question's Host as the cache stores it,
 port included (`example.com:18081`), and the configured host only for a
-spelling inspection refuses. A Host with an invalid port (`example.com:abc`)
+spelling inspection refuses, saying that inspection may not list entries
+stored under that spelling. A finding for a host no server block names
+explicitly (one only `*.example.com` covers) suggests no inspection, which
+would be refused. A Host with an invalid port (`example.com:abc`)
 is routed to the listener's default server, so its decisions are not read for
 `example.com`.
 

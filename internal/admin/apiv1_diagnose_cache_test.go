@@ -227,14 +227,23 @@ func TestDiagnoseCacheNoEvidenceCheckRuns(t *testing.T) {
 
 // TestDiagnoseCacheNoEvidenceCheckListsEntry: with no decision sample left
 // (expired or overwritten), the suggested inspection still lists the entry
-// stored under the client's Host spelling, port included.
+// stored under the client's Host spelling, port included, also when the
+// diagnosis stops at a budget before reading; for a spelling inspection
+// refuses, it names the routed host and says it may not list the entry.
 func TestDiagnoseCacheNoEvidenceCheckListsEntry(t *testing.T) {
-	for _, tc := range []struct{ client, asked string }{
-		{"example.com:18081", "example.com:18081"},
-		{"example.com", "example.com"},
-		{"example.com", "example.com."},
+	for _, tc := range []struct {
+		client, asked string
+		busy, caveat  bool
+		matched       int
+	}{
+		{"example.com:18081", "example.com:18081", false, false, 1},
+		{"example.com:18081", "example.com:18081", true, false, 1},
+		{"example.com", "example.com", false, false, 1},
+		{"example.com", "example.com.", false, true, 1},
+		{"example.com.", "example.com.", false, true, 0},
+		{"example.com:080", "example.com:080", true, true, 0},
 	} {
-		t.Run(tc.asked, func(t *testing.T) {
+		t.Run(fmt.Sprint(tc.asked, tc.busy), func(t *testing.T) {
 			cfg := cacheDiagnoseConfig(true)
 			c, err := cache.New(cacheDiagnoseConfig(false).Cache, nil)
 			if err != nil {
@@ -248,6 +257,9 @@ func TestDiagnoseCacheNoEvidenceCheckListsEntry(t *testing.T) {
 			req.Host = tc.client
 			h.ServeHTTP(httptest.NewRecorder(), req)
 			s := newTestServer(t, config.AdminConfig{Token: cacheLegacyToken}, cacheDiagnoseDeps(cfg, c))
+			if tc.busy {
+				s.diagnoses.Store("shared", struct{}{})
+			}
 			req = httptest.NewRequest(http.MethodPost, "/api/v1/diagnose",
 				strings.NewReader(`{"question":"cache","host":"`+tc.asked+`","path":"/app/page"}`))
 			req.Header.Set("Content-Type", "application/json")
@@ -258,21 +270,72 @@ func TestDiagnoseCacheNoEvidenceCheckListsEntry(t *testing.T) {
 			if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &d) != nil {
 				t.Fatalf("%d %s", rec.Code, rec.Body.String())
 			}
-			var cli string
+			var cli, purpose string
 			for _, c := range d.NextCheck.Jul {
 				if strings.HasPrefix(c.CLI, "jul cache inspect ") {
-					cli = c.CLI
+					cli, purpose = c.CLI, c.Purpose
 				}
 			}
+			code := adminapi.DiagnosisCacheNoEvidence
+			if tc.busy {
+				code = adminapi.DiagnosisLimitReached
+			}
 			f := strings.Fields(cli)
-			if d.Code != adminapi.DiagnosisCacheNoEvidence || len(f) != 8 || f[3] != "--host" || f[5] != "--prefix" {
+			if d.Code != code || len(f) != 8 || f[3] != "--host" || f[5] != "--prefix" {
 				t.Fatalf("%s: %q", d.Code, cli)
+			}
+			if caveat := strings.Contains(purpose, "may not list"); caveat != tc.caveat {
+				t.Fatalf("%q: purpose %q", cli, purpose)
 			}
 			sel := adminapi.CacheSelector{Kind: "prefix", Host: strings.Trim(f[4], "'"), Prefix: strings.Trim(f[6], "'")}
 			rec = postV1JSON(t, s, "/api/v1/cache/inspect", cacheLegacyToken, "", adminapi.CacheInspectRequest{Selector: sel})
 			var got adminapi.CacheInspectResponse
-			if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.Inspection.MatchedResources != 1 {
+			if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.Inspection.MatchedResources != tc.matched {
 				t.Fatalf("%q: %d %s", cli, rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
+// TestDiagnoseCacheUnscopedHostSuggestsNoInspection: a host only a wildcard
+// server name covers cannot be inspected, so no finding suggests inspecting
+// it, whether diagnosis stopped early or the target moved.
+func TestDiagnoseCacheUnscopedHostSuggestsNoInspection(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		busy       bool
+	}{
+		{"limit", `{"question":"cache","host":"a.example.com","path":"/app/page"}`, true},
+		{"stale", `{"question":"cache","host":"a.example.com","path":"/app/page","sent_under":{"serving_version":"old"}}`, false},
+		{"unscoped", `{"question":"cache","host":"a.example.com","path":"/app/page"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := cacheDiagnoseConfig(true)
+			cfg.Servers[0].ServerNames = []string{"*.example.com"}
+			c, err := cache.New(cfg.Cache, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := newTestServer(t, config.AdminConfig{Token: cacheLegacyToken}, cacheDiagnoseDeps(cfg, c))
+			if tc.busy {
+				s.diagnoses.Store("shared", struct{}{})
+			}
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/diagnose", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+cacheLegacyToken)
+			rec := httptest.NewRecorder()
+			s.handleV1Diagnose(rec, req)
+			var d adminapi.Diagnosis
+			if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &d) != nil {
+				t.Fatalf("%d %s", rec.Code, rec.Body.String())
+			}
+			for _, c := range d.NextCheck.Jul {
+				if strings.Contains(c.CLI, "cache inspect") || c.CLI == "" && c.API == "" {
+					t.Fatalf("%s: check %+v", d.Code, c)
+				}
+			}
+			if strings.Contains(d.NextCheck.Confirm, "inspect") {
+				t.Fatalf("%s: confirm %q", d.Code, d.NextCheck.Confirm)
 			}
 		})
 	}

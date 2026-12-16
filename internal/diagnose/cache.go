@@ -97,9 +97,6 @@ type CacheInput struct {
 	// overwrote decisions younger than the sampling window, so some for this
 	// path may be missing.
 	Overwritten bool
-	// InspectHost is the host spelling cache inspection lists the diagnosed
-	// host's entries under; empty when unknown.
-	InspectHost string
 }
 
 type cacheOutcome int
@@ -168,7 +165,12 @@ func cacheFinding(d *adminapi.Diagnosis, in Input) {
 		d.Code = adminapi.DiagnosisLimitReached
 		d.Evidence = append(d.Evidence, unavailable("budget reached: "+obs.Limit))
 		d.Summary = "Diagnosis stopped at the " + obs.Limit + " budget before the evidence was complete. No conclusion is drawn."
-		d.NextCheck = next("Retry once your other diagnosis finishes, or inspect the cache directly.", cacheInspectCheck(in))
+		confirm := "Retry once your other diagnosis finishes, or inspect the cache directly."
+		check := cacheInspectCheck(in)
+		if check.CLI == "" {
+			confirm = "Retry once your other diagnosis finishes."
+		}
+		d.NextCheck = next(confirm, check)
 		d.NextCheck.Docs = DocsCacheDiagnose
 		return
 	}
@@ -227,7 +229,12 @@ func cacheFinding(d *adminapi.Diagnosis, in Input) {
 		d.Code = adminapi.DiagnosisRouteIndeterminate
 		d.Summary = fmt.Sprintf("The cache policy depends on the selected location, and the selection depends on request headers or query parameters, which a diagnosis does not take (%s). No cache conclusion is drawn.",
 			strings.Join(in.Simulation.Indeterminate, ", "))
-		d.NextCheck = next("Compare the client headers and query string with the named routing conditions, then inspect the cache for the path.", statusCheck(), cacheInspectCheck(in))
+		confirm := "Compare the client headers and query string with the named routing conditions, then inspect the cache for the path."
+		check := cacheInspectCheck(in)
+		if check.CLI == "" {
+			confirm = "Compare the client headers and query string with the named routing conditions."
+		}
+		d.NextCheck = next(confirm, statusCheck(), check)
 		d.NextCheck.Docs = DocsPredicates
 		return
 	}
@@ -677,12 +684,23 @@ func cacheInspectCheck(in Input) adminapi.DiagnosisNativeCheck {
 	return fallbackInspectCheck(in)
 }
 
+// fallbackInspectCheck names the inspection of the diagnosed path when no
+// decision says how the cache recorded it, or nothing when inspection
+// selects no spelling of the host.
 func fallbackInspectCheck(in Input) adminapi.DiagnosisNativeCheck {
-	host := in.Cache.InspectHost
+	t := in.CacheInspect
+	if t.Refused {
+		return adminapi.DiagnosisNativeCheck{}
+	}
+	host := t.Host
 	if host == "" {
 		host = inspectHost(in.Scope.Host)
 	}
-	return inspectCheck(host, inspectablePath(orDefault(in.Simulation.CachePath, in.Scope.Path)), false)
+	check := inspectCheck(host, inspectablePath(orDefault(in.Simulation.CachePath, in.Scope.Path)), false)
+	if t.Routed {
+		check.Purpose += "; inspection refuses the Host spelling " + in.Scope.Host + ", so it may not list entries stored under it"
+	}
+	return check
 }
 
 // cacheInspectCheckFor names the inspection that shows decision c: the Host
