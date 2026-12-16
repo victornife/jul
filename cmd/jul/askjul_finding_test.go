@@ -9,6 +9,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -80,6 +84,71 @@ func TestFindingContextFromDiagnosisRejectsStaleOrUnsupportedEvidence(t *testing
 	unsupported.Evidence = []adminapi.DiagnosisEvidence{{Type: "observed", Source: "unknown.source", Fact: "outcome"}}
 	if _, err := findingContextFromDiagnosis(unsupported); err == nil {
 		t.Fatal("unsupported evidence was accepted")
+	}
+	unsupported.Evidence = []adminapi.DiagnosisEvidence{{Type: "observed", Source: "access_log.tail", Fact: "unknown"}}
+	if _, err := findingContextFromDiagnosis(unsupported); err == nil {
+		t.Fatal("unknown evidence fact was accepted")
+	}
+}
+
+func TestFindingContextProjectsNativeEvidenceCategories(t *testing.T) {
+	d := adminapi.Diagnosis{
+		Schema: adminapi.DiagnosisSchemaV1, Code: adminapi.DiagnosisRouteUnexpectedSelection,
+		Conclusion: adminapi.ConclusionLikely, Freshness: adminapi.DiagnosisFreshness{State: "current"},
+		Evidence: []adminapi.DiagnosisEvidence{
+			{Type: "simulated", Source: "cache.policy", CachePolicy: &adminapi.DiagnosisCachePolicy{}},
+			{Type: "observed", Source: "cache.decisions", Decision: &adminapi.DiagnosisCacheDecision{}},
+			{Type: "observed", Source: "access_log.tail", Fact: "attempt"},
+			{Type: "observed", Source: "access_log.tail", Fact: "responder"},
+			{Type: "simulated", Source: "router.explain"},
+		},
+	}
+	finding, err := findingContextFromDiagnosis(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"cache_policy", "cache_decision", "upstream_attempt", "upstream_responder", "route_unavailable"} {
+		if finding.Evidence[i].FactCode != want {
+			t.Errorf("evidence %d = %+v, want %s", i, finding.Evidence[i], want)
+		}
+	}
+}
+
+func TestDiagnoseAskContinuesInteractively(t *testing.T) {
+	finding := adminapi.Diagnosis{
+		Schema: adminapi.DiagnosisSchemaV1, Code: adminapi.DiagnosisRouteUnexpectedSelection,
+		Conclusion: adminapi.ConclusionLikely, Freshness: adminapi.DiagnosisFreshness{State: "current"},
+		Summary: "native finding",
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(finding); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("test-diagnose-token-32-chars-00000"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	useAskJulStreams(t, &out, &errOut, strings.NewReader("/new\n/finding clear\n/quit\n"))
+	args := []string{"--endpoint", server.URL, "--token-file", token, "--host", "h", "--path", "/", "--ask"}
+	if code := cmdRemoteDiagnose(args); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut.String())
+	}
+	for _, want := range []string{"native finding", "Diagnose finding attached", "Started a new conversation and detached", "No Diagnose finding is attached"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q: %s", want, out.String())
+		}
+	}
+}
+
+func TestAskJulFindingRefusesInvalidFinding(t *testing.T) {
+	var out, errOut bytes.Buffer
+	useAskJulStreams(t, &out, &errOut, strings.NewReader(""))
+	if code := runAskJulFinding(adminapi.Diagnosis{}, ""); code != 2 || !strings.Contains(errOut.String(), "cannot use this finding") {
+		t.Fatalf("invalid finding exit %d: %s", code, errOut.String())
 	}
 }
 

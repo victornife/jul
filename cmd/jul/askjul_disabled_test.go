@@ -9,6 +9,8 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	"jul/internal/adminapi"
 )
 
 func TestAskJulDisabledBuildReportsCapabilityAndPreservesNormalHelp(t *testing.T) {
@@ -22,6 +24,10 @@ func TestAskJulDisabledBuildReportsCapabilityAndPreservesNormalHelp(t *testing.T
 		t.Fatalf("disabled command = %d, stderr=%s", code, errOut.String())
 	}
 	out.Reset()
+	errOut.Reset()
+	if code := runAskJulFinding(adminapi.Diagnosis{}, ""); code != 1 || !strings.Contains(errOut.String(), "diagnosis is complete") {
+		t.Fatalf("disabled finding handoff = %d, stderr=%s", code, errOut.String())
+	}
 	errOut.Reset()
 	if handled, code := dispatchSubcommand([]string{"help"}); handled || code != 0 {
 		t.Fatalf("ordinary help dispatch = handled %v, code %d", handled, code)

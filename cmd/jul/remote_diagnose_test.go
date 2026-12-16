@@ -123,7 +123,11 @@ func TestRemoteDiagnoseCLI(t *testing.T) {
 			t.Fatal(err, out.String())
 		}
 	})
-	for _, args := range [][]string{{"--host", "h"}, {"--path", "/"}, {"--host", "h", "--path", "/", "extra"}} {
+	for _, args := range [][]string{
+		{"--host", "h"}, {"--path", "/"}, {"--host", "h", "--path", "/", "extra"},
+		{"--host", "h", "--path", "/", "--ask-settings", "settings.toml"},
+		{"--host", "h", "--path", "/", "--ask", "--json"},
+	} {
 		withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
 			if code := cmdRemoteDiagnose(append(append([]string{}, base...), args...)); code != 2 {
 				t.Fatalf("args %v exit %d", args, code)

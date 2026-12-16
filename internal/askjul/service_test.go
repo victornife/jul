@@ -377,6 +377,23 @@ func TestAskJulFindingContextIsBoundedAndProviderReviewed(t *testing.T) {
 	if credential.calls != 0 || helper.calls != 0 {
 		t.Fatal("invalid finding reached credential or provider handling")
 	}
+	for _, tc := range []struct {
+		name    string
+		finding FindingContext
+		want    string
+	}{
+		{"valid", finding, ""},
+		{"stale", FindingContext{Schema: finding.Schema, Code: finding.Code, Conclusion: finding.Conclusion, Freshness: "stale"}, "finding_stale"},
+		{"invalid code", FindingContext{Schema: finding.Schema, Code: "private", Conclusion: finding.Conclusion, Freshness: "current"}, "finding_invalid"},
+		{"invalid kind", FindingContext{Schema: finding.Schema, Code: finding.Code, Conclusion: finding.Conclusion, Freshness: "current", Evidence: []FindingEvidence{{Kind: "private"}}}, "finding_invalid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.finding.Validate()
+			if (err == nil && tc.want != "") || (err != nil && err.Error() != tc.want) {
+				t.Fatalf("Validate() = %v, want %q", err, tc.want)
+			}
+		})
+	}
 }
 
 func TestAskJulProviderOffKeepsFindingLocal(t *testing.T) {

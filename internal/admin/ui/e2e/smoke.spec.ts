@@ -1064,7 +1064,7 @@ async function mockIdentity(page: Page, identity: unknown): Promise<void> {
 }
 
 test.describe("Ask Jul Help (browser)", () => {
-  test("opens a route finding in Ask Jul without sending the finding", async ({ page }) => {
+  test("opens a route finding in Ask Jul with only its bounded projection", async ({ page }) => {
     await setupApiMocks(page);
     await mockIdentity(page, {
       ...VIEWER_IDENTITY,
@@ -1131,7 +1131,7 @@ test.describe("Ask Jul Help (browser)", () => {
     await expect(related).toContainText("route.unexpected_selection");
     await expect(related).toContainText("freshness at capture: current");
     await expect(related.getByRole("note")).toContainText("run Diagnose again");
-    await expect(related).toContainText("not sent to Ask Jul");
+    await expect(related).toContainText("Only its allowlisted code, conclusion, freshness");
     await page.getByRole("button", { name: "Ask about route selection" }).press("Enter");
     await expect(page.getByLabel("Your question")).toHaveValue("How does Jul select a route?");
     await page.getByRole("button", { name: "Prepare answer" }).press("Enter");
@@ -1142,6 +1142,13 @@ test.describe("Ask Jul Help (browser)", () => {
       {
         question: "How does Jul select a route?",
         context: { turns: [], topic_ids: ["route-selection"] },
+        finding_context: {
+          schema: "jul.diagnosis.v1",
+          code: "route.unexpected_selection",
+          conclusion: "likely",
+          freshness: "current",
+          evidence: [],
+        },
       },
     ]);
     expect(JSON.stringify(prepared)).not.toContain("private-diagnosis-id");
