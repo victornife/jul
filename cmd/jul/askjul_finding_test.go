@@ -49,7 +49,7 @@ func TestFindingContextFromDiagnosisProjectsOnlyAllowlistedValues(t *testing.T) 
 			{Type: "unavailable", Source: "cache.decisions", Detail: "private detail"},
 		},
 	}
-	finding, err := findingContextFromDiagnosis(d)
+	finding, err := adminapi.ProjectDiagnosis(d)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,16 +79,16 @@ func TestFindingContextFromDiagnosisRejectsStaleOrUnsupportedEvidence(t *testing
 	}
 	stale := base
 	stale.Freshness.State = "stale"
-	if _, err := findingContextFromDiagnosis(stale); err == nil {
+	if _, err := adminapi.ProjectDiagnosis(stale); err == nil {
 		t.Fatal("stale finding was accepted")
 	}
 	unsupported := base
 	unsupported.Evidence = []adminapi.DiagnosisEvidence{{Type: "observed", Source: "unknown.source", Fact: "outcome"}}
-	if _, err := findingContextFromDiagnosis(unsupported); err == nil {
+	if _, err := adminapi.ProjectDiagnosis(unsupported); err == nil {
 		t.Fatal("unsupported evidence was accepted")
 	}
 	unsupported.Evidence = []adminapi.DiagnosisEvidence{{Type: "observed", Source: "access_log.tail", Fact: "unknown"}}
-	if _, err := findingContextFromDiagnosis(unsupported); err == nil {
+	if _, err := adminapi.ProjectDiagnosis(unsupported); err == nil {
 		t.Fatal("unknown evidence fact was accepted")
 	}
 }
@@ -105,7 +105,7 @@ func TestFindingContextProjectsNativeEvidenceCategories(t *testing.T) {
 			{Type: "simulated", Source: "router.explain"},
 		},
 	}
-	finding, err := findingContextFromDiagnosis(d)
+	finding, err := adminapi.ProjectDiagnosis(d)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestFindingContextCapsProjectionNotNativeEvidence(t *testing.T) {
 	for range 8 {
 		d.Evidence = append(d.Evidence, adminapi.DiagnosisEvidence{Type: "observed", Source: "cache.decisions", Decision: &adminapi.DiagnosisCacheDecision{}})
 	}
-	projection, err := findingContextFromDiagnosis(d)
+	projection, err := adminapi.ProjectDiagnosis(d)
 	if err != nil || len(projection.Evidence) != 8 || len(d.Evidence) != 10 {
 		t.Fatalf("projection=%+v native evidence=%d err=%v", projection, len(d.Evidence), err)
 	}

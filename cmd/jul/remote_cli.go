@@ -32,7 +32,7 @@ type remoteCommon struct {
 	verbose    bool
 }
 
-func (c *remoteCommon) bind(fs *flag.FlagSet) {
+func (c *remoteCommon) bindConnection(fs *flag.FlagSet) {
 	fs.StringVar(&c.endpoint, "endpoint", "", "remote Jul admin endpoint (or JUL_ENDPOINT)")
 	fs.StringVar(&c.profile, "profile", "", "named profile from the Jul CLI profile file")
 	fs.StringVar(&c.tokenFile, "token-file", "", "bearer token file; use - to read from stdin")
@@ -40,21 +40,29 @@ func (c *remoteCommon) bind(fs *flag.FlagSet) {
 	fs.StringVar(&c.clientCert, "client-cert", "", "mTLS client certificate file")
 	fs.StringVar(&c.clientKey, "client-key", "", "mTLS client private-key file")
 	fs.DurationVar(&c.timeout, "timeout", adminclient.DefaultTimeout, "ordinary HTTP request timeout")
+}
+
+func (c *remoteCommon) bind(fs *flag.FlagSet) {
+	c.bindConnection(fs)
 	fs.BoolVar(&c.json, "json", false, "emit exactly one machine-readable JSON object")
 	fs.BoolVar(&c.verbose, "verbose", false, "show bounded request/phase diagnostics (never credentials or bodies)")
 }
 
 func (c remoteCommon) client() (*adminclient.Client, []string, error) {
-	cfg, warnings, err := adminclient.ResolveConnection(adminclient.ResolveOptions{
-		Endpoint: c.endpoint, ProfileName: c.profile, TokenFile: c.tokenFile,
-		CAFile: c.caFile, ClientCertFile: c.clientCert, ClientKeyFile: c.clientKey,
-		Timeout: c.timeout, Stdin: os.Stdin,
-	})
+	cfg, warnings, err := adminclient.ResolveConnection(c.connectionOptions(os.Stdin))
 	if err != nil {
 		return nil, warnings, err
 	}
 	client, err := adminclient.New(cfg)
 	return client, warnings, err
+}
+
+func (c remoteCommon) connectionOptions(input io.Reader) adminclient.ResolveOptions {
+	return adminclient.ResolveOptions{
+		Endpoint: c.endpoint, ProfileName: c.profile, TokenFile: c.tokenFile,
+		CAFile: c.caFile, ClientCertFile: c.clientCert, ClientKeyFile: c.clientKey,
+		Timeout: c.timeout, Stdin: input,
+	}
 }
 
 func dispatchRemoteSubcommand(args []string) (handled bool, code int) {

@@ -58,11 +58,11 @@ func Load(path string) ([]Conversation, error) {
 
 // Profile names the evaluation profile a binary's capabilities match: "lean"
 // when it compiles no optional capability, "full" when it compiles all of
-// them, and "" otherwise. The askjul tag itself does not count.
+// them, and "" otherwise. The optional Ask Jul and MCP interfaces do not count.
 func Profile(capabilities map[string]bool) string {
 	compiled, total := 0, 0
 	for _, flag := range (buildcaps.Flags{}).Named() {
-		if flag.Name == "ask_jul" {
+		if flag.Name == "ask_jul" || flag.Name == "mcp" {
 			continue
 		}
 		total++

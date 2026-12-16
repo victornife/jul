@@ -6739,6 +6739,9 @@
               "kubernetes": {
                 "type": "boolean"
               },
+              "mcp": {
+                "type": "boolean"
+              },
               "otel": {
                 "type": "boolean"
               },
@@ -6765,6 +6768,7 @@
               "http3",
               "importer",
               "kubernetes",
+              "mcp",
               "otel",
               "stream_proxy",
               "waf",

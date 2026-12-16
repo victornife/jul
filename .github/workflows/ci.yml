@@ -108,6 +108,9 @@ jobs:
       - name: Test Ask Jul with the Full profile
         shell: bash
         run: go test -buildvcs=true -tags "${{ env.FULL_TAGS }} askjul" ./internal/askjul ./internal/askjul/evalcases ./internal/admin ./internal/config ./internal/rbac ./internal/buildcaps ./cmd/jul
+      - name: Test Jul MCP over stdio
+        shell: bash
+        run: go test -tags mcp -run 'TestMCP' ./internal/mcpserver ./cmd/jul
       # Builds release-shaped Lean/Full archives with and without askjul,
       # extracts them and qualifies the packaged binaries offline: identity,
       # capability matrix, 2 MiB size budget, unchanged help, explicit ask:use,
@@ -373,6 +376,7 @@ jobs:
           go test -race -count=1 -coverprofile=stream-load.cover scripts/burn-in-stream-load.go scripts/burn-in-stream-load_test.go
           go test -race -count=1 -coverprofile=http-load.cover scripts/burn-in-load.go scripts/burn-in-load_test.go
           go test -buildvcs=true -tags "askjul console" -count=1 -coverprofile=askjul.cover ./internal/askjul ./internal/askjul/evalcases ./internal/admin ./internal/config ./internal/rbac ./internal/buildcaps ./cmd/jul
+          go test -tags mcp -count=1 -coverprofile=mcp.cover -coverpkg=./internal/mcpserver,./internal/adminapi,./internal/buildcaps,./cmd/jul ./internal/mcpserver ./cmd/jul
           askjul_coverage=$(awk 'NR > 1 && index($1, "jul/internal/askjul/") == 1 { statements += $2; if ($3 > 0) hit += $2 } END { if (statements > 0) printf "%.1f", hit*100/statements; else print "0.0" }' askjul.cover)
           echo "internal/askjul coverage: ${askjul_coverage}% (floor: 90%)"
           awk -v coverage="$askjul_coverage" 'BEGIN { if (coverage < 90) exit 1 }'
@@ -386,7 +390,7 @@ jobs:
           (cd examples/plugins && go test -count=1 -coverprofile=../../inspect-load.cover ./inspect-load/inspect ./inspect-nobody/nobody)
           sed -i 's|^juliaplugins/|examples/plugins/|' inspect-load.cover
           git diff --unified=0 origin/main...HEAD -- '*.go' | python3 scripts/strip_moved_lines.py > stream-load.diff
-          python3 scripts/check-added-go-coverage.py --diff stream-load.diff --profile cover.out --profile askjul.cover --profile diagnose-integration.cover --profile stream-load.cover --profile http-load.cover --profile inspect-load.cover --profile native-coverage/windows-lean.cover --profile native-coverage/windows-full.cover > stream-load-coverage.json
+          python3 scripts/check-added-go-coverage.py --diff stream-load.diff --profile cover.out --profile askjul.cover --profile mcp.cover --profile diagnose-integration.cover --profile stream-load.cover --profile http-load.cover --profile inspect-load.cover --profile native-coverage/windows-lean.cover --profile native-coverage/windows-full.cover > stream-load-coverage.json
       - name: signed-URL policy coverage (separate guest module)
         shell: bash
         run: |
@@ -485,6 +489,7 @@ jobs:
           path: |
             cover.out
             askjul.cover
+            mcp.cover
             diagnose-integration.cover
             stream-load.cover
             http-load.cover
@@ -494,7 +499,7 @@ jobs:
       - name: upload to Codecov
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5  # v7.1.1
         with:
-          files: ./cover.out,./askjul.cover,./diagnose-integration.cover,./signed-url-policy.cover,./stream-load.cover,./http-load.cover,./native-coverage/windows-lean.cover,./native-coverage/windows-full.cover,./pacing-fixture-coverage.xml
+          files: ./cover.out,./askjul.cover,./mcp.cover,./diagnose-integration.cover,./signed-url-policy.cover,./stream-load.cover,./http-load.cover,./native-coverage/windows-lean.cover,./native-coverage/windows-full.cover,./pacing-fixture-coverage.xml
           disable_search: true
           fail_ci_if_error: true
           token: ${{ secrets.CODECOV_TOKEN }}

@@ -1,0 +1,124 @@
+// Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+// SPDX-License-Identifier: agpl
+
+//go:build mcp
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"jul/internal/adminapi"
+	"jul/internal/buildcaps"
+)
+
+type failedMCPTransport struct{}
+
+func (failedMCPTransport) Connect(context.Context) (mcp.Connection, error) {
+	return nil, errors.New("private frame")
+}
+
+func TestMCPCommandRequirements(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		code int
+	}{
+		{"missing target", nil, 2},
+		{"positional", []string{"target"}, 2},
+		{"both targets", []string{"--profile", "dev", "--endpoint", "http://127.0.0.1:1"}, 2},
+		{"missing credential", []string{"--endpoint", "http://127.0.0.1:1"}, 2},
+		{"stdin token", []string{"--endpoint", "http://127.0.0.1:1", "--token-file", "-"}, 2},
+		{"unknown flag", []string{"--x"}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, got := dispatchSubcommand(append([]string{"mcp"}, tc.args...))
+			if got != tc.code {
+				t.Fatalf("mcp exit = %d, want %d", got, tc.code)
+			}
+		})
+	}
+}
+
+func TestMCPTransportFailureDoesNotExposeFrame(t *testing.T) {
+	tokenPath := filepath.Join(t.TempDir(), "reader.token")
+	if err := os.WriteFile(tokenPath, []byte("test-mcp-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	withCLIOutput(t, func(out, errOut *bytes.Buffer) {
+		code := runMCP([]string{"--endpoint", "http://127.0.0.1:1", "--token-file", tokenPath}, failedMCPTransport{})
+		if code != 1 || out.Len() != 0 || !strings.Contains(errOut.String(), "protocol connection failed") || strings.Contains(errOut.String(), "private frame") {
+			t.Fatalf("exit %d, stdout=%q stderr=%q", code, out, errOut)
+		}
+	})
+}
+
+func TestMCPStdioCommand(t *testing.T) {
+	t.Setenv("JUL_MCP_TEST_COMMAND", "1")
+	t.Setenv("JUL_ENDPOINT", "http://127.0.0.1:1")
+	t.Setenv("JUL_TOKEN_FILE", "-")
+	if !buildcaps.Compiled().MCP {
+		t.Fatal("MCP capability was not published")
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/status" || r.Header.Get("Authorization") != "Bearer test-mcp-token" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(adminapi.StatusResponse{Ready: true}); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	tokenPath := filepath.Join(t.TempDir(), "reader.token")
+	if err := os.WriteFile(tokenPath, []byte("test-mcp-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestMCPStdioSubprocess$", "--", "mcp",
+		"--endpoint", server.URL, "--token-file", tokenPath)
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "stdio-test", Version: "1"}, nil).Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = session.Close() }()
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "get_status"})
+	if err != nil || result.IsError || result.StructuredContent == nil {
+		t.Fatalf("stdio get_status = %+v, %v", result, err)
+	}
+	data, err := json.Marshal(result.StructuredContent)
+	if err != nil || !strings.Contains(string(data), `"ready":true`) {
+		t.Fatalf("unexpected status: %s (%v)", data, err)
+	}
+}
+
+func TestMCPStdioSubprocess(t *testing.T) {
+	if os.Getenv("JUL_MCP_TEST_COMMAND") != "1" {
+		t.Skip("stdio command subprocess")
+	}
+	for i, arg := range os.Args {
+		if arg == "--" {
+			handled, code := dispatchSubcommand(os.Args[i+1:])
+			if !handled {
+				os.Exit(2)
+			}
+			os.Exit(code)
+		}
+	}
+	os.Exit(2)
+}
