@@ -106,6 +106,11 @@ type CacheDecision struct {
 	// refresh carries the ID of the request that triggered it, but that
 	// request's response was already served from the cache.
 	Refresh bool `json:"-"`
+	// Method and Listen are the client method and the serving listener of
+	// the request that made the decision ("" when unknown), so a diagnosis
+	// attributes it only to a request with the same binding. Never serialized.
+	Method string `json:"-"`
+	Listen string `json:"-"`
 }
 
 // EffectivePolicy reports current global or route-effective fallback values, never an unconditional

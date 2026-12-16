@@ -5,6 +5,7 @@ package diagnose
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,7 +19,8 @@ func cachePolicy() *adminapi.DiagnosisCachePolicy {
 }
 
 func decision(reason, stage string, age time.Duration) CacheDecision {
-	return CacheDecision{Reason: reason, Stage: stage, NextStep: "Inspect " + reason + ".", Time: activated.Add(time.Minute - age)}
+	return CacheDecision{Reason: reason, Stage: stage, NextStep: "Inspect " + reason + ".", Time: activated.Add(time.Minute - age),
+		Method: "GET", Listen: "127.0.0.1:18081"}
 }
 
 // madeFor stamps a decision with the request that made it.
@@ -484,5 +486,43 @@ func TestTheDecidingSampleSurvivesTheCap(t *testing.T) {
 	}
 	if d := diagnoseCacheRequest(t, "", samples...); !strings.Contains(strings.Join(d.Limitations, " "), "the newest 8 are shown") {
 		t.Fatalf("no ID limitations %q", d.Limitations)
+	}
+}
+
+// A request ID alone may name another request: a GET on one listener must
+// not answer for a HEAD, or for the same ID on another listener, and a
+// decision without a recorded binding decides nothing (#819 review).
+func TestCacheDecisionsNeedTheRequestMethodAndListener(t *testing.T) {
+	stored := madeFor("diag-1", decision("response_stored", "publication", time.Second))
+	unbound := stored
+	unbound.Method, unbound.Listen = "", ""
+	for name, tc := range map[string]struct {
+		edit   func(*Input)
+		sample CacheDecision
+	}{
+		"HEAD":           {func(in *Input) { in.Scope.Method = "HEAD" }, stored},
+		"other listener": {func(in *Input) { in.Simulation.Selected.Listen = "127.0.0.1:18085" }, stored},
+		"no binding":     {func(*Input) {}, unbound},
+	} {
+		in := cacheBase(notRequested(), tc.sample)
+		in.Scope.RequestID = "diag-1"
+		tc.edit(&in)
+		d := Diagnose(in)
+		assertCacheInvariants(t, d)
+		if d.Code != adminapi.DiagnosisAmbiguous || d.Conclusion != adminapi.ConclusionUnknown ||
+			!strings.Contains(d.Summary, "describe a different request") || d.NextCheck.Docs != DocsCacheDiagnose {
+			t.Fatalf("%s: %s %s %q", name, d.Code, d.Conclusion, d.Summary)
+		}
+		for _, ev := range d.Evidence {
+			if ev.Decision != nil && ev.Decision.ForRequest {
+				t.Fatalf("%s: %s marked for_request", name, ev.Decision.Reason)
+			}
+		}
+		if !slices.ContainsFunc(d.Evidence, func(ev adminapi.DiagnosisEvidence) bool { return ev.Decision != nil }) {
+			t.Fatalf("%s: the sample must stay as path-level context", name)
+		}
+	}
+	if d := diagnoseCacheRequest(t, "diag-1", stored); d.Code != adminapi.DiagnosisCacheStoredObserved {
+		t.Fatalf("bound GET: %s %q", d.Code, d.Summary)
 	}
 }

@@ -903,6 +903,95 @@
       ]
     },
     {
+      "id": "C11-get-diagnosed-as-head",
+      "request_id": "diag-c11",
+      "request": {
+        "path": "/api/c11"
+      },
+      "send": [
+        {}
+      ],
+      "diagnose_as": {
+        "method": "HEAD"
+      },
+      "expected": [
+        "evidence.ambiguous",
+        "unknown"
+      ],
+      "product": {
+        "code": "evidence.ambiguous",
+        "conclusion": "unknown",
+        "question": "cache",
+        "policy": {
+          "enabled": true,
+          "route": true,
+          "action_cacheable": true,
+          "method_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true
+        },
+        "decisions": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "for_request": [],
+        "background": [],
+        "provider": "not_used"
+      }
+    },
+    {
+      "id": "C12-other-listener",
+      "request_id": "diag-c12",
+      "request": {
+        "path": "/api/c12"
+      },
+      "send": [
+        {}
+      ],
+      "diagnose_as": {
+        "listen": "127.0.0.1:18086"
+      },
+      "expected": [
+        "evidence.ambiguous",
+        "unknown"
+      ],
+      "product": {
+        "code": "evidence.ambiguous",
+        "conclusion": "unknown",
+        "question": "cache",
+        "policy": {
+          "enabled": true,
+          "route": true,
+          "action_cacheable": true,
+          "method_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true
+        },
+        "decisions": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "for_request": [],
+        "background": [],
+        "provider": "not_used"
+      },
+      "edit": [
+        [
+          "[observability.access_log]\n",
+          "[observability.access_log]\nenabled = false\n"
+        ],
+        [
+          "[[servers]]\nlisten = \"127.0.0.1:18081\"\n",
+          "[[servers]]\nlisten = \"127.0.0.1:18086\"\nserver_names = [\"127.0.0.1\"]\n\n  [[servers.locations]]\n  match = { type = \"prefix\", path = \"/api/\" }\n  proxy_pass = \"http://127.0.0.1:18083\"\n  cache = true\n\n    [servers.locations.cache_policy]\n    bypass_cookies = [\"session\"]\n\n[[servers]]\nlisten = \"127.0.0.1:18081\"\n"
+        ]
+      ],
+      "restart": true
+    },
+    {
       "id": "C5-samples-off",
       "request_id": "diag-c5-samples-off",
       "edit": [
@@ -934,7 +1023,8 @@
         "provider": "not_used",
         "for_request": [],
         "background": []
-      }
+      },
+      "restart": true
     }
   ]
 }

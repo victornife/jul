@@ -1867,13 +1867,21 @@ The finding has two separate parts:
 | `cache.reuse_refused_observed` | A cached response existed but was not reused, such as `auth_reuse_restricted` or `fill_lock_timeout` |
 | `cache.no_evidence` | Samples are off, no decision was recorded in the last 60 seconds, or the host is not named by a server block |
 | `cache.disabled` | A policy switch keeps the cache from handling the request |
-| `evidence.ambiguous` | Two or more requests used the diagnosed request ID and the cache recorded decisions for each |
+| `evidence.ambiguous` | Two or more requests used the diagnosed request ID and the cache recorded decisions for each, or every decision under the ID was made for a request with another method or on another listener |
 
 Observed codes are `likely`, never `observed`. Decision samples are kept per
 host and path for 60 seconds. Without `--request-id`, the newest decision may
 belong to any request to the same path. With `--request-id`, only decisions the
 cache made for that request decide the finding, and they are marked "made for
-this request". Decisions made for other requests to the path are still listed
+this request". A decision is the request's only when the request ID, the
+method (`--method`) and the listener the diagnosis selects (`--listen`, or the
+only listener that accepts the host) all match the request the cache served;
+the ID alone may name another request. When the cache recorded decisions under
+the ID but none for that method and listener, for example a `GET` diagnosed as
+`HEAD`, or the same ID sent to another listener, the finding is
+`evidence.ambiguous` (`unknown`): the decisions stay listed as path-level
+context, and the next check asks you to confirm the method and listener or to
+send the request again with a unique `X-Request-ID`. Decisions made for other requests to the path are still listed
 as path-level context. If none was made for the request, the finding is
 `cache.no_evidence` with an `unknown` conclusion, even when the path has
 recent decisions. A background stale-while-revalidate refresh carries the

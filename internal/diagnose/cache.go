@@ -59,6 +59,10 @@ type CacheDecision struct {
 	// Refresh marks a decision a background refresh made after the client
 	// response was served.
 	Refresh bool
+	// Method and Listen are the client method and serving listener of the
+	// request that made the decision ("" when the cache did not record
+	// them). A decision is the diagnosed request's only when both match.
+	Method, Listen string
 }
 
 // CacheInput is the cache question's evidence. Decisions are newest first
@@ -268,13 +272,21 @@ func cacheFinding(d *adminapi.Diagnosis, in Input) {
 func decisionFinding(d *adminapi.Diagnosis, in Input, sel *adminapi.DiagnosisSelection, rec *Record) {
 	ds := in.Cache.Decisions
 	id := in.Scope.RequestID
-	mine := func(c CacheDecision) bool { return id != "" && c.RequestID == id }
+	// A decision is this request's only when the ID, the method and the
+	// serving listener all match: the ID alone may name another request.
+	bound := func(c CacheDecision) bool {
+		return c.Method == in.Scope.Method && sel != nil && c.Listen != "" && c.Listen == sel.Listen
+	}
+	mine := func(c CacheDecision) bool { return id != "" && c.RequestID == id && bound(c) }
 
-	deciding, others, refreshes := -1, 0, 0
+	deciding, others, refreshes, unbound := -1, 0, 0, 0
 	exchanges := map[uint64]bool{}
 	for i, c := range ds {
 		if mine(c) && c.Exchange != 0 {
 			exchanges[c.Exchange] = true
+		}
+		if id != "" && c.RequestID == id && !bound(c) {
+			unbound++
 		}
 		if deciding >= 0 || cacheOutcomes[c.Reason] == cacheContext {
 			continue
@@ -328,6 +340,17 @@ func decisionFinding(d *adminapi.Diagnosis, in Input, sel *adminapi.DiagnosisSel
 		d.Summary = fmt.Sprintf("The serving configuration selects %s, which the cache handles. %d requests to this path used request ID %s in the last %s, and the cache recorded decisions for each, so they cannot say which request you mean.",
 			describeSelection(sel), len(exchanges), id, decisionWindowLabel)
 		d.NextCheck = next("Send the request again with a unique X-Request-ID and diagnose that ID within "+decisionWindowLabel+".", cacheInspectCheck(in.Scope))
+		d.NextCheck.Request = copyableRequest(in)
+		d.NextCheck.Docs = DocsCacheDiagnose
+		return
+	}
+	if deciding < 0 && unbound > 0 {
+		// The ID was seen, but not for this method and listener: the cache
+		// evidence describes a different request, so none decides.
+		d.Code = adminapi.DiagnosisAmbiguous
+		d.Summary = fmt.Sprintf("The serving configuration selects %s, which the cache handles. The cache recorded %d decision(s) under request ID %s in the last %s, but none for a %s request on %s, so they describe a different request and decide nothing for this one.",
+			describeSelection(sel), unbound, id, decisionWindowLabel, in.Scope.Method, sel.Listen)
+		d.NextCheck = next("Check the method and listener the request used, or send it again with a unique X-Request-ID, and diagnose it within "+decisionWindowLabel+".", cacheInspectCheck(in.Scope))
 		d.NextCheck.Request = copyableRequest(in)
 		d.NextCheck.Docs = DocsCacheDiagnose
 		return

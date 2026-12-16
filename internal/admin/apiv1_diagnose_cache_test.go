@@ -208,8 +208,8 @@ func TestDiagnoseCacheReadDecisions(t *testing.T) {
 	t.Run("only the diagnosed request's decisions decide", func(t *testing.T) {
 		cfg := cacheDiagnoseConfig(true)
 		fake := &countingInspector{decisions: []cache.CacheDecision{
-			{Reason: "response_stored", Stage: "publication", Path: "/app/page", ObservedAt: now.Add(-2 * time.Second), RequestID: "req-1"},
-			{Reason: "cookie_bypass", Stage: "bypass", Path: "/app/page", ObservedAt: now.Add(-time.Second), RequestID: "req-2"},
+			{Reason: "response_stored", Stage: "publication", Path: "/app/page", ObservedAt: now.Add(-2 * time.Second), RequestID: "req-1", Method: "GET", Listen: "127.0.0.1:18081"},
+			{Reason: "cookie_bypass", Stage: "bypass", Path: "/app/page", ObservedAt: now.Add(-time.Second), RequestID: "req-2", Method: "GET", Listen: "127.0.0.1:18081"},
 		}}
 		s := newTestServer(t, legacy, cacheDiagnoseDeps(cfg, fake))
 		d := post(s, `{"question":"cache","host":"example.com","path":"/app/page","request_id":"req-1"}`)
@@ -237,10 +237,10 @@ func TestDiagnoseCacheReadDecisions(t *testing.T) {
 	t.Run("refresh and shared-ID markers reach the classifier", func(t *testing.T) {
 		cfg := cacheDiagnoseConfig(true)
 		fake := &countingInspector{decisions: []cache.CacheDecision{
-			{Reason: "stale_reuse", Stage: "reuse", Path: "/app/page", ObservedAt: now.Add(-3 * time.Second), RequestID: "swr", Exchange: 1},
-			{Reason: "response_stored", Stage: "publication", Path: "/app/page", ObservedAt: now.Add(-2 * time.Second), RequestID: "swr", Exchange: 1, Refresh: true},
-			{Reason: "response_stored", Stage: "publication", Path: "/app/page", ObservedAt: now.Add(-2 * time.Second), RequestID: "dup", Exchange: 2},
-			{Reason: "cookie_bypass", Stage: "bypass", Path: "/app/page", ObservedAt: now.Add(-time.Second), RequestID: "dup", Exchange: 3},
+			{Reason: "stale_reuse", Stage: "reuse", Path: "/app/page", ObservedAt: now.Add(-3 * time.Second), RequestID: "swr", Exchange: 1, Method: "GET", Listen: "127.0.0.1:18081"},
+			{Reason: "response_stored", Stage: "publication", Path: "/app/page", ObservedAt: now.Add(-2 * time.Second), RequestID: "swr", Exchange: 1, Refresh: true, Method: "GET", Listen: "127.0.0.1:18081"},
+			{Reason: "response_stored", Stage: "publication", Path: "/app/page", ObservedAt: now.Add(-2 * time.Second), RequestID: "dup", Exchange: 2, Method: "GET", Listen: "127.0.0.1:18081"},
+			{Reason: "cookie_bypass", Stage: "bypass", Path: "/app/page", ObservedAt: now.Add(-time.Second), RequestID: "dup", Exchange: 3, Method: "GET", Listen: "127.0.0.1:18081"},
 		}}
 		s := newTestServer(t, legacy, cacheDiagnoseDeps(cfg, fake))
 		if d := post(s, `{"question":"cache","host":"example.com","path":"/app/page","request_id":"swr"}`); d.Code != adminapi.DiagnosisCacheReuseObserved {
@@ -248,6 +248,26 @@ func TestDiagnoseCacheReadDecisions(t *testing.T) {
 		}
 		if d := post(s, `{"question":"cache","host":"example.com","path":"/app/page","request_id":"dup"}`); d.Code != adminapi.DiagnosisAmbiguous {
 			t.Fatalf("dup: %s %q", d.Code, d.Summary)
+		}
+	})
+
+	t.Run("method and listener bind the decision to the request", func(t *testing.T) {
+		cfg := cacheDiagnoseConfig(true)
+		fake := &countingInspector{decisions: []cache.CacheDecision{
+			{Reason: "response_stored", Stage: "publication", Path: "/app/page", ObservedAt: now, RequestID: "get-1", Method: "GET", Listen: "127.0.0.1:18081"},
+		}}
+		s := newTestServer(t, legacy, cacheDiagnoseDeps(cfg, fake))
+		if d := post(s, `{"question":"cache","host":"example.com","path":"/app/page","request_id":"get-1"}`); d.Code != adminapi.DiagnosisCacheStoredObserved {
+			t.Fatalf("GET: %s %q", d.Code, d.Summary)
+		}
+		d := post(s, `{"question":"cache","method":"HEAD","host":"example.com","path":"/app/page","request_id":"get-1"}`)
+		if d.Code != adminapi.DiagnosisAmbiguous || d.Conclusion != adminapi.ConclusionUnknown {
+			t.Fatalf("HEAD: %s %s %q", d.Code, d.Conclusion, d.Summary)
+		}
+		for _, ev := range d.Evidence {
+			if ev.Decision != nil && ev.Decision.ForRequest {
+				t.Fatalf("HEAD: GET sample attributed to the request: %+v", ev)
+			}
 		}
 	})
 

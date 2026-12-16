@@ -24,7 +24,7 @@
         }
       },
       "product": {
-        "api_seconds": 0.001,
+        "api_seconds": 0.004,
         "background": [],
         "bytes_read": 384,
         "cli_matches_api": true,
@@ -55,7 +55,7 @@
         "records_read": 1,
         "server_duration_ms": 0
       },
-      "seconds": 0.128
+      "seconds": 0.181
     },
     {
       "diagnosed_request_id": "diag-c2-reused",
@@ -93,9 +93,9 @@
         }
       },
       "product": {
-        "api_seconds": 0.001,
+        "api_seconds": 0.002,
         "background": [],
-        "bytes_read": 1007,
+        "bytes_read": 1008,
         "cli_matches_api": true,
         "code": "cache.reuse_observed",
         "conclusion": "likely",
@@ -132,7 +132,7 @@
         "records_read": 3,
         "server_duration_ms": 0
       },
-      "seconds": 0.236
+      "seconds": 0.262
     },
     {
       "diagnosed_request_id": "diag-c3-portal",
@@ -151,9 +151,9 @@
         }
       },
       "product": {
-        "api_seconds": 0.001,
+        "api_seconds": 0.005,
         "background": [],
-        "bytes_read": 1390,
+        "bytes_read": 1391,
         "cli_matches_api": true,
         "code": "cache.disabled",
         "conclusion": "likely",
@@ -172,7 +172,7 @@
         "records_read": 4,
         "server_duration_ms": 0
       },
-      "seconds": 2.144
+      "seconds": 2.209
     },
     {
       "diagnosed_request_id": "diag-c2-reused",
@@ -191,9 +191,9 @@
         }
       },
       "product": {
-        "api_seconds": 0.0,
+        "api_seconds": 0.001,
         "background": [],
-        "bytes_read": 1390,
+        "bytes_read": 1391,
         "cli_matches_api": true,
         "code": "evidence.permission_denied",
         "conclusion": "unknown",
@@ -212,7 +212,7 @@
         "records_read": 4,
         "server_duration_ms": 0
       },
-      "seconds": 0.018
+      "seconds": 0.065
     },
     {
       "diagnosed_request_id": "diag-c6-stored-0",
@@ -246,7 +246,7 @@
       "product": {
         "api_seconds": 0.001,
         "background": [],
-        "bytes_read": 2149,
+        "bytes_read": 2151,
         "cli_matches_api": true,
         "code": "cache.stored_observed",
         "conclusion": "likely",
@@ -279,7 +279,7 @@
         "records_read": 6,
         "server_duration_ms": 0
       },
-      "seconds": 0.232
+      "seconds": 0.262
     },
     {
       "diagnosed_request_id": "diag-c7-never-sent",
@@ -313,7 +313,7 @@
       "product": {
         "api_seconds": 0.001,
         "background": [],
-        "bytes_read": 2149,
+        "bytes_read": 2151,
         "cli_matches_api": true,
         "code": "cache.no_evidence",
         "conclusion": "unknown",
@@ -341,7 +341,7 @@
         "records_read": 6,
         "server_duration_ms": 0
       },
-      "seconds": 0.02
+      "seconds": 0.026
     },
     {
       "diagnosed_request_id": "diag-c8",
@@ -392,7 +392,7 @@
             "publication"
           ]
         ],
-        "bytes_read": 2765,
+        "bytes_read": 2767,
         "cli_matches_api": true,
         "code": "cache.reuse_observed",
         "conclusion": "likely",
@@ -441,7 +441,7 @@
         "records_read": 8,
         "server_duration_ms": 0
       },
-      "seconds": 1.762
+      "seconds": 1.785
     },
     {
       "diagnosed_request_id": "diag-c10-0",
@@ -527,9 +527,9 @@
         }
       },
       "product": {
-        "api_seconds": 0.001,
+        "api_seconds": 0.004,
         "background": [],
-        "bytes_read": 5576,
+        "bytes_read": 5579,
         "cli_matches_api": true,
         "code": "cache.stored_observed",
         "conclusion": "likely",
@@ -586,7 +586,7 @@
         "records_read": 19,
         "server_duration_ms": 0
       },
-      "seconds": 1.257
+      "seconds": 1.259
     },
     {
       "diagnosed_request_id": "diag-c9",
@@ -618,7 +618,7 @@
         }
       },
       "product": {
-        "api_seconds": 0.001,
+        "api_seconds": 0.002,
         "background": [],
         "bytes_read": 0,
         "cli_matches_api": true,
@@ -657,7 +657,111 @@
         "records_read": 0,
         "server_duration_ms": 0
       },
-      "seconds": 0.346
+      "seconds": 0.376
+    },
+    {
+      "diagnosed_request_id": "diag-c11",
+      "id": "C11-get-diagnosed-as-head",
+      "oracle": {
+        "conclusion": "unknown",
+        "decisions": [
+          [
+            "response_stored",
+            "publication",
+            false,
+            false
+          ]
+        ],
+        "finding": "evidence.ambiguous",
+        "policy": {
+          "action_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true,
+          "enabled": true,
+          "method_cacheable": true,
+          "route": true
+        }
+      },
+      "product": {
+        "api_seconds": 0.001,
+        "background": [],
+        "bytes_read": 0,
+        "cli_matches_api": true,
+        "code": "evidence.ambiguous",
+        "conclusion": "unknown",
+        "decisions": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "for_request": [],
+        "policy": {
+          "action_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true,
+          "enabled": true,
+          "method_cacheable": true,
+          "route": true
+        },
+        "provider": "not_used",
+        "question": "cache",
+        "records_read": 0,
+        "server_duration_ms": 0
+      },
+      "seconds": 0.139
+    },
+    {
+      "diagnosed_request_id": "diag-c12",
+      "id": "C12-other-listener",
+      "oracle": {
+        "conclusion": "unknown",
+        "decisions": [
+          [
+            "response_stored",
+            "publication",
+            false,
+            false
+          ]
+        ],
+        "finding": "evidence.ambiguous",
+        "policy": {
+          "action_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true,
+          "enabled": true,
+          "method_cacheable": true,
+          "route": true
+        }
+      },
+      "product": {
+        "api_seconds": 0.001,
+        "background": [],
+        "bytes_read": 0,
+        "cli_matches_api": true,
+        "code": "evidence.ambiguous",
+        "conclusion": "unknown",
+        "decisions": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "for_request": [],
+        "policy": {
+          "action_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true,
+          "enabled": true,
+          "method_cacheable": true,
+          "route": true
+        },
+        "provider": "not_used",
+        "question": "cache",
+        "records_read": 0,
+        "server_duration_ms": 0
+      },
+      "seconds": 0.265
     },
     {
       "diagnosed_request_id": "diag-c5-samples-off",
@@ -678,7 +782,7 @@
       "product": {
         "api_seconds": 0.002,
         "background": [],
-        "bytes_read": 5958,
+        "bytes_read": 380,
         "cli_matches_api": true,
         "code": "cache.no_evidence",
         "conclusion": "unknown",
@@ -694,10 +798,10 @@
         },
         "provider": "not_used",
         "question": "cache",
-        "records_read": 20,
+        "records_read": 1,
         "server_duration_ms": 0
       },
-      "seconds": 0.164
+      "seconds": 0.132
     }
   ],
   "failures": [],
@@ -760,9 +864,9 @@
           "status": 200
         }
       ],
-      "base_version": "911afa7cdc0b0ed1",
+      "base_version": "4a359810300efbb3",
       "boot_changed": false,
-      "boot_id": "091797612f6b",
+      "boot_id": "6ad1216c6013",
       "config_state": "file_owned_clean",
       "disk_simulated": null,
       "file_record": {
@@ -798,7 +902,7 @@
           ]
         ],
         "attribution": "observed",
-        "bytes_read": 381,
+        "bytes_read": 382,
         "cli_matches_api": true,
         "code": "route.unexpected_selection",
         "conclusion": "likely",
@@ -816,8 +920,8 @@
         "marker": "PORTAL-FALLBACK",
         "status": 200
       },
-      "seconds": 0.044,
-      "serving_version_suffix": "ef2c052866b1",
+      "seconds": 0.092,
+      "serving_version_suffix": "125618b4a05f",
       "simulated": {
         "match": "/api/",
         "match_type": "exact",
@@ -827,9 +931,9 @@
     },
     {
       "attempts": null,
-      "base_version": "911afa7cdc0b0ed1",
+      "base_version": "4a359810300efbb3",
       "boot_changed": false,
-      "boot_id": "091797612f6b",
+      "boot_id": "6ad1216c6013",
       "config_state": "file_owned_clean",
       "disk_simulated": null,
       "file_record": null,
@@ -850,7 +954,7 @@
         "api_seconds": 0.001,
         "attempts": [],
         "attribution": "unattributed",
-        "bytes_read": 1123,
+        "bytes_read": 1124,
         "cli_matches_api": true,
         "code": "evidence.observation_unavailable",
         "conclusion": "unknown",
@@ -866,7 +970,7 @@
       "responder": null,
       "response": null,
       "seconds": 0.02,
-      "serving_version_suffix": "ef2c052866b1",
+      "serving_version_suffix": "125618b4a05f",
       "simulated": {
         "match": "/api/",
         "match_type": "exact",
@@ -883,9 +987,9 @@
           "status": 200
         }
       ],
-      "base_version": "911afa7cdc0b0ed1",
+      "base_version": "4a359810300efbb3",
       "boot_changed": false,
-      "boot_id": "091797612f6b",
+      "boot_id": "6ad1216c6013",
       "config_state": "file_owned_clean",
       "disk_simulated": {
         "match": "/api/",
@@ -925,7 +1029,7 @@
           ]
         ],
         "attribution": "observed",
-        "bytes_read": 1504,
+        "bytes_read": 1505,
         "cli_matches_api": true,
         "code": "route.unexpected_selection",
         "conclusion": "likely",
@@ -943,8 +1047,8 @@
         "marker": "PORTAL-FALLBACK",
         "status": 200
       },
-      "seconds": 0.047,
-      "serving_version_suffix": "ef2c052866b1",
+      "seconds": 0.034,
+      "serving_version_suffix": "125618b4a05f",
       "simulated": {
         "match": "/api/",
         "match_type": "exact",
@@ -961,9 +1065,9 @@
           "status": 200
         }
       ],
-      "base_version": "f747565adf9db6a9",
+      "base_version": "ce12e5ef72d8d065",
       "boot_changed": false,
-      "boot_id": "091797612f6b",
+      "boot_id": "6ad1216c6013",
       "config_state": "file_owned_clean",
       "disk_simulated": null,
       "file_record": {
@@ -999,7 +1103,7 @@
           ]
         ],
         "attribution": "observed",
-        "bytes_read": 1888,
+        "bytes_read": 1889,
         "cli_matches_api": true,
         "code": "route.selection_observed",
         "conclusion": "observed",
@@ -1017,8 +1121,8 @@
         "marker": "API-EXPECTED",
         "status": 200
       },
-      "seconds": 0.143,
-      "serving_version_suffix": "922e36cbd5b3",
+      "seconds": 0.17,
+      "serving_version_suffix": "4d3a675ec8d6",
       "simulated": {
         "match": "/api/",
         "match_type": "prefix",
@@ -1034,9 +1138,9 @@
           "outcome": "upstream_connect_failed"
         }
       ],
-      "base_version": "f747565adf9db6a9",
+      "base_version": "ce12e5ef72d8d065",
       "boot_changed": false,
-      "boot_id": "091797612f6b",
+      "boot_id": "6ad1216c6013",
       "config_state": "file_owned_clean",
       "disk_simulated": null,
       "file_record": {
@@ -1072,7 +1176,7 @@
           ]
         ],
         "attribution": "observed",
-        "bytes_read": 2288,
+        "bytes_read": 2289,
         "cli_matches_api": true,
         "code": "upstream.error_observed",
         "conclusion": "observed",
@@ -1090,8 +1194,8 @@
         "marker": null,
         "status": 502
       },
-      "seconds": 0.026,
-      "serving_version_suffix": "922e36cbd5b3",
+      "seconds": 0.035,
+      "serving_version_suffix": "4d3a675ec8d6",
       "simulated": {
         "match": "/api/",
         "match_type": "prefix",
@@ -1101,9 +1205,9 @@
     },
     {
       "attempts": null,
-      "base_version": "f747565adf9db6a9",
+      "base_version": "ce12e5ef72d8d065",
       "boot_changed": true,
-      "boot_id": "adb38c210641",
+      "boot_id": "edd1873af76e",
       "config_state": "file_owned_clean",
       "disk_simulated": null,
       "file_record": {
@@ -1143,8 +1247,8 @@
       },
       "responder": null,
       "response": null,
-      "seconds": 0.146,
-      "serving_version_suffix": "922e36cbd5b3",
+      "seconds": 0.17,
+      "serving_version_suffix": "4d3a675ec8d6",
       "simulated": {
         "match": "/api/",
         "match_type": "prefix",
@@ -1166,9 +1270,9 @@
           "status": 200
         }
       ],
-      "base_version": "2b8957bcf9cf3c2c",
+      "base_version": "5b6e2b3d3ab93141",
       "boot_changed": false,
-      "boot_id": "adb38c210641",
+      "boot_id": "edd1873af76e",
       "config_state": "file_owned_clean",
       "disk_simulated": null,
       "file_record": {
@@ -1209,7 +1313,7 @@
           ]
         ],
         "attribution": "observed",
-        "bytes_read": 1276,
+        "bytes_read": 1277,
         "cli_matches_api": true,
         "code": "route.selection_observed",
         "conclusion": "observed",
@@ -1227,8 +1331,8 @@
         "marker": "API-EXPECTED",
         "status": 200
       },
-      "seconds": 0.255,
-      "serving_version_suffix": "69ce2fafb19e",
+      "seconds": 0.241,
+      "serving_version_suffix": "5601a28ba1ca",
       "simulated": {
         "match": "/api/",
         "match_type": "prefix",
@@ -1245,9 +1349,9 @@
           "status": 200
         }
       ],
-      "base_version": "c887427d7b778b0f",
+      "base_version": "f65beb9f9fecc34a",
       "boot_changed": false,
-      "boot_id": "adb38c210641",
+      "boot_id": "edd1873af76e",
       "config_state": "file_owned_clean",
       "disk_simulated": null,
       "file_record": {
@@ -1283,7 +1387,7 @@
           ]
         ],
         "attribution": "observed",
-        "bytes_read": 2031,
+        "bytes_read": 2034,
         "cli_matches_api": true,
         "code": "evidence.stale_generation",
         "conclusion": "unknown",
@@ -1301,8 +1405,8 @@
         "marker": "SLOW-OK",
         "status": 200
       },
-      "seconds": 6.048,
-      "serving_version_suffix": "27f1d71e0caa",
+      "seconds": 6.076,
+      "serving_version_suffix": "f641abedbf8e",
       "simulated": {
         "match": "/slow/",
         "match_type": "prefix",
@@ -1312,5 +1416,5 @@
     }
   ],
   "schema": "jul.askjul.diagnose-native-evidence.v5",
-  "seconds": 13.584
+  "seconds": 14.302
 }

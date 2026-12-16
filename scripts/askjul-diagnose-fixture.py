@@ -64,9 +64,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURE = ROOT / "examples" / "ask-jul-baseline"
 DIAGNOSE = FIXTURE / "diagnose"
-# 18084 is the pool member that never listens; 18085 is the lab slow upstream.
-PORTS = (18081, 18082, 18083, 18084, 18085, 18090)
-PROXY = "http://127.0.0.1:18081"
+# 18084 is the pool member that never listens; 18085 is the lab slow upstream;
+# 18086 is the second cache listener one scenario adds.
+PORTS = (18081, 18082, 18083, 18084, 18085, 18086, 18090)
+PROXY_LISTEN = "127.0.0.1:18081"
+PROXY = "http://" + PROXY_LISTEN
 ADMIN = "http://127.0.0.1:18090"
 MARKERS = ("PORTAL-OK", "PORTAL-FALLBACK", "API-EXPECTED", "API-ROOT", "SLOW-OK")
 PORTAL = "http://127.0.0.1:18082"
@@ -274,7 +276,7 @@ class Lab:
         args = [self.jul, "diagnose", "--json", "--endpoint", ADMIN, "--token-file", "-",
                 "--method", body["method"], "--host", body["host"], "--path", body["path"]]
         for flag, key in (("--request-id", "request_id"), ("--intended-target", "intended_target"),
-                          ("--question", "question")):
+                          ("--question", "question"), ("--listen", "listen")):
             if body.get(key):
                 args += [flag, body[key]]
         for prefix, key in (("--sent-under", "sent_under"), ("--target", "target")):
@@ -459,11 +461,14 @@ def classify_cache(c: dict) -> tuple[str, str]:
     the native decisions for the exact host and path, newest first, or None
     when the caller cannot read them. Native inspection does not disclose the
     request a decision was made for; the lab attributes each decision to the
-    request it sent just before it (``sent_by``, the request ID and the send
-    number). With ``request_id`` only that request's decisions decide; a
-    decision marked ``refresh`` (a publication after the client was served
-    from the cache) is context, and decisions from two sends under one ID are
-    ambiguous. A decision supports a likely, never an observed, conclusion.
+    request it sent just before it (``sent_by``: the request ID, the send
+    number, and the method and listener it was sent with). With
+    ``request_id`` only decisions of a send with that ID, ``method`` and
+    ``listen`` decide; a decision marked ``refresh`` (a publication after the
+    client was served from the cache) is context, decisions from two sends
+    under one ID are ambiguous, and so is an ID whose decisions all belong to
+    a send with another method or listener. A decision supports a likely,
+    never an observed, conclusion.
     """
     p = c["policy"]
     if not (p["enabled"] and p["route"] and p["action_cacheable"] and p["method_cacheable"]):
@@ -474,22 +479,25 @@ def classify_cache(c: dict) -> tuple[str, str]:
         return "cache.no_evidence", "unknown"
     request_id = c.get("request_id")
     decisions = c.get("decisions") or []
-    mine = [d for d in decisions if request_id and (d.get("sent_by") or (None,))[0] == request_id]
+    named = [d for d in decisions if request_id and (d.get("sent_by") or (None,))[0] == request_id]
+    mine = [d for d in named if tuple(d["sent_by"][2:]) == (c.get("method", "GET"), c.get("listen"))]
     if len({d["sent_by"] for d in mine}) > 1:
         return "evidence.ambiguous", "unknown"
     for decision in mine if request_id else decisions:
         outcome = cache_decision_outcome(decision)
         if outcome and not decision.get("refresh"):
             return outcome, "likely"
+    if len(named) > len(mine):
+        return "evidence.ambiguous", "unknown"
     return "cache.no_evidence", "unknown"
 
 
-def file_cache_policy(text: str, sim: dict, method: str) -> dict:
-    """The cache switches for the simulated location, read from configuration text."""
+def file_cache_policy(text: str, sim: dict, method: str, listen: str = "127.0.0.1:18081") -> dict:
+    """The cache switches for the simulated location on ``listen``, read from configuration text."""
     cfg = tomllib.loads(text)
     cache = cfg.get("cache") or {}
-    locs = [loc for srv in cfg.get("servers") or [] for loc in srv.get("locations") or []
-            if loc.get("match", {}).get("path") == sim.get("match")]
+    locs = [loc for srv in cfg.get("servers") or [] if srv.get("listen") == listen
+            for loc in srv.get("locations") or [] if loc.get("match", {}).get("path") == sim.get("match")]
     loc = locs[0] if len(locs) == 1 else {}
     bypass = loc.get("cache_policy") or {}
     return {"enabled": bool(cache.get("enabled")), "route": bool(loc.get("cache")),
@@ -785,16 +793,20 @@ def self_test() -> int:
         got, conclusion = classify_cache({"policy": policy, "decisions": decisions, "denied": denied})
         if got != want or conclusion != ("likely" if got.startswith("cache.") and got != "cache.no_evidence" else "unknown"):
             failures.append(f"classify_cache {name}: got {got!r} ({conclusion}), want {want!r}")
-    other = [{**dec("cookie_bypass", "bypass"), "sent_by": ("b", 1)}, {**dec("fresh_hit", "reuse"), "sent_by": ("a", 0)},
-             {**dec("response_stored", "publication"), "sent_by": ("c", 2), "refresh": True},
-             {**dec("stale_reuse", "reuse"), "sent_by": ("c", 2)}, {**dec("cookie_bypass", "bypass"), "sent_by": ("d", 4)},
-             {**dec("response_stored", "publication"), "sent_by": ("d", 3)}]
-    for request_id, want in (("a", ("cache.reuse_observed", "likely")), ("never-sent", ("cache.no_evidence", "unknown")),
-                             (None, ("cache.bypass_observed", "likely")), ("c", ("cache.reuse_observed", "likely")),
-                             ("d", ("evidence.ambiguous", "unknown"))):
-        got = classify_cache({"policy": CACHE_POLICY_ON, "decisions": other, "request_id": request_id})
+    on = ("GET", "127.0.0.1:18081")
+    other = [{**dec("cookie_bypass", "bypass"), "sent_by": ("b", 1, *on)}, {**dec("fresh_hit", "reuse"), "sent_by": ("a", 0, *on)},
+             {**dec("response_stored", "publication"), "sent_by": ("c", 2, *on), "refresh": True},
+             {**dec("stale_reuse", "reuse"), "sent_by": ("c", 2, *on)}, {**dec("cookie_bypass", "bypass"), "sent_by": ("d", 4, *on)},
+             {**dec("response_stored", "publication"), "sent_by": ("d", 3, *on)}]
+    for request_id, method, listen, want in (
+            ("a", "GET", on[1], ("cache.reuse_observed", "likely")), ("never-sent", "GET", on[1], ("cache.no_evidence", "unknown")),
+            (None, "GET", on[1], ("cache.bypass_observed", "likely")), ("c", "GET", on[1], ("cache.reuse_observed", "likely")),
+            ("d", "GET", on[1], ("evidence.ambiguous", "unknown")), ("a", "HEAD", on[1], ("evidence.ambiguous", "unknown")),
+            ("a", "GET", "127.0.0.1:18086", ("evidence.ambiguous", "unknown"))):
+        got = classify_cache({"policy": CACHE_POLICY_ON, "decisions": other, "request_id": request_id,
+                              "method": method, "listen": listen})
         if got != want:
-            failures.append(f"classify_cache request {request_id}: got {got}, want {want}")
+            failures.append(f"classify_cache request {request_id} {method} on {listen}: got {got}, want {want}")
     cache_text = (FIXTURE / CACHE_CONFIG).read_text()
     if file_cache_policy(cache_text, {"match": "/api/"}, "GET") != {**CACHE_POLICY_ON, "cookie_bypass": True}:
         failures.append(f"file_cache_policy /api/: {file_cache_policy(cache_text, {'match': '/api/'}, 'GET')}")
@@ -803,7 +815,7 @@ def self_test() -> int:
     if failures:
         print("FAIL", *failures, sep="\n  ", file=sys.stderr)
         return 1
-    total = len(SELF_TEST_CASES) + len(ATTEMPT_TARGET_CASES) + len(CACHE_SELF_TEST_CASES) + 14
+    total = len(SELF_TEST_CASES) + len(ATTEMPT_TARGET_CASES) + len(CACHE_SELF_TEST_CASES) + 16
     print(f"PASS self-test: {total} cases, next checks for {len(truth['scenarios'])} scenarios")
     return 0
 
@@ -922,7 +934,7 @@ def run_cache_scenarios(lab: "Lab", truth: dict, failures: list[str], evidence: 
     def decision_key(d: dict) -> tuple:
         return d["reason"], d["stage"], d["observed_at"], d.get("has_query", False)
 
-    def attribute(req: dict, request_id: str, x_cache: str | None) -> None:
+    def attribute(req: dict, request_id: str, x_cache: str | None, method: str, listen: str) -> None:
         nonlocal sends
         sends += 1
         from_cache = x_cache in ("HIT", "STALE")
@@ -941,7 +953,7 @@ def run_cache_scenarios(lab: "Lab", truth: dict, failures: list[str], evidence: 
         for d in lab.cache_decisions(req):
             k = decision_key(d)
             if k not in sent_by:
-                sent_by[k] = (request_id, sends)
+                sent_by[k] = (request_id, sends, method, listen)
                 if from_cache and d["stage"] == "publication":
                     refresh.add(k)
 
@@ -949,10 +961,27 @@ def run_cache_scenarios(lab: "Lab", truth: dict, failures: list[str], evidence: 
         sid = row["id"]
         t0 = time.monotonic()
         if row.get("edit"):
-            old, new = row["edit"]
-            lab.write_config(CACHE_CONFIG, edit=lambda text: text.replace(old, new, 1))
-            lab.reload(lab.status()["serving_version"])
+            # One [old, new] pair or a list of them, applied to the source file.
+            edits = row["edit"] if isinstance(row["edit"][0], list) else [row["edit"]]
+
+            def apply(text: str, edits=edits) -> str:
+                for old, new in edits:
+                    if old not in text:
+                        raise FixtureError(f"{sid}: edit anchor {old!r} not found")
+                    text = text.replace(old, new, 1)
+                return text
+            lab.write_config(CACHE_CONFIG, edit=apply)
+            if row.get("restart"):
+                # Adding or removing a listener is restart-scoped.
+                lab.stop_server()
+                lab.start_server()
+            else:
+                lab.reload(lab.status()["serving_version"])
         req = {**truth["request"], **row.get("request", {})}
+        # What the operator diagnoses can differ from what the lab sent
+        # (another method, or the same ID on another listener).
+        asked = {**req, **row.get("diagnose_as", {})}
+        listen = asked.pop("listen", PROXY_LISTEN)
         x_cache = []
         for i, headers in enumerate(row.get("send", [])):
             if i and row.get("pause"):
@@ -962,26 +991,28 @@ def run_cache_scenarios(lab: "Lab", truth: dict, failures: list[str], evidence: 
             sent = lab.send(req, rid, headers)
             x_cache.append(sent.get("x_cache"))
             if tomllib.loads(lab.server_toml.read_text()).get("cache", {}).get("decision_samples"):
-                attribute(req, rid, sent.get("x_cache"))
+                attribute(req, rid, sent.get("x_cache"), req["method"], PROXY_LISTEN)
         if "x_cache" in row:
             check(failures, sid, "client X-Cache", x_cache, row["x_cache"])
         diagnosed = row.get("diagnose", row["request_id"])
-        code, sim = lab.route_test(req)
+        code, sim = lab.route_test(asked)
         serving_sim = simulated(sim)
         denied = row.get("caller") == "reader"
-        policy = file_cache_policy(lab.server_toml.read_text(), serving_sim, req["method"])
+        policy = file_cache_policy(lab.server_toml.read_text(), serving_sim, asked["method"], listen)
         decisions = None if denied else [{**d, "sent_by": sent_by.get(decision_key(d)),
                                           "refresh": decision_key(d) in refresh} for d in lab.cache_decisions(req)]
         finding, conclusion = classify_cache({"policy": policy, "decisions": decisions, "denied": denied,
-                                              "request_id": diagnosed})
+                                              "request_id": diagnosed, "method": asked["method"], "listen": listen})
         check(failures, sid, "oracle finding", [finding, conclusion], row["expected"])
         if decisions is not None:
-            own = [d for d in decisions if (d["sent_by"] or (None,))[0] == diagnosed]
+            own = [d for d in decisions if d["sent_by"] and d["sent_by"][0] == diagnosed
+                   and tuple(d["sent_by"][2:]) == (asked["method"], listen)]
             check(failures, sid, "oracle decisions made for the request",
                   [[d["reason"], d["stage"]] for d in own[:8]], row["product"]["for_request"])
             check(failures, sid, "oracle background refresh decisions",
                   [[d["reason"], d["stage"]] for d in decisions[:8] if d["refresh"]], row["product"]["background"])
-        body = {**req, "question": "cache", "request_id": diagnosed}
+        body = {**asked, "question": "cache", "request_id": diagnosed,
+                **({"listen": listen} if "listen" in row.get("diagnose_as", {}) else {})}
         product = diagnose_product(lab, failures, sid, body, row["product"],
                                    token=lab.reader_token if denied else lab.cache_token)
         check(failures, sid, "product agrees with the oracle", [product["code"], product["conclusion"]],
@@ -990,8 +1021,7 @@ def run_cache_scenarios(lab: "Lab", truth: dict, failures: list[str], evidence: 
             "id": sid, "diagnosed_request_id": diagnosed,
             "oracle": {"finding": finding, "conclusion": conclusion, "policy": policy,
                        "decisions": None if decisions is None else
-                       [[d["reason"], d["stage"], (d["sent_by"] or (None,))[0] == diagnosed, d["refresh"]]
-                        for d in decisions]},
+                       [[d["reason"], d["stage"], d in own, d["refresh"]] for d in decisions]},
             "product": product, "seconds": round(time.monotonic() - t0, 3),
         })
 

@@ -595,7 +595,8 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 		multiOverlap := totalCachedLocs > 1 || loc.Match.HasPredicates()
 		rc := cache.CompileRouteCacheConfig(scope, multiOverlap, loc.CachePolicy).
 			WithMatcher(loc, f.Versions).
-			WithBackendCutover(c, srv, loc, f.Versions, compiledPluginDigests)
+			WithBackendCutover(c, srv, loc, f.Versions, compiledPluginDigests).
+			WithListen(srv.Listen)
 		rc.Epoch = f.Cache.CurrentRouteEpoch(scope)
 		switch action {
 		case router.ActionProxy:

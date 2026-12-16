@@ -87,7 +87,9 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   A background refresh's decisions are marked as context and never replace
   the client's stale reuse, two requests sharing one ID report
   `evidence.ambiguous`, and the deciding decision always survives the
-  8-decision cap. Request IDs may be client-supplied, so cache findings are `likely` at most.
+  8-decision cap. A decision decides only for a request with the same ID,
+  method and listener; a `GET` diagnosed as `HEAD`, or the same ID on another
+  listener, reports `evidence.ambiguous` with the samples kept as context. Request IDs may be client-supplied, so cache findings are `likely` at most.
   The Console sends the *Sent under* boot and serving version for cache
   questions too. In the Console, a cache finding hands off to
   Ask Jul with the cache decisions documentation topic. The finding stays in

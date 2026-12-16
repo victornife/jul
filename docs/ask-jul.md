@@ -874,6 +874,9 @@ path-level context, and a request with none reports `cache.no_evidence`.
 A background refresh the request triggered is marked as such and never
 decides how the client was served, two requests sharing one ID report
 `evidence.ambiguous`, and the deciding decision is always among the 8 shown.
+A decision counts for the request only when its method and listener also
+match the diagnosis (`--method`, `--listen`); an ID whose decisions belong to
+another method or listener reports `evidence.ambiguous`.
 Request IDs can be client-supplied and are not guaranteed unique, so a cache
 finding is `likely` at best. `--sent-under-*` binds the diagnosis to the boot
 and serving version the request was sent under, as for routes;

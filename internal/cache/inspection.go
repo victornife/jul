@@ -518,6 +518,10 @@ type decisionOrigin struct {
 	// refresh is set for a background refresh, which runs on a clone of the
 	// request that triggered it and so carries that request's ID.
 	refresh bool
+	// method and listen are the client's method and the listener of the
+	// route's server block ("" when the handler has no route), so a decision
+	// is attributed only to a request with the same method and listener.
+	method, listen string
 }
 
 type (
@@ -525,17 +529,33 @@ type (
 	exchangeContextKey struct{}
 )
 
-// withExchange numbers r while decision samples are on. Sampling off costs
-// nothing per request.
-func (c *Cache) withExchange(r *http.Request) *http.Request {
+// exchange is what withExchange attaches to a client request.
+type exchange struct {
+	serial         uint64
+	method, listen string
+}
+
+// withExchange numbers r and records its method and route listener while
+// decision samples are on. Sampling off costs nothing per request.
+func (c *Cache) withExchange(r *http.Request, route *RouteCacheConfig) *http.Request {
 	if c == nil || c.samples.Load() == nil {
 		return r
 	}
-	return r.WithContext(context.WithValue(r.Context(), exchangeContextKey{}, c.exchanges.Add(1)))
+	ex := exchange{serial: c.exchanges.Add(1), method: r.Method}
+	if route != nil {
+		ex.listen = route.listen
+	}
+	return r.WithContext(context.WithValue(r.Context(), exchangeContextKey{}, ex))
 }
 
-// withRefresh marks ctx as a background refresh's.
-func withRefresh(ctx context.Context) context.Context {
+// withRefresh marks ctx as a background refresh's and carries over the
+// exchange of the client request that triggered it (from), which
+// background.Detach does not copy, so the refresh's decisions stay bound to
+// that request's method and listener.
+func withRefresh(ctx, from context.Context) context.Context {
+	if ex, ok := from.Value(exchangeContextKey{}).(exchange); ok {
+		ctx = context.WithValue(ctx, exchangeContextKey{}, ex)
+	}
 	return context.WithValue(ctx, refreshContextKey{}, true)
 }
 
@@ -544,8 +564,9 @@ func originOf(r *http.Request) decisionOrigin {
 		return decisionOrigin{}
 	}
 	refresh, _ := r.Context().Value(refreshContextKey{}).(bool)
-	exchange, _ := r.Context().Value(exchangeContextKey{}).(uint64)
-	return decisionOrigin{requestID: middleware.RequestIDFrom(r.Context()), exchange: exchange, refresh: refresh}
+	ex, _ := r.Context().Value(exchangeContextKey{}).(exchange)
+	return decisionOrigin{requestID: middleware.RequestIDFrom(r.Context()), exchange: ex.serial, refresh: refresh,
+		method: ex.method, listen: ex.listen}
 }
 
 // recordKeyDecision records a decision for key k made by origin by.
@@ -567,7 +588,7 @@ func (c *Cache) recordKeyDecision(k, reason string, by decisionOrigin) {
 		return
 	}
 	now := c.clock()
-	d := CacheDecision{Source: "observed", Stage: desc.stage, Summary: desc.summary, NextStep: desc.next, ResourceID: c.inspectionID(resourceKeyOf(host, uri)), Host: strings.Clone(host), Path: strings.Clone(path), HasQuery: strings.Contains(uri, "?"), Reason: reason, ObservedAt: now, ExpiresAt: now.Add(DecisionTTL), RequestID: strings.Clone(by.requestID), Exchange: by.exchange, Refresh: by.refresh}
+	d := CacheDecision{Source: "observed", Stage: desc.stage, Summary: desc.summary, NextStep: desc.next, ResourceID: c.inspectionID(resourceKeyOf(host, uri)), Host: strings.Clone(host), Path: strings.Clone(path), HasQuery: strings.Contains(uri, "?"), Reason: reason, ObservedAt: now, ExpiresAt: now.Add(DecisionTTL), RequestID: strings.Clone(by.requestID), Exchange: by.exchange, Refresh: by.refresh, Method: by.method, Listen: by.listen}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed || c.samples.Load() != b {

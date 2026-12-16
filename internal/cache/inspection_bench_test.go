@@ -141,10 +141,10 @@ func TestRefreshDecisionsAreMarkedAsTheRefresh(t *testing.T) {
 	c := newTestCache(t, config.CacheConfig{MemoryMaxSize: config.Size(1 << 20), DecisionSamples: true})
 	defer c.setDecisionSampling(false)
 	g := testLease(t, 1)
-	h := c.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	h := c.HandlerForRoute(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "max-age=60")
 		_, _ = w.Write([]byte("fresh"))
-	}))
+	}), CompileRouteCacheConfig("", false, nil).WithListen("127.0.0.1:18081"))
 	r := leased(httptest.NewRequest(http.MethodGet, "http://x/", nil), g)
 	r = r.WithContext(middleware.WithRequestID(r.Context(), "client-1"))
 	now := time.Now()
@@ -174,8 +174,11 @@ func TestRefreshDecisionsAreMarkedAsTheRefresh(t *testing.T) {
 			if foreground == nil || foreground.Refresh || foreground.RequestID != "client-1" {
 				t.Fatalf("foreground decision = %+v", foreground)
 			}
-			if !stored.Refresh || stored.RequestID != "client-1" {
-				t.Fatalf("refresh publication = %+v, want marked as the refresh of client-1", stored)
+			// background.Detach drops the cache's context values; the refresh
+			// must still carry the client's exchange, method and listener.
+			if !stored.Refresh || stored.RequestID != "client-1" || stored.Exchange == 0 ||
+				stored.Exchange != foreground.Exchange || stored.Method != "GET" || stored.Listen != "127.0.0.1:18081" {
+				t.Fatalf("refresh publication = %+v, want marked as the refresh of client-1 on its exchange %+v", stored, foreground)
 			}
 			return
 		}
@@ -192,7 +195,7 @@ func TestRequestsSharingAnIDGetDistinctExchanges(t *testing.T) {
 	h := c.HandlerForRoute(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "max-age=60")
 		_, _ = w.Write([]byte("body"))
-	}), CompileRouteCacheConfig("r", false, &config.LocationCachePolicy{BypassCookies: []string{"session"}}))
+	}), CompileRouteCacheConfig("r", false, &config.LocationCachePolicy{BypassCookies: []string{"session"}}).WithListen("127.0.0.1:18081"))
 	for _, cookie := range []string{"", "session=1"} {
 		r := leased(httptest.NewRequest(http.MethodGet, "http://x/", nil), g)
 		r = r.WithContext(middleware.WithRequestID(r.Context(), "shared"))
@@ -208,13 +211,24 @@ func TestRequestsSharingAnIDGetDistinctExchanges(t *testing.T) {
 		if d.RequestID == "shared" && d.Exchange != 0 {
 			exchanges[d.Exchange] += d.Reason + " "
 		}
+		if d.Method != http.MethodGet || d.Listen != "127.0.0.1:18081" {
+			t.Errorf("decision %s bound to %q on %q, want GET on the route listener", d.Reason, d.Method, d.Listen)
+		}
 	}
 	buf.mu.Unlock()
 	if len(exchanges) != 2 {
 		t.Fatalf("exchanges = %v, want the store and the bypass told apart", exchanges)
 	}
+	head := leased(httptest.NewRequest(http.MethodHead, "http://x/", nil), g)
+	h.ServeHTTP(httptest.NewRecorder(), head)
+	buf.mu.Lock()
+	newest := buf.records[len(buf.records)-1]
+	buf.mu.Unlock()
+	if newest.Method != http.MethodHead {
+		t.Fatalf("HEAD decision %s bound to %q, want HEAD", newest.Reason, newest.Method)
+	}
 	c.setDecisionSampling(false)
-	if r := httptest.NewRequest(http.MethodGet, "http://x/", nil); c.withExchange(r) != r {
+	if r := httptest.NewRequest(http.MethodGet, "http://x/", nil); c.withExchange(r, nil) != r {
 		t.Fatal("sampling off still numbers requests")
 	}
 }

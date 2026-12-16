@@ -1375,7 +1375,7 @@ func (c *Cache) handlerWithRoute(next http.Handler, routeCfg *RouteCacheConfig) 
 	}
 	var identity policyIdentityMemo
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r = c.withExchange(r)
+		r = c.withExchange(r, routeCfg)
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			c.serveUnsafe(w, r, next)
 			return
@@ -1815,7 +1815,7 @@ func (c *Cache) startRevalidateWithPolicy(effKey string, r *http.Request, next h
 		return
 	}
 
-	ctx = withRefresh(ctx)
+	ctx = withRefresh(ctx, r.Context())
 	origReq := r.Clone(ctx)
 	req := conditionalRequest(r.Clone(ctx), stale)
 	opID, startGen := c.beginInflightOriginOp()

@@ -583,13 +583,21 @@ Rules, applied in order. The first that matches decides the finding:
    `evidence.permission_denied`. If authorization changed but still grants
    it, the decisions are withheld and the finding is `evidence.malformed`,
    asking for a fresh diagnosis.
-8. With `request_id`, only decisions the cache made for that request ID are
-   candidates. When the path has outcome decisions but none for the request,
+8. With `request_id`, only decisions the cache made for that request ID,
+   with the scope's method and on the selected server block's listener, are
+   candidates. The cache handler records the client's method on entry (before
+   a `HEAD` fill becomes a `GET`) and the route's listener with each sample.
+   A decision with no recorded listener, or a request ID whose decisions all
+   carry another method or listener, decides nothing: when no candidate
+   decides and such a decision exists, the finding is `evidence.ambiguous`
+   (`unknown`), the decisions stay listed as context, and the next check asks
+   to confirm the method and listener or resend with a unique `X-Request-ID`. When the path has outcome decisions but none for the request,
    the finding is `cache.no_evidence` (`unknown`). The path's decisions are
    still listed as context. A background refresh inherits the request's ID
    but runs after the client response was served, so its decisions are
    `background` context and never decide. Each sample also keeps, in memory,
-   the serial of the exchange that made it (a refresh keeps its trigger's);
+   the serial, method and listener of the exchange that made it (a refresh
+   keeps its trigger's, carried past `background.Detach` by the cache);
    when the request ID's decisions come from more than one exchange, the
    finding is `evidence.ambiguous` (`unknown`) and asks for a unique
    `X-Request-ID`. Without `request_id`, every decision for the path
@@ -611,7 +619,7 @@ as context. A Go test fails when a new reason is neither. Observed cache codes
 are never `observed`: samples are lossy and kept per host and path for 60
 seconds, and a client-supplied `X-Request-ID` need not be unique. Each sample
 keeps the request ID in memory for this correlation. Cache inspection never
-serializes it or the exchange serial, and the finding reports only
+serializes it, the exchange serial, method or listener, and the finding reports only
 `for_request` and `background`.
 
 **Permissions and data.** The policy needs `status:read`, like the route
