@@ -130,6 +130,7 @@ var cacheOutcomes = map[string]cacheOutcome{
 	"disk_capture_failed":          cacheNotStored,
 	"publication_failed_or_fenced": cacheNotStored,
 	"fill_lock_uncacheable":        cacheNotStored,
+	"fill_lock_timeout":            cacheNotStored,
 	"response_stored":              cacheStored,
 	"fresh_hit":                    cacheReused,
 	"stale_while_revalidate":       cacheReused,
@@ -141,7 +142,6 @@ var cacheOutcomes = map[string]cacheOutcome{
 	"route_ownership_mismatch":     cacheReuseRefused,
 	"route_policy_mismatch":        cacheReuseRefused,
 	"disk_read_failed":             cacheReuseRefused,
-	"fill_lock_timeout":            cacheReuseRefused,
 	"fill_lock_not_reusable":       cacheReuseRefused,
 }
 
@@ -477,6 +477,11 @@ func decisionFinding(d *adminapi.Diagnosis, in Input, sel *adminapi.DiagnosisSel
 	case cacheNotStored:
 		d.Code = adminapi.DiagnosisCacheNotStored
 		d.Summary = head + ": the response was not stored."
+		if newest.Reason == fillLockTimeout {
+			// No cached response existed yet: the request stopped waiting
+			// for another request's fill and went to the origin uncached.
+			d.Summary = head + ": the request stopped waiting for another request's fill and was served from the origin without being stored."
+		}
 	case cacheStored:
 		d.Code = adminapi.DiagnosisCacheStoredObserved
 		d.Summary = head + ": the response came from the upstream and was stored."
@@ -531,6 +536,8 @@ var genericOutcomes = map[string]bool{"capture_not_stored": true, "stale_reuse":
 // exchange (response_no_store, vary_request_mismatch, fill_lock_timeout)
 // says what the cache did; the fallback does not mean lookup was skipped.
 const rangeFallback = "range_bypass"
+
+const fillLockTimeout = "fill_lock_timeout"
 
 // specificCause returns the older companion of a generic deciding decision
 // that names its specific cause: same exchange and refresh, same outcome. It

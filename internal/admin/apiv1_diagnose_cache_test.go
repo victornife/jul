@@ -17,6 +17,7 @@ import (
 	"jul/internal/cache"
 	"jul/internal/config"
 	"jul/internal/diagnose"
+	"jul/internal/middleware"
 	"jul/internal/rbac"
 	"jul/internal/server"
 )
@@ -132,7 +133,20 @@ func TestDiagnoseCacheReadsEverySpelling(t *testing.T) {
 // whole records range_bypass last; the finding is the fill's outcome, not a
 // skipped lookup.
 func TestDiagnoseCacheRangeFallbackNamesTheFill(t *testing.T) {
-	for _, lock := range []bool{false, true} {
+	for _, tc := range []struct {
+		lock         bool
+		status       int
+		cacheControl string
+		reason       string
+	}{
+		{false, 200, "no-store", "response_no_store"},
+		{true, 200, "no-store", "response_no_store"},
+		{false, 404, "no-store", "response_no_store"},
+		// Only a whole 200 fills a range, whatever its freshness.
+		{false, 404, "max-age=60", "response_policy_rejected"},
+		{true, 404, "max-age=60", "response_policy_rejected"},
+	} {
+		lock := tc.lock
 		cfg := cacheDiagnoseConfig(true)
 		cfg.Cache.RangeEnabled, cfg.Cache.Lock = true, lock
 		c, err := cache.New(cfg.Cache, nil)
@@ -140,7 +154,8 @@ func TestDiagnoseCacheRangeFallbackNamesTheFill(t *testing.T) {
 			t.Fatal(err)
 		}
 		h := c.HandlerForRoute(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Cache-Control", tc.cacheControl)
+			w.WriteHeader(tc.status)
 			_, _ = w.Write([]byte("hello world"))
 		}), cache.CompileRouteCacheConfig("", false, nil).WithListen("127.0.0.1:18081"))
 		req := httptest.NewRequest("GET", "http://example.com/app/page", nil)
@@ -156,9 +171,56 @@ func TestDiagnoseCacheRangeFallbackNamesTheFill(t *testing.T) {
 		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &d) != nil {
 			t.Fatalf("%d %s", rec.Code, rec.Body.String())
 		}
-		if d.Code != adminapi.DiagnosisCacheNotStored || !strings.Contains(d.Summary, "response_no_store") {
-			t.Fatalf("lock=%v: %s %q", lock, d.Code, d.Summary)
+		if d.Code != adminapi.DiagnosisCacheNotStored || !strings.Contains(d.Summary, tc.reason) || !strings.Contains(d.Summary, "whole (range_bypass)") {
+			t.Fatalf("%+v: %s %q", tc, d.Code, d.Summary)
 		}
+	}
+}
+
+// TestDiagnoseCacheFillLockTimeoutIsNotARefusedReuse: a waiter that gives up
+// on a running fill goes to the origin uncached. No cached response existed,
+// so the finding must not say one was refused.
+func TestDiagnoseCacheFillLockTimeoutIsNotARefusedReuse(t *testing.T) {
+	cfg := cacheDiagnoseConfig(true)
+	cfg.Cache.Lock, cfg.Cache.LockTimeout = true, config.Duration(20*time.Millisecond)
+	c, err := cache.New(cfg.Cache, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, started := make(chan struct{}), make(chan struct{}, 2)
+	h := c.HandlerForRoute(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if middleware.RequestIDFrom(r.Context()) == "leader" {
+			started <- struct{}{}
+			<-release
+		}
+		_, _ = w.Write([]byte("x"))
+	}), cache.CompileRouteCacheConfig("", false, nil).WithListen("127.0.0.1:18081"))
+	send := func(id string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", "http://example.com/app/page", nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req.WithContext(middleware.WithRequestID(req.Context(), id)))
+		return rec
+	}
+	done := make(chan struct{})
+	go func() { send("leader"); close(done) }()
+	<-started
+	if got := send("waiter").Header().Get("X-Cache"); got != "MISS" {
+		t.Fatalf("waiter X-Cache = %q", got)
+	}
+	close(release)
+	<-done
+	s := newTestServer(t, config.AdminConfig{Token: cacheLegacyToken}, cacheDiagnoseDeps(cfg, c))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/diagnose", strings.NewReader(`{"question":"cache","host":"example.com","path":"/app/page","request_id":"waiter"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+cacheLegacyToken)
+	rec := httptest.NewRecorder()
+	s.handleV1Diagnose(rec, req)
+	var d adminapi.Diagnosis
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &d) != nil {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	if d.Code != adminapi.DiagnosisCacheNotStored || !strings.Contains(d.Summary, "stopped waiting for another request's fill") || strings.Contains(d.Summary, "existed") {
+		t.Fatalf("%s %q", d.Code, d.Summary)
 	}
 }
 

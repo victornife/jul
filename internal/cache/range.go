@@ -534,6 +534,12 @@ func (c *Cache) performRangeFill(origReq *http.Request, next http.Handler, base 
 			}
 		}
 		if code != http.StatusOK {
+			// Only a whole 200 can fill a range; say why nothing was stored.
+			reason := c.storageReason(fillReq, code, h, c.clock(), pol)
+			if reason == "" {
+				reason = "response_policy_rejected"
+			}
+			c.recordDecision(origReq, reason)
 			return false
 		}
 		if reason := c.storageReason(fillReq, code, h, c.clock(), pol); reason != "" {

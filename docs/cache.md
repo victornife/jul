@@ -1862,10 +1862,10 @@ The finding has two separate parts:
 | Code | Newest outcome decision |
 |---|---|
 | `cache.bypass_observed` | Bypass stage, such as `cookie_bypass`, `request_no_store` or `range_bypass` |
-| `cache.not_stored_observed` | The response was not stored, such as `response_private`, `vary_star` or `capture_oversize` |
+| `cache.not_stored_observed` | The response was not stored, such as `response_private`, `vary_star`, `capture_oversize`, or `fill_lock_timeout` when the request stopped waiting for another fill and went to the origin uncached |
 | `cache.stored_observed` | `response_stored` |
 | `cache.reuse_observed` | Reuse, such as `fresh_hit`, `validated_reuse` or `stale_reuse` |
-| `cache.reuse_refused_observed` | A cached response existed but was not reused, such as `auth_reuse_restricted` or `fill_lock_timeout` |
+| `cache.reuse_refused_observed` | A cached response existed but was not reused, such as `auth_reuse_restricted` or `fill_lock_not_reusable` |
 | `cache.no_evidence` | Samples are off, no decision was recorded in the last 60 seconds (or a full buffer overwrote it), or the host is not named by a server block |
 | `cache.disabled` | A policy switch keeps the cache from handling the request |
 | `evidence.ambiguous` | Two or more requests used the diagnosed request ID and the cache recorded decisions for each, or every decision under the ID was made for a request with another method or on another listener |

@@ -105,7 +105,8 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   `stale_if_error` and other validation steps are context, not reuse, and
   `response_no_store` or `response_private` is named instead of the generic
   `capture_not_stored`; a range request's post-fill `range_bypass` reports the
-  fill's outcome. `jul diagnose` omits `question` unless `--question` is
+  fill's outcome, including a non-200 fill, and `fill_lock_timeout` reports a
+  request served from the origin uncached rather than a refused reuse. `jul diagnose` omits `question` unless `--question` is
   given, so it still works against a server without the cache question.
   Each cache decision sample is now kept for its own 60 seconds: previously
   one timer cleared the whole buffer 60 seconds after its first record, so a

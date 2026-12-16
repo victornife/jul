@@ -1,6 +1,6 @@
 Ask Jul Diagnose #804 cache-question disposable fixture evidence
 Date: 2026-12-16
-Source base: a6b24142 (#818 fifth adversarial-pass head)
+Source base: b5a26ffa (#818 sixth adversarial-pass head)
 The working tree included the #804 cache question (contract, classifier,
 admin/CLI/Console wiring), the cache fixture and their focused tests, and the
 #819 review fixes: per-request decision correlation, the Console sent_under
@@ -29,7 +29,12 @@ pass's fix: a synchronous no-cache validation records its decisions under
 the leader request's exchange, then the fifth adversarial pass's fix: a
 range request passed to the origin whole after its fill (range_bypass)
 reports the fill's outcome; the fixture lab does not enable range caching,
-so TestDiagnoseCacheRangeFallbackNamesTheFill covers it on a real cache.
+so TestDiagnoseCacheRangeFallbackNamesTheFill covers it on a real cache,
+then the sixth adversarial pass's fix: a range fill that gets a non-200 from
+the origin records why nothing was stored, and fill_lock_timeout reports a
+request served from the origin uncached rather than a refused reuse
+(TestDiagnoseCacheRangeFallbackNamesTheFill and
+TestDiagnoseCacheFillLockTimeoutIsNotARefusedReuse on a real cache).
 C6 and C7 reproduce the first review case: a stored response, then another
 request bypassing the same path. C8 (a STALE response whose background
 refresh stores a new body), C9 (two requests under one ID with access logging
@@ -67,8 +72,8 @@ Fixture commands:
 
 Results:
   self-test: PASS, 84 cases, next checks for 8 scenarios
-  Lean: PASS 8 route and 30 cache scenarios in 24.591s
-  Full: PASS 8 route and 30 cache scenarios in 24.918s
+  Lean: PASS 8 route and 30 cache scenarios in 24.608s
+  Full: PASS 8 route and 30 cache scenarios in 25.123s
   Both runs: permissions and negative controls passed.
 
 Evidence:
