@@ -469,6 +469,18 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 					ranked, chosen = reranked, again
 				}
 			}
+			if len(avoid) > 0 && len(chosen.topics) == 0 && len(chosen.missing) > 0 && strayGated(ranked, chosen.missing) &&
+				!slices.ContainsFunc(chosen.missing, func(c string) bool {
+					return slices.Contains(required, c) || slices.Contains(optional, c)
+				}) {
+				// With the excluded feature's name gone, one page gated on a
+				// feature the question never names can rank first by chance ("How do I serve HTTPS without ACME? Rate
+				// limits are a problem." ranks an HTTP/3 threat note): answer
+				// from the pages this build has rather than refuse.
+				if again := selectOpen(withoutGated(ranked, chosen.missing), s.build.Capabilities); len(again.topics) > 0 {
+					chosen = again
+				}
+			}
 			if len(chosen.topics) == 0 && len(chosen.missing) == 0 && reference == referenceNone &&
 				decided.source == contextByOperator && decided.use == contextIncluded {
 				turnQuestions := make([]string, 0, len(context.Turns))

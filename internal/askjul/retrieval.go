@@ -684,7 +684,7 @@ var (
 	freeSuffix  = regexp.MustCompile(`\b([a-z0-9/]+)-(?:free|less)\b`)
 	nonWord     = regexp.MustCompile(`[^a-z0-9/',.]+`)
 	ellipsis    = regexp.MustCompile(`\.{2,}|…`)
-	clauseBreak = regexp.MustCompile(`[;.?!:()]+`)
+	clauseBreak = regexp.MustCompile(`[;.?!:(]+`)
 	listComma   = regexp.MustCompile(`,+`)
 )
 
@@ -701,7 +701,7 @@ func init() {
 }
 
 // questionWords splits a question into lowercase words, keeping "," for
-// lists and "." for every other clause break.
+// lists and "." for every other clause break that ends a clause.
 func questionWords(question string) []string {
 	text := strings.NewReplacer("’", "'", "‘", "'").Replace(strings.ToLower(question))
 	text = strings.ReplaceAll(text, "&", " and ")
@@ -718,7 +718,22 @@ func questionWords(question string) []string {
 	text = ellipsis.ReplaceAllString(text, " ")
 	text = clauseBreak.ReplaceAllString(text, " . ")
 	text = listComma.ReplaceAllString(text, " , ")
-	return strings.Fields(nonWord.ReplaceAllString(text, " "))
+	words := strings.Fields(nonWord.ReplaceAllString(text, " "))
+	// A break that a list word or state continues does not end the clause:
+	// "without WAF (or WASM)", "without WAF. Nor WASM.", "with WAF (and
+	// WASM) disabled", "with WAF (disabled)". A closing parenthesis never
+	// does.
+	kept := words[:0]
+	for i, w := range words {
+		if w == "." && i+1 < len(words) {
+			if next := words[i+1]; in(exclusionLists, next) || in(exclusionStates, next) ||
+				in(exclusionOnStates, next) || in(exclusionStateVerbs, next) {
+				continue
+			}
+		}
+		kept = append(kept, w)
+	}
+	return kept
 }
 
 // capabilityWord reports whether word alone names a capability.

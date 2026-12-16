@@ -54,7 +54,7 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   WAF false positives", "avoid WAF latency", "avoid WAF blocking uploads",
   "avoid ACME challenge failures", "without ACME downtime" or "without ACME
   failing" ask about the feature (a sentence, colon, semicolon or parenthesis
-  ends that reading: "without ACME? Failing that, …" excludes ACME), and "avoid a Consul dependency", "avoid WASM lock-in" or
+  ends that reading: "without ACME? Failing that, …" excludes ACME, though a list continues past one: "without WAF (or WebAssembly)" excludes both), "How do I serve HTTPS without ACME? Rate limits are a problem." answers on Lean instead of refusing over an HTTP/3 page, and "avoid a Consul dependency", "avoid WASM lock-in" or
   "avoiding Brotli during development" or "avoiding ACME bringing my own
   certificates" excludes it. Held-out conversations now cover a
   follow-up and a topic switch for each qualified family. CI replays them

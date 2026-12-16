@@ -290,10 +290,15 @@ certificates without ACME failing?", "How do I avoid WAF blocking uploads?")
 is the subject, not an exclusion, while "avoid a Consul dependency" or "avoid
 WASM lock-in" excludes it. Only words in the same clause qualify the feature:
 "How do I serve HTTPS without ACME? Failing that, how do I use my own
-certificate?" excludes ACME. A feature
+certificate?" excludes ACME. A list of excluded features may continue past
+a parenthesis or a sentence break: "without WAF (or WebAssembly)" and
+"Without WAF. Or WebAssembly." exclude both. A feature
 you leave out never blocks the answer and its pages are left out ("How do I
 monitor latency without OpenTelemetry traces?" answers from the metrics and
-tracing configuration on a build without `otel`), but the rest of the question
+tracing configuration on a build without `otel`; "How do I serve HTTPS without
+ACME? Rate limits are a problem." answers on a build without `acme` or
+`http3` rather than refusing over an HTTP/3 page the question never asks
+about), but the rest of the question
 still needs what it needs: "How do I proxy TCP without OpenTelemetry metrics?"
 is unsupported on a build without `stream_proxy`, and "How do I proxy gRPC
 streams without WAF?" is unsupported on a build without `grpc`. A feature is named only by its whole name: "How do I route

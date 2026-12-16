@@ -1818,6 +1818,34 @@ build = "lean"
 expected_status = "disabled"
 expected_sources = ["config-compression", "http-core-middleware", "http-reverse-proxy", "http-scoped-mime-policy-and-response-expiration"]
 
+[[open_cases]]
+id = "without-waf-paren-or-wasm-lean"
+query = "How do I configure a reverse proxy without WAF (or WebAssembly)?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "without-brotli-paren-or-zstd-lean"
+query = "How do I compress responses without Brotli (or zstd)?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-compression", "config-mime-policy-and-response-expiration", "http-core-middleware", "zeroconf-lint-checks-matrix"]
+
+[[open_cases]]
+id = "without-waf-sentence-or-wasm-lean"
+query = "Without WAF. Or WebAssembly. How do I configure a reverse proxy?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "without-acme-rate-limits-stray-lean"
+query = "How do I serve HTTPS without ACME? Rate limits are a problem."
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-rate-limit", "guide-what-you-can-use-today", "http-limits", "troubleshoot-start-with-deterministic-diagnostics"]
+
 [[conversation_cases]]
 id = "not-using-http3-follow-up-stays-on-http3"
 build = "full"
