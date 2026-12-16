@@ -133,8 +133,9 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   check, also when diagnosis stops at a budget or the cache is unavailable,
   and no confirmation step tells the operator to inspect it. A path asked
   with dot segments or repeated slashes (`/app//page`) is read under the
-  canonical path the router serves and the cache records (`/app/page`),
-  instead of reporting no decision.
+  canonical path the router serves and the cache and access log record
+  (`/app/page`), instead of reporting no decision, or an ambiguous record
+  when a request ID is given.
   Each cache decision sample is now kept for its own 60 seconds: previously
   one timer cleared the whole buffer 60 seconds after its first record, so a
   decision recorded late in that window vanished early, and a wrapped buffer

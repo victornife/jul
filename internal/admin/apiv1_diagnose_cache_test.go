@@ -19,6 +19,7 @@ import (
 	"jul/internal/config"
 	"jul/internal/diagnose"
 	"jul/internal/middleware"
+	"jul/internal/observability"
 	"jul/internal/rbac"
 	"jul/internal/server"
 )
@@ -705,6 +706,26 @@ func TestDiagnoseCacheReadDecisions(t *testing.T) {
 		}
 		if !limited || !strings.Contains(d.NextCheck.Confirm, "before other traffic overwrites") {
 			t.Fatalf("overwrite not explained: %q / %q", d.Limitations, d.NextCheck.Confirm)
+		}
+	})
+
+	t.Run("the access log's canonical path binds a request ID", func(t *testing.T) {
+		cfg := cacheDiagnoseConfig(true)
+		fake := &countingInspector{decisions: []cache.CacheDecision{
+			{Reason: "response_stored", Stage: "publication", Path: "/app/page", ObservedAt: now.Add(-time.Second), RequestID: "r1", Method: "GET", Listen: "127.0.0.1:18081"},
+		}}
+		deps := cacheDiagnoseDeps(cfg, fake)
+		deps.RecentLogs = func(int) []observability.LogEntry {
+			return []observability.LogEntry{{Time: now.Add(-time.Second), Method: "GET", Host: "example.com", Path: "/app/page", Status: 200, RequestID: "r1"}}
+		}
+		s := newTestServer(t, legacy, deps)
+		for _, path := range []string{"/app/page", "/app//page", "/app/x/../page"} {
+			if d := post(s, `{"question":"cache","host":"example.com","path":"`+path+`","request_id":"r1"}`); d.Code != adminapi.DiagnosisCacheStoredObserved {
+				t.Fatalf("cache %s: %s %q", path, d.Code, d.Summary)
+			}
+			if d := post(s, `{"host":"example.com","path":"`+path+`","request_id":"r1"}`); d.Code == adminapi.DiagnosisAmbiguous {
+				t.Fatalf("route %s: %s %q", path, d.Code, d.Summary)
+			}
 		}
 	})
 

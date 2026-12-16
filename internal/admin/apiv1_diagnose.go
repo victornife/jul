@@ -123,7 +123,11 @@ func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.D
 		Now:         time.Now(),
 		Provenance:  adminapi.DiagnosisProvenance{Build: s.deps.Version},
 	}
-	in.Key = diagnoseKey(scope)
+	// The router canonicalizes the path in place before the access log
+	// records it, so a record of /app//page reads /app/page.
+	keyScope := scope
+	keyScope.Path = router.CanonicalPath(scope.Path)
+	in.Key = diagnoseKey(keyScope)
 	if scope.Question == adminapi.DiagnosisQuestionCache {
 		in.CacheInspect = inspectionHost(scope.Host, live.EffectiveConfig)
 		if routed := router.CanonicalPath(scope.Path); routed != scope.Path {
