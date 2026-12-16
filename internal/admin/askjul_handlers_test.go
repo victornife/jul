@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"jul/internal/adminapi"
 	"jul/internal/askjul"
 	"jul/internal/config"
 	"jul/internal/rbac"
@@ -133,40 +132,6 @@ func TestAskJulFindingReviewRequiresPermissionsAndCurrentTarget(t *testing.T) {
 	}
 	s.UpdatePolicy(policy)
 	handler := s.routes()
-	for _, tc := range []struct {
-		token, question string
-		allowed         bool
-	}{
-		{fullToken, "cache", true},
-		{routeToken, "route", true},
-		{routeToken, "cache", false},
-		{askToken, "route", false},
-		{"askjul-root-evidence-token-32--", "route", false},
-	} {
-		body := `{"host":"example.test","path":"/","question":"` + tc.question + `"}`
-		got := askJulRequest(handler, tc.token, "/api/v1/diagnose", body)
-		allowed := got.Header().Get(adminapi.DiagnosisAskJulHandoffHeader) == "allowed"
-		if allowed != tc.allowed {
-			t.Errorf("diagnosis handoff attestation for %s: %d %s", tc.question, got.Code, got.Body.String())
-		}
-	}
-	for _, tc := range []struct {
-		token, permission string
-	}{
-		{fullToken, "allowed"},
-		{routeToken, "route"},
-		{askToken, ""},
-		{"askjul-root-evidence-token-32--", ""},
-	} {
-		got := askJulGet(handler, tc.token, "/api/v1/status")
-		if got.Header().Get(adminapi.DiagnosisAskJulHandoffHeader) != tc.permission {
-			t.Errorf("status permission for %s: %d %v", tc.token, got.Code, got.Header())
-		}
-		if tc.permission != "" && (got.Header().Get(adminapi.DiagnosisHandoffGenerationHeader) != "1" ||
-			got.Header().Get(adminapi.DiagnosisHandoffActivatedHeader) != "2026-01-01T00:00:00Z") {
-			t.Errorf("status target attestation: %v", got.Header())
-		}
-	}
 	body := `{"question":"What should I check next?","finding_context":{"schema":"jul.diagnosis.v1","code":"cache.bypass_observed","conclusion":"observed","freshness":"current","evidence":[]},"finding_binding":{"question":"cache","target":{"kind":"serving","serving_version":"ev1:test","boot_id":"boot-1","generation":1},"activated_at":"2026-01-01T00:00:00Z"}}`
 	firstFollowUp := strings.Replace(body, `"question":"What should I check next?"`, `"question":"How do I validate that?","context":{"turns":[],"topic_ids":["cache-observed-decisions"]}`, 1)
 	t.Run("first finding follow-up through Console prepare", func(t *testing.T) {

@@ -112,16 +112,23 @@ func TestDiagnosePermissionsThroughRoutes(t *testing.T) {
 		"reader":      "diagnose-reader-token-0123456789ab",
 		"status-only": "diagnose-status-token-0123456789ab",
 		"ask-only":    "diagnose-askuse-token-0123456789ab",
+		"ask-route":   "diagnose-ask-route-token-012345678",
+		"ask-cache":   "diagnose-ask-cache-token-012345678",
+		"root":        "diagnose-root-token-0123456789abcd",
 	}
 	policy, err := rbac.Build(true, rbac.RoleViewer, map[string][]string{
 		"reader":      {string(rbac.StatusRead), string(rbac.ObservabilityRead)},
 		"status-only": {string(rbac.StatusRead)},
 		"ask-only":    {string(rbac.AskUse)},
+		"ask-route":   {string(rbac.AskUse), string(rbac.StatusRead), string(rbac.ObservabilityRead)},
+		"ask-cache":   {string(rbac.AskUse), string(rbac.StatusRead), string(rbac.ObservabilityRead), string(rbac.CacheInspect)},
 	}, []rbac.PrincipalDef{
-		{Name: "root", Role: rbac.RoleAdmin, Token: "diagnose-root-token-0123456789abcd"},
+		{Name: "root", Role: rbac.RoleAdmin, Token: tokens["root"]},
 		{Name: "reader", Role: "reader", Token: tokens["reader"]},
 		{Name: "status-only", Role: "status-only", Token: tokens["status-only"]},
 		{Name: "ask-only", Role: "ask-only", Token: tokens["ask-only"]},
+		{Name: "ask-route", Role: "ask-route", Token: tokens["ask-route"]},
+		{Name: "ask-cache", Role: "ask-cache", Token: tokens["ask-cache"]},
 	}, "", time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -174,6 +181,68 @@ func TestDiagnosePermissionsThroughRoutes(t *testing.T) {
 	}
 	if f.logReads.Load() != 1 {
 		t.Fatalf("status-only, ask-only and anonymous callers read the tail: %d reads", f.logReads.Load())
+	}
+
+	for _, tc := range []struct {
+		principal                  string
+		statusPermission           string
+		routeHandoff, cacheHandoff bool
+	}{
+		{principal: "reader"},
+		{principal: "root"},
+		{principal: "ask-route", statusPermission: "route", routeHandoff: true},
+		{principal: "ask-cache", statusPermission: "allowed", routeHandoff: true, cacheHandoff: true},
+	} {
+		t.Run(tc.principal+" handoff", func(t *testing.T) {
+			request := func(method, path, body string) *httptest.ResponseRecorder {
+				t.Helper()
+				req := withLocalAddr(httptest.NewRequest(method, path, strings.NewReader(body)), "127.0.0.1:43210")
+				req.Header.Set("Authorization", "Bearer "+tokens[tc.principal])
+				if body != "" {
+					req.Header.Set("Content-Type", "application/json")
+				}
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, req)
+				if rec.Code != http.StatusOK {
+					t.Fatalf("%s %s: %d %s", method, path, rec.Code, rec.Body.String())
+				}
+				return rec
+			}
+
+			reads := f.logReads.Load()
+			got := request(http.MethodGet, "/api/v1/status", "")
+			if f.logReads.Load() != reads {
+				t.Fatal("status reread request evidence")
+			}
+			header := got.Header()
+			wantGeneration, wantActivation := "", ""
+			if tc.statusPermission != "" {
+				wantGeneration, wantActivation = "1", f.activated.UTC().Format(time.RFC3339Nano)
+				if header.Get("Cache-Control") != "no-store" {
+					t.Fatal("status attestation must not be cached")
+				}
+			}
+			if header.Get(adminapi.DiagnosisAskJulHandoffHeader) != tc.statusPermission ||
+				header.Get(adminapi.DiagnosisHandoffGenerationHeader) != wantGeneration ||
+				header.Get(adminapi.DiagnosisHandoffActivatedHeader) != wantActivation {
+				t.Fatalf("unexpected status attestation: %v", header)
+			}
+
+			for _, q := range []struct {
+				question string
+				allowed  bool
+			}{{"route", tc.routeHandoff}, {"cache", tc.cacheHandoff}} {
+				body := `{"host":"127.0.0.1:18081","path":"/api/","question":"` + q.question + `"}`
+				got := request(http.MethodPost, "/api/v1/diagnose", body)
+				want := ""
+				if q.allowed {
+					want = "allowed"
+				}
+				if permission := got.Header().Get(adminapi.DiagnosisAskJulHandoffHeader); permission != want {
+					t.Errorf("%s diagnosis attestation = %q, want %q", q.question, permission, want)
+				}
+			}
+		})
 	}
 }
 
