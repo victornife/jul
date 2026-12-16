@@ -54,7 +54,8 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   WAF false positives", "avoid WAF latency", "avoid WAF blocking uploads",
   "avoid ACME challenge failures" or "without ACME downtime" ask about the
   feature, and "avoid a Consul dependency", "avoid WASM lock-in" or
-  "avoiding Brotli during development" excludes it. Held-out conversations now cover a
+  "avoiding Brotli during development" or "avoiding ACME bringing my own
+  certificates" excludes it. Held-out conversations now cover a
   follow-up and a topic switch for each qualified family. CI replays them
   through `jul ask` and the Console API, which must match each other. A
   follow-up such as "Where do I see that?" after a cache bypass question now

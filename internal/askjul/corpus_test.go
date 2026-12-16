@@ -1363,6 +1363,12 @@ func TestCapabilityMentionKinds(t *testing.T) {
 		"How do I compress responses avoiding zstd keeping gzip?":               "zstd",
 		"How do I configure upstreams avoiding Consul leaving static backends?": "consul",
 		"How do I proxy gRPC avoiding Consul during testing?":                   "consul",
+		"How do I compress responses avoiding Brotli serving gzip?":             "brotli",
+		"How do I serve HTTPS avoiding ACME bringing my own certificates?":      "acme",
+		"How do I throttle clients avoiding WAF applying rate limits?":          "waf",
+		"How do I add auth while avoiding WASM writing Go middleware?":          "wasm_plugins",
+		"How do I avoid WAF interfering with uploads?":                          "",
+		"How do I avoid Coraza flagging JSON bodies?":                           "",
 	} {
 		if got := strings.Join(excludedCapabilities(question), ","); got != want {
 			t.Errorf("excludedCapabilities(%q) = %q, want %q", question, got, want)

@@ -1767,6 +1767,20 @@ build = "lean"
 expected_status = "disabled"
 expected_sources = ["config-compression", "zeroconf-lint-checks-matrix"]
 
+[[open_cases]]
+id = "avoiding-waf-applying-rate-limits-lean"
+query = "How do I throttle clients avoiding WAF applying rate limits?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-client-address-and-trusted-proxies", "config-rate-limit", "http-core-middleware", "reload-configuration-reload-semantics"]
+
+[[open_cases]]
+id = "avoiding-acme-bringing-own-certificates-lean"
+query = "How do I serve HTTPS avoiding ACME bringing my own certificates?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-tls", "guide-what-you-can-use-today", "guide-what-you-need-to-bring", "start-enable-tls"]
+
 [[conversation_cases]]
 id = "not-using-http3-follow-up-stays-on-http3"
 build = "full"

@@ -786,10 +786,12 @@ var (
 		"overhead downtime interruptions interruption latency spikes spike lag backpressure resets drops leaks leak " +
 		"expiry regressions hangs stalls slowdowns overload breakage misconfiguration noise alerts lockups loops " +
 		"disruption disruptions")
-	// gerundLinks end the excluded feature rather than make it act:
-	// "avoiding Brotli during development", "avoiding zstd, preserving gzip".
-	gerundLinks = wordSet("during regarding including concerning following excluding considering according " +
-		"pending preserving retaining sticking falling defaulting reverting switching moving going staying")
+	// problemGerunds are what a feature does wrong: "avoid WAF blocking
+	// uploads" asks about WAF, while any other gerund is the operator's own
+	// action ("avoiding Brotli serving gzip", "avoiding Brotli during …").
+	problemGerunds = wordSet("blocking rejecting denying refusing flagging dropping breaking crashing failing " +
+		"slowing stalling hanging leaking throttling interfering misfiring triggering truncating corrupting " +
+		"overloading resetting timing returning erroring panicking choking")
 	// dependencyNouns complete an excluded feature as something to drop:
 	// "avoid a Consul dependency", "avoid WASM lock-in".
 	dependencyNouns = wordSet("dependency dependencies requirement requirements reliance lock lock-in lockin")
@@ -924,10 +926,7 @@ func modifiesNoun(words []string, cue, end int) bool {
 	if words[cue] == "avoid" || words[cue] == "avoiding" {
 		// "avoid WAF blocking uploads": the feature acts, so it is the subject.
 		w := words[end]
-		_, stop := stopwords[w]
-		acting := strings.HasSuffix(w, "ing") && len(w) > 4 && !stop && !in(nounBreaks, w) &&
-			!in(exclusionVerbs, w) && !in(exclusionStateOpeners, w) && !in(gerundLinks, w)
-		return acting || plainNoun(w)
+		return in(problemGerunds, w) || plainNoun(w)
 	}
 	for i := end; i < len(words) && i <= end+3 && plainNoun(words[i]); i++ {
 		if in(qualifiedNouns, words[i]) {
