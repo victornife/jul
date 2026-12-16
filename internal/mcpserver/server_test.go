@@ -217,11 +217,11 @@ func TestMCPDiagnosisFailsClosed(t *testing.T) {
 		modifyFinding func(*adminapi.Diagnosis)
 		httpStatus    int
 	}{
-		{name: "permission refused", reason: "Jul denied access to the requested evidence", modifyFinding: func(d *adminapi.Diagnosis) { d.Code = adminapi.DiagnosisPermissionDenied }},
+		{name: "permission refused", reason: "access to the requested evidence was denied", modifyFinding: func(d *adminapi.Diagnosis) { d.Code = adminapi.DiagnosisPermissionDenied }},
 		{name: "target changed", reason: "the Jul serving target changed during diagnosis", modifyFinding: func(d *adminapi.Diagnosis) { d.Target.BootID = "another-boot" }},
-		{name: "stale", reason: "Jul returned a stale or unsupported finding", modifyFinding: func(d *adminapi.Diagnosis) { d.Freshness.State = "stale" }},
-		{name: "unverifiable target", reason: "Jul could not verify the serving target", modifyStatus: func(s *adminapi.StatusResponse) { s.BootID = "" }},
-		{name: "native HTTP error", reason: "Jul denied access to this operation", httpStatus: http.StatusForbidden},
+		{name: "stale", reason: "the Jul finding is stale or unsupported", modifyFinding: func(d *adminapi.Diagnosis) { d.Freshness.State = "stale" }},
+		{name: "unverifiable target", reason: "could not verify the Jul serving target", modifyStatus: func(s *adminapi.StatusResponse) { s.BootID = "" }},
+		{name: "native HTTP error", reason: "access to this Jul operation was denied", httpStatus: http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := testClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -260,12 +260,12 @@ func TestMCPReadErrorUsesClosedMessages(t *testing.T) {
 		err  error
 		want string
 	}{
-		{context.Canceled, "Jul read canceled"},
-		{context.DeadlineExceeded, "Jul read timed out"},
-		{&adminclient.APIError{Status: http.StatusUnauthorized}, "Jul authentication required"},
-		{&adminclient.APIError{Status: http.StatusTooManyRequests}, "Jul read limit reached"},
-		{&adminclient.APIError{Status: http.StatusBadRequest}, "Jul refused the input"},
-		{errors.New("private-log"), "Jul could not complete the read"},
+		{context.Canceled, "read from Jul was canceled"},
+		{context.DeadlineExceeded, "read from Jul timed out"},
+		{&adminclient.APIError{Status: http.StatusUnauthorized}, "authentication required by Jul"},
+		{&adminclient.APIError{Status: http.StatusTooManyRequests}, "read limit reached in Jul"},
+		{&adminclient.APIError{Status: http.StatusBadRequest}, "input was refused by Jul"},
+		{errors.New("private-log"), "could not complete the read from Jul"},
 	} {
 		if got := readError(tc.err).Error(); got != tc.want {
 			t.Errorf("readError(%v) = %q, want %q", tc.err, got, tc.want)

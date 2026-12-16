@@ -111,7 +111,7 @@ func readTool(name, description string, schema json.RawMessage) *mcp.Tool {
 func diagnose(ctx context.Context, client *adminclient.Client, input diagnoseInput) (adminapi.FindingProjection, error) {
 	// JSON Schema counts characters; native Diagnose limits these fields in bytes.
 	if len(input.Host) > 261 || len(input.Path) > 2048 || len(input.Listen) > 261 {
-		return adminapi.FindingProjection{}, errors.New("Jul refused the input: host, path or listen exceeds its byte limit")
+		return adminapi.FindingProjection{}, errors.New("host, path or listen exceeds its byte limit")
 	}
 	if input.Question != adminapi.DiagnosisQuestionCache && input.RequestID == "" {
 		return adminapi.FindingProjection{}, errors.New("route diagnosis requires an existing request ID")
@@ -121,7 +121,7 @@ func diagnose(ctx context.Context, client *adminclient.Client, input diagnoseInp
 		return adminapi.FindingProjection{}, readError(err)
 	}
 	if status.ServingVersion == "" || status.BootID == "" {
-		return adminapi.FindingProjection{}, errors.New("Jul could not verify the serving target")
+		return adminapi.FindingProjection{}, errors.New("could not verify the Jul serving target")
 	}
 
 	finding, _, err := client.Diagnose(ctx, adminapi.DiagnoseRequest{
@@ -133,7 +133,7 @@ func diagnose(ctx context.Context, client *adminclient.Client, input diagnoseInp
 		return adminapi.FindingProjection{}, readError(err)
 	}
 	if finding.Code == adminapi.DiagnosisPermissionDenied {
-		return adminapi.FindingProjection{}, errors.New("Jul denied access to the requested evidence")
+		return adminapi.FindingProjection{}, errors.New("access to the requested evidence was denied")
 	}
 	if finding.Code == adminapi.DiagnosisTargetMismatch || finding.Target.Kind != "serving" ||
 		finding.Target.ServingVersion != status.ServingVersion || finding.Target.BootID != status.BootID {
@@ -141,7 +141,7 @@ func diagnose(ctx context.Context, client *adminclient.Client, input diagnoseInp
 	}
 	projected, err := adminapi.ProjectDiagnosis(finding)
 	if err != nil {
-		return adminapi.FindingProjection{}, errors.New("Jul returned a stale or unsupported finding")
+		return adminapi.FindingProjection{}, errors.New("the Jul finding is stale or unsupported")
 	}
 	return projected, nil
 }
@@ -151,22 +151,22 @@ func diagnose(ctx context.Context, client *adminclient.Client, input diagnoseInp
 func readError(err error) error {
 	switch {
 	case errors.Is(err, context.Canceled):
-		return errors.New("Jul read canceled")
+		return errors.New("read from Jul was canceled")
 	case errors.Is(err, context.DeadlineExceeded):
-		return errors.New("Jul read timed out")
+		return errors.New("read from Jul timed out")
 	}
 	var apiError *adminclient.APIError
 	if errors.As(err, &apiError) {
 		switch apiError.Status {
 		case http.StatusUnauthorized:
-			return errors.New("Jul authentication required")
+			return errors.New("authentication required by Jul")
 		case http.StatusForbidden:
-			return errors.New("Jul denied access to this operation")
+			return errors.New("access to this Jul operation was denied")
 		case http.StatusBadRequest, http.StatusUnprocessableEntity:
-			return errors.New("Jul refused the input")
+			return errors.New("input was refused by Jul")
 		case http.StatusTooManyRequests:
-			return errors.New("Jul read limit reached")
+			return errors.New("read limit reached in Jul")
 		}
 	}
-	return errors.New("Jul could not complete the read")
+	return errors.New("could not complete the read from Jul")
 }
