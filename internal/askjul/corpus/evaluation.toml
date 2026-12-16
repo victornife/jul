@@ -1907,6 +1907,50 @@ build = "lean"
 expected_status = "disabled"
 expected_sources = ["cli-check", "first-proxy"]
 
+[[open_cases]]
+id = "reverse-proxy-paren-waf-if-available-lean"
+query = "How do I set up a reverse proxy with WAF (if possible)?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "reverse-proxy-without-paren-waf-lean"
+query = "How do I set up a reverse proxy without (WAF)?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "reverse-proxy-paren-no-wasm-plugins-lean"
+query = "How do I configure a reverse proxy (no WebAssembly plugins)?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "reverse-proxy-paren-both-disabled-lean"
+query = "How do I configure a reverse proxy (both WAF and WebAssembly disabled)?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "reverse-proxy-paren-no-waf-no-wasm-lean"
+query = "How do I configure a reverse proxy (no WAF, no WebAssembly)?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "reverse-proxy-paren-waf-enabled-lean"
+query = "How do I configure a reverse proxy (WAF enabled)?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["waf-per-location-policy", "build-capabilities"]
+expected_missing_capabilities = ["waf"]
+
 [[conversation_cases]]
 id = "not-using-http3-follow-up-stays-on-http3"
 build = "full"

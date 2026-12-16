@@ -750,10 +750,29 @@ func questionWords(question string) []string {
 				if closed {
 					end++
 				}
+			case len(inner) > 0 && phraseIn(inner, 0, optionalTails) == len(inner):
+				// "with WAF (if available)" keeps the tail on its list.
+				kept = append(kept, inner...)
+				if closed {
+					end++
+				}
+			case len(inner) > 0 && afterCue(kept) && isModifiedCapabilityList(inner):
+				// "without (WAF)", "without (the) WAF" continue the cue.
+				kept = append(kept, inner...)
+				if closed {
+					end++
+				}
 			default:
 				if n := capabilityListLen(inner); n > 0 && n < len(inner) && isExclusionState(inner[n:]) {
 					// "a reverse proxy (WAF disabled)" reads "without WAF".
 					kept = append(append(append(kept, "without"), inner[:n]...), ".")
+					if closed {
+						end++
+					}
+				} else if excluded := parenExclusion(inner); excluded != nil {
+					// "(no WASM plugins)", "(both WAF and WASM disabled)",
+					// "(no WAF, no WASM)" read "without ...".
+					kept = append(append(append(kept, "without"), excluded...), ".")
 					if closed {
 						end++
 					}
@@ -824,6 +843,98 @@ func isCapabilityList(words []string, continuing bool) bool {
 		words = words[1:]
 	}
 	return len(words) > 0 && capabilityListLen(words) == len(words)
+}
+
+// afterCue reports whether kept ends in an exclusion cue, perhaps followed
+// by modifiers: "without", "rather than the".
+func afterCue(kept []string) bool {
+	end := len(kept)
+	for end > 0 && in(exclusionModifiers, kept[end-1]) {
+		end--
+	}
+	for _, cue := range exclusionCues {
+		if end >= len(cue) && slices.Equal(kept[end-len(cue):end], cue) {
+			return true
+		}
+	}
+	return false
+}
+
+// isModifiedCapabilityList reports whether words are only modifiers ("the")
+// or a list of capabilities that modifiers may lead ("the WAF").
+func isModifiedCapabilityList(words []string) bool {
+	at := 0
+	for at < len(words) && in(exclusionModifiers, words[at]) {
+		at++
+	}
+	return at == len(words) || capabilityListLen(words[at:]) == len(words)-at
+}
+
+// parenListLeads may open a parenthesised list of exclusions.
+var parenListLeads = wordSet("both all neither")
+
+// parenExclusion reads a parenthesis that switches every capability it names
+// off, each item perhaps led by "no", completed by a feature noun and
+// followed by a state, which also covers the unmarked items before it: "no
+// WASM plugins", "WAF disabled, WASM disabled", "both WAF and WASM
+// disabled", "neither WAF nor WASM". It returns the capabilities joined by
+// "or", or nil.
+func parenExclusion(words []string) []string {
+	at, all := 0, false
+	if at < len(words) && in(parenListLeads, words[at]) {
+		all = words[at] == "neither"
+		at++
+	}
+	var out []string
+	pending, marked := 0, 0
+	for at < len(words) {
+		no := words[at] == "no"
+		if no {
+			at++
+		}
+		for at < len(words) && in(exclusionModifiers, words[at]) {
+			at++
+		}
+		n := capabilityAt(words, at)
+		if n == 0 {
+			return nil
+		}
+		if len(out) > 0 {
+			out = append(out, "or")
+		}
+		out = append(out, words[at:at+n]...)
+		at += n
+		for at < len(words) && in(exclusionTail, words[at]) {
+			out = append(out, words[at])
+			at++
+		}
+		state := at
+		for state < len(words) && !in(exclusionLists, words[state]) {
+			state++
+		}
+		switch {
+		case state > at && !isExclusionState(words[at:state]):
+			return nil
+		case state > at:
+			marked += pending + 1
+			pending = 0
+		case no || all:
+			marked++
+		default:
+			pending++
+		}
+		at = state
+		if at < len(words) {
+			at++
+			if at == len(words) {
+				return nil
+			}
+		}
+	}
+	if pending > 0 || marked == 0 {
+		return nil
+	}
+	return out
 }
 
 // isExclusionState reports whether words are only a state that switches a

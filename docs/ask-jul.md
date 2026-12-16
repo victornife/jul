@@ -292,8 +292,10 @@ WASM lock-in" excludes it. Only words in the same clause qualify the feature:
 "How do I serve HTTPS without ACME? Failing that, how do I use my own
 certificate?" excludes ACME. A list of excluded features continues into a
 parenthesis that only extends it ("without WAF (or WebAssembly)", "with WAF
-(and WASM) disabled", "with WAF (disabled)"), and "a reverse proxy (no WAF)"
-or "(WAF disabled)" excludes WAF; anything else in a parenthesis stays
+(and WASM) disabled", "with WAF (disabled)", "without (WAF)", "with WAF
+(if available)"), and "a reverse proxy (no WAF)", "(WAF disabled)", "(no
+WebAssembly plugins)", "(both WAF and WebAssembly disabled)" or "(no WAF, no
+WebAssembly)" excludes what it names; anything else in a parenthesis stays
 inside it, so "rate limiting (without WAF) and WebAssembly plugins" asks
 about WebAssembly. A list continues past a sentence break only for "nor" or for "or" and a feature that ends
 the sentence ("Without WAF. Or WebAssembly." excludes both). A new sentence
