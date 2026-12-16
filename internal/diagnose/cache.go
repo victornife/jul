@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"jul/internal/adminapi"
+	"jul/internal/middleware"
 )
 
 // Cache question constants (#804).
@@ -670,7 +671,7 @@ func cacheInspectCheck(in Input) adminapi.DiagnosisNativeCheck {
 	if len(in.Cache.Decisions) > 0 {
 		return cacheInspectCheckFor(in, &in.Cache.Decisions[0])
 	}
-	return inspectCheck(in.Scope.Host, inspectablePath(orDefault(in.Simulation.CachePath, in.Scope.Path)), false)
+	return inspectCheck(inspectHost(in.Scope.Host), inspectablePath(orDefault(in.Simulation.CachePath, in.Scope.Path)), false)
 }
 
 // cacheInspectCheckFor names the inspection that shows decision c: the Host
@@ -678,13 +679,23 @@ func cacheInspectCheck(in Input) adminapi.DiagnosisNativeCheck {
 // diagnosis matched on any port and decoded.
 func cacheInspectCheckFor(in Input, c *CacheDecision) adminapi.DiagnosisNativeCheck {
 	if c.RecordedHost == "" || c.RecordedPath == "" {
-		return inspectCheck(in.Scope.Host, inspectablePath(orDefault(in.Simulation.CachePath, in.Scope.Path)), false)
+		return inspectCheck(inspectHost(in.Scope.Host), inspectablePath(orDefault(in.Simulation.CachePath, in.Scope.Path)), false)
 	}
 	check := inspectCheck(c.RecordedHost, escapedPath(c.RecordedPath), c.HasQuery)
 	if c.HostUnlisted {
 		check.Purpose += "; the decision's Host spelling cannot be selected, so inspection may not list it"
 	}
 	return check
+}
+
+// inspectHost is the spelling of host that cache inspection selects: the
+// router serves "example.com." and "example.com:080" as example.com, which
+// a host selector refuses.
+func inspectHost(host string) string {
+	if canonical := middleware.CanonicalHTTPHost(host); canonical != "" {
+		return canonical
+	}
+	return host
 }
 
 // escapedPath keeps an already escaped path's escapes and escapes only the

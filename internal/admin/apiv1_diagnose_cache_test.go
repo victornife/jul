@@ -182,6 +182,49 @@ func TestDiagnoseCacheReadsEverySpelling(t *testing.T) {
 	}
 }
 
+// TestDiagnoseCacheNoEvidenceCheckRuns: with no decision to name, the
+// suggested inspection still selects the host the router serves for the
+// question's Host spelling.
+func TestDiagnoseCacheNoEvidenceCheckRuns(t *testing.T) {
+	for _, host := range []string{"example.com.", "example.com:080", "example.com.:18081", "EXAMPLE.com"} {
+		t.Run(host, func(t *testing.T) {
+			cfg := cacheDiagnoseConfig(true)
+			c, err := cache.New(cfg.Cache, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := newTestServer(t, config.AdminConfig{Token: cacheLegacyToken}, cacheDiagnoseDeps(cfg, c))
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/diagnose",
+				strings.NewReader(`{"question":"cache","host":"`+host+`","path":"/app/page"}`))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+cacheLegacyToken)
+			rec := httptest.NewRecorder()
+			s.handleV1Diagnose(rec, req)
+			var d adminapi.Diagnosis
+			if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &d) != nil {
+				t.Fatalf("%d %s", rec.Code, rec.Body.String())
+			}
+			if d.Code != adminapi.DiagnosisCacheNoEvidence {
+				t.Fatalf("%s: %s %q", host, d.Code, d.Summary)
+			}
+			var cli string
+			for _, c := range d.NextCheck.Jul {
+				if strings.HasPrefix(c.CLI, "jul cache inspect ") {
+					cli = c.CLI
+				}
+			}
+			f := strings.Fields(cli)
+			if len(f) != 8 || f[3] != "--host" || f[5] != "--prefix" {
+				t.Fatalf("next check: %q", cli)
+			}
+			sel := adminapi.CacheSelector{Kind: "prefix", Host: strings.Trim(f[4], "'"), Prefix: strings.Trim(f[6], "'")}
+			if rec := postV1JSON(t, s, "/api/v1/cache/inspect", cacheLegacyToken, "", adminapi.CacheInspectRequest{Selector: sel}); rec.Code != http.StatusOK {
+				t.Fatalf("%q: %d %s", cli, rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
 // TestDiagnoseCacheIgnoresUnroutedHostSpellings: the router sends a Host with
 // an invalid port to the listener's default server, so its decision is not
 // the named host's, whatever the text before the colon.

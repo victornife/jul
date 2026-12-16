@@ -124,7 +124,9 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   serves as `example.com`, is now read instead of reported as no evidence,
   and the check names the configured host rather than a spelling the
   selector refuses. A Host with an invalid port (`example.com:abc`), which the
-  router sends to the default server, is no longer read as `example.com`.
+  router sends to the default server, is no longer read as `example.com`, and
+  a question asked for `example.com.` names `example.com` in its check even
+  when no decision was read.
   Each cache decision sample is now kept for its own 60 seconds: previously
   one timer cleared the whole buffer 60 seconds after its first record, so a
   decision recorded late in that window vanished early, and a wrapped buffer

@@ -1944,7 +1944,8 @@ no selector accepts, such as one with a backslash (`%5C`), an encoded control
 byte or a dot segment. Diagnosis reads decisions under every Host spelling the
 router serves as the host, including a trailing dot (`example.com.`) or a
 zero-padded port (`example.com:080`), and accepts those spellings in the
-question. A Host with an invalid port (`example.com:abc`) is routed to the
+question; the check then names the configured host, which inspection
+selects. A Host with an invalid port (`example.com:abc`) is routed to the
 listener's default server, so its decisions are not read for `example.com`. No host selector names such a spelling, so the check then names the
 configured host and says that inspection may not list the decision.
 
