@@ -32,6 +32,7 @@ test("S1 Console reviews without mutation and explains correction and recovery i
     FIXTURE_ADMIN_TOKEN: token,
     FIXTURE_READER_TOKEN: randomUUID(),
     FIXTURE_STATUS_TOKEN: randomUUID(),
+    FIXTURE_CACHE_TOKEN: randomUUID(),
     FIXTURE_ASK_TOKEN: randomUUID(),
   };
   const origins: ReturnType<typeof createServer>[] = [];
