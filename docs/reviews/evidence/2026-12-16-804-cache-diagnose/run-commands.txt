@@ -1,6 +1,6 @@
 Ask Jul Diagnose #804 cache-question disposable fixture evidence
 Date: 2026-12-16
-Source base: 647875a2 (#818 second adversarial-pass head)
+Source base: 21c17af4 (#818 third adversarial-pass head)
 The working tree included the #804 cache question (contract, classifier,
 admin/CLI/Console wiring), the cache fixture and their focused tests, and the
 #819 review fixes: per-request decision correlation, the Console sent_under
@@ -59,8 +59,8 @@ Fixture commands:
 
 Results:
   self-test: PASS, 84 cases, next checks for 8 scenarios
-  Lean: PASS 8 route and 27 cache scenarios in 23.892s
-  Full: PASS 8 route and 27 cache scenarios in 24.226s
+  Lean: PASS 8 route and 27 cache scenarios in 23.844s
+  Full: PASS 8 route and 27 cache scenarios in 24.164s
   Both runs: permissions and negative controls passed.
 
 Evidence:
