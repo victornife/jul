@@ -665,7 +665,7 @@ func cacheInspectCheck(in Input) adminapi.DiagnosisNativeCheck {
 	if len(in.Cache.Decisions) > 0 {
 		return cacheInspectCheckFor(in, &in.Cache.Decisions[0])
 	}
-	return inspectCheck(in.Scope.Host, inspectablePath(orDefault(in.Simulation.CachePath, in.Scope.Path)))
+	return inspectCheck(in.Scope.Host, inspectablePath(orDefault(in.Simulation.CachePath, in.Scope.Path)), false)
 }
 
 // cacheInspectCheckFor names the inspection that shows decision c: the Host
@@ -673,9 +673,9 @@ func cacheInspectCheck(in Input) adminapi.DiagnosisNativeCheck {
 // diagnosis matched on any port and decoded.
 func cacheInspectCheckFor(in Input, c *CacheDecision) adminapi.DiagnosisNativeCheck {
 	if c.RecordedHost == "" || c.RecordedPath == "" {
-		return inspectCheck(in.Scope.Host, inspectablePath(orDefault(in.Simulation.CachePath, in.Scope.Path)))
+		return inspectCheck(in.Scope.Host, inspectablePath(orDefault(in.Simulation.CachePath, in.Scope.Path)), false)
 	}
-	return inspectCheck(c.RecordedHost, escapedPath(c.RecordedPath))
+	return inspectCheck(c.RecordedHost, escapedPath(c.RecordedPath), c.HasQuery)
 }
 
 // escapedPath keeps an already escaped path's escapes and escapes only the
@@ -693,15 +693,22 @@ func escapedPath(p string) string {
 }
 
 // inspectCheck takes path in the escaped form inspection selectors match.
-func inspectCheck(host, path string) adminapi.DiagnosisNativeCheck {
+// query reports that the decision to show was for a request with a query
+// string.
+func inspectCheck(host, path string, query bool) adminapi.DiagnosisNativeCheck {
 	// A prefix selector also shows query variants; it refuses "/", "*"
-	// and "//", where the exact URI is inspected instead.
-	flag := " --prefix "
+	// and "//", where the exact URI is inspected instead. An exact URI
+	// cannot name a query the cache did not record, so a decision for one
+	// is shown by inspecting the whole host.
+	selector := " --prefix " + shellQuote(path)
 	if path == "/" || strings.Contains(path, "*") || strings.Contains(path, "//") {
-		flag = " --uri "
+		selector = " --uri " + shellQuote(path)
+		if query {
+			selector = ""
+		}
 	}
 	return adminapi.DiagnosisNativeCheck{
-		CLI:        "jul cache inspect --host " + shellQuote(host) + flag + shellQuote(path) + " --json",
+		CLI:        "jul cache inspect --host " + shellQuote(host) + selector + " --json",
 		API:        "POST /api/v1/cache/inspect",
 		Permission: PermCacheInspect,
 		Purpose:    "read the cached representations and the sampled decisions for the path; inspection changes nothing",

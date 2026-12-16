@@ -366,9 +366,19 @@ func TestCacheInspectCheckSelector(t *testing.T) {
 		"/100%":  "--prefix '/100%25'",
 		"/glob*": "--uri '/glob*'",
 	} {
-		got := inspectCheck("example.com", inspectablePath(path)).CLI
+		got := inspectCheck("example.com", inspectablePath(path), false).CLI
 		if !strings.Contains(got, want) || !strings.HasPrefix(got, "jul cache inspect --host example.com ") {
 			t.Fatalf("%s: %s", path, got)
+		}
+	}
+	for path, want := range map[string]string{
+		"/":      "jul cache inspect --host example.com --json",
+		"/a//b":  "jul cache inspect --host example.com --json",
+		"/glob*": "jul cache inspect --host example.com --json",
+		"/api/":  "jul cache inspect --host example.com --prefix /api/ --json",
+	} {
+		if got := inspectCheck("example.com", path, true).CLI; got != want {
+			t.Fatalf("%s with a query: %s", path, got)
 		}
 	}
 }

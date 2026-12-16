@@ -96,10 +96,14 @@ const cacheBody = `{"question":"cache","host":"example.com","path":"/app/page"}`
 // listener port in Host still decides the diagnosis of /app/page on
 // example.com.
 func TestDiagnoseCacheReadsEverySpelling(t *testing.T) {
-	for name, target := range map[string]string{
-		"escaped path": "http://example.com/app/%70age",
-		"port in Host": "http://example.com:18081/app/page",
+	for name, tc := range map[string]struct{ target, path string }{
+		"escaped path": {"http://example.com/app/%70age", "/app/page"},
+		"port in Host": {"http://example.com:18081/app/page", "/app/page"},
+		// An exact URI cannot name the query, so the whole Host is inspected.
+		"query on an exact URI": {"http://example.com/app/a*b?x=1", "/app/a*b"},
+		"query with //":         {"http://example.com/app//b?x=1", "/app//b"},
 	} {
+		target := tc.target
 		t.Run(name, func(t *testing.T) {
 			cfg := cacheDiagnoseConfig(true)
 			c, err := cache.New(cfg.Cache, nil)
@@ -112,7 +116,8 @@ func TestDiagnoseCacheReadsEverySpelling(t *testing.T) {
 			req.Header.Set("Cache-Control", "no-store")
 			h.ServeHTTP(httptest.NewRecorder(), req)
 			s := newTestServer(t, config.AdminConfig{Token: cacheLegacyToken}, cacheDiagnoseDeps(cfg, c))
-			req = httptest.NewRequest(http.MethodPost, "/api/v1/diagnose", strings.NewReader(cacheBody))
+			req = httptest.NewRequest(http.MethodPost, "/api/v1/diagnose",
+				strings.NewReader(`{"question":"cache","host":"example.com","path":"`+tc.path+`"}`))
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("Authorization", "Bearer "+cacheLegacyToken)
 			rec := httptest.NewRecorder()
@@ -132,11 +137,19 @@ func TestDiagnoseCacheReadsEverySpelling(t *testing.T) {
 				}
 			}
 			f := strings.Fields(cli)
-			if len(f) != 8 || f[3] != "--host" || f[5] != "--prefix" {
+			if len(f) < 6 || f[3] != "--host" {
 				t.Fatalf("next check: %q", cli)
 			}
-			rec = postV1JSON(t, s, "/api/v1/cache/inspect", cacheLegacyToken, "", adminapi.CacheInspectRequest{
-				Selector: adminapi.CacheSelector{Kind: "prefix", Host: strings.Trim(f[4], "'"), Prefix: strings.Trim(f[6], "'")}})
+			sel := adminapi.CacheSelector{Kind: "host", Host: strings.Trim(f[4], "'")}
+			switch {
+			case len(f) == 8 && f[5] == "--prefix":
+				sel.Kind, sel.Prefix = "prefix", strings.Trim(f[6], "'")
+			case len(f) == 8 && f[5] == "--uri":
+				sel.Kind, sel.URI = "exact_url", strings.Trim(f[6], "'")
+			case len(f) != 6:
+				t.Fatalf("next check: %q", cli)
+			}
+			rec = postV1JSON(t, s, "/api/v1/cache/inspect", cacheLegacyToken, "", adminapi.CacheInspectRequest{Selector: sel})
 			var got struct {
 				Inspection struct {
 					Decisions []json.RawMessage `json:"decisions"`
