@@ -727,6 +727,10 @@ conclude whether the simulated route is right or wrong; it reports
 `evidence.target_unattributed` and a native next check. A matching configured
 pool name remains comparable.
 
+The request scheme defaults to HTTP. Pass `--scheme https` (or choose
+**HTTPS (TLS)** in the Console) when diagnosing a request that arrived over
+TLS; this matters for listeners that redirect plain HTTP to HTTPS.
+
 ### First use
 
 You need a running Jul with access logging enabled, which also feeds the
@@ -747,10 +751,6 @@ jul diagnose --endpoint http://127.0.0.1:9090 --token-file ./reader.token \
   --host 127.0.0.1:18081 --path /api/ \
   --request-id walk-1 --intended-target http://127.0.0.1:18083
 ```
-
-The request scheme defaults to HTTP. Pass `--scheme https` (or choose
-**HTTPS (TLS)** in the Console) when diagnosing a request that arrived over
-TLS; this matters for listeners that redirect plain HTTP to HTTPS.
 
 On the [diagnosis fixture](../examples/ask-jul-baseline/diagnose/README.md),
 where `/api/` is wrongly captured by an exact location, the output is:
