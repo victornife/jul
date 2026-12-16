@@ -684,3 +684,80 @@ func TestDiagnoseCacheRechecksAuthorizationAfterRead(t *testing.T) {
 		})
 	}
 }
+
+// TestDiagnoseCacheEventStreamWasLookedUp: sse_bypass and a 101 are recorded
+// when the origin's headers arrive, after the lookup missed, so the finding
+// must not say the request skipped lookup. It holds while the stream is
+// still open, after it ends (capture_not_stored names the stream as its
+// cause), and for a range fill.
+func TestDiagnoseCacheEventStreamWasLookedUp(t *testing.T) {
+	diagnoseID := func(t *testing.T, cfg *config.Config, c *cache.Cache, id string) adminapi.Diagnosis {
+		t.Helper()
+		s := newTestServer(t, config.AdminConfig{Token: cacheLegacyToken}, cacheDiagnoseDeps(cfg, c))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/diagnose", strings.NewReader(`{"question":"cache","host":"example.com","path":"/app/page","request_id":"`+id+`"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+cacheLegacyToken)
+		rec := httptest.NewRecorder()
+		s.handleV1Diagnose(rec, req)
+		var d adminapi.Diagnosis
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &d) != nil {
+			t.Fatalf("%d %s", rec.Code, rec.Body.String())
+		}
+		return d
+	}
+	for _, tc := range []struct {
+		name  string
+		rng   bool
+		live  bool
+		reply func(w http.ResponseWriter)
+		cause string
+	}{
+		{name: "live stream", live: true, cause: "sse_bypass"},
+		{name: "ended stream", cause: "sse_bypass"},
+		{name: "range fill", rng: true, cause: "sse_bypass"},
+		// A protocol switch answering a plain request.
+		{name: "switching protocols", cause: "interim_response_not_captured", reply: func(w http.ResponseWriter) {
+			w.WriteHeader(http.StatusSwitchingProtocols)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := cacheDiagnoseConfig(true)
+			cfg.Cache.RangeEnabled = tc.rng
+			c, err := cache.New(cfg.Cache, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			release, sent := make(chan struct{}), make(chan struct{})
+			h := c.HandlerForRoute(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.reply != nil {
+					tc.reply(w)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("data: x\n\n"))
+				if tc.live {
+					close(sent)
+					<-release
+				}
+			}), cache.CompileRouteCacheConfig("", false, nil).WithListen("127.0.0.1:18081"))
+			req := httptest.NewRequest("GET", "http://example.com/app/page", nil)
+			if tc.rng {
+				req.Header.Set("Range", "bytes=0-1")
+			}
+			req = req.WithContext(middleware.WithRequestID(req.Context(), "s1"))
+			done := make(chan struct{})
+			go func() { h.ServeHTTP(httptest.NewRecorder(), req); close(done) }()
+			if tc.live {
+				<-sent
+				defer func() { close(release); <-done }()
+			} else {
+				<-done
+			}
+			d := diagnoseID(t, cfg, c, "s1")
+			if d.Code != adminapi.DiagnosisCacheNotStored || !strings.Contains(d.Summary, tc.cause) || strings.Contains(d.Summary, "skipped cache lookup") {
+				t.Fatalf("%s %q", d.Code, d.Summary)
+			}
+		})
+	}
+}

@@ -109,7 +109,6 @@ var cacheOutcomes = map[string]cacheOutcome{
 	"request_no_store":             cacheBypass,
 	"upgrade_bypass":               cacheBypass,
 	"range_bypass":                 cacheBypass,
-	"sse_bypass":                   cacheBypass,
 	"cookie_bypass":                cacheBypass,
 	"cookie_bypass_malformed":      cacheBypass,
 	"response_no_store":            cacheNotStored,
@@ -131,18 +130,21 @@ var cacheOutcomes = map[string]cacheOutcome{
 	"publication_failed_or_fenced": cacheNotStored,
 	"fill_lock_uncacheable":        cacheNotStored,
 	"fill_lock_timeout":            cacheNotStored,
-	"response_stored":              cacheStored,
-	"fresh_hit":                    cacheReused,
-	"stale_while_revalidate":       cacheReused,
-	"stale_reuse":                  cacheReused,
-	"stale_if_error_reuse":         cacheReused,
-	"stale_basis_unavailable":      cacheReused,
-	"validated_reuse":              cacheReused,
-	"auth_reuse_restricted":        cacheReuseRefused,
-	"route_ownership_mismatch":     cacheReuseRefused,
-	"route_policy_mismatch":        cacheReuseRefused,
-	"disk_read_failed":             cacheReuseRefused,
-	"fill_lock_not_reusable":       cacheReuseRefused,
+	// Recorded when the origin's headers arrive, after the lookup missed.
+	"sse_bypass":                    cacheNotStored,
+	"interim_response_not_captured": cacheNotStored,
+	"response_stored":               cacheStored,
+	"fresh_hit":                     cacheReused,
+	"stale_while_revalidate":        cacheReused,
+	"stale_reuse":                   cacheReused,
+	"stale_if_error_reuse":          cacheReused,
+	"stale_basis_unavailable":       cacheReused,
+	"validated_reuse":               cacheReused,
+	"auth_reuse_restricted":         cacheReuseRefused,
+	"route_ownership_mismatch":      cacheReuseRefused,
+	"route_policy_mismatch":         cacheReuseRefused,
+	"disk_read_failed":              cacheReuseRefused,
+	"fill_lock_not_reusable":        cacheReuseRefused,
 }
 
 // cacheFinding completes d for the cache question. d already carries the
@@ -477,6 +479,9 @@ func decisionFinding(d *adminapi.Diagnosis, in Input, sel *adminapi.DiagnosisSel
 	case cacheNotStored:
 		d.Code = adminapi.DiagnosisCacheNotStored
 		d.Summary = head + ": the response was not stored."
+		if newest.Reason == "sse_bypass" {
+			d.Summary = head + ": the lookup missed and the origin answered with a live event stream, which was served without being captured or stored."
+		}
 		if newest.Reason == fillLockTimeout {
 			// No cached response existed yet: the request stopped waiting
 			// for another request's fill and went to the origin uncached.
