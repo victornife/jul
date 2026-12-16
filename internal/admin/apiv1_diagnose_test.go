@@ -420,7 +420,8 @@ func TestDiagnoseRejectsInvalidScope(t *testing.T) {
 
 // TestDiagnoseRedirectRecordKeepsTheSentPath: a server that redirects to
 // HTTPS answers before the router canonicalizes, so its record keeps
-// /api//x and a request ID binds to it as sent.
+// /api//x and a request ID binds to it as sent; any other server's record
+// is canonical.
 func TestDiagnoseRedirectRecordKeepsTheSentPath(t *testing.T) {
 	f := newDiagnoseFixture()
 	f.cfg.Servers[0].RedirectHTTPS = 443
@@ -429,6 +430,22 @@ func TestDiagnoseRedirectRecordKeepsTheSentPath(t *testing.T) {
 	_, d, body := diagnoseRequest(t, s, `{"host":"127.0.0.1:18081","path":"/api//x","request_id":"r1"}`, context.Background())
 	if d.Code == adminapi.DiagnosisAmbiguous {
 		t.Fatalf("redirect record: %s", body)
+	}
+
+	// Configurations out of step still route through a canonicalizing
+	// server, so its /api/x record binds to /api//x as it does to /api/x.
+	f = newDiagnoseFixture()
+	f.logs = append(f.logs, observability.LogEntry{Time: time.Now(), Method: "GET", Host: "127.0.0.1", Path: "/api/x", Status: 200, RequestID: "r1"})
+	deps := f.deps()
+	short := diagnoseFixtureConfig()
+	short.Servers[0].Locations = short.Servers[0].Locations[:2]
+	deps.LiveSnapshot = func() server.LiveSnapshot {
+		return server.LiveSnapshot{EffectiveConfig: f.cfg, RawConfig: short, Generation: 1}
+	}
+	s = newTestServer(t, config.AdminConfig{}, deps)
+	_, want, _ := diagnoseRequest(t, s, `{"host":"127.0.0.1:18081","path":"/api/x","request_id":"r1"}`, context.Background())
+	if _, d, body = diagnoseRequest(t, s, `{"host":"127.0.0.1:18081","path":"/api//x","request_id":"r1"}`, context.Background()); d.Code != want.Code || d.Code == adminapi.DiagnosisAmbiguous {
+		t.Fatalf("out of step: %s, want %s", body, want.Code)
 	}
 }
 

@@ -601,7 +601,17 @@ func TestDiagnoseCacheReadsTheRoutedPath(t *testing.T) {
 			}
 		})
 	}
-	code, d, body := cacheDiagnose(t, handler, cacheLegacyToken, `{"question":"cache","host":"example.com","path":"/app//other"}`)
+	// Stopped before the simulation, the suggested inspection still reads
+	// the routed path.
+	s.diagnoses.Store("shared", struct{}{})
+	code, d, body := cacheDiagnose(t, handler, cacheLegacyToken, `{"question":"cache","host":"example.com","path":"/app//page"}`)
+	s.diagnoses.Delete("shared")
+	if code != http.StatusOK || d.Code != adminapi.DiagnosisLimitReached || !slices.ContainsFunc(d.NextCheck.Jul, func(c adminapi.DiagnosisNativeCheck) bool {
+		return strings.Contains(c.CLI, "cache inspect") && strings.Contains(c.CLI, " /app/page --")
+	}) {
+		t.Fatalf("limit: %d %s", code, body)
+	}
+	code, d, body = cacheDiagnose(t, handler, cacheLegacyToken, `{"question":"cache","host":"example.com","path":"/app//other"}`)
 	if code != http.StatusOK || d.Code != adminapi.DiagnosisCacheNoEvidence {
 		t.Fatalf("%d %s", code, body)
 	}
