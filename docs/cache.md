@@ -1932,7 +1932,8 @@ way, they are also withheld and the finding asks you to diagnose again. `observa
 `--request-id`. Each decision read is audited as a `cache.inspect` event and
 shares the cache-inspection concurrency budget; when that budget is in use the
 finding is `evidence.limit_reached`. The next check is always the read-only
-`jul cache inspect --host … --prefix … --json` (or `--uri` for `/`).
+`jul cache inspect --host … --prefix … --json` (or `--uri` for `/`) for the
+path the cache keys: after a location rewrite, the rewritten path.
 
 To record decisions, enable sampling (hot-reloadable), send the request, then
 diagnose within 60 seconds:

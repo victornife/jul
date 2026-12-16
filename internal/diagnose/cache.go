@@ -155,7 +155,7 @@ func cacheFinding(d *adminapi.Diagnosis, in Input) {
 		d.Code = adminapi.DiagnosisLimitReached
 		d.Evidence = append(d.Evidence, unavailable("budget reached: "+obs.Limit))
 		d.Summary = "Diagnosis stopped at the " + obs.Limit + " budget before the evidence was complete. No conclusion is drawn."
-		d.NextCheck = next("Retry once your other diagnosis finishes, or inspect the cache directly.", cacheInspectCheck(in.Scope))
+		d.NextCheck = next("Retry once your other diagnosis finishes, or inspect the cache directly.", cacheInspectCheck(in))
 		d.NextCheck.Docs = DocsCacheDiagnose
 		return
 	}
@@ -163,7 +163,7 @@ func cacheFinding(d *adminapi.Diagnosis, in Input) {
 		d.Code = adminapi.DiagnosisLimitReached
 		d.Evidence = append(d.Evidence, cacheUnavailable("budget reached: cache inspection concurrency"))
 		d.Summary = "Diagnosis stopped at the cache inspection concurrency budget before the evidence was complete. No conclusion is drawn."
-		d.NextCheck = next("Retry once the other cache inspections finish.", cacheInspectCheck(in.Scope))
+		d.NextCheck = next("Retry once the other cache inspections finish.", cacheInspectCheck(in))
 		d.NextCheck.Docs = DocsCacheDiagnose
 		return
 	}
@@ -206,7 +206,7 @@ func cacheFinding(d *adminapi.Diagnosis, in Input) {
 		d.Code = adminapi.DiagnosisStaleGeneration
 		d.Freshness.State = "stale"
 		d.Summary = "The request reference predates the serving target: " + why + ". The cache policy describes the current target, not necessarily the one that handled the request."
-		d.NextCheck = next("Send the request again under the current target and diagnose it.", statusCheck(), cacheInspectCheck(in.Scope))
+		d.NextCheck = next("Send the request again under the current target and diagnose it.", statusCheck(), cacheInspectCheck(in))
 		d.NextCheck.Request = copyableRequest(in)
 		return
 	}
@@ -214,7 +214,7 @@ func cacheFinding(d *adminapi.Diagnosis, in Input) {
 		d.Code = adminapi.DiagnosisRouteIndeterminate
 		d.Summary = fmt.Sprintf("The cache policy depends on the selected location, and the selection depends on request headers or query parameters, which a diagnosis does not take (%s). No cache conclusion is drawn.",
 			strings.Join(in.Simulation.Indeterminate, ", "))
-		d.NextCheck = next("Compare the client headers and query string with the named routing conditions, then inspect the cache for the path.", statusCheck(), cacheInspectCheck(in.Scope))
+		d.NextCheck = next("Compare the client headers and query string with the named routing conditions, then inspect the cache for the path.", statusCheck(), cacheInspectCheck(in))
 		d.NextCheck.Docs = DocsPredicates
 		return
 	}
@@ -260,7 +260,7 @@ func cacheFinding(d *adminapi.Diagnosis, in Input) {
 		d.Code = adminapi.DiagnosisMalformed
 		d.Evidence = append(d.Evidence, cacheUnavailable(orDefault(in.Cache.Detail, "the cache inspector is not available in this process")))
 		d.Summary = "The cache decision samples could not be read, so no cache conclusion is drawn."
-		d.NextCheck = next("Inspect the cache directly.", statusCheck(), cacheInspectCheck(in.Scope))
+		d.NextCheck = next("Inspect the cache directly.", statusCheck(), cacheInspectCheck(in))
 		d.NextCheck.Docs = DocsCacheDiagnose
 		return
 	case CacheUnscoped:
@@ -385,7 +385,7 @@ func decisionFinding(d *adminapi.Diagnosis, in Input, sel *adminapi.DiagnosisSel
 		d.Code = adminapi.DiagnosisAmbiguous
 		d.Summary = fmt.Sprintf("The serving configuration selects %s, which the cache handles. %d requests to this path used request ID %s in the last %s, and the cache recorded decisions for each, so they cannot say which request you mean.",
 			describeSelection(sel), len(exchanges), id, decisionWindowLabel)
-		d.NextCheck = next("Send the request again with a unique X-Request-ID and diagnose that ID within "+decisionWindowLabel+".", cacheInspectCheck(in.Scope))
+		d.NextCheck = next("Send the request again with a unique X-Request-ID and diagnose that ID within "+decisionWindowLabel+".", cacheInspectCheck(in))
 		d.NextCheck.Request = copyableRequest(in)
 		d.NextCheck.Docs = DocsCacheDiagnose
 		return
@@ -396,7 +396,7 @@ func decisionFinding(d *adminapi.Diagnosis, in Input, sel *adminapi.DiagnosisSel
 		d.Code = adminapi.DiagnosisAmbiguous
 		d.Summary = fmt.Sprintf("The serving configuration selects %s, which the cache handles. The cache recorded %d decision(s) under request ID %s in the last %s, but none for a %s request on %s, so they describe a different request and decide nothing for this one.",
 			describeSelection(sel), unbound, id, decisionWindowLabel, in.Scope.Method, sel.Listen)
-		d.NextCheck = next("Check the method and listener the request used, or send it again with a unique X-Request-ID, and diagnose it within "+decisionWindowLabel+".", cacheInspectCheck(in.Scope))
+		d.NextCheck = next("Check the method and listener the request used, or send it again with a unique X-Request-ID, and diagnose it within "+decisionWindowLabel+".", cacheInspectCheck(in))
 		d.NextCheck.Request = copyableRequest(in)
 		d.NextCheck.Docs = DocsCacheDiagnose
 		return
@@ -442,7 +442,7 @@ func decisionFinding(d *adminapi.Diagnosis, in Input, sel *adminapi.DiagnosisSel
 		case others > 0:
 			confirm = "Send the request again with a unique X-Request-ID and diagnose that ID within " + window + "."
 		}
-		d.NextCheck = next(confirm, cacheInspectCheck(in.Scope))
+		d.NextCheck = next(confirm, cacheInspectCheck(in))
 		d.NextCheck.Request = copyableRequest(in)
 		d.NextCheck.Docs = DocsCacheDiagnose
 		return
@@ -455,7 +455,7 @@ func decisionFinding(d *adminapi.Diagnosis, in Input, sel *adminapi.DiagnosisSel
 		d.Code = adminapi.DiagnosisStaleGeneration
 		d.Freshness.State = "stale"
 		d.Summary = fmt.Sprintf("The request reference predates the serving target: serving generation %d handled the request the deciding cache decision (%s) was made for, and the simulation describes generation %d. The cache policy describes the current target, not necessarily the one that handled the request.", g, newest.Reason, current)
-		d.NextCheck = next("Send the request again under the current target and diagnose it.", statusCheck(), cacheInspectCheck(in.Scope))
+		d.NextCheck = next("Send the request again under the current target and diagnose it.", statusCheck(), cacheInspectCheck(in))
 		d.NextCheck.Request = copyableRequest(in)
 		d.NextCheck.Docs = DocsCacheDiagnose
 		return
@@ -527,7 +527,7 @@ func decisionFinding(d *adminapi.Diagnosis, in Input, sel *adminapi.DiagnosisSel
 	if confirm == "" {
 		confirm = "Inspect the cache for the path."
 	}
-	d.NextCheck = next(confirm, cacheInspectCheck(in.Scope))
+	d.NextCheck = next(confirm, cacheInspectCheck(in))
 	if d.Conclusion == adminapi.ConclusionUnknown {
 		d.NextCheck.Request = copyableRequest(in)
 	}
@@ -654,16 +654,22 @@ func inspectablePath(p string) string {
 	return b.String()
 }
 
-// cacheInspectCheck names the read-only cache inspection for the path.
-func cacheInspectCheck(sc adminapi.DiagnosisScope) adminapi.DiagnosisNativeCheck {
+// cacheInspectCheck names the read-only cache inspection for the path the
+// cache keys: a location rewrite stores under the rewritten path, not the one
+// the client sent.
+func cacheInspectCheck(in Input) adminapi.DiagnosisNativeCheck {
+	return inspectCheck(in.Scope.Host, orDefault(in.Simulation.CachePath, in.Scope.Path))
+}
+
+func inspectCheck(host, path string) adminapi.DiagnosisNativeCheck {
 	// A prefix selector also shows query variants; it refuses "/", "*"
 	// and "//", where the exact URI is inspected instead.
 	flag := " --prefix "
-	if sc.Path == "/" || strings.Contains(sc.Path, "*") || strings.Contains(sc.Path, "//") {
+	if path == "/" || strings.Contains(path, "*") || strings.Contains(path, "//") {
 		flag = " --uri "
 	}
 	return adminapi.DiagnosisNativeCheck{
-		CLI:        "jul cache inspect --host " + shellQuote(sc.Host) + flag + shellQuote(inspectablePath(sc.Path)) + " --json",
+		CLI:        "jul cache inspect --host " + shellQuote(host) + flag + shellQuote(inspectablePath(path)) + " --json",
 		API:        "POST /api/v1/cache/inspect",
 		Permission: PermCacheInspect,
 		Purpose:    "read the cached representations and the sampled decisions for the path; inspection changes nothing",

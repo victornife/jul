@@ -366,7 +366,7 @@ func TestCacheInspectCheckSelector(t *testing.T) {
 		"/100%":  "--prefix '/100%25'",
 		"/glob*": "--uri '/glob*'",
 	} {
-		got := cacheInspectCheck(adminapi.DiagnosisScope{Host: "example.com", Path: path}).CLI
+		got := inspectCheck("example.com", path).CLI
 		if !strings.Contains(got, want) || !strings.HasPrefix(got, "jul cache inspect --host example.com ") {
 			t.Fatalf("%s: %s", path, got)
 		}
@@ -631,6 +631,12 @@ func TestCacheDecisionClientPath(t *testing.T) {
 		if ev.Decision != nil && (ev.Path != "/api/" || ev.Decision.ForRequest != (ev.Decision.Reason == "response_stored")) {
 			t.Fatalf("legacy evidence: %+v %+v", ev, ev.Decision)
 		}
+	}
+	// The cache keys and records under the rewritten path: inspect that one.
+	if !slices.ContainsFunc(d.NextCheck.Jul, func(c adminapi.DiagnosisNativeCheck) bool {
+		return strings.Contains(c.CLI, "jul cache inspect") && strings.Contains(c.CLI, "--prefix /api/")
+	}) {
+		t.Fatalf("legacy next check does not inspect the cache path: %+v", d.NextCheck)
 	}
 	legacy.Scope.RequestID = ""
 	if d := Diagnose(legacy); d.Code != adminapi.DiagnosisCacheStoredObserved {
