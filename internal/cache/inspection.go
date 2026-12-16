@@ -433,7 +433,8 @@ func (c *Cache) InspectScope(ctx context.Context, sel NormalizedSelector) (Inspe
 		if now.Before(b.overwroteUntil) {
 			out.Warnings = append(out.Warnings, "decision_samples_overwritten")
 		}
-		for _, d := range b.records {
+		for i := range b.records {
+			d := b.records[(b.next+i)%len(b.records)]
 			if !sel.matchesInspectionRoutePath(d.Path) {
 				continue
 			}

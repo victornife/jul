@@ -93,6 +93,17 @@ func cacheDiagnose(t *testing.T, handler http.Handler, token, body string) (int,
 
 const cacheBody = `{"question":"cache","host":"example.com","path":"/app/page"}`
 
+type coarseClockInspector struct{ *cache.Cache }
+
+func (c coarseClockInspector) InspectScope(ctx context.Context, sel cache.NormalizedSelector) (cache.Inspection, error) {
+	data, err := c.Cache.InspectScope(ctx, sel)
+	now := time.Now()
+	for i := range data.Decisions {
+		data.Decisions[i].ObservedAt = now
+	}
+	return data, err
+}
+
 // TestDiagnoseCacheReadsEverySpelling: the cache keys a decision by the
 // client's escaped URI and Host, so one sent as /app/%70age or with the
 // listener port in Host still decides the diagnosis of /app/page on
@@ -421,7 +432,7 @@ func TestDiagnoseCacheRangeFallbackNamesTheFill(t *testing.T) {
 		req := httptest.NewRequest("GET", "http://example.com/app/page", nil)
 		req.Header.Set("Range", "bytes=0-1")
 		h.ServeHTTP(httptest.NewRecorder(), req)
-		s := newTestServer(t, config.AdminConfig{Token: cacheLegacyToken}, cacheDiagnoseDeps(cfg, c))
+		s := newTestServer(t, config.AdminConfig{Token: cacheLegacyToken}, cacheDiagnoseDeps(cfg, coarseClockInspector{c}))
 		req = httptest.NewRequest(http.MethodPost, "/api/v1/diagnose", strings.NewReader(cacheBody))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+cacheLegacyToken)
@@ -1026,7 +1037,7 @@ func TestDiagnoseCacheRechecksAuthorizationAfterRead(t *testing.T) {
 func TestDiagnoseCacheEventStreamWasLookedUp(t *testing.T) {
 	diagnoseID := func(t *testing.T, cfg *config.Config, c *cache.Cache, id string) adminapi.Diagnosis {
 		t.Helper()
-		s := newTestServer(t, config.AdminConfig{Token: cacheLegacyToken}, cacheDiagnoseDeps(cfg, c))
+		s := newTestServer(t, config.AdminConfig{Token: cacheLegacyToken}, cacheDiagnoseDeps(cfg, coarseClockInspector{c}))
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/diagnose", strings.NewReader(`{"question":"cache","host":"example.com","path":"/app/page","request_id":"`+id+`"}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+cacheLegacyToken)

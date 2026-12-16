@@ -790,6 +790,9 @@ func (s *Server) observeCache(ctx context.Context, cfg *config.Config, sim diagn
 		in.Decisions = append(in.Decisions, diagnose.CacheDecision{Reason: d.Reason, Stage: d.Stage, NextStep: d.NextStep, Time: d.ObservedAt, HasQuery: d.HasQuery, RequestID: d.RequestID, Exchange: d.Exchange, Refresh: d.Refresh, Method: d.Method, Listen: d.Listen,
 			Path: decoded, ClientPath: d.ClientPath, Generation: d.Generation, RecordedHost: recorded, RecordedPath: d.Path, HostUnlisted: unlisted})
 	}
+	// Inspection gives insertion order, oldest first. Break timestamp ties
+	// with that order so later outcomes follow their causes even on coarse clocks.
+	slices.Reverse(in.Decisions)
 	sort.SliceStable(in.Decisions, func(i, j int) bool { return in.Decisions[i].Time.After(in.Decisions[j].Time) })
 	in.Overwritten = slices.Contains(data.Warnings, "decision_samples_overwritten")
 	in.State = diagnose.CacheRead
