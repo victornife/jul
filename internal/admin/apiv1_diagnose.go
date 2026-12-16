@@ -348,10 +348,14 @@ func (s *Server) simulateServing(live server.LiveSnapshot, scope adminapi.Diagno
 		return diagnose.Simulation{Problem: "no server block on the selected listener accepts host " + scope.Host + ".", ServesSentPath: true}, listeners
 	}
 	raw := live.RawConfig
-	if !alignedServer(raw, cfg, ex.ServerIndex) {
-		return diagnose.Simulation{Problem: "the published configuration does not align with the serving one, so the selection is not shown.", Candidates: len(ex.Candidates)}, listeners
-	}
 	if cfg.Servers[ex.ServerIndex].RedirectHTTPS != 0 {
+		if !alignedServer(raw, cfg, ex.ServerIndex) {
+			return diagnose.Simulation{
+				Problem:        "the published configuration does not align with the serving one, so the selection is not shown.",
+				Candidates:     len(ex.Candidates),
+				ServesSentPath: true,
+			}, listeners
+		}
 		return diagnose.Simulation{
 			Selected: &adminapi.DiagnosisSelection{
 				Listen: raw.Servers[ex.ServerIndex].Listen, MatchType: "listener",
@@ -361,6 +365,9 @@ func (s *Server) simulateServing(live server.LiveSnapshot, scope adminapi.Diagno
 			BackendsKnown:  true,
 			ServesSentPath: true,
 		}, listeners
+	}
+	if !alignedServer(raw, cfg, ex.ServerIndex) {
+		return diagnose.Simulation{Problem: "the published configuration does not align with the serving one, so the selection is not shown.", Candidates: len(ex.Candidates)}, listeners
 	}
 	if why := unevaluatedPredicates(raw, cfg, ex, scope.Method); len(why) > 0 {
 		return diagnose.Simulation{Indeterminate: why, Problem: "the selection depends on request headers or query parameters.", Candidates: len(ex.Candidates)}, listeners

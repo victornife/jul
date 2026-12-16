@@ -137,7 +137,8 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   (`/app/page`), instead of reporting no decision, or an ambiguous record
   when a request ID is given. A server that redirects to HTTPS answers before
   canonicalizing, so its records keep the path as sent and a request ID still
-  binds to them.
+  binds to them even when the published configuration is out of step with the
+  serving one; the selection remains withheld.
   Each cache decision sample is now kept for its own 60 seconds: previously
   one timer cleared the whole buffer 60 seconds after its first record, so a
   decision recorded late in that window vanished early, and a wrapped buffer

@@ -1960,7 +1960,8 @@ records that form, so decisions, the access-log record a request ID names,
 request binding and the suggested inspection use `/app/page`, and a
 limitation says so. A server that redirects to HTTPS answers before
 canonicalizing, so a route diagnosis there binds a request ID to the path as
-sent.
+sent, even when the published configuration is out of step with the serving
+configuration (in which case the route selection remains withheld).
 
 To record decisions, enable sampling (hot-reloadable), send the request, then
 diagnose within 60 seconds:

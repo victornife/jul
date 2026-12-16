@@ -447,6 +447,23 @@ func TestDiagnoseRedirectRecordKeepsTheSentPath(t *testing.T) {
 	if _, d, body = diagnoseRequest(t, s, `{"host":"127.0.0.1:18081","path":"/api//x","request_id":"r1"}`, context.Background()); d.Code != want.Code || d.Code == adminapi.DiagnosisAmbiguous {
 		t.Fatalf("out of step: %s, want %s", body, want.Code)
 	}
+
+	// A serving HTTPS redirect keeps the sent path even when alignment
+	// prevents the diagnosis from showing its selection.
+	f = newDiagnoseFixture()
+	f.cfg.Servers[0].RedirectHTTPS = 443
+	f.logs = append(f.logs, observability.LogEntry{Time: time.Now(), Method: "GET", Host: "127.0.0.1", Path: "/api//x", Status: 301, RequestID: "r1"})
+	deps = f.deps()
+	short = diagnoseFixtureConfig()
+	short.Servers[0].Locations = short.Servers[0].Locations[:2]
+	deps.LiveSnapshot = func() server.LiveSnapshot {
+		return server.LiveSnapshot{EffectiveConfig: f.cfg, RawConfig: short, Generation: 1}
+	}
+	s = newTestServer(t, config.AdminConfig{}, deps)
+	_, d, body = diagnoseRequest(t, s, `{"host":"127.0.0.1:18081","path":"/api//x","request_id":"r1"}`, context.Background())
+	if d.Code == adminapi.DiagnosisAmbiguous || d.Evidence[0].Selected != nil {
+		t.Fatalf("misaligned redirect: %s", body)
+	}
 }
 
 func TestDiagnoseWithoutTailOrConfig(t *testing.T) {
