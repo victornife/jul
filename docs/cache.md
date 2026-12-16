@@ -1899,7 +1899,9 @@ the decision behind the finding. Inspection never shows the request ID a
 decision was made for. Without `--request-id`, only a decision for the
 diagnosed method, listener and path decides. Decisions are bound to the path
 the client sent, before any location `rewrite`, so diagnose a rewritten
-request by its original path; the finding explains the rewrite. A request
+request by its original path; the finding explains the rewrite. A path with
+escaped or non-ASCII characters (`/app/café`, `/app/caf%C3%A9`) is matched in
+its decoded form, as the access log records it. A request
 dispatched by the serving generation before a reload reports
 `evidence.stale_generation` even when its response was stored afterwards.
 `stale_if_error` and other validation steps are context, not outcomes: a

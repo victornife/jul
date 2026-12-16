@@ -584,6 +584,21 @@ func cacheUnavailable(detail string) adminapi.DiagnosisEvidence {
 	return adminapi.DiagnosisEvidence{Type: "unavailable", Source: "cache.decisions", Detail: detail}
 }
 
+// inspectablePath escapes a decoded path only where cache inspection refuses
+// the raw byte (non-ASCII, control, space, '%' or backslash); other bytes stay
+// as clients usually send them.
+func inspectablePath(p string) string {
+	var b strings.Builder
+	for i := 0; i < len(p); i++ {
+		if c := p[i]; c <= 0x20 || c >= 0x7f || c == '%' || c == '\\' {
+			fmt.Fprintf(&b, "%%%02X", c)
+		} else {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
 // cacheInspectCheck names the read-only cache inspection for the path.
 func cacheInspectCheck(sc adminapi.DiagnosisScope) adminapi.DiagnosisNativeCheck {
 	// A prefix selector also shows query variants; it refuses "/", "*"
@@ -593,7 +608,7 @@ func cacheInspectCheck(sc adminapi.DiagnosisScope) adminapi.DiagnosisNativeCheck
 		flag = " --uri "
 	}
 	return adminapi.DiagnosisNativeCheck{
-		CLI:        "jul cache inspect --host " + shellQuote(sc.Host) + flag + shellQuote(sc.Path) + " --json",
+		CLI:        "jul cache inspect --host " + shellQuote(sc.Host) + flag + shellQuote(inspectablePath(sc.Path)) + " --json",
 		API:        "POST /api/v1/cache/inspect",
 		Permission: PermCacheInspect,
 		Purpose:    "read the cached representations and the sampled decisions for the path; inspection changes nothing",

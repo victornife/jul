@@ -232,8 +232,9 @@ type DiagnosisCachePolicy struct {
 }
 
 // DiagnosisCacheDecision is one sampled cache decision, as cache inspection
-// reports it. Samples are recorded per path and name no request; ForRequest
-// says the cache made this decision for the diagnosed request ID.
+// reports it. Samples are recorded per path; ForRequest says the cache made
+// this decision for the diagnosed request (its ID, method, listener, client
+// path and serving generation).
 type DiagnosisCacheDecision struct {
 	Reason     string `json:"reason"`
 	Stage      string `json:"stage"`

@@ -681,7 +681,14 @@ func (s *Server) observeCache(ctx context.Context, cfg *config.Config, sim diagn
 	if sim.CachePath != "" {
 		path = sim.CachePath
 	}
+	// The cache keys decisions by the escaped request URI, while the scope,
+	// the access log and the client path carry the decoded path. A path that
+	// needs escaping has several escaped spellings, so it is read through the
+	// host selector and compared decoded below.
 	sel, err := cache.ParseInspectionSelector(cache.Selector{Kind: cache.SelectorPrefix, Host: scope.Host, Prefix: path}, cfg)
+	if (&url.URL{Path: path}).EscapedPath() != path {
+		err = errors.New("path needs escaping")
+	}
 	if err != nil {
 		// A prefix refuses "/" and some literal paths; the host selector
 		// reads the same decisions, filtered to the path below.
@@ -703,11 +710,17 @@ func (s *Server) observeCache(ctx context.Context, cfg *config.Config, sim diagn
 		return in, false
 	}
 	for _, d := range data.Decisions {
-		if d.Path != path {
+		decoded := d.Path
+		if strings.IndexByte(decoded, '%') >= 0 {
+			if p, err := url.PathUnescape(decoded); err == nil {
+				decoded = p
+			}
+		}
+		if decoded != path {
 			continue
 		}
 		in.Decisions = append(in.Decisions, diagnose.CacheDecision{Reason: d.Reason, Stage: d.Stage, NextStep: d.NextStep, Time: d.ObservedAt, HasQuery: d.HasQuery, RequestID: d.RequestID, Exchange: d.Exchange, Refresh: d.Refresh, Method: d.Method, Listen: d.Listen,
-			Path: d.Path, ClientPath: d.ClientPath, Generation: d.Generation})
+			Path: decoded, ClientPath: d.ClientPath, Generation: d.Generation})
 	}
 	sort.SliceStable(in.Decisions, func(i, j int) bool { return in.Decisions[i].Time.After(in.Decisions[j].Time) })
 	in.State = diagnose.CacheRead

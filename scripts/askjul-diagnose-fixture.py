@@ -57,6 +57,7 @@ import threading
 import time
 import tomllib
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -316,7 +317,7 @@ class Lab:
         return matches[0] if matches else None
 
     def send(self, req: dict, request_id: str, headers: dict | None = None) -> dict:
-        code, headers, body = http(req["method"], PROXY + req["path"],
+        code, headers, body = http(req["method"], PROXY + urllib.parse.quote(req["path"], safe="/"),
                                    headers={"X-Request-ID": request_id, **(headers or {})})
         echoed = {k.lower(): v for k, v in headers.items()}.get("x-request-id")
         if echoed != request_id:
@@ -325,13 +326,16 @@ class Lab:
         return {"status": code, "marker": marker_of(body), **({"x_cache": x_cache} if x_cache else {})}
 
     def cache_decisions(self, req: dict) -> list[dict]:
-        """The native cache decisions for the request's host and path, newest first."""
+        """The native cache decisions for the request's host and decoded path, newest first.
+
+        Inspection reports the escaped path the cache keyed the decision under."""
         code, _, body = http("POST", ADMIN + "/api/v1/cache/inspect", token=self.cache_token,
-                             body={"selector": {"kind": "prefix", "host": req["host"], "prefix": req["path"]}})
+                             body={"selector": {"kind": "prefix", "host": req["host"],
+                                                "prefix": urllib.parse.quote(req["path"], safe="/")}})
         if code != 200:
             raise FixtureError(f"cache inspect returned {code}")
         decisions = json.loads(body)["inspection"].get("decisions") or []
-        exact = [d for d in decisions if d.get("path") == req["path"]]
+        exact = [{**d, "path": req["path"]} for d in decisions if urllib.parse.unquote(d.get("path", "")) == req["path"]]
         return sorted(exact, key=lambda d: d["observed_at"], reverse=True)
 
     def close(self) -> None:

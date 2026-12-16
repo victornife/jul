@@ -252,6 +252,42 @@ func TestDiagnoseCacheReadDecisions(t *testing.T) {
 		}
 	})
 
+	t.Run("an escaped path binds in its decoded form", func(t *testing.T) {
+		cfg := cacheDiagnoseConfig(true)
+		fake := &countingInspector{decisions: []cache.CacheDecision{
+			{Reason: "response_stored", Stage: "publication", Path: "/app/caf%C3%A9", ObservedAt: now.Add(-time.Second), RequestID: "esc-1", Method: "GET", Listen: "127.0.0.1:18081"},
+			{Reason: "cookie_bypass", Stage: "bypass", Path: "/app/caf%c3%a9", ObservedAt: now, RequestID: "esc-2", Method: "GET", Listen: "127.0.0.1:18081"},
+			{Reason: "fresh_hit", Stage: "reuse", Path: "/app/cafe", ObservedAt: now, RequestID: "plain", Method: "GET", Listen: "127.0.0.1:18081"},
+		}}
+		s := newTestServer(t, legacy, cacheDiagnoseDeps(cfg, fake))
+		if d := post(s, `{"question":"cache","host":"example.com","path":"/app/café","request_id":"esc-1"}`); d.Code != adminapi.DiagnosisCacheStoredObserved {
+			t.Fatalf("esc-1: %s %q", d.Code, d.Summary)
+		}
+		if sel := fake.selectors[0]; sel.Kind != cache.SelectorHost {
+			t.Fatalf("a path that needs escaping is read by host: %+v", sel)
+		}
+		d := post(s, `{"question":"cache","host":"example.com","path":"/app/café"}`)
+		if d.Code != adminapi.DiagnosisCacheBypassObserved {
+			t.Fatalf("newest decision: %s %q", d.Code, d.Summary)
+		}
+		for _, ev := range d.Evidence {
+			if ev.Decision != nil && ev.Path != "/app/café" {
+				t.Fatalf("decision for another path: %+v", ev)
+			}
+		}
+		d = post(s, `{"question":"cache","host":"example.com","path":"/app/café","request_id":"plain"}`)
+		if d.Code != adminapi.DiagnosisCacheNoEvidence {
+			t.Fatalf("another path's ID: %s %q", d.Code, d.Summary)
+		}
+		escaped := false
+		for _, c := range d.NextCheck.Jul {
+			escaped = escaped || strings.Contains(c.CLI, "--prefix '/app/caf%C3%A9'")
+		}
+		if !escaped {
+			t.Fatalf("next check does not name the escaped path: %+v", d.NextCheck.Jul)
+		}
+	})
+
 	t.Run("an env-backed listener binds by its resolved address", func(t *testing.T) {
 		cfg := cacheDiagnoseConfig(true)
 		raw := cacheDiagnoseConfig(true)

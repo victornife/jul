@@ -1572,6 +1572,47 @@
       }
     },
     {
+      "id": "C19-escaped-path",
+      "request_id": "diag-c19",
+      "request": {
+        "path": "/api/café"
+      },
+      "send": [
+        {}
+      ],
+      "expected": [
+        "cache.stored_observed",
+        "likely"
+      ],
+      "product": {
+        "code": "cache.stored_observed",
+        "conclusion": "likely",
+        "question": "cache",
+        "policy": {
+          "enabled": true,
+          "route": true,
+          "action_cacheable": true,
+          "method_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true
+        },
+        "decisions": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "for_request": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "background": [],
+        "provider": "not_used"
+      }
+    },
+    {
       "id": "C5-samples-off",
       "request_id": "diag-c5-samples-off",
       "edit": [

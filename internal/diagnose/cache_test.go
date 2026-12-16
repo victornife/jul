@@ -340,7 +340,10 @@ func TestCacheInspectCheckSelector(t *testing.T) {
 		"/api/":  "--prefix /api/",
 		"/":      "--uri /",
 		"/a//b":  "--uri /a//b",
-		"/x y's": `--prefix '/x y'\''s'`,
+		"/x y's": `--prefix '/x%20y'\''s'`,
+		"/x'y":   `--prefix '/x'\''y'`,
+		"/café":  "--prefix '/caf%C3%A9'",
+		"/100%":  "--prefix '/100%25'",
 		"/glob*": "--uri '/glob*'",
 	} {
 		got := cacheInspectCheck(adminapi.DiagnosisScope{Host: "example.com", Path: path}).CLI
