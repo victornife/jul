@@ -281,8 +281,10 @@ either: "How do I set up HTTP/3, optionally with WAF?" ("with or without",
 "if available", "if possible", "where supported") answers with the HTTP/3
 guidance on a build with HTTP/3 and without WAF, and adds "This build does
 not include: waf." A follow-up that only adds such a feature ("Optionally
-with zstd?" after a caching question) stays on the earlier topic. DNS
-discovery on Kubernetes needs no `kubernetes` support. A feature is named only by its whole name: "How do I route
+with zstd?" after a caching question) stays on the earlier topic. DNS or
+Consul discovery on Kubernetes needs no `kubernetes` support. A feature that
+only qualifies what you ask about ("How do I avoid ACME rate limits?", "Why
+is my browser not using HTTP/3?") is the subject, not an exclusion. A feature is named only by its whole name: "How do I route
 application traffic to a web server through a firewall?" is not a WAF
 question, because those words occur apart.
 

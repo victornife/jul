@@ -590,8 +590,8 @@ func capabilityMentions(question string) (required, optional []string) {
 
 // nearDiscovery reports whether a discovery word ("discover upstreams from
 // Kubernetes", "Kubernetes for service discovery") sits within three words of
-// words[at] in the same clause. DNS discovery ("DNS discovery in Kubernetes",
-// "dns_srv discovery on Kubernetes") works on every build and does not count.
+// words[at] in the same clause. Another provider's discovery ("DNS discovery
+// in Kubernetes", "Consul discovery on Kubernetes") does not count.
 func nearDiscovery(words []string, at int) bool {
 	found := false
 	for _, step := range []int{-1, 1} {
@@ -599,15 +599,26 @@ func nearDiscovery(words []string, at int) bool {
 			if words[j] == "." || words[j] == "," || words[j] == "and" {
 				break
 			}
-			if words[j] == "dns" || words[j] == "srv" {
+			if in(discoveryProviders, words[j]) {
 				return false
 			}
-			if strings.HasPrefix(words[j], "discover") && (j == 0 || words[j-1] != "dns" && words[j-1] != "srv") {
+			if strings.HasPrefix(words[j], "discover") && !providedBy(words, j) {
 				found = true
 			}
 		}
 	}
 	return found
+}
+
+// providedBy reports whether another provider names the discovery word at
+// words[at]: "Consul discovery", "Consul service discovery".
+func providedBy(words []string, at int) bool {
+	for j := at - 1; j >= 0 && j >= at-2; j-- {
+		if in(discoveryProviders, words[j]) {
+			return true
+		}
+	}
+	return false
 }
 
 func abs(n int) int {
@@ -700,8 +711,8 @@ func questionWords(question string) []string {
 		}
 		return pair
 	})
-	text = noPrefix.ReplaceAllString(text, "without $1")
-	text = freeSuffix.ReplaceAllString(text, "without $1")
+	text = noPrefix.ReplaceAllString(text, "without $1 ,")
+	text = freeSuffix.ReplaceAllString(text, "without $1 ,")
 	text = clauseBreak.ReplaceAllString(text, " . ")
 	text = listComma.ReplaceAllString(text, " , ")
 	return strings.Fields(nonWord.ReplaceAllString(text, " "))
@@ -767,6 +778,16 @@ var (
 	exclusionPronouns     = wordSet("it them one")
 	// exclusionPronounParticles may complete the request: "turn it on".
 	exclusionPronounParticles = wordSet("on up back in enabled working")
+	// behaviourClauseStarts end a backward scan for the clause a "not use"
+	// cue sits in.
+	behaviourClauseStarts = wordSet(". , when while if and but without so")
+	// behaviourCopulas open a question about a subject's state: "Are
+	// clients not using HTTP/3?"
+	behaviourCopulas = wordSet("is are was were isn't aren't")
+	// discoveryProviders name a discovery mechanism other than Kubernetes:
+	// "Consul discovery on Kubernetes" runs on Kubernetes without needing
+	// Kubernetes discovery.
+	discoveryProviders = wordSet("dns srv dns_srv consul static")
 	// exclusionStates switch off the capabilities an opener names before them.
 	exclusionStates = wordSet("disabled off removed excluded deactivated unused")
 	// exclusionStateVerbs may precede a state: "with WAF turned off", "with
@@ -797,6 +818,11 @@ func exclusionMask(words []string) []bool {
 		if cue := cueAt(words, i); cue > 0 && (i < 2 || words[i-2] != "with" || words[i-1] != "or") &&
 			(i < 1 || !in(exclusionNegations, words[i-1]) && words[i-1] != "no") {
 			marked = capabilityList(words, i+cue, true)
+			if modifiesNoun(words, marked) || describesBehaviour(words, i) {
+				marked = -1
+			} else if marked > 0 && marked < len(words) && in(exclusionOnStates, words[marked]) {
+				marked++ // "without WAF enabled"
+			}
 		} else if in(exclusionStateOpeners, words[i]) &&
 			(!in(exclusionMainVerbs, words[i]) || i > 0 && !in(exclusionMainSubjects, words[i-1])) {
 			marked = switchedOff(words, capabilityList(words, i+1, false))
@@ -856,6 +882,46 @@ func capabilityList(words []string, end int, verbs bool) int {
 		clause = comma && !verbs && !slices.Contains(words[at:end], "and")
 		commas = commas || comma
 	}
+}
+
+// modifiesNoun reports whether the excluded list ending at words[end] only
+// qualifies the noun after it: "avoid ACME rate limits" and "avoid
+// WebAssembly plugin timeouts" ask about the feature's limits, not how to do
+// without it. A state ("without WAF enabled"), a gerund ("without WAF
+// interfering") or a function word ends the exclusion as usual.
+func modifiesNoun(words []string, end int) bool {
+	if end < 0 || end >= len(words) {
+		return false
+	}
+	w := words[end]
+	if _, stop := stopwords[w]; stop || len(w) < 2 || strings.ContainsAny(w, "'.,") ||
+		strings.HasSuffix(w, "ing") || in(exclusionLists, w) || in(exclusionVerbs, w) ||
+		in(exclusionStates, w) || in(exclusionOnStates, w) || in(exclusionStateVerbs, w) ||
+		in(exclusionStateLinks, w) || in(exclusionNegations, w) {
+		return false
+	}
+	return w[0] >= 'a' && w[0] <= 'z'
+}
+
+// describesBehaviour reports whether the "not use" cue at words[at] describes
+// what something else does rather than what the operator wants: "Why is my
+// browser not using HTTP/3?" and "Why are clients not using QUIC?" ask about
+// HTTP/3, while "How do I proxy, not using WAF?" excludes it.
+func describesBehaviour(words []string, at int) bool {
+	if words[at] != "not" {
+		return false
+	}
+	start := at
+	for start > 0 && !in(behaviourClauseStarts, words[start-1]) {
+		start--
+	}
+	switch {
+	case words[start] == "why":
+		return true
+	case in(behaviourCopulas, words[start]):
+		return start+1 < at && !in(exclusionMainSubjects, words[start+1]) && words[start+1] != "it"
+	}
+	return false
 }
 
 // listEnds reports whether a capability list item ending at words[at] is

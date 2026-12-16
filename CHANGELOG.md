@@ -44,8 +44,9 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   excluded feature stays excluded in follow-ups until a later turn asks for it.
   "I don't have WAF enabled, how do I turn it on?" and "How do I keep the WAF
   off for /health?" ask about WAF rather than excluding it, while "get it to
-  compress" or "add them to a pool" keeps the exclusion. DNS discovery on
-  Kubernetes is not gated on `kubernetes`, and "Optionally with zstd?" as a
+  compress" or "add them to a pool" keeps the exclusion. DNS or Consul
+  discovery on Kubernetes is not gated on `kubernetes`, "avoid ACME rate
+  limits" and "Why is my browser not using HTTP/3?" ask about the feature, and "Optionally with zstd?" as a
   follow-up stays on the earlier topic. Held-out conversations now cover a
   follow-up and a topic switch for each qualified family. CI replays them
   through `jul ask` and the Console API, which must match each other. A
