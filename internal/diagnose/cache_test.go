@@ -501,7 +501,7 @@ func TestCacheDecisionsNeedTheRequestMethodAndListener(t *testing.T) {
 		sample CacheDecision
 	}{
 		"HEAD":           {func(in *Input) { in.Scope.Method = "HEAD" }, stored},
-		"other listener": {func(in *Input) { in.Simulation.Selected.Listen = "127.0.0.1:18085" }, stored},
+		"other listener": {func(in *Input) { in.Simulation.ServingListen = "127.0.0.1:18085" }, stored},
 		"no binding":     {func(*Input) {}, unbound},
 	} {
 		in := cacheBase(notRequested(), tc.sample)
@@ -524,5 +524,13 @@ func TestCacheDecisionsNeedTheRequestMethodAndListener(t *testing.T) {
 	}
 	if d := diagnoseCacheRequest(t, "diag-1", stored); d.Code != adminapi.DiagnosisCacheStoredObserved {
 		t.Fatalf("bound GET: %s %q", d.Code, d.Summary)
+	}
+	// The displayed listener may be an unexpanded ${ENV} reference; the
+	// binding uses the resolved address the cache recorded.
+	in := cacheBase(notRequested(), stored)
+	in.Scope.RequestID = "diag-1"
+	in.Simulation.Selected.Listen = "${JUL_LISTEN}"
+	if d := Diagnose(in); d.Code != adminapi.DiagnosisCacheStoredObserved || strings.Contains(d.Summary, "127.0.0.1:18081") {
+		t.Fatalf("env-backed listener: %s %q", d.Code, d.Summary)
 	}
 }

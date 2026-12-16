@@ -587,6 +587,9 @@ Rules, applied in order. The first that matches decides the finding:
    with the scope's method and on the selected server block's listener, are
    candidates. The cache handler records the client's method on entry (before
    a `HEAD` fill becomes a `GET`) and the route's listener with each sample.
+   The selected listener is compared by its resolved address (an
+   `${env:NAME}` reference is expanded, as the cache records it); the
+   published finding keeps the configured value, never the expanded one.
    A decision with no recorded listener, or a request ID whose decisions all
    carry another method or listener, decides nothing: when no candidate
    decides and such a decision exists, the finding is `evidence.ambiguous`

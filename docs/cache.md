@@ -1876,7 +1876,10 @@ cache made for that request decide the finding, and they are marked "made for
 this request". A decision is the request's only when the request ID, the
 method (`--method`) and the listener the diagnosis selects (`--listen`, or the
 only listener that accepts the host) all match the request the cache served;
-the ID alone may name another request. When the cache recorded decisions under
+the ID alone may name another request. The listener is compared by its
+resolved address, so a `listen` written as an `${env:NAME}` reference binds
+the same as the literal address; the finding still shows the configured
+value. When the cache recorded decisions under
 the ID but none for that method and listener, for example a `GET` diagnosed as
 `HEAD`, or the same ID sent to another listener, the finding is
 `evidence.ambiguous` (`unknown`): the decisions stay listed as path-level

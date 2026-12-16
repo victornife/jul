@@ -992,6 +992,99 @@
       "restart": true
     },
     {
+      "id": "C13-env-backed-listener",
+      "request_id": "diag-c13",
+      "request": {
+        "path": "/api/c13"
+      },
+      "send": [
+        {}
+      ],
+      "expected": [
+        "cache.stored_observed",
+        "likely"
+      ],
+      "product": {
+        "code": "cache.stored_observed",
+        "conclusion": "likely",
+        "question": "cache",
+        "policy": {
+          "enabled": true,
+          "route": true,
+          "action_cacheable": true,
+          "method_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true
+        },
+        "decisions": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "for_request": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "background": [],
+        "provider": "not_used"
+      },
+      "restart": true,
+      "edit": [
+        [
+          "[observability.access_log]\n",
+          "[observability.access_log]\nenabled = false\n"
+        ],
+        [
+          "listen = \"127.0.0.1:18081\"",
+          "listen = \"${env:FIXTURE_CACHE_LISTEN}\""
+        ]
+      ]
+    },
+    {
+      "id": "C13b-env-backed-listener-named",
+      "request_id": "diag-c13",
+      "request": {
+        "path": "/api/c13"
+      },
+      "diagnose_as": {
+        "listen": "127.0.0.1:18081"
+      },
+      "expected": [
+        "cache.stored_observed",
+        "likely"
+      ],
+      "product": {
+        "code": "cache.stored_observed",
+        "conclusion": "likely",
+        "question": "cache",
+        "policy": {
+          "enabled": true,
+          "route": true,
+          "action_cacheable": true,
+          "method_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true
+        },
+        "decisions": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "for_request": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "background": [],
+        "provider": "not_used"
+      }
+    },
+    {
       "id": "C5-samples-off",
       "request_id": "diag-c5-samples-off",
       "edit": [

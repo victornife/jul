@@ -48,7 +48,7 @@ func base(target string, obs Observation) Input {
 	return Input{
 		Scope:         adminapi.DiagnosisScope{Method: "GET", Host: "127.0.0.1:18081", Path: "/api/", RequestID: "diag-1", IntendedTarget: api},
 		Key:           Key{Method: "GET", Host: "127.0.0.1", Path: "/api/"},
-		Simulation:    Simulation{Selected: selection(target), Candidates: 2},
+		Simulation:    Simulation{Selected: selection(target), Candidates: 2, ServingListen: "127.0.0.1:18081"},
 		Target:        live,
 		ActivatedAt:   activated,
 		HostListeners: []string{"127.0.0.1:18081"},

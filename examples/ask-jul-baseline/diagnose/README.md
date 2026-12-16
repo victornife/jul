@@ -14,7 +14,7 @@ use the [verify/recover runbook](verify-recover.md).
 | `lab-overlay.toml.in` | Fragment adding a JSON access-log file, a loopback admin listener on 18090 and five RBAC principals: an admin, the diagnosis reader (`status:read` and `observability:read`), the cache reader (adds `cache:inspect`), and two negative controls holding only `status:read` or only `ask:use`. Not a standalone configuration. |
 | `retry.toml` | Serving configuration for R1 and R2 (G3): `/api/` proxies to the pool `apipool`, whose first member, 18084, never listens, with one retry to 18083 |
 | `pool.toml` | Operator-authored P1 change for the [verification runbook](verify-recover.md#verify-an-operator-authored-change-p1): starting from `../fixed.toml`, `/api/` moves to the pool `apipool` (dead 18084, then 18083). Diagnose never proposes it. |
-| `cache.toml` | Serving configuration for the cache scenarios C1 to C12 (#804): the response cache with `decision_samples = true`; `/` proxies to 18082 uncached, `/api/` proxies to 18083 with `cache = true` and `bypass_cookies = ["session"]`, and `/api/swr/` proxies to the lab upstream on 18085 with `default_ttl = "1s"` and `stale_while_revalidate = "30s"` |
+| `cache.toml` | Serving configuration for the cache scenarios C1 to C13 (#804): the response cache with `decision_samples = true`; `/` proxies to 18082 uncached, `/api/` proxies to 18083 with `cache = true` and `bypass_cookies = ["session"]`, and `/api/swr/` proxies to the lab upstream on 18085 with `default_ttl = "1s"` and `stale_while_revalidate = "30s"` |
 | `ground-truth.json` | Expected native facts and the finding code for each scenario under each source profile, the expected product finding (`product`), the product negative controls, and the permission matrix |
 
 Run the oracle from the repository root with an extracted package binary:
@@ -64,10 +64,12 @@ C10-deciding-sample-capped         oracle=cache.stored_observed          product
 C9-shared-request-id               oracle=evidence.ambiguous             product=evidence.ambiguous
 C11-get-diagnosed-as-head          oracle=evidence.ambiguous             product=evidence.ambiguous
 C12-other-listener                 oracle=evidence.ambiguous             product=evidence.ambiguous
+C13-env-backed-listener            oracle=cache.stored_observed          product=cache.stored_observed
+C13b-env-backed-listener-named     oracle=cache.stored_observed          product=cache.stored_observed
 C5-samples-off                     oracle=cache.no_evidence              product=cache.no_evidence
 permissions {'anonymous_logs_tail': 401, 'reader_logs_tail': 200, 'reader_status': 200, 'reader_route_test': 403, 'admin_route_test': 200}
 product controls {'target_mismatch': [200, 'target.mismatch', 0], 'status_only': [200, 'evidence.permission_denied', False], 'ask_only': [403], 'anonymous': [401], 'duplicate_request_id': [200, 'evidence.ambiguous'], 'no_request_id': [200, 'evidence.observation_unavailable', True], 'sent_before_reload': [200, 'evidence.stale_generation']}
-PASS 8 route and 12 cache scenarios in 14.2s
+PASS 8 route and 14 cache scenarios in 14.3s
 ```
 
 Each scenario is classified twice. The `tail` column uses only the product
@@ -125,6 +127,8 @@ The cache scenarios (#804) restart Jul into `cache.toml`, because enabling
 | C9 | Access logging off; `/api/c9` sent twice under one request ID, stored and then bypassed with a cookie | `evidence.ambiguous` (`unknown`), with both decisions shown and a request to resend with a unique ID |
 | C11 | Access logging off; `/api/c11` sent as `GET` on 18081, then its ID diagnosed as `HEAD` | `evidence.ambiguous` (`unknown`); the `GET`'s `response_stored` is path-level context, not `for_request` |
 | C12 | A restart adds a second listener, 18086, for the same host; `/api/c12` sent as `GET` on 18081, then its ID diagnosed with `listen = "127.0.0.1:18086"` | `evidence.ambiguous` (`unknown`); the 18081 decision is path-level context, not `for_request` |
+| C13 | A restart writes the 18081 listener as `listen = "${env:FIXTURE_CACHE_LISTEN}"` (the lab sets it to `127.0.0.1:18081`); `/api/c13` sent, then diagnosed without `listen` | `cache.stored_observed` (`likely`), bound by the resolved address; the address is not disclosed |
+| C13b | The C13 request diagnosed again with `listen = "127.0.0.1:18081"` | `cache.stored_observed` (`likely`) |
 | C5 | A restart sets `decision_samples = false` (and drops the C12 listener), then a request | `cache.no_evidence`, with a copyable request |
 
 The cache oracle classifies each decision by its stage, independently of the

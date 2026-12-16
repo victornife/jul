@@ -378,6 +378,7 @@ func (s *Server) simulateServing(live server.LiveSnapshot, scope adminapi.Diagno
 		Backends:       backends,
 		BackendsKnown:  backendsKnown,
 		Location:       effectiveLoc,
+		ServingListen:  cfg.Servers[ex.ServerIndex].Listen,
 	}
 	if lp.Secure {
 		sim.Scheme = "https"

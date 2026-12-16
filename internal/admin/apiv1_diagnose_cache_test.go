@@ -251,6 +251,32 @@ func TestDiagnoseCacheReadDecisions(t *testing.T) {
 		}
 	})
 
+	t.Run("an env-backed listener binds by its resolved address", func(t *testing.T) {
+		cfg := cacheDiagnoseConfig(true)
+		raw := cacheDiagnoseConfig(true)
+		raw.Servers[0].Listen = "${JUL_CACHE_LISTEN}"
+		fake := &countingInspector{decisions: []cache.CacheDecision{
+			{Reason: "response_stored", Stage: "publication", Path: "/app/page", ObservedAt: now, RequestID: "env-1", Method: "GET", Listen: "127.0.0.1:18081"},
+		}}
+		deps := cacheDiagnoseDeps(cfg, fake)
+		deps.LiveSnapshot = func() server.LiveSnapshot {
+			return server.LiveSnapshot{EffectiveConfig: cfg, RawConfig: raw, EffectiveVersion: "ev1:cache", Generation: 1, ActivatedAt: time.Now().Add(-time.Hour)}
+		}
+		s := newTestServer(t, legacy, deps)
+		for _, body := range []string{
+			`{"question":"cache","host":"example.com","path":"/app/page","request_id":"env-1"}`,
+			`{"question":"cache","host":"example.com","path":"/app/page","request_id":"env-1","listen":"127.0.0.1:18081"}`,
+		} {
+			d := post(s, body)
+			if d.Code != adminapi.DiagnosisCacheStoredObserved || d.Conclusion != adminapi.ConclusionLikely {
+				t.Fatalf("%s: %s %s %q", body, d.Code, d.Conclusion, d.Summary)
+			}
+			if strings.Contains(d.Summary, "127.0.0.1:18081") {
+				t.Fatalf("the resolved listener must not be shown: %q", d.Summary)
+			}
+		}
+	})
+
 	t.Run("method and listener bind the decision to the request", func(t *testing.T) {
 		cfg := cacheDiagnoseConfig(true)
 		fake := &countingInspector{decisions: []cache.CacheDecision{

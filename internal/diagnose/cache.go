@@ -273,9 +273,11 @@ func decisionFinding(d *adminapi.Diagnosis, in Input, sel *adminapi.DiagnosisSel
 	ds := in.Cache.Decisions
 	id := in.Scope.RequestID
 	// A decision is this request's only when the ID, the method and the
-	// serving listener all match: the ID alone may name another request.
+	// resolved serving listener all match: the ID alone may name another
+	// request.
+	listen := in.Simulation.ServingListen
 	bound := func(c CacheDecision) bool {
-		return c.Method == in.Scope.Method && sel != nil && c.Listen != "" && c.Listen == sel.Listen
+		return c.Method == in.Scope.Method && sel != nil && c.Listen != "" && c.Listen == listen
 	}
 	mine := func(c CacheDecision) bool { return id != "" && c.RequestID == id && bound(c) }
 

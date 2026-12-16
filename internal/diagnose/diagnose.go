@@ -62,6 +62,11 @@ type Simulation struct {
 	BackendsKnown bool
 	// Location is the selected effective location; never shown.
 	Location *config.LocationConfig
+	// ServingListen is the selected server block's resolved listener, the
+	// address the cache records with each decision. Selected.Listen shows the
+	// published value, which may be an unexpanded ${ENV} reference; never
+	// shown.
+	ServingListen string
 }
 
 // ObservationState says what the access-log tail read produced.

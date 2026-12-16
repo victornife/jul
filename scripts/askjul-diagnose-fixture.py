@@ -162,7 +162,8 @@ class Lab:
         self.cache_token = secrets.token_hex(24)
         self.env = dict(lab_env(os.environ), FIXTURE_ADMIN_TOKEN=self.admin_token,
                         FIXTURE_READER_TOKEN=self.reader_token, FIXTURE_STATUS_TOKEN=self.status_token,
-                        FIXTURE_ASK_TOKEN=self.ask_token, FIXTURE_CACHE_TOKEN=self.cache_token)
+                        FIXTURE_ASK_TOKEN=self.ask_token, FIXTURE_CACHE_TOKEN=self.cache_token,
+                        FIXTURE_CACHE_LISTEN=PROXY_LISTEN)
         self.upstreams: dict[int, subprocess.Popen] = {}
         self.server: subprocess.Popen | None = None
         self.server_toml = lab / "server.toml"
@@ -492,11 +493,18 @@ def classify_cache(c: dict) -> tuple[str, str]:
     return "cache.no_evidence", "unknown"
 
 
-def file_cache_policy(text: str, sim: dict, method: str, listen: str = "127.0.0.1:18081") -> dict:
-    """The cache switches for the simulated location on ``listen``, read from configuration text."""
+def file_cache_policy(text: str, sim: dict, method: str, listen: str = "127.0.0.1:18081",
+                      env: dict | None = None) -> dict:
+    """The cache switches for the simulated location on ``listen``, read from configuration text.
+
+    A ``${env:NAME}`` listener is resolved from ``env``, as Jul resolves it.
+    """
     cfg = tomllib.loads(text)
     cache = cfg.get("cache") or {}
-    locs = [loc for srv in cfg.get("servers") or [] if srv.get("listen") == listen
+
+    def resolved(value: str | None) -> str | None:
+        return re.sub(r"\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}", lambda m: (env or {}).get(m[1], ""), value or "")
+    locs = [loc for srv in cfg.get("servers") or [] if resolved(srv.get("listen")) == listen
             for loc in srv.get("locations") or [] if loc.get("match", {}).get("path") == sim.get("match")]
     loc = locs[0] if len(locs) == 1 else {}
     bypass = loc.get("cache_policy") or {}
@@ -812,10 +820,13 @@ def self_test() -> int:
         failures.append(f"file_cache_policy /api/: {file_cache_policy(cache_text, {'match': '/api/'}, 'GET')}")
     if file_cache_policy(cache_text, {"match": "/"}, "GET")["route"]:
         failures.append("file_cache_policy: the portal location is not cached")
+    env_text = cache_text.replace('listen = "127.0.0.1:18081"', 'listen = "${env:FIXTURE_CACHE_LISTEN}"')
+    if not file_cache_policy(env_text, {"match": "/api/"}, "GET", env={"FIXTURE_CACHE_LISTEN": "127.0.0.1:18081"})["route"]:
+        failures.append("file_cache_policy: an env-backed listener resolves to its address")
     if failures:
         print("FAIL", *failures, sep="\n  ", file=sys.stderr)
         return 1
-    total = len(SELF_TEST_CASES) + len(ATTEMPT_TARGET_CASES) + len(CACHE_SELF_TEST_CASES) + 16
+    total = len(SELF_TEST_CASES) + len(ATTEMPT_TARGET_CASES) + len(CACHE_SELF_TEST_CASES) + 17
     print(f"PASS self-test: {total} cases, next checks for {len(truth['scenarios'])} scenarios")
     return 0
 
@@ -998,7 +1009,7 @@ def run_cache_scenarios(lab: "Lab", truth: dict, failures: list[str], evidence: 
         code, sim = lab.route_test(asked)
         serving_sim = simulated(sim)
         denied = row.get("caller") == "reader"
-        policy = file_cache_policy(lab.server_toml.read_text(), serving_sim, asked["method"], listen)
+        policy = file_cache_policy(lab.server_toml.read_text(), serving_sim, asked["method"], listen, lab.env)
         decisions = None if denied else [{**d, "sent_by": sent_by.get(decision_key(d)),
                                           "refresh": decision_key(d) in refresh} for d in lab.cache_decisions(req)]
         finding, conclusion = classify_cache({"policy": policy, "decisions": decisions, "denied": denied,

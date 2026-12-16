@@ -24,7 +24,7 @@
         }
       },
       "product": {
-        "api_seconds": 0.004,
+        "api_seconds": 0.002,
         "background": [],
         "bytes_read": 384,
         "cli_matches_api": true,
@@ -55,7 +55,7 @@
         "records_read": 1,
         "server_duration_ms": 0
       },
-      "seconds": 0.181
+      "seconds": 0.169
     },
     {
       "diagnosed_request_id": "diag-c2-reused",
@@ -93,7 +93,7 @@
         }
       },
       "product": {
-        "api_seconds": 0.002,
+        "api_seconds": 0.001,
         "background": [],
         "bytes_read": 1008,
         "cli_matches_api": true,
@@ -132,7 +132,7 @@
         "records_read": 3,
         "server_duration_ms": 0
       },
-      "seconds": 0.262
+      "seconds": 0.292
     },
     {
       "diagnosed_request_id": "diag-c3-portal",
@@ -151,7 +151,7 @@
         }
       },
       "product": {
-        "api_seconds": 0.005,
+        "api_seconds": 0.002,
         "background": [],
         "bytes_read": 1391,
         "cli_matches_api": true,
@@ -172,7 +172,7 @@
         "records_read": 4,
         "server_duration_ms": 0
       },
-      "seconds": 2.209
+      "seconds": 2.208
     },
     {
       "diagnosed_request_id": "diag-c2-reused",
@@ -212,7 +212,7 @@
         "records_read": 4,
         "server_duration_ms": 0
       },
-      "seconds": 0.065
+      "seconds": 0.035
     },
     {
       "diagnosed_request_id": "diag-c6-stored-0",
@@ -279,7 +279,7 @@
         "records_read": 6,
         "server_duration_ms": 0
       },
-      "seconds": 0.262
+      "seconds": 0.237
     },
     {
       "diagnosed_request_id": "diag-c7-never-sent",
@@ -341,7 +341,7 @@
         "records_read": 6,
         "server_duration_ms": 0
       },
-      "seconds": 0.026
+      "seconds": 0.021
     },
     {
       "diagnosed_request_id": "diag-c8",
@@ -392,7 +392,7 @@
             "publication"
           ]
         ],
-        "bytes_read": 2767,
+        "bytes_read": 2766,
         "cli_matches_api": true,
         "code": "cache.reuse_observed",
         "conclusion": "likely",
@@ -441,7 +441,7 @@
         "records_read": 8,
         "server_duration_ms": 0
       },
-      "seconds": 1.785
+      "seconds": 1.788
     },
     {
       "diagnosed_request_id": "diag-c10-0",
@@ -527,9 +527,9 @@
         }
       },
       "product": {
-        "api_seconds": 0.004,
+        "api_seconds": 0.001,
         "background": [],
-        "bytes_read": 5579,
+        "bytes_read": 5576,
         "cli_matches_api": true,
         "code": "cache.stored_observed",
         "conclusion": "likely",
@@ -586,7 +586,7 @@
         "records_read": 19,
         "server_duration_ms": 0
       },
-      "seconds": 1.259
+      "seconds": 1.25
     },
     {
       "diagnosed_request_id": "diag-c9",
@@ -618,7 +618,7 @@
         }
       },
       "product": {
-        "api_seconds": 0.002,
+        "api_seconds": 0.001,
         "background": [],
         "bytes_read": 0,
         "cli_matches_api": true,
@@ -657,7 +657,7 @@
         "records_read": 0,
         "server_duration_ms": 0
       },
-      "seconds": 0.376
+      "seconds": 0.388
     },
     {
       "diagnosed_request_id": "diag-c11",
@@ -683,7 +683,7 @@
         }
       },
       "product": {
-        "api_seconds": 0.001,
+        "api_seconds": 0.002,
         "background": [],
         "bytes_read": 0,
         "cli_matches_api": true,
@@ -709,7 +709,7 @@
         "records_read": 0,
         "server_duration_ms": 0
       },
-      "seconds": 0.139
+      "seconds": 0.212
     },
     {
       "diagnosed_request_id": "diag-c12",
@@ -735,7 +735,7 @@
         }
       },
       "product": {
-        "api_seconds": 0.001,
+        "api_seconds": 0.002,
         "background": [],
         "bytes_read": 0,
         "cli_matches_api": true,
@@ -761,7 +761,121 @@
         "records_read": 0,
         "server_duration_ms": 0
       },
-      "seconds": 0.265
+      "seconds": 0.291
+    },
+    {
+      "diagnosed_request_id": "diag-c13",
+      "id": "C13-env-backed-listener",
+      "oracle": {
+        "conclusion": "likely",
+        "decisions": [
+          [
+            "response_stored",
+            "publication",
+            true,
+            false
+          ]
+        ],
+        "finding": "cache.stored_observed",
+        "policy": {
+          "action_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true,
+          "enabled": true,
+          "method_cacheable": true,
+          "route": true
+        }
+      },
+      "product": {
+        "api_seconds": 0.002,
+        "background": [],
+        "bytes_read": 0,
+        "cli_matches_api": true,
+        "code": "cache.stored_observed",
+        "conclusion": "likely",
+        "decisions": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "for_request": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "policy": {
+          "action_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true,
+          "enabled": true,
+          "method_cacheable": true,
+          "route": true
+        },
+        "provider": "not_used",
+        "question": "cache",
+        "records_read": 0,
+        "server_duration_ms": 0
+      },
+      "seconds": 0.283
+    },
+    {
+      "diagnosed_request_id": "diag-c13",
+      "id": "C13b-env-backed-listener-named",
+      "oracle": {
+        "conclusion": "likely",
+        "decisions": [
+          [
+            "response_stored",
+            "publication",
+            true,
+            false
+          ]
+        ],
+        "finding": "cache.stored_observed",
+        "policy": {
+          "action_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true,
+          "enabled": true,
+          "method_cacheable": true,
+          "route": true
+        }
+      },
+      "product": {
+        "api_seconds": 0.001,
+        "background": [],
+        "bytes_read": 0,
+        "cli_matches_api": true,
+        "code": "cache.stored_observed",
+        "conclusion": "likely",
+        "decisions": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "for_request": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "policy": {
+          "action_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true,
+          "enabled": true,
+          "method_cacheable": true,
+          "route": true
+        },
+        "provider": "not_used",
+        "question": "cache",
+        "records_read": 0,
+        "server_duration_ms": 0
+      },
+      "seconds": 0.035
     },
     {
       "diagnosed_request_id": "diag-c5-samples-off",
@@ -780,9 +894,9 @@
         }
       },
       "product": {
-        "api_seconds": 0.002,
+        "api_seconds": 0.001,
         "background": [],
-        "bytes_read": 380,
+        "bytes_read": 382,
         "cli_matches_api": true,
         "code": "cache.no_evidence",
         "conclusion": "unknown",
@@ -801,7 +915,7 @@
         "records_read": 1,
         "server_duration_ms": 0
       },
-      "seconds": 0.132
+      "seconds": 0.152
     }
   ],
   "failures": [],
@@ -864,9 +978,9 @@
           "status": 200
         }
       ],
-      "base_version": "4a359810300efbb3",
+      "base_version": "86eb1b3697b9d6e0",
       "boot_changed": false,
-      "boot_id": "6ad1216c6013",
+      "boot_id": "f0901f0b71de",
       "config_state": "file_owned_clean",
       "disk_simulated": null,
       "file_record": {
@@ -920,8 +1034,8 @@
         "marker": "PORTAL-FALLBACK",
         "status": 200
       },
-      "seconds": 0.092,
-      "serving_version_suffix": "125618b4a05f",
+      "seconds": 0.072,
+      "serving_version_suffix": "9400f4bf5a79",
       "simulated": {
         "match": "/api/",
         "match_type": "exact",
@@ -931,9 +1045,9 @@
     },
     {
       "attempts": null,
-      "base_version": "4a359810300efbb3",
+      "base_version": "86eb1b3697b9d6e0",
       "boot_changed": false,
-      "boot_id": "6ad1216c6013",
+      "boot_id": "f0901f0b71de",
       "config_state": "file_owned_clean",
       "disk_simulated": null,
       "file_record": null,
@@ -954,7 +1068,7 @@
         "api_seconds": 0.001,
         "attempts": [],
         "attribution": "unattributed",
-        "bytes_read": 1124,
+        "bytes_read": 1121,
         "cli_matches_api": true,
         "code": "evidence.observation_unavailable",
         "conclusion": "unknown",
@@ -970,7 +1084,7 @@
       "responder": null,
       "response": null,
       "seconds": 0.02,
-      "serving_version_suffix": "125618b4a05f",
+      "serving_version_suffix": "9400f4bf5a79",
       "simulated": {
         "match": "/api/",
         "match_type": "exact",
@@ -987,9 +1101,9 @@
           "status": 200
         }
       ],
-      "base_version": "4a359810300efbb3",
+      "base_version": "86eb1b3697b9d6e0",
       "boot_changed": false,
-      "boot_id": "6ad1216c6013",
+      "boot_id": "f0901f0b71de",
       "config_state": "file_owned_clean",
       "disk_simulated": {
         "match": "/api/",
@@ -1029,7 +1143,7 @@
           ]
         ],
         "attribution": "observed",
-        "bytes_read": 1505,
+        "bytes_read": 1501,
         "cli_matches_api": true,
         "code": "route.unexpected_selection",
         "conclusion": "likely",
@@ -1047,8 +1161,8 @@
         "marker": "PORTAL-FALLBACK",
         "status": 200
       },
-      "seconds": 0.034,
-      "serving_version_suffix": "125618b4a05f",
+      "seconds": 0.035,
+      "serving_version_suffix": "9400f4bf5a79",
       "simulated": {
         "match": "/api/",
         "match_type": "exact",
@@ -1065,9 +1179,9 @@
           "status": 200
         }
       ],
-      "base_version": "ce12e5ef72d8d065",
+      "base_version": "06ab20ba32d68acb",
       "boot_changed": false,
-      "boot_id": "6ad1216c6013",
+      "boot_id": "f0901f0b71de",
       "config_state": "file_owned_clean",
       "disk_simulated": null,
       "file_record": {
@@ -1103,7 +1217,7 @@
           ]
         ],
         "attribution": "observed",
-        "bytes_read": 1889,
+        "bytes_read": 1884,
         "cli_matches_api": true,
         "code": "route.selection_observed",
         "conclusion": "observed",
@@ -1121,8 +1235,8 @@
         "marker": "API-EXPECTED",
         "status": 200
       },
-      "seconds": 0.17,
-      "serving_version_suffix": "4d3a675ec8d6",
+      "seconds": 0.167,
+      "serving_version_suffix": "05a6852d3da2",
       "simulated": {
         "match": "/api/",
         "match_type": "prefix",
@@ -1138,9 +1252,9 @@
           "outcome": "upstream_connect_failed"
         }
       ],
-      "base_version": "ce12e5ef72d8d065",
+      "base_version": "06ab20ba32d68acb",
       "boot_changed": false,
-      "boot_id": "6ad1216c6013",
+      "boot_id": "f0901f0b71de",
       "config_state": "file_owned_clean",
       "disk_simulated": null,
       "file_record": {
@@ -1176,7 +1290,7 @@
           ]
         ],
         "attribution": "observed",
-        "bytes_read": 2289,
+        "bytes_read": 2284,
         "cli_matches_api": true,
         "code": "upstream.error_observed",
         "conclusion": "observed",
@@ -1194,8 +1308,8 @@
         "marker": null,
         "status": 502
       },
-      "seconds": 0.035,
-      "serving_version_suffix": "4d3a675ec8d6",
+      "seconds": 0.026,
+      "serving_version_suffix": "05a6852d3da2",
       "simulated": {
         "match": "/api/",
         "match_type": "prefix",
@@ -1205,9 +1319,9 @@
     },
     {
       "attempts": null,
-      "base_version": "ce12e5ef72d8d065",
+      "base_version": "06ab20ba32d68acb",
       "boot_changed": true,
-      "boot_id": "edd1873af76e",
+      "boot_id": "31e548ad1546",
       "config_state": "file_owned_clean",
       "disk_simulated": null,
       "file_record": {
@@ -1247,8 +1361,8 @@
       },
       "responder": null,
       "response": null,
-      "seconds": 0.17,
-      "serving_version_suffix": "4d3a675ec8d6",
+      "seconds": 0.176,
+      "serving_version_suffix": "05a6852d3da2",
       "simulated": {
         "match": "/api/",
         "match_type": "prefix",
@@ -1270,9 +1384,9 @@
           "status": 200
         }
       ],
-      "base_version": "5b6e2b3d3ab93141",
+      "base_version": "47186c8628b4395e",
       "boot_changed": false,
-      "boot_id": "edd1873af76e",
+      "boot_id": "31e548ad1546",
       "config_state": "file_owned_clean",
       "disk_simulated": null,
       "file_record": {
@@ -1313,7 +1427,7 @@
           ]
         ],
         "attribution": "observed",
-        "bytes_read": 1277,
+        "bytes_read": 1275,
         "cli_matches_api": true,
         "code": "route.selection_observed",
         "conclusion": "observed",
@@ -1331,8 +1445,8 @@
         "marker": "API-EXPECTED",
         "status": 200
       },
-      "seconds": 0.241,
-      "serving_version_suffix": "5601a28ba1ca",
+      "seconds": 0.262,
+      "serving_version_suffix": "35113ef1fc80",
       "simulated": {
         "match": "/api/",
         "match_type": "prefix",
@@ -1349,9 +1463,9 @@
           "status": 200
         }
       ],
-      "base_version": "f65beb9f9fecc34a",
+      "base_version": "05bb45ae08e2b4d4",
       "boot_changed": false,
-      "boot_id": "edd1873af76e",
+      "boot_id": "31e548ad1546",
       "config_state": "file_owned_clean",
       "disk_simulated": null,
       "file_record": {
@@ -1387,7 +1501,7 @@
           ]
         ],
         "attribution": "observed",
-        "bytes_read": 2034,
+        "bytes_read": 2032,
         "cli_matches_api": true,
         "code": "evidence.stale_generation",
         "conclusion": "unknown",
@@ -1405,8 +1519,8 @@
         "marker": "SLOW-OK",
         "status": 200
       },
-      "seconds": 6.076,
-      "serving_version_suffix": "f641abedbf8e",
+      "seconds": 6.038,
+      "serving_version_suffix": "2dabb46e66d3",
       "simulated": {
         "match": "/slow/",
         "match_type": "prefix",
@@ -1416,5 +1530,5 @@
     }
   ],
   "schema": "jul.askjul.diagnose-native-evidence.v5",
-  "seconds": 14.302
+  "seconds": 14.67
 }

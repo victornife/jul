@@ -1,6 +1,6 @@
 Ask Jul Diagnose #804 cache-question disposable fixture evidence
 Date: 2026-12-16
-Source base: 16802f29 (#818 third review-fix head)
+Source base: 1aa929ef (#818 fourth review-fix head)
 The working tree included the #804 cache question (contract, classifier,
 admin/CLI/Console wiring), the cache fixture and their focused tests, and the
 #819 review fixes: per-request decision correlation, the Console sent_under
@@ -8,14 +8,19 @@ binding and the post-read cache:inspect recheck, then the second review's
 fixes: background refresh decisions as context, exchange-based ambiguity for
 a shared request ID, and the 8-decision cap keeping the deciding sample, then
 the third review's fix: a decision decides only for a request with the same
-ID, method and listener (the refresh keeps its trigger's exchange).
+ID, method and listener (the refresh keeps its trigger's exchange), then
+the fourth review's fix: the listener binds by its resolved address, so an
+${env:NAME} listen correlates like the literal address.
 C6 and C7 reproduce the first review case: a stored response, then another
 request bypassing the same path. C8 (a STALE response whose background
 refresh stores a new body), C9 (two requests under one ID with access logging
 off) and C10 (a store followed by ten reuses) reproduce the second review's
 three cases. C11 (a GET diagnosed as HEAD) and C12 (a GET on 18081
 diagnosed on a second listener, 18086), both with access logging off,
-reproduce the third review's two cases.
+reproduce the third review's two cases. C13 and C13b (the 18081 listener
+written as ${env:FIXTURE_CACHE_LISTEN}, diagnosed without and with an
+explicit listen) reproduce the fourth review's case; both returned
+evidence.ambiguous on the previous head a65865d2.
 
 Build commands:
   go build -buildvcs=true -o /tmp/jul804 ./cmd/jul
@@ -27,9 +32,9 @@ Fixture commands:
   python3 scripts/askjul-diagnose-fixture.py --jul /tmp/jul804full --evidence /tmp/ev804f/full.json
 
 Results:
-  self-test: PASS, 72 cases, next checks for 8 scenarios
-  Lean: PASS 8 route and 12 cache scenarios in 14.139s
-  Full: PASS 8 route and 12 cache scenarios in 14.302s
+  self-test: PASS, 73 cases, next checks for 8 scenarios
+  Lean: PASS 8 route and 14 cache scenarios in 14.37s
+  Full: PASS 8 route and 14 cache scenarios in 14.67s
   Both runs: permissions and negative controls passed.
 
 Evidence:
