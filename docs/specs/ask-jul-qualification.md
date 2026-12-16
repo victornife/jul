@@ -65,7 +65,7 @@ the extracted binary. It asserts:
 | `cli-cancel-keeps-conversation`, `cli-decline-and-exit` | Lean+askjul, Unix | Ctrl+C at the consent prompt cancels only that turn, reports `not_sent` and returns to `ask>`; declining sends nothing; Ctrl+C at `ask>` ends the session with exit 130 |
 | `cli-confirmation-ignores-type-ahead` | Lean+askjul, Unix | A `y` entered with the question, before the review is shown, is ignored and reported; a `yes` delivered after the review appears is not that review's code, so it declines and says so |
 | `cli-confirmation-code-sends` | Lean+askjul, Unix | Each review shows its own code, distinct from the previous review's; typing it confirms the request, which the qualification endpoint refuses (`destination_refused`), so nothing leaves the host |
-| `console-route` | Lean, Full, Lean+askjul | `/api/ask-jul/prepare` and `/confirm` return 404 in each, including Lean+askjul with an explicit `ask:use` principal |
+| `console-route` | Lean, Full, Lean+askjul | Authenticated, bodyless POSTs to `/api/ask-jul/prepare` and `/confirm` return 404 in each, including Lean+askjul with an explicit `ask:use` principal |
 | `proxy-independent` | all | the first proxy keeps serving through every Ask Jul outcome |
 
 CI runs this in the `askjul` matrix of [`ci.yml`](../../.github/workflows/ci.yml)

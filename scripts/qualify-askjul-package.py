@@ -347,10 +347,14 @@ class Server:
             return False
 
     def post(self, path, body, principal="asker", timeout=30):
-        headers = {"Content-Type": "application/json"}
+        headers = {}
+        data = None
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+            data = json.dumps(body).encode()
         if principal:
             headers["Authorization"] = f"Bearer {self.tokens[principal]}"
-        request = urllib.request.Request(f"http://127.0.0.1:{self.admin}{path}", data=json.dumps(body).encode(),
+        request = urllib.request.Request(f"http://127.0.0.1:{self.admin}{path}", data=data,
                                          headers=headers, method="POST")
         try:
             with LOOPBACK.open(request, timeout=timeout) as response:
@@ -843,9 +847,10 @@ def route_absence_checks(evidence, packages, work, upstream):
                     {"QUAL_PROVIDER_CREDENTIAL": FAKE_CREDENTIAL}) as server:
             # Ask Jul admin routes exist only with askjul && console, so Lean+askjul
             # (CLI help only) must 404 both, even for an explicit ask:use principal.
-            for route, body in (("/api/ask-jul/prepare", {"question_id": "first-proxy"}),
-                                ("/api/ask-jul/confirm", {"token": "absent", "confirmed": True})):
-                code, _ = server.post(route, body)
+            # An absent route need not read a body before closing; on Windows
+            # that can reset the connection before the client sees the 404.
+            for route in ("/api/ask-jul/prepare", "/api/ask-jul/confirm"):
+                code, _ = server.post(route, None)
                 evidence.record("console-route", profile, code == 404, f"{route} -> HTTP {code}")
             evidence.record("proxy-independent", profile, server.proxied(), "first proxy serves")
 
