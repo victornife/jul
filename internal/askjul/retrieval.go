@@ -552,15 +552,17 @@ func init() {
 	}
 }
 
-// namedCapabilities returns, sorted, the capabilities the question names
-// that this build does not compile in.
-// namedCapabilities lists the optional capabilities the question names.
+// namedCapabilities lists, sorted, the optional capabilities the question
+// asks about. A capability named only to exclude it ("a reverse proxy
+// without WebAssembly") is not one the answer depends on.
 func namedCapabilities(question string) []string {
 	own := queryTerms(question)
+	words := strings.Fields(nonWord.ReplaceAllString(strings.ToLower(question), " "))
 	var out []string
 	for capability, phrases := range capabilityPhrases {
-		for _, terms := range phrases {
-			if len(terms) > 0 && !slices.ContainsFunc(terms, func(term string) bool { return own[term] == 0 }) {
+		for i, terms := range phrases {
+			if len(terms) > 0 && !slices.ContainsFunc(terms, func(term string) bool { return own[term] == 0 }) &&
+				!onlyExcluded(words, strings.Fields(nonWord.ReplaceAllString(capabilityNames[capability][i], " "))) {
 				out = append(out, capability)
 				break
 			}
@@ -568,6 +570,101 @@ func namedCapabilities(question string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+var nonWord = regexp.MustCompile(`[^a-z0-9/']+`)
+
+// exclusionCues mark the words that follow as something the operator wants
+// to avoid.
+var exclusionCues = [][]string{
+	{"without"}, {"avoid"}, {"avoiding"}, {"except"}, {"excluding"}, {"instead", "of"},
+	{"rather", "than"}, {"not", "use"}, {"not", "using"}, {"don't", "use"}, {"dont", "use"}, {"no", "need", "for"},
+}
+
+// onlyExcluded reports whether every literal occurrence of phrase in words
+// follows an exclusion cue within the three preceding words. A phrase matched
+// only through stemming has no literal occurrence and is not excluded.
+func onlyExcluded(words, phrase []string) bool {
+	found := false
+	for i := 0; i+len(phrase) <= len(words); i++ {
+		if !slices.Equal(words[i:i+len(phrase)], phrase) {
+			continue
+		}
+		found = true
+		if !excludedAt(words, i) {
+			return false
+		}
+	}
+	return found
+}
+
+func excludedAt(words []string, at int) bool {
+	return exclusionStart(words, at) >= 0
+}
+
+// exclusionStart returns where the exclusion cue before words[at] begins, or
+// -1 when the word is not excluded.
+func exclusionStart(words []string, at int) int {
+	for start := max(0, at-4); start < at; start++ {
+		for _, cue := range exclusionCues {
+			end := start + len(cue)
+			if end <= at && at-end <= 2 && slices.Equal(words[start:end], cue) {
+				return start
+			}
+		}
+	}
+	return -1
+}
+
+var (
+	clauseBreak = regexp.MustCompile(`[;,.?!:()]+`)
+	clauseWords = map[string]bool{"and": true, "but": true, "or": true, "so": true, "then": true,
+		"how": true, "what": true, "where": true, "why": true, "which": true, "when": true}
+)
+
+// withoutExclusions drops each clause that excludes an optional capability,
+// from its cue to the end of the clause, so "How do I configure a reverse
+// proxy without using WebAssembly?" is looked up as a reverse proxy question.
+// It returns the question unchanged when nothing is excluded or nothing would
+// be left.
+func withoutExclusions(question string) string {
+	var kept []string
+	changed := false
+	for _, clause := range clauseBreak.Split(strings.ToLower(question), -1) {
+		words := strings.Fields(nonWord.ReplaceAllString(clause, " "))
+		drop := make([]bool, len(words))
+		for _, names := range capabilityNames {
+			for _, name := range names {
+				phrase := strings.Fields(nonWord.ReplaceAllString(name, " "))
+				for i := 0; i+len(phrase) <= len(words); i++ {
+					if !slices.Equal(words[i:i+len(phrase)], phrase) {
+						continue
+					}
+					start := exclusionStart(words, i)
+					if start < 0 {
+						continue
+					}
+					end := i + len(phrase)
+					for end < len(words) && !clauseWords[words[end]] {
+						end++
+					}
+					for j := start; j < end; j++ {
+						drop[j] = true
+					}
+					changed = true
+				}
+			}
+		}
+		for i, word := range words {
+			if !drop[i] {
+				kept = append(kept, word)
+			}
+		}
+	}
+	if !changed || len(kept) == 0 {
+		return question
+	}
+	return strings.Join(kept, " ")
 }
 
 func gatedOn(topic corpusTopic, capabilities []string) bool {

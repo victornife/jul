@@ -399,7 +399,9 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 			}
 			topics = selected
 		} else {
-			ranked := preferNamed(question, s.index.rank(question, contextQuestions, rankCarried), s.build.Capabilities)
+			// A capability the operator excludes is not what the question is about.
+			lookup := withoutExclusions(question)
+			ranked := preferNamed(question, s.index.rank(lookup, contextQuestions, rankCarried), s.build.Capabilities)
 			chosen := selectOpen(ranked, s.build.Capabilities)
 			if len(chosen.topics) == 0 && len(chosen.missing) == 0 && reference == referenceNone &&
 				decided.source == contextByOperator && decided.use == contextIncluded {
@@ -407,7 +409,7 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 				for _, turn := range context.Turns {
 					turnQuestions = append(turnQuestions, turn.Question)
 				}
-				ranked = preferNamed(question, s.index.rankIncluded(question, turnQuestions, carried), s.build.Capabilities)
+				ranked = preferNamed(question, s.index.rankIncluded(lookup, turnQuestions, carried), s.build.Capabilities)
 				chosen = selectOpen(ranked, s.build.Capabilities)
 			}
 			// A question that names a feature this build lacks is about that

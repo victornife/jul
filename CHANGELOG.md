@@ -24,7 +24,9 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   sections. Lean builds now answer WAF and WASM plugin questions as
   `unsupported` and name the missing capability, including when the question
   spells the feature out ("Web Application Firewall"). Previously they
-  answered from unrelated sections. Held-out conversations now cover a
+  answered from unrelated sections. A question that names a feature only to
+  rule it out ("a reverse proxy without using WebAssembly") still gets the
+  supported answer. Held-out conversations now cover a
   follow-up and a topic switch for each qualified family. CI replays them
   through `jul ask` and the Console API, which must match each other. A
   follow-up such as "Where do I see that?" after a cache bypass question now

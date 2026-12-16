@@ -633,6 +633,37 @@ build = "full"
 expected_status = "disabled"
 expected_sources = ["waf-modes", "waf-per-location-policy"]
 
+# Naming a capability only to exclude it keeps the supported answer: the
+# question is about a reverse proxy, not about WebAssembly (#818 review).
+[[open_cases]]
+id = "proxy-without-wasm-lean"
+query = "How do I configure a reverse proxy without using WebAssembly?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["http-reverse-proxy", "start-reverse-proxy-with-load-balancing", "guide-what-you-can-use-today", "zeroconf-zero-config-mode"]
+
+[[open_cases]]
+id = "proxy-without-wasm-full"
+query = "How do I configure a reverse proxy without using WebAssembly?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["http-reverse-proxy", "start-reverse-proxy-with-load-balancing", "guide-what-you-can-use-today", "zeroconf-zero-config-mode"]
+
+[[open_cases]]
+id = "proxy-without-wasm-plugins-lean"
+query = "How do I configure a reverse proxy without WASM plugins?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["http-reverse-proxy", "start-reverse-proxy-with-load-balancing", "guide-what-you-can-use-today", "zeroconf-zero-config-mode"]
+
+[[open_cases]]
+id = "wasm-plugin-without-console-lean"
+query = "Can I use WebAssembly plugins without the Console?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["troubleshoot-plugins", "build-capabilities"]
+expected_missing_capabilities = ["wasm_plugins"]
+
 [[open_cases]]
 id = "wasm-response-lean"
 query = "Can I run a WebAssembly plugin on responses?"

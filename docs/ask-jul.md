@@ -241,7 +241,10 @@ it. In a build that includes the importer, the same question returns the
 importer guidance. Jul never sends documentation for a feature your binary
 lacks. Naming the feature in words works the same way: "Web Application
 Firewall", "WebAssembly" and "QUIC" are read as `waf`, `wasm_plugins` and
-`http3`.
+`http3`. Naming a feature only to rule it out does not: "How do I configure a
+reverse proxy without using WebAssembly?" answers with the core reverse-proxy
+guidance on every build. Ask Jul recognises "without", "instead of", "rather
+than", "avoid", "except", "excluding", "not using" and "don't use".
 
 [Ask Jul feature coverage](ask-jul-coverage.md) lists each feature family and
 the builds that include it. It also shows how far Ask Jul goes for that family:

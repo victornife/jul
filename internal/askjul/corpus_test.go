@@ -1154,3 +1154,27 @@ func TestReferenceOperatorWordings(t *testing.T) {
 		}
 	}
 }
+
+func TestExcludedCapabilityIsNotThePrerequisite(t *testing.T) {
+	for question, want := range map[string]string{
+		"How do I configure a reverse proxy without using WebAssembly?": "how do i configure a reverse proxy",
+		"Don't use wasm; how do I rewrite a header?":                    "how do i rewrite a header",
+		"Rather than QUIC, how do I serve HTTP/2?":                      "how do i serve http/2",
+		"How do I write a WebAssembly plugin?":                          "How do I write a WebAssembly plugin?",
+		"Without WASM":                                                  "Without WASM",
+	} {
+		if got := withoutExclusions(question); got != want {
+			t.Errorf("withoutExclusions(%q) = %q, want %q", question, got, want)
+		}
+	}
+	for question, want := range map[string]string{
+		"How do I configure a reverse proxy without using WebAssembly?":    "",
+		"Can I run WASM plugins, or should I avoid wasm entirely?":         "wasm_plugins",
+		"Can I use WebAssembly plugins without the Console?":               "wasm_plugins",
+		"How do I avoid the WAF on one location and transcode on another?": "grpc",
+	} {
+		if got := strings.Join(namedCapabilities(question), ","); got != want {
+			t.Errorf("namedCapabilities(%q) = %q, want %q", question, got, want)
+		}
+	}
+}
