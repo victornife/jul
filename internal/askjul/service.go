@@ -376,13 +376,24 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 		contextQuestions := make([]string, 0, len(context.Turns))
 		rankCarried := carried
 		if reference != referenceNone {
+			// An earlier turn's exclusions stay exclusions: "without WAF"
+			// must not steer "What about rules?" to the WAF pages.
 			for _, turn := range context.Turns {
-				contextQuestions = append(contextQuestions, turn.Question)
+				contextQuestions = append(contextQuestions, lookupQuestion(turn.Question, s.build.Capabilities))
 			}
 		} else {
 			rankCarried = nil
 		}
-		if matched := matchCuratedQuestion(s.corpus, question, contextQuestions); matched != nil {
+		required, optional := capabilityMentions(question)
+		matched := matchCuratedQuestion(s.corpus, question, contextQuestions)
+		if matched != nil {
+			// A curated answer stands only for the capabilities its sources
+			// cover; "start a reverse proxy with WAF" is a WAF question.
+			if selected, err := s.corpus.selectSources(*matched); err == nil && !coversCapabilities(selected, required) {
+				matched = nil
+			}
+		}
+		if matched != nil {
 			selected, err := s.corpus.selectSources(*matched)
 			if err != nil {
 				base.Status = statusInsufficient
@@ -398,6 +409,7 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 				}
 			}
 			topics = selected
+			base.MissingCapabilities = missingCapabilities(optional, s.build.Capabilities)
 		} else {
 			// A capability the operator excludes is not what the question is about.
 			lookup := lookupQuestion(question, s.build.Capabilities)
@@ -424,9 +436,14 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 					base.Status = statusUnsupported
 					base.Reason = "required_capability_not_compiled"
 					base.MissingCapabilities = chosen.missing
-					base.Guidance = guidanceFor(chosen.blocked)
-					// Cite the guidance shown and what is compiled in, a fact of this binary.
+					// Cite the guidance shown and what is compiled in, a fact of this
+					// binary; with no page for the feature, the build is the guidance.
 					cited := append(append([]corpusTopic{}, chosen.blocked...), s.buildTopic)
+					if len(chosen.blocked) == 0 {
+						base.Guidance = guidanceFor(cited)
+					} else {
+						base.Guidance = guidanceFor(chosen.blocked)
+					}
 					base.Citations = s.corpus.citations(cited, s.build)
 				case unresolved:
 					return clarify()
@@ -440,7 +457,6 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 			topics = chosen.topics
 			// An optional capability this build lacks does not block the
 			// answer; it is named so the operator knows it is unavailable.
-			_, optional := capabilityMentions(question)
 			base.MissingCapabilities = missingCapabilities(optional, s.build.Capabilities)
 		}
 		if len(topics) == 0 {

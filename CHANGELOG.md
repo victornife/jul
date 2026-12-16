@@ -32,7 +32,12 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   supported answer. A feature wanted only if available ("HTTP/3, optionally
   with WAF") no longer blocks the answer and is named as missing, and a
   feature's words occurring apart ("a web server through a firewall") no
-  longer name it. Held-out conversations now cover a
+  longer name it. A curated question that also names a feature its sources
+  do not cover ("start a reverse proxy with WAF") is gated like any other,
+  a feature with no page of its own ("Kubernetes discovery") is reported as
+  missing with the build's capability list, "no-WAF", "WAF-free" and "HTTP 3"
+  are recognised, a comma can start a new clause about a feature, and an
+  excluded feature stays excluded in follow-ups. Held-out conversations now cover a
   follow-up and a topic switch for each qualified family. CI replays them
   through `jul ask` and the Console API, which must match each other. A
   follow-up such as "Where do I see that?" after a cache bypass question now

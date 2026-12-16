@@ -1216,3 +1216,112 @@ query = "Which changes need a restart instead of a reload?"
 expected_status = "disabled"
 expected_sources = ["reload-console-planned-restart-action-selection-81", "remote-cache-cutover-on-configuration-changes", "reload-managed-apply-coordinator", "troubleshoot-reloads"]
 expected_context_use = "omitted"
+
+# Capability mentions the first gating missed (#818 adversarial pass): a
+# curated question that also names a capability its sources do not cover, a
+# comma that starts a new clause, a capability no page documents on its own,
+# hyphenated exclusions, "HTTP 3" and a negated "without".
+
+[[open_cases]]
+id = "curated-start-proxy-with-waf-lean"
+query = "How do I start a reverse proxy with WAF?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["waf-build-tag", "build-capabilities"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "curated-start-proxy-with-waf-full"
+query = "How do I start a reverse proxy with WAF?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["waf-build-tag", "waf-per-location-policy", "remote-waf-outcome-events-jul-waf-events", "cli-jul-waf"]
+
+[[open_cases]]
+id = "curated-start-proxy-over-http3-lean"
+query = "How do I start a reverse proxy over HTTP/3?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["config-http3-quic", "build-capabilities"]
+expected_missing_capabilities = ["http3"]
+
+[[open_cases]]
+id = "curated-start-proxy-optionally-waf-lean"
+query = "How do I start a reverse proxy, optionally with WAF?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["first-proxy", "cli-check"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "comma-starts-wasm-clause-lean"
+query = "We don't use WAF, WASM plugins are what we need. How do I load one?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["troubleshoot-plugin-development", "build-capabilities"]
+expected_missing_capabilities = ["wasm_plugins"]
+
+[[open_cases]]
+id = "kubernetes-discovery-lean"
+query = "How do I configure Kubernetes discovery?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities"]
+expected_missing_capabilities = ["kubernetes"]
+
+[[open_cases]]
+id = "consul-discovery-lean"
+query = "How do I configure Consul service discovery?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities"]
+expected_missing_capabilities = ["consul"]
+
+[[open_cases]]
+id = "no-waf-hyphen-lean"
+query = "How do I configure a no-WAF reverse proxy?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["http-reverse-proxy", "start-reverse-proxy-with-load-balancing", "guide-what-you-can-use-today", "zeroconf-zero-config-mode"]
+
+[[open_cases]]
+id = "waf-free-hyphen-lean"
+query = "How do I configure a WAF-free reverse proxy?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["http-reverse-proxy", "start-reverse-proxy-with-load-balancing", "guide-what-you-can-use-today", "zeroconf-zero-config-mode"]
+
+[[open_cases]]
+id = "http-3-spaced-lean"
+query = "How do I enable HTTP 3?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["config-http3-quic", "build-capabilities"]
+expected_missing_capabilities = ["http3"]
+
+[[open_cases]]
+id = "not-without-waf-lean"
+query = "How do I configure a reverse proxy not without WAF?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["waf-build-tag", "build-capabilities"]
+expected_missing_capabilities = ["waf"]
+
+
+# An excluded capability stays excluded in the carried turn: "rules" after a
+# reverse proxy "without WAF" is not a WAF question.
+[[conversation_cases]]
+id = "excluded-capability-stays-excluded"
+build = "any"
+
+[[conversation_cases.turns]]
+query = "How do I configure a reverse proxy without WAF?"
+expected_status = "disabled"
+expected_sources = ["http-reverse-proxy", "start-reverse-proxy-with-load-balancing", "guide-what-you-can-use-today", "zeroconf-zero-config-mode"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "Which rules does it apply?"
+expected_status = "disabled"
+expected_sources = ["http-reverse-proxy", "zeroconf-zero-config-mode", "troubleshoot-reloads", "config-configuration-apply-modes"]
+expected_context_use = "included"

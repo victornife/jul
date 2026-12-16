@@ -530,7 +530,7 @@ var capabilityNames = map[string][]string{
 	"brotli":       {"brotli"},
 	"consul":       {"consul"},
 	"grpc":         {"transcoding", "transcode"},
-	"http3":        {"http3", "http/3", "quic"},
+	"http3":        {"http3", "http/3", "http 3", "quic"},
 	"importer":     {"importer", "nginx import"},
 	"kubernetes":   {"kubernetes discovery", "kubernetes endpoints"},
 	"otel":         {"otel", "opentelemetry", "otlp"},
@@ -596,6 +596,9 @@ func phraseAt(words []string, at int, name []string) bool {
 }
 
 var (
+	// noPrefix and freeSuffix read "no-WAF" and "WAF-free" as "without WAF".
+	noPrefix    = regexp.MustCompile(`\bno-([a-z0-9/]+)`)
+	freeSuffix  = regexp.MustCompile(`\b([a-z0-9/]+)-(?:free|less)\b`)
 	nonWord     = regexp.MustCompile(`[^a-z0-9/',]+`)
 	clauseBreak = regexp.MustCompile(`[;.?!:()]+`)
 	listComma   = regexp.MustCompile(`,+`)
@@ -617,6 +620,8 @@ func init() {
 // lists and "." for every other clause break.
 func questionWords(question string) []string {
 	text := strings.NewReplacer("’", "'", "‘", "'").Replace(strings.ToLower(question))
+	text = noPrefix.ReplaceAllString(text, "without $1")
+	text = freeSuffix.ReplaceAllString(text, "without $1")
 	text = clauseBreak.ReplaceAllString(text, " . ")
 	text = listComma.ReplaceAllString(text, " , ")
 	return strings.Fields(nonWord.ReplaceAllString(text, " "))
@@ -679,7 +684,9 @@ func exclusionMask(words []string) []bool {
 	mask := make([]bool, len(words))
 	for i := 0; i < len(words); i++ {
 		marked := -1
-		if cue := cueAt(words, i); cue > 0 && (i < 2 || words[i-2] != "with" || words[i-1] != "or") {
+		// "with or without WASM" is optional and "not without WAF" requires it.
+		if cue := cueAt(words, i); cue > 0 && (i < 2 || words[i-2] != "with" || words[i-1] != "or") &&
+			(i < 1 || !in(exclusionNegations, words[i-1]) && words[i-1] != "no") {
 			marked = capabilityList(words, i+cue, true)
 		} else if in(exclusionStateOpeners, words[i]) {
 			marked = switchedOff(words, capabilityList(words, i+1, false))
@@ -697,6 +704,7 @@ func exclusionMask(words []string) []bool {
 // capability, or -1 when no capability starts there.
 func capabilityList(words []string, end int, verbs bool) int {
 	marked := -1
+	clause, commas := false, false
 	for {
 		at := end
 		for at < len(words) && at-end < 4 &&
@@ -711,6 +719,14 @@ func capabilityList(words []string, end int, verbs bool) int {
 		for at < len(words) && in(exclusionTail, words[at]) {
 			at++
 		}
+		// After a bare comma the next capability continues the list only
+		// where the list goes on or ends with it: "without WAF, WASM or
+		// Brotli" lists, while "We don't use WAF, WASM plugins are what we
+		// need" starts a clause about WASM. A ", and" after a single item
+		// joins a new clause ("optionally with WAF, and WASM plugins").
+		if marked >= 0 && clause && !listEnds(words, at) {
+			return marked
+		}
 		marked = at
 		verbs = false
 		for end = at; end < len(words) && in(exclusionLists, words[end]); end++ {
@@ -719,7 +735,19 @@ func capabilityList(words []string, end int, verbs bool) int {
 		if end == at {
 			return marked
 		}
+		comma := slices.Contains(words[at:end], ",")
+		if comma && !verbs && !commas && slices.Contains(words[at:end], "and") {
+			return marked
+		}
+		clause = comma && !verbs && !slices.Contains(words[at:end], "and")
+		commas = commas || comma
 	}
+}
+
+// listEnds reports whether a capability list item ending at words[at] is
+// followed by another list word or the end of its clause.
+func listEnds(words []string, at int) bool {
+	return at >= len(words) || words[at] == "." || in(exclusionLists, words[at])
 }
 
 // switchedOff returns the end of the state that switches off the list ending
@@ -920,7 +948,22 @@ func namedUnsupported(question string, ranked []scoredTopic, compiled map[string
 			return selection{missing: missing, blocked: []corpusTopic{candidate.topic}}, true
 		}
 	}
-	return selection{}, false
+	// No source documents the capability on its own ("Kubernetes
+	// discovery"); the build's capability list is the answer.
+	return selection{missing: missing}, true
+}
+
+// coversCapabilities reports whether the sources are gated on every
+// required capability, so they answer a question that depends on them.
+func coversCapabilities(topics []corpusTopic, required []string) bool {
+	for _, capability := range required {
+		if !slices.ContainsFunc(topics, func(topic corpusTopic) bool {
+			return slices.Contains(topic.Capabilities, capability)
+		}) {
+			return false
+		}
+	}
+	return true
 }
 
 // preferNamed ranks the sources of a compiled capability the question names

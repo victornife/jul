@@ -240,8 +240,8 @@ but not in this binary, and the cited section tells you which build tag adds
 it. In a build that includes the importer, the same question returns the
 importer guidance. Jul never sends documentation for a feature your binary
 lacks. Naming the feature in words works the same way: "Web Application
-Firewall", "WebAssembly" and "QUIC" are read as `waf`, `wasm_plugins` and
-`http3`. Naming a feature only to rule it out does not: "How do I configure a
+Firewall", "WebAssembly", "QUIC" and "HTTP 3" are read as `waf`,
+`wasm_plugins` and `http3`. Naming a feature only to rule it out does not: "How do I configure a
 reverse proxy without using WebAssembly?" answers with the core reverse-proxy
 guidance on every build. Ask Jul recognises "without", "instead of", "rather
 than", "avoid", "except", "excluding", "neither", "not using", "don't use",
@@ -255,7 +255,17 @@ still ask about `waf`, as does "with WAF enabled". An exclusion covers a list
 ("without WAF or WebAssembly", "neither WAF nor WASM") and ordinary modifiers
 ("without enabling the optional WebAssembly plugins"). It ends where the
 question turns positive: "without WAF and with WebAssembly plugins" still
-asks about `wasm_plugins`.
+asks about `wasm_plugins`, as does a new clause after a comma ("We don't use
+WAF, WASM plugins are what we need"). "no-WAF" and "WAF-free" exclude `waf`,
+and "not without WAF" requires it. An excluded feature stays excluded in
+follow-ups: "Which rules does it apply?" after a reverse proxy "without WAF"
+is not a WAF question.
+
+A curated question answers only for the features its sources cover: "How do
+I start a reverse proxy with WAF?" is a WAF question, unsupported on a build
+without `waf`. A feature that no page documents on its own ("Kubernetes
+discovery", "Consul") is still reported as unsupported on a build that lacks
+it, citing the build's capability list.
 
 A feature you want only where the build has it does not block the answer
 either: "How do I set up HTTP/3, optionally with WAF?" ("with or without",
