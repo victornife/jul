@@ -69,6 +69,89 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   follow-up such as "Where do I see that?" after a cache bypass question now
   cites the observed cache decisions.
 
+- Add a cache question to request diagnosis (#804, lab pilot):
+  `jul diagnose --question cache`, `"question": "cache"` on
+  `POST /api/v1/diagnose`, and a question selector in **Operations →
+  Diagnose**. The finding shows the serving cache policy for the selected
+  location and up to 8 recent sampled cache decisions for the exact path. It
+  then reports `cache.disabled`, `cache.bypass_observed`,
+  `cache.not_stored_observed`, `cache.stored_observed`, `cache.reuse_observed`,
+  `cache.reuse_refused_observed` or `cache.no_evidence`. Decisions need
+  `cache.decision_samples` and `cache:inspect`. Without `cache:inspect` the
+  finding is `evidence.permission_denied` and still shows the policy. Each
+  read is audited as `cache.inspect`, and `cache:inspect` is rechecked after
+  the read, as native inspection does, so a revoked or changed authorization
+  returns no decisions. With a request ID, only the decisions the cache made
+  for that request decide the finding; samples for other requests to the path
+  stay as context, and a request with none reports `cache.no_evidence`.
+  A background refresh's decisions are marked as context and never replace
+  the client's stale reuse, two requests sharing one ID report
+  `evidence.ambiguous`, and the deciding decision always survives the
+  8-decision cap. A decision decides only for a request with the same ID,
+  method and listener; a `GET` diagnosed as `HEAD`, or the same ID on another
+  listener, reports `evidence.ambiguous` with the samples kept as context.
+  The listener binds by its resolved address, so an `${env:NAME}` `listen`
+  correlates like the literal address without disclosing the value.
+  Without a request ID, only a decision for the diagnosed method, listener and
+  path decides. Decisions are bound to the path the client sent, so a
+  location rewrite (`/legacy/` to `/api/`) correlates by the original path and
+  the access log keeps that path privately for diagnosis. A path with escaped
+  or non-ASCII characters (`/api/café`), or any escaped spelling of a plain
+  path (`/app/%70age`), correlates by its decoded form, a `Host` with the
+  listener port matches the bare host, a replacement stored or refused while
+  a `no-cache` request validates is bound to that request, and
+  the suggested `jul cache inspect` names it escaped. A decision made by
+  the serving generation before a reload reports `evidence.stale_generation`.
+  `stale_if_error` and other validation steps are context, not reuse, and
+  `response_no_store` or `response_private` is named instead of the generic
+  `capture_not_stored`; a range request's post-fill `range_bypass` reports the
+  fill's outcome, including a non-200 fill, and `fill_lock_timeout` reports a
+  request served from the origin uncached rather than a refused reuse. An
+  event stream (`sse_bypass`) or a 101 answering a plain request (now
+  `interim_response_not_captured`, previously recorded as `upgrade_bypass`)
+  is reported as not stored after the lookup (or after the validation that
+  preceded it), not as a skipped lookup. `jul diagnose` omits `question` unless `--question` is
+  given, so it still works against a server without the cache question.
+  The suggested `jul cache inspect` names the rewritten path when a location
+  rewrites the request, where the cache keys and records it, and the Host
+  and escaped path spelling the cache recorded the decision under, so the
+  inspection shows the decision the finding cites. A decision on `/` (or a
+  path with `*` or `//`) for a request with a query string is shown by
+  inspecting the whole Host, because an exact URI cannot name the query, and
+  so is a path no selector accepts (a backslash, an encoded control byte or a
+  dot segment). A decision recorded under a Host with a trailing dot
+  (`example.com.`) or a zero-padded port (`example.com:080`), which the router
+  serves as `example.com`, is now read instead of reported as no evidence,
+  and the check names the configured host rather than a spelling the
+  selector refuses. A Host with an invalid port (`example.com:abc`), which the
+  router sends to the default server, is no longer read as `example.com`, and
+  a question asked for `example.com.` names `example.com` in its check even
+  when no decision was read, while one asked for `example.com:18081` keeps the
+  port the cache stored its entry under, also when diagnosis stops at a
+  budget; a refused spelling's check says inspection may not list its
+  entries, and a host only a wildcard server name covers gets no inspection
+  check, also when diagnosis stops at a budget or the cache is unavailable,
+  and no confirmation step tells the operator to inspect it. A path asked
+  with dot segments or repeated slashes (`/app//page`) is read under the
+  canonical path the router serves and the cache and access log record
+  (`/app/page`), instead of reporting no decision, or an ambiguous record
+  when a request ID is given. A server that redirects to HTTPS answers before
+  canonicalizing, so its records keep the path as sent and a request ID still
+  binds to them even when the published configuration is out of step with the
+  serving one; the selection remains withheld.
+  Each cache decision sample is now kept for its own 60 seconds: previously
+  one timer cleared the whole buffer 60 seconds after its first record, so a
+  decision recorded late in that window vanished early, and a wrapped buffer
+  that partly expired could overwrite a newer record before an older one.
+  When the shared 256-record buffer overwrites live records, inspection
+  reports `decision_samples_overwritten` and a cache finding says a decision
+  may have been dropped instead of claiming none was recorded.
+  Request IDs may be client-supplied, so cache findings are `likely` at most.
+  The Console sends the *Sent under* boot and serving version for cache
+  questions too. In the Console, a cache finding hands off to
+  Ask Jul with the cache decisions documentation topic. The finding stays in
+  the browser. Route diagnosis is unchanged.
+
 - Add a read-only request diagnosis (#792, lab pilot): `jul diagnose`,
   `POST /api/v1/diagnose` and **Operations → Diagnose** in the Console return
   one `jul.diagnosis.v1` finding. The finding separates the route that the

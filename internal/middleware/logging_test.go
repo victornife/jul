@@ -267,3 +267,38 @@ func TestAccessLogPicksUpAReasonSetByADownstreamHandler(t *testing.T) {
 		t.Errorf("reason set by the handler never reached the log\nfull line: %s", out)
 	}
 }
+
+// TestAccessLogRecordsTheClientPath verifies that a rewrite below the access
+// log reaches its record: the router rewrites r.URL.Path in place, and the
+// record keeps the path the client sent alongside it.
+func TestAccessLogRecordsTheClientPath(t *testing.T) {
+	for _, withID := range []bool{true, false} {
+		sink := &captureSink{}
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			client := r.URL.Path
+			r.URL.Path = "/api/v2"
+			r = WithClientPath(r, client)
+			// A second dispatch keeps the client's path.
+			r = WithClientPath(r, "/api/v2")
+			if got := ClientPathFrom(r.Context()); got != "/legacy/v2" {
+				t.Errorf("ClientPathFrom = %q, want /legacy/v2", got)
+			}
+		})
+		h := AccessLog(sink)(handler)
+		if withID {
+			h = RequestID()(h)
+		}
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "http://h/legacy/v2", nil))
+		if len(sink.records) != 1 {
+			t.Fatalf("got %d records, want 1", len(sink.records))
+		}
+		if rec := sink.records[0]; rec.Path != "/api/v2" || rec.ClientPath != "/legacy/v2" {
+			t.Fatalf("with request ID %v: Path %q ClientPath %q, want /api/v2 and /legacy/v2", withID, rec.Path, rec.ClientPath)
+		}
+	}
+	sink := &captureSink{}
+	AccessLog(sink)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "http://h/api/", nil))
+	if got := sink.records[0].ClientPath; got != "" {
+		t.Fatalf("an unrewritten request records ClientPath %q", got)
+	}
+}

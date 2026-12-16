@@ -15,8 +15,9 @@ import (
 )
 
 type remoteDiagnoseFlags struct {
-	method, host, path, listen, requestID, intended  string
-	sentVersion, sentBoot, targetVersion, targetBoot string
+	method, scheme, host, path, listen, requestID, intended string
+	question                                                string
+	sentVersion, sentBoot, targetVersion, targetBoot        string
 }
 
 func newRemoteDiagnoseFlagSet() (*flag.FlagSet, *remoteCommon, *remoteDiagnoseFlags) {
@@ -26,6 +27,10 @@ func newRemoteDiagnoseFlagSet() (*flag.FlagSet, *remoteCommon, *remoteDiagnoseFl
 	fs.StringVar(&f.host, "host", "", "request Host, with an optional port (required)")
 	fs.StringVar(&f.path, "path", "", "request path without a query (required)")
 	fs.StringVar(&f.method, "method", "GET", "request method")
+	fs.StringVar(&f.scheme, "scheme", "", "request scheme: http (default) or https for TLS")
+	// Empty sends no question, so the route question also works against a
+	// server that predates the field.
+	fs.StringVar(&f.question, "question", "", "what to diagnose: route (routing and upstream; the default) or cache (the response cache's decision)")
 	fs.StringVar(&f.listen, "listen", "", "listener address, when several accept the host")
 	fs.StringVar(&f.requestID, "request-id", "", "X-Request-ID the request carried")
 	fs.StringVar(&f.intended, "intended-target", "", "location target or upstream name the request should reach")
@@ -55,7 +60,7 @@ func cmdRemoteDiagnose(args []string) int {
 		return renderUsageError(common.json, "diagnose", "--host and --path are required")
 	}
 	req := adminapi.DiagnoseRequest{
-		Method: f.method, Host: f.host, Path: f.path, Listen: f.listen,
+		Question: f.question, Method: f.method, Scheme: f.scheme, Host: f.host, Path: f.path, Listen: f.listen,
 		RequestID: f.requestID, IntendedTarget: f.intended,
 		SentUnder: optionalTarget(f.sentVersion, f.sentBoot),
 		Target:    optionalTarget(f.targetVersion, f.targetBoot),
@@ -91,8 +96,31 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 			if s.Upstream != "" {
 				dest = "upstream " + s.Upstream
 			}
-			fmt.Fprintf(w, "Simulated (%s):  %s %s on %s -> %s %s (intended target: %s)\n",
-				ev.Against, s.MatchType, s.Match, s.Listen, s.Action, emptyDash(dest), d.Simulation.Intent)
+			line := fmt.Sprintf("Simulated (%s):  %s %s on %s -> %s %s", ev.Against, s.MatchType, s.Match, s.Listen, s.Action, emptyDash(dest))
+			// The cache question takes no intended target, so it has no comparison to show.
+			if d.Scope.Question != adminapi.DiagnosisQuestionCache {
+				line += " (intended target: " + d.Simulation.Intent + ")"
+			}
+			fmt.Fprintln(w, line)
+		case ev.CachePolicy != nil:
+			fmt.Fprintf(w, "Simulated (%s):  %s\n", ev.Against, cachePolicyLine(*ev.CachePolicy))
+		case ev.Decision != nil:
+			line := fmt.Sprintf("Observed (%s):  %s %s decision %s (%s stage)", ev.Source, ev.Host, ev.Path, ev.Decision.Reason, ev.Decision.Stage)
+			if ev.Decision.HasQuery {
+				line += " with a query"
+			}
+			if ev.Time != "" {
+				line += " at " + ev.Time
+			}
+			switch {
+			case ev.Decision.Background && ev.Decision.ForRequest:
+				line += ", made by a background refresh this request triggered"
+			case ev.Decision.Background:
+				line += ", made by a background refresh"
+			case ev.Decision.ForRequest:
+				line += ", made for this request"
+			}
+			fmt.Fprintln(w, line)
 		case ev.Type == "simulated":
 			fmt.Fprintf(w, "Simulated (%s):  no route: %s\n", ev.Against, ev.Detail)
 		case ev.Fact == "attempt" && ev.Attempt != nil:
@@ -128,7 +156,9 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 			fmt.Fprintf(w, "Unavailable (%s):  %s\n", ev.Source, ev.Detail)
 		}
 	}
-	fmt.Fprintf(w, "Upstream attribution:  %s\n", d.Attribution)
+	if d.Scope.Question != adminapi.DiagnosisQuestionCache {
+		fmt.Fprintf(w, "Upstream attribution:  %s\n", d.Attribution)
+	}
 	gen := ""
 	if d.Target.Generation != 0 {
 		gen = fmt.Sprintf(", generation %d", d.Target.Generation)
@@ -159,4 +189,23 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 	p := d.Provenance
 	fmt.Fprintf(w, "Read:  %d evidence reads, %d records, %d bytes, %d ms; provider %s\n",
 		p.EvidenceReads, p.RecordsRead, p.BytesRead, p.DurationMs, p.Provider)
+}
+
+// cachePolicyLine names each switch the cache handler checks, in the order a
+// request meets them.
+func cachePolicyLine(p adminapi.DiagnosisCachePolicy) string {
+	onOff := func(b bool, on, off string) string {
+		if b {
+			return on
+		}
+		return off
+	}
+	return strings.Join([]string{
+		"cache policy: cache " + onOff(p.Enabled, "enabled", "disabled"),
+		"location cache " + onOff(p.Route, "on", "off"),
+		"action " + onOff(p.ActionCacheable, "cacheable", "not cacheable"),
+		"method " + onOff(p.MethodCacheable, "cacheable", "not cacheable"),
+		onOff(p.CookieBypass, "cookie bypass configured", "no cookie bypass"),
+		"decision samples " + onOff(p.DecisionSamples, "on", "off"),
+	}, ", ")
 }

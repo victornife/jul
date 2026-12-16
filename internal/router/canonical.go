@@ -44,6 +44,10 @@ func canonicalPath(p string) string {
 	return res
 }
 
+// CanonicalPath is the path location selection and the handlers behind it
+// see for the decoded, rooted request path p.
+func CanonicalPath(p string) string { return canonicalPath(p) }
+
 func needsCanonical(p string) bool {
 	return strings.Contains(p, "//") || strings.Contains(p, "/./") || strings.Contains(p, "/../") ||
 		strings.HasSuffix(p, "/.") || strings.HasSuffix(p, "/..")

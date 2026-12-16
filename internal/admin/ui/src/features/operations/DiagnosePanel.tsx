@@ -12,6 +12,7 @@ import {
   routeCorrectionProposal,
   captureAdminIdentity,
   type DiagnoseInput,
+  type DiagnoseQuestion,
   type Diagnosis,
   type DiagnosisEvidence,
 } from "@/api/client.ts";
@@ -29,15 +30,47 @@ function optionalTarget(version: string, boot: string) {
   return { ...(v ? { serving_version: v } : {}), ...(b ? { boot_id: b } : {}) };
 }
 
+function cachePolicyText(p: NonNullable<DiagnosisEvidence["cache_policy"]>): string {
+  return [
+    `cache ${p.enabled ? "enabled" : "disabled"}`,
+    `location cache ${p.route ? "on" : "off"}`,
+    `action ${p.action_cacheable ? "cacheable" : "not cacheable"}`,
+    `method ${p.method_cacheable ? "cacheable" : "not cacheable"}`,
+    p.cookie_bypass ? "cookie bypass configured" : "no cookie bypass",
+    `decision samples ${p.decision_samples ? "on" : "off"}`,
+  ].join(", ");
+}
+
+function decisionOrigin(d: { readonly for_request?: boolean | undefined; readonly background?: boolean | undefined }): string {
+  if (d.background) {
+    return d.for_request ? " — made by a background refresh this request triggered" : " — made by a background refresh";
+  }
+  return d.for_request ? " — made for this request" : "";
+}
+
 function EvidenceLine({ ev, intent }: { readonly ev: DiagnosisEvidence; readonly intent: string }) {
+  if (ev.cache_policy) {
+    return <li>{cachePolicyText(ev.cache_policy)}</li>;
+  }
+  if (ev.decision) {
+    return (
+      <li>
+        <code>{ev.decision.reason}</code> ({ev.decision.stage} stage) for {ev.host}{" "}
+        <code>{ev.path}</code>
+        {ev.decision.has_query ? " with a query" : ""}
+        {ev.time ? ` at ${ev.time}` : ""}
+        {decisionOrigin(ev.decision)}
+      </li>
+    );
+  }
   if (ev.type === "simulated") {
     const s = ev.selected;
     if (!s) return <li>No route selected: {ev.detail}</li>;
     const dest = s.upstream ? `upstream ${s.upstream}` : (s.target ?? "-");
     return (
       <li>
-        {s.match_type} <code>{s.match}</code> on {s.listen} → {s.action} <code>{dest}</code>{" "}
-        (intended target: {intent})
+        {s.match_type} <code>{s.match}</code> on {s.listen} → {s.action} <code>{dest}</code>
+        {intent ? ` (intended target: ${intent})` : ""}
       </li>
     );
   }
@@ -96,10 +129,19 @@ function EvidenceLine({ ev, intent }: { readonly ev: DiagnosisEvidence; readonly
 }
 
 function Finding({ d }: { readonly d: Diagnosis }) {
-  const simulated = d.evidence.filter((e) => e.type === "simulated");
+  const cacheQuestion = d.scope.question === "cache";
+  const isPolicy = (e: DiagnosisEvidence) => e.cache_policy !== undefined;
+  const isDecision = (e: DiagnosisEvidence) => e.fact === "decision";
+  const simulated = d.evidence.filter((e) => e.type === "simulated" && !isPolicy(e));
   const isAttempt = (e: DiagnosisEvidence) => e.fact === "attempt" || e.fact === "responder";
-  const observed = d.evidence.filter((e) => e.type !== "simulated" && !isAttempt(e));
+  const observed = d.evidence.filter(
+    (e) => e.type !== "simulated" && !isAttempt(e) && !isDecision(e),
+  );
   const attempts = d.evidence.filter(isAttempt);
+  const policies = d.evidence.filter(isPolicy);
+  const decisions = d.evidence.filter(isDecision);
+  // The cache question takes no intended target, so it has no comparison to show.
+  const intent = cacheQuestion ? "" : d.simulation.intent;
   return (
     <article id="diagnosis-finding" aria-label="Diagnosis finding" className="space-y-3 text-sm">
       <header className="space-y-1">
@@ -112,31 +154,53 @@ function Finding({ d }: { readonly d: Diagnosis }) {
         <h3 className="font-medium">Simulated route (serving configuration)</h3>
         <ul className="list-disc pl-5">
           {simulated.map((ev, i) => (
-            <EvidenceLine key={i} ev={ev} intent={d.simulation.intent} />
+            <EvidenceLine key={i} ev={ev} intent={intent} />
           ))}
         </ul>
       </section>
+      {policies.length > 0 ? (
+        <section aria-label="Cache policy">
+          <h3 className="font-medium">Cache policy (serving configuration)</h3>
+          <ul className="list-disc pl-5">
+            {policies.map((ev, i) => (
+              <EvidenceLine key={i} ev={ev} intent={intent} />
+            ))}
+          </ul>
+        </section>
+      ) : null}
       <section aria-label="Observed request">
         <h3 className="font-medium">Observed request (access-log tail)</h3>
         <ul className="list-disc pl-5">
           {observed.map((ev, i) => (
-            <EvidenceLine key={i} ev={ev} intent={d.simulation.intent} />
+            <EvidenceLine key={i} ev={ev} intent={intent} />
           ))}
         </ul>
       </section>
+      {decisions.length > 0 ? (
+        <section aria-label="Cache decisions">
+          <h3 className="font-medium">Cache decisions (sampled for this path, newest first)</h3>
+          <ul className="list-disc pl-5">
+            {decisions.map((ev, i) => (
+              <EvidenceLine key={i} ev={ev} intent={intent} />
+            ))}
+          </ul>
+        </section>
+      ) : null}
       {attempts.length > 0 ? (
         <section aria-label="Upstream attempts">
           <h3 className="font-medium">Upstream attempts (access-log tail)</h3>
           <ul className="list-disc pl-5">
             {attempts.map((ev, i) => (
-              <EvidenceLine key={i} ev={ev} intent={d.simulation.intent} />
+              <EvidenceLine key={i} ev={ev} intent={intent} />
             ))}
           </ul>
         </section>
       ) : null}
-      <p>
-        Upstream attribution: <strong>{d.attribution}</strong>
-      </p>
+      {cacheQuestion ? null : (
+        <p>
+          Upstream attribution: <strong>{d.attribution}</strong>
+        </p>
+      )}
       <p className="text-xs text-jul-muted">
         Target serving_version {d.target.serving_version ?? "-"}, boot_id {d.target.boot_id ?? "-"}
         {d.target.generation ? `, generation ${String(d.target.generation)}` : ""} · freshness{" "}
@@ -392,7 +456,13 @@ export function DiagnosePanel() {
           [...identity.permissions].sort(),
         ]);
   const previousIdentity = useRef(identityKey);
+  const [question, setQuestion] = useState<DiagnoseQuestion>(
+    () => handoffDiagnosis?.scope.question ?? "route",
+  );
   const [method, setMethod] = useState(() => handoffDiagnosis?.scope.method ?? "GET");
+  const [scheme, setScheme] = useState<"http" | "https">(
+    () => handoffDiagnosis?.scope.scheme ?? "http",
+  );
   const [host, setHost] = useState(() => handoffDiagnosis?.scope.host ?? "");
   const [path, setPath] = useState(() => handoffDiagnosis?.scope.path ?? "/");
   const [listen, setListen] = useState(() => handoffDiagnosis?.scope.listen ?? "");
@@ -481,13 +551,16 @@ export function DiagnosePanel() {
     clearDiagnosis();
     setProposal(undefined);
     const sentUnder = optionalTarget(sentVersion, sentBoot);
+    const cache = question === "cache";
     const input: DiagnoseInput = {
+      ...(cache ? { question } : {}),
       method: method.trim().toUpperCase(),
+      ...(scheme === "https" ? { scheme } : {}),
       host: host.trim(),
       path: path.trim(),
       ...(listen.trim() ? { listen: listen.trim() } : {}),
       ...(requestId.trim() ? { request_id: requestId.trim() } : {}),
-      ...(intended.trim() ? { intended_target: intended.trim() } : {}),
+      ...(!cache && intended.trim() ? { intended_target: intended.trim() } : {}),
       ...(sentUnder ? { sent_under: sentUnder } : {}),
     };
     try {
@@ -565,6 +638,17 @@ export function DiagnosePanel() {
     setProposalError("");
   }
 
+  const resetFinding = () => {
+    request.current?.abort();
+    proposalRequest.current?.abort();
+    setLoading(false);
+    setProposalLoading(false);
+    setFinding(undefined);
+    clearDiagnosis();
+    setProposal(undefined);
+    setProposalError("");
+  };
+
   const field = (label: string, key: string, value: string, set: (v: string) => void) => (
     <div className="flex flex-col gap-1">
       <label htmlFor={`${id}-${key}`} className="text-xs text-jul-muted">
@@ -575,14 +659,7 @@ export function DiagnosePanel() {
         value={value}
         onChange={(e) => {
           set(e.target.value);
-          request.current?.abort();
-          proposalRequest.current?.abort();
-          setLoading(false);
-          setProposalLoading(false);
-          setFinding(undefined);
-          clearDiagnosis();
-          setProposal(undefined);
-          setProposalError("");
+          resetFinding();
         }}
         className="rounded border border-jul-border bg-transparent px-2 py-1 text-sm"
       />
@@ -595,8 +672,8 @@ export function DiagnosePanel() {
         <h2 className="text-lg font-semibold">Diagnose a request</h2>
         <p className="max-w-3xl text-sm text-jul-muted">
           Shows which route the serving configuration selects for a request and what the access-log
-          tail recorded for its request ID. Diagnosis reads evidence only: it sends no traffic,
-          changes nothing, and uses no provider.
+          tail recorded for its request ID, or why the response cache bypassed, stored or reused it.
+          Diagnosis reads evidence only: it sends no traffic, changes nothing, and uses no provider.
         </p>
       </div>
       <form
@@ -605,18 +682,63 @@ export function DiagnosePanel() {
           void submit(e);
         }}
       >
+        <fieldset className="col-span-2 flex flex-wrap items-center gap-4 text-sm">
+          <legend className="mb-1 text-xs text-jul-muted">Question</legend>
+          {(
+            [
+              ["route", "Which route and upstream handled it?"],
+              ["cache", "Why did the cache bypass, store or reuse it?"],
+            ] as const
+          ).map(([value, label]) => (
+            <label key={value} className="flex items-center gap-1">
+              <input
+                type="radio"
+                name={`${id}-question`}
+                value={value}
+                checked={question === value}
+                onChange={() => {
+                  setQuestion(value);
+                  resetFinding();
+                }}
+              />
+              {label}
+            </label>
+          ))}
+        </fieldset>
+        {question === "cache" && !has("cache:inspect") ? (
+          <p role="note" className="col-span-2 text-xs text-jul-muted">
+            Without cache:inspect the finding shows the serving cache policy only, not the cache's
+            sampled decisions.
+          </p>
+        ) : null}
         {field("Method", "method", method, setMethod)}
+        <div className="flex flex-col gap-1">
+          <label htmlFor={`${id}-scheme`} className="text-xs text-jul-muted">
+            Scheme
+          </label>
+          <select
+            id={`${id}-scheme`}
+            value={scheme}
+            onChange={(e) => {
+              if (e.target.value === "http" || e.target.value === "https") {
+                setScheme(e.target.value);
+              }
+              resetFinding();
+            }}
+            className="rounded border border-jul-border bg-transparent px-2 py-1 text-sm"
+          >
+            <option value="http">HTTP</option>
+            <option value="https">HTTPS (TLS)</option>
+          </select>
+        </div>
         {field("Host (with port when not 80/443)", "host", host, setHost)}
         {field("Path (no query)", "path", path, setPath)}
         {field("Listener (optional)", "listen", listen, setListen)}
         {field("Request ID (X-Request-ID)", "request-id", requestId, setRequestId)}
-        {field("Intended target (optional)", "intended", intended, setIntended)}
-        {field(
-          "Sent under serving_version (optional)",
-          "sent-version",
-          sentVersion,
-          setSentVersion,
-        )}
+        {question === "route"
+          ? field("Intended target (optional)", "intended", intended, setIntended)
+          : null}
+        {field("Sent under serving_version (optional)", "sent-version", sentVersion, setSentVersion)}
         {field("Sent under boot_id (optional)", "sent-boot", sentBoot, setSentBoot)}
         <div className="col-span-2 flex gap-2">
           <button

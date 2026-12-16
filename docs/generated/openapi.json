@@ -8351,7 +8351,13 @@
           "path": {
             "type": "string"
           },
+          "question": {
+            "type": "string"
+          },
           "request_id": {
+            "type": "string"
+          },
+          "scheme": {
             "type": "string"
           },
           "sent_under": {
@@ -8470,9 +8476,66 @@
           "attempts_truncated": {
             "type": "boolean"
           },
+          "cache_policy": {
+            "type": "object",
+            "properties": {
+              "action_cacheable": {
+                "type": "boolean"
+              },
+              "cookie_bypass": {
+                "type": "boolean"
+              },
+              "decision_samples": {
+                "type": "boolean"
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "method_cacheable": {
+                "type": "boolean"
+              },
+              "route": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "action_cacheable",
+              "cookie_bypass",
+              "decision_samples",
+              "enabled",
+              "method_cacheable",
+              "route"
+            ],
+            "additionalProperties": false
+          },
           "candidates": {
             "type": "integer",
             "format": "int64"
+          },
+          "decision": {
+            "type": "object",
+            "properties": {
+              "background": {
+                "type": "boolean"
+              },
+              "for_request": {
+                "type": "boolean"
+              },
+              "has_query": {
+                "type": "boolean"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "stage": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason",
+              "stage"
+            ],
+            "additionalProperties": false
           },
           "detail": {
             "type": "string"
@@ -8649,7 +8712,13 @@
           "path": {
             "type": "string"
           },
+          "question": {
+            "type": "string"
+          },
           "request_id": {
+            "type": "string"
+          },
+          "scheme": {
             "type": "string"
           }
         },

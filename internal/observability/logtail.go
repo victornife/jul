@@ -51,6 +51,10 @@ type LogEntry struct {
 	// Responder is the backend whose response Jul relayed. It is empty when Jul
 	// generated the response or no upstream answered.
 	Responder string `json:"responder,omitempty"`
+	// ClientPath is the sanitized path the client sent when a location rewrite
+	// changed it to Path, or "". It is kept for request correlation and is not
+	// part of the tail's wire form.
+	ClientPath string `json:"-"`
 }
 
 // UpstreamAttemptEntry is one upstream attempt in a log-tail entry. Outcome is
@@ -124,7 +128,15 @@ func (t *LogTail) Log(rec middleware.AccessRecord) {
 		AttemptsTotal:     rec.Upstream.Total,
 		AttemptsTruncated: rec.Upstream.Truncated(),
 		Responder:         backendLabel(secrets, rec.Upstream.Responder),
+		ClientPath:        sanitizedClientPath(rec.ClientPath),
 	})
+}
+
+func sanitizedClientPath(p string) string {
+	if p == "" {
+		return ""
+	}
+	return SanitizePath(p)
 }
 
 // attemptEntries renders the recorded attempts, replacing an outcome outside

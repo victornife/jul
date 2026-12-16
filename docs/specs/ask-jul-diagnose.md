@@ -263,7 +263,8 @@ name only:
 
 - Jul reads covered by the finding's own permissions: `jul status` or
   `GET /api/v1/status` (`status:read`), and `GET /api/observability/logs`
-  (`observability:read`), or their Console views;
+  (`observability:read`), or their Console views; for the cache question,
+  also `jul cache inspect` or `POST /api/v1/cache/inspect` (`cache:inspect`);
 - checks outside Jul, such as the upstream's own log for the request ID;
 - documentation, for example
   [location matching](../configuration.md#serverslocations).
@@ -546,6 +547,117 @@ access-log path carries about 400 more bytes per request for the attempt array.
   (`evidence.observation_unavailable` or `stale_generation`).
 - File and syslog sinks do not carry attempts; the file adapter stays
   deferred.
+
+## Cache question (#804)
+
+`"question": "cache"` (CLI `--question cache`) asks why the response cache
+bypassed, did not store, stored, reused or refused to reuse a response for one
+scheme, method, host and path. `scheme` is optional (`http` by default); set it
+to `https` to simulate TLS, including when a server also has `redirect_https`.
+The omitted or `"route"` question is unchanged.
+`intended_target` is rejected with `invalid_request` on the cache question,
+because it compares no upstream. `request_id` and `sent_under` stay optional
+context. The finding adds two evidence kinds:
+
+| Evidence | Source | Meaning |
+| --- | --- | --- |
+| `cache_policy` (simulated) | `cache.policy`, against the serving generation | `enabled`, `route`, `action_cacheable` (proxy, FastCGI, plugin), `method_cacheable` (GET, HEAD), `cookie_bypass` (`bypass_cookies` or `bypass_any_cookie`), `decision_samples` |
+| `decision` (observed) | `cache.decisions`, the inspection decision buffer | Up to 8 decisions for the exact host and path, newest first: `reason`, `stage`, `has_query`, time, `for_request` (the cache made it for the diagnosed `request_id`) and `background` (a background refresh made it after the client response was served) |
+
+Rules, applied in order. The first that matches decides the finding:
+
+1. Diagnosis or cache-inspection budget reached: `evidence.limit_reached`.
+2. A correlated request record, when `request_id` is given, adds attempts and
+   responder as context. Several records: `evidence.ambiguous`. A missing
+   `observability:read` or an unreadable tail is reported, not fatal.
+3. `sent_under` or record staleness: `evidence.stale_generation`.
+4. A header, query or CORS predicate could change the location:
+   `route.indeterminate`.
+5. No location or no policy: `evidence.malformed`.
+6. The first policy switch that keeps the cache from handling the request,
+   checked as `enabled`, `action_cacheable`, `route`, `method_cacheable`:
+   `cache.disabled` (`likely`), naming the setting.
+7. Decision read state: no `cache:inspect`, `evidence.permission_denied`, with
+   the policy still shown; inspector absent or failed, `evidence.malformed`;
+   host not named by a server block, or samples off, `cache.no_evidence`.
+   After the read, `cache:inspect` is checked again, as cache inspection
+   does. If it was revoked, the decisions are withheld and the finding is
+   `evidence.permission_denied`. If authorization changed but still grants
+   it, the decisions are withheld and the finding is `evidence.malformed`,
+   asking for a fresh diagnosis.
+8. With `request_id`, only decisions the cache made for that request ID,
+   with the scope's method and on the selected server block's listener, are
+   candidates. The cache handler records the client's method on entry (before
+   a `HEAD` fill becomes a `GET`) and the route's listener with each sample.
+   The selected listener is compared by its resolved address (an
+   `${env:NAME}` reference is expanded, as the cache records it); the
+   published finding keeps the configured value, never the expanded one.
+   A decision with no recorded listener, or a request ID whose decisions all
+   carry another method or listener, decides nothing: when no candidate
+   decides and such a decision exists, the finding is `evidence.ambiguous`
+   (`unknown`), the decisions stay listed as context, and the next check asks
+   to confirm the method and listener or resend with a unique `X-Request-ID`. When the path has outcome decisions but none for the request,
+   the finding is `cache.no_evidence` (`unknown`). The path's decisions are
+   still listed as context. A background refresh inherits the request's ID
+   but runs after the client response was served, so its decisions are
+   `background` context and never decide. Each sample also keeps, in memory,
+   the serial, method and listener of the exchange that made it (a refresh
+   keeps its trigger's, carried past `background.Detach` by the cache);
+   when the request ID's decisions come from more than one exchange, the
+   finding is `evidence.ambiguous` (`unknown`) and asks for a unique
+   `X-Request-ID`. Without `request_id`, a decision is a candidate only when
+   it carries the scope's method and the selected listener; the others stay
+   context. Each sample keeps the path the client sent, captured by the
+   router before location rewrites, and the decisions are read and matched
+   by that path; the access record keeps the same client path privately (no
+   sink renders it) so a rewritten request's record correlates too. The
+   newest candidate whose reason records a completed outcome decides:
+   `cache.bypass_observed`, `cache.not_stored_observed`,
+   `cache.stored_observed`, `cache.reuse_observed` or
+   `cache.reuse_refused_observed` (`likely`). Context-only reasons
+   (`revalidation_required`, `vary_changed`, `stale_if_error`,
+   `stale_if_error_extended`, `memory_eviction`, `disk_eviction`) never
+   decide: `stale_if_error` records eligibility, not that the stale copy was
+   served. The generic `capture_not_stored` yields to a specific admission
+   cause of the same exchange (`response_no_store`, `response_private`, …).
+   With no outcome decision the finding is `cache.no_evidence`; when the
+   request has only context steps, the summary names them and the next check
+   is the first step's own check. Of more than 8 decisions, the
+   deciding one and the newest made for the request are shown first, then
+   the newest for the path, newest first, with a limitation naming the count.
+9. Each sample keeps the serving generation that dispatched its request. A
+   deciding decision from an earlier generation reports
+   `evidence.stale_generation` (`unknown`), naming both generations.
+10. The conclusion becomes `unknown`, with a copyable request, when that
+    decision predates the serving generation's activation, or when it is a
+    reuse and the correlated record names an upstream responder.
+
+Every decision reason in the cache's catalogue is either classified or listed
+as context. A Go test fails when a new reason is neither. Observed cache codes
+are never `observed`: samples are lossy and kept per host and path for 60
+seconds, and a client-supplied `X-Request-ID` need not be unique. Each sample
+keeps the request ID in memory for this correlation. Cache inspection never
+serializes it, the exchange serial, method or listener, and the finding reports only
+`for_request` and `background`.
+
+**Permissions and data.** The policy needs `status:read`, like the route
+simulation. Decisions need `cache:inspect`, checked exactly as cache
+inspection checks it. Under RBAC the live bearer or OIDC session is
+re-authenticated and must be the same principal. Legacy mode needs the admin
+token. Each decision read is audited as a `cache.inspect` event and uses one
+cache-inspection builder slot, so it shares that concurrency budget. Decisions
+retain no cookie, query value, header or body, and neither does the finding.
+The next check is the read-only `jul cache inspect` for the path (`--prefix`,
+or `--uri` for `/` and paths a prefix selector refuses).
+
+**Acceptance.** The fixture's C1 to C5 scenarios
+([README](../../examples/ask-jul-baseline/diagnose/README.md)) cover bypass,
+store then reuse, an uncached location, a caller without `cache:inspect` and
+samples off. Lean and Full binaries both pass, with the CLI equal to the API
+and an independent stage-based oracle. Console tests cover the question
+selector, the policy and decision sections, the missing-permission note and
+the cache-topic handoff to Ask Jul. Packaged run evidence:
+[2026-12-16-804-cache-diagnose](../reviews/evidence/2026-12-16-804-cache-diagnose/run-commands.txt).
 
 ## Decision request for #62 / #113
 

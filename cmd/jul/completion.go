@@ -141,7 +141,7 @@ _jul() {
         rollback) COMPREPLY=( $(compgen -W "${remote_common} --history-id --base-version --idempotency-key --confirm-admin --cache-cutover --poll-timeout" -- "${cur}") ) ;;
         postcondition) COMPREPLY=( $(compgen -W "${remote_common} --file" -- "${cur}") ) ;;
         export|diagnostics) COMPREPLY=( $(compgen -W "${remote_common}" -- "${cur}") ) ;;
-        diagnose) COMPREPLY=( $(compgen -W "${remote_common} --host --path --method --listen --request-id --intended-target --sent-under-version --sent-under-boot --target-version --target-boot" -- "${cur}") ) ;;
+        diagnose) COMPREPLY=( $(compgen -W "${remote_common} --host --path --method --scheme --listen --request-id --intended-target --sent-under-version --sent-under-boot --target-version --target-boot" -- "${cur}") ) ;;
         propose) COMPREPLY=( $(compgen -W "${remote_common} --diagnosis-file --review-file --export" -- "${cur}") ) ;;
         *) COMPREPLY=( $(compgen -f -- "${cur}") ) ;;
     esac
@@ -216,7 +216,7 @@ _jul() {
         rollback) compadd -- $remote_common --history-id --base-version --idempotency-key --confirm-admin --cache-cutover --poll-timeout ;;
         postcondition) compadd -- $remote_common --file ;;
         export|diagnostics) compadd -- $remote_common ;;
-        diagnose) compadd -- $remote_common --host --path --method --listen --request-id --intended-target --sent-under-version --sent-under-boot --target-version --target-boot ;;
+        diagnose) compadd -- $remote_common --host --path --method --scheme --listen --request-id --intended-target --sent-under-version --sent-under-boot --target-version --target-boot ;;
         propose) compadd -- $remote_common --diagnosis-file --review-file --export ;;
         *) _files ;;
     esac
@@ -371,7 +371,7 @@ Register-ArgumentCompleter -Native -CommandName jul -ScriptBlock {
         'postcondition' { $remote + @('--file') }
         'export' { $remote }
         'diagnostics' { $remote }
-        'diagnose' { $remote + @('--host','--path','--method','--listen','--request-id','--intended-target','--sent-under-version','--sent-under-boot','--target-version','--target-boot') }
+        'diagnose' { $remote + @('--host','--path','--method','--scheme','--listen','--request-id','--intended-target','--sent-under-version','--sent-under-boot','--target-version','--target-boot') }
         'propose' { $remote + @('--diagnosis-file','--review-file','--export') }
         default { @() }
     }

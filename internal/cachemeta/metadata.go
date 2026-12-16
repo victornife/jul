@@ -94,6 +94,30 @@ type CacheDecision struct {
 	Reason     string    `json:"reason"`
 	ObservedAt time.Time `json:"observed_at"`
 	ExpiresAt  time.Time `json:"expires_at"`
+	// RequestID is the X-Request-ID of the request that made the decision,
+	// or "" for decisions no request made, such as evictions. It lets
+	// Diagnose correlate a decision to one request and is never serialized:
+	// cache inspection does not disclose request IDs.
+	RequestID string `json:"-"`
+	// Exchange privately numbers the request that made the decision (0 for
+	// none), so two requests sharing a client-chosen RequestID are told apart.
+	Exchange uint64 `json:"-"`
+	// Refresh is set when a background refresh made the decision. The
+	// refresh carries the ID of the request that triggered it, but that
+	// request's response was already served from the cache.
+	Refresh bool `json:"-"`
+	// Method and Listen are the client method and the serving listener of
+	// the request that made the decision ("" when unknown), so a diagnosis
+	// attributes it only to a request with the same binding. Never serialized.
+	Method string `json:"-"`
+	Listen string `json:"-"`
+	// Generation is the serving handler generation that dispatched the
+	// request (0 when unknown); a decision recorded after a reload keeps the
+	// generation that handled the request. Never serialized.
+	Generation uint64 `json:"-"`
+	// ClientPath is the path the client sent when a location rewrite changed
+	// it before the cache ("" when Path is that path). Never serialized.
+	ClientPath string `json:"-"`
 }
 
 // EffectivePolicy reports current global or route-effective fallback values, never an unconditional

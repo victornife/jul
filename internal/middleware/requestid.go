@@ -32,11 +32,13 @@ type requestScope struct {
 	upstreamReason *upstreamReasonHolder
 	pacingReason   *upstreamReasonHolder
 	attempts       *upstreamAttemptsHolder
+	clientPath     *upstreamReasonHolder
 	policyWriter   *policyWriter
 	labelsBuf      HTTPMetricLabels
 	reasonBuf      upstreamReasonHolder
 	pacingBuf      upstreamReasonHolder
 	attemptsBuf    upstreamAttemptsHolder
+	clientPathBuf  upstreamReasonHolder
 }
 
 func requestScopeFrom(ctx context.Context) *requestScope {
@@ -52,6 +54,7 @@ func cloneRequestScope(ctx context.Context) *requestScope {
 			upstreamReason: prev.upstreamReason,
 			pacingReason:   prev.pacingReason,
 			attempts:       prev.attempts,
+			clientPath:     prev.clientPath,
 			policyWriter:   prev.policyWriter,
 		}
 	}

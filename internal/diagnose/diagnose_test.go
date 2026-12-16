@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -48,7 +49,7 @@ func base(target string, obs Observation) Input {
 	return Input{
 		Scope:         adminapi.DiagnosisScope{Method: "GET", Host: "127.0.0.1:18081", Path: "/api/", RequestID: "diag-1", IntendedTarget: api},
 		Key:           Key{Method: "GET", Host: "127.0.0.1", Path: "/api/"},
-		Simulation:    Simulation{Selected: selection(target), Candidates: 2},
+		Simulation:    Simulation{Selected: selection(target), Candidates: 2, ServingListen: "127.0.0.1:18081"},
 		Target:        live,
 		ActivatedAt:   activated,
 		HostListeners: []string{"127.0.0.1:18081"},
@@ -553,4 +554,25 @@ func TestAttributedRecordWithoutBinding(t *testing.T) {
 		t.Fatalf("got %s/%s: %s", d.Code, d.Attribution, d.Summary)
 	}
 	assertInvariants(t, d)
+}
+
+func TestRecordCorrelatesByTheClientPath(t *testing.T) {
+	r := record(200, "")
+	r.ClientPath, r.Path = "/api/", "/v2/"
+	plain := Diagnose(base(api, read(record(200, ""))))
+	d := Diagnose(base(api, read(r)))
+	if d.Code != plain.Code || d.Code == adminapi.DiagnosisAmbiguous {
+		t.Fatalf("a request sent to /api/ and rewritten: %s %q, want %s", d.Code, d.Summary, plain.Code)
+	}
+	if !slices.ContainsFunc(d.Evidence, func(ev adminapi.DiagnosisEvidence) bool {
+		return ev.Source == "access_log.tail" && ev.Path == "/v2/" && strings.Contains(ev.Detail, "The client sent /api/")
+	}) {
+		t.Fatalf("the record evidence does not name the client path: %+v", d.Evidence)
+	}
+
+	r.ClientPath, r.Path = "/legacy/", "/api/"
+	d = Diagnose(base(api, read(r)))
+	if d.Code != adminapi.DiagnosisAmbiguous || !strings.Contains(d.Summary, "sent to /legacy/ (rewritten to /api/), not /api/") {
+		t.Fatalf("a request sent to /legacy/ diagnosed as /api/: %s %q", d.Code, d.Summary)
+	}
 }

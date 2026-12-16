@@ -440,8 +440,14 @@ func (r *Router) forListener(addr string, requirePreselection bool) http.Handler
 			})
 			defer releaseEx()
 		}
-		if applyRewrites(loc.rewrites, w, req) {
-			return
+		if len(loc.rewrites) > 0 {
+			clientPath := req.URL.Path
+			if applyRewrites(loc.rewrites, w, req) {
+				return
+			}
+			if req.URL.Path != clientPath {
+				req = middleware.WithClientPath(req, clientPath)
+			}
 		}
 		loc.handler.ServeHTTP(w, req)
 	})

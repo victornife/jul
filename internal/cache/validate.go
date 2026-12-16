@@ -54,7 +54,7 @@ func (c *Cache) leadValidation(w http.ResponseWriter, r *http.Request, next http
 	vctx := r.Context()
 	if ctx, release, ok := background.Acquire(r.Context(), background.OpCacheRevalidate); ok {
 		defer release()
-		vctx = middleware.CarryUpstreamAttempts(ctx, r.Context())
+		vctx = withExchangeOf(middleware.CarryUpstreamAttempts(ctx, r.Context()), r.Context())
 	}
 
 	defer func() {

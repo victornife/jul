@@ -329,7 +329,7 @@ func (w *cacheWriter) WriteHeader(code int) {
 			if isEventStream(w.Header()) {
 				w.onDecision("sse_bypass")
 			} else {
-				w.onDecision("upgrade_bypass")
+				w.onDecision("interim_response_not_captured")
 			}
 		}
 		w.dropCapture()
@@ -533,7 +533,7 @@ func (r *recorder) WriteHeader(code int) {
 			if isEventStream(r.Header()) {
 				r.onDecision("sse_bypass")
 			} else {
-				r.onDecision("upgrade_bypass")
+				r.onDecision("interim_response_not_captured")
 			}
 		}
 		r.dropCapture()

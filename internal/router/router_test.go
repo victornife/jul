@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"jul/internal/config"
+	"jul/internal/middleware"
 	"jul/internal/respwriter"
 )
 
@@ -808,5 +809,50 @@ func TestWebSocketExtendedConnectCannotReachNonProxyRoute(t *testing.T) {
 	router.For("127.0.0.1:80").ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "https://app.example/ws", nil))
 	if recorder.Code != http.StatusNoContent || calls != 1 {
 		t.Fatalf("ordinary GET status=%d non-proxy handler calls=%d", recorder.Code, calls)
+	}
+}
+
+// An internal rewrite records the path the client sent, and an unchanged
+// path records none, so the cache attributes its decisions to the client path.
+func TestRewriteRecordsTheClientPath(t *testing.T) {
+	cfg := &config.Config{Servers: []config.ServerConfig{{
+		Listen: "127.0.0.1:80",
+		Locations: []config.LocationConfig{{
+			Match:    config.MatchConfig{Type: "prefix", Path: "/"},
+			Rewrites: []config.RewriteConfig{{Pattern: "^/legacy/$", Replacement: "/api/", Flag: "last"}},
+			Root:     "/root",
+		}},
+	}}}
+	var seen []string
+	r, err := New(cfg, map[string]Builder{ActionStatic: func(config.ServerConfig, config.LocationConfig) (http.Handler, error) {
+		return http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+			seen = append(seen, req.URL.Path+"<"+middleware.ClientPathFrom(req.Context()))
+		}), nil
+	}}, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	do(t, r, "127.0.0.1:80", "h", "/legacy/")
+	do(t, r, "127.0.0.1:80", "h", "/api/")
+	if strings.Join(seen, " ") != "/api/</legacy/ /api/<" {
+		t.Fatalf("seen %q", seen)
+	}
+}
+
+func TestExplainReportsTheRewrittenPath(t *testing.T) {
+	cfg := &config.Config{Servers: []config.ServerConfig{{
+		Listen: "127.0.0.1:80",
+		Locations: []config.LocationConfig{{
+			Match:    config.MatchConfig{Type: "prefix", Path: "/"},
+			Rewrites: []config.RewriteConfig{{Pattern: "^/legacy/$", Replacement: "/api/", Flag: "last"}},
+			Root:     "/root",
+		}},
+	}}}
+	r := testRouter(t, cfg)
+	for path, want := range map[string]string{"/legacy/": "/api/", "/api/": ""} {
+		req := httptest.NewRequest(http.MethodGet, "http://h"+path, nil)
+		if got := r.ExplainListener("127.0.0.1:80", "h", req).RewrittenPath; got != want {
+			t.Fatalf("%s: RewrittenPath = %q, want %q", path, got, want)
+		}
 	}
 }

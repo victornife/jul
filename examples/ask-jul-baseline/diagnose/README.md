@@ -1,4 +1,4 @@
-# Route/upstream diagnosis fixture (#792)
+# Route/upstream and cache diagnosis fixture (#792, #804)
 
 Lab-only additions to the [#787 first-proxy fixture](../README.md) for the
 [#792 diagnosis design](../../../docs/specs/ask-jul-diagnose.md). This is native-tool
@@ -11,9 +11,10 @@ use the [verify/recover runbook](verify-recover.md).
 
 | File | Purpose |
 | --- | --- |
-| `lab-overlay.toml.in` | Fragment adding a JSON access-log file, a loopback admin listener on 18090 and four RBAC principals: an admin, the diagnosis reader (`status:read` and `observability:read`), and two negative controls holding only `status:read` or only `ask:use`. Not a standalone configuration. |
+| `lab-overlay.toml.in` | Fragment adding a JSON access-log file, a loopback admin listener on 18090 and five RBAC principals: an admin, the diagnosis reader (`status:read` and `observability:read`), the cache reader (adds `cache:inspect`), and two negative controls holding only `status:read` or only `ask:use`. Not a standalone configuration. |
 | `retry.toml` | Serving configuration for R1 and R2 (G3): `/api/` proxies to the pool `apipool`, whose first member, 18084, never listens, with one retry to 18083 |
 | `pool.toml` | Operator-authored P1 change for the [verification runbook](verify-recover.md#verify-an-operator-authored-change-p1): starting from `../fixed.toml`, `/api/` moves to the pool `apipool` (dead 18084, then 18083). Diagnose never proposes it. |
+| `cache.toml` | Serving configuration for the cache scenarios C1 to C18b (#804): the response cache with `decision_samples = true`; `/` proxies to 18082 uncached, `/api/` proxies to 18083 with `cache = true` and `bypass_cookies = ["session"]`, `/legacy/` is rewritten to `/api/` before it proxies to 18083, and `/api/swr/`, `/api/slow/`, `/api/sie/` and `/api/origin/` proxy to the lab upstream on 18085 (stale-while-revalidate, a slow answer, a `stale-if-error` origin that fails on its second request, and an origin that sets the `Cache-Control` named by the last path segment) |
 | `ground-truth.json` | Expected native facts and the finding code for each scenario under each source profile, the expected product finding (`product`), the product negative controls, and the permission matrix |
 
 Run the oracle from the repository root with an extracted package binary:
@@ -52,9 +53,39 @@ S2-intended-route-upstream-error   tail=upstream.error_observed        tail+mark
 S4b-stale-after-restart            tail=evidence.stale_generation      tail+marker=evidence.stale_generation      product=evidence.stale_generation
 R1-retry-first-fails               tail=None                           tail+marker=None                           product=route.selection_observed
 R2-request-crossing-reload         tail=evidence.stale_generation      tail+marker=evidence.stale_generation      product=evidence.stale_generation
+C1-cookie-bypass                   oracle=cache.bypass_observed          product=cache.bypass_observed
+C2-stored-then-reused              oracle=cache.reuse_observed           product=cache.reuse_observed
+C3-location-not-cached             oracle=cache.disabled                 product=cache.disabled
+C4-no-cache-inspect                oracle=evidence.permission_denied     product=evidence.permission_denied
+C6-other-request-bypassed          oracle=cache.stored_observed          product=cache.stored_observed
+C7-never-sent                      oracle=cache.no_evidence              product=cache.no_evidence
+C16-rewritten-path                 oracle=cache.stored_observed          product=cache.stored_observed
+C16b-cache-path-diagnosed          oracle=evidence.ambiguous             product=evidence.ambiguous
+C17-purge-during-stale-if-error    oracle=cache.no_evidence              product=cache.no_evidence
+C18-origin-no-store                oracle=cache.not_stored_observed      product=cache.not_stored_observed
+C18b-origin-private                oracle=cache.not_stored_observed      product=cache.not_stored_observed
+C8-stale-then-refreshed            oracle=cache.reuse_observed           product=cache.reuse_observed
+C10-deciding-sample-capped         oracle=cache.stored_observed          product=cache.stored_observed
+C14-reload-in-flight               oracle=evidence.stale_generation      product=evidence.stale_generation
+C9-shared-request-id               oracle=evidence.ambiguous             product=evidence.ambiguous
+C11-get-diagnosed-as-head          oracle=evidence.ambiguous             product=evidence.ambiguous
+C12-other-listener                 oracle=evidence.ambiguous             product=evidence.ambiguous
+C15-no-id-other-listener           oracle=cache.no_evidence              product=cache.no_evidence
+C15b-no-id-other-method            oracle=cache.no_evidence              product=cache.no_evidence
+C15c-no-id-same-scope              oracle=cache.stored_observed          product=cache.stored_observed
+C13-env-backed-listener            oracle=cache.stored_observed          product=cache.stored_observed
+C13b-env-backed-listener-named     oracle=cache.stored_observed          product=cache.stored_observed
+C16c-cache-path-no-access-log      oracle=evidence.ambiguous             product=evidence.ambiguous
+C16d-rewritten-path-no-access-log  oracle=cache.stored_observed          product=cache.stored_observed
+C19-escaped-path                   oracle=cache.stored_observed          product=cache.stored_observed
+C20-escaped-plain-path             oracle=cache.stored_observed          product=cache.stored_observed
+C21-no-cache-revalidated           oracle=cache.stored_observed          product=cache.stored_observed
+C21b-no-cache-replaced-no-store    oracle=cache.not_stored_observed      product=cache.not_stored_observed
+C21c-no-cache-no-store-no-id       oracle=cache.not_stored_observed      product=cache.not_stored_observed
+C5-samples-off                     oracle=cache.no_evidence              product=cache.no_evidence
 permissions {'anonymous_logs_tail': 401, 'reader_logs_tail': 200, 'reader_status': 200, 'reader_route_test': 403, 'admin_route_test': 200}
 product controls {'target_mismatch': [200, 'target.mismatch', 0], 'status_only': [200, 'evidence.permission_denied', False], 'ask_only': [403], 'anonymous': [401], 'duplicate_request_id': [200, 'evidence.ambiguous'], 'no_request_id': [200, 'evidence.observation_unavailable', True], 'sent_before_reload': [200, 'evidence.stale_generation']}
-PASS 8 scenarios in 7.2s
+PASS 8 route and 30 cache scenarios in 24.7s
 ```
 
 Each scenario is classified twice. The `tail` column uses only the product
@@ -94,6 +125,59 @@ The product controls cover a target that is not serving, the status-only and
 `ask:use`-only principals, an anonymous call, a duplicated request ID, a
 diagnosis with no request ID, and a request sent before a reload. The reader
 diagnoses without `config:write`, which the route tester needs.
+
+The cache scenarios (#804) restart Jul into `cache.toml`, because enabling
+`[cache]` needs a restart, and diagnose each as the cache reader with
+`question = "cache"`:
+
+| Scenario | Request | Expected finding |
+| --- | --- | --- |
+| C1 | `/api/` with `Cookie: session=fixture` | `cache.bypass_observed` (`cookie_bypass`) |
+| C2 | `/api/` twice: stored, then reused | `cache.reuse_observed` (`fresh_hit`, then `response_stored`, then the C1 bypass) |
+| C3 | `/index.html`, an uncached location | `cache.disabled`, naming `cache = false` |
+| C4 | `/api/`, diagnosed by the reader without `cache:inspect` | `evidence.permission_denied`, with the policy still shown |
+| C6 | `/api/c6` stored for request A, then bypassed by request B with a cookie; A is diagnosed | `cache.stored_observed`; B's `cookie_bypass` is path-level context only |
+| C7 | The C6 path, diagnosed with a request ID that was never sent | `cache.no_evidence` (`unknown`), with a copyable request |
+| C16 | `/legacy/c16`, which a `break` rewrite sends to `/api/c16`, diagnosed by the path the client sent | `cache.stored_observed`; the evidence says the client sent `/legacy/c16` and the rewrite changed it to `/api/c16` |
+| C16b | The C16 request ID diagnosed as `/api/c16` | `evidence.ambiguous` (`unknown`): the record says the request was sent to `/legacy/c16`, so the `/api/c16` decision is not claimed |
+| C17 | `/api/sie/c17` stored with `stale-if-error`, then requested after it expires; the origin answers 503 slowly and a purge removes the entry while it waits | `cache.no_evidence` (`unknown`): the client gets the 503 with `X-Cache: MISS`; the `stale_if_error` and `revalidation_required` steps are named as context, not reuse |
+| C18 | `/api/origin/no-store`, whose origin answers `Cache-Control: no-store` | `cache.not_stored_observed`, naming `response_no_store` rather than the generic `capture_not_stored` |
+| C18b | `/api/origin/private`, whose origin answers `Cache-Control: private` | `cache.not_stored_observed`, naming `response_private` |
+| C8 | `/api/swr/` stored, then after it expires requested again: the client gets `X-Cache: STALE` and the old body while a background refresh stores a new one | `cache.reuse_observed`; the refresh's `response_stored` is marked as background context |
+| C10 | `/api/c10` stored for request A, then ten later requests reuse it; A is diagnosed | `cache.stored_observed`, with A's `response_stored` kept among the eight decisions shown |
+| C14 | Access logging off; `/api/slow/c14` sent, and while the origin waits a reload changes `default_ttl`; the response is stored after the reload | `evidence.stale_generation` (`unknown`): the generation that handled the request is named, not the current one |
+| C9 | Access logging off; `/api/c9` sent twice under one request ID, stored and then bypassed with a cookie | `evidence.ambiguous` (`unknown`), with both decisions shown and a request to resend with a unique ID |
+| C11 | Access logging off; `/api/c11` sent as `GET` on 18081, then its ID diagnosed as `HEAD` | `evidence.ambiguous` (`unknown`); the `GET`'s `response_stored` is path-level context, not `for_request` |
+| C12 | A restart adds a second listener, 18086, for the same host; `/api/c12` sent as `GET` on 18081, then its ID diagnosed with `listen = "127.0.0.1:18086"` | `evidence.ambiguous` (`unknown`); the 18081 decision is path-level context, not `for_request` |
+| C15 | The C12 request diagnosed without a request ID, with `listen = "127.0.0.1:18086"` | `cache.no_evidence` (`unknown`); the 18081 decision is context only |
+| C15b | The C12 request diagnosed without a request ID as `HEAD` on 18081 | `cache.no_evidence` (`unknown`); the `GET` decision is context only |
+| C15c | The C12 request diagnosed without a request ID as `GET` on 18081 | `cache.stored_observed` (`likely`), from the decision that matches the method, listener and path |
+| C13 | A restart writes the 18081 listener as `listen = "${env:FIXTURE_CACHE_LISTEN}"` (the lab sets it to `127.0.0.1:18081`); `/api/c13` sent, then diagnosed without `listen` | `cache.stored_observed` (`likely`), bound by the resolved address; the address is not disclosed |
+| C13b | The C13 request diagnosed again with `listen = "127.0.0.1:18081"` | `cache.stored_observed` (`likely`) |
+| C16c | A restart turns access logging off; `/legacy/c16c` sent, then its ID diagnosed as `/api/c16c` | `evidence.ambiguous` (`unknown`): the cache decision records the client's path, `/legacy/c16c` |
+| C16d | The C16c request diagnosed as `/legacy/c16c` | `cache.stored_observed` (`likely`), bound by the client's path |
+| C19 | `/api/café` sent (escaped as `/api/caf%C3%A9` on the wire), then diagnosed by its decoded path | `cache.stored_observed` (`likely`): the cache keys the escaped path, Diagnose compares the decoded one |
+| C20 | `/api/page` sent as `/api/%70age`, then diagnosed as `/api/page` | `cache.stored_observed` (`likely`): every escaped spelling of a plain path is read, not only the canonical one |
+| C21 | `/api/validated/c21/stored` stored, then a `Cache-Control: no-cache` request whose validation gets a replacement 200 | `cache.stored_observed` (`likely`): the synchronous validation's store is the second request's own outcome |
+| C21b | The same, with the replacement marked `no-store` | `cache.not_stored_observed` (`likely`): `response_no_store` is bound to the second request |
+| C21c | C21b without a request ID | `cache.not_stored_observed` (`likely`): the newest bound decision is the replacement's `no-store`, not the first request's store |
+| C5 | A restart sets `decision_samples = false` (and drops the C12 listener), then a request | `cache.no_evidence`, with a copyable request |
+
+The cache oracle classifies each decision by its stage, independently of the
+product's reason table, and reads the decisions itself through
+`POST /api/v1/cache/inspect`. The product finding must match the oracle code,
+the serving cache policy, the newest-first decision list and the decisions
+marked `for_request`, and the CLI must equal the API. Cache inspection does not
+disclose request IDs, so the lab sends one request at a time and attributes
+each new decision to the request sent just before it; the oracle lets only the
+diagnosed request's decisions decide. A publication that follows a response
+the client got from the cache (`X-Cache: HIT` or `STALE`) is attributed to the
+background refresh, which never decides, and decisions from two sends under
+one request ID are ambiguous. Each send also records the method and listener
+it used, and only a send with the diagnosed ID, method and listener decides;
+an ID whose decisions all belong to another method or listener is ambiguous. The lab upstream answers `/api/swr/` with a new
+version and no validator, so the refresh stores a new body rather than
+revalidating with a 304.
 
 The product does not simulate the file on disk, so S3 reports the serving
 route it observed rather than divergence. The S3 row is diagnosed against the

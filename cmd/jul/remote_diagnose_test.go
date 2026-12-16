@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +19,7 @@ import (
 
 func TestRemoteDiagnoseCLI(t *testing.T) {
 	var got adminapi.DiagnoseRequest
+	var rawKeys map[string]json.RawMessage
 	var reply any
 	status := 200
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -25,7 +27,12 @@ func TestRemoteDiagnoseCLI(t *testing.T) {
 			t.Errorf("wrong operation %s %s", r.Method, r.URL.Path)
 		}
 		got = adminapi.DiagnoseRequest{}
-		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+		raw, _ := io.ReadAll(r.Body)
+		rawKeys = map[string]json.RawMessage{}
+		if err := json.Unmarshal(raw, &rawKeys); err != nil {
+			t.Error(err)
+		}
+		if err := json.Unmarshal(raw, &got); err != nil {
 			t.Error(err)
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -64,11 +71,16 @@ func TestRemoteDiagnoseCLI(t *testing.T) {
 	reply = observed
 	withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
 		args := append(append([]string{}, base...), "--host", "127.0.0.1:18081", "--path", "/api/", "--request-id", "diag-1",
-			"--intended-target", "http://127.0.0.1:18083", "--sent-under-version", "sv1", "--sent-under-boot", "boot1", "--target-version", "sv1")
+			"--scheme", "https", "--intended-target", "http://127.0.0.1:18083", "--sent-under-version", "sv1", "--sent-under-boot", "boot1", "--target-version", "sv1")
 		if code := cmdRemoteDiagnose(args); code != 0 {
 			t.Fatal(code, errOut.String())
 		}
-		if got.Method != "GET" || got.RequestID != "diag-1" || got.SentUnder == nil || got.SentUnder.BootID != "boot1" || got.Target == nil || got.Target.ServingVersion != "sv1" || got.Target.BootID != "" {
+		// The route question is the server default; naming it would make a
+		// server that predates the field reject ordinary diagnosis.
+		if _, sent := rawKeys["question"]; sent {
+			t.Fatalf("question sent without --question: %+v", got)
+		}
+		if got.Method != "GET" || got.Scheme != "https" || got.RequestID != "diag-1" || got.SentUnder == nil || got.SentUnder.BootID != "boot1" || got.Target == nil || got.Target.ServingVersion != "sv1" || got.Target.BootID != "" {
 			t.Fatalf("request = %+v", got)
 		}
 		text := out.String()
@@ -93,11 +105,14 @@ func TestRemoteDiagnoseCLI(t *testing.T) {
 		}
 	})
 	withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
-		if code := cmdRemoteDiagnose(append(append([]string{}, base...), "--host", "h", "--path", "/", "--json")); code != 0 {
+		if code := cmdRemoteDiagnose(append(append([]string{}, base...), "--host", "h", "--path", "/", "--question", "cache", "--json")); code != 0 {
 			t.Fatal(code, errOut.String())
 		}
-		if got.SentUnder != nil || got.Target != nil {
+		if got.Question != "cache" || got.SentUnder != nil || got.Target != nil {
 			t.Fatalf("empty targets sent: %+v", got)
+		}
+		if _, sent := rawKeys["scheme"]; sent {
+			t.Fatalf("default scheme sent to a possibly older server: %+v", got)
 		}
 		var v struct {
 			Command   string             `json:"command"`
@@ -168,5 +183,40 @@ func TestRenderDiagnosisMissingAttemptCountAsUnavailable(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "0 upstream attempt(s)") {
 		t.Fatalf("rendered missing attempt count as zero:\n%s", out.String())
+	}
+}
+
+func TestRenderDiagnosisCacheQuestion(t *testing.T) {
+	var out bytes.Buffer
+	renderDiagnosis(&out, adminapi.Diagnosis{
+		Code: adminapi.DiagnosisCacheBypassObserved, Conclusion: adminapi.ConclusionLikely,
+		Scope:      adminapi.DiagnosisScope{Question: adminapi.DiagnosisQuestionCache},
+		Simulation: adminapi.DiagnosisSimulation{Intent: "unknown"},
+		Evidence: []adminapi.DiagnosisEvidence{
+			{Type: "simulated", Source: "router.explain", Against: "serving", Selected: &adminapi.DiagnosisSelection{Listen: "l", MatchType: "prefix", Match: "/api/", Action: "proxy", Target: "http://u"}},
+			{Type: "simulated", Source: "cache.policy", Against: "serving", CachePolicy: &adminapi.DiagnosisCachePolicy{Enabled: true, Route: true, ActionCacheable: true, MethodCacheable: true, CookieBypass: true}},
+			{Type: "simulated", Source: "cache.policy", Against: "serving", CachePolicy: &adminapi.DiagnosisCachePolicy{DecisionSamples: true}},
+			{Type: "observed", Source: "cache.decisions", Fact: "decision", Host: "h", Path: "/api/", Time: "2026-01-01T00:00:00Z", Decision: &adminapi.DiagnosisCacheDecision{Reason: "cookie_bypass", Stage: "bypass", HasQuery: true}},
+			{Type: "observed", Source: "cache.decisions", Fact: "decision", Host: "h", Path: "/api/", Decision: &adminapi.DiagnosisCacheDecision{Reason: "stale_reuse", Stage: "reuse", ForRequest: true}},
+			{Type: "observed", Source: "cache.decisions", Fact: "decision", Host: "h", Path: "/api/", Decision: &adminapi.DiagnosisCacheDecision{Reason: "response_stored", Stage: "publication", ForRequest: true, Background: true}},
+			{Type: "observed", Source: "cache.decisions", Fact: "decision", Host: "h", Path: "/api/", Decision: &adminapi.DiagnosisCacheDecision{Reason: "response_stored", Stage: "publication", Background: true}},
+		},
+	})
+	text := out.String()
+	for _, want := range []string{
+		"Simulated (serving):  prefix /api/ on l -> proxy http://u\n",
+		"Simulated (serving):  cache policy: cache enabled, location cache on, action cacheable, method cacheable, cookie bypass configured, decision samples off",
+		"cache policy: cache disabled, location cache off, action not cacheable, method not cacheable, no cookie bypass, decision samples on",
+		"Observed (cache.decisions):  h /api/ decision cookie_bypass (bypass stage) with a query at 2026-01-01T00:00:00Z\n",
+		"decision stale_reuse (reuse stage), made for this request\n",
+		"decision response_stored (publication stage), made by a background refresh this request triggered\n",
+		"decision response_stored (publication stage), made by a background refresh\n",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing %q in:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "Upstream attribution") || strings.Contains(text, "intended target") {
+		t.Fatalf("cache finding shows upstream attribution or an intended target:\n%s", text)
 	}
 }

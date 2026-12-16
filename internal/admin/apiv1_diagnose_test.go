@@ -418,6 +418,69 @@ func TestDiagnoseRejectsInvalidScope(t *testing.T) {
 	}
 }
 
+// TestDiagnoseRedirectRecordKeepsTheSentPath: a server that redirects to
+// HTTPS answers before the router canonicalizes, so its record keeps
+// /api//x and a request ID binds to it as sent; any other server's record
+// is canonical.
+func TestDiagnoseRedirectRecordKeepsTheSentPath(t *testing.T) {
+	f := newDiagnoseFixture()
+	f.cfg.Servers[0].RedirectHTTPS = 443
+	f.logs = append(f.logs, observability.LogEntry{Time: time.Now(), Method: "GET", Host: "127.0.0.1", Path: "/api//x", Status: 301, RequestID: "r1"})
+	s := newTestServer(t, config.AdminConfig{}, f.deps())
+	_, d, body := diagnoseRequest(t, s, `{"host":"127.0.0.1:18081","path":"/api//x","request_id":"r1"}`, context.Background())
+	if d.Code == adminapi.DiagnosisAmbiguous || d.Scope.Scheme != "http" {
+		t.Fatalf("redirect record: %s", body)
+	}
+	f.logs = append(f.logs, observability.LogEntry{Time: time.Now(), Method: "GET", Host: "127.0.0.1", Path: "/api/x", Status: 200, RequestID: "r2"})
+	_, d, body = diagnoseRequest(t, s, `{"scheme":"https","host":"127.0.0.1:18081","path":"/api//x","request_id":"r2"}`, context.Background())
+	if d.Code == adminapi.DiagnosisAmbiguous || d.Scope.Scheme != "https" ||
+		d.Evidence[0].Selected == nil || d.Evidence[0].Selected.Action == adminapi.DiagnosisActionRedirectHTTPS {
+		t.Fatalf("TLS request: %s", body)
+	}
+
+	// Configurations out of step still route through a canonicalizing
+	// server, so its /api/x record binds to /api//x as it does to /api/x.
+	f = newDiagnoseFixture()
+	f.logs = append(f.logs, observability.LogEntry{Time: time.Now(), Method: "GET", Host: "127.0.0.1", Path: "/api/x", Status: 200, RequestID: "r1"})
+	deps := f.deps()
+	short := diagnoseFixtureConfig()
+	short.Servers[0].Locations = short.Servers[0].Locations[:2]
+	deps.LiveSnapshot = func() server.LiveSnapshot {
+		return server.LiveSnapshot{EffectiveConfig: f.cfg, RawConfig: short, Generation: 1}
+	}
+	s = newTestServer(t, config.AdminConfig{}, deps)
+	_, want, _ := diagnoseRequest(t, s, `{"host":"127.0.0.1:18081","path":"/api/x","request_id":"r1"}`, context.Background())
+	if _, d, body = diagnoseRequest(t, s, `{"host":"127.0.0.1:18081","path":"/api//x","request_id":"r1"}`, context.Background()); d.Code != want.Code || d.Code == adminapi.DiagnosisAmbiguous {
+		t.Fatalf("out of step: %s, want %s", body, want.Code)
+	}
+
+	// A serving HTTPS redirect keeps the sent path even when alignment
+	// prevents the diagnosis from showing its selection.
+	f = newDiagnoseFixture()
+	f.cfg.Servers[0].RedirectHTTPS = 443
+	f.logs = append(f.logs, observability.LogEntry{Time: time.Now(), Method: "GET", Host: "127.0.0.1", Path: "/api//x", Status: 301, RequestID: "r1"})
+	deps = f.deps()
+	short = diagnoseFixtureConfig()
+	short.Servers[0].Locations = short.Servers[0].Locations[:2]
+	deps.LiveSnapshot = func() server.LiveSnapshot {
+		return server.LiveSnapshot{EffectiveConfig: f.cfg, RawConfig: short, Generation: 1}
+	}
+	s = newTestServer(t, config.AdminConfig{}, deps)
+	_, d, body = diagnoseRequest(t, s, `{"host":"127.0.0.1:18081","path":"/api//x","request_id":"r1"}`, context.Background())
+	if d.Code == adminapi.DiagnosisAmbiguous || d.Evidence[0].Selected != nil {
+		t.Fatalf("misaligned redirect: %s", body)
+	}
+}
+
+func TestDiagnoseRejectsInvalidScheme(t *testing.T) {
+	f := newDiagnoseFixture()
+	s := newTestServer(t, config.AdminConfig{}, f.deps())
+	status, _, body := diagnoseRequest(t, s, `{"scheme":"ftp","host":"127.0.0.1:18081","path":"/api/"}`, context.Background())
+	if status != http.StatusBadRequest || !strings.Contains(body, "scheme must be http or https") {
+		t.Fatalf("invalid scheme: status %d, body %s", status, body)
+	}
+}
+
 func TestDiagnoseWithoutTailOrConfig(t *testing.T) {
 	f := newDiagnoseFixture()
 	deps := f.deps()

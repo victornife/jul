@@ -1,0 +1,41 @@
+S1-wrong-route                     tail=route.unexpected_selection     tail+marker=route.unexpected_selection     product=route.unexpected_selection
+S4a-no-observation                 tail=evidence.observation_unavailable tail+marker=evidence.observation_unavailable product=evidence.observation_unavailable
+S3-file-active-divergence          tail=config.file_active_divergence  tail+marker=config.file_active_divergence  product=route.unexpected_selection
+S3b-after-reload                   tail=None                           tail+marker=None                           product=route.selection_observed
+S2-intended-route-upstream-error   tail=upstream.error_observed        tail+marker=upstream.error_observed        product=upstream.error_observed
+S4b-stale-after-restart            tail=evidence.stale_generation      tail+marker=evidence.stale_generation      product=evidence.stale_generation
+R1-retry-first-fails               tail=None                           tail+marker=None                           product=route.selection_observed
+R2-request-crossing-reload         tail=evidence.stale_generation      tail+marker=evidence.stale_generation      product=evidence.stale_generation
+C1-cookie-bypass                   oracle=cache.bypass_observed          product=cache.bypass_observed
+C2-stored-then-reused              oracle=cache.reuse_observed           product=cache.reuse_observed
+C3-location-not-cached             oracle=cache.disabled                 product=cache.disabled
+C4-no-cache-inspect                oracle=evidence.permission_denied     product=evidence.permission_denied
+C6-other-request-bypassed          oracle=cache.stored_observed          product=cache.stored_observed
+C7-never-sent                      oracle=cache.no_evidence              product=cache.no_evidence
+C16-rewritten-path                 oracle=cache.stored_observed          product=cache.stored_observed
+C16b-cache-path-diagnosed          oracle=evidence.ambiguous             product=evidence.ambiguous
+C17-purge-during-stale-if-error    oracle=cache.no_evidence              product=cache.no_evidence
+C18-origin-no-store                oracle=cache.not_stored_observed      product=cache.not_stored_observed
+C18b-origin-private                oracle=cache.not_stored_observed      product=cache.not_stored_observed
+C8-stale-then-refreshed            oracle=cache.reuse_observed           product=cache.reuse_observed
+C10-deciding-sample-capped         oracle=cache.stored_observed          product=cache.stored_observed
+C14-reload-in-flight               oracle=evidence.stale_generation      product=evidence.stale_generation
+C9-shared-request-id               oracle=evidence.ambiguous             product=evidence.ambiguous
+C11-get-diagnosed-as-head          oracle=evidence.ambiguous             product=evidence.ambiguous
+C12-other-listener                 oracle=evidence.ambiguous             product=evidence.ambiguous
+C15-no-id-other-listener           oracle=cache.no_evidence              product=cache.no_evidence
+C15b-no-id-other-method            oracle=cache.no_evidence              product=cache.no_evidence
+C15c-no-id-same-scope              oracle=cache.stored_observed          product=cache.stored_observed
+C13-env-backed-listener            oracle=cache.stored_observed          product=cache.stored_observed
+C13b-env-backed-listener-named     oracle=cache.stored_observed          product=cache.stored_observed
+C16c-cache-path-no-access-log      oracle=evidence.ambiguous             product=evidence.ambiguous
+C16d-rewritten-path-no-access-log  oracle=cache.stored_observed          product=cache.stored_observed
+C19-escaped-path                   oracle=cache.stored_observed          product=cache.stored_observed
+C20-escaped-plain-path             oracle=cache.stored_observed          product=cache.stored_observed
+C21-no-cache-revalidated           oracle=cache.stored_observed          product=cache.stored_observed
+C21b-no-cache-replaced-no-store    oracle=cache.not_stored_observed      product=cache.not_stored_observed
+C21c-no-cache-no-store-no-id       oracle=cache.not_stored_observed      product=cache.not_stored_observed
+C5-samples-off                     oracle=cache.no_evidence              product=cache.no_evidence
+permissions {'anonymous_logs_tail': 401, 'reader_logs_tail': 200, 'reader_status': 200, 'reader_route_test': 403, 'admin_route_test': 200}
+product controls {'target_mismatch': [200, 'target.mismatch', 0], 'status_only': [200, 'evidence.permission_denied', False], 'ask_only': [403], 'anonymous': [401], 'duplicate_request_id': [200, 'evidence.ambiguous'], 'no_request_id': [200, 'evidence.observation_unavailable', True], 'sent_before_reload': [200, 'evidence.stale_generation']}
+PASS 8 route and 30 cache scenarios in 25.105s

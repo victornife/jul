@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"jul/internal/config"
+	"jul/internal/middleware"
 )
 
 // SelectorKind identifies one of the supported cache invalidation selector
@@ -90,6 +91,7 @@ type NormalizedSelector struct {
 	cutoverExactPath      string
 	cutoverRawPrefix      string
 	cutoverMatchAnyPort   bool
+	decisionCanonicalHost bool
 	cutoverRouteScopes    []string
 	digest                [32]byte
 }
@@ -795,6 +797,13 @@ func redactURIQuery(uri string) string {
 }
 
 func (s NormalizedSelector) matchesHost(host string) bool {
+	// A decision selector matches exactly the Host spellings the router
+	// serves as this host (any case, valid port or trailing dot), not
+	// "example.com:abc", which the router sends to the default server.
+	if s.decisionCanonicalHost {
+		canonical := middleware.CanonicalHTTPHost(host)
+		return canonical != "" && canonical == middleware.CanonicalHTTPHost(s.Host)
+	}
 	if host == s.Host {
 		return true
 	}
@@ -1362,6 +1371,22 @@ func emitSelectorsForRoute(srv *config.ServerConfig, loc *config.LocationConfig,
 			addHostCutover(nh)
 		}
 	}
+}
+
+// DecisionHostSelector returns the host selector that reads sampled cache
+// decisions for host on any port and in any spelling the router serves as
+// host (a trailing dot, a zero-padded port): a client's Host header may carry
+// the listener port, and the listener binding, not the port, decides which
+// request a decision belongs to.
+func DecisionHostSelector(host string, cfg *config.Config) (NormalizedSelector, error) {
+	s, err := ParseInspectionSelector(Selector{Kind: SelectorHost, Host: host}, cfg)
+	if err != nil {
+		return s, err
+	}
+	s.cutoverMatchAnyPort = true
+	s.decisionCanonicalHost = true
+	s.digest = computeSelectorDigest(s)
+	return s, nil
 }
 
 // ParseInspectionSelector retains the shared selector grammar and adds a route

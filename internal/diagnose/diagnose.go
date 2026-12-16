@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -60,6 +61,21 @@ type Simulation struct {
 	// runtime, so an attempt cannot be compared with it.
 	Backends      []string
 	BackendsKnown bool
+	// Location is the selected effective location; never shown.
+	Location *config.LocationConfig
+	// ServingListen is the selected server block's resolved listener, the
+	// address the cache records with each decision. Selected.Listen shows the
+	// published value, which may be an unexpanded ${ENV} reference; never
+	// shown.
+	ServingListen string
+	// CachePath is the path the selected location's rewrites hand the
+	// cache, or "" when they do not change the diagnosed path. The cache
+	// records decisions under this path.
+	CachePath string
+	// ServesSentPath reports that the router answers before canonicalizing
+	// the path, so the access log records it as sent: a server that
+	// redirects to HTTPS, or no server for the host; never shown.
+	ServesSentPath bool
 }
 
 // ObservationState says what the access-log tail read produced.
@@ -96,7 +112,13 @@ type Record struct {
 	AttemptsTotal     int
 	AttemptsTruncated bool
 	Responder         string
+	// ClientPath is the path the client sent when a location rewrite changed
+	// it to Path, or "". The request is correlated by the path it was sent to.
+	ClientPath string
 }
+
+// sentTo is the path the client sent the recorded request to.
+func (r Record) sentTo() string { return orDefault(r.ClientPath, r.Path) }
 
 // attributed reports whether the record carries the attribution fields.
 func (r Record) attributed() bool { return r.Generation != 0 }
@@ -143,6 +165,29 @@ type Input struct {
 	Now           time.Time
 	// FreshRequestID is used in a copyable request when one is offered.
 	FreshRequestID string
+	// Cache is the cache question's evidence; unused for the route question.
+	Cache CacheInput
+	// CacheInspect is the host a cache inspection for Scope selects, known
+	// before any evidence is read.
+	CacheInspect CacheInspectTarget
+	// RoutedPath is Scope.Path as the router serves it, dot segments removed
+	// and repeated slashes merged, when that differs; the cache records
+	// decisions under it.
+	RoutedPath string
+}
+
+func (in Input) routedPath() string { return orDefault(in.RoutedPath, in.Scope.Path) }
+
+// CacheInspectTarget is how cache inspection selects the diagnosed host.
+type CacheInspectTarget struct {
+	// Host is the selected spelling; empty when not worked out, in which
+	// case the routed form of Scope.Host is named.
+	Host string
+	// Routed reports that inspection refuses the client's spelling, so Host
+	// is the routed host and may not list entries stored under the spelling.
+	Routed bool
+	// Refused reports that inspection selects no spelling of the host.
+	Refused bool
 }
 
 // Diagnose classifies in and returns the finding.
@@ -178,6 +223,10 @@ func Diagnose(in Input) adminapi.Diagnosis {
 	}
 
 	d.Evidence = append(d.Evidence, simulatedEvidence(in.Simulation))
+	if in.Scope.Question == adminapi.DiagnosisQuestionCache {
+		cacheFinding(&d, in)
+		return d
+	}
 
 	obs := in.Observation
 	switch obs.State {
@@ -370,7 +419,9 @@ func ambiguity(in Input, matches []Record) string {
 		return "the record's method is " + r.Method + ", not " + in.Key.Method
 	case !strings.EqualFold(r.Host, in.Key.Host):
 		return "the record's host is " + r.Host + ", not " + in.Key.Host
-	case r.Path != in.Key.Path:
+	case r.sentTo() != in.Key.Path && r.ClientPath != "":
+		return "the record's request was sent to " + r.ClientPath + " (rewritten to " + r.Path + "), not " + in.Key.Path
+	case r.sentTo() != in.Key.Path:
 		return "the record's path is " + r.Path + ", not " + in.Key.Path
 	case in.Key.Inexact != "":
 		return in.Key.Inexact
@@ -452,6 +503,9 @@ func observedEvidence(id string, r Record) adminapi.DiagnosisEvidence {
 	if !r.Time.IsZero() {
 		ev.Time = r.Time.UTC().Format(time.RFC3339Nano)
 	}
+	if r.ClientPath != "" {
+		ev.Detail = "The client sent " + r.ClientPath + "; a location rewrite changed it to " + r.Path + ", the path the access log records."
+	}
 	if r.attributed() {
 		ev.Fact, ev.Generation = "outcome", r.Generation
 		ev.AttemptsTotal, ev.AttemptsTruncated = r.AttemptsTotal, r.AttemptsTruncated
@@ -463,7 +517,9 @@ func unavailable(detail string) adminapi.DiagnosisEvidence {
 	return adminapi.DiagnosisEvidence{Type: "unavailable", Source: "access_log.tail", Detail: detail}
 }
 
+// next drops empty checks: a cache inspection the host cannot be selected for.
 func next(confirm string, checks ...adminapi.DiagnosisNativeCheck) adminapi.DiagnosisNextCheck {
+	checks = slices.DeleteFunc(checks, func(c adminapi.DiagnosisNativeCheck) bool { return c.CLI == "" && c.API == "" })
 	return adminapi.DiagnosisNextCheck{Confirm: confirm, Jul: checks, Docs: DocsDiagnose}
 }
 

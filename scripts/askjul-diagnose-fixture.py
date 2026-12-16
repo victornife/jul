@@ -29,6 +29,13 @@ principal, through POST /api/v1/diagnose (the Console's source) and
 row and each other apart from volatile fields (A18), and a diagnosis must not
 change status, the access-log tail or serving (A19).
 
+The #804 cache scenarios then switch to diagnose/cache.toml and ask the
+cache question as a principal holding cache:inspect. The oracle reads the
+cache's own sampled decisions through POST /api/v1/cache/inspect and the
+location's cache switches from the configuration file, classifies them with
+classify_cache (by decision stage, independently of the product's reason
+table) and requires the shipped finding to agree.
+
 It exits non-zero on any mismatch. The evidence file holds no token, and the
 lab path is replaced by $LAB.
 """
@@ -36,6 +43,7 @@ lab path is replaced by $LAB.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -48,7 +56,9 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -56,9 +66,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURE = ROOT / "examples" / "ask-jul-baseline"
 DIAGNOSE = FIXTURE / "diagnose"
-# 18084 is the pool member that never listens; 18085 is the lab slow upstream.
-PORTS = (18081, 18082, 18083, 18084, 18085, 18090)
-PROXY = "http://127.0.0.1:18081"
+# 18084 is the pool member that never listens; 18085 is the lab slow upstream;
+# 18086 is the second cache listener one scenario adds.
+PORTS = (18081, 18082, 18083, 18084, 18085, 18086, 18090)
+PROXY_LISTEN = "127.0.0.1:18081"
+PROXY = "http://" + PROXY_LISTEN
 ADMIN = "http://127.0.0.1:18090"
 MARKERS = ("PORTAL-OK", "PORTAL-FALLBACK", "API-EXPECTED", "API-ROOT", "SLOW-OK")
 PORTAL = "http://127.0.0.1:18082"
@@ -66,6 +78,7 @@ API = "http://127.0.0.1:18083"
 POOL = "http://apipool"
 SLOW = "http://127.0.0.1:18085"
 RETRY_CONFIG = "diagnose/retry.toml"
+CACHE_CONFIG = "diagnose/cache.toml"
 # Per serving configuration: each proxy target, the backends Jul can attempt
 # for it, and the response-marker family its upstreams answer with.
 CONFIG_TARGETS = {
@@ -76,6 +89,7 @@ CONFIG_TARGETS = {
 }
 KNOWN_TARGETS = {t for targets in CONFIG_TARGETS.values() for t in targets}
 SLOW_DELAY = 3.0
+SIE_DELAY = 1.5
 SOURCE_PROFILES = ("tail", "tail+fixture_marker")
 TAIL_LIMIT = 64
 STARTUP_DEADLINE = 15.0
@@ -148,9 +162,11 @@ class Lab:
         self.reader_token = secrets.token_hex(24)
         self.status_token = secrets.token_hex(24)
         self.ask_token = secrets.token_hex(24)
+        self.cache_token = secrets.token_hex(24)
         self.env = dict(lab_env(os.environ), FIXTURE_ADMIN_TOKEN=self.admin_token,
                         FIXTURE_READER_TOKEN=self.reader_token, FIXTURE_STATUS_TOKEN=self.status_token,
-                        FIXTURE_ASK_TOKEN=self.ask_token)
+                        FIXTURE_ASK_TOKEN=self.ask_token, FIXTURE_CACHE_TOKEN=self.cache_token,
+                        FIXTURE_CACHE_LISTEN=PROXY_LISTEN)
         self.upstreams: dict[int, subprocess.Popen] = {}
         self.server: subprocess.Popen | None = None
         self.server_toml = lab / "server.toml"
@@ -259,18 +275,19 @@ class Lab:
                             body=body)
         return code, json.loads(raw or b"{}")
 
-    def diagnose_cli(self, body: dict) -> dict:
+    def diagnose_cli(self, body: dict, token: str | None = None) -> dict:
         """`jul diagnose --json` as the reader; the token goes on stdin, as for `jul status`."""
         args = [self.jul, "diagnose", "--json", "--endpoint", ADMIN, "--token-file", "-",
                 "--method", body["method"], "--host", body["host"], "--path", body["path"]]
-        for flag, key in (("--request-id", "request_id"), ("--intended-target", "intended_target")):
+        for flag, key in (("--request-id", "request_id"), ("--intended-target", "intended_target"),
+                          ("--question", "question"), ("--listen", "listen")):
             if body.get(key):
                 args += [flag, body[key]]
         for prefix, key in (("--sent-under", "sent_under"), ("--target", "target")):
             for suffix, field in (("-version", "serving_version"), ("-boot", "boot_id")):
                 if (body.get(key) or {}).get(field):
                     args += [prefix + suffix, body[key][field]]
-        res = subprocess.run(args, input=self.reader_token, capture_output=True, text=True, timeout=30,
+        res = subprocess.run(args, input=token or self.reader_token, capture_output=True, text=True, timeout=30,
                              env=lab_env(self.env))
         out = json.loads(res.stdout or "{}")
         if res.returncode != 0 or not out.get("ok"):
@@ -300,12 +317,29 @@ class Lab:
             raise FixtureError(f"request id {request_id} is ambiguous in the access file")
         return matches[0] if matches else None
 
-    def send(self, req: dict, request_id: str) -> dict:
-        code, headers, body = http(req["method"], PROXY + req["path"], headers={"X-Request-ID": request_id})
+    def send(self, req: dict, request_id: str, headers: dict | None = None) -> dict:
+        # wire_path sends another escaped spelling of the same decoded path.
+        wire = req.get("wire_path") or urllib.parse.quote(req["path"], safe="/")
+        code, headers, body = http(req["method"], PROXY + wire,
+                                   headers={"X-Request-ID": request_id, **(headers or {})})
         echoed = {k.lower(): v for k, v in headers.items()}.get("x-request-id")
         if echoed != request_id:
             raise FixtureError(f"X-Request-ID not echoed for {request_id}: {echoed!r}")
-        return {"status": code, "marker": marker_of(body)}
+        x_cache = {k.lower(): v for k, v in headers.items()}.get("x-cache")
+        return {"status": code, "marker": marker_of(body), **({"x_cache": x_cache} if x_cache else {})}
+
+    def cache_decisions(self, req: dict) -> list[dict]:
+        """The native cache decisions for the request's host and decoded path, newest first.
+
+        Inspection reports the escaped path the cache keyed the decision under,
+        which may be any spelling of it, so the whole host is read and filtered."""
+        code, _, body = http("POST", ADMIN + "/api/v1/cache/inspect", token=self.cache_token,
+                             body={"selector": {"kind": "host", "host": req["host"]}})
+        if code != 200:
+            raise FixtureError(f"cache inspect returned {code}")
+        decisions = json.loads(body)["inspection"].get("decisions") or []
+        exact = [{**d, "path": req["path"]} for d in decisions if urllib.parse.unquote(d.get("path", "")) == req["path"]]
+        return sorted(exact, key=lambda d: d["observed_at"], reverse=True)
 
     def close(self) -> None:
         # Each child is reaped independently so one stuck process cannot leak the others.
@@ -405,6 +439,171 @@ def classify(c: dict) -> tuple[str | None, str]:
     return None, "target_observed"
 
 
+# Reasons whose stage alone does not name the outcome. Everything else in the
+# bypass, admission and capture stages kept the response out of the cache.
+CACHE_REFUSED_REUSE = {"auth_reuse_restricted", "route_ownership_mismatch", "route_policy_mismatch",
+                       "disk_read_failed", "fill_lock_not_reusable"}
+# Recorded after the lookup, whatever their stage: an event stream or 101 from
+# the origin, or a waiter that stopped waiting for another fill.
+CACHE_NOT_STORED = {"sse_bypass", "interim_response_not_captured", "fill_lock_timeout"}
+# A range request passed to the origin whole after its lookup and fill: the
+# fill's own outcome decides.
+CACHE_RANGE_FALLBACK = "range_bypass"
+CACHE_STAGE_OUTCOME = {"bypass": "cache.bypass_observed", "admission": "cache.not_stored_observed",
+                       "capture": "cache.not_stored_observed"}
+
+
+def cache_decision_outcome(decision: dict) -> str | None:
+    """The finding one native decision supports, or None when it is context only."""
+    reason, stage = decision.get("reason"), decision.get("stage")
+    if reason in CACHE_REFUSED_REUSE:
+        return "cache.reuse_refused_observed"
+    if reason in CACHE_NOT_STORED:
+        return "cache.not_stored_observed"
+    if stage in CACHE_STAGE_OUTCOME:
+        return CACHE_STAGE_OUTCOME[stage]
+    if stage == "publication":
+        return "cache.stored_observed" if reason == "response_stored" else "cache.not_stored_observed"
+    if stage == "fill_lock":
+        return "cache.not_stored_observed"
+    # Stale-if-error eligibility (validation stage) is context: a purge can
+    # still prevent the reuse, which the cache records only when it serves.
+    if stage == "reuse":
+        return "cache.reuse_observed"
+    return None
+
+
+# Summary decisions the cache records after a more specific companion for the
+# same request, such as capture_not_stored after response_no_store.
+CACHE_GENERIC = {"capture_not_stored", "stale_reuse"}
+
+
+def classify_cache(c: dict) -> tuple[str, str]:
+    """Reference classifier for the cache question (docs/specs/ask-jul-diagnose.md).
+
+    ``policy`` holds the switches the cache handler checks; ``decisions`` are
+    the native decisions for the exact host and cache path, newest first, or
+    None when the caller cannot read them. Native inspection does not
+    disclose the request a decision was made for; the lab attributes each
+    decision to the request it sent just before it (``sent_by``: the request
+    ID, the send number, the method, listener and client path it was sent
+    with, and the serving version that dispatched it). Only decisions of a
+    send with the diagnosed ``method``, ``listen`` and ``path`` (and, with
+    ``request_id``, that ID) decide; a decision marked ``refresh`` (a
+    publication after the client was served from the cache) is context,
+    decisions from two sends under one ID are ambiguous, and so is an ID
+    whose decisions all belong to a send with another method, listener or
+    path. A generic decision gives way to its specific companion from the
+    same send, and a deciding send dispatched under another serving version
+    than ``serving_version`` is stale. A decision supports a likely, never an
+    observed, conclusion.
+    """
+    p = c["policy"]
+    if not (p["enabled"] and p["route"] and p["action_cacheable"] and p["method_cacheable"]):
+        return "cache.disabled", "likely"
+    if c.get("denied"):
+        return "evidence.permission_denied", "unknown"
+    if not p["decision_samples"]:
+        return "cache.no_evidence", "unknown"
+    request_id = c.get("request_id")
+    scope = (c.get("method", "GET"), c.get("listen"), c.get("path"))
+    decisions = c.get("decisions") or []
+
+    def bound(d: dict) -> bool:
+        return bool(d.get("sent_by")) and tuple(d["sent_by"][2:5]) == scope
+    named = [d for d in decisions if request_id and (d.get("sent_by") or (None,))[0] == request_id]
+    mine = [d for d in named if bound(d)]
+    if len({d["sent_by"][:2] for d in mine}) > 1:
+        return "evidence.ambiguous", "unknown"
+    for i, decision in enumerate(decisions):
+        outcome = cache_decision_outcome(decision)
+        if not outcome or decision.get("refresh") or not (decision in mine if request_id else bound(decision)):
+            continue
+        if decision["reason"] in CACHE_GENERIC or decision["reason"] == CACHE_RANGE_FALLBACK:
+            fallback = decision["reason"] == CACHE_RANGE_FALLBACK
+            specific = next((d for d in decisions[i + 1:] if d.get("sent_by") == decision["sent_by"]
+                             and d.get("refresh") == decision.get("refresh") and d["reason"] not in CACHE_GENERIC
+                             and d["reason"] != CACHE_RANGE_FALLBACK and cache_decision_outcome(d)
+                             and (fallback or cache_decision_outcome(d) == outcome)), None)
+            if specific:
+                decision, outcome = specific, cache_decision_outcome(specific)
+        c["deciding"] = decision["reason"]
+        if c.get("serving_version") and decision["sent_by"][5] != c["serving_version"]:
+            return "evidence.stale_generation", "unknown"
+        return outcome, "likely"
+    if len(named) > len(mine):
+        return "evidence.ambiguous", "unknown"
+    return "cache.no_evidence", "unknown"
+
+
+def file_cache_policy(text: str, sim: dict, method: str, listen: str = "127.0.0.1:18081",
+                      env: dict | None = None) -> dict:
+    """The cache switches for the simulated location on ``listen``, read from configuration text.
+
+    A ``${env:NAME}`` listener is resolved from ``env``, as Jul resolves it.
+    """
+    cfg = tomllib.loads(text)
+    cache = cfg.get("cache") or {}
+
+    def resolved(value: str | None) -> str | None:
+        return re.sub(r"\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}", lambda m: (env or {}).get(m[1], ""), value or "")
+    locs = [loc for srv in cfg.get("servers") or [] if resolved(srv.get("listen")) == listen
+            for loc in srv.get("locations") or [] if loc.get("match", {}).get("path") == sim.get("match")]
+    loc = locs[0] if len(locs) == 1 else {}
+    bypass = loc.get("cache_policy") or {}
+    return {"enabled": bool(cache.get("enabled")), "route": bool(loc.get("cache")),
+            "action_cacheable": bool(loc.get("proxy_pass") or loc.get("fastcgi_pass")),
+            "method_cacheable": method in ("GET", "HEAD"),
+            "cookie_bypass": bool(bypass.get("bypass_cookies") or bypass.get("bypass_any_cookie")),
+            "decision_samples": bool(cache.get("decision_samples"))}
+
+
+CACHE_POLICY_ON = {"enabled": True, "route": True, "action_cacheable": True, "method_cacheable": True,
+                   "cookie_bypass": False, "decision_samples": True}
+
+
+def dec(reason: str, stage: str) -> dict:
+    return {"reason": reason, "stage": stage}
+
+
+CACHE_SELF_TEST_CASES = (
+    ("cache off", {**CACHE_POLICY_ON, "enabled": False}, [dec("fresh_hit", "reuse")], False, "cache.disabled"),
+    ("location not cached", {**CACHE_POLICY_ON, "route": False}, [], False, "cache.disabled"),
+    ("static action", {**CACHE_POLICY_ON, "action_cacheable": False}, [], False, "cache.disabled"),
+    ("POST", {**CACHE_POLICY_ON, "method_cacheable": False}, [], False, "cache.disabled"),
+    ("ineligible wins over denial", {**CACHE_POLICY_ON, "route": False}, None, True, "cache.disabled"),
+    ("no cache:inspect", CACHE_POLICY_ON, None, True, "evidence.permission_denied"),
+    ("samples off", {**CACHE_POLICY_ON, "decision_samples": False}, [], False, "cache.no_evidence"),
+    ("nothing sampled", CACHE_POLICY_ON, [], False, "cache.no_evidence"),
+    ("context only", CACHE_POLICY_ON, [dec("memory_eviction", "eviction"), dec("vary_changed", "validation")],
+     False, "cache.no_evidence"),
+    ("cookie bypass", CACHE_POLICY_ON, [dec("cookie_bypass", "bypass")], False, "cache.bypass_observed"),
+    ("origin private", CACHE_POLICY_ON, [dec("response_private", "admission")], False, "cache.not_stored_observed"),
+    ("oversize", CACHE_POLICY_ON, [dec("capture_oversize", "capture")], False, "cache.not_stored_observed"),
+    ("fenced", CACHE_POLICY_ON, [dec("publication_failed_or_fenced", "publication")], False,
+     "cache.not_stored_observed"),
+    ("stored", CACHE_POLICY_ON, [dec("response_stored", "publication")], False, "cache.stored_observed"),
+    ("newest wins", CACHE_POLICY_ON, [dec("fresh_hit", "reuse"), dec("response_stored", "publication")], False,
+     "cache.reuse_observed"),
+    ("context skipped", CACHE_POLICY_ON, [dec("disk_eviction", "eviction"), dec("cookie_bypass", "bypass")], False,
+     "cache.bypass_observed"),
+    ("stale if error is eligibility, not reuse", CACHE_POLICY_ON, [dec("stale_if_error", "validation")], False,
+     "cache.no_evidence"),
+    ("stale if error reuse", CACHE_POLICY_ON, [dec("stale_reuse", "reuse"), dec("stale_if_error_reuse", "reuse"),
+                                               dec("stale_if_error", "validation")], False, "cache.reuse_observed"),
+    ("route mismatch", CACHE_POLICY_ON, [dec("route_policy_mismatch", "reuse")], False,
+     "cache.reuse_refused_observed"),
+    ("fill lock timeout", CACHE_POLICY_ON, [dec("fill_lock_timeout", "fill_lock")], False,
+     "cache.not_stored_observed"),
+    ("event stream", CACHE_POLICY_ON, [dec("sse_bypass", "bypass")], False, "cache.not_stored_observed"),
+    ("switching protocols", CACHE_POLICY_ON, [dec("interim_response_not_captured", "capture")], False,
+     "cache.not_stored_observed"),
+    ("upgrade request", CACHE_POLICY_ON, [dec("upgrade_bypass", "bypass")], False, "cache.bypass_observed"),
+    ("fill lock uncacheable", CACHE_POLICY_ON, [dec("fill_lock_uncacheable", "fill_lock")], False,
+     "cache.not_stored_observed"),
+)
+
+
 def simulation_intent(sim: dict, intended: str) -> str | None:
     if not sim.get("target"):
         return None
@@ -480,14 +679,52 @@ def observe(lab: Lab, req: dict, request_id: str, *, send: bool = True, config: 
 
 
 def serve_slow_upstream(port: int) -> int:
-    """Lab slow upstream: every request is answered with SLOW-OK after SLOW_DELAY seconds."""
+    """Lab slow upstream: every request is answered with SLOW-OK after SLOW_DELAY seconds.
+
+    /api/swr/ is answered at once with a new version of the API page and no
+    validator, so a cache refresh cannot be a 304 and stores a new body.
+    /api/origin/no-store and /api/origin/private are answered at once with
+    that Cache-Control. The first request for a /api/sie/ path is answered at
+    once with a one-second, stale-if-error copy and a validator; later ones with a 503 after
+    SIE_DELAY seconds, the window a purge lands in during validation.
+    /api/validated/<id>/<stored|no-store> always carries a new validator: the
+    first answer is cacheable, later ones (a client's no-cache validation)
+    are a replacement 200 that is cacheable or no-store.
+    """
+    served = iter(range(1, 1 << 30))
+    sie_seen: set[str] = set()
+    validated_seen: set[str] = set()
+
     class Slow(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802 (http.server API)
-            time.sleep(SLOW_DELAY)
-            body = b"SLOW-OK\n"
-            self.send_response(200)
+            status, control = 200, None
+            if self.path.startswith("/api/swr/"):
+                body = f"API-EXPECTED\nversion {next(served)}\n".encode()
+            elif self.path.startswith("/api/origin/"):
+                body, control = b"API-EXPECTED\n", self.path.rsplit("/", 1)[-1]
+            elif self.path.startswith("/api/validated/"):
+                body = f"API-EXPECTED\nversion {next(served)}\n".encode()
+                replaced = self.path in validated_seen and self.path.endswith("/no-store")
+                control = "no-store" if replaced else "max-age=60"
+                validated_seen.add(self.path)
+            elif self.path.startswith("/api/sie/") and self.path not in sie_seen:
+                sie_seen.add(self.path)
+                body, control = b"API-EXPECTED\n", "max-age=1, stale-if-error=60"
+            elif self.path.startswith("/api/sie/"):
+                time.sleep(SIE_DELAY)
+                status, body = 503, b"origin unavailable\n"
+            else:
+                time.sleep(SLOW_DELAY)
+                body = b"SLOW-OK\n"
+            self.send_response(status)
             self.send_header("Content-Type", "text/plain")
             self.send_header("Content-Length", str(len(body)))
+            if control:
+                self.send_header("Cache-Control", control)
+            if status == 200 and self.path.startswith("/api/sie/"):
+                self.send_header("ETag", '"sie"')
+            if self.path.startswith("/api/validated/"):
+                self.send_header("ETag", f'"{hashlib.sha256(body).hexdigest()[:12]}"')
             self.end_headers()
             self.wfile.write(body)
 
@@ -588,8 +825,10 @@ ATTEMPT_TARGET_CASES = (
 
 
 # Native checks a finding may recommend under the pilot's read permissions.
-NEXT_CHECK_APIS = {"GET /api/v1/status": "status:read", "GET /api/observability/logs": "observability:read"}
-NEXT_CHECK_COMMANDS = {"jul status": "status:read"}
+# A cache finding may also name cache inspection, which its caller holds.
+NEXT_CHECK_APIS = {"GET /api/v1/status": "status:read", "GET /api/observability/logs": "observability:read",
+                   "POST /api/v1/cache/inspect": "cache:inspect"}
+NEXT_CHECK_COMMANDS = {"jul status": "status:read", "jul cache": "cache:inspect"}
 
 
 def next_check_problems(text: str) -> list[str]:
@@ -637,10 +876,74 @@ def self_test() -> int:
     for name, config, tail, want in ATTEMPT_TARGET_CASES:
         if attempt_target(tail, config) != want:
             failures.append(f"attempt_target {name}: got {attempt_target(tail, config)}, want {want}")
+    on = ("GET", "127.0.0.1:18081", "/api/")
+    for name, policy, decisions, denied, want in CACHE_SELF_TEST_CASES:
+        got, conclusion = classify_cache({"policy": policy, "denied": denied, "method": on[0], "listen": on[1],
+                                          "path": on[2], "decisions": None if decisions is None else
+                                          [{**d, "sent_by": ("x", 0, *on, "v1")} for d in decisions]})
+        if got != want or conclusion != ("likely" if got.startswith("cache.") and got != "cache.no_evidence" else "unknown"):
+            failures.append(f"classify_cache {name}: got {got!r} ({conclusion}), want {want!r}")
+    other = [{**dec("cookie_bypass", "bypass"), "sent_by": ("b", 1, *on, "v1")},
+             {**dec("fresh_hit", "reuse"), "sent_by": ("a", 0, *on, "v1")},
+             {**dec("response_stored", "publication"), "sent_by": ("c", 2, *on, "v1"), "refresh": True},
+             {**dec("stale_reuse", "reuse"), "sent_by": ("c", 2, *on, "v1")},
+             {**dec("cookie_bypass", "bypass"), "sent_by": ("d", 4, *on, "v1")},
+             {**dec("response_stored", "publication"), "sent_by": ("d", 3, *on, "v1")}]
+    head = [{**dec("response_stored", "publication"), "sent_by": ("h", 0, "HEAD", *on[1:], "v1")}, *other]
+    rewritten = [{**dec("response_stored", "publication"), "sent_by": ("r", 0, "GET", on[1], "/legacy/", "v1")}]
+    specific = [{**dec("capture_not_stored", "capture"), "sent_by": ("s", 0, *on, "v1")},
+                {**dec("response_no_store", "admission"), "sent_by": ("s", 0, *on, "v1")},
+                {**dec("response_private", "admission"), "sent_by": ("t", 1, *on, "v1")}]
+    range_fill = [{**dec("range_bypass", "bypass"), "sent_by": ("g", 0, *on, "v1")},
+                  {**dec("response_no_store", "admission"), "sent_by": ("g", 0, *on, "v1")},
+                  {**dec("range_bypass", "bypass"), "sent_by": ("g2", 1, *on, "v1")}]
+    sie = [{**dec("stale_if_error", "validation"), "sent_by": ("e", 1, *on, "v1")},
+           {**dec("response_stored", "publication"), "sent_by": ("e-0", 0, *on, "v1")}]
+    request_cases = (
+            ("a", "GET", on[1], "/api/", other, "v1", ("cache.reuse_observed", "likely"), "fresh_hit"),
+            ("never-sent", "GET", on[1], "/api/", other, "v1", ("cache.no_evidence", "unknown"), None),
+            (None, "GET", on[1], "/api/", other, "v1", ("cache.bypass_observed", "likely"), "cookie_bypass"),
+            ("c", "GET", on[1], "/api/", other, "v1", ("cache.reuse_observed", "likely"), "stale_reuse"),
+            ("d", "GET", on[1], "/api/", other, "v1", ("evidence.ambiguous", "unknown"), None),
+            ("a", "HEAD", on[1], "/api/", other, "v1", ("evidence.ambiguous", "unknown"), None),
+            ("a", "GET", "127.0.0.1:18086", "/api/", other, "v1", ("evidence.ambiguous", "unknown"), None),
+            # Without an ID, decisions for another method or listener are context.
+            (None, "HEAD", on[1], "/api/", other, "v1", ("cache.no_evidence", "unknown"), None),
+            (None, "GET", "127.0.0.1:18086", "/api/", other, "v1", ("cache.no_evidence", "unknown"), None),
+            (None, "GET", on[1], "/api/", head, "v1", ("cache.bypass_observed", "likely"), "cookie_bypass"),
+            # A rewrite: the decision belongs to the client path, not the cache path.
+            ("r", "GET", on[1], "/legacy/", rewritten, "v1", ("cache.stored_observed", "likely"), "response_stored"),
+            ("r", "GET", on[1], "/api/", rewritten, "v1", ("evidence.ambiguous", "unknown"), None),
+            (None, "GET", on[1], "/api/", rewritten, "v1", ("cache.no_evidence", "unknown"), None),
+            # The specific cause outranks the summary decision of the same send.
+            ("s", "GET", on[1], "/api/", specific, "v1", ("cache.not_stored_observed", "likely"), "response_no_store"),
+            # A post-fill range fallback reports the fill's outcome.
+            ("g", "GET", on[1], "/api/", range_fill, "v1", ("cache.not_stored_observed", "likely"), "response_no_store"),
+            ("g2", "GET", on[1], "/api/", range_fill, "v1", ("cache.bypass_observed", "likely"), "range_bypass"),
+            ("t", "GET", on[1], "/api/", specific, "v1", ("cache.not_stored_observed", "likely"), "response_private"),
+            # Stale-if-error eligibility is not reuse.
+            ("e", "GET", on[1], "/api/", sie, "v1", ("cache.no_evidence", "unknown"), None),
+            # A send dispatched under an earlier serving version is stale.
+            ("a", "GET", on[1], "/api/", other, "v2", ("evidence.stale_generation", "unknown"), "fresh_hit"))
+    for request_id, method, listen, path, decisions, version, want, deciding in request_cases:
+        case = {"policy": CACHE_POLICY_ON, "decisions": decisions, "request_id": request_id, "method": method,
+                "listen": listen, "path": path, "serving_version": version}
+        got = classify_cache(case)
+        if got != want or case.get("deciding") != deciding:
+            failures.append(f"classify_cache request {request_id} {method} on {listen} {path} under {version}: "
+                            f"got {got} deciding {case.get('deciding')}, want {want} deciding {deciding}")
+    cache_text = (FIXTURE / CACHE_CONFIG).read_text()
+    if file_cache_policy(cache_text, {"match": "/api/"}, "GET") != {**CACHE_POLICY_ON, "cookie_bypass": True}:
+        failures.append(f"file_cache_policy /api/: {file_cache_policy(cache_text, {'match': '/api/'}, 'GET')}")
+    if file_cache_policy(cache_text, {"match": "/"}, "GET")["route"]:
+        failures.append("file_cache_policy: the portal location is not cached")
+    env_text = cache_text.replace('listen = "127.0.0.1:18081"', 'listen = "${env:FIXTURE_CACHE_LISTEN}"')
+    if not file_cache_policy(env_text, {"match": "/api/"}, "GET", env={"FIXTURE_CACHE_LISTEN": "127.0.0.1:18081"})["route"]:
+        failures.append("file_cache_policy: an env-backed listener resolves to its address")
     if failures:
         print("FAIL", *failures, sep="\n  ", file=sys.stderr)
         return 1
-    total = len(SELF_TEST_CASES) + len(ATTEMPT_TARGET_CASES) + 7
+    total = len(SELF_TEST_CASES) + len(ATTEMPT_TARGET_CASES) + len(CACHE_SELF_TEST_CASES) + len(request_cases) + 10
     print(f"PASS self-test: {total} cases, next checks for {len(truth['scenarios'])} scenarios")
     return 0
 
@@ -681,6 +984,24 @@ def finding_summary(finding: dict) -> dict:
     }
 
 
+def cache_finding_summary(finding: dict) -> dict:
+    evidence = finding.get("evidence", [])
+    policies = [e["cache_policy"] for e in evidence if e.get("cache_policy")]
+    return {
+        "code": finding.get("code"),
+        "conclusion": finding.get("conclusion"),
+        "question": finding.get("scope", {}).get("question"),
+        "policy": policies[0] if len(policies) == 1 else None,
+        "decisions": [[e["decision"]["reason"], e["decision"]["stage"]] for e in evidence if e.get("decision")],
+        "for_request": [[e["decision"]["reason"], e["decision"]["stage"]] for e in evidence
+                        if e.get("decision", {}).get("for_request")],
+        "background": [[e["decision"]["reason"], e["decision"]["stage"]] for e in evidence
+                       if e.get("decision", {}).get("background")],
+        "provider": finding.get("provenance", {}).get("provider"),
+        "summary": finding.get("summary", ""),
+    }
+
+
 def next_check_text(finding: dict) -> str:
     nc = finding.get("next_check", {})
     parts = [nc.get("confirm", "")]
@@ -689,16 +1010,17 @@ def next_check_text(finding: dict) -> str:
     return " ".join(parts)
 
 
-def diagnose_product(lab: "Lab", failures: list[str], sid: str, body: dict, want: dict) -> dict:
+def diagnose_product(lab: "Lab", failures: list[str], sid: str, body: dict, want: dict,
+                     token: str | None = None) -> dict:
     """Diagnose through the API and the CLI as the reader; both must agree with the truth and each other."""
     before_status = lab.status()
     before_tail = len(lab.tail())
     t0 = time.monotonic()
-    code, api = lab.diagnose_api(body)
+    code, api = lab.diagnose_api(body, token=token)
     api_seconds = time.monotonic() - t0
     check(failures, sid, "product API status", code, 200)
-    cli = lab.diagnose_cli(body)
-    summary = finding_summary(api)
+    cli = lab.diagnose_cli(body, token=token)
+    summary = (cache_finding_summary if body.get("question") == "cache" else finding_summary)(api)
     for key, value in want.items():
         check(failures, sid, f"product.{key}", summary.get(key), value)
     check(failures, sid, "product schema", api.get("schema"), "jul.diagnosis.v1")
@@ -714,6 +1036,168 @@ def diagnose_product(lab: "Lab", failures: list[str], sid: str, body: dict, want
     return {**summary, "records_read": prov.get("records_read"), "bytes_read": prov.get("bytes_read"),
             "server_duration_ms": prov.get("duration_ms"), "api_seconds": round(api_seconds, 3),
             "cli_matches_api": comparable(cli) == comparable(api)}
+
+
+def run_cache_scenarios(lab: "Lab", truth: dict, failures: list[str], evidence: dict) -> None:
+    """#804: why did the cache bypass, store or reuse this request?
+
+    Each scenario sends its traffic, then classifies the native decisions
+    (POST /api/v1/cache/inspect) and the file's cache switches with
+    classify_cache, and diagnoses through the API and the CLI.
+    """
+    # Enabling the cache is restart-scoped; decision_samples reloads.
+    lab.write_config(CACHE_CONFIG)
+    lab.stop_server()
+    lab.start_server()
+    evidence["cache_scenarios"] = []
+    # The lab sends one request at a time, so a decision first seen after a
+    # send was made by that request (or the refresh it triggered). This is
+    # independent of the product's own correlation, which inspection does not
+    # disclose. A response the client got from the cache (X-Cache HIT or
+    # STALE) was not stored by that request, so a publication after it is the
+    # background refresh's.
+    sent_by: dict[tuple, tuple] = {}
+    refresh: set[tuple] = set()
+    sends = 0
+
+    def decision_key(d: dict) -> tuple:
+        return d["reason"], d["stage"], d["observed_at"], d.get("has_query", False)
+
+    def attribute(cached: dict, request_id: str, x_cache: str | None, client: dict, version: str) -> None:
+        nonlocal sends
+        sends += 1
+        from_cache = x_cache in ("HIT", "STALE")
+        deadline = time.monotonic() + 2
+        while True:
+            fresh = [d for d in lab.cache_decisions(cached) if decision_key(d) not in sent_by]
+            # Publication is recorded once the captured body is stored, and a
+            # stale response's refresh publishes after it; wait for them so
+            # they are not attributed to the next request.
+            waited = (any(d["stage"] == "publication" for d in fresh) if x_cache == "STALE"
+                      else any(cache_decision_outcome(d) for d in fresh))
+            if waited or time.monotonic() > deadline:
+                break
+            time.sleep(0.05)
+        time.sleep(0.1)
+        for d in lab.cache_decisions(cached):
+            k = decision_key(d)
+            if k not in sent_by:
+                sent_by[k] = (request_id, sends, client["method"], PROXY_LISTEN, client["path"], version)
+                if from_cache and d["stage"] == "publication":
+                    refresh.add(k)
+
+    def edited(text: str, sid: str, edits: list) -> str:
+        # One [old, new] pair or a list of them.
+        for old, new in edits if isinstance(edits[0], list) else [edits]:
+            if old not in text:
+                raise FixtureError(f"{sid}: edit anchor {old!r} not found")
+            text = text.replace(old, new, 1)
+        return text
+
+    def during(sid: str, action: dict) -> None:
+        """What the lab does while the last request is in flight: a purge or a reload."""
+        time.sleep(action["after"])
+        if action.get("purge"):
+            res = subprocess.run([lab.jul, "cache", "purge", "--json", "--endpoint", ADMIN, "--token-file", "-",
+                                  "--url", PROXY + action["purge"]], input=lab.admin_token, capture_output=True,
+                                 text=True, timeout=30, env=lab_env(lab.env))
+            if res.returncode != 0:
+                raise FixtureError(f"{sid}: jul cache purge failed ({res.returncode}): {res.stdout[-300:]}")
+        if action.get("edit"):
+            before = lab.status()["serving_version"]
+            lab.server_toml.write_text(edited(lab.server_toml.read_text(), sid, action["edit"]))
+            lab.reload(before)
+
+    for row in truth["cache_scenarios"]:
+        sid = row["id"]
+        t0 = time.monotonic()
+        if row.get("edit"):
+            lab.write_config(CACHE_CONFIG, edit=lambda text, row=row: edited(text, row["id"], row["edit"]))
+            if row.get("restart"):
+                # Adding or removing a listener is restart-scoped.
+                lab.stop_server()
+                lab.start_server()
+            else:
+                lab.reload(lab.status()["serving_version"])
+        req = {**truth["request"], **row.get("request", {})}
+        # A rewriting location stores under another path than the client sent.
+        cached = {**req, "path": row.get("cache_path", req["path"])}
+        # What the operator diagnoses can differ from what the lab sent
+        # (another method, path, or the same ID on another listener).
+        asked = {**req, **row.get("diagnose_as", {})}
+        asked.pop("wire_path", None)
+        listen = asked.pop("listen", PROXY_LISTEN)
+        x_cache, statuses = [], []
+        for i, headers in enumerate(row.get("send", [])):
+            if i and row.get("pause"):
+                time.sleep(row["pause"])
+            last = i == len(row["send"]) - 1
+            rid = row["request_id"] if last or row.get("same_id") else f"{row['request_id']}-{i}"
+            version = lab.status()["serving_version"]
+            side, errors = None, []
+            if last and row.get("during_last"):
+                side = threading.Thread(target=lambda: errors.append(capture(during, sid, row["during_last"])))
+                side.start()
+            sent = lab.send(req, rid, headers)
+            if side is not None:
+                side.join()
+                if errors and errors[0]:
+                    raise errors[0]
+            x_cache.append(sent.get("x_cache"))
+            statuses.append(sent["status"])
+            if tomllib.loads(lab.server_toml.read_text()).get("cache", {}).get("decision_samples"):
+                attribute(cached, rid, sent.get("x_cache"), req, version)
+        if "x_cache" in row:
+            check(failures, sid, "client X-Cache", x_cache, row["x_cache"])
+        if "status" in row:
+            check(failures, sid, "client status", statuses, row["status"])
+        diagnosed = None if row.get("no_request_id") else row.get("diagnose", row["request_id"])
+        code, sim = lab.route_test(asked)
+        serving_sim = simulated(sim)
+        denied = row.get("caller") == "reader"
+        policy = file_cache_policy(lab.server_toml.read_text(), serving_sim, asked["method"], listen, lab.env)
+        decisions = None if denied else [{**d, "sent_by": sent_by.get(decision_key(d)),
+                                          "refresh": decision_key(d) in refresh} for d in lab.cache_decisions(cached)]
+        case = {"policy": policy, "decisions": decisions, "denied": denied, "request_id": diagnosed,
+                "method": asked["method"], "listen": listen, "path": asked["path"],
+                "serving_version": lab.status()["serving_version"]}
+        finding, conclusion = classify_cache(case)
+        check(failures, sid, "oracle finding", [finding, conclusion], row["expected"])
+        own = []
+        if decisions is not None:
+            own = [d for d in decisions if diagnosed and d["sent_by"] and d["sent_by"][0] == diagnosed
+                   and tuple(d["sent_by"][2:5]) == (asked["method"], listen, asked["path"])]
+            check(failures, sid, "oracle decisions made for the request",
+                  [[d["reason"], d["stage"]] for d in own[:8]], row["product"]["for_request"])
+            check(failures, sid, "oracle background refresh decisions",
+                  [[d["reason"], d["stage"]] for d in decisions[:8] if d["refresh"]], row["product"]["background"])
+        body = {**asked, "question": "cache", **({"request_id": diagnosed} if diagnosed else {}),
+                **({"listen": listen} if "listen" in row.get("diagnose_as", {}) else {})}
+        product = diagnose_product(lab, failures, sid, body, row["product"],
+                                   token=lab.reader_token if denied else lab.cache_token)
+        check(failures, sid, "product agrees with the oracle", [product["code"], product["conclusion"]],
+              [finding, conclusion])
+        if case.get("deciding"):
+            # The product names the decision the oracle found deciding.
+            check(failures, sid, "product names the deciding decision",
+                  f"({case['deciding']}" in product["summary"] or f" {case['deciding']} (" in product["summary"], True)
+        evidence["cache_scenarios"].append({
+            "id": sid, "diagnosed_request_id": diagnosed,
+            "oracle": {"finding": finding, "conclusion": conclusion, "policy": policy,
+                       "deciding": case.get("deciding"),
+                       "decisions": None if decisions is None else
+                       [[d["reason"], d["stage"], d in own, d["refresh"]] for d in decisions]},
+            "product": product, "seconds": round(time.monotonic() - t0, 3),
+        })
+
+
+def capture(fn, *args) -> BaseException | None:
+    """Run ``fn`` and return the exception it raised, for a helper thread."""
+    try:
+        fn(*args)
+    except BaseException as err:  # noqa: BLE001 (re-raised by the caller)
+        return err
+    return None
 
 
 def main() -> int:
@@ -743,13 +1227,13 @@ def main() -> int:
     lab_dir = Path(tempfile.mkdtemp(prefix="jul-792."))
     lab = Lab(os.path.abspath(args.jul), lab_dir)
     failures: list[str] = []
-    evidence: dict = {"schema": "jul.askjul.diagnose-native-evidence.v4", "kind": "native_tools_only",
+    evidence: dict = {"schema": "jul.askjul.diagnose-native-evidence.v5", "kind": "native_tools_only",
                       "provider": "none", "scenarios": [], "permissions": {}, "native_regression": {}}
     started = time.monotonic()
     try:
         version = lab.run("version")
         evidence["jul_version"] = version.stdout.strip().splitlines()[0] if version.stdout else ""
-        for source in ("jul.toml", "fixed.toml", RETRY_CONFIG):
+        for source in ("jul.toml", "fixed.toml", RETRY_CONFIG, CACHE_CONFIG):
             lab.write_config(source)
             res = lab.run("check", "-config", str(lab.server_toml))
             evidence["native_regression"][f"check_{source}"] = res.returncode
@@ -958,6 +1442,8 @@ def main() -> int:
         obs = observe(lab, sreq, r2["request_id"], send=False, config=RETRY_CONFIG, response=slow or None)
         code, sim = lab.route_test(sreq)
         record("R2-request-crossing-reload", obs, lab.status(), sim, t0, generation_changed=generation_changed)
+
+        run_cache_scenarios(lab, truth, failures, evidence)
     except (FixtureError, OSError, ValueError, KeyError, subprocess.SubprocessError) as err:
         failures.append(f"fatal: {type(err).__name__}: {err}")
     finally:
@@ -971,7 +1457,8 @@ def main() -> int:
     evidence["seconds"] = round(time.monotonic() - started, 3)
     evidence["failures"] = failures
     text = json.dumps(evidence, indent=2, sort_keys=True).replace(str(lab_dir), "$LAB")
-    if any(secret in text for secret in (lab.admin_token, lab.reader_token, lab.status_token, lab.ask_token)):
+    if any(secret in text for secret in (lab.admin_token, lab.reader_token, lab.status_token, lab.ask_token,
+                                             lab.cache_token)):
         print("stop: refusing to write evidence containing a token", file=sys.stderr)
         return 1
     if args.evidence:
@@ -979,6 +1466,8 @@ def main() -> int:
     for row in evidence["scenarios"]:
         tail, marker = (row["findings"][p]["finding"] for p in SOURCE_PROFILES)
         print(f"{row['id']:34} tail={tail!s:30} tail+marker={marker!s:30} product={row['product']['code']}")
+    for row in evidence.get("cache_scenarios", []):
+        print(f"{row['id']:34} oracle={row['oracle']['finding']!s:30} product={row['product']['code']}")
     print(f"permissions {evidence['permissions']}")
     print(f"product controls {evidence.get('product_controls')}")
     if args.keep:
@@ -986,7 +1475,7 @@ def main() -> int:
     if failures:
         print("FAIL", *failures, sep="\n  ", file=sys.stderr)
         return 1
-    print(f"PASS {len(evidence['scenarios'])} scenarios in {evidence['seconds']}s")
+    print(f"PASS {len(evidence['scenarios'])} route and {len(evidence.get('cache_scenarios', []))} cache scenarios in {evidence['seconds']}s")
     return 0
 
 

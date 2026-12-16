@@ -35,6 +35,8 @@ large-object/range and cache-operations additions; see their separate
 - [Eviction and overflow](#eviction-and-overflow)
 - [Scoped cache invalidation and origin grouping tags](#scoped-cache-invalidation-and-origin-grouping-tags)
 - [Known limitations](#known-limitations)
+- [Bounded cache inspection](#bounded-cache-inspection)
+- [Diagnose a cache outcome](#diagnose-a-cache-outcome)
 - [Benchmarks](#benchmarks)
 - [Threat note](#threat-note)
 
@@ -1730,9 +1732,10 @@ default_ttl = "60s"
 decision_samples = true # default false; hot-reloadable
 ```
 
-The buffer is memory-only, capped at 256 records. Each record expires after
-60 seconds; a cleanup timer may drop newer records early. Disabling sampling
-clears it. It is a lossy record of stages, not every request or permanent
+The buffer is memory-only, capped at 256 records for all hosts. Each record
+expires 60 seconds after it was recorded; when full, the oldest is
+overwritten early and the warning `decision_samples_overwritten` is reported.
+Disabling sampling clears it. It is a lossy record of stages, not every request or permanent
 history. Resource correlation uses a process-local keyed HMAC; raw query values,
 Vary values, cookies, credentials, request headers, bodies and raw errors are
 not retained in samples. Overlong safe display input is not sampled. No URLs,
@@ -1826,3 +1829,151 @@ reuse/expiry policy. A successful 304 or replacement resets the deadline basis.
 
 Unknown insertion/validation dates are omitted from inspection JSON; a missing
 date is not a validation in year 0001. Known timestamps retain RFC3339 encoding.
+
+## Diagnose a cache outcome
+
+`jul diagnose --question cache` (and the Console **Diagnose** panel's
+"Why did the cache bypass, store or reuse it?" question) answers why the
+response cache bypassed, did not store, stored, reused or refused to reuse a
+response for one host and path (#804). It is read-only: it sends no request,
+changes no configuration, purges nothing and calls no model provider.
+
+```sh
+jul diagnose --question cache --host 127.0.0.1:18081 --path /api/
+```
+
+The finding has two separate parts:
+
+1. **Cache policy (simulated).** For the location the serving configuration
+   selects, the finding reports each switch: `[cache].enabled`, the location's
+   `cache`, whether the action is cacheable (proxy, FastCGI and plugin only),
+   whether the method is cacheable (GET and HEAD), whether `bypass_cookies` is
+   configured, and whether `decision_samples` is on. The first switch that
+   keeps the cache from handling the request gives `cache.disabled` and names
+   the setting.
+2. **Cache decisions (observed).** When the cache handles the request and
+   `decision_samples = true`, the finding lists up to 8 recent sampled
+   decisions for the exact host and path, newest first. The newest decision
+   that records an outcome sets the code. Evictions and validation steps
+   (`revalidation_required`, `vary_changed`, `stale_if_error_extended`,
+   `memory_eviction`, `disk_eviction`) are shown as context but never decide
+   the finding.
+
+| Code | Newest outcome decision |
+|---|---|
+| `cache.bypass_observed` | Bypass stage, such as `cookie_bypass`, `request_no_store` or `range_bypass` |
+| `cache.not_stored_observed` | The response was not stored, such as `response_private`, `vary_star`, `capture_oversize`, `fill_lock_timeout` when the request stopped waiting for another fill and went to the origin uncached, or `sse_bypass` when, after a lookup miss or a validation, the origin answered with a live event stream |
+| `cache.stored_observed` | `response_stored` |
+| `cache.reuse_observed` | Reuse, such as `fresh_hit`, `validated_reuse` or `stale_reuse` |
+| `cache.reuse_refused_observed` | A cached response existed but was not reused, such as `auth_reuse_restricted` or `fill_lock_not_reusable` |
+| `cache.no_evidence` | Samples are off, no decision was recorded in the last 60 seconds (or a full buffer overwrote it), or the host is not named by a server block |
+| `cache.disabled` | A policy switch keeps the cache from handling the request |
+| `evidence.ambiguous` | Two or more requests used the diagnosed request ID and the cache recorded decisions for each, or every decision under the ID was made for a request with another method or on another listener |
+
+Observed codes are `likely`, never `observed`. Decision samples are kept per
+host and path for up to 60 seconds in the server-wide 256-record buffer. When
+that buffer was full and overwrote recent records, the finding says a decision
+may have been dropped and asks you to diagnose again within a few seconds,
+instead of claiming none was recorded. Without `--request-id`, the newest decision may
+belong to any request to the same path. With `--request-id`, only decisions the
+cache made for that request decide the finding, and they are marked "made for
+this request". A decision is the request's only when the request ID, the
+method (`--method`) and the listener the diagnosis selects (`--listen`, or the
+only listener that accepts the host) all match the request the cache served;
+the ID alone may name another request. The listener is compared by its
+resolved address, so a `listen` written as an `${env:NAME}` reference binds
+the same as the literal address; the finding still shows the configured
+value. When the cache recorded decisions under
+the ID but none for that method and listener, for example a `GET` diagnosed as
+`HEAD`, or the same ID sent to another listener, the finding is
+`evidence.ambiguous` (`unknown`): the decisions stay listed as path-level
+context, and the next check asks you to confirm the method and listener or to
+send the request again with a unique `X-Request-ID`. Decisions made for other requests to the path are still listed
+as path-level context. If none was made for the request, the finding is
+`cache.no_evidence` with an `unknown` conclusion, even when the path has
+recent decisions. A background stale-while-revalidate refresh carries the
+request's ID, but it runs after the client was served from the cache, so its
+decisions are marked "made by a background refresh" and never decide: a
+`STALE` response stays `cache.reuse_observed` even when the refresh then
+stores a new body. A replacement stored or refused while a `no-cache`
+request validates is that request's outcome. When two requests used the same ID and the cache recorded
+decisions for both, the finding is `evidence.ambiguous` (`unknown`) and asks
+for a unique `X-Request-ID`. Up to 8 decisions are shown; the deciding one
+and the others made for the request are kept first, so the cap never hides
+the decision behind the finding. Inspection never shows the request ID a
+decision was made for. Without `--request-id`, only a decision for the
+diagnosed method, listener and path decides. Decisions are bound to the path
+the client sent, before any location `rewrite`, so diagnose a rewritten
+request by its original path; the finding explains the rewrite. A path with
+escaped or non-ASCII characters (`/app/café`, `/app/caf%C3%A9`, or
+`/app/%70age` for `/app/page`) is matched in its decoded form, as the access
+log records it, and the host matches with or without a port in the client's
+`Host` header (`example.com:18081`). A request
+dispatched by the serving generation before a reload reports
+`evidence.stale_generation` even when its response was stored afterwards.
+`stale_if_error` and other validation steps are context, not outcomes: a
+request that recorded only those reports `cache.no_evidence` and names the
+steps. When the origin forbids storage, the finding names the specific
+cause (`response_no_store`, `response_private`) rather than
+`capture_not_stored`, and a range request passed to the origin whole after its fill
+(`range_bypass`) reports the fill's outcome. A decision recorded before the serving generation activated, or a
+`--request-id` record that names an upstream responder when the decision is a
+reuse, lowers the conclusion to `unknown` and adds a copyable request to send
+again. `--sent-under-version` and `--sent-under-boot` (the Console's "Sent
+under" fields) return `evidence.stale_generation` when the request predates
+the current serving target. Aggregate cache counters are never used.
+
+Reading decisions needs `cache:inspect` on top of `status:read`; without it
+the finding shows the policy and returns `evidence.permission_denied` naming
+the missing permission. As with cache inspection, the permission is checked
+again after the read. If it was revoked during the read, the decisions are
+withheld (`evidence.permission_denied`). If authorization changed in any other
+way, they are also withheld and the finding asks you to diagnose again. `observability:read` is only needed when you also pass
+`--request-id`. Each decision read is audited as a `cache.inspect` event and
+shares the cache-inspection concurrency budget; when that budget is in use the
+finding is `evidence.limit_reached`. The next check is always the read-only
+`jul cache inspect --host … --prefix … --json` (or `--uri` for `/`) for the
+path the cache keys: after a location rewrite, the rewritten path. When a
+decision was read, the check names the Host (with any port) and escaped path
+exactly as the cache recorded the deciding (or newest) one, because inspection
+matches that spelling while diagnosis matches any port and the decoded path.
+An exact URI cannot name a query string the cache did not record, so for a
+decision on `/`, or on a path with `*` or `//`, made for a request with a query
+string, the check inspects the whole Host instead. It does the same for a path
+no selector accepts, such as one with a backslash (`%5C`), an encoded control
+byte or a dot segment. Diagnosis reads decisions under every Host spelling the
+router serves as the host, including a trailing dot (`example.com.`) or a
+zero-padded port (`example.com:080`), and accepts those spellings in the
+question. No host selector names such a spelling, so the check names the
+configured host and says that inspection may not list the decision. When no
+decision was read, the check names the question's Host as the cache stores it,
+port included (`example.com:18081`), and the configured host only for a
+spelling inspection refuses, saying that inspection may not list entries
+stored under that spelling. A finding for a host no server block names
+explicitly (one only `*.example.com` covers) suggests no inspection, which
+would be refused, whether diagnosis stopped at a budget, found the cache
+unavailable or read no decision. A Host with an invalid port (`example.com:abc`)
+is routed to the listener's default server, so its decisions are not read for
+`example.com`. The router serves a path with dot segments or repeated slashes
+(`/app//page`, `/app/./page`) under its canonical form, and the access log
+records that form, so decisions, the access-log record a request ID names,
+request binding and the suggested inspection use `/app/page`, and a
+limitation says so. A server that redirects to HTTPS answers before
+canonicalizing, so a route diagnosis there binds a request ID to the path as
+sent, even when the published configuration is out of step with the serving
+configuration (in which case the route selection remains withheld).
+
+To record decisions, enable sampling (hot-reloadable), send the request, then
+diagnose within 60 seconds:
+
+```toml
+[cache]
+enabled = true
+decision_samples = true
+```
+
+The Console can hand a cache finding to Ask Jul, which attaches the
+provider-safe "cache decisions" documentation topic. The finding itself,
+including host, path and decisions, stays in the browser and is never sent to
+a provider. See [Ask Jul](ask-jul.md#diagnose-a-request) and the
+[diagnosis contract](specs/ask-jul-diagnose.md#cache-question-804).

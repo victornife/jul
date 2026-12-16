@@ -165,6 +165,9 @@ type RouteCacheConfig struct {
 	backendProof     string
 	reloadInvalidate bool
 	boundGen         *atomic.Uint64
+	// listen is the serving listener of the route's server block. It binds
+	// decision samples to a listener for diagnosis and is never disclosed.
+	listen string
 }
 
 type pendingRouteHandler struct {
@@ -478,6 +481,13 @@ func CompileRouteCacheConfig(scope string, multiRouteOverlap bool, locPol *confi
 		copy(out.BypassCookies[:], norm)
 	}
 	return out
+}
+
+// WithListen records the listener of the route's server block, so cache
+// decisions name the listener whose request made them.
+func (rc RouteCacheConfig) WithListen(listen string) RouteCacheConfig {
+	rc.listen = listen
+	return rc
 }
 
 // WithProxyVaryGuard attaches the HTTP reverse-proxy transformed-header Vary

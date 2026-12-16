@@ -105,19 +105,21 @@ families:
   topics: ['cache-*', config-cache, config-opt-in-cache-decision-evidence, remote-cache-metadata-inspection,
     remote-scoped-cache-invalidation-jul-cache-purge, remote-cache-cutover-on-configuration-changes]
   surfaces:
-    cli: [jul cache inspect, jul cache purge]
-    api: [/api/v1/cache/inspect, /api/v1/cache/purge/preview]
-    console: [Traffic → Cache inspector, Traffic → Cache invalidation]
+    cli: [jul cache inspect, jul cache purge, jul diagnose]
+    api: [/api/v1/cache/inspect, /api/v1/cache/purge/preview, /api/v1/diagnose]
+    console: [Traffic → Cache inspector, Traffic → Cache invalidation, Operations → Diagnose]
   explain:
     level: qualified
     cases: [cache-why-not-served, cache-recent-decisions, cache-bypass-meaning, cache-bypass-follow-up,
       cache-switch-from-check]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose:
-    level: deferred
-    note: Route-scoped cache miss or bypass diagnosis is the Track B tranche
-      of issue 804. Use jul cache inspect meanwhile.
-    evidence: https://github.com/victornife/jul/issues/804
+    level: qualified
+    note: The cache question (jul diagnose --question cache) for the C1 to C5
+      scenarios in the Diagnose fixture ground truth - bypass, store then
+      reuse, an uncached location, a caller without cache:inspect and samples
+      off. Not-stored and refused-reuse outcomes are unit-tested only.
+    evidence: ../examples/ask-jul-baseline/diagnose/ground-truth.json
   propose:
     level: unavailable
     note: Purge stays on its native preview and confirmation workflow
