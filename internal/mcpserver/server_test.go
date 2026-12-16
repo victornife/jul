@@ -118,7 +118,8 @@ func TestMCPReadOnlyCatalogAndProjections(t *testing.T) {
 			var request adminapi.DiagnoseRequest
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Target == nil ||
 				request.Target.ServingVersion != "private-target" || request.Target.BootID != "private-boot" ||
-				request.Host != "private-host" || request.Path != "/example" || request.RequestID != "request-id" {
+				request.Host != "private-host" || request.Path != "/example" || request.RequestID != "request-id" ||
+				request.Listen != "127.0.0.1:8443" {
 				t.Errorf("diagnosis was not bound to the configured native target: %+v, %v", request, err)
 			}
 			respond(t, w, nativeFinding())
@@ -160,11 +161,12 @@ func TestMCPReadOnlyCatalogAndProjections(t *testing.T) {
 				t.Fatal("route diagnosis accepted a missing request ID")
 			}
 			checkResult(t, missingID, "route diagnosis requires an existing request ID")
-			input := map[string]string{"host": "private-host", "path": "/example", "request_id": "request-id"}
+			input := map[string]string{"host": "private-host", "path": "/example", "request_id": "request-id", "listen": "127.0.0.1:8443"}
 			finding := callTool(t, session, "diagnose_request", input)
 			if finding.IsError || finding.StructuredContent == nil {
 				t.Fatalf("expected structured finding: %+v", finding)
 			}
+
 			checkResult(t, finding, "route.selection_observed", "route_selection")
 			input["endpoint"] = "https://unconfigured.invalid"
 			rejected, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "diagnose_request", Arguments: input})
@@ -177,6 +179,34 @@ func TestMCPReadOnlyCatalogAndProjections(t *testing.T) {
 				t.Fatal("diagnosis was callable without opt-in")
 			}
 		}
+	}
+}
+
+func TestMCPDiagnoseRejectsInvalidScopeBeforeNativeRead(t *testing.T) {
+	client := testClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("invalid scope reached the native admin API")
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	session := testSession(t, client, true)
+	for _, tc := range []struct{ name, field, value string }{
+		{"host length", "host", strings.Repeat("a", 262)},
+		{"host bytes", "host", strings.Repeat("\u00e9", 131)},
+		{"path length", "path", "/" + strings.Repeat("a", 2048)},
+		{"path bytes", "path", "/" + strings.Repeat("\u00e9", 1024)},
+		{"query", "path", "/example?query=1"},
+		{"method length", "method", strings.Repeat("A", 17)},
+		{"method syntax", "method", "G3T"},
+		{"listen bytes", "listen", strings.Repeat("\u00e9", 131)},
+		{"request ID syntax", "request_id", "not a token"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := map[string]string{"host": "example.test", "path": "/example", "request_id": "request-id"}
+			input[tc.field] = tc.value
+			result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "diagnose_request", Arguments: input})
+			if err == nil && !result.IsError {
+				t.Fatal("accepted invalid scope")
+			}
+		})
 	}
 }
 

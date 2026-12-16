@@ -39,6 +39,7 @@ type diagnoseInput struct {
 	Path      string `json:"path"`
 	Method    string `json:"method,omitempty"`
 	Scheme    string `json:"scheme,omitempty"`
+	Listen    string `json:"listen,omitempty"`
 	Question  string `json:"question,omitempty"`
 	RequestID string `json:"request_id,omitempty"`
 }
@@ -48,12 +49,13 @@ const diagnoseSchema = `{
 	"additionalProperties": false,
 	"required": ["host", "path"],
 	"properties": {
-		"host": {"type": "string", "minLength": 1, "maxLength": 300, "description": "Request Host, optionally including the port"},
-		"path": {"type": "string", "minLength": 1, "maxLength": 4096, "description": "Request path without a query string"},
-		"method": {"type": "string", "maxLength": 32, "description": "Request method, defaults to GET"},
+		"host": {"type": "string", "maxLength": 261, "pattern": "^[^/ \\t\\r\\n]+$", "description": "Request Host, optionally including the port"},
+		"path": {"type": "string", "maxLength": 2048, "pattern": "^/[^?# \\t\\r\\n]*$", "description": "Request path without a query string or fragment"},
+		"method": {"type": "string", "maxLength": 16, "pattern": "^[A-Za-z]*$", "description": "Request method, defaults to GET"},
 		"scheme": {"type": "string", "enum": ["http", "https"]},
+		"listen": {"type": "string", "maxLength": 261, "description": "Serving listener address when multiple listeners accept the host"},
 		"question": {"type": "string", "enum": ["route", "cache"], "description": "Defaults to route"},
-		"request_id": {"type": "string", "maxLength": 128, "description": "Existing request reference, required for route diagnosis"}
+		"request_id": {"type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9!#$%&'*+.^_|~\\x60-]*$", "description": "Existing request reference, required for route diagnosis"}
 	}
 }`
 
@@ -107,6 +109,10 @@ func readTool(name, description string, schema json.RawMessage) *mcp.Tool {
 }
 
 func diagnose(ctx context.Context, client *adminclient.Client, input diagnoseInput) (adminapi.FindingProjection, error) {
+	// JSON Schema counts characters; native Diagnose limits these fields in bytes.
+	if len(input.Host) > 261 || len(input.Path) > 2048 || len(input.Listen) > 261 {
+		return adminapi.FindingProjection{}, errors.New("Jul refused the input: host, path or listen exceeds its byte limit")
+	}
 	if input.Question != adminapi.DiagnosisQuestionCache && input.RequestID == "" {
 		return adminapi.FindingProjection{}, errors.New("route diagnosis requires an existing request ID")
 	}
@@ -120,7 +126,7 @@ func diagnose(ctx context.Context, client *adminclient.Client, input diagnoseInp
 
 	finding, _, err := client.Diagnose(ctx, adminapi.DiagnoseRequest{
 		Question: input.Question, Method: input.Method, Scheme: input.Scheme,
-		Host: input.Host, Path: input.Path, RequestID: input.RequestID,
+		Host: input.Host, Path: input.Path, Listen: input.Listen, RequestID: input.RequestID,
 		Target: &adminapi.DiagnosisTarget{ServingVersion: status.ServingVersion, BootID: status.BootID},
 	})
 	if err != nil {

@@ -26,7 +26,8 @@ Use an existing [CLI profile](remote-cli.md#endpoint-and-profile-resolution), or
 `--endpoint` and `--token-file` directly. Prefer a dedicated read-only RBAC
 principal. Use a protected token file or the existing mTLS connection flags.
 The MCP process takes its connection from these explicit settings. Standard
-input carries the protocol, so use a file for the token.
+input carries the protocol, so use a file for the token. Set `--timeout` to
+override the profile's read timeout.
 
 ## Tools
 
@@ -37,14 +38,17 @@ input carries the protocol, so use a file for the token.
 | `diagnose_request` | Finding schema, code, conclusion, freshness at capture and up to eight categorical evidence entries | `status:read`, plus `observability:read` for request evidence and `cache:inspect` for cache samples |
 
 `diagnose_request` is available only with `--allow-diagnose`. The host supplies
-the request host, path and optional method and scheme. Choose `route` (the
+the request host, path and optional method and scheme. Supply `listen` when
+multiple listeners accept the host. Choose `route` (the
 default) or `cache` as the question. Route diagnosis requires the ID of an
 existing request in the access-log tail. Cache diagnosis can also use current
 path-level decision samples. Jul pins the native diagnosis to the serving
 target it reads immediately before the call. A stale
-or unverifiable finding, target mismatch or evidence permission denial produces
-a bounded error. Follow up through `jul diagnose` or the Console for the full
-operator view.
+or unverifiable finding, target mismatch or denial of required evidence
+produces a bounded error. Cache diagnosis can still return a finding when
+optional access-log evidence is unavailable or denied, if the native API can
+answer from the caller's permitted cache data. Follow up through `jul diagnose`
+or the Console for the full operator view.
 
 Diagnostic results use the same categorical projection as the native Ask Jul
 handoff. The serialized finding is capped at 4 KiB. Its fields contain no

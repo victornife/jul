@@ -136,9 +136,6 @@ func ProjectDiagnosis(d Diagnosis) (FindingProjection, error) {
 		})
 	}
 	if err := finding.Validate(); err != nil {
-		if err.Error() == "finding_stale" {
-			return FindingProjection{}, errors.New("finding is stale; diagnose again")
-		}
 		return FindingProjection{}, errors.New("finding is invalid; diagnose again")
 	}
 	return finding, nil

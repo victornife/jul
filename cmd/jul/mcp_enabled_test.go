@@ -22,10 +22,40 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"jul/internal/adminapi"
+	"jul/internal/adminclient"
 	"jul/internal/buildcaps"
 )
 
 type failedMCPTransport struct{}
+
+func TestMCPProfileTimeout(t *testing.T) {
+	profile := filepath.Join(t.TempDir(), "profiles.json")
+	if err := os.WriteFile(profile, []byte(`{"profiles":{"reader":{"endpoint":"http://127.0.0.1:1","timeout":"125ms"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+		want time.Duration
+	}{
+		{"profile", nil, 125 * time.Millisecond},
+		{"override", []string{"--timeout", "2s"}, 2 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fs, common, _ := newMCPFlagSet()
+			if err := fs.Parse(append([]string{"--profile", "reader"}, tc.args...)); err != nil {
+				t.Fatal(err)
+			}
+			opts := common.connectionOptions(mcpTokenInput{})
+			opts.ProfilesFile = profile
+			opts.Getenv = func(string) string { return "" }
+			cfg, _, err := adminclient.ResolveConnection(opts)
+			if err != nil || cfg.Timeout != tc.want {
+				t.Fatalf("resolved timeout = %v, want %v (%v)", cfg.Timeout, tc.want, err)
+			}
+		})
+	}
+}
 
 func (failedMCPTransport) Connect(context.Context) (mcp.Connection, error) {
 	return nil, errors.New("private frame")

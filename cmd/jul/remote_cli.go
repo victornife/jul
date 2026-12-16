@@ -32,18 +32,18 @@ type remoteCommon struct {
 	verbose    bool
 }
 
-func (c *remoteCommon) bindConnection(fs *flag.FlagSet) {
+func (c *remoteCommon) bindConnection(fs *flag.FlagSet, defaultTimeout time.Duration) {
 	fs.StringVar(&c.endpoint, "endpoint", "", "remote Jul admin endpoint (or JUL_ENDPOINT)")
 	fs.StringVar(&c.profile, "profile", "", "named profile from the Jul CLI profile file")
 	fs.StringVar(&c.tokenFile, "token-file", "", "bearer token file; use - to read from stdin")
 	fs.StringVar(&c.caFile, "ca-file", "", "additional PEM CA bundle")
 	fs.StringVar(&c.clientCert, "client-cert", "", "mTLS client certificate file")
 	fs.StringVar(&c.clientKey, "client-key", "", "mTLS client private-key file")
-	fs.DurationVar(&c.timeout, "timeout", adminclient.DefaultTimeout, "ordinary HTTP request timeout")
+	fs.DurationVar(&c.timeout, "timeout", defaultTimeout, "ordinary HTTP request timeout")
 }
 
 func (c *remoteCommon) bind(fs *flag.FlagSet) {
-	c.bindConnection(fs)
+	c.bindConnection(fs, adminclient.DefaultTimeout)
 	fs.BoolVar(&c.json, "json", false, "emit exactly one machine-readable JSON object")
 	fs.BoolVar(&c.verbose, "verbose", false, "show bounded request/phase diagnostics (never credentials or bodies)")
 }
