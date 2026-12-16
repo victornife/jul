@@ -366,7 +366,7 @@ func TestCacheInspectCheckSelector(t *testing.T) {
 		"/100%":  "--prefix '/100%25'",
 		"/glob*": "--uri '/glob*'",
 	} {
-		got := inspectCheck("example.com", path).CLI
+		got := inspectCheck("example.com", inspectablePath(path)).CLI
 		if !strings.Contains(got, want) || !strings.HasPrefix(got, "jul cache inspect --host example.com ") {
 			t.Fatalf("%s: %s", path, got)
 		}

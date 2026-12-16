@@ -124,6 +124,27 @@ func TestDiagnoseCacheReadsEverySpelling(t *testing.T) {
 			if d.Code != adminapi.DiagnosisCacheBypassObserved {
 				t.Fatalf("%s: %s %q", target, d.Code, d.Summary)
 			}
+			// The suggested inspection shows the decision diagnosis matched.
+			var cli string
+			for _, c := range d.NextCheck.Jul {
+				if strings.HasPrefix(c.CLI, "jul cache inspect ") {
+					cli = c.CLI
+				}
+			}
+			f := strings.Fields(cli)
+			if len(f) != 8 || f[3] != "--host" || f[5] != "--prefix" {
+				t.Fatalf("next check: %q", cli)
+			}
+			rec = postV1JSON(t, s, "/api/v1/cache/inspect", cacheLegacyToken, "", adminapi.CacheInspectRequest{
+				Selector: adminapi.CacheSelector{Kind: "prefix", Host: strings.Trim(f[4], "'"), Prefix: strings.Trim(f[6], "'")}})
+			var got struct {
+				Inspection struct {
+					Decisions []json.RawMessage `json:"decisions"`
+				} `json:"inspection"`
+			}
+			if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil || len(got.Inspection.Decisions) != 1 {
+				t.Fatalf("%q shows no decision: %d %s", cli, rec.Code, rec.Body.String())
+			}
 		})
 	}
 }

@@ -113,7 +113,9 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   preceded it), not as a skipped lookup. `jul diagnose` omits `question` unless `--question` is
   given, so it still works against a server without the cache question.
   The suggested `jul cache inspect` names the rewritten path when a location
-  rewrites the request, where the cache keys and records it.
+  rewrites the request, where the cache keys and records it, and the Host
+  and escaped path spelling the cache recorded the decision under, so the
+  inspection shows the decision the finding cites.
   Each cache decision sample is now kept for its own 60 seconds: previously
   one timer cleared the whole buffer 60 seconds after its first record, so a
   decision recorded late in that window vanished early, and a wrapped buffer

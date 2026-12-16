@@ -73,6 +73,10 @@ type CacheDecision struct {
 	// dispatched the request (0 when unknown).
 	Path, ClientPath string
 	Generation       uint64
+	// RecordedHost and RecordedPath are the Host and escaped path exactly
+	// as the cache recorded them ("" when unknown). Inspection matches that
+	// spelling, so the suggested check names it.
+	RecordedHost, RecordedPath string
 }
 
 // CacheInput is the cache question's evidence. Decisions are newest first
@@ -527,7 +531,7 @@ func decisionFinding(d *adminapi.Diagnosis, in Input, sel *adminapi.DiagnosisSel
 	if confirm == "" {
 		confirm = "Inspect the cache for the path."
 	}
-	d.NextCheck = next(confirm, cacheInspectCheck(in))
+	d.NextCheck = next(confirm, cacheInspectCheckFor(in, newest))
 	if d.Conclusion == adminapi.ConclusionUnknown {
 		d.NextCheck.Request = copyableRequest(in)
 	}
@@ -658,9 +662,37 @@ func inspectablePath(p string) string {
 // cache keys: a location rewrite stores under the rewritten path, not the one
 // the client sent.
 func cacheInspectCheck(in Input) adminapi.DiagnosisNativeCheck {
-	return inspectCheck(in.Scope.Host, orDefault(in.Simulation.CachePath, in.Scope.Path))
+	if len(in.Cache.Decisions) > 0 {
+		return cacheInspectCheckFor(in, &in.Cache.Decisions[0])
+	}
+	return inspectCheck(in.Scope.Host, inspectablePath(orDefault(in.Simulation.CachePath, in.Scope.Path)))
 }
 
+// cacheInspectCheckFor names the inspection that shows decision c: the Host
+// (with any port) and escaped path the cache recorded it under, which
+// diagnosis matched on any port and decoded.
+func cacheInspectCheckFor(in Input, c *CacheDecision) adminapi.DiagnosisNativeCheck {
+	if c.RecordedHost == "" || c.RecordedPath == "" {
+		return inspectCheck(in.Scope.Host, inspectablePath(orDefault(in.Simulation.CachePath, in.Scope.Path)))
+	}
+	return inspectCheck(c.RecordedHost, escapedPath(c.RecordedPath))
+}
+
+// escapedPath keeps an already escaped path's escapes and escapes only the
+// bytes a request URI cannot carry.
+func escapedPath(p string) string {
+	var b strings.Builder
+	for i := 0; i < len(p); i++ {
+		if c := p[i]; c <= 0x20 || c >= 0x7f || c == '\\' {
+			fmt.Fprintf(&b, "%%%02X", c)
+		} else {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+// inspectCheck takes path in the escaped form inspection selectors match.
 func inspectCheck(host, path string) adminapi.DiagnosisNativeCheck {
 	// A prefix selector also shows query variants; it refuses "/", "*"
 	// and "//", where the exact URI is inspected instead.
@@ -669,7 +701,7 @@ func inspectCheck(host, path string) adminapi.DiagnosisNativeCheck {
 		flag = " --uri "
 	}
 	return adminapi.DiagnosisNativeCheck{
-		CLI:        "jul cache inspect --host " + shellQuote(host) + flag + shellQuote(inspectablePath(path)) + " --json",
+		CLI:        "jul cache inspect --host " + shellQuote(host) + flag + shellQuote(path) + " --json",
 		API:        "POST /api/v1/cache/inspect",
 		Permission: PermCacheInspect,
 		Purpose:    "read the cached representations and the sampled decisions for the path; inspection changes nothing",

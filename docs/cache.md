@@ -1933,7 +1933,10 @@ way, they are also withheld and the finding asks you to diagnose again. `observa
 shares the cache-inspection concurrency budget; when that budget is in use the
 finding is `evidence.limit_reached`. The next check is always the read-only
 `jul cache inspect --host … --prefix … --json` (or `--uri` for `/`) for the
-path the cache keys: after a location rewrite, the rewritten path.
+path the cache keys: after a location rewrite, the rewritten path. When a
+decision was read, the check names the Host (with any port) and escaped path
+exactly as the cache recorded the deciding (or newest) one, because inspection
+matches that spelling while diagnosis matches any port and the decoded path.
 
 To record decisions, enable sampling (hot-reloadable), send the request, then
 diagnose within 60 seconds:
