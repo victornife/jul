@@ -1982,6 +1982,22 @@ expected_status = "disabled"
 expected_sources = ["config-http3-quic", "http3-behaviour-matrix", "http3-http3-over-quic", "http3-known-limitations"]
 expected_missing_capabilities = ["waf"]
 
+[[open_cases]]
+id = "serve-http3-if-supported-lean"
+query = "How do I serve HTTP/3 if supported?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["config-http3-quic", "build-capabilities"]
+expected_missing_capabilities = ["http3"]
+
+[[open_cases]]
+id = "tune-waf-rules-if-available-lean"
+query = "How do I tune WAF rules if available?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["waf-modes", "build-capabilities"]
+expected_missing_capabilities = ["waf"]
+
 [[conversation_cases]]
 id = "not-using-http3-follow-up-stays-on-http3"
 build = "full"

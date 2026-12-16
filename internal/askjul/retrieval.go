@@ -1347,13 +1347,13 @@ var subjectLeads = wordSet("configure configuring enable enabling set setup inst
 	"support put write create apply switch wire hook plug keep")
 
 // addsOn reports whether the capability at words[at] is added to a subject
-// the clause names before it ("HTTP/3 with WAF if available", "a reverse
+// the clause joins it to ("HTTP/3 with WAF if available", "a reverse
 // proxy behind WAF if available"), rather than being the subject ("How do I
 // configure WAF if possible?"). A fragment that opens its sentence adds to
 // the sentence before: "How do I set up HTTP/3? WAF if available."
 func addsOn(words []string, at int) bool {
 	start := clauseStart(words, at)
-	if namesSubject(words[start:at]) {
+	if joinsSubject(words[start:at]) {
 		return true
 	}
 	for i := start; i < at; i++ {
@@ -1362,6 +1362,33 @@ func addsOn(words []string, at int) bool {
 		}
 	}
 	return start > 0 && namesSubject(words[clauseStart(words, start-1):start-1])
+}
+
+// addOnJoiners attach what follows to a subject named before them.
+var addOnJoiners = wordSet("with using behind plus including via through alongside")
+
+// joinsSubject reports whether the clause before a capability adds it to
+// another subject: it names a capability, a joining word ("HTTP/3 behind a
+// WAF"), or "and" or a comma after at least two content words ("a reverse
+// proxy and WAF"). A verb alone does not: "How do I tune and harden WAF rules
+// if available?" asks about WAF itself.
+func joinsSubject(words []string) bool {
+	content := 0
+	for i, w := range words {
+		if capabilityAt(words, i) > 0 || in(addOnJoiners, w) {
+			return true
+		}
+		if w == "and" || w == "," {
+			if content >= 2 {
+				return true
+			}
+			continue
+		}
+		if _, stop := stopwords[w]; !stop && !strings.ContainsRune(w, '\'') && !in(exclusionModifiers, w) {
+			content++
+		}
+	}
+	return false
 }
 
 func clauseStart(words []string, at int) int {
