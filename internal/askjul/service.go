@@ -387,14 +387,23 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 		required, optional := capabilityMentions(question)
 		// A capability an earlier turn excluded stays excluded unless this
 		// question names it again.
+		// Turns are oldest first: a later turn that asks for a capability
+		// lifts an earlier exclusion of it.
 		var turnAvoid []string
 		for _, turn := range context.Turns {
+			wanted, maybe := capabilityMentions(turn.Question)
+			turnAvoid = slices.DeleteFunc(turnAvoid, func(capability string) bool {
+				return slices.Contains(wanted, capability) || slices.Contains(maybe, capability)
+			})
 			for _, capability := range excludedCapabilities(turn.Question) {
-				if !slices.Contains(required, capability) && !slices.Contains(optional, capability) && !slices.Contains(turnAvoid, capability) {
+				if !slices.Contains(turnAvoid, capability) {
 					turnAvoid = append(turnAvoid, capability)
 				}
 			}
 		}
+		turnAvoid = slices.DeleteFunc(turnAvoid, func(capability string) bool {
+			return slices.Contains(required, capability) || slices.Contains(optional, capability)
+		})
 		avoid := turnAvoid
 		if reference == referenceNone {
 			avoid = nil

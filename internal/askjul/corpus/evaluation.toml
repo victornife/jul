@@ -1422,3 +1422,73 @@ build = "lean"
 expected_status = "unsupported"
 expected_sources = ["build-capabilities"]
 expected_missing_capabilities = ["kubernetes"]
+
+# Pass-3 held-out phrasings: "don't have" with a request for the feature,
+# "keep"/"leave" as the main verb, and an exclusion a later turn revokes.
+[[open_cases]]
+id = "dont-have-waf-turn-it-on-lean"
+query = "I don't have WAF enabled, how do I turn it on?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "waf-build-tag"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "dont-have-waf-get-it-lean"
+query = "I don't have WAF in my build, how do I get it?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "waf-build-tag"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "keep-waf-off-for-route-lean"
+query = "How do I keep the WAF off for the /health route?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "waf-per-location-policy"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "leave-waf-disabled-on-route-lean"
+query = "How do I leave WAF disabled on the /health route?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "waf-per-location-policy"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "keep-waf-off-for-route-full"
+query = "How do I keep the WAF off for the /health route?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["cli-jul-waf", "remote-waf-outcome-events-jul-waf-events", "waf-modes", "waf-per-location-policy"]
+
+[[open_cases]]
+id = "proxy-and-keep-waf-off-lean"
+query = "How do I configure a reverse proxy and keep WAF off?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[conversation_cases]]
+id = "later-turn-revokes-exclusion"
+build = "full"
+
+[[conversation_cases.turns]]
+query = "How do I configure a reverse proxy without WAF?"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "How do I enable the WAF?"
+expected_status = "disabled"
+expected_sources = ["remote-waf-outcome-events-jul-waf-events", "waf-build-tag", "waf-modes", "waf-per-location-policy"]
+expected_context_use = "omitted"
+
+[[conversation_cases.turns]]
+query = "What about its rules?"
+expected_status = "disabled"
+expected_sources = ["remote-waf-outcome-events-jul-waf-events", "waf-modes", "waf-per-location-policy"]
+expected_context_use = "included"

@@ -41,7 +41,9 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   exclusion no longer changes the curated answer, Kubernetes discovery
   phrasings ("discover upstreams from Kubernetes", "EndpointSlices") are gated
   while "deploy Jul on Kubernetes" is not, a comma can start a new clause about a feature, and an
-  excluded feature stays excluded in follow-ups. Held-out conversations now cover a
+  excluded feature stays excluded in follow-ups until a later turn asks for it.
+  "I don't have WAF enabled, how do I turn it on?" and "How do I keep the WAF
+  off for /health?" ask about WAF rather than excluding it. Held-out conversations now cover a
   follow-up and a topic switch for each qualified family. CI replays them
   through `jul ask` and the Console API, which must match each other. A
   follow-up such as "Where do I see that?" after a cache bypass question now

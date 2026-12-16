@@ -262,9 +262,12 @@ and "not without WAF" requires it. Filler after an exclusion is skipped
 relying on WAF"), `&` and `/` join a list ("without WAF & WASM", "without
 WAF/WASM"), and a contracted or plain negation excludes too ("when WAF isn't
 enabled", "WASM isn't compiled in", "we don't have WAF"). An exclusion never
-changes which curated answer you get. An excluded feature stays excluded in
-follow-ups: "Which rules does it apply?" after a reverse proxy "without WAF"
-is not a WAF question.
+changes which curated answer you get. Asking for the lacking feature is not an
+exclusion ("I don't have WAF enabled, how do I turn it on?"), nor is "keep"
+or "leave" as the question's own verb ("How do I keep the WAF off for
+/health?"). An excluded feature stays excluded in follow-ups: "Which rules
+does it apply?" after a reverse proxy "without WAF" is not a WAF question,
+until a later turn asks for WAF.
 
 A curated question answers only for the features its sources cover: "How do
 I start a reverse proxy with WAF?" is a WAF question, unsupported on a build

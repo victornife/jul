@@ -749,6 +749,17 @@ var (
 	// "when WAF is disabled". Without an opener ("Why is WAF disabled?",
 	// "How do I get WAF disabled?") the question still asks about WAF.
 	exclusionStateOpeners = wordSet("with while whilst leaving leave keeping keep having when but , and")
+	// exclusionMainVerbs open a state only after another clause: "How do I
+	// keep WAF off for /health?" asks how to configure WAF, while "proxy and
+	// keep WAF off" excludes it.
+	exclusionMainVerbs = wordSet("leaving leave keeping keep having")
+	// exclusionMainSubjects make a following exclusionMainVerbs the
+	// question's own verb.
+	exclusionMainSubjects = wordSet("i we you to")
+	// exclusionRequestVerbs ask for something a pronoun names: "I don't
+	// have WAF enabled, how do I turn it on?" asks about WAF after all.
+	exclusionRequestVerbs = wordSet("turn switch enable get add install compile build use activate load")
+	exclusionPronouns     = wordSet("it them one")
 	// exclusionStates switch off the capabilities an opener names before them.
 	exclusionStates = wordSet("disabled off removed excluded deactivated unused")
 	// exclusionStateVerbs may precede a state: "with WAF turned off", "with
@@ -779,8 +790,13 @@ func exclusionMask(words []string) []bool {
 		if cue := cueAt(words, i); cue > 0 && (i < 2 || words[i-2] != "with" || words[i-1] != "or") &&
 			(i < 1 || !in(exclusionNegations, words[i-1]) && words[i-1] != "no") {
 			marked = capabilityList(words, i+cue, true)
-		} else if in(exclusionStateOpeners, words[i]) {
+		} else if in(exclusionStateOpeners, words[i]) &&
+			(!in(exclusionMainVerbs, words[i]) || i > 0 && !in(exclusionMainSubjects, words[i-1])) {
 			marked = switchedOff(words, capabilityList(words, i+1, false))
+		}
+		if marked > i && requestsPronoun(words, marked) {
+			// The operator describes a feature they lack and then asks for it.
+			marked = -1
 		}
 		for j := i; j < marked; j++ {
 			mask[j] = true
@@ -865,6 +881,29 @@ func switchedOff(words []string, end int) int {
 		return at + 1
 	}
 	return -1
+}
+
+// requestsPronoun reports whether words after from ask for a pronoun ("turn
+// it on", "get them", "enable one") before naming another capability the
+// pronoun could stand for ("We don't use WAF, WASM is what we need. How do I
+// load one?").
+func requestsPronoun(words []string, from int) bool {
+	for i := from; i+1 < len(words); i++ {
+		if capabilityAt(words, i) > 0 {
+			return false
+		}
+		if !in(exclusionRequestVerbs, words[i]) {
+			continue
+		}
+		next := i + 1
+		for next < len(words) && in(exclusionModifiers, words[next]) {
+			next++
+		}
+		if next < len(words) && in(exclusionPronouns, words[next]) {
+			return true
+		}
+	}
+	return false
 }
 
 func cueAt(words []string, at int) int {

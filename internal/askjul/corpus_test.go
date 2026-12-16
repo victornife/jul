@@ -1275,6 +1275,11 @@ func TestCapabilityMentionKinds(t *testing.T) {
 		"How do I discover upstreams from Kubernetes?":                           {"kubernetes", ""},
 		"How do I proxy without WAF/WASM?":                                       {"", ""},
 		"How do I set up WAF/WASM?":                                              {"waf,wasm_plugins", ""},
+		"How do I keep the WAF off for the /health route?":                       {"waf", ""},
+		"How do I configure a reverse proxy and keep WAF off?":                   {"", ""},
+		"I don't have WAF enabled, how do I turn it on?":                         {"waf", ""},
+		"We don't have WAF, how do I proxy to a backend?":                        {"", ""},
+		"We don't use WAF, WASM is what we need. How do I load one?":             {"wasm_plugins", ""},
 	} {
 		required, optional := capabilityMentions(question)
 		if got := [2]string{strings.Join(required, ","), strings.Join(optional, ",")}; got != want {
@@ -1292,10 +1297,13 @@ func TestCapabilityMentionKinds(t *testing.T) {
 		}
 	}
 	for question, want := range map[string]string{
-		"How do I proxy without having to enable WAF & WASM?": "waf,wasm_plugins",
-		"How do I proxy when WAF isn't enabled?":              "waf",
-		"How do I set up HTTP/3 without WAF?":                 "waf",
-		"How do I set up WAF?":                                "",
+		"How do I proxy without having to enable WAF & WASM?":  "waf,wasm_plugins",
+		"How do I proxy when WAF isn't enabled?":               "waf",
+		"How do I set up HTTP/3 without WAF?":                  "waf",
+		"How do I set up WAF?":                                 "",
+		"We don't have WAF, how do I proxy?":                   "waf",
+		"I don't have WAF, how do I get it?":                   "",
+		"We don't have WAF yet, how do I add an optional one?": "",
 	} {
 		if got := strings.Join(excludedCapabilities(question), ","); got != want {
 			t.Errorf("excludedCapabilities(%q) = %q, want %q", question, got, want)
