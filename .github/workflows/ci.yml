@@ -892,6 +892,7 @@ jobs:
       - name: lint
         run: pnpm run lint
       - name: test with coverage and enforce floor
+        id: console_coverage
         shell: bash
         run: |
           set -euo pipefail
@@ -911,7 +912,7 @@ jobs:
       - name: Normalize Console coverage paths for Codecov
         run: sed 's|^SF:|SF:internal/admin/ui/|' coverage/lcov.info > coverage/codecov.lcov
       - name: upload coverage output
-        if: always()
+        if: ${{ !cancelled() && (steps.console_coverage.outcome == 'success' || steps.console_coverage.outcome == 'failure') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: console-coverage-output

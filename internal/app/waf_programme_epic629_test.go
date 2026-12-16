@@ -50,6 +50,11 @@ type alertNotificationPayload struct {
 	} `json:"alerts"`
 }
 
+const (
+	prometheusTestImage   = "quay.io/prometheus/prometheus:v3.11.2@sha256:cd37346c974517be59bd528c43cfff51727fb75393df0ad8d10ce10013a047b6"
+	alertmanagerTestImage = "quay.io/prometheus/alertmanager:v0.32.0@sha256:58e117eabccebbff04e6643a3432d6315a2cc3a8c24ab5849bc628886bf08857"
+)
+
 func TestSecurityAlertingPromtoolRules(t *testing.T) {
 	root := filepath.Join("..", "..")
 	rulesDir := filepath.Join(root, "examples", "alerting", "security")
@@ -182,7 +187,7 @@ func TestSecurityAlertingPromtoolRules(t *testing.T) {
 				"-v", absRulesDir+":/rules:ro",
 				"--workdir", "/rules",
 				"--entrypoint", "promtool",
-				"prom/prometheus:v3.11.2",
+				prometheusTestImage,
 				"check", "rules", "security-alerts.rules.yml",
 			)
 			if out, err := cmdCheck.CombinedOutput(); err != nil {
@@ -192,7 +197,7 @@ func TestSecurityAlertingPromtoolRules(t *testing.T) {
 				"-v", absRulesDir+":/rules:ro",
 				"--workdir", "/rules",
 				"--entrypoint", "promtool",
-				"prom/prometheus:v3.11.2",
+				prometheusTestImage,
 				"check", "rules", "operational-alerts.rules.yml",
 			)
 			if out, err := cmdOperationalCheck.CombinedOutput(); err != nil {
@@ -202,7 +207,7 @@ func TestSecurityAlertingPromtoolRules(t *testing.T) {
 				"-v", absRulesDir+":/rules:ro",
 				"--workdir", "/rules",
 				"--entrypoint", "promtool",
-				"prom/prometheus:v3.11.2",
+				prometheusTestImage,
 				"test", "rules", "security-alerts.test.yml",
 			)
 			if out, err := cmdTest.CombinedOutput(); err != nil {
@@ -211,7 +216,7 @@ func TestSecurityAlertingPromtoolRules(t *testing.T) {
 			cmdAM := exec.CommandContext(ctx, dockerPath, "run", "--rm",
 				"-v", absRulesDir+":/etc/alertmanager:ro",
 				"--entrypoint", "amtool",
-				"prom/alertmanager:v0.32.0",
+				alertmanagerTestImage,
 				"check-config", "/etc/alertmanager/alertmanager.yml",
 			)
 			if out, err := cmdAM.CombinedOutput(); err != nil {
@@ -509,7 +514,7 @@ scrape_configs:
 		"--name", amName,
 		"--network", "host",
 		"-v", cfgDir+":/etc/alertmanager:ro",
-		"prom/alertmanager:v0.32.0",
+		alertmanagerTestImage,
 		"--config.file=/etc/alertmanager/alertmanager.yml",
 		fmt.Sprintf("--web.listen-address=127.0.0.1:%d", amPort),
 		"--cluster.listen-address=",
@@ -521,7 +526,7 @@ scrape_configs:
 		"--name", promName,
 		"--network", "host",
 		"-v", cfgDir+":/etc/prometheus:ro",
-		"prom/prometheus:v3.11.2",
+		prometheusTestImage,
 		"--config.file=/etc/prometheus/prometheus.yml",
 		fmt.Sprintf("--web.listen-address=127.0.0.1:%d", promPort),
 	).CombinedOutput(); err != nil {
