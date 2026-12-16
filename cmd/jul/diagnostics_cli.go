@@ -227,7 +227,10 @@ func diagnosticBuildProfile(capabilities map[string]bool) string {
 	for _, f := range buildcaps.Compiled().Named() {
 		enabled := capabilities[f.Name]
 		anyEnabled = anyEnabled || enabled
-		allEnabled = allEnabled && enabled
+		// The MCP interface is independent of the existing Full build profile.
+		if f.Name != "mcp" {
+			allEnabled = allEnabled && enabled
+		}
 	}
 	if allEnabled {
 		return "full"

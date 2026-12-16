@@ -17,9 +17,9 @@ import (
 )
 
 func TestProfileNamesOnlyLeanAndFull(t *testing.T) {
-	lean, full := map[string]bool{"ask_jul": true}, map[string]bool{}
+	lean, full := map[string]bool{"ask_jul": true, "mcp": true}, map[string]bool{}
 	for _, flag := range (buildcaps.Flags{}).Named() {
-		full[flag.Name] = flag.Name != "ask_jul"
+		full[flag.Name] = flag.Name != "ask_jul" && flag.Name != "mcp"
 	}
 	mixed := map[string]bool{"waf": true}
 	for capabilities, want := range map[*map[string]bool]string{&lean: "lean", &full: "full", &mixed: ""} {

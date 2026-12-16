@@ -11,6 +11,9 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ### Added
 
+- Add [Jul MCP](docs/mcp.md) as a build-tagged stdio interface for read-only
+  status and capabilities, with opt-in bounded route and cache diagnosis.
+
 - Add [Ask Jul feature coverage](docs/ask-jul-coverage.md) (#804). For every
   shipped feature family it shows the builds that include it and the surfaces
   that expose it. It also gives the Explain, Diagnose, Propose and

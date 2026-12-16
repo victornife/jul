@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"jul/internal/adminapi"
+	"jul/internal/buildcaps"
 	"jul/internal/config"
 	"jul/internal/inspection"
 	"jul/internal/rbac"
@@ -426,16 +427,10 @@ func TestV1CapabilitiesAgreesWithTheJulCLI(t *testing.T) {
 	s := newTestServer(t, config.AdminConfig{}, Deps{})
 	got := decodeInto[adminapi.CapabilitiesResponse](t, getV1(t, s, "/api/v1/capabilities", ""))
 
-	named := got.Build.Named()
-	if len(named) != 14 {
-		t.Fatalf("the build reports %d flags, the contract publishes 14", len(named))
-	}
 	// The API's flags are the running binary's, which is what `jul
 	// capabilities` prints from the same package.
-	for _, f := range named {
-		if f.Name == "" {
-			t.Error("a build flag has no name")
-		}
+	if want := buildcaps.Compiled(); got.Build != want {
+		t.Fatalf("capabilities build flags = %+v, want %+v", got.Build, want)
 	}
 }
 

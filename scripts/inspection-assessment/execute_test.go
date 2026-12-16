@@ -210,7 +210,10 @@ func TestExecuteJulFailures(t *testing.T) {
 		t.Run(tc.mode+tc.kill.String(), func(t *testing.T) {
 			t.Setenv("FAKE_JUL_MODE", tc.mode)
 			opt := testOptions(t, testCell(t, "u1-normal-h1", "none"))
-			opt.Targets, opt.KillJulAfter, opt.Startup = opt.Targets[:1], tc.kill, 2*time.Second
+			opt.Targets, opt.KillJulAfter = opt.Targets[:1], tc.kill
+			if tc.mode == "never-ready" {
+				opt.Startup = 2 * time.Second
+			}
 			start := time.Now()
 			m, err := Execute(context.Background(), opt, "", &bytes.Buffer{})
 			if err != nil || m.State != "complete" {
@@ -220,7 +223,11 @@ func TestExecuteJulFailures(t *testing.T) {
 				t.Errorf("cell not bounded: %s", time.Since(start))
 			}
 			r := readResult(t, opt.Out, m.Results[0])
+			julOutput := filepath.Join(filepath.Dir(filepath.Join(opt.Out, m.Results[0])), "jul-output.txt")
 			if r.State != tc.wantState || r.Valid != tc.valid {
+				if output, err := os.ReadFile(julOutput); err == nil && len(output) > 0 {
+					t.Logf("jul output:\n%s", output)
+				}
 				t.Fatalf("state=%s valid=%v failure=%s invalid=%v", r.State, r.Valid, r.Failure, r.Invalid)
 			}
 			if tc.wantFinding != "" && (r.Correct || !strings.Contains(strings.Join(r.Findings, "|"), tc.wantFinding)) {
@@ -232,7 +239,7 @@ func TestExecuteJulFailures(t *testing.T) {
 			if err := VerifyRun(opt.Out); err != nil {
 				t.Errorf("failed-run evidence does not verify: %v", err)
 			}
-			if _, err := os.Stat(filepath.Join(filepath.Dir(filepath.Join(opt.Out, m.Results[0])), "jul-output.txt")); err != nil && tc.mode != "check-fails" {
+			if _, err := os.Stat(julOutput); err != nil && tc.mode != "check-fails" {
 				t.Errorf("jul output not preserved: %v", err)
 			}
 		})

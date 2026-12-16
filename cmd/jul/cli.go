@@ -70,6 +70,8 @@ func dispatchSubcommand(args []string) (handled bool, code int) {
 		return true, cmdCompletion(args[1:])
 	case "ask":
 		return true, cmdAskJul(args[1:])
+	case "mcp":
+		return true, cmdMCP(args[1:])
 	default:
 		return false, 0
 	}

@@ -344,9 +344,8 @@ func TestAskJulFindingContextIsBoundedAndProviderReviewed(t *testing.T) {
 	if !bytes.Contains(raw, rawFinding) {
 		t.Fatal("provider payload did not contain exactly the bounded finding projection")
 	}
-	size, err := findingContextBytes(finding)
-	if err != nil || size > maxFindingContextBytes {
-		t.Fatalf("serialized finding size = %d, err = %v", size, err)
+	if err := finding.Validate(); err != nil {
+		t.Fatalf("invalid finding: %v", err)
 	}
 	if credential.calls != 0 || helper.calls != 0 {
 		t.Fatal("preparing the reviewed finding read credentials or contacted the provider")

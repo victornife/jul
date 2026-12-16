@@ -576,11 +576,11 @@ export function AskJulPanel() {
 
   useEffect(() => {
     // Return focus to the decision line after a switch, since the control
-    // that started it unmounts while Jul prepares.
+    // that started it can unmount. A fast response can commit without a busy render.
     if (busy || !focusContextLine.current) return;
     focusContextLine.current = false;
     contextLine.current?.focus();
-  }, [busy]);
+  }, [busy, preview, result]);
 
   async function runPreparation(
     request: LastTurn["request"],

@@ -287,7 +287,7 @@ func runAskJulFinding(d adminapi.Diagnosis, settingsPath string) int {
 type askJulFindingCheckKey struct{}
 
 func runAskJulFindingWithCheck(d adminapi.Diagnosis, settingsPath string, check func(context.Context, bool) error) int {
-	finding, err := findingContextFromDiagnosis(d)
+	finding, err := adminapi.ProjectDiagnosis(d)
 	if err != nil {
 		fmt.Fprintln(stderr, "Ask Jul cannot use this finding:", err)
 		return 2
@@ -306,56 +306,6 @@ func runAskJulFindingWithCheck(d adminapi.Diagnosis, settingsPath string, check 
 	defer signal.Stop(interrupts)
 	ctx := context.WithValue(context.Background(), askJulFindingCheckKey{}, check)
 	return runAskJulChatWithFinding(ctx, runtime, interrupts, &finding)
-}
-
-func findingContextFromDiagnosis(d adminapi.Diagnosis) (askjul.FindingContext, error) {
-	if d.Schema != adminapi.DiagnosisSchemaV1 || d.Freshness.State != "current" {
-		return askjul.FindingContext{}, errors.New("finding is stale or invalid; diagnose again")
-	}
-	finding := askjul.FindingContext{
-		Schema:     d.Schema,
-		Code:       d.Code,
-		Conclusion: d.Conclusion,
-		Freshness:  d.Freshness.State,
-		Evidence:   make([]askjul.FindingEvidence, 0, min(len(d.Evidence), 8)),
-	}
-	for _, ev := range d.Evidence {
-		if len(finding.Evidence) == 8 {
-			break
-		}
-		fact := ""
-		switch {
-		case ev.Type == "unavailable":
-			fact = "unavailable"
-		case ev.CachePolicy != nil:
-			fact = "cache_policy"
-		case ev.Decision != nil:
-			fact = "cache_decision"
-		case ev.Fact == "outcome":
-			fact = "response_outcome"
-		case ev.Fact == "attempt":
-			fact = "upstream_attempt"
-		case ev.Fact == "responder":
-			fact = "upstream_responder"
-		case ev.Type == "simulated" && ev.Selected != nil:
-			fact = "route_selection"
-		case ev.Type == "simulated":
-			fact = "route_unavailable"
-		}
-		if fact == "" {
-			return askjul.FindingContext{}, errors.New("finding contains unsupported evidence; diagnose again")
-		}
-		finding.Evidence = append(finding.Evidence, askjul.FindingEvidence{
-			Kind: ev.Type, SourceID: ev.Source, FactCode: fact,
-		})
-	}
-	if err := finding.Validate(); err != nil {
-		if err.Error() == "finding_stale" {
-			return askjul.FindingContext{}, errors.New("finding is stale; diagnose again")
-		}
-		return askjul.FindingContext{}, errors.New("finding is invalid; diagnose again")
-	}
-	return finding, nil
 }
 
 // withAskJulInterrupt scopes the next interrupt to one step of a session. The

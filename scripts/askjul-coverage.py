@@ -40,8 +40,8 @@ TAG_CAPABILITY = {
     "grpc": "grpc", "http3": "http3", "importer": "importer", "wasmplugins": "wasm_plugins",
     "stream": "stream_proxy", "consul": "consul", "kubernetes": "kubernetes", "waf": "waf",
 }
-# ask_jul is the capability of the answering surface itself, not a feature family.
-SURFACE_CAPABILITIES = {"ask_jul"}
+# Ask Jul and MCP report operator interface capabilities.
+SURFACE_CAPABILITIES = {"ask_jul", "mcp"}
 EVIDENCE_URL = re.compile(r"https://github\.com/victornife/jul/(issues|pull)/\d+")
 
 

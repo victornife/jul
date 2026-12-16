@@ -269,8 +269,8 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 		return preview{}, base
 	}
 	if req.FindingContext != nil {
-		if reason := validateFindingContext(*req.FindingContext); reason != "" {
-			return refuse(reason)
+		if err := req.FindingContext.Validate(); err != nil {
+			return refuse(err.Error())
 		}
 	}
 	if (req.QuestionID == "") == (strings.TrimSpace(req.Question) == "") {

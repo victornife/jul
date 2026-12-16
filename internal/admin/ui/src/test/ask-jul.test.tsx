@@ -1955,20 +1955,21 @@ describe("Ask Jul conversations", () => {
     expect(await screen.findByText("included (chosen by Jul)")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Carried turn 1" })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Leave out earlier conversation" }));
+    const leaveOut = screen.getByRole("button", { name: "Leave out earlier conversation" });
+    leaveOut.focus();
+    fireEvent.click(leaveOut);
     expect(await screen.findByText("not included (chosen by you)")).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Carried turn 1" })).not.toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent(
       "Prepared again with the earlier conversation not included (chosen by you). Review the new request before sending.",
     );
     // Focus returns to the decision line rather than being lost with the unmounted control.
+    const include = screen.getByRole("button", { name: "Include earlier conversation" });
     await waitFor(() => {
-      expect(document.activeElement?.textContent).toMatch(
-        /^Earlier conversation: not included \(chosen by you\)Include earlier conversation$/,
-      );
+      expect(include.parentElement).toHaveFocus();
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Include earlier conversation" }));
+    fireEvent.click(include);
     expect(await screen.findByText("included (chosen by you)")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Send to provider" }));
     expect(await screen.findByText(answer.answer)).toBeInTheDocument();
