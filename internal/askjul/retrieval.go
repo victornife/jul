@@ -14,7 +14,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"unicode"
 )
 
 // Retrieval for open questions is deterministic lexical ranking (BM25) over
@@ -784,11 +783,13 @@ var (
 	// naming it after an exclusion cue: "avoid ACME rate limits".
 	qualifiedNouns = wordSet("rate limits limit timeouts timeout errors error failures failure issues problems " +
 		"bugs crashes outages delays retries quotas quota penalties warnings conflicts positives churn overhead")
-	// nounBreaks end the noun run after an excluded feature: "without Consul
-	// yet, how do I fix errors?" excludes Consul.
+	// nounBreaks end the noun phrase after an excluded feature: "without
+	// Consul yet, how do I fix errors?" and "without WAF just rate limits"
+	// exclude the feature.
 	nounBreaks = wordSet("how what why where when which who do does did i we you they it to for and or but so " +
-		"yet first today now still please if while with without in on at of my our your the a an is are be " +
-		"can could should would will enabled disabled installed compiled built support")
+		"yet first today now still please if while with without in on at of by via through using just only " +
+		"instead entirely completely altogether my our your the a an is are be can could should would will " +
+		"enabled disabled installed compiled built support")
 	// exclusionSubjects are feature nouns that name the subject rather than
 	// the excluded capability: "without Brotli compression" still asks about
 	// compression.
@@ -833,7 +834,7 @@ func exclusionMask(words []string) []bool {
 		if cue := cueAt(words, i); cue > 0 && (i < 2 || words[i-2] != "with" || words[i-1] != "or") &&
 			(i < 1 || !in(exclusionNegations, words[i-1]) && words[i-1] != "no") {
 			marked = capabilityList(words, i+cue, true)
-			if modifiesNoun(words, marked) || describesBehaviour(words, i) {
+			if modifiesNoun(words, i, marked) || describesBehaviour(words, i) {
 				marked = -1
 			} else if marked > 0 && marked < len(words) && in(exclusionOnStates, words[marked]) {
 				marked++ // "without WAF enabled"
@@ -900,30 +901,37 @@ func capabilityList(words []string, end int, verbs bool) int {
 }
 
 // modifiesNoun reports whether the excluded list ending at words[end] only
-// qualifies the noun after it: "avoid ACME rate limits" and "avoid
-// WebAssembly plugin timeouts" ask about the feature's limits, not how to do
-// without it. Any other word ("without OpenTelemetry traces", "without Consul
-// yet") ends the exclusion as usual.
-func modifiesNoun(words []string, end int) bool {
-	if end < 0 {
+// qualifies the noun after it, so the feature is the subject. After "avoid"
+// any plain noun does: "avoid ACME rate limits", "avoid WAF latency", "avoid
+// WASM memory leaks" ask about the feature. After "without" or "no" only a
+// problem noun does, possibly after a few plain nouns ("without WAF rules
+// engine errors"); "without OpenTelemetry traces", "without Consul yet" and
+// "without WAF using rate limits" exclude the feature.
+func modifiesNoun(words []string, cue, end int) bool {
+	if end < 0 || end >= len(words) {
 		return false
 	}
-	// Up to three nouns may come first: "avoid ACME HTTP-01 challenge errors",
-	// "avoid WAF false positives".
-	for i := end; i < len(words) && i <= end+3; i++ {
+	if words[cue] == "avoid" || words[cue] == "avoiding" {
+		return plainNoun(words[end])
+	}
+	for i := end; i < len(words) && i <= end+3 && plainNoun(words[i]); i++ {
 		if in(qualifiedNouns, words[i]) {
 			return true
-		}
-		if in(nounBreaks, words[i]) || !isWordToken(words[i]) {
-			return false
 		}
 	}
 	return false
 }
 
-// isWordToken reports whether w is a plain word rather than punctuation.
-func isWordToken(w string) bool {
-	return strings.ContainsFunc(w, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
+// plainNoun reports whether w can be part of a noun phrase: not a stopword,
+// gerund, list word, verb, state or other break word.
+func plainNoun(w string) bool {
+	if _, stop := stopwords[w]; stop || len(w) < 2 || strings.ContainsAny(w, "'.,") ||
+		strings.HasSuffix(w, "ing") || in(nounBreaks, w) || in(exclusionLists, w) || in(exclusionVerbs, w) ||
+		in(exclusionStates, w) || in(exclusionOnStates, w) || in(exclusionStateVerbs, w) ||
+		in(exclusionStateLinks, w) || in(exclusionNegations, w) {
+		return false
+	}
+	return w[0] >= 'a' && w[0] <= 'z' || w[0] >= '0' && w[0] <= '9'
 }
 
 // describesBehaviour reports whether the "not use" cue at words[at] describes

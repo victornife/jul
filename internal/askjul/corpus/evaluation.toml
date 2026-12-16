@@ -1680,6 +1680,35 @@ build = "full"
 expected_status = "disabled"
 expected_sources = ["http3-behaviour-matrix", "http3-http3-over-quic", "http3-known-limitations", "http3-tls-and-mutual-tls-parity"]
 
+[[open_cases]]
+id = "waf-excluded-using-rate-limits-lean"
+query = "How do I throttle clients without WAF using rate limits?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["auth-pipeline-precedence", "config-rate-limit", "http-core-middleware", "http-limits"]
+
+[[open_cases]]
+id = "waf-excluded-just-rate-limits-lean"
+query = "How do I protect my API without WAF just rate limits?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-rate-limit", "diagnostics-remote-diagnostics", "guide-what-you-can-use-today", "http-limits"]
+
+[[open_cases]]
+id = "avoid-waf-latency-lean"
+query = "How do I avoid WAF latency?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "remote-waf-outcome-events-jul-waf-events"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "avoid-acme-certificate-expiry-full"
+query = "How do I avoid ACME certificate expiry?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["acme-limits", "acme-quick-start", "acme-tls-automatic-https-acme", "config-automatic-https-acme"]
+
 [[conversation_cases]]
 id = "not-using-http3-follow-up-stays-on-http3"
 build = "full"
