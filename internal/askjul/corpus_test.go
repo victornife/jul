@@ -1166,6 +1166,9 @@ func TestExcludedCapabilityIsNotThePrerequisite(t *testing.T) {
 		"How do I run a reverse proxy without enabling the optional WebAssembly plugins?": "how do i run a reverse proxy",
 		"Without WAF, WASM or Brotli, how do I cache responses?":                          "how do i cache responses",
 		"How do I proxy without WAF and with WebAssembly plugins?":                        "how do i proxy and with webassembly plugins",
+		"How do I configure a reverse proxy with no WAF or WebAssembly?":                  "how do i configure a reverse proxy",
+		"How do I configure a reverse proxy with WAF disabled?":                           "how do i configure a reverse proxy",
+		"How do I cache responses with WAF and WASM plugins turned off?":                  "how do i cache responses",
 	} {
 		if got := withoutExclusions(question); got != want {
 			t.Errorf("withoutExclusions(%q) = %q, want %q", question, got, want)
@@ -1183,6 +1186,13 @@ func TestExcludedCapabilityIsNotThePrerequisite(t *testing.T) {
 		"Without WAF, how do I load WebAssembly plugins?":                                 "wasm_plugins",
 		"How do I avoid errors when using WebAssembly?":                                   "wasm_plugins",
 		"How do I run a proxy without WAF rules, using WebAssembly instead?":              "wasm_plugins",
+		"How do I configure a reverse proxy with no WAF or WebAssembly?":                  "",
+		"How do I configure a reverse proxy with WAF disabled?":                           "",
+		"How do I cache responses with WAF and WASM plugins turned off?":                  "",
+		"How do I configure a reverse proxy with WAF off and WebAssembly plugins?":        "wasm_plugins",
+		"How do I configure a reverse proxy with WAF enabled?":                            "waf",
+		"Why is WAF disabled on my route?":                                                "waf",
+		"Why does WAF return no response?":                                                "waf",
 	} {
 		if got := strings.Join(namedCapabilities(question), ","); got != want {
 			t.Errorf("namedCapabilities(%q) = %q, want %q", question, got, want)

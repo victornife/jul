@@ -605,6 +605,7 @@ var exclusionCues = [][]string{
 	{"without"}, {"avoid"}, {"avoiding"}, {"except"}, {"excluding"}, {"instead", "of"}, {"rather", "than"},
 	{"neither"}, {"not", "use"}, {"not", "using"}, {"don't", "use"}, {"dont", "use"}, {"no", "need", "for"},
 	{"don't", "want"}, {"dont", "want"}, {"not", "want"}, {"don't", "need"}, {"dont", "need"}, {"not", "need"},
+	{"with", "no"}, {"using", "no"},
 }
 
 var (
@@ -625,42 +626,27 @@ var (
 	// exclusionLists continue an exclusion to the next capability: "without
 	// WAF or WebAssembly", "neither WAF nor WASM".
 	exclusionLists = wordSet(", or and nor")
+	// exclusionStates switch off the capabilities a "with" names before them:
+	// "with WAF disabled", "with WAF and WASM turned off". Only "with" opens
+	// such an exclusion; "Why is WAF disabled?" still asks about WAF.
+	exclusionStates = wordSet("disabled off removed excluded deactivated unused")
+	// exclusionStateVerbs may precede a state: "with WAF turned off".
+	exclusionStateVerbs = wordSet("turned switched kept left set")
 )
 
 // exclusionMask marks the words of each exclusion: the cue, its modifiers,
 // every excluded capability with its feature nouns, and the list words
 // between them. An exclusion ends at the first word that does not continue
-// it, so "without WAF and with WebAssembly" excludes only WAF.
+// it, so "without WAF and with WebAssembly" excludes only WAF. A "with" list
+// followed by a state ("with WAF disabled") is an exclusion too.
 func exclusionMask(words []string) []bool {
 	mask := make([]bool, len(words))
 	for i := 0; i < len(words); i++ {
-		cue := cueAt(words, i)
-		if cue == 0 {
-			continue
-		}
-		end, marked, verbs := i+cue, -1, true
-		for {
-			at := end
-			for at < len(words) && at-end < 4 &&
-				(in(exclusionModifiers, words[at]) || verbs && in(exclusionVerbs, words[at])) {
-				at++
-			}
-			n := capabilityAt(words, at)
-			if n == 0 {
-				break
-			}
-			at += n
-			for at < len(words) && in(exclusionTail, words[at]) {
-				at++
-			}
-			marked = at
-			verbs = false
-			for end = at; end < len(words) && in(exclusionLists, words[end]); end++ {
-				verbs = verbs || words[end] == "or" || words[end] == "nor"
-			}
-			if end == at {
-				break
-			}
+		marked := -1
+		if cue := cueAt(words, i); cue > 0 {
+			marked = capabilityList(words, i+cue, true)
+		} else if words[i] == "with" {
+			marked = switchedOff(words, capabilityList(words, i+1, false))
 		}
 		for j := i; j < marked; j++ {
 			mask[j] = true
@@ -668,6 +654,51 @@ func exclusionMask(words []string) []bool {
 		i = max(i, marked-1)
 	}
 	return mask
+}
+
+// capabilityList returns the end of the capability list starting at
+// words[end], with modifiers (and, if verbs, usage verbs) before each
+// capability, or -1 when no capability starts there.
+func capabilityList(words []string, end int, verbs bool) int {
+	marked := -1
+	for {
+		at := end
+		for at < len(words) && at-end < 4 &&
+			(in(exclusionModifiers, words[at]) || verbs && in(exclusionVerbs, words[at])) {
+			at++
+		}
+		n := capabilityAt(words, at)
+		if n == 0 {
+			return marked
+		}
+		at += n
+		for at < len(words) && in(exclusionTail, words[at]) {
+			at++
+		}
+		marked = at
+		verbs = false
+		for end = at; end < len(words) && in(exclusionLists, words[end]); end++ {
+			verbs = verbs || words[end] == "or" || words[end] == "nor"
+		}
+		if end == at {
+			return marked
+		}
+	}
+}
+
+// switchedOff returns the end of the state that switches off the list ending
+// at words[end] ("disabled", "turned off"), or -1.
+func switchedOff(words []string, end int) int {
+	if end < 0 {
+		return -1
+	}
+	if end < len(words) && in(exclusionStateVerbs, words[end]) {
+		end++
+	}
+	if end < len(words) && in(exclusionStates, words[end]) {
+		return end + 1
+	}
+	return -1
 }
 
 func cueAt(words []string, at int) int {
