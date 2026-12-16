@@ -1655,6 +1655,178 @@
       }
     },
     {
+      "id": "C21-no-cache-revalidated",
+      "request_id": "diag-c21",
+      "request": {
+        "path": "/api/validated/c21/stored"
+      },
+      "send": [
+        {},
+        {
+          "Cache-Control": "no-cache"
+        }
+      ],
+      "expected": [
+        "cache.stored_observed",
+        "likely"
+      ],
+      "product": {
+        "code": "cache.stored_observed",
+        "conclusion": "likely",
+        "question": "cache",
+        "policy": {
+          "action_cacheable": true,
+          "cookie_bypass": false,
+          "decision_samples": true,
+          "enabled": true,
+          "method_cacheable": true,
+          "route": true
+        },
+        "decisions": [
+          [
+            "response_stored",
+            "publication"
+          ],
+          [
+            "revalidation_required",
+            "validation"
+          ],
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "for_request": [
+          [
+            "response_stored",
+            "publication"
+          ],
+          [
+            "revalidation_required",
+            "validation"
+          ]
+        ],
+        "background": [],
+        "provider": "not_used"
+      },
+      "x_cache": [
+        "MISS",
+        "MISS"
+      ]
+    },
+    {
+      "id": "C21b-no-cache-replaced-no-store",
+      "request_id": "diag-c21b",
+      "request": {
+        "path": "/api/validated/c21b/no-store"
+      },
+      "send": [
+        {},
+        {
+          "Cache-Control": "no-cache"
+        }
+      ],
+      "expected": [
+        "cache.not_stored_observed",
+        "likely"
+      ],
+      "product": {
+        "code": "cache.not_stored_observed",
+        "conclusion": "likely",
+        "question": "cache",
+        "policy": {
+          "action_cacheable": true,
+          "cookie_bypass": false,
+          "decision_samples": true,
+          "enabled": true,
+          "method_cacheable": true,
+          "route": true
+        },
+        "decisions": [
+          [
+            "response_no_store",
+            "admission"
+          ],
+          [
+            "revalidation_required",
+            "validation"
+          ],
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "for_request": [
+          [
+            "response_no_store",
+            "admission"
+          ],
+          [
+            "revalidation_required",
+            "validation"
+          ]
+        ],
+        "background": [],
+        "provider": "not_used"
+      },
+      "x_cache": [
+        "MISS",
+        "MISS"
+      ]
+    },
+    {
+      "id": "C21c-no-cache-no-store-no-id",
+      "request_id": "diag-c21c",
+      "request": {
+        "path": "/api/validated/c21c/no-store"
+      },
+      "send": [
+        {},
+        {
+          "Cache-Control": "no-cache"
+        }
+      ],
+      "expected": [
+        "cache.not_stored_observed",
+        "likely"
+      ],
+      "product": {
+        "code": "cache.not_stored_observed",
+        "conclusion": "likely",
+        "question": "cache",
+        "policy": {
+          "action_cacheable": true,
+          "cookie_bypass": false,
+          "decision_samples": true,
+          "enabled": true,
+          "method_cacheable": true,
+          "route": true
+        },
+        "decisions": [
+          [
+            "response_no_store",
+            "admission"
+          ],
+          [
+            "revalidation_required",
+            "validation"
+          ],
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "for_request": [],
+        "background": [],
+        "provider": "not_used"
+      },
+      "x_cache": [
+        "MISS",
+        "MISS"
+      ],
+      "no_request_id": true
+    },
+    {
       "id": "C5-samples-off",
       "request_id": "diag-c5-samples-off",
       "edit": [

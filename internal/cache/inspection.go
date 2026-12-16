@@ -618,10 +618,17 @@ func (c *Cache) withExchange(r *http.Request, route *RouteCacheConfig) *http.Req
 // background.Detach does not copy, so the refresh's decisions stay bound to
 // that request's method and listener.
 func withRefresh(ctx, from context.Context) context.Context {
+	return context.WithValue(withExchangeOf(ctx, from), refreshContextKey{}, true)
+}
+
+// withExchangeOf carries the exchange of the client request (from) onto a
+// detached ctx, so a synchronous validation's store or not-stored decision
+// stays the leader request's own outcome.
+func withExchangeOf(ctx, from context.Context) context.Context {
 	if ex, ok := from.Value(exchangeContextKey{}).(exchange); ok {
 		ctx = context.WithValue(ctx, exchangeContextKey{}, ex)
 	}
-	return context.WithValue(ctx, refreshContextKey{}, true)
+	return ctx
 }
 
 func originOf(r *http.Request) decisionOrigin {

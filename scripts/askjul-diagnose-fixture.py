@@ -43,6 +43,7 @@ lab path is replaced by $LAB.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -670,9 +671,13 @@ def serve_slow_upstream(port: int) -> int:
     that Cache-Control. The first request for a /api/sie/ path is answered at
     once with a one-second, stale-if-error copy and a validator; later ones with a 503 after
     SIE_DELAY seconds, the window a purge lands in during validation.
+    /api/validated/<id>/<stored|no-store> always carries a new validator: the
+    first answer is cacheable, later ones (a client's no-cache validation)
+    are a replacement 200 that is cacheable or no-store.
     """
     served = iter(range(1, 1 << 30))
     sie_seen: set[str] = set()
+    validated_seen: set[str] = set()
 
     class Slow(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802 (http.server API)
@@ -681,6 +686,11 @@ def serve_slow_upstream(port: int) -> int:
                 body = f"API-EXPECTED\nversion {next(served)}\n".encode()
             elif self.path.startswith("/api/origin/"):
                 body, control = b"API-EXPECTED\n", self.path.rsplit("/", 1)[-1]
+            elif self.path.startswith("/api/validated/"):
+                body = f"API-EXPECTED\nversion {next(served)}\n".encode()
+                replaced = self.path in validated_seen and self.path.endswith("/no-store")
+                control = "no-store" if replaced else "max-age=60"
+                validated_seen.add(self.path)
             elif self.path.startswith("/api/sie/") and self.path not in sie_seen:
                 sie_seen.add(self.path)
                 body, control = b"API-EXPECTED\n", "max-age=1, stale-if-error=60"
@@ -697,6 +707,8 @@ def serve_slow_upstream(port: int) -> int:
                 self.send_header("Cache-Control", control)
             if status == 200 and self.path.startswith("/api/sie/"):
                 self.send_header("ETag", '"sie"')
+            if self.path.startswith("/api/validated/"):
+                self.send_header("ETag", f'"{hashlib.sha256(body).hexdigest()[:12]}"')
             self.end_headers()
             self.wfile.write(body)
 

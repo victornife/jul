@@ -1895,7 +1895,8 @@ recent decisions. A background stale-while-revalidate refresh carries the
 request's ID, but it runs after the client was served from the cache, so its
 decisions are marked "made by a background refresh" and never decide: a
 `STALE` response stays `cache.reuse_observed` even when the refresh then
-stores a new body. When two requests used the same ID and the cache recorded
+stores a new body. A replacement stored or refused while a `no-cache`
+request validates is that request's outcome. When two requests used the same ID and the cache recorded
 decisions for both, the finding is `evidence.ambiguous` (`unknown`) and asks
 for a unique `X-Request-ID`. Up to 8 decisions are shown; the deciding one
 and the others made for the request are kept first, so the cap never hides

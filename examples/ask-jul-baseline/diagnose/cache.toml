@@ -6,9 +6,9 @@
 # for requests that carry a "session" cookie; /api/swr/ expires after one
 # second and is then served stale while a background refresh replaces it
 # (the lab upstream on 18085 answers it with a new version each time);
-# /api/origin/, /api/sie/ and /api/slow/ reach the same lab upstream, which
-# answers them with no-store or private, with stale-if-error then a slow 503,
-# or after a delay; /legacy/ rewrites to /api/ before the cache;
+# /api/origin/, /api/sie/, /api/validated/ and /api/slow/ reach the same lab
+# upstream, which answers them with no-store or private, with stale-if-error
+# then a slow 503, with a new validator each time, or after a delay; /legacy/ rewrites to /api/ before the cache;
 # the portal at / is not cached.
 # Decision samples are enabled so a diagnosis can read the cache's own
 # decisions for 60 seconds. Nothing here is a production recommendation.
@@ -54,6 +54,11 @@ server_names = ["127.0.0.1"]
 
   [[servers.locations]]
   match = { type = "prefix", path = "/api/sie/" }
+  proxy_pass = "http://127.0.0.1:18085"
+  cache = true
+
+  [[servers.locations]]
+  match = { type = "prefix", path = "/api/validated/" }
   proxy_pass = "http://127.0.0.1:18085"
   cache = true
 

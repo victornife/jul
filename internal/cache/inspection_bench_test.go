@@ -190,6 +190,45 @@ func TestRefreshDecisionsAreMarkedAsTheRefresh(t *testing.T) {
 	}
 }
 
+func TestSynchronousValidationDecisionsKeepTheLeaderExchange(t *testing.T) {
+	for _, tc := range []struct{ cc, want string }{{"max-age=60", "response_stored"}, {"no-store", "response_no_store"}} {
+		c := newTestCache(t, config.CacheConfig{MemoryMaxSize: config.Size(1 << 20), DecisionSamples: true})
+		g := testLease(t, 1)
+		calls := 0
+		h := c.HandlerForRoute(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			cc := "max-age=60"
+			if calls > 1 {
+				cc = tc.cc
+			}
+			w.Header().Set("Cache-Control", cc)
+			w.Header().Set("ETag", fmt.Sprintf("%q", fmt.Sprint(calls)))
+			_, _ = w.Write([]byte("body"))
+		}), CompileRouteCacheConfig("", false, nil).WithListen("127.0.0.1:18081"))
+		for _, id := range []string{"first", "second"} {
+			r := leased(httptest.NewRequest(http.MethodGet, "http://x/", nil), g)
+			r = r.WithContext(middleware.WithRequestID(r.Context(), id))
+			if id == "second" {
+				r.Header.Set("Cache-Control", "no-cache")
+			}
+			h.ServeHTTP(httptest.NewRecorder(), r)
+		}
+		buf := c.samples.Load()
+		buf.mu.Lock()
+		var got *CacheDecision
+		for i := range buf.records {
+			if d := buf.records[i]; d.Reason == tc.want && d.RequestID == "second" {
+				got = &d
+			}
+		}
+		buf.mu.Unlock()
+		c.setDecisionSampling(false)
+		if got == nil || got.Exchange == 0 || got.Refresh || got.Method != "GET" || got.Listen != "127.0.0.1:18081" {
+			t.Fatalf("%s: validation outcome = %+v, want bound to the second request's exchange", tc.want, got)
+		}
+	}
+}
+
 func TestRequestsSharingAnIDGetDistinctExchanges(t *testing.T) {
 	c := newTestCache(t, config.CacheConfig{MemoryMaxSize: config.Size(1 << 20), DecisionSamples: true})
 	g := testLease(t, 1)

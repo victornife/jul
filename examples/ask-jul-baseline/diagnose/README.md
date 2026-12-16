@@ -79,10 +79,13 @@ C16c-cache-path-no-access-log      oracle=evidence.ambiguous             product
 C16d-rewritten-path-no-access-log  oracle=cache.stored_observed          product=cache.stored_observed
 C19-escaped-path                   oracle=cache.stored_observed          product=cache.stored_observed
 C20-escaped-plain-path             oracle=cache.stored_observed          product=cache.stored_observed
+C21-no-cache-revalidated           oracle=cache.stored_observed          product=cache.stored_observed
+C21b-no-cache-replaced-no-store    oracle=cache.not_stored_observed      product=cache.not_stored_observed
+C21c-no-cache-no-store-no-id       oracle=cache.not_stored_observed      product=cache.not_stored_observed
 C5-samples-off                     oracle=cache.no_evidence              product=cache.no_evidence
 permissions {'anonymous_logs_tail': 401, 'reader_logs_tail': 200, 'reader_status': 200, 'reader_route_test': 403, 'admin_route_test': 200}
 product controls {'target_mismatch': [200, 'target.mismatch', 0], 'status_only': [200, 'evidence.permission_denied', False], 'ask_only': [403], 'anonymous': [401], 'duplicate_request_id': [200, 'evidence.ambiguous'], 'no_request_id': [200, 'evidence.observation_unavailable', True], 'sent_before_reload': [200, 'evidence.stale_generation']}
-PASS 8 route and 27 cache scenarios in 23.8s
+PASS 8 route and 30 cache scenarios in 24.6s
 ```
 
 Each scenario is classified twice. The `tail` column uses only the product
@@ -155,6 +158,9 @@ The cache scenarios (#804) restart Jul into `cache.toml`, because enabling
 | C16d | The C16c request diagnosed as `/legacy/c16c` | `cache.stored_observed` (`likely`), bound by the client's path |
 | C19 | `/api/café` sent (escaped as `/api/caf%C3%A9` on the wire), then diagnosed by its decoded path | `cache.stored_observed` (`likely`): the cache keys the escaped path, Diagnose compares the decoded one |
 | C20 | `/api/page` sent as `/api/%70age`, then diagnosed as `/api/page` | `cache.stored_observed` (`likely`): every escaped spelling of a plain path is read, not only the canonical one |
+| C21 | `/api/validated/c21/stored` stored, then a `Cache-Control: no-cache` request whose validation gets a replacement 200 | `cache.stored_observed` (`likely`): the synchronous validation's store is the second request's own outcome |
+| C21b | The same, with the replacement marked `no-store` | `cache.not_stored_observed` (`likely`): `response_no_store` is bound to the second request |
+| C21c | C21b without a request ID | `cache.not_stored_observed` (`likely`): the newest bound decision is the replacement's `no-store`, not the first request's store |
 | C5 | A restart sets `decision_samples = false` (and drops the C12 listener), then a request | `cache.no_evidence`, with a copyable request |
 
 The cache oracle classifies each decision by its stage, independently of the
