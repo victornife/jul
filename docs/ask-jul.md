@@ -245,9 +245,11 @@ Firewall", "WebAssembly" and "QUIC" are read as `waf`, `wasm_plugins` and
 reverse proxy without using WebAssembly?" answers with the core reverse-proxy
 guidance on every build. Ask Jul recognises "without", "instead of", "rather
 than", "avoid", "except", "excluding", "neither", "not using", "don't use",
-"don't need" and "with no", and a feature a "with" switches off ("with WAF
-disabled", "with WAF and WASM turned off"). "Why is WAF disabled?" still asks
-about `waf`. An exclusion covers a list ("without WAF or WebAssembly",
+"don't need", "with no" and "with disabled", and a feature a "with" switches
+off ("with WAF disabled", "with WAF and WASM turned off", "with WAF and
+WebAssembly both disabled", "with WAF set to off") or names as not on ("with
+WAF not enabled", "with WASM never loaded"). "Why is WAF disabled?" and "Why
+is WAF not enabled?" still ask about `waf`, as does "with WAF enabled". An exclusion covers a list ("without WAF or WebAssembly",
 "neither WAF nor WASM") and ordinary modifiers ("without enabling the optional
 WebAssembly plugins"). It ends where the question turns positive: "without WAF
 and with WebAssembly plugins" still asks about `wasm_plugins`.

@@ -27,7 +27,8 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   answered from unrelated sections. A question that names a feature only to
   rule it out ("a reverse proxy without using either WAF or WebAssembly",
   "without enabling the optional WebAssembly plugins", "with no WAF or
-  WebAssembly", "with WAF disabled") still gets the
+  WebAssembly", "with WAF disabled", "with WAF not enabled", "with WAF and
+  WebAssembly both disabled") still gets the
   supported answer. Held-out conversations now cover a
   follow-up and a topic switch for each qualified family. CI replays them
   through `jul ask` and the Console API, which must match each other. A

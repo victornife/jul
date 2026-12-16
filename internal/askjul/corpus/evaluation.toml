@@ -700,6 +700,20 @@ expected_status = "disabled"
 expected_sources = ["guide-what-you-can-use-today", "http-reverse-proxy", "start-reverse-proxy-with-load-balancing", "zeroconf-zero-config-mode"]
 
 [[open_cases]]
+id = "proxy-with-waf-not-enabled-lean"
+query = "How do I configure a reverse proxy with WAF not enabled?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["guide-what-you-can-use-today", "http-reverse-proxy", "start-reverse-proxy-with-load-balancing", "zeroconf-zero-config-mode"]
+
+[[open_cases]]
+id = "proxy-with-waf-and-wasm-both-disabled-lean"
+query = "How do I configure a reverse proxy with WAF and WebAssembly both disabled?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["guide-what-you-can-use-today", "http-reverse-proxy", "start-reverse-proxy-with-load-balancing", "zeroconf-zero-config-mode"]
+
+[[open_cases]]
 id = "proxy-with-waf-enabled-lean"
 query = "How do I configure a reverse proxy with WAF enabled?"
 build = "lean"

@@ -605,7 +605,7 @@ var exclusionCues = [][]string{
 	{"without"}, {"avoid"}, {"avoiding"}, {"except"}, {"excluding"}, {"instead", "of"}, {"rather", "than"},
 	{"neither"}, {"not", "use"}, {"not", "using"}, {"don't", "use"}, {"dont", "use"}, {"no", "need", "for"},
 	{"don't", "want"}, {"dont", "want"}, {"not", "want"}, {"don't", "need"}, {"dont", "need"}, {"not", "need"},
-	{"with", "no"}, {"using", "no"},
+	{"with", "no"}, {"using", "no"}, {"with", "disabled"}, {"with", "deactivated"},
 }
 
 var (
@@ -630,8 +630,17 @@ var (
 	// "with WAF disabled", "with WAF and WASM turned off". Only "with" opens
 	// such an exclusion; "Why is WAF disabled?" still asks about WAF.
 	exclusionStates = wordSet("disabled off removed excluded deactivated unused")
-	// exclusionStateVerbs may precede a state: "with WAF turned off".
+	// exclusionStateVerbs may precede a state: "with WAF turned off", "with
+	// WAF set to off".
 	exclusionStateVerbs = wordSet("turned switched kept left set")
+	// exclusionStateLinks may sit between the list and its state: "with WAF
+	// and WASM both disabled", "with WAF entirely off".
+	exclusionStateLinks = wordSet("both all each entirely fully completely is are being be still")
+	// exclusionNegations turn an "on" state into an exclusion: "with WAF not
+	// enabled", "with WASM never loaded".
+	exclusionNegations = wordSet("not never")
+	// exclusionOnStates are the states a negation switches off.
+	exclusionOnStates = wordSet("enabled on used active activated installed configured loaded compiled included")
 )
 
 // exclusionMask marks the words of each exclusion: the cue, its modifiers,
@@ -687,16 +696,27 @@ func capabilityList(words []string, end int, verbs bool) int {
 }
 
 // switchedOff returns the end of the state that switches off the list ending
-// at words[end] ("disabled", "turned off"), or -1.
+// at words[end] ("disabled", "both turned off", "not enabled"), or -1.
 func switchedOff(words []string, end int) int {
 	if end < 0 {
 		return -1
 	}
-	if end < len(words) && in(exclusionStateVerbs, words[end]) {
-		end++
+	at := end
+	for at < len(words) && at-end < 2 && in(exclusionStateLinks, words[at]) {
+		at++
 	}
-	if end < len(words) && in(exclusionStates, words[end]) {
-		return end + 1
+	negated := at < len(words) && in(exclusionNegations, words[at])
+	if negated {
+		at++
+	}
+	if at < len(words) && in(exclusionStateVerbs, words[at]) {
+		at++
+		if at < len(words) && words[at] == "to" {
+			at++
+		}
+	}
+	if at < len(words) && (negated && in(exclusionOnStates, words[at]) || !negated && in(exclusionStates, words[at])) {
+		return at + 1
 	}
 	return -1
 }
