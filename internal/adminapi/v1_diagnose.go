@@ -74,6 +74,8 @@ const (
 type DiagnoseRequest struct {
 	// Method defaults to GET.
 	Method string `json:"method,omitempty"`
+	// Scheme defaults to http; use https to simulate a TLS request.
+	Scheme string `json:"scheme,omitempty"`
 	Host   string `json:"host"`
 	Path   string `json:"path"`
 	// Listen selects the listener when more than one accepts Host.
@@ -149,6 +151,7 @@ type Diagnosis struct {
 type DiagnosisScope struct {
 	Listen         string `json:"listen,omitempty"`
 	Method         string `json:"method"`
+	Scheme         string `json:"scheme,omitempty"`
 	Host           string `json:"host"`
 	Path           string `json:"path"`
 	RequestID      string `json:"request_id,omitempty"`

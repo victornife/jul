@@ -460,6 +460,9 @@ export function DiagnosePanel() {
     () => handoffDiagnosis?.scope.question ?? "route",
   );
   const [method, setMethod] = useState(() => handoffDiagnosis?.scope.method ?? "GET");
+  const [scheme, setScheme] = useState<"http" | "https">(
+    () => handoffDiagnosis?.scope.scheme ?? "http",
+  );
   const [host, setHost] = useState(() => handoffDiagnosis?.scope.host ?? "");
   const [path, setPath] = useState(() => handoffDiagnosis?.scope.path ?? "/");
   const [listen, setListen] = useState(() => handoffDiagnosis?.scope.listen ?? "");
@@ -552,6 +555,7 @@ export function DiagnosePanel() {
     const input: DiagnoseInput = {
       ...(cache ? { question } : {}),
       method: method.trim().toUpperCase(),
+      ...(scheme === "https" ? { scheme } : {}),
       host: host.trim(),
       path: path.trim(),
       ...(listen.trim() ? { listen: listen.trim() } : {}),
@@ -708,6 +712,25 @@ export function DiagnosePanel() {
           </p>
         ) : null}
         {field("Method", "method", method, setMethod)}
+        <div className="flex flex-col gap-1">
+          <label htmlFor={`${id}-scheme`} className="text-xs text-jul-muted">
+            Scheme
+          </label>
+          <select
+            id={`${id}-scheme`}
+            value={scheme}
+            onChange={(e) => {
+              if (e.target.value === "http" || e.target.value === "https") {
+                setScheme(e.target.value);
+              }
+              resetFinding();
+            }}
+            className="rounded border border-jul-border bg-transparent px-2 py-1 text-sm"
+          >
+            <option value="http">HTTP</option>
+            <option value="https">HTTPS (TLS)</option>
+          </select>
+        </div>
         {field("Host (with port when not 80/443)", "host", host, setHost)}
         {field("Path (no query)", "path", path, setPath)}
         {field("Listener (optional)", "listen", listen, setListen)}

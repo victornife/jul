@@ -963,7 +963,8 @@ func allHelpTopics() []helpTopic {
 			Key:     "diagnose",
 			Summary: "explain which route the serving configuration selects for a request, or why the cache did or did not reuse it, and what was observed",
 			Usage: []string{
-				"jul diagnose [--endpoint <url> | --profile <name>] --host <host[:port]> --path <path> [--question route|cache] [--method GET] [--listen addr] [--request-id id] [--intended-target target] [--json]",
+				"jul diagnose [--endpoint <url> | --profile <name>] --host <host[:port]> --path <path> [--question route|cache] [--method GET] [--scheme http|https] [--listen addr] [--request-id id] [--intended-target target] [--json]",
+				"Use --scheme https when the diagnosed request arrived over TLS; the default is http.",
 			},
 			Scope:        "Remote (/api/v1/diagnose) · requires admin endpoint · read-only; sends no traffic. Needs status:read; request evidence also needs observability:read, and --question cache decisions need cache:inspect.",
 			RemoteCommon: true,

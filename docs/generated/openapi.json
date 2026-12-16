@@ -8357,6 +8357,9 @@
           "request_id": {
             "type": "string"
           },
+          "scheme": {
+            "type": "string"
+          },
           "sent_under": {
             "$ref": "#/components/schemas/DiagnosisTarget"
           },
@@ -8713,6 +8716,9 @@
             "type": "string"
           },
           "request_id": {
+            "type": "string"
+          },
+          "scheme": {
             "type": "string"
           }
         },

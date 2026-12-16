@@ -4886,6 +4886,7 @@ export const DiagnosisSchema = z.object({
   summary: z.string(),
   scope: z.object({
     method: z.string(),
+    scheme: z.enum(["http", "https"]).optional(),
     host: z.string(),
     path: z.string(),
     listen: z.string().optional(),
@@ -4935,6 +4936,7 @@ export type DiagnoseQuestion = "route" | "cache";
 export interface DiagnoseInput {
   question?: DiagnoseQuestion;
   method: string;
+  scheme?: "http" | "https";
   host: string;
   path: string;
   listen?: string;

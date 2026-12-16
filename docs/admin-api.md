@@ -642,7 +642,9 @@ the Console's **Operations → Diagnose** renders. The call is read-only. It
 sends no traffic, never reads the configuration file on disk, and does not need
 `config:write`.
 
-- **Body:** `host` and `path` (required); `method` (default `GET`), `listen`,
+- **Body:** `host` and `path` (required); `method` (default `GET`), `scheme`
+  (default `http`; set `https` for a TLS request, which matters for
+  `redirect_https` listeners), `listen`,
   `request_id`, `intended_target`, `sent_under` and `target` (each
   `{serving_version, boot_id}`) are optional.
 - **Permissions:** `status:read` runs the simulation. Without

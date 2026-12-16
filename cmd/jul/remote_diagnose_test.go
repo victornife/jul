@@ -71,7 +71,7 @@ func TestRemoteDiagnoseCLI(t *testing.T) {
 	reply = observed
 	withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
 		args := append(append([]string{}, base...), "--host", "127.0.0.1:18081", "--path", "/api/", "--request-id", "diag-1",
-			"--intended-target", "http://127.0.0.1:18083", "--sent-under-version", "sv1", "--sent-under-boot", "boot1", "--target-version", "sv1")
+			"--scheme", "https", "--intended-target", "http://127.0.0.1:18083", "--sent-under-version", "sv1", "--sent-under-boot", "boot1", "--target-version", "sv1")
 		if code := cmdRemoteDiagnose(args); code != 0 {
 			t.Fatal(code, errOut.String())
 		}
@@ -80,7 +80,7 @@ func TestRemoteDiagnoseCLI(t *testing.T) {
 		if _, sent := rawKeys["question"]; sent {
 			t.Fatalf("question sent without --question: %+v", got)
 		}
-		if got.Method != "GET" || got.RequestID != "diag-1" || got.SentUnder == nil || got.SentUnder.BootID != "boot1" || got.Target == nil || got.Target.ServingVersion != "sv1" || got.Target.BootID != "" {
+		if got.Method != "GET" || got.Scheme != "https" || got.RequestID != "diag-1" || got.SentUnder == nil || got.SentUnder.BootID != "boot1" || got.Target == nil || got.Target.ServingVersion != "sv1" || got.Target.BootID != "" {
 			t.Fatalf("request = %+v", got)
 		}
 		text := out.String()
@@ -110,6 +110,9 @@ func TestRemoteDiagnoseCLI(t *testing.T) {
 		}
 		if got.Question != "cache" || got.SentUnder != nil || got.Target != nil {
 			t.Fatalf("empty targets sent: %+v", got)
+		}
+		if _, sent := rawKeys["scheme"]; sent {
+			t.Fatalf("default scheme sent to a possibly older server: %+v", got)
 		}
 		var v struct {
 			Command   string             `json:"command"`

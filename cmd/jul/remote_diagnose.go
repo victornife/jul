@@ -15,9 +15,9 @@ import (
 )
 
 type remoteDiagnoseFlags struct {
-	method, host, path, listen, requestID, intended  string
-	question                                         string
-	sentVersion, sentBoot, targetVersion, targetBoot string
+	method, scheme, host, path, listen, requestID, intended string
+	question                                                string
+	sentVersion, sentBoot, targetVersion, targetBoot        string
 }
 
 func newRemoteDiagnoseFlagSet() (*flag.FlagSet, *remoteCommon, *remoteDiagnoseFlags) {
@@ -27,6 +27,7 @@ func newRemoteDiagnoseFlagSet() (*flag.FlagSet, *remoteCommon, *remoteDiagnoseFl
 	fs.StringVar(&f.host, "host", "", "request Host, with an optional port (required)")
 	fs.StringVar(&f.path, "path", "", "request path without a query (required)")
 	fs.StringVar(&f.method, "method", "GET", "request method")
+	fs.StringVar(&f.scheme, "scheme", "", "request scheme: http (default) or https for TLS")
 	// Empty sends no question, so the route question also works against a
 	// server that predates the field.
 	fs.StringVar(&f.question, "question", "", "what to diagnose: route (routing and upstream; the default) or cache (the response cache's decision)")
@@ -59,7 +60,7 @@ func cmdRemoteDiagnose(args []string) int {
 		return renderUsageError(common.json, "diagnose", "--host and --path are required")
 	}
 	req := adminapi.DiagnoseRequest{
-		Question: f.question, Method: f.method, Host: f.host, Path: f.path, Listen: f.listen,
+		Question: f.question, Method: f.method, Scheme: f.scheme, Host: f.host, Path: f.path, Listen: f.listen,
 		RequestID: f.requestID, IntendedTarget: f.intended,
 		SentUnder: optionalTarget(f.sentVersion, f.sentBoot),
 		Target:    optionalTarget(f.targetVersion, f.targetBoot),

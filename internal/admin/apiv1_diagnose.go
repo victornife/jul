@@ -6,6 +6,7 @@ package admin
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -71,6 +72,7 @@ func (s *Server) handleV1Diagnose(w http.ResponseWriter, r *http.Request) {
 func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisScope, string) {
 	sc := adminapi.DiagnosisScope{
 		Method:         strings.ToUpper(strings.TrimSpace(req.Method)),
+		Scheme:         strings.ToLower(strings.TrimSpace(req.Scheme)),
 		Host:           strings.TrimSpace(req.Host),
 		Path:           req.Path,
 		Listen:         strings.TrimSpace(req.Listen),
@@ -87,9 +89,14 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 	if sc.Method == "" {
 		sc.Method = http.MethodGet
 	}
+	if sc.Scheme == "" {
+		sc.Scheme = "http"
+	}
 	switch {
 	case len(sc.Method) > 16 || strings.Trim(sc.Method, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") != "":
 		return sc, "method must be an HTTP method name of at most 16 letters"
+	case sc.Scheme != "http" && sc.Scheme != "https":
+		return sc, "scheme must be http or https"
 	case sc.Host == "" || len(sc.Host) > 261 || strings.ContainsAny(sc.Host, " \t\r\n/"):
 		return sc, "host is required and must be a host name with an optional port"
 	case !strings.HasPrefix(sc.Path, "/") || len(sc.Path) > 2048 || strings.ContainsAny(sc.Path, "?# \t\r\n"):
@@ -343,12 +350,16 @@ func (s *Server) simulateServing(live server.LiveSnapshot, scope adminapi.Diagno
 			return diagnose.Simulation{Problem: fmt.Sprintf("%d listeners accept host %s; name one with listen.", len(listeners), scope.Host)}, listeners
 		}
 	}
-	ex := rt.ExplainListener(listen, scope.Host, syntheticRequest(routeTestRequest{Method: scope.Method, Host: scope.Host, Path: scope.Path}))
+	req := syntheticRequest(routeTestRequest{Method: scope.Method, Host: scope.Host, Path: scope.Path})
+	if scope.Scheme == "https" {
+		req.TLS = &tls.ConnectionState{}
+	}
+	ex := rt.ExplainListener(listen, scope.Host, req)
 	if !ex.ServerMatched {
 		return diagnose.Simulation{Problem: "no server block on the selected listener accepts host " + scope.Host + ".", ServesSentPath: true}, listeners
 	}
 	raw := live.RawConfig
-	if cfg.Servers[ex.ServerIndex].RedirectHTTPS != 0 {
+	if cfg.Servers[ex.ServerIndex].RedirectHTTPS != 0 && scope.Scheme == "http" {
 		if !alignedServer(raw, cfg, ex.ServerIndex) {
 			return diagnose.Simulation{
 				Problem:        "the published configuration does not align with the serving one, so the selection is not shown.",

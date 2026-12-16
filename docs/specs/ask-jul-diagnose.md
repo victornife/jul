@@ -552,7 +552,9 @@ access-log path carries about 400 more bytes per request for the attempt array.
 
 `"question": "cache"` (CLI `--question cache`) asks why the response cache
 bypassed, did not store, stored, reused or refused to reuse a response for one
-method, host and path. The omitted or `"route"` question is unchanged.
+scheme, method, host and path. `scheme` is optional (`http` by default); set it
+to `https` to simulate TLS, including when a server also has `redirect_https`.
+The omitted or `"route"` question is unchanged.
 `intended_target` is rejected with `invalid_request` on the cache question,
 because it compares no upstream. `request_id` and `sent_under` stay optional
 context. The finding adds two evidence kinds:

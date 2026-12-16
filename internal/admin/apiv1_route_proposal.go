@@ -83,6 +83,7 @@ func (s *Server) handleV1RouteCorrectionProposal(w http.ResponseWriter, r *http.
 
 	diagnoseReq := adminapi.DiagnoseRequest{
 		Method:         req.Finding.Scope.Method,
+		Scheme:         req.Finding.Scope.Scheme,
 		Host:           req.Finding.Scope.Host,
 		Path:           req.Finding.Scope.Path,
 		Listen:         req.Finding.Scope.Listen,

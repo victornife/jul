@@ -302,6 +302,7 @@ describe("diagnose panel", () => {
     });
     renderDiagnosePanel();
     fireEvent.change(screen.getByLabelText("Method"), { target: { value: "get" } });
+    fireEvent.change(screen.getByLabelText("Scheme"), { target: { value: "https" } });
     fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
       target: { value: " 127.0.0.1:18081 " },
     });
@@ -319,6 +320,7 @@ describe("diagnose panel", () => {
     await screen.findByLabelText("Diagnosis finding");
     expect(bodies[0]).toEqual({
       method: "GET",
+      scheme: "https",
       host: "127.0.0.1:18081",
       path: "/api/",
       request_id: "diag-s1",

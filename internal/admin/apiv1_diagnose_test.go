@@ -428,8 +428,14 @@ func TestDiagnoseRedirectRecordKeepsTheSentPath(t *testing.T) {
 	f.logs = append(f.logs, observability.LogEntry{Time: time.Now(), Method: "GET", Host: "127.0.0.1", Path: "/api//x", Status: 301, RequestID: "r1"})
 	s := newTestServer(t, config.AdminConfig{}, f.deps())
 	_, d, body := diagnoseRequest(t, s, `{"host":"127.0.0.1:18081","path":"/api//x","request_id":"r1"}`, context.Background())
-	if d.Code == adminapi.DiagnosisAmbiguous {
+	if d.Code == adminapi.DiagnosisAmbiguous || d.Scope.Scheme != "http" {
 		t.Fatalf("redirect record: %s", body)
+	}
+	f.logs = append(f.logs, observability.LogEntry{Time: time.Now(), Method: "GET", Host: "127.0.0.1", Path: "/api/x", Status: 200, RequestID: "r2"})
+	_, d, body = diagnoseRequest(t, s, `{"scheme":"https","host":"127.0.0.1:18081","path":"/api//x","request_id":"r2"}`, context.Background())
+	if d.Code == adminapi.DiagnosisAmbiguous || d.Scope.Scheme != "https" ||
+		d.Evidence[0].Selected == nil || d.Evidence[0].Selected.Action == adminapi.DiagnosisActionRedirectHTTPS {
+		t.Fatalf("TLS request: %s", body)
 	}
 
 	// Configurations out of step still route through a canonicalizing
@@ -463,6 +469,15 @@ func TestDiagnoseRedirectRecordKeepsTheSentPath(t *testing.T) {
 	_, d, body = diagnoseRequest(t, s, `{"host":"127.0.0.1:18081","path":"/api//x","request_id":"r1"}`, context.Background())
 	if d.Code == adminapi.DiagnosisAmbiguous || d.Evidence[0].Selected != nil {
 		t.Fatalf("misaligned redirect: %s", body)
+	}
+}
+
+func TestDiagnoseRejectsInvalidScheme(t *testing.T) {
+	f := newDiagnoseFixture()
+	s := newTestServer(t, config.AdminConfig{}, f.deps())
+	status, _, body := diagnoseRequest(t, s, `{"scheme":"ftp","host":"127.0.0.1:18081","path":"/api/"}`, context.Background())
+	if status != http.StatusBadRequest || !strings.Contains(body, "scheme must be http or https") {
+		t.Fatalf("invalid scheme: status %d, body %s", status, body)
 	}
 }
 
