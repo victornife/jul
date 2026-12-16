@@ -1869,16 +1869,26 @@ The finding has two separate parts:
 | `cache.disabled` | A policy switch keeps the cache from handling the request |
 
 Observed codes are `likely`, never `observed`. Decision samples are kept per
-host and path for 60 seconds and carry no request ID, so the newest decision
-may belong to another request to the same path. A decision recorded before the
-serving generation activated, or a `--request-id` record that names an upstream
-responder when the newest decision is a reuse, lowers the conclusion to
-`unknown` and adds a copyable request to send again. Aggregate cache counters
-are never used.
+host and path for 60 seconds. Without `--request-id`, the newest decision may
+belong to any request to the same path. With `--request-id`, only decisions the
+cache made for that request decide the finding, and they are marked "made for
+this request". Decisions made for other requests to the path are still listed
+as path-level context. If none was made for the request, the finding is
+`cache.no_evidence` with an `unknown` conclusion, even when the path has
+recent decisions. Inspection never shows the request ID a decision was made
+for. A decision recorded before the serving generation activated, or a
+`--request-id` record that names an upstream responder when the decision is a
+reuse, lowers the conclusion to `unknown` and adds a copyable request to send
+again. `--sent-under-version` and `--sent-under-boot` (the Console's "Sent
+under" fields) return `evidence.stale_generation` when the request predates
+the current serving target. Aggregate cache counters are never used.
 
 Reading decisions needs `cache:inspect` on top of `status:read`; without it
 the finding shows the policy and returns `evidence.permission_denied` naming
-the missing permission. `observability:read` is only needed when you also pass
+the missing permission. As with cache inspection, the permission is checked
+again after the read. If it was revoked during the read, the decisions are
+withheld (`evidence.permission_denied`). If authorization changed in any other
+way, they are also withheld and the finding asks you to diagnose again. `observability:read` is only needed when you also pass
 `--request-id`. Each decision read is audited as a `cache.inspect` event and
 shares the cache-inspection concurrency budget; when that budget is in use the
 finding is `evidence.limit_reached`. The next check is always the read-only

@@ -560,7 +560,7 @@ context. The finding adds two evidence kinds:
 | Evidence | Source | Meaning |
 | --- | --- | --- |
 | `cache_policy` (simulated) | `cache.policy`, against the serving generation | `enabled`, `route`, `action_cacheable` (proxy, FastCGI, plugin), `method_cacheable` (GET, HEAD), `cookie_bypass` (`bypass_cookies` or `bypass_any_cookie`), `decision_samples` |
-| `decision` (observed) | `cache.decisions`, the inspection decision buffer | Up to 8 decisions for the exact host and path, newest first: `reason`, `stage`, `has_query` and time |
+| `decision` (observed) | `cache.decisions`, the inspection decision buffer | Up to 8 decisions for the exact host and path, newest first: `reason`, `stage`, `has_query`, time and `for_request` (the cache made it for the diagnosed `request_id`) |
 
 Rules, applied in order. The first that matches decides the finding:
 
@@ -578,7 +578,16 @@ Rules, applied in order. The first that matches decides the finding:
 7. Decision read state: no `cache:inspect`, `evidence.permission_denied`, with
    the policy still shown; inspector absent or failed, `evidence.malformed`;
    host not named by a server block, or samples off, `cache.no_evidence`.
-8. The newest decision whose reason records an outcome:
+   After the read, `cache:inspect` is checked again, as cache inspection
+   does. If it was revoked, the decisions are withheld and the finding is
+   `evidence.permission_denied`. If authorization changed but still grants
+   it, the decisions are withheld and the finding is `evidence.malformed`,
+   asking for a fresh diagnosis.
+8. With `request_id`, only decisions the cache made for that request ID are
+   candidates. When the path has outcome decisions but none for the request,
+   the finding is `cache.no_evidence` (`unknown`). The path's decisions are
+   still listed as context. Without `request_id`, every decision for the path
+   is a candidate. The newest candidate whose reason records an outcome:
    `cache.bypass_observed`, `cache.not_stored_observed`,
    `cache.stored_observed`, `cache.reuse_observed` or
    `cache.reuse_refused_observed` (`likely`). Context-only reasons
@@ -591,8 +600,10 @@ Rules, applied in order. The first that matches decides the finding:
 
 Every decision reason in the cache's catalogue is either classified or listed
 as context. A Go test fails when a new reason is neither. Observed cache codes
-are never `observed`, because samples carry no request ID and are kept per
-host and path for 60 seconds.
+are never `observed`: samples are lossy and kept per host and path for 60
+seconds, and a client-supplied `X-Request-ID` need not be unique. Each sample
+keeps the request ID in memory for this correlation. Cache inspection never
+serializes it, and the finding reports only `for_request`.
 
 **Permissions and data.** The policy needs `status:read`, like the route
 simulation. Decisions need `cache:inspect`, checked exactly as cache

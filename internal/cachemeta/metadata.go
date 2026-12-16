@@ -94,6 +94,11 @@ type CacheDecision struct {
 	Reason     string    `json:"reason"`
 	ObservedAt time.Time `json:"observed_at"`
 	ExpiresAt  time.Time `json:"expires_at"`
+	// RequestID is the X-Request-ID of the request that made the decision,
+	// or "" for decisions no request made, such as evictions. It lets
+	// Diagnose correlate a decision to one request and is never serialized:
+	// cache inspection does not disclose request IDs.
+	RequestID string `json:"-"`
 }
 
 // EffectivePolicy reports current global or route-effective fallback values, never an unconditional

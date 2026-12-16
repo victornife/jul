@@ -492,7 +492,13 @@
             "bypass"
           ]
         ],
-        "provider": "not_used"
+        "provider": "not_used",
+        "for_request": [
+          [
+            "cookie_bypass",
+            "bypass"
+          ]
+        ]
       }
     },
     {
@@ -532,7 +538,13 @@
             "bypass"
           ]
         ],
-        "provider": "not_used"
+        "provider": "not_used",
+        "for_request": [
+          [
+            "fresh_hit",
+            "reuse"
+          ]
+        ]
       }
     },
     {
@@ -561,7 +573,8 @@
           "decision_samples": true
         },
         "decisions": [],
-        "provider": "not_used"
+        "provider": "not_used",
+        "for_request": []
       }
     },
     {
@@ -585,6 +598,92 @@
           "decision_samples": true
         },
         "decisions": [],
+        "provider": "not_used",
+        "for_request": []
+      }
+    },
+    {
+      "id": "C6-other-request-bypassed",
+      "request_id": "diag-c6-stored",
+      "diagnose": "diag-c6-stored-0",
+      "request": {
+        "path": "/api/c6"
+      },
+      "send": [
+        {},
+        {
+          "Cookie": "session=fixture"
+        }
+      ],
+      "expected": [
+        "cache.stored_observed",
+        "likely"
+      ],
+      "product": {
+        "code": "cache.stored_observed",
+        "conclusion": "likely",
+        "question": "cache",
+        "policy": {
+          "enabled": true,
+          "route": true,
+          "action_cacheable": true,
+          "method_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true
+        },
+        "decisions": [
+          [
+            "cookie_bypass",
+            "bypass"
+          ],
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "for_request": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "provider": "not_used"
+      }
+    },
+    {
+      "id": "C7-never-sent",
+      "request_id": "diag-c6-stored",
+      "diagnose": "diag-c7-never-sent",
+      "request": {
+        "path": "/api/c6"
+      },
+      "expected": [
+        "cache.no_evidence",
+        "unknown"
+      ],
+      "product": {
+        "code": "cache.no_evidence",
+        "conclusion": "unknown",
+        "question": "cache",
+        "policy": {
+          "enabled": true,
+          "route": true,
+          "action_cacheable": true,
+          "method_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true
+        },
+        "decisions": [
+          [
+            "cookie_bypass",
+            "bypass"
+          ],
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "for_request": [],
         "provider": "not_used"
       }
     },
@@ -617,7 +716,8 @@
           "decision_samples": false
         },
         "decisions": [],
-        "provider": "not_used"
+        "provider": "not_used",
+        "for_request": []
       }
     }
   ]

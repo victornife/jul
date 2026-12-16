@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"jul/internal/cachemeta"
+	"jul/internal/middleware"
 	"net/http"
 	"sort"
 	"strings"
@@ -98,8 +99,8 @@ func (c *Cache) writeThroughObserved(key string, e *Entry, gen, startGen uint64,
 			if c.disk.onSkip != nil {
 				c.disk.onSkip(reason)
 			}
-			c.recordKeyDecision(key, "capture_"+reason)
-		}, func() { c.recordKeyDecision(key, "disk_capture_failed") })
+			c.recordKeyDecision(key, "capture_"+reason, "")
+		}, func() { c.recordKeyDecision(key, "disk_capture_failed", "") })
 }
 
 // Observe the existing Vary matcher at recorder publication boundaries.
@@ -504,10 +505,19 @@ func (c *Cache) recordDecision(r *http.Request, reason string) {
 	if c.samples.Load() == nil {
 		return
 	}
-	c.recordKeyDecision(key(r), reason)
+	c.recordKeyDecision(key(r), reason, requestIDOf(r))
 }
 
-func (c *Cache) recordKeyDecision(k, reason string) {
+func requestIDOf(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	return middleware.RequestIDFrom(r.Context())
+}
+
+// recordKeyDecision records a decision for key k. requestID names the request
+// that made it, or is "" when no request did.
+func (c *Cache) recordKeyDecision(k, reason, requestID string) {
 	b := c.samples.Load()
 	if b == nil {
 		return
@@ -525,7 +535,7 @@ func (c *Cache) recordKeyDecision(k, reason string) {
 		return
 	}
 	now := c.clock()
-	d := CacheDecision{Source: "observed", Stage: desc.stage, Summary: desc.summary, NextStep: desc.next, ResourceID: c.inspectionID(resourceKeyOf(host, uri)), Host: strings.Clone(host), Path: strings.Clone(path), HasQuery: strings.Contains(uri, "?"), Reason: reason, ObservedAt: now, ExpiresAt: now.Add(DecisionTTL)}
+	d := CacheDecision{Source: "observed", Stage: desc.stage, Summary: desc.summary, NextStep: desc.next, ResourceID: c.inspectionID(resourceKeyOf(host, uri)), Host: strings.Clone(host), Path: strings.Clone(path), HasQuery: strings.Contains(uri, "?"), Reason: reason, ObservedAt: now, ExpiresAt: now.Add(DecisionTTL), RequestID: strings.Clone(requestID)}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed || c.samples.Load() != b {

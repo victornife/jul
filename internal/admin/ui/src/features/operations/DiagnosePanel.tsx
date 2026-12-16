@@ -52,6 +52,7 @@ function EvidenceLine({ ev, intent }: { readonly ev: DiagnosisEvidence; readonly
         <code>{ev.path}</code>
         {ev.decision.has_query ? " with a query" : ""}
         {ev.time ? ` at ${ev.time}` : ""}
+        {ev.decision.for_request ? " — made for this request" : ""}
       </li>
     );
   }
@@ -549,7 +550,7 @@ export function DiagnosePanel() {
       ...(listen.trim() ? { listen: listen.trim() } : {}),
       ...(requestId.trim() ? { request_id: requestId.trim() } : {}),
       ...(!cache && intended.trim() ? { intended_target: intended.trim() } : {}),
-      ...(!cache && sentUnder ? { sent_under: sentUnder } : {}),
+      ...(sentUnder ? { sent_under: sentUnder } : {}),
     };
     try {
       const d = await diagnoseRequest(input, controller.signal);
@@ -704,18 +705,11 @@ export function DiagnosePanel() {
         {field("Path (no query)", "path", path, setPath)}
         {field("Listener (optional)", "listen", listen, setListen)}
         {field("Request ID (X-Request-ID)", "request-id", requestId, setRequestId)}
-        {question === "route" ? (
-          <>
-            {field("Intended target (optional)", "intended", intended, setIntended)}
-            {field(
-              "Sent under serving_version (optional)",
-              "sent-version",
-              sentVersion,
-              setSentVersion,
-            )}
-            {field("Sent under boot_id (optional)", "sent-boot", sentBoot, setSentBoot)}
-          </>
-        ) : null}
+        {question === "route"
+          ? field("Intended target (optional)", "intended", intended, setIntended)
+          : null}
+        {field("Sent under serving_version (optional)", "sent-version", sentVersion, setSentVersion)}
+        {field("Sent under boot_id (optional)", "sent-boot", sentBoot, setSentBoot)}
         <div className="col-span-2 flex gap-2">
           <button
             type="submit"

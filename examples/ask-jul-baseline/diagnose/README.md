@@ -57,10 +57,12 @@ C1-cookie-bypass                   oracle=cache.bypass_observed          product
 C2-stored-then-reused              oracle=cache.reuse_observed           product=cache.reuse_observed
 C3-location-not-cached             oracle=cache.disabled                 product=cache.disabled
 C4-no-cache-inspect                oracle=evidence.permission_denied     product=evidence.permission_denied
+C6-other-request-bypassed          oracle=cache.stored_observed          product=cache.stored_observed
+C7-never-sent                      oracle=cache.no_evidence              product=cache.no_evidence
 C5-samples-off                     oracle=cache.no_evidence              product=cache.no_evidence
 permissions {'anonymous_logs_tail': 401, 'reader_logs_tail': 200, 'reader_status': 200, 'reader_route_test': 403, 'admin_route_test': 200}
 product controls {'target_mismatch': [200, 'target.mismatch', 0], 'status_only': [200, 'evidence.permission_denied', False], 'ask_only': [403], 'anonymous': [401], 'duplicate_request_id': [200, 'evidence.ambiguous'], 'no_request_id': [200, 'evidence.observation_unavailable', True], 'sent_before_reload': [200, 'evidence.stale_generation']}
-PASS 8 route and 5 cache scenarios in 7.5s
+PASS 8 route and 7 cache scenarios in 10.0s
 ```
 
 Each scenario is classified twice. The `tail` column uses only the product
@@ -111,14 +113,18 @@ The cache scenarios (#804) restart Jul into `cache.toml`, because enabling
 | C2 | `/api/` twice: stored, then reused | `cache.reuse_observed` (`fresh_hit`, then `response_stored`, then the C1 bypass) |
 | C3 | `/index.html`, an uncached location | `cache.disabled`, naming `cache = false` |
 | C4 | `/api/`, diagnosed by the reader without `cache:inspect` | `evidence.permission_denied`, with the policy still shown |
+| C6 | `/api/c6` stored for request A, then bypassed by request B with a cookie; A is diagnosed | `cache.stored_observed`; B's `cookie_bypass` is path-level context only |
+| C7 | The C6 path, diagnosed with a request ID that was never sent | `cache.no_evidence` (`unknown`), with a copyable request |
 | C5 | A reload sets `decision_samples = false`, then a request | `cache.no_evidence`, with a copyable request |
 
 The cache oracle classifies each decision by its stage, independently of the
 product's reason table, and reads the decisions itself through
 `POST /api/v1/cache/inspect`. The product finding must match the oracle code,
-the serving cache policy and the newest-first decision list, and the CLI must
-equal the API. Cache decisions carry no request ID, so the scenarios run in
-order on one path and each expects only the decisions it caused.
+the serving cache policy, the newest-first decision list and the decisions
+marked `for_request`, and the CLI must equal the API. Cache inspection does not
+disclose request IDs, so the lab sends one request at a time and attributes
+each new decision to the request sent just before it; the oracle lets only the
+diagnosed request's decisions decide.
 
 The product does not simulate the file on disk, so S3 reports the serving
 route it observed rather than divergence. The S3 row is diagnosed against the

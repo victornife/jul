@@ -148,6 +148,7 @@ func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.D
 	evidence := s.tailAccess(r, scope.RequestID, live.EffectiveConfig)
 	cacheAccess := diagnose.CacheNotRead
 	cacheDetail := ""
+	authBefore := s.currentAuth()
 	if scope.Question == adminapi.DiagnosisQuestionCache {
 		cacheAccess, cacheDetail = s.cacheDecisionAccess(r)
 	}
@@ -186,7 +187,7 @@ func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.D
 		}
 		if o.read {
 			reads++
-			s.recordAudit(r, "cache.inspect", "cache", "success", "bounded decision read for a cache diagnosis")
+			s.confirmCacheDecisions(r, authBefore, &in.Cache)
 		}
 	case <-ctx.Done():
 	}
@@ -603,6 +604,25 @@ func (s *Server) cacheDecisionAccess(r *http.Request) (diagnose.CacheReadState, 
 	return diagnose.CacheDenied, "cache inspection requires an admin token or RBAC authentication"
 }
 
+// confirmCacheDecisions repeats cache inspection's post-read check before the
+// decisions are returned: the live credential must still hold cache:inspect,
+// and authorization must not have changed since the access check. Otherwise
+// the decisions are dropped.
+func (s *Server) confirmCacheDecisions(r *http.Request, before *authSnapshot, in *diagnose.CacheInput) {
+	state, detail := s.cacheDecisionAccess(r)
+	if state == diagnose.CacheRead && s.currentAuth() != before {
+		state, detail = diagnose.CacheUnavailable, "authorization changed during the cache read; diagnose again"
+	} else if state != diagnose.CacheRead {
+		detail = diagnose.PermCacheInspect + " was revoked during the cache read"
+	}
+	if state != diagnose.CacheRead {
+		in.State, in.Detail, in.Decisions = state, detail, nil
+		s.recordAudit(r, "cache.inspect", "cache", "denied", "cache diagnosis decisions withheld: "+detail)
+		return
+	}
+	s.recordAudit(r, "cache.inspect", "cache", "success", "bounded decision read for a cache diagnosis")
+}
+
 // diagnoseCachePolicy projects whether the serving configuration lets the
 // cache handle the request, as the handler factory wraps it. It reports
 // switches only.
@@ -677,7 +697,7 @@ func (s *Server) observeCache(ctx context.Context, cfg *config.Config, sim diagn
 		if d.Path != scope.Path {
 			continue
 		}
-		in.Decisions = append(in.Decisions, diagnose.CacheDecision{Reason: d.Reason, Stage: d.Stage, NextStep: d.NextStep, Time: d.ObservedAt, HasQuery: d.HasQuery})
+		in.Decisions = append(in.Decisions, diagnose.CacheDecision{Reason: d.Reason, Stage: d.Stage, NextStep: d.NextStep, Time: d.ObservedAt, HasQuery: d.HasQuery, RequestID: d.RequestID})
 	}
 	sort.SliceStable(in.Decisions, func(i, j int) bool { return in.Decisions[i].Time.After(in.Decisions[j].Time) })
 	in.State = diagnose.CacheRead

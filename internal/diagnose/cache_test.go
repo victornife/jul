@@ -20,6 +20,12 @@ func decision(reason, stage string, age time.Duration) CacheDecision {
 	return CacheDecision{Reason: reason, Stage: stage, NextStep: "Inspect " + reason + ".", Time: activated.Add(time.Minute - age)}
 }
 
+// madeFor stamps a decision with the request that made it.
+func madeFor(id string, c CacheDecision) CacheDecision {
+	c.RequestID = id
+	return c
+}
+
 func cacheBase(obs Observation, ds ...CacheDecision) Input {
 	in := base(api, obs)
 	in.Scope.Question = adminapi.DiagnosisQuestionCache
@@ -170,7 +176,7 @@ func assertCacheInvariants(t *testing.T, d adminapi.Diagnosis) {
 	if d.Conclusion == adminapi.ConclusionLikely && decisions == 0 && d.Code != adminapi.DiagnosisCacheDisabled {
 		t.Fatalf("likely %s without an observed decision", d.Code)
 	}
-	if decisions > 0 && !strings.Contains(strings.Join(d.Limitations, " "), "carry no request ID") {
+	if decisions > 0 && !strings.Contains(strings.Join(d.Limitations, " "), "sampled per host and path") {
 		t.Fatalf("decision evidence without the correlation limitation: %v", d.Limitations)
 	}
 	if d.Conclusion == adminapi.ConclusionObserved {
@@ -185,7 +191,7 @@ func TestCacheDiagnoseWithRequestRecord(t *testing.T) {
 		r.Attempts = []adminapi.DiagnosisAttempt{{N: 1, Backend: "127.0.0.1:18083", Outcome: "response", Status: 200}}
 		return r
 	}
-	in := cacheBase(read(attributedRecord("127.0.0.1:18083")), decision("fresh_hit", "reuse", time.Second))
+	in := cacheBase(read(attributedRecord("127.0.0.1:18083")), madeFor("diag-1", decision("fresh_hit", "reuse", time.Second)))
 	in.Scope.RequestID = "diag-1"
 	in.Target.Generation = 7
 	d := Diagnose(in)
@@ -196,7 +202,7 @@ func TestCacheDiagnoseWithRequestRecord(t *testing.T) {
 	assertCacheInvariants(t, d)
 
 	// A missing observability:read is reported but does not stop the answer.
-	in = cacheBase(Observation{State: ObservationDenied}, decision("cookie_bypass", "bypass", time.Second))
+	in = cacheBase(Observation{State: ObservationDenied}, madeFor("diag-1", decision("cookie_bypass", "bypass", time.Second)))
 	in.Scope.RequestID = "diag-1"
 	d = Diagnose(in)
 	if d.Code != adminapi.DiagnosisCacheBypassObserved || !hasUnavailable(d, "access_log.tail", "observability:read") {
@@ -204,7 +210,7 @@ func TestCacheDiagnoseWithRequestRecord(t *testing.T) {
 	}
 
 	for _, state := range []ObservationState{ObservationDisabled, ObservationUnreadable} {
-		in = cacheBase(Observation{State: state}, decision("cookie_bypass", "bypass", time.Second))
+		in = cacheBase(Observation{State: state}, madeFor("diag-1", decision("cookie_bypass", "bypass", time.Second)))
 		in.Scope.RequestID = "diag-1"
 		if d = Diagnose(in); d.Code != adminapi.DiagnosisCacheBypassObserved || !hasUnavailable(d, "access_log.tail", "") {
 			t.Fatalf("state %d: %s %+v", state, d.Code, d.Evidence)
@@ -322,5 +328,64 @@ func TestCacheOutcomesCoverCatalog(t *testing.T) {
 		if !known[reason] {
 			t.Errorf("classified reason %q is not a cache decision reason", reason)
 		}
+	}
+}
+
+// Samples are per path, so a decision another request made must not answer
+// for the diagnosed one (#819 review): store for diag-1, then a bypass for
+// diag-2 on the same path.
+func TestCacheDecisionsCorrelateToTheRequest(t *testing.T) {
+	samples := []CacheDecision{
+		madeFor("diag-2", decision("cookie_bypass", "bypass", time.Second)),
+		madeFor("", decision("memory_eviction", "eviction", 2*time.Second)),
+		madeFor("diag-1", decision("response_stored", "publication", 3*time.Second)),
+	}
+	diagnoseID := func(id string) adminapi.Diagnosis {
+		in := cacheBase(notRequested(), samples...)
+		in.Scope.RequestID = id
+		d := Diagnose(in)
+		assertCacheInvariants(t, d)
+		return d
+	}
+	forRequest := func(d adminapi.Diagnosis) []string {
+		var out []string
+		for _, ev := range d.Evidence {
+			if ev.Decision != nil && ev.Decision.ForRequest {
+				out = append(out, ev.Decision.Reason)
+			}
+		}
+		return out
+	}
+
+	d := diagnoseID("diag-1")
+	if d.Code != adminapi.DiagnosisCacheStoredObserved || d.Conclusion != adminapi.ConclusionLikely ||
+		!strings.Contains(d.Summary, "decision for request diag-1 is response_stored") {
+		t.Fatalf("diag-1: %s %s %q", d.Code, d.Conclusion, d.Summary)
+	}
+	if got := forRequest(d); len(got) != 1 || got[0] != "response_stored" {
+		t.Fatalf("diag-1 for_request = %v", got)
+	}
+
+	if d = diagnoseID("diag-2"); d.Code != adminapi.DiagnosisCacheBypassObserved {
+		t.Fatalf("diag-2: %s %q", d.Code, d.Summary)
+	}
+
+	d = diagnoseID("never-sent")
+	if d.Code != adminapi.DiagnosisCacheNoEvidence || d.Conclusion != adminapi.ConclusionUnknown ||
+		!strings.Contains(d.Summary, "2 outcome decision(s) for this path") || !strings.Contains(d.Summary, "none for request never-sent") ||
+		d.NextCheck.Request == "" {
+		t.Fatalf("never-sent: %s %s %q", d.Code, d.Conclusion, d.Summary)
+	}
+	if got := forRequest(d); len(got) != 0 {
+		t.Fatalf("never-sent for_request = %v", got)
+	}
+	shown := 0
+	for _, ev := range d.Evidence {
+		if ev.Decision != nil {
+			shown++
+		}
+	}
+	if shown != len(samples) || !strings.Contains(strings.Join(d.Limitations, " "), "shown as path-level context") {
+		t.Fatalf("path samples must stay visible: shown=%d limitations=%v", shown, d.Limitations)
 	}
 }

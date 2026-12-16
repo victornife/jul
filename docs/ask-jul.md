@@ -867,10 +867,15 @@ store or reuse it?*), asks why the response cache bypassed, did not store,
 stored or reused a response for the host and path. It shows the serving cache
 policy for the selected location and up to 8 recent sampled cache decisions
 for that exact path. The decisions need `[cache].decision_samples = true` and
-`cache:inspect`, and they are path-level samples kept for 60 seconds without a
-request ID, so a cache finding is `likely` at best. `--request-id` and
-`--sent-under-*` are optional context; `--intended-target` applies to the
-route question only and is refused with the cache question.
+`cache:inspect`, and they are path-level samples kept for 60 seconds. With
+`--request-id`, only the decisions the cache made for that request decide the
+finding (marked *made for this request*); the others stay visible as
+path-level context, and a request with none reports `cache.no_evidence`.
+Request IDs can be client-supplied and are not guaranteed unique, so a cache
+finding is `likely` at best. `--sent-under-*` binds the diagnosis to the boot
+and serving version the request was sent under, as for routes;
+`--intended-target` applies to the route question only and is refused with
+the cache question.
 
 ```bash
 jul diagnose --question cache --endpoint http://127.0.0.1:9090 \
@@ -886,7 +891,7 @@ Simulated (serving):  cache policy: cache enabled, location cache on, action cac
 Observed (cache.decisions):  127.0.0.1:18081 /api/ decision cookie_bypass (bypass stage) at 2026-12-15T23:08:23.77744486Z
 Target:  serving_version ev1:8327…f4eb, boot_id 60323ab3c7d0, generation 1 (freshness: current)
 Limitations:
-  - Cache decisions are sampled per host and path for 60 seconds and carry no request ID, so the newest decision may belong to another request to the same path.
+  - Cache decisions are sampled per host and path for 60 seconds; without a request ID the newest decision may belong to any request to the same path.
   - Aggregate cache counters are not used.
 Next check:
   Inspect the route's cache_policy.bypass_cookies or bypass_any_cookie settings; cookie values are never recorded.

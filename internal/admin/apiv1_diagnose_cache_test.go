@@ -52,10 +52,15 @@ type countingInspector struct {
 	calls     int
 	decisions []cache.CacheDecision
 	selectors []cache.NormalizedSelector
+	// during runs inside the read, as a concurrent policy change would.
+	during func()
 }
 
 func (f *countingInspector) InspectScope(ctx context.Context, sel cache.NormalizedSelector) (cache.Inspection, error) {
 	f.calls++
+	if f.during != nil {
+		f.during()
+	}
 	f.selectors = append(f.selectors, sel)
 	d, err := f.inspectionFake.InspectScope(ctx, sel)
 	d.Decisions = append(d.Decisions, f.decisions...)
@@ -200,6 +205,35 @@ func TestDiagnoseCacheReadDecisions(t *testing.T) {
 		}
 	})
 
+	t.Run("only the diagnosed request's decisions decide", func(t *testing.T) {
+		cfg := cacheDiagnoseConfig(true)
+		fake := &countingInspector{decisions: []cache.CacheDecision{
+			{Reason: "response_stored", Stage: "publication", Path: "/app/page", ObservedAt: now.Add(-2 * time.Second), RequestID: "req-1"},
+			{Reason: "cookie_bypass", Stage: "bypass", Path: "/app/page", ObservedAt: now.Add(-time.Second), RequestID: "req-2"},
+		}}
+		s := newTestServer(t, legacy, cacheDiagnoseDeps(cfg, fake))
+		d := post(s, `{"question":"cache","host":"example.com","path":"/app/page","request_id":"req-1"}`)
+		if d.Code != adminapi.DiagnosisCacheStoredObserved || d.Conclusion != adminapi.ConclusionLikely {
+			t.Fatalf("req-1: %s %s %q", d.Code, d.Conclusion, d.Summary)
+		}
+		d = post(s, `{"question":"cache","host":"example.com","path":"/app/page","request_id":"never-sent"}`)
+		if d.Code != adminapi.DiagnosisCacheNoEvidence || d.Conclusion != adminapi.ConclusionUnknown {
+			t.Fatalf("never-sent: %s %s %q", d.Code, d.Conclusion, d.Summary)
+		}
+		shown := 0
+		for _, ev := range d.Evidence {
+			if ev.Decision != nil {
+				shown++
+				if ev.Decision.ForRequest || ev.RequestID != "" {
+					t.Fatalf("path sample attributed to the request: %+v", ev)
+				}
+			}
+		}
+		if shown != 2 {
+			t.Fatalf("path samples shown = %d, want 2", shown)
+		}
+	})
+
 	t.Run("root path falls back to the host selector", func(t *testing.T) {
 		cfg := cacheDiagnoseConfig(true)
 		cfg.Servers[0].Locations[1].Match.Path = "/"
@@ -309,5 +343,58 @@ func TestDiagnoseCachePolicyNonServingSelections(t *testing.T) {
 	}
 	if p := diagnoseCachePolicy(cfg, diagnose.Simulation{Selected: &adminapi.DiagnosisSelection{Action: "proxy"}}, "HEAD"); p == nil || p.Route || !p.MethodCacheable {
 		t.Fatalf("selection without a location: %+v", p)
+	}
+}
+
+// TestDiagnoseCacheRechecksAuthorizationAfterRead mirrors cache inspection's
+// post-read check: a permission revoked, or authorization replaced, while the
+// decisions are read withholds them.
+func TestDiagnoseCacheRechecksAuthorizationAfterRead(t *testing.T) {
+	const reader = "diagnose-cache-reader-0123456789abc"
+	build := func(perms ...rbac.Permission) *rbac.Policy {
+		var granted []string
+		for _, p := range perms {
+			granted = append(granted, string(p))
+		}
+		policy, err := rbac.Build(true, rbac.RoleViewer, map[string][]string{"cache-reader": granted}, []rbac.PrincipalDef{
+			{Name: "root", Role: rbac.RoleAdmin, Token: "diagnose-cache-root-0123456789abcde"},
+			{Name: "cache-reader", Role: "cache-reader", Token: reader},
+		}, "", time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return policy
+	}
+	for _, c := range []struct {
+		name   string
+		after  []rbac.Permission
+		code   string
+		detail string
+	}{
+		{"revoked", []rbac.Permission{rbac.StatusRead}, adminapi.DiagnosisPermissionDenied, "revoked during the cache read"},
+		{"replaced", []rbac.Permission{rbac.StatusRead, rbac.CacheInspect}, adminapi.DiagnosisMalformed, "authorization changed during the cache read"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cfg := cacheDiagnoseConfig(true)
+			fake := &countingInspector{decisions: []cache.CacheDecision{
+				{Reason: "cookie_bypass", Stage: "bypass", Path: "/app/page", ObservedAt: time.Now()},
+			}}
+			s := newTestServer(t, config.AdminConfig{RBAC: config.AdminRBACConfig{Enabled: true}}, cacheDiagnoseDeps(cfg, fake))
+			s.UpdatePolicy(build(rbac.StatusRead, rbac.CacheInspect))
+			fake.during = func() { s.UpdatePolicy(build(c.after...)) }
+			code, d, body := cacheDiagnose(t, s.routes(), reader, cacheBody)
+			if code != http.StatusOK || d.Code != c.code || fake.calls != 1 {
+				t.Fatalf("%d %s calls=%d: %s", code, d.Code, fake.calls, body)
+			}
+			if !strings.Contains(body, c.detail) || strings.Contains(body, `"reason":"cookie_bypass"`) {
+				t.Fatalf("decisions must be withheld with the reason: %s", body)
+			}
+			if n := len(s.audit.snapshot("cache.inspect", "success", 0)); n != 0 {
+				t.Fatalf("withheld read audited as success: %d", n)
+			}
+			if n := len(s.audit.snapshot("cache.inspect", "denied", 0)); n != 1 {
+				t.Fatalf("withheld read audit events = %d, want 1", n)
+			}
+		})
 	}
 }

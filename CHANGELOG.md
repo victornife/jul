@@ -79,8 +79,14 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   `cache.reuse_refused_observed` or `cache.no_evidence`. Decisions need
   `cache.decision_samples` and `cache:inspect`. Without `cache:inspect` the
   finding is `evidence.permission_denied` and still shows the policy. Each
-  read is audited as `cache.inspect`. Samples carry no request ID, so cache
-  findings are `likely` at most. In the Console, a cache finding hands off to
+  read is audited as `cache.inspect`, and `cache:inspect` is rechecked after
+  the read, as native inspection does, so a revoked or changed authorization
+  returns no decisions. With a request ID, only the decisions the cache made
+  for that request decide the finding; samples for other requests to the path
+  stay as context, and a request with none reports `cache.no_evidence`.
+  Request IDs may be client-supplied, so cache findings are `likely` at most.
+  The Console sends the *Sent under* boot and serving version for cache
+  questions too. In the Console, a cache finding hands off to
   Ask Jul with the cache decisions documentation topic. The finding stays in
   the browser. Route diagnosis is unchanged.
 

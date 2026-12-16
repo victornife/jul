@@ -159,7 +159,7 @@ function cacheFinding(): Diagnosis {
       host: "127.0.0.1:18081",
       path: "/api/",
       time: "2026-12-13T20:00:00Z",
-      decision: { reason: "cookie_bypass", stage: "bypass", has_query: true },
+      decision: { reason: "cookie_bypass", stage: "bypass", has_query: true, for_request: true },
     },
   ];
   d.limitations = ["Cache decisions are sampled per host and path for 60 seconds."];
@@ -338,8 +338,17 @@ describe("diagnose panel", () => {
     });
     fireEvent.click(screen.getByLabelText("Why did the cache bypass, store or reuse it?"));
     expect(screen.queryByLabelText("Intended target (optional)")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Sent under boot_id (optional)")).not.toBeInTheDocument();
     expect(screen.queryByRole("note")).not.toBeInTheDocument();
+    // The freshness binding applies to an earlier request on either question.
+    fireEvent.change(screen.getByLabelText("Request ID (X-Request-ID)"), {
+      target: { value: "diag-c1" },
+    });
+    fireEvent.change(screen.getByLabelText("Sent under serving_version (optional)"), {
+      target: { value: "ev1:abc" },
+    });
+    fireEvent.change(screen.getByLabelText("Sent under boot_id (optional)"), {
+      target: { value: "boot-1" },
+    });
     fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
       target: { value: "127.0.0.1:18081" },
     });
@@ -351,6 +360,8 @@ describe("diagnose panel", () => {
       method: "GET",
       host: "127.0.0.1:18081",
       path: "/api/",
+      request_id: "diag-c1",
+      sent_under: { serving_version: "ev1:abc", boot_id: "boot-1" },
     });
     expect(screen.getByLabelText("Simulated route")).toHaveTextContent("exact /api/");
     expect(screen.getByLabelText("Simulated route")).not.toHaveTextContent("cache enabled");
@@ -359,7 +370,7 @@ describe("diagnose panel", () => {
       "cache enabled, location cache on, action cacheable, method cacheable, cookie bypass configured, decision samples on",
     );
     expect(screen.getByLabelText("Cache decisions")).toHaveTextContent(
-      "cookie_bypass (bypass stage) for 127.0.0.1:18081 /api/ with a query at 2026-12-13T20:00:00Z",
+      "cookie_bypass (bypass stage) for 127.0.0.1:18081 /api/ with a query at 2026-12-13T20:00:00Z — made for this request",
     );
     expect(screen.queryByText(/Upstream attribution/)).not.toBeInTheDocument();
     expect(screen.getByLabelText("Next check")).toHaveTextContent("[cache:inspect]");

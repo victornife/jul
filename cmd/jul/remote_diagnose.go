@@ -109,6 +109,9 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 			if ev.Time != "" {
 				line += " at " + ev.Time
 			}
+			if ev.Decision.ForRequest {
+				line += ", made for this request"
+			}
 			fmt.Fprintln(w, line)
 		case ev.Type == "simulated":
 			fmt.Fprintf(w, "Simulated (%s):  no route: %s\n", ev.Against, ev.Detail)

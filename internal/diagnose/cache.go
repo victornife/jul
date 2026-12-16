@@ -50,6 +50,9 @@ type CacheDecision struct {
 	NextStep string
 	Time     time.Time
 	HasQuery bool
+	// RequestID is the request that made the decision, or "" when none did.
+	// It is compared with the diagnosed request ID and never shown.
+	RequestID string
 }
 
 // CacheInput is the cache question's evidence. Decisions are newest first
@@ -261,26 +264,50 @@ func decisionFinding(d *adminapi.Diagnosis, in Input, sel *adminapi.DiagnosisSel
 		shown = shown[:MaxCacheDecisions]
 		d.Limitations = append(d.Limitations, fmt.Sprintf("%d cache decisions match the path; the newest %d are shown.", len(ds), MaxCacheDecisions))
 	}
+	id := in.Scope.RequestID
 	for _, c := range shown {
 		ev := adminapi.DiagnosisEvidence{Type: "observed", Source: "cache.decisions", Fact: "decision",
 			Host: in.Scope.Host, Path: in.Scope.Path,
-			Decision: &adminapi.DiagnosisCacheDecision{Reason: c.Reason, Stage: c.Stage, HasQuery: c.HasQuery}}
+			Decision: &adminapi.DiagnosisCacheDecision{Reason: c.Reason, Stage: c.Stage, HasQuery: c.HasQuery, ForRequest: id != "" && c.RequestID == id}}
 		if !c.Time.IsZero() {
 			ev.Time = c.Time.UTC().Format(time.RFC3339Nano)
 		}
 		d.Evidence = append(d.Evidence, ev)
 	}
-	d.Limitations = append(d.Limitations,
-		"Cache decisions are sampled per host and path for "+decisionWindowLabel+" and carry no request ID, so the newest decision may belong to another request to the same path.",
-		"Aggregate cache counters are not used.")
+	if id == "" {
+		d.Limitations = append(d.Limitations,
+			"Cache decisions are sampled per host and path for "+decisionWindowLabel+"; without a request ID the newest decision may belong to any request to the same path.")
+	} else {
+		d.Limitations = append(d.Limitations,
+			"Cache decisions are sampled per host and path for "+decisionWindowLabel+"; only decisions the cache made for request "+id+" decide the finding, and the others are shown as path-level context.")
+	}
+	d.Limitations = append(d.Limitations, "Aggregate cache counters are not used.")
 
 	var newest *CacheDecision
 	var outcome cacheOutcome
+	others := 0
 	for i := range ds {
-		if o := cacheOutcomes[ds[i].Reason]; o != cacheContext {
-			newest, outcome = &ds[i], o
-			break
+		o := cacheOutcomes[ds[i].Reason]
+		if o == cacheContext {
+			continue
 		}
+		if id != "" && ds[i].RequestID != id {
+			others++
+			continue
+		}
+		newest, outcome = &ds[i], o
+		break
+	}
+	if newest == nil && others > 0 {
+		// Path samples exist, but none was made for this request: reporting
+		// the newest would answer for another request to the same path.
+		d.Code = adminapi.DiagnosisCacheNoEvidence
+		d.Summary = fmt.Sprintf("The serving configuration selects %s, which the cache handles. The cache recorded %d outcome decision(s) for this path in the last %s, but none for request %s, so they may describe other requests and decide nothing for this one.",
+			describeSelection(sel), others, decisionWindowLabel, id)
+		d.NextCheck = next("Send the request again with a unique X-Request-ID and diagnose that ID within "+decisionWindowLabel+".", cacheInspectCheck(in.Scope))
+		d.NextCheck.Request = copyableRequest(in)
+		d.NextCheck.Docs = DocsCacheDiagnose
+		return
 	}
 	if newest == nil {
 		d.Code = adminapi.DiagnosisCacheNoEvidence
@@ -299,6 +326,9 @@ func decisionFinding(d *adminapi.Diagnosis, in Input, sel *adminapi.DiagnosisSel
 	d.Conclusion = adminapi.ConclusionLikely
 	d.Freshness.State = "current"
 	what := "the newest cache decision for this path"
+	if id != "" {
+		what = "the newest cache decision for request " + id
+	}
 	if newest.HasQuery {
 		what += " (a request with a query string)"
 	}

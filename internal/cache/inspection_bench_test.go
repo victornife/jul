@@ -5,6 +5,7 @@ package cache
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"unsafe"
 
 	"jul/internal/config"
+	"jul/internal/middleware"
 )
 
 func BenchmarkInspectionVariants(b *testing.B) {
@@ -110,5 +112,27 @@ func TestInspectionMaximumSampleRetentionBudget(t *testing.T) {
 	t.Logf("retained sample storage conservative bound=%d bytes; capacity=%d; record=%d", bound, cap(buf.records), unsafe.Sizeof(CacheDecision{}))
 	if bound > 256<<10 {
 		t.Fatalf("sample retention budget exceeded: %d", bound)
+	}
+}
+
+// Diagnose correlates a decision to the request that made it; inspection
+// output never discloses that request ID.
+func TestDecisionSamplesCarryTheRequestIDPrivately(t *testing.T) {
+	c := newTestCache(t, config.CacheConfig{MemoryMaxSize: 1 << 20, DecisionSamples: true})
+	defer c.setDecisionSampling(false)
+	r := httptest.NewRequest("GET", "http://example.com/a", nil)
+	c.recordDecision(r.WithContext(middleware.WithRequestID(r.Context(), "req-secret-1")), "cookie_bypass")
+	c.recordDecision(r, "fresh_hit")
+	c.recordKeyDecision(keyFor("GET", "example.com", "/a"), "memory_eviction", "")
+	buf := c.samples.Load()
+	buf.mu.Lock()
+	got := []string{buf.records[0].RequestID, buf.records[1].RequestID, buf.records[2].RequestID}
+	raw, err := json.Marshal(buf.records)
+	buf.mu.Unlock()
+	if got[0] != "req-secret-1" || got[1] != "" || got[2] != "" {
+		t.Fatalf("request IDs = %q", got)
+	}
+	if err != nil || strings.Contains(string(raw), "req-secret-1") {
+		t.Fatalf("inspection JSON discloses the request ID: %s %v", raw, err)
 	}
 }

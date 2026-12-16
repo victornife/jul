@@ -232,11 +232,13 @@ type DiagnosisCachePolicy struct {
 }
 
 // DiagnosisCacheDecision is one sampled cache decision, as cache inspection
-// reports it. It names no request: samples are recorded per path.
+// reports it. Samples are recorded per path and name no request; ForRequest
+// says the cache made this decision for the diagnosed request ID.
 type DiagnosisCacheDecision struct {
-	Reason   string `json:"reason"`
-	Stage    string `json:"stage"`
-	HasQuery bool   `json:"has_query,omitempty"`
+	Reason     string `json:"reason"`
+	Stage      string `json:"stage"`
+	HasQuery   bool   `json:"has_query,omitempty"`
+	ForRequest bool   `json:"for_request,omitempty"`
 }
 
 // DiagnosisAttempt is one upstream attempt as the record names it. Backend is
