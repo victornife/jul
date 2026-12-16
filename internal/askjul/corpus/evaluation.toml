@@ -1966,6 +1966,22 @@ build = "lean"
 expected_status = "disabled"
 expected_sources = ["cli-check", "first-proxy"]
 
+[[open_cases]]
+id = "http3-and-configure-waf-if-available-http3-only"
+query = "How do I enable HTTP/3 and configure WAF if available?"
+build = "lean+http3"
+expected_status = "disabled"
+expected_sources = ["config-http3-quic", "http3-behaviour-matrix", "http3-http3-over-quic", "http3-known-limitations"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "http3-sentence-then-waf-if-available-http3-only"
+query = "How do I set up HTTP/3? WAF if available."
+build = "lean+http3"
+expected_status = "disabled"
+expected_sources = ["config-http3-quic", "http3-behaviour-matrix", "http3-http3-over-quic", "http3-known-limitations"]
+expected_missing_capabilities = ["waf"]
+
 [[conversation_cases]]
 id = "not-using-http3-follow-up-stays-on-http3"
 build = "full"

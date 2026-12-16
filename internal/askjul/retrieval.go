@@ -1340,18 +1340,51 @@ func optionalMask(words []string) []bool {
 	return mask
 }
 
-// optionalAddOns lead a capability that comes on top of the question's
-// subject: "HTTP/3 with WAF if available". Without one ("How do I configure
-// WAF if possible?") the capability is the subject, and still required.
-var optionalAddOns = wordSet("with using plus including and ,")
+// subjectLeads may open a question without naming its subject: "How do I
+// configure WAF if possible?" asks about WAF itself.
+var subjectLeads = wordSet("configure configuring enable enabling set setup install installing add adding " +
+	"turn turning activate activating run running start starting deploy deploying load loading allow " +
+	"support put write create apply switch wire hook plug keep")
 
-// addsOn reports whether the capability at words[at], past any modifiers,
-// follows an optionalAddOns word.
+// addsOn reports whether the capability at words[at] is added to a subject
+// the clause names before it ("HTTP/3 with WAF if available", "a reverse
+// proxy behind WAF if available"), rather than being the subject ("How do I
+// configure WAF if possible?"). A fragment that opens its sentence adds to
+// the sentence before: "How do I set up HTTP/3? WAF if available."
 func addsOn(words []string, at int) bool {
-	for at > 0 && in(exclusionModifiers, words[at-1]) {
+	start := clauseStart(words, at)
+	if namesSubject(words[start:at]) {
+		return true
+	}
+	for i := start; i < at; i++ {
+		if !in(exclusionModifiers, words[i]) {
+			return false
+		}
+	}
+	return start > 0 && namesSubject(words[clauseStart(words, start-1):start-1])
+}
+
+func clauseStart(words []string, at int) int {
+	for at > 0 && words[at-1] != "." && words[at-1] != ".." && words[at-1] != "..." {
 		at--
 	}
-	return at > 0 && in(optionalAddOns, words[at-1])
+	return at
+}
+
+// namesSubject reports whether words name a capability or a word other than
+// a stopword, modifier or subjectLeads verb.
+func namesSubject(words []string) bool {
+	for i, w := range words {
+		if capabilityAt(words, i) > 0 {
+			return true
+		}
+		if _, stop := stopwords[w]; stop || w == "," || strings.ContainsRune(w, '\'') ||
+			in(exclusionModifiers, w) || in(subjectLeads, w) {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 // phraseIn returns the length of the first phrase occurring at words[at], or 0.
