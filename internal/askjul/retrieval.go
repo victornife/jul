@@ -554,15 +554,16 @@ func init() {
 
 // namedCapabilities lists, sorted, the optional capabilities the question
 // asks about. A capability named only to exclude it ("a reverse proxy
-// without WebAssembly") is not one the answer depends on.
+// without WAF or WebAssembly") is not one the answer depends on.
 func namedCapabilities(question string) []string {
 	own := queryTerms(question)
-	words := strings.Fields(nonWord.ReplaceAllString(strings.ToLower(question), " "))
+	words := questionWords(question)
+	excluded := exclusionMask(words)
 	var out []string
 	for capability, phrases := range capabilityPhrases {
 		for i, terms := range phrases {
 			if len(terms) > 0 && !slices.ContainsFunc(terms, func(term string) bool { return own[term] == 0 }) &&
-				!onlyExcluded(words, strings.Fields(nonWord.ReplaceAllString(capabilityNames[capability][i], " "))) {
+				!onlyExcluded(words, excluded, capabilityWords[capability][i]) {
 				out = append(out, capability)
 				break
 			}
@@ -572,93 +573,158 @@ func namedCapabilities(question string) []string {
 	return out
 }
 
-var nonWord = regexp.MustCompile(`[^a-z0-9/']+`)
+var (
+	nonWord     = regexp.MustCompile(`[^a-z0-9/',]+`)
+	clauseBreak = regexp.MustCompile(`[;.?!:()]+`)
+	listComma   = regexp.MustCompile(`,+`)
+)
 
-// exclusionCues mark the words that follow as something the operator wants
-// to avoid.
-var exclusionCues = [][]string{
-	{"without"}, {"avoid"}, {"avoiding"}, {"except"}, {"excluding"}, {"instead", "of"},
-	{"rather", "than"}, {"not", "use"}, {"not", "using"}, {"don't", "use"}, {"dont", "use"}, {"no", "need", "for"},
+// capabilityWords holds capabilityNames split like questionWords, for
+// literal matching.
+var capabilityWords = map[string][][]string{}
+
+func init() {
+	for capability, names := range capabilityNames {
+		for _, name := range names {
+			capabilityWords[capability] = append(capabilityWords[capability], questionWords(name))
+		}
+	}
 }
 
-// onlyExcluded reports whether every literal occurrence of phrase in words
-// follows an exclusion cue within the three preceding words. A phrase matched
-// only through stemming has no literal occurrence and is not excluded.
-func onlyExcluded(words, phrase []string) bool {
+// questionWords splits a question into lowercase words, keeping "," for
+// lists and "." for every other clause break.
+func questionWords(question string) []string {
+	text := clauseBreak.ReplaceAllString(strings.ToLower(question), " . ")
+	text = listComma.ReplaceAllString(text, " , ")
+	return strings.Fields(nonWord.ReplaceAllString(text, " "))
+}
+
+// exclusionCues mark the capabilities that follow as something the operator
+// wants to avoid.
+var exclusionCues = [][]string{
+	{"without"}, {"avoid"}, {"avoiding"}, {"except"}, {"excluding"}, {"instead", "of"}, {"rather", "than"},
+	{"neither"}, {"not", "use"}, {"not", "using"}, {"don't", "use"}, {"dont", "use"}, {"no", "need", "for"},
+	{"don't", "want"}, {"dont", "want"}, {"not", "want"}, {"don't", "need"}, {"dont", "need"}, {"not", "need"},
+}
+
+var (
+	// exclusionModifiers may sit between a cue or list separator and the
+	// excluded capability: "without the optional WebAssembly plugins".
+	exclusionModifiers = wordSet("a an the any my our its either both optional extra external additional " +
+		"separate built-in builtin")
+	// exclusionVerbs may also sit there after a cue or "or"/"nor": "without
+	// enabling WAF or loading WASM". After "," or "and" they start a new
+	// clause: "without WAF, using WebAssembly instead".
+	exclusionVerbs = wordSet("use using enable enabling enabled load loading install installing add adding " +
+		"turn turning on compile compiling build building need needing")
+	// exclusionTail are feature nouns that complete an excluded capability:
+	// "WebAssembly plugins", "WAF rules".
+	exclusionTail = wordSet("plugin plugins module modules support filter filters extension extensions runtime " +
+		"runtimes rule rules ruleset rulesets engine engines feature features integration compression discovery " +
+		"endpoints certificates certificate")
+	// exclusionLists continue an exclusion to the next capability: "without
+	// WAF or WebAssembly", "neither WAF nor WASM".
+	exclusionLists = wordSet(", or and nor")
+)
+
+// exclusionMask marks the words of each exclusion: the cue, its modifiers,
+// every excluded capability with its feature nouns, and the list words
+// between them. An exclusion ends at the first word that does not continue
+// it, so "without WAF and with WebAssembly" excludes only WAF.
+func exclusionMask(words []string) []bool {
+	mask := make([]bool, len(words))
+	for i := 0; i < len(words); i++ {
+		cue := cueAt(words, i)
+		if cue == 0 {
+			continue
+		}
+		end, marked, verbs := i+cue, -1, true
+		for {
+			at := end
+			for at < len(words) && at-end < 4 &&
+				(in(exclusionModifiers, words[at]) || verbs && in(exclusionVerbs, words[at])) {
+				at++
+			}
+			n := capabilityAt(words, at)
+			if n == 0 {
+				break
+			}
+			at += n
+			for at < len(words) && in(exclusionTail, words[at]) {
+				at++
+			}
+			marked = at
+			verbs = false
+			for end = at; end < len(words) && in(exclusionLists, words[end]); end++ {
+				verbs = verbs || words[end] == "or" || words[end] == "nor"
+			}
+			if end == at {
+				break
+			}
+		}
+		for j := i; j < marked; j++ {
+			mask[j] = true
+		}
+		i = max(i, marked-1)
+	}
+	return mask
+}
+
+func cueAt(words []string, at int) int {
+	for _, cue := range exclusionCues {
+		if at+len(cue) <= len(words) && slices.Equal(words[at:at+len(cue)], cue) {
+			return len(cue)
+		}
+	}
+	return 0
+}
+
+// capabilityAt returns the length of the longest capability name starting
+// at words[at], or 0.
+func capabilityAt(words []string, at int) int {
+	best := 0
+	for _, names := range capabilityWords {
+		for _, name := range names {
+			if len(name) > best && at+len(name) <= len(words) && slices.Equal(words[at:at+len(name)], name) {
+				best = len(name)
+			}
+		}
+	}
+	return best
+}
+
+// onlyExcluded reports whether phrase occurs literally in words and every
+// occurrence is excluded. A phrase matched only through stemming has no
+// literal occurrence and is not excluded.
+func onlyExcluded(words []string, excluded []bool, phrase []string) bool {
 	found := false
 	for i := 0; i+len(phrase) <= len(words); i++ {
 		if !slices.Equal(words[i:i+len(phrase)], phrase) {
 			continue
 		}
 		found = true
-		if !excludedAt(words, i) {
+		if !excluded[i] {
 			return false
 		}
 	}
 	return found
 }
 
-func excludedAt(words []string, at int) bool {
-	return exclusionStart(words, at) >= 0
-}
-
-// exclusionStart returns where the exclusion cue before words[at] begins, or
-// -1 when the word is not excluded.
-func exclusionStart(words []string, at int) int {
-	for start := max(0, at-4); start < at; start++ {
-		for _, cue := range exclusionCues {
-			end := start + len(cue)
-			if end <= at && at-end <= 2 && slices.Equal(words[start:end], cue) {
-				return start
-			}
-		}
-	}
-	return -1
-}
-
-var (
-	clauseBreak = regexp.MustCompile(`[;,.?!:()]+`)
-	clauseWords = map[string]bool{"and": true, "but": true, "or": true, "so": true, "then": true,
-		"how": true, "what": true, "where": true, "why": true, "which": true, "when": true}
-)
-
-// withoutExclusions drops each clause that excludes an optional capability,
-// from its cue to the end of the clause, so "How do I configure a reverse
-// proxy without using WebAssembly?" is looked up as a reverse proxy question.
-// It returns the question unchanged when nothing is excluded or nothing would
-// be left.
+// withoutExclusions drops each exclusion of an optional capability, so "How
+// do I configure a reverse proxy without using WebAssembly?" is looked up as
+// a reverse proxy question. It returns the question unchanged when nothing is
+// excluded or nothing would be left.
 func withoutExclusions(question string) string {
+	words := questionWords(question)
+	excluded := exclusionMask(words)
 	var kept []string
 	changed := false
-	for _, clause := range clauseBreak.Split(strings.ToLower(question), -1) {
-		words := strings.Fields(nonWord.ReplaceAllString(clause, " "))
-		drop := make([]bool, len(words))
-		for _, names := range capabilityNames {
-			for _, name := range names {
-				phrase := strings.Fields(nonWord.ReplaceAllString(name, " "))
-				for i := 0; i+len(phrase) <= len(words); i++ {
-					if !slices.Equal(words[i:i+len(phrase)], phrase) {
-						continue
-					}
-					start := exclusionStart(words, i)
-					if start < 0 {
-						continue
-					}
-					end := i + len(phrase)
-					for end < len(words) && !clauseWords[words[end]] {
-						end++
-					}
-					for j := start; j < end; j++ {
-						drop[j] = true
-					}
-					changed = true
-				}
-			}
-		}
-		for i, word := range words {
-			if !drop[i] {
-				kept = append(kept, word)
-			}
+	for i, word := range words {
+		switch {
+		case excluded[i]:
+			changed = true
+		case word != "," && word != ".":
+			kept = append(kept, word)
 		}
 	}
 	if !changed || len(kept) == 0 {

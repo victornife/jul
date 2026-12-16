@@ -244,7 +244,11 @@ Firewall", "WebAssembly" and "QUIC" are read as `waf`, `wasm_plugins` and
 `http3`. Naming a feature only to rule it out does not: "How do I configure a
 reverse proxy without using WebAssembly?" answers with the core reverse-proxy
 guidance on every build. Ask Jul recognises "without", "instead of", "rather
-than", "avoid", "except", "excluding", "not using" and "don't use".
+than", "avoid", "except", "excluding", "neither", "not using", "don't use" and
+"don't need". An exclusion covers a list ("without WAF or WebAssembly",
+"neither WAF nor WASM") and ordinary modifiers ("without enabling the optional
+WebAssembly plugins"). It ends where the question turns positive: "without WAF
+and with WebAssembly plugins" still asks about `wasm_plugins`.
 
 [Ask Jul feature coverage](ask-jul-coverage.md) lists each feature family and
 the builds that include it. It also shows how far Ask Jul goes for that family:

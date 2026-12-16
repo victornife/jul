@@ -71,7 +71,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
-| Explain | qualified | Cases: `route-mismatch-free-text`, `route-prefix-lean`, `route-prefix-full`, `routes-follow-up-test`, `routes-switch-from-cache`, `proxy-without-wasm-lean`, `proxy-without-wasm-full`, `proxy-without-wasm-plugins-lean`. | [#804](https://github.com/victornife/jul/issues/804) |
+| Explain | qualified | Cases: `route-mismatch-free-text`, `route-prefix-lean`, `route-prefix-full`, `routes-follow-up-test`, `routes-switch-from-cache`, `proxy-without-wasm-lean`, `proxy-without-wasm-full`, `proxy-without-wasm-plugins-lean`, `proxy-without-waf-or-wasm-lean`, `proxy-without-waf-or-wasm-full`, `proxy-without-optional-wasm-plugins-lean`. | [#804](https://github.com/victornife/jul/issues/804) |
 | Diagnose | qualified | Route selection and upstream attribution for the scenarios in the Diagnose fixture ground truth. | [ground-truth.json](../examples/ask-jul-baseline/diagnose/ground-truth.json) |
 | Propose | partial | Only the fixed S1 route-removal correction, revalidated against one finding. Jul never applies it. | [#792](https://github.com/victornife/jul/issues/792) |
 | Apply/Verify | partial | Native apply or file edit, then operator-triggered verification and explicit recovery for S1 and the P1 pool change, in both authority modes. | [verify-recover.md](../examples/ask-jul-baseline/diagnose/verify-recover.md) |
@@ -142,7 +142,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
-| Explain | qualified | Cases: `wasm-response-lean`, `wasm-response-full`, `wasm-abi-full`, `wasm-follow-up-full`, `wasm-switch-full`, `wasm-switch-lean`, `wasm-plugin-without-console-lean`. | [#804](https://github.com/victornife/jul/issues/804) |
+| Explain | qualified | Cases: `wasm-response-lean`, `wasm-response-full`, `wasm-abi-full`, `wasm-follow-up-full`, `wasm-switch-full`, `wasm-switch-lean`, `wasm-plugin-without-console-lean`, `proxy-without-waf-with-wasm-lean`. | [#804](https://github.com/victornife/jul/issues/804) |
 | Diagnose | deferred | Needs its own feature-domain tranche. | [#804](https://github.com/victornife/jul/issues/804) |
 | Propose | deferred | Needs its own feature-domain tranche. | [#804](https://github.com/victornife/jul/issues/804) |
 | Apply/Verify | deferred | Module upload and pinning stay on their native workflow. | [#804](https://github.com/victornife/jul/issues/804) |

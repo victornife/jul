@@ -46,7 +46,8 @@ families:
   explain:
     level: qualified
     cases: [route-mismatch-free-text, route-prefix-lean, route-prefix-full, routes-follow-up-test,
-      routes-switch-from-cache, proxy-without-wasm-lean, proxy-without-wasm-full, proxy-without-wasm-plugins-lean]
+      routes-switch-from-cache, proxy-without-wasm-lean, proxy-without-wasm-full, proxy-without-wasm-plugins-lean,
+      proxy-without-waf-or-wasm-lean, proxy-without-waf-or-wasm-full, proxy-without-optional-wasm-plugins-lean]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose:
     level: qualified
@@ -167,7 +168,8 @@ families:
   explain:
     level: qualified
     cases: [wasm-response-lean, wasm-response-full, wasm-abi-full, wasm-follow-up-full, wasm-switch-full,
-      wasm-switch-lean, wasm-plugin-without-console-lean]
+      wasm-switch-lean, wasm-plugin-without-console-lean,
+      proxy-without-waf-with-wasm-lean]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose:
     level: deferred

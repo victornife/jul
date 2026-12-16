@@ -657,6 +657,35 @@ expected_status = "disabled"
 expected_sources = ["http-reverse-proxy", "start-reverse-proxy-with-load-balancing", "guide-what-you-can-use-today", "zeroconf-zero-config-mode"]
 
 [[open_cases]]
+id = "proxy-without-waf-or-wasm-lean"
+query = "How do I run a reverse proxy without using either WAF or WebAssembly?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-jul-run", "http-quick-start", "start-reverse-proxy-with-load-balancing", "zeroconf-zero-config-mode"]
+
+[[open_cases]]
+id = "proxy-without-waf-or-wasm-full"
+query = "How do I run a reverse proxy without using either WAF or WebAssembly?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["cli-jul-run", "http-quick-start", "start-reverse-proxy-with-load-balancing", "zeroconf-zero-config-mode"]
+
+[[open_cases]]
+id = "proxy-without-optional-wasm-plugins-lean"
+query = "How do I run a reverse proxy without enabling the optional WebAssembly plugins?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-jul-run", "http-quick-start", "start-reverse-proxy-with-load-balancing", "zeroconf-zero-config-mode"]
+
+[[open_cases]]
+id = "proxy-without-waf-with-wasm-lean"
+query = "How do I proxy without WAF and with WebAssembly plugins?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "wasm-concepts"]
+expected_missing_capabilities = ["wasm_plugins"]
+
+[[open_cases]]
 id = "wasm-plugin-without-console-lean"
 query = "Can I use WebAssembly plugins without the Console?"
 build = "lean"

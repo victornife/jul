@@ -1157,21 +1157,32 @@ func TestReferenceOperatorWordings(t *testing.T) {
 
 func TestExcludedCapabilityIsNotThePrerequisite(t *testing.T) {
 	for question, want := range map[string]string{
-		"How do I configure a reverse proxy without using WebAssembly?": "how do i configure a reverse proxy",
-		"Don't use wasm; how do I rewrite a header?":                    "how do i rewrite a header",
-		"Rather than QUIC, how do I serve HTTP/2?":                      "how do i serve http/2",
-		"How do I write a WebAssembly plugin?":                          "How do I write a WebAssembly plugin?",
-		"Without WASM":                                                  "Without WASM",
+		"How do I configure a reverse proxy without using WebAssembly?":                   "how do i configure a reverse proxy",
+		"Don't use wasm; how do I rewrite a header?":                                      "how do i rewrite a header",
+		"Rather than QUIC, how do I serve HTTP/2?":                                        "how do i serve http/2",
+		"How do I write a WebAssembly plugin?":                                            "How do I write a WebAssembly plugin?",
+		"Without WASM":                                                                    "Without WASM",
+		"How do I run a reverse proxy without using either WAF or WebAssembly?":           "how do i run a reverse proxy",
+		"How do I run a reverse proxy without enabling the optional WebAssembly plugins?": "how do i run a reverse proxy",
+		"Without WAF, WASM or Brotli, how do I cache responses?":                          "how do i cache responses",
+		"How do I proxy without WAF and with WebAssembly plugins?":                        "how do i proxy and with webassembly plugins",
 	} {
 		if got := withoutExclusions(question); got != want {
 			t.Errorf("withoutExclusions(%q) = %q, want %q", question, got, want)
 		}
 	}
 	for question, want := range map[string]string{
-		"How do I configure a reverse proxy without using WebAssembly?":    "",
-		"Can I run WASM plugins, or should I avoid wasm entirely?":         "wasm_plugins",
-		"Can I use WebAssembly plugins without the Console?":               "wasm_plugins",
-		"How do I avoid the WAF on one location and transcode on another?": "grpc",
+		"How do I configure a reverse proxy without using WebAssembly?":                   "",
+		"Can I run WASM plugins, or should I avoid wasm entirely?":                        "wasm_plugins",
+		"Can I use WebAssembly plugins without the Console?":                              "wasm_plugins",
+		"How do I avoid the WAF on one location and transcode on another?":                "grpc",
+		"How do I run a reverse proxy without using either WAF or WebAssembly?":           "",
+		"How do I run a reverse proxy without enabling the optional WebAssembly plugins?": "",
+		"How do I run a reverse proxy with neither WAF nor WASM?":                         "",
+		"How do I proxy without WAF and with WebAssembly plugins?":                        "wasm_plugins",
+		"Without WAF, how do I load WebAssembly plugins?":                                 "wasm_plugins",
+		"How do I avoid errors when using WebAssembly?":                                   "wasm_plugins",
+		"How do I run a proxy without WAF rules, using WebAssembly instead?":              "wasm_plugins",
 	} {
 		if got := strings.Join(namedCapabilities(question), ","); got != want {
 			t.Errorf("namedCapabilities(%q) = %q, want %q", question, got, want)
