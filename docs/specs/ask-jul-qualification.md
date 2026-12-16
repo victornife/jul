@@ -46,7 +46,7 @@ the extracted binary. It asserts:
 | `ordinary-help-unchanged` | opt-in | `jul help` is byte-identical to the ordinary profile |
 | `helper-entry-point` | all | helper is absent from ordinary builds and rejects an empty frame without output in opt-in builds |
 | `settings-unselected`, `runtime-disabled` | Full+askjul | no settings path or `enabled = false` gives `disabled`, no preview, `not_sent` |
-| `explicit-ask-use` | Full+askjul | anonymous 401; viewer, legacy shared token and wildcard admin 403; explicit `ask:use` 200 |
+| `explicit-ask-use` | Full+askjul | Bodyless denied probes: anonymous 401; viewer, legacy shared token and wildcard admin 403. A valid JSON request with explicit `ask:use` returns 200. |
 | `preview-discloses-destination` | Full+askjul | the preview shows the destination, model, credential owner and request bytes before any send |
 | `package-provenance` | Full+askjul | citations keep `verified_release = false` without package attestation |
 | `consent-required`, `settings-change-invalidates`, `credential-unavailable` | Full+askjul | no send without consent, after a settings edit or without a credential |

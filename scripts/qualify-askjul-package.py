@@ -459,8 +459,9 @@ def console_checks(evidence, packages, work, upstream):
 
         expected = {None: 401, "viewer": 403, "legacy": 403, "operator": 403, "asker": 200}
         observed = {}
-        for principal in expected:
-            code, raw_body = server.post("/api/ask-jul/prepare", {"question_id": "first-proxy"}, principal)
+        for principal, expected_status in expected.items():
+            body = {"question_id": "first-proxy"} if expected_status == 200 else None
+            code, raw_body = server.post("/api/ask-jul/prepare", body, principal)
             observed[principal or "anonymous"] = code
             bodies.append(raw_body)
         evidence.record("explicit-ask-use", profile, list(observed.values()) == list(expected.values()),
