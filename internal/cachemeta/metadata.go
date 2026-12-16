@@ -99,6 +99,13 @@ type CacheDecision struct {
 	// Diagnose correlate a decision to one request and is never serialized:
 	// cache inspection does not disclose request IDs.
 	RequestID string `json:"-"`
+	// Exchange privately numbers the request that made the decision (0 for
+	// none), so two requests sharing a client-chosen RequestID are told apart.
+	Exchange uint64 `json:"-"`
+	// Refresh is set when a background refresh made the decision. The
+	// refresh carries the ID of the request that triggered it, but that
+	// request's response was already served from the cache.
+	Refresh bool `json:"-"`
 }
 
 // EffectivePolicy reports current global or route-effective fallback values, never an unconditional

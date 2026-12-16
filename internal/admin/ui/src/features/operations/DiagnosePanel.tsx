@@ -41,6 +41,13 @@ function cachePolicyText(p: NonNullable<DiagnosisEvidence["cache_policy"]>): str
   ].join(", ");
 }
 
+function decisionOrigin(d: { readonly for_request?: boolean | undefined; readonly background?: boolean | undefined }): string {
+  if (d.background) {
+    return d.for_request ? " — made by a background refresh this request triggered" : " — made by a background refresh";
+  }
+  return d.for_request ? " — made for this request" : "";
+}
+
 function EvidenceLine({ ev, intent }: { readonly ev: DiagnosisEvidence; readonly intent: string }) {
   if (ev.cache_policy) {
     return <li>{cachePolicyText(ev.cache_policy)}</li>;
@@ -52,7 +59,7 @@ function EvidenceLine({ ev, intent }: { readonly ev: DiagnosisEvidence; readonly
         <code>{ev.path}</code>
         {ev.decision.has_query ? " with a query" : ""}
         {ev.time ? ` at ${ev.time}` : ""}
-        {ev.decision.for_request ? " — made for this request" : ""}
+        {decisionOrigin(ev.decision)}
       </li>
     );
   }

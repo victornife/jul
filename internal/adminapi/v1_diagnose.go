@@ -239,6 +239,9 @@ type DiagnosisCacheDecision struct {
 	Stage      string `json:"stage"`
 	HasQuery   bool   `json:"has_query,omitempty"`
 	ForRequest bool   `json:"for_request,omitempty"`
+	// Background marks a decision a background refresh made after the
+	// client response was served. It is context and never decides.
+	Background bool `json:"background,omitempty"`
 }
 
 // DiagnosisAttempt is one upstream attempt as the record names it. Backend is

@@ -84,7 +84,10 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   returns no decisions. With a request ID, only the decisions the cache made
   for that request decide the finding; samples for other requests to the path
   stay as context, and a request with none reports `cache.no_evidence`.
-  Request IDs may be client-supplied, so cache findings are `likely` at most.
+  A background refresh's decisions are marked as context and never replace
+  the client's stale reuse, two requests sharing one ID report
+  `evidence.ambiguous`, and the deciding decision always survives the
+  8-decision cap. Request IDs may be client-supplied, so cache findings are `likely` at most.
   The Console sends the *Sent under* boot and serving version for cache
   questions too. In the Console, a cache finding hands off to
   Ask Jul with the cache decisions documentation topic. The finding stays in

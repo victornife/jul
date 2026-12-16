@@ -1,1 +1,1 @@
-PASS self-test: 68 cases, next checks for 8 scenarios
+PASS self-test: 70 cases, next checks for 8 scenarios

@@ -53,6 +53,12 @@ type CacheDecision struct {
 	// RequestID is the request that made the decision, or "" when none did.
 	// It is compared with the diagnosed request ID and never shown.
 	RequestID string
+	// Exchange privately numbers the request that made the decision, or is 0.
+	// Two exchanges under one RequestID are two requests sharing the ID.
+	Exchange uint64
+	// Refresh marks a decision a background refresh made after the client
+	// response was served.
+	Refresh bool
 }
 
 // CacheInput is the cache question's evidence. Decisions are newest first
@@ -257,22 +263,51 @@ func cacheFinding(d *adminapi.Diagnosis, in Input) {
 }
 
 // decisionFinding classifies the newest decision that records an outcome.
+// With a request ID only that request's own decisions decide; a background
+// refresh it triggered, and other requests to the path, are context.
 func decisionFinding(d *adminapi.Diagnosis, in Input, sel *adminapi.DiagnosisSelection, rec *Record) {
 	ds := in.Cache.Decisions
-	shown := ds
-	if len(shown) > MaxCacheDecisions {
-		shown = shown[:MaxCacheDecisions]
-		d.Limitations = append(d.Limitations, fmt.Sprintf("%d cache decisions match the path; the newest %d are shown.", len(ds), MaxCacheDecisions))
-	}
 	id := in.Scope.RequestID
+	mine := func(c CacheDecision) bool { return id != "" && c.RequestID == id }
+
+	deciding, others, refreshes := -1, 0, 0
+	exchanges := map[uint64]bool{}
+	for i, c := range ds {
+		if mine(c) && c.Exchange != 0 {
+			exchanges[c.Exchange] = true
+		}
+		if deciding >= 0 || cacheOutcomes[c.Reason] == cacheContext {
+			continue
+		}
+		switch {
+		case id != "" && !mine(c):
+			others++
+		case c.Refresh:
+			refreshes++
+		default:
+			deciding = i
+		}
+	}
+
+	shown := shownDecisions(ds, deciding, mine)
+	refreshShown := false
 	for _, c := range shown {
 		ev := adminapi.DiagnosisEvidence{Type: "observed", Source: "cache.decisions", Fact: "decision",
 			Host: in.Scope.Host, Path: in.Scope.Path,
-			Decision: &adminapi.DiagnosisCacheDecision{Reason: c.Reason, Stage: c.Stage, HasQuery: c.HasQuery, ForRequest: id != "" && c.RequestID == id}}
+			Decision: &adminapi.DiagnosisCacheDecision{Reason: c.Reason, Stage: c.Stage, HasQuery: c.HasQuery,
+				ForRequest: mine(c), Background: c.Refresh}}
 		if !c.Time.IsZero() {
 			ev.Time = c.Time.UTC().Format(time.RFC3339Nano)
 		}
+		refreshShown = refreshShown || c.Refresh
 		d.Evidence = append(d.Evidence, ev)
+	}
+	switch {
+	case len(shown) == len(ds):
+	case id == "":
+		d.Limitations = append(d.Limitations, fmt.Sprintf("%d cache decisions match the path; the newest %d are shown.", len(ds), len(shown)))
+	default:
+		d.Limitations = append(d.Limitations, fmt.Sprintf("%d cache decisions match the path; the %d shown keep the deciding one and the newest made for request %s, then the newest for the path.", len(ds), len(shown), id))
 	}
 	if id == "" {
 		d.Limitations = append(d.Limitations,
@@ -281,47 +316,51 @@ func decisionFinding(d *adminapi.Diagnosis, in Input, sel *adminapi.DiagnosisSel
 		d.Limitations = append(d.Limitations,
 			"Cache decisions are sampled per host and path for "+decisionWindowLabel+"; only decisions the cache made for request "+id+" decide the finding, and the others are shown as path-level context.")
 	}
+	if refreshShown {
+		d.Limitations = append(d.Limitations, "A background refresh runs after the client response is served; its decisions are context and never decide how that response was served.")
+	}
 	d.Limitations = append(d.Limitations, "Aggregate cache counters are not used.")
 
-	var newest *CacheDecision
-	var outcome cacheOutcome
-	others := 0
-	for i := range ds {
-		o := cacheOutcomes[ds[i].Reason]
-		if o == cacheContext {
-			continue
-		}
-		if id != "" && ds[i].RequestID != id {
-			others++
-			continue
-		}
-		newest, outcome = &ds[i], o
-		break
-	}
-	if newest == nil && others > 0 {
-		// Path samples exist, but none was made for this request: reporting
-		// the newest would answer for another request to the same path.
-		d.Code = adminapi.DiagnosisCacheNoEvidence
-		d.Summary = fmt.Sprintf("The serving configuration selects %s, which the cache handles. The cache recorded %d outcome decision(s) for this path in the last %s, but none for request %s, so they may describe other requests and decide nothing for this one.",
-			describeSelection(sel), others, decisionWindowLabel, id)
+	if len(exchanges) > 1 {
+		// One client-chosen ID, several requests: their decisions cannot be
+		// told apart from the ID, so none decides.
+		d.Code = adminapi.DiagnosisAmbiguous
+		d.Summary = fmt.Sprintf("The serving configuration selects %s, which the cache handles. %d requests to this path used request ID %s in the last %s, and the cache recorded decisions for each, so they cannot say which request you mean.",
+			describeSelection(sel), len(exchanges), id, decisionWindowLabel)
 		d.NextCheck = next("Send the request again with a unique X-Request-ID and diagnose that ID within "+decisionWindowLabel+".", cacheInspectCheck(in.Scope))
 		d.NextCheck.Request = copyableRequest(in)
 		d.NextCheck.Docs = DocsCacheDiagnose
 		return
 	}
-	if newest == nil {
+	if deciding < 0 {
 		d.Code = adminapi.DiagnosisCacheNoEvidence
-		if len(ds) == 0 {
+		switch {
+		case refreshes > 0 && id != "":
+			d.Summary = fmt.Sprintf("The serving configuration selects %s, which the cache handles. The cache recorded only background refresh decisions for request %s in the last %s; the refresh ran after the client response was served, so they do not say how that response was served.",
+				describeSelection(sel), id, decisionWindowLabel)
+		case others > 0:
+			// Path samples exist, but none was made for this request: reporting
+			// the newest would answer for another request to the same path.
+			d.Summary = fmt.Sprintf("The serving configuration selects %s, which the cache handles. The cache recorded %d outcome decision(s) for this path in the last %s, but none for request %s, so they may describe other requests and decide nothing for this one.",
+				describeSelection(sel), others, decisionWindowLabel, id)
+		case refreshes > 0:
+			d.Summary = fmt.Sprintf("The serving configuration selects %s, which the cache handles. The recorded decisions for this path come from background refreshes, which do not say how a client response was served.", describeSelection(sel))
+		case len(ds) == 0:
 			d.Evidence = append(d.Evidence, cacheUnavailable("no decision for this path in the last "+decisionWindowLabel))
 			d.Summary = fmt.Sprintf("The serving configuration selects %s, which the cache handles, but no cache decision for this path was recorded in the last %s.", describeSelection(sel), decisionWindowLabel)
-		} else {
+		default:
 			d.Summary = fmt.Sprintf("The serving configuration selects %s, which the cache handles. The recorded decisions for this path (evictions or validation steps) do not show whether a response was stored or reused.", describeSelection(sel))
 		}
-		d.NextCheck = next("Send the request again and diagnose it within "+decisionWindowLabel+".", cacheInspectCheck(in.Scope))
+		confirm := "Send the request again and diagnose it within " + decisionWindowLabel + "."
+		if id != "" && others > 0 {
+			confirm = "Send the request again with a unique X-Request-ID and diagnose that ID within " + decisionWindowLabel + "."
+		}
+		d.NextCheck = next(confirm, cacheInspectCheck(in.Scope))
 		d.NextCheck.Request = copyableRequest(in)
 		d.NextCheck.Docs = DocsCacheDiagnose
 		return
 	}
+	newest, outcome := &ds[deciding], cacheOutcomes[ds[deciding].Reason]
 
 	d.Conclusion = adminapi.ConclusionLikely
 	d.Freshness.State = "current"
@@ -351,6 +390,14 @@ func decisionFinding(d *adminapi.Diagnosis, in Input, sel *adminapi.DiagnosisSel
 		d.Code = adminapi.DiagnosisCacheReuseRefused
 		d.Summary = head + ": a cached response existed but was not reused."
 	}
+	if id != "" {
+		for _, c := range ds[:deciding] {
+			if c.Refresh && mine(c) && cacheOutcomes[c.Reason] != cacheContext {
+				d.Summary += fmt.Sprintf(" A background refresh this request triggered then recorded %s (%s stage); it updates the cache for later requests and did not serve this one.", c.Reason, c.Stage)
+				break
+			}
+		}
+	}
 	if !in.ActivatedAt.IsZero() && newest.Time.Before(in.ActivatedAt) {
 		d.Conclusion = adminapi.ConclusionUnknown
 		d.Freshness.State = "stale"
@@ -369,6 +416,35 @@ func decisionFinding(d *adminapi.Diagnosis, in Input, sel *adminapi.DiagnosisSel
 		d.NextCheck.Request = copyableRequest(in)
 	}
 	d.NextCheck.Docs = DocsCacheDiagnose
+}
+
+// shownDecisions bounds the evidence to MaxCacheDecisions. It keeps the
+// deciding decision, then the newest made for the diagnosed request, then the
+// newest for the path, in their original newest-first order.
+func shownDecisions(ds []CacheDecision, deciding int, mine func(CacheDecision) bool) []CacheDecision {
+	if len(ds) <= MaxCacheDecisions {
+		return ds
+	}
+	keep := make([]bool, len(ds))
+	n := 0
+	if deciding >= 0 {
+		keep[deciding], n = true, 1
+	}
+	for _, own := range []bool{true, false} {
+		for i := range ds {
+			if n < MaxCacheDecisions && !keep[i] && (!own || mine(ds[i])) {
+				keep[i] = true
+				n++
+			}
+		}
+	}
+	out := make([]CacheDecision, 0, MaxCacheDecisions)
+	for i, k := range keep {
+		if k {
+			out = append(out, ds[i])
+		}
+	}
+	return out
 }
 
 // cacheIneligible names the first serving switch that keeps the cache from

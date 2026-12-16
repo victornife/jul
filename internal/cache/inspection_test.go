@@ -249,7 +249,7 @@ func TestInspectionBoundsSamplingReclamationAndConcurrentPurge(t *testing.T) {
 		t.Fatal("enumeration not bounded")
 	}
 	for i := 0; i < DecisionCapacity+2; i++ {
-		c.recordKeyDecision(keyFor("GET", "example.com", fmt.Sprintf("/%d?secret=TOKEN", i)), "fresh_hit", "")
+		c.recordKeyDecision(keyFor("GET", "example.com", fmt.Sprintf("/%d?secret=TOKEN", i)), "fresh_hit", decisionOrigin{})
 	}
 	d, _ = c.InspectScope(context.Background(), sel)
 	if len(d.Decisions) != DecisionCapacity {
@@ -262,8 +262,8 @@ func TestInspectionBoundsSamplingReclamationAndConcurrentPurge(t *testing.T) {
 		t.Fatal("expired sample retained")
 	}
 	b.mu.Unlock()
-	c.recordKeyDecision("malformed", "fresh_hit", "")
-	c.recordKeyDecision(keyFor("GET", "example.com", "/"+strings.Repeat("x", 600)), "fresh_hit", "")
+	c.recordKeyDecision("malformed", "fresh_hit", decisionOrigin{})
+	c.recordKeyDecision(keyFor("GET", "example.com", "/"+strings.Repeat("x", 600)), "fresh_hit", decisionOrigin{})
 	c.setDecisionSampling(false)
 	d, _ = c.InspectScope(context.Background(), sel)
 	if d.EvidenceState != "disabled" || len(d.Decisions) != 0 {
@@ -463,7 +463,7 @@ func TestInspectionCompactMetadataIsolationAndTimerReclamation(t *testing.T) {
 	if e.Size()-(&Entry{Header: e.Header, Body: e.Body}).Size() != 96 {
 		t.Fatal("provenance not charged to capacity")
 	}
-	c.recordKeyDecision(keyFor("GET", "example.com", "/a"), "fresh_hit", "")
+	c.recordKeyDecision(keyFor("GET", "example.com", "/a"), "fresh_hit", decisionOrigin{})
 	b := c.samples.Load()
 	b.mu.Lock()
 	b.timer.Reset(time.Millisecond)

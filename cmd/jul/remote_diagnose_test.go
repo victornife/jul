@@ -182,6 +182,9 @@ func TestRenderDiagnosisCacheQuestion(t *testing.T) {
 			{Type: "simulated", Source: "cache.policy", Against: "serving", CachePolicy: &adminapi.DiagnosisCachePolicy{Enabled: true, Route: true, ActionCacheable: true, MethodCacheable: true, CookieBypass: true}},
 			{Type: "simulated", Source: "cache.policy", Against: "serving", CachePolicy: &adminapi.DiagnosisCachePolicy{DecisionSamples: true}},
 			{Type: "observed", Source: "cache.decisions", Fact: "decision", Host: "h", Path: "/api/", Time: "2026-01-01T00:00:00Z", Decision: &adminapi.DiagnosisCacheDecision{Reason: "cookie_bypass", Stage: "bypass", HasQuery: true}},
+			{Type: "observed", Source: "cache.decisions", Fact: "decision", Host: "h", Path: "/api/", Decision: &adminapi.DiagnosisCacheDecision{Reason: "stale_reuse", Stage: "reuse", ForRequest: true}},
+			{Type: "observed", Source: "cache.decisions", Fact: "decision", Host: "h", Path: "/api/", Decision: &adminapi.DiagnosisCacheDecision{Reason: "response_stored", Stage: "publication", ForRequest: true, Background: true}},
+			{Type: "observed", Source: "cache.decisions", Fact: "decision", Host: "h", Path: "/api/", Decision: &adminapi.DiagnosisCacheDecision{Reason: "response_stored", Stage: "publication", Background: true}},
 		},
 	})
 	text := out.String()
@@ -189,7 +192,10 @@ func TestRenderDiagnosisCacheQuestion(t *testing.T) {
 		"Simulated (serving):  prefix /api/ on l -> proxy http://u\n",
 		"Simulated (serving):  cache policy: cache enabled, location cache on, action cacheable, method cacheable, cookie bypass configured, decision samples off",
 		"cache policy: cache disabled, location cache off, action not cacheable, method not cacheable, no cookie bypass, decision samples on",
-		"Observed (cache.decisions):  h /api/ decision cookie_bypass (bypass stage) with a query at 2026-01-01T00:00:00Z",
+		"Observed (cache.decisions):  h /api/ decision cookie_bypass (bypass stage) with a query at 2026-01-01T00:00:00Z\n",
+		"decision stale_reuse (reuse stage), made for this request\n",
+		"decision response_stored (publication stage), made by a background refresh this request triggered\n",
+		"decision response_stored (publication stage), made by a background refresh\n",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("missing %q in:\n%s", want, text)

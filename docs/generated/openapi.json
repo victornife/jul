@@ -8512,6 +8512,9 @@
           "decision": {
             "type": "object",
             "properties": {
+              "background": {
+                "type": "boolean"
+              },
               "for_request": {
                 "type": "boolean"
               },

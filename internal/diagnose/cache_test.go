@@ -4,6 +4,7 @@
 package diagnose
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -387,5 +388,101 @@ func TestCacheDecisionsCorrelateToTheRequest(t *testing.T) {
 	}
 	if shown != len(samples) || !strings.Contains(strings.Join(d.Limitations, " "), "shown as path-level context") {
 		t.Fatalf("path samples must stay visible: shown=%d limitations=%v", shown, d.Limitations)
+	}
+}
+
+func diagnoseCacheRequest(t *testing.T, id string, samples ...CacheDecision) adminapi.Diagnosis {
+	t.Helper()
+	in := cacheBase(notRequested(), samples...)
+	in.Scope.RequestID = id
+	d := Diagnose(in)
+	assertCacheInvariants(t, d)
+	return d
+}
+
+func refreshOf(c CacheDecision) CacheDecision {
+	c.Refresh = true
+	return c
+}
+
+func onExchange(n uint64, c CacheDecision) CacheDecision {
+	c.Exchange = n
+	return c
+}
+
+func TestBackgroundRefreshNeverDecidesTheClientOutcome(t *testing.T) {
+	samples := []CacheDecision{
+		refreshOf(madeFor("swr-1", decision("response_stored", "publication", time.Second))),
+		madeFor("swr-1", decision("stale_reuse", "reuse", 2*time.Second)),
+	}
+	d := diagnoseCacheRequest(t, "swr-1", samples...)
+	if d.Code != adminapi.DiagnosisCacheReuseObserved || d.Conclusion != adminapi.ConclusionLikely ||
+		!strings.Contains(d.Summary, "stale_reuse") || !strings.Contains(d.Summary, "background refresh this request triggered then recorded response_stored") {
+		t.Fatalf("%s %s %q", d.Code, d.Conclusion, d.Summary)
+	}
+	var background []string
+	for _, ev := range d.Evidence {
+		if ev.Decision != nil && ev.Decision.Background {
+			background = append(background, ev.Decision.Reason)
+		}
+	}
+	if len(background) != 1 || background[0] != "response_stored" ||
+		!strings.Contains(strings.Join(d.Limitations, " "), "background refresh runs after the client response") {
+		t.Fatalf("background evidence %v limitations %q", background, d.Limitations)
+	}
+	if d := diagnoseCacheRequest(t, "", samples...); d.Code != adminapi.DiagnosisCacheReuseObserved {
+		t.Fatalf("without an ID a refresh still decided: %s", d.Code)
+	}
+	if d := diagnoseCacheRequest(t, "swr-1", samples[0]); d.Code != adminapi.DiagnosisCacheNoEvidence ||
+		!strings.Contains(d.Summary, "only background refresh decisions for request swr-1") {
+		t.Fatalf("refresh only: %s %q", d.Code, d.Summary)
+	}
+	if d := diagnoseCacheRequest(t, "", samples[0]); d.Code != adminapi.DiagnosisCacheNoEvidence ||
+		!strings.Contains(d.Summary, "come from background refreshes") {
+		t.Fatalf("refresh only, no ID: %s %q", d.Code, d.Summary)
+	}
+}
+
+func TestRequestsSharingAnIDAreAmbiguous(t *testing.T) {
+	d := diagnoseCacheRequest(t, "dup",
+		onExchange(2, madeFor("dup", decision("cookie_bypass", "bypass", time.Second))),
+		onExchange(1, madeFor("dup", decision("response_stored", "publication", 2*time.Second))))
+	if d.Code != adminapi.DiagnosisAmbiguous || d.Conclusion != adminapi.ConclusionUnknown ||
+		!strings.Contains(d.Summary, "2 requests to this path used request ID dup") || d.NextCheck.Request == "" {
+		t.Fatalf("%s %s %q", d.Code, d.Conclusion, d.Summary)
+	}
+	// One request's several decisions, including its refresh, are one exchange.
+	d = diagnoseCacheRequest(t, "one",
+		refreshOf(onExchange(3, madeFor("one", decision("response_stored", "publication", time.Second)))),
+		onExchange(3, madeFor("one", decision("stale_reuse", "reuse", 2*time.Second))))
+	if d.Code != adminapi.DiagnosisCacheReuseObserved {
+		t.Fatalf("one exchange: %s", d.Code)
+	}
+}
+
+func TestTheDecidingSampleSurvivesTheCap(t *testing.T) {
+	var samples []CacheDecision
+	for i := range 10 {
+		samples = append(samples, madeFor(fmt.Sprintf("later-%d", i), decision("fresh_hit", "reuse", time.Duration(i+1)*time.Second)))
+	}
+	samples = append(samples, madeFor("", decision("memory_eviction", "eviction", 11*time.Second)),
+		madeFor("first", decision("response_stored", "publication", 12*time.Second)))
+	d := diagnoseCacheRequest(t, "first", samples...)
+	var shown []string
+	var last *adminapi.DiagnosisCacheDecision
+	for _, ev := range d.Evidence {
+		if ev.Decision != nil {
+			shown, last = append(shown, ev.Decision.Reason), ev.Decision
+		}
+	}
+	if d.Code != adminapi.DiagnosisCacheStoredObserved || len(shown) != MaxCacheDecisions ||
+		last.Reason != "response_stored" || !last.ForRequest {
+		t.Fatalf("%s shown %v", d.Code, shown)
+	}
+	if !strings.Contains(strings.Join(d.Limitations, " "), "12 cache decisions match the path; the 8 shown keep the deciding one") {
+		t.Fatalf("limitations %q", d.Limitations)
+	}
+	if d := diagnoseCacheRequest(t, "", samples...); !strings.Contains(strings.Join(d.Limitations, " "), "the newest 8 are shown") {
+		t.Fatalf("no ID limitations %q", d.Limitations)
 	}
 }

@@ -33,6 +33,7 @@ import (
 type Cache struct {
 	inspectKey [32]byte
 	samples    atomic.Pointer[decisionBuffer]
+	exchanges  atomic.Uint64 // numbers each sampled request; see withExchange
 	mem        *memStore
 	disk       *diskStore
 
@@ -206,7 +207,7 @@ func NewWithVersionContext(cfg config.CacheConfig, logger *slog.Logger, versions
 		c.genMu.Unlock()
 	}
 	c.mem.onEvictItem = func(it *memItem) {
-		c.recordKeyDecision(it.key, "memory_eviction", "")
+		c.recordKeyDecision(it.key, "memory_eviction", decisionOrigin{})
 		if c.disk != nil && !c.disk.hasKey(it.key) && c.isGenCurrent(it.key, it.gen) && !c.isPublicationFenced(it.gen, it.key, it.entry, nil) {
 			c.writeThroughObserved(it.key, it.entry, it.gen, it.gen, true, nil)
 		}
@@ -223,7 +224,7 @@ func NewWithVersionContext(cfg config.CacheConfig, logger *slog.Logger, versions
 		// back into genMu, and must finish before taking the item snapshot.
 		c.routeEpoch, c.routeMatchers, c.routeBackends, c.routeReloadPolicies = d.loadRouteEpochState()
 		intents := d.loadPurgeIntents()
-		d.onEviction = func(k string) { c.recordKeyDecision(k, "disk_eviction", "") }
+		d.onEviction = func(k string) { c.recordKeyDecision(k, "disk_eviction", decisionOrigin{}) }
 		d.onSkip = c.captureSkipped
 		d.checkGen = c.isGenCurrent
 		d.canCommit = c.canCommitToDisk
@@ -532,7 +533,7 @@ func (c *Cache) get(key string) (*Entry, bool) {
 		st, preGen, prePurge := c.beginReadGenLocked(key)
 		c.genMu.Unlock()
 		memCap := c.Policy().MemoryCapBytes()
-		e, diskGen, ok := c.disk.getWithMemCapObserved(key, memCap, func() { c.recordKeyDecision(key, "disk_read_failed", "") })
+		e, diskGen, ok := c.disk.getWithMemCapObserved(key, memCap, func() { c.recordKeyDecision(key, "disk_read_failed", decisionOrigin{}) })
 		if !ok {
 			c.finishKeyOp(st)
 			return nil, false
@@ -619,7 +620,7 @@ func (c *Cache) setCoreWithStartGen(key string, e *Entry, startGen uint64, hasSt
 		if _, host, _, _, ok := parseBaseKeyParts(key); ok {
 			if !c.canReserveTagLinksLocked(host, baseKeyOf(key), e.Tags) {
 				c.genMu.Unlock()
-				c.recordKeyDecision(key, "tag_capture_rejected", "")
+				c.recordKeyDecision(key, "tag_capture_rejected", decisionOrigin{})
 				c.tagSkipped(TagSkipIndexLimit)
 				return false, true, 0
 			}
@@ -1035,7 +1036,7 @@ func (c *Cache) publishCapturedWithStartGen(k string, e *Entry, stream *diskStre
 		if _, host, _, _, ok := parseBaseKeyParts(k); ok {
 			if !c.canReserveTagLinksLocked(host, baseKeyOf(k), e.Tags) {
 				c.genMu.Unlock()
-				c.recordKeyDecision(k, "tag_capture_rejected", "")
+				c.recordKeyDecision(k, "tag_capture_rejected", decisionOrigin{})
 				c.tagSkipped(TagSkipIndexLimit)
 				return false, 0
 			}
@@ -1094,9 +1095,9 @@ func (c *Cache) storeCapturedWithStartGen(base string, r *http.Request, e *Entry
 func (c *Cache) storeCapturedWithPolicy(base string, r *http.Request, e *Entry, stream *diskStreamCapture, pol CachePolicy, startGen uint64, hasStartGen bool) (stored bool) {
 	defer func() {
 		if stored {
-			c.recordKeyDecision(base, "response_stored", requestIDOf(r))
+			c.recordKeyDecision(base, "response_stored", originOf(r))
 		} else {
-			c.recordKeyDecision(base, "publication_failed_or_fenced", requestIDOf(r))
+			c.recordKeyDecision(base, "publication_failed_or_fenced", originOf(r))
 		}
 	}()
 	if e == nil || pol.RouteEpoch == incompatibleRouteEpoch {
@@ -1374,6 +1375,7 @@ func (c *Cache) handlerWithRoute(next http.Handler, routeCfg *RouteCacheConfig) 
 	}
 	var identity policyIdentityMemo
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = c.withExchange(r)
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			c.serveUnsafe(w, r, next)
 			return
@@ -1813,6 +1815,7 @@ func (c *Cache) startRevalidateWithPolicy(effKey string, r *http.Request, next h
 		return
 	}
 
+	ctx = withRefresh(ctx)
 	origReq := r.Clone(ctx)
 	req := conditionalRequest(r.Clone(ctx), stale)
 	opID, startGen := c.beginInflightOriginOp()

@@ -109,7 +109,12 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 			if ev.Time != "" {
 				line += " at " + ev.Time
 			}
-			if ev.Decision.ForRequest {
+			switch {
+			case ev.Decision.Background && ev.Decision.ForRequest:
+				line += ", made by a background refresh this request triggered"
+			case ev.Decision.Background:
+				line += ", made by a background refresh"
+			case ev.Decision.ForRequest:
 				line += ", made for this request"
 			}
 			fmt.Fprintln(w, line)

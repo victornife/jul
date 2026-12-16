@@ -161,6 +161,22 @@ function cacheFinding(): Diagnosis {
       time: "2026-12-13T20:00:00Z",
       decision: { reason: "cookie_bypass", stage: "bypass", has_query: true, for_request: true },
     },
+    {
+      type: "observed",
+      source: "cache.decisions",
+      fact: "decision",
+      host: "127.0.0.1:18081",
+      path: "/api/",
+      decision: { reason: "response_stored", stage: "publication", for_request: true, background: true },
+    },
+    {
+      type: "observed",
+      source: "cache.decisions",
+      fact: "decision",
+      host: "127.0.0.1:18081",
+      path: "/api/",
+      decision: { reason: "response_stored", stage: "publication", background: true },
+    },
   ];
   d.limitations = ["Cache decisions are sampled per host and path for 60 seconds."];
   d.next_check = {
@@ -371,6 +387,12 @@ describe("diagnose panel", () => {
     );
     expect(screen.getByLabelText("Cache decisions")).toHaveTextContent(
       "cookie_bypass (bypass stage) for 127.0.0.1:18081 /api/ with a query at 2026-12-13T20:00:00Z — made for this request",
+    );
+    expect(screen.getByLabelText("Cache decisions")).toHaveTextContent(
+      "response_stored (publication stage) for 127.0.0.1:18081 /api/ — made by a background refresh this request triggered",
+    );
+    expect(screen.getByLabelText("Cache decisions")).toHaveTextContent(
+      /response_stored \(publication stage\) for 127\.0\.0\.1:18081 \/api\/ — made by a background refresh$/,
     );
     expect(screen.queryByText(/Upstream attribution/)).not.toBeInTheDocument();
     expect(screen.getByLabelText("Next check")).toHaveTextContent("[cache:inspect]");

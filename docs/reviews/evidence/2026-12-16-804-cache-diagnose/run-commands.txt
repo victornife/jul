@@ -1,11 +1,17 @@
 Ask Jul Diagnose #804 cache-question disposable fixture evidence
 Date: 2026-12-16
-Source base: e4eb834b (#818 review-fix head)
+Source base: 086db9de (#818 second review-fix head)
 The working tree included the #804 cache question (contract, classifier,
 admin/CLI/Console wiring), the cache fixture and their focused tests, and the
 #819 review fixes: per-request decision correlation, the Console sent_under
-binding and the post-read cache:inspect recheck. C6 and C7 reproduce the
-review case: a stored response, then another request bypassing the same path.
+binding and the post-read cache:inspect recheck, then the second review's
+fixes: background refresh decisions as context, exchange-based ambiguity for
+a shared request ID, and the 8-decision cap keeping the deciding sample.
+C6 and C7 reproduce the first review case: a stored response, then another
+request bypassing the same path. C8 (a STALE response whose background
+refresh stores a new body), C9 (two requests under one ID with access logging
+off) and C10 (a store followed by ten reuses) reproduce the second review's
+three cases.
 
 Build commands:
   go build -buildvcs=true -o /tmp/jul804 ./cmd/jul
@@ -17,9 +23,9 @@ Fixture commands:
   python3 scripts/askjul-diagnose-fixture.py --jul /tmp/jul804full --evidence /tmp/ev804f/full.json
 
 Results:
-  self-test: PASS, 68 cases, next checks for 8 scenarios
-  Lean: PASS 8 route and 7 cache scenarios in 9.996s
-  Full: PASS 8 route and 7 cache scenarios in 10.194s
+  self-test: PASS, 70 cases, next checks for 8 scenarios
+  Lean: PASS 8 route and 10 cache scenarios in 13.435s
+  Full: PASS 8 route and 10 cache scenarios in 13.584s
   Both runs: permissions and negative controls passed.
 
 Evidence:

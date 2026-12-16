@@ -234,6 +234,23 @@ func TestDiagnoseCacheReadDecisions(t *testing.T) {
 		}
 	})
 
+	t.Run("refresh and shared-ID markers reach the classifier", func(t *testing.T) {
+		cfg := cacheDiagnoseConfig(true)
+		fake := &countingInspector{decisions: []cache.CacheDecision{
+			{Reason: "stale_reuse", Stage: "reuse", Path: "/app/page", ObservedAt: now.Add(-3 * time.Second), RequestID: "swr", Exchange: 1},
+			{Reason: "response_stored", Stage: "publication", Path: "/app/page", ObservedAt: now.Add(-2 * time.Second), RequestID: "swr", Exchange: 1, Refresh: true},
+			{Reason: "response_stored", Stage: "publication", Path: "/app/page", ObservedAt: now.Add(-2 * time.Second), RequestID: "dup", Exchange: 2},
+			{Reason: "cookie_bypass", Stage: "bypass", Path: "/app/page", ObservedAt: now.Add(-time.Second), RequestID: "dup", Exchange: 3},
+		}}
+		s := newTestServer(t, legacy, cacheDiagnoseDeps(cfg, fake))
+		if d := post(s, `{"question":"cache","host":"example.com","path":"/app/page","request_id":"swr"}`); d.Code != adminapi.DiagnosisCacheReuseObserved {
+			t.Fatalf("swr: %s %q", d.Code, d.Summary)
+		}
+		if d := post(s, `{"question":"cache","host":"example.com","path":"/app/page","request_id":"dup"}`); d.Code != adminapi.DiagnosisAmbiguous {
+			t.Fatalf("dup: %s %q", d.Code, d.Summary)
+		}
+	})
+
 	t.Run("root path falls back to the host selector", func(t *testing.T) {
 		cfg := cacheDiagnoseConfig(true)
 		cfg.Servers[0].Locations[1].Match.Path = "/"

@@ -123,7 +123,7 @@ func TestDecisionSamplesCarryTheRequestIDPrivately(t *testing.T) {
 	r := httptest.NewRequest("GET", "http://example.com/a", nil)
 	c.recordDecision(r.WithContext(middleware.WithRequestID(r.Context(), "req-secret-1")), "cookie_bypass")
 	c.recordDecision(r, "fresh_hit")
-	c.recordKeyDecision(keyFor("GET", "example.com", "/a"), "memory_eviction", "")
+	c.recordKeyDecision(keyFor("GET", "example.com", "/a"), "memory_eviction", decisionOrigin{})
 	buf := c.samples.Load()
 	buf.mu.Lock()
 	got := []string{buf.records[0].RequestID, buf.records[1].RequestID, buf.records[2].RequestID}
@@ -134,5 +134,87 @@ func TestDecisionSamplesCarryTheRequestIDPrivately(t *testing.T) {
 	}
 	if err != nil || strings.Contains(string(raw), "req-secret-1") {
 		t.Fatalf("inspection JSON discloses the request ID: %s %v", raw, err)
+	}
+}
+
+func TestRefreshDecisionsAreMarkedAsTheRefresh(t *testing.T) {
+	c := newTestCache(t, config.CacheConfig{MemoryMaxSize: config.Size(1 << 20), DecisionSamples: true})
+	defer c.setDecisionSampling(false)
+	g := testLease(t, 1)
+	h := c.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "max-age=60")
+		_, _ = w.Write([]byte("fresh"))
+	}))
+	r := leased(httptest.NewRequest(http.MethodGet, "http://x/", nil), g)
+	r = r.WithContext(middleware.WithRequestID(r.Context(), "client-1"))
+	now := time.Now()
+	c.set(key(r), &Entry{Status: 200, Header: http.Header{"Cache-Control": {"max-age=60"}}, Body: []byte("stale"),
+		CreatedAt: now.Add(-time.Minute), ExpiresAt: now.Add(-time.Second), StaleUntil: now.Add(time.Minute)})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	if rec.Header().Get("X-Cache") != "STALE" {
+		t.Fatalf("X-Cache = %q", rec.Header().Get("X-Cache"))
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		var stored, foreground *CacheDecision
+		buf := c.samples.Load()
+		buf.mu.Lock()
+		for i := range buf.records {
+			d := buf.records[i]
+			switch d.Reason {
+			case "response_stored":
+				stored = &d
+			case "stale_reuse":
+				foreground = &d
+			}
+		}
+		buf.mu.Unlock()
+		if stored != nil {
+			if foreground == nil || foreground.Refresh || foreground.RequestID != "client-1" {
+				t.Fatalf("foreground decision = %+v", foreground)
+			}
+			if !stored.Refresh || stored.RequestID != "client-1" {
+				t.Fatalf("refresh publication = %+v, want marked as the refresh of client-1", stored)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the refresh stored nothing")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestRequestsSharingAnIDGetDistinctExchanges(t *testing.T) {
+	c := newTestCache(t, config.CacheConfig{MemoryMaxSize: config.Size(1 << 20), DecisionSamples: true})
+	g := testLease(t, 1)
+	h := c.HandlerForRoute(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "max-age=60")
+		_, _ = w.Write([]byte("body"))
+	}), CompileRouteCacheConfig("r", false, &config.LocationCachePolicy{BypassCookies: []string{"session"}}))
+	for _, cookie := range []string{"", "session=1"} {
+		r := leased(httptest.NewRequest(http.MethodGet, "http://x/", nil), g)
+		r = r.WithContext(middleware.WithRequestID(r.Context(), "shared"))
+		if cookie != "" {
+			r.Header.Set("Cookie", cookie)
+		}
+		h.ServeHTTP(httptest.NewRecorder(), r)
+	}
+	buf := c.samples.Load()
+	buf.mu.Lock()
+	exchanges := map[uint64]string{}
+	for _, d := range buf.records {
+		if d.RequestID == "shared" && d.Exchange != 0 {
+			exchanges[d.Exchange] += d.Reason + " "
+		}
+	}
+	buf.mu.Unlock()
+	if len(exchanges) != 2 {
+		t.Fatalf("exchanges = %v, want the store and the bypass told apart", exchanges)
+	}
+	c.setDecisionSampling(false)
+	if r := httptest.NewRequest(http.MethodGet, "http://x/", nil); c.withExchange(r) != r {
+		t.Fatal("sampling off still numbers requests")
 	}
 }

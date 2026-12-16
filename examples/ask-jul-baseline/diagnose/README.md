@@ -14,7 +14,7 @@ use the [verify/recover runbook](verify-recover.md).
 | `lab-overlay.toml.in` | Fragment adding a JSON access-log file, a loopback admin listener on 18090 and five RBAC principals: an admin, the diagnosis reader (`status:read` and `observability:read`), the cache reader (adds `cache:inspect`), and two negative controls holding only `status:read` or only `ask:use`. Not a standalone configuration. |
 | `retry.toml` | Serving configuration for R1 and R2 (G3): `/api/` proxies to the pool `apipool`, whose first member, 18084, never listens, with one retry to 18083 |
 | `pool.toml` | Operator-authored P1 change for the [verification runbook](verify-recover.md#verify-an-operator-authored-change-p1): starting from `../fixed.toml`, `/api/` moves to the pool `apipool` (dead 18084, then 18083). Diagnose never proposes it. |
-| `cache.toml` | Serving configuration for the cache scenarios C1 to C5 (#804): the response cache with `decision_samples = true`; `/` proxies to 18082 uncached, and `/api/` proxies to 18083 with `cache = true` and `bypass_cookies = ["session"]` |
+| `cache.toml` | Serving configuration for the cache scenarios C1 to C10 (#804): the response cache with `decision_samples = true`; `/` proxies to 18082 uncached, `/api/` proxies to 18083 with `cache = true` and `bypass_cookies = ["session"]`, and `/api/swr/` proxies to the lab upstream on 18085 with `default_ttl = "1s"` and `stale_while_revalidate = "30s"` |
 | `ground-truth.json` | Expected native facts and the finding code for each scenario under each source profile, the expected product finding (`product`), the product negative controls, and the permission matrix |
 
 Run the oracle from the repository root with an extracted package binary:
@@ -59,10 +59,13 @@ C3-location-not-cached             oracle=cache.disabled                 product
 C4-no-cache-inspect                oracle=evidence.permission_denied     product=evidence.permission_denied
 C6-other-request-bypassed          oracle=cache.stored_observed          product=cache.stored_observed
 C7-never-sent                      oracle=cache.no_evidence              product=cache.no_evidence
+C8-stale-then-refreshed            oracle=cache.reuse_observed           product=cache.reuse_observed
+C10-deciding-sample-capped         oracle=cache.stored_observed          product=cache.stored_observed
+C9-shared-request-id               oracle=evidence.ambiguous             product=evidence.ambiguous
 C5-samples-off                     oracle=cache.no_evidence              product=cache.no_evidence
 permissions {'anonymous_logs_tail': 401, 'reader_logs_tail': 200, 'reader_status': 200, 'reader_route_test': 403, 'admin_route_test': 200}
 product controls {'target_mismatch': [200, 'target.mismatch', 0], 'status_only': [200, 'evidence.permission_denied', False], 'ask_only': [403], 'anonymous': [401], 'duplicate_request_id': [200, 'evidence.ambiguous'], 'no_request_id': [200, 'evidence.observation_unavailable', True], 'sent_before_reload': [200, 'evidence.stale_generation']}
-PASS 8 route and 7 cache scenarios in 10.0s
+PASS 8 route and 10 cache scenarios in 13.5s
 ```
 
 Each scenario is classified twice. The `tail` column uses only the product
@@ -115,6 +118,9 @@ The cache scenarios (#804) restart Jul into `cache.toml`, because enabling
 | C4 | `/api/`, diagnosed by the reader without `cache:inspect` | `evidence.permission_denied`, with the policy still shown |
 | C6 | `/api/c6` stored for request A, then bypassed by request B with a cookie; A is diagnosed | `cache.stored_observed`; B's `cookie_bypass` is path-level context only |
 | C7 | The C6 path, diagnosed with a request ID that was never sent | `cache.no_evidence` (`unknown`), with a copyable request |
+| C8 | `/api/swr/` stored, then after it expires requested again: the client gets `X-Cache: STALE` and the old body while a background refresh stores a new one | `cache.reuse_observed`; the refresh's `response_stored` is marked as background context |
+| C10 | `/api/c10` stored for request A, then ten later requests reuse it; A is diagnosed | `cache.stored_observed`, with A's `response_stored` kept among the eight decisions shown |
+| C9 | Access logging off; `/api/c9` sent twice under one request ID, stored and then bypassed with a cookie | `evidence.ambiguous` (`unknown`), with both decisions shown and a request to resend with a unique ID |
 | C5 | A reload sets `decision_samples = false`, then a request | `cache.no_evidence`, with a copyable request |
 
 The cache oracle classifies each decision by its stage, independently of the
@@ -124,7 +130,12 @@ the serving cache policy, the newest-first decision list and the decisions
 marked `for_request`, and the CLI must equal the API. Cache inspection does not
 disclose request IDs, so the lab sends one request at a time and attributes
 each new decision to the request sent just before it; the oracle lets only the
-diagnosed request's decisions decide.
+diagnosed request's decisions decide. A publication that follows a response
+the client got from the cache (`X-Cache: HIT` or `STALE`) is attributed to the
+background refresh, which never decides, and decisions from two sends under
+one request ID are ambiguous. The lab upstream answers `/api/swr/` with a new
+version and no validator, so the refresh stores a new body rather than
+revalidating with a 304.
 
 The product does not simulate the file on disk, so S3 reports the serving
 route it observed rather than divergence. The S3 row is diagnosed against the

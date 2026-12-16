@@ -498,7 +498,8 @@
             "cookie_bypass",
             "bypass"
           ]
-        ]
+        ],
+        "background": []
       }
     },
     {
@@ -544,7 +545,8 @@
             "fresh_hit",
             "reuse"
           ]
-        ]
+        ],
+        "background": []
       }
     },
     {
@@ -574,7 +576,8 @@
         },
         "decisions": [],
         "provider": "not_used",
-        "for_request": []
+        "for_request": [],
+        "background": []
       }
     },
     {
@@ -599,7 +602,8 @@
         },
         "decisions": [],
         "provider": "not_used",
-        "for_request": []
+        "for_request": [],
+        "background": []
       }
     },
     {
@@ -647,7 +651,8 @@
             "publication"
           ]
         ],
-        "provider": "not_used"
+        "provider": "not_used",
+        "background": []
       }
     },
     {
@@ -684,8 +689,218 @@
           ]
         ],
         "for_request": [],
+        "provider": "not_used",
+        "background": []
+      }
+    },
+    {
+      "id": "C8-stale-then-refreshed",
+      "request_id": "diag-c8",
+      "request": {
+        "path": "/api/swr/"
+      },
+      "send": [
+        {},
+        {}
+      ],
+      "pause": 1.5,
+      "x_cache": [
+        "MISS",
+        "STALE"
+      ],
+      "expected": [
+        "cache.reuse_observed",
+        "likely"
+      ],
+      "product": {
+        "code": "cache.reuse_observed",
+        "conclusion": "likely",
+        "question": "cache",
+        "policy": {
+          "enabled": true,
+          "route": true,
+          "action_cacheable": true,
+          "method_cacheable": true,
+          "cookie_bypass": false,
+          "decision_samples": true
+        },
+        "decisions": [
+          [
+            "response_stored",
+            "publication"
+          ],
+          [
+            "stale_reuse",
+            "reuse"
+          ],
+          [
+            "stale_while_revalidate",
+            "reuse"
+          ],
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "for_request": [
+          [
+            "response_stored",
+            "publication"
+          ],
+          [
+            "stale_reuse",
+            "reuse"
+          ],
+          [
+            "stale_while_revalidate",
+            "reuse"
+          ]
+        ],
+        "background": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
         "provider": "not_used"
       }
+    },
+    {
+      "id": "C10-deciding-sample-capped",
+      "request_id": "diag-c10",
+      "diagnose": "diag-c10-0",
+      "request": {
+        "path": "/api/c10"
+      },
+      "send": [
+        {},
+        {},
+        {},
+        {},
+        {},
+        {},
+        {},
+        {},
+        {},
+        {},
+        {}
+      ],
+      "expected": [
+        "cache.stored_observed",
+        "likely"
+      ],
+      "product": {
+        "code": "cache.stored_observed",
+        "conclusion": "likely",
+        "question": "cache",
+        "policy": {
+          "enabled": true,
+          "route": true,
+          "action_cacheable": true,
+          "method_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true
+        },
+        "decisions": [
+          [
+            "fresh_hit",
+            "reuse"
+          ],
+          [
+            "fresh_hit",
+            "reuse"
+          ],
+          [
+            "fresh_hit",
+            "reuse"
+          ],
+          [
+            "fresh_hit",
+            "reuse"
+          ],
+          [
+            "fresh_hit",
+            "reuse"
+          ],
+          [
+            "fresh_hit",
+            "reuse"
+          ],
+          [
+            "fresh_hit",
+            "reuse"
+          ],
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "for_request": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "background": [],
+        "provider": "not_used"
+      }
+    },
+    {
+      "id": "C9-shared-request-id",
+      "request_id": "diag-c9",
+      "request": {
+        "path": "/api/c9"
+      },
+      "send": [
+        {},
+        {
+          "Cookie": "session=fixture"
+        }
+      ],
+      "same_id": true,
+      "expected": [
+        "evidence.ambiguous",
+        "unknown"
+      ],
+      "product": {
+        "code": "evidence.ambiguous",
+        "conclusion": "unknown",
+        "question": "cache",
+        "policy": {
+          "enabled": true,
+          "route": true,
+          "action_cacheable": true,
+          "method_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true
+        },
+        "decisions": [
+          [
+            "cookie_bypass",
+            "bypass"
+          ],
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "for_request": [
+          [
+            "cookie_bypass",
+            "bypass"
+          ],
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "background": [],
+        "provider": "not_used"
+      },
+      "edit": [
+        "[observability.access_log]\n",
+        "[observability.access_log]\nenabled = false\n"
+      ]
     },
     {
       "id": "C5-samples-off",
@@ -717,7 +932,8 @@
         },
         "decisions": [],
         "provider": "not_used",
-        "for_request": []
+        "for_request": [],
+        "background": []
       }
     }
   ]

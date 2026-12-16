@@ -1867,6 +1867,7 @@ The finding has two separate parts:
 | `cache.reuse_refused_observed` | A cached response existed but was not reused, such as `auth_reuse_restricted` or `fill_lock_timeout` |
 | `cache.no_evidence` | Samples are off, no decision was recorded in the last 60 seconds, or the host is not named by a server block |
 | `cache.disabled` | A policy switch keeps the cache from handling the request |
+| `evidence.ambiguous` | Two or more requests used the diagnosed request ID and the cache recorded decisions for each |
 
 Observed codes are `likely`, never `observed`. Decision samples are kept per
 host and path for 60 seconds. Without `--request-id`, the newest decision may
@@ -1875,8 +1876,16 @@ cache made for that request decide the finding, and they are marked "made for
 this request". Decisions made for other requests to the path are still listed
 as path-level context. If none was made for the request, the finding is
 `cache.no_evidence` with an `unknown` conclusion, even when the path has
-recent decisions. Inspection never shows the request ID a decision was made
-for. A decision recorded before the serving generation activated, or a
+recent decisions. A background stale-while-revalidate refresh carries the
+request's ID, but it runs after the client was served from the cache, so its
+decisions are marked "made by a background refresh" and never decide: a
+`STALE` response stays `cache.reuse_observed` even when the refresh then
+stores a new body. When two requests used the same ID and the cache recorded
+decisions for both, the finding is `evidence.ambiguous` (`unknown`) and asks
+for a unique `X-Request-ID`. Up to 8 decisions are shown; the deciding one
+and the others made for the request are kept first, so the cap never hides
+the decision behind the finding. Inspection never shows the request ID a
+decision was made for. A decision recorded before the serving generation activated, or a
 `--request-id` record that names an upstream responder when the decision is a
 reuse, lowers the conclusion to `unknown` and adds a copyable request to send
 again. `--sent-under-version` and `--sent-under-boot` (the Console's "Sent

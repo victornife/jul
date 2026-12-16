@@ -3,7 +3,10 @@
 #
 # Serving configuration for the #804 cache-diagnosis scenarios in
 # scripts/askjul-diagnose-fixture.py. /api/ is cached and bypasses the cache
-# for requests that carry a "session" cookie; the portal at / is not cached.
+# for requests that carry a "session" cookie; /api/swr/ expires after one
+# second and is then served stale while a background refresh replaces it
+# (the lab upstream on 18085 answers it with a new version each time);
+# the portal at / is not cached.
 # Decision samples are enabled so a diagnosis can read the cache's own
 # decisions for 60 seconds. Nothing here is a production recommendation.
 
@@ -31,3 +34,12 @@ server_names = ["127.0.0.1"]
 
     [servers.locations.cache_policy]
     bypass_cookies = ["session"]
+
+  [[servers.locations]]
+  match = { type = "prefix", path = "/api/swr/" }
+  proxy_pass = "http://127.0.0.1:18085"
+  cache = true
+
+    [servers.locations.cache_policy]
+    default_ttl = "1s"
+    stale_while_revalidate = "30s"

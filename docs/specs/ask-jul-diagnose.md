@@ -560,7 +560,7 @@ context. The finding adds two evidence kinds:
 | Evidence | Source | Meaning |
 | --- | --- | --- |
 | `cache_policy` (simulated) | `cache.policy`, against the serving generation | `enabled`, `route`, `action_cacheable` (proxy, FastCGI, plugin), `method_cacheable` (GET, HEAD), `cookie_bypass` (`bypass_cookies` or `bypass_any_cookie`), `decision_samples` |
-| `decision` (observed) | `cache.decisions`, the inspection decision buffer | Up to 8 decisions for the exact host and path, newest first: `reason`, `stage`, `has_query`, time and `for_request` (the cache made it for the diagnosed `request_id`) |
+| `decision` (observed) | `cache.decisions`, the inspection decision buffer | Up to 8 decisions for the exact host and path, newest first: `reason`, `stage`, `has_query`, time, `for_request` (the cache made it for the diagnosed `request_id`) and `background` (a background refresh made it after the client response was served) |
 
 Rules, applied in order. The first that matches decides the finding:
 
@@ -586,14 +586,22 @@ Rules, applied in order. The first that matches decides the finding:
 8. With `request_id`, only decisions the cache made for that request ID are
    candidates. When the path has outcome decisions but none for the request,
    the finding is `cache.no_evidence` (`unknown`). The path's decisions are
-   still listed as context. Without `request_id`, every decision for the path
+   still listed as context. A background refresh inherits the request's ID
+   but runs after the client response was served, so its decisions are
+   `background` context and never decide. Each sample also keeps, in memory,
+   the serial of the exchange that made it (a refresh keeps its trigger's);
+   when the request ID's decisions come from more than one exchange, the
+   finding is `evidence.ambiguous` (`unknown`) and asks for a unique
+   `X-Request-ID`. Without `request_id`, every decision for the path
    is a candidate. The newest candidate whose reason records an outcome:
    `cache.bypass_observed`, `cache.not_stored_observed`,
    `cache.stored_observed`, `cache.reuse_observed` or
    `cache.reuse_refused_observed` (`likely`). Context-only reasons
    (`revalidation_required`, `vary_changed`, `stale_if_error_extended`,
    `memory_eviction`, `disk_eviction`) never decide. With no outcome decision
-   the finding is `cache.no_evidence`.
+   the finding is `cache.no_evidence`. Of more than 8 decisions, the
+   deciding one and the newest made for the request are shown first, then
+   the newest for the path, newest first, with a limitation naming the count.
 9. The conclusion becomes `unknown`, with a copyable request, when that
    decision predates the serving generation's activation, or when it is a
    reuse and the correlated record names an upstream responder.
@@ -603,7 +611,8 @@ as context. A Go test fails when a new reason is neither. Observed cache codes
 are never `observed`: samples are lossy and kept per host and path for 60
 seconds, and a client-supplied `X-Request-ID` need not be unique. Each sample
 keeps the request ID in memory for this correlation. Cache inspection never
-serializes it, and the finding reports only `for_request`.
+serializes it or the exchange serial, and the finding reports only
+`for_request` and `background`.
 
 **Permissions and data.** The policy needs `status:read`, like the route
 simulation. Decisions need `cache:inspect`, checked exactly as cache

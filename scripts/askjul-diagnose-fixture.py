@@ -317,7 +317,8 @@ class Lab:
         echoed = {k.lower(): v for k, v in headers.items()}.get("x-request-id")
         if echoed != request_id:
             raise FixtureError(f"X-Request-ID not echoed for {request_id}: {echoed!r}")
-        return {"status": code, "marker": marker_of(body)}
+        x_cache = {k.lower(): v for k, v in headers.items()}.get("x-cache")
+        return {"status": code, "marker": marker_of(body), **({"x_cache": x_cache} if x_cache else {})}
 
     def cache_decisions(self, req: dict) -> list[dict]:
         """The native cache decisions for the request's host and path, newest first."""
@@ -458,9 +459,11 @@ def classify_cache(c: dict) -> tuple[str, str]:
     the native decisions for the exact host and path, newest first, or None
     when the caller cannot read them. Native inspection does not disclose the
     request a decision was made for; the lab attributes each decision to the
-    request it sent just before it (``sent_by``). With ``request_id`` only that
-    request's decisions decide. A decision supports a likely, never an
-    observed, conclusion.
+    request it sent just before it (``sent_by``, the request ID and the send
+    number). With ``request_id`` only that request's decisions decide; a
+    decision marked ``refresh`` (a publication after the client was served
+    from the cache) is context, and decisions from two sends under one ID are
+    ambiguous. A decision supports a likely, never an observed, conclusion.
     """
     p = c["policy"]
     if not (p["enabled"] and p["route"] and p["action_cacheable"] and p["method_cacheable"]):
@@ -470,9 +473,13 @@ def classify_cache(c: dict) -> tuple[str, str]:
     if not p["decision_samples"]:
         return "cache.no_evidence", "unknown"
     request_id = c.get("request_id")
-    for decision in c.get("decisions") or []:
+    decisions = c.get("decisions") or []
+    mine = [d for d in decisions if request_id and (d.get("sent_by") or (None,))[0] == request_id]
+    if len({d["sent_by"] for d in mine}) > 1:
+        return "evidence.ambiguous", "unknown"
+    for decision in mine if request_id else decisions:
         outcome = cache_decision_outcome(decision)
-        if outcome and (not request_id or decision.get("sent_by") == request_id):
+        if outcome and not decision.get("refresh"):
             return outcome, "likely"
     return "cache.no_evidence", "unknown"
 
@@ -606,11 +613,20 @@ def observe(lab: Lab, req: dict, request_id: str, *, send: bool = True, config: 
 
 
 def serve_slow_upstream(port: int) -> int:
-    """Lab slow upstream: every request is answered with SLOW-OK after SLOW_DELAY seconds."""
+    """Lab slow upstream: every request is answered with SLOW-OK after SLOW_DELAY seconds.
+
+    /api/swr/ is answered at once with a new version of the API page and no
+    validator, so a cache refresh cannot be a 304 and stores a new body.
+    """
+    served = iter(range(1, 1 << 30))
+
     class Slow(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802 (http.server API)
-            time.sleep(SLOW_DELAY)
-            body = b"SLOW-OK\n"
+            if self.path.startswith("/api/swr/"):
+                body = f"API-EXPECTED\nversion {next(served)}\n".encode()
+            else:
+                time.sleep(SLOW_DELAY)
+                body = b"SLOW-OK\n"
             self.send_response(200)
             self.send_header("Content-Type", "text/plain")
             self.send_header("Content-Length", str(len(body)))
@@ -769,9 +785,13 @@ def self_test() -> int:
         got, conclusion = classify_cache({"policy": policy, "decisions": decisions, "denied": denied})
         if got != want or conclusion != ("likely" if got.startswith("cache.") and got != "cache.no_evidence" else "unknown"):
             failures.append(f"classify_cache {name}: got {got!r} ({conclusion}), want {want!r}")
-    other = [{**dec("cookie_bypass", "bypass"), "sent_by": "b"}, {**dec("fresh_hit", "reuse"), "sent_by": "a"}]
+    other = [{**dec("cookie_bypass", "bypass"), "sent_by": ("b", 1)}, {**dec("fresh_hit", "reuse"), "sent_by": ("a", 0)},
+             {**dec("response_stored", "publication"), "sent_by": ("c", 2), "refresh": True},
+             {**dec("stale_reuse", "reuse"), "sent_by": ("c", 2)}, {**dec("cookie_bypass", "bypass"), "sent_by": ("d", 4)},
+             {**dec("response_stored", "publication"), "sent_by": ("d", 3)}]
     for request_id, want in (("a", ("cache.reuse_observed", "likely")), ("never-sent", ("cache.no_evidence", "unknown")),
-                             (None, ("cache.bypass_observed", "likely"))):
+                             (None, ("cache.bypass_observed", "likely")), ("c", ("cache.reuse_observed", "likely")),
+                             ("d", ("evidence.ambiguous", "unknown"))):
         got = classify_cache({"policy": CACHE_POLICY_ON, "decisions": other, "request_id": request_id})
         if got != want:
             failures.append(f"classify_cache request {request_id}: got {got}, want {want}")
@@ -783,7 +803,7 @@ def self_test() -> int:
     if failures:
         print("FAIL", *failures, sep="\n  ", file=sys.stderr)
         return 1
-    total = len(SELF_TEST_CASES) + len(ATTEMPT_TARGET_CASES) + len(CACHE_SELF_TEST_CASES) + 12
+    total = len(SELF_TEST_CASES) + len(ATTEMPT_TARGET_CASES) + len(CACHE_SELF_TEST_CASES) + 14
     print(f"PASS self-test: {total} cases, next checks for {len(truth['scenarios'])} scenarios")
     return 0
 
@@ -835,6 +855,8 @@ def cache_finding_summary(finding: dict) -> dict:
         "decisions": [[e["decision"]["reason"], e["decision"]["stage"]] for e in evidence if e.get("decision")],
         "for_request": [[e["decision"]["reason"], e["decision"]["stage"]] for e in evidence
                         if e.get("decision", {}).get("for_request")],
+        "background": [[e["decision"]["reason"], e["decision"]["stage"]] for e in evidence
+                       if e.get("decision", {}).get("background")],
         "provider": finding.get("provenance", {}).get("provider"),
     }
 
@@ -888,25 +910,40 @@ def run_cache_scenarios(lab: "Lab", truth: dict, failures: list[str], evidence: 
     lab.start_server()
     evidence["cache_scenarios"] = []
     # The lab sends one request at a time, so a decision first seen after a
-    # send was made by that request. This is independent of the product's
-    # own correlation, which inspection does not disclose.
-    sent_by: dict[tuple, str] = {}
+    # send was made by that request (or the refresh it triggered). This is
+    # independent of the product's own correlation, which inspection does not
+    # disclose. A response the client got from the cache (X-Cache HIT or
+    # STALE) was not stored by that request, so a publication after it is the
+    # background refresh's.
+    sent_by: dict[tuple, tuple] = {}
+    refresh: set[tuple] = set()
+    sends = 0
 
     def decision_key(d: dict) -> tuple:
         return d["reason"], d["stage"], d["observed_at"], d.get("has_query", False)
 
-    def attribute(req: dict, request_id: str) -> None:
+    def attribute(req: dict, request_id: str, x_cache: str | None) -> None:
+        nonlocal sends
+        sends += 1
+        from_cache = x_cache in ("HIT", "STALE")
         deadline = time.monotonic() + 2
         while True:
             fresh = [d for d in lab.cache_decisions(req) if decision_key(d) not in sent_by]
-            # Publication is recorded once the captured body is stored; wait
-            # for it so it is not attributed to the next request.
-            if any(cache_decision_outcome(d) for d in fresh) or time.monotonic() > deadline:
+            # Publication is recorded once the captured body is stored, and a
+            # stale response's refresh publishes after it; wait for them so
+            # they are not attributed to the next request.
+            waited = (any(d["stage"] == "publication" for d in fresh) if x_cache == "STALE"
+                      else any(cache_decision_outcome(d) for d in fresh))
+            if waited or time.monotonic() > deadline:
                 break
             time.sleep(0.05)
         time.sleep(0.1)
         for d in lab.cache_decisions(req):
-            sent_by.setdefault(decision_key(d), request_id)
+            k = decision_key(d)
+            if k not in sent_by:
+                sent_by[k] = (request_id, sends)
+                if from_cache and d["stage"] == "publication":
+                    refresh.add(k)
 
     for row in truth["cache_scenarios"]:
         sid = row["id"]
@@ -916,24 +953,34 @@ def run_cache_scenarios(lab: "Lab", truth: dict, failures: list[str], evidence: 
             lab.write_config(CACHE_CONFIG, edit=lambda text: text.replace(old, new, 1))
             lab.reload(lab.status()["serving_version"])
         req = {**truth["request"], **row.get("request", {})}
+        x_cache = []
         for i, headers in enumerate(row.get("send", [])):
-            rid = f"{row['request_id']}-{i}" if i < len(row["send"]) - 1 else row["request_id"]
-            lab.send(req, rid, headers)
+            if i and row.get("pause"):
+                time.sleep(row["pause"])
+            last = i == len(row["send"]) - 1
+            rid = row["request_id"] if last or row.get("same_id") else f"{row['request_id']}-{i}"
+            sent = lab.send(req, rid, headers)
+            x_cache.append(sent.get("x_cache"))
             if tomllib.loads(lab.server_toml.read_text()).get("cache", {}).get("decision_samples"):
-                attribute(req, rid)
+                attribute(req, rid, sent.get("x_cache"))
+        if "x_cache" in row:
+            check(failures, sid, "client X-Cache", x_cache, row["x_cache"])
         diagnosed = row.get("diagnose", row["request_id"])
         code, sim = lab.route_test(req)
         serving_sim = simulated(sim)
         denied = row.get("caller") == "reader"
         policy = file_cache_policy(lab.server_toml.read_text(), serving_sim, req["method"])
-        decisions = None if denied else [{**d, "sent_by": sent_by.get(decision_key(d))} for d in lab.cache_decisions(req)]
+        decisions = None if denied else [{**d, "sent_by": sent_by.get(decision_key(d)),
+                                          "refresh": decision_key(d) in refresh} for d in lab.cache_decisions(req)]
         finding, conclusion = classify_cache({"policy": policy, "decisions": decisions, "denied": denied,
                                               "request_id": diagnosed})
         check(failures, sid, "oracle finding", [finding, conclusion], row["expected"])
         if decisions is not None:
+            own = [d for d in decisions if (d["sent_by"] or (None,))[0] == diagnosed]
             check(failures, sid, "oracle decisions made for the request",
-                  [[d["reason"], d["stage"]] for d in decisions[:8] if d["sent_by"] == diagnosed],
-                  row["product"]["for_request"])
+                  [[d["reason"], d["stage"]] for d in own[:8]], row["product"]["for_request"])
+            check(failures, sid, "oracle background refresh decisions",
+                  [[d["reason"], d["stage"]] for d in decisions[:8] if d["refresh"]], row["product"]["background"])
         body = {**req, "question": "cache", "request_id": diagnosed}
         product = diagnose_product(lab, failures, sid, body, row["product"],
                                    token=lab.reader_token if denied else lab.cache_token)
@@ -943,7 +990,8 @@ def run_cache_scenarios(lab: "Lab", truth: dict, failures: list[str], evidence: 
             "id": sid, "diagnosed_request_id": diagnosed,
             "oracle": {"finding": finding, "conclusion": conclusion, "policy": policy,
                        "decisions": None if decisions is None else
-                       [[d["reason"], d["stage"], d["sent_by"] == diagnosed] for d in decisions]},
+                       [[d["reason"], d["stage"], (d["sent_by"] or (None,))[0] == diagnosed, d["refresh"]]
+                        for d in decisions]},
             "product": product, "seconds": round(time.monotonic() - t0, 3),
         })
 

@@ -4873,6 +4873,7 @@ const DiagnosisEvidenceSchema = z.object({
       stage: z.string(),
       has_query: z.boolean().optional(),
       for_request: z.boolean().optional(),
+      background: z.boolean().optional(),
     })
     .optional(),
 });

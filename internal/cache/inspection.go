@@ -99,8 +99,8 @@ func (c *Cache) writeThroughObserved(key string, e *Entry, gen, startGen uint64,
 			if c.disk.onSkip != nil {
 				c.disk.onSkip(reason)
 			}
-			c.recordKeyDecision(key, "capture_"+reason, "")
-		}, func() { c.recordKeyDecision(key, "disk_capture_failed", "") })
+			c.recordKeyDecision(key, "capture_"+reason, decisionOrigin{})
+		}, func() { c.recordKeyDecision(key, "disk_capture_failed", decisionOrigin{}) })
 }
 
 // Observe the existing Vary matcher at recorder publication boundaries.
@@ -505,19 +505,51 @@ func (c *Cache) recordDecision(r *http.Request, reason string) {
 	if c.samples.Load() == nil {
 		return
 	}
-	c.recordKeyDecision(key(r), reason, requestIDOf(r))
+	c.recordKeyDecision(key(r), reason, originOf(r))
 }
 
-func requestIDOf(r *http.Request) string {
-	if r == nil {
-		return ""
+// decisionOrigin names what made a cache decision. The zero value is a
+// decision no request made, such as an eviction.
+type decisionOrigin struct {
+	requestID string
+	// exchange numbers the request privately, so decisions from two
+	// requests that share a client-chosen ID stay distinguishable.
+	exchange uint64
+	// refresh is set for a background refresh, which runs on a clone of the
+	// request that triggered it and so carries that request's ID.
+	refresh bool
+}
+
+type (
+	refreshContextKey  struct{}
+	exchangeContextKey struct{}
+)
+
+// withExchange numbers r while decision samples are on. Sampling off costs
+// nothing per request.
+func (c *Cache) withExchange(r *http.Request) *http.Request {
+	if c == nil || c.samples.Load() == nil {
+		return r
 	}
-	return middleware.RequestIDFrom(r.Context())
+	return r.WithContext(context.WithValue(r.Context(), exchangeContextKey{}, c.exchanges.Add(1)))
 }
 
-// recordKeyDecision records a decision for key k. requestID names the request
-// that made it, or is "" when no request did.
-func (c *Cache) recordKeyDecision(k, reason, requestID string) {
+// withRefresh marks ctx as a background refresh's.
+func withRefresh(ctx context.Context) context.Context {
+	return context.WithValue(ctx, refreshContextKey{}, true)
+}
+
+func originOf(r *http.Request) decisionOrigin {
+	if r == nil {
+		return decisionOrigin{}
+	}
+	refresh, _ := r.Context().Value(refreshContextKey{}).(bool)
+	exchange, _ := r.Context().Value(exchangeContextKey{}).(uint64)
+	return decisionOrigin{requestID: middleware.RequestIDFrom(r.Context()), exchange: exchange, refresh: refresh}
+}
+
+// recordKeyDecision records a decision for key k made by origin by.
+func (c *Cache) recordKeyDecision(k, reason string, by decisionOrigin) {
 	b := c.samples.Load()
 	if b == nil {
 		return
@@ -535,7 +567,7 @@ func (c *Cache) recordKeyDecision(k, reason, requestID string) {
 		return
 	}
 	now := c.clock()
-	d := CacheDecision{Source: "observed", Stage: desc.stage, Summary: desc.summary, NextStep: desc.next, ResourceID: c.inspectionID(resourceKeyOf(host, uri)), Host: strings.Clone(host), Path: strings.Clone(path), HasQuery: strings.Contains(uri, "?"), Reason: reason, ObservedAt: now, ExpiresAt: now.Add(DecisionTTL), RequestID: strings.Clone(requestID)}
+	d := CacheDecision{Source: "observed", Stage: desc.stage, Summary: desc.summary, NextStep: desc.next, ResourceID: c.inspectionID(resourceKeyOf(host, uri)), Host: strings.Clone(host), Path: strings.Clone(path), HasQuery: strings.Contains(uri, "?"), Reason: reason, ObservedAt: now, ExpiresAt: now.Add(DecisionTTL), RequestID: strings.Clone(by.requestID), Exchange: by.exchange, Refresh: by.refresh}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed || c.samples.Load() != b {
