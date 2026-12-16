@@ -1,6 +1,6 @@
 Ask Jul Diagnose #804 cache-question disposable fixture evidence
 Date: 2026-12-16
-Source base: 3041b13a (#818 seventh adversarial-pass head)
+Source base: b56b3079 (#818 eighth adversarial-pass head)
 The working tree included the #804 cache question (contract, classifier,
 admin/CLI/Console wiring), the cache fixture and their focused tests, and the
 #819 review fixes: per-request decision correlation, the Console sent_under
@@ -38,7 +38,12 @@ TestDiagnoseCacheFillLockTimeoutIsNotARefusedReuse on a real cache), then
 the seventh adversarial pass's fix: an event stream (sse_bypass) or a 101
 answering a plain request (interim_response_not_captured) is a missed lookup
 that was not stored, not a skipped lookup, while the stream is open, after it
-ends and for a range fill (TestDiagnoseCacheEventStreamWasLookedUp).
+ends and for a range fill (TestDiagnoseCacheEventStreamWasLookedUp). The
+eighth pass's fixes: after a validation, an event stream's finding names the
+validation instead of a missed lookup (the validation case of the same test),
+and the fixture's reference classifier now matches the Go one for
+fill_lock_timeout, sse_bypass, interim_response_not_captured and the post-fill
+range_bypass (new self-test cases).
 C6 and C7 reproduce the first review case: a stored response, then another
 request bypassing the same path. C8 (a STALE response whose background
 refresh stores a new body), C9 (two requests under one ID with access logging
@@ -75,9 +80,9 @@ Fixture commands:
   python3 scripts/askjul-diagnose-fixture.py --jul /tmp/jul804full --evidence /tmp/ev804f/full.json
 
 Results:
-  self-test: PASS, 84 cases, next checks for 8 scenarios
-  Lean: PASS 8 route and 30 cache scenarios in 24.717s
-  Full: PASS 8 route and 30 cache scenarios in 25.037s
+  self-test: PASS, 89 cases, next checks for 8 scenarios
+  Lean: PASS 8 route and 30 cache scenarios in 24.65s
+  Full: PASS 8 route and 30 cache scenarios in 24.977s
   Both runs: permissions and negative controls passed.
 
 Evidence:
