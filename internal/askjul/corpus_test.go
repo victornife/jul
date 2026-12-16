@@ -11,11 +11,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
 
 	"github.com/pelletier/go-toml/v2"
+
+	"jul/internal/buildcaps"
 )
 
 func TestEmbeddedCorpusIsBoundedAndDeterministic(t *testing.T) {
@@ -211,7 +214,25 @@ type evaluationPack struct {
 	RankerFixtures        []rankerFixture       `toml:"ranker_fixtures"`
 	OpenCases             []openEvaluation      `toml:"open_cases"`
 	MultiTurnCases        []multiTurnEvaluation `toml:"multi_turn_cases"`
+	ConversationCases     []conversationCase    `toml:"conversation_cases"`
 	ReferenceCases        []referenceEvaluation `toml:"reference_cases"`
+}
+
+// conversationCase is a held-out conversation replayed as a client does:
+// each turn carries the previous result's carry_forward, oldest turns
+// dropped until the context is within limits.
+type conversationCase struct {
+	ID    string                 `toml:"id"`
+	Build string                 `toml:"build"`
+	Turns []conversationTurnCase `toml:"turns"`
+}
+
+type conversationTurnCase struct {
+	Query                       string   `toml:"query"`
+	ExpectedStatus              string   `toml:"expected_status"`
+	ExpectedSources             []string `toml:"expected_sources"`
+	ExpectedMissingCapabilities []string `toml:"expected_missing_capabilities"`
+	ExpectedContextUse          string   `toml:"expected_context_use"`
 }
 
 type referenceEvaluation struct {
@@ -233,6 +254,9 @@ type openEvaluation struct {
 	ExpectedStatus              string   `toml:"expected_status"`
 	ExpectedSources             []string `toml:"expected_sources"`
 	ExpectedMissingCapabilities []string `toml:"expected_missing_capabilities"`
+	// Build is "lean" (no optional capability), "full" (every capability) or
+	// empty for the default test build.
+	Build string `toml:"build"`
 }
 
 type multiTurnEvaluation struct {
@@ -410,9 +434,13 @@ func TestOpenQuestionGroundingEvaluation(t *testing.T) {
 	if len(pack.OpenCases) < 5 {
 		t.Fatalf("open-question cases = %d, want at least 5", len(pack.OpenCases))
 	}
-	s := testService(t, false, nil, nil, nil)
+	services := evaluationServices(t)
 	for _, testCase := range pack.OpenCases {
 		t.Run(testCase.ID, func(t *testing.T) {
+			s, ok := services[testCase.Build]
+			if !ok {
+				t.Fatalf("unknown build profile %q", testCase.Build)
+			}
 			context := Context{TopicIDs: testCase.ContextTopicIDs}
 			for _, question := range testCase.ContextQuestions {
 				context.Turns = append(context.Turns, Turn{Question: question})
@@ -439,6 +467,125 @@ func TestOpenQuestionGroundingEvaluation(t *testing.T) {
 			}
 		})
 	}
+}
+
+// evaluationServices returns the default service and services whose build
+// compiles no ("lean") or every ("full") optional capability.
+// evaluationServices prepares a service for every build profile the
+// evaluation pack uses: "lean" and "full", and mixed builds written as a
+// base with capabilities added or removed ("lean+http3", "full-waf").
+func evaluationServices(t *testing.T) map[string]*service {
+	t.Helper()
+	services := map[string]*service{"": testService(t, false, nil, nil, nil)}
+	pack := loadEvaluationPack(t)
+	builds := []string{"lean", "full"}
+	for _, testCase := range pack.OpenCases {
+		builds = append(builds, testCase.Build)
+	}
+	for _, testCase := range pack.ConversationCases {
+		builds = append(builds, testCase.Build)
+	}
+	for _, build := range builds {
+		if _, done := services[build]; done || build == "any" {
+			continue
+		}
+		caps, err := evaluationProfile(build)
+		if err != nil {
+			t.Fatal(err)
+		}
+		services[build] = testService(t, false, caps, nil, nil)
+	}
+	return services
+}
+
+// evaluationProfile returns the compiled capabilities of an evaluation build
+// profile.
+func evaluationProfile(build string) (map[string]bool, error) {
+	parts := regexp.MustCompile(`[+-]?[^+-]+`).FindAllString(build, -1)
+	if len(parts) == 0 || parts[0] != "lean" && parts[0] != "full" {
+		return nil, fmt.Errorf("unknown build profile %q", build)
+	}
+	caps := map[string]bool{}
+	for _, flag := range (buildcaps.Flags{}).Named() {
+		caps[flag.Name] = parts[0] == "full"
+	}
+	for _, part := range parts[1:] {
+		name := part[1:]
+		if _, known := caps[name]; !known || name == "ask_jul" {
+			return nil, fmt.Errorf("build profile %q: unknown capability %q", build, name)
+		}
+		caps[name] = part[0] == '+'
+	}
+	return caps, nil
+}
+
+// TestConversationGroundingEvaluation replays the held-out follow-up and
+// topic-switch conversations through the production prepare path, carrying
+// context the way the CLI and Console do, and checks every turn's sources and
+// build availability. Cases built for "any" run on both profiles.
+func TestConversationGroundingEvaluation(t *testing.T) {
+	pack := loadEvaluationPack(t)
+	if len(pack.ConversationCases) == 0 {
+		t.Fatal("evaluation pack has no conversation cases")
+	}
+	services := evaluationServices(t)
+	for _, testCase := range pack.ConversationCases {
+		t.Run(testCase.ID, func(t *testing.T) {
+			builds := []string{testCase.Build}
+			if testCase.Build == "any" {
+				builds = []string{"lean", "full"}
+			}
+			if len(testCase.Turns) < 2 {
+				t.Fatalf("conversation has %d turns, want at least 2", len(testCase.Turns))
+			}
+			for _, build := range builds {
+				s, ok := services[build]
+				if !ok || build == "" || build == "default" {
+					t.Fatalf("conversation case needs a lean, full, or any build, got %q", testCase.Build)
+				}
+				var context Context
+				for i, turn := range testCase.Turns {
+					_, got := s.prepareRequest(Request{Question: turn.Query, Context: context}, s.build, "evaluation")
+					if problem := conversationMismatch(turn, got); problem != "" {
+						t.Fatalf("%s turn %d %q: %s", build, i+1, turn.Query, problem)
+					}
+					if got.CarryForward == nil {
+						continue
+					}
+					context.Turns = append(context.Turns, *got.CarryForward)
+					for len(context.Turns) > 0 {
+						if _, reason := s.corpus.validateContext(context); reason == "" {
+							break
+						}
+						context.Turns = context.Turns[1:]
+					}
+				}
+			}
+		})
+	}
+}
+
+func conversationMismatch(want conversationTurnCase, got Result) string {
+	if string(got.Status) != want.ExpectedStatus {
+		return fmt.Sprintf("status = %s/%s, want %s", got.Status, got.Reason, want.ExpectedStatus)
+	}
+	gotSources := make([]string, 0, len(got.Citations))
+	for _, citation := range got.Citations {
+		gotSources = append(gotSources, citation.TopicID)
+	}
+	sort.Strings(gotSources)
+	wantSources := append([]string(nil), want.ExpectedSources...)
+	sort.Strings(wantSources)
+	if strings.Join(gotSources, ",") != strings.Join(wantSources, ",") {
+		return fmt.Sprintf("sources = %v, want %v", gotSources, wantSources)
+	}
+	if strings.Join(got.MissingCapabilities, ",") != strings.Join(want.ExpectedMissingCapabilities, ",") {
+		return fmt.Sprintf("missing capabilities = %v, want %v", got.MissingCapabilities, want.ExpectedMissingCapabilities)
+	}
+	if want.ExpectedContextUse != "" && string(got.ContextUse) != want.ExpectedContextUse {
+		return fmt.Sprintf("context use = %s, want %s", got.ContextUse, want.ExpectedContextUse)
+	}
+	return ""
 }
 
 func TestMultiTurnGroundingEvaluation(t *testing.T) {
@@ -1041,5 +1188,275 @@ func TestReferenceOperatorWordings(t *testing.T) {
 		if _, fresh := s.prepareRequest(Request{Question: question}, s.build, "evaluation"); fresh.Status == statusClarification {
 			t.Errorf("%q: self-contained question asked for clarification: %s", question, fresh.Answer)
 		}
+	}
+}
+
+func TestExcludedCapabilityIsNotThePrerequisite(t *testing.T) {
+	for question, want := range map[string]string{
+		"How do I configure a reverse proxy without using WebAssembly?":                   "how do i configure a reverse proxy",
+		"Don't use wasm; how do I rewrite a header?":                                      "how do i rewrite a header",
+		"Rather than QUIC, how do I serve HTTP/2?":                                        "how do i serve http/2",
+		"How do I write a WebAssembly plugin?":                                            "How do I write a WebAssembly plugin?",
+		"Without WASM":                                                                    "Without WASM",
+		"How do I run a reverse proxy without using either WAF or WebAssembly?":           "how do i run a reverse proxy",
+		"How do I run a reverse proxy without enabling the optional WebAssembly plugins?": "how do i run a reverse proxy",
+		"Without WAF, WASM or Brotli, how do I cache responses?":                          "how do i cache responses",
+		"How do I proxy without WAF and with WebAssembly plugins?":                        "how do i proxy and with webassembly plugins",
+		"How do I configure a reverse proxy with no WAF or WebAssembly?":                  "how do i configure a reverse proxy",
+		"How do I configure a reverse proxy with WAF disabled?":                           "how do i configure a reverse proxy",
+		"How do I cache responses with WAF and WASM plugins turned off?":                  "how do i cache responses",
+		"How do I configure a reverse proxy with WAF not enabled?":                        "how do i configure a reverse proxy",
+		"How do I configure a reverse proxy with WAF and WebAssembly both disabled?":      "how do i configure a reverse proxy",
+	} {
+		if got := withoutExclusions(question); got != want {
+			t.Errorf("withoutExclusions(%q) = %q, want %q", question, got, want)
+		}
+	}
+	for question, want := range map[string]string{
+		"How do I configure a reverse proxy without using WebAssembly?":                    "",
+		"Can I run WASM plugins, or should I avoid wasm entirely?":                         "wasm_plugins",
+		"Can I use WebAssembly plugins without the Console?":                               "wasm_plugins",
+		"How do I avoid the WAF on one location and transcode on another?":                 "grpc",
+		"How do I run a reverse proxy without using either WAF or WebAssembly?":            "",
+		"How do I run a reverse proxy without enabling the optional WebAssembly plugins?":  "",
+		"How do I run a reverse proxy with neither WAF nor WASM?":                          "",
+		"How do I proxy without WAF and with WebAssembly plugins?":                         "wasm_plugins",
+		"Without WAF, how do I load WebAssembly plugins?":                                  "wasm_plugins",
+		"How do I avoid errors when using WebAssembly?":                                    "wasm_plugins",
+		"How do I run a proxy without WAF rules, using WebAssembly instead?":               "wasm_plugins",
+		"How do I configure a reverse proxy with no WAF or WebAssembly?":                   "",
+		"How do I configure a reverse proxy with WAF disabled?":                            "",
+		"How do I cache responses with WAF and WASM plugins turned off?":                   "",
+		"How do I configure a reverse proxy with WAF off and WebAssembly plugins?":         "wasm_plugins",
+		"How do I configure a reverse proxy with WAF enabled?":                             "waf",
+		"How do I configure a reverse proxy with WAF not enabled?":                         "",
+		"How do I configure a reverse proxy with WAF and WebAssembly both disabled?":       "",
+		"How do I configure a reverse proxy with WAF never turned on?":                     "",
+		"How do I configure a reverse proxy with WAF set to off?":                          "",
+		"How do I configure a reverse proxy with disabled WAF and WASM?":                   "",
+		"How do I configure a reverse proxy with WAF entirely switched off?":               "",
+		"How do I configure a reverse proxy with WAF not enabled and WebAssembly plugins?": "wasm_plugins",
+		"How do I configure a reverse proxy with WAF both enabled and tuned?":              "waf",
+		"How do I configure a reverse proxy with WAF not blocking requests?":               "waf",
+		"Why is WAF not enabled on my route?":                                              "waf",
+		"Why is WAF disabled on my route?":                                                 "waf",
+		"Why does WAF return no response?":                                                 "waf",
+	} {
+		if got := strings.Join(namedCapabilities(question), ","); got != want {
+			t.Errorf("namedCapabilities(%q) = %q, want %q", question, got, want)
+		}
+	}
+}
+
+// TestCapabilityMentionKinds classifies each way a question can mention a
+// capability: required (the answer depends on it), optional (wanted only
+// where compiled), excluded, and incidental (its name's words occur apart).
+func TestCapabilityMentionKinds(t *testing.T) {
+	for question, want := range map[string][2]string{
+		"How do I set up HTTP/3 while leaving WAF disabled?":                     {"http3", ""},
+		"How do I enable HTTP/3 and keep WebAssembly plugins turned off?":        {"http3", ""},
+		"How does caching behave when WAF is disabled?":                          {"", ""},
+		"How do I set up HTTP/3, but WAF off?":                                   {"http3", ""},
+		"How do I set up HTTP/3 with WAF?":                                       {"http3,waf", ""},
+		"How do I keep WAF enabled?":                                             {"waf", ""},
+		"How do I get WAF disabled?":                                             {"waf", ""},
+		"Is WAF disabled when HTTP/3 is enabled?":                                {"http3,waf", ""},
+		"How do I set up HTTP/3, optionally with WAF?":                           {"http3", "waf"},
+		"How do I enable HTTP/3 with WAF if available?":                          {"http3", "waf"},
+		"How do I proxy with or without WebAssembly plugins?":                    {"", "wasm_plugins"},
+		"How do I use WAF, optionally with WASM, and require WAF everywhere?":    {"waf", "wasm_plugins"},
+		"How do I enable WAF if available and why is WAF blocking?":              {"waf", ""},
+		"How do I configure WAF if possible?":                                    {"waf", ""},
+		"How do I configure WAF (if possible)?":                                  {"waf", ""},
+		"How do I enable HTTP/3 and configure WAF if available?":                 {"http3", "waf"},
+		"Can I serve HTTP/3 traffic, also WAF if available?":                     {"http3", "waf"},
+		"How do I set up HTTP/3? WAF if available.":                              {"http3", "waf"},
+		"How do I set up HTTP/3 behind a WAF if available?":                      {"http3", "waf"},
+		"How do I serve HTTP/3 if supported?":                                    {"http3", ""},
+		"How do I tune WAF rules if available?":                                  {"waf", ""},
+		"How do I tune and harden WAF rules if available?":                       {"waf", ""},
+		"How do I monitor WAF if available?":                                     {"waf", ""},
+		"How do I set up a reverse proxy and WAF if available?":                  {"", "waf"},
+		"How do I put my site behind WAF if available?":                          {"", "waf"},
+		"How do I tune caching? WAF if available.":                               {"", "waf"},
+		"How do I configure? WAF if available.":                                  {"waf", ""},
+		"How do I install, configure and enable WAF if available?":               {"waf", ""},
+		"How do I deploy, configure and enable WAF if supported?":                {"waf", ""},
+		"How do I enable caching and WAF if available?":                          {"", "waf"},
+		"How do I enable caching, WASM plugins if available?":                    {"", "wasm_plugins"},
+		"With WAF if available, how do I configure caching?":                     {"", "waf"},
+		"Using WASM plugins where supported, how do I rewrite headers?":          {"", "wasm_plugins"},
+		"How do I configure, with WAF if available, a reverse proxy?":            {"", "waf"},
+		"Behind a WAF if available, how do I set up a reverse proxy?":            {"", "waf"},
+		"How do I run Jul behind a WAF if available?":                            {"", "waf"},
+		"How do I start Jul with HTTP/3 if available?":                           {"", "http3"},
+		"How do I deploy Jul with ACME if available?":                            {"", "acme"},
+		"How do I configure WAF if available on my site?":                        {"waf", ""},
+		"How do I set up a reverse proxy protected by WAF if available?":         {"", "waf"},
+		"How do I configure a reverse proxy in front of WAF if available?":       {"", "waf"},
+		"How do I configure rate limiting on top of WAF if available?":           {"", "waf"},
+		"How do I configure caching as well as WAF if available?":                {"", "waf"},
+		"How do I start using WAF if available?":                                 {"waf", ""},
+		"How do I get started with WAF if available?":                            {"waf", ""},
+		"WAF if available, how do I configure it?":                               {"waf", ""},
+		"How do I set up a reverse proxy with the WAF if available?":             {"", "waf"},
+		"How do I route application traffic to a web server through a firewall?": {"", ""},
+		"Which firewall sits in front of my web application?":                    {"", ""},
+		"How do I configure Web Application Firewalls?":                          {"waf", ""},
+		"How do I configure the web application firewall?":                       {"waf", ""},
+		"How do I set up Let’s Encrypt?":                                         {"acme", ""},
+		"How do I deploy Jul on Kubernetes?":                                     {"", ""},
+		"How do I discover upstreams from Kubernetes?":                           {"kubernetes", ""},
+		"Does DNS discovery work in Kubernetes?":                                 {"", ""},
+		"Can I use Consul service discovery on Kubernetes?":                      {"consul", ""},
+		"Consul discovery on Kubernetes":                                         {"consul", ""},
+		"Can I use dns_srv discovery on Kubernetes?":                             {"", ""},
+		"How does Kubernetes service discovery work?":                            {"kubernetes", ""},
+		"How do I proxy without WAF/WASM?":                                       {"", ""},
+		"How do I set up WAF/WASM?":                                              {"waf,wasm_plugins", ""},
+		"How do I keep the WAF off for the /health route?":                       {"waf", ""},
+		"How do I configure a reverse proxy and keep WAF off?":                   {"", ""},
+		"I don't have WAF enabled, how do I turn it on?":                         {"waf", ""},
+		"We don't have WAF, how do I proxy to a backend?":                        {"", ""},
+		"We don't use WAF, WASM is what we need. How do I load one?":             {"wasm_plugins", ""},
+	} {
+		required, optional := capabilityMentions(question)
+		if got := [2]string{strings.Join(required, ","), strings.Join(optional, ",")}; got != want {
+			t.Errorf("capabilityMentions(%q) = %q, want %q", question, got, want)
+		}
+	}
+	for question, want := range map[string]string{
+		"How do I set up HTTP/3, optionally with WAF?":           "how do i set up http/3",
+		"Optionally with WAF?":                                   "Optionally with WAF?",
+		"How do I proxy, optionally with HTTP/3 or WAF?":         "how do i proxy optionally with http/3 or",
+		"How do I set up HTTP/3 with WAF?":                       "How do I set up HTTP/3 with WAF?",
+		"Where do I put the Web Application Firewall config?":    "where do i put the web application firewall waf config",
+		"How do I route traffic to a web server via a firewall?": "How do I route traffic to a web server via a firewall?",
+	} {
+		if got := lookupQuestion(question, map[string]bool{"http3": true}); got != want {
+			t.Errorf("lookupQuestion(%q) = %q, want %q", question, got, want)
+		}
+	}
+	if _, left := lookupTerms("Optionally with WAF?", map[string]bool{"http3": true}); left {
+		t.Error("lookupTerms left words of an optional span naming only a missing capability")
+	}
+	if _, left := lookupTerms("How do I set up HTTP/3?", map[string]bool{"http3": true}); !left {
+		t.Error("lookupTerms dropped a question with nothing optional")
+	}
+	if got, _ := rankingTerms("How do I monitor latency without OpenTelemetry traces?", nil); !strings.Contains(got, "opentelemetry") {
+		t.Errorf("rankingTerms dropped the excluded feature's name: %q", got)
+	}
+	if got, _ := lookupTerms("How do I monitor latency without OpenTelemetry traces?", nil); strings.Contains(got, "opentelemetry") {
+		t.Errorf("lookupTerms kept the excluded feature's name: %q", got)
+	}
+	for question, want := range map[string]string{
+		"How do I proxy without having to enable WAF & WASM?":                                "waf,wasm_plugins",
+		"How do I proxy when WAF isn't enabled?":                                             "waf",
+		"How do I set up HTTP/3 without WAF?":                                                "waf",
+		"How do I set up WAF?":                                                               "",
+		"We don't have WAF, how do I proxy?":                                                 "waf",
+		"I don't have WAF, how do I get it?":                                                 "",
+		"Without Brotli, how do I get it to compress responses?":                             "brotli",
+		"How do I avoid ACME rate limits?":                                                   "",
+		"Why is my browser not using HTTP/3?":                                                "",
+		"Are clients not using QUIC?":                                                        "",
+		"Are we not using WAF?":                                                              "waf",
+		"How do I proxy, not using WAF?":                                                     "waf",
+		"How do I proxy without WAF enabled?":                                                "waf",
+		"How do I avoid WAF?":                                                                "waf",
+		"How do I configure a no-WAF reverse proxy?":                                         "waf",
+		"Our upstreams don't use WAF; how do I add them to a pool?":                          "waf",
+		"Without WAF, how do I enable it to rewrite headers?":                                "waf",
+		"I don't have WAF yet, how do I turn it on?":                                         "",
+		"We don't have WAF yet, how do I add an optional one?":                               "",
+		"How do I monitor latency without OpenTelemetry traces?":                             "otel",
+		"How do I load balance without Consul yet?":                                          "consul",
+		"How do I compress responses without Brotli first?":                                  "brotli",
+		"How do I set up rate limiting without WAF protection?":                              "waf",
+		"How do I avoid WebAssembly plugin timeouts?":                                        "",
+		"How do I avoid ACME HTTP-01 challenge errors?":                                      "",
+		"How do I avoid Kubernetes endpoint churn?":                                          "",
+		"How do I avoid zstd compression overhead?":                                          "",
+		"How do I load balance without Consul yet, to stop errors?":                          "consul",
+		"How do I throttle clients without WAF using rate limits?":                           "waf",
+		"How do I reduce latency without HTTP/3 by tuning timeouts?":                         "http3",
+		"How do I avoid WASM memory leaks?":                                                  "",
+		"How do I avoid WAF entirely?":                                                       "waf",
+		"How do I proxy without WAF rules engine errors?":                                    "",
+		"How do I renew certificates without ACME downtime?":                                 "",
+		"How do I rotate certificates without ACME interruptions?":                           "",
+		"How do I reload rules without WAF downtime?":                                        "",
+		"How can I discover upstreams and avoid a Consul dependency?":                        "consul",
+		"How do I serve HTTPS and avoid an ACME dependency?":                                 "acme",
+		"How do I extend jul and avoid WASM lock-in?":                                        "wasm_plugins",
+		"How do I avoid WAF blocking uploads?":                                               "",
+		"How do I avoid WAF rejecting legitimate requests?":                                  "",
+		"How do I proxy without WAF interfering?":                                            "",
+		"How do I renew certificates without ACME failing?":                                  "",
+		"How do I serve HTTPS without ACME? Failing that, how do I use my own certificate?":  "acme",
+		"How do I configure a reverse proxy without WAF (or WebAssembly)?":                   "waf,wasm_plugins",
+		"How do I configure a reverse proxy with WAF (and WASM) disabled?":                   "waf,wasm_plugins",
+		"How do I proxy with WAF (disabled)?":                                                "waf",
+		"How do I proxy with WAF (enabled)?":                                                 "",
+		"Without WAF. Or WebAssembly. How do I configure a reverse proxy?":                   "waf,wasm_plugins",
+		"How do I configure a reverse proxy without WAF; or WASM?":                           "waf,wasm_plugins",
+		"How do I proxy without WAF. And how do I add TLS?":                                  "waf",
+		"How do I serve HTTPS without ACME? And HTTP/3 too?":                                 "acme",
+		"Without Brotli. And zstd compression, how does it work?":                            "brotli",
+		"Without Brotli. Or zstd compression, how does it work?":                             "brotli",
+		"I run Jul with Consul. Removed services still get traffic, why?":                    "",
+		"Running with WASM plugins. Unused plugins, do they cost memory?":                    "",
+		"I'm running with WAF. Off-peak traffic gets 403s, why?":                             "",
+		"We don't use WAF. Nor WASM. How do I proxy?":                                        "waf,wasm_plugins",
+		"I want WAF. Or is WebAssembly better?":                                              "",
+		"How do I configure rate limiting (without WAF) and WebAssembly plugins?":            "waf",
+		"How do I run Jul with Consul (and WAF disabled)?":                                   "waf",
+		"How do I enable Brotli (without zstd) and HTTP/3?":                                  "zstd",
+		"How do I set up a reverse proxy (no WAF)?":                                          "waf",
+		"How do I set up a reverse proxy without (WAF or WebAssembly)?":                      "waf,wasm_plugins",
+		"How do I set up a reverse proxy, without (the) WAF?":                                "waf",
+		"How do I set up a reverse proxy without the (WAF)?":                                 "waf",
+		"How do I configure a reverse proxy (no WebAssembly plugins)?":                       "wasm_plugins",
+		"How do I configure a reverse proxy (WebAssembly plugins disabled)?":                 "wasm_plugins",
+		"How do I configure a reverse proxy (both WAF and WebAssembly disabled)?":            "waf,wasm_plugins",
+		"How do I configure a reverse proxy (no WAF, no WebAssembly)?":                       "waf,wasm_plugins",
+		"How do I configure a reverse proxy (no WAF rules or WASM plugins)?":                 "waf,wasm_plugins",
+		"How do I configure a reverse proxy (no external WAF)?":                              "waf",
+		"How do I configure a reverse proxy (no WAF or)?":                                    "",
+		"How do I configure a reverse proxy (neither WAF nor WebAssembly)?":                  "waf,wasm_plugins",
+		"How do I set up a reverse proxy with WAF (if available)?":                           "",
+		"How do I configure a reverse proxy (WAF enabled)?":                                  "",
+		"How do I configure a reverse proxy (WAF and WebAssembly)?":                          "",
+		"How do I configure a reverse proxy (no WAF, with WebAssembly)?":                     "",
+		"How do I set up a reverse proxy (WAF and WASM turned off)?":                         "waf,wasm_plugins",
+		"How do I proxy with WAF (not enabled)?":                                             "waf",
+		"How do I set up a reverse proxy (e.g. WAF)?":                                        "",
+		"How do I configure a reverse proxy without WAF (or WASM?":                           "waf,wasm_plugins",
+		"How do I serve HTTPS without ACME (failing over to a manual certificate)?":          "acme",
+		"How do I configure the proxy without WASM; returning custom headers is all I need.": "wasm_plugins",
+		"How do I configure a reverse proxy without WAF... or WebAssembly?":                  "waf,wasm_plugins",
+		"How do I proxy without WAF blocking uploads?":                                       "",
+		"How do I proxy without WAF using rate limits failing?":                              "waf",
+		"How do I load balance without a Consul dependency?":                                 "consul",
+		"How do I serve static files while avoiding Brotli during development?":              "brotli",
+		"How do I compress responses avoiding zstd keeping gzip?":                            "zstd",
+		"How do I configure upstreams avoiding Consul leaving static backends?":              "consul",
+		"How do I proxy gRPC avoiding Consul during testing?":                                "consul",
+		"How do I compress responses avoiding Brotli serving gzip?":                          "brotli",
+		"How do I serve HTTPS avoiding ACME bringing my own certificates?":                   "acme",
+		"How do I throttle clients avoiding WAF applying rate limits?":                       "waf",
+		"How do I add auth while avoiding WASM writing Go middleware?":                       "wasm_plugins",
+		"How do I avoid WAF interfering with uploads?":                                       "",
+		"How do I avoid Coraza flagging JSON bodies?":                                        "",
+	} {
+		if got := strings.Join(excludedCapabilities(question), ","); got != want {
+			t.Errorf("excludedCapabilities(%q) = %q, want %q", question, got, want)
+		}
+	}
+	if _, err := evaluationProfile("lean+nope"); err == nil {
+		t.Error("evaluationProfile accepted an unknown capability")
+	}
+	if _, err := evaluationProfile("http3"); err == nil {
+		t.Error("evaluationProfile accepted a profile without a base")
 	}
 }

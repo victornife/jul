@@ -49,6 +49,9 @@ inside the immutable release archives. They do not close the partial-audit ledge
 - **[Ask Jul first-time guide](ask-jul.md)** — optional, opt-in documentation
   help in `jul ask` and the Console: build, first conversation, follow-ups,
   provider setup, reading results and troubleshooting.
+- **[Ask Jul feature coverage](ask-jul-coverage.md)** — which feature families
+  Ask Jul explains, diagnoses, proposes or verifies, on which builds and
+  surfaces, and the native alternative where it stops.
 - **[Configuration concepts](configuration.md)** — human-authored structure,
   examples, trade-offs and workflows.
 - **[Generated configuration reference](generated/config-reference.md)** —

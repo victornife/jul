@@ -197,7 +197,7 @@ var (
 		any no`)
 	// adverbs may sit between a verb and its object ("only the", "also the").
 	adverbs = wordSet(`not only also just even still always never all both exactly really already then
-		up down out off back actually ever generally usually`)
+		up down out off back actually ever generally usually optionally`)
 	// wordsBeforeNouns end a backward scan for a relative clause's noun.
 	wordsBeforeNouns = wordSet(`the a an any no every each some another one`)
 	// whWords open a question clause before its auxiliary.

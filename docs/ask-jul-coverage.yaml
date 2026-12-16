@@ -1,0 +1,479 @@
+# docs/ask-jul-coverage.yaml
+#
+# Ask Jul feature-family coverage (#804). This file owns only the mapping from
+# shipped feature families to Ask Jul grounding and to the Diagnose, Propose
+# and Apply/Verify journeys. Other facts stay with their canonical owners:
+#   - feature rows, maturity and delivery: docs/feature-status.yaml
+#   - compiled build capabilities: internal/buildcaps (jul capabilities --json)
+#   - embedded documentation sources: internal/askjul/corpus/selection.toml
+#   - held-out grounding cases: internal/askjul/corpus/evaluation.toml
+#   - CLI and API entry points: cmd/jul/help.go and docs/generated/openapi.json
+#
+# scripts/askjul-coverage.py checks this file against those owners and renders
+# docs/ask-jul-coverage.md. Run it with --write after any edit; CI runs --check.
+#
+# Adding a feature: a new docs/feature-status.yaml row fails the check until it
+# is assigned to exactly one family below. A new build capability fails until a
+# family names it in `requires` or `optional`. A family that needs a capability
+# must cite only corpus topics that carry that capability, so Ask Jul reports
+# an unsupported build instead of answering as if the feature were compiled.
+#
+# Stage levels:
+#   qualified   - checked in CI at the stated scope; needs evidence and owner
+#   partial     - works for a bounded scope stated in `note`; needs evidence
+#   deferred    - planned in a named later tranche; native tools remain
+#   unavailable - no Ask Jul path; use the native tools named in `note`
+#
+# Explain `qualified` means held-out questions select the right sources and
+# report the right build availability. It does not grade provider answers:
+# evaluation.toml records provider_answer_quality separately.
+
+version: 1
+updated: '2026-12-15'
+owner: '@victornife'
+families:
+- id: routes
+  name: Routing and core HTTP
+  features: [core-http, CGC-ROUTE, CGC-IN, SEND-TIMEOUT, WS-EXT-CONNECT, HTTP-UNIX]
+  requires: []
+  optional: [http3]
+  docs: [core-http.md, configuration.md, unix-http-upstreams.md]
+  topics: [route-selection, first-proxy, 'http-*', config-servers, config-serverslocations, route-tester, diagnose-first-use]
+  surfaces:
+    cli: [jul check, jul diagnose, jul propose, jul apply, jul rollback]
+    api: [/api/v1/routes/test, /api/v1/diagnose, /api/v1/diagnose/proposal]
+    console: [Operations → Diagnose, Help → Ask Jul]
+  explain:
+    level: qualified
+    cases: [route-mismatch-free-text, route-prefix-lean, route-prefix-full, routes-follow-up-test,
+      routes-switch-from-cache, proxy-without-wasm-lean, proxy-without-wasm-full, proxy-without-wasm-plugins-lean,
+      proxy-without-waf-or-wasm-lean, proxy-without-waf-or-wasm-full, proxy-without-optional-wasm-plugins-lean,
+      proxy-with-no-waf-or-wasm-lean, proxy-with-waf-disabled-lean, proxy-with-waf-not-enabled-lean,
+      proxy-with-waf-and-wasm-both-disabled-lean]
+    evidence: https://github.com/victornife/jul/issues/804
+  diagnose:
+    level: qualified
+    note: Route selection and upstream attribution for the scenarios in the
+      Diagnose fixture ground truth.
+    evidence: ../examples/ask-jul-baseline/diagnose/ground-truth.json
+  propose:
+    level: partial
+    note: Only the fixed S1 route-removal correction, revalidated against one
+      finding. Jul never applies it.
+    evidence: https://github.com/victornife/jul/issues/792
+  apply_verify:
+    level: partial
+    note: Native apply or file edit, then operator-triggered verification and
+      explicit recovery for S1 and the P1 pool change, in both authority modes.
+    evidence: ../examples/ask-jul-baseline/diagnose/verify-recover.md
+
+- id: upstreams
+  name: Upstreams, health and resilience
+  features: [CGC-RES, APP-OUTCOME, UT-BE, LB-AFFINITY, Y1-05]
+  requires: []
+  optional: [stream_proxy, grpc, console, importer]
+  docs: [upstreams.md, health.md]
+  topics: ['upstreams-*', 'health-*', config-upstreams]
+  surfaces:
+    cli: [jul check, jul diagnose, jul status]
+    api: [/api/v1/diagnose]
+    console: [Operations → Diagnose]
+  explain:
+    level: qualified
+    cases: [upstream-retries, upstreams-follow-up, upstreams-switch-from-routes]
+    evidence: https://github.com/victornife/jul/issues/804
+  diagnose:
+    level: partial
+    note: Upstream attempts and the responding backend inside a route finding;
+      no standalone upstream or health diagnosis.
+    evidence: ../examples/ask-jul-baseline/diagnose/ground-truth.json
+  propose:
+    level: unavailable
+    note: Edit the pool with jul plan and jul apply or the file-owned source.
+  apply_verify:
+    level: partial
+    note: Verification of one operator-authored pool change (P1) that must
+      show the ordered retry; Jul authors no upstream change.
+    evidence: https://github.com/victornife/jul/issues/814
+
+- id: caching
+  name: Response cache
+  features: [core-cache, CACHE-LARGE-RANGE, CACHE-OPS-01, CACHE-OPS-02, CACHE-OPS-03, CACHE-OPS-04]
+  requires: []
+  optional: [console]
+  docs: [cache.md, configuration.md, remote-cli.md]
+  topics: ['cache-*', config-cache, config-opt-in-cache-decision-evidence, remote-cache-metadata-inspection,
+    remote-scoped-cache-invalidation-jul-cache-purge, remote-cache-cutover-on-configuration-changes]
+  surfaces:
+    cli: [jul cache inspect, jul cache purge]
+    api: [/api/v1/cache/inspect, /api/v1/cache/purge/preview]
+    console: [Traffic → Cache inspector, Traffic → Cache invalidation]
+  explain:
+    level: qualified
+    cases: [cache-why-not-served, cache-recent-decisions, cache-bypass-meaning, cache-bypass-follow-up,
+      cache-switch-from-check]
+    evidence: https://github.com/victornife/jul/issues/804
+  diagnose:
+    level: deferred
+    note: Route-scoped cache miss or bypass diagnosis is the Track B tranche
+      of issue 804. Use jul cache inspect meanwhile.
+    evidence: https://github.com/victornife/jul/issues/804
+  propose:
+    level: unavailable
+    note: Purge stays on its native preview and confirmation workflow
+      (jul cache purge --preview) under cache:purge.
+  apply_verify:
+    level: unavailable
+    note: Re-read jul cache inspect after a native purge or configuration change.
+
+- id: waf
+  name: Web application firewall
+  features: [Y2-06, WAF-PROVENANCE, WAF-OPS]
+  requires: [waf]
+  optional: [console]
+  docs: [waf.md]
+  topics: ['waf-*', cli-jul-waf, remote-waf-outcome-events-jul-waf-events]
+  surfaces:
+    cli: [jul waf <subcmd>, jul waf events]
+    api: [/api/v1/waf/events]
+    console: [Security → WAF]
+  explain:
+    level: qualified
+    cases: [waf-location-lean, waf-location-full, waf-mode-lean, waf-mode-full, waf-config-spelled-out-lean,
+      waf-config-spelled-out-full, waf-follow-up-full, waf-switch-full, waf-switch-lean, proxy-with-waf-enabled-lean,
+      http3-with-waf-http3-only, firewall-words-apart-waf-only]
+    evidence: https://github.com/victornife/jul/issues/804
+  diagnose:
+    level: deferred
+    note: Needs its own feature-domain tranche once operator tasks and evidence
+      owners are known. Use jul waf events meanwhile.
+    evidence: https://github.com/victornife/jul/issues/804
+  propose:
+    level: deferred
+    note: Tuning stays on jul waf evaluate and its reviewable exceptions.
+    evidence: https://github.com/victornife/jul/issues/804
+  apply_verify:
+    level: deferred
+    note: Native WAF promotion and asset verification remain the owners.
+    evidence: https://github.com/victornife/jul/issues/804
+
+- id: wasm
+  name: WebAssembly plugins
+  features: [Y2-02, WASM-ABI2]
+  requires: [wasm_plugins]
+  optional: [console]
+  docs: [plugins.md, abi.md]
+  topics: ['wasm-*', config-plugins, troubleshoot-plugins, troubleshoot-plugin-development]
+  surfaces:
+    cli: [jul check]
+    api: []
+    console: [Plugins]
+  explain:
+    level: qualified
+    cases: [wasm-response-lean, wasm-response-full, wasm-abi-full, wasm-follow-up-full, wasm-switch-full,
+      wasm-switch-lean, wasm-plugin-without-console-lean,
+      proxy-without-waf-with-wasm-lean]
+    evidence: https://github.com/victornife/jul/issues/804
+  diagnose:
+    level: deferred
+    note: Needs its own feature-domain tranche.
+    evidence: https://github.com/victornife/jul/issues/804
+  propose:
+    level: deferred
+    note: Needs its own feature-domain tranche.
+    evidence: https://github.com/victornife/jul/issues/804
+  apply_verify:
+    level: deferred
+    note: Module upload and pinning stay on their native workflow.
+    evidence: https://github.com/victornife/jul/issues/804
+
+- id: grpc
+  name: gRPC passthrough and transcoding
+  features: [Y2-01, Y2-04, GRPC-HC]
+  requires: [grpc]
+  optional: []
+  docs: [grpc-proxy.md, grpc-transcoding.md, health.md]
+  topics: ['grpc-*', config-grpc-json-transcoding-grpc-build-tag]
+  surfaces:
+    cli: [jul check]
+    api: []
+    console: []
+  explain:
+    level: qualified
+    cases: [grpc-rest-lean, grpc-transcoding-limits-full, grpc-follow-up-full, grpc-switch-full, grpc-switch-lean]
+    evidence: https://github.com/victornife/jul/issues/804
+  diagnose:
+    level: deferred
+    note: Needs its own feature-domain tranche.
+    evidence: https://github.com/victornife/jul/issues/804
+  propose:
+    level: deferred
+    note: Needs its own feature-domain tranche.
+    evidence: https://github.com/victornife/jul/issues/804
+  apply_verify:
+    level: deferred
+    note: Needs its own feature-domain tranche.
+    evidence: https://github.com/victornife/jul/issues/804
+
+- id: tls
+  name: TLS, automatic HTTPS and mTLS
+  features: [Y1-01, ACME-DNS01, Y2-07, MTLS-HOT]
+  requires: []
+  optional: [acme]
+  docs: [tls-acme.md, mtls.md, configuration.md]
+  topics: ['acme-*', config-tls, config-automatic-https-acme, start-enable-tls]
+  surfaces:
+    cli: [jul check]
+    api: []
+    console: []
+  explain:
+    level: partial
+    note: ACME sources are capability-gated; no held-out TLS question yet.
+    evidence: https://github.com/victornife/jul/issues/804
+  diagnose: {level: unavailable, note: Use jul check and jul doctor.}
+  propose: {level: unavailable, note: Edit TLS settings with jul plan and jul apply.}
+  apply_verify: {level: unavailable, note: Use jul status after a native apply.}
+
+- id: http3
+  name: HTTP/3 over QUIC
+  features: [Y1-11, WS-H3-UPSTREAM]
+  requires: [http3]
+  optional: [console]
+  docs: [http3.md, upstreams.md]
+  topics: ['http3-*', config-http3-quic]
+  surfaces:
+    cli: [jul check]
+    api: []
+    console: []
+  explain:
+    level: qualified
+    cases: [unsupported-http3, http3-enable-full, http3-follow-up-full, http3-switch-full, http3-switch-lean,
+      http3-leaving-waf-disabled-http3-only, http3-leaving-waf-disabled-waf-only, http3-keeping-wasm-off-http3-only,
+      http3-with-waf-lean, http3-optionally-waf-http3-only, http3-waf-if-available-http3-only]
+    evidence: https://github.com/victornife/jul/issues/804
+  diagnose: {level: unavailable, note: Use jul check and the HTTP/3 metrics.}
+  propose: {level: unavailable, note: Edit listeners with jul plan and jul apply.}
+  apply_verify: {level: unavailable, note: Use jul status after a native apply.}
+
+- id: stream
+  name: L4 stream proxy
+  features: [Y2-03, L4-ALPN]
+  requires: [stream_proxy]
+  optional: []
+  docs: [stream.md, stream-proxy.md, stream-alpn.md]
+  topics: ['stream-*', config-stream]
+  surfaces:
+    cli: [jul check]
+    api: []
+    console: []
+  explain:
+    level: partial
+    note: Stream sources are capability-gated; no held-out stream question yet.
+    evidence: https://github.com/victornife/jul/issues/804
+  diagnose: {level: unavailable, note: Use jul check and the stream metrics.}
+  propose: {level: unavailable, note: Edit stream rules with jul plan and jul apply.}
+  apply_verify: {level: unavailable, note: Use jul status after a native apply.}
+
+- id: compression
+  name: Response compression
+  features: [Y1-02]
+  requires: []
+  optional: [brotli, zstd]
+  docs: [compression.md, configuration.md]
+  topics: [config-compression]
+  surfaces:
+    cli: [jul check]
+    api: []
+    console: []
+  explain:
+    level: partial
+    note: Only the configuration reference is embedded; Brotli and Zstd
+      availability comes from the build-capabilities source.
+    evidence: https://github.com/victornife/jul/issues/804
+  diagnose: {level: unavailable, note: Inspect response headers with your client.}
+  propose: {level: unavailable, note: "Edit [compression] with jul plan and jul apply."}
+  apply_verify: {level: unavailable, note: Use jul status after a native apply.}
+
+- id: access-security
+  name: Authentication, secrets and egress
+  features: [Y1-04, SEC-1, SEC-EGRESS, SEC-OPS, ADMIN-OIDC]
+  requires: []
+  optional: [console, waf]
+  docs: [auth.md, secrets.md, egress.md, security-posture.md, admin-oidc.md]
+  topics: ['auth-*', 'secrets-*', config-egress, config-serverslocationsauth, config-admin-oidc]
+  surfaces:
+    cli: [jul check, jul posture]
+    api: []
+    console: [Security]
+  explain:
+    level: partial
+    note: Authentication and secrets guides are embedded; no held-out
+      access-security question yet.
+    evidence: https://github.com/victornife/jul/issues/804
+  diagnose: {level: unavailable, note: Use jul posture and the access log.}
+  propose: {level: unavailable, note: Edit policy with jul plan and jul apply.}
+  apply_verify: {level: unavailable, note: Use jul posture after a native apply.}
+
+- id: traffic-protection
+  name: Rate limits, quotas, admission and pacing
+  features: [Y1-03, APP-QUOTA, EARLY-ADMISSION, HTTP-GET-PACING, HTTP-POST-PACING, HTTP-UPLOAD-PACING]
+  requires: []
+  optional: [console]
+  docs: [ratelimit.md, download-pacing.md, upload-pacing.md, configuration.md]
+  topics: [config-rate-limit, upstreams-admission-and-overload-control]
+  surfaces:
+    cli: [jul check]
+    api: []
+    console: [Traffic]
+  explain:
+    level: partial
+    note: Only the rate-limit reference and upstream admission are embedded;
+      quota and pacing guides are not.
+    evidence: https://github.com/victornife/jul/issues/804
+  diagnose: {level: unavailable, note: Use the quota and pacing metrics.}
+  propose: {level: unavailable, note: Edit policy with jul plan and jul apply.}
+  apply_verify: {level: unavailable, note: Use jul status after a native apply.}
+
+- id: observability
+  name: Metrics, tracing, logs and diagnostics
+  features: [Y1-10, ROUTE-METRICS, OPS-DIAG, OPS-RESOURCES, OPS-DIAG-UX]
+  requires: []
+  optional: [otel, console]
+  docs: [otel.md, observability.md, diagnostics.md, configuration.md]
+  topics: ['otel-*', 'diagnostics-*', config-observabilityaccess-log, config-observabilitymetrics,
+    config-observabilitytracing]
+  surfaces:
+    cli: [jul doctor, jul support-bundle, jul diagnostics]
+    api: []
+    console: [Operations]
+  explain:
+    level: partial
+    note: OTel sources are capability-gated; no held-out observability question
+      yet.
+    evidence: https://github.com/victornife/jul/issues/804
+  diagnose: {level: unavailable, note: Use jul doctor and jul support-bundle.}
+  propose: {level: unavailable, note: Edit observability with jul plan and jul apply.}
+  apply_verify: {level: unavailable, note: Use jul status after a native apply.}
+
+- id: config-lifecycle
+  name: Configuration, reload and authority
+  features: [reload-tx, HR-SELECTED, AUTO-AUTH, AUTO-CONTRACT, Y1-08, KEYLESS-LOOPBACK]
+  requires: []
+  optional: [console]
+  docs: [reload-semantics.md, hot-reload-strategy.md, zeroconf.md, effective-versions.md, generated/config-reference.md]
+  topics: [configuration-authority, 'reload-*', 'zeroconf-*', cli-check]
+  surfaces:
+    cli: [jul check, jul lint, jul plan, jul apply, jul stage, jul rollback, jul status]
+    api: []
+    console: [Configuration]
+  explain:
+    level: qualified
+    cases: [self-contained-check-that-clause, command-lookup-jul-check, lifecycle-follow-up,
+      lifecycle-switch-from-cache]
+    evidence: https://github.com/victornife/jul/issues/804
+  diagnose: {level: unavailable, note: Use jul status and jul diff.}
+  propose: {level: unavailable, note: Use jul plan.}
+  apply_verify:
+    level: partial
+    note: Rollback preview and recovery are exercised only by the S1 fixture.
+    evidence: ../examples/ask-jul-baseline/diagnose/verify-recover.md
+
+- id: admin-automation
+  name: Admin API, remote CLI and admin TLS
+  features: [AUTO-API, AUTO-CLI, ADMIN-TLS]
+  requires: []
+  optional: []
+  docs: [admin-api.md, remote-cli.md, deployment.md]
+  topics: ['remote-*', config-admin, cli-at-a-glance]
+  surfaces:
+    cli: [jul status, jul diagnostics, jul export]
+    api: [/api/v1/routes]
+    console: []
+  explain:
+    level: partial
+    note: Remote CLI and admin configuration are embedded; the admin API guide
+      is not.
+    evidence: https://github.com/victornife/jul/issues/804
+  diagnose: {level: unavailable, note: Use jul diagnostics.}
+  propose: {level: unavailable, note: Not applicable.}
+  apply_verify: {level: unavailable, note: Not applicable.}
+
+- id: console
+  name: Console
+  features: [Y1-07]
+  requires: [console]
+  optional: []
+  docs: [console.md]
+  topics: [start-enable-the-admin-console, troubleshoot-admin-console]
+  surfaces:
+    cli: []
+    api: []
+    console: [Help → Ask Jul]
+  explain:
+    level: partial
+    note: Enabling and troubleshooting the Console are embedded and
+      capability-gated; the Console guide is not.
+    evidence: https://github.com/victornife/jul/issues/804
+  diagnose: {level: unavailable, note: Use the Console's own health and status views.}
+  propose: {level: unavailable, note: Not applicable.}
+  apply_verify: {level: unavailable, note: Not applicable.}
+
+- id: migration
+  name: NGINX import and migration assessment
+  features: [Y1-09, MIG-ASSESS]
+  requires: [importer]
+  optional: []
+  docs: [nginx-importer.md, nginx-assessment.md]
+  topics: [nginx-importer]
+  surfaces:
+    cli: [jul import nginx]
+    api: []
+    console: []
+  explain:
+    level: partial
+    cases: [importer-import-lean, importer-import-full]
+    note: Import questions are grounded and build-accurate, but "convert my
+      nginx.conf" finds no source because the importer guide is not embedded.
+    evidence: https://github.com/victornife/jul/issues/804
+  diagnose: {level: unavailable, note: Use jul import nginx --assess.}
+  propose: {level: unavailable, note: Not applicable.}
+  apply_verify: {level: unavailable, note: Not applicable.}
+
+- id: discovery
+  name: Service discovery
+  features: [Y2-05]
+  requires: []
+  optional: [consul, kubernetes]
+  docs: [service-discovery.md]
+  topics: [troubleshoot-service-discovery]
+  surfaces:
+    cli: [jul check]
+    api: []
+    console: []
+  explain:
+    level: partial
+    note: Only troubleshooting is embedded; the discovery guide is not, and
+      Consul and Kubernetes availability comes from build-capabilities.
+    evidence: https://github.com/victornife/jul/issues/804
+  diagnose: {level: unavailable, note: Use jul status and the discovery metrics.}
+  propose: {level: unavailable, note: Not applicable.}
+  apply_verify: {level: unavailable, note: Not applicable.}
+
+- id: deployment
+  name: Packaging and deployment
+  features: [DEPLOY-PKG]
+  requires: []
+  optional: []
+  docs: [deployment.md, deployment-journeys.md]
+  topics: ['journeys-*', cli-jul-healthcheck]
+  surfaces:
+    cli: [jul healthcheck]
+    api: []
+    console: []
+  explain:
+    level: partial
+    note: Deployment journeys are embedded; no held-out deployment question yet.
+    evidence: https://github.com/victornife/jul/issues/804
+  diagnose: {level: unavailable, note: Use jul doctor.}
+  propose: {level: unavailable, note: Not applicable.}
+  apply_verify: {level: unavailable, note: Not applicable.}

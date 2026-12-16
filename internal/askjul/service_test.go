@@ -428,7 +428,10 @@ func TestAskJulReferenceDecisionReachesPreviewAndPayload(t *testing.T) {
 	for question, kind := range named {
 		cases[question] = kind
 	}
-	s := testService(t, true, nil, &fakeCredential{data: []byte("test-secret")}, &fakeHelper{})
+	// The named rows mention gRPC, WASM and the WAF; a build without them
+	// answers unsupported, which TestOpenQuestionGroundingEvaluation covers.
+	s := testService(t, true, map[string]bool{"grpc": true, "wasm_plugins": true, "waf": true},
+		&fakeCredential{data: []byte("test-secret")}, &fakeHelper{})
 	reached := map[referenceKind]int{}
 	for question, kind := range cases {
 		p, got := s.prepareRequest(Request{

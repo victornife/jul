@@ -101,6 +101,10 @@ def document_sections(document: dict[str, object], explicit: set[str]) -> list[d
     excluded = set(document.get("exclude", []))
     overrides: dict[str, list[str]] = dict(document.get("section_capabilities", {}))
     base_capabilities = list(document.get("capabilities", []))
+    # Sections named in `split` are emitted as their introduction and child
+    # sections even when they fit, so a focused subsection, not a whole
+    # chapter, competes for the per-answer source budget.
+    split = set(document.get("split", []))
     out: list[dict[str, object]] = []
 
     def emit(start: int, end: int, heading: str, capabilities: list[str]) -> None:
@@ -115,7 +119,7 @@ def document_sections(document: dict[str, object], explicit: set[str]) -> list[d
         inner = [h for h in heads if start < h[0] < end]
         if not inner and start == 0 and level == 0:
             raise ValueError(f"document has no headings: {source}")
-        fits = len("\n".join(lines[start:end]).encode("utf-8")) <= MAX_TOPIC_BYTES
+        fits = len("\n".join(lines[start:end]).encode("utf-8")) <= MAX_TOPIC_BYTES and heading not in split
         holds_explicit = any(text in explicit for _, _, text in inner)
         if level > 0 and fits and not holds_explicit:
             emit(start, end, heading, capabilities)
@@ -136,9 +140,9 @@ def document_sections(document: dict[str, object], explicit: set[str]) -> list[d
             visit(index, child_end, child, text, capabilities + overrides.get(text, []))
 
     known = {text for _, _, text in heads}
-    unknown = (excluded | set(overrides)) - known
+    unknown = (excluded | set(overrides) | split) - known
     if unknown:
-        raise ValueError(f"{source}: exclude/section_capabilities name unknown headings: {sorted(unknown)}")
+        raise ValueError(f"{source}: exclude/split/section_capabilities name unknown headings: {sorted(unknown)}")
     title = next((text for _, level, text in heads if level == 1), "")
     visit(0, len(lines), 0, title, base_capabilities)
     return out

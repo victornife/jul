@@ -137,7 +137,9 @@ type result struct {
 	ProviderEgress providerEgress `json:"provider_egress"`
 	// Guidance lists the matched documentation sections for local reading.
 	Guidance []guidance `json:"guidance,omitempty"`
-	// MissingCapabilities names build tags a better-matching source needs.
+	// MissingCapabilities names build tags this build lacks: those a better-
+	// matching source needs when the status is unsupported, or those the
+	// question wants only optionally ("optionally with WAF") on an answer.
 	MissingCapabilities []string `json:"missing_capabilities,omitempty"`
 	// CarryForward is the suggested context for a follow-up question.
 	CarryForward *Turn `json:"carry_forward,omitempty"`

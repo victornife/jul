@@ -143,7 +143,7 @@ expected_sources = ["route-selection"]
 id = "upstream-retries"
 query = "How do I configure retries for an upstream?"
 expected_status = "disabled"
-expected_sources = ["auth-schemes", "http-unix-socket-http-upstreams-407", "upstreams-retry"]
+expected_sources = ["config-upstreams", "upstreams-rollout-and-rollback-for-retry-on-and-circuit-on", "upstreams-the-budget-is-what-actually-bounds-amplification", "upstreams-what-is-retried-and-what-is-not"]
 
 [[open_cases]]
 id = "unsupported-http3"
@@ -168,13 +168,13 @@ expected_status = "clarification_needed"
 id = "self-contained-is-it-possible"
 query = "Is it possible to validate a configuration?"
 expected_status = "disabled"
-expected_sources = ["cli-check", "cli-troubleshooting", "troubleshoot-startup", "troubleshoot-troubleshooting"]
+expected_sources = ["cli-check", "config-configuration-reference", "start-validate-and-format-configs", "troubleshoot-troubleshooting"]
 
 [[open_cases]]
 id = "self-contained-check-that-clause"
 query = "How do I check that the configuration is valid?"
 expected_status = "disabled"
-expected_sources = ["cli-check", "cli-configured-serving-and-effective-version-keys", "cli-troubleshooting", "troubleshoot-troubleshooting"]
+expected_sources = ["cli-check", "cli-configured-serving-and-effective-version-keys", "cli-troubleshooting", "guide-configure-a-deployment-and-the-console"]
 
 [[open_cases]]
 id = "bare-is-it-supported"
@@ -195,7 +195,7 @@ first_question = "A broader route wins when I expected an exact match. Why?"
 first_topic_ids = ["route-selection"]
 follow_up = "Why does that route have priority?"
 expected_status = "disabled"
-expected_sources = ["config-upstreams", "http-request-lifecycle", "route-selection"]
+expected_sources = ["route-selection"]
 
 [[multi_turn_cases]]
 id = "unrelated-after-first-proxy"
@@ -211,7 +211,7 @@ first_question = "How do I start and validate a first reverse proxy?"
 first_topic_ids = ["first-proxy", "cli-check"]
 follow_up = "How do I configure retries for an upstream?"
 expected_status = "disabled"
-expected_sources = ["auth-schemes", "http-unix-socket-http-upstreams-407", "upstreams-retry"]
+expected_sources = ["config-upstreams", "upstreams-rollout-and-rollback-for-retry-on-and-circuit-on", "upstreams-the-budget-is-what-actually-bounds-amplification", "upstreams-what-is-retried-and-what-is-not"]
 
 [[multi_turn_cases]]
 id = "self-contained-after-first-proxy"
@@ -219,7 +219,7 @@ first_question = "How do I start and validate a first reverse proxy?"
 first_topic_ids = ["first-proxy", "cli-check"]
 follow_up = "Is it possible to validate a configuration?"
 expected_status = "disabled"
-expected_sources = ["cli-check", "cli-troubleshooting", "troubleshoot-startup", "troubleshoot-troubleshooting"]
+expected_sources = ["cli-check", "config-configuration-reference", "start-validate-and-format-configs", "troubleshoot-troubleshooting"]
 
 # "jul" is a stopword; command questions must still reach the command reference.
 [[open_cases]]
@@ -233,7 +233,7 @@ id = "command-lookup-suggested-rephrase"
 # The clarification for an unresolved "that" suggests this exact wording.
 query = "How do I validate a configuration with jul check?"
 expected_status = "disabled"
-expected_sources = ["cli-check", "cli-troubleshooting", "troubleshoot-troubleshooting", "zeroconf-security-threat-note"]
+expected_sources = ["cli-check", "config-configuration-reference", "start-validate-and-format-configs", "troubleshoot-troubleshooting"]
 
 # Reference classification decides whether carried turns are used and whether
 # a fresh session asks for clarification. Each phrasing is labelled none
@@ -559,3 +559,1513 @@ reference = "none"
 [[reference_cases]]
 query = "How do I check that a request forwarded to that upstream is retried?"
 reference = "with_content"
+
+# Held-out feature-family questions (#804). Each phrasing differs from the
+# curated topic headings. "lean" compiles no optional capability and "full"
+# compiles all of them, so the same question must be grounded on a build that
+# has the feature and reported unsupported, naming the capability, on one that
+# lacks it. docs/ask-jul-coverage.yaml cites these ids as Explain evidence.
+[[open_cases]]
+id = "cache-why-not-served"
+query = "Why was my response not served from the cache?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cache-configuration", "cache-result-values", "config-cache", "reload-two-states-applied-vs-serving"]
+
+[[open_cases]]
+id = "cache-recent-decisions"
+query = "How can I see recent cache decisions for a path?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["cache-inspect-metadata", "cache-observed-decisions", "config-opt-in-cache-decision-evidence", "diagnostics-cache-decision-evidence"]
+
+[[open_cases]]
+id = "cache-bypass-meaning"
+query = "What does a cache bypass mean?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cache-result-values", "cache-observed-decisions", "cache-configuration", "remote-authority-modes"]
+
+[[open_cases]]
+id = "waf-location-lean"
+query = "How do I turn on the web application firewall for one location?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["waf-per-location-policy", "build-capabilities"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "waf-location-full"
+query = "How do I turn on the web application firewall for one location?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["waf-per-location-policy"]
+
+# The capability spelled out in words ("Web Application Firewall") names it
+# as surely as the tag does.
+[[open_cases]]
+id = "waf-config-spelled-out-lean"
+query = "Where do I put the Web Application Firewall configuration?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["waf-per-location-policy", "build-capabilities"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "waf-config-spelled-out-full"
+query = "Where do I put the Web Application Firewall configuration?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["waf-per-location-policy", "cli-jul-waf", "waf-build-tag", "remote-waf-outcome-events-jul-waf-events"]
+
+[[open_cases]]
+id = "waf-mode-lean"
+query = "Should I use detection or blocking mode for the WAF?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["waf-modes", "build-capabilities"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "waf-mode-full"
+query = "Should I use detection or blocking mode for the WAF?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["waf-modes", "waf-per-location-policy"]
+
+# Naming a capability only to exclude it keeps the supported answer: the
+# question is about a reverse proxy, not about WebAssembly (#818 review).
+[[open_cases]]
+id = "proxy-without-wasm-lean"
+query = "How do I configure a reverse proxy without using WebAssembly?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "proxy-without-wasm-full"
+query = "How do I configure a reverse proxy without using WebAssembly?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "proxy-without-wasm-plugins-lean"
+query = "How do I configure a reverse proxy without WASM plugins?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "proxy-without-waf-or-wasm-lean"
+query = "How do I run a reverse proxy without using either WAF or WebAssembly?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "proxy-without-waf-or-wasm-full"
+query = "How do I run a reverse proxy without using either WAF or WebAssembly?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "proxy-without-optional-wasm-plugins-lean"
+query = "How do I run a reverse proxy without enabling the optional WebAssembly plugins?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "proxy-without-waf-with-wasm-lean"
+query = "How do I proxy without WAF and with WebAssembly plugins?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "wasm-concepts"]
+expected_missing_capabilities = ["wasm_plugins"]
+
+[[open_cases]]
+id = "proxy-with-no-waf-or-wasm-lean"
+query = "How do I configure a reverse proxy with no WAF or WebAssembly?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "proxy-with-waf-disabled-lean"
+query = "How do I configure a reverse proxy with WAF disabled?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "proxy-with-waf-not-enabled-lean"
+query = "How do I configure a reverse proxy with WAF not enabled?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "proxy-with-waf-and-wasm-both-disabled-lean"
+query = "How do I configure a reverse proxy with WAF and WebAssembly both disabled?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+# Capability mentions on mixed builds (HTTP/3 compiled, WAF not, and the
+# reverse): a required mention blocks, an excluded or optional one does not,
+# an optional one this build lacks is still named, and words of a capability
+# name that occur apart name nothing.
+[[open_cases]]
+id = "http3-leaving-waf-disabled-http3-only"
+query = "How do I set up HTTP/3 while leaving WAF disabled?"
+build = "lean+http3"
+expected_status = "disabled"
+expected_sources = ["config-http3-quic", "http3-behaviour-matrix", "http3-http3-over-quic", "http3-known-limitations"]
+
+[[open_cases]]
+id = "http3-leaving-waf-disabled-waf-only"
+query = "How do I set up HTTP/3 while leaving WAF disabled?"
+build = "lean+waf"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "config-http3-quic"]
+expected_missing_capabilities = ["http3"]
+
+[[open_cases]]
+id = "http3-keeping-wasm-off-http3-only"
+query = "How do I enable HTTP/3 and keep WebAssembly plugins turned off?"
+build = "lean+http3"
+expected_status = "disabled"
+expected_sources = ["config-http3-quic", "http3-behaviour-matrix", "http3-http3-over-quic", "http3-known-limitations"]
+
+[[open_cases]]
+id = "http3-with-waf-http3-only"
+query = "How do I set up HTTP/3 with WAF?"
+build = "lean+http3"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "waf-modes"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "http3-with-waf-lean"
+query = "How do I set up HTTP/3 with WAF?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "config-http3-quic"]
+expected_missing_capabilities = ["http3", "waf"]
+
+[[open_cases]]
+id = "http3-optionally-waf-http3-only"
+query = "How do I set up HTTP/3, optionally with WAF?"
+build = "lean+http3"
+expected_status = "disabled"
+expected_sources = ["config-http3-quic", "http3-behaviour-matrix", "http3-http3-over-quic", "http3-known-limitations"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "http3-waf-if-available-http3-only"
+query = "How do I enable HTTP/3 with WAF if available?"
+build = "lean+http3"
+expected_status = "disabled"
+expected_sources = ["config-http3-quic", "http3-behaviour-matrix", "http3-http3-over-quic", "http3-known-limitations"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "firewall-words-apart-lean"
+query = "How do I route application traffic to a web server through a firewall?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["guide-choose-how-people-reach-your-application", "guide-how-we-compare-and-combine-with-other-tools", "guide-what-you-can-use-today", "guide-when-julia-is-a-useful-choice"]
+
+[[open_cases]]
+id = "firewall-words-apart-waf-only"
+query = "How do I route application traffic to a web server through a firewall?"
+build = "lean+waf"
+expected_status = "disabled"
+expected_sources = ["guide-choose-how-people-reach-your-application", "guide-how-we-compare-and-combine-with-other-tools", "guide-what-you-can-use-today", "waf-per-location-policy"]
+
+[[open_cases]]
+id = "proxy-with-waf-enabled-lean"
+query = "How do I configure a reverse proxy with WAF enabled?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "waf-per-location-policy"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "wasm-plugin-without-console-lean"
+query = "Can I use WebAssembly plugins without the Console?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["troubleshoot-plugins", "build-capabilities"]
+expected_missing_capabilities = ["wasm_plugins"]
+
+[[open_cases]]
+id = "wasm-response-lean"
+query = "Can I run a WebAssembly plugin on responses?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["wasm-concepts", "build-capabilities"]
+expected_missing_capabilities = ["wasm_plugins"]
+
+[[open_cases]]
+id = "wasm-response-full"
+query = "Can I run a WebAssembly plugin on responses?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["wasm-concepts", "troubleshoot-plugins", "config-plugins", "troubleshoot-plugin-development"]
+
+[[open_cases]]
+id = "wasm-abi-full"
+query = "Which WASM ABI version should my plugin use?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["troubleshoot-plugin-development", "troubleshoot-plugins", "wasm-abi-choice", "wasm-concepts"]
+
+[[open_cases]]
+id = "grpc-rest-lean"
+query = "How do I expose a gRPC service as a REST JSON API?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["grpc-grpc-passthrough-vs-transcoding", "build-capabilities"]
+expected_missing_capabilities = ["grpc"]
+
+[[open_cases]]
+id = "grpc-transcoding-limits-full"
+query = "What are the limits of gRPC transcoding?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["grpc-grpc-passthrough-vs-transcoding", "config-grpc-json-transcoding-grpc-build-tag", "grpc-transcoding-quick-start", "grpc-transcoding-limitations"]
+
+[[open_cases]]
+id = "route-prefix-lean"
+query = "Which location handles a request when two prefixes match?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["route-selection", "start-reverse-proxy-with-load-balancing", "http-request-lifecycle", "config-servers"]
+
+[[open_cases]]
+id = "route-prefix-full"
+query = "Which location handles a request when two prefixes match?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["route-selection", "start-reverse-proxy-with-load-balancing", "http-request-lifecycle", "grpc-routing-alongside-http"]
+[[open_cases]]
+id = "importer-import-lean"
+query = "How do I import an existing NGINX configuration?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "nginx-importer"]
+expected_missing_capabilities = ["importer"]
+
+[[open_cases]]
+id = "importer-import-full"
+query = "How do I import an existing NGINX configuration?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["cli-at-a-glance", "config-admin-oidc", "http-scoped-mime-policy-and-response-expiration", "nginx-importer"]
+
+[[open_cases]]
+id = "http3-enable-full"
+query = "How do I enable HTTP/3?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["config-http3-quic", "http3-behaviour-matrix", "http3-http3-over-quic", "http3-known-limitations"]
+
+# Held-out conversations (#804), replayed as the CLI and Console carry them:
+# each turn sends the previous carry_forward and drops the oldest turns that
+# no longer fit. Every Explain-qualified family has a follow-up that refers
+# back to it and a topic switch into it from another family; a family gated
+# on a capability also switches into it on a build that lacks it.
+# internal/admin replays the same turns through POST /api/ask-jul/prepare
+# and cmd/jul through the CLI context fitting.
+
+[[conversation_cases]]
+id = "routes-follow-up-test"
+build = "lean"
+
+[[conversation_cases.turns]]
+query = "Which location handles a request when two prefixes match?"
+expected_status = "disabled"
+expected_sources = ["route-selection", "start-reverse-proxy-with-load-balancing", "http-request-lifecycle", "config-servers"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "How do I test that?"
+expected_status = "disabled"
+expected_sources = ["route-tester", "diagnose-first-use"]
+expected_context_use = "included"
+
+[[conversation_cases]]
+id = "routes-switch-from-cache"
+build = "any"
+
+[[conversation_cases.turns]]
+query = "What does a cache bypass mean?"
+expected_status = "disabled"
+expected_sources = ["cache-result-values", "cache-observed-decisions", "cache-configuration", "remote-authority-modes"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "Why does my exact location win over a longer prefix?"
+expected_status = "disabled"
+expected_sources = ["http-request-lifecycle", "route-selection", "auth-quick-start", "diagnose-first-use"]
+expected_context_use = "omitted"
+
+[[conversation_cases]]
+id = "upstreams-follow-up"
+build = "any"
+
+[[conversation_cases.turns]]
+query = "How does Jul retry a failed upstream request?"
+expected_status = "disabled"
+expected_sources = ["config-upstreams", "upstreams-rollout-and-rollback-for-retry-on-and-circuit-on", "upstreams-what-is-retried-and-what-is-not", "upstreams-the-budget-is-what-actually-bounds-amplification"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "How do I see if that happened for a request?"
+expected_status = "disabled"
+expected_sources = ["config-upstreams", "upstreams-rollout-and-rollback-for-retry-on-and-circuit-on", "upstreams-what-is-retried-and-what-is-not", "upstreams-the-budget-is-what-actually-bounds-amplification"]
+expected_context_use = "included"
+
+[[conversation_cases]]
+id = "upstreams-switch-from-routes"
+build = "lean"
+
+[[conversation_cases.turns]]
+query = "Which location handles a request when two prefixes match?"
+expected_status = "disabled"
+expected_sources = ["route-selection", "start-reverse-proxy-with-load-balancing", "http-request-lifecycle", "config-servers"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "How do I see if a request was retried?"
+expected_status = "disabled"
+expected_sources = ["http-reverse-proxy", "cache-observed-decisions", "diagnose-first-use", "upstreams-rollout-and-rollback-for-retry-on-and-circuit-on"]
+expected_context_use = "omitted"
+
+[[conversation_cases]]
+id = "cache-bypass-follow-up"
+build = "any"
+
+[[conversation_cases.turns]]
+query = "What does a cache bypass mean?"
+expected_status = "disabled"
+expected_sources = ["cache-result-values", "cache-observed-decisions", "cache-configuration", "remote-authority-modes"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "Where do I see that?"
+expected_status = "disabled"
+expected_sources = ["cache-observed-decisions", "cache-configuration"]
+expected_context_use = "included"
+
+[[conversation_cases.turns]]
+query = "How do I turn that on?"
+expected_status = "disabled"
+expected_sources = ["cache-observed-decisions", "cache-result-values", "cache-configuration"]
+expected_context_use = "included"
+
+[[conversation_cases]]
+id = "cache-switch-from-check"
+build = "any"
+
+[[conversation_cases.turns]]
+query = "How do I check my configuration before reloading?"
+expected_status = "disabled"
+expected_sources = ["reload-configuration-reload-semantics", "guide-configure-a-deployment-and-the-console", "troubleshoot-reloads", "health-reload-behaviour"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "Why was my response not served from the cache?"
+expected_status = "disabled"
+expected_sources = ["reload-two-states-applied-vs-serving", "config-cache", "cache-result-values", "cache-configuration"]
+expected_context_use = "omitted"
+
+[[conversation_cases]]
+id = "waf-follow-up-full"
+build = "full"
+
+[[conversation_cases.turns]]
+query = "Should I use detection or blocking mode for the WAF?"
+expected_status = "disabled"
+expected_sources = ["waf-modes", "waf-per-location-policy"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "How do I set that for one location only?"
+expected_status = "disabled"
+expected_sources = ["waf-per-location-policy", "waf-modes"]
+expected_context_use = "included"
+
+[[conversation_cases]]
+id = "waf-switch-full"
+build = "full"
+
+[[conversation_cases.turns]]
+query = "Which location handles a request when two prefixes match?"
+expected_status = "disabled"
+expected_sources = ["route-selection", "start-reverse-proxy-with-load-balancing", "http-request-lifecycle", "grpc-routing-alongside-http"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "Where do I put the Web Application Firewall configuration?"
+expected_status = "disabled"
+expected_sources = ["waf-per-location-policy", "cli-jul-waf", "waf-build-tag", "remote-waf-outcome-events-jul-waf-events"]
+expected_context_use = "omitted"
+
+[[conversation_cases]]
+id = "waf-switch-lean"
+build = "lean"
+
+[[conversation_cases.turns]]
+query = "Which location handles a request when two prefixes match?"
+expected_status = "disabled"
+expected_sources = ["route-selection", "start-reverse-proxy-with-load-balancing", "http-request-lifecycle", "config-servers"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "Where do I put the Web Application Firewall configuration?"
+expected_status = "unsupported"
+expected_sources = ["waf-per-location-policy", "build-capabilities"]
+expected_missing_capabilities = ["waf"]
+expected_context_use = "omitted"
+
+[[conversation_cases]]
+id = "wasm-follow-up-full"
+build = "full"
+
+[[conversation_cases.turns]]
+query = "How do I change a response body with a WebAssembly plugin?"
+expected_status = "disabled"
+expected_sources = ["wasm-concepts", "config-plugins", "troubleshoot-plugins", "wasm-abi-choice"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "Which ABI should I use for that?"
+expected_status = "disabled"
+expected_sources = ["wasm-abi-choice"]
+expected_context_use = "included"
+
+[[conversation_cases]]
+id = "wasm-switch-full"
+build = "full"
+
+[[conversation_cases.turns]]
+query = "What does a cache bypass mean?"
+expected_status = "disabled"
+expected_sources = ["cache-result-values", "cache-observed-decisions", "cache-configuration", "remote-authority-modes"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "How do I load a WASM plugin for one location?"
+expected_status = "disabled"
+expected_sources = ["config-plugins", "wasm-concepts", "troubleshoot-plugin-development", "wasm-abi-choice"]
+expected_context_use = "omitted"
+
+[[conversation_cases]]
+id = "wasm-switch-lean"
+build = "lean"
+
+[[conversation_cases.turns]]
+query = "What does a cache bypass mean?"
+expected_status = "disabled"
+expected_sources = ["cache-result-values", "cache-observed-decisions", "cache-configuration", "remote-authority-modes"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "How do I load a WASM plugin for one location?"
+expected_status = "unsupported"
+expected_sources = ["config-plugins", "build-capabilities"]
+expected_missing_capabilities = ["wasm_plugins"]
+expected_context_use = "omitted"
+
+[[conversation_cases]]
+id = "grpc-follow-up-full"
+build = "full"
+
+[[conversation_cases.turns]]
+query = "How do I expose a gRPC service as a JSON REST API?"
+expected_status = "disabled"
+expected_sources = ["grpc-grpc-passthrough-vs-transcoding", "config-grpc-json-transcoding-grpc-build-tag", "grpc-native-grpc-passthrough", "remote-json-output"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "How do I configure it?"
+expected_status = "disabled"
+expected_sources = ["config-grpc-json-transcoding-grpc-build-tag"]
+expected_context_use = "included"
+
+[[conversation_cases.turns]]
+query = "What are its limitations?"
+expected_status = "disabled"
+expected_sources = ["grpc-transcoding-limitations"]
+expected_context_use = "included"
+
+[[conversation_cases]]
+id = "grpc-switch-full"
+build = "full"
+
+[[conversation_cases.turns]]
+query = "How do I check my configuration before reloading?"
+expected_status = "disabled"
+expected_sources = ["reload-configuration-reload-semantics", "guide-configure-a-deployment-and-the-console", "troubleshoot-reloads", "health-reload-behaviour"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "How do I set up gRPC transcoding?"
+expected_status = "disabled"
+expected_sources = ["config-grpc-json-transcoding-grpc-build-tag", "grpc-grpc-passthrough-vs-transcoding", "grpc-transcoding-quick-start", "grpc-native-grpc-passthrough"]
+expected_context_use = "omitted"
+
+[[conversation_cases]]
+id = "grpc-switch-lean"
+build = "lean"
+
+[[conversation_cases.turns]]
+query = "How do I check my configuration before reloading?"
+expected_status = "disabled"
+expected_sources = ["reload-configuration-reload-semantics", "guide-configure-a-deployment-and-the-console", "troubleshoot-reloads", "health-reload-behaviour"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "How do I set up gRPC transcoding?"
+expected_status = "unsupported"
+expected_sources = ["config-grpc-json-transcoding-grpc-build-tag", "build-capabilities"]
+expected_missing_capabilities = ["grpc"]
+expected_context_use = "omitted"
+
+[[conversation_cases]]
+id = "http3-follow-up-full"
+build = "full"
+
+[[conversation_cases.turns]]
+query = "How do I enable HTTP/3 on a listener?"
+expected_status = "disabled"
+expected_sources = ["config-http3-quic", "http3-known-limitations", "http3-http3-over-quic", "http3-behaviour-matrix"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "Which UDP port does that need?"
+expected_status = "disabled"
+expected_sources = ["config-http3-quic", "http3-behaviour-matrix", "http3-known-limitations", "http3-http3-over-quic"]
+expected_context_use = "included"
+
+[[conversation_cases]]
+id = "http3-switch-full"
+build = "full"
+
+[[conversation_cases.turns]]
+query = "What does a cache bypass mean?"
+expected_status = "disabled"
+expected_sources = ["cache-result-values", "cache-observed-decisions", "cache-configuration", "remote-authority-modes"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "How do I serve QUIC to browsers?"
+expected_status = "disabled"
+expected_sources = ["http3-http3-over-quic", "http3-threat-note", "http3-behaviour-matrix", "config-http3-quic"]
+expected_context_use = "omitted"
+
+[[conversation_cases]]
+id = "http3-switch-lean"
+build = "lean"
+
+[[conversation_cases.turns]]
+query = "What does a cache bypass mean?"
+expected_status = "disabled"
+expected_sources = ["cache-result-values", "cache-observed-decisions", "cache-configuration", "remote-authority-modes"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "How do I serve QUIC to browsers?"
+expected_status = "unsupported"
+expected_sources = ["http3-http3-over-quic", "build-capabilities"]
+expected_missing_capabilities = ["http3"]
+expected_context_use = "omitted"
+
+[[conversation_cases]]
+id = "lifecycle-follow-up"
+build = "any"
+
+[[conversation_cases.turns]]
+query = "How do I check my configuration before reloading?"
+expected_status = "disabled"
+expected_sources = ["reload-configuration-reload-semantics", "guide-configure-a-deployment-and-the-console", "troubleshoot-reloads", "health-reload-behaviour"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "What happens if that fails?"
+expected_status = "disabled"
+expected_sources = ["reload-configuration-reload-semantics", "troubleshoot-reloads", "cli-troubleshooting"]
+expected_context_use = "included"
+
+[[conversation_cases]]
+id = "lifecycle-switch-from-cache"
+build = "lean"
+
+[[conversation_cases.turns]]
+query = "What does a cache bypass mean?"
+expected_status = "disabled"
+expected_sources = ["cache-result-values", "cache-observed-decisions", "cache-configuration", "remote-authority-modes"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "Which changes need a restart instead of a reload?"
+expected_status = "disabled"
+expected_sources = ["reload-console-planned-restart-action-selection-81", "remote-cache-cutover-on-configuration-changes", "reload-managed-apply-coordinator", "troubleshoot-reloads"]
+expected_context_use = "omitted"
+
+# Capability mentions the first gating missed (#818 adversarial pass): a
+# curated question that also names a capability its sources do not cover, a
+# comma that starts a new clause, a capability no page documents on its own,
+# hyphenated exclusions, "HTTP 3" and a negated "without".
+
+[[open_cases]]
+id = "curated-start-proxy-with-waf-lean"
+query = "How do I start a reverse proxy with WAF?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["waf-build-tag", "build-capabilities"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "curated-start-proxy-with-waf-full"
+query = "How do I start a reverse proxy with WAF?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["waf-build-tag", "waf-per-location-policy", "remote-waf-outcome-events-jul-waf-events", "cli-jul-waf"]
+
+[[open_cases]]
+id = "curated-start-proxy-over-http3-lean"
+query = "How do I start a reverse proxy over HTTP/3?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["config-http3-quic", "build-capabilities"]
+expected_missing_capabilities = ["http3"]
+
+[[open_cases]]
+id = "curated-start-proxy-optionally-waf-lean"
+query = "How do I start a reverse proxy, optionally with WAF?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["first-proxy", "cli-check"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "comma-starts-wasm-clause-lean"
+query = "We don't use WAF, WASM plugins are what we need. How do I load one?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["troubleshoot-plugin-development", "build-capabilities"]
+expected_missing_capabilities = ["wasm_plugins"]
+
+[[open_cases]]
+id = "kubernetes-discovery-lean"
+query = "How do I configure Kubernetes discovery?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities"]
+expected_missing_capabilities = ["kubernetes"]
+
+[[open_cases]]
+id = "consul-discovery-lean"
+query = "How do I configure Consul service discovery?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities"]
+expected_missing_capabilities = ["consul"]
+
+[[open_cases]]
+id = "no-waf-hyphen-lean"
+query = "How do I configure a no-WAF reverse proxy?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "waf-free-hyphen-lean"
+query = "How do I configure a WAF-free reverse proxy?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "http-3-spaced-lean"
+query = "How do I enable HTTP 3?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["config-http3-quic", "build-capabilities"]
+expected_missing_capabilities = ["http3"]
+
+[[open_cases]]
+id = "not-without-waf-lean"
+query = "How do I configure a reverse proxy not without WAF?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["waf-build-tag", "build-capabilities"]
+expected_missing_capabilities = ["waf"]
+
+
+# An excluded capability stays excluded in the carried turn: "rules" after a
+# reverse proxy "without WAF" is not a WAF question.
+[[conversation_cases]]
+id = "excluded-capability-stays-excluded"
+build = "any"
+
+[[conversation_cases.turns]]
+query = "How do I configure a reverse proxy without WAF?"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "Which rules does it apply?"
+expected_status = "disabled"
+expected_sources = ["config-configuration-apply-modes", "config-global", "reload-managed-apply-terminal-ledger", "troubleshoot-reloads"]
+expected_context_use = "included"
+
+# Pass-2 held-out phrasings: fillers after "without", "&" and "/" lists,
+# contracted negations and Kubernetes discovery names.
+[[open_cases]]
+id = "without-having-to-enable-waf-lean"
+query = "How do I configure a reverse proxy without having to enable WAF?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "without-having-to-enable-waf-full"
+query = "How do I configure a reverse proxy without having to enable WAF?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "without-the-need-for-waf-lean"
+query = "How do I configure a reverse proxy without the need for a WAF?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "without-relying-on-waf-lean"
+query = "How do I configure a reverse proxy without relying on WAF?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "without-waf-ampersand-wasm-lean"
+query = "How do I configure a reverse proxy without WAF & WASM?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "without-waf-slash-wasm-lean"
+query = "How do I configure a reverse proxy without WAF/WASM?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "without-waf-slash-wasm-full"
+query = "How do I configure a reverse proxy without WAF/WASM?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "waf-slash-wasm-required-lean"
+query = "How do I set up WAF/WASM?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "wasm-abi-choice"]
+expected_missing_capabilities = ["waf", "wasm_plugins"]
+
+[[open_cases]]
+id = "waf-isnt-enabled-lean"
+query = "How do I configure rate limiting when WAF isn't enabled?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["auth-pipeline-precedence", "config-global", "config-rate-limit", "http-limits"]
+
+[[open_cases]]
+id = "wasm-isnt-compiled-in-lean"
+query = "How do I configure a reverse proxy when WASM isn't compiled in?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "kubernetes-service-discovery-lean"
+query = "How do I use Kubernetes service discovery?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities"]
+expected_missing_capabilities = ["kubernetes"]
+
+[[open_cases]]
+id = "kubernetes-discover-upstreams-lean"
+query = "How do I discover upstreams from Kubernetes?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities"]
+expected_missing_capabilities = ["kubernetes"]
+
+[[open_cases]]
+id = "kubernetes-endpointslices-lean"
+query = "How do I use Kubernetes EndpointSlices as upstreams?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities"]
+expected_missing_capabilities = ["kubernetes"]
+
+# Pass-3 held-out phrasings: "don't have" with a request for the feature,
+# "keep"/"leave" as the main verb, and an exclusion a later turn revokes.
+[[open_cases]]
+id = "dont-have-waf-turn-it-on-lean"
+query = "I don't have WAF enabled, how do I turn it on?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "waf-build-tag"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "dont-have-waf-get-it-lean"
+query = "I don't have WAF in my build, how do I get it?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "waf-build-tag"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "keep-waf-off-for-route-lean"
+query = "How do I keep the WAF off for the /health route?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "waf-per-location-policy"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "leave-waf-disabled-on-route-lean"
+query = "How do I leave WAF disabled on the /health route?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "waf-per-location-policy"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "keep-waf-off-for-route-full"
+query = "How do I keep the WAF off for the /health route?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["cli-jul-waf", "remote-waf-outcome-events-jul-waf-events", "waf-modes", "waf-per-location-policy"]
+
+[[open_cases]]
+id = "proxy-and-keep-waf-off-lean"
+query = "How do I configure a reverse proxy and keep WAF off?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[conversation_cases]]
+id = "later-turn-revokes-exclusion"
+build = "full"
+
+[[conversation_cases.turns]]
+query = "How do I configure a reverse proxy without WAF?"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "How do I enable the WAF?"
+expected_status = "disabled"
+expected_sources = ["remote-waf-outcome-events-jul-waf-events", "waf-build-tag", "waf-modes", "waf-per-location-policy"]
+expected_context_use = "omitted"
+
+[[conversation_cases.turns]]
+query = "What about its rules?"
+expected_status = "disabled"
+expected_sources = ["remote-waf-outcome-events-jul-waf-events", "waf-modes", "waf-per-location-policy"]
+expected_context_use = "included"
+
+[[open_cases]]
+id = "dns-discovery-in-kubernetes-lean"
+query = "Does DNS discovery work in Kubernetes?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["secrets-limits", "secrets-linting-literal-secrets", "secrets-where-references-work", "troubleshoot-service-discovery"]
+
+[[open_cases]]
+id = "dns-srv-discovery-on-kubernetes-lean"
+query = "Can I use dns_srv discovery on Kubernetes?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-upstreams", "secrets-linting-literal-secrets", "secrets-where-references-work", "troubleshoot-service-discovery"]
+
+[[open_cases]]
+id = "excluded-brotli-make-jul-compress-lean"
+query = "Without Brotli, how do I make Jul compress responses?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-compression", "config-mime-policy-and-response-expiration", "http-core-middleware", "zeroconf-lint-checks-matrix"]
+
+[[open_cases]]
+id = "excluded-waf-add-them-to-a-pool-lean"
+query = "Our upstreams don't use WAF; how do I add them to a pool?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["upstreams-consistent-hash-affinity", "upstreams-pool-basics", "upstreams-reload-behaviour", "upstreams-rollout-and-rollback-for-retry-on-and-circuit-on"]
+
+[[conversation_cases]]
+id = "optional-missing-follow-up-keeps-topic"
+build = "lean"
+
+[[conversation_cases.turns]]
+query = "How do I configure caching?"
+expected_status = "disabled"
+expected_sources = ["cache-configuration", "config-cache", "config-configuration-reference", "remote-cache-cutover-on-configuration-changes"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "Optionally with zstd?"
+expected_status = "disabled"
+expected_sources = ["cache-configuration", "config-cache", "config-configuration-reference", "remote-cache-cutover-on-configuration-changes"]
+expected_missing_capabilities = ["zstd"]
+expected_context_use = "included"
+
+[[conversation_cases]]
+id = "optional-missing-waf-follow-up-keeps-proxy"
+build = "lean"
+
+[[conversation_cases.turns]]
+query = "How do I set up a reverse proxy?"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "Optionally with WAF?"
+expected_status = "disabled"
+expected_sources = ["cli-jul-run", "first-proxy", "http-ga-status", "start-reverse-proxy-with-load-balancing"]
+expected_missing_capabilities = ["waf"]
+expected_context_use = "included"
+
+[[open_cases]]
+id = "browser-not-using-http3-lean"
+query = "Why is my browser not using HTTP/3?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "http3-http3-over-quic"]
+expected_missing_capabilities = ["http3"]
+
+[[open_cases]]
+id = "browser-not-using-http3-full"
+query = "Why is my browser not using HTTP/3?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["config-http3-quic", "http3-behaviour-matrix", "http3-http3-over-quic", "http3-threat-note"]
+
+[[open_cases]]
+id = "avoid-acme-rate-limits-lean"
+query = "How do I avoid Let's Encrypt rate limits?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["acme-limits", "build-capabilities"]
+expected_missing_capabilities = ["acme"]
+
+[[open_cases]]
+id = "avoid-wasm-plugin-timeouts-lean"
+query = "How do I avoid WebAssembly plugin timeouts?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "config-plugins"]
+expected_missing_capabilities = ["wasm_plugins"]
+
+[[open_cases]]
+id = "consul-discovery-on-kubernetes-consul-only"
+query = "Can I use Consul service discovery on Kubernetes?"
+build = "lean+consul"
+expected_status = "disabled"
+expected_sources = ["secrets-limits", "secrets-linting-literal-secrets", "secrets-where-references-work", "troubleshoot-service-discovery"]
+
+[[open_cases]]
+id = "reverse-proxy-not-using-waf-lean"
+query = "We are not using WAF, how do I configure a reverse proxy?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "otel-traces-excluded-monitor-latency-lean"
+query = "How do I monitor latency without OpenTelemetry traces?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-observabilitytracing", "health-metrics"]
+
+[[open_cases]]
+id = "otel-metrics-excluded-tcp-still-needs-stream-lean"
+query = "How do I proxy TCP without OpenTelemetry metrics?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "stream-tcp-proxying"]
+expected_missing_capabilities = ["stream_proxy"]
+
+[[open_cases]]
+id = "consul-not-yet-load-balance-lean"
+query = "How do I load balance without Consul yet?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["health-integration-with-load-balancing", "http-build-tags", "http-load-balancing", "start-reverse-proxy-with-load-balancing"]
+
+[[open_cases]]
+id = "brotli-not-first-compress-lean"
+query = "How do I compress responses without Brotli first?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-compression", "config-mime-policy-and-response-expiration", "diagnose-first-use", "http-core-middleware"]
+
+[[open_cases]]
+id = "kubernetes-discovery-excluded-lean"
+query = "Can I discover upstreams without Kubernetes discovery?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-upstreams", "secrets-linting-literal-secrets", "secrets-where-references-work", "troubleshoot-service-discovery"]
+
+[[open_cases]]
+id = "waf-extras-excluded-proxy-lean"
+query = "Can I keep my reverse proxy simple, without WAF extras?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-jul-run", "http-reverse-proxy", "upstreams-http-over-unix-domain-sockets-407", "upstreams-what-enforces-the-policy-today"]
+
+[[open_cases]]
+id = "avoid-waf-false-positives-lean"
+query = "How do I avoid WAF false positives?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "waf-modes"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "avoid-waf-false-positives-full"
+query = "How do I avoid WAF false positives?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["remote-waf-outcome-events-jul-waf-events", "waf-modes"]
+
+[[open_cases]]
+id = "avoid-acme-challenge-failures-lean"
+query = "How do I avoid ACME challenge failures?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["acme-security-threat-notes", "build-capabilities"]
+expected_missing_capabilities = ["acme"]
+
+[[open_cases]]
+id = "avoid-acme-challenge-failures-full"
+query = "How do I avoid ACME challenge failures?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["acme-behaviour-matrix", "acme-quick-start", "acme-security-threat-notes", "config-automatic-https-acme"]
+
+[[open_cases]]
+id = "avoid-http3-handshake-errors-full"
+query = "How do I avoid HTTP/3 handshake errors?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["http3-behaviour-matrix", "http3-http3-over-quic", "http3-known-limitations", "http3-tls-and-mutual-tls-parity"]
+
+[[open_cases]]
+id = "waf-excluded-using-rate-limits-lean"
+query = "How do I throttle clients without WAF using rate limits?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["auth-pipeline-precedence", "config-rate-limit", "http-core-middleware", "http-limits"]
+
+[[open_cases]]
+id = "waf-excluded-just-rate-limits-lean"
+query = "How do I protect my API without WAF just rate limits?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-rate-limit", "diagnostics-remote-diagnostics", "guide-what-you-can-use-today", "http-limits"]
+
+[[open_cases]]
+id = "avoid-waf-latency-lean"
+query = "How do I avoid WAF latency?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "remote-waf-outcome-events-jul-waf-events"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "avoid-acme-certificate-expiry-full"
+query = "How do I avoid ACME certificate expiry?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["acme-limits", "acme-quick-start", "acme-tls-automatic-https-acme", "config-automatic-https-acme"]
+
+[[open_cases]]
+id = "without-acme-downtime-lean"
+query = "How do I renew certificates without ACME downtime?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "config-automatic-https-acme"]
+expected_missing_capabilities = ["acme"]
+
+[[open_cases]]
+id = "without-acme-downtime-full"
+query = "How do I renew certificates without ACME downtime?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["acme-build-tags", "acme-limits", "acme-quick-start", "config-automatic-https-acme"]
+
+[[open_cases]]
+id = "avoid-waf-blocking-uploads-lean"
+query = "How do I avoid WAF blocking uploads?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "waf-per-location-policy"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "avoid-waf-blocking-uploads-full"
+query = "How do I avoid WAF blocking uploads?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["remote-waf-outcome-events-jul-waf-events", "waf-build-tag", "waf-modes", "waf-per-location-policy"]
+
+[[open_cases]]
+id = "avoid-acme-dependency-lean"
+query = "How do I serve HTTPS and avoid an ACME dependency?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-tls", "http-core-http", "start-enable-tls", "troubleshoot-egress-allow-list"]
+
+[[open_cases]]
+id = "without-consul-dependency-lean"
+query = "How do I load balance without a Consul dependency?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["health-integration-with-load-balancing", "http-build-tags", "http-load-balancing", "start-reverse-proxy-with-load-balancing"]
+
+[[open_cases]]
+id = "avoiding-brotli-during-development-lean"
+query = "How do I serve static files while avoiding Brotli during development?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["http-static-file-serving", "start-serve-a-directory", "troubleshoot-diagnostics", "zeroconf-zero-config-mode-jul-lint"]
+
+[[open_cases]]
+id = "avoiding-zstd-keeping-gzip-lean"
+query = "How do I compress responses avoiding zstd keeping gzip?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-compression", "zeroconf-lint-checks-matrix"]
+
+[[open_cases]]
+id = "avoiding-waf-applying-rate-limits-lean"
+query = "How do I throttle clients avoiding WAF applying rate limits?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-client-address-and-trusted-proxies", "config-rate-limit", "http-core-middleware", "reload-configuration-reload-semantics"]
+
+[[open_cases]]
+id = "avoiding-acme-bringing-own-certificates-lean"
+query = "How do I serve HTTPS avoiding ACME bringing my own certificates?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-tls", "guide-what-you-can-use-today", "guide-what-you-need-to-bring", "start-enable-tls"]
+
+[[open_cases]]
+id = "grpc-streams-without-waf-lean"
+query = "How do I proxy gRPC streams without WAF?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "grpc-metrics"]
+expected_missing_capabilities = ["grpc"]
+
+[[open_cases]]
+id = "without-acme-failing-lean"
+query = "How do I renew certificates without ACME failing?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "config-automatic-https-acme"]
+expected_missing_capabilities = ["acme"]
+
+[[open_cases]]
+id = "without-acme-failing-full"
+query = "How do I renew certificates without ACME failing?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["acme-build-tags", "acme-limits", "acme-quick-start", "config-automatic-https-acme"]
+
+[[open_cases]]
+id = "without-acme-then-failing-that-lean"
+query = "How do I serve HTTPS without ACME? Failing that, how do I use my own certificate?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-tls", "start-enable-tls", "troubleshoot-backend-tls-failures", "troubleshoot-egress-allow-list"]
+
+[[open_cases]]
+id = "without-brotli-then-breaking-sentence-lean"
+query = "How do I compress responses without Brotli? Breaking old clients is not an option."
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-compression", "http-core-middleware", "http-reverse-proxy", "http-scoped-mime-policy-and-response-expiration"]
+
+[[open_cases]]
+id = "without-waf-paren-or-wasm-lean"
+query = "How do I configure a reverse proxy without WAF (or WebAssembly)?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "without-brotli-paren-or-zstd-lean"
+query = "How do I compress responses without Brotli (or zstd)?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-compression", "config-mime-policy-and-response-expiration", "http-core-middleware", "zeroconf-lint-checks-matrix"]
+
+[[open_cases]]
+id = "without-waf-sentence-or-wasm-lean"
+query = "Without WAF. Or WebAssembly. How do I configure a reverse proxy?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "without-acme-rate-limits-stray-lean"
+query = "How do I serve HTTPS without ACME? Rate limits are a problem."
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-rate-limit", "guide-what-you-can-use-today", "http-limits", "troubleshoot-start-with-deterministic-diagnostics"]
+
+[[open_cases]]
+id = "without-acme-then-and-http3-lean"
+query = "How do I serve HTTPS without ACME? And HTTP/3 too?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "config-http3-quic"]
+expected_missing_capabilities = ["http3"]
+
+[[open_cases]]
+id = "no-waf-then-and-wasm-plugins-lean"
+query = "No need for WAF. And WebAssembly plugins, where do I put them?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "troubleshoot-plugins"]
+expected_missing_capabilities = ["wasm_plugins"]
+
+[[open_cases]]
+id = "with-consul-then-removed-services-lean"
+query = "I run Jul with Consul. Removed services still get traffic, why?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities"]
+expected_missing_capabilities = ["consul"]
+
+[[open_cases]]
+id = "with-wasm-then-unused-plugins-full"
+query = "Running with WASM plugins. Unused plugins, do they cost memory?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["config-plugins", "troubleshoot-plugin-development", "troubleshoot-plugins", "wasm-concepts"]
+
+[[open_cases]]
+id = "paren-without-waf-then-wasm-plugins-lean"
+query = "How do I configure rate limiting (without WAF) and WebAssembly plugins?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "config-plugins"]
+expected_missing_capabilities = ["wasm_plugins"]
+
+[[open_cases]]
+id = "with-consul-paren-waf-disabled-lean"
+query = "How do I run Jul with Consul (and WAF disabled)?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities"]
+expected_missing_capabilities = ["consul"]
+
+[[open_cases]]
+id = "reverse-proxy-paren-no-waf-lean"
+query = "How do I set up a reverse proxy (no WAF)?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "reverse-proxy-paren-waf-disabled-lean"
+query = "How do I set up a reverse proxy (WAF disabled)?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "reverse-proxy-paren-waf-if-available-lean"
+query = "How do I set up a reverse proxy with WAF (if possible)?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "reverse-proxy-without-paren-waf-lean"
+query = "How do I set up a reverse proxy without (WAF)?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "reverse-proxy-paren-no-wasm-plugins-lean"
+query = "How do I configure a reverse proxy (no WebAssembly plugins)?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "reverse-proxy-paren-both-disabled-lean"
+query = "How do I configure a reverse proxy (both WAF and WebAssembly disabled)?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "reverse-proxy-paren-no-waf-no-wasm-lean"
+query = "How do I configure a reverse proxy (no WAF, no WebAssembly)?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "reverse-proxy-paren-waf-enabled-lean"
+query = "How do I configure a reverse proxy (WAF enabled)?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["waf-per-location-policy", "build-capabilities"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "configure-waf-paren-if-possible-lean"
+query = "How do I configure WAF (if possible)?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["cli-jul-waf", "build-capabilities"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "reverse-proxy-paren-no-waf-or-wasm-plugins-lean"
+query = "How do I configure a reverse proxy (no WAF or WASM plugins)?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "http3-and-configure-waf-if-available-http3-only"
+query = "How do I enable HTTP/3 and configure WAF if available?"
+build = "lean+http3"
+expected_status = "disabled"
+expected_sources = ["config-http3-quic", "http3-behaviour-matrix", "http3-http3-over-quic", "http3-known-limitations"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "http3-sentence-then-waf-if-available-http3-only"
+query = "How do I set up HTTP/3? WAF if available."
+build = "lean+http3"
+expected_status = "disabled"
+expected_sources = ["config-http3-quic", "http3-behaviour-matrix", "http3-http3-over-quic", "http3-known-limitations"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "serve-http3-if-supported-lean"
+query = "How do I serve HTTP/3 if supported?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["config-http3-quic", "build-capabilities"]
+expected_missing_capabilities = ["http3"]
+
+[[open_cases]]
+id = "tune-waf-rules-if-available-lean"
+query = "How do I tune WAF rules if available?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["waf-modes", "build-capabilities"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "install-configure-enable-waf-if-available-lean"
+query = "How do I install, configure and enable WAF if available?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["waf-build-tag", "build-capabilities"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "leading-optional-waf-does-not-block-caching-lean"
+query = "With WAF if available, how do I configure caching?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["remote-cache-cutover-on-configuration-changes", "config-cache", "cache-configuration", "config-configuration-reference"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "leading-optional-wasm-does-not-block-header-rewrite-lean"
+query = "Using WASM plugins where supported, how do I rewrite headers?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["route-selection", "http-request-lifecycle", "start-validate-and-format-configs", "cli-jul-fmt"]
+expected_missing_capabilities = ["wasm_plugins"]
+
+[[open_cases]]
+id = "jul-with-optional-http3-does-not-rank-acme-lean-http3"
+query = "How do I start Jul with HTTP/3 if available?"
+build = "lean+http3"
+expected_status = "disabled"
+expected_sources = ["start-serve-a-directory", "guide-start-locally", "start-effective-version-key-behavior", "cli-at-a-glance"]
+expected_missing_capabilities = []
+
+[[open_cases]]
+id = "caching-and-waf-if-available-lean"
+query = "How do I enable caching and WAF if available?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-cache", "cache-configuration", "config-opt-in-cache-decision-evidence", "cache-observed-decisions"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "reverse-proxy-secured-by-waf-if-available-lean"
+query = "How do I configure a reverse proxy secured by WAF if available?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["http-reverse-proxy", "start-reverse-proxy-with-load-balancing", "guide-what-you-can-use-today", "guide-share-from-a-homelab-with-appropriate-protection"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "start-using-waf-if-available-lean"
+query = "How do I start using WAF if available?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["waf-build-tag", "build-capabilities"]
+expected_missing_capabilities = ["waf"]
+
+[[conversation_cases]]
+id = "not-using-http3-follow-up-stays-on-http3"
+build = "full"
+
+[[conversation_cases.turns]]
+query = "Why is my browser not using HTTP/3?"
+expected_status = "disabled"
+expected_sources = ["config-http3-quic", "http3-behaviour-matrix", "http3-http3-over-quic", "http3-threat-note"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "How do I fix it?"
+expected_status = "disabled"
+expected_sources = ["acme-behaviour-matrix", "config-http3-quic"]
+expected_context_use = "included"

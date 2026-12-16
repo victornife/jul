@@ -11,6 +11,64 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ### Added
 
+- Add [Ask Jul feature coverage](docs/ask-jul-coverage.md) (#804). For every
+  shipped feature family it shows the builds that include it and the surfaces
+  that expose it. It also gives the Explain, Diagnose, Propose and
+  Apply/Verify level, with the native alternative where Ask Jul stops. Held-out
+  Lean and Full questions now cover caching, WAF, WASM plugins, gRPC
+  transcoding, routes, the importer and HTTP/3. CI fails when a new feature row
+  or build capability has no family. It also fails when a gated family cites an
+  embedded section that would be answered on a build without the feature.
+  CI also fails when a family stops requiring a capability that every one of
+  its features needs, or cites a case that never selects the family's
+  sections. Lean builds now answer WAF and WASM plugin questions as
+  `unsupported` and name the missing capability, including when the question
+  spells the feature out ("Web Application Firewall"). Previously they
+  answered from unrelated sections. A question that names a feature only to
+  rule it out ("a reverse proxy without using either WAF or WebAssembly",
+  "without enabling the optional WebAssembly plugins", "with no WAF or
+  WebAssembly", "with WAF disabled", "with WAF not enabled", "with WAF and
+  WebAssembly both disabled", "while leaving WAF disabled") still gets the
+  supported answer. A feature wanted only if available ("HTTP/3, optionally
+  with WAF") no longer blocks the answer and is named as missing, while one
+  that is the subject ("How do I configure WAF if possible?", "How do I tune
+  WAF rules if available?", "How do I install, configure and enable WAF if
+  available?", "How do I start using WAF if available?") is still
+  unsupported, an optional feature joined by "protected by", "in front of",
+  "on top of" or "as well as" is optional too, including a leading optional
+  phrase before the subject and a subject named as Jul; cue-led optional lists
+  retain their previous lookup behavior, and a
+  feature's words occurring apart ("a web server through a firewall") no
+  longer name it. A curated question that also names a feature its sources
+  do not cover ("start a reverse proxy with WAF") is gated like any other,
+  a feature with no page of its own ("Kubernetes discovery") is reported as
+  missing with the build's capability list, "no-WAF", "WAF-free" and "HTTP 3"
+  are recognised, filler ("without having to enable WAF"), `&`/`/` lists and
+  contracted negations ("when WAF isn't enabled") exclude a feature, an
+  exclusion no longer changes the curated answer, Kubernetes discovery
+  phrasings ("discover upstreams from Kubernetes", "EndpointSlices") are gated
+  while "deploy Jul on Kubernetes" is not, a comma can start a new clause about a feature, and an
+  excluded feature stays excluded in follow-ups until a later turn asks for it.
+  "I don't have WAF enabled, how do I turn it on?" and "How do I keep the WAF
+  off for /health?" ask about WAF rather than excluding it, while "get it to
+  compress" or "add them to a pool" keeps the exclusion. DNS or Consul
+  discovery on Kubernetes is not gated on `kubernetes`, "avoid ACME rate
+  limits" and "Why is my browser not using HTTP/3?" ask about the feature, and "Optionally with zstd?" as a
+  follow-up stays on the earlier topic. An excluded feature's pages are left
+  out of the answer ("monitor latency without OpenTelemetry traces"), and
+  "without Consul yet", "without Brotli first" or "without WAF protection"
+  still exclude it, as does "without WAF using rate limits", while "avoid
+  WAF false positives", "avoid WAF latency", "avoid WAF blocking uploads",
+  "avoid ACME challenge failures", "without ACME downtime" or "without ACME
+  failing" ask about the feature (a sentence, colon, semicolon or parenthesis
+  ends that reading: "without ACME? Failing that, …" excludes ACME, though a list continues into a parenthesis that only extends it, "without WAF (or WebAssembly)", "without (WAF)", "(no WAF)", "(WAF disabled)", "(no WebAssembly plugins)", "(no WAF or WASM plugins)" or "(both WAF and WebAssembly disabled)" excludes what it names, "with WAF (if available)" keeps WAF optional, "(without WAF) and WebAssembly plugins" asks about WebAssembly, and a list continues past a sentence break for "nor" or "or" and a feature ending the sentence, while "without ACME? And HTTP/3 too?" asks about HTTP/3), "How do I serve HTTPS without ACME? Rate limits are a problem." answers on Lean instead of refusing over an HTTP/3 page, and "avoid a Consul dependency", "avoid WASM lock-in" or
+  "avoiding Brotli during development" or "avoiding ACME bringing my own
+  certificates" excludes it. Held-out conversations now cover a
+  follow-up and a topic switch for each qualified family. CI replays them
+  through `jul ask` and the Console API, which must match each other. A
+  follow-up such as "Where do I see that?" after a cache bypass question now
+  cites the observed cache decisions.
+
 - Add a read-only request diagnosis (#792, lab pilot): `jul diagnose`,
   `POST /api/v1/diagnose` and **Operations → Diagnose** in the Console return
   one `jul.diagnosis.v1` finding. The finding separates the route that the

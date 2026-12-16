@@ -376,13 +376,56 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 		contextQuestions := make([]string, 0, len(context.Turns))
 		rankCarried := carried
 		if reference != referenceNone {
+			// An earlier turn's exclusions stay exclusions: "without WAF"
+			// must not steer "What about rules?" to the WAF pages.
 			for _, turn := range context.Turns {
-				contextQuestions = append(contextQuestions, turn.Question)
+				contextQuestions = append(contextQuestions, lookupQuestion(turn.Question, s.build.Capabilities))
 			}
 		} else {
 			rankCarried = nil
 		}
-		if matched := matchCuratedQuestion(s.corpus, question, contextQuestions); matched != nil {
+		required, optional := capabilityMentions(question)
+		// A capability an earlier turn excluded stays excluded unless this
+		// question names it again.
+		// Turns are oldest first: a later turn that asks for a capability
+		// lifts an earlier exclusion of it.
+		var turnAvoid []string
+		for _, turn := range context.Turns {
+			wanted, maybe := capabilityMentions(turn.Question)
+			turnAvoid = slices.DeleteFunc(turnAvoid, func(capability string) bool {
+				return slices.Contains(wanted, capability) || slices.Contains(maybe, capability)
+			})
+			for _, capability := range excludedCapabilities(turn.Question) {
+				if !slices.Contains(turnAvoid, capability) {
+					turnAvoid = append(turnAvoid, capability)
+				}
+			}
+		}
+		turnAvoid = slices.DeleteFunc(turnAvoid, func(capability string) bool {
+			return slices.Contains(required, capability) || slices.Contains(optional, capability)
+		})
+		avoid := turnAvoid
+		if reference == referenceNone {
+			avoid = nil
+		}
+		// The question's own exclusions drop the pages that need them too:
+		// "without ACME certificates" asks about certificates, not ACME.
+		for _, capability := range excludedCapabilities(question) {
+			if !slices.Contains(avoid, capability) {
+				avoid = append(slices.Clip(avoid), capability)
+			}
+		}
+		// The curated match ignores exclusions too, so "without WAF" does
+		// not change the answer to a reverse proxy question.
+		matched := matchCuratedQuestion(s.corpus, lookupQuestion(question, s.build.Capabilities), contextQuestions)
+		if matched != nil {
+			// A curated answer stands only for the capabilities its sources
+			// cover; "start a reverse proxy with WAF" is a WAF question.
+			if selected, err := s.corpus.selectSources(*matched); err == nil && !coversCapabilities(selected, required) {
+				matched = nil
+			}
+		}
+		if matched != nil {
 			selected, err := s.corpus.selectSources(*matched)
 			if err != nil {
 				base.Status = statusInsufficient
@@ -398,15 +441,77 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 				}
 			}
 			topics = selected
+			base.MissingCapabilities = missingCapabilities(optional, s.build.Capabilities)
 		} else {
-			chosen := selectOpen(s.index.rank(question, contextQuestions, rankCarried), s.build.Capabilities)
+			// A capability the operator excludes is not what the question is about.
+			lookup, left := lookupTerms(question, s.build.Capabilities)
+			if !left && len(rankCarried) > 0 && len(contextQuestions) > 0 {
+				// Nothing but an optional feature this build lacks
+				// ("Optionally with zstd?"): the follow-up asks the latest
+				// turn's question again.
+				lookup = contextQuestions[len(contextQuestions)-1]
+			}
+			ranked := preferNamed(question, withoutGated(s.index.rank(lookup, contextQuestions, rankCarried), avoid), s.build.Capabilities)
+			chosen := selectOpen(ranked, s.build.Capabilities)
+			if named, _ := rankingTerms(question, s.build.Capabilities); named != lookup && left &&
+				len(chosen.topics) == 0 && len(chosen.missing) > 0 &&
+				!slices.ContainsFunc(chosen.missing, func(c string) bool {
+					return slices.Contains(required, c) || slices.Contains(optional, c)
+				}) {
+				// Without the excluded feature's name the rest of the question
+				// can be too generic ("How do I monitor latency without
+				// OpenTelemetry traces?" ranks an HTTP/3 page the question
+				// never asked about). Rank again with the name: pages that
+				// need the excluded feature stay dropped.
+				reranked := preferNamed(question, withoutGated(s.index.rank(named, contextQuestions, rankCarried), avoid), s.build.Capabilities)
+				if again := selectOpen(reranked, s.build.Capabilities); len(again.topics) > 0 &&
+					strayGated(ranked, chosen.missing) {
+					ranked, chosen = reranked, again
+				}
+			}
+			if wanted := compiledOptional(optional, s.build.Capabilities); len(wanted) > 0 && len(chosen.topics) == 0 &&
+				len(chosen.missing) > 0 && !slices.ContainsFunc(chosen.missing, func(c string) bool {
+				return slices.Contains(required, c) || slices.Contains(optional, c)
+			}) {
+				// A feature wanted only where available can steer the
+				// ranking to a page this build cannot show ("How do I
+				// configure caching, with HTTP/3 if available?" ranks ACME's
+				// matrix): rank again as a build without it would.
+				without := maps.Clone(s.build.Capabilities)
+				for _, c := range wanted {
+					delete(without, c)
+				}
+				plain, _ := lookupTerms(question, without)
+				reranked := preferNamed(question, withoutGated(s.index.rank(plain, contextQuestions, rankCarried), avoid), s.build.Capabilities)
+				if again := selectOpen(reranked, s.build.Capabilities); len(again.topics) > 0 {
+					ranked, chosen = reranked, again
+				}
+			}
+			if len(avoid) > 0 && len(chosen.topics) == 0 && len(chosen.missing) > 0 && strayGated(ranked, chosen.missing) &&
+				!slices.ContainsFunc(chosen.missing, func(c string) bool {
+					return slices.Contains(required, c) || slices.Contains(optional, c)
+				}) {
+				// With the excluded feature's name gone, one page gated on a
+				// feature the question never names can rank first by chance ("How do I serve HTTPS without ACME? Rate
+				// limits are a problem." ranks an HTTP/3 threat note): answer
+				// from the pages this build has rather than refuse.
+				if again := selectOpen(withoutGated(ranked, chosen.missing), s.build.Capabilities); len(again.topics) > 0 {
+					chosen = again
+				}
+			}
 			if len(chosen.topics) == 0 && len(chosen.missing) == 0 && reference == referenceNone &&
 				decided.source == contextByOperator && decided.use == contextIncluded {
 				turnQuestions := make([]string, 0, len(context.Turns))
 				for _, turn := range context.Turns {
-					turnQuestions = append(turnQuestions, turn.Question)
+					turnQuestions = append(turnQuestions, lookupQuestion(turn.Question, s.build.Capabilities))
 				}
-				chosen = selectOpen(s.index.rankIncluded(question, turnQuestions, carried), s.build.Capabilities)
+				ranked = preferNamed(question, withoutGated(s.index.rankIncluded(lookup, turnQuestions, carried), turnAvoid), s.build.Capabilities)
+				chosen = selectOpen(ranked, s.build.Capabilities)
+			}
+			// A question that names a feature this build lacks is about that
+			// feature, whichever general page ranks first.
+			if named, ok := namedUnsupported(question, ranked, s.build.Capabilities); ok {
+				chosen = named
 			}
 			if len(chosen.topics) == 0 {
 				base.Question = question
@@ -415,9 +520,14 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 					base.Status = statusUnsupported
 					base.Reason = "required_capability_not_compiled"
 					base.MissingCapabilities = chosen.missing
-					base.Guidance = guidanceFor(chosen.blocked)
-					// Cite the guidance shown and what is compiled in, a fact of this binary.
+					// Cite the guidance shown and what is compiled in, a fact of this
+					// binary; with no page for the feature, the build is the guidance.
 					cited := append(append([]corpusTopic{}, chosen.blocked...), s.buildTopic)
+					if len(chosen.blocked) == 0 {
+						base.Guidance = guidanceFor(cited)
+					} else {
+						base.Guidance = guidanceFor(chosen.blocked)
+					}
 					base.Citations = s.corpus.citations(cited, s.build)
 				case unresolved:
 					return clarify()
@@ -429,6 +539,9 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 				return preview{}, base
 			}
 			topics = chosen.topics
+			// An optional capability this build lacks does not block the
+			// answer; it is named so the operator knows it is unavailable.
+			base.MissingCapabilities = missingCapabilities(optional, s.build.Capabilities)
 		}
 		if len(topics) == 0 {
 			base.Status = statusInsufficient

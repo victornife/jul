@@ -239,7 +239,99 @@ Source: jul capabilities --json (generated from this binary, Jul dev)
 but not in this binary, and the cited section tells you which build tag adds
 it. In a build that includes the importer, the same question returns the
 importer guidance. Jul never sends documentation for a feature your binary
-lacks.
+lacks. Naming the feature in words works the same way: "Web Application
+Firewall", "WebAssembly", "QUIC" and "HTTP 3" are read as `waf`,
+`wasm_plugins` and `http3`. Naming a feature only to rule it out does not: "How do I configure a
+reverse proxy without using WebAssembly?" answers with the core reverse-proxy
+guidance on every build. Ask Jul recognises "without", "instead of", "rather
+than", "avoid", "except", "excluding", "neither", "not using", "don't use",
+"don't need", "with no" and "with disabled". It also recognises a feature
+that "with", "while", "leaving", "keeping", "when" or "but" switches off
+("with WAF disabled", "while leaving WAF disabled", "keep WebAssembly plugins
+turned off", "with WAF and WebAssembly both disabled", "with WAF set to off")
+or names as not on ("with WAF not enabled", "with WASM never loaded"). "Why
+is WAF disabled?", "How do I get WAF disabled?" and "Why is WAF not enabled?"
+still ask about `waf`, as does "with WAF enabled". An exclusion covers a list
+("without WAF or WebAssembly", "neither WAF nor WASM") and ordinary modifiers
+("without enabling the optional WebAssembly plugins"). It ends where the
+question turns positive: "without WAF and with WebAssembly plugins" still
+asks about `wasm_plugins`, as does a new clause after a comma ("We don't use
+WAF, WASM plugins are what we need"). "no-WAF" and "WAF-free" exclude `waf`,
+and "not without WAF" requires it. Filler after an exclusion is skipped
+("without having to enable WAF", "without the need for a WAF", "without
+relying on WAF"), `&` and `/` join a list ("without WAF & WASM", "without
+WAF/WASM"), and a contracted or plain negation excludes too ("when WAF isn't
+enabled", "WASM isn't compiled in", "we don't have WAF"). An exclusion never
+changes which curated answer you get. Asking for the lacking feature is not an
+exclusion ("I don't have WAF enabled, how do I turn it on?"), nor is "keep"
+or "leave" as the question's own verb ("How do I keep the WAF off for
+/health?"). An excluded feature stays excluded in follow-ups: "Which rules
+does it apply?" after a reverse proxy "without WAF" is not a WAF question,
+until a later turn asks for WAF.
+
+A curated question answers only for the features its sources cover: "How do
+I start a reverse proxy with WAF?" is a WAF question, unsupported on a build
+without `waf`. A feature that no page documents on its own ("Kubernetes
+discovery", "Kubernetes service discovery", "discover upstreams from
+Kubernetes", "EndpointSlices", "Consul") is still reported as unsupported on a build that lacks
+it, citing the build's capability list.
+
+A feature you want only where the build has it does not block the answer
+either: "How do I set up HTTP/3, optionally with WAF?" ("with or without",
+"if available", "if possible", "where supported") answers with the HTTP/3
+guidance on a build with HTTP/3 and without WAF, and adds "This build does
+not include: waf." A tail marks only a feature joined to something the
+question names before it, by another feature, "with", "behind", "using",
+"protected by", "in front of", "on top of", "as well as" or a similar word,
+or "and" or a comma after a subject ("HTTP/3 with WAF if
+available", "With WAF if available, how do I configure caching?", "HTTP/3 and configure WAF if available", "caching and WAF if
+available", "How do I set up HTTP/3? WAF if available."), and the missing
+feature's "if available" does not steer the answer. Verbs alone do not: "How
+do I configure WAF if possible?", "How do I tune WAF rules if available?" and
+"How do I install, configure and enable WAF if available?" still ask about
+WAF, and so does "How do I start using WAF if available?", where nothing
+comes before "using". A leading optional phrase is still an add-on when the
+rest of its clause names a subject ("Using WASM plugins where supported, how
+do I rewrite headers?"). The product name also counts as a subject despite
+being ignored as a ranking stopword ("How do I start Jul with HTTP/3 if
+available?"). A follow-up that only adds such a feature ("Optionally
+with zstd?" after a caching question) stays on the earlier topic. DNS or
+Consul discovery on Kubernetes needs no `kubernetes` support. A feature that
+only qualifies what you ask about ("How do I avoid ACME rate limits?", "Why
+is my browser not using HTTP/3?", "How do I avoid ACME challenge failures?",
+"How do I renew certificates without ACME downtime?", "How do I renew
+certificates without ACME failing?", "How do I avoid WAF blocking uploads?")
+is the subject, not an exclusion, while "avoid a Consul dependency" or "avoid
+WASM lock-in" excludes it. Only words in the same clause qualify the feature:
+"How do I serve HTTPS without ACME? Failing that, how do I use my own
+certificate?" excludes ACME. A list of excluded features continues into a
+parenthesis that only extends it ("without WAF (or WebAssembly)", "with WAF
+(and WASM) disabled", "with WAF (disabled)", "without (WAF)", "with WAF
+(if available)"), and "a reverse proxy (no WAF)", "(WAF disabled)", "(no
+WebAssembly plugins)", "(both WAF and WebAssembly disabled)" or "(no WAF, no
+WebAssembly)" excludes what it names; anything else in a parenthesis stays
+inside it, so "rate limiting (without WAF) and WebAssembly plugins" asks
+about WebAssembly. A list continues past a sentence break only for "nor" or for "or" and a feature that ends
+the sentence ("Without WAF. Or WebAssembly." excludes both). A new sentence
+starts a new question: "How do I serve HTTPS without ACME? And HTTP/3 too?"
+asks about HTTP/3, and "I run Jul with Consul. Removed services still get
+traffic, why?" asks about Consul. A feature
+you leave out never blocks the answer and its pages are left out ("How do I
+monitor latency without OpenTelemetry traces?" answers from the metrics and
+tracing configuration on a build without `otel`; "How do I serve HTTPS without
+ACME? Rate limits are a problem." answers on a build without `acme` or
+`http3` rather than refusing over an HTTP/3 page the question never asks
+about), but the rest of the question
+still needs what it needs: "How do I proxy TCP without OpenTelemetry metrics?"
+is unsupported on a build without `stream_proxy`, and "How do I proxy gRPC
+streams without WAF?" is unsupported on a build without `grpc`. A feature is named only by its whole name: "How do I route
+application traffic to a web server through a firewall?" is not a WAF
+question, because those words occur apart.
+
+[Ask Jul feature coverage](ask-jul-coverage.md) lists each feature family and
+the builds that include it. It also shows how far Ask Jul goes for that family:
+whether it explains, diagnoses, proposes or verifies. Where Ask Jul stops, the
+page names the native command to use instead.
 
 ## Edit or clear the conversation
 

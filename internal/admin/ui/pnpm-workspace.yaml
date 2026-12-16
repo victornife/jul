@@ -42,3 +42,6 @@ overrides:
   # patched floor for GHSA-c83g-rgw3-j3cx / GHSA-73wf-gq98-2v4g.
   browserslist@<=4.28.6: ">=4.28.7"
   source-map-js@<1.2.2: 1.2.2
+  # semver is a build-time transitive dep of typescript-eslint and the
+  # coverage reporter. Force the range-parsing ReDoS fix (GHSA-rfgr-cjwv-66j6).
+  semver@>=7.0.0 <7.8.6: ">=7.8.6"
