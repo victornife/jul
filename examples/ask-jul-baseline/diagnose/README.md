@@ -85,7 +85,7 @@ C21c-no-cache-no-store-no-id       oracle=cache.not_stored_observed      product
 C5-samples-off                     oracle=cache.no_evidence              product=cache.no_evidence
 permissions {'anonymous_logs_tail': 401, 'reader_logs_tail': 200, 'reader_status': 200, 'reader_route_test': 403, 'admin_route_test': 200}
 product controls {'target_mismatch': [200, 'target.mismatch', 0], 'status_only': [200, 'evidence.permission_denied', False], 'ask_only': [403], 'anonymous': [401], 'duplicate_request_id': [200, 'evidence.ambiguous'], 'no_request_id': [200, 'evidence.observation_unavailable', True], 'sent_before_reload': [200, 'evidence.stale_generation']}
-PASS 8 route and 30 cache scenarios in 24.9s
+PASS 8 route and 30 cache scenarios in 24.6s
 ```
 
 Each scenario is classified twice. The `tail` column uses only the product
