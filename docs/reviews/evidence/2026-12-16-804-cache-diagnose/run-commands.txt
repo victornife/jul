@@ -1,6 +1,6 @@
 Ask Jul Diagnose #804 cache-question disposable fixture evidence
 Date: 2026-12-16
-Source base: ec1b3d8d (#818 seventeenth adversarial-pass head)
+Source base: d4105dfe (#818 eighteenth adversarial-pass head)
 The working tree included the #804 cache question (contract, classifier,
 admin/CLI/Console wiring), the cache fixture and their focused tests, and the
 #819 review fixes: per-request decision correlation, the Console sent_under
@@ -67,6 +67,10 @@ The sixteenth pass's fix: with no decision read, the suggested inspection
 names the routed host (example.com for a question about example.com.).
 The seventeenth pass's fix: that check keeps a port the inspection selector
 accepts (example.com:18081), under which the cache stored the entry.
+The eighteenth pass's fix: that host is chosen before any read, so a finding
+that stops at a budget names it too; a refused spelling's check says
+inspection may not list its entries, and a host no server block names gets
+no inspection check.
 C6 and C7 reproduce the first review case: a stored response, then another
 request bypassing the same path. C8 (a STALE response whose background
 refresh stores a new body), C9 (two requests under one ID with access logging
@@ -104,8 +108,8 @@ Fixture commands:
 
 Results:
   self-test: PASS, 89 cases, next checks for 8 scenarios
-  Lean: PASS 8 route and 30 cache scenarios in 24.234s
-  Full: PASS 8 route and 30 cache scenarios in 24.585s
+  Lean: PASS 8 route and 30 cache scenarios in 24.324s
+  Full: PASS 8 route and 30 cache scenarios in 24.733s
   Both runs: permissions and negative controls passed.
 
 Evidence:
