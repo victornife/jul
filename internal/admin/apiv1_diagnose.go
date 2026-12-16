@@ -66,6 +66,15 @@ func (s *Server) handleV1Diagnose(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.Provenance.DurationMs = time.Since(start).Milliseconds()
+	identity, ok := rbac.IdentityFromContext(r.Context())
+	snapshot := s.requestAdminSnapshot(r)
+	if snapshot.mode == authModeRBAC && snapshot == s.currentAuth() && ok && !identity.Legacy &&
+		identity.Principal != "" && hasExplicitAskUse(identity) && identity.Has(rbac.StatusRead) &&
+		identity.Has(rbac.ObservabilityRead) &&
+		(scope.Question != adminapi.DiagnosisQuestionCache || identity.Has(rbac.CacheInspect)) &&
+		d.Code != adminapi.DiagnosisPermissionDenied {
+		w.Header().Set(adminapi.DiagnosisAskJulHandoffHeader, "allowed")
+	}
 	writeAPIJSON(w, http.StatusOK, d)
 }
 

@@ -38,6 +38,23 @@ type Request struct {
 	// FindingContext is an optional categorical projection of a current
 	// native Diagnose finding. Free-form finding data is never accepted here.
 	FindingContext *FindingContext `json:"finding_context,omitempty"`
+	// FindingBinding stays private to Jul and is never part of the provider payload.
+	FindingBinding *FindingBinding `json:"finding_binding,omitempty"`
+}
+
+// FindingBinding identifies the serving snapshot and evidence scope under review.
+type FindingBinding struct {
+	Question       string        `json:"question"`
+	Target         FindingTarget `json:"target"`
+	ActivatedAt    string        `json:"activated_at"`
+	AuthGeneration string        `json:"-"`
+}
+
+type FindingTarget struct {
+	Kind           string `json:"kind"`
+	ServingVersion string `json:"serving_version"`
+	BootID         string `json:"boot_id"`
+	Generation     uint64 `json:"generation,omitempty"`
 }
 
 // FindingContext is the only Diagnose data that may cross the provider
@@ -119,6 +136,47 @@ func (f FindingContext) Validate() error {
 		return errors.New(reason)
 	}
 	return nil
+}
+
+func findingNextCheckQuestion(question string) bool {
+	words := strings.ToLower(strings.TrimSpace(strings.TrimRight(strings.TrimSpace(question), "?.!")))
+	return slices.Contains([]string{
+		"what should i check next", "what do i check next", "what can i check next",
+		"what should i do next", "what next",
+	}, words)
+}
+
+func findingTopic(f *FindingContext) string {
+	if strings.HasPrefix(f.Code, "cache.") {
+		return "cache-observed-decisions"
+	}
+	for _, ev := range f.Evidence {
+		if ev.SourceID == "cache.policy" || ev.SourceID == "cache.decisions" {
+			return "cache-observed-decisions"
+		}
+	}
+	if strings.HasPrefix(f.Code, "route.") || strings.HasPrefix(f.Code, "upstream.") {
+		return "route-selection"
+	}
+	return "diagnose-first-use"
+}
+
+func findingLocalAnswer(f *FindingContext) string {
+	check := "Review the finding's limitations and repeat Diagnose if its evidence is incomplete."
+	switch f.Code {
+	case "route.unexpected_selection", "route.selection_observed":
+		check = "Compare the selected route with the intended route and the route-selection rules."
+	case "upstream.error_observed":
+		check = "Check the upstream attempt and response evidence, then verify the upstream independently."
+	case "cache.bypass_observed", "cache.not_stored_observed", "cache.reuse_refused_observed":
+		check = "Review the cache decision and effective cache policy for the request."
+	case "cache.stored_observed", "cache.reuse_observed":
+		check = "Review the observed cache decision and verify it matches the intended behavior."
+	case "cache.disabled", "cache.no_evidence":
+		check = "Check whether caching and decision evidence are enabled before drawing a conclusion."
+	}
+	return "Finding " + f.Code + " (conclusion: " + f.Conclusion + "). " + check +
+		" The finding is current only at capture; re-run Diagnose before acting."
 }
 
 // Operator overrides for Request.ContextUse.

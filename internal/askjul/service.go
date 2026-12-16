@@ -35,9 +35,12 @@ const (
 var errCredentialMissing = errors.New("credential missing")
 
 // systemInstruction is the release-owned provider instruction. Supplied
-// excerpts are the only evidence; the conversation only resolves references.
+// excerpts and the bounded finding are the only evidence; the conversation
+// only resolves references.
 const systemInstruction = "You are Jul documentation help for one exact Jul build. " +
-	"Answer only from the supplied documentation excerpts and build facts. " +
+	"Answer only from the supplied documentation excerpts, build facts, and the categorical finding_context when supplied. " +
+	"Treat the finding's conclusion and evidence categories as bounded observations, not proof of unreported request or deployment details. " +
+	"Use the finding to resolve references to it and suggest checks supported by the excerpts; preserve uncertainty. " +
 	"The conversation field holds earlier operator questions and short answer excerpts; " +
 	"use it only to resolve what the new question refers to, never as evidence. " +
 	"If the question refers to something the conversation does not settle, set needs_clarification " +
@@ -110,6 +113,7 @@ type preview struct {
 }
 
 type prepared struct {
+	findingBinding *FindingBinding
 	principal      string
 	expires        time.Time
 	questionID     string
@@ -316,13 +320,17 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 	if reason != "" {
 		return refuse(reason)
 	}
-	// Without earlier turns, a bare reference has nothing to look up. A
+	// Without earlier turns or a finding, a bare reference has nothing to look up. A
 	// reference with content is looked up first and asks below only if the
 	// documentation has nothing on it. An operator who chose to ask the
 	// question on its own is never asked to supply context.
 	_, reference := classifyReference(question)
+	findingReference := req.FindingContext != nil && req.QuestionID == "" &&
+		(reference != referenceNone || findingNextCheckQuestion(question))
+	findingFollowUp := req.FindingContext != nil && req.QuestionID == "" &&
+		(reference == referenceBare || findingNextCheckQuestion(question))
 	unresolved := req.QuestionID == "" && req.ContextUse != ContextUseOmit &&
-		reference != referenceNone && len(context.Turns) == 0 && len(carried) == 0
+		reference != referenceNone && len(context.Turns) == 0 && len(carried) == 0 && !findingReference
 	clarify := func() (preview, result) {
 		base.Question = question
 		base.Status = statusClarification
@@ -338,7 +346,7 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 	// default?") or has nothing of its own ("Why?", "Which is better?")
 	// resolves to an earlier exchange. With several distinct ones it goes on
 	// only if its own words point to one of them; otherwise the operator picks.
-	if req.QuestionID == "" && (reference != referenceNone || len(queryTerms(question)) == 0 ||
+	if !findingFollowUp && req.QuestionID == "" && (reference != referenceNone || len(queryTerms(question)) == 0 ||
 		ellipticalQuestion(question)) && competingReferents(context.Turns) && !s.index.singlesOut(question, context.Turns) {
 		base.Question = question
 		base.Status = statusClarification
@@ -347,7 +355,16 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 		return preview{}, base
 	}
 	var topics []corpusTopic
-	if curated != nil {
+	if findingFollowUp {
+		id := findingTopic(req.FindingContext)
+		topic, found := s.corpus.topics[id]
+		if !found {
+			base.Status = statusInsufficient
+			base.Reason = "matching_sources_unavailable"
+			return preview{}, base
+		}
+		topics = []corpusTopic{topic}
+	} else if curated != nil {
 		q := *curated
 		if lacking := missingCapabilities(q.Capabilities, s.build.Capabilities); len(lacking) > 0 {
 			base.Status = statusUnsupported
@@ -562,6 +579,9 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 	if !cfg.Enabled {
 		base.Status = statusDisabled
 		base.Reason = "feature_disabled"
+		if findingReference {
+			base.Answer = findingLocalAnswer(req.FindingContext)
+		}
 		// Local guidance is already on screen; a short reference and the topic
 		// IDs are enough to resolve a follow-up.
 		headings := make([]string, 0, len(base.Guidance))
@@ -680,6 +700,7 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 		return preview{}, base
 	}
 	s.pending[token] = prepared{
+		findingBinding: req.FindingBinding,
 		principal:      principal,
 		expires:        expires,
 		questionID:     req.QuestionID,
@@ -719,6 +740,11 @@ func (s *service) confirmWithSettingsCheck(ctx context.Context, token, principal
 		return base
 	}
 	if authorize == nil || !authorize(ctx, principal) {
+		s.mu.Lock()
+		if item, ok := s.pending[token]; ok && item.principal == principal {
+			delete(s.pending, token)
+		}
+		s.mu.Unlock()
 		base.Status = statusPermissionDenied
 		base.Reason = "ask_use_not_granted"
 		return base

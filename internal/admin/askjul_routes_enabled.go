@@ -11,8 +11,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
+	"jul/internal/adminapi"
 	"jul/internal/askjul"
 	"jul/internal/rbac"
 )
@@ -84,6 +86,41 @@ func (s *Server) handleAskJulPrepare(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 		return
 	}
+	if (req.FindingContext == nil) != (req.FindingBinding == nil) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "finding_binding_required"})
+		return
+	}
+	if req.FindingBinding != nil {
+		binding := req.FindingBinding
+		live := s.liveSnapshot()
+		current := s.diagnosisTarget(live)
+		activated, err := time.Parse(time.RFC3339Nano, binding.ActivatedAt)
+		cacheFinding := strings.HasPrefix(req.FindingContext.Code, "cache.")
+		for _, evidence := range req.FindingContext.Evidence {
+			cacheFinding = cacheFinding || strings.HasPrefix(evidence.SourceID, "cache.")
+		}
+		if binding.Question != adminapi.DiagnosisQuestionRoute && binding.Question != adminapi.DiagnosisQuestionCache ||
+			(cacheFinding && binding.Question != adminapi.DiagnosisQuestionCache) ||
+			binding.Target.Kind != current.Kind || binding.Target.BootID == "" ||
+			binding.Target.ServingVersion == "" || binding.Target.BootID != current.BootID ||
+			binding.Target.ServingVersion != current.ServingVersion || binding.Target.Generation != current.Generation ||
+			err != nil || live.ActivatedAt.IsZero() || !activated.Equal(live.ActivatedAt) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "finding_target_changed"})
+			return
+		}
+		if req.FindingContext.Code == adminapi.DiagnosisPermissionDenied ||
+			!callerHas(r, rbac.StatusRead) || !callerHas(r, rbac.ObservabilityRead) ||
+			(binding.Question == adminapi.DiagnosisQuestionCache && !callerHas(r, rbac.CacheInspect)) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "finding_evidence_permission_required"})
+			return
+		}
+		binding.AuthGeneration = s.currentAuth().gen
+		identity, _ := rbac.IdentityFromContext(r.Context())
+		if !s.currentAskJulPrincipal(r, identity.Principal) || !s.currentAskJulFinding(r, binding) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "finding_evidence_permission_required"})
+			return
+		}
+	}
 	runtime, ok := s.askJulRuntime.(*askjul.Runtime)
 	if !ok {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "ask_jul_unavailable"})
@@ -118,14 +155,36 @@ func (s *Server) handleAskJulConfirm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	identity, _ := rbac.IdentityFromContext(r.Context())
+	binding := runtime.FindingBinding(req.Token, identity.Principal)
 	ctx, cancel := s.askJulContext(r)
 	defer cancel()
 	result := runtime.Confirm(ctx, req.Token, identity.Principal, req.Confirmed,
 		func(ctx context.Context, principal string) bool {
-			return s.currentAskJulPrincipal(r.WithContext(ctx), principal)
+			return s.currentAskJulPrincipal(r.WithContext(ctx), principal) &&
+				s.currentAskJulFinding(r.WithContext(ctx), binding)
 		})
 	s.recordAskJulOutcome(r, "askjul.confirm", result)
 	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) currentAskJulFinding(r *http.Request, binding *askjul.FindingBinding) bool {
+	if binding == nil {
+		return true
+	}
+	snap := s.currentAuth()
+	if snap.mode != authModeRBAC || snap.gen != binding.AuthGeneration {
+		return false
+	}
+	identity, err := authenticateAdminRBAC(r, snap, adminAuthorization(r), time.Now())
+	if err != nil || !identity.Has(rbac.StatusRead) || !identity.Has(rbac.ObservabilityRead) ||
+		(binding.Question == adminapi.DiagnosisQuestionCache && !identity.Has(rbac.CacheInspect)) {
+		return false
+	}
+	live := s.liveSnapshot()
+	activated, err := time.Parse(time.RFC3339Nano, binding.ActivatedAt)
+	return live.Generation == binding.Target.Generation && live.EffectiveVersion != "" &&
+		live.EffectiveVersion == binding.Target.ServingVersion && s.bootID() == binding.Target.BootID &&
+		err == nil && !live.ActivatedAt.IsZero() && activated.Equal(live.ActivatedAt)
 }
 
 // askJulContext ends Ask Jul work when the client request ends or the admin
@@ -162,15 +221,6 @@ func (s *Server) currentAskJulPrincipal(r *http.Request, principal string) bool 
 	}
 	identity, err := authenticateAdminRBAC(r, snap, adminAuthorization(r), time.Now())
 	return err == nil && identity.Principal == principal && hasExplicitAskUse(identity)
-}
-
-func hasExplicitAskUse(identity rbac.Identity) bool {
-	for _, permission := range identity.Permissions {
-		if permission == rbac.AskUse {
-			return true
-		}
-	}
-	return false
 }
 
 func decodeAskJulRequest(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) error {

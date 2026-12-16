@@ -6,15 +6,21 @@
 package admin
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"jul/internal/adminapi"
 	"jul/internal/askjul"
 	"jul/internal/config"
 	"jul/internal/rbac"
+	"jul/internal/server"
 )
 
 func TestAskJulHandlersValidateRequestsAndExposeDisabledState(t *testing.T) {
@@ -72,6 +78,140 @@ func TestAskJulHandlersValidateRequestsAndExposeDisabledState(t *testing.T) {
 	}
 	if unavailable := askJulGet(handler, token, "/api/ask-jul"); unavailable.Code != http.StatusServiceUnavailable {
 		t.Fatalf("unavailable overview status = %d", unavailable.Code)
+	}
+}
+
+func TestAskJulFindingReviewRequiresPermissionsAndCurrentTarget(t *testing.T) {
+	if !testBinaryHasRevision() {
+		if os.Getenv("CI") != "" {
+			t.Fatal("run with -buildvcs=true")
+		}
+		t.Skip("needs -buildvcs=true for a usable Ask Jul build identity")
+	}
+	t.Setenv("ASKJUL_BINDING_TEST_CREDENTIAL", "binding-test-credential")
+	path := filepath.Join(t.TempDir(), "settings.toml")
+	settings := `enabled = true
+	endpoint = "https://api.openai.com/v1/chat/completions"
+	allowed_host = "api.openai.com"
+	model = "test"
+	credential_ref = "${env:ASKJUL_BINDING_TEST_CREDENTIAL}"
+	`
+	if err := os.WriteFile(path, []byte(settings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("JUL_ASK_JUL_SETTINGS", path)
+	var generation atomic.Uint64
+	generation.Store(1)
+	var version atomic.Value
+	version.Store("ev1:test")
+	var activation atomic.Value
+	activation.Store(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	cfg := &config.Config{}
+	s := newTestServer(t, config.AdminConfig{RBAC: config.AdminRBACConfig{Enabled: true}}, Deps{
+		BootID: func() string { return "boot-1" },
+		LiveSnapshot: func() server.LiveSnapshot {
+			return server.LiveSnapshot{EffectiveConfig: cfg, EffectiveVersion: version.Load().(string), Generation: generation.Load(), ActivatedAt: activation.Load().(time.Time)}
+		},
+	})
+	const fullToken = "askjul-full-evidence-token-32--"
+	const routeToken = "askjul-route-evidence-token-32-"
+	const askToken = "askjul-only-evidence-token-32--"
+	policy, err := rbac.Build(true, rbac.RoleViewer, map[string][]string{
+		"full":  {string(rbac.AskUse), string(rbac.StatusRead), string(rbac.ObservabilityRead), string(rbac.CacheInspect)},
+		"route": {string(rbac.AskUse), string(rbac.StatusRead), string(rbac.ObservabilityRead)},
+		"ask":   {string(rbac.AskUse)},
+	}, []rbac.PrincipalDef{
+		{Name: "root", Role: rbac.RoleAdmin, Token: "askjul-root-evidence-token-32--"},
+		{Name: "full", Role: "full", Token: fullToken},
+		{Name: "route", Role: "route", Token: routeToken},
+		{Name: "ask", Role: "ask", Token: askToken},
+	}, "", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.UpdatePolicy(policy)
+	handler := s.routes()
+	for _, tc := range []struct {
+		token, question string
+		allowed         bool
+	}{
+		{fullToken, "cache", true},
+		{routeToken, "route", true},
+		{routeToken, "cache", false},
+		{askToken, "route", false},
+		{"askjul-root-evidence-token-32--", "route", false},
+	} {
+		body := `{"host":"example.test","path":"/","question":"` + tc.question + `"}`
+		got := askJulRequest(handler, tc.token, "/api/v1/diagnose", body)
+		allowed := got.Header().Get(adminapi.DiagnosisAskJulHandoffHeader) == "allowed"
+		if allowed != tc.allowed {
+			t.Errorf("diagnosis handoff attestation for %s: %d %s", tc.question, got.Code, got.Body.String())
+		}
+	}
+	body := `{"question":"What should I check next?","finding_context":{"schema":"jul.diagnosis.v1","code":"cache.bypass_observed","conclusion":"observed","freshness":"current","evidence":[]},"finding_binding":{"question":"cache","target":{"kind":"serving","serving_version":"ev1:test","boot_id":"boot-1","generation":1},"activated_at":"2026-01-01T00:00:00Z"}}`
+	for _, token := range []string{routeToken, askToken} {
+		if got := askJulRequest(handler, token, "/api/ask-jul/prepare", body); got.Code != http.StatusForbidden {
+			t.Fatalf("insufficient evidence permission: %d %s", got.Code, got.Body.String())
+		}
+	}
+	spoof := strings.Replace(body, `"question":"cache","target"`, `"question":"route","target"`, 1)
+	if got := askJulRequest(handler, routeToken, "/api/ask-jul/prepare", spoof); got.Code != http.StatusConflict {
+		t.Fatalf("cache finding with route binding: %d %s", got.Code, got.Body.String())
+	}
+	prepare := func() string {
+		t.Helper()
+		got := askJulRequest(handler, fullToken, "/api/ask-jul/prepare", body)
+		var response struct {
+			Preview struct {
+				Token   string `json:"token"`
+				Payload struct {
+					Messages []struct {
+						Content string `json:"content"`
+					} `json:"messages"`
+				} `json:"payload"`
+			} `json:"preview"`
+		}
+		if got.Code != http.StatusOK || json.Unmarshal(got.Body.Bytes(), &response) != nil || response.Preview.Token == "" {
+			t.Fatalf("prepare: %d %s", got.Code, got.Body.String())
+		}
+		for _, message := range response.Preview.Payload.Messages {
+			if strings.Contains(message.Content, "ev1:test") || strings.Contains(message.Content, "boot-1") {
+				t.Fatal("private target leaked into provider payload")
+			}
+		}
+		return response.Preview.Token
+	}
+	token := prepare()
+	generation.Store(2)
+	confirmBody := `{"token":"` + token + `","confirmed":true}`
+	got := askJulRequest(handler, fullToken, "/api/ask-jul/confirm", confirmBody)
+	if got.Code != http.StatusOK || !strings.Contains(got.Body.String(), `"provider_egress":"not_sent"`) {
+		t.Fatalf("changed target confirmation: %d %s", got.Code, got.Body.String())
+	}
+	generation.Store(1)
+	got = askJulRequest(handler, fullToken, "/api/ask-jul/confirm", confirmBody)
+	if !strings.Contains(got.Body.String(), `"preview_expired_or_unknown"`) {
+		t.Fatalf("retired preview reused: %s", got.Body.String())
+	}
+	token = prepare()
+	version.Store("ev1:changed")
+	got = askJulRequest(handler, fullToken, "/api/ask-jul/confirm", `{"token":"`+token+`","confirmed":true}`)
+	if !strings.Contains(got.Body.String(), `"provider_egress":"not_sent"`) {
+		t.Fatalf("changed version in the same generation: %s", got.Body.String())
+	}
+	version.Store("ev1:test")
+	token = prepare()
+	activation.Store(time.Date(2026, 1, 1, 0, 0, 1, 0, time.UTC))
+	got = askJulRequest(handler, fullToken, "/api/ask-jul/confirm", `{"token":"`+token+`","confirmed":true}`)
+	if !strings.Contains(got.Body.String(), `"provider_egress":"not_sent"`) {
+		t.Fatalf("target changed and reverted: %s", got.Body.String())
+	}
+	activation.Store(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	token = prepare()
+	s.UpdatePolicy(policy)
+	got = askJulRequest(handler, fullToken, "/api/ask-jul/confirm", `{"token":"`+token+`","confirmed":true}`)
+	if !strings.Contains(got.Body.String(), `"provider_egress":"not_sent"`) {
+		t.Fatalf("changed authorization generation: %s", got.Body.String())
 	}
 }
 

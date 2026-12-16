@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -15,7 +16,74 @@ import (
 	"testing"
 
 	"jul/internal/adminapi"
+	"jul/internal/adminclient"
 )
+
+func TestAskJulHandoffChecksPermissionsAndTarget(t *testing.T) {
+	finding := adminapi.Diagnosis{Code: adminapi.DiagnosisRouteSelectionObserved,
+		Target:    adminapi.DiagnosisTarget{Kind: "serving", ServingVersion: "ev1:test", BootID: "boot", Generation: 1},
+		Freshness: adminapi.DiagnosisFreshness{State: "current", GenerationActivatedAt: "2026-01-01T00:00:00Z"}}
+	current := finding
+	allowed := true
+	var diagnoses int
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/api/v1/diagnose" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+		diagnoses++
+		if allowed {
+			w.Header().Set(adminapi.DiagnosisAskJulHandoffHeader, "allowed")
+		}
+		_ = json.NewEncoder(w).Encode(current)
+	}))
+	defer ts.Close()
+	client, err := adminclient.New(adminclient.Config{Endpoint: ts.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := adminapi.DiagnoseRequest{Question: adminapi.DiagnosisQuestionCache}
+	response := adminclient.RawResponse{AskJulHandoffAuthorized: true}
+	missingTarget := finding
+	missingTarget.Target.BootID = ""
+	if err := checkAskJulHandoff(context.Background(), client, req, missingTarget, response, false); err == nil {
+		t.Fatal("finding without a verifiable target accepted")
+	}
+	missingActivation := finding
+	missingActivation.Freshness.GenerationActivatedAt = ""
+	if err := checkAskJulHandoff(context.Background(), client, req, missingActivation, response, false); err == nil {
+		t.Fatal("finding without activation time accepted")
+	}
+	if err := checkAskJulHandoff(context.Background(), client, req, finding, response, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkAskJulHandoff(context.Background(), client, req, finding, adminclient.RawResponse{}, true); err == nil || diagnoses != 1 {
+		t.Fatalf("missing permission attestation accepted: %v, diagnoses %d", err, diagnoses)
+	}
+	allowed = false
+	if err := checkAskJulHandoff(context.Background(), client, req, finding, response, true); err == nil {
+		t.Fatal("revoked permission attestation accepted")
+	}
+	allowed = true
+	req.Question = ""
+	if err := checkAskJulHandoff(context.Background(), client, req, finding, response, false); err != nil {
+		t.Fatalf("route handoff with required permissions failed: %v", err)
+	}
+	current.Target.Generation++
+	if err := checkAskJulHandoff(context.Background(), client, req, finding, response, true); err == nil {
+		t.Fatal("superseded generation accepted")
+	}
+	current = finding
+	current.Freshness.GenerationActivatedAt = "2026-01-01T00:00:01Z"
+	if err := checkAskJulHandoff(context.Background(), client, req, finding, response, true); err == nil {
+		t.Fatal("changed activation time accepted")
+	}
+	denied := finding
+	denied.Code = adminapi.DiagnosisPermissionDenied
+	if err := checkAskJulHandoff(context.Background(), client, req, denied, response, false); err == nil {
+		t.Fatal("permission-denied finding accepted")
+	}
+}
 
 func TestRemoteDiagnoseCLI(t *testing.T) {
 	var got adminapi.DiagnoseRequest
@@ -60,7 +128,7 @@ func TestRemoteDiagnoseCLI(t *testing.T) {
 			{Type: "unavailable", Source: "access_log.tail", Detail: "access logging is disabled"},
 		},
 		Limitations: []string{"The access-log tail records no upstream identity."},
-		Freshness:   adminapi.DiagnosisFreshness{State: "current"},
+		Freshness:   adminapi.DiagnosisFreshness{State: "current", GenerationActivatedAt: "2026-01-01T00:00:00Z"},
 		Provenance:  adminapi.DiagnosisProvenance{Producer: "jul", EvidenceReads: 2, RecordsRead: 3, BytesRead: 900, Provider: "not_used"},
 		NextCheck: adminapi.DiagnosisNextCheck{
 			Confirm: "Check the upstream log.", Request: "curl -H 'X-Request-ID: diag-1' http://h/api/",
@@ -121,6 +189,14 @@ func TestRemoteDiagnoseCLI(t *testing.T) {
 		}
 		if err := json.Unmarshal(out.Bytes(), &v); err != nil || !v.OK || v.Command != "diagnose" || v.Diagnosis.Code != observed.Code || len(v.Diagnosis.Evidence) != 5 {
 			t.Fatal(err, out.String())
+		}
+	})
+	withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
+		args := append(append([]string{}, base...), "--host", "h", "--path", "/", "--ask")
+		if code := cmdRemoteDiagnose(args); code != 1 ||
+			!strings.Contains(out.String(), "Diagnosis: evidence.target_unattributed") ||
+			!strings.Contains(errOut.String(), "explicit ask:use") {
+			t.Fatalf("permission-denied handoff: exit=%d, stdout=%s, stderr=%s", code, out.String(), errOut.String())
 		}
 	})
 	for _, args := range [][]string{

@@ -100,6 +100,8 @@ function errorMessage(error: unknown): string {
   if (error instanceof ApiError) {
     if (error.status === 401) return "Your Console session expired. Sign in again to continue.";
     if (error.status === 403) return "Ask Jul requires an explicit ask:use permission.";
+    if (error.status === 409)
+      return "The serving target changed or cannot be verified. Run Diagnose again.";
     if (error.status === 404)
       return "Ask Jul is not included in this build. Use the local Help links below.";
     if (error.status === 503)
@@ -248,6 +250,21 @@ export function AskJulPanel() {
   saveConversation.current = handoff.saveAskJulConversation;
   const startedPrincipal = useRef(principal);
   const startedTopic = useRef(initialTopicID);
+  const startedFinding = useRef(handoff.diagnosis);
+
+  useEffect(() => {
+    if (startedFinding.current === handoff.diagnosis) return;
+    startedFinding.current = handoff.diagnosis;
+    abandonCurrentRequest();
+    const current = previewRef.current;
+    previewRef.current = undefined;
+    lastTurn.current = undefined;
+    switchRestore.current = undefined;
+    setPreview(undefined);
+    if (current) reportRetirement(current, "The Diagnose finding changed.");
+    // The active finding is the identity of this review, even within one topic.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [handoff.diagnosis]);
 
   useEffect(() => {
     if (startedTopic.current === initialTopicID) return;
@@ -518,6 +535,17 @@ export function AskJulPanel() {
       {
         ...(questionID ? { question_id: questionID } : { question: value }),
         ...(finding ? { finding_context: finding } : {}),
+        ...(finding && handoff.diagnosis
+          ? {
+              finding_binding: {
+                question: handoff.diagnosis.scope.question || "route",
+                target: handoff.diagnosis.target,
+                ...(handoff.diagnosis.freshness.generation_activated_at
+                  ? { activated_at: handoff.diagnosis.freshness.generation_activated_at }
+                  : {}),
+              },
+            }
+          : {}),
       },
       context,
     );
@@ -814,15 +842,15 @@ export function AskJulPanel() {
             role="note"
             className="rounded-md border border-jul-warning/40 bg-jul-warning/10 p-2 text-sm"
           >
-            Ask Jul does not recheck this target. A reload or new traffic since capture can make
-            this finding stale; return to Diagnose and run <strong>Diagnose</strong> again before
-            acting on it.
+            Jul checks the serving target when preparing and confirming a review. New traffic can
+            still make the evidence stale; run <strong>Diagnose</strong> again before acting.
           </p>
           <p className="text-sm">Next check: {handoff.diagnosis.next_check.confirm}</p>
           <p className="text-xs text-jul-muted">
             Only its allowlisted code, conclusion, freshness and evidence categories can be sent.
-            The summary, request, host, path, IDs, target versions and raw evidence stay in this
-            browser. Each provider request still requires exact review and confirmation.
+            The target identifiers go only to Jul to check freshness, never to the provider. The
+            summary, request, host, path, request ID and raw evidence stay in this browser. Each
+            provider request still requires exact review and confirmation.
           </p>
           {handoff.diagnosis.freshness.state !== "current" && (
             <p role="alert" className="text-sm text-jul-danger">

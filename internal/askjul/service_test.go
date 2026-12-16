@@ -412,6 +412,92 @@ func TestAskJulProviderOffKeepsFindingLocal(t *testing.T) {
 	}
 }
 
+func TestAskJulFindingGroundsFirstFollowUp(t *testing.T) {
+	for _, tc := range []struct {
+		code, conclusion, topic, localCheck string
+	}{
+		{"route.unexpected_selection", "likely", "route-selection", "Compare the selected route"},
+		{"cache.bypass_observed", "observed", "cache-observed-decisions", "Review the cache decision"},
+		{"upstream.error_observed", "observed", "route-selection", "Check the upstream attempt"},
+		{"cache.stored_observed", "observed", "cache-observed-decisions", "Review the observed cache decision"},
+		{"cache.disabled", "unknown", "cache-observed-decisions", "Check whether caching"},
+		{"evidence.ambiguous", "unknown", "diagnose-first-use", "Review the finding's limitations"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			finding := FindingContext{
+				Schema: "jul.diagnosis.v1", Code: tc.code,
+				Conclusion: tc.conclusion, Freshness: "current",
+			}
+			req := Request{Question: "What should I check next?", FindingContext: &finding}
+			local := testService(t, false, nil, nil, nil)
+			_, got := local.prepareRequest(req, local.build, "operator")
+			if got.Status != statusDisabled || got.ProviderEgress != egressNotSent ||
+				!strings.Contains(got.Answer, tc.localCheck) || !strings.Contains(got.Answer, tc.conclusion) ||
+				!slices.Contains(citedTopics(got), tc.topic) {
+				t.Fatalf("local result = %+v", got)
+			}
+			provider := testService(t, true, nil, &fakeCredential{data: []byte("secret")}, &fakeHelper{})
+			preview, prepared := provider.prepareRequest(req, provider.build, "operator")
+			if prepared.Status != statusAvailable || preview.Token == "" ||
+				!strings.Contains(preview.Payload.Messages[0].Content, "categorical finding_context") ||
+				!slices.Contains(citedTopics(prepared), tc.topic) {
+				t.Fatalf("provider preview = %+v, result = %+v", preview, prepared)
+			}
+		})
+	}
+}
+
+func TestAskJulFindingBindingIsPrivateAndPrincipalScoped(t *testing.T) {
+	s := testService(t, true, nil, &fakeCredential{data: []byte("secret")}, &fakeHelper{})
+	runtime := &Runtime{service: s}
+	finding := &FindingContext{Schema: "jul.diagnosis.v1", Code: "evidence.ambiguous", Conclusion: "unknown", Freshness: "current",
+		Evidence: []FindingEvidence{{Kind: "unavailable", SourceID: "cache.decisions", FactCode: "unavailable"}}}
+	binding := &FindingBinding{Question: "cache", AuthGeneration: "private-generation", Target: FindingTarget{BootID: "private-boot"}}
+	preview, result := s.prepareRequest(Request{Question: "What should I check next?", FindingContext: finding, FindingBinding: binding}, s.build, "operator")
+	if result.Status != statusAvailable || !slices.Contains(citedTopics(result), "cache-observed-decisions") {
+		t.Fatalf("cache evidence follow-up: %+v", result)
+	}
+	if runtime.FindingBinding(preview.Token, "other") != nil || runtime.FindingBinding("unknown", "operator") != nil {
+		t.Fatal("binding exposed to another principal or unknown token")
+	}
+	got := runtime.FindingBinding(preview.Token, "operator")
+	if got == nil || got.Target.BootID != "private-boot" {
+		t.Fatalf("missing private binding: %+v", got)
+	}
+	got.Target.BootID = "changed"
+	if runtime.FindingBinding(preview.Token, "operator").Target.BootID != "private-boot" {
+		t.Fatal("caller mutated the pending binding")
+	}
+	for _, message := range preview.Payload.Messages {
+		if strings.Contains(message.Content, "private-boot") || strings.Contains(message.Content, "private-generation") {
+			t.Fatal("private binding leaked into provider payload")
+		}
+	}
+}
+
+func TestAskJulFindingDoesNotOverrideUnrelatedQuestion(t *testing.T) {
+	finding := FindingContext{Schema: "jul.diagnosis.v1", Code: "cache.bypass_observed", Conclusion: "observed", Freshness: "current"}
+	s := testService(t, false, nil, nil, nil)
+	_, result := s.prepareRequest(Request{
+		Question: "How do I configure TLS certificates?", FindingContext: &finding,
+	}, s.build, "operator")
+	_, without := s.prepareRequest(Request{Question: "How do I configure TLS certificates?"}, s.build, "operator")
+	if result.Status != without.Status || !slices.Equal(citedTopics(result), citedTopics(without)) {
+		t.Fatalf("unrelated question was overridden: %+v", result)
+	}
+}
+
+func TestAskJulFindingGroundsSpecificFollowUp(t *testing.T) {
+	finding := FindingContext{Schema: "jul.diagnosis.v1", Code: "route.unexpected_selection", Conclusion: "likely", Freshness: "current"}
+	s := testService(t, false, nil, nil, nil)
+	_, result := s.prepareRequest(Request{
+		Question: "How do I configure that route to have a 5s timeout?", FindingContext: &finding,
+	}, s.build, "operator")
+	if result.Status != statusDisabled || !strings.Contains(result.Answer, finding.Code) || len(result.Guidance) == 0 {
+		t.Fatalf("specific follow-up lost its finding or documentation: %+v", result)
+	}
+}
+
 func TestAskJulContextIsValidatedAndSentOnlyForFollowUps(t *testing.T) {
 	s := testService(t, true, map[string]bool{"importer": false}, &fakeCredential{data: []byte("test-secret")}, &fakeHelper{})
 	context := Context{

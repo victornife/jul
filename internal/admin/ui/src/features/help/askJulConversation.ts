@@ -6,6 +6,7 @@
 import type {
   AskJulContext,
   AskJulFindingContext,
+  DiagnosisTarget,
   AskJulResult,
   AskJulTurn,
 } from "@/api/client.ts";
@@ -37,6 +38,11 @@ export interface LastTurn {
     readonly question_id?: string;
     readonly question?: string;
     readonly finding_context?: AskJulFindingContext;
+    readonly finding_binding?: {
+      readonly question: string;
+      readonly target: DiagnosisTarget;
+      readonly activated_at?: string;
+    };
   };
   /** The conversation as it was before this turn. */
   readonly context: ConversationState;

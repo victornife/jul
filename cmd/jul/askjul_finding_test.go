@@ -9,6 +9,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -117,11 +119,13 @@ func TestFindingContextProjectsNativeEvidenceCategories(t *testing.T) {
 func TestDiagnoseAskContinuesInteractively(t *testing.T) {
 	finding := adminapi.Diagnosis{
 		Schema: adminapi.DiagnosisSchemaV1, Code: adminapi.DiagnosisRouteUnexpectedSelection,
-		Conclusion: adminapi.ConclusionLikely, Freshness: adminapi.DiagnosisFreshness{State: "current"},
+		Conclusion: adminapi.ConclusionLikely, Freshness: adminapi.DiagnosisFreshness{State: "current", GenerationActivatedAt: "2026-01-01T00:00:00Z"},
 		Summary: "native finding",
+		Target:  adminapi.DiagnosisTarget{Kind: "serving", ServingVersion: "ev1:test", BootID: "boot"},
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set(adminapi.DiagnosisAskJulHandoffHeader, "allowed")
 		if err := json.NewEncoder(w).Encode(finding); err != nil {
 			t.Error(err)
 		}
@@ -191,6 +195,39 @@ func TestAskJulPreviewShowsFindingProjectionBeforeConsent(t *testing.T) {
 	if strings.Contains(out.String(), "ASKJUL_PREVIEW_CREDENTIAL") ||
 		strings.Contains(out.String(), "Send this request?") {
 		t.Fatal("preview exposed credential material or implicitly asked consent")
+	}
+}
+
+func TestAskJulFindingRechecksBeforeConfirmation(t *testing.T) {
+	runtime, err := askjul.NewOperatorRuntime(askJulSettingsFile(t, `credential_ref = "${env:ASKJUL_PREVIEW_CREDENTIAL}"`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var token string
+	oldPreviewed := askJulPreviewed
+	askJulPreviewed = func(p askjul.Preview) { token = p.Token }
+	t.Cleanup(func() { askJulPreviewed = oldPreviewed })
+	lines := newAskJulInputLines()
+	out := &askJulAnswerer{typeLine: lines.push, answers: [][]string{{"{code}"}}}
+	useAskJulStreams(t, out, io.Discard, strings.NewReader(""))
+	checks := 0
+	check := func(context.Context, bool) error {
+		checks++
+		if checks == 2 {
+			return errors.New("serving target changed")
+		}
+		return nil
+	}
+	ctx := context.WithValue(context.Background(), askJulFindingCheckKey{}, check)
+	finding := &askjul.FindingContext{Schema: "jul.diagnosis.v1", Code: "route.selection_observed", Conclusion: "observed", Freshness: "current"}
+	result, reviewed, err := askJulRequest(ctx, runtime, runtime.Overview(ctx),
+		askjul.Request{Question: "What should I check next?", FindingContext: finding}, true, lines)
+	if err == nil || !reviewed || result.ProviderEgress != "not_sent" || checks != 2 || token == "" {
+		t.Fatalf("result=%+v reviewed=%t checks=%d token=%q err=%v", result, reviewed, checks, token, err)
+	}
+	retired := runtime.Confirm(context.Background(), token, "operator-local", true, allowAskJul)
+	if retired.ProviderEgress != "not_sent" || retired.Reason != "preview_expired_or_unknown" {
+		t.Fatalf("stale review was not retired: %+v", retired)
 	}
 }
 

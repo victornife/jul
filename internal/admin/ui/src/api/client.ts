@@ -2242,6 +2242,11 @@ export interface AskJulRequest {
   readonly context?: AskJulContext;
   readonly context_use?: AskJulContextChoice;
   readonly finding_context?: AskJulFindingContext;
+  readonly finding_binding?: {
+    readonly question: string;
+    readonly target: DiagnosisTarget;
+    readonly activated_at?: string;
+  };
 }
 
 export interface AskJulContext {

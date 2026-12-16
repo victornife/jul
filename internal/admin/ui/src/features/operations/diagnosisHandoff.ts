@@ -22,7 +22,12 @@ export interface DiagnosisHandoffValue {
 }
 
 export function findingContextForAskJul(diagnosis: Diagnosis): AskJulFindingContext | undefined {
-  if (diagnosis.freshness.state !== "current" || diagnosis.evidence.length > 8) return undefined;
+  if (
+    diagnosis.freshness.state !== "current" ||
+    diagnosis.code === "evidence.permission_denied" ||
+    diagnosis.evidence.length > 8
+  )
+    return undefined;
   const evidence = diagnosis.evidence.map((item) => {
     let factCode: string | undefined;
     if (item.type === "unavailable") factCode = "unavailable";

@@ -149,6 +149,15 @@ func (s *Server) UpdateLiveAdminConfig(cfg config.AdminConfig) {
 func (s *Server) currentAdminConfig() config.AdminConfig { return s.currentAuth().cfg }
 func (s *Server) currentPolicy() *rbac.Policy            { return s.currentAuth().policy }
 
+func hasExplicitAskUse(identity rbac.Identity) bool {
+	for _, permission := range identity.Permissions {
+		if permission == rbac.AskUse {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) requirePermissionForMethods(perms map[string]rbac.Permission, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		perm, ok := perms[r.Method]

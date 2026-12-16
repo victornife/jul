@@ -130,7 +130,11 @@ function routeFinding() {
     target: { kind: "serving", serving_version: "ev1:abc", boot_id: "boot-1" },
     evidence: [],
     limitations: [],
-    freshness: { observed_at: "2026-12-15T12:00:00Z", state: "current" },
+    freshness: {
+      observed_at: "2026-12-15T12:00:00Z",
+      generation_activated_at: "2026-12-15T11:00:00Z",
+      state: "current",
+    },
     provenance: {
       producer: "jul",
       evidence_reads: 1,
@@ -383,12 +387,16 @@ describe("Ask Jul Help", () => {
         freshness: "current",
         evidence: [],
       },
+      finding_binding: {
+        question: "cache",
+        target: routeFinding().target,
+        activated_at: routeFinding().freshness.generation_activated_at,
+      },
     });
     const serialized = JSON.stringify(prepareBodies[0]);
     expect(serialized).not.toContain("127.0.0.1:18081");
     expect(serialized).not.toContain("cookie_bypass");
     expect(serialized).not.toContain("private-diagnosis-id");
-    expect(serialized).not.toContain("ev1:abc");
 
     fireEvent.click(screen.getByRole("button", { name: "Return to Diagnose" }));
     expect(
@@ -507,7 +515,7 @@ describe("Ask Jul Help", () => {
     expect(screen.getByLabelText("Related diagnosis")).toHaveTextContent(
       "freshness at capture: current",
     );
-    expect(screen.getByRole("note")).toHaveTextContent("Ask Jul does not recheck this target.");
+    expect(screen.getByRole("note")).toHaveTextContent("Jul checks the serving target");
     expect(screen.getByLabelText("Related diagnosis")).toHaveTextContent(
       "Only its allowlisted code, conclusion, freshness and evidence categories can be sent.",
     );
@@ -527,11 +535,15 @@ describe("Ask Jul Help", () => {
         freshness: "current",
         evidence: [],
       },
+      finding_binding: {
+        question: "route",
+        target: routeFinding().target,
+        activated_at: routeFinding().freshness.generation_activated_at,
+      },
     });
     const serializedRequest = JSON.stringify(prepareBodies[0]);
     expect(serializedRequest).not.toContain("private-diagnosis-id");
     expect(serializedRequest).not.toContain("127.0.0.1:18081");
-    expect(serializedRequest).not.toContain("ev1:abc");
     expect(requestPaths).not.toContain("/api/ask-jul/confirm");
 
     fireEvent.click(screen.getByRole("button", { name: "Return to Diagnose" }));
@@ -1457,14 +1469,17 @@ describe("Ask Jul conversations", () => {
     await screen.findByLabelText("Related diagnosis");
   }
 
-  function stubFindingFetch(prepare: (body: { question?: string }) => unknown) {
+  function stubFindingFetch(
+    prepare: (body: { question?: string }) => unknown,
+    diagnosis: () => unknown = routeFinding,
+  ) {
     const bodies: { question?: string; context?: unknown }[] = [];
     const confirms: unknown[] = [];
     vi.stubGlobal(
       "fetch",
       vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
         const path = pathFromInput(input);
-        if (path === "/api/v1/diagnose") return Promise.resolve(response(routeFinding()));
+        if (path === "/api/v1/diagnose") return Promise.resolve(response(diagnosis()));
         if (path === "/api/ask-jul") return Promise.resolve(response(overview));
         if (path === "/api/ask-jul/confirm") {
           confirms.push(JSON.parse(requestBody(init?.body)));
@@ -1479,6 +1494,38 @@ describe("Ask Jul conversations", () => {
     );
     return { bodies, confirms };
   }
+
+  it("invalidates the prior finding retry when Diagnose returns another finding in the same family", async () => {
+    let runs = 0;
+    const { bodies } = stubFindingFetch(
+      () => ({
+        result: localAnswer({ context_use: "included", context_use_source: "automatic" }),
+      }),
+      () => ({
+        ...routeFinding(),
+        code: ++runs === 1 ? "route.unexpected_selection" : "route.selection_observed",
+      }),
+    );
+    renderDiagnosisFlow(findingPermission);
+    await openFinding();
+    await askFirstQuestion("What should I check next?");
+    expect(
+      await screen.findByRole("button", { name: "Leave out earlier conversation" }),
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Return to Diagnose" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Diagnose" }));
+    await waitFor(() => {
+      expect(screen.getByLabelText("Diagnosis finding")).toHaveTextContent(
+        "route.selection_observed",
+      );
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Open Ask Jul with this finding" }));
+    expect(await screen.findByLabelText("Related diagnosis")).toHaveTextContent(
+      "route.selection_observed",
+    );
+    expect(screen.queryByRole("button", { name: "Leave out earlier conversation" })).toBeNull();
+    expect(bodies).toHaveLength(1);
+  });
 
   it("keeps the conversation across a Diagnose round trip and when the finding is removed", async () => {
     const { bodies } = stubFindingFetch((body) => ({
@@ -1549,6 +1596,11 @@ describe("Ask Jul conversations", () => {
         conclusion: "likely",
         freshness: "current",
         evidence: [],
+      },
+      finding_binding: {
+        question: "route",
+        target: routeFinding().target,
+        activated_at: routeFinding().freshness.generation_activated_at,
       },
     });
   });

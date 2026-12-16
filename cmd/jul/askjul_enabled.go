@@ -281,6 +281,12 @@ func cmdAskJul(args []string) int {
 }
 
 func runAskJulFinding(d adminapi.Diagnosis, settingsPath string) int {
+	return runAskJulFindingWithCheck(d, settingsPath, nil)
+}
+
+type askJulFindingCheckKey struct{}
+
+func runAskJulFindingWithCheck(d adminapi.Diagnosis, settingsPath string, check func(context.Context, bool) error) int {
 	finding, err := findingContextFromDiagnosis(d)
 	if err != nil {
 		fmt.Fprintln(stderr, "Ask Jul cannot use this finding:", err)
@@ -298,7 +304,8 @@ func runAskJulFinding(d adminapi.Diagnosis, settingsPath string) int {
 	interrupts := make(chan os.Signal, 1)
 	signal.Notify(interrupts, os.Interrupt)
 	defer signal.Stop(interrupts)
-	return runAskJulChatWithFinding(context.Background(), runtime, interrupts, &finding)
+	ctx := context.WithValue(context.Background(), askJulFindingCheckKey{}, check)
+	return runAskJulChatWithFinding(ctx, runtime, interrupts, &finding)
 }
 
 func findingContextFromDiagnosis(d adminapi.Diagnosis) (askjul.FindingContext, error) {
@@ -562,6 +569,12 @@ func askJulRequest(
 	lines *askJulInputLines,
 ) (askjul.Result, bool, error) {
 	for {
+		check, _ := ctx.Value(askJulFindingCheckKey{}).(func(context.Context, bool) error)
+		if request.FindingContext != nil && check != nil {
+			if err := check(ctx, true); err != nil {
+				return askjul.Result{ProviderEgress: "not_sent"}, false, err
+			}
+		}
 		preview, result := runtime.PrepareRequest(ctx, request, "operator-local")
 		if result.Status != "available" {
 			printAskJulResult(result, overview)
@@ -618,6 +631,12 @@ func askJulRequest(
 				fmt.Fprintf(stdout, "That answer was not this review's code (%s). To send, ask again and type the code shown with the new review.\n", code)
 			}
 			return result, true, nil
+		}
+		if request.FindingContext != nil && check != nil {
+			if err := check(ctx, true); err != nil {
+				runtime.Confirm(context.WithoutCancel(ctx), preview.Token, "operator-local", false, allowAskJul)
+				return askjul.Result{ProviderEgress: "not_sent"}, true, err
+			}
 		}
 		result = runtime.Confirm(ctx, preview.Token, "operator-local", true, allowAskJul)
 		printAskJulResult(result, overview)

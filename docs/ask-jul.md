@@ -580,22 +580,27 @@ value. To test a real route, use the route tester on that page.
 From a Diagnose finding, **Open Ask Jul with this finding** moves to Help while
 keeping the finding in the current Console session's memory. The related
 finding stays visible with its target, its freshness at capture and its next
-check. Ask Jul does not recheck the target, so a reload or new traffic can make
-the finding stale; stale or invalid findings cannot be attached. **Return to
+check. Jul checks the serving target when preparing and confirming a review;
+new traffic can still make its evidence stale. Stale or invalid findings cannot
+be attached. **Return to
 Diagnose** restores the same view without rereading evidence. A current finding
 can be included in an Ask Jul request only as its schema, allowlisted code,
 conclusion, freshness and up to eight categorical evidence entries. The summary,
 request, host, path, IDs, target versions, listener/upstream names and raw
-evidence are not included. The exact projection appears in the normal
+evidence are not included in the provider request. Target identifiers are sent
+privately to Jul to bind the review to the serving snapshot; they never enter
+the provider payload. The exact projection appears in the normal
 provider review and requires per-request confirmation. Provider-off Ask Jul
-continues to show local documentation and sends nothing to a provider. Ask Jul
-does not recheck the finding's target or analyze its free-form details.
+uses the finding categories to select local documentation and suggest checks,
+and sends nothing to a provider. Ask Jul does not analyze free-form details.
 Use **Ask about route selection** to prepare a documentation question; provider
 use still requires the usual exact-request review and confirmation.
 Your Ask Jul conversation, its answers and editable follow-up context stay in
 the same Console memory while you visit Diagnose or another page, so reopening
 Ask Jul continues where you left off. A review that was open when you left is
 withdrawn and must be prepared again; Ask Jul says so when you return.
+Replacing or removing the finding invalidates the previous finding's retry and
+any open review.
 Reopening Ask Jul from a finding adds the route-selection topic to a kept
 conversation only when it fits the published carried-topic limit. When the
 conversation already carries the maximum, Ask Jul leaves the conversation
@@ -873,7 +878,14 @@ session opens with the same bounded categories attached to each request.
 requires an interactive terminal; without one, run `jul ask` separately.
 `/finding clear` detaches the finding for later turns, and `/new` clears both
 the conversation and finding. Stale or unsupported findings are refused before
-the Ask Jul session starts. `--ask` cannot be combined with `--json`.
+the Ask Jul session starts. Handoff requires explicit `ask:use`, `status:read`,
+`observability:read`, and, for cache findings, `cache:inspect`. The CLI checks
+the `X-Jul-Ask-Handoff: allowed` permission attestation on the native Diagnose
+response, and repeats the read-only diagnosis to check permissions and compare
+the serving target before preparing and immediately before confirming a provider
+request. Older servers without this attestation cannot authorize the handoff.
+Those remote checks and the local send are not atomic across processes. `--ask`
+cannot be combined with `--json`.
 
 ```bash
 jul diagnose --endpoint http://127.0.0.1:9090 --token-file ./reader.token \

@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"jul/internal/adminapi"
+	"jul/internal/adminclient"
 )
 
 type remoteDiagnoseFlags struct {
@@ -87,9 +88,43 @@ func cmdRemoteDiagnose(args []string) int {
 	}
 	renderDiagnosis(stdout, d)
 	if f.askJul {
-		return runAskJulFinding(d, f.askSettings)
+		check := func(ctx context.Context, refresh bool) error {
+			return checkAskJulHandoff(ctx, client, req, d, r, refresh)
+		}
+		if err := check(ctx, false); err != nil {
+			fmt.Fprintln(stderr, "Ask Jul handoff unavailable:", err)
+			return 1
+		}
+		return runAskJulFindingWithCheck(d, f.askSettings, check)
 	}
 	return 0
+}
+
+func checkAskJulHandoff(ctx context.Context, client *adminclient.Client, req adminapi.DiagnoseRequest, finding adminapi.Diagnosis, response adminclient.RawResponse, refresh bool) error {
+	if finding.Target.Kind != "serving" || finding.Target.BootID == "" || finding.Target.ServingVersion == "" {
+		return errors.New("the finding has no verifiable serving target; diagnose again")
+	}
+	if finding.Freshness.GenerationActivatedAt == "" {
+		return errors.New("the finding has no verifiable activation time; diagnose again")
+	}
+	if !response.AskJulHandoffAuthorized {
+		return errors.New("explicit ask:use and full Diagnose evidence permissions are required")
+	}
+	if finding.Code == adminapi.DiagnosisPermissionDenied {
+		return errors.New("the finding lacks permission to access evidence; diagnose again")
+	}
+	if refresh {
+		current, currentResponse, err := client.Diagnose(ctx, req)
+		if err != nil {
+			return fmt.Errorf("cannot verify the serving target: %w", err)
+		}
+		if !currentResponse.AskJulHandoffAuthorized || current.Code == adminapi.DiagnosisPermissionDenied || current.Target != finding.Target ||
+			current.Freshness.GenerationActivatedAt != finding.Freshness.GenerationActivatedAt ||
+			current.Freshness.State != "current" {
+			return errors.New("the serving target or handoff permissions changed; diagnose again")
+		}
+	}
+	return nil
 }
 
 // renderDiagnosis prints a jul.diagnosis.v1 finding. Simulation, observation,

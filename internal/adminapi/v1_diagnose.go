@@ -6,6 +6,9 @@ package adminapi
 // DiagnosisSchemaV1 versions the shared finding consumed by the CLI and Console.
 const DiagnosisSchemaV1 = "jul.diagnosis.v1"
 
+// DiagnosisAskJulHandoffHeader attests the caller's current handoff permissions.
+const DiagnosisAskJulHandoffHeader = "X-Jul-Ask-Handoff"
+
 // RouteCorrectionProposalSchemaV1 versions the bounded S1 proposal contract.
 const RouteCorrectionProposalSchemaV1 = "jul.route-correction-proposal.v1"
 
