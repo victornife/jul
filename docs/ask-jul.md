@@ -284,13 +284,17 @@ not include: waf." A tail marks only a feature joined to something the
 question names before it, by another feature, "with", "behind", "using",
 "protected by", "in front of", "on top of", "as well as" or a similar word,
 or "and" or a comma after a subject ("HTTP/3 with WAF if
-available", "HTTP/3 and configure WAF if available", "caching and WAF if
+available", "With WAF if available, how do I configure caching?", "HTTP/3 and configure WAF if available", "caching and WAF if
 available", "How do I set up HTTP/3? WAF if available."), and the missing
 feature's "if available" does not steer the answer. Verbs alone do not: "How
 do I configure WAF if possible?", "How do I tune WAF rules if available?" and
 "How do I install, configure and enable WAF if available?" still ask about
 WAF, and so does "How do I start using WAF if available?", where nothing
-comes before "using". A follow-up that only adds such a feature ("Optionally
+comes before "using". A leading optional phrase is still an add-on when the
+rest of its clause names a subject ("Using WASM plugins where supported, how
+do I rewrite headers?"). The product name also counts as a subject despite
+being ignored as a ranking stopword ("How do I start Jul with HTTP/3 if
+available?"). A follow-up that only adds such a feature ("Optionally
 with zstd?" after a caching question) stays on the earlier topic. DNS or
 Consul discovery on Kubernetes needs no `kubernetes` support. A feature that
 only qualifies what you ask about ("How do I avoid ACME rate limits?", "Why

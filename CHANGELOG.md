@@ -35,7 +35,9 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   WAF rules if available?", "How do I install, configure and enable WAF if
   available?", "How do I start using WAF if available?") is still
   unsupported, an optional feature joined by "protected by", "in front of",
-  "on top of" or "as well as" is optional too, and a
+  "on top of" or "as well as" is optional too, including a leading optional
+  phrase before the subject and a subject named as Jul; cue-led optional lists
+  retain their previous lookup behavior, and a
   feature's words occurring apart ("a web server through a firewall") no
   longer name it. A curated question that also names a feature its sources
   do not cover ("start a reverse proxy with WAF") is gated like any other,

@@ -1332,7 +1332,7 @@ func optionalMask(words []string) []bool {
 		if capabilityAt(words, i) == 0 {
 			continue
 		}
-		if end := capabilityList(words, i, false); end > 0 && phraseIn(words, end, optionalTails) > 0 && addsOn(words, i) {
+		if end := capabilityList(words, i, false); end > 0 && phraseIn(words, end, optionalTails) > 0 && addsOn(words, i, end+phraseIn(words, end, optionalTails)) {
 			// The tail goes with its list, so a missing capability's
 			// "if available" cannot select a page of its own.
 			end += phraseIn(words, end, optionalTails)
@@ -1362,10 +1362,15 @@ var subjectLeads = wordSet("configure configuring enable enabling set setup inst
 // the clause joins it to ("HTTP/3 with WAF if available", "a reverse
 // proxy behind WAF if available"), rather than being the subject ("How do I
 // configure WAF if possible?"). A fragment that opens its sentence adds to
-// the sentence before: "How do I set up HTTP/3? WAF if available."
-func addsOn(words []string, at int) bool {
+// the sentence before: "How do I set up HTTP/3? WAF if available." One
+// fronted by a joiner adds to the subject its clause names after the tail:
+// "With WAF if available, how do I configure caching?"
+func addsOn(words []string, at, end int) bool {
 	start := clauseStart(words, at)
 	if joinsSubject(words[start:at]) {
+		return true
+	}
+	if joinerBefore(words[start:at]) && namesSubject(words[end:clauseEnd(words, end)]) {
 		return true
 	}
 	for i := start; i < at; i++ {
@@ -1381,9 +1386,29 @@ func addsOn(words []string, at int) bool {
 // well as" and "in addition to".
 var addOnJoiners = wordSet("with using behind plus including via through alongside by besides front top well addition")
 
-func joinerOrStop(w string) bool {
+// joinerBefore reports whether a joining word precedes the capability, past
+// stopwords only: "with WAF", "behind a WAF".
+func joinerBefore(words []string) bool {
+	for i := len(words) - 1; i >= 0; i-- {
+		if in(addOnJoiners, words[i]) {
+			return true
+		}
+		if _, stop := stopwords[words[i]]; !stop {
+			return false
+		}
+	}
+	return false
+}
+
+// subjectWord reports whether w can name a subject: not a stopword, except
+// "jul" ("How do I run Jul behind a WAF if available?").
+func subjectWord(w string) bool {
 	_, stop := stopwords[w]
-	return stop || in(addOnJoiners, w)
+	return !stop || w == "jul"
+}
+
+func joinerOrStop(w string) bool {
+	return !subjectWord(w) || in(addOnJoiners, w)
 }
 
 // joinsSubject reports whether the clause before a capability adds it to
@@ -1404,7 +1429,7 @@ func joinsSubject(words []string) bool {
 			}
 			continue
 		}
-		if _, stop := stopwords[w]; !stop && !strings.ContainsRune(w, '\'') && !in(exclusionModifiers, w) && !in(subjectLeads, w) {
+		if subjectWord(w) && !strings.ContainsRune(w, '\'') && !in(exclusionModifiers, w) && !in(subjectLeads, w) {
 			content++
 		}
 	}
@@ -1418,6 +1443,13 @@ func clauseStart(words []string, at int) int {
 	return at
 }
 
+func clauseEnd(words []string, at int) int {
+	for at < len(words) && words[at] != "." && words[at] != ".." && words[at] != "..." {
+		at++
+	}
+	return at
+}
+
 // namesSubject reports whether words name a capability or a word other than
 // a stopword, modifier or subjectLeads verb.
 func namesSubject(words []string) bool {
@@ -1425,7 +1457,7 @@ func namesSubject(words []string) bool {
 		if capabilityAt(words, i) > 0 {
 			return true
 		}
-		if _, stop := stopwords[w]; stop || w == "," || strings.ContainsRune(w, '\'') ||
+		if !subjectWord(w) || w == "," || strings.ContainsRune(w, '\'') ||
 			in(exclusionModifiers, w) || in(subjectLeads, w) {
 			continue
 		}
@@ -1493,7 +1525,9 @@ func lookupWords(question string, compiled map[string]bool, keepExcluded bool) (
 		optionalAt := optionalMask(words)
 		// An optional span that names only missing capabilities is dropped
 		// whole, cue included, so its leftover words ("optionally with")
-		// cannot select a page of their own.
+		// cannot select a page of their own; one naming a compiled
+		// capability keeps only the capability names, since "if available"
+		// alone selects ACME's matrix.
 		for i := 0; i < len(words); {
 			if !optionalAt[i] {
 				i++
@@ -1503,10 +1537,16 @@ func lookupWords(question string, compiled map[string]bool, keepExcluded bool) (
 			for end < len(words) && optionalAt[end] {
 				end++
 			}
-			if !namesCompiled(words[i:end], compiled) {
-				for j := i; j < end; j++ {
-					excluded[j] = true
+			keep := namesCompiled(words[i:end], compiled)
+			cue := phraseIn(words, i, optionalCues) > 0
+			for j := i; j < end; j++ {
+				if keep && (cue || capabilityAt(words, j) > 0) {
+					if n := capabilityAt(words, j); n > 0 {
+						j += n - 1
+					}
+					continue
 				}
+				excluded[j] = true
 			}
 			i = end
 		}
@@ -1660,6 +1700,17 @@ func preferNamed(question string, ranked []scoredTopic, compiled map[string]bool
 	for _, candidate := range ranked {
 		if !front(candidate) {
 			out = append(out, candidate)
+		}
+	}
+	return out
+}
+
+// compiledOptional lists the optional capabilities the build has.
+func compiledOptional(optional []string, compiled map[string]bool) []string {
+	var out []string
+	for _, c := range optional {
+		if compiled[c] {
+			out = append(out, c)
 		}
 	}
 	return out

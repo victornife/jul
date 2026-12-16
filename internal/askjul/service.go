@@ -469,6 +469,24 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 					ranked, chosen = reranked, again
 				}
 			}
+			if wanted := compiledOptional(optional, s.build.Capabilities); len(wanted) > 0 && len(chosen.topics) == 0 &&
+				len(chosen.missing) > 0 && !slices.ContainsFunc(chosen.missing, func(c string) bool {
+				return slices.Contains(required, c) || slices.Contains(optional, c)
+			}) {
+				// A feature wanted only where available can steer the
+				// ranking to a page this build cannot show ("How do I
+				// configure caching, with HTTP/3 if available?" ranks ACME's
+				// matrix): rank again as a build without it would.
+				without := maps.Clone(s.build.Capabilities)
+				for _, c := range wanted {
+					delete(without, c)
+				}
+				plain, _ := lookupTerms(question, without)
+				reranked := preferNamed(question, withoutGated(s.index.rank(plain, contextQuestions, rankCarried), avoid), s.build.Capabilities)
+				if again := selectOpen(reranked, s.build.Capabilities); len(again.topics) > 0 {
+					ranked, chosen = reranked, again
+				}
+			}
 			if len(avoid) > 0 && len(chosen.topics) == 0 && len(chosen.missing) > 0 && strayGated(ranked, chosen.missing) &&
 				!slices.ContainsFunc(chosen.missing, func(c string) bool {
 					return slices.Contains(required, c) || slices.Contains(optional, c)

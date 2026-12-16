@@ -2007,6 +2007,30 @@ expected_sources = ["waf-build-tag", "build-capabilities"]
 expected_missing_capabilities = ["waf"]
 
 [[open_cases]]
+id = "leading-optional-waf-does-not-block-caching-lean"
+query = "With WAF if available, how do I configure caching?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["remote-cache-cutover-on-configuration-changes", "config-cache", "cache-configuration", "config-configuration-reference"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "leading-optional-wasm-does-not-block-header-rewrite-lean"
+query = "Using WASM plugins where supported, how do I rewrite headers?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["route-selection", "http-request-lifecycle", "start-validate-and-format-configs", "cli-jul-fmt"]
+expected_missing_capabilities = ["wasm_plugins"]
+
+[[open_cases]]
+id = "jul-with-optional-http3-does-not-rank-acme-lean-http3"
+query = "How do I start Jul with HTTP/3 if available?"
+build = "lean+http3"
+expected_status = "disabled"
+expected_sources = ["start-serve-a-directory", "guide-start-locally", "start-effective-version-key-behavior", "cli-at-a-glance"]
+expected_missing_capabilities = []
+
+[[open_cases]]
 id = "caching-and-waf-if-available-lean"
 query = "How do I enable caching and WAF if available?"
 build = "lean"
