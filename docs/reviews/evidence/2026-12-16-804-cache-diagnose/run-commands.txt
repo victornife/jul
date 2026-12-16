@@ -1,6 +1,6 @@
 Ask Jul Diagnose #804 cache-question disposable fixture evidence
 Date: 2026-12-16
-Source base: 74bbfd91 (#818 fifteenth adversarial-pass head)
+Source base: d8d89b1c (#818 sixteenth adversarial-pass head)
 The working tree included the #804 cache question (contract, classifier,
 admin/CLI/Console wiring), the cache fixture and their focused tests, and the
 #819 review fixes: per-request decision correlation, the Console sent_under
@@ -63,6 +63,8 @@ no selector accepts the recorded spelling.
 The fifteenth pass's fix: decision hosts match only by the router's canonical
 Host, so a Host with an invalid port (example.com:abc), which the router sends
 to the default server, is not read as the diagnosed host's decision.
+The sixteenth pass's fix: with no decision read, the suggested inspection
+names the routed host (example.com for a question about example.com.).
 C6 and C7 reproduce the first review case: a stored response, then another
 request bypassing the same path. C8 (a STALE response whose background
 refresh stores a new body), C9 (two requests under one ID with access logging
@@ -100,8 +102,8 @@ Fixture commands:
 
 Results:
   self-test: PASS, 89 cases, next checks for 8 scenarios
-  Lean: PASS 8 route and 30 cache scenarios in 24.619s
-  Full: PASS 8 route and 30 cache scenarios in 24.854s
+  Lean: PASS 8 route and 30 cache scenarios in 24.329s
+  Full: PASS 8 route and 30 cache scenarios in 24.685s
   Both runs: permissions and negative controls passed.
 
 Evidence:
