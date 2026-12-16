@@ -526,13 +526,15 @@ func selectOpen(ranked []scoredTopic, compiled map[string]bool) selection {
 // with some capabilities (gRPC passthrough, HTTP streaming, Kubernetes
 // deployment), and Console questions are answered on every build.
 var capabilityNames = map[string][]string{
-	"acme":         {"acme", "let's encrypt", "letsencrypt"},
-	"brotli":       {"brotli"},
-	"consul":       {"consul"},
-	"grpc":         {"transcoding", "transcode"},
-	"http3":        {"http3", "http/3", "http 3", "quic"},
-	"importer":     {"importer", "nginx import"},
-	"kubernetes":   {"kubernetes discovery", "kubernetes endpoints"},
+	"acme":     {"acme", "let's encrypt", "letsencrypt"},
+	"brotli":   {"brotli"},
+	"consul":   {"consul"},
+	"grpc":     {"transcoding", "transcode"},
+	"http3":    {"http3", "http/3", "http 3", "quic"},
+	"importer": {"importer", "nginx import"},
+	"kubernetes": {"kubernetes", "kubernetes discovery", "kubernetes endpoints", "kubernetes service discovery",
+		"kubernetes upstream", "kubernetes upstreams", "kubernetes provider", "endpointslice", "endpointslices",
+		"discovery.kubernetes"},
 	"otel":         {"otel", "opentelemetry", "otlp"},
 	"stream_proxy": {"stream_proxy", "tcp proxy", "udp proxy", "l4 proxy"},
 	"waf":          {"waf", "web application firewall", "coraza", "modsecurity"},
@@ -563,6 +565,11 @@ func capabilityMentions(question string) (required, optional []string) {
 		need, want := false, false
 		for _, name := range names {
 			for i := range words {
+				// Kubernetes alone is a deployment platform; it names
+				// the discovery capability only beside a discovery word.
+				if len(name) == 1 && name[0] == "kubernetes" && !nearDiscovery(words, i) {
+					continue
+				}
 				if phraseAt(words, i, name) && !excluded[i] {
 					need = need || !optionalAt[i]
 					want = want || optionalAt[i]
@@ -581,6 +588,64 @@ func capabilityMentions(question string) (required, optional []string) {
 	return required, optional
 }
 
+// nearDiscovery reports whether a discovery word ("discover upstreams from
+// Kubernetes", "Kubernetes for service discovery") sits within three words of
+// words[at] in the same clause.
+func nearDiscovery(words []string, at int) bool {
+	for _, step := range []int{-1, 1} {
+		for j := at + step; j >= 0 && j < len(words) && abs(j-at) <= 3; j += step {
+			if words[j] == "." || words[j] == "," || words[j] == "and" {
+				break
+			}
+			if strings.HasPrefix(words[j], "discover") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func abs(n int) int {
+	if n < 0 {
+		return -n
+	}
+	return n
+}
+
+// excludedCapabilities lists the capabilities the question names only to
+// exclude them ("a reverse proxy without WAF").
+func excludedCapabilities(question string) []string {
+	words := questionWords(question)
+	excluded := exclusionMask(words)
+	required, optional := capabilityMentions(question)
+	var out []string
+	for capability, names := range capabilityWords {
+		if slices.Contains(required, capability) || slices.Contains(optional, capability) {
+			continue
+		}
+		for _, name := range names {
+			for i := range words {
+				if excluded[i] && phraseAt(words, i, name) && !slices.Contains(out, capability) {
+					out = append(out, capability)
+				}
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// withoutGated drops the sources gated on any of the capabilities, so a
+// follow-up does not lead back to a feature an earlier turn excluded.
+func withoutGated(ranked []scoredTopic, capabilities []string) []scoredTopic {
+	if len(capabilities) == 0 {
+		return ranked
+	}
+	return slices.DeleteFunc(slices.Clone(ranked), func(candidate scoredTopic) bool {
+		return gatedOn(candidate.topic, capabilities)
+	})
+}
+
 // phraseAt reports whether name occurs at words[at], word by word after
 // folding inflections, so "WAFs" and "web application firewalls" match.
 func phraseAt(words []string, at int, name []string) bool {
@@ -597,7 +662,9 @@ func phraseAt(words []string, at int, name []string) bool {
 
 var (
 	// noPrefix and freeSuffix read "no-WAF" and "WAF-free" as "without WAF".
-	noPrefix    = regexp.MustCompile(`\bno-([a-z0-9/]+)`)
+	noPrefix = regexp.MustCompile(`\bno-([a-z0-9/]+)`)
+	// slashPair splits "WAF/WASM" into a list; "http/3" and paths stay.
+	slashPair   = regexp.MustCompile(`\b([a-z0-9]+)/([a-z0-9]+)\b`)
 	freeSuffix  = regexp.MustCompile(`\b([a-z0-9/]+)-(?:free|less)\b`)
 	nonWord     = regexp.MustCompile(`[^a-z0-9/',]+`)
 	clauseBreak = regexp.MustCompile(`[;.?!:()]+`)
@@ -620,11 +687,31 @@ func init() {
 // lists and "." for every other clause break.
 func questionWords(question string) []string {
 	text := strings.NewReplacer("’", "'", "‘", "'").Replace(strings.ToLower(question))
+	text = strings.ReplaceAll(text, "&", " and ")
+	text = slashPair.ReplaceAllStringFunc(text, func(pair string) string {
+		left, right, _ := strings.Cut(pair, "/")
+		if capabilityWord(left) && capabilityWord(right) {
+			return left + " or " + right
+		}
+		return pair
+	})
 	text = noPrefix.ReplaceAllString(text, "without $1")
 	text = freeSuffix.ReplaceAllString(text, "without $1")
 	text = clauseBreak.ReplaceAllString(text, " . ")
 	text = listComma.ReplaceAllString(text, " , ")
 	return strings.Fields(nonWord.ReplaceAllString(text, " "))
+}
+
+// capabilityWord reports whether word alone names a capability.
+func capabilityWord(word string) bool {
+	for _, names := range capabilityNames {
+		for _, name := range names {
+			if !strings.ContainsAny(name, " /.") && stem(name) == stem(word) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // exclusionCues mark the capabilities that follow as something the operator
@@ -634,6 +721,8 @@ var exclusionCues = [][]string{
 	{"neither"}, {"not", "use"}, {"not", "using"}, {"don't", "use"}, {"dont", "use"}, {"no", "need", "for"},
 	{"don't", "want"}, {"dont", "want"}, {"not", "want"}, {"don't", "need"}, {"dont", "need"}, {"not", "need"},
 	{"with", "no"}, {"using", "no"}, {"with", "disabled"}, {"with", "deactivated"},
+	{"don't", "have"}, {"dont", "have"}, {"not", "have"}, {"doesn't", "have"}, {"doesnt", "have"},
+	{"don't", "include"}, {"doesn't", "include"}, {"doesnt", "include"}, {"not", "include"},
 }
 
 var (
@@ -645,7 +734,8 @@ var (
 	// enabling WAF or loading WASM". After "," or "and" they start a new
 	// clause: "without WAF, using WebAssembly instead".
 	exclusionVerbs = wordSet("use using enable enabling enabled load loading install installing add adding " +
-		"turn turning on compile compiling build building need needing")
+		"turn turning on compile compiling build building need needing to having requiring require relying rely " +
+		"depending depend for")
 	// exclusionTail are feature nouns that complete an excluded capability:
 	// "WebAssembly plugins", "WAF rules".
 	exclusionTail = wordSet("plugin plugins module modules support filter filters extension extensions runtime " +
@@ -669,9 +759,10 @@ var (
 	exclusionStateLinks = wordSet("both all each entirely fully completely is are being be still")
 	// exclusionNegations turn an "on" state into an exclusion: "with WAF not
 	// enabled", "with WASM never loaded".
-	exclusionNegations = wordSet("not never")
+	exclusionNegations = wordSet("not never isn't aren't wasn't weren't isnt arent")
 	// exclusionOnStates are the states a negation switches off.
-	exclusionOnStates = wordSet("enabled on used active activated installed configured loaded compiled included")
+	exclusionOnStates = wordSet("enabled on used active activated installed configured loaded compiled included " +
+		"available present")
 )
 
 // exclusionMask marks the words of each exclusion: the cue, its modifiers,
@@ -877,6 +968,9 @@ func lookupQuestion(question string, compiled map[string]bool) string {
 					continue
 				}
 				for _, name := range names {
+					if len(name) == 1 && name[0] == "kubernetes" && !nearDiscovery(words, i) {
+						continue
+					}
 					if phraseAt(words, i, name) {
 						for k := range name {
 							excluded[i+k] = true

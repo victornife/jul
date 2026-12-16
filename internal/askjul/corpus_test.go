@@ -1271,6 +1271,10 @@ func TestCapabilityMentionKinds(t *testing.T) {
 		"How do I configure Web Application Firewalls?":                          {"waf", ""},
 		"How do I configure the web application firewall?":                       {"waf", ""},
 		"How do I set up Let’s Encrypt?":                                         {"acme", ""},
+		"How do I deploy Jul on Kubernetes?":                                     {"", ""},
+		"How do I discover upstreams from Kubernetes?":                           {"kubernetes", ""},
+		"How do I proxy without WAF/WASM?":                                       {"", ""},
+		"How do I set up WAF/WASM?":                                              {"waf,wasm_plugins", ""},
 	} {
 		required, optional := capabilityMentions(question)
 		if got := [2]string{strings.Join(required, ","), strings.Join(optional, ",")}; got != want {
@@ -1285,6 +1289,16 @@ func TestCapabilityMentionKinds(t *testing.T) {
 	} {
 		if got := lookupQuestion(question, map[string]bool{"http3": true}); got != want {
 			t.Errorf("lookupQuestion(%q) = %q, want %q", question, got, want)
+		}
+	}
+	for question, want := range map[string]string{
+		"How do I proxy without having to enable WAF & WASM?": "waf,wasm_plugins",
+		"How do I proxy when WAF isn't enabled?":              "waf",
+		"How do I set up HTTP/3 without WAF?":                 "waf",
+		"How do I set up WAF?":                                "",
+	} {
+		if got := strings.Join(excludedCapabilities(question), ","); got != want {
+			t.Errorf("excludedCapabilities(%q) = %q, want %q", question, got, want)
 		}
 	}
 	if _, err := evaluationProfile("lean+nope"); err == nil {

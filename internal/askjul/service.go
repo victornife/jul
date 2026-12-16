@@ -385,7 +385,23 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 			rankCarried = nil
 		}
 		required, optional := capabilityMentions(question)
-		matched := matchCuratedQuestion(s.corpus, question, contextQuestions)
+		// A capability an earlier turn excluded stays excluded unless this
+		// question names it again.
+		var turnAvoid []string
+		for _, turn := range context.Turns {
+			for _, capability := range excludedCapabilities(turn.Question) {
+				if !slices.Contains(required, capability) && !slices.Contains(optional, capability) && !slices.Contains(turnAvoid, capability) {
+					turnAvoid = append(turnAvoid, capability)
+				}
+			}
+		}
+		avoid := turnAvoid
+		if reference == referenceNone {
+			avoid = nil
+		}
+		// The curated match ignores exclusions too, so "without WAF" does
+		// not change the answer to a reverse proxy question.
+		matched := matchCuratedQuestion(s.corpus, lookupQuestion(question, s.build.Capabilities), contextQuestions)
 		if matched != nil {
 			// A curated answer stands only for the capabilities its sources
 			// cover; "start a reverse proxy with WAF" is a WAF question.
@@ -413,15 +429,15 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 		} else {
 			// A capability the operator excludes is not what the question is about.
 			lookup := lookupQuestion(question, s.build.Capabilities)
-			ranked := preferNamed(question, s.index.rank(lookup, contextQuestions, rankCarried), s.build.Capabilities)
+			ranked := preferNamed(question, withoutGated(s.index.rank(lookup, contextQuestions, rankCarried), avoid), s.build.Capabilities)
 			chosen := selectOpen(ranked, s.build.Capabilities)
 			if len(chosen.topics) == 0 && len(chosen.missing) == 0 && reference == referenceNone &&
 				decided.source == contextByOperator && decided.use == contextIncluded {
 				turnQuestions := make([]string, 0, len(context.Turns))
 				for _, turn := range context.Turns {
-					turnQuestions = append(turnQuestions, turn.Question)
+					turnQuestions = append(turnQuestions, lookupQuestion(turn.Question, s.build.Capabilities))
 				}
-				ranked = preferNamed(question, s.index.rankIncluded(lookup, turnQuestions, carried), s.build.Capabilities)
+				ranked = preferNamed(question, withoutGated(s.index.rankIncluded(lookup, turnQuestions, carried), turnAvoid), s.build.Capabilities)
 				chosen = selectOpen(ranked, s.build.Capabilities)
 			}
 			// A question that names a feature this build lacks is about that

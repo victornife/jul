@@ -38,7 +38,7 @@ families:
   requires: []
   optional: [http3]
   docs: [core-http.md, configuration.md, unix-http-upstreams.md]
-  topics: [route-selection, 'http-*', config-servers, config-serverslocations, route-tester, diagnose-first-use]
+  topics: [route-selection, first-proxy, 'http-*', config-servers, config-serverslocations, route-tester, diagnose-first-use]
   surfaces:
     cli: [jul check, jul diagnose, jul propose, jul apply, jul rollback]
     api: [/api/v1/routes/test, /api/v1/diagnose, /api/v1/diagnose/proposal]

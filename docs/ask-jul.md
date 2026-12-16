@@ -257,14 +257,20 @@ still ask about `waf`, as does "with WAF enabled". An exclusion covers a list
 question turns positive: "without WAF and with WebAssembly plugins" still
 asks about `wasm_plugins`, as does a new clause after a comma ("We don't use
 WAF, WASM plugins are what we need"). "no-WAF" and "WAF-free" exclude `waf`,
-and "not without WAF" requires it. An excluded feature stays excluded in
+and "not without WAF" requires it. Filler after an exclusion is skipped
+("without having to enable WAF", "without the need for a WAF", "without
+relying on WAF"), `&` and `/` join a list ("without WAF & WASM", "without
+WAF/WASM"), and a contracted or plain negation excludes too ("when WAF isn't
+enabled", "WASM isn't compiled in", "we don't have WAF"). An exclusion never
+changes which curated answer you get. An excluded feature stays excluded in
 follow-ups: "Which rules does it apply?" after a reverse proxy "without WAF"
 is not a WAF question.
 
 A curated question answers only for the features its sources cover: "How do
 I start a reverse proxy with WAF?" is a WAF question, unsupported on a build
 without `waf`. A feature that no page documents on its own ("Kubernetes
-discovery", "Consul") is still reported as unsupported on a build that lacks
+discovery", "Kubernetes service discovery", "discover upstreams from
+Kubernetes", "EndpointSlices", "Consul") is still reported as unsupported on a build that lacks
 it, citing the build's capability list.
 
 A feature you want only where the build has it does not block the answer

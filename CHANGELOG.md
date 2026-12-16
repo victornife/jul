@@ -36,7 +36,11 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   do not cover ("start a reverse proxy with WAF") is gated like any other,
   a feature with no page of its own ("Kubernetes discovery") is reported as
   missing with the build's capability list, "no-WAF", "WAF-free" and "HTTP 3"
-  are recognised, a comma can start a new clause about a feature, and an
+  are recognised, filler ("without having to enable WAF"), `&`/`/` lists and
+  contracted negations ("when WAF isn't enabled") exclude a feature, an
+  exclusion no longer changes the curated answer, Kubernetes discovery
+  phrasings ("discover upstreams from Kubernetes", "EndpointSlices") are gated
+  while "deploy Jul on Kubernetes" is not, a comma can start a new clause about a feature, and an
   excluded feature stays excluded in follow-ups. Held-out conversations now cover a
   follow-up and a topic switch for each qualified family. CI replays them
   through `jul ask` and the Console API, which must match each other. A
