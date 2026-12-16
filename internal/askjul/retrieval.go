@@ -686,6 +686,7 @@ var (
 	ellipsis    = regexp.MustCompile(`\.{2,}|…`)
 	clauseBreak = regexp.MustCompile(`[;.?!:]+`)
 	parenOpen   = regexp.MustCompile(`\(`)
+	parenClose  = regexp.MustCompile(`\)`)
 	listComma   = regexp.MustCompile(`,+`)
 )
 
@@ -718,47 +719,127 @@ func questionWords(question string) []string {
 	// An ellipsis is a pause, not a clause break: "without WAF... or WASM".
 	text = ellipsis.ReplaceAllString(text, " ")
 	text = clauseBreak.ReplaceAllString(text, " . ")
-	// ".." marks an opening parenthesis: it survives nonWord and cannot
-	// come from the question, whose dots are already single breaks.
+	// ".." and "..." mark an opening and a closing parenthesis: they survive
+	// nonWord and cannot come from the question, whose dots are already
+	// single breaks.
 	text = parenOpen.ReplaceAllString(text, " .. ")
+	text = parenClose.ReplaceAllString(text, " ... ")
 	text = listComma.ReplaceAllString(text, " , ")
 	words := strings.Fields(nonWord.ReplaceAllString(text, " "))
 	kept := make([]string, 0, len(words))
-	for i, w := range words {
-		if w != "." && w != ".." {
+	for i := 0; i < len(words); i++ {
+		switch w := words[i]; w {
+		case "..":
+			end := i + 1
+			for end < len(words) && words[end] != "." && words[end] != ".." && words[end] != "..." {
+				end++
+			}
+			inner, closed := words[i+1:end], end < len(words) && words[end] == "..."
+			switch {
+			case isCapabilityList(inner, true) || isExclusionState(inner):
+				// The parenthesis carries on the clause: "without WAF (or
+				// WASM)", "with WAF (and WASM) disabled", "with WAF
+				// (disabled)".
+				kept = append(kept, inner...)
+				if closed {
+					end++
+				}
+			case len(inner) > 1 && inner[0] == "no" && isCapabilityList(inner[1:], false):
+				// "a reverse proxy (no WAF)" reads "without WAF".
+				kept = append(append(append(kept, "without"), inner[1:]...), ".")
+				if closed {
+					end++
+				}
+			default:
+				if n := capabilityListLen(inner); n > 0 && n < len(inner) && isExclusionState(inner[n:]) {
+					// "a reverse proxy (WAF disabled)" reads "without WAF".
+					kept = append(append(append(kept, "without"), inner[:n]...), ".")
+					if closed {
+						end++
+					}
+				} else {
+					kept = append(kept, ".")
+					end = i + 1
+				}
+			}
+			i = end - 1
+		case ".", "...":
+			// Nothing inside a parenthesis joins the clause outside it
+			// unless it continued the clause above.
+			if w == "." && i+1 < len(words) && continuesSentence(words, i) {
+				continue
+			}
+			kept = append(kept, ".")
+		default:
 			kept = append(kept, w)
-			continue
 		}
-		if i+1 < len(words) && continuesList(words, i, w == "..") {
-			continue
-		}
-		kept = append(kept, ".")
 	}
 	return kept
 }
 
-// continuesList reports whether the break at words[at] continues the clause
-// before it. An opening parenthesis continues it for a list word or state
-// ("without WAF (or WASM)", "with WAF (and WASM) disabled", "with WAF
-// (disabled)"); a closing one is never a break. A sentence break continues
-// it only for "nor" or for "or" and a capability that ends the sentence
-// ("Without WAF. Nor WASM.", "Without WAF. Or WebAssembly."): "And HTTP/3
-// too?" or "Removed services still get traffic" starts a new question.
-func continuesList(words []string, at int, paren bool) bool {
-	next := words[at+1]
-	if paren {
-		return in(exclusionLists, next) || in(exclusionStates, next) ||
-			in(exclusionOnStates, next) || in(exclusionStateVerbs, next)
-	}
-	switch next {
+// continuesSentence reports whether the sentence break at words[at]
+// continues the list before it: only "nor", or "or" and a capability that
+// ends the sentence ("Without WAF. Nor WASM.", "Without WAF. Or
+// WebAssembly."). "And HTTP/3 too?" or "Removed services still get traffic"
+// starts a new question.
+func continuesSentence(words []string, at int) bool {
+	switch words[at+1] {
 	case "nor":
 		return true
 	case "or":
 		n := capabilityAt(words, at+2)
 		end := at + 2 + n
-		return n > 0 && (end == len(words) || words[end] == "." || words[end] == ".." || words[end] == ",")
+		return n > 0 && (end == len(words) || words[end] == "." || words[end] == ".." || words[end] == "..." || words[end] == ",")
 	}
 	return false
+}
+
+// capabilityListLen returns how many leading words form a list of
+// capabilities ("WAF", "WAF and WASM", "WAF, WASM or zstd"), or 0.
+func capabilityListLen(words []string) int {
+	at, end := 0, 0
+	for at < len(words) {
+		n := capabilityAt(words, at)
+		if n == 0 {
+			break
+		}
+		at += n
+		end = at
+		if at < len(words) && in(exclusionLists, words[at]) {
+			at++
+			continue
+		}
+		break
+	}
+	return end
+}
+
+// isCapabilityList reports whether words are exactly a list of capabilities,
+// led by a list word when continuing one ("or WASM", "and zstd").
+func isCapabilityList(words []string, continuing bool) bool {
+	if continuing {
+		if len(words) < 2 || !in(exclusionLists, words[0]) || words[0] == "," {
+			return false
+		}
+		words = words[1:]
+	}
+	return len(words) > 0 && capabilityListLen(words) == len(words)
+}
+
+// isExclusionState reports whether words are only a state that switches a
+// capability off: "disabled", "turned off", "not enabled", "both off".
+func isExclusionState(words []string) bool {
+	off := false
+	for _, w := range words {
+		switch {
+		case in(exclusionStates, w) || in(exclusionNegations, w):
+			off = true
+		case in(exclusionStateVerbs, w) || in(exclusionStateLinks, w) || in(exclusionOnStates, w) || w == "to":
+		default:
+			return false
+		}
+	}
+	return off
 }
 
 // capabilityWord reports whether word alone names a capability.

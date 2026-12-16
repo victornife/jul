@@ -1877,6 +1877,36 @@ build = "full"
 expected_status = "disabled"
 expected_sources = ["config-plugins", "troubleshoot-plugin-development", "troubleshoot-plugins", "wasm-concepts"]
 
+[[open_cases]]
+id = "paren-without-waf-then-wasm-plugins-lean"
+query = "How do I configure rate limiting (without WAF) and WebAssembly plugins?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "config-plugins"]
+expected_missing_capabilities = ["wasm_plugins"]
+
+[[open_cases]]
+id = "with-consul-paren-waf-disabled-lean"
+query = "How do I run Jul with Consul (and WAF disabled)?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities"]
+expected_missing_capabilities = ["consul"]
+
+[[open_cases]]
+id = "reverse-proxy-paren-no-waf-lean"
+query = "How do I set up a reverse proxy (no WAF)?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
+[[open_cases]]
+id = "reverse-proxy-paren-waf-disabled-lean"
+query = "How do I set up a reverse proxy (WAF disabled)?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+
 [[conversation_cases]]
 id = "not-using-http3-follow-up-stays-on-http3"
 build = "full"

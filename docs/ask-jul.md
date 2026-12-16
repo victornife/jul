@@ -291,8 +291,11 @@ is the subject, not an exclusion, while "avoid a Consul dependency" or "avoid
 WASM lock-in" excludes it. Only words in the same clause qualify the feature:
 "How do I serve HTTPS without ACME? Failing that, how do I use my own
 certificate?" excludes ACME. A list of excluded features continues into a
-parenthesis ("without WAF (or WebAssembly)", "with WAF (and WASM) disabled")
-and past a sentence break only for "nor" or for "or" and a feature that ends
+parenthesis that only extends it ("without WAF (or WebAssembly)", "with WAF
+(and WASM) disabled", "with WAF (disabled)"), and "a reverse proxy (no WAF)"
+or "(WAF disabled)" excludes WAF; anything else in a parenthesis stays
+inside it, so "rate limiting (without WAF) and WebAssembly plugins" asks
+about WebAssembly. A list continues past a sentence break only for "nor" or for "or" and a feature that ends
 the sentence ("Without WAF. Or WebAssembly." excludes both). A new sentence
 starts a new question: "How do I serve HTTPS without ACME? And HTTP/3 too?"
 asks about HTTP/3, and "I run Jul with Consul. Removed services still get
