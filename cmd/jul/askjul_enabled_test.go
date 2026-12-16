@@ -420,7 +420,7 @@ func TestAskJulChatReportsInputErrorsAndContextCommands(t *testing.T) {
 		`topic "missing" is not in the carried context`,
 		"Context unchanged: carried context exceeds its size or topic limit",
 		"use /context, /context clear",
-		"Commands: /new, /context, /include, /standalone, /quit",
+		"Commands: /new, /context, /include, /standalone, /finding clear, /quit",
 	} {
 		if !strings.Contains(out, expected) {
 			t.Errorf("chat output omitted %q: %s", expected, out)

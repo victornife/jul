@@ -18,7 +18,10 @@ import {
   type AskJulTurn,
 } from "@/api/client.ts";
 import { usePermission } from "@/auth/usePermission.ts";
-import { useDiagnosisHandoff } from "@/features/operations/diagnosisHandoff.ts";
+import {
+  findingContextForAskJul,
+  useDiagnosisHandoff,
+} from "@/features/operations/diagnosisHandoff.ts";
 import { Button, Loading, PageHeader } from "@/components/ui.tsx";
 import {
   buildTopicID,
@@ -503,8 +506,21 @@ export function AskJulPanel() {
       );
       return;
     }
+    const finding = handoff.diagnosis ? findingContextForAskJul(handoff.diagnosis) : undefined;
+    if (handoff.diagnosis && !finding) {
+      setError(
+        "This finding is stale or cannot be safely projected. Run Diagnose again or remove the local finding before preparing a request.",
+      );
+      return;
+    }
     switchRestore.current = undefined;
-    void runPreparation(questionID ? { question_id: questionID } : { question: value }, context);
+    void runPreparation(
+      {
+        ...(questionID ? { question_id: questionID } : { question: value }),
+        ...(finding ? { finding_context: finding } : {}),
+      },
+      context,
+    );
   }
 
   /**
@@ -696,8 +712,15 @@ export function AskJulPanel() {
     setPreview(undefined);
     setResult(undefined);
     setError("");
+    if (handoff.diagnosis) handoff.clearDiagnosis();
     if (open) reportRetirement(open, "Started a new conversation.");
     else announce("");
+  }
+
+  function removeDiagnosis() {
+    changeContext((current) => ({ ...current }));
+    handoff.clearDiagnosis();
+    setError("");
   }
 
   function updateTurn(key: number, patch: Partial<AskJulTurn>) {
@@ -768,7 +791,9 @@ export function AskJulPanel() {
 
       <p className="rounded-md border border-jul-border bg-jul-surface p-3 text-sm text-jul-muted">
         Ask Jul does not inspect deployment configuration, logs, route values or support bundles.
-        Never paste private data. Answers are guidance only; Jul does not execute model output.
+        Never paste private data. Answers are guidance only; Jul does not execute model output. A
+        current attached finding can be included only as bounded categories shown in the exact
+        provider review.
       </p>
 
       {handoff.diagnosis ? (
@@ -795,10 +820,16 @@ export function AskJulPanel() {
           </p>
           <p className="text-sm">Next check: {handoff.diagnosis.next_check.confirm}</p>
           <p className="text-xs text-jul-muted">
-            This finding stays in browser memory and is not sent to Ask Jul. Ask Jul can explain
-            release-matched documentation, but it does not analyze this request. A question you
-            prepare follows the normal exact-request review and confirmation flow.
+            Only its allowlisted code, conclusion, freshness and evidence categories can be sent.
+            The summary, request, host, path, IDs, target versions and raw evidence stay in this
+            browser. Each provider request still requires exact review and confirmation.
           </p>
+          {handoff.diagnosis.freshness.state !== "current" && (
+            <p role="alert" className="text-sm text-jul-danger">
+              This finding cannot be attached while stale or unknown. Run Diagnose again, or remove
+              the finding to ask a standalone documentation question.
+            </p>
+          )}
           <div className="flex flex-wrap gap-2">
             <Button
               variant="secondary"
@@ -819,7 +850,7 @@ export function AskJulPanel() {
             >
               {topic.label}
             </Button>
-            <Button variant="ghost" onClick={handoff.clearDiagnosis}>
+            <Button variant="ghost" onClick={removeDiagnosis}>
               Remove local finding
             </Button>
           </div>
@@ -1054,7 +1085,8 @@ export function AskJulPanel() {
               </h2>
               <p className="text-sm text-jul-muted">
                 Nothing has been sent yet. Confirming sends only this question, the carried context
-                below, public build facts and the listed documentation excerpts.
+                and optional bounded finding categories below, public build facts and the listed
+                documentation excerpts.
               </p>
               {earlierConversation()}
               <dl className="grid gap-2 text-sm sm:grid-cols-2">
@@ -1101,6 +1133,24 @@ export function AskJulPanel() {
                       )}
                     </div>
                   ))}
+                  {preparedQuestion.finding_context && (
+                    <div className="rounded-md border border-jul-border bg-jul-bg p-3">
+                      <h3 className="font-medium">Bounded Diagnose finding</h3>
+                      <p className="mt-1 text-sm">
+                        {preparedQuestion.finding_context.schema} ·{" "}
+                        {preparedQuestion.finding_context.code} ·{" "}
+                        {preparedQuestion.finding_context.conclusion} · freshness{" "}
+                        {preparedQuestion.finding_context.freshness}
+                      </p>
+                      <ul className="mt-2 space-y-1 text-xs text-jul-muted">
+                        {preparedQuestion.finding_context.evidence.map((item, index) => (
+                          <li key={String(index)}>
+                            {item.kind} · {item.source_id} · {item.fact_code}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                   <div className="space-y-2">
                     <h3 className="font-medium">
                       Documentation excerpts ({String(preview.request_bytes)} request bytes)

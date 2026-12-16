@@ -186,10 +186,11 @@ type providerPayload struct {
 }
 
 type providerQuestion struct {
-	Question     string             `json:"question"`
-	Conversation []conversationTurn `json:"conversation,omitempty"`
-	Build        buildIdentity      `json:"build"`
-	Sources      []excerpt          `json:"sources"`
+	Question       string             `json:"question"`
+	Conversation   []conversationTurn `json:"conversation,omitempty"`
+	FindingContext *FindingContext    `json:"finding_context,omitempty"`
+	Build          buildIdentity      `json:"build"`
+	Sources        []excerpt          `json:"sources"`
 }
 
 func loadCorpus() (*corpus, error) {

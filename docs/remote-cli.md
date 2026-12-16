@@ -21,6 +21,7 @@ API. The sharing evaluator exception is described below.
 | `jul export` | `GET /api/v1/config/export` |
 | `jul diagnostics` | `GET /api/v1/status` + `GET /api/v1/capabilities` |
 | `jul diagnose` | `POST /api/v1/diagnose` (read-only; see [Diagnose a request](ask-jul.md#diagnose-a-request)) |
+| `jul diagnose --ask` | Continue interactively with a bounded current finding projection; provider use remains opt-in and per-send confirmed |
 | `jul propose` | `POST /api/v1/diagnose/proposal` (fixed S1 review/export; see [route-correction walkthrough](ask-jul.md#review-a-route-correction)) |
 | `jul postcondition` | `POST /api/sharing/postcondition/evaluate` (read-only sharing evaluator; outside `/api/v1`) |
 | `jul apply --adopt-external` | adoption preview + mutation + polling |

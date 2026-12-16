@@ -18,6 +18,8 @@ type remoteDiagnoseFlags struct {
 	method, scheme, host, path, listen, requestID, intended string
 	question                                                string
 	sentVersion, sentBoot, targetVersion, targetBoot        string
+	askJul                                                  bool
+	askSettings                                             string
 }
 
 func newRemoteDiagnoseFlagSet() (*flag.FlagSet, *remoteCommon, *remoteDiagnoseFlags) {
@@ -38,6 +40,8 @@ func newRemoteDiagnoseFlagSet() (*flag.FlagSet, *remoteCommon, *remoteDiagnoseFl
 	fs.StringVar(&f.sentBoot, "sent-under-boot", "", "boot_id from 'jul status' before the request was sent")
 	fs.StringVar(&f.targetVersion, "target-version", "", "serving_version the diagnosis must run against")
 	fs.StringVar(&f.targetBoot, "target-boot", "", "boot_id the diagnosis must run against")
+	fs.BoolVar(&f.askJul, "ask", false, "continue interactively with Ask Jul using a bounded projection of this finding")
+	fs.StringVar(&f.askSettings, "ask-settings", "", "private operator-local Ask Jul settings file (requires --ask)")
 	common.bind(fs)
 	return fs, common, f
 }
@@ -59,6 +63,9 @@ func cmdRemoteDiagnose(args []string) int {
 	if strings.TrimSpace(f.host) == "" || strings.TrimSpace(f.path) == "" {
 		return renderUsageError(common.json, "diagnose", "--host and --path are required")
 	}
+	if (f.askSettings != "" && !f.askJul) || (f.askJul && common.json) {
+		return renderUsageError(common.json, "diagnose", "--ask-settings requires --ask, and --ask cannot be combined with --json")
+	}
 	req := adminapi.DiagnoseRequest{
 		Question: f.question, Method: f.method, Scheme: f.scheme, Host: f.host, Path: f.path, Listen: f.listen,
 		RequestID: f.requestID, IntendedTarget: f.intended,
@@ -79,6 +86,9 @@ func cmdRemoteDiagnose(args []string) int {
 		return writeJSON(map[string]any{"command": "diagnose", "ok": true, "diagnosis": d, "error": nil}, 0)
 	}
 	renderDiagnosis(stdout, d)
+	if f.askJul {
+		return runAskJulFinding(d, f.askSettings)
+	}
 	return 0
 }
 

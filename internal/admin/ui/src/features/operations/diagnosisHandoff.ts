@@ -4,7 +4,11 @@
  */
 
 import { createContext, useContext } from "react";
-import type { Diagnosis } from "@/api/client.ts";
+import {
+  AskJulFindingContextSchema,
+  type AskJulFindingContext,
+  type Diagnosis,
+} from "@/api/client.ts";
 import type { AskJulSnapshot } from "@/features/help/askJulConversation.ts";
 
 export interface DiagnosisHandoffValue {
@@ -15,6 +19,33 @@ export interface DiagnosisHandoffValue {
   /** The Ask Jul conversation kept while the operator visits Diagnose or another page. */
   readonly askJulConversation: AskJulSnapshot | undefined;
   readonly saveAskJulConversation: (snapshot: AskJulSnapshot | undefined) => void;
+}
+
+export function findingContextForAskJul(diagnosis: Diagnosis): AskJulFindingContext | undefined {
+  if (diagnosis.freshness.state !== "current" || diagnosis.evidence.length > 8) return undefined;
+  const evidence = diagnosis.evidence.map((item) => {
+    let factCode: string | undefined;
+    if (item.type === "unavailable") factCode = "unavailable";
+    else if (item.cache_policy) factCode = "cache_policy";
+    else if (item.decision) factCode = "cache_decision";
+    else if (item.fact === "outcome") factCode = "response_outcome";
+    else if (item.fact === "attempt") factCode = "upstream_attempt";
+    else if (item.fact === "responder") factCode = "upstream_responder";
+    else if (item.type === "simulated" && item.selected) factCode = "route_selection";
+    else if (item.type === "simulated") factCode = "route_unavailable";
+    return { kind: item.type, source_id: item.source, fact_code: factCode };
+  });
+  if (evidence.some((item) => !item.fact_code)) return undefined;
+  const parsed = AskJulFindingContextSchema.safeParse({
+    schema: diagnosis.schema,
+    code: diagnosis.code,
+    conclusion: diagnosis.conclusion,
+    freshness: diagnosis.freshness.state,
+    evidence,
+  });
+  if (!parsed.success || new TextEncoder().encode(JSON.stringify(parsed.data)).length > 4 * 1024)
+    return undefined;
+  return parsed.data;
 }
 
 export const DiagnosisHandoffContext = createContext<DiagnosisHandoffValue | undefined>(undefined);

@@ -6,6 +6,8 @@
 package askjul
 
 import (
+	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -15,10 +17,11 @@ import (
 // tab keeps the transcript in memory and sends only the carried-forward turns
 // the operator kept. Jul stores no conversation.
 const (
-	maxContextTurns       = 3
-	maxCarriedAnswerBytes = 600
-	maxContextBytes       = 4 << 10
-	maxCarriedTopics      = 6
+	maxContextTurns        = 3
+	maxCarriedAnswerBytes  = 600
+	maxContextBytes        = 4 << 10
+	maxCarriedTopics       = 6
+	maxFindingContextBytes = 4 << 10
 )
 
 // Request is one question with the operator-reviewed context to carry.
@@ -32,6 +35,90 @@ type Request struct {
 	// the carried context: "include" uses it all, "omit" asks the question on
 	// its own. Empty lets Jul decide and reports the decision in the result.
 	ContextUse string `json:"context_use,omitempty"`
+	// FindingContext is an optional categorical projection of a current
+	// native Diagnose finding. Free-form finding data is never accepted here.
+	FindingContext *FindingContext `json:"finding_context,omitempty"`
+}
+
+// FindingContext is the only Diagnose data that may cross the provider
+// boundary. Its closed fields intentionally exclude request and deployment
+// details.
+type FindingContext struct {
+	Schema     string            `json:"schema"`
+	Code       string            `json:"code"`
+	Conclusion string            `json:"conclusion"`
+	Freshness  string            `json:"freshness"`
+	Evidence   []FindingEvidence `json:"evidence"`
+}
+
+// FindingEvidence is one allowlisted categorical fact from a Diagnose result.
+type FindingEvidence struct {
+	Kind     string `json:"kind"`
+	SourceID string `json:"source_id"`
+	FactCode string `json:"fact_code"`
+}
+
+func findingContextBytes(f FindingContext) (int, error) {
+	raw, err := json.Marshal(f)
+	if err != nil {
+		return 0, err
+	}
+	return len(raw), nil
+}
+
+func validateFindingContext(f FindingContext) string {
+	if f.Schema != "jul.diagnosis.v1" ||
+		!slices.Contains([]string{
+			"route.unexpected_selection", "route.indeterminate", "route.selection_observed",
+			"upstream.error_observed", "evidence.target_unattributed", "evidence.observation_unavailable",
+			"evidence.stale_generation", "evidence.ambiguous", "evidence.inconsistent",
+			"evidence.malformed", "evidence.permission_denied", "evidence.limit_reached",
+			"target.mismatch", "cache.disabled", "cache.bypass_observed",
+			"cache.not_stored_observed", "cache.stored_observed", "cache.reuse_observed",
+			"cache.reuse_refused_observed", "cache.no_evidence",
+		}, f.Code) ||
+		!slices.Contains([]string{"observed", "likely", "unknown"}, f.Conclusion) {
+		return "finding_invalid"
+	}
+	if f.Freshness != "current" {
+		return "finding_stale"
+	}
+	if len(f.Evidence) > 8 {
+		return "finding_invalid"
+	}
+	for _, ev := range f.Evidence {
+		valid := false
+		switch ev.Kind {
+		case "simulated":
+			valid = (ev.SourceID == "router.explain" &&
+				slices.Contains([]string{"route_selection", "route_unavailable"}, ev.FactCode)) ||
+				(ev.SourceID == "cache.policy" && ev.FactCode == "cache_policy")
+		case "observed":
+			valid = (ev.SourceID == "access_log.tail" &&
+				slices.Contains([]string{"response_outcome", "upstream_attempt", "upstream_responder"}, ev.FactCode)) ||
+				(ev.SourceID == "cache.decisions" && ev.FactCode == "cache_decision")
+		case "unavailable":
+			valid = slices.Contains([]string{"router.explain", "access_log.tail", "cache.policy", "cache.decisions"}, ev.SourceID) &&
+				ev.FactCode == "unavailable"
+		}
+		if !valid {
+			return "finding_invalid"
+		}
+	}
+	size, err := findingContextBytes(f)
+	if err != nil || size > maxFindingContextBytes {
+		return "finding_invalid"
+	}
+	return ""
+}
+
+// Validate reports whether the finding is safe to project into a provider
+// request.
+func (f FindingContext) Validate() error {
+	if reason := validateFindingContext(f); reason != "" {
+		return errors.New(reason)
+	}
+	return nil
 }
 
 // Operator overrides for Request.ContextUse.

@@ -39,7 +39,7 @@ A runnable, no-secret version of steps 3, 4 and 6 is in
 | Find documentation sections that match your question in **this** binary's embedded docs | Read `server.toml`, routes, logs, metrics, support bundles or the clipboard |
 | Cite each section with its file and anchor, and say whether the citation is pinned to a clean source commit | Test, plan, apply or reload configuration |
 | Answer "does this build include X?" from the binary's own compiled capabilities | Run commands from an answer; answers are plain text |
-| Carry a short, editable reference to earlier turns so "How do I validate that?" works | Save the conversation; it lives in process or tab memory only |
+| Carry a short, editable reference to earlier turns or an explicitly attached, current Diagnose finding | Inspect configuration or logs itself; a finding is only a bounded categorical projection |
 | Show you exactly what a provider would receive before anything is sent | Contact a provider unless you confirm that specific request |
 
 Ask Jul explains documentation. To check your own configuration, use the
@@ -98,7 +98,7 @@ Suggested questions:
   first-proxy — How do I start and validate a first reverse proxy?
   nginx-importer — Does this build include the NGINX importer?
   route-mismatch — Why can a valid config route a request to the wrong upstream?
-Commands: /new, /context, /include, /standalone, /quit. Use `jul ask --settings FILE` to configure provider help.
+Commands: /new, /context, /include, /standalone, /finding clear, /quit. Use `jul ask --settings FILE` to configure provider help.
 ask>
 ```
 
@@ -581,13 +581,17 @@ From a Diagnose finding, **Open Ask Jul with this finding** moves to Help while
 keeping the finding in the current Console session's memory. The related
 finding stays visible with its target, its freshness at capture and its next
 check. Ask Jul does not recheck the target, so a reload or new traffic can make
-the finding stale; the panel says so. **Return to Diagnose** restores the same
-view without rereading evidence. This does not
-make the finding part of an Ask Jul request: only the normal reviewed question,
-selected documentation context and public build facts can be sent. Ask Jul can
-explain release-matched documentation, but it does not analyze that request.
-Use **Ask about route selection** to prepare a general documentation question;
-provider use still requires the usual exact-request review and confirmation.
+the finding stale; stale or invalid findings cannot be attached. **Return to
+Diagnose** restores the same view without rereading evidence. A current finding
+can be included in an Ask Jul request only as its schema, allowlisted code,
+conclusion, freshness and up to eight categorical evidence entries. The summary,
+request, host, path, IDs, target versions, listener/upstream names and raw
+evidence are not included. The exact projection appears in the normal
+provider review and requires per-request confirmation. Provider-off Ask Jul
+continues to show local documentation and sends nothing to a provider. Ask Jul
+does not recheck the finding's target or analyze its free-form details.
+Use **Ask about route selection** to prepare a documentation question; provider
+use still requires the usual exact-request review and confirmation.
 Your Ask Jul conversation, its answers and editable follow-up context stay in
 the same Console memory while you visit Diagnose or another page, so reopening
 Ask Jul continues where you left off. A review that was open when you left is
@@ -848,8 +852,10 @@ Next check:
 | `evidence.limit_reached` | A budget stopped the read, or another diagnosis by you is running | Retry when it finishes |
 | `target.mismatch` | `--target-version`/`--target-boot` is not the serving target | Read `jul status` and diagnose again |
 
-Exit codes for `jul diagnose`: `0` a finding was produced, whatever its code;
-`130` cancelled before a finding was produced. Other failures use the
+Exit codes for `jul diagnose` without `--ask`: `0` a finding was produced,
+whatever its code; `130` cancelled before a finding was produced. With
+`--ask`, subsequent Ask Jul failures or cancellation use the Ask Jul exit
+codes; the native finding was already printed. Other Diagnose failures use the
 [automation exit codes](remote-cli.md#automation-exit-codes), for example `2`
 for invalid usage, `7` for a missing token or HTTP 403, and `8` for
 connectivity. Add `--json` for
@@ -859,6 +865,27 @@ The `Request` line appears only for `GET` and `HEAD`, a valid host and a
 listener address Jul can name. Each argument is single-quoted for a POSIX
 shell, and `--` ends the options, so the line is safe to paste. Jul never
 runs it.
+
+To continue from the native finding in the terminal, add `--ask` to
+`jul diagnose`. The finding is printed first, then an interactive Ask Jul
+session opens with the same bounded categories attached to each request.
+`--ask-settings FILE` selects the private operator settings file. The handoff
+requires an interactive terminal; without one, run `jul ask` separately.
+`/finding clear` detaches the finding for later turns, and `/new` clears both
+the conversation and finding. Stale or unsupported findings are refused before
+the Ask Jul session starts. `--ask` cannot be combined with `--json`.
+
+```bash
+jul diagnose --endpoint http://127.0.0.1:9090 --token-file ./reader.token \
+  --host 127.0.0.1:18081 --path /api/ --request-id walk-1 \
+  --intended-target http://127.0.0.1:18083 --ask \
+  --ask-settings ~/.config/jul/ask-jul.toml
+```
+
+The CLI and Console use the same provider projection and require confirmation
+for every send. Removing the finding does not remove carried documentation
+context; use `/new` in the CLI or **New conversation** in the Console to clear
+the conversation too.
 
 ### Ask about the cache
 
@@ -925,8 +952,9 @@ Read:  2 evidence reads, 0 records, 0 bytes, 0 ms; provider not_used
 The codes, permissions and limits are in
 [Diagnose a cache outcome](cache.md#diagnose-a-cache-outcome). In the Console,
 **Open Ask Jul with this finding** attaches the *cache decisions*
-documentation topic instead of route selection; the finding stays in the
-browser.
+documentation topic instead of route selection. Only a current finding's
+allowlisted categorical projection can be included in the exact provider
+review; request and response details stay in the browser.
 
 ### Native fallback
 

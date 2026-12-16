@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -306,6 +307,91 @@ func TestAskJulPreviewAndConfirmedRequestUseOnlyCuratedPayload(t *testing.T) {
 		if bytes.Contains(helper.request.Payload, []byte(forbidden)) {
 			t.Errorf("provider payload contains forbidden context %q", forbidden)
 		}
+	}
+}
+
+func TestAskJulFindingContextIsBoundedAndProviderReviewed(t *testing.T) {
+	finding := FindingContext{
+		Schema: "jul.diagnosis.v1", Code: "route.unexpected_selection",
+		Conclusion: "likely", Freshness: "current",
+		Evidence: []FindingEvidence{
+			{Kind: "simulated", SourceID: "router.explain", FactCode: "route_selection"},
+			{Kind: "observed", SourceID: "access_log.tail", FactCode: "response_outcome"},
+		},
+	}
+	credential := &fakeCredential{data: []byte("test-secret")}
+	helper := &fakeHelper{}
+	s := testService(t, true, nil, credential, helper)
+	preview, prepared := s.prepareRequest(Request{
+		Question:       "Why did this request select an unexpected route?",
+		FindingContext: &finding,
+	}, s.build, "operator")
+	if prepared.Status != statusAvailable || preview.Token == "" {
+		t.Fatalf("prepared result = %+v, preview = %+v", prepared, preview)
+	}
+	var payload providerQuestion
+	if err := json.Unmarshal([]byte(preview.Payload.Messages[1].Content), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.FindingContext == nil || !reflect.DeepEqual(*payload.FindingContext, finding) {
+		t.Fatalf("provider finding projection = %+v, want %+v", payload.FindingContext, finding)
+	}
+	raw := []byte(preview.Payload.Messages[1].Content)
+	rawFinding, err := json.Marshal(finding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(raw, rawFinding) {
+		t.Fatal("provider payload did not contain exactly the bounded finding projection")
+	}
+	size, err := findingContextBytes(finding)
+	if err != nil || size > maxFindingContextBytes {
+		t.Fatalf("serialized finding size = %d, err = %v", size, err)
+	}
+	if credential.calls != 0 || helper.calls != 0 {
+		t.Fatal("preparing the reviewed finding read credentials or contacted the provider")
+	}
+
+	for name, invalid := range map[string]FindingContext{
+		"stale": func() FindingContext {
+			copy := finding
+			copy.Freshness = "stale"
+			return copy
+		}(),
+		"unknown evidence": func() FindingContext {
+			copy := finding
+			copy.Evidence = []FindingEvidence{{Kind: "observed", SourceID: "access_log.tail", FactCode: "private_path"}}
+			return copy
+		}(),
+		"too many evidence entries": func() FindingContext {
+			copy := finding
+			copy.Evidence = make([]FindingEvidence, 9)
+			return copy
+		}(),
+	} {
+		_, refused := s.prepareRequest(Request{Question: "How do I fix this?", FindingContext: &invalid}, s.build, "operator")
+		if refused.Status != statusInputRefused || refused.ProviderEgress != egressNotSent {
+			t.Errorf("%s finding result = %+v", name, refused)
+		}
+	}
+	if credential.calls != 0 || helper.calls != 0 {
+		t.Fatal("invalid finding reached credential or provider handling")
+	}
+}
+
+func TestAskJulProviderOffKeepsFindingLocal(t *testing.T) {
+	finding := FindingContext{
+		Schema: "jul.diagnosis.v1", Code: "cache.bypass_observed",
+		Conclusion: "likely", Freshness: "current",
+		Evidence: []FindingEvidence{{Kind: "observed", SourceID: "cache.decisions", FactCode: "cache_decision"}},
+	}
+	s := testService(t, false, nil, nil, nil)
+	_, result := s.prepareRequest(Request{
+		Question:       "What does this cache finding mean?",
+		FindingContext: &finding,
+	}, s.build, "operator")
+	if result.Status != statusDisabled || result.ProviderEgress != egressNotSent {
+		t.Fatalf("provider-off result = %+v", result)
 	}
 }
 

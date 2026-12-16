@@ -264,6 +264,11 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 		base.Reason = reason
 		return preview{}, base
 	}
+	if req.FindingContext != nil {
+		if reason := validateFindingContext(*req.FindingContext); reason != "" {
+			return refuse(reason)
+		}
+	}
 	if (req.QuestionID == "") == (strings.TrimSpace(req.Question) == "") {
 		if req.QuestionID != "" {
 			return refuse("question_conflict")
@@ -578,10 +583,11 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 	}
 	conversation := conversationFrom(context)
 	questionPayload, err := json.Marshal(providerQuestion{
-		Question:     question,
-		Conversation: conversation,
-		Build:        s.build,
-		Sources:      excerpts,
+		Question:       question,
+		Conversation:   conversation,
+		FindingContext: req.FindingContext,
+		Build:          s.build,
+		Sources:        excerpts,
 	})
 	if err != nil {
 		base.Status = statusUnavailable
