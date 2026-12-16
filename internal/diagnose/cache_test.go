@@ -188,6 +188,21 @@ func TestCacheDiagnoseMatrix(t *testing.T) {
 			a.Exchange, b.Exchange = 4, 4
 			return cacheBase(notRequested, a, b)
 		}, adminapi.DiagnosisCacheNotStored, "likely", "response_private"},
+		{"a range fallback after a fill names the fill's outcome", func() Input {
+			a, b := decision("range_bypass", "bypass", time.Second), decision("response_no_store", "admission", 2*time.Second)
+			a.Exchange, b.Exchange = 4, 4
+			return cacheBase(notRequested, a, b)
+		}, adminapi.DiagnosisCacheNotStored, "likely", "is response_no_store (admission stage): the response was not stored. The cache then passed the range request to the origin whole"},
+		{"a range fallback after a stored fill keeps the store", func() Input {
+			a, b := decision("range_bypass", "bypass", time.Second), decision("response_stored", "publication", 2*time.Second)
+			a.Exchange, b.Exchange = 4, 4
+			return cacheBase(notRequested, a, b)
+		}, adminapi.DiagnosisCacheStoredObserved, "likely", "range_bypass"},
+		{"a range bypass alone is a bypass", func() Input {
+			a, b := decision("range_bypass", "bypass", time.Second), decision("response_no_store", "admission", 2*time.Second)
+			a.Exchange, b.Exchange = 4, 3
+			return cacheBase(notRequested, a, b)
+		}, adminapi.DiagnosisCacheBypassObserved, "likely", "is range_bypass"},
 		{"another exchange's cause is not borrowed", func() Input {
 			a, b := decision("capture_not_stored", "capture", time.Second), decision("response_no_store", "admission", 2*time.Second)
 			a.Exchange, b.Exchange = 4, 3

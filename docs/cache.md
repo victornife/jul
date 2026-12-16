@@ -1915,7 +1915,8 @@ dispatched by the serving generation before a reload reports
 request that recorded only those reports `cache.no_evidence` and names the
 steps. When the origin forbids storage, the finding names the specific
 cause (`response_no_store`, `response_private`) rather than
-`capture_not_stored`. A decision recorded before the serving generation activated, or a
+`capture_not_stored`, and a range request passed to the origin whole after its fill
+(`range_bypass`) reports the fill's outcome. A decision recorded before the serving generation activated, or a
 `--request-id` record that names an upstream responder when the decision is a
 reuse, lowers the conclusion to `unknown` and adds a copyable request to send
 again. `--sent-under-version` and `--sent-under-boot` (the Console's "Sent

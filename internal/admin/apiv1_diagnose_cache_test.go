@@ -127,6 +127,41 @@ func TestDiagnoseCacheReadsEverySpelling(t *testing.T) {
 	}
 }
 
+// TestDiagnoseCacheRangeFallbackNamesTheFill: a range request that misses,
+// fills from an origin answering no-store and is then passed to the origin
+// whole records range_bypass last; the finding is the fill's outcome, not a
+// skipped lookup.
+func TestDiagnoseCacheRangeFallbackNamesTheFill(t *testing.T) {
+	for _, lock := range []bool{false, true} {
+		cfg := cacheDiagnoseConfig(true)
+		cfg.Cache.RangeEnabled, cfg.Cache.Lock = true, lock
+		c, err := cache.New(cfg.Cache, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := c.HandlerForRoute(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			_, _ = w.Write([]byte("hello world"))
+		}), cache.CompileRouteCacheConfig("", false, nil).WithListen("127.0.0.1:18081"))
+		req := httptest.NewRequest("GET", "http://example.com/app/page", nil)
+		req.Header.Set("Range", "bytes=0-1")
+		h.ServeHTTP(httptest.NewRecorder(), req)
+		s := newTestServer(t, config.AdminConfig{Token: cacheLegacyToken}, cacheDiagnoseDeps(cfg, c))
+		req = httptest.NewRequest(http.MethodPost, "/api/v1/diagnose", strings.NewReader(cacheBody))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+cacheLegacyToken)
+		rec := httptest.NewRecorder()
+		s.handleV1Diagnose(rec, req)
+		var d adminapi.Diagnosis
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &d) != nil {
+			t.Fatalf("%d %s", rec.Code, rec.Body.String())
+		}
+		if d.Code != adminapi.DiagnosisCacheNotStored || !strings.Contains(d.Summary, "response_no_store") {
+			t.Fatalf("lock=%v: %s %q", lock, d.Code, d.Summary)
+		}
+	}
+}
+
 // TestDiagnoseCacheThroughRoutes runs the cache question against a real
 // cache on the real route table: cache:inspect reads the path's decisions,
 // status:read alone receives only the serving policy, and the read is audited.

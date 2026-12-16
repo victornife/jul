@@ -487,7 +487,10 @@ func decisionFinding(d *adminapi.Diagnosis, in Input, sel *adminapi.DiagnosisSel
 		d.Code = adminapi.DiagnosisCacheReuseRefused
 		d.Summary = head + ": a cached response existed but was not reused."
 	}
-	if generic >= 0 {
+	switch {
+	case generic >= 0 && ds[generic].Reason == rangeFallback:
+		d.Summary += " The cache then passed the range request to the origin whole (range_bypass)."
+	case generic >= 0:
 		d.Summary += fmt.Sprintf(" The cache then recorded the summary decision %s for the same request; this is its specific cause.", ds[generic].Reason)
 	}
 	if id != "" {
@@ -523,17 +526,26 @@ func decisionFinding(d *adminapi.Diagnosis, in Input, sel *adminapi.DiagnosisSel
 // response_no_store.
 var genericOutcomes = map[string]bool{"capture_not_stored": true, "stale_reuse": true}
 
+// rangeFallback is recorded when a range request, after its lookup and fill,
+// is passed to the origin whole. The older decision of any stage for the same
+// exchange (response_no_store, vary_request_mismatch, fill_lock_timeout)
+// says what the cache did; the fallback does not mean lookup was skipped.
+const rangeFallback = "range_bypass"
+
 // specificCause returns the older companion of a generic deciding decision
 // that names its specific cause: same exchange and refresh, same outcome. It
 // returns i when there is none.
 func specificCause(ds []CacheDecision, i int) int {
-	if i < 0 || ds[i].Exchange == 0 || !genericOutcomes[ds[i].Reason] {
+	fallback := i >= 0 && ds[i].Reason == rangeFallback
+	if i < 0 || ds[i].Exchange == 0 || !genericOutcomes[ds[i].Reason] && !fallback {
 		return i
 	}
 	want := cacheOutcomes[ds[i].Reason]
 	for j := i + 1; j < len(ds); j++ {
 		c := ds[j]
-		if c.Exchange == ds[i].Exchange && c.Refresh == ds[i].Refresh && cacheOutcomes[c.Reason] == want && !genericOutcomes[c.Reason] {
+		_, outcome := cacheOutcomes[c.Reason]
+		if c.Exchange == ds[i].Exchange && c.Refresh == ds[i].Refresh && !genericOutcomes[c.Reason] && c.Reason != rangeFallback &&
+			(cacheOutcomes[c.Reason] == want || fallback && outcome && cacheOutcomes[c.Reason] != cacheContext) {
 			return j
 		}
 	}
