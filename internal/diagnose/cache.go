@@ -97,6 +97,9 @@ type CacheInput struct {
 	// overwrote decisions younger than the sampling window, so some for this
 	// path may be missing.
 	Overwritten bool
+	// InspectHost is the host spelling cache inspection lists the diagnosed
+	// host's entries under; empty when unknown.
+	InspectHost string
 }
 
 type cacheOutcome int
@@ -671,7 +674,15 @@ func cacheInspectCheck(in Input) adminapi.DiagnosisNativeCheck {
 	if len(in.Cache.Decisions) > 0 {
 		return cacheInspectCheckFor(in, &in.Cache.Decisions[0])
 	}
-	return inspectCheck(inspectHost(in.Scope.Host), inspectablePath(orDefault(in.Simulation.CachePath, in.Scope.Path)), false)
+	return fallbackInspectCheck(in)
+}
+
+func fallbackInspectCheck(in Input) adminapi.DiagnosisNativeCheck {
+	host := in.Cache.InspectHost
+	if host == "" {
+		host = inspectHost(in.Scope.Host)
+	}
+	return inspectCheck(host, inspectablePath(orDefault(in.Simulation.CachePath, in.Scope.Path)), false)
 }
 
 // cacheInspectCheckFor names the inspection that shows decision c: the Host
@@ -679,7 +690,7 @@ func cacheInspectCheck(in Input) adminapi.DiagnosisNativeCheck {
 // diagnosis matched on any port and decoded.
 func cacheInspectCheckFor(in Input, c *CacheDecision) adminapi.DiagnosisNativeCheck {
 	if c.RecordedHost == "" || c.RecordedPath == "" {
-		return inspectCheck(inspectHost(in.Scope.Host), inspectablePath(orDefault(in.Simulation.CachePath, in.Scope.Path)), false)
+		return fallbackInspectCheck(in)
 	}
 	check := inspectCheck(c.RecordedHost, escapedPath(c.RecordedPath), c.HasQuery)
 	if c.HostUnlisted {

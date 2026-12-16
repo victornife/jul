@@ -225,6 +225,59 @@ func TestDiagnoseCacheNoEvidenceCheckRuns(t *testing.T) {
 	}
 }
 
+// TestDiagnoseCacheNoEvidenceCheckListsEntry: with no decision sample left
+// (expired or overwritten), the suggested inspection still lists the entry
+// stored under the client's Host spelling, port included.
+func TestDiagnoseCacheNoEvidenceCheckListsEntry(t *testing.T) {
+	for _, tc := range []struct{ client, asked string }{
+		{"example.com:18081", "example.com:18081"},
+		{"example.com", "example.com"},
+		{"example.com", "example.com."},
+	} {
+		t.Run(tc.asked, func(t *testing.T) {
+			cfg := cacheDiagnoseConfig(true)
+			c, err := cache.New(cacheDiagnoseConfig(false).Cache, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := c.HandlerForRoute(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Cache-Control", "max-age=600")
+				_, _ = w.Write([]byte("x"))
+			}), cache.CompileRouteCacheConfig("", false, nil).WithListen("127.0.0.1:18081"))
+			req := httptest.NewRequest("GET", "http://example.com/app/page", nil)
+			req.Host = tc.client
+			h.ServeHTTP(httptest.NewRecorder(), req)
+			s := newTestServer(t, config.AdminConfig{Token: cacheLegacyToken}, cacheDiagnoseDeps(cfg, c))
+			req = httptest.NewRequest(http.MethodPost, "/api/v1/diagnose",
+				strings.NewReader(`{"question":"cache","host":"`+tc.asked+`","path":"/app/page"}`))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+cacheLegacyToken)
+			rec := httptest.NewRecorder()
+			s.handleV1Diagnose(rec, req)
+			var d adminapi.Diagnosis
+			if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &d) != nil {
+				t.Fatalf("%d %s", rec.Code, rec.Body.String())
+			}
+			var cli string
+			for _, c := range d.NextCheck.Jul {
+				if strings.HasPrefix(c.CLI, "jul cache inspect ") {
+					cli = c.CLI
+				}
+			}
+			f := strings.Fields(cli)
+			if d.Code != adminapi.DiagnosisCacheNoEvidence || len(f) != 8 || f[3] != "--host" || f[5] != "--prefix" {
+				t.Fatalf("%s: %q", d.Code, cli)
+			}
+			sel := adminapi.CacheSelector{Kind: "prefix", Host: strings.Trim(f[4], "'"), Prefix: strings.Trim(f[6], "'")}
+			rec = postV1JSON(t, s, "/api/v1/cache/inspect", cacheLegacyToken, "", adminapi.CacheInspectRequest{Selector: sel})
+			var got adminapi.CacheInspectResponse
+			if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.Inspection.MatchedResources != 1 {
+				t.Fatalf("%q: %d %s", cli, rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
 // TestDiagnoseCacheIgnoresUnroutedHostSpellings: the router sends a Host with
 // an invalid port to the listener's default server, so its decision is not
 // the named host's, whatever the text before the colon.

@@ -654,12 +654,26 @@ func diagnoseCachePolicy(cfg *config.Config, sim diagnose.Simulation, method str
 	return p
 }
 
+// inspectionHost is the spelling cache inspection lists host's entries
+// under: the client's Host, port included, when a host selector accepts it,
+// else the routed host ("example.com." and "example.com:080" are refused).
+func inspectionHost(host string, cfg *config.Config) string {
+	if sel, err := cache.ParseInspectionSelector(cache.Selector{Kind: cache.SelectorHost, Host: host}, cfg); err == nil && configuredInspectionScope(sel, cfg) {
+		return sel.Host
+	}
+	if canonical := middleware.CanonicalHTTPHost(host); canonical != "" {
+		return canonical
+	}
+	return host
+}
+
 // observeCache reads the sampled cache decisions for the diagnosed host and
 // path through the same bounded inspector as cache inspection. It reads
 // nothing when the cache does not handle the request, the caller may not
 // inspect, or samples are off. read reports whether the decisions were read.
 func (s *Server) observeCache(ctx context.Context, cfg *config.Config, sim diagnose.Simulation, scope adminapi.DiagnosisScope, access diagnose.CacheReadState, detail string) (in diagnose.CacheInput, read bool) {
 	in.Policy = diagnoseCachePolicy(cfg, sim, scope.Method)
+	in.InspectHost = inspectionHost(scope.Host, cfg)
 	p := in.Policy
 	if p == nil || !p.Enabled || !p.Route || !p.ActionCacheable || !p.MethodCacheable {
 		return in, false
