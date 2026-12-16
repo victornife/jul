@@ -326,7 +326,7 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 	// question on its own is never asked to supply context.
 	_, reference := classifyReference(question)
 	findingReference := req.FindingContext != nil && req.QuestionID == "" &&
-		(namesFinding(question) || (len(context.Turns) == 0 && len(carried) == 0 &&
+		(namesFinding(question) || (len(context.Turns) == 0 &&
 			(reference != referenceNone || findingNextCheckQuestion(question))))
 	findingFollowUp := findingReference && (reference == referenceBare || findingNextCheckQuestion(question))
 	unresolved := req.QuestionID == "" && req.ContextUse != ContextUseOmit &&

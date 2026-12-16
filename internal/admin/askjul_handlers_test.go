@@ -168,6 +168,42 @@ func TestAskJulFindingReviewRequiresPermissionsAndCurrentTarget(t *testing.T) {
 		}
 	}
 	body := `{"question":"What should I check next?","finding_context":{"schema":"jul.diagnosis.v1","code":"cache.bypass_observed","conclusion":"observed","freshness":"current","evidence":[]},"finding_binding":{"question":"cache","target":{"kind":"serving","serving_version":"ev1:test","boot_id":"boot-1","generation":1},"activated_at":"2026-01-01T00:00:00Z"}}`
+	firstFollowUp := strings.Replace(body, `"question":"What should I check next?"`, `"question":"How do I validate that?","context":{"turns":[],"topic_ids":["cache-observed-decisions"]}`, 1)
+	t.Run("first finding follow-up through Console prepare", func(t *testing.T) {
+		t.Run("provider enabled", func(t *testing.T) {
+			got := askJulRequest(handler, fullToken, "/api/ask-jul/prepare", firstFollowUp)
+			var response struct {
+				Preview struct {
+					Token   string `json:"token"`
+					Payload struct {
+						Messages []struct {
+							Content string `json:"content"`
+						} `json:"messages"`
+					} `json:"payload"`
+				} `json:"preview"`
+				Result askjul.Result `json:"result"`
+			}
+			if err := json.Unmarshal(got.Body.Bytes(), &response); got.Code != http.StatusOK || err != nil ||
+				response.Result.Status != "available" || response.Preview.Token == "" || len(response.Preview.Payload.Messages) < 2 ||
+				!strings.Contains(response.Preview.Payload.Messages[1].Content, `"finding_context"`) {
+				t.Fatalf("finding missing from preview: %d %s", got.Code, got.Body.String())
+			}
+		})
+		t.Run("provider disabled", func(t *testing.T) {
+			t.Setenv("JUL_ASK_JUL_SETTINGS", "")
+			previous := s.askJulRuntime
+			initializeAskJul(s)
+			defer func() { s.askJulRuntime = previous }()
+			got := askJulRequest(handler, fullToken, "/api/ask-jul/prepare", firstFollowUp)
+			var response struct {
+				Result askjul.Result `json:"result"`
+			}
+			if err := json.Unmarshal(got.Body.Bytes(), &response); got.Code != http.StatusOK || err != nil ||
+				response.Result.Status != "disabled" || !strings.Contains(response.Result.Answer, "cache.bypass_observed") {
+				t.Fatalf("finding missing from local guidance: %d %s", got.Code, got.Body.String())
+			}
+		})
+	})
 	for _, token := range []string{routeToken, askToken} {
 		if got := askJulRequest(handler, token, "/api/ask-jul/prepare", body); got.Code != http.StatusForbidden {
 			t.Fatalf("insufficient evidence permission: %d %s", got.Code, got.Body.String())
