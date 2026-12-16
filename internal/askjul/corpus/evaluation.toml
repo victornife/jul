@@ -1804,6 +1804,20 @@ build = "full"
 expected_status = "disabled"
 expected_sources = ["acme-build-tags", "acme-limits", "acme-quick-start", "config-automatic-https-acme"]
 
+[[open_cases]]
+id = "without-acme-then-failing-that-lean"
+query = "How do I serve HTTPS without ACME? Failing that, how do I use my own certificate?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-tls", "start-enable-tls", "troubleshoot-backend-tls-failures", "troubleshoot-egress-allow-list"]
+
+[[open_cases]]
+id = "without-brotli-then-breaking-sentence-lean"
+query = "How do I compress responses without Brotli? Breaking old clients is not an option."
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-compression", "http-core-middleware", "http-reverse-proxy", "http-scoped-mime-policy-and-response-expiration"]
+
 [[conversation_cases]]
 id = "not-using-http3-follow-up-stays-on-http3"
 build = "full"

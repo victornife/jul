@@ -682,7 +682,8 @@ var (
 	// slashPair splits "WAF/WASM" into a list; "http/3" and paths stay.
 	slashPair   = regexp.MustCompile(`\b([a-z0-9]+)/([a-z0-9]+)\b`)
 	freeSuffix  = regexp.MustCompile(`\b([a-z0-9/]+)-(?:free|less)\b`)
-	nonWord     = regexp.MustCompile(`[^a-z0-9/',]+`)
+	nonWord     = regexp.MustCompile(`[^a-z0-9/',.]+`)
+	ellipsis    = regexp.MustCompile(`\.{2,}|…`)
 	clauseBreak = regexp.MustCompile(`[;.?!:()]+`)
 	listComma   = regexp.MustCompile(`,+`)
 )
@@ -713,6 +714,8 @@ func questionWords(question string) []string {
 	})
 	text = noPrefix.ReplaceAllString(text, "without $1 ,")
 	text = freeSuffix.ReplaceAllString(text, "without $1 ,")
+	// An ellipsis is a pause, not a clause break: "without WAF... or WASM".
+	text = ellipsis.ReplaceAllString(text, " ")
 	text = clauseBreak.ReplaceAllString(text, " . ")
 	text = listComma.ReplaceAllString(text, " , ")
 	return strings.Fields(nonWord.ReplaceAllString(text, " "))
