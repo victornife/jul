@@ -1,6 +1,6 @@
 Ask Jul Diagnose #804 cache-question disposable fixture evidence
 Date: 2026-12-16
-Source base: 034bbc3e (#818 tenth adversarial-pass head)
+Source base: 81b2b457 (#818 eleventh adversarial-pass head)
 The working tree included the #804 cache question (contract, classifier,
 admin/CLI/Console wiring), the cache fixture and their focused tests, and the
 #819 review fixes: per-request decision correlation, the Console sent_under
@@ -46,6 +46,9 @@ fill_lock_timeout, sse_bypass, interim_response_not_captured and the post-fill
 range_bypass (new self-test cases).
 The tenth pass's fix: after a location rewrite, the suggested jul cache
 inspect names the rewritten path the cache keys (TestCacheDecisionClientPath).
+The eleventh pass's fix: that check names the Host (with port) and escaped
+path the cache recorded the decision under, and the suggested inspection
+returns that decision (TestDiagnoseCacheReadsEverySpelling).
 C6 and C7 reproduce the first review case: a stored response, then another
 request bypassing the same path. C8 (a STALE response whose background
 refresh stores a new body), C9 (two requests under one ID with access logging
@@ -83,8 +86,8 @@ Fixture commands:
 
 Results:
   self-test: PASS, 89 cases, next checks for 8 scenarios
-  Lean: PASS 8 route and 30 cache scenarios in 24.431s
-  Full: PASS 8 route and 30 cache scenarios in 25.042s
+  Lean: PASS 8 route and 30 cache scenarios in 24.669s
+  Full: PASS 8 route and 30 cache scenarios in 24.806s
   Both runs: permissions and negative controls passed.
 
 Evidence:
