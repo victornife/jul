@@ -90,6 +90,43 @@ func cacheDiagnose(t *testing.T, handler http.Handler, token, body string) (int,
 
 const cacheBody = `{"question":"cache","host":"example.com","path":"/app/page"}`
 
+// TestDiagnoseCacheReadsEverySpelling: the cache keys a decision by the
+// client's escaped URI and Host, so one sent as /app/%70age or with the
+// listener port in Host still decides the diagnosis of /app/page on
+// example.com.
+func TestDiagnoseCacheReadsEverySpelling(t *testing.T) {
+	for name, target := range map[string]string{
+		"escaped path": "http://example.com/app/%70age",
+		"port in Host": "http://example.com:18081/app/page",
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := cacheDiagnoseConfig(true)
+			c, err := cache.New(cfg.Cache, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := c.HandlerForRoute(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("x")) }),
+				cache.CompileRouteCacheConfig("", false, nil).WithListen("127.0.0.1:18081"))
+			req := httptest.NewRequest("GET", target, nil)
+			req.Header.Set("Cache-Control", "no-store")
+			h.ServeHTTP(httptest.NewRecorder(), req)
+			s := newTestServer(t, config.AdminConfig{Token: cacheLegacyToken}, cacheDiagnoseDeps(cfg, c))
+			req = httptest.NewRequest(http.MethodPost, "/api/v1/diagnose", strings.NewReader(cacheBody))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+cacheLegacyToken)
+			rec := httptest.NewRecorder()
+			s.handleV1Diagnose(rec, req)
+			var d adminapi.Diagnosis
+			if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &d) != nil {
+				t.Fatalf("%d %s", rec.Code, rec.Body.String())
+			}
+			if d.Code != adminapi.DiagnosisCacheBypassObserved {
+				t.Fatalf("%s: %s %q", target, d.Code, d.Summary)
+			}
+		})
+	}
+}
+
 // TestDiagnoseCacheThroughRoutes runs the cache question against a real
 // cache on the real route table: cache:inspect reads the path's decisions,
 // status:read alone receives only the serving policy, and the read is audited.
@@ -204,7 +241,7 @@ func TestDiagnoseCacheReadDecisions(t *testing.T) {
 		if d.Code != adminapi.DiagnosisCacheReuseObserved || d.NextCheck.Confirm != "Inspect its age." || fake.calls != 1 {
 			t.Fatalf("%s %q calls=%d", d.Code, d.NextCheck.Confirm, fake.calls)
 		}
-		if sel := fake.selectors[0]; sel.Kind != cache.SelectorPrefix || sel.Prefix != "/app/page" {
+		if sel := fake.selectors[0]; sel.Kind != cache.SelectorHost || sel.Host != "example.com" {
 			t.Fatalf("selector: %+v", sel)
 		}
 	})
@@ -362,7 +399,7 @@ func TestDiagnoseCacheReadDecisions(t *testing.T) {
 		}}
 		s := newTestServer(t, legacy, cacheDiagnoseDeps(cfg, fake))
 		d := post(s, `{"question":"cache","host":"example.com","path":"/app/old","request_id":"old-1"}`)
-		if d.Code != adminapi.DiagnosisCacheStoredObserved || fake.selectors[0].Prefix != "/app/page" {
+		if d.Code != adminapi.DiagnosisCacheStoredObserved || fake.selectors[0].Kind != cache.SelectorHost {
 			t.Fatalf("/app/old: %s %q %+v", d.Code, d.Summary, fake.selectors)
 		}
 		d = post(s, `{"question":"cache","host":"example.com","path":"/app/page","request_id":"old-1"}`)

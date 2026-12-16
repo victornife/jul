@@ -1732,13 +1732,10 @@ default_ttl = "60s"
 decision_samples = true # default false; hot-reloadable
 ```
 
-The buffer is memory-only, capped at 256 records shared by every host and
-path. Each record is kept for 60 seconds from when it was recorded; a cleanup
-timer drops only expired records, so an idle server releases them without a
-later request. A full buffer overwrites its oldest record, so on a busy server
-a record can be gone sooner; inspection then reports the warning
-`decision_samples_overwritten` until every overwritten record would have
-expired. Disabling sampling clears it. It is a lossy record of stages, not every request or permanent
+The buffer is memory-only, capped at 256 records for all hosts. Each record
+expires 60 seconds after it was recorded; when full, the oldest is
+overwritten early and the warning `decision_samples_overwritten` is reported.
+Disabling sampling clears it. It is a lossy record of stages, not every request or permanent
 history. Resource correlation uses a process-local keyed HMAC; raw query values,
 Vary values, cookies, credentials, request headers, bodies and raw errors are
 not retained in samples. Overlong safe display input is not sampled. No URLs,
@@ -1907,8 +1904,10 @@ decision was made for. Without `--request-id`, only a decision for the
 diagnosed method, listener and path decides. Decisions are bound to the path
 the client sent, before any location `rewrite`, so diagnose a rewritten
 request by its original path; the finding explains the rewrite. A path with
-escaped or non-ASCII characters (`/app/café`, `/app/caf%C3%A9`) is matched in
-its decoded form, as the access log records it. A request
+escaped or non-ASCII characters (`/app/café`, `/app/caf%C3%A9`, or
+`/app/%70age` for `/app/page`) is matched in its decoded form, as the access
+log records it, and the host matches with or without a port in the client's
+`Host` header (`example.com:18081`). A request
 dispatched by the serving generation before a reload reports
 `evidence.stale_generation` even when its response was stored afterwards.
 `stale_if_error` and other validation steps are context, not outcomes: a

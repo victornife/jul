@@ -644,6 +644,13 @@ func TestInspectionSelectorRouteScopeAndExactKey(t *testing.T) {
 	if _, err := ParseInspectionSelector(Selector{Kind: SelectorHost, Host: "example.com"}, nil); err != nil {
 		t.Fatal(err)
 	}
+	hostSel, err := DecisionHostSelector("example.com", cfg)
+	if err != nil || !hostSel.MatchesResource("example.com:18081", "/app/%70age", nil) || hostSel.MatchesResource("second.example.com", "/app", nil) {
+		t.Fatal("decision host selector does not read the host on any port", err)
+	}
+	if _, err := DecisionHostSelector("", cfg); err == nil {
+		t.Fatal("empty decision host accepted")
+	}
 	c := newTestCache(t, config.CacheConfig{MemoryMaxSize: 1 << 20, DefaultTTL: config.Duration(time.Minute), DecisionSamples: true})
 	defer c.setDecisionSampling(false)
 	h := c.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("x")) }))

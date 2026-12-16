@@ -1364,6 +1364,20 @@ func emitSelectorsForRoute(srv *config.ServerConfig, loc *config.LocationConfig,
 	}
 }
 
+// DecisionHostSelector returns the host selector that reads sampled cache
+// decisions for host on any port: a client's Host header may carry the
+// listener port, and the listener binding, not the port, decides which
+// request a decision belongs to.
+func DecisionHostSelector(host string, cfg *config.Config) (NormalizedSelector, error) {
+	s, err := ParseInspectionSelector(Selector{Kind: SelectorHost, Host: host}, cfg)
+	if err != nil {
+		return s, err
+	}
+	s.cutoverMatchAnyPort = true
+	s.digest = computeSelectorDigest(s)
+	return s, nil
+}
+
 // ParseInspectionSelector retains the shared selector grammar and adds a route
 // path intersection. It does not claim historical request-route attribution.
 func ParseInspectionSelector(in Selector, cfg *config.Config) (NormalizedSelector, error) {

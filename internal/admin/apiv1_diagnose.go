@@ -682,19 +682,12 @@ func (s *Server) observeCache(ctx context.Context, cfg *config.Config, sim diagn
 	if sim.CachePath != "" {
 		path = sim.CachePath
 	}
-	// The cache keys decisions by the escaped request URI, while the scope,
-	// the access log and the client path carry the decoded path. A path that
-	// needs escaping has several escaped spellings, so it is read through the
-	// host selector and compared decoded below.
-	sel, err := cache.ParseInspectionSelector(cache.Selector{Kind: cache.SelectorPrefix, Host: scope.Host, Prefix: path}, cfg)
-	if (&url.URL{Path: path}).EscapedPath() != path {
-		err = errors.New("path needs escaping")
-	}
-	if err != nil {
-		// A prefix refuses "/" and some literal paths; the host selector
-		// reads the same decisions, filtered to the path below.
-		sel, err = cache.ParseInspectionSelector(cache.Selector{Kind: cache.SelectorHost, Host: scope.Host}, cfg)
-	}
+	// The cache keys decisions by the client's escaped request URI and Host,
+	// while the scope, the access log and the client path carry the decoded
+	// path. Any path has several escaped spellings (/app/%70age is /app/page)
+	// and the Host may carry the listener port, so decisions are read for
+	// the host on any port and compared decoded below.
+	sel, err := cache.DecisionHostSelector(scope.Host, cfg)
 	if err != nil || !configuredInspectionScope(sel, cfg) {
 		in.State, in.Detail = diagnose.CacheUnscoped, "cache inspection needs a server block that names host "+scope.Host+" explicitly"
 		return in, false

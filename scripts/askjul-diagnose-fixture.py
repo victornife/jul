@@ -317,7 +317,9 @@ class Lab:
         return matches[0] if matches else None
 
     def send(self, req: dict, request_id: str, headers: dict | None = None) -> dict:
-        code, headers, body = http(req["method"], PROXY + urllib.parse.quote(req["path"], safe="/"),
+        # wire_path sends another escaped spelling of the same decoded path.
+        wire = req.get("wire_path") or urllib.parse.quote(req["path"], safe="/")
+        code, headers, body = http(req["method"], PROXY + wire,
                                    headers={"X-Request-ID": request_id, **(headers or {})})
         echoed = {k.lower(): v for k, v in headers.items()}.get("x-request-id")
         if echoed != request_id:
@@ -328,10 +330,10 @@ class Lab:
     def cache_decisions(self, req: dict) -> list[dict]:
         """The native cache decisions for the request's host and decoded path, newest first.
 
-        Inspection reports the escaped path the cache keyed the decision under."""
+        Inspection reports the escaped path the cache keyed the decision under,
+        which may be any spelling of it, so the whole host is read and filtered."""
         code, _, body = http("POST", ADMIN + "/api/v1/cache/inspect", token=self.cache_token,
-                             body={"selector": {"kind": "prefix", "host": req["host"],
-                                                "prefix": urllib.parse.quote(req["path"], safe="/")}})
+                             body={"selector": {"kind": "host", "host": req["host"]}})
         if code != 200:
             raise FixtureError(f"cache inspect returned {code}")
         decisions = json.loads(body)["inspection"].get("decisions") or []
@@ -1089,6 +1091,7 @@ def run_cache_scenarios(lab: "Lab", truth: dict, failures: list[str], evidence: 
         # What the operator diagnoses can differ from what the lab sent
         # (another method, path, or the same ID on another listener).
         asked = {**req, **row.get("diagnose_as", {})}
+        asked.pop("wire_path", None)
         listen = asked.pop("listen", PROXY_LISTEN)
         x_cache, statuses = [], []
         for i, headers in enumerate(row.get("send", [])):

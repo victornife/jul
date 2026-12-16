@@ -96,7 +96,9 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   path decides. Decisions are bound to the path the client sent, so a
   location rewrite (`/legacy/` to `/api/`) correlates by the original path and
   the access log keeps that path privately for diagnosis. A path with escaped
-  or non-ASCII characters (`/api/café`) correlates by its decoded form, and
+  or non-ASCII characters (`/api/café`), or any escaped spelling of a plain
+  path (`/app/%70age`), correlates by its decoded form, a `Host` with the
+  listener port matches the bare host, and
   the suggested `jul cache inspect` names it escaped. A decision made by
   the serving generation before a reload reports `evidence.stale_generation`.
   `stale_if_error` and other validation steps are context, not reuse, and
