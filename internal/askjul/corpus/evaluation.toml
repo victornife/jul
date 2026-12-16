@@ -1753,6 +1753,20 @@ build = "lean"
 expected_status = "disabled"
 expected_sources = ["health-integration-with-load-balancing", "http-build-tags", "http-load-balancing", "start-reverse-proxy-with-load-balancing"]
 
+[[open_cases]]
+id = "avoiding-brotli-during-development-lean"
+query = "How do I serve static files while avoiding Brotli during development?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["http-static-file-serving", "start-serve-a-directory", "troubleshoot-diagnostics", "zeroconf-zero-config-mode-jul-lint"]
+
+[[open_cases]]
+id = "avoiding-zstd-keeping-gzip-lean"
+query = "How do I compress responses avoiding zstd keeping gzip?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-compression", "zeroconf-lint-checks-matrix"]
+
 [[conversation_cases]]
 id = "not-using-http3-follow-up-stays-on-http3"
 build = "full"
