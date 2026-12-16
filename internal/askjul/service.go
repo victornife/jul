@@ -457,14 +457,15 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 				len(chosen.topics) == 0 && len(chosen.missing) > 0 &&
 				!slices.ContainsFunc(chosen.missing, func(c string) bool {
 					return slices.Contains(required, c) || slices.Contains(optional, c)
-				}) && strayGated(ranked, chosen.missing) {
+				}) {
 				// Without the excluded feature's name the rest of the question
 				// can be too generic ("How do I monitor latency without
 				// OpenTelemetry traces?" ranks an HTTP/3 page the question
 				// never asked about). Rank again with the name: pages that
 				// need the excluded feature stay dropped.
 				reranked := preferNamed(question, withoutGated(s.index.rank(named, contextQuestions, rankCarried), avoid), s.build.Capabilities)
-				if again := selectOpen(reranked, s.build.Capabilities); len(again.topics) > 0 {
+				if again := selectOpen(reranked, s.build.Capabilities); len(again.topics) > 0 &&
+					(strayGated(ranked, chosen.missing) || strayGated(reranked, chosen.missing)) {
 					ranked, chosen = reranked, again
 				}
 			}

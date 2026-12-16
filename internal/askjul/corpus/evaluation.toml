@@ -1709,6 +1709,50 @@ build = "full"
 expected_status = "disabled"
 expected_sources = ["acme-limits", "acme-quick-start", "acme-tls-automatic-https-acme", "config-automatic-https-acme"]
 
+[[open_cases]]
+id = "without-acme-downtime-lean"
+query = "How do I renew certificates without ACME downtime?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "config-automatic-https-acme"]
+expected_missing_capabilities = ["acme"]
+
+[[open_cases]]
+id = "without-acme-downtime-full"
+query = "How do I renew certificates without ACME downtime?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["acme-build-tags", "acme-limits", "acme-quick-start", "config-automatic-https-acme"]
+
+[[open_cases]]
+id = "avoid-waf-blocking-uploads-lean"
+query = "How do I avoid WAF blocking uploads?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "waf-per-location-policy"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "avoid-waf-blocking-uploads-full"
+query = "How do I avoid WAF blocking uploads?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["remote-waf-outcome-events-jul-waf-events", "waf-build-tag", "waf-modes", "waf-per-location-policy"]
+
+[[open_cases]]
+id = "avoid-acme-dependency-lean"
+query = "How do I serve HTTPS and avoid an ACME dependency?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-tls", "http-core-http", "start-enable-tls", "troubleshoot-egress-allow-list"]
+
+[[open_cases]]
+id = "without-consul-dependency-lean"
+query = "How do I load balance without a Consul dependency?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["health-integration-with-load-balancing", "http-build-tags", "http-load-balancing", "start-reverse-proxy-with-load-balancing"]
+
 [[conversation_cases]]
 id = "not-using-http3-follow-up-stays-on-http3"
 build = "full"

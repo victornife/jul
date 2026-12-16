@@ -284,8 +284,10 @@ not include: waf." A follow-up that only adds such a feature ("Optionally
 with zstd?" after a caching question) stays on the earlier topic. DNS or
 Consul discovery on Kubernetes needs no `kubernetes` support. A feature that
 only qualifies what you ask about ("How do I avoid ACME rate limits?", "Why
-is my browser not using HTTP/3?", "How do I avoid ACME challenge failures?") is
-the subject, not an exclusion. A feature
+is my browser not using HTTP/3?", "How do I avoid ACME challenge failures?",
+"How do I renew certificates without ACME downtime?", "How do I avoid WAF
+blocking uploads?") is the subject, not an exclusion, while "avoid a Consul
+dependency" or "avoid WASM lock-in" excludes it. A feature
 you leave out never blocks the answer and its pages are left out ("How do I
 monitor latency without OpenTelemetry traces?" answers from the metrics and
 tracing configuration on a build without `otel`), but the rest of the question

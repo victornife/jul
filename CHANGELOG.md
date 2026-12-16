@@ -51,8 +51,10 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   out of the answer ("monitor latency without OpenTelemetry traces"), and
   "without Consul yet", "without Brotli first" or "without WAF protection"
   still exclude it, as does "without WAF using rate limits", while "avoid
-  WAF false positives", "avoid WAF latency" or "avoid ACME challenge
-  failures" ask about the feature. Held-out conversations now cover a
+  WAF false positives", "avoid WAF latency", "avoid WAF blocking uploads",
+  "avoid ACME challenge failures" or "without ACME downtime" ask about the
+  feature, and "avoid a Consul dependency" or "avoid WASM lock-in" excludes
+  it. Held-out conversations now cover a
   follow-up and a topic switch for each qualified family. CI replays them
   through `jul ask` and the Console API, which must match each other. A
   follow-up such as "Where do I see that?" after a cache bypass question now

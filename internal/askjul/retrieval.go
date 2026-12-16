@@ -782,7 +782,13 @@ var (
 	// qualifiedNouns are what a question can ask about a feature while
 	// naming it after an exclusion cue: "avoid ACME rate limits".
 	qualifiedNouns = wordSet("rate limits limit timeouts timeout errors error failures failure issues problems " +
-		"bugs crashes outages delays retries quotas quota penalties warnings conflicts positives churn overhead")
+		"bugs crashes outages outage delays delay retries quotas quota penalties warnings conflicts positives churn " +
+		"overhead downtime interruptions interruption latency spikes spike lag backpressure resets drops leaks leak " +
+		"expiry regressions hangs stalls slowdowns overload breakage misconfiguration noise alerts lockups loops " +
+		"disruption disruptions")
+	// dependencyNouns complete an excluded feature as something to drop:
+	// "avoid a Consul dependency", "avoid WASM lock-in".
+	dependencyNouns = wordSet("dependency dependencies requirement requirements reliance lock lock-in lockin")
 	// nounBreaks end the noun phrase after an excluded feature: "without
 	// Consul yet, how do I fix errors?" and "without WAF just rate limits"
 	// exclude the feature.
@@ -872,7 +878,7 @@ func capabilityList(words []string, end int, verbs bool) int {
 			return marked
 		}
 		at += n
-		for at < len(words) && in(exclusionTail, words[at]) {
+		for at < len(words) && (in(exclusionTail, words[at]) || in(dependencyNouns, words[at])) {
 			at++
 		}
 		// After a bare comma the next capability continues the list only
@@ -912,7 +918,10 @@ func modifiesNoun(words []string, cue, end int) bool {
 		return false
 	}
 	if words[cue] == "avoid" || words[cue] == "avoiding" {
-		return plainNoun(words[end])
+		// "avoid WAF blocking uploads": the feature acts, so it is the subject.
+		w := words[end]
+		acting := strings.HasSuffix(w, "ing") && len(w) > 4 && !in(nounBreaks, w) && !in(exclusionVerbs, w)
+		return acting || plainNoun(w)
 	}
 	for i := end; i < len(words) && i <= end+3 && plainNoun(words[i]); i++ {
 		if in(qualifiedNouns, words[i]) {
