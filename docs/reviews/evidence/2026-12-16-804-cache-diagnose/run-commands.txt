@@ -1,6 +1,6 @@
 Ask Jul Diagnose #804 cache-question disposable fixture evidence
 Date: 2026-12-16
-Source base: f57e996d (#818 twenty-second adversarial-pass head)
+Source base: 15c53070 (#818 twenty-third adversarial-pass head)
 The working tree included the #804 cache question (contract, classifier,
 admin/CLI/Console wiring), the cache fixture and their focused tests, and the
 #819 review fixes: per-request decision correlation, the Console sent_under
@@ -81,7 +81,9 @@ The twenty-first pass binds a request ID's access-log record, which the
 router also logs under the canonical path, the same way. The twenty-second
 pass keys that record on the canonical path only when the simulated server
 canonicalizes: a server that redirects to HTTPS answers first, so its record
-keeps the path as sent.
+keeps the path as sent. The twenty-third pass keeps the inspection suggestion
+canonical even when diagnosis stops before simulation, and preserves canonical
+request-ID binding when serving and published configs are out of step.
 C6 and C7 reproduce the first review case: a stored response, then another
 request bypassing the same path. C8 (a STALE response whose background
 refresh stores a new body), C9 (two requests under one ID with access logging
@@ -119,8 +121,8 @@ Fixture commands:
 
 Results:
   self-test: PASS, 89 cases, next checks for 8 scenarios
-  Lean: PASS 8 route and 30 cache scenarios in 24.278s
-  Full: PASS 8 route and 30 cache scenarios in 24.612s
+  Lean: PASS 8 route and 30 cache scenarios in 24.173s
+  Full: PASS 8 route and 30 cache scenarios in 24.569s
   Both runs: permissions and negative controls passed.
 
 Evidence:
