@@ -109,7 +109,8 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   request served from the origin uncached rather than a refused reuse. An
   event stream (`sse_bypass`) or a 101 answering a plain request (now
   `interim_response_not_captured`, previously recorded as `upgrade_bypass`)
-  is reported as a missed lookup that was not stored, not as a skipped lookup. `jul diagnose` omits `question` unless `--question` is
+  is reported as not stored after the lookup (or after the validation that
+  preceded it), not as a skipped lookup. `jul diagnose` omits `question` unless `--question` is
   given, so it still works against a server without the cache question.
   Each cache decision sample is now kept for its own 60 seconds: previously
   one timer cleared the whole buffer 60 seconds after its first record, so a

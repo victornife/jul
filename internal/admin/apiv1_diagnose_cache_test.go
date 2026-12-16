@@ -686,8 +686,8 @@ func TestDiagnoseCacheRechecksAuthorizationAfterRead(t *testing.T) {
 }
 
 // TestDiagnoseCacheEventStreamWasLookedUp: sse_bypass and a 101 are recorded
-// when the origin's headers arrive, after the lookup missed, so the finding
-// must not say the request skipped lookup. It holds while the stream is
+// when the origin's headers arrive, after the lookup, so the finding must not
+// say the request skipped lookup; after a validation it says so. It holds while the stream is
 // still open, after it ends (capture_not_stored names the stream as its
 // cause), and for a range fill.
 func TestDiagnoseCacheEventStreamWasLookedUp(t *testing.T) {
@@ -706,15 +706,17 @@ func TestDiagnoseCacheEventStreamWasLookedUp(t *testing.T) {
 		return d
 	}
 	for _, tc := range []struct {
-		name  string
-		rng   bool
-		live  bool
-		reply func(w http.ResponseWriter)
-		cause string
+		name     string
+		rng      bool
+		live     bool
+		validate bool
+		reply    func(w http.ResponseWriter)
+		cause    string
 	}{
 		{name: "live stream", live: true, cause: "sse_bypass"},
 		{name: "ended stream", cause: "sse_bypass"},
 		{name: "range fill", rng: true, cause: "sse_bypass"},
+		{name: "validation", validate: true, cause: "cached response needed validation"},
 		// A protocol switch answering a plain request.
 		{name: "switching protocols", cause: "interim_response_not_captured", reply: func(w http.ResponseWriter) {
 			w.WriteHeader(http.StatusSwitchingProtocols)
@@ -728,9 +730,17 @@ func TestDiagnoseCacheEventStreamWasLookedUp(t *testing.T) {
 				t.Fatal(err)
 			}
 			release, sent := make(chan struct{}), make(chan struct{})
+			first := tc.validate
 			h := c.HandlerForRoute(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if tc.reply != nil {
 					tc.reply(w)
+					return
+				}
+				if first {
+					first = false
+					w.Header().Set("Cache-Control", "no-cache")
+					w.Header().Set("ETag", `"a"`)
+					_, _ = w.Write([]byte("x"))
 					return
 				}
 				w.Header().Set("Content-Type", "text/event-stream")
@@ -741,6 +751,9 @@ func TestDiagnoseCacheEventStreamWasLookedUp(t *testing.T) {
 					<-release
 				}
 			}), cache.CompileRouteCacheConfig("", false, nil).WithListen("127.0.0.1:18081"))
+			if tc.validate {
+				h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "http://example.com/app/page", nil))
+			}
 			req := httptest.NewRequest("GET", "http://example.com/app/page", nil)
 			if tc.rng {
 				req.Header.Set("Range", "bytes=0-1")

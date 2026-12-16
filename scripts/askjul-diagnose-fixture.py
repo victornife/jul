@@ -442,7 +442,13 @@ def classify(c: dict) -> tuple[str | None, str]:
 # Reasons whose stage alone does not name the outcome. Everything else in the
 # bypass, admission and capture stages kept the response out of the cache.
 CACHE_REFUSED_REUSE = {"auth_reuse_restricted", "route_ownership_mismatch", "route_policy_mismatch",
-                       "disk_read_failed", "fill_lock_timeout", "fill_lock_not_reusable"}
+                       "disk_read_failed", "fill_lock_not_reusable"}
+# Recorded after the lookup, whatever their stage: an event stream or 101 from
+# the origin, or a waiter that stopped waiting for another fill.
+CACHE_NOT_STORED = {"sse_bypass", "interim_response_not_captured", "fill_lock_timeout"}
+# A range request passed to the origin whole after its lookup and fill: the
+# fill's own outcome decides.
+CACHE_RANGE_FALLBACK = "range_bypass"
 CACHE_STAGE_OUTCOME = {"bypass": "cache.bypass_observed", "admission": "cache.not_stored_observed",
                        "capture": "cache.not_stored_observed"}
 
@@ -452,6 +458,8 @@ def cache_decision_outcome(decision: dict) -> str | None:
     reason, stage = decision.get("reason"), decision.get("stage")
     if reason in CACHE_REFUSED_REUSE:
         return "cache.reuse_refused_observed"
+    if reason in CACHE_NOT_STORED:
+        return "cache.not_stored_observed"
     if stage in CACHE_STAGE_OUTCOME:
         return CACHE_STAGE_OUTCOME[stage]
     if stage == "publication":
@@ -511,10 +519,14 @@ def classify_cache(c: dict) -> tuple[str, str]:
         outcome = cache_decision_outcome(decision)
         if not outcome or decision.get("refresh") or not (decision in mine if request_id else bound(decision)):
             continue
-        if decision["reason"] in CACHE_GENERIC:
-            decision = next((d for d in decisions[i + 1:] if d.get("sent_by") == decision["sent_by"]
+        if decision["reason"] in CACHE_GENERIC or decision["reason"] == CACHE_RANGE_FALLBACK:
+            fallback = decision["reason"] == CACHE_RANGE_FALLBACK
+            specific = next((d for d in decisions[i + 1:] if d.get("sent_by") == decision["sent_by"]
                              and d.get("refresh") == decision.get("refresh") and d["reason"] not in CACHE_GENERIC
-                             and cache_decision_outcome(d) == outcome), decision)
+                             and d["reason"] != CACHE_RANGE_FALLBACK and cache_decision_outcome(d)
+                             and (fallback or cache_decision_outcome(d) == outcome)), None)
+            if specific:
+                decision, outcome = specific, cache_decision_outcome(specific)
         c["deciding"] = decision["reason"]
         if c.get("serving_version") and decision["sent_by"][5] != c["serving_version"]:
             return "evidence.stale_generation", "unknown"
@@ -582,7 +594,11 @@ CACHE_SELF_TEST_CASES = (
     ("route mismatch", CACHE_POLICY_ON, [dec("route_policy_mismatch", "reuse")], False,
      "cache.reuse_refused_observed"),
     ("fill lock timeout", CACHE_POLICY_ON, [dec("fill_lock_timeout", "fill_lock")], False,
-     "cache.reuse_refused_observed"),
+     "cache.not_stored_observed"),
+    ("event stream", CACHE_POLICY_ON, [dec("sse_bypass", "bypass")], False, "cache.not_stored_observed"),
+    ("switching protocols", CACHE_POLICY_ON, [dec("interim_response_not_captured", "capture")], False,
+     "cache.not_stored_observed"),
+    ("upgrade request", CACHE_POLICY_ON, [dec("upgrade_bypass", "bypass")], False, "cache.bypass_observed"),
     ("fill lock uncacheable", CACHE_POLICY_ON, [dec("fill_lock_uncacheable", "fill_lock")], False,
      "cache.not_stored_observed"),
 )
@@ -878,6 +894,9 @@ def self_test() -> int:
     specific = [{**dec("capture_not_stored", "capture"), "sent_by": ("s", 0, *on, "v1")},
                 {**dec("response_no_store", "admission"), "sent_by": ("s", 0, *on, "v1")},
                 {**dec("response_private", "admission"), "sent_by": ("t", 1, *on, "v1")}]
+    range_fill = [{**dec("range_bypass", "bypass"), "sent_by": ("g", 0, *on, "v1")},
+                  {**dec("response_no_store", "admission"), "sent_by": ("g", 0, *on, "v1")},
+                  {**dec("range_bypass", "bypass"), "sent_by": ("g2", 1, *on, "v1")}]
     sie = [{**dec("stale_if_error", "validation"), "sent_by": ("e", 1, *on, "v1")},
            {**dec("response_stored", "publication"), "sent_by": ("e-0", 0, *on, "v1")}]
     request_cases = (
@@ -898,6 +917,9 @@ def self_test() -> int:
             (None, "GET", on[1], "/api/", rewritten, "v1", ("cache.no_evidence", "unknown"), None),
             # The specific cause outranks the summary decision of the same send.
             ("s", "GET", on[1], "/api/", specific, "v1", ("cache.not_stored_observed", "likely"), "response_no_store"),
+            # A post-fill range fallback reports the fill's outcome.
+            ("g", "GET", on[1], "/api/", range_fill, "v1", ("cache.not_stored_observed", "likely"), "response_no_store"),
+            ("g2", "GET", on[1], "/api/", range_fill, "v1", ("cache.bypass_observed", "likely"), "range_bypass"),
             ("t", "GET", on[1], "/api/", specific, "v1", ("cache.not_stored_observed", "likely"), "response_private"),
             # Stale-if-error eligibility is not reuse.
             ("e", "GET", on[1], "/api/", sie, "v1", ("cache.no_evidence", "unknown"), None),

@@ -130,7 +130,7 @@ var cacheOutcomes = map[string]cacheOutcome{
 	"publication_failed_or_fenced": cacheNotStored,
 	"fill_lock_uncacheable":        cacheNotStored,
 	"fill_lock_timeout":            cacheNotStored,
-	// Recorded when the origin's headers arrive, after the lookup missed.
+	// Recorded when the origin's headers arrive, after the lookup or a validation.
 	"sse_bypass":                    cacheNotStored,
 	"interim_response_not_captured": cacheNotStored,
 	"response_stored":               cacheStored,
@@ -480,7 +480,10 @@ func decisionFinding(d *adminapi.Diagnosis, in Input, sel *adminapi.DiagnosisSel
 		d.Code = adminapi.DiagnosisCacheNotStored
 		d.Summary = head + ": the response was not stored."
 		if newest.Reason == "sse_bypass" {
-			d.Summary = head + ": the lookup missed and the origin answered with a live event stream, which was served without being captured or stored."
+			d.Summary = head + ": the origin answered with a live event stream, which was served without being captured or stored."
+			if validated(ds, deciding) {
+				d.Summary = head + ": the cached response needed validation and the origin answered with a live event stream, which was served without being captured or stored."
+			}
 		}
 		if newest.Reason == fillLockTimeout {
 			// No cached response existed yet: the request stopped waiting
@@ -562,6 +565,17 @@ func specificCause(ds []CacheDecision, i int) int {
 		}
 	}
 	return i
+}
+
+// validated reports whether the exchange of ds[i] validated a cached response
+// before its outcome: an older validation-stage decision of the same exchange.
+func validated(ds []CacheDecision, i int) bool {
+	for _, c := range ds[i+1:] {
+		if c.Exchange != 0 && c.Exchange == ds[i].Exchange && c.Refresh == ds[i].Refresh && c.Stage == "validation" {
+			return true
+		}
+	}
+	return false
 }
 
 // shownDecisions bounds the evidence to MaxCacheDecisions. It keeps the
