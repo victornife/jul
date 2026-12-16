@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -106,7 +107,8 @@ func TestDiagnoseCacheReadsEverySpelling(t *testing.T) {
 		"port in Host": {"http://example.com:18081/app/page", "/app/page", "example.com", false},
 		// An exact URI cannot name the query, so the whole Host is inspected.
 		"query on an exact URI": {"http://example.com/app/a*b?x=1", "/app/a*b", "example.com", false},
-		"query with //":         {"http://example.com/app//b?x=1", "/app//b", "example.com", false},
+		// The router serves /app//b as /app/b, where the cache records it.
+		"query with //": {"http://example.com/app/b?x=1", "/app//b", "example.com", false},
 		// A selector refuses a backslash; the path is JSON-escaped here.
 		"backslash": {"http://example.com/app/a%5Cb", "/app/a\\\\b", "example.com", false},
 		// The router serves these Host spellings as example.com.
@@ -563,6 +565,49 @@ func TestDiagnoseCacheThroughRoutes(t *testing.T) {
 	}
 	if code, _, body := cacheDiagnose(t, handler, tokens["cache-reader"], `{"question":"cache","host":"example.com","path":"/","intended_target":"http://u"}`); code != http.StatusBadRequest || !strings.Contains(body, "route question only") {
 		t.Fatalf("intended_target on the cache question: %d %s", code, body)
+	}
+}
+
+// TestDiagnoseCacheReadsTheRoutedPath: the router serves /app//page as
+// /app/page, so the cache records the decision under the canonical path and
+// a diagnosis of the path as sent reads it there.
+func TestDiagnoseCacheReadsTheRoutedPath(t *testing.T) {
+	cfg := cacheDiagnoseConfig(true)
+	c, err := cache.New(cfg.Cache, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := c.HandlerForRoute(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("x")) }),
+		cache.CompileRouteCacheConfig("", false, nil).WithListen("127.0.0.1:18081"))
+	req := httptest.NewRequest("GET", "http://example.com/app/page", nil)
+	req.Header.Set("Cache-Control", "no-store")
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	s := newTestServer(t, config.AdminConfig{Token: cacheLegacyToken}, cacheDiagnoseDeps(cfg, c))
+	handler := s.routes()
+	for _, path := range []string{"/app//page", "/app/./page", "/app/x/../page"} {
+		t.Run(path, func(t *testing.T) {
+			code, d, body := cacheDiagnose(t, handler, cacheLegacyToken, `{"question":"cache","host":"example.com","path":"`+path+`"}`)
+			if code != http.StatusOK || d.Code != adminapi.DiagnosisCacheBypassObserved {
+				t.Fatalf("%d %s", code, body)
+			}
+			if !slices.ContainsFunc(d.Limitations, func(l string) bool { return strings.Contains(l, "The router serves "+path+" as /app/page") }) {
+				t.Fatalf("limitations: %q", d.Limitations)
+			}
+			for _, check := range d.NextCheck.Jul {
+				if strings.Contains(check.CLI, "cache inspect") && !strings.Contains(check.CLI, " /app/page --") {
+					t.Fatalf("check: %+v", check)
+				}
+			}
+		})
+	}
+	code, d, body := cacheDiagnose(t, handler, cacheLegacyToken, `{"question":"cache","host":"example.com","path":"/app//other"}`)
+	if code != http.StatusOK || d.Code != adminapi.DiagnosisCacheNoEvidence {
+		t.Fatalf("%d %s", code, body)
+	}
+	for _, check := range d.NextCheck.Jul {
+		if strings.Contains(check.CLI, "cache inspect") && !strings.Contains(check.CLI, " /app/other --") {
+			t.Fatalf("no-evidence check: %+v", check)
+		}
 	}
 }
 

@@ -1954,7 +1954,9 @@ explicitly (one only `*.example.com` covers) suggests no inspection, which
 would be refused, whether diagnosis stopped at a budget, found the cache
 unavailable or read no decision. A Host with an invalid port (`example.com:abc`)
 is routed to the listener's default server, so its decisions are not read for
-`example.com`.
+`example.com`. The router serves a path with dot segments or repeated slashes
+(`/app//page`, `/app/./page`) under its canonical form, so decisions, request
+binding and the suggested inspection use `/app/page`, and a limitation says so.
 
 To record decisions, enable sampling (hot-reloadable), send the request, then
 diagnose within 60 seconds:

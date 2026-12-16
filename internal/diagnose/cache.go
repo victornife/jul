@@ -305,7 +305,8 @@ func decisionFinding(d *adminapi.Diagnosis, in Input, sel *adminapi.DiagnosisSel
 	// path; with a request ID, that ID too. The ID alone may name another
 	// request, and a rewrite may send several client paths to one cache path.
 	listen := in.Simulation.ServingListen
-	cachePath := orDefault(in.Simulation.CachePath, in.Scope.Path)
+	routed := in.routedPath()
+	cachePath := orDefault(in.Simulation.CachePath, routed)
 	sentTo := func(c CacheDecision) string {
 		if c.ClientPath != "" {
 			return c.ClientPath
@@ -313,7 +314,7 @@ func decisionFinding(d *adminapi.Diagnosis, in Input, sel *adminapi.DiagnosisSel
 		return orDefault(c.Path, cachePath)
 	}
 	bound := func(c CacheDecision) bool {
-		return c.Method == in.Scope.Method && c.Listen != "" && c.Listen == listen && sentTo(c) == in.Scope.Path
+		return c.Method == in.Scope.Method && c.Listen != "" && c.Listen == listen && sentTo(c) == routed
 	}
 	mine := func(c CacheDecision) bool { return id != "" && c.RequestID == id && bound(c) }
 
@@ -372,8 +373,11 @@ func decisionFinding(d *adminapi.Diagnosis, in Input, sel *adminapi.DiagnosisSel
 	default:
 		d.Limitations = append(d.Limitations, fmt.Sprintf("%d cache decisions match the path; the %d shown keep the deciding one and the newest made for request %s, then the newest for the path.", len(ds), len(shown), id))
 	}
-	if cachePath != in.Scope.Path {
-		d.Limitations = append(d.Limitations, fmt.Sprintf("The selected location rewrites %s to %s before the cache, so decisions are read for %s; only those made for requests sent to %s describe this one.", in.Scope.Path, cachePath, cachePath, in.Scope.Path))
+	if routed != in.Scope.Path {
+		d.Limitations = append(d.Limitations, fmt.Sprintf("The router serves %s as %s, so decisions are read for %s.", in.Scope.Path, routed, routed))
+	}
+	if cachePath != routed {
+		d.Limitations = append(d.Limitations, fmt.Sprintf("The selected location rewrites %s to %s before the cache, so decisions are read for %s; only those made for requests sent to %s describe this one.", routed, cachePath, cachePath, routed))
 	}
 	if id == "" {
 		d.Limitations = append(d.Limitations, fmt.Sprintf(
@@ -697,7 +701,7 @@ func fallbackInspectCheck(in Input) adminapi.DiagnosisNativeCheck {
 	if host == "" {
 		host = inspectHost(in.Scope.Host)
 	}
-	check := inspectCheck(host, inspectablePath(orDefault(in.Simulation.CachePath, in.Scope.Path)), false)
+	check := inspectCheck(host, inspectablePath(orDefault(in.Simulation.CachePath, in.routedPath())), false)
 	if t.Routed {
 		check.Purpose += "; inspection refuses the Host spelling " + in.Scope.Host + ", so it may not list entries stored under it"
 	}

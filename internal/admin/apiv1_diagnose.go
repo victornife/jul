@@ -126,6 +126,9 @@ func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.D
 	in.Key = diagnoseKey(scope)
 	if scope.Question == adminapi.DiagnosisQuestionCache {
 		in.CacheInspect = inspectionHost(scope.Host, live.EffectiveConfig)
+		if routed := router.CanonicalPath(scope.Path); routed != scope.Path {
+			in.RoutedPath = routed
+		}
 	}
 	if diagnose.TargetMismatch(req.Target, in.Target) {
 		return diagnose.Diagnose(in), 0, nil
@@ -704,7 +707,9 @@ func (s *Server) observeCache(ctx context.Context, cfg *config.Config, sim diagn
 	}
 	// A rewriting location keys the cache on the rewritten path; each
 	// decision there records the path its client sent.
-	path := scope.Path
+	// The router canonicalizes the path before selection, so the cache records
+	// /app//page as /app/page.
+	path := router.CanonicalPath(scope.Path)
 	if sim.CachePath != "" {
 		path = sim.CachePath
 	}

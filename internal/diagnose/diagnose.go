@@ -166,7 +166,13 @@ type Input struct {
 	// CacheInspect is the host a cache inspection for Scope selects, known
 	// before any evidence is read.
 	CacheInspect CacheInspectTarget
+	// RoutedPath is Scope.Path as the router serves it, dot segments removed
+	// and repeated slashes merged, when that differs; the cache records
+	// decisions under it.
+	RoutedPath string
 }
+
+func (in Input) routedPath() string { return orDefault(in.RoutedPath, in.Scope.Path) }
 
 // CacheInspectTarget is how cache inspection selects the diagnosed host.
 type CacheInspectTarget struct {
