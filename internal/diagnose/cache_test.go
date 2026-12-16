@@ -132,8 +132,62 @@ func TestCacheDiagnoseMatrix(t *testing.T) {
 			return in
 		}, adminapi.DiagnosisMalformed, "unknown", "no location matches"},
 		{"decision predates activation", func() Input {
-			return cacheBase(notRequested, CacheDecision{Reason: "fresh_hit", Stage: "reuse", Time: activated.Add(-time.Second)})
+			c := decision("fresh_hit", "reuse", 0)
+			c.Time = activated.Add(-time.Second)
+			return cacheBase(notRequested, c)
 		}, adminapi.DiagnosisCacheReuseObserved, "unknown", "predates the serving generation"},
+		{"another method or listener without an ID", func() Input {
+			head := decision("response_stored", "publication", time.Second)
+			head.Method = "HEAD"
+			other := decision("cookie_bypass", "bypass", 2*time.Second)
+			other.Listen = "127.0.0.1:18086"
+			return cacheBase(notRequested, head, other)
+		}, adminapi.DiagnosisCacheNoEvidence, "unknown", "none for a GET request on 127.0.0.1:18081 to /api/"},
+		{"bound decision wins over a newer one on another listener", func() Input {
+			other := decision("cookie_bypass", "bypass", time.Second)
+			other.Listen = "127.0.0.1:18086"
+			return cacheBase(notRequested, other, decision("response_stored", "publication", 2*time.Second))
+		}, adminapi.DiagnosisCacheStoredObserved, "likely", "response_stored"},
+		{"dispatched by an earlier generation", func() Input {
+			c := decision("response_stored", "publication", time.Second)
+			c.Generation = 6
+			in := cacheBase(notRequested, c)
+			in.Simulation.Generation = 7
+			return in
+		}, adminapi.DiagnosisStaleGeneration, "unknown", "serving generation 6 handled the request"},
+		{"same generation stays current", func() Input {
+			c := decision("response_stored", "publication", time.Second)
+			c.Generation = 7
+			in := cacheBase(notRequested, c)
+			in.Simulation.Generation = 7
+			return in
+		}, adminapi.DiagnosisCacheStoredObserved, "likely", "was stored"},
+		{"stale-if-error eligibility is not reuse", func() Input {
+			// A purge fenced the extension: the client got the origin's error.
+			return cacheBase(notRequested, decision("stale_if_error", "validation", time.Second))
+		}, adminapi.DiagnosisCacheNoEvidence, "unknown", "do not show"},
+		{"the request's own validation steps are named", func() Input {
+			stored := madeFor("r0", decision("response_stored", "publication", 3*time.Second))
+			in := cacheBase(notRequested, madeFor("r1", decision("stale_if_error", "validation", time.Second)),
+				madeFor("r1", decision("revalidation_required", "validation", 2*time.Second)), stored)
+			in.Scope.RequestID = "r1"
+			return in
+		}, adminapi.DiagnosisCacheNoEvidence, "unknown", "For request r1 the cache recorded only stale_if_error, revalidation_required"},
+		{"no-store is the specific cause", func() Input {
+			a, b := decision("capture_not_stored", "capture", time.Second), decision("response_no_store", "admission", 2*time.Second)
+			a.Exchange, b.Exchange = 4, 4
+			return cacheBase(notRequested, a, b)
+		}, adminapi.DiagnosisCacheNotStored, "likely", "is response_no_store (admission stage): the response was not stored. The cache then recorded the summary decision capture_not_stored"},
+		{"private is the specific cause", func() Input {
+			a, b := decision("capture_not_stored", "capture", time.Second), decision("response_private", "admission", 2*time.Second)
+			a.Exchange, b.Exchange = 4, 4
+			return cacheBase(notRequested, a, b)
+		}, adminapi.DiagnosisCacheNotStored, "likely", "response_private"},
+		{"another exchange's cause is not borrowed", func() Input {
+			a, b := decision("capture_not_stored", "capture", time.Second), decision("response_no_store", "admission", 2*time.Second)
+			a.Exchange, b.Exchange = 4, 3
+			return cacheBase(notRequested, a, b)
+		}, adminapi.DiagnosisCacheNotStored, "likely", "is capture_not_stored"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -316,7 +370,7 @@ func TestCacheIneligibleRedirects(t *testing.T) {
 // that Diagnose neither classifies nor deliberately treats as context.
 func TestCacheOutcomesCoverCatalog(t *testing.T) {
 	context := map[string]bool{
-		"revalidation_required": true, "vary_changed": true, "stale_if_error_extended": true, "memory_eviction": true, "disk_eviction": true,
+		"revalidation_required": true, "vary_changed": true, "stale_if_error": true, "stale_if_error_extended": true, "memory_eviction": true, "disk_eviction": true,
 	}
 	for _, reason := range cache.DecisionReasons() {
 		if _, ok := cacheOutcomes[reason]; ok == context[reason] {
@@ -532,5 +586,46 @@ func TestCacheDecisionsNeedTheRequestMethodAndListener(t *testing.T) {
 	in.Simulation.Selected.Listen = "${JUL_LISTEN}"
 	if d := Diagnose(in); d.Code != adminapi.DiagnosisCacheStoredObserved || strings.Contains(d.Summary, "127.0.0.1:18081") {
 		t.Fatalf("env-backed listener: %s %q", d.Code, d.Summary)
+	}
+}
+
+// A location that rewrites /legacy/ to /api/ keys the cache on /api/: a
+// decision binds to the client path its request was sent to.
+func TestCacheDecisionClientPath(t *testing.T) {
+	rewritten := madeFor("r1", decision("response_stored", "publication", time.Second))
+	rewritten.Path, rewritten.ClientPath = "/api/", "/legacy/"
+	direct := madeFor("r2", decision("cookie_bypass", "bypass", 2*time.Second))
+	direct.Path = "/api/"
+
+	legacy := cacheBase(Observation{State: ObservationNotRequested}, rewritten, direct)
+	legacy.Scope.Path, legacy.Simulation.CachePath = "/legacy/", "/api/"
+	legacy.Scope.RequestID = "r1"
+	d := Diagnose(legacy)
+	if d.Code != adminapi.DiagnosisCacheStoredObserved || !slices.ContainsFunc(d.Limitations, func(l string) bool { return strings.Contains(l, "rewrites /legacy/ to /api/") }) {
+		t.Fatalf("legacy: %s %q %q", d.Code, d.Summary, d.Limitations)
+	}
+	for _, ev := range d.Evidence {
+		if ev.Decision != nil && (ev.Path != "/api/" || ev.Decision.ForRequest != (ev.Decision.Reason == "response_stored")) {
+			t.Fatalf("legacy evidence: %+v %+v", ev, ev.Decision)
+		}
+	}
+	legacy.Scope.RequestID = ""
+	if d := Diagnose(legacy); d.Code != adminapi.DiagnosisCacheStoredObserved {
+		t.Fatalf("legacy without ID: %s %q", d.Code, d.Summary)
+	}
+
+	api := cacheBase(Observation{State: ObservationNotRequested}, rewritten, direct)
+	api.Scope.RequestID = "r1"
+	if d := Diagnose(api); d.Code == adminapi.DiagnosisCacheStoredObserved || d.Conclusion != adminapi.ConclusionUnknown {
+		t.Fatalf("api with the rewritten request's ID: %s %q", d.Code, d.Summary)
+	}
+	for _, ev := range Diagnose(api).Evidence {
+		if ev.Decision != nil && ev.Decision.ForRequest {
+			t.Fatalf("api: the rewritten request's decision is marked for_request: %+v", ev.Decision)
+		}
+	}
+	api.Scope.RequestID = ""
+	if d := Diagnose(api); d.Code != adminapi.DiagnosisCacheBypassObserved {
+		t.Fatalf("api without ID: %s %q", d.Code, d.Summary)
 	}
 }

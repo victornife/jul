@@ -60,6 +60,9 @@ type Explanation struct {
 	// RewriteRedirect reports a redirecting rewrite before the location action,
 	// unless a listener redirect or withdrawal gate takes precedence.
 	RewriteRedirect bool
+	// RewrittenPath is the path a non-redirecting rewrite hands the location
+	// action, or "" when no rewrite changes the path.
+	RewrittenPath string
 }
 
 // SelectedCandidate returns the winning candidate, if any.
@@ -130,8 +133,12 @@ func explainServer(srv *serverRoute, req *http.Request) Explanation {
 			out.Candidates = append(out.Candidates, candidate)
 			out.Selected = len(out.Candidates) - 1
 			if loc.withdrawn == nil && (srv.redirectHTTPS == 0 || req.TLS != nil) {
-				_, _, status := evaluateRewrites(loc.rewrites, canonicalPath(req.URL.Path))
+				from := canonicalPath(req.URL.Path)
+				to, _, status := evaluateRewrites(loc.rewrites, from)
 				out.RewriteRedirect = status != 0
+				if status == 0 && to != from {
+					out.RewrittenPath = to
+				}
 			}
 			return true
 		}

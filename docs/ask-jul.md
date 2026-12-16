@@ -876,7 +876,19 @@ decides how the client was served, two requests sharing one ID report
 `evidence.ambiguous`, and the deciding decision is always among the 8 shown.
 A decision counts for the request only when its method and listener also
 match the diagnosis (`--method`, `--listen`); an ID whose decisions belong to
-another method or listener reports `evidence.ambiguous`.
+another method or listener reports `evidence.ambiguous`. Without
+`--request-id`, only a decision for the same method, listener and path can
+decide; the others stay as context. Decisions are bound to the path the
+client sent, so diagnose a request a location rewrite changed (for example
+`/legacy/` to `/api/`) by its original path. A decision made by the serving
+generation before a reload reports `evidence.stale_generation`. Validation
+steps such as `stale_if_error` are context, not reuse: the finding names
+them and reports `cache.no_evidence` unless the request also has a completed
+outcome. When the origin forbids storage, the finding names
+`response_no_store` or `response_private` rather than `capture_not_stored`.
+Without `--question`, `jul diagnose` sends no question and the server answers
+the route question, so the CLI also works against a server that predates
+the cache question.
 Request IDs can be client-supplied and are not guaranteed unique, so a cache
 finding is `likely` at best. `--sent-under-*` binds the diagnosis to the boot
 and serving version the request was sent under, as for routes;

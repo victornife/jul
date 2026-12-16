@@ -91,7 +91,17 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   method and listener; a `GET` diagnosed as `HEAD`, or the same ID on another
   listener, reports `evidence.ambiguous` with the samples kept as context.
   The listener binds by its resolved address, so an `${env:NAME}` `listen`
-  correlates like the literal address without disclosing the value. Request IDs may be client-supplied, so cache findings are `likely` at most.
+  correlates like the literal address without disclosing the value.
+  Without a request ID, only a decision for the diagnosed method, listener and
+  path decides. Decisions are bound to the path the client sent, so a
+  location rewrite (`/legacy/` to `/api/`) correlates by the original path and
+  the access log keeps that path privately for diagnosis. A decision made by
+  the serving generation before a reload reports `evidence.stale_generation`.
+  `stale_if_error` and other validation steps are context, not reuse, and
+  `response_no_store` or `response_private` is named instead of the generic
+  `capture_not_stored`. `jul diagnose` omits `question` unless `--question` is
+  given, so it still works against a server without the cache question.
+  Request IDs may be client-supplied, so cache findings are `likely` at most.
   The Console sends the *Sent under* boot and serving version for cache
   questions too. In the Console, a cache finding hands off to
   Ask Jul with the cache decisions documentation topic. The finding stays in

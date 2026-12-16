@@ -27,7 +27,9 @@ func newRemoteDiagnoseFlagSet() (*flag.FlagSet, *remoteCommon, *remoteDiagnoseFl
 	fs.StringVar(&f.host, "host", "", "request Host, with an optional port (required)")
 	fs.StringVar(&f.path, "path", "", "request path without a query (required)")
 	fs.StringVar(&f.method, "method", "GET", "request method")
-	fs.StringVar(&f.question, "question", "route", "what to diagnose: route (routing and upstream) or cache (the response cache's decision)")
+	// Empty sends no question, so the route question also works against a
+	// server that predates the field.
+	fs.StringVar(&f.question, "question", "", "what to diagnose: route (routing and upstream; the default) or cache (the response cache's decision)")
 	fs.StringVar(&f.listen, "listen", "", "listener address, when several accept the host")
 	fs.StringVar(&f.requestID, "request-id", "", "X-Request-ID the request carried")
 	fs.StringVar(&f.intended, "intended-target", "", "location target or upstream name the request should reach")

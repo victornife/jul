@@ -111,6 +111,13 @@ type CacheDecision struct {
 	// attributes it only to a request with the same binding. Never serialized.
 	Method string `json:"-"`
 	Listen string `json:"-"`
+	// Generation is the serving handler generation that dispatched the
+	// request (0 when unknown); a decision recorded after a reload keeps the
+	// generation that handled the request. Never serialized.
+	Generation uint64 `json:"-"`
+	// ClientPath is the path the client sent when a location rewrite changed
+	// it before the cache ("" when Path is that path). Never serialized.
+	ClientPath string `json:"-"`
 }
 
 // EffectivePolicy reports current global or route-effective fallback values, never an unconditional

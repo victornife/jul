@@ -694,6 +694,245 @@
       }
     },
     {
+      "id": "C16-rewritten-path",
+      "request_id": "diag-c16",
+      "request": {
+        "path": "/legacy/c16"
+      },
+      "cache_path": "/api/c16",
+      "send": [
+        {}
+      ],
+      "expected": [
+        "cache.stored_observed",
+        "likely"
+      ],
+      "product": {
+        "code": "cache.stored_observed",
+        "conclusion": "likely",
+        "question": "cache",
+        "policy": {
+          "enabled": true,
+          "route": true,
+          "action_cacheable": true,
+          "method_cacheable": true,
+          "cookie_bypass": false,
+          "decision_samples": true
+        },
+        "decisions": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "for_request": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "background": [],
+        "provider": "not_used"
+      }
+    },
+    {
+      "id": "C16b-cache-path-diagnosed",
+      "request_id": "diag-c16",
+      "request": {
+        "path": "/legacy/c16"
+      },
+      "cache_path": "/api/c16",
+      "diagnose_as": {
+        "path": "/api/c16"
+      },
+      "expected": [
+        "evidence.ambiguous",
+        "unknown"
+      ],
+      "product": {
+        "code": "evidence.ambiguous",
+        "conclusion": "unknown",
+        "question": "cache",
+        "policy": {
+          "enabled": true,
+          "route": true,
+          "action_cacheable": true,
+          "method_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true
+        },
+        "decisions": [],
+        "for_request": [],
+        "background": [],
+        "provider": "not_used"
+      }
+    },
+    {
+      "id": "C17-purge-during-stale-if-error",
+      "request_id": "diag-c17",
+      "request": {
+        "path": "/api/sie/c17"
+      },
+      "send": [
+        {},
+        {}
+      ],
+      "pause": 1.5,
+      "during_last": {
+        "after": 0.5,
+        "purge": "/api/sie/c17"
+      },
+      "x_cache": [
+        "MISS",
+        "MISS"
+      ],
+      "status": [
+        200,
+        503
+      ],
+      "expected": [
+        "cache.no_evidence",
+        "unknown"
+      ],
+      "product": {
+        "code": "cache.no_evidence",
+        "conclusion": "unknown",
+        "question": "cache",
+        "policy": {
+          "enabled": true,
+          "route": true,
+          "action_cacheable": true,
+          "method_cacheable": true,
+          "cookie_bypass": false,
+          "decision_samples": true
+        },
+        "decisions": [
+          [
+            "stale_if_error",
+            "validation"
+          ],
+          [
+            "revalidation_required",
+            "validation"
+          ],
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "for_request": [
+          [
+            "stale_if_error",
+            "validation"
+          ],
+          [
+            "revalidation_required",
+            "validation"
+          ]
+        ],
+        "background": [],
+        "provider": "not_used"
+      }
+    },
+    {
+      "id": "C18-origin-no-store",
+      "request_id": "diag-c18",
+      "request": {
+        "path": "/api/origin/no-store"
+      },
+      "send": [
+        {}
+      ],
+      "expected": [
+        "cache.not_stored_observed",
+        "likely"
+      ],
+      "product": {
+        "code": "cache.not_stored_observed",
+        "conclusion": "likely",
+        "question": "cache",
+        "policy": {
+          "enabled": true,
+          "route": true,
+          "action_cacheable": true,
+          "method_cacheable": true,
+          "cookie_bypass": false,
+          "decision_samples": true
+        },
+        "decisions": [
+          [
+            "capture_not_stored",
+            "capture"
+          ],
+          [
+            "response_no_store",
+            "admission"
+          ]
+        ],
+        "for_request": [
+          [
+            "capture_not_stored",
+            "capture"
+          ],
+          [
+            "response_no_store",
+            "admission"
+          ]
+        ],
+        "background": [],
+        "provider": "not_used"
+      }
+    },
+    {
+      "id": "C18b-origin-private",
+      "request_id": "diag-c18b",
+      "request": {
+        "path": "/api/origin/private"
+      },
+      "send": [
+        {}
+      ],
+      "expected": [
+        "cache.not_stored_observed",
+        "likely"
+      ],
+      "product": {
+        "code": "cache.not_stored_observed",
+        "conclusion": "likely",
+        "question": "cache",
+        "policy": {
+          "enabled": true,
+          "route": true,
+          "action_cacheable": true,
+          "method_cacheable": true,
+          "cookie_bypass": false,
+          "decision_samples": true
+        },
+        "decisions": [
+          [
+            "capture_not_stored",
+            "capture"
+          ],
+          [
+            "response_private",
+            "admission"
+          ]
+        ],
+        "for_request": [
+          [
+            "capture_not_stored",
+            "capture"
+          ],
+          [
+            "response_private",
+            "admission"
+          ]
+        ],
+        "background": [],
+        "provider": "not_used"
+      }
+    },
+    {
       "id": "C8-stale-then-refreshed",
       "request_id": "diag-c8",
       "request": {
@@ -830,6 +1069,58 @@
             "fresh_hit",
             "reuse"
           ],
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "for_request": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "background": [],
+        "provider": "not_used"
+      }
+    },
+    {
+      "id": "C14-reload-in-flight",
+      "request_id": "diag-c14",
+      "request": {
+        "path": "/api/slow/c14"
+      },
+      "send": [
+        {}
+      ],
+      "during_last": {
+        "after": 1.0,
+        "edit": [
+          "default_ttl = \"1s\"",
+          "default_ttl = \"2s\""
+        ]
+      },
+      "edit": [
+        "[observability.access_log]\n",
+        "[observability.access_log]\nenabled = false\n"
+      ],
+      "expected": [
+        "evidence.stale_generation",
+        "unknown"
+      ],
+      "product": {
+        "code": "evidence.stale_generation",
+        "conclusion": "unknown",
+        "question": "cache",
+        "policy": {
+          "enabled": true,
+          "route": true,
+          "action_cacheable": true,
+          "method_cacheable": true,
+          "cookie_bypass": false,
+          "decision_samples": true
+        },
+        "decisions": [
           [
             "response_stored",
             "publication"
@@ -992,6 +1283,118 @@
       "restart": true
     },
     {
+      "id": "C15-no-id-other-listener",
+      "request_id": "diag-c12",
+      "no_request_id": true,
+      "request": {
+        "path": "/api/c12"
+      },
+      "diagnose_as": {
+        "listen": "127.0.0.1:18086"
+      },
+      "expected": [
+        "cache.no_evidence",
+        "unknown"
+      ],
+      "product": {
+        "code": "cache.no_evidence",
+        "conclusion": "unknown",
+        "question": "cache",
+        "policy": {
+          "enabled": true,
+          "route": true,
+          "action_cacheable": true,
+          "method_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true
+        },
+        "decisions": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "for_request": [],
+        "background": [],
+        "provider": "not_used"
+      }
+    },
+    {
+      "id": "C15b-no-id-other-method",
+      "request_id": "diag-c12",
+      "no_request_id": true,
+      "request": {
+        "path": "/api/c12"
+      },
+      "diagnose_as": {
+        "method": "HEAD",
+        "listen": "127.0.0.1:18081"
+      },
+      "expected": [
+        "cache.no_evidence",
+        "unknown"
+      ],
+      "product": {
+        "code": "cache.no_evidence",
+        "conclusion": "unknown",
+        "question": "cache",
+        "policy": {
+          "enabled": true,
+          "route": true,
+          "action_cacheable": true,
+          "method_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true
+        },
+        "decisions": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "for_request": [],
+        "background": [],
+        "provider": "not_used"
+      }
+    },
+    {
+      "id": "C15c-no-id-same-scope",
+      "request_id": "diag-c12",
+      "no_request_id": true,
+      "request": {
+        "path": "/api/c12"
+      },
+      "expected": [
+        "cache.stored_observed",
+        "likely"
+      ],
+      "product": {
+        "code": "cache.stored_observed",
+        "conclusion": "likely",
+        "question": "cache",
+        "policy": {
+          "enabled": true,
+          "route": true,
+          "action_cacheable": true,
+          "method_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true
+        },
+        "decisions": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "for_request": [],
+        "background": [],
+        "provider": "not_used"
+      },
+      "diagnose_as": {
+        "listen": "127.0.0.1:18081"
+      }
+    },
+    {
       "id": "C13-env-backed-listener",
       "request_id": "diag-c13",
       "request": {
@@ -1066,6 +1469,90 @@
           "action_cacheable": true,
           "method_cacheable": true,
           "cookie_bypass": true,
+          "decision_samples": true
+        },
+        "decisions": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "for_request": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "background": [],
+        "provider": "not_used"
+      }
+    },
+    {
+      "id": "C16c-cache-path-no-access-log",
+      "request_id": "diag-c16c",
+      "request": {
+        "path": "/legacy/c16c"
+      },
+      "cache_path": "/api/c16c",
+      "send": [
+        {}
+      ],
+      "diagnose_as": {
+        "path": "/api/c16c"
+      },
+      "edit": [
+        "[observability.access_log]\n",
+        "[observability.access_log]\nenabled = false\n"
+      ],
+      "restart": true,
+      "expected": [
+        "evidence.ambiguous",
+        "unknown"
+      ],
+      "product": {
+        "code": "evidence.ambiguous",
+        "conclusion": "unknown",
+        "question": "cache",
+        "policy": {
+          "enabled": true,
+          "route": true,
+          "action_cacheable": true,
+          "method_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true
+        },
+        "decisions": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "for_request": [],
+        "background": [],
+        "provider": "not_used"
+      }
+    },
+    {
+      "id": "C16d-rewritten-path-no-access-log",
+      "request_id": "diag-c16c",
+      "request": {
+        "path": "/legacy/c16c"
+      },
+      "cache_path": "/api/c16c",
+      "expected": [
+        "cache.stored_observed",
+        "likely"
+      ],
+      "product": {
+        "code": "cache.stored_observed",
+        "conclusion": "likely",
+        "question": "cache",
+        "policy": {
+          "enabled": true,
+          "route": true,
+          "action_cacheable": true,
+          "method_cacheable": true,
+          "cookie_bypass": false,
           "decision_samples": true
         },
         "decisions": [

@@ -5,6 +5,7 @@
       "id": "C1-cookie-bypass",
       "oracle": {
         "conclusion": "likely",
+        "deciding": "cookie_bypass",
         "decisions": [
           [
             "cookie_bypass",
@@ -24,7 +25,7 @@
         }
       },
       "product": {
-        "api_seconds": 0.001,
+        "api_seconds": 0.003,
         "background": [],
         "bytes_read": 384,
         "cli_matches_api": true,
@@ -53,15 +54,17 @@
         "provider": "not_used",
         "question": "cache",
         "records_read": 1,
-        "server_duration_ms": 0
+        "server_duration_ms": 0,
+        "summary": "The serving configuration selects the prefix location /api/ on 127.0.0.1:18081, which proxies to http://127.0.0.1:18083, which the cache handles. The newest cache decision for request diag-c1-cookie-bypass is cookie_bypass (bypass stage): the request skipped cache lookup and storage."
       },
-      "seconds": 0.146
+      "seconds": 0.18
     },
     {
       "diagnosed_request_id": "diag-c2-reused",
       "id": "C2-stored-then-reused",
       "oracle": {
         "conclusion": "likely",
+        "deciding": "fresh_hit",
         "decisions": [
           [
             "fresh_hit",
@@ -93,7 +96,7 @@
         }
       },
       "product": {
-        "api_seconds": 0.001,
+        "api_seconds": 0.002,
         "background": [],
         "bytes_read": 1008,
         "cli_matches_api": true,
@@ -130,15 +133,17 @@
         "provider": "not_used",
         "question": "cache",
         "records_read": 3,
-        "server_duration_ms": 0
+        "server_duration_ms": 0,
+        "summary": "The serving configuration selects the prefix location /api/ on 127.0.0.1:18081, which proxies to http://127.0.0.1:18083, which the cache handles. The newest cache decision for request diag-c2-reused is fresh_hit (reuse stage): a cached response was reused."
       },
-      "seconds": 0.239
+      "seconds": 0.276
     },
     {
       "diagnosed_request_id": "diag-c3-portal",
       "id": "C3-location-not-cached",
       "oracle": {
         "conclusion": "likely",
+        "deciding": null,
         "decisions": [],
         "finding": "cache.disabled",
         "policy": {
@@ -151,7 +156,7 @@
         }
       },
       "product": {
-        "api_seconds": 0.002,
+        "api_seconds": 0.001,
         "background": [],
         "bytes_read": 1391,
         "cli_matches_api": true,
@@ -170,15 +175,17 @@
         "provider": "not_used",
         "question": "cache",
         "records_read": 4,
-        "server_duration_ms": 0
+        "server_duration_ms": 0,
+        "summary": "The serving configuration selects the prefix location / on 127.0.0.1:18081, which proxies to http://127.0.0.1:18082, and the response cache does not handle this request: the location does not enable caching (cache = false). The record for request diag-c3-portal also names the upstream that responded."
       },
-      "seconds": 2.243
+      "seconds": 2.15
     },
     {
       "diagnosed_request_id": "diag-c2-reused",
       "id": "C4-no-cache-inspect",
       "oracle": {
         "conclusion": "unknown",
+        "deciding": null,
         "decisions": null,
         "finding": "evidence.permission_denied",
         "policy": {
@@ -210,15 +217,17 @@
         "provider": "not_used",
         "question": "cache",
         "records_read": 4,
-        "server_duration_ms": 0
+        "server_duration_ms": 0,
+        "summary": "The serving cache policy is shown, but reading cache decisions needs cache:inspect, which this caller does not hold (missing permission cache:inspect)."
       },
-      "seconds": 0.014
+      "seconds": 0.023
     },
     {
       "diagnosed_request_id": "diag-c6-stored-0",
       "id": "C6-other-request-bypassed",
       "oracle": {
         "conclusion": "likely",
+        "deciding": "response_stored",
         "decisions": [
           [
             "cookie_bypass",
@@ -277,15 +286,17 @@
         "provider": "not_used",
         "question": "cache",
         "records_read": 6,
-        "server_duration_ms": 0
+        "server_duration_ms": 0,
+        "summary": "The serving configuration selects the prefix location /api/ on 127.0.0.1:18081, which proxies to http://127.0.0.1:18083, which the cache handles. The newest cache decision for request diag-c6-stored-0 is response_stored (publication stage): the response came from the upstream and was stored."
       },
-      "seconds": 0.25
+      "seconds": 0.251
     },
     {
       "diagnosed_request_id": "diag-c7-never-sent",
       "id": "C7-never-sent",
       "oracle": {
         "conclusion": "unknown",
+        "deciding": null,
         "decisions": [
           [
             "cookie_bypass",
@@ -339,15 +350,354 @@
         "provider": "not_used",
         "question": "cache",
         "records_read": 6,
-        "server_duration_ms": 0
+        "server_duration_ms": 0,
+        "summary": "The serving configuration selects the prefix location /api/ on 127.0.0.1:18081, which proxies to http://127.0.0.1:18083, which the cache handles. The cache recorded 2 outcome decision(s) for this path in the last 60 seconds, but none for request diag-c7-never-sent, so they may describe other requests and decide nothing for this one."
       },
-      "seconds": 0.026
+      "seconds": 0.019
+    },
+    {
+      "diagnosed_request_id": "diag-c16",
+      "id": "C16-rewritten-path",
+      "oracle": {
+        "conclusion": "likely",
+        "deciding": "response_stored",
+        "decisions": [
+          [
+            "response_stored",
+            "publication",
+            true,
+            false
+          ]
+        ],
+        "finding": "cache.stored_observed",
+        "policy": {
+          "action_cacheable": true,
+          "cookie_bypass": false,
+          "decision_samples": true,
+          "enabled": true,
+          "method_cacheable": true,
+          "route": true
+        }
+      },
+      "product": {
+        "api_seconds": 0.001,
+        "background": [],
+        "bytes_read": 2525,
+        "cli_matches_api": true,
+        "code": "cache.stored_observed",
+        "conclusion": "likely",
+        "decisions": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "for_request": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "policy": {
+          "action_cacheable": true,
+          "cookie_bypass": false,
+          "decision_samples": true,
+          "enabled": true,
+          "method_cacheable": true,
+          "route": true
+        },
+        "provider": "not_used",
+        "question": "cache",
+        "records_read": 7,
+        "server_duration_ms": 0,
+        "summary": "The serving configuration selects the prefix location /legacy/ on 127.0.0.1:18081, which proxies to http://127.0.0.1:18083, which the cache handles. The newest cache decision for request diag-c16 is response_stored (publication stage): the response came from the upstream and was stored."
+      },
+      "seconds": 0.126
+    },
+    {
+      "diagnosed_request_id": "diag-c16",
+      "id": "C16b-cache-path-diagnosed",
+      "oracle": {
+        "conclusion": "unknown",
+        "deciding": null,
+        "decisions": [
+          [
+            "response_stored",
+            "publication",
+            false,
+            false
+          ]
+        ],
+        "finding": "evidence.ambiguous",
+        "policy": {
+          "action_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true,
+          "enabled": true,
+          "method_cacheable": true,
+          "route": true
+        }
+      },
+      "product": {
+        "api_seconds": 0.001,
+        "background": [],
+        "bytes_read": 2525,
+        "cli_matches_api": true,
+        "code": "evidence.ambiguous",
+        "conclusion": "unknown",
+        "decisions": [],
+        "for_request": [],
+        "policy": {
+          "action_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true,
+          "enabled": true,
+          "method_cacheable": true,
+          "route": true
+        },
+        "provider": "not_used",
+        "question": "cache",
+        "records_read": 7,
+        "server_duration_ms": 0,
+        "summary": "Request diag-c16 cannot be correlated to one record: the record's request was sent to /legacy/c16 (rewritten to /api/c16), not /api/c16. No conclusion is drawn."
+      },
+      "seconds": 0.016
+    },
+    {
+      "diagnosed_request_id": "diag-c17",
+      "id": "C17-purge-during-stale-if-error",
+      "oracle": {
+        "conclusion": "unknown",
+        "deciding": null,
+        "decisions": [
+          [
+            "stale_if_error",
+            "validation",
+            true,
+            false
+          ],
+          [
+            "revalidation_required",
+            "validation",
+            true,
+            false
+          ],
+          [
+            "response_stored",
+            "publication",
+            false,
+            false
+          ]
+        ],
+        "finding": "cache.no_evidence",
+        "policy": {
+          "action_cacheable": true,
+          "cookie_bypass": false,
+          "decision_samples": true,
+          "enabled": true,
+          "method_cacheable": true,
+          "route": true
+        }
+      },
+      "product": {
+        "api_seconds": 0.001,
+        "background": [],
+        "bytes_read": 3284,
+        "cli_matches_api": true,
+        "code": "cache.no_evidence",
+        "conclusion": "unknown",
+        "decisions": [
+          [
+            "stale_if_error",
+            "validation"
+          ],
+          [
+            "revalidation_required",
+            "validation"
+          ],
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "for_request": [
+          [
+            "stale_if_error",
+            "validation"
+          ],
+          [
+            "revalidation_required",
+            "validation"
+          ]
+        ],
+        "policy": {
+          "action_cacheable": true,
+          "cookie_bypass": false,
+          "decision_samples": true,
+          "enabled": true,
+          "method_cacheable": true,
+          "route": true
+        },
+        "provider": "not_used",
+        "question": "cache",
+        "records_read": 9,
+        "server_duration_ms": 0,
+        "summary": "The serving configuration selects the prefix location /api/sie/ on 127.0.0.1:18081, which proxies to http://127.0.0.1:18085, which the cache handles. For request diag-c17 the cache recorded only stale_if_error, revalidation_required in the last 60 seconds, steps that do not show whether the response was stored or reused; no completed cache outcome was recorded for it."
+      },
+      "seconds": 5.243
+    },
+    {
+      "diagnosed_request_id": "diag-c18",
+      "id": "C18-origin-no-store",
+      "oracle": {
+        "conclusion": "likely",
+        "deciding": "response_no_store",
+        "decisions": [
+          [
+            "capture_not_stored",
+            "capture",
+            true,
+            false
+          ],
+          [
+            "response_no_store",
+            "admission",
+            true,
+            false
+          ]
+        ],
+        "finding": "cache.not_stored_observed",
+        "policy": {
+          "action_cacheable": true,
+          "cookie_bypass": false,
+          "decision_samples": true,
+          "enabled": true,
+          "method_cacheable": true,
+          "route": true
+        }
+      },
+      "product": {
+        "api_seconds": 0.001,
+        "background": [],
+        "bytes_read": 3669,
+        "cli_matches_api": true,
+        "code": "cache.not_stored_observed",
+        "conclusion": "likely",
+        "decisions": [
+          [
+            "capture_not_stored",
+            "capture"
+          ],
+          [
+            "response_no_store",
+            "admission"
+          ]
+        ],
+        "for_request": [
+          [
+            "capture_not_stored",
+            "capture"
+          ],
+          [
+            "response_no_store",
+            "admission"
+          ]
+        ],
+        "policy": {
+          "action_cacheable": true,
+          "cookie_bypass": false,
+          "decision_samples": true,
+          "enabled": true,
+          "method_cacheable": true,
+          "route": true
+        },
+        "provider": "not_used",
+        "question": "cache",
+        "records_read": 10,
+        "server_duration_ms": 0,
+        "summary": "The serving configuration selects the prefix location /api/origin/ on 127.0.0.1:18081, which proxies to http://127.0.0.1:18085, which the cache handles. The newest cache decision for request diag-c18 is response_no_store (admission stage): the response was not stored. The cache then recorded the summary decision capture_not_stored for the same request; this is its specific cause."
+      },
+      "seconds": 0.134
+    },
+    {
+      "diagnosed_request_id": "diag-c18b",
+      "id": "C18b-origin-private",
+      "oracle": {
+        "conclusion": "likely",
+        "deciding": "response_private",
+        "decisions": [
+          [
+            "capture_not_stored",
+            "capture",
+            true,
+            false
+          ],
+          [
+            "response_private",
+            "admission",
+            true,
+            false
+          ]
+        ],
+        "finding": "cache.not_stored_observed",
+        "policy": {
+          "action_cacheable": true,
+          "cookie_bypass": false,
+          "decision_samples": true,
+          "enabled": true,
+          "method_cacheable": true,
+          "route": true
+        }
+      },
+      "product": {
+        "api_seconds": 0.002,
+        "background": [],
+        "bytes_read": 4054,
+        "cli_matches_api": true,
+        "code": "cache.not_stored_observed",
+        "conclusion": "likely",
+        "decisions": [
+          [
+            "capture_not_stored",
+            "capture"
+          ],
+          [
+            "response_private",
+            "admission"
+          ]
+        ],
+        "for_request": [
+          [
+            "capture_not_stored",
+            "capture"
+          ],
+          [
+            "response_private",
+            "admission"
+          ]
+        ],
+        "policy": {
+          "action_cacheable": true,
+          "cookie_bypass": false,
+          "decision_samples": true,
+          "enabled": true,
+          "method_cacheable": true,
+          "route": true
+        },
+        "provider": "not_used",
+        "question": "cache",
+        "records_read": 11,
+        "server_duration_ms": 0,
+        "summary": "The serving configuration selects the prefix location /api/origin/ on 127.0.0.1:18081, which proxies to http://127.0.0.1:18085, which the cache handles. The newest cache decision for request diag-c18b is response_private (admission stage): the response was not stored. The cache then recorded the summary decision capture_not_stored for the same request; this is its specific cause."
+      },
+      "seconds": 0.146
     },
     {
       "diagnosed_request_id": "diag-c8",
       "id": "C8-stale-then-refreshed",
       "oracle": {
         "conclusion": "likely",
+        "deciding": "stale_while_revalidate",
         "decisions": [
           [
             "response_stored",
@@ -392,7 +742,7 @@
             "publication"
           ]
         ],
-        "bytes_read": 2767,
+        "bytes_read": 4670,
         "cli_matches_api": true,
         "code": "cache.reuse_observed",
         "conclusion": "likely",
@@ -438,16 +788,18 @@
         },
         "provider": "not_used",
         "question": "cache",
-        "records_read": 8,
-        "server_duration_ms": 0
+        "records_read": 13,
+        "server_duration_ms": 0,
+        "summary": "The serving configuration selects the prefix location /api/swr/ on 127.0.0.1:18081, which proxies to http://127.0.0.1:18085, which the cache handles. The newest cache decision for request diag-c8 is stale_while_revalidate (reuse stage): a cached response was reused. The cache then recorded the summary decision stale_reuse for the same request; this is its specific cause. A background refresh this request triggered then recorded response_stored (publication stage); it updates the cache for later requests and did not serve this one."
       },
-      "seconds": 1.785
+      "seconds": 1.788
     },
     {
       "diagnosed_request_id": "diag-c10-0",
       "id": "C10-deciding-sample-capped",
       "oracle": {
         "conclusion": "likely",
+        "deciding": "response_stored",
         "decisions": [
           [
             "fresh_hit",
@@ -527,9 +879,9 @@
         }
       },
       "product": {
-        "api_seconds": 0.001,
+        "api_seconds": 0.002,
         "background": [],
-        "bytes_read": 5578,
+        "bytes_read": 7480,
         "cli_matches_api": true,
         "code": "cache.stored_observed",
         "conclusion": "likely",
@@ -583,16 +935,77 @@
         },
         "provider": "not_used",
         "question": "cache",
-        "records_read": 19,
-        "server_duration_ms": 0
+        "records_read": 24,
+        "server_duration_ms": 0,
+        "summary": "The serving configuration selects the prefix location /api/ on 127.0.0.1:18081, which proxies to http://127.0.0.1:18083, which the cache handles. The newest cache decision for request diag-c10-0 is response_stored (publication stage): the response came from the upstream and was stored."
       },
-      "seconds": 1.221
+      "seconds": 1.312
+    },
+    {
+      "diagnosed_request_id": "diag-c14",
+      "id": "C14-reload-in-flight",
+      "oracle": {
+        "conclusion": "unknown",
+        "deciding": "response_stored",
+        "decisions": [
+          [
+            "response_stored",
+            "publication",
+            true,
+            false
+          ]
+        ],
+        "finding": "evidence.stale_generation",
+        "policy": {
+          "action_cacheable": true,
+          "cookie_bypass": false,
+          "decision_samples": true,
+          "enabled": true,
+          "method_cacheable": true,
+          "route": true
+        }
+      },
+      "product": {
+        "api_seconds": 0.001,
+        "background": [],
+        "bytes_read": 0,
+        "cli_matches_api": true,
+        "code": "evidence.stale_generation",
+        "conclusion": "unknown",
+        "decisions": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "for_request": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "policy": {
+          "action_cacheable": true,
+          "cookie_bypass": false,
+          "decision_samples": true,
+          "enabled": true,
+          "method_cacheable": true,
+          "route": true
+        },
+        "provider": "not_used",
+        "question": "cache",
+        "records_read": 0,
+        "server_duration_ms": 0,
+        "summary": "The request reference predates the serving target: serving generation 2 handled the request the deciding cache decision (response_stored) was made for, and the simulation describes generation 3. The cache policy describes the current target, not necessarily the one that handled the request."
+      },
+      "seconds": 3.276
     },
     {
       "diagnosed_request_id": "diag-c9",
       "id": "C9-shared-request-id",
       "oracle": {
         "conclusion": "unknown",
+        "deciding": null,
         "decisions": [
           [
             "cookie_bypass",
@@ -655,15 +1068,71 @@
         "provider": "not_used",
         "question": "cache",
         "records_read": 0,
-        "server_duration_ms": 0
+        "server_duration_ms": 0,
+        "summary": "The serving configuration selects the prefix location /api/ on 127.0.0.1:18081, which proxies to http://127.0.0.1:18083, which the cache handles. 2 requests to this path used request ID diag-c9 in the last 60 seconds, and the cache recorded decisions for each, so they cannot say which request you mean."
       },
-      "seconds": 0.421
+      "seconds": 0.352
     },
     {
       "diagnosed_request_id": "diag-c11",
       "id": "C11-get-diagnosed-as-head",
       "oracle": {
         "conclusion": "unknown",
+        "deciding": null,
+        "decisions": [
+          [
+            "response_stored",
+            "publication",
+            false,
+            false
+          ]
+        ],
+        "finding": "evidence.ambiguous",
+        "policy": {
+          "action_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true,
+          "enabled": true,
+          "method_cacheable": true,
+          "route": true
+        }
+      },
+      "product": {
+        "api_seconds": 0.002,
+        "background": [],
+        "bytes_read": 0,
+        "cli_matches_api": true,
+        "code": "evidence.ambiguous",
+        "conclusion": "unknown",
+        "decisions": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "for_request": [],
+        "policy": {
+          "action_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true,
+          "enabled": true,
+          "method_cacheable": true,
+          "route": true
+        },
+        "provider": "not_used",
+        "question": "cache",
+        "records_read": 0,
+        "server_duration_ms": 0,
+        "summary": "The serving configuration selects the prefix location /api/ on 127.0.0.1:18081, which proxies to http://127.0.0.1:18083, which the cache handles. The cache recorded 1 decision(s) under request ID diag-c11 in the last 60 seconds, but none for a HEAD request on 127.0.0.1:18081, so they describe a different request and decide nothing for this one."
+      },
+      "seconds": 0.128
+    },
+    {
+      "diagnosed_request_id": "diag-c12",
+      "id": "C12-other-listener",
+      "oracle": {
+        "conclusion": "unknown",
+        "deciding": null,
         "decisions": [
           [
             "response_stored",
@@ -707,15 +1176,297 @@
         "provider": "not_used",
         "question": "cache",
         "records_read": 0,
-        "server_duration_ms": 0
+        "server_duration_ms": 0,
+        "summary": "The serving configuration selects the prefix location /api/ on 127.0.0.1:18086, which proxies to http://127.0.0.1:18083, which the cache handles. The cache recorded 1 decision(s) under request ID diag-c12 in the last 60 seconds, but none for a GET request on 127.0.0.1:18086, so they describe a different request and decide nothing for this one."
       },
-      "seconds": 0.134
+      "seconds": 0.31
     },
     {
-      "diagnosed_request_id": "diag-c12",
-      "id": "C12-other-listener",
+      "diagnosed_request_id": null,
+      "id": "C15-no-id-other-listener",
       "oracle": {
         "conclusion": "unknown",
+        "deciding": null,
+        "decisions": [
+          [
+            "response_stored",
+            "publication",
+            false,
+            false
+          ]
+        ],
+        "finding": "cache.no_evidence",
+        "policy": {
+          "action_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true,
+          "enabled": true,
+          "method_cacheable": true,
+          "route": true
+        }
+      },
+      "product": {
+        "api_seconds": 0.001,
+        "background": [],
+        "bytes_read": 0,
+        "cli_matches_api": true,
+        "code": "cache.no_evidence",
+        "conclusion": "unknown",
+        "decisions": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "for_request": [],
+        "policy": {
+          "action_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true,
+          "enabled": true,
+          "method_cacheable": true,
+          "route": true
+        },
+        "provider": "not_used",
+        "question": "cache",
+        "records_read": 0,
+        "server_duration_ms": 0,
+        "summary": "The serving configuration selects the prefix location /api/ on 127.0.0.1:18086, which proxies to http://127.0.0.1:18083, which the cache handles. The cache recorded 1 outcome decision(s) for this path in the last 60 seconds, but none for a GET request on 127.0.0.1:18086 to /api/c12, so they describe other requests and decide nothing for this one."
+      },
+      "seconds": 0.019
+    },
+    {
+      "diagnosed_request_id": null,
+      "id": "C15b-no-id-other-method",
+      "oracle": {
+        "conclusion": "unknown",
+        "deciding": null,
+        "decisions": [
+          [
+            "response_stored",
+            "publication",
+            false,
+            false
+          ]
+        ],
+        "finding": "cache.no_evidence",
+        "policy": {
+          "action_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true,
+          "enabled": true,
+          "method_cacheable": true,
+          "route": true
+        }
+      },
+      "product": {
+        "api_seconds": 0.001,
+        "background": [],
+        "bytes_read": 0,
+        "cli_matches_api": true,
+        "code": "cache.no_evidence",
+        "conclusion": "unknown",
+        "decisions": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "for_request": [],
+        "policy": {
+          "action_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true,
+          "enabled": true,
+          "method_cacheable": true,
+          "route": true
+        },
+        "provider": "not_used",
+        "question": "cache",
+        "records_read": 0,
+        "server_duration_ms": 0,
+        "summary": "The serving configuration selects the prefix location /api/ on 127.0.0.1:18081, which proxies to http://127.0.0.1:18083, which the cache handles. The cache recorded 1 outcome decision(s) for this path in the last 60 seconds, but none for a HEAD request on 127.0.0.1:18081 to /api/c12, so they describe other requests and decide nothing for this one."
+      },
+      "seconds": 0.017
+    },
+    {
+      "diagnosed_request_id": null,
+      "id": "C15c-no-id-same-scope",
+      "oracle": {
+        "conclusion": "likely",
+        "deciding": "response_stored",
+        "decisions": [
+          [
+            "response_stored",
+            "publication",
+            false,
+            false
+          ]
+        ],
+        "finding": "cache.stored_observed",
+        "policy": {
+          "action_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true,
+          "enabled": true,
+          "method_cacheable": true,
+          "route": true
+        }
+      },
+      "product": {
+        "api_seconds": 0.0,
+        "background": [],
+        "bytes_read": 0,
+        "cli_matches_api": true,
+        "code": "cache.stored_observed",
+        "conclusion": "likely",
+        "decisions": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "for_request": [],
+        "policy": {
+          "action_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true,
+          "enabled": true,
+          "method_cacheable": true,
+          "route": true
+        },
+        "provider": "not_used",
+        "question": "cache",
+        "records_read": 0,
+        "server_duration_ms": 0,
+        "summary": "The serving configuration selects the prefix location /api/ on 127.0.0.1:18081, which proxies to http://127.0.0.1:18083, which the cache handles. The newest cache decision for this path is response_stored (publication stage): the response came from the upstream and was stored."
+      },
+      "seconds": 0.017
+    },
+    {
+      "diagnosed_request_id": "diag-c13",
+      "id": "C13-env-backed-listener",
+      "oracle": {
+        "conclusion": "likely",
+        "deciding": "response_stored",
+        "decisions": [
+          [
+            "response_stored",
+            "publication",
+            true,
+            false
+          ]
+        ],
+        "finding": "cache.stored_observed",
+        "policy": {
+          "action_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true,
+          "enabled": true,
+          "method_cacheable": true,
+          "route": true
+        }
+      },
+      "product": {
+        "api_seconds": 0.001,
+        "background": [],
+        "bytes_read": 0,
+        "cli_matches_api": true,
+        "code": "cache.stored_observed",
+        "conclusion": "likely",
+        "decisions": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "for_request": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "policy": {
+          "action_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true,
+          "enabled": true,
+          "method_cacheable": true,
+          "route": true
+        },
+        "provider": "not_used",
+        "question": "cache",
+        "records_read": 0,
+        "server_duration_ms": 0,
+        "summary": "The serving configuration selects the prefix location /api/ on ${env:FIXTURE_CACHE_LISTEN}, which proxies to http://127.0.0.1:18083, which the cache handles. The newest cache decision for request diag-c13 is response_stored (publication stage): the response came from the upstream and was stored."
+      },
+      "seconds": 0.288
+    },
+    {
+      "diagnosed_request_id": "diag-c13",
+      "id": "C13b-env-backed-listener-named",
+      "oracle": {
+        "conclusion": "likely",
+        "deciding": "response_stored",
+        "decisions": [
+          [
+            "response_stored",
+            "publication",
+            true,
+            false
+          ]
+        ],
+        "finding": "cache.stored_observed",
+        "policy": {
+          "action_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true,
+          "enabled": true,
+          "method_cacheable": true,
+          "route": true
+        }
+      },
+      "product": {
+        "api_seconds": 0.001,
+        "background": [],
+        "bytes_read": 0,
+        "cli_matches_api": true,
+        "code": "cache.stored_observed",
+        "conclusion": "likely",
+        "decisions": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "for_request": [
+          [
+            "response_stored",
+            "publication"
+          ]
+        ],
+        "policy": {
+          "action_cacheable": true,
+          "cookie_bypass": true,
+          "decision_samples": true,
+          "enabled": true,
+          "method_cacheable": true,
+          "route": true
+        },
+        "provider": "not_used",
+        "question": "cache",
+        "records_read": 0,
+        "server_duration_ms": 0,
+        "summary": "The serving configuration selects the prefix location /api/ on ${env:FIXTURE_CACHE_LISTEN}, which proxies to http://127.0.0.1:18083, which the cache handles. The newest cache decision for request diag-c13 is response_stored (publication stage): the response came from the upstream and was stored."
+      },
+      "seconds": 0.018
+    },
+    {
+      "diagnosed_request_id": "diag-c16c",
+      "id": "C16c-cache-path-no-access-log",
+      "oracle": {
+        "conclusion": "unknown",
+        "deciding": null,
         "decisions": [
           [
             "response_stored",
@@ -735,7 +1486,7 @@
         }
       },
       "product": {
-        "api_seconds": 0.003,
+        "api_seconds": 0.002,
         "background": [],
         "bytes_read": 0,
         "cli_matches_api": true,
@@ -759,15 +1510,17 @@
         "provider": "not_used",
         "question": "cache",
         "records_read": 0,
-        "server_duration_ms": 0
+        "server_duration_ms": 0,
+        "summary": "The serving configuration selects the prefix location /api/ on 127.0.0.1:18081, which proxies to http://127.0.0.1:18083, which the cache handles. The cache recorded 1 decision(s) under request ID diag-c16c in the last 60 seconds, but none for a GET request on 127.0.0.1:18081, so they describe a different request and decide nothing for this one."
       },
-      "seconds": 0.288
+      "seconds": 0.275
     },
     {
-      "diagnosed_request_id": "diag-c13",
-      "id": "C13-env-backed-listener",
+      "diagnosed_request_id": "diag-c16c",
+      "id": "C16d-rewritten-path-no-access-log",
       "oracle": {
         "conclusion": "likely",
+        "deciding": "response_stored",
         "decisions": [
           [
             "response_stored",
@@ -779,7 +1532,7 @@
         "finding": "cache.stored_observed",
         "policy": {
           "action_cacheable": true,
-          "cookie_bypass": true,
+          "cookie_bypass": false,
           "decision_samples": true,
           "enabled": true,
           "method_cacheable": true,
@@ -787,7 +1540,7 @@
         }
       },
       "product": {
-        "api_seconds": 0.005,
+        "api_seconds": 0.002,
         "background": [],
         "bytes_read": 0,
         "cli_matches_api": true,
@@ -807,7 +1560,7 @@
         ],
         "policy": {
           "action_cacheable": true,
-          "cookie_bypass": true,
+          "cookie_bypass": false,
           "decision_samples": true,
           "enabled": true,
           "method_cacheable": true,
@@ -816,72 +1569,17 @@
         "provider": "not_used",
         "question": "cache",
         "records_read": 0,
-        "server_duration_ms": 0
+        "server_duration_ms": 0,
+        "summary": "The serving configuration selects the prefix location /legacy/ on 127.0.0.1:18081, which proxies to http://127.0.0.1:18083, which the cache handles. The newest cache decision for request diag-c16c is response_stored (publication stage): the response came from the upstream and was stored."
       },
-      "seconds": 0.28
-    },
-    {
-      "diagnosed_request_id": "diag-c13",
-      "id": "C13b-env-backed-listener-named",
-      "oracle": {
-        "conclusion": "likely",
-        "decisions": [
-          [
-            "response_stored",
-            "publication",
-            true,
-            false
-          ]
-        ],
-        "finding": "cache.stored_observed",
-        "policy": {
-          "action_cacheable": true,
-          "cookie_bypass": true,
-          "decision_samples": true,
-          "enabled": true,
-          "method_cacheable": true,
-          "route": true
-        }
-      },
-      "product": {
-        "api_seconds": 0.003,
-        "background": [],
-        "bytes_read": 0,
-        "cli_matches_api": true,
-        "code": "cache.stored_observed",
-        "conclusion": "likely",
-        "decisions": [
-          [
-            "response_stored",
-            "publication"
-          ]
-        ],
-        "for_request": [
-          [
-            "response_stored",
-            "publication"
-          ]
-        ],
-        "policy": {
-          "action_cacheable": true,
-          "cookie_bypass": true,
-          "decision_samples": true,
-          "enabled": true,
-          "method_cacheable": true,
-          "route": true
-        },
-        "provider": "not_used",
-        "question": "cache",
-        "records_read": 0,
-        "server_duration_ms": 0
-      },
-      "seconds": 0.034
+      "seconds": 0.038
     },
     {
       "diagnosed_request_id": "diag-c5-samples-off",
       "id": "C5-samples-off",
       "oracle": {
         "conclusion": "unknown",
+        "deciding": null,
         "decisions": [],
         "finding": "cache.no_evidence",
         "policy": {
@@ -913,9 +1611,10 @@
         "provider": "not_used",
         "question": "cache",
         "records_read": 1,
-        "server_duration_ms": 0
+        "server_duration_ms": 0,
+        "summary": "The serving configuration selects the prefix location /api/ on 127.0.0.1:18081, which proxies to http://127.0.0.1:18083, which the cache handles, but decision samples are off (cache.decision_samples = false), so no cache decision for this path is recorded."
       },
-      "seconds": 0.146
+      "seconds": 0.187
     }
   ],
   "failures": [],
@@ -978,9 +1677,9 @@
           "status": 200
         }
       ],
-      "base_version": "3588edb835f0ec0a",
+      "base_version": "4acab726ab6778fb",
       "boot_changed": false,
-      "boot_id": "94f486756431",
+      "boot_id": "c8cd308e386f",
       "config_state": "file_owned_clean",
       "disk_simulated": null,
       "file_record": {
@@ -1034,8 +1733,8 @@
         "marker": "PORTAL-FALLBACK",
         "status": 200
       },
-      "seconds": 0.05,
-      "serving_version_suffix": "3065642ea590",
+      "seconds": 0.036,
+      "serving_version_suffix": "fb144792010b",
       "simulated": {
         "match": "/api/",
         "match_type": "exact",
@@ -1045,9 +1744,9 @@
     },
     {
       "attempts": null,
-      "base_version": "3588edb835f0ec0a",
+      "base_version": "4acab726ab6778fb",
       "boot_changed": false,
-      "boot_id": "94f486756431",
+      "boot_id": "c8cd308e386f",
       "config_state": "file_owned_clean",
       "disk_simulated": null,
       "file_record": null,
@@ -1068,7 +1767,7 @@
         "api_seconds": 0.001,
         "attempts": [],
         "attribution": "unattributed",
-        "bytes_read": 1124,
+        "bytes_read": 1123,
         "cli_matches_api": true,
         "code": "evidence.observation_unavailable",
         "conclusion": "unknown",
@@ -1083,8 +1782,8 @@
       },
       "responder": null,
       "response": null,
-      "seconds": 0.016,
-      "serving_version_suffix": "3065642ea590",
+      "seconds": 0.015,
+      "serving_version_suffix": "fb144792010b",
       "simulated": {
         "match": "/api/",
         "match_type": "exact",
@@ -1101,9 +1800,9 @@
           "status": 200
         }
       ],
-      "base_version": "3588edb835f0ec0a",
+      "base_version": "4acab726ab6778fb",
       "boot_changed": false,
-      "boot_id": "94f486756431",
+      "boot_id": "c8cd308e386f",
       "config_state": "file_owned_clean",
       "disk_simulated": {
         "match": "/api/",
@@ -1143,7 +1842,7 @@
           ]
         ],
         "attribution": "observed",
-        "bytes_read": 1505,
+        "bytes_read": 1504,
         "cli_matches_api": true,
         "code": "route.unexpected_selection",
         "conclusion": "likely",
@@ -1161,8 +1860,8 @@
         "marker": "PORTAL-FALLBACK",
         "status": 200
       },
-      "seconds": 0.029,
-      "serving_version_suffix": "3065642ea590",
+      "seconds": 0.026,
+      "serving_version_suffix": "fb144792010b",
       "simulated": {
         "match": "/api/",
         "match_type": "exact",
@@ -1179,9 +1878,9 @@
           "status": 200
         }
       ],
-      "base_version": "0f5dd0264cc2bcf0",
+      "base_version": "4397a88d6744f375",
       "boot_changed": false,
-      "boot_id": "94f486756431",
+      "boot_id": "c8cd308e386f",
       "config_state": "file_owned_clean",
       "disk_simulated": null,
       "file_record": {
@@ -1217,7 +1916,7 @@
           ]
         ],
         "attribution": "observed",
-        "bytes_read": 1889,
+        "bytes_read": 1888,
         "cli_matches_api": true,
         "code": "route.selection_observed",
         "conclusion": "observed",
@@ -1235,8 +1934,8 @@
         "marker": "API-EXPECTED",
         "status": 200
       },
-      "seconds": 0.144,
-      "serving_version_suffix": "7e14cc09e4c2",
+      "seconds": 0.134,
+      "serving_version_suffix": "049db131828d",
       "simulated": {
         "match": "/api/",
         "match_type": "prefix",
@@ -1252,9 +1951,9 @@
           "outcome": "upstream_connect_failed"
         }
       ],
-      "base_version": "0f5dd0264cc2bcf0",
+      "base_version": "4397a88d6744f375",
       "boot_changed": false,
-      "boot_id": "94f486756431",
+      "boot_id": "c8cd308e386f",
       "config_state": "file_owned_clean",
       "disk_simulated": null,
       "file_record": {
@@ -1290,7 +1989,7 @@
           ]
         ],
         "attribution": "observed",
-        "bytes_read": 2289,
+        "bytes_read": 2288,
         "cli_matches_api": true,
         "code": "upstream.error_observed",
         "conclusion": "observed",
@@ -1308,8 +2007,8 @@
         "marker": null,
         "status": 502
       },
-      "seconds": 0.02,
-      "serving_version_suffix": "7e14cc09e4c2",
+      "seconds": 0.021,
+      "serving_version_suffix": "049db131828d",
       "simulated": {
         "match": "/api/",
         "match_type": "prefix",
@@ -1319,9 +2018,9 @@
     },
     {
       "attempts": null,
-      "base_version": "0f5dd0264cc2bcf0",
+      "base_version": "4397a88d6744f375",
       "boot_changed": true,
-      "boot_id": "88250e40a9ef",
+      "boot_id": "37d4ca1a2ed7",
       "config_state": "file_owned_clean",
       "disk_simulated": null,
       "file_record": {
@@ -1361,8 +2060,8 @@
       },
       "responder": null,
       "response": null,
-      "seconds": 0.129,
-      "serving_version_suffix": "7e14cc09e4c2",
+      "seconds": 0.131,
+      "serving_version_suffix": "049db131828d",
       "simulated": {
         "match": "/api/",
         "match_type": "prefix",
@@ -1384,9 +2083,9 @@
           "status": 200
         }
       ],
-      "base_version": "1dae5e6c0b3c4977",
+      "base_version": "3c21829df337894b",
       "boot_changed": false,
-      "boot_id": "88250e40a9ef",
+      "boot_id": "37d4ca1a2ed7",
       "config_state": "file_owned_clean",
       "disk_simulated": null,
       "file_record": {
@@ -1427,7 +2126,7 @@
           ]
         ],
         "attribution": "observed",
-        "bytes_read": 1276,
+        "bytes_read": 1277,
         "cli_matches_api": true,
         "code": "route.selection_observed",
         "conclusion": "observed",
@@ -1445,8 +2144,8 @@
         "marker": "API-EXPECTED",
         "status": 200
       },
-      "seconds": 0.231,
-      "serving_version_suffix": "5f475bee3d9e",
+      "seconds": 0.289,
+      "serving_version_suffix": "aa0064bcb913",
       "simulated": {
         "match": "/api/",
         "match_type": "prefix",
@@ -1463,9 +2162,9 @@
           "status": 200
         }
       ],
-      "base_version": "a4b04f2d88f5e3cd",
+      "base_version": "b0d9a17eba15f0c8",
       "boot_changed": false,
-      "boot_id": "88250e40a9ef",
+      "boot_id": "37d4ca1a2ed7",
       "config_state": "file_owned_clean",
       "disk_simulated": null,
       "file_record": {
@@ -1492,7 +2191,7 @@
         "upstream_reason": null
       },
       "product": {
-        "api_seconds": 0.001,
+        "api_seconds": 0.002,
         "attempts": [
           [
             "127.0.0.1:18085",
@@ -1519,8 +2218,8 @@
         "marker": "SLOW-OK",
         "status": 200
       },
-      "seconds": 6.026,
-      "serving_version_suffix": "f71c71b18491",
+      "seconds": 6.071,
+      "serving_version_suffix": "97df995156b9",
       "simulated": {
         "match": "/slow/",
         "match_type": "prefix",
@@ -1530,5 +2229,5 @@
     }
   ],
   "schema": "jul.askjul.diagnose-native-evidence.v5",
-  "seconds": 14.37
+  "seconds": 23.805
 }

@@ -1,6 +1,6 @@
 Ask Jul Diagnose #804 cache-question disposable fixture evidence
 Date: 2026-12-16
-Source base: 1aa929ef (#818 fourth review-fix head)
+Source base: 525ac182 (#818 fifth review-fix head)
 The working tree included the #804 cache question (contract, classifier,
 admin/CLI/Console wiring), the cache fixture and their focused tests, and the
 #819 review fixes: per-request decision correlation, the Console sent_under
@@ -10,7 +10,13 @@ a shared request ID, and the 8-decision cap keeping the deciding sample, then
 the third review's fix: a decision decides only for a request with the same
 ID, method and listener (the refresh keeps its trigger's exchange), then
 the fourth review's fix: the listener binds by its resolved address, so an
-${env:NAME} listen correlates like the literal address.
+${env:NAME} listen correlates like the literal address, then the fifth
+review's fixes: each decision keeps the serving generation and the client's
+path from dispatch (before location rewrites), the access record keeps the
+client path privately, a request without an ID binds by method, listener
+and path, stale_if_error is context rather than reuse, a specific no-store
+or private cause is named over capture_not_stored, and the CLI omits
+question unless --question is given.
 C6 and C7 reproduce the first review case: a stored response, then another
 request bypassing the same path. C8 (a STALE response whose background
 refresh stores a new body), C9 (two requests under one ID with access logging
@@ -20,7 +26,16 @@ diagnosed on a second listener, 18086), both with access logging off,
 reproduce the third review's two cases. C13 and C13b (the 18081 listener
 written as ${env:FIXTURE_CACHE_LISTEN}, diagnosed without and with an
 explicit listen) reproduce the fourth review's case; both returned
-evidence.ambiguous on the previous head a65865d2.
+evidence.ambiguous on the previous head a65865d2. The fifth review's cases:
+C14 (a reload while the origin delays a response stored afterwards, access
+logging off), C15/C15b/C15c (no request ID, another listener, another method,
+the same scope), C16/C16b/C16c/C16d (a /legacy/ request rewritten to /api/,
+diagnosed by each path, with and without the access log), C17 (a purge
+during stale-if-error validation; the client gets the origin's 503 with
+X-Cache: MISS) and C18/C18b (origin no-store and private). On the previous
+head 61f686b7, C14 returned current evidence, C15 and C15b decided from the
+other scope, C16 found no evidence and C16b claimed the decision, C17
+returned cache.reuse_observed and C18/C18b named capture_not_stored.
 
 Build commands:
   go build -buildvcs=true -o /tmp/jul804 ./cmd/jul
@@ -32,9 +47,9 @@ Fixture commands:
   python3 scripts/askjul-diagnose-fixture.py --jul /tmp/jul804full --evidence /tmp/ev804f/full.json
 
 Results:
-  self-test: PASS, 73 cases, next checks for 8 scenarios
-  Lean: PASS 8 route and 14 cache scenarios in 14.37s
-  Full: PASS 8 route and 14 cache scenarios in 14.67s
+  self-test: PASS, 84 cases, next checks for 8 scenarios
+  Lean: PASS 8 route and 25 cache scenarios in 23.805s
+  Full: PASS 8 route and 25 cache scenarios in 24.347s
   Both runs: permissions and negative controls passed.
 
 Evidence:

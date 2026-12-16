@@ -1896,7 +1896,17 @@ decisions for both, the finding is `evidence.ambiguous` (`unknown`) and asks
 for a unique `X-Request-ID`. Up to 8 decisions are shown; the deciding one
 and the others made for the request are kept first, so the cap never hides
 the decision behind the finding. Inspection never shows the request ID a
-decision was made for. A decision recorded before the serving generation activated, or a
+decision was made for. Without `--request-id`, only a decision for the
+diagnosed method, listener and path decides. Decisions are bound to the path
+the client sent, before any location `rewrite`, so diagnose a rewritten
+request by its original path; the finding explains the rewrite. A request
+dispatched by the serving generation before a reload reports
+`evidence.stale_generation` even when its response was stored afterwards.
+`stale_if_error` and other validation steps are context, not outcomes: a
+request that recorded only those reports `cache.no_evidence` and names the
+steps. When the origin forbids storage, the finding names the specific
+cause (`response_no_store`, `response_private`) rather than
+`capture_not_stored`. A decision recorded before the serving generation activated, or a
 `--request-id` record that names an upstream responder when the decision is a
 reuse, lowers the conclusion to `unknown` and adds a copyable request to send
 again. `--sent-under-version` and `--sent-under-boot` (the Console's "Sent

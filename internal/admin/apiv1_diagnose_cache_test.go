@@ -96,7 +96,8 @@ func TestDiagnoseCacheThroughRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := c.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("x")) }))
+	h := c.HandlerForRoute(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("x")) }),
+		cache.CompileRouteCacheConfig("", false, nil).WithListen("127.0.0.1:18081"))
 	for _, path := range []string{"/app/page?debug=1", "/app/other"} {
 		req := httptest.NewRequest("GET", "http://example.com"+path, nil)
 		req.Header.Set("Cache-Control", "no-store")
@@ -191,9 +192,9 @@ func TestDiagnoseCacheReadDecisions(t *testing.T) {
 	t.Run("newest decision for the exact path", func(t *testing.T) {
 		cfg := cacheDiagnoseConfig(true)
 		fake := &countingInspector{decisions: []cache.CacheDecision{
-			{Reason: "response_stored", Stage: "publication", Path: "/app/page", ObservedAt: now.Add(-2 * time.Second)},
-			{Reason: "fresh_hit", Stage: "reuse", Path: "/app/page", ObservedAt: now.Add(-time.Second), NextStep: "Inspect its age."},
-			{Reason: "cookie_bypass", Stage: "bypass", Path: "/app/page2", ObservedAt: now},
+			{Reason: "response_stored", Stage: "publication", Path: "/app/page", ObservedAt: now.Add(-2 * time.Second), Method: "GET", Listen: "127.0.0.1:18081"},
+			{Reason: "fresh_hit", Stage: "reuse", Path: "/app/page", ObservedAt: now.Add(-time.Second), NextStep: "Inspect its age.", Method: "GET", Listen: "127.0.0.1:18081"},
+			{Reason: "cookie_bypass", Stage: "bypass", Path: "/app/page2", ObservedAt: now, Method: "GET", Listen: "127.0.0.1:18081"},
 		}}
 		s := newTestServer(t, legacy, cacheDiagnoseDeps(cfg, fake))
 		d := post(s, cacheBody)
@@ -297,11 +298,43 @@ func TestDiagnoseCacheReadDecisions(t *testing.T) {
 		}
 	})
 
+	t.Run("a rewriting location reads the rewritten path and binds the client path", func(t *testing.T) {
+		cfg := cacheDiagnoseConfig(true)
+		cfg.Servers[0].Locations[1].Rewrites = []config.RewriteConfig{{Pattern: "^/app/old$", Replacement: "/app/page", Flag: "last"}}
+		fake := &countingInspector{decisions: []cache.CacheDecision{
+			{Reason: "response_stored", Stage: "publication", Path: "/app/page", ClientPath: "/app/old", ObservedAt: now, RequestID: "old-1", Method: "GET", Listen: "127.0.0.1:18081"},
+		}}
+		s := newTestServer(t, legacy, cacheDiagnoseDeps(cfg, fake))
+		d := post(s, `{"question":"cache","host":"example.com","path":"/app/old","request_id":"old-1"}`)
+		if d.Code != adminapi.DiagnosisCacheStoredObserved || fake.selectors[0].Prefix != "/app/page" {
+			t.Fatalf("/app/old: %s %q %+v", d.Code, d.Summary, fake.selectors)
+		}
+		d = post(s, `{"question":"cache","host":"example.com","path":"/app/page","request_id":"old-1"}`)
+		if d.Code == adminapi.DiagnosisCacheStoredObserved || d.Conclusion != adminapi.ConclusionUnknown {
+			t.Fatalf("/app/page: %s %q", d.Code, d.Summary)
+		}
+	})
+
+	t.Run("a decision from an earlier serving generation is stale", func(t *testing.T) {
+		cfg := cacheDiagnoseConfig(true)
+		fake := &countingInspector{decisions: []cache.CacheDecision{
+			{Reason: "response_stored", Stage: "publication", Path: "/app/page", ObservedAt: now, Method: "GET", Listen: "127.0.0.1:18081", Generation: 2},
+		}}
+		deps := cacheDiagnoseDeps(cfg, fake)
+		deps.LiveSnapshot = func() server.LiveSnapshot {
+			return server.LiveSnapshot{EffectiveConfig: cfg, RawConfig: cfg, EffectiveVersion: "ev1:cache", Generation: 3, ActivatedAt: time.Now().Add(-time.Hour)}
+		}
+		d := post(newTestServer(t, legacy, deps), cacheBody)
+		if d.Code != adminapi.DiagnosisStaleGeneration || d.Freshness.State != "stale" {
+			t.Fatalf("%s %q", d.Code, d.Summary)
+		}
+	})
+
 	t.Run("root path falls back to the host selector", func(t *testing.T) {
 		cfg := cacheDiagnoseConfig(true)
 		cfg.Servers[0].Locations[1].Match.Path = "/"
 		cfg.Servers[0].Locations = cfg.Servers[0].Locations[1:]
-		fake := &countingInspector{decisions: []cache.CacheDecision{{Reason: "response_private", Stage: "admission", Path: "/", ObservedAt: now}}}
+		fake := &countingInspector{decisions: []cache.CacheDecision{{Reason: "response_private", Stage: "admission", Path: "/", ObservedAt: now, Method: "GET", Listen: "127.0.0.1:18081"}}}
 		s := newTestServer(t, legacy, cacheDiagnoseDeps(cfg, fake))
 		d := post(s, `{"question":"cache","host":"example.com","path":"/"}`)
 		if d.Code != adminapi.DiagnosisCacheNotStored || fake.selectors[0].Kind != cache.SelectorHost {

@@ -280,6 +280,7 @@ func (s *Server) observeTail(ctx context.Context, access diagnose.ObservationSta
 				Status: e.Status, UpstreamReason: e.UpstreamReason,
 				Generation: e.Generation, AttemptsTotal: e.AttemptsTotal,
 				AttemptsTruncated: e.AttemptsTruncated, Responder: e.Responder,
+				ClientPath: e.ClientPath,
 			}
 			for _, at := range e.Attempts {
 				rec.Attempts = append(rec.Attempts, adminapi.DiagnosisAttempt{N: at.N, Backend: at.Backend, Outcome: at.Outcome, Status: at.Status})
@@ -379,6 +380,7 @@ func (s *Server) simulateServing(live server.LiveSnapshot, scope adminapi.Diagno
 		BackendsKnown:  backendsKnown,
 		Location:       effectiveLoc,
 		ServingListen:  cfg.Servers[ex.ServerIndex].Listen,
+		CachePath:      ex.RewrittenPath,
 	}
 	if lp.Secure {
 		sim.Scheme = "https"
@@ -673,7 +675,13 @@ func (s *Server) observeCache(ctx context.Context, cfg *config.Config, sim diagn
 		in.State = diagnose.CacheUnavailable
 		return in, false
 	}
-	sel, err := cache.ParseInspectionSelector(cache.Selector{Kind: cache.SelectorPrefix, Host: scope.Host, Prefix: scope.Path}, cfg)
+	// A rewriting location keys the cache on the rewritten path; each
+	// decision there records the path its client sent.
+	path := scope.Path
+	if sim.CachePath != "" {
+		path = sim.CachePath
+	}
+	sel, err := cache.ParseInspectionSelector(cache.Selector{Kind: cache.SelectorPrefix, Host: scope.Host, Prefix: path}, cfg)
 	if err != nil {
 		// A prefix refuses "/" and some literal paths; the host selector
 		// reads the same decisions, filtered to the path below.
@@ -695,10 +703,11 @@ func (s *Server) observeCache(ctx context.Context, cfg *config.Config, sim diagn
 		return in, false
 	}
 	for _, d := range data.Decisions {
-		if d.Path != scope.Path {
+		if d.Path != path {
 			continue
 		}
-		in.Decisions = append(in.Decisions, diagnose.CacheDecision{Reason: d.Reason, Stage: d.Stage, NextStep: d.NextStep, Time: d.ObservedAt, HasQuery: d.HasQuery, RequestID: d.RequestID, Exchange: d.Exchange, Refresh: d.Refresh, Method: d.Method, Listen: d.Listen})
+		in.Decisions = append(in.Decisions, diagnose.CacheDecision{Reason: d.Reason, Stage: d.Stage, NextStep: d.NextStep, Time: d.ObservedAt, HasQuery: d.HasQuery, RequestID: d.RequestID, Exchange: d.Exchange, Refresh: d.Refresh, Method: d.Method, Listen: d.Listen,
+			Path: d.Path, ClientPath: d.ClientPath, Generation: d.Generation})
 	}
 	sort.SliceStable(in.Decisions, func(i, j int) bool { return in.Decisions[i].Time.After(in.Decisions[j].Time) })
 	in.State = diagnose.CacheRead

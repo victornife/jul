@@ -67,6 +67,10 @@ type Simulation struct {
 	// published value, which may be an unexpanded ${ENV} reference; never
 	// shown.
 	ServingListen string
+	// CachePath is the path the selected location's rewrites hand the
+	// cache, or "" when they do not change the diagnosed path. The cache
+	// records decisions under this path.
+	CachePath string
 }
 
 // ObservationState says what the access-log tail read produced.
@@ -103,7 +107,13 @@ type Record struct {
 	AttemptsTotal     int
 	AttemptsTruncated bool
 	Responder         string
+	// ClientPath is the path the client sent when a location rewrite changed
+	// it to Path, or "". The request is correlated by the path it was sent to.
+	ClientPath string
 }
+
+// sentTo is the path the client sent the recorded request to.
+func (r Record) sentTo() string { return orDefault(r.ClientPath, r.Path) }
 
 // attributed reports whether the record carries the attribution fields.
 func (r Record) attributed() bool { return r.Generation != 0 }
@@ -383,7 +393,9 @@ func ambiguity(in Input, matches []Record) string {
 		return "the record's method is " + r.Method + ", not " + in.Key.Method
 	case !strings.EqualFold(r.Host, in.Key.Host):
 		return "the record's host is " + r.Host + ", not " + in.Key.Host
-	case r.Path != in.Key.Path:
+	case r.sentTo() != in.Key.Path && r.ClientPath != "":
+		return "the record's request was sent to " + r.ClientPath + " (rewritten to " + r.Path + "), not " + in.Key.Path
+	case r.sentTo() != in.Key.Path:
 		return "the record's path is " + r.Path + ", not " + in.Key.Path
 	case in.Key.Inexact != "":
 		return in.Key.Inexact
@@ -464,6 +476,9 @@ func observedEvidence(id string, r Record) adminapi.DiagnosisEvidence {
 	}
 	if !r.Time.IsZero() {
 		ev.Time = r.Time.UTC().Format(time.RFC3339Nano)
+	}
+	if r.ClientPath != "" {
+		ev.Detail = "The client sent " + r.ClientPath + "; a location rewrite changed it to " + r.Path + ", the path the access log records."
 	}
 	if r.attributed() {
 		ev.Fact, ev.Generation = "outcome", r.Generation

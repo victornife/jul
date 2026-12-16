@@ -4,6 +4,8 @@
 package observability
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -210,5 +212,19 @@ func TestLogTailMasksSecretSourcedBackends(t *testing.T) {
 	e := tail.Snapshot(0)[0]
 	if e.Attempts[0].Backend != "127.0.0.1:18083" || e.Attempts[1].Backend != redact.Mask || e.Responder != redact.Mask {
 		t.Fatalf("entry = %+v, want only the secret-sourced backend masked", e)
+	}
+}
+
+func TestLogTailKeepsTheClientPathOffTheWire(t *testing.T) {
+	lt := NewLogTail(4)
+	lt.Log(middleware.AccessRecord{Path: "/api/v2", ClientPath: "/users/99999"})
+	lt.Log(middleware.AccessRecord{Path: "/api/"})
+	got := lt.Snapshot(0)
+	if got[0].ClientPath != "" || got[1].ClientPath != "/users/:id" {
+		t.Fatalf("client paths %q and %q, want \"\" and the sanitized /users/:id", got[0].ClientPath, got[1].ClientPath)
+	}
+	raw, err := json.Marshal(got[1])
+	if err != nil || strings.Contains(string(raw), "users") {
+		t.Fatalf("the client path is on the wire: %s %v", raw, err)
 	}
 }

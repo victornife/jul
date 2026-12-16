@@ -603,19 +603,32 @@ Rules, applied in order. The first that matches decides the finding:
    keeps its trigger's, carried past `background.Detach` by the cache);
    when the request ID's decisions come from more than one exchange, the
    finding is `evidence.ambiguous` (`unknown`) and asks for a unique
-   `X-Request-ID`. Without `request_id`, every decision for the path
-   is a candidate. The newest candidate whose reason records an outcome:
+   `X-Request-ID`. Without `request_id`, a decision is a candidate only when
+   it carries the scope's method and the selected listener; the others stay
+   context. Each sample keeps the path the client sent, captured by the
+   router before location rewrites, and the decisions are read and matched
+   by that path; the access record keeps the same client path privately (no
+   sink renders it) so a rewritten request's record correlates too. The
+   newest candidate whose reason records a completed outcome decides:
    `cache.bypass_observed`, `cache.not_stored_observed`,
    `cache.stored_observed`, `cache.reuse_observed` or
    `cache.reuse_refused_observed` (`likely`). Context-only reasons
-   (`revalidation_required`, `vary_changed`, `stale_if_error_extended`,
-   `memory_eviction`, `disk_eviction`) never decide. With no outcome decision
-   the finding is `cache.no_evidence`. Of more than 8 decisions, the
+   (`revalidation_required`, `vary_changed`, `stale_if_error`,
+   `stale_if_error_extended`, `memory_eviction`, `disk_eviction`) never
+   decide: `stale_if_error` records eligibility, not that the stale copy was
+   served. The generic `capture_not_stored` yields to a specific admission
+   cause of the same exchange (`response_no_store`, `response_private`, …).
+   With no outcome decision the finding is `cache.no_evidence`; when the
+   request has only context steps, the summary names them and the next check
+   is the first step's own check. Of more than 8 decisions, the
    deciding one and the newest made for the request are shown first, then
    the newest for the path, newest first, with a limitation naming the count.
-9. The conclusion becomes `unknown`, with a copyable request, when that
-   decision predates the serving generation's activation, or when it is a
-   reuse and the correlated record names an upstream responder.
+9. Each sample keeps the serving generation that dispatched its request. A
+   deciding decision from an earlier generation reports
+   `evidence.stale_generation` (`unknown`), naming both generations.
+10. The conclusion becomes `unknown`, with a copyable request, when that
+    decision predates the serving generation's activation, or when it is a
+    reuse and the correlated record names an upstream responder.
 
 Every decision reason in the cache's catalogue is either classified or listed
 as context. A Go test fails when a new reason is neither. Observed cache codes

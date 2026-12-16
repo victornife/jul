@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"jul/internal/cachemeta"
 	"jul/internal/middleware"
+	"jul/internal/respwriter"
 	"net/http"
 	"sort"
 	"strings"
@@ -522,6 +523,13 @@ type decisionOrigin struct {
 	// route's server block ("" when the handler has no route), so a decision
 	// is attributed only to a request with the same method and listener.
 	method, listen string
+	// generation is the serving handler generation that dispatched the
+	// request, so a decision recorded after a reload still names the
+	// generation that handled it.
+	generation uint64
+	// clientPath is the path the client sent when a location rewrite
+	// changed it before the cache ("" when unchanged).
+	clientPath string
 }
 
 type (
@@ -533,15 +541,19 @@ type (
 type exchange struct {
 	serial         uint64
 	method, listen string
+	generation     uint64
+	clientPath     string
 }
 
-// withExchange numbers r and records its method and route listener while
-// decision samples are on. Sampling off costs nothing per request.
+// withExchange numbers r and records its dispatch identity (method, route
+// listener, serving generation and client path) while decision samples are
+// on. Sampling off costs nothing per request.
 func (c *Cache) withExchange(r *http.Request, route *RouteCacheConfig) *http.Request {
 	if c == nil || c.samples.Load() == nil {
 		return r
 	}
-	ex := exchange{serial: c.exchanges.Add(1), method: r.Method}
+	_, generation := respwriter.ExchangeRegistryFrom(r.Context())
+	ex := exchange{serial: c.exchanges.Add(1), method: r.Method, generation: generation, clientPath: middleware.ClientPathFrom(r.Context())}
 	if route != nil {
 		ex.listen = route.listen
 	}
@@ -566,7 +578,7 @@ func originOf(r *http.Request) decisionOrigin {
 	refresh, _ := r.Context().Value(refreshContextKey{}).(bool)
 	ex, _ := r.Context().Value(exchangeContextKey{}).(exchange)
 	return decisionOrigin{requestID: middleware.RequestIDFrom(r.Context()), exchange: ex.serial, refresh: refresh,
-		method: ex.method, listen: ex.listen}
+		method: ex.method, listen: ex.listen, generation: ex.generation, clientPath: ex.clientPath}
 }
 
 // recordKeyDecision records a decision for key k made by origin by.
@@ -588,7 +600,7 @@ func (c *Cache) recordKeyDecision(k, reason string, by decisionOrigin) {
 		return
 	}
 	now := c.clock()
-	d := CacheDecision{Source: "observed", Stage: desc.stage, Summary: desc.summary, NextStep: desc.next, ResourceID: c.inspectionID(resourceKeyOf(host, uri)), Host: strings.Clone(host), Path: strings.Clone(path), HasQuery: strings.Contains(uri, "?"), Reason: reason, ObservedAt: now, ExpiresAt: now.Add(DecisionTTL), RequestID: strings.Clone(by.requestID), Exchange: by.exchange, Refresh: by.refresh, Method: by.method, Listen: by.listen}
+	d := CacheDecision{Source: "observed", Stage: desc.stage, Summary: desc.summary, NextStep: desc.next, ResourceID: c.inspectionID(resourceKeyOf(host, uri)), Host: strings.Clone(host), Path: strings.Clone(path), HasQuery: strings.Contains(uri, "?"), Reason: reason, ObservedAt: now, ExpiresAt: now.Add(DecisionTTL), RequestID: strings.Clone(by.requestID), Exchange: by.exchange, Refresh: by.refresh, Method: by.method, Listen: by.listen, Generation: by.generation, ClientPath: strings.Clone(by.clientPath)}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed || c.samples.Load() != b {

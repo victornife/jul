@@ -17,6 +17,7 @@ import (
 
 	"jul/internal/config"
 	"jul/internal/middleware"
+	"jul/internal/respwriter"
 )
 
 func BenchmarkInspectionVariants(b *testing.B) {
@@ -230,5 +231,38 @@ func TestRequestsSharingAnIDGetDistinctExchanges(t *testing.T) {
 	c.setDecisionSampling(false)
 	if r := httptest.NewRequest(http.MethodGet, "http://x/", nil); c.withExchange(r, nil) != r {
 		t.Fatal("sampling off still numbers requests")
+	}
+}
+
+// The dispatch identity is captured when the request enters the cache, so a
+// decision recorded later still names the generation and client path that
+// dispatched it.
+func TestDecisionsRecordTheDispatchIdentity(t *testing.T) {
+	c := newTestCache(t, config.CacheConfig{MemoryMaxSize: config.Size(1 << 20), DecisionSamples: true})
+	h := c.HandlerForRoute(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "max-age=60")
+		_, _ = w.Write([]byte("body"))
+	}), CompileRouteCacheConfig("", false, nil).WithListen("127.0.0.1:18081"))
+	r := httptest.NewRequest(http.MethodGet, "http://x/api/", nil)
+	r = r.WithContext(respwriter.WithExchangeRegistry(r.Context(), respwriter.NewExchangeRegistry(), 9))
+	h.ServeHTTP(httptest.NewRecorder(), middleware.WithClientPath(r, "/legacy/"))
+	direct := httptest.NewRequest(http.MethodGet, "http://x/api/", nil)
+	direct.Header.Set("Cache-Control", "no-store")
+	h.ServeHTTP(httptest.NewRecorder(), direct)
+
+	buf := c.samples.Load()
+	buf.mu.Lock()
+	defer buf.mu.Unlock()
+	var stored, bypass bool
+	for _, d := range buf.records {
+		switch d.Reason {
+		case "response_stored":
+			stored = d.Path == "/api/" && d.ClientPath == "/legacy/" && d.Generation == 9
+		case "request_no_store":
+			bypass = d.Path == "/api/" && d.ClientPath == "" && d.Generation == 0
+		}
+	}
+	if !stored || !bypass {
+		t.Fatalf("records: %+v", buf.records)
 	}
 }

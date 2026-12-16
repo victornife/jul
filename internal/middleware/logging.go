@@ -59,6 +59,9 @@ type AccessRecord struct {
 	// Upstream is the ordered, bounded attempt history and the backend whose
 	// response Jul relayed. The text, file and syslog sinks do not render it.
 	Upstream UpstreamAttempts
+	// ClientPath is the path the client sent when a location rewrite changed
+	// it to Path before dispatch, or "". The sinks do not render it.
+	ClientPath string
 }
 
 // AccessSink consumes completed access-log records. The access-log middleware
@@ -282,6 +285,7 @@ func AccessLogSet(set *AccessSinkSet) Middleware {
 					Method:         r.Method,
 					Host:           r.Host,
 					Path:           r.URL.Path,
+					ClientPath:     recordedClientPath(r.Context()),
 					Query:          r.URL.RawQuery,
 					Status:         status,
 					Bytes:          rec.Bytes(),

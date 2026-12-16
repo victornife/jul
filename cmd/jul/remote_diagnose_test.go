@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +19,7 @@ import (
 
 func TestRemoteDiagnoseCLI(t *testing.T) {
 	var got adminapi.DiagnoseRequest
+	var rawKeys map[string]json.RawMessage
 	var reply any
 	status := 200
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -25,7 +27,12 @@ func TestRemoteDiagnoseCLI(t *testing.T) {
 			t.Errorf("wrong operation %s %s", r.Method, r.URL.Path)
 		}
 		got = adminapi.DiagnoseRequest{}
-		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+		raw, _ := io.ReadAll(r.Body)
+		rawKeys = map[string]json.RawMessage{}
+		if err := json.Unmarshal(raw, &rawKeys); err != nil {
+			t.Error(err)
+		}
+		if err := json.Unmarshal(raw, &got); err != nil {
 			t.Error(err)
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -68,7 +75,12 @@ func TestRemoteDiagnoseCLI(t *testing.T) {
 		if code := cmdRemoteDiagnose(args); code != 0 {
 			t.Fatal(code, errOut.String())
 		}
-		if got.Question != "route" || got.Method != "GET" || got.RequestID != "diag-1" || got.SentUnder == nil || got.SentUnder.BootID != "boot1" || got.Target == nil || got.Target.ServingVersion != "sv1" || got.Target.BootID != "" {
+		// The route question is the server default; naming it would make a
+		// server that predates the field reject ordinary diagnosis.
+		if _, sent := rawKeys["question"]; sent {
+			t.Fatalf("question sent without --question: %+v", got)
+		}
+		if got.Method != "GET" || got.RequestID != "diag-1" || got.SentUnder == nil || got.SentUnder.BootID != "boot1" || got.Target == nil || got.Target.ServingVersion != "sv1" || got.Target.BootID != "" {
 			t.Fatalf("request = %+v", got)
 		}
 		text := out.String()
