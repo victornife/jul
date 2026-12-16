@@ -1643,6 +1643,43 @@ build = "lean"
 expected_status = "disabled"
 expected_sources = ["cli-jul-run", "http-reverse-proxy", "upstreams-http-over-unix-domain-sockets-407", "upstreams-what-enforces-the-policy-today"]
 
+[[open_cases]]
+id = "avoid-waf-false-positives-lean"
+query = "How do I avoid WAF false positives?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "waf-modes"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "avoid-waf-false-positives-full"
+query = "How do I avoid WAF false positives?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["remote-waf-outcome-events-jul-waf-events", "waf-modes"]
+
+[[open_cases]]
+id = "avoid-acme-challenge-failures-lean"
+query = "How do I avoid ACME challenge failures?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["acme-security-threat-notes", "build-capabilities"]
+expected_missing_capabilities = ["acme"]
+
+[[open_cases]]
+id = "avoid-acme-challenge-failures-full"
+query = "How do I avoid ACME challenge failures?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["acme-behaviour-matrix", "acme-quick-start", "acme-security-threat-notes", "config-automatic-https-acme"]
+
+[[open_cases]]
+id = "avoid-http3-handshake-errors-full"
+query = "How do I avoid HTTP/3 handshake errors?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["http3-behaviour-matrix", "http3-http3-over-quic", "http3-known-limitations", "http3-tls-and-mutual-tls-parity"]
+
 [[conversation_cases]]
 id = "not-using-http3-follow-up-stays-on-http3"
 build = "full"

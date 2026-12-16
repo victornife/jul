@@ -50,7 +50,8 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   follow-up stays on the earlier topic. An excluded feature's pages are left
   out of the answer ("monitor latency without OpenTelemetry traces"), and
   "without Consul yet", "without Brotli first" or "without WAF protection"
-  still exclude it. Held-out conversations now cover a
+  still exclude it, while "avoid WAF false positives" or "avoid ACME
+  challenge failures" ask about the feature. Held-out conversations now cover a
   follow-up and a topic switch for each qualified family. CI replays them
   through `jul ask` and the Console API, which must match each other. A
   follow-up such as "Where do I see that?" after a cache bypass question now

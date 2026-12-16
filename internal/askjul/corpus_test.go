@@ -1340,6 +1340,10 @@ func TestCapabilityMentionKinds(t *testing.T) {
 		"How do I compress responses without Brotli first?":         "brotli",
 		"How do I set up rate limiting without WAF protection?":     "waf",
 		"How do I avoid WebAssembly plugin timeouts?":               "",
+		"How do I avoid ACME HTTP-01 challenge errors?":             "",
+		"How do I avoid Kubernetes endpoint churn?":                 "",
+		"How do I avoid zstd compression overhead?":                 "",
+		"How do I load balance without Consul yet, to stop errors?": "consul",
 	} {
 		if got := strings.Join(excludedCapabilities(question), ","); got != want {
 			t.Errorf("excludedCapabilities(%q) = %q, want %q", question, got, want)

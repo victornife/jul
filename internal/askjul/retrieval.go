@@ -14,6 +14,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 // Retrieval for open questions is deterministic lexical ranking (BM25) over
@@ -782,7 +783,12 @@ var (
 	// qualifiedNouns are what a question can ask about a feature while
 	// naming it after an exclusion cue: "avoid ACME rate limits".
 	qualifiedNouns = wordSet("rate limits limit timeouts timeout errors error failures failure issues problems " +
-		"bugs crashes outages delays retries quotas quota penalties warnings conflicts")
+		"bugs crashes outages delays retries quotas quota penalties warnings conflicts positives churn overhead")
+	// nounBreaks end the noun run after an excluded feature: "without Consul
+	// yet, how do I fix errors?" excludes Consul.
+	nounBreaks = wordSet("how what why where when which who do does did i we you they it to for and or but so " +
+		"yet first today now still please if while with without in on at of my our your the a an is are be " +
+		"can could should would will enabled disabled installed compiled built support")
 	// exclusionSubjects are feature nouns that name the subject rather than
 	// the excluded capability: "without Brotli compression" still asks about
 	// compression.
@@ -899,10 +905,25 @@ func capabilityList(words []string, end int, verbs bool) int {
 // without it. Any other word ("without OpenTelemetry traces", "without Consul
 // yet") ends the exclusion as usual.
 func modifiesNoun(words []string, end int) bool {
-	if end < 0 || end >= len(words) {
+	if end < 0 {
 		return false
 	}
-	return in(qualifiedNouns, words[end])
+	// Up to three nouns may come first: "avoid ACME HTTP-01 challenge errors",
+	// "avoid WAF false positives".
+	for i := end; i < len(words) && i <= end+3; i++ {
+		if in(qualifiedNouns, words[i]) {
+			return true
+		}
+		if in(nounBreaks, words[i]) || !isWordToken(words[i]) {
+			return false
+		}
+	}
+	return false
+}
+
+// isWordToken reports whether w is a plain word rather than punctuation.
+func isWordToken(w string) bool {
+	return strings.ContainsFunc(w, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
 }
 
 // describesBehaviour reports whether the "not use" cue at words[at] describes
