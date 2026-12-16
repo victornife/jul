@@ -102,6 +102,8 @@ func TestDiagnoseCacheReadsEverySpelling(t *testing.T) {
 		// An exact URI cannot name the query, so the whole Host is inspected.
 		"query on an exact URI": {"http://example.com/app/a*b?x=1", "/app/a*b"},
 		"query with //":         {"http://example.com/app//b?x=1", "/app//b"},
+		// A selector refuses a backslash; the path is JSON-escaped here.
+		"backslash": {"http://example.com/app/a%5Cb", "/app/a\\\\b"},
 	} {
 		target := tc.target
 		t.Run(name, func(t *testing.T) {

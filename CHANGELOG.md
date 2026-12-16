@@ -117,7 +117,9 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   and escaped path spelling the cache recorded the decision under, so the
   inspection shows the decision the finding cites. A decision on `/` (or a
   path with `*` or `//`) for a request with a query string is shown by
-  inspecting the whole Host, because an exact URI cannot name the query.
+  inspecting the whole Host, because an exact URI cannot name the query, and
+  so is a path no selector accepts (a backslash, an encoded control byte or a
+  dot segment).
   Each cache decision sample is now kept for its own 60 seconds: previously
   one timer cleared the whole buffer 60 seconds after its first record, so a
   decision recorded late in that window vanished early, and a wrapped buffer

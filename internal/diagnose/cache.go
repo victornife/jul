@@ -6,6 +6,7 @@ package diagnose
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -698,21 +699,60 @@ func escapedPath(p string) string {
 func inspectCheck(host, path string, query bool) adminapi.DiagnosisNativeCheck {
 	// A prefix selector also shows query variants; it refuses "/", "*"
 	// and "//", where the exact URI is inspected instead. An exact URI
-	// cannot name a query the cache did not record, so a decision for one
-	// is shown by inspecting the whole host.
-	selector := " --prefix " + shellQuote(path)
+	// cannot name a query the cache did not record, and no selector can
+	// name a path the selector syntax refuses, so those decisions are shown
+	// by inspecting the whole host.
+	selector, scope := " --prefix "+shellQuote(path), "path"
 	if path == "/" || strings.Contains(path, "*") || strings.Contains(path, "//") {
 		selector = " --uri " + shellQuote(path)
 		if query {
 			selector = ""
 		}
 	}
+	if !selectablePath(path) {
+		selector = ""
+	}
+	if selector == "" {
+		scope = "host"
+	}
 	return adminapi.DiagnosisNativeCheck{
 		CLI:        "jul cache inspect --host " + shellQuote(host) + selector + " --json",
 		API:        "POST /api/v1/cache/inspect",
 		Permission: PermCacheInspect,
-		Purpose:    "read the cached representations and the sampled decisions for the path; inspection changes nothing",
+		Purpose:    "read the cached representations and the sampled decisions for the " + scope + "; inspection changes nothing",
 	}
+}
+
+// selectablePath reports whether a cache selector accepts the escaped path,
+// mirroring the cache's own URI rules: no control, space, non-ASCII,
+// backslash, query or fragment byte, raw or percent-encoded, no malformed
+// escape, no dot segment, and at most 2048 bytes.
+func selectablePath(path string) bool {
+	if path == "" || path[0] != '/' || len(path) > 2048 || strings.ContainsAny(path, "?#") {
+		return false
+	}
+	for i := 0; i < len(path); i++ {
+		c := path[i]
+		if c <= 0x20 || c >= 0x7f || c == '\\' {
+			return false
+		}
+		if c == '%' {
+			if i+2 >= len(path) {
+				return false
+			}
+			b, err := strconv.ParseUint(path[i+1:i+3], 16, 8)
+			if err != nil || b <= 0x1f || b == 0x7f || b == '\\' {
+				return false
+			}
+		}
+	}
+	for _, seg := range strings.Split(path[1:], "/") {
+		switch strings.ToLower(seg) {
+		case ".", "..", "%2e", "%2e.", ".%2e", "%2e%2e":
+			return false
+		}
+	}
+	return true
 }
 
 func orDefault(s, def string) string {

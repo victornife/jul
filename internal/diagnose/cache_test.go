@@ -12,6 +12,7 @@ import (
 
 	"jul/internal/adminapi"
 	"jul/internal/cache"
+	"jul/internal/config"
 )
 
 func cachePolicy() *adminapi.DiagnosisCachePolicy {
@@ -380,6 +381,46 @@ func TestCacheInspectCheckSelector(t *testing.T) {
 		if got := inspectCheck("example.com", path, true).CLI; got != want {
 			t.Fatalf("%s with a query: %s", path, got)
 		}
+	}
+}
+
+// TestCacheInspectCheckParses: whatever path a decision was recorded under,
+// the suggested inspection is one the cache's selector syntax accepts.
+func TestCacheInspectCheckParses(t *testing.T) {
+	cfg := &config.Config{Servers: []config.ServerConfig{{ServerNames: []string{"example.com"}}}}
+	unquote := func(f string) string {
+		return strings.ReplaceAll(strings.TrimSuffix(strings.TrimPrefix(f, "'"), "'"), `'\''`, "'")
+	}
+	for _, path := range []string{"/app/page", "/", "/a//b", "/glob*", "/x'y", "/café", "/100%",
+		"/a\\b", "/a%5Cb", "/a%5cb", "/a%00b", "/a%1Fb", "/a%7Fb", "/a\x00b", "/a\x7fb", "/a/./b", "/a/../b",
+		"/a/%2e%2E/b", "/a/.%2e", "/a%3Fb", "/a?b", "/a#b", "/a%23b", "/a%zz", "/a%2", "/" + strings.Repeat("a", 2100)} {
+		for _, query := range []bool{false, true} {
+			for _, check := range []adminapi.DiagnosisNativeCheck{
+				inspectCheck("example.com", inspectablePath(path), query),
+				inspectCheck("example.com", escapedPath(path), query),
+			} {
+				f := strings.Fields(strings.TrimSuffix(strings.TrimPrefix(check.CLI, "jul cache inspect --host example.com"), "--json"))
+				sel := cache.Selector{Kind: cache.SelectorHost, Host: "example.com"}
+				switch {
+				case len(f) == 0:
+					if !strings.Contains(check.Purpose, "for the host") {
+						t.Fatalf("%q: %q", check.CLI, check.Purpose)
+					}
+				case len(f) == 2 && f[0] == "--prefix":
+					sel.Kind, sel.Prefix = cache.SelectorPrefix, unquote(f[1])
+				case len(f) == 2 && f[0] == "--uri":
+					sel.Kind, sel.URI = cache.SelectorExactURL, unquote(f[1])
+				default:
+					t.Fatalf("%q: %q", path, check.CLI)
+				}
+				if _, err := cache.ParseInspectionSelector(sel, cfg); err != nil {
+					t.Errorf("%q (query %v): %q is refused: %v", path, query, check.CLI, err)
+				}
+			}
+		}
+	}
+	if got := inspectCheck("example.com", "/a%5Cb", false).CLI; got != "jul cache inspect --host example.com --json" {
+		t.Fatalf("backslash: %s", got)
 	}
 }
 

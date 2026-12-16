@@ -1939,7 +1939,9 @@ exactly as the cache recorded the deciding (or newest) one, because inspection
 matches that spelling while diagnosis matches any port and the decoded path.
 An exact URI cannot name a query string the cache did not record, so for a
 decision on `/`, or on a path with `*` or `//`, made for a request with a query
-string, the check inspects the whole Host instead.
+string, the check inspects the whole Host instead. It does the same for a path
+no selector accepts, such as one with a backslash (`%5C`), an encoded control
+byte or a dot segment.
 
 To record decisions, enable sampling (hot-reloadable), send the request, then
 diagnose within 60 seconds:
