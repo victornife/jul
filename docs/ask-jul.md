@@ -281,14 +281,16 @@ either: "How do I set up HTTP/3, optionally with WAF?" ("with or without",
 "if available", "if possible", "where supported") answers with the HTTP/3
 guidance on a build with HTTP/3 and without WAF, and adds "This build does
 not include: waf." A tail marks only a feature joined to something the
-question names before it, by another feature, "with", "behind", "using" or a
-similar word, or "and" or a comma after a subject ("HTTP/3 with WAF if
+question names before it, by another feature, "with", "behind", "using",
+"protected by", "in front of", "on top of", "as well as" or a similar word,
+or "and" or a comma after a subject ("HTTP/3 with WAF if
 available", "HTTP/3 and configure WAF if available", "caching and WAF if
 available", "How do I set up HTTP/3? WAF if available."), and the missing
 feature's "if available" does not steer the answer. Verbs alone do not: "How
 do I configure WAF if possible?", "How do I tune WAF rules if available?" and
 "How do I install, configure and enable WAF if available?" still ask about
-WAF. A follow-up that only adds such a feature ("Optionally
+WAF, and so does "How do I start using WAF if available?", where nothing
+comes before "using". A follow-up that only adds such a feature ("Optionally
 with zstd?" after a caching question) stays on the earlier topic. DNS or
 Consul discovery on Kubernetes needs no `kubernetes` support. A feature that
 only qualifies what you ask about ("How do I avoid ACME rate limits?", "Why

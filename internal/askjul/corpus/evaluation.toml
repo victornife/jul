@@ -2014,6 +2014,22 @@ expected_status = "disabled"
 expected_sources = ["config-cache", "cache-configuration", "config-opt-in-cache-decision-evidence", "cache-observed-decisions"]
 expected_missing_capabilities = ["waf"]
 
+[[open_cases]]
+id = "reverse-proxy-secured-by-waf-if-available-lean"
+query = "How do I configure a reverse proxy secured by WAF if available?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["http-reverse-proxy", "start-reverse-proxy-with-load-balancing", "guide-what-you-can-use-today", "guide-share-from-a-homelab-with-appropriate-protection"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "start-using-waf-if-available-lean"
+query = "How do I start using WAF if available?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["waf-build-tag", "build-capabilities"]
+expected_missing_capabilities = ["waf"]
+
 [[conversation_cases]]
 id = "not-using-http3-follow-up-stays-on-http3"
 build = "full"

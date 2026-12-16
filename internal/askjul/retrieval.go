@@ -1336,7 +1336,13 @@ func optionalMask(words []string) []bool {
 			// The tail goes with its list, so a missing capability's
 			// "if available" cannot select a page of its own.
 			end += phraseIn(words, end, optionalTails)
-			mark(i, end)
+			// So do the words joining it ("as well as WAF if available"):
+			// "well" alone would select ACME's /.well-known/ pages.
+			from := i
+			for from > 0 && joinerOrStop(words[from-1]) {
+				from--
+			}
+			mark(from, end)
 			i = end - 1
 		}
 	}
@@ -1349,7 +1355,8 @@ var subjectLeads = wordSet("configure configuring enable enabling set setup inst
 	"turn turning activate activating run running start starting deploy deploying load loading allow " +
 	"support put write create apply switch wire hook plug keep tune tuning harden hardening debug debugging " +
 	"monitor monitoring serve serving troubleshoot test testing secure use using manage update upgrade " +
-	"disable remove check verify protect customize optimize migrate integrate combine build")
+	"disable remove check verify protect customize optimize migrate integrate combine build get getting " +
+	"started begin beginning")
 
 // addsOn reports whether the capability at words[at] is added to a subject
 // the clause joins it to ("HTTP/3 with WAF if available", "a reverse
@@ -1370,21 +1377,28 @@ func addsOn(words []string, at int) bool {
 }
 
 // addOnJoiners attach what follows to a subject named before them.
-var addOnJoiners = wordSet("with using behind plus including via through alongside")
+// "front", "top", "well" and "addition" end "in front of", "on top of", "as
+// well as" and "in addition to".
+var addOnJoiners = wordSet("with using behind plus including via through alongside by besides front top well addition")
+
+func joinerOrStop(w string) bool {
+	_, stop := stopwords[w]
+	return stop || in(addOnJoiners, w)
+}
 
 // joinsSubject reports whether the clause before a capability adds it to
-// another subject: it names a capability, a joining word ("HTTP/3 behind a
-// WAF"), or "and" or a comma after a content word other than a subjectLeads
-// verb ("caching and WAF"). Verbs alone do not: "How do
+// another subject: it names a capability, or a joining word, "and" or a comma
+// follows a content word other than a subjectLeads verb ("a site behind a
+// WAF", "caching and WAF"); "start using WAF" names no other subject. Verbs alone do not: "How do
 // I tune and harden WAF rules if available?" and "How do I install, configure
 // and enable WAF if available?" ask about WAF itself.
 func joinsSubject(words []string) bool {
 	content := 0
 	for i, w := range words {
-		if capabilityAt(words, i) > 0 || in(addOnJoiners, w) {
+		if capabilityAt(words, i) > 0 {
 			return true
 		}
-		if w == "and" || w == "," {
+		if w == "and" || w == "," || in(addOnJoiners, w) {
 			if content > 0 {
 				return true
 			}

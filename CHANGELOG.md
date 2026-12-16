@@ -33,7 +33,9 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   with WAF") no longer blocks the answer and is named as missing, while one
   that is the subject ("How do I configure WAF if possible?", "How do I tune
   WAF rules if available?", "How do I install, configure and enable WAF if
-  available?") is still unsupported, and a
+  available?", "How do I start using WAF if available?") is still
+  unsupported, an optional feature joined by "protected by", "in front of",
+  "on top of" or "as well as" is optional too, and a
   feature's words occurring apart ("a web server through a firewall") no
   longer name it. A curated question that also names a feature its sources
   do not cover ("start a reverse proxy with WAF") is gated like any other,
