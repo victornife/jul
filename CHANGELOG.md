@@ -130,7 +130,8 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   port the cache stored its entry under, also when diagnosis stops at a
   budget; a refused spelling's check says inspection may not list its
   entries, and a host only a wildcard server name covers gets no inspection
-  check.
+  check, also when diagnosis stops at a budget or the cache is unavailable,
+  and no confirmation step tells the operator to inspect it.
   Each cache decision sample is now kept for its own 60 seconds: previously
   one timer cleared the whole buffer 60 seconds after its first record, so a
   decision recorded late in that window vanished early, and a wrapped buffer

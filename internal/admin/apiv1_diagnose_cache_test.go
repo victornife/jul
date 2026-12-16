@@ -302,12 +302,14 @@ func TestDiagnoseCacheNoEvidenceCheckListsEntry(t *testing.T) {
 // it, whether diagnosis stopped early or the target moved.
 func TestDiagnoseCacheUnscopedHostSuggestsNoInspection(t *testing.T) {
 	for _, tc := range []struct {
-		name, body string
-		busy       bool
+		name, body              string
+		busy, noCache, noConfig bool
 	}{
-		{"limit", `{"question":"cache","host":"a.example.com","path":"/app/page"}`, true},
-		{"stale", `{"question":"cache","host":"a.example.com","path":"/app/page","sent_under":{"serving_version":"old"}}`, false},
-		{"unscoped", `{"question":"cache","host":"a.example.com","path":"/app/page"}`, false},
+		{"limit", `{"question":"cache","host":"a.example.com","path":"/app/page"}`, true, false, false},
+		{"stale", `{"question":"cache","host":"a.example.com","path":"/app/page","sent_under":{"serving_version":"old"}}`, false, false, false},
+		{"unscoped", `{"question":"cache","host":"a.example.com","path":"/app/page"}`, false, false, false},
+		{"unavailable", `{"question":"cache","host":"a.example.com","path":"/app/page"}`, false, true, false},
+		{"no config", `{"question":"cache","host":"example.com","path":"/app/page"}`, true, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := cacheDiagnoseConfig(true)
@@ -316,7 +318,14 @@ func TestDiagnoseCacheUnscopedHostSuggestsNoInspection(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			s := newTestServer(t, config.AdminConfig{Token: cacheLegacyToken}, cacheDiagnoseDeps(cfg, c))
+			var purger Purger = c
+			if tc.noCache {
+				purger = nil
+			}
+			if tc.noConfig {
+				cfg = nil
+			}
+			s := newTestServer(t, config.AdminConfig{Token: cacheLegacyToken}, cacheDiagnoseDeps(cfg, purger))
 			if tc.busy {
 				s.diagnoses.Store("shared", struct{}{})
 			}
@@ -334,7 +343,7 @@ func TestDiagnoseCacheUnscopedHostSuggestsNoInspection(t *testing.T) {
 					t.Fatalf("%s: check %+v", d.Code, c)
 				}
 			}
-			if strings.Contains(d.NextCheck.Confirm, "inspect") {
+			if strings.Contains(strings.ToLower(d.NextCheck.Confirm), "inspect") {
 				t.Fatalf("%s: confirm %q", d.Code, d.NextCheck.Confirm)
 			}
 		})

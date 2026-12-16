@@ -165,12 +165,7 @@ func cacheFinding(d *adminapi.Diagnosis, in Input) {
 		d.Code = adminapi.DiagnosisLimitReached
 		d.Evidence = append(d.Evidence, unavailable("budget reached: "+obs.Limit))
 		d.Summary = "Diagnosis stopped at the " + obs.Limit + " budget before the evidence was complete. No conclusion is drawn."
-		confirm := "Retry once your other diagnosis finishes, or inspect the cache directly."
-		check := cacheInspectCheck(in)
-		if check.CLI == "" {
-			confirm = "Retry once your other diagnosis finishes."
-		}
-		d.NextCheck = next(confirm, check)
+		d.NextCheck = nextWithInspect(in, "Retry once your other diagnosis finishes, or inspect the cache directly.", "Retry once your other diagnosis finishes.")
 		d.NextCheck.Docs = DocsCacheDiagnose
 		return
 	}
@@ -229,12 +224,8 @@ func cacheFinding(d *adminapi.Diagnosis, in Input) {
 		d.Code = adminapi.DiagnosisRouteIndeterminate
 		d.Summary = fmt.Sprintf("The cache policy depends on the selected location, and the selection depends on request headers or query parameters, which a diagnosis does not take (%s). No cache conclusion is drawn.",
 			strings.Join(in.Simulation.Indeterminate, ", "))
-		confirm := "Compare the client headers and query string with the named routing conditions, then inspect the cache for the path."
-		check := cacheInspectCheck(in)
-		if check.CLI == "" {
-			confirm = "Compare the client headers and query string with the named routing conditions."
-		}
-		d.NextCheck = next(confirm, statusCheck(), check)
+		d.NextCheck = nextWithInspect(in, "Compare the client headers and query string with the named routing conditions, then inspect the cache for the path.",
+			"Compare the client headers and query string with the named routing conditions.", statusCheck())
 		d.NextCheck.Docs = DocsPredicates
 		return
 	}
@@ -280,7 +271,7 @@ func cacheFinding(d *adminapi.Diagnosis, in Input) {
 		d.Code = adminapi.DiagnosisMalformed
 		d.Evidence = append(d.Evidence, cacheUnavailable(orDefault(in.Cache.Detail, "the cache inspector is not available in this process")))
 		d.Summary = "The cache decision samples could not be read, so no cache conclusion is drawn."
-		d.NextCheck = next("Inspect the cache directly.", statusCheck(), cacheInspectCheck(in))
+		d.NextCheck = nextWithInspect(in, "Inspect the cache directly.", "Check that the cache is available, then diagnose again.", statusCheck())
 		d.NextCheck.Docs = DocsCacheDiagnose
 		return
 	case CacheUnscoped:
@@ -672,6 +663,16 @@ func inspectablePath(p string) string {
 		}
 	}
 	return b.String()
+}
+
+// nextWithInspect adds the cache inspection to checks, confirming with
+// without when inspection cannot select the host.
+func nextWithInspect(in Input, with, without string, checks ...adminapi.DiagnosisNativeCheck) adminapi.DiagnosisNextCheck {
+	check := cacheInspectCheck(in)
+	if check.CLI == "" {
+		return next(without, checks...)
+	}
+	return next(with, append(checks, check)...)
 }
 
 // cacheInspectCheck names the read-only cache inspection for the path the

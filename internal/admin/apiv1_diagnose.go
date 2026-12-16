@@ -660,10 +660,10 @@ func diagnoseCachePolicy(cfg *config.Config, sim diagnose.Simulation, method str
 // inspectionHost is the spelling cache inspection lists host's entries
 // under: the client's Host, port included, when a host selector accepts it,
 // else the routed host ("example.com." and "example.com:080" are refused),
-// else none.
+// else none, as without a serving configuration.
 func inspectionHost(host string, cfg *config.Config) diagnose.CacheInspectTarget {
 	if cfg == nil {
-		return diagnose.CacheInspectTarget{}
+		return diagnose.CacheInspectTarget{Refused: true}
 	}
 	selects := func(h string) (string, bool) {
 		sel, err := cache.ParseInspectionSelector(cache.Selector{Kind: cache.SelectorHost, Host: h}, cfg)
