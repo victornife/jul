@@ -1,6 +1,6 @@
 Ask Jul Diagnose #804 cache-question disposable fixture evidence
 Date: 2026-12-16
-Source base: 21c17af4 (#818 third adversarial-pass head)
+Source base: f8d7061c (#818 fourth adversarial-pass head)
 The working tree included the #804 cache question (contract, classifier,
 admin/CLI/Console wiring), the cache fixture and their focused tests, and the
 #819 review fixes: per-request decision correlation, the Console sent_under
@@ -24,7 +24,9 @@ seconds (a cleanup timer prunes only expired records), and a full shared
 buffer that overwrites live records is reported instead of called empty,
 then the third adversarial pass's fix: decisions are read for the host on
 any port and compared by decoded path, so any escaped spelling of a plain
-path (/api/%70age for /api/page) correlates.
+path (/api/%70age for /api/page) correlates, then the fourth adversarial
+pass's fix: a synchronous no-cache validation records its decisions under
+the leader request's exchange.
 C6 and C7 reproduce the first review case: a stored response, then another
 request bypassing the same path. C8 (a STALE response whose background
 refresh stores a new body), C9 (two requests under one ID with access logging
@@ -46,7 +48,10 @@ other scope, C16 found no evidence and C16b claimed the decision, C17
 returned cache.reuse_observed and C18/C18b named capture_not_stored. C19
 (/api/café) returned cache.no_evidence on the previous head c84f9ecf. C20
 (/api/page sent as /api/%70age) returned cache.no_evidence on the previous
-head 0e15306f.
+head 0e15306f. C21/C21b (no-cache validations that store and do not store
+the replacement) and C21c (C21b's no-store case without a request ID)
+returned evidence.ambiguous, evidence.ambiguous and cache.stored_observed on
+the previous head 15b37532.
 
 Build commands:
   go build -buildvcs=true -o /tmp/jul804 ./cmd/jul
@@ -59,8 +64,8 @@ Fixture commands:
 
 Results:
   self-test: PASS, 84 cases, next checks for 8 scenarios
-  Lean: PASS 8 route and 27 cache scenarios in 23.844s
-  Full: PASS 8 route and 27 cache scenarios in 24.164s
+  Lean: PASS 8 route and 30 cache scenarios in 24.911s
+  Full: PASS 8 route and 30 cache scenarios in 24.919s
   Both runs: permissions and negative controls passed.
 
 Evidence:
