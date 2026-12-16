@@ -590,19 +590,24 @@ func capabilityMentions(question string) (required, optional []string) {
 
 // nearDiscovery reports whether a discovery word ("discover upstreams from
 // Kubernetes", "Kubernetes for service discovery") sits within three words of
-// words[at] in the same clause.
+// words[at] in the same clause. DNS discovery ("DNS discovery in Kubernetes",
+// "dns_srv discovery on Kubernetes") works on every build and does not count.
 func nearDiscovery(words []string, at int) bool {
+	found := false
 	for _, step := range []int{-1, 1} {
 		for j := at + step; j >= 0 && j < len(words) && abs(j-at) <= 3; j += step {
 			if words[j] == "." || words[j] == "," || words[j] == "and" {
 				break
 			}
-			if strings.HasPrefix(words[j], "discover") {
-				return true
+			if words[j] == "dns" || words[j] == "srv" {
+				return false
+			}
+			if strings.HasPrefix(words[j], "discover") && (j == 0 || words[j-1] != "dns" && words[j-1] != "srv") {
+				found = true
 			}
 		}
 	}
-	return false
+	return found
 }
 
 func abs(n int) int {
@@ -760,6 +765,8 @@ var (
 	// have WAF enabled, how do I turn it on?" asks about WAF after all.
 	exclusionRequestVerbs = wordSet("turn switch enable get add install compile build use activate load")
 	exclusionPronouns     = wordSet("it them one")
+	// exclusionPronounParticles may complete the request: "turn it on".
+	exclusionPronounParticles = wordSet("on up back in enabled working")
 	// exclusionStates switch off the capabilities an opener names before them.
 	exclusionStates = wordSet("disabled off removed excluded deactivated unused")
 	// exclusionStateVerbs may precede a state: "with WAF turned off", "with
@@ -900,7 +907,14 @@ func requestsPronoun(words []string, from int) bool {
 			next++
 		}
 		if next < len(words) && in(exclusionPronouns, words[next]) {
-			return true
+			// Only a pronoun that ends the request stands for the feature:
+			// "get it to compress responses" or "add them to a pool" means
+			// something else.
+			end := next + 1
+			if end < len(words) && in(exclusionPronounParticles, words[end]) {
+				end++
+			}
+			return end >= len(words) || words[end] == "." || words[end] == ","
 		}
 	}
 	return false
@@ -994,10 +1008,37 @@ func withoutExclusions(question string) string {
 // this build lacks ("HTTP/3, optionally with WAF" is looked up as an HTTP/3
 // question on a build without WAF).
 func lookupQuestion(question string, compiled map[string]bool) string {
+	lookup, _ := lookupTerms(question, compiled)
+	return lookup
+}
+
+// lookupTerms is lookupQuestion that also reports whether anything was left
+// to look up: "Optionally with zstd?" on a build without zstd leaves nothing,
+// and a follow-up like that is about the earlier turns alone.
+func lookupTerms(question string, compiled map[string]bool) (string, bool) {
 	words := questionWords(question)
 	excluded := exclusionMask(words)
 	if compiled != nil {
 		optionalAt := optionalMask(words)
+		// An optional span that names only missing capabilities is dropped
+		// whole, cue included, so its leftover words ("optionally with")
+		// cannot select a page of their own.
+		for i := 0; i < len(words); {
+			if !optionalAt[i] {
+				i++
+				continue
+			}
+			end := i
+			for end < len(words) && optionalAt[end] {
+				end++
+			}
+			if !namesCompiled(words[i:end], compiled) {
+				for j := i; j < end; j++ {
+					excluded[j] = true
+				}
+			}
+			i = end
+		}
 		for i := range words {
 			if !optionalAt[i] {
 				continue
@@ -1039,9 +1080,26 @@ func lookupQuestion(question string, compiled map[string]bool) string {
 		}
 	}
 	if !changed || len(kept) == 0 {
-		return question
+		return question, len(kept) > 0 || !changed
 	}
-	return strings.Join(kept, " ")
+	return strings.Join(kept, " "), true
+}
+
+// namesCompiled reports whether words name a capability compiled in.
+func namesCompiled(words []string, compiled map[string]bool) bool {
+	for i := range words {
+		for capability, names := range capabilityWords {
+			if !compiled[capability] {
+				continue
+			}
+			for _, name := range names {
+				if phraseAt(words, i, name) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // spelledOut returns the short name of a capability whose multi-word name

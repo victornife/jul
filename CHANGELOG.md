@@ -43,7 +43,10 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   while "deploy Jul on Kubernetes" is not, a comma can start a new clause about a feature, and an
   excluded feature stays excluded in follow-ups until a later turn asks for it.
   "I don't have WAF enabled, how do I turn it on?" and "How do I keep the WAF
-  off for /health?" ask about WAF rather than excluding it. Held-out conversations now cover a
+  off for /health?" ask about WAF rather than excluding it, while "get it to
+  compress" or "add them to a pool" keeps the exclusion. DNS discovery on
+  Kubernetes is not gated on `kubernetes`, and "Optionally with zstd?" as a
+  follow-up stays on the earlier topic. Held-out conversations now cover a
   follow-up and a topic switch for each qualified family. CI replays them
   through `jul ask` and the Console API, which must match each other. A
   follow-up such as "Where do I see that?" after a cache bypass question now

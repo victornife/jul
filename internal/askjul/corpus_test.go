@@ -1273,6 +1273,9 @@ func TestCapabilityMentionKinds(t *testing.T) {
 		"How do I set up Let’s Encrypt?":                                         {"acme", ""},
 		"How do I deploy Jul on Kubernetes?":                                     {"", ""},
 		"How do I discover upstreams from Kubernetes?":                           {"kubernetes", ""},
+		"Does DNS discovery work in Kubernetes?":                                 {"", ""},
+		"Can I use dns_srv discovery on Kubernetes?":                             {"", ""},
+		"How does Kubernetes service discovery work?":                            {"kubernetes", ""},
 		"How do I proxy without WAF/WASM?":                                       {"", ""},
 		"How do I set up WAF/WASM?":                                              {"waf,wasm_plugins", ""},
 		"How do I keep the WAF off for the /health route?":                       {"waf", ""},
@@ -1287,7 +1290,9 @@ func TestCapabilityMentionKinds(t *testing.T) {
 		}
 	}
 	for question, want := range map[string]string{
-		"How do I set up HTTP/3, optionally with WAF?":           "how do i set up http/3 optionally with",
+		"How do I set up HTTP/3, optionally with WAF?":           "how do i set up http/3",
+		"Optionally with WAF?":                                   "Optionally with WAF?",
+		"How do I proxy, optionally with HTTP/3 or WAF?":         "how do i proxy optionally with http/3 or",
 		"How do I set up HTTP/3 with WAF?":                       "How do I set up HTTP/3 with WAF?",
 		"Where do I put the Web Application Firewall config?":    "where do i put the web application firewall waf config",
 		"How do I route traffic to a web server via a firewall?": "How do I route traffic to a web server via a firewall?",
@@ -1296,14 +1301,24 @@ func TestCapabilityMentionKinds(t *testing.T) {
 			t.Errorf("lookupQuestion(%q) = %q, want %q", question, got, want)
 		}
 	}
+	if _, left := lookupTerms("Optionally with WAF?", map[string]bool{"http3": true}); left {
+		t.Error("lookupTerms left words of an optional span naming only a missing capability")
+	}
+	if _, left := lookupTerms("How do I set up HTTP/3?", map[string]bool{"http3": true}); !left {
+		t.Error("lookupTerms dropped a question with nothing optional")
+	}
 	for question, want := range map[string]string{
-		"How do I proxy without having to enable WAF & WASM?":  "waf,wasm_plugins",
-		"How do I proxy when WAF isn't enabled?":               "waf",
-		"How do I set up HTTP/3 without WAF?":                  "waf",
-		"How do I set up WAF?":                                 "",
-		"We don't have WAF, how do I proxy?":                   "waf",
-		"I don't have WAF, how do I get it?":                   "",
-		"We don't have WAF yet, how do I add an optional one?": "",
+		"How do I proxy without having to enable WAF & WASM?":       "waf,wasm_plugins",
+		"How do I proxy when WAF isn't enabled?":                    "waf",
+		"How do I set up HTTP/3 without WAF?":                       "waf",
+		"How do I set up WAF?":                                      "",
+		"We don't have WAF, how do I proxy?":                        "waf",
+		"I don't have WAF, how do I get it?":                        "",
+		"Without Brotli, how do I get it to compress responses?":    "brotli",
+		"Our upstreams don't use WAF; how do I add them to a pool?": "waf",
+		"Without WAF, how do I enable it to rewrite headers?":       "waf",
+		"I don't have WAF yet, how do I turn it on?":                "",
+		"We don't have WAF yet, how do I add an optional one?":      "",
 	} {
 		if got := strings.Join(excludedCapabilities(question), ","); got != want {
 			t.Errorf("excludedCapabilities(%q) = %q, want %q", question, got, want)

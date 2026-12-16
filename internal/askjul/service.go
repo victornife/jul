@@ -437,7 +437,13 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 			base.MissingCapabilities = missingCapabilities(optional, s.build.Capabilities)
 		} else {
 			// A capability the operator excludes is not what the question is about.
-			lookup := lookupQuestion(question, s.build.Capabilities)
+			lookup, left := lookupTerms(question, s.build.Capabilities)
+			if !left && len(rankCarried) > 0 && len(contextQuestions) > 0 {
+				// Nothing but an optional feature this build lacks
+				// ("Optionally with zstd?"): the follow-up asks the latest
+				// turn's question again.
+				lookup = contextQuestions[len(contextQuestions)-1]
+			}
 			ranked := preferNamed(question, withoutGated(s.index.rank(lookup, contextQuestions, rankCarried), avoid), s.build.Capabilities)
 			chosen := selectOpen(ranked, s.build.Capabilities)
 			if len(chosen.topics) == 0 && len(chosen.missing) == 0 && reference == referenceNone &&

@@ -760,7 +760,7 @@ id = "http3-optionally-waf-http3-only"
 query = "How do I set up HTTP/3, optionally with WAF?"
 build = "lean+http3"
 expected_status = "disabled"
-expected_sources = ["http3-behaviour-matrix", "http3-http3-over-quic", "http3-known-limitations", "http3-tls-and-mutual-tls-parity"]
+expected_sources = ["config-http3-quic", "http3-behaviour-matrix", "http3-http3-over-quic", "http3-known-limitations"]
 expected_missing_capabilities = ["waf"]
 
 [[open_cases]]
@@ -1491,4 +1491,66 @@ expected_context_use = "omitted"
 query = "What about its rules?"
 expected_status = "disabled"
 expected_sources = ["remote-waf-outcome-events-jul-waf-events", "waf-modes", "waf-per-location-policy"]
+expected_context_use = "included"
+
+[[open_cases]]
+id = "dns-discovery-in-kubernetes-lean"
+query = "Does DNS discovery work in Kubernetes?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["secrets-limits", "secrets-linting-literal-secrets", "secrets-where-references-work", "troubleshoot-service-discovery"]
+
+[[open_cases]]
+id = "dns-srv-discovery-on-kubernetes-lean"
+query = "Can I use dns_srv discovery on Kubernetes?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-upstreams", "secrets-linting-literal-secrets", "secrets-where-references-work", "troubleshoot-service-discovery"]
+
+[[open_cases]]
+id = "excluded-brotli-make-jul-compress-lean"
+query = "Without Brotli, how do I make Jul compress responses?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-compression", "config-mime-policy-and-response-expiration", "http-core-middleware", "zeroconf-lint-checks-matrix"]
+
+[[open_cases]]
+id = "excluded-waf-add-them-to-a-pool-lean"
+query = "Our upstreams don't use WAF; how do I add them to a pool?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["upstreams-consistent-hash-affinity", "upstreams-pool-basics", "upstreams-reload-behaviour", "upstreams-rollout-and-rollback-for-retry-on-and-circuit-on"]
+
+[[conversation_cases]]
+id = "optional-missing-follow-up-keeps-topic"
+build = "lean"
+
+[[conversation_cases.turns]]
+query = "How do I configure caching?"
+expected_status = "disabled"
+expected_sources = ["cache-configuration", "config-cache", "config-configuration-reference", "remote-cache-cutover-on-configuration-changes"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "Optionally with zstd?"
+expected_status = "disabled"
+expected_sources = ["cache-configuration", "config-cache", "config-configuration-reference", "remote-cache-cutover-on-configuration-changes"]
+expected_missing_capabilities = ["zstd"]
+expected_context_use = "included"
+
+[[conversation_cases]]
+id = "optional-missing-waf-follow-up-keeps-proxy"
+build = "lean"
+
+[[conversation_cases.turns]]
+query = "How do I set up a reverse proxy?"
+expected_status = "disabled"
+expected_sources = ["cli-check", "first-proxy"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "Optionally with WAF?"
+expected_status = "disabled"
+expected_sources = ["cli-jul-run", "first-proxy", "http-ga-status", "start-reverse-proxy-with-load-balancing"]
+expected_missing_capabilities = ["waf"]
 expected_context_use = "included"
