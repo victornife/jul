@@ -886,7 +886,7 @@ func parenExclusion(words []string) []string {
 		at++
 	}
 	var out []string
-	pending, marked := 0, 0
+	pending, marked, carry := 0, 0, false
 	for at < len(words) {
 		no := words[at] == "no"
 		if no {
@@ -917,11 +917,15 @@ func parenExclusion(words []string) []string {
 			return nil
 		case state > at:
 			marked += pending + 1
-			pending = 0
-		case no || all:
+			pending, carry = 0, false
+		case no || all || carry:
+			// "no" covers the list it leads, as "(no WAF or WASM)" does:
+			// "no WAF or WASM plugins".
 			marked++
+			carry = state < len(words)
 		default:
 			pending++
+			carry = false
 		}
 		at = state
 		if at < len(words) {
@@ -1328,12 +1332,26 @@ func optionalMask(words []string) []bool {
 		if capabilityAt(words, i) == 0 {
 			continue
 		}
-		if end := capabilityList(words, i, false); end > 0 && phraseIn(words, end, optionalTails) > 0 {
+		if end := capabilityList(words, i, false); end > 0 && phraseIn(words, end, optionalTails) > 0 && addsOn(words, i) {
 			mark(i, end)
 			i = end - 1
 		}
 	}
 	return mask
+}
+
+// optionalAddOns lead a capability that comes on top of the question's
+// subject: "HTTP/3 with WAF if available". Without one ("How do I configure
+// WAF if possible?") the capability is the subject, and still required.
+var optionalAddOns = wordSet("with using plus including and ,")
+
+// addsOn reports whether the capability at words[at], past any modifiers,
+// follows an optionalAddOns word.
+func addsOn(words []string, at int) bool {
+	for at > 0 && in(exclusionModifiers, words[at-1]) {
+		at--
+	}
+	return at > 0 && in(optionalAddOns, words[at-1])
 }
 
 // phraseIn returns the length of the first phrase occurring at words[at], or 0.

@@ -280,7 +280,9 @@ A feature you want only where the build has it does not block the answer
 either: "How do I set up HTTP/3, optionally with WAF?" ("with or without",
 "if available", "if possible", "where supported") answers with the HTTP/3
 guidance on a build with HTTP/3 and without WAF, and adds "This build does
-not include: waf." A follow-up that only adds such a feature ("Optionally
+not include: waf." A tail marks only a feature added to the question's
+subject ("HTTP/3 with WAF if available"): "How do I configure WAF if
+possible?" still asks about WAF. A follow-up that only adds such a feature ("Optionally
 with zstd?" after a caching question) stays on the earlier topic. DNS or
 Consul discovery on Kubernetes needs no `kubernetes` support. A feature that
 only qualifies what you ask about ("How do I avoid ACME rate limits?", "Why

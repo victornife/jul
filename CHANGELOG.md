@@ -30,7 +30,9 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   WebAssembly", "with WAF disabled", "with WAF not enabled", "with WAF and
   WebAssembly both disabled", "while leaving WAF disabled") still gets the
   supported answer. A feature wanted only if available ("HTTP/3, optionally
-  with WAF") no longer blocks the answer and is named as missing, and a
+  with WAF") no longer blocks the answer and is named as missing, while one
+  that is the subject ("How do I configure WAF if possible?") is still
+  unsupported, and a
   feature's words occurring apart ("a web server through a firewall") no
   longer name it. A curated question that also names a feature its sources
   do not cover ("start a reverse proxy with WAF") is gated like any other,
@@ -54,7 +56,7 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   WAF false positives", "avoid WAF latency", "avoid WAF blocking uploads",
   "avoid ACME challenge failures", "without ACME downtime" or "without ACME
   failing" ask about the feature (a sentence, colon, semicolon or parenthesis
-  ends that reading: "without ACME? Failing that, …" excludes ACME, though a list continues into a parenthesis that only extends it, "without WAF (or WebAssembly)", "without (WAF)", "(no WAF)", "(WAF disabled)", "(no WebAssembly plugins)" or "(both WAF and WebAssembly disabled)" excludes what it names, "with WAF (if available)" keeps WAF optional, "(without WAF) and WebAssembly plugins" asks about WebAssembly, and a list continues past a sentence break for "nor" or "or" and a feature ending the sentence, while "without ACME? And HTTP/3 too?" asks about HTTP/3), "How do I serve HTTPS without ACME? Rate limits are a problem." answers on Lean instead of refusing over an HTTP/3 page, and "avoid a Consul dependency", "avoid WASM lock-in" or
+  ends that reading: "without ACME? Failing that, …" excludes ACME, though a list continues into a parenthesis that only extends it, "without WAF (or WebAssembly)", "without (WAF)", "(no WAF)", "(WAF disabled)", "(no WebAssembly plugins)", "(no WAF or WASM plugins)" or "(both WAF and WebAssembly disabled)" excludes what it names, "with WAF (if available)" keeps WAF optional, "(without WAF) and WebAssembly plugins" asks about WebAssembly, and a list continues past a sentence break for "nor" or "or" and a feature ending the sentence, while "without ACME? And HTTP/3 too?" asks about HTTP/3), "How do I serve HTTPS without ACME? Rate limits are a problem." answers on Lean instead of refusing over an HTTP/3 page, and "avoid a Consul dependency", "avoid WASM lock-in" or
   "avoiding Brotli during development" or "avoiding ACME bringing my own
   certificates" excludes it. Held-out conversations now cover a
   follow-up and a topic switch for each qualified family. CI replays them
