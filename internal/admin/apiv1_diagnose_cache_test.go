@@ -182,6 +182,41 @@ func TestDiagnoseCacheReadsEverySpelling(t *testing.T) {
 	}
 }
 
+// TestDiagnoseCacheIgnoresUnroutedHostSpellings: the router sends a Host with
+// an invalid port to the listener's default server, so its decision is not
+// the named host's, whatever the text before the colon.
+func TestDiagnoseCacheIgnoresUnroutedHostSpellings(t *testing.T) {
+	for _, host := range []string{"example.com:abc", "example.com:99999", "example.com:", "example.com::18081"} {
+		t.Run(host, func(t *testing.T) {
+			cfg := cacheDiagnoseConfig(true)
+			c, err := cache.New(cfg.Cache, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := c.HandlerForRoute(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("x")) }),
+				cache.CompileRouteCacheConfig("", false, nil).WithListen("127.0.0.1:18081"))
+			req := httptest.NewRequest("GET", "http://example.com/app/page", nil)
+			req.Host = host
+			req.Header.Set("Cache-Control", "no-store")
+			h.ServeHTTP(httptest.NewRecorder(), req)
+			s := newTestServer(t, config.AdminConfig{Token: cacheLegacyToken}, cacheDiagnoseDeps(cfg, c))
+			req = httptest.NewRequest(http.MethodPost, "/api/v1/diagnose",
+				strings.NewReader(`{"question":"cache","host":"example.com","path":"/app/page"}`))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+cacheLegacyToken)
+			rec := httptest.NewRecorder()
+			s.handleV1Diagnose(rec, req)
+			var d adminapi.Diagnosis
+			if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &d) != nil {
+				t.Fatalf("%d %s", rec.Code, rec.Body.String())
+			}
+			if d.Code != adminapi.DiagnosisCacheNoEvidence {
+				t.Fatalf("%s: %s %q", host, d.Code, d.Summary)
+			}
+		})
+	}
+}
+
 // TestDiagnoseCacheRangeFallbackNamesTheFill: a range request that misses,
 // fills from an origin answering no-store and is then passed to the origin
 // whole records range_bypass last; the finding is the fill's outcome, not a

@@ -797,18 +797,18 @@ func redactURIQuery(uri string) string {
 }
 
 func (s NormalizedSelector) matchesHost(host string) bool {
+	// A decision selector matches exactly the Host spellings the router
+	// serves as this host (any case, valid port or trailing dot), not
+	// "example.com:abc", which the router sends to the default server.
+	if s.decisionCanonicalHost {
+		canonical := middleware.CanonicalHTTPHost(host)
+		return canonical != "" && canonical == middleware.CanonicalHTTPHost(s.Host)
+	}
 	if host == s.Host {
 		return true
 	}
 	if s.cutoverMatchAnyPort && stripSelectorHostPort(host) == stripSelectorHostPort(s.Host) {
 		return true
-	}
-	// A decision selector matches every Host spelling the router serves
-	// as this host: any case, port or trailing dot.
-	if s.decisionCanonicalHost {
-		if canonical := middleware.CanonicalHTTPHost(host); canonical != "" && canonical == middleware.CanonicalHTTPHost(s.Host) {
-			return true
-		}
 	}
 	return false
 }
