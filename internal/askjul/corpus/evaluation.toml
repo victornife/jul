@@ -1998,6 +1998,22 @@ expected_status = "unsupported"
 expected_sources = ["waf-modes", "build-capabilities"]
 expected_missing_capabilities = ["waf"]
 
+[[open_cases]]
+id = "install-configure-enable-waf-if-available-lean"
+query = "How do I install, configure and enable WAF if available?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["waf-build-tag", "build-capabilities"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "caching-and-waf-if-available-lean"
+query = "How do I enable caching and WAF if available?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-cache", "cache-configuration", "config-opt-in-cache-decision-evidence", "cache-observed-decisions"]
+expected_missing_capabilities = ["waf"]
+
 [[conversation_cases]]
 id = "not-using-http3-follow-up-stays-on-http3"
 build = "full"
