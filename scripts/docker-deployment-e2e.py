@@ -112,6 +112,20 @@ def config_get(admin_url, token):
     return json.loads(body)
 
 
+def docker_hub_mirror_args():
+    mirror = os.environ.get("JUL_DOCKERHUB_MIRROR")
+    if not mirror:
+        return []
+    go_image = next((line.split()[1] for line in Path("Dockerfile").read_text().splitlines()
+                     if line.startswith("FROM golang:") and "@sha256:" in line), None)
+    if not go_image:
+        raise AssertionError("Dockerfile is missing its digest-pinned golang build image")
+    return [
+        "--build-arg", f"BUILDKIT_SYNTAX={mirror}/docker/dockerfile:1",
+        "--build-context", f"{go_image}=docker-image://{mirror}/library/{go_image}",
+    ]
+
+
 def main():
     suffix = uuid.uuid4().hex[:12]
     image = f"jul-docker-e2e:{suffix}"
@@ -121,7 +135,7 @@ def main():
     tmp = Path(tempfile.mkdtemp(prefix="jul-docker-e2e-"))
     config_dir = tmp / "config"
     try:
-        docker("build", "--build-arg", "VERSION=docs-e2e", "-t", image, ".")
+        docker("build", *docker_hub_mirror_args(), "--build-arg", "VERSION=docs-e2e", "-t", image, ".")
         for volume in volumes:
             docker("volume", "create", volume)
 

@@ -58,4 +58,7 @@ jobs:
       - name: Record Docker runtime
         run: docker version
       - name: Build and exercise the Docker deployment
+        env:
+          # Keep the Dockerfile and its pinned Go base unchanged while avoiding Docker Hub auth and rate limits.
+          JUL_DOCKERHUB_MIRROR: mirror.gcr.io
         run: python3 scripts/docker-deployment-e2e.py

@@ -295,6 +295,9 @@ docker run --rm \
   admin listener on host loopback and verifies initial adoption, Apply, history,
   rollback and persistence across a container restart. This loopback exercise does
   not validate externally exposed admin TLS or a production certificate.
+  CI fetches the Dockerfile frontend and the same digest-pinned Go build image
+  through a mirror to avoid Docker Hub authentication and rate-limit failures;
+  the shipped Dockerfile and its image pins are unchanged.
 - For a **read-only** config, bind-mount your config file read-only:
   `-v /host/server.toml:/etc/jul/server.toml:ro` and skip the `jul-config`
   volume. Your file must enable `[admin]` for the `HEALTHCHECK` to pass, or
