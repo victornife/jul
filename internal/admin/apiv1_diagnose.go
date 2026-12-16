@@ -687,7 +687,11 @@ func (s *Server) observeCache(ctx context.Context, cfg *config.Config, sim diagn
 	// path. Any path has several escaped spellings (/app/%70age is /app/page)
 	// and the Host may carry the listener port, so decisions are read for
 	// the host on any port and compared decoded below.
-	sel, err := cache.DecisionHostSelector(scope.Host, cfg)
+	host := scope.Host
+	if canonical := middleware.CanonicalHTTPHost(host); canonical != "" {
+		host = canonical
+	}
+	sel, err := cache.DecisionHostSelector(host, cfg)
 	if err != nil || !configuredInspectionScope(sel, cfg) {
 		in.State, in.Detail = diagnose.CacheUnscoped, "cache inspection needs a server block that names host "+scope.Host+" explicitly"
 		return in, false
@@ -713,8 +717,18 @@ func (s *Server) observeCache(ctx context.Context, cfg *config.Config, sim diagn
 		if decoded != path {
 			continue
 		}
+		// The router serves Host spellings ("example.com.", "example.com:080")
+		// that a host selector refuses or matches only exactly; inspection of
+		// such a decision names the selected host instead.
+		recorded, unlisted := d.Host, false
+		if d.Host != "" {
+			exact, err := cache.ParseInspectionSelector(cache.Selector{Kind: cache.SelectorHost, Host: d.Host}, cfg)
+			if err != nil || exact.Host != d.Host || !configuredInspectionScope(exact, cfg) {
+				recorded, unlisted = sel.Host, true
+			}
+		}
 		in.Decisions = append(in.Decisions, diagnose.CacheDecision{Reason: d.Reason, Stage: d.Stage, NextStep: d.NextStep, Time: d.ObservedAt, HasQuery: d.HasQuery, RequestID: d.RequestID, Exchange: d.Exchange, Refresh: d.Refresh, Method: d.Method, Listen: d.Listen,
-			Path: decoded, ClientPath: d.ClientPath, Generation: d.Generation, RecordedHost: d.Host, RecordedPath: d.Path})
+			Path: decoded, ClientPath: d.ClientPath, Generation: d.Generation, RecordedHost: recorded, RecordedPath: d.Path, HostUnlisted: unlisted})
 	}
 	sort.SliceStable(in.Decisions, func(i, j int) bool { return in.Decisions[i].Time.After(in.Decisions[j].Time) })
 	in.Overwritten = slices.Contains(data.Warnings, "decision_samples_overwritten")

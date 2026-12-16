@@ -78,6 +78,10 @@ type CacheDecision struct {
 	// as the cache recorded them ("" when unknown). Inspection matches that
 	// spelling, so the suggested check names it.
 	RecordedHost, RecordedPath string
+	// HostUnlisted reports that no host selector names the Host spelling
+	// the decision was recorded under, so RecordedHost is the selected host
+	// and inspection may not list the decision.
+	HostUnlisted bool
 }
 
 // CacheInput is the cache question's evidence. Decisions are newest first
@@ -676,7 +680,11 @@ func cacheInspectCheckFor(in Input, c *CacheDecision) adminapi.DiagnosisNativeCh
 	if c.RecordedHost == "" || c.RecordedPath == "" {
 		return inspectCheck(in.Scope.Host, inspectablePath(orDefault(in.Simulation.CachePath, in.Scope.Path)), false)
 	}
-	return inspectCheck(c.RecordedHost, escapedPath(c.RecordedPath), c.HasQuery)
+	check := inspectCheck(c.RecordedHost, escapedPath(c.RecordedPath), c.HasQuery)
+	if c.HostUnlisted {
+		check.Purpose += "; the decision's Host spelling cannot be selected, so inspection may not list it"
+	}
+	return check
 }
 
 // escapedPath keeps an already escaped path's escapes and escapes only the

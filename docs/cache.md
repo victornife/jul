@@ -1941,7 +1941,11 @@ An exact URI cannot name a query string the cache did not record, so for a
 decision on `/`, or on a path with `*` or `//`, made for a request with a query
 string, the check inspects the whole Host instead. It does the same for a path
 no selector accepts, such as one with a backslash (`%5C`), an encoded control
-byte or a dot segment.
+byte or a dot segment. Diagnosis reads decisions under every Host spelling the
+router serves as the host, including a trailing dot (`example.com.`) or a
+zero-padded port (`example.com:080`), and accepts those spellings in the
+question. No host selector names such a spelling, so the check then names the
+configured host and says that inspection may not list the decision.
 
 To record decisions, enable sampling (hot-reloadable), send the request, then
 diagnose within 60 seconds:

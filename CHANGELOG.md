@@ -119,7 +119,11 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   path with `*` or `//`) for a request with a query string is shown by
   inspecting the whole Host, because an exact URI cannot name the query, and
   so is a path no selector accepts (a backslash, an encoded control byte or a
-  dot segment).
+  dot segment). A decision recorded under a Host with a trailing dot
+  (`example.com.`) or a zero-padded port (`example.com:080`), which the router
+  serves as `example.com`, is now read instead of reported as no evidence,
+  and the check names the configured host rather than a spelling the
+  selector refuses.
   Each cache decision sample is now kept for its own 60 seconds: previously
   one timer cleared the whole buffer 60 seconds after its first record, so a
   decision recorded late in that window vanished early, and a wrapped buffer

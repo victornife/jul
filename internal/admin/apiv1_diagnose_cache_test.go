@@ -96,14 +96,25 @@ const cacheBody = `{"question":"cache","host":"example.com","path":"/app/page"}`
 // listener port in Host still decides the diagnosis of /app/page on
 // example.com.
 func TestDiagnoseCacheReadsEverySpelling(t *testing.T) {
-	for name, tc := range map[string]struct{ target, path string }{
-		"escaped path": {"http://example.com/app/%70age", "/app/page"},
-		"port in Host": {"http://example.com:18081/app/page", "/app/page"},
+	for name, tc := range map[string]struct {
+		target, path, host string
+		// unlisted: no host selector names the recorded Host spelling, so
+		// the suggested inspection parses but cannot list the decision.
+		unlisted bool
+	}{
+		"escaped path": {"http://example.com/app/%70age", "/app/page", "example.com", false},
+		"port in Host": {"http://example.com:18081/app/page", "/app/page", "example.com", false},
 		// An exact URI cannot name the query, so the whole Host is inspected.
-		"query on an exact URI": {"http://example.com/app/a*b?x=1", "/app/a*b"},
-		"query with //":         {"http://example.com/app//b?x=1", "/app//b"},
+		"query on an exact URI": {"http://example.com/app/a*b?x=1", "/app/a*b", "example.com", false},
+		"query with //":         {"http://example.com/app//b?x=1", "/app//b", "example.com", false},
 		// A selector refuses a backslash; the path is JSON-escaped here.
-		"backslash": {"http://example.com/app/a%5Cb", "/app/a\\\\b"},
+		"backslash": {"http://example.com/app/a%5Cb", "/app/a\\\\b", "example.com", false},
+		// The router serves these Host spellings as example.com.
+		"zero-padded port":         {"http://example.com:080/app/page", "/app/page", "example.com", true},
+		"trailing dot":             {"http://example.com./app/page", "/app/page", "example.com", true},
+		"trailing dot and port":    {"http://example.com.:18081/app/page", "/app/page", "example.com", true},
+		"trailing dot in question": {"http://example.com/app/page", "/app/page", "example.com.", false},
+		"port in question":         {"http://example.com:18081/app/page", "/app/page", "example.com:18081", false},
 	} {
 		target := tc.target
 		t.Run(name, func(t *testing.T) {
@@ -119,7 +130,7 @@ func TestDiagnoseCacheReadsEverySpelling(t *testing.T) {
 			h.ServeHTTP(httptest.NewRecorder(), req)
 			s := newTestServer(t, config.AdminConfig{Token: cacheLegacyToken}, cacheDiagnoseDeps(cfg, c))
 			req = httptest.NewRequest(http.MethodPost, "/api/v1/diagnose",
-				strings.NewReader(`{"question":"cache","host":"example.com","path":"`+tc.path+`"}`))
+				strings.NewReader(`{"question":"cache","host":"`+tc.host+`","path":"`+tc.path+`"}`))
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("Authorization", "Bearer "+cacheLegacyToken)
 			rec := httptest.NewRecorder()
@@ -132,11 +143,14 @@ func TestDiagnoseCacheReadsEverySpelling(t *testing.T) {
 				t.Fatalf("%s: %s %q", target, d.Code, d.Summary)
 			}
 			// The suggested inspection shows the decision diagnosis matched.
-			var cli string
+			var cli, purpose string
 			for _, c := range d.NextCheck.Jul {
 				if strings.HasPrefix(c.CLI, "jul cache inspect ") {
-					cli = c.CLI
+					cli, purpose = c.CLI, c.Purpose
 				}
+			}
+			if strings.Contains(purpose, "cannot be selected") != tc.unlisted {
+				t.Fatalf("purpose %q, want unlisted=%v", purpose, tc.unlisted)
 			}
 			f := strings.Fields(cli)
 			if len(f) < 6 || f[3] != "--host" {
@@ -157,7 +171,11 @@ func TestDiagnoseCacheReadsEverySpelling(t *testing.T) {
 					Decisions []json.RawMessage `json:"decisions"`
 				} `json:"inspection"`
 			}
-			if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil || len(got.Inspection.Decisions) != 1 {
+			want := 1
+			if tc.unlisted {
+				want = 0
+			}
+			if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil || len(got.Inspection.Decisions) != want {
 				t.Fatalf("%q shows no decision: %d %s", cli, rec.Code, rec.Body.String())
 			}
 		})
