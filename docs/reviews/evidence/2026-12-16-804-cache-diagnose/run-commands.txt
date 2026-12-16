@@ -1,6 +1,6 @@
 Ask Jul Diagnose #804 cache-question disposable fixture evidence
 Date: 2026-12-16
-Source base: c8c726cc (#818 thirteenth adversarial-pass head)
+Source base: ee1ac9f6 (#818 fourteenth adversarial-pass head)
 The working tree included the #804 cache question (contract, classifier,
 admin/CLI/Console wiring), the cache fixture and their focused tests, and the
 #819 review fixes: per-request decision correlation, the Console sent_under
@@ -56,6 +56,10 @@ The thirteenth pass's fix: a path no cache selector accepts (a backslash,
 an encoded control byte or a dot segment) is also shown by inspecting the
 whole Host (TestCacheInspectCheckParses checks every suggestion against the
 cache's own selector parser).
+The fourteenth pass's fix: decisions recorded under a Host the router serves
+as the configured host (a trailing dot, a zero-padded port) are read, the
+question's Host is canonicalized, and the check names the configured host when
+no selector accepts the recorded spelling.
 C6 and C7 reproduce the first review case: a stored response, then another
 request bypassing the same path. C8 (a STALE response whose background
 refresh stores a new body), C9 (two requests under one ID with access logging
@@ -93,8 +97,8 @@ Fixture commands:
 
 Results:
   self-test: PASS, 89 cases, next checks for 8 scenarios
-  Lean: PASS 8 route and 30 cache scenarios in 24.324s
-  Full: PASS 8 route and 30 cache scenarios in 24.658s
+  Lean: PASS 8 route and 30 cache scenarios in 24.32s
+  Full: PASS 8 route and 30 cache scenarios in 24.659s
   Both runs: permissions and negative controls passed.
 
 Evidence:
