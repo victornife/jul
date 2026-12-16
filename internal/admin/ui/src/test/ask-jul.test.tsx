@@ -211,6 +211,12 @@ it("projects only categorical Diagnose fields and rejects stale or unknown findi
     }),
   ).toBeUndefined();
   expect(findingContextForAskJul({ ...diagnosis, code: "unexpected.freeform" })).toBeUndefined();
+  const many = {
+    ...diagnosis,
+    evidence: [...diagnosis.evidence, ...Array.from({ length: 8 }).flatMap(() => diagnosis.evidence.slice(2))],
+  };
+  expect(findingContextForAskJul(many)?.evidence).toHaveLength(8);
+  expect(many.evidence).toHaveLength(11);
 });
 
 function response(data: unknown, status = 200): Response {

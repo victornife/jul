@@ -146,6 +146,15 @@ func findingNextCheckQuestion(question string) bool {
 	}, words)
 }
 
+func namesFinding(question string) bool {
+	for _, token := range parseQuestion(question) {
+		if slices.Contains([]string{"finding", "diagnosis", "diagnose"}, token.word) {
+			return true
+		}
+	}
+	return false
+}
+
 func findingTopic(f *FindingContext) string {
 	if strings.HasPrefix(f.Code, "cache.") {
 		return "cache-observed-decisions"

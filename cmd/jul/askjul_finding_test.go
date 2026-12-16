@@ -116,6 +116,24 @@ func TestFindingContextProjectsNativeEvidenceCategories(t *testing.T) {
 	}
 }
 
+func TestFindingContextCapsProjectionNotNativeEvidence(t *testing.T) {
+	d := adminapi.Diagnosis{
+		Schema: adminapi.DiagnosisSchemaV1, Code: adminapi.DiagnosisCacheStoredObserved,
+		Conclusion: adminapi.ConclusionObserved, Freshness: adminapi.DiagnosisFreshness{State: "current"},
+		Evidence: []adminapi.DiagnosisEvidence{
+			{Type: "simulated", Source: "router.explain", Selected: &adminapi.DiagnosisSelection{}},
+			{Type: "simulated", Source: "cache.policy", CachePolicy: &adminapi.DiagnosisCachePolicy{}},
+		},
+	}
+	for range 8 {
+		d.Evidence = append(d.Evidence, adminapi.DiagnosisEvidence{Type: "observed", Source: "cache.decisions", Decision: &adminapi.DiagnosisCacheDecision{}})
+	}
+	projection, err := findingContextFromDiagnosis(d)
+	if err != nil || len(projection.Evidence) != 8 || len(d.Evidence) != 10 {
+		t.Fatalf("projection=%+v native evidence=%d err=%v", projection, len(d.Evidence), err)
+	}
+}
+
 func TestDiagnoseAskContinuesInteractively(t *testing.T) {
 	finding := adminapi.Diagnosis{
 		Schema: adminapi.DiagnosisSchemaV1, Code: adminapi.DiagnosisRouteUnexpectedSelection,
@@ -145,6 +163,43 @@ func TestDiagnoseAskContinuesInteractively(t *testing.T) {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("missing %q: %s", want, out.String())
 		}
+	}
+}
+
+func TestDiagnoseAskDoesNotRepeatEvidenceRead(t *testing.T) {
+	finding := adminapi.Diagnosis{
+		Schema: adminapi.DiagnosisSchemaV1, Code: adminapi.DiagnosisRouteUnexpectedSelection,
+		Conclusion: adminapi.ConclusionLikely, Freshness: adminapi.DiagnosisFreshness{State: "current", GenerationActivatedAt: "2026-01-01T00:00:00Z"},
+		Target: adminapi.DiagnosisTarget{Kind: "serving", ServingVersion: "ev1:test", BootID: "boot", Generation: 1},
+	}
+	var diagnoses, statuses int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set(adminapi.DiagnosisAskJulHandoffHeader, "allowed")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/diagnose":
+			diagnoses++
+			_ = json.NewEncoder(w).Encode(finding)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/status":
+			statuses++
+			w.Header().Set(adminapi.DiagnosisHandoffGenerationHeader, "1")
+			w.Header().Set(adminapi.DiagnosisHandoffActivatedHeader, finding.Freshness.GenerationActivatedAt)
+			_ = json.NewEncoder(w).Encode(adminapi.StatusResponse{ServingVersion: "ev1:test", BootID: "boot"})
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.Error(w, "unexpected", http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("test-diagnose-token-32-chars-00000"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	useAskJulStreams(t, &out, &errOut, strings.NewReader("What should I check next?\n/quit\n"))
+	args := []string{"--endpoint", server.URL, "--token-file", token, "--host", "h", "--path", "/", "--ask"}
+	if code := cmdRemoteDiagnose(args); code != 0 || diagnoses != 1 || statuses != 1 {
+		t.Fatalf("exit=%d diagnoses=%d statuses=%d stderr=%s stdout=%s", code, diagnoses, statuses, errOut.String(), out.String())
 	}
 }
 

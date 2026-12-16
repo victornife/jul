@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 
 	"jul/internal/adminapi"
@@ -89,7 +90,7 @@ func cmdRemoteDiagnose(args []string) int {
 	renderDiagnosis(stdout, d)
 	if f.askJul {
 		check := func(ctx context.Context, refresh bool) error {
-			return checkAskJulHandoff(ctx, client, req, d, r, refresh)
+			return checkAskJulHandoff(ctx, client, d, r, refresh)
 		}
 		if err := check(ctx, false); err != nil {
 			fmt.Fprintln(stderr, "Ask Jul handoff unavailable:", err)
@@ -100,7 +101,7 @@ func cmdRemoteDiagnose(args []string) int {
 	return 0
 }
 
-func checkAskJulHandoff(ctx context.Context, client *adminclient.Client, req adminapi.DiagnoseRequest, finding adminapi.Diagnosis, response adminclient.RawResponse, refresh bool) error {
+func checkAskJulHandoff(ctx context.Context, client *adminclient.Client, finding adminapi.Diagnosis, response adminclient.RawResponse, refresh bool) error {
 	if finding.Target.Kind != "serving" || finding.Target.BootID == "" || finding.Target.ServingVersion == "" {
 		return errors.New("the finding has no verifiable serving target; diagnose again")
 	}
@@ -114,13 +115,15 @@ func checkAskJulHandoff(ctx context.Context, client *adminclient.Client, req adm
 		return errors.New("the finding lacks permission to access evidence; diagnose again")
 	}
 	if refresh {
-		current, currentResponse, err := client.Diagnose(ctx, req)
+		current, currentResponse, err := client.Status(ctx)
 		if err != nil {
 			return fmt.Errorf("cannot verify the serving target: %w", err)
 		}
-		if !currentResponse.AskJulHandoffAuthorized || current.Code == adminapi.DiagnosisPermissionDenied || current.Target != finding.Target ||
-			current.Freshness.GenerationActivatedAt != finding.Freshness.GenerationActivatedAt ||
-			current.Freshness.State != "current" {
+		allowed := currentResponse.AskJulHandoffAuthorized ||
+			(currentResponse.AskJulHandoffRoute && finding.Scope.Question != adminapi.DiagnosisQuestionCache)
+		if !allowed || current.BootID != finding.Target.BootID || current.ServingVersion != finding.Target.ServingVersion ||
+			currentResponse.AskJulHandoffGeneration != strconv.FormatUint(finding.Target.Generation, 10) ||
+			currentResponse.AskJulHandoffActivated != finding.Freshness.GenerationActivatedAt {
 			return errors.New("the serving target or handoff permissions changed; diagnose again")
 		}
 	}

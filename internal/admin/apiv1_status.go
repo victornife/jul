@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strconv"
 	"time"
 
 	"jul/internal/adminapi"
@@ -48,6 +49,12 @@ func (s *Server) handleV1Status(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, r, adminapi.Errorf(adminapi.CodeInternalError,
 			"could not report plugin guest capacity: %v", err))
 		return
+	}
+	if permission := s.askJulHandoffPermission(r); permission != "" && !live.ActivatedAt.IsZero() {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set(adminapi.DiagnosisAskJulHandoffHeader, permission)
+		w.Header().Set(adminapi.DiagnosisHandoffGenerationHeader, strconv.FormatUint(live.Generation, 10))
+		w.Header().Set(adminapi.DiagnosisHandoffActivatedHeader, live.ActivatedAt.UTC().Format(time.RFC3339Nano))
 	}
 	writeAPIJSON(w, http.StatusOK, out)
 }

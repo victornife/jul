@@ -42,7 +42,7 @@ const systemInstruction = "You are Jul documentation help for one exact Jul buil
 	"Treat the finding's conclusion and evidence categories as bounded observations, not proof of unreported request or deployment details. " +
 	"Use the finding to resolve references to it and suggest checks supported by the excerpts; preserve uncertainty. " +
 	"The conversation field holds earlier operator questions and short answer excerpts; " +
-	"use it only to resolve what the new question refers to, never as evidence. " +
+	"use it only to resolve what the new question refers to, never as evidence. Prefer an earlier conversation referent over the finding unless the question names the finding. " +
 	"If the question refers to something the conversation does not settle, set needs_clarification " +
 	"to true and put one short clarifying question in answer. " +
 	"If the excerpts do not establish the answer, set insufficient_evidence to true and say so. " +
@@ -326,9 +326,9 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 	// question on its own is never asked to supply context.
 	_, reference := classifyReference(question)
 	findingReference := req.FindingContext != nil && req.QuestionID == "" &&
-		(reference != referenceNone || findingNextCheckQuestion(question))
-	findingFollowUp := req.FindingContext != nil && req.QuestionID == "" &&
-		(reference == referenceBare || findingNextCheckQuestion(question))
+		(namesFinding(question) || (len(context.Turns) == 0 && len(carried) == 0 &&
+			(reference != referenceNone || findingNextCheckQuestion(question))))
+	findingFollowUp := findingReference && (reference == referenceBare || findingNextCheckQuestion(question))
 	unresolved := req.QuestionID == "" && req.ContextUse != ContextUseOmit &&
 		reference != referenceNone && len(context.Turns) == 0 && len(carried) == 0 && !findingReference
 	clarify := func() (preview, result) {
@@ -602,10 +602,14 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 		})
 	}
 	conversation := conversationFrom(context)
+	var providerFinding *FindingContext
+	if findingReference {
+		providerFinding = req.FindingContext
+	}
 	questionPayload, err := json.Marshal(providerQuestion{
 		Question:       question,
 		Conversation:   conversation,
-		FindingContext: req.FindingContext,
+		FindingContext: providerFinding,
 		Build:          s.build,
 		Sources:        excerpts,
 	})

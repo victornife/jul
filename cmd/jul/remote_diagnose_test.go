@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -23,18 +24,20 @@ func TestAskJulHandoffChecksPermissionsAndTarget(t *testing.T) {
 	finding := adminapi.Diagnosis{Code: adminapi.DiagnosisRouteSelectionObserved,
 		Target:    adminapi.DiagnosisTarget{Kind: "serving", ServingVersion: "ev1:test", BootID: "boot", Generation: 1},
 		Freshness: adminapi.DiagnosisFreshness{State: "current", GenerationActivatedAt: "2026-01-01T00:00:00Z"}}
-	current := finding
-	allowed := true
-	var diagnoses int
+	current := adminapi.StatusResponse{ServingVersion: finding.Target.ServingVersion, BootID: finding.Target.BootID}
+	generation := finding.Target.Generation
+	activated := finding.Freshness.GenerationActivatedAt
+	permission := "allowed"
+	var statuses int
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path != "/api/v1/diagnose" {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/status" {
 			t.Errorf("unexpected path %s", r.URL.Path)
 		}
-		diagnoses++
-		if allowed {
-			w.Header().Set(adminapi.DiagnosisAskJulHandoffHeader, "allowed")
-		}
+		statuses++
+		w.Header().Set(adminapi.DiagnosisAskJulHandoffHeader, permission)
+		w.Header().Set(adminapi.DiagnosisHandoffGenerationHeader, strconv.FormatUint(generation, 10))
+		w.Header().Set(adminapi.DiagnosisHandoffActivatedHeader, activated)
 		_ = json.NewEncoder(w).Encode(current)
 	}))
 	defer ts.Close()
@@ -42,45 +45,54 @@ func TestAskJulHandoffChecksPermissionsAndTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := adminapi.DiagnoseRequest{Question: adminapi.DiagnosisQuestionCache}
+	finding.Scope.Question = adminapi.DiagnosisQuestionCache
 	response := adminclient.RawResponse{AskJulHandoffAuthorized: true}
 	missingTarget := finding
 	missingTarget.Target.BootID = ""
-	if err := checkAskJulHandoff(context.Background(), client, req, missingTarget, response, false); err == nil {
+	if err := checkAskJulHandoff(context.Background(), client, missingTarget, response, false); err == nil {
 		t.Fatal("finding without a verifiable target accepted")
 	}
 	missingActivation := finding
 	missingActivation.Freshness.GenerationActivatedAt = ""
-	if err := checkAskJulHandoff(context.Background(), client, req, missingActivation, response, false); err == nil {
+	if err := checkAskJulHandoff(context.Background(), client, missingActivation, response, false); err == nil {
 		t.Fatal("finding without activation time accepted")
 	}
-	if err := checkAskJulHandoff(context.Background(), client, req, finding, response, true); err != nil {
+	if err := checkAskJulHandoff(context.Background(), client, finding, response, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkAskJulHandoff(context.Background(), client, req, finding, adminclient.RawResponse{}, true); err == nil || diagnoses != 1 {
-		t.Fatalf("missing permission attestation accepted: %v, diagnoses %d", err, diagnoses)
+	if err := checkAskJulHandoff(context.Background(), client, finding, adminclient.RawResponse{}, true); err == nil || statuses != 1 {
+		t.Fatalf("missing permission attestation accepted: %v, status checks %d", err, statuses)
 	}
-	allowed = false
-	if err := checkAskJulHandoff(context.Background(), client, req, finding, response, true); err == nil {
+	permission = "route"
+	if err := checkAskJulHandoff(context.Background(), client, finding, response, true); err == nil {
 		t.Fatal("revoked permission attestation accepted")
 	}
-	allowed = true
-	req.Question = ""
-	if err := checkAskJulHandoff(context.Background(), client, req, finding, response, false); err != nil {
+	finding.Scope.Question = ""
+	if err := checkAskJulHandoff(context.Background(), client, finding, response, true); err != nil {
 		t.Fatalf("route handoff with required permissions failed: %v", err)
 	}
-	current.Target.Generation++
-	if err := checkAskJulHandoff(context.Background(), client, req, finding, response, true); err == nil {
+	permission = "allowed"
+	generation++
+	if err := checkAskJulHandoff(context.Background(), client, finding, response, true); err == nil {
 		t.Fatal("superseded generation accepted")
 	}
-	current = finding
-	current.Freshness.GenerationActivatedAt = "2026-01-01T00:00:01Z"
-	if err := checkAskJulHandoff(context.Background(), client, req, finding, response, true); err == nil {
+	generation--
+	activated = "2026-01-01T00:00:01Z"
+	if err := checkAskJulHandoff(context.Background(), client, finding, response, true); err == nil {
 		t.Fatal("changed activation time accepted")
+	}
+	activated = ""
+	if err := checkAskJulHandoff(context.Background(), client, finding, response, true); err == nil {
+		t.Fatal("missing status attestation accepted")
+	}
+	activated = finding.Freshness.GenerationActivatedAt
+	current.ServingVersion = "ev1:other"
+	if err := checkAskJulHandoff(context.Background(), client, finding, response, true); err == nil {
+		t.Fatal("superseded serving version accepted")
 	}
 	denied := finding
 	denied.Code = adminapi.DiagnosisPermissionDenied
-	if err := checkAskJulHandoff(context.Background(), client, req, denied, response, false); err == nil {
+	if err := checkAskJulHandoff(context.Background(), client, denied, response, false); err == nil {
 		t.Fatal("permission-denied finding accepted")
 	}
 }

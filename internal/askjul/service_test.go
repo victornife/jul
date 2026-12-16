@@ -487,6 +487,36 @@ func TestAskJulFindingDoesNotOverrideUnrelatedQuestion(t *testing.T) {
 	}
 }
 
+func TestAskJulFindingDoesNotOverrideConversationReferent(t *testing.T) {
+	finding := FindingContext{Schema: "jul.diagnosis.v1", Code: "cache.bypass_observed", Conclusion: "observed", Freshness: "current"}
+	local := testService(t, false, map[string]bool{"acme": true}, nil, nil)
+	_, first := local.prepareRequest(Request{Question: "How do I configure TLS certificates?"}, local.build, "operator")
+	if first.CarryForward == nil {
+		t.Fatalf("no TLS context: %+v", first)
+	}
+	for _, enabled := range []bool{false, true} {
+		s := testService(t, enabled, map[string]bool{"acme": true}, &fakeCredential{data: []byte("secret")}, &fakeHelper{})
+		req := Request{Question: "How do I validate that?", Context: Context{Turns: []Turn{*first.CarryForward}}}
+		_, without := s.prepareRequest(req, s.build, "operator")
+		req.FindingContext = &finding
+		preview, got := s.prepareRequest(req, s.build, "operator")
+		if got.Status != without.Status || got.Answer != without.Answer || !slices.Equal(citedTopics(got), citedTopics(without)) {
+			t.Fatalf("provider enabled=%t: finding overrode conversation: got=%+v want=%+v", enabled, got, without)
+		}
+		if enabled && strings.Contains(preview.Payload.Messages[1].Content, `"finding_context"`) {
+			t.Fatal("unrelated finding reached the provider")
+		}
+		req.Question = "What does this finding mean?"
+		explicit, got := s.prepareRequest(req, s.build, "operator")
+		if !enabled && !strings.Contains(got.Answer, finding.Code) {
+			t.Fatalf("explicit finding reference was lost: %+v", got)
+		}
+		if enabled && (got.Status != statusAvailable || !strings.Contains(explicit.Payload.Messages[1].Content, `"finding_context"`)) {
+			t.Fatalf("explicit finding was not sent: %+v", got)
+		}
+	}
+}
+
 func TestAskJulFindingGroundsSpecificFollowUp(t *testing.T) {
 	finding := FindingContext{Schema: "jul.diagnosis.v1", Code: "route.unexpected_selection", Conclusion: "likely", Freshness: "current"}
 	s := testService(t, false, nil, nil, nil)

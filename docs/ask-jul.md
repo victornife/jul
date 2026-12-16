@@ -881,9 +881,9 @@ the conversation and finding. Stale or unsupported findings are refused before
 the Ask Jul session starts. Handoff requires explicit `ask:use`, `status:read`,
 `observability:read`, and, for cache findings, `cache:inspect`. The CLI checks
 the `X-Jul-Ask-Handoff: allowed` permission attestation on the native Diagnose
-response, and repeats the read-only diagnosis to check permissions and compare
-the serving target before preparing and immediately before confirming a provider
-request. Older servers without this attestation cannot authorize the handoff.
+response, and checks an authenticated status attestation without rereading
+diagnostic evidence before preparing and immediately before confirming a provider
+request. Older servers without these attestations cannot authorize the handoff.
 Those remote checks and the local send are not atomic across processes. `--ask`
 cannot be combined with `--json`.
 

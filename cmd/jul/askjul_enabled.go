@@ -309,17 +309,20 @@ func runAskJulFindingWithCheck(d adminapi.Diagnosis, settingsPath string, check 
 }
 
 func findingContextFromDiagnosis(d adminapi.Diagnosis) (askjul.FindingContext, error) {
-	if d.Schema != adminapi.DiagnosisSchemaV1 || d.Freshness.State != "current" || len(d.Evidence) > 8 {
-		return askjul.FindingContext{}, errors.New("finding is stale, invalid, or has too many evidence entries; diagnose again")
+	if d.Schema != adminapi.DiagnosisSchemaV1 || d.Freshness.State != "current" {
+		return askjul.FindingContext{}, errors.New("finding is stale or invalid; diagnose again")
 	}
 	finding := askjul.FindingContext{
 		Schema:     d.Schema,
 		Code:       d.Code,
 		Conclusion: d.Conclusion,
 		Freshness:  d.Freshness.State,
-		Evidence:   make([]askjul.FindingEvidence, 0, len(d.Evidence)),
+		Evidence:   make([]askjul.FindingEvidence, 0, min(len(d.Evidence), 8)),
 	}
 	for _, ev := range d.Evidence {
+		if len(finding.Evidence) == 8 {
+			break
+		}
 		fact := ""
 		switch {
 		case ev.Type == "unavailable":
