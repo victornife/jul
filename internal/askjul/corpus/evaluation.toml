@@ -616,7 +616,7 @@ id = "waf-config-spelled-out-full"
 query = "Where do I put the Web Application Firewall configuration?"
 build = "full"
 expected_status = "disabled"
-expected_sources = ["waf-per-location-policy", "cli-jul-waf"]
+expected_sources = ["waf-per-location-policy", "cli-jul-waf", "waf-build-tag", "remote-waf-outcome-events-jul-waf-events"]
 
 [[open_cases]]
 id = "waf-mode-lean"
@@ -712,6 +712,78 @@ query = "How do I configure a reverse proxy with WAF and WebAssembly both disabl
 build = "lean"
 expected_status = "disabled"
 expected_sources = ["guide-what-you-can-use-today", "http-reverse-proxy", "start-reverse-proxy-with-load-balancing", "zeroconf-zero-config-mode"]
+
+# Capability mentions on mixed builds (HTTP/3 compiled, WAF not, and the
+# reverse): a required mention blocks, an excluded or optional one does not,
+# an optional one this build lacks is still named, and words of a capability
+# name that occur apart name nothing.
+[[open_cases]]
+id = "http3-leaving-waf-disabled-http3-only"
+query = "How do I set up HTTP/3 while leaving WAF disabled?"
+build = "lean+http3"
+expected_status = "disabled"
+expected_sources = ["config-http3-quic", "http3-behaviour-matrix", "http3-http3-over-quic", "http3-known-limitations"]
+
+[[open_cases]]
+id = "http3-leaving-waf-disabled-waf-only"
+query = "How do I set up HTTP/3 while leaving WAF disabled?"
+build = "lean+waf"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "config-http3-quic"]
+expected_missing_capabilities = ["http3"]
+
+[[open_cases]]
+id = "http3-keeping-wasm-off-http3-only"
+query = "How do I enable HTTP/3 and keep WebAssembly plugins turned off?"
+build = "lean+http3"
+expected_status = "disabled"
+expected_sources = ["config-http3-quic", "http3-behaviour-matrix", "http3-http3-over-quic", "http3-known-limitations"]
+
+[[open_cases]]
+id = "http3-with-waf-http3-only"
+query = "How do I set up HTTP/3 with WAF?"
+build = "lean+http3"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "waf-modes"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "http3-with-waf-lean"
+query = "How do I set up HTTP/3 with WAF?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "config-http3-quic"]
+expected_missing_capabilities = ["http3", "waf"]
+
+[[open_cases]]
+id = "http3-optionally-waf-http3-only"
+query = "How do I set up HTTP/3, optionally with WAF?"
+build = "lean+http3"
+expected_status = "disabled"
+expected_sources = ["http3-behaviour-matrix", "http3-http3-over-quic", "http3-known-limitations", "http3-tls-and-mutual-tls-parity"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "http3-waf-if-available-http3-only"
+query = "How do I enable HTTP/3 with WAF if available?"
+build = "lean+http3"
+expected_status = "disabled"
+expected_sources = ["config-http3-quic", "http3-behaviour-matrix", "http3-http3-over-quic", "http3-known-limitations"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "firewall-words-apart-lean"
+query = "How do I route application traffic to a web server through a firewall?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["guide-choose-how-people-reach-your-application", "guide-how-we-compare-and-combine-with-other-tools", "guide-what-you-can-use-today", "guide-when-julia-is-a-useful-choice"]
+
+[[open_cases]]
+id = "firewall-words-apart-waf-only"
+query = "How do I route application traffic to a web server through a firewall?"
+build = "lean+waf"
+expected_status = "disabled"
+expected_sources = ["guide-choose-how-people-reach-your-application", "guide-how-we-compare-and-combine-with-other-tools", "guide-what-you-can-use-today", "waf-per-location-policy"]
 
 [[open_cases]]
 id = "proxy-with-waf-enabled-lean"
@@ -940,7 +1012,7 @@ expected_context_use = "none"
 [[conversation_cases.turns]]
 query = "Where do I put the Web Application Firewall configuration?"
 expected_status = "disabled"
-expected_sources = ["waf-per-location-policy", "cli-jul-waf"]
+expected_sources = ["waf-per-location-policy", "cli-jul-waf", "waf-build-tag", "remote-waf-outcome-events-jul-waf-events"]
 expected_context_use = "omitted"
 
 [[conversation_cases]]

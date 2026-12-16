@@ -125,7 +125,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
-| Explain | qualified | Cases: `waf-location-lean`, `waf-location-full`, `waf-mode-lean`, `waf-mode-full`, `waf-config-spelled-out-lean`, `waf-config-spelled-out-full`, `waf-follow-up-full`, `waf-switch-full`, `waf-switch-lean`, `proxy-with-waf-enabled-lean`. | [#804](https://github.com/victornife/jul/issues/804) |
+| Explain | qualified | Cases: `waf-location-lean`, `waf-location-full`, `waf-mode-lean`, `waf-mode-full`, `waf-config-spelled-out-lean`, `waf-config-spelled-out-full`, `waf-follow-up-full`, `waf-switch-full`, `waf-switch-lean`, `proxy-with-waf-enabled-lean`, `http3-with-waf-http3-only`, `firewall-words-apart-waf-only`. | [#804](https://github.com/victornife/jul/issues/804) |
 | Diagnose | deferred | Needs its own feature-domain tranche once operator tasks and evidence owners are known. Use jul waf events meanwhile. | [#804](https://github.com/victornife/jul/issues/804) |
 | Propose | deferred | Tuning stays on jul waf evaluate and its reviewable exceptions. | [#804](https://github.com/victornife/jul/issues/804) |
 | Apply/Verify | deferred | Native WAF promotion and asset verification remain the owners. | [#804](https://github.com/victornife/jul/issues/804) |
@@ -190,7 +190,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
-| Explain | qualified | Cases: `unsupported-http3`, `http3-enable-full`, `http3-follow-up-full`, `http3-switch-full`, `http3-switch-lean`. | [#804](https://github.com/victornife/jul/issues/804) |
+| Explain | qualified | Cases: `unsupported-http3`, `http3-enable-full`, `http3-follow-up-full`, `http3-switch-full`, `http3-switch-lean`, `http3-leaving-waf-disabled-http3-only`, `http3-leaving-waf-disabled-waf-only`, `http3-keeping-wasm-off-http3-only`, `http3-with-waf-lean`, `http3-optionally-waf-http3-only`, `http3-waf-if-available-http3-only`. | [#804](https://github.com/victornife/jul/issues/804) |
 | Diagnose | unavailable | Use jul check and the HTTP/3 metrics. |  |
 | Propose | unavailable | Edit listeners with jul plan and jul apply. |  |
 | Apply/Verify | unavailable | Use jul status after a native apply. |  |

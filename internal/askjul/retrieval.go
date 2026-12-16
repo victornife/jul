@@ -108,7 +108,6 @@ func init() {
 		{"down", "health", "unhealthy"},
 		{"login", "auth"},
 		{"authenticat", "auth"},
-		{"firewall", "waf"},
 		{"turn", "enable"},
 		{"configure", "config", "configuration"},
 		{"configuration", "config", "configure"},
@@ -541,36 +540,59 @@ var capabilityNames = map[string][]string{
 	"zstd":         {"zstd", "zstandard"},
 }
 
-// capabilityPhrases holds capabilityNames tokenized like a question.
-var capabilityPhrases = map[string][][]string{}
-
-func init() {
-	for capability, phrases := range capabilityNames {
-		for _, phrase := range phrases {
-			capabilityPhrases[capability] = append(capabilityPhrases[capability], tokenize(phrase))
-		}
-	}
-}
-
 // namedCapabilities lists, sorted, the optional capabilities the question
 // asks about. A capability named only to exclude it ("a reverse proxy
-// without WAF or WebAssembly") is not one the answer depends on.
+// without WAF or WebAssembly") is not one the answer depends on, nor is one
+// the operator wants only if available ("HTTP/3, optionally with WAF"), and
+// words that merely occur apart ("application traffic … web server … a
+// firewall") do not name one.
 func namedCapabilities(question string) []string {
-	own := queryTerms(question)
+	required, _ := capabilityMentions(question)
+	return required
+}
+
+// capabilityMentions classifies, sorted, the capabilities the question names
+// by phrase: required ones the answer depends on, and optional ones the
+// operator wants only where the build has them. A capability with both kinds
+// of mention is required; one named only in exclusions is in neither list.
+func capabilityMentions(question string) (required, optional []string) {
 	words := questionWords(question)
 	excluded := exclusionMask(words)
-	var out []string
-	for capability, phrases := range capabilityPhrases {
-		for i, terms := range phrases {
-			if len(terms) > 0 && !slices.ContainsFunc(terms, func(term string) bool { return own[term] == 0 }) &&
-				!onlyExcluded(words, excluded, capabilityWords[capability][i]) {
-				out = append(out, capability)
-				break
+	optionalAt := optionalMask(words)
+	for capability, names := range capabilityWords {
+		need, want := false, false
+		for _, name := range names {
+			for i := range words {
+				if phraseAt(words, i, name) && !excluded[i] {
+					need = need || !optionalAt[i]
+					want = want || optionalAt[i]
+				}
 			}
 		}
+		switch {
+		case need:
+			required = append(required, capability)
+		case want:
+			optional = append(optional, capability)
+		}
 	}
-	sort.Strings(out)
-	return out
+	sort.Strings(required)
+	sort.Strings(optional)
+	return required, optional
+}
+
+// phraseAt reports whether name occurs at words[at], word by word after
+// folding inflections, so "WAFs" and "web application firewalls" match.
+func phraseAt(words []string, at int, name []string) bool {
+	if len(name) == 0 || at+len(name) > len(words) {
+		return false
+	}
+	for k, word := range name {
+		if stem(words[at+k]) != stem(word) {
+			return false
+		}
+	}
+	return true
 }
 
 var (
@@ -594,7 +616,8 @@ func init() {
 // questionWords splits a question into lowercase words, keeping "," for
 // lists and "." for every other clause break.
 func questionWords(question string) []string {
-	text := clauseBreak.ReplaceAllString(strings.ToLower(question), " . ")
+	text := strings.NewReplacer("’", "'", "‘", "'").Replace(strings.ToLower(question))
+	text = clauseBreak.ReplaceAllString(text, " . ")
 	text = listComma.ReplaceAllString(text, " , ")
 	return strings.Fields(nonWord.ReplaceAllString(text, " "))
 }
@@ -626,9 +649,12 @@ var (
 	// exclusionLists continue an exclusion to the next capability: "without
 	// WAF or WebAssembly", "neither WAF nor WASM".
 	exclusionLists = wordSet(", or and nor")
-	// exclusionStates switch off the capabilities a "with" names before them:
-	// "with WAF disabled", "with WAF and WASM turned off". Only "with" opens
-	// such an exclusion; "Why is WAF disabled?" still asks about WAF.
+	// exclusionStateOpeners start a list that a following state switches off:
+	// "with WAF disabled", "while leaving WAF disabled", "keeping WASM off",
+	// "when WAF is disabled". Without an opener ("Why is WAF disabled?",
+	// "How do I get WAF disabled?") the question still asks about WAF.
+	exclusionStateOpeners = wordSet("with while whilst leaving leave keeping keep having when but , and")
+	// exclusionStates switch off the capabilities an opener names before them.
 	exclusionStates = wordSet("disabled off removed excluded deactivated unused")
 	// exclusionStateVerbs may precede a state: "with WAF turned off", "with
 	// WAF set to off".
@@ -646,15 +672,16 @@ var (
 // exclusionMask marks the words of each exclusion: the cue, its modifiers,
 // every excluded capability with its feature nouns, and the list words
 // between them. An exclusion ends at the first word that does not continue
-// it, so "without WAF and with WebAssembly" excludes only WAF. A "with" list
-// followed by a state ("with WAF disabled") is an exclusion too.
+// it, so "without WAF and with WebAssembly" excludes only WAF. A list after
+// an opener and followed by a state ("with WAF disabled", "while leaving WAF
+// off") is an exclusion too; "with or without WASM" is optional, not one.
 func exclusionMask(words []string) []bool {
 	mask := make([]bool, len(words))
 	for i := 0; i < len(words); i++ {
 		marked := -1
-		if cue := cueAt(words, i); cue > 0 {
+		if cue := cueAt(words, i); cue > 0 && (i < 2 || words[i-2] != "with" || words[i-1] != "or") {
 			marked = capabilityList(words, i+cue, true)
-		} else if words[i] == "with" {
+		} else if in(exclusionStateOpeners, words[i]) {
 			marked = switchedOff(words, capabilityList(words, i+1, false))
 		}
 		for j := i; j < marked; j++ {
@@ -722,12 +749,7 @@ func switchedOff(words []string, end int) int {
 }
 
 func cueAt(words []string, at int) int {
-	for _, cue := range exclusionCues {
-		if at+len(cue) <= len(words) && slices.Equal(words[at:at+len(cue)], cue) {
-			return len(cue)
-		}
-	}
-	return 0
+	return phraseIn(words, at, exclusionCues)
 }
 
 // capabilityAt returns the length of the longest capability name starting
@@ -736,7 +758,7 @@ func capabilityAt(words []string, at int) int {
 	best := 0
 	for _, names := range capabilityWords {
 		for _, name := range names {
-			if len(name) > best && at+len(name) <= len(words) && slices.Equal(words[at:at+len(name)], name) {
+			if len(name) > best && phraseAt(words, at, name) {
 				best = len(name)
 			}
 		}
@@ -744,21 +766,61 @@ func capabilityAt(words []string, at int) int {
 	return best
 }
 
-// onlyExcluded reports whether phrase occurs literally in words and every
-// occurrence is excluded. A phrase matched only through stemming has no
-// literal occurrence and is not excluded.
-func onlyExcluded(words []string, excluded []bool, phrase []string) bool {
-	found := false
-	for i := 0; i+len(phrase) <= len(words); i++ {
-		if !slices.Equal(words[i:i+len(phrase)], phrase) {
-			continue
-		}
-		found = true
-		if !excluded[i] {
-			return false
+// optionalCues mark the capabilities that follow as wanted only where the
+// build has them: "optionally with WAF", "with or without WASM".
+var optionalCues = [][]string{
+	{"optionally"}, {"ideally"}, {"preferably"}, {"with", "or", "without"}, {"if", "possible"},
+	{"where", "possible"},
+}
+
+// optionalTails follow a capability list wanted only where the build has
+// it: "WAF if available", "WASM plugins where supported".
+var optionalTails = [][]string{
+	{"if", "available"}, {"if", "possible"}, {"if", "supported"}, {"if", "compiled"}, {"if", "included"},
+	{"if", "present"}, {"where", "available"}, {"where", "supported"}, {"when", "available"},
+	{"when", "supported"},
+}
+
+// optionalMask marks the capabilities named as optional, before a cue's list
+// ("optionally with WAF or WASM") or ending in a tail ("WAF if available").
+func optionalMask(words []string) []bool {
+	mask := make([]bool, len(words))
+	mark := func(from, to int) {
+		for j := from; j < to; j++ {
+			mask[j] = true
 		}
 	}
-	return found
+	for i := 0; i < len(words); i++ {
+		if cue := phraseIn(words, i, optionalCues); cue > 0 {
+			at := i + cue
+			if at < len(words) && (words[at] == "with" || words[at] == "and" || words[at] == ",") {
+				at++
+			}
+			if end := capabilityList(words, at, true); end > 0 {
+				mark(i, end)
+				i = end - 1
+				continue
+			}
+		}
+		if capabilityAt(words, i) == 0 {
+			continue
+		}
+		if end := capabilityList(words, i, false); end > 0 && phraseIn(words, end, optionalTails) > 0 {
+			mark(i, end)
+			i = end - 1
+		}
+	}
+	return mask
+}
+
+// phraseIn returns the length of the first phrase occurring at words[at], or 0.
+func phraseIn(words []string, at int, phrases [][]string) int {
+	for _, phrase := range phrases {
+		if at+len(phrase) <= len(words) && slices.Equal(words[at:at+len(phrase)], phrase) {
+			return len(phrase)
+		}
+	}
+	return 0
 }
 
 // withoutExclusions drops each exclusion of an optional capability, so "How
@@ -766,22 +828,72 @@ func onlyExcluded(words []string, excluded []bool, phrase []string) bool {
 // a reverse proxy question. It returns the question unchanged when nothing is
 // excluded or nothing would be left.
 func withoutExclusions(question string) string {
+	return lookupQuestion(question, nil)
+}
+
+// lookupQuestion is the question retrieval ranks: without its exclusions
+// and, when compiled is given, without optional mentions of capabilities
+// this build lacks ("HTTP/3, optionally with WAF" is looked up as an HTTP/3
+// question on a build without WAF).
+func lookupQuestion(question string, compiled map[string]bool) string {
 	words := questionWords(question)
 	excluded := exclusionMask(words)
+	if compiled != nil {
+		optionalAt := optionalMask(words)
+		for i := range words {
+			if !optionalAt[i] {
+				continue
+			}
+			for capability, names := range capabilityWords {
+				if compiled[capability] {
+					continue
+				}
+				for _, name := range names {
+					if phraseAt(words, i, name) {
+						for k := range name {
+							excluded[i+k] = true
+						}
+					}
+				}
+			}
+		}
+	}
 	var kept []string
 	changed := false
-	for i, word := range words {
+	for i := 0; i < len(words); i++ {
 		switch {
 		case excluded[i]:
 			changed = true
-		case word != "," && word != ".":
-			kept = append(kept, word)
+		case words[i] == "," || words[i] == ".":
+		default:
+			// A capability spelled out ("web application firewall") is also
+			// looked up by its short name; its words apart ("a web server
+			// through a firewall") stay ordinary words.
+			kept = append(kept, words[i])
+			if short, n := spelledOut(words, i); n > 0 {
+				kept = append(append(kept, words[i+1:i+n]...), short...)
+				i += n - 1
+				changed = true
+			}
 		}
 	}
 	if !changed || len(kept) == 0 {
 		return question
 	}
 	return strings.Join(kept, " ")
+}
+
+// spelledOut returns the short name of a capability whose multi-word name
+// starts at words[at], with the length of that name, or 0.
+func spelledOut(words []string, at int) ([]string, int) {
+	for _, names := range capabilityWords {
+		for _, name := range names[1:] {
+			if len(name) > 1 && phraseAt(words, at, name) {
+				return names[0], len(name)
+			}
+		}
+	}
+	return nil, 0
 }
 
 func gatedOn(topic corpusTopic, capabilities []string) bool {

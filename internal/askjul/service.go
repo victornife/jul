@@ -400,7 +400,7 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 			topics = selected
 		} else {
 			// A capability the operator excludes is not what the question is about.
-			lookup := withoutExclusions(question)
+			lookup := lookupQuestion(question, s.build.Capabilities)
 			ranked := preferNamed(question, s.index.rank(lookup, contextQuestions, rankCarried), s.build.Capabilities)
 			chosen := selectOpen(ranked, s.build.Capabilities)
 			if len(chosen.topics) == 0 && len(chosen.missing) == 0 && reference == referenceNone &&
@@ -438,6 +438,10 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 				return preview{}, base
 			}
 			topics = chosen.topics
+			// An optional capability this build lacks does not block the
+			// answer; it is named so the operator knows it is unavailable.
+			_, optional := capabilityMentions(question)
+			base.MissingCapabilities = missingCapabilities(optional, s.build.Capabilities)
 		}
 		if len(topics) == 0 {
 			base.Status = statusInsufficient

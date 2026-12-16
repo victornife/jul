@@ -245,14 +245,25 @@ Firewall", "WebAssembly" and "QUIC" are read as `waf`, `wasm_plugins` and
 reverse proxy without using WebAssembly?" answers with the core reverse-proxy
 guidance on every build. Ask Jul recognises "without", "instead of", "rather
 than", "avoid", "except", "excluding", "neither", "not using", "don't use",
-"don't need", "with no" and "with disabled", and a feature a "with" switches
-off ("with WAF disabled", "with WAF and WASM turned off", "with WAF and
-WebAssembly both disabled", "with WAF set to off") or names as not on ("with
-WAF not enabled", "with WASM never loaded"). "Why is WAF disabled?" and "Why
-is WAF not enabled?" still ask about `waf`, as does "with WAF enabled". An exclusion covers a list ("without WAF or WebAssembly",
-"neither WAF nor WASM") and ordinary modifiers ("without enabling the optional
-WebAssembly plugins"). It ends where the question turns positive: "without WAF
-and with WebAssembly plugins" still asks about `wasm_plugins`.
+"don't need", "with no" and "with disabled". It also recognises a feature
+that "with", "while", "leaving", "keeping", "when" or "but" switches off
+("with WAF disabled", "while leaving WAF disabled", "keep WebAssembly plugins
+turned off", "with WAF and WebAssembly both disabled", "with WAF set to off")
+or names as not on ("with WAF not enabled", "with WASM never loaded"). "Why
+is WAF disabled?", "How do I get WAF disabled?" and "Why is WAF not enabled?"
+still ask about `waf`, as does "with WAF enabled". An exclusion covers a list
+("without WAF or WebAssembly", "neither WAF nor WASM") and ordinary modifiers
+("without enabling the optional WebAssembly plugins"). It ends where the
+question turns positive: "without WAF and with WebAssembly plugins" still
+asks about `wasm_plugins`.
+
+A feature you want only where the build has it does not block the answer
+either: "How do I set up HTTP/3, optionally with WAF?" ("with or without",
+"if available", "if possible", "where supported") answers with the HTTP/3
+guidance on a build with HTTP/3 and without WAF, and adds "This build does
+not include: waf." A feature is named only by its whole name: "How do I route
+application traffic to a web server through a firewall?" is not a WAF
+question, because those words occur apart.
 
 [Ask Jul feature coverage](ask-jul-coverage.md) lists each feature family and
 the builds that include it. It also shows how far Ask Jul goes for that family:

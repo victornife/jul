@@ -140,7 +140,8 @@ families:
   explain:
     level: qualified
     cases: [waf-location-lean, waf-location-full, waf-mode-lean, waf-mode-full, waf-config-spelled-out-lean,
-      waf-config-spelled-out-full, waf-follow-up-full, waf-switch-full, waf-switch-lean, proxy-with-waf-enabled-lean]
+      waf-config-spelled-out-full, waf-follow-up-full, waf-switch-full, waf-switch-lean, proxy-with-waf-enabled-lean,
+      http3-with-waf-http3-only, firewall-words-apart-waf-only]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose:
     level: deferred
@@ -246,7 +247,9 @@ families:
     console: []
   explain:
     level: qualified
-    cases: [unsupported-http3, http3-enable-full, http3-follow-up-full, http3-switch-full, http3-switch-lean]
+    cases: [unsupported-http3, http3-enable-full, http3-follow-up-full, http3-switch-full, http3-switch-lean,
+      http3-leaving-waf-disabled-http3-only, http3-leaving-waf-disabled-waf-only, http3-keeping-wasm-off-http3-only,
+      http3-with-waf-lean, http3-optionally-waf-http3-only, http3-waf-if-available-http3-only]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose: {level: unavailable, note: Use jul check and the HTTP/3 metrics.}
   propose: {level: unavailable, note: Edit listeners with jul plan and jul apply.}

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -470,17 +471,52 @@ func TestOpenQuestionGroundingEvaluation(t *testing.T) {
 
 // evaluationServices returns the default service and services whose build
 // compiles no ("lean") or every ("full") optional capability.
+// evaluationServices prepares a service for every build profile the
+// evaluation pack uses: "lean" and "full", and mixed builds written as a
+// base with capabilities added or removed ("lean+http3", "full-waf").
 func evaluationServices(t *testing.T) map[string]*service {
 	t.Helper()
 	services := map[string]*service{"": testService(t, false, nil, nil, nil)}
-	for _, profile := range []string{"lean", "full"} {
-		caps := map[string]bool{}
-		for _, flag := range (buildcaps.Flags{}).Named() {
-			caps[flag.Name] = profile == "full"
+	pack := loadEvaluationPack(t)
+	builds := []string{"lean", "full"}
+	for _, testCase := range pack.OpenCases {
+		builds = append(builds, testCase.Build)
+	}
+	for _, testCase := range pack.ConversationCases {
+		builds = append(builds, testCase.Build)
+	}
+	for _, build := range builds {
+		if _, done := services[build]; done || build == "any" {
+			continue
 		}
-		services[profile] = testService(t, false, caps, nil, nil)
+		caps, err := evaluationProfile(build)
+		if err != nil {
+			t.Fatal(err)
+		}
+		services[build] = testService(t, false, caps, nil, nil)
 	}
 	return services
+}
+
+// evaluationProfile returns the compiled capabilities of an evaluation build
+// profile.
+func evaluationProfile(build string) (map[string]bool, error) {
+	parts := regexp.MustCompile(`[+-]?[^+-]+`).FindAllString(build, -1)
+	if len(parts) == 0 || parts[0] != "lean" && parts[0] != "full" {
+		return nil, fmt.Errorf("unknown build profile %q", build)
+	}
+	caps := map[string]bool{}
+	for _, flag := range (buildcaps.Flags{}).Named() {
+		caps[flag.Name] = parts[0] == "full"
+	}
+	for _, part := range parts[1:] {
+		name := part[1:]
+		if _, known := caps[name]; !known || name == "ask_jul" {
+			return nil, fmt.Errorf("build profile %q: unknown capability %q", build, name)
+		}
+		caps[name] = part[0] == '+'
+	}
+	return caps, nil
 }
 
 // TestConversationGroundingEvaluation replays the held-out follow-up and
@@ -1209,5 +1245,52 @@ func TestExcludedCapabilityIsNotThePrerequisite(t *testing.T) {
 		if got := strings.Join(namedCapabilities(question), ","); got != want {
 			t.Errorf("namedCapabilities(%q) = %q, want %q", question, got, want)
 		}
+	}
+}
+
+// TestCapabilityMentionKinds classifies each way a question can mention a
+// capability: required (the answer depends on it), optional (wanted only
+// where compiled), excluded, and incidental (its name's words occur apart).
+func TestCapabilityMentionKinds(t *testing.T) {
+	for question, want := range map[string][2]string{
+		"How do I set up HTTP/3 while leaving WAF disabled?":                     {"http3", ""},
+		"How do I enable HTTP/3 and keep WebAssembly plugins turned off?":        {"http3", ""},
+		"How does caching behave when WAF is disabled?":                          {"", ""},
+		"How do I set up HTTP/3, but WAF off?":                                   {"http3", ""},
+		"How do I set up HTTP/3 with WAF?":                                       {"http3,waf", ""},
+		"How do I keep WAF enabled?":                                             {"waf", ""},
+		"How do I get WAF disabled?":                                             {"waf", ""},
+		"Is WAF disabled when HTTP/3 is enabled?":                                {"http3,waf", ""},
+		"How do I set up HTTP/3, optionally with WAF?":                           {"http3", "waf"},
+		"How do I enable HTTP/3 with WAF if available?":                          {"http3", "waf"},
+		"How do I proxy with or without WebAssembly plugins?":                    {"", "wasm_plugins"},
+		"How do I use WAF, optionally with WASM, and require WAF everywhere?":    {"waf", "wasm_plugins"},
+		"How do I enable WAF if available and why is WAF blocking?":              {"waf", ""},
+		"How do I route application traffic to a web server through a firewall?": {"", ""},
+		"Which firewall sits in front of my web application?":                    {"", ""},
+		"How do I configure Web Application Firewalls?":                          {"waf", ""},
+		"How do I configure the web application firewall?":                       {"waf", ""},
+		"How do I set up Let’s Encrypt?":                                         {"acme", ""},
+	} {
+		required, optional := capabilityMentions(question)
+		if got := [2]string{strings.Join(required, ","), strings.Join(optional, ",")}; got != want {
+			t.Errorf("capabilityMentions(%q) = %q, want %q", question, got, want)
+		}
+	}
+	for question, want := range map[string]string{
+		"How do I set up HTTP/3, optionally with WAF?":           "how do i set up http/3 optionally with",
+		"How do I set up HTTP/3 with WAF?":                       "How do I set up HTTP/3 with WAF?",
+		"Where do I put the Web Application Firewall config?":    "where do i put the web application firewall waf config",
+		"How do I route traffic to a web server via a firewall?": "How do I route traffic to a web server via a firewall?",
+	} {
+		if got := lookupQuestion(question, map[string]bool{"http3": true}); got != want {
+			t.Errorf("lookupQuestion(%q) = %q, want %q", question, got, want)
+		}
+	}
+	if _, err := evaluationProfile("lean+nope"); err == nil {
+		t.Error("evaluationProfile accepted an unknown capability")
+	}
+	if _, err := evaluationProfile("http3"); err == nil {
+		t.Error("evaluationProfile accepted a profile without a base")
 	}
 }

@@ -28,8 +28,11 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   rule it out ("a reverse proxy without using either WAF or WebAssembly",
   "without enabling the optional WebAssembly plugins", "with no WAF or
   WebAssembly", "with WAF disabled", "with WAF not enabled", "with WAF and
-  WebAssembly both disabled") still gets the
-  supported answer. Held-out conversations now cover a
+  WebAssembly both disabled", "while leaving WAF disabled") still gets the
+  supported answer. A feature wanted only if available ("HTTP/3, optionally
+  with WAF") no longer blocks the answer and is named as missing, and a
+  feature's words occurring apart ("a web server through a firewall") no
+  longer name it. Held-out conversations now cover a
   follow-up and a topic switch for each qualified family. CI replays them
   through `jul ask` and the Console API, which must match each other. A
   follow-up such as "Where do I see that?" after a cache bypass question now
