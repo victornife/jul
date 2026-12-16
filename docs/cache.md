@@ -1732,9 +1732,13 @@ default_ttl = "60s"
 decision_samples = true # default false; hot-reloadable
 ```
 
-The buffer is memory-only, capped at 256 records. Each record expires after
-60 seconds; a cleanup timer may drop newer records early. Disabling sampling
-clears it. It is a lossy record of stages, not every request or permanent
+The buffer is memory-only, capped at 256 records shared by every host and
+path. Each record is kept for 60 seconds from when it was recorded; a cleanup
+timer drops only expired records, so an idle server releases them without a
+later request. A full buffer overwrites its oldest record, so on a busy server
+a record can be gone sooner; inspection then reports the warning
+`decision_samples_overwritten` until every overwritten record would have
+expired. Disabling sampling clears it. It is a lossy record of stages, not every request or permanent
 history. Resource correlation uses a process-local keyed HMAC; raw query values,
 Vary values, cookies, credentials, request headers, bodies and raw errors are
 not retained in samples. Overlong safe display input is not sampled. No URLs,
@@ -1865,12 +1869,15 @@ The finding has two separate parts:
 | `cache.stored_observed` | `response_stored` |
 | `cache.reuse_observed` | Reuse, such as `fresh_hit`, `validated_reuse` or `stale_reuse` |
 | `cache.reuse_refused_observed` | A cached response existed but was not reused, such as `auth_reuse_restricted` or `fill_lock_timeout` |
-| `cache.no_evidence` | Samples are off, no decision was recorded in the last 60 seconds, or the host is not named by a server block |
+| `cache.no_evidence` | Samples are off, no decision was recorded in the last 60 seconds (or a full buffer overwrote it), or the host is not named by a server block |
 | `cache.disabled` | A policy switch keeps the cache from handling the request |
 | `evidence.ambiguous` | Two or more requests used the diagnosed request ID and the cache recorded decisions for each, or every decision under the ID was made for a request with another method or on another listener |
 
 Observed codes are `likely`, never `observed`. Decision samples are kept per
-host and path for 60 seconds. Without `--request-id`, the newest decision may
+host and path for up to 60 seconds in the server-wide 256-record buffer. When
+that buffer was full and overwrote recent records, the finding says a decision
+may have been dropped and asks you to diagnose again within a few seconds,
+instead of claiming none was recorded. Without `--request-id`, the newest decision may
 belong to any request to the same path. With `--request-id`, only decisions the
 cache made for that request decide the finding, and they are marked "made for
 this request". A decision is the request's only when the request ID, the

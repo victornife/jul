@@ -103,6 +103,13 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   `response_no_store` or `response_private` is named instead of the generic
   `capture_not_stored`. `jul diagnose` omits `question` unless `--question` is
   given, so it still works against a server without the cache question.
+  Each cache decision sample is now kept for its own 60 seconds: previously
+  one timer cleared the whole buffer 60 seconds after its first record, so a
+  decision recorded late in that window vanished early, and a wrapped buffer
+  that partly expired could overwrite a newer record before an older one.
+  When the shared 256-record buffer overwrites live records, inspection
+  reports `decision_samples_overwritten` and a cache finding says a decision
+  may have been dropped instead of claiming none was recorded.
   Request IDs may be client-supplied, so cache findings are `likely` at most.
   The Console sends the *Sent under* boot and serving version for cache
   questions too. In the Console, a cache finding hands off to

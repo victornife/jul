@@ -29,6 +29,8 @@ const (
 	MaxInspectionDetails   = 32
 	DecisionCapacity       = 256
 	DecisionTTL            = time.Minute
+	// decisionPruneGranularity bounds how often the cleanup timer fires.
+	decisionPruneGranularity = time.Second
 )
 
 // EntryEvidence contains no response/request header values. Its zero value
@@ -426,7 +428,11 @@ func (c *Cache) InspectScope(ctx context.Context, sel NormalizedSelector) (Inspe
 			}
 		}
 		b.mu.Lock()
-		b.expireLocked(c.clock())
+		now := c.clock()
+		b.expireLocked(now)
+		if now.Before(b.overwroteUntil) {
+			out.Warnings = append(out.Warnings, "decision_samples_overwritten")
+		}
 		for _, d := range b.records {
 			if !sel.matchesInspectionRoutePath(d.Path) {
 				continue
@@ -468,21 +474,68 @@ type decisionBuffer struct {
 	timer   *time.Timer
 	closed  bool
 	next    int
+	// overwroteUntil is when the newest unexpired record the full ring
+	// overwrote would have expired; until then some decisions younger than
+	// DecisionTTL may be missing.
+	overwroteUntil time.Time
 }
 
+// expireLocked drops the records that expired by now. A full ring holds its
+// oldest record at next; dropping any record compacts the survivors oldest
+// first, so next = 0 again names the oldest once the ring refills.
 func (b *decisionBuffer) expireLocked(now time.Time) {
-	before := len(b.records)
-	kept := b.records[:0]
-	for _, d := range b.records {
-		if now.Before(d.ExpiresAt) {
-			kept = append(kept, d)
-		}
+	n := len(b.records)
+	start := 0
+	if n == DecisionCapacity {
+		start = b.next
 	}
-	clear(b.records[len(kept):])
+	expired := 0
+	for expired < n && !now.Before(b.records[(start+expired)%n].ExpiresAt) {
+		expired++
+	}
+	if expired == 0 {
+		return
+	}
+	kept := make([]CacheDecision, 0, n-expired)
+	for i := expired; i < n; i++ {
+		kept = append(kept, b.records[(start+i)%n])
+	}
+	clear(b.records)
 	b.records = kept
-	if len(kept) != before {
-		b.next = 0
+	b.next = 0
+}
+
+// pruneAfterLocked arms the cleanup timer for the oldest record's expiry, so
+// each record is kept for its full DecisionTTL and an idle server still
+// releases expired samples without a later request.
+func (b *decisionBuffer) pruneAfterLocked(c *Cache, wait time.Duration) {
+	if b.timer != nil || b.closed || len(b.records) == 0 {
+		return
 	}
+	b.timer = time.AfterFunc(max(wait, decisionPruneGranularity), func() { b.prune(c) })
+}
+
+// prune is the cleanup timer's callback: it drops expired records and re-arms
+// for the oldest survivor.
+func (b *decisionBuffer) prune(c *Cache) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.timer = nil
+	if b.closed {
+		return
+	}
+	now := c.clock()
+	b.expireLocked(now)
+	if len(b.records) > 0 {
+		b.pruneAfterLocked(c, b.oldestLocked().ExpiresAt.Sub(now))
+	}
+}
+
+func (b *decisionBuffer) oldestLocked() CacheDecision {
+	if len(b.records) == DecisionCapacity {
+		return b.records[b.next]
+	}
+	return b.records[0]
 }
 
 func (c *Cache) setDecisionSampling(enabled bool) {
@@ -607,23 +660,15 @@ func (c *Cache) recordKeyDecision(k, reason string, by decisionOrigin) {
 		return
 	}
 	if len(b.records) == DecisionCapacity {
+		if old := b.records[b.next].ExpiresAt; now.Before(old) && old.After(b.overwroteUntil) {
+			b.overwroteUntil = old
+		}
 		b.records[b.next] = d
 		b.next = (b.next + 1) % DecisionCapacity
 	} else {
 		b.records = append(b.records, d)
 	}
-	if b.timer == nil {
-		// One cleanup timer per buffer, independent of future requests. The timer
-		// clears all samples after a fixed window; losing recent evidence is safe.
-		b.timer = time.AfterFunc(DecisionTTL, func() {
-			b.mu.Lock()
-			clear(b.records)
-			b.records = nil
-			b.next = 0
-			b.timer = nil
-			b.mu.Unlock()
-		})
-	}
+	b.pruneAfterLocked(c, DecisionTTL)
 }
 
 func boundedInspectionVary(in []string) ([]string, bool) {

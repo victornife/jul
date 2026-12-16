@@ -21,6 +21,9 @@ const (
 	DocsCacheConfig     = "docs/configuration.md#cache"
 	DecisionSamplesKey  = "cache.decision_samples"
 	decisionWindowLabel = "60 seconds"
+	// decisionCapacity mirrors cache.DecisionCapacity, the server-wide
+	// decision buffer size.
+	decisionCapacity = 256
 )
 
 // CacheReadState says what the cache decision read produced.
@@ -80,6 +83,10 @@ type CacheInput struct {
 	State     CacheReadState
 	Detail    string
 	Decisions []CacheDecision
+	// Overwritten reports that the server-wide decision buffer was full and
+	// overwrote decisions younger than the sampling window, so some for this
+	// path may be missing.
+	Overwritten bool
 }
 
 type cacheOutcome int
@@ -357,13 +364,16 @@ func decisionFinding(d *adminapi.Diagnosis, in Input, sel *adminapi.DiagnosisSel
 	}
 	if id == "" {
 		d.Limitations = append(d.Limitations, fmt.Sprintf(
-			"Cache decisions are sampled per host and path for %s; without a request ID the newest decision for a %s request on %s may belong to any such request to the same path, and decisions for other methods or listeners are context.", decisionWindowLabel, in.Scope.Method, sel.Listen))
+			"Cache decisions are sampled per host and path for up to %s; without a request ID the newest decision for a %s request on %s may belong to any such request to the same path, and decisions for other methods or listeners are context.", decisionWindowLabel, in.Scope.Method, sel.Listen))
 	} else {
 		d.Limitations = append(d.Limitations,
-			"Cache decisions are sampled per host and path for "+decisionWindowLabel+"; only decisions the cache made for request "+id+" decide the finding, and the others are shown as path-level context.")
+			"Cache decisions are sampled per host and path for up to "+decisionWindowLabel+"; only decisions the cache made for request "+id+" decide the finding, and the others are shown as path-level context.")
 	}
 	if refreshShown {
 		d.Limitations = append(d.Limitations, "A background refresh runs after the client response is served; its decisions are context and never decide how that response was served.")
+	}
+	if in.Cache.Overwritten {
+		d.Limitations = append(d.Limitations, fmt.Sprintf("The server keeps at most %d cache decisions across all hosts and paths; it was full and overwrote decisions younger than %s, so decisions for this path may be missing.", decisionCapacity, decisionWindowLabel))
 	}
 	d.Limitations = append(d.Limitations, "Aggregate cache counters are not used.")
 
@@ -410,18 +420,25 @@ func decisionFinding(d *adminapi.Diagnosis, in Input, sel *adminapi.DiagnosisSel
 				describeSelection(sel), others, decisionWindowLabel, id)
 		case refreshes > 0:
 			d.Summary = fmt.Sprintf("The serving configuration selects %s, which the cache handles. The recorded decisions for this path come from background refreshes, which do not say how a client response was served.", describeSelection(sel))
+		case len(ds) == 0 && in.Cache.Overwritten:
+			d.Evidence = append(d.Evidence, cacheUnavailable("no decision for this path remains; the full decision buffer overwrote recent decisions"))
+			d.Summary = fmt.Sprintf("The serving configuration selects %s, which the cache handles, but no cache decision for this path remains. The server-wide buffer of %d decisions was full and overwrote recent ones, so a decision for this path may have been dropped.", describeSelection(sel), decisionCapacity)
 		case len(ds) == 0:
 			d.Evidence = append(d.Evidence, cacheUnavailable("no decision for this path in the last "+decisionWindowLabel))
 			d.Summary = fmt.Sprintf("The serving configuration selects %s, which the cache handles, but no cache decision for this path was recorded in the last %s.", describeSelection(sel), decisionWindowLabel)
 		default:
 			d.Summary = fmt.Sprintf("The serving configuration selects %s, which the cache handles. The recorded decisions for this path (evictions or validation steps) do not show whether a response was stored or reused.", describeSelection(sel))
 		}
-		confirm := "Send the request again and diagnose it within " + decisionWindowLabel + "."
+		window := decisionWindowLabel
+		if in.Cache.Overwritten {
+			window = "a few seconds, before other traffic overwrites the decision"
+		}
+		confirm := "Send the request again and diagnose it within " + window + "."
 		switch {
 		case len(steps) > 0 && stepNext != "":
-			confirm = stepNext + " Then send the request again and diagnose it within " + decisionWindowLabel + "."
+			confirm = stepNext + " Then send the request again and diagnose it within " + window + "."
 		case others > 0:
-			confirm = "Send the request again with a unique X-Request-ID and diagnose that ID within " + decisionWindowLabel + "."
+			confirm = "Send the request again with a unique X-Request-ID and diagnose that ID within " + window + "."
 		}
 		d.NextCheck = next(confirm, cacheInspectCheck(in.Scope))
 		d.NextCheck.Request = copyableRequest(in)

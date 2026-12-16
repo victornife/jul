@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -466,6 +467,8 @@ func TestInspectionCompactMetadataIsolationAndTimerReclamation(t *testing.T) {
 	c.recordKeyDecision(keyFor("GET", "example.com", "/a"), "fresh_hit", decisionOrigin{})
 	b := c.samples.Load()
 	b.mu.Lock()
+	later := time.Now().Add(2 * DecisionTTL)
+	c.now = func() time.Time { return later }
 	b.timer.Reset(time.Millisecond)
 	b.mu.Unlock()
 	deadline := time.NewTimer(time.Second)
@@ -727,5 +730,121 @@ func TestInspectionSSEValidationInProgress(t *testing.T) {
 	t.Logf("active validation decisions=%v", d.Decisions)
 	if !found {
 		t.Error("recorder SSE decision remains unobserved while validation handler runs")
+	}
+}
+
+// Each decision is kept for its own DecisionTTL: one recorded late in another
+// record's window survives that record's expiry, and a wrapped ring that
+// partly expires still overwrites its oldest survivor first.
+func TestDecisionSamplesExpirePerRecord(t *testing.T) {
+	c := newTestCache(t, config.CacheConfig{MemoryMaxSize: 1 << 20, DefaultTTL: config.Duration(time.Minute), DecisionSamples: true})
+	defer c.setDecisionSampling(false)
+	var mu sync.Mutex
+	now := time.Unix(1_000, 0)
+	c.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	advance := func(d time.Duration) { mu.Lock(); now = now.Add(d); mu.Unlock() }
+	record := func(path string) {
+		c.recordKeyDecision(keyFor("GET", "example.com", path), "fresh_hit", decisionOrigin{})
+	}
+	paths := func() []string {
+		d, _ := c.InspectScope(context.Background(), inspectSelector(t, SelectorHost, ""))
+		out := make([]string, 0, len(d.Decisions))
+		for _, v := range d.Decisions {
+			out = append(out, v.Path)
+		}
+		return out
+	}
+	record("/first")
+	advance(45 * time.Second)
+	record("/late")
+	advance(15 * time.Second)
+	b := c.samples.Load()
+	b.mu.Lock()
+	b.timer.Reset(time.Millisecond)
+	b.mu.Unlock()
+	deadline := time.Now().Add(time.Second)
+	for {
+		b.mu.Lock()
+		n := len(b.records)
+		b.mu.Unlock()
+		if n == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timer kept %d records, want 1", n)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if got := paths(); len(got) != 1 || got[0] != "/late" {
+		t.Fatalf("after the first record expired: %v, want [/late]", got)
+	}
+	b.mu.Lock()
+	armed := b.timer != nil
+	b.mu.Unlock()
+	if !armed {
+		t.Fatal("cleanup timer not re-armed for the surviving record")
+	}
+	advance(44 * time.Second)
+	if got := paths(); len(got) != 1 {
+		t.Fatalf("late record dropped before its own TTL: %v", got)
+	}
+	advance(time.Second)
+	if got := paths(); len(got) != 0 {
+		t.Fatalf("late record kept past its TTL: %v", got)
+	}
+
+	// Wrap the ring, expire its oldest half, then refill: the next write must
+	// replace the oldest survivor, not a newer record.
+	// Survivors span the wrap point: 3/4 of the ring at t, then 1/2 at t+30s.
+	old, young := DecisionCapacity*3/4, DecisionCapacity/2
+	for i := 0; i < old+young; i++ {
+		if i == old {
+			advance(30 * time.Second)
+		}
+		record(fmt.Sprintf("/w%d", i))
+	}
+	warned := func() bool {
+		d, _ := c.InspectScope(context.Background(), inspectSelector(t, SelectorHost, ""))
+		return slices.Contains(d.Warnings, "decision_samples_overwritten")
+	}
+	if !warned() {
+		t.Fatal("overwriting live decisions was not reported")
+	}
+	advance(30 * time.Second)
+	if warned() {
+		t.Fatal("overwrite still reported after the overwritten decisions would have expired")
+	}
+	got := paths()
+	if len(got) != young || got[0] != fmt.Sprintf("/w%d", old) {
+		t.Fatalf("partial expiry kept %d records starting at %v", len(got), got[:min(1, len(got))])
+	}
+	for i := 0; i <= DecisionCapacity-young; i++ {
+		record(fmt.Sprintf("/r%d", i))
+	}
+	got = paths()
+	// A full ring with nothing expired keeps its records and re-arms; a timer
+	// that fires after sampling is disabled leaves the buffer closed.
+	b.mu.Lock()
+	b.timer.Stop()
+	b.timer = nil
+	b.mu.Unlock()
+	b.prune(c)
+	b.mu.Lock()
+	rearmed, kept := b.timer != nil, len(b.records)
+	b.mu.Unlock()
+	if !rearmed || kept != DecisionCapacity {
+		t.Fatalf("full ring prune: re-armed %v, kept %d", rearmed, kept)
+	}
+	c.setDecisionSampling(false)
+	b.prune(c)
+	b.mu.Lock()
+	if b.timer != nil || len(b.records) != 0 {
+		b.mu.Unlock()
+		t.Fatal("a closed buffer was re-armed or refilled")
+	}
+	b.mu.Unlock()
+	if len(got) != DecisionCapacity || slices.Contains(got, fmt.Sprintf("/w%d", old)) ||
+		!slices.Contains(got, fmt.Sprintf("/w%d", old+1)) || !slices.Contains(got, fmt.Sprintf("/w%d", old+young-1)) {
+		t.Fatalf("refill did not overwrite the oldest survivor first: %d records", len(got))
 	}
 }

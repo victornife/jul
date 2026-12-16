@@ -1,6 +1,6 @@
 Ask Jul Diagnose #804 cache-question disposable fixture evidence
 Date: 2026-12-16
-Source base: 9cd2ac85 (#818 first adversarial-pass head)
+Source base: 647875a2 (#818 second adversarial-pass head)
 The working tree included the #804 cache question (contract, classifier,
 admin/CLI/Console wiring), the cache fixture and their focused tests, and the
 #819 review fixes: per-request decision correlation, the Console sent_under
@@ -18,7 +18,10 @@ and path, stale_if_error is context rather than reuse, a specific no-store
 or private cause is named over capture_not_stored, and the CLI omits
 question unless --question is given, then the first adversarial pass's
 fix: a decision keyed by an escaped path (/api/caf%C3%A9) binds to the
-decoded path the operator diagnoses (/api/café).
+decoded path the operator diagnoses (/api/café), then the second
+adversarial pass's fix: each decision sample is kept for its own 60
+seconds (a cleanup timer prunes only expired records), and a full shared
+buffer that overwrites live records is reported instead of called empty.
 C6 and C7 reproduce the first review case: a stored response, then another
 request bypassing the same path. C8 (a STALE response whose background
 refresh stores a new body), C9 (two requests under one ID with access logging

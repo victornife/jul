@@ -6,6 +6,7 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -51,6 +52,7 @@ type countingInspector struct {
 	inspectionFake
 	calls     int
 	decisions []cache.CacheDecision
+	warnings  []string
 	selectors []cache.NormalizedSelector
 	// during runs inside the read, as a concurrent policy change would.
 	during func()
@@ -64,6 +66,7 @@ func (f *countingInspector) InspectScope(ctx context.Context, sel cache.Normaliz
 	f.selectors = append(f.selectors, sel)
 	d, err := f.inspectionFake.InspectScope(ctx, sel)
 	d.Decisions = append(d.Decisions, f.decisions...)
+	d.Warnings = append(d.Warnings, f.warnings...)
 	return d, err
 }
 
@@ -249,6 +252,23 @@ func TestDiagnoseCacheReadDecisions(t *testing.T) {
 		}
 		if d := post(s, `{"question":"cache","host":"example.com","path":"/app/page","request_id":"dup"}`); d.Code != adminapi.DiagnosisAmbiguous {
 			t.Fatalf("dup: %s %q", d.Code, d.Summary)
+		}
+	})
+
+	t.Run("an overwritten decision buffer is reported, not called empty", func(t *testing.T) {
+		fake := &countingInspector{warnings: []string{"decision_samples_overwritten"}}
+		s := newTestServer(t, legacy, cacheDiagnoseDeps(cacheDiagnoseConfig(true), fake))
+		d := post(s, `{"question":"cache","host":"example.com","path":"/app/page"}`)
+		if d.Code != adminapi.DiagnosisCacheNoEvidence || !strings.Contains(d.Summary, "may have been dropped") ||
+			strings.Contains(d.Summary, "was recorded in the last") {
+			t.Fatalf("overwritten buffer: %s %q", d.Code, d.Summary)
+		}
+		limited := false
+		for _, l := range d.Limitations {
+			limited = limited || strings.Contains(l, fmt.Sprintf("at most %d cache decisions", cache.DecisionCapacity))
+		}
+		if !limited || !strings.Contains(d.NextCheck.Confirm, "before other traffic overwrites") {
+			t.Fatalf("overwrite not explained: %q / %q", d.Limitations, d.NextCheck.Confirm)
 		}
 	})
 

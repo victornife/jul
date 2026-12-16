@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -723,6 +724,7 @@ func (s *Server) observeCache(ctx context.Context, cfg *config.Config, sim diagn
 			Path: decoded, ClientPath: d.ClientPath, Generation: d.Generation})
 	}
 	sort.SliceStable(in.Decisions, func(i, j int) bool { return in.Decisions[i].Time.After(in.Decisions[j].Time) })
+	in.Overwritten = slices.Contains(data.Warnings, "decision_samples_overwritten")
 	in.State = diagnose.CacheRead
 	return in, true
 }

@@ -69,6 +69,11 @@ func TestCacheDiagnoseMatrix(t *testing.T) {
 		}, adminapi.DiagnosisCacheNoEvidence, "unknown", "do not show"},
 		{"no decision in window", func() Input { return cacheBase(notRequested) },
 			adminapi.DiagnosisCacheNoEvidence, "unknown", "no cache decision for this path"},
+		{"overwritten buffer may have dropped the decision", func() Input {
+			in := cacheBase(notRequested)
+			in.Cache.Overwritten = true
+			return in
+		}, adminapi.DiagnosisCacheNoEvidence, "unknown", "may have been dropped"},
 		{"samples disabled", func() Input {
 			in := cacheBase(notRequested)
 			in.Cache.Policy.DecisionSamples = false
