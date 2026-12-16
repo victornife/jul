@@ -285,14 +285,15 @@ with zstd?" after a caching question) stays on the earlier topic. DNS or
 Consul discovery on Kubernetes needs no `kubernetes` support. A feature that
 only qualifies what you ask about ("How do I avoid ACME rate limits?", "Why
 is my browser not using HTTP/3?", "How do I avoid ACME challenge failures?",
-"How do I renew certificates without ACME downtime?", "How do I avoid WAF
-blocking uploads?") is the subject, not an exclusion, while "avoid a Consul
+"How do I renew certificates without ACME downtime?", "How do I renew
+certificates without ACME failing?", "How do I avoid WAF blocking uploads?") is the subject, not an exclusion, while "avoid a Consul
 dependency" or "avoid WASM lock-in" excludes it. A feature
 you leave out never blocks the answer and its pages are left out ("How do I
 monitor latency without OpenTelemetry traces?" answers from the metrics and
 tracing configuration on a build without `otel`), but the rest of the question
 still needs what it needs: "How do I proxy TCP without OpenTelemetry metrics?"
-is unsupported on a build without `stream_proxy`. A feature is named only by its whole name: "How do I route
+is unsupported on a build without `stream_proxy`, and "How do I proxy gRPC
+streams without WAF?" is unsupported on a build without `grpc`. A feature is named only by its whole name: "How do I route
 application traffic to a web server through a firewall?" is not a WAF
 question, because those words occur apart.
 

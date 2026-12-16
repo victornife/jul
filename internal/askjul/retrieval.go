@@ -916,9 +916,10 @@ func capabilityList(words []string, end int, verbs bool) int {
 // qualifies the noun after it, so the feature is the subject. After "avoid"
 // any plain noun does: "avoid ACME rate limits", "avoid WAF latency", "avoid
 // WASM memory leaks" ask about the feature. After "without" or "no" only a
-// problem noun does, possibly after a few plain nouns ("without WAF rules
-// engine errors"); "without OpenTelemetry traces", "without Consul yet" and
-// "without WAF using rate limits" exclude the feature.
+// problem noun or problem verb does, possibly after a few plain nouns
+// ("without WAF rules engine errors", "without ACME failing"); "without
+// OpenTelemetry traces", "without Consul yet" and "without WAF using rate
+// limits" exclude the feature.
 func modifiesNoun(words []string, cue, end int) bool {
 	if end < 0 || end >= len(words) {
 		return false
@@ -927,6 +928,10 @@ func modifiesNoun(words []string, cue, end int) bool {
 		// "avoid WAF blocking uploads": the feature acts, so it is the subject.
 		w := words[end]
 		return in(problemGerunds, w) || plainNoun(w)
+	}
+	if in(problemGerunds, words[end]) {
+		// "without ACME failing": the feature acts, as after "avoid".
+		return true
 	}
 	for i := end; i < len(words) && i <= end+3 && plainNoun(words[i]); i++ {
 		if in(qualifiedNouns, words[i]) {

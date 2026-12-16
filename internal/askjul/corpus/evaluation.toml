@@ -1781,6 +1781,29 @@ build = "lean"
 expected_status = "disabled"
 expected_sources = ["config-tls", "guide-what-you-can-use-today", "guide-what-you-need-to-bring", "start-enable-tls"]
 
+[[open_cases]]
+id = "grpc-streams-without-waf-lean"
+query = "How do I proxy gRPC streams without WAF?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "grpc-metrics"]
+expected_missing_capabilities = ["grpc"]
+
+[[open_cases]]
+id = "without-acme-failing-lean"
+query = "How do I renew certificates without ACME failing?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities", "config-automatic-https-acme"]
+expected_missing_capabilities = ["acme"]
+
+[[open_cases]]
+id = "without-acme-failing-full"
+query = "How do I renew certificates without ACME failing?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["acme-build-tags", "acme-limits", "acme-quick-start", "config-automatic-https-acme"]
+
 [[conversation_cases]]
 id = "not-using-http3-follow-up-stays-on-http3"
 build = "full"

@@ -465,7 +465,7 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 				// need the excluded feature stay dropped.
 				reranked := preferNamed(question, withoutGated(s.index.rank(named, contextQuestions, rankCarried), avoid), s.build.Capabilities)
 				if again := selectOpen(reranked, s.build.Capabilities); len(again.topics) > 0 &&
-					(strayGated(ranked, chosen.missing) || strayGated(reranked, chosen.missing)) {
+					strayGated(ranked, chosen.missing) {
 					ranked, chosen = reranked, again
 				}
 			}
