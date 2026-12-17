@@ -168,7 +168,7 @@ func registerSearchTool(server *mcp.Server, corpus *docscorpus.Corpus, identity 
 		if len(hits) > 0 {
 			status = "matched"
 		} else if len(missing) > 0 {
-			status = "unsupported_build"
+			status = "required_capability_not_compiled"
 		}
 		return boundedSearchResult(status, hits, missing, corpus, identity)
 	})

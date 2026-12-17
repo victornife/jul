@@ -599,7 +599,7 @@ func TestMCPSearchStrictInputAndUnavailableFeatures(t *testing.T) {
 	}
 	result := callTool(t, session, "search_docs", map[string]string{"query": "How do I enable HTTP/3?"})
 	encoded := mustJSON(t, result.StructuredContent)
-	if result.IsError || !strings.Contains(string(encoded), `"status":"unsupported_build"`) ||
+	if result.IsError || !strings.Contains(string(encoded), `"status":"required_capability_not_compiled"`) ||
 		!strings.Contains(string(encoded), `"missing_capabilities":["http3"]`) ||
 		strings.Contains(string(encoded), "Enable HTTP/3 over QUIC") {
 		t.Fatalf("unavailable-feature search leaked a gated excerpt: %s", encoded)

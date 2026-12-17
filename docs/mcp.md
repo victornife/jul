@@ -55,15 +55,16 @@ documentation embedded in the running binary.
 `search_docs` accepts a UTF-8 query (1–2,048 bytes) and an optional result
 count from 1 to 4 (default 4). Search results use the
 `jul.mcp.docs.search.v1` schema and a status of `matched`, `no_matches`, or
-`unsupported_build`. The response includes local build provenance and never
-echoes the caller query. Search `structuredContent` is limited to 4 KiB and the
-complete serialized tool result to 12 KiB. Each resource and prompt result is
-limited to 4 KiB. Long excerpts are shortened at UTF-8 boundaries, with
-truncation metadata retained alongside the matching citation and resource URI.
+`required_capability_not_compiled`. The response includes local build
+provenance and never echoes the caller query. Search `structuredContent` is
+limited to 4 KiB and the complete serialized tool result to 12 KiB. Each
+resource and prompt result is limited to 4 KiB. Long excerpts are shortened
+at UTF-8 boundaries, with truncation metadata retained alongside the matching
+citation and resource URI.
 Topics requiring an optional feature absent from the local binary are not
 returned as evidence. If a query also has supported alternatives, their
 results are returned with the missing capability identified; a search with no
-supported result reports `unsupported_build`.
+supported result reports `required_capability_not_compiled`.
 
 The build resource always identifies its source as the local MCP binary and
 includes the binary version when available. A source commit is included only
