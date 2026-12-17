@@ -34,6 +34,7 @@ const (
 			"max_results":{"type":"integer","minimum":1,"maximum":4}
 		}
 	}`
+	searchInputLimit      = 16 << 10
 	searchStructuredLimit = 4096
 	searchResultLimit     = 12 << 10
 	resourceResultLimit   = 4096
@@ -90,7 +91,7 @@ func newDocumentationServer(client *adminclient.Client, timeout time.Duration, c
 	}
 	identity := docscorpus.CurrentBuildIdentity("Jul")
 	identity.ManifestDigest = corpus.Digest()
-	searchIndex := docscorpus.NewSearchIndex(corpus.Topics())
+	searchIndex := docscorpus.NewSearchIndex(corpus.Topics(), corpus.Questions()...)
 
 	server := mcp.NewServer(&mcp.Implementation{Name: "jul", Version: "1.0.0"}, nil)
 	registerDocumentation(server, corpus, identity, searchIndex)
@@ -137,11 +138,11 @@ func currentBuildProjection(identity docscorpus.BuildIdentity) buildResult {
 	projection := buildResult{
 		Schema: "jul.mcp.build.v1", Source: "local_mcp_binary",
 		SourcePinned: identity.SourcePinned && !identity.Dirty,
-		Dirty:        identity.Dirty, OS: identity.OS, Arch: identity.Arch,
+		Dirty:        identity.Dirty, Version: identity.Version,
+		OS: identity.OS, Arch: identity.Arch,
 		CorpusDigest: identity.ManifestDigest, Capabilities: identity.Capabilities,
 	}
 	if projection.SourcePinned {
-		projection.Version = identity.Version
 		projection.Commit = identity.Commit
 	}
 	return projection
@@ -163,18 +164,18 @@ func registerSearchTool(server *mcp.Server, corpus *docscorpus.Corpus, identity 
 			maxResults = *input.MaxResults
 		}
 		hits, missing := index.Search(input.Query, maxResults, identity.Capabilities)
-		status := "unavailable"
+		status := "no_matches"
 		if len(hits) > 0 {
-			status = "available"
+			status = "matched"
 		} else if len(missing) > 0 {
-			status = "unsupported"
+			status = "unsupported_build"
 		}
 		return boundedSearchResult(status, hits, missing, corpus, identity)
 	})
 }
 
 func decodeSearchInput(raw json.RawMessage) (searchInput, error) {
-	if len(raw) == 0 || len(raw) > 4096 || !utf8.Valid(raw) {
+	if len(raw) == 0 || len(raw) > searchInputLimit || !utf8.Valid(raw) {
 		return searchInput{}, errors.New("invalid input size or encoding")
 	}
 	var input searchInput

@@ -40,6 +40,18 @@ func TestDecodeSearchInputBoundsAndJSONShape(t *testing.T) {
 	if err != nil || input.Query != "proxy" || input.MaxResults == nil || *input.MaxResults != 2 {
 		t.Fatalf("valid search input = %+v (%v)", input, err)
 	}
+	query := strings.Repeat("x", 714)
+	literal := json.RawMessage(`{"query":"` + query + `"}`)
+	escaped := json.RawMessage(`{"query":"` + strings.Repeat(`\u0078`, len(query)) + `"}`)
+	if len(escaped) <= 4096 {
+		t.Fatal("escaped input did not exceed the former raw JSON limit")
+	}
+	for _, raw := range []json.RawMessage{literal, escaped} {
+		got, err := decodeSearchInput(raw)
+		if err != nil || got.Query != query {
+			t.Fatalf("equivalent search input was rejected or changed: query bytes %d, error %v", len(got.Query), err)
+		}
+	}
 	if _, err := decodeSearchInput(json.RawMessage{0xff}); err == nil {
 		t.Fatal("accepted invalid UTF-8 input")
 	}
@@ -56,7 +68,7 @@ func TestBoundedSearchResultAndResourceBounds(t *testing.T) {
 		hits = append(hits, docscorpus.SearchHit{Topic: topic, Excerpt: strings.Repeat("é phrase ", 500)})
 	}
 	identity := docscorpus.BuildIdentity{Capabilities: map[string]bool{}}
-	call, err := boundedSearchResult("available", hits, nil, corpus, identity)
+	call, err := boundedSearchResult("matched", hits, nil, corpus, identity)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +83,7 @@ func TestBoundedSearchResultAndResourceBounds(t *testing.T) {
 	if !strings.Contains(string(structured), `"truncated":true`) || !json.Valid(structured) {
 		t.Fatalf("bounded result did not report truncation consistently: %s", structured)
 	}
-	if _, err := boundedSearchResult("available", []docscorpus.SearchHit{{Topic: docscorpus.Topic{ID: "unknown"}}}, nil, corpus, identity); err == nil {
+	if _, err := boundedSearchResult("matched", []docscorpus.SearchHit{{Topic: docscorpus.Topic{ID: "unknown"}}}, nil, corpus, identity); err == nil {
 		t.Fatal("accepted a search hit without a corpus citation")
 	}
 

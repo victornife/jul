@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"regexp"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -58,6 +59,13 @@ const diagnoseSchema = `{
 		"request_id": {"type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9!#$%&'*+.^_|~\\x60-]*$", "description": "Existing request reference, required for route diagnosis"}
 	}
 }`
+
+var (
+	diagnoseHostPattern      = regexp.MustCompile(`^[^/ \t\r\n]+$`)
+	diagnosePathPattern      = regexp.MustCompile(`^/[^?# \t\r\n]*$`)
+	diagnoseMethodPattern    = regexp.MustCompile(`^[A-Za-z]*$`)
+	diagnoseRequestIDPattern = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_|~`-]*$")
+)
 
 // New registers the local documentation catalog and connected read-only tools.
 func New(client *adminclient.Client, timeout time.Duration, allowDiagnose bool) (*mcp.Server, error) {
@@ -109,12 +117,8 @@ func readTool(name, description string, schema json.RawMessage) *mcp.Tool {
 }
 
 func diagnose(ctx context.Context, client *adminclient.Client, input diagnoseInput) (adminapi.FindingProjection, error) {
-	// JSON Schema counts characters; native Diagnose limits these fields in bytes.
-	if len(input.Host) > 261 || len(input.Path) > 2048 || len(input.Listen) > 261 {
-		return adminapi.FindingProjection{}, errors.New("host, path or listen exceeds its byte limit")
-	}
-	if input.Question != adminapi.DiagnosisQuestionCache && input.RequestID == "" {
-		return adminapi.FindingProjection{}, errors.New("route diagnosis requires an existing request ID")
+	if err := validateDiagnoseInput(input); err != nil {
+		return adminapi.FindingProjection{}, err
 	}
 	status, _, err := client.Status(ctx)
 	if err != nil {
@@ -144,6 +148,36 @@ func diagnose(ctx context.Context, client *adminclient.Client, input diagnoseInp
 		return adminapi.FindingProjection{}, errors.New("the Jul finding is stale or unsupported")
 	}
 	return projected, nil
+}
+
+func validateDiagnoseInput(input diagnoseInput) error {
+	if len(input.Host) > 261 || len(input.Path) > 2048 || len(input.Listen) > 261 ||
+		len(input.Method) > 16 || len(input.RequestID) > 128 {
+		return errors.New("host, path, method, listen or request ID exceeds its byte limit")
+	}
+	if !diagnoseHostPattern.MatchString(input.Host) {
+		return errors.New("host must be a non-empty host without spaces or slashes")
+	}
+	if !diagnosePathPattern.MatchString(input.Path) {
+		return errors.New("path must be absolute and contain no query, fragment or whitespace")
+	}
+	if !diagnoseMethodPattern.MatchString(input.Method) {
+		return errors.New("method must contain only ASCII letters")
+	}
+	if input.Scheme != "" && input.Scheme != "http" && input.Scheme != "https" {
+		return errors.New("scheme must be http or https")
+	}
+	if input.Question != "" && input.Question != adminapi.DiagnosisQuestionRoute &&
+		input.Question != adminapi.DiagnosisQuestionCache {
+		return errors.New("question must be route or cache")
+	}
+	if input.RequestID != "" && !diagnoseRequestIDPattern.MatchString(input.RequestID) {
+		return errors.New("request ID has invalid syntax")
+	}
+	if input.Question != adminapi.DiagnosisQuestionCache && input.RequestID == "" {
+		return errors.New("route diagnosis requires an existing request ID")
+	}
+	return nil
 }
 
 // Native error messages may include deployment details. Only closed messages

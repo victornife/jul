@@ -243,13 +243,45 @@ func TestMCPReadOnlyCatalogAndProjections(t *testing.T) {
 			}
 			cachePrompt, err := session.GetPrompt(t.Context(), &mcp.GetPromptParams{
 				Name:      "diagnose_cache_outcome",
+				Arguments: map[string]string{"host": "private-host", "path": "/example", "request_id": "request-id"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if text := promptText(t, cachePrompt); !strings.Contains(text, `"question":"cache"`) ||
+				!strings.Contains(text, `"request_id":"request-id"`) {
+				t.Errorf("cache prompt did not select cache diagnosis: %s", text)
+			}
+			pathLevelPrompt, err := session.GetPrompt(t.Context(), &mcp.GetPromptParams{
+				Name:      "diagnose_cache_outcome",
 				Arguments: map[string]string{"host": "private-host", "path": "/example"},
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if text := promptText(t, cachePrompt); !strings.Contains(text, `"question":"cache"`) {
-				t.Errorf("cache prompt did not select cache diagnosis: %s", text)
+			if text := promptText(t, pathLevelPrompt); strings.Contains(text, `"request_id"`) {
+				t.Errorf("path-level cache prompt unexpectedly supplied a request ID: %s", text)
+			}
+			for _, tc := range []struct {
+				name      string
+				arguments map[string]string
+			}{
+				{
+					name: "diagnose_failing_route",
+					arguments: map[string]string{
+						"host": "private-host", "path": "/example?query=1", "request_id": "request-id",
+					},
+				},
+				{
+					name: "diagnose_cache_outcome",
+					arguments: map[string]string{
+						"host": "private-host", "path": "/example", "request_id": "not a token",
+					},
+				},
+			} {
+				if _, err := session.GetPrompt(t.Context(), &mcp.GetPromptParams{Name: tc.name, Arguments: tc.arguments}); err == nil {
+					t.Errorf("prompt %q accepted invalid diagnosis scope", tc.name)
+				}
 			}
 		}
 		resources, err := session.ListResources(t.Context(), nil)
@@ -480,7 +512,7 @@ func TestMCPDocsOnlyCatalogSearchResourcesAndPrompts(t *testing.T) {
 	if err := json.Unmarshal(structured, &search); err != nil {
 		t.Fatal(err)
 	}
-	if search.Schema != "jul.mcp.docs.search.v1" || search.Status != "available" || len(search.Results) == 0 ||
+	if search.Schema != "jul.mcp.docs.search.v1" || search.Status != "matched" || len(search.Results) == 0 ||
 		search.Results[0].Citation.TopicID != search.Results[0].TopicID ||
 		search.Results[0].ResourceURI != "jul://docs/"+search.Results[0].TopicID ||
 		search.Build.Schema != "jul.mcp.build.v1" || search.Build.Source != "local_mcp_binary" {
@@ -517,26 +549,21 @@ func TestMCPDocsOnlyCatalogSearchResourcesAndPrompts(t *testing.T) {
 	for _, prompt := range prompts.Prompts {
 		promptNames[prompt.Name] = true
 	}
-	for _, name := range []string{"explain_feature", "check_build_compatibility"} {
-		if !promptNames[name] {
-			t.Errorf("docs-only prompt %q was not discoverable", name)
-		}
+	if !promptNames["explain_feature"] {
+		t.Error("docs-only feature prompt was not discoverable")
+	}
+	if promptNames["check_build_compatibility"] {
+		t.Error("docs-only mode exposed the connected build compatibility prompt")
 	}
 	for _, name := range []string{"diagnose_failing_route", "diagnose_cache_outcome"} {
 		if promptNames[name] {
 			t.Errorf("docs-only mode exposed opt-in prompt %q", name)
 		}
 	}
-	compatibility, err := session.GetPrompt(t.Context(), &mcp.GetPromptParams{
+	if _, err := session.GetPrompt(t.Context(), &mcp.GetPromptParams{
 		Name: "check_build_compatibility", Arguments: map[string]string{"feature": "HTTP/3"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	compatibilityText := promptText(t, compatibility)
-	if !strings.Contains(compatibilityText, "No Jul target is connected") ||
-		strings.Contains(compatibilityText, "jul://capabilities") {
-		t.Fatalf("docs-only compatibility prompt claimed live target access: %s", compatibilityText)
+	}); err == nil {
+		t.Fatal("docs-only mode allowed the connected build compatibility prompt")
 	}
 
 	prompt, err := session.GetPrompt(t.Context(), &mcp.GetPromptParams{Name: "jul-first-proxy"})
@@ -572,14 +599,14 @@ func TestMCPSearchStrictInputAndUnavailableFeatures(t *testing.T) {
 	}
 	result := callTool(t, session, "search_docs", map[string]string{"query": "How do I enable HTTP/3?"})
 	encoded := mustJSON(t, result.StructuredContent)
-	if result.IsError || !strings.Contains(string(encoded), `"status":"unsupported"`) ||
+	if result.IsError || !strings.Contains(string(encoded), `"status":"unsupported_build"`) ||
 		!strings.Contains(string(encoded), `"missing_capabilities":["http3"]`) ||
 		strings.Contains(string(encoded), "Enable HTTP/3 over QUIC") {
 		t.Fatalf("unavailable-feature search leaked a gated excerpt: %s", encoded)
 	}
 	alternatives := callTool(t, session, "search_docs", map[string]string{"query": "How do I enable HTTP/2 or HTTP/3?"})
 	alternativesJSON := mustJSON(t, alternatives.StructuredContent)
-	if alternatives.IsError || !strings.Contains(string(alternativesJSON), `"status":"available"`) ||
+	if alternatives.IsError || !strings.Contains(string(alternativesJSON), `"status":"matched"`) ||
 		!strings.Contains(string(alternativesJSON), `"missing_capabilities":["http3"]`) ||
 		!strings.Contains(string(alternativesJSON), `"topic_id":"http`) ||
 		strings.Contains(string(alternativesJSON), "Enable HTTP/3 over QUIC") {
@@ -587,7 +614,7 @@ func TestMCPSearchStrictInputAndUnavailableFeatures(t *testing.T) {
 	}
 	gpu := callTool(t, session, "search_docs", map[string]string{"query": "How do I enable GPU scheduling?"})
 	gpuJSON := mustJSON(t, gpu.StructuredContent)
-	if gpu.IsError || !strings.Contains(string(gpuJSON), `"status":"unavailable"`) ||
+	if gpu.IsError || !strings.Contains(string(gpuJSON), `"status":"no_matches"`) ||
 		strings.Contains(string(gpuJSON), `"results"`) {
 		t.Fatalf("unrelated action-word search returned a misleading result: %s", gpuJSON)
 	}
@@ -624,7 +651,7 @@ func TestMCPSearchStrictInputAndUnavailableFeatures(t *testing.T) {
 	}
 }
 
-func TestLocalBuildProjectionOmitsUnpinnedMetadata(t *testing.T) {
+func TestLocalBuildProjectionKeepsVersionWithoutUnpinnedCommit(t *testing.T) {
 	identity := docscorpus.BuildIdentity{
 		Version: "dev", Commit: "untrusted-revision", SourcePinned: false, Dirty: false,
 		OS: "linux", Arch: "amd64", ManifestDigest: "corpus",
@@ -632,9 +659,10 @@ func TestLocalBuildProjectionOmitsUnpinnedMetadata(t *testing.T) {
 	}
 	projection := currentBuildProjection(identity)
 	encoded := mustJSON(t, projection)
-	if strings.Contains(string(encoded), "untrusted-revision") || strings.Contains(string(encoded), `"version"`) ||
+	if strings.Contains(string(encoded), "untrusted-revision") || projection.Version != "dev" ||
+		!strings.Contains(string(encoded), `"version":"dev"`) ||
 		projection.SourcePinned {
-		t.Fatalf("un-pinned source metadata exposed: %s", encoded)
+		t.Fatalf("un-pinned source metadata projected incorrectly: %s", encoded)
 	}
 	identity.SourcePinned = true
 	projection = currentBuildProjection(identity)

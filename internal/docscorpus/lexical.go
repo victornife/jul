@@ -52,8 +52,9 @@ type searchTopic struct {
 	passages []searchPassage
 }
 
-func NewSearchIndex(topics []Topic) *SearchIndex {
+func NewSearchIndex(topics []Topic, questions ...Question) *SearchIndex {
 	index := &SearchIndex{df: make(map[string]int)}
+	topicIndices := make(map[string]int, len(topics))
 	var totalLength float64
 	for _, topic := range topics {
 		item := searchTopic{
@@ -63,11 +64,6 @@ func NewSearchIndex(topics []Topic) *SearchIndex {
 		addTerms(item.weights, topic.ID, 5)
 		addTerms(item.weights, topic.Heading, 3)
 		addTerms(item.weights, topic.Content, 1)
-		for term := range item.weights {
-			index.df[term]++
-		}
-		item.length = sumWeights(item.weights)
-		totalLength += item.length
 		for _, text := range splitPassages(topic.Content) {
 			weights := make(map[string]float64)
 			addTerms(weights, text, 1)
@@ -77,7 +73,29 @@ func NewSearchIndex(topics []Topic) *SearchIndex {
 				length:  sumWeights(weights),
 			})
 		}
+		topicIndices[topic.ID] = len(index.topics)
 		index.topics = append(index.topics, item)
+	}
+	for _, question := range questions {
+		for _, topicID := range question.Topics {
+			topicIndex, ok := topicIndices[topicID]
+			if !ok {
+				continue
+			}
+			item := &index.topics[topicIndex]
+			addTerms(item.weights, question.Text, 2)
+			for _, keyword := range question.Keywords {
+				addTerms(item.weights, keyword, 4)
+			}
+		}
+	}
+	for topicIndex := range index.topics {
+		item := &index.topics[topicIndex]
+		for term := range item.weights {
+			index.df[term]++
+		}
+		item.length = sumWeights(item.weights)
+		totalLength += item.length
 	}
 	if len(index.topics) > 0 {
 		index.avgLen = totalLength / float64(len(index.topics))
@@ -145,7 +163,7 @@ func (i *SearchIndex) searchSingle(query string, maxResults int, compiled map[st
 		return nil, required
 	}
 	queryTerms := expandTerms(baseTerms)
-	minimumCoverage := 0.75
+	minimumCoverage := 0.6
 	type scored struct {
 		hit     SearchHit
 		missing []string
@@ -209,7 +227,7 @@ func (i *SearchIndex) searchSingle(query string, maxResults int, compiled map[st
 
 func searchTerms(query string) map[string]float64 {
 	terms := countTerms(Tokenize(query))
-	for _, action := range []string{"enabl", "configur", "turn", "without"} {
+	for _, action := range []string{"act", "jul:act", "enabl", "configur", "turn", "without"} {
 		delete(terms, action)
 	}
 	return terms

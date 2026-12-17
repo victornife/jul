@@ -29,21 +29,19 @@ func registerOperatorPrompts(server *mcp.Server, connected, allowDiagnose bool) 
 		return operatorPrompt("Explain this Jul feature: " + strconv.Quote(feature) + ". Search the local documentation with search_docs, open the relevant jul://docs/{id} topic resources, and cite the source path and section. Distinguish built-in behavior from optional build capabilities. If the documentation does not support an answer, say what is missing instead of guessing.")
 	})
 
-	compatibilityContext := "Read jul://build to inspect the local MCP binary. No Jul target is connected, so do not claim that a remote target has compatible capabilities."
 	if connected {
-		compatibilityContext = "Read jul://build for the local MCP binary and jul://capabilities for the connected Jul target. Keep the two build identities distinct, then search the local documentation for the feature requirements."
+		server.AddPrompt(&mcp.Prompt{
+			Name: "check_build_compatibility", Title: "Check Jul build compatibility",
+			Description: "Compare local and connected Jul build capabilities against documented feature requirements.",
+			Arguments:   []*mcp.PromptArgument{{Name: "feature", Description: "Feature or configuration whose build requirements to check", Required: true}},
+		}, func(_ context.Context, req *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
+			feature, err := requiredPromptArgument(req.Params.Arguments, "feature", 256)
+			if err != nil {
+				return nil, err
+			}
+			return operatorPrompt(fmt.Sprintf("Check build compatibility for %s. Read jul://build for the local MCP binary and jul://capabilities for the connected Jul target. Keep the two build identities distinct, then search the local documentation for the feature requirements. Cite the source topic and report missing capabilities explicitly.", strconv.Quote(feature)))
+		})
 	}
-	server.AddPrompt(&mcp.Prompt{
-		Name: "check_build_compatibility", Title: "Check Jul build compatibility",
-		Description: "Compare local and connected Jul build capabilities against documented feature requirements.",
-		Arguments:   []*mcp.PromptArgument{{Name: "feature", Description: "Feature or configuration whose build requirements to check", Required: true}},
-	}, func(_ context.Context, req *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
-		feature, err := requiredPromptArgument(req.Params.Arguments, "feature", 256)
-		if err != nil {
-			return nil, err
-		}
-		return operatorPrompt(fmt.Sprintf("Check build compatibility for %s. %s Search with search_docs and cite the source topic. Report missing capabilities explicitly; do not infer that the local MCP build and target build are identical.", strconv.Quote(feature), compatibilityContext))
-	})
 
 	if !connected || !allowDiagnose {
 		return
@@ -88,6 +86,7 @@ func registerOperatorPrompts(server *mcp.Server, connected, allowDiagnose bool) 
 		Arguments: []*mcp.PromptArgument{
 			{Name: "host", Description: "Request Host, optionally including the port", Required: true},
 			{Name: "path", Description: "Request path without query or fragment", Required: true},
+			{Name: "request_id", Description: "Existing request reference from the access-log tail, when diagnosis should be request-specific"},
 			{Name: "method", Description: "Request method; defaults to GET"},
 			{Name: "scheme", Description: "Request scheme: http or https"},
 			{Name: "listen", Description: "Serving listener address when multiple listeners accept the host"},
@@ -112,24 +111,25 @@ func registerOperatorPrompts(server *mcp.Server, connected, allowDiagnose bool) 
 }
 
 func diagnosisPromptInput(question string, supplied, required map[string]string) (string, error) {
-	input := make(map[string]string, len(required)+4)
-	input["question"] = question
-	for name, value := range required {
-		input[name] = value
+	input := diagnoseInput{
+		Host:      required["host"],
+		Path:      required["path"],
+		Method:    supplied["method"],
+		Scheme:    supplied["scheme"],
+		Listen:    supplied["listen"],
+		Question:  question,
+		RequestID: required["request_id"],
 	}
-	for _, name := range []string{"method", "scheme", "listen"} {
-		value := strings.TrimSpace(supplied[name])
-		if value == "" {
-			continue
+	for name := range required {
+		if name != "host" && name != "path" && name != "request_id" {
+			return "", fmt.Errorf("unsupported diagnosis prompt argument %q", name)
 		}
-		maxBytes := map[string]int{"method": 16, "scheme": 5, "listen": 261}[name]
-		if len(value) > maxBytes {
-			return "", fmt.Errorf("prompt argument %q exceeds its byte limit", name)
-		}
-		if name == "scheme" && value != "http" && value != "https" {
-			return "", errors.New("prompt argument \"scheme\" must be http or https")
-		}
-		input[name] = value
+	}
+	if input.RequestID == "" {
+		input.RequestID = supplied["request_id"]
+	}
+	if err := validateDiagnoseInput(input); err != nil {
+		return "", err
 	}
 	encoded, err := json.Marshal(input)
 	if err != nil {
@@ -139,8 +139,8 @@ func diagnosisPromptInput(question string, supplied, required map[string]string)
 }
 
 func requiredPromptArgument(arguments map[string]string, name string, maxBytes int) (string, error) {
-	value := strings.TrimSpace(arguments[name])
-	if value == "" {
+	value := arguments[name]
+	if strings.TrimSpace(value) == "" {
 		return "", fmt.Errorf("prompt argument %q is required", name)
 	}
 	if len(value) > maxBytes {

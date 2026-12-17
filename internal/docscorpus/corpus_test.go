@@ -143,6 +143,27 @@ func TestSearchRejectsWeakActionWordMatches(t *testing.T) {
 	}
 }
 
+func TestEmbeddedSearchFindsNaturalLanguageProxyIntent(t *testing.T) {
+	corpus, err := LoadEmbedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hits, missing := NewSearchIndex(corpus.Topics(), corpus.Questions()...).Search(
+		"Can Jul act as a reverse proxy for a local development server?",
+		4,
+		map[string]bool{},
+	)
+	if len(missing) != 0 {
+		t.Fatalf("unexpected missing capabilities: %v", missing)
+	}
+	for _, hit := range hits {
+		if hit.Topic.ID == "first-proxy" {
+			return
+		}
+	}
+	t.Fatalf("natural-language proxy query omitted first-proxy from %+v", hits)
+}
+
 func TestSearchAndAskJulShareLexicalPrimitives(t *testing.T) {
 	text := "How do I validate config_authority for HTTP/3?"
 	tokens := strings.Join(Tokenize(text), ",")
