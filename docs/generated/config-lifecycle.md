@@ -17,12 +17,12 @@ are deterministic renderings of it. Conceptual reload behavior is described in
 
 | Measure | Count |
 | --- | --- |
-| Schema paths (containers included) | 550 |
-| Schema leaves (configurable values) | 460 |
-| Registry entries | 460 |
-| Startup-consumed entries | 39 |
+| Schema paths (containers included) | 562 |
+| Schema leaves (configurable values) | 470 |
+| Registry entries | 470 |
+| Startup-consumed entries | 49 |
 | Class `hot_reload` | 408 |
-| Class `restart_required` | 39 |
+| Class `restart_required` | 49 |
 | Class `new_listener_only` | 7 |
 | Class `ignored_deprecated` | 4 |
 | Class `validation_rejected_reserved` | 2 |
@@ -228,6 +228,16 @@ value is compared as a digest so no secret material leaves the process.
 | `global.reload_timeout` | `hot_reload` | `reload_timeout` | — | the threshold is read from the effective config at the start of each reload |
 | `global.shutdown_timeout` | `hot_reload` | `shutdown_timeout` | — | the drain budget is read from the effective config on each graceful stop |
 | `global.worker_threads` | `hot_reload` | `worker_threads` | — | OnReloaded applies the cap with runtime.GOMAXPROCS, restoring the container-aware default for "auto" |
+| `mcp.allow_diagnose` | `restart_required` | `admin` | startup | the MCP listener and its identity mapping are installed at startup |
+| `mcp.allowed_origins` | `restart_required` | `admin` | startup | the MCP listener and its identity mapping are installed at startup |
+| `mcp.cert` | `restart_required` | `admin` | startup | the MCP listener and its identity mapping are installed at startup |
+| `mcp.enabled` | `restart_required` | `admin` | startup | the MCP listener and its identity mapping are installed at startup |
+| `mcp.issuer` | `restart_required` | `admin` | startup | the MCP listener and its identity mapping are installed at startup |
+| `mcp.jwks_url` | `restart_required` | `admin` | startup | the MCP listener and its identity mapping are installed at startup |
+| `mcp.key` | `restart_required` | `admin` | startup | the MCP listener and its identity mapping are installed at startup |
+| `mcp.listen` | `restart_required` | `admin` | startup | the MCP listener and its identity mapping are installed at startup |
+| `mcp.resource` | `restart_required` | `admin` | startup | the MCP listener and its identity mapping are installed at startup |
+| `mcp.subject_roles.*` | `restart_required` | `admin` | startup | the MCP listener and its identity mapping are installed at startup |
 | `mime.default_type` | `hot_reload` | `static_files` | — | the handler tree is rebuilt from the effective config on each successful reload |
 | `mime.types.*` | `hot_reload` | `static_files` | — | the handler tree is rebuilt from the effective config on each successful reload |
 | `observability.access_log.enabled` | `hot_reload` | `access_log` | — | a candidate sink generation is built and validated before Publish, then swapped in with the new handler generation; the previous generation's file/syslog resources close only after its requests drain (#98) |

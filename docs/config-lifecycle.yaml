@@ -81,13 +81,13 @@ subsystems:
   worker_threads: "The GOMAXPROCS cap applied to the process."
 
 counts:
-  schema_paths: 550
-  schema_leaves: 460
-  registry_entries: 460
-  startup_consumed: 39
+  schema_paths: 562
+  schema_leaves: 470
+  registry_entries: 470
+  startup_consumed: 49
   by_class:
     hot_reload: 408
-    restart_required: 39
+    restart_required: 49
     new_listener_only: 7
     ignored_deprecated: 4
     validation_rejected_reserved: 2
@@ -545,6 +545,56 @@ fields:
     class: hot_reload
     subsystem: worker_threads
     reason: "OnReloaded applies the cap with runtime.GOMAXPROCS, restoring the container-aware default for \"auto\""
+  - path: "mcp.allow_diagnose"
+    class: restart_required
+    subsystem: admin
+    reason: "the MCP listener and its identity mapping are installed at startup"
+    startup_consumed: true
+  - path: "mcp.allowed_origins"
+    class: restart_required
+    subsystem: admin
+    reason: "the MCP listener and its identity mapping are installed at startup"
+    startup_consumed: true
+  - path: "mcp.cert"
+    class: restart_required
+    subsystem: admin
+    reason: "the MCP listener and its identity mapping are installed at startup"
+    startup_consumed: true
+  - path: "mcp.enabled"
+    class: restart_required
+    subsystem: admin
+    reason: "the MCP listener and its identity mapping are installed at startup"
+    startup_consumed: true
+  - path: "mcp.issuer"
+    class: restart_required
+    subsystem: admin
+    reason: "the MCP listener and its identity mapping are installed at startup"
+    startup_consumed: true
+  - path: "mcp.jwks_url"
+    class: restart_required
+    subsystem: admin
+    reason: "the MCP listener and its identity mapping are installed at startup"
+    startup_consumed: true
+  - path: "mcp.key"
+    class: restart_required
+    subsystem: admin
+    reason: "the MCP listener and its identity mapping are installed at startup"
+    startup_consumed: true
+  - path: "mcp.listen"
+    class: restart_required
+    subsystem: admin
+    reason: "the MCP listener and its identity mapping are installed at startup"
+    startup_consumed: true
+  - path: "mcp.resource"
+    class: restart_required
+    subsystem: admin
+    reason: "the MCP listener and its identity mapping are installed at startup"
+    startup_consumed: true
+  - path: "mcp.subject_roles.*"
+    class: restart_required
+    subsystem: admin
+    reason: "the MCP listener and its identity mapping are installed at startup"
+    startup_consumed: true
   - path: "mime.default_type"
     class: hot_reload
     subsystem: static_files

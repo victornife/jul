@@ -34,6 +34,12 @@ func fullConfig() *config.Config {
 	policy := &config.MIMEConfig{Types: &types, DefaultType: "application/octet-stream"}
 	return &config.Config{
 		MIME: policy,
+		MCP: &config.MCPConfig{
+			Enabled: true, Listen: "127.0.0.1:9443", Resource: "https://jul.example/mcp",
+			Issuer: "https://id.example", JWKSURL: "https://id.example/jwks",
+			Cert: "mcp.crt", Key: "mcp.key", AllowedOrigins: []string{"https://ide.example"},
+			AllowDiagnose: true, SubjectRoles: map[string]string{"test-user": "viewer"},
+		},
 		DownloadPacing: &config.DownloadPacingConfig{
 			Enabled: true, RateBytesPerSecond: 262144, BurstBytes: 65536,
 		},

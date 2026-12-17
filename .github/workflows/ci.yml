@@ -108,7 +108,7 @@ jobs:
       - name: Test Ask Jul with the Full profile
         shell: bash
         run: go test -buildvcs=true -tags "${{ env.FULL_TAGS }} askjul" ./internal/docscorpus ./internal/askjul ./internal/askjul/evalcases ./internal/admin ./internal/config ./internal/rbac ./internal/buildcaps ./cmd/jul
-      - name: Test Jul MCP over stdio
+      - name: Test Jul MCP over stdio and HTTPS
         shell: bash
         run: go test -tags mcp ./internal/docscorpus ./internal/mcpserver ./cmd/jul
       # Builds release-shaped Lean/Full archives with and without askjul,

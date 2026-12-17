@@ -9,6 +9,10 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ## [Unreleased]
 
+- Add an opt-in [Jul MCP HTTPS listener](docs/mcp.md#team-setup-over-https)
+  for shared IDE deployments, with per-request OAuth access tokens and
+  native read-only RBAC. The stdio modes remain independent.
+
 ### Added
 
 - Add [Jul MCP](docs/mcp.md) as a build-tagged stdio interface with an offline

@@ -216,6 +216,7 @@ func Validate(c *Config) error {
 	errs = append(errs, validateProxyProtocolConsistency(c.Servers)...)
 
 	errs = append(errs, validateAdminValues(c.Admin)...)
+	errs = append(errs, validateMCP(c)...)
 	errs = append(errs, validateCacheValues(c.Cache)...)
 
 	if c.Admin.Enabled {

@@ -185,6 +185,7 @@ func TestStatusAPI(t *testing.T) {
 		LoadConfig:                  func() (*config.Config, error) { return cfg, nil },
 		HTTP2ExtendedConnectEnabled: true,
 		HTTP3Compiled:               true,
+		MCPRunning:                  func() bool { return true },
 	})
 
 	rr := httptest.NewRecorder()
@@ -203,6 +204,7 @@ func TestStatusAPI(t *testing.T) {
 		statusRows[f.Name] = f
 	}
 	wantActive := []string{
+		"MCP HTTPS listener",
 		"Virtual hosts", "Static file serving", "Reverse proxy", "Response cache",
 		"Downstream send timeout",
 		"Compression", "Rate limiting", "Download pacing", "Upload pacing", "Early admission", "Application quotas", "TLS", "Mutual TLS (client certs)", "ACME DNS-01 (RFC 2136)",

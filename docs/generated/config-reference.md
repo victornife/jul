@@ -21,7 +21,7 @@ it. Conceptual explanations, operating guidance and examples stay in
 > may pass `jul check` while `jul lint` reports an error-severity finding —
 > lint policy is never converted into structural invalidity.
 
-Coverage: 460 configurable leaves.
+Coverage: 470 configurable leaves.
 
 ## `admin.audit_log_file` {#admin-audit_log_file}
 
@@ -1429,6 +1429,128 @@ WorkerThreads accepts "auto" or a positive integer as a string.
 | Constraint | auto or a canonical positive base-10 integer |
 | Zero/empty semantics | omitted/empty and auto use the Go runtime default |
 | Active when | always |
+
+## `mcp.allow_diagnose` {#mcp-allow_diagnose}
+
+Enable read-only request diagnosis on the MCP listener.
+
+| | |
+| --- | --- |
+| Type | `bool` |
+| Lifecycle | `restart_required` |
+| Subsystem | `admin` |
+| Why | the MCP listener and its identity mapping are installed at startup |
+| Flags | startup-consumed |
+
+## `mcp.allowed_origins` {#mcp-allowed_origins}
+
+Exact HTTPS origins allowed when an Origin header is supplied.
+
+| | |
+| --- | --- |
+| Type | list of `string` |
+| Optional | yes |
+| Lifecycle | `restart_required` |
+| Subsystem | `admin` |
+| Why | the MCP listener and its identity mapping are installed at startup |
+| Flags | startup-consumed |
+
+## `mcp.cert` {#mcp-cert}
+
+PEM certificate chain for the MCP listener.
+
+| | |
+| --- | --- |
+| Type | `string` |
+| Lifecycle | `restart_required` |
+| Subsystem | `admin` |
+| Why | the MCP listener and its identity mapping are installed at startup |
+| Flags | startup-consumed |
+
+## `mcp.enabled` {#mcp-enabled}
+
+Start the dedicated HTTPS MCP listener.
+
+| | |
+| --- | --- |
+| Type | `bool` |
+| Lifecycle | `restart_required` |
+| Subsystem | `admin` |
+| Why | the MCP listener and its identity mapping are installed at startup |
+| Flags | startup-consumed |
+
+## `mcp.issuer` {#mcp-issuer}
+
+Exact trusted OAuth authorization-server issuer.
+
+| | |
+| --- | --- |
+| Type | `string` |
+| Lifecycle | `restart_required` |
+| Subsystem | `admin` |
+| Why | the MCP listener and its identity mapping are installed at startup |
+| Flags | startup-consumed |
+
+## `mcp.jwks_url` {#mcp-jwks_url}
+
+HTTPS URL of the trusted issuer's signing keys.
+
+| | |
+| --- | --- |
+| Type | `string` |
+| Lifecycle | `restart_required` |
+| Subsystem | `admin` |
+| Why | the MCP listener and its identity mapping are installed at startup |
+| Flags | startup-consumed |
+
+## `mcp.key` {#mcp-key}
+
+PEM private key for the MCP listener.
+
+| | |
+| --- | --- |
+| Type | `string` |
+| Lifecycle | `restart_required` |
+| Subsystem | `admin` |
+| Why | the MCP listener and its identity mapping are installed at startup |
+| Flags | startup-consumed |
+
+## `mcp.listen` {#mcp-listen}
+
+MCP bind address, defaulting to 127.0.0.1:9443.
+
+| | |
+| --- | --- |
+| Type | `string` |
+| Optional | yes |
+| Lifecycle | `restart_required` |
+| Subsystem | `admin` |
+| Why | the MCP listener and its identity mapping are installed at startup |
+| Flags | startup-consumed |
+
+## `mcp.resource` {#mcp-resource}
+
+Canonical HTTPS /mcp URL and token audience.
+
+| | |
+| --- | --- |
+| Type | `string` |
+| Lifecycle | `restart_required` |
+| Subsystem | `admin` |
+| Why | the MCP listener and its identity mapping are installed at startup |
+| Flags | startup-consumed |
+
+## `mcp.subject_roles.*` {#mcp-subject_roles-x}
+
+Map an exact issuer subject to a native RBAC role.
+
+| | |
+| --- | --- |
+| Type | `string` |
+| Lifecycle | `restart_required` |
+| Subsystem | `admin` |
+| Why | the MCP listener and its identity mapping are installed at startup |
+| Flags | startup-consumed |
 
 ## `mime.default_type` {#mime-default_type}
 

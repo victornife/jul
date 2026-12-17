@@ -634,8 +634,14 @@ func freshRequestID() string {
 // read cache decisions. It mirrors POST /api/v1/cache/inspect: inspection
 // needs cache:inspect and an admin token or RBAC, never open access.
 func (s *Server) cacheDecisionAccess(r *http.Request) (diagnose.CacheReadState, string) {
-	snap := s.currentAuth()
 	denied := "missing permission " + diagnose.PermCacheInspect
+	if access, isMCP := s.mcpCacheAccess(r.Context()); isMCP {
+		if access {
+			return diagnose.CacheRead, ""
+		}
+		return diagnose.CacheDenied, denied
+	}
+	snap := s.currentAuth()
 	switch snap.mode {
 	case authModeRBAC:
 		// Like cache inspection, authorize the live credential against the

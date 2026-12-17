@@ -1072,6 +1072,8 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 	deps.OIDCClient = egressManager.Client(egress.SubsystemAuth, 10*time.Second)
 	deps.ObserveOIDCLogin = func(result string) { metrics.ObserveAuthDecision("oidc", result) }
 	deps.EffectiveVersions = options.versions
+	var mcpRunning atomic.Bool
+	deps.MCPRunning = mcpRunning.Load
 	adminSrv := admin.New(cfg.Admin, log, deps)
 	if adminSrv != nil {
 		priorReloadResult := srv.OnReloadResult
@@ -1111,6 +1113,12 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 				adminSrv.UpdatePolicy(p)
 			}
 		}
+		stopMCP, err := startMCP(cfg.MCP, adminSrv, deps.OIDCClient, log, &mcpRunning)
+		if err != nil {
+			log.Error("MCP listener failed to start", "error", err)
+			return 1
+		}
+		defer stopMCP()
 		prepareAdmin := func(adminCfg config.AdminConfig) (*server.PreparedCommit, error) {
 			var policy *rbac.Policy
 			if adminCfg.RBAC.Enabled {

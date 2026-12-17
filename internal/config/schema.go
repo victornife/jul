@@ -28,6 +28,7 @@ type Config struct {
 	Upstreams   []UpstreamConfig  `toml:"upstreams,omitempty"`
 	Cache       CacheConfig       `toml:"cache"`
 	Admin       AdminConfig       `toml:"admin"`
+	MCP         *MCPConfig        `toml:"mcp,omitempty"`
 	Compression CompressionConfig `toml:"compression"`
 	RateLimit   RateLimitConfig   `toml:"rate_limit"`
 	// DownloadPacing configures the optional node-wide HTTP response-body budget.
