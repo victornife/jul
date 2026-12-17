@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -66,6 +67,11 @@ func nativeReadError(err error) error {
 }
 
 type requestContextKey struct{}
+
+type httpCaller struct {
+	native    context.Context
+	challenge chan []rbac.Permission
+}
 
 // ListenHTTPS binds the dedicated MCP socket before it is advertised or served.
 func ListenHTTPS(cfg config.MCPConfig, target *admin.Server, jwksClient *http.Client) (*http.Server, net.Listener, error) {
@@ -154,12 +160,24 @@ func newHTTPHandler(cfg config.MCPConfig, target *admin.Server, jwksClient *http
 			http.Error(w, "identity unavailable", http.StatusUnauthorized)
 			return
 		}
-		ctx := context.WithValue(r.Context(), requestContextKey{}, bound)
+		caller := httpCaller{native: bound, challenge: make(chan []rbac.Permission, 1)}
+		ctx := context.WithValue(r.Context(), requestContextKey{}, caller)
 		r = r.Clone(ctx)
 		r.Header.Del("Authorization")
 		reply := &boundedHTTPReply{header: make(http.Header)}
 		transport.ServeHTTP(reply, r)
-		reply.send(w)
+		select {
+		case permissions := <-caller.challenge:
+			scopes := []string{httpBaseScope}
+			for _, permission := range permissions {
+				scopes = append(scopes, string(permission))
+			}
+			w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer error="insufficient_scope", scope=%q, resource_metadata=%q`,
+				strings.Join(scopes, " "), metadataURL))
+			http.Error(w, "additional MCP scope required", http.StatusForbidden)
+		default:
+			reply.send(w)
+		}
 	}))
 	discovery := sdkauth.ProtectedResourceMetadataHandler(&metadata)
 	active := make(chan struct{}, httpConcurrency)
@@ -206,22 +224,31 @@ func mcpPrincipal(issuer, subject string) string {
 func nativeMiddleware(target *admin.Server, allowDiagnose bool) mcp.Middleware {
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-			bound, ok := ctx.Value(requestContextKey{}).(context.Context)
+			caller, ok := ctx.Value(requestContextKey{}).(httpCaller)
 			if !ok {
 				return nil, errors.New("MCP caller identity unavailable")
 			}
 			// Older stateless SDK revisions detach RPC cancellation from HTTP.
 			// Use the original bounded request context and honor RPC cancellation too.
-			native, cancel := context.WithCancel(bound)
+			native, cancel := context.WithCancel(caller.native)
 			defer cancel()
 			stop := context.AfterFunc(ctx, cancel)
 			defer stop()
 			if err := native.Err(); err != nil {
 				return nil, err
 			}
-			live := target.MCPAllows(native, rbac.StatusRead)
-			diagnosis := allowDiagnose && target.MCPAllows(native, rbac.StatusRead, rbac.ObservabilityRead)
-			cache := allowDiagnose && target.MCPAllows(native, rbac.StatusRead, rbac.CacheInspect)
+			if need := operationPermissions(req, allowDiagnose); len(need) != 0 &&
+				!target.MCPAllows(native, need...) && target.MCPRoleAllows(native, need...) {
+				select {
+				case caller.challenge <- need:
+				default:
+				}
+				target.AuditMCP(native, "mcp."+strings.ReplaceAll(method, "/", "."), "denied")
+				return nil, errors.New("additional MCP scope required")
+			}
+			live := target.MCPRoleAllows(native, rbac.StatusRead)
+			diagnosis := allowDiagnose && target.MCPRoleAllows(native, rbac.StatusRead, rbac.ObservabilityRead)
+			cache := allowDiagnose && target.MCPRoleAllows(native, rbac.StatusRead, rbac.CacheInspect)
 			if prompt, ok := req.(*mcp.GetPromptRequest); ok && !visiblePrompt(prompt.Params.Name, live, diagnosis, cache) {
 				target.AuditMCP(native, "mcp.prompts.get", "denied")
 				return nil, errors.New("access to this Jul operation was denied")
@@ -229,15 +256,18 @@ func nativeMiddleware(target *admin.Server, allowDiagnose bool) mcp.Middleware {
 			result, err := next(native, method, req)
 			switch list := result.(type) {
 			case *mcp.ListToolsResult:
+				list.CacheScope = "private"
 				list.Tools = slices.DeleteFunc(list.Tools, func(t *mcp.Tool) bool {
 					return (t.Name == "get_status" || t.Name == "get_capabilities") && !live ||
 						t.Name == "diagnose_request" && !diagnosis && !cache
 				})
 			case *mcp.ListResourcesResult:
+				list.CacheScope = "private"
 				list.Resources = slices.DeleteFunc(list.Resources, func(r *mcp.Resource) bool {
 					return (r.URI == "jul://status" || r.URI == "jul://capabilities") && !live
 				})
 			case *mcp.ListPromptsResult:
+				list.CacheScope = "private"
 				list.Prompts = slices.DeleteFunc(list.Prompts, func(p *mcp.Prompt) bool {
 					return !visiblePrompt(p.Name, live, diagnosis, cache)
 				})
@@ -254,6 +284,44 @@ func nativeMiddleware(target *admin.Server, allowDiagnose bool) mcp.Middleware {
 			return result, err
 		}
 	}
+}
+
+func operationPermissions(req mcp.Request, allowDiagnose bool) []rbac.Permission {
+	switch request := req.(type) {
+	case *mcp.CallToolRequest:
+		switch request.Params.Name {
+		case "get_status", "get_capabilities":
+			return []rbac.Permission{rbac.StatusRead}
+		case "diagnose_request":
+			if allowDiagnose {
+				var input diagnoseInput
+				if json.Unmarshal(request.Params.Arguments, &input) == nil && validateDiagnoseInput(input) == nil {
+					if input.Question == adminapi.DiagnosisQuestionCache {
+						return []rbac.Permission{rbac.StatusRead, rbac.CacheInspect}
+					}
+					return []rbac.Permission{rbac.StatusRead, rbac.ObservabilityRead}
+				}
+			}
+		}
+	case *mcp.ReadResourceRequest:
+		if request.Params.URI == "jul://status" || request.Params.URI == "jul://capabilities" {
+			return []rbac.Permission{rbac.StatusRead}
+		}
+	case *mcp.GetPromptRequest:
+		switch request.Params.Name {
+		case "check_build_compatibility":
+			return []rbac.Permission{rbac.StatusRead}
+		case "diagnose_failing_route":
+			if allowDiagnose {
+				return []rbac.Permission{rbac.StatusRead, rbac.ObservabilityRead}
+			}
+		case "diagnose_cache_outcome":
+			if allowDiagnose {
+				return []rbac.Permission{rbac.StatusRead, rbac.CacheInspect}
+			}
+		}
+	}
+	return nil
 }
 
 func visiblePrompt(name string, live, diagnosis, cache bool) bool {

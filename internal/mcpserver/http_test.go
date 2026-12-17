@@ -20,6 +20,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -38,16 +39,26 @@ import (
 type mcpHTTPFixture struct {
 	client   *http.Client
 	endpoint string
+	issuer   string
 	sign     func(subject string, audience any, typ, scope string) string
 }
 
 func newMCPHTTPFixture(t *testing.T, diagnosis bool, deps admin.Deps) mcpHTTPFixture {
 	t.Helper()
+	return newMCPHTTPFixtureWithIssuer(t, diagnosis, deps, http.NotFoundHandler())
+}
+
+func newMCPHTTPFixtureWithIssuer(t *testing.T, diagnosis bool, deps admin.Deps, oauth http.Handler) mcpHTTPFixture {
+	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
 	}
-	issuer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	issuer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/jwks" {
+			oauth.ServeHTTP(w, r)
+			return
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]string{{
 			"kid": "test-key", "kty": "RSA", "alg": "RS256",
 			"n": base64.RawURLEncoding.EncodeToString(key.N.Bytes()), "e": "AQAB",
@@ -96,12 +107,15 @@ func newMCPHTTPFixture(t *testing.T, diagnosis bool, deps admin.Deps) mcpHTTPFix
 		}
 	})
 	transport := issuer.Client().Transport.(*http.Transport).Clone()
-	transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, network, listener.Addr().String())
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr == net.JoinHostPort(authority, "443") {
+			addr = listener.Addr().String()
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
 	}
 	t.Cleanup(transport.CloseIdleConnections)
 	return mcpHTTPFixture{
-		endpoint: cfg.Resource, client: &http.Client{Transport: transport},
+		endpoint: cfg.Resource, issuer: issuer.URL, client: &http.Client{Transport: transport},
 		sign: func(subject string, audience any, typ, scope string) string {
 			token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
 				"iss": cfg.Issuer, "sub": subject, "aud": audience, "scope": scope,
@@ -272,12 +286,15 @@ func TestHTTPSMCPPerRequestAuthorization(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list.Tools) != 1 || list.Tools[0].Name != "search_docs" {
+	if list.CacheScope != "private" || len(list.Tools) != 1 || list.Tools[0].Name != "search_docs" {
 		t.Fatalf("docs-only principal got unexpected tool discovery: %+v", list.Tools)
 	}
 	resources, err := limited.ListResources(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if resources.CacheScope != "private" {
+		t.Fatal("role-filtered resource catalog must not be cached publicly")
 	}
 	for _, resource := range resources.Resources {
 		if resource.URI == "jul://status" || resource.URI == "jul://capabilities" {
@@ -287,6 +304,9 @@ func TestHTTPSMCPPerRequestAuthorization(t *testing.T) {
 	prompts, err := limited.ListPrompts(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if prompts.CacheScope != "private" {
+		t.Fatal("role-filtered prompt catalog must not be cached publicly")
 	}
 	for _, prompt := range prompts.Prompts {
 		switch prompt.Name {
@@ -332,17 +352,12 @@ func TestHTTPSMCPPerRequestAuthorization(t *testing.T) {
 	if callTool(t, op, "diagnose_request", args).IsError {
 		t.Fatal("cache scope alone should allow cache evidence without access-log evidence")
 	}
-	if !callTool(t, op, "diagnose_request", map[string]string{"host": "demo.example", "path": "/", "request_id": "test"}).IsError {
-		t.Fatal("cache scope unexpectedly allowed route diagnosis")
-	}
+	f.checkStepUp(t, cacheOnly, "tools/call", map[string]any{"name": "diagnose_request",
+		"arguments": map[string]string{"host": "demo.example", "path": "/", "request_id": "test"}}, "mcp:read status:read observability:read")
 	stripped := f.sign("operator", f.endpoint, "at+jwt", "mcp:read status:read observability:read")
 	operator.Store(&stripped)
-	if !callTool(t, op, "diagnose_request", args).IsError {
-		t.Fatal("next request retained a previous token's cache scope")
-	}
-	if _, err := op.GetPrompt(t.Context(), params); err == nil {
-		t.Fatal("cache prompt allowed after scope reduction")
-	}
+	f.checkStepUp(t, stripped, "tools/call", map[string]any{"name": "diagnose_request", "arguments": args}, "mcp:read status:read cache:inspect")
+	f.checkStepUp(t, stripped, "prompts/get", params, "mcp:read status:read cache:inspect")
 	operator.Store(&operatorToken)
 	probe.block.Store(true)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -361,6 +376,68 @@ func TestHTTPSMCPPerRequestAuthorization(t *testing.T) {
 		t.Fatalf("client cancellation returned %v", err)
 	}
 	awaitMCP(t, probe.cancelled, "cancellation of native cache read")
+}
+
+func (f mcpHTTPFixture) checkStepUp(t *testing.T, token, method string, params any, scopes string) {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, f.endpoint, strings.NewReader(string(body)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("MCP-Protocol-Version", "2025-11-25")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	res, err := f.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	want := `Bearer error="insufficient_scope", scope="` + scopes + `", resource_metadata="` +
+		strings.TrimSuffix(f.endpoint, "/mcp") + metadataPath + `"`
+	if got := res.Header.Get("WWW-Authenticate"); res.StatusCode != http.StatusForbidden || got != want {
+		t.Fatalf("%s: HTTP %d challenge %q, want 403 %q", method, res.StatusCode, got, want)
+	}
+}
+
+func TestHTTPSMCPOAuthScopeOnboarding(t *testing.T) {
+	f := newMCPHTTPFixture(t, true, admin.Deps{})
+	base := f.sign("operator", f.endpoint, "at+jwt", "mcp:read")
+	var token atomic.Pointer[string]
+	token.Store(&base)
+	op := f.connect(t, &token)
+	tools, err := op.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(tools.Tools, func(tool *mcp.Tool) bool { return tool.Name == "get_status" }) {
+		t.Fatal("operator with initial OAuth token cannot discover live status")
+	}
+	for _, step := range []struct {
+		method, scopes string
+		params         any
+	}{
+		{"tools/call", "mcp:read status:read", map[string]string{"name": "get_status"}},
+		{"tools/call", "mcp:read status:read", map[string]string{"name": "get_capabilities"}},
+		{"resources/read", "mcp:read status:read", &mcp.ReadResourceParams{URI: "jul://status"}},
+		{"prompts/get", "mcp:read status:read", &mcp.GetPromptParams{Name: "check_build_compatibility"}},
+		{"prompts/get", "mcp:read status:read observability:read", &mcp.GetPromptParams{Name: "diagnose_failing_route"}},
+		{"prompts/get", "mcp:read status:read cache:inspect", &mcp.GetPromptParams{Name: "diagnose_cache_outcome"}},
+	} {
+		f.checkStepUp(t, base, step.method, step.params, step.scopes)
+	}
+	upgraded := f.sign("operator", f.endpoint, "at+jwt", "mcp:read status:read")
+	token.Store(&upgraded)
+	if callTool(t, op, "get_status", nil).IsError {
+		t.Fatal("upgraded credential could not retry the live status tool")
+	}
+	if _, err := op.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: "jul://status"}); err != nil {
+		t.Fatalf("upgraded credential could not attach live status: %v", err)
+	}
 }
 
 func TestHTTPSMCPResponseOverflowIsNotPartialSuccess(t *testing.T) {

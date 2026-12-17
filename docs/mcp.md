@@ -189,6 +189,16 @@ the MCP server in the host to end the connection.
    `diagnose_failing_route` and supply the request scope. The prompt prepares
    the tool call; retrieving the prompt does not run the diagnosis.
 
+   The initial sign-in requests only `mcp:read`. If your native role allows
+   live reads, select `get_status` to request `status:read` when your token
+   lacks it. For Diagnose, Jul requests the scopes for the selected route or
+   cache operation together. An OAuth client that supports scope step-up will
+   prompt for authorization again and retry the operation. Configure the
+   issuer to grant these additional scopes to the operators who need them.
+   If your client does not handle scope challenges, configure its OAuth
+   integration to request the required scopes in the table below before
+   connecting. Changing OAuth scopes never changes the assigned Jul role.
+
 The OAuth discovery endpoint is
 `/.well-known/oauth-protected-resource/mcp`, advertised by the HTTP
 `WWW-Authenticate` challenge. For an independent check, use a short-lived
@@ -218,8 +228,10 @@ scopes and native permissions**, with the same names in both systems:
 | Cache diagnosis | `status:read` and `cache:inspect`; `observability:read` additionally enables access-log evidence |
 
 `allow_diagnose` defaults to false. The deployed catalog is stable; discovery
-hides entries the caller cannot use, and direct calls still enforce the same
-policy. Jul verifies the access token on every protocol request and checks the
+hides entries the caller's native role cannot use. Entries the role permits
+remain discoverable even when the current token lacks scope. Attempting one
+returns HTTP 403 with a `WWW-Authenticate` `insufficient_scope` challenge
+and no live data. Jul verifies the access token on every protocol request and checks the
 native policy generation before returning diagnostic evidence. No incoming
 token becomes an admin bearer, and no shared admin credential is used. Jul's
 admin audit records a stable issuer/subject-derived principal, the bounded

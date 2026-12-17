@@ -18,6 +18,11 @@ import (
 
 type mcpReadContextKey struct{}
 
+type mcpReadBinding struct {
+	server *Server
+	role   rbac.Identity
+}
+
 // BindMCPRead pins the native policy generation and grants only permissions
 // present in both that role and this access token.
 func (s *Server) BindMCPRead(ctx context.Context, principal, role string, scopes []string) (context.Context, error) {
@@ -29,6 +34,7 @@ func (s *Server) BindMCPRead(ctx context.Context, principal, role string, scopes
 	if err != nil {
 		return nil, err
 	}
+	binding := mcpReadBinding{server: s, role: id}
 	granted := make([]rbac.Permission, 0, 3)
 	for _, p := range []rbac.Permission{rbac.StatusRead, rbac.ObservabilityRead, rbac.CacheInspect} {
 		if snap.policy.Authorize(id, p) && slices.Contains(scopes, string(p)) {
@@ -37,19 +43,32 @@ func (s *Server) BindMCPRead(ctx context.Context, principal, role string, scopes
 	}
 	id.Permissions = granted
 	ctx = context.WithValue(ctx, adminRuntimeContextKey{}, snap)
-	ctx = context.WithValue(ctx, mcpReadContextKey{}, s)
+	ctx = context.WithValue(ctx, mcpReadContextKey{}, binding)
 	return rbac.WithIdentity(ctx, id), nil
 }
 
 func (s *Server) MCPAllows(ctx context.Context, permissions ...rbac.Permission) bool {
-	if ctx.Err() != nil || ctx.Value(mcpReadContextKey{}) != s ||
-		ctx.Value(adminRuntimeContextKey{}) != s.currentAuth() {
+	if _, ok := s.currentMCPBinding(ctx); !ok {
 		return false
 	}
 	id, ok := rbac.IdentityFromContext(ctx)
-	if !ok {
-		return false
-	}
+	return ok && hasMCPPermissions(id, permissions)
+}
+
+// MCPRoleAllows is for discovery and scope challenges only. Native reads must
+// use MCPAllows, which also enforces the verified token's scopes.
+func (s *Server) MCPRoleAllows(ctx context.Context, permissions ...rbac.Permission) bool {
+	binding, ok := s.currentMCPBinding(ctx)
+	return ok && hasMCPPermissions(binding.role, permissions)
+}
+
+func (s *Server) currentMCPBinding(ctx context.Context) (mcpReadBinding, bool) {
+	binding, ok := ctx.Value(mcpReadContextKey{}).(mcpReadBinding)
+	return binding, ok && binding.server == s && ctx.Err() == nil &&
+		ctx.Value(adminRuntimeContextKey{}) == s.currentAuth()
+}
+
+func hasMCPPermissions(id rbac.Identity, permissions []rbac.Permission) bool {
 	for _, p := range permissions {
 		if !id.Has(p) {
 			return false
@@ -59,7 +78,8 @@ func (s *Server) MCPAllows(ctx context.Context, permissions ...rbac.Permission) 
 }
 
 func (s *Server) mcpCacheAccess(ctx context.Context) (allowed, isMCP bool) {
-	if ctx.Value(mcpReadContextKey{}) != s {
+	binding, ok := ctx.Value(mcpReadContextKey{}).(mcpReadBinding)
+	if !ok || binding.server != s {
 		return false, false
 	}
 	return s.MCPAllows(ctx, rbac.CacheInspect), true
