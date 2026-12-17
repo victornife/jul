@@ -19,6 +19,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -1597,6 +1598,9 @@ func runF1Mode(opts f1Options) int {
 				}
 				body, rerr := readBoundedF1Body(resp.Body, 4<<20)
 				resp.Body.Close()
+				if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(rerr, ctxErr) {
+					break
+				}
 				totalMS := time.Since(reqStart).Milliseconds()
 				phaseEnd := currentF1Phase(opts)
 				allowedBodyAbort := rerr != nil && class == "dash_auth" && (phaseStart == "transitioning" || phaseEnd == "transitioning" || (phaseStart == "healthy" && phaseEnd == "withdrawn") || phaseStart == "outage" || phaseEnd == "outage")

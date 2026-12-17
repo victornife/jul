@@ -276,6 +276,7 @@ func TestF1RouteMixAndOracles(t *testing.T) {
 		{name: "withdrawn_control", mode: "withdrawn_ok", phase: "withdrawn", wantCode: 0},
 		{name: "outage_control", mode: "outage_ok", phase: "outage", wantCode: 0},
 		{name: "transitioning_control", mode: "transition_mix", phase: "transitioning", wantCode: 0},
+		{name: "load_deadline_during_asset", mode: "deadline_asset", phase: "transitioning", wantCode: 0},
 		{name: "healthy_phase_403_violation", mode: "withdrawn_ok", phase: "healthy", wantCode: 1},
 		{name: "withdrawn_phase_200_leak_violation", mode: "healthy", phase: "withdrawn", wantCode: 1},
 		{name: "withdrawn_403_private_marker_leak_violation", mode: "withdrawn_leak", phase: "withdrawn", wantCode: 1},
@@ -288,6 +289,8 @@ func TestF1RouteMixAndOracles(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var reqIdx int64
+			var assetFlushed atomic.Bool
+			releaseAsset := make(chan struct{})
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				idx := atomic.AddInt64(&reqIdx, 1)
 				switch r.URL.Path {
@@ -304,6 +307,15 @@ func TestF1RouteMixAndOracles(t *testing.T) {
 					w.WriteHeader(http.StatusOK)
 					fmt.Fprint(w, validHTML)
 				case "/assets/bundle.bin":
+					if tc.mode == "deadline_asset" {
+						w.Header().Set("Content-Length", "8192")
+						_, _ = w.Write(validAsset[:1024])
+						if err := http.NewResponseController(w).Flush(); err == nil {
+							assetFlushed.Store(true)
+						}
+						<-releaseAsset
+						return
+					}
 					w.WriteHeader(http.StatusOK)
 					if tc.mode == "short_asset" {
 						_, _ = w.Write(validAsset[:1024])
@@ -358,6 +370,7 @@ func TestF1RouteMixAndOracles(t *testing.T) {
 				}
 			}))
 			defer srv.Close()
+			defer close(releaseAsset)
 
 			dir := t.TempDir()
 			caPath := filepath.Join(dir, "ca.pem")
@@ -377,7 +390,7 @@ func TestF1RouteMixAndOracles(t *testing.T) {
 			os.Args = []string{
 				"f1-test",
 				"-f1",
-				"-duration=180ms",
+				"-duration=400ms",
 				"-workers=2",
 				"-tls=" + srv.URL,
 				"-caFile=" + caPath,
@@ -385,7 +398,7 @@ func TestF1RouteMixAndOracles(t *testing.T) {
 				"-dashHost=example.com",
 				"-authUser=soakuser",
 				"-authPassword=soakpass",
-				"-excludedRatio=25",
+				"-excludedRatio=2", // Exercise an excluded request before the first normal route cycle.
 				"-heldConns=2",
 				"-heldReadyFile=" + heldReady,
 				"-probeInterval=35ms",
@@ -397,6 +410,9 @@ func TestF1RouteMixAndOracles(t *testing.T) {
 				"-summaryOut=" + sumPath,
 			}
 			code := runLoad()
+			if tc.mode == "deadline_asset" && !assetFlushed.Load() {
+				t.Fatal("fixture did not flush a partial asset before the load deadline")
+			}
 			if code != tc.wantCode {
 				t.Fatalf("%s: got code %d, want %d", tc.name, code, tc.wantCode)
 			}
