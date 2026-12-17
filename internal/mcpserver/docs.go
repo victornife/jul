@@ -61,7 +61,7 @@ type searchInput struct {
 type searchResult struct {
 	Schema              string      `json:"schema"`
 	Status              string      `json:"status"`
-	Query               string      `json:"query"`
+	Build               buildResult `json:"build"`
 	Results             []searchHit `json:"results,omitempty"`
 	MissingCapabilities []string    `json:"missing_capabilities,omitempty"`
 	Truncated           bool        `json:"truncated"`
@@ -83,7 +83,7 @@ type topicResource struct {
 	Truncated bool                       `json:"truncated"`
 }
 
-func newDocumentationServer(client *adminclient.Client, timeout time.Duration, connected bool) (*mcp.Server, error) {
+func newDocumentationServer(client *adminclient.Client, timeout time.Duration, connected, allowDiagnose bool) (*mcp.Server, error) {
 	corpus, err := docscorpus.LoadEmbedded()
 	if err != nil {
 		return nil, err
@@ -94,6 +94,7 @@ func newDocumentationServer(client *adminclient.Client, timeout time.Duration, c
 
 	server := mcp.NewServer(&mcp.Implementation{Name: "jul", Version: "1.0.0"}, nil)
 	registerDocumentation(server, corpus, identity, searchIndex)
+	registerOperatorPrompts(server, connected, allowDiagnose)
 	if connected {
 		if client == nil {
 			return nil, errors.New("connected MCP server requires a configured Jul client")
@@ -108,13 +109,10 @@ func registerDocumentation(server *mcp.Server, corpus *docscorpus.Corpus, identi
 	addJSONResource(server, "jul://build", "build", "Build identity and compile-time capabilities of this local MCP binary.", func(context.Context) (any, error) {
 		return localBuild, nil
 	})
-	addJSONResource(server, "jul://capabilities", "local-capabilities", "Optional features compiled into this local MCP binary.", func(context.Context) (any, error) {
-		return map[string]any{"schema": "jul.mcp.local-capabilities.v1", "capabilities": identity.Capabilities}, nil
-	})
 	server.AddResourceTemplate(&mcp.ResourceTemplate{
 		Name: "documentation-topic", Title: "Jul documentation topic",
 		Description: "Read a curated, embedded documentation topic from this local Jul binary.",
-		MIMEType:    "application/json", URITemplate: "jul://docs/topics/{id}",
+		MIMEType:    "application/json", URITemplate: "jul://docs/{id}",
 	}, func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
 		topic, ok := topicForURI(corpus, req.Params.URI)
 		if !ok || !docscorpus.TopicAllowed(topic, identity.Capabilities) {
@@ -160,18 +158,18 @@ func registerSearchTool(server *mcp.Server, corpus *docscorpus.Corpus, identity 
 		if err != nil {
 			return errorToolResult("invalid search input"), nil
 		}
-		maxResults := 3
+		maxResults := 4
 		if input.MaxResults != nil {
 			maxResults = *input.MaxResults
 		}
 		hits, missing := index.Search(input.Query, maxResults, identity.Capabilities)
-		status := "matched"
-		if len(missing) > 0 {
+		status := "unavailable"
+		if len(hits) > 0 {
+			status = "available"
+		} else if len(missing) > 0 {
 			status = "unsupported"
-		} else if len(hits) == 0 {
-			status = "no_matches"
 		}
-		return boundedSearchResult(input.Query, status, hits, missing, corpus, identity)
+		return boundedSearchResult(status, hits, missing, corpus, identity)
 	})
 }
 
@@ -232,12 +230,12 @@ func decodeSearchInput(raw json.RawMessage) (searchInput, error) {
 	return input, nil
 }
 
-func boundedSearchResult(query, status string, hits []docscorpus.SearchHit, missing []string, corpus *docscorpus.Corpus, identity docscorpus.BuildIdentity) (*mcp.CallToolResult, error) {
+func boundedSearchResult(status string, hits []docscorpus.SearchHit, missing []string, corpus *docscorpus.Corpus, identity docscorpus.BuildIdentity) (*mcp.CallToolResult, error) {
 	maxExcerpt := 1024
 	omitted := false
 	for {
 		result := searchResult{
-			Schema: "jul.mcp.search.v1", Status: status, Query: query,
+			Schema: "jul.mcp.docs.search.v1", Status: status, Build: currentBuildProjection(identity),
 			MissingCapabilities: append([]string(nil), missing...),
 			Results:             make([]searchHit, 0, len(hits)),
 			Truncated:           omitted,
@@ -252,7 +250,7 @@ func boundedSearchResult(query, status string, hits []docscorpus.SearchHit, miss
 				TopicID: hit.Topic.ID, Heading: hit.Topic.Heading, Excerpt: excerpt,
 				Truncated:   truncated,
 				Citation:    docscorpus.SourceReferenceForTopic(topic, identity),
-				ResourceURI: "jul://docs/topics/" + topic.ID,
+				ResourceURI: "jul://docs/" + topic.ID,
 			})
 			result.Truncated = result.Truncated || truncated
 		}
@@ -313,12 +311,11 @@ func topicForURI(corpus *docscorpus.Corpus, rawURI string) (docscorpus.Topic, bo
 		parsed.Fragment != "" || parsed.Opaque != "" {
 		return docscorpus.Topic{}, false
 	}
-	const prefix = "/topics/"
-	if !strings.HasPrefix(parsed.Path, prefix) {
+	id := strings.TrimPrefix(parsed.Path, "/")
+	if strings.Contains(id, "/") || !docscorpus.ValidID(id) {
 		return docscorpus.Topic{}, false
 	}
-	id := strings.TrimPrefix(parsed.Path, prefix)
-	if strings.Contains(id, "/") || !docscorpus.ValidID(id) {
+	if parsed.Path != "/"+id {
 		return docscorpus.Topic{}, false
 	}
 	return corpus.Topic(id)
@@ -399,7 +396,7 @@ func boundedPromptResult(question docscorpus.Question, topics []docscorpus.Topic
 			body.WriteString(topic.Source)
 			body.WriteString("#")
 			body.WriteString(topic.Anchor)
-			body.WriteString("\nResource: jul://docs/topics/")
+			body.WriteString("\nResource: jul://docs/")
 			body.WriteString(topic.ID)
 			body.WriteString("\nExcerpt truncated: ")
 			fmt.Fprint(&body, truncated)
@@ -455,7 +452,7 @@ func addJSONResource(server *mcp.Server, uri, name, description string, read fun
 }
 
 func registerTargetResources(server *mcp.Server, client *adminclient.Client, timeout time.Duration) {
-	addJSONResource(server, "jul://target/status", "target-status", "Current safe status projection from the configured Jul target.", func(parent context.Context) (any, error) {
+	addJSONResource(server, "jul://status", "status", "Current safe status projection from the configured Jul target.", func(parent context.Context) (any, error) {
 		ctx, cancel := context.WithTimeout(parent, timeout)
 		defer cancel()
 		status, _, err := client.Status(ctx)
@@ -464,7 +461,7 @@ func registerTargetResources(server *mcp.Server, client *adminclient.Client, tim
 		}
 		return statusProjection(status), nil
 	})
-	addJSONResource(server, "jul://target/capabilities", "target-capabilities", "Current capability projection from the configured Jul target.", func(parent context.Context) (any, error) {
+	addJSONResource(server, "jul://capabilities", "capabilities", "Current capability projection from the configured Jul target.", func(parent context.Context) (any, error) {
 		ctx, cancel := context.WithTimeout(parent, timeout)
 		defer cancel()
 		caps, _, err := client.Capabilities(ctx)

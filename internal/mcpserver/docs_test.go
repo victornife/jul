@@ -56,7 +56,7 @@ func TestBoundedSearchResultAndResourceBounds(t *testing.T) {
 		hits = append(hits, docscorpus.SearchHit{Topic: topic, Excerpt: strings.Repeat("é phrase ", 500)})
 	}
 	identity := docscorpus.BuildIdentity{Capabilities: map[string]bool{}}
-	call, err := boundedSearchResult(strings.Repeat("q", 2048), "matched", hits, nil, corpus, identity)
+	call, err := boundedSearchResult("available", hits, nil, corpus, identity)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestBoundedSearchResultAndResourceBounds(t *testing.T) {
 	if !strings.Contains(string(structured), `"truncated":true`) || !json.Valid(structured) {
 		t.Fatalf("bounded result did not report truncation consistently: %s", structured)
 	}
-	if _, err := boundedSearchResult("query", "matched", []docscorpus.SearchHit{{Topic: docscorpus.Topic{ID: "unknown"}}}, nil, corpus, identity); err == nil {
+	if _, err := boundedSearchResult("available", []docscorpus.SearchHit{{Topic: docscorpus.Topic{ID: "unknown"}}}, nil, corpus, identity); err == nil {
 		t.Fatal("accepted a search hit without a corpus citation")
 	}
 
@@ -82,7 +82,7 @@ func TestBoundedSearchResultAndResourceBounds(t *testing.T) {
 		},
 		Content: strings.Repeat("é", 10_000),
 	}
-	resource, err := boundedResourceResult("jul://docs/topics/proxy", value)
+	resource, err := boundedResourceResult("jul://docs/proxy", value)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestBoundedSearchResultAndResourceBounds(t *testing.T) {
 		t.Fatalf("resource did not report clipped content: %s", resource.Contents[0].Text)
 	}
 	value.Citation.Heading = strings.Repeat("x", 5000)
-	if _, err := boundedResourceResult("jul://docs/topics/proxy", value); err == nil {
+	if _, err := boundedResourceResult("jul://docs/proxy", value); err == nil {
 		t.Fatal("accepted resource metadata beyond the protocol budget")
 	}
 	if got, truncated := truncateExcerpt("é", 1); got != "" || !truncated {
@@ -130,16 +130,16 @@ func TestBoundedPromptAndTopicURIValidation(t *testing.T) {
 	}
 	for _, uri := range []string{
 		"relative/topic", "https://docs/topics/first-proxy",
-		"jul://other/topics/first-proxy", "jul://docs/other/first-proxy",
-		"jul://docs/topics/not-valid", "jul://docs/topics/first-proxy?x=1",
-		"jul://docs/topics/first-proxy#section", "jul://docs/topics/a/b",
-		"jul://docs/topics/%2e%2e",
+		"jul://other/first-proxy", "jul://docs/other/first-proxy",
+		"jul://docs/topics/first-proxy", "jul://docs/not-valid",
+		"jul://docs/first-proxy?x=1", "jul://docs/first-proxy#section",
+		"jul://docs/a/b", "jul://docs/%2e%2e",
 	} {
 		if _, ok := topicForURI(corpus, uri); ok {
 			t.Errorf("accepted invalid documentation URI %q", uri)
 		}
 	}
-	if _, ok := topicForURI(corpus, "jul://docs/topics/first-proxy"); !ok {
+	if _, ok := topicForURI(corpus, "jul://docs/first-proxy"); !ok {
 		t.Fatal("rejected a valid topic resource URI")
 	}
 }
@@ -173,7 +173,7 @@ func TestDocumentationResourceErrorsAndConnectedInitialization(t *testing.T) {
 	server = mcp.NewServer(&mcp.Implementation{Name: "test", Version: "1"}, nil)
 	registerTargetResources(server, client, time.Second)
 	session = connectServer(t, server)
-	if _, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: "jul://target/status"}); err == nil {
+	if _, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: "jul://status"}); err == nil {
 		t.Fatal("target status resource hid an API failure")
 	}
 }

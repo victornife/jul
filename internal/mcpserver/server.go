@@ -61,7 +61,7 @@ const diagnoseSchema = `{
 
 // New registers the local documentation catalog and connected read-only tools.
 func New(client *adminclient.Client, timeout time.Duration, allowDiagnose bool) (*mcp.Server, error) {
-	server, err := newDocumentationServer(client, timeout, true)
+	server, err := newDocumentationServer(client, timeout, true, allowDiagnose)
 	if err != nil {
 		return nil, err
 	}
@@ -98,7 +98,7 @@ func New(client *adminclient.Client, timeout time.Duration, allowDiagnose bool) 
 // NewDocsOnly constructs a local stdio catalog without resolving a profile,
 // loading credentials, or configuring a remote target.
 func NewDocsOnly() (*mcp.Server, error) {
-	return newDocumentationServer(nil, 0, false)
+	return newDocumentationServer(nil, 0, false, false)
 }
 
 func readTool(name, description string, schema json.RawMessage) *mcp.Tool {

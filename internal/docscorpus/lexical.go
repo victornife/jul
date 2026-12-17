@@ -15,6 +15,7 @@ import (
 
 var (
 	tokenPattern = regexp.MustCompile(`[a-z0-9]+(?:[_.\-/][a-z0-9]+)*`)
+	orPattern    = regexp.MustCompile(`(?i)\s+or\s+`)
 	stopwords    = wordSet(`a about above after again all also am an and any are as at be because been
 before being below between both but by can could did do does doing done down during each either else
 ever every few for from further get gets got had has have having he her here hers how i if in into is
@@ -88,11 +89,63 @@ func (i *SearchIndex) Search(query string, maxResults int, compiled map[string]b
 	if i == nil || maxResults < 1 {
 		return nil, nil
 	}
-	queryTerms := expandTerms(countTerms(Tokenize(query)))
-	if len(queryTerms) == 0 {
+	alternatives := orPattern.Split(query, -1)
+	if len(alternatives) < 2 {
+		return i.searchSingle(query, maxResults, compiled)
+	}
+	byTopic := make(map[string]SearchHit)
+	missingSet := make(map[string]struct{})
+	for _, alternative := range alternatives {
+		hits, missing := i.searchSingle(alternative, maxResults, compiled)
+		for _, hit := range hits {
+			if current, ok := byTopic[hit.Topic.ID]; !ok || hit.Score > current.Score {
+				byTopic[hit.Topic.ID] = hit
+			}
+		}
+		for _, capability := range missing {
+			missingSet[capability] = struct{}{}
+		}
+	}
+	hits := make([]SearchHit, 0, len(byTopic))
+	for _, hit := range byTopic {
+		hits = append(hits, hit)
+	}
+	sort.Slice(hits, func(a, b int) bool {
+		if hits[a].Score != hits[b].Score {
+			return hits[a].Score > hits[b].Score
+		}
+		return hits[a].Topic.ID < hits[b].Topic.ID
+	})
+	if len(hits) > maxResults {
+		hits = hits[:maxResults]
+	}
+	var missing []string
+	for capability := range missingSet {
+		missing = append(missing, capability)
+	}
+	sort.Strings(missing)
+	return hits, missing
+}
+
+func (i *SearchIndex) searchSingle(query string, maxResults int, compiled map[string]bool) ([]SearchHit, []string) {
+	excluded := ExcludedCapabilities(query)
+	baseTerms := searchTerms(query)
+	for _, capability := range excluded {
+		for _, name := range capabilityNames[capability] {
+			for _, term := range Tokenize(name) {
+				delete(baseTerms, term)
+			}
+		}
+	}
+	if len(baseTerms) == 0 {
 		return nil, nil
 	}
-	excluded := ExcludedCapabilities(query)
+	required := MissingCapabilities(NamedCapabilities(query), compiled)
+	if len(required) > 0 {
+		return nil, required
+	}
+	queryTerms := expandTerms(baseTerms)
+	minimumCoverage := 0.75
 	type scored struct {
 		hit     SearchHit
 		missing []string
@@ -104,7 +157,7 @@ func (i *SearchIndex) Search(query string, maxResults int, compiled map[string]b
 			continue
 		}
 		score := scoreSearch(item.weights, item.length, queryTerms, i.df, len(i.topics), i.avgLen)
-		if score <= 0 {
+		if score <= 0 || queryCoverage(item.weights, baseTerms) < minimumCoverage {
 			continue
 		}
 		excerpt := bestPassage(item, queryTerms, i.df, len(i.topics), i.avgLen)
@@ -133,10 +186,14 @@ func (i *SearchIndex) Search(query string, maxResults int, compiled map[string]b
 	sortScored(enabled)
 	sortScored(blocked)
 
-	required := MissingCapabilities(NamedCapabilities(query), compiled)
-	if len(required) > 0 {
-		return nil, required
+	var missing []string
+	if len(allMissing) > 0 {
+		missing = make([]string, 0, len(allMissing))
 	}
+	for capability := range allMissing {
+		missing = append(missing, capability)
+	}
+	sort.Strings(missing)
 	if len(enabled) > 0 {
 		out := make([]SearchHit, 0, min(maxResults, len(enabled)))
 		for _, candidate := range enabled[:min(maxResults, len(enabled))] {
@@ -147,12 +204,15 @@ func (i *SearchIndex) Search(query string, maxResults int, compiled map[string]b
 	if len(blocked) == 0 {
 		return nil, nil
 	}
-	missing := make([]string, 0, len(allMissing))
-	for capability := range allMissing {
-		missing = append(missing, capability)
-	}
-	sort.Strings(missing)
 	return nil, missing
+}
+
+func searchTerms(query string) map[string]float64 {
+	terms := countTerms(Tokenize(query))
+	for _, action := range []string{"enabl", "configur", "turn", "without"} {
+		delete(terms, action)
+	}
+	return terms
 }
 
 func Tokenize(text string) []string {
@@ -319,6 +379,20 @@ func scoreSearch(weights map[string]float64, length float64, query map[string]fl
 		score += idf * tf * 2.2 / normalization * queryWeight
 	}
 	return score
+}
+
+func queryCoverage(weights, query map[string]float64) float64 {
+	var total, matched float64
+	for term, weight := range query {
+		total += weight
+		if weights[term] > 0 {
+			matched += weight
+		}
+	}
+	if total == 0 {
+		return 0
+	}
+	return matched / total
 }
 
 func bestPassage(item searchTopic, query map[string]float64, df map[string]int, count int, average float64) string {

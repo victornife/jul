@@ -100,12 +100,17 @@ func TestSelectSourcesIsStableAndBounded(t *testing.T) {
 func TestSearchSuppressesUnavailableFeatureAndRanksSupportedDocs(t *testing.T) {
 	index := NewSearchIndex([]Topic{
 		{ID: "proxy", Heading: "Reverse proxy", Content: "Configure a reverse proxy and backend route."},
+		{ID: "http2", Heading: "HTTP/2", Content: "Configure HTTP/2 connections and enable HTTP/2."},
 		{ID: "http3", Heading: "HTTP/3", Content: "Enable HTTP/3 over QUIC.", Capabilities: []string{"http3"}},
 		{ID: "waf", Heading: "WAF", Content: "Configure a web application firewall.", Capabilities: []string{"waf"}},
 	})
 	hits, missing := index.Search("How do I enable HTTP/3?", 3, map[string]bool{})
 	if len(hits) != 0 || len(missing) != 1 || missing[0] != "http3" {
 		t.Fatalf("unavailable feature search = hits %v, missing %v", hitIDs(hits), missing)
+	}
+	hits, missing = index.Search("How do I enable HTTP/2 or HTTP/3?", 4, map[string]bool{})
+	if len(hits) == 0 || hits[0].Topic.ID != "http2" || len(missing) != 1 || missing[0] != "http3" {
+		t.Fatalf("supported protocol alternative was lost: hits %v, missing %v", hitIDs(hits), missing)
 	}
 	hits, missing = index.Search("How do I configure a reverse proxy without WAF?", 3, map[string]bool{})
 	if len(missing) != 0 || len(hits) == 0 || hits[0].Topic.ID != "proxy" {
@@ -124,6 +129,17 @@ func TestSearchSuppressesUnavailableFeatureAndRanksSupportedDocs(t *testing.T) {
 	}
 	if got := NamedCapabilities("DNS discovery in Kubernetes"); containsString(got, "kubernetes") {
 		t.Fatalf("DNS discovery was incorrectly attributed to Kubernetes: %v", got)
+	}
+}
+
+func TestSearchRejectsWeakActionWordMatches(t *testing.T) {
+	index := NewSearchIndex([]Topic{
+		{ID: "service-discovery", Heading: "Service discovery", Content: "Enable service discovery for upstreams."},
+		{ID: "reload", Heading: "Reload configuration", Content: "Enable a reload after configuration changes."},
+	})
+	hits, missing := index.Search("How do I enable GPU scheduling?", 4, map[string]bool{})
+	if len(hits) != 0 || len(missing) != 0 {
+		t.Fatalf("unrelated action-word matches returned %v, missing %v", hitIDs(hits), missing)
 	}
 }
 
