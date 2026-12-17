@@ -105,7 +105,8 @@ func TestMCPListenerStartupFailsClosed(t *testing.T) {
 	defer cancel()
 	var output safeBuffer
 	if code := Serve(ctx, nil, config.NewTOMLSource(path), cfg, "Jul", "test", WithLogOutput(&output)); code != 1 ||
-		!strings.Contains(output.String(), "MCP listener failed to start") {
+		!strings.Contains(output.String(), "MCP listener failed to start") ||
+		!strings.Contains(output.String(), "bind MCP listener") {
 		t.Fatalf("wanted MCP startup failure, exit %d: %s", code, output.String())
 	}
 }

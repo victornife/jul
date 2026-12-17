@@ -17,3 +17,11 @@ func TestMCPRejectsEnabledListenerWithoutBuildTag(t *testing.T) {
 		t.Fatal("an enabled MCP listener must fail closed in a build without MCP")
 	}
 }
+
+func TestMCPDisabledListenerDoesNotBlockLeanStartup(t *testing.T) {
+	stop, err := startMCP(&config.MCPConfig{}, nil, nil, nil, nil)
+	if err != nil || stop == nil {
+		t.Fatal("a disabled MCP listener must let a lean build start and shut down")
+	}
+	stop()
+}

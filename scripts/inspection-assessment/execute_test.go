@@ -82,6 +82,20 @@ func readResult(t *testing.T, dir, rel string) RunResult {
 	return r
 }
 
+func TestFreePortsKeepsBatchDistinct(t *testing.T) {
+	ports, err := freePorts(256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := make(map[int]bool, len(ports))
+	for _, port := range ports {
+		if seen[port] {
+			t.Fatalf("loopback port %d was handed out twice in one batch", port)
+		}
+		seen[port] = true
+	}
+}
+
 func TestExecuteEndToEndVerifiesAndSummarises(t *testing.T) {
 	opt := testOptions(t, testCell(t, "u1-normal-h1", "none"), testCell(t, "u1-normal-h1", "both"),
 		testCell(t, "u2-normal-h2", "wasm"), testCell(t, "u10-normal-h3", "none"), testCell(t, "f4-stalled-body", "none"))

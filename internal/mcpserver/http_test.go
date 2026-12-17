@@ -38,7 +38,7 @@ import (
 type mcpHTTPFixture struct {
 	client   *http.Client
 	endpoint string
-	sign     func(subject, audience, typ, scope string) string
+	sign     func(subject string, audience any, typ, scope string) string
 }
 
 func newMCPHTTPFixture(t *testing.T, diagnosis bool, deps admin.Deps) mcpHTTPFixture {
@@ -102,7 +102,7 @@ func newMCPHTTPFixture(t *testing.T, diagnosis bool, deps admin.Deps) mcpHTTPFix
 	t.Cleanup(transport.CloseIdleConnections)
 	return mcpHTTPFixture{
 		endpoint: cfg.Resource, client: &http.Client{Transport: transport},
-		sign: func(subject, audience, typ, scope string) string {
+		sign: func(subject string, audience any, typ, scope string) string {
 			token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
 				"iss": cfg.Issuer, "sub": subject, "aud": audience, "scope": scope,
 				"iat": time.Now().Add(-time.Second).Unix(), "exp": time.Now().Add(time.Minute).Unix(),
@@ -142,27 +142,36 @@ func TestHTTPSMCPTransportBoundaries(t *testing.T) {
 	f := newMCPHTTPFixture(t, false, admin.Deps{})
 	token := f.sign("operator", f.endpoint, "at+jwt", "mcp:read status:read")
 	wrongAudience := f.sign("operator", f.endpoint+"/other", "at+jwt", "mcp:read status:read")
+	multipleAudiences := f.sign("operator", []string{f.endpoint, f.endpoint + "/other"}, "at+jwt", "mcp:read status:read")
 	idToken := f.sign("operator", f.endpoint, "JWT", "mcp:read status:read")
 	unmapped := f.sign("unknown", f.endpoint, "at+jwt", "mcp:read")
 	noScope := f.sign("operator", f.endpoint, "at+jwt", "status:read")
 	const initialize = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"legacy","version":"1"}}}`
 	for _, tt := range []struct {
-		name, token, origin, host, body string
-		status                          int
+		name, token, origin, host, body, path string
+		status                                int
+		duplicateCredential                   bool
 	}{
 		{name: "unauthenticated", status: 401},
 		{name: "invalid-token", token: "invalid", status: 401},
 		{name: "wrong-audience", token: wrongAudience, status: 401},
+		{name: "multiple-audiences", token: multipleAudiences, status: 401},
 		{name: "wrong-token-type", token: idToken, status: 401},
 		{name: "unmapped-subject", token: unmapped, status: 401},
 		{name: "missing-base-scope", token: noScope, status: 403},
 		{name: "invalid-origin", token: token, origin: "https://other.example", status: 403},
 		{name: "invalid-authority", token: token, host: "other.example", status: 403},
+		{name: "unknown-path", path: "/unexpected", status: 404},
+		{name: "duplicate-credentials", token: token, duplicateCredential: true, status: 400},
 		{name: "oversize", token: token, body: strings.Repeat(" ", httpRequestLimit+1), status: 413},
 		{name: "legacy", token: token, origin: "https://ide.example", body: initialize, status: 200},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, f.endpoint, strings.NewReader(tt.body))
+			endpoint := f.endpoint
+			if tt.path != "" {
+				endpoint = strings.TrimSuffix(endpoint, "/mcp") + tt.path
+			}
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, endpoint, strings.NewReader(tt.body))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -171,6 +180,9 @@ func TestHTTPSMCPTransportBoundaries(t *testing.T) {
 			req.Header.Set("Accept", "application/json, text/event-stream")
 			if tt.token != "" {
 				req.Header.Set("Authorization", "Bearer "+tt.token)
+				if tt.duplicateCredential {
+					req.Header.Add("Authorization", "Bearer "+tt.token)
+				}
 			}
 			if tt.origin != "" {
 				req.Header.Set("Origin", tt.origin)

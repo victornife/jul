@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -124,10 +125,16 @@ type RunResult struct {
 
 var portMu sync.Mutex
 
-// freePorts reserves n loopback ports by binding TCP and UDP briefly.
+// freePorts holds each TCP/UDP pair until the whole batch has been selected.
 func freePorts(n int) ([]int, error) {
 	portMu.Lock()
 	defer portMu.Unlock()
+	var reserved []io.Closer
+	defer func() {
+		for _, socket := range reserved {
+			_ = socket.Close()
+		}
+	}()
 	var out []int
 	for len(out) < n {
 		l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -136,11 +143,11 @@ func freePorts(n int) ([]int, error) {
 		}
 		p := l.Addr().(*net.TCPAddr).Port
 		u, uerr := net.ListenPacket("udp", fmt.Sprintf("127.0.0.1:%d", p))
-		_ = l.Close()
 		if uerr != nil {
+			_ = l.Close()
 			continue
 		}
-		_ = u.Close()
+		reserved = append(reserved, l, u)
 		out = append(out, p)
 	}
 	return out, nil
