@@ -377,9 +377,8 @@ jobs:
           go test -race -count=1 -coverprofile=http-load.cover scripts/burn-in-load.go scripts/burn-in-load_test.go
           go test -buildvcs=true -tags "askjul console" -count=1 -coverprofile=askjul.cover -coverpkg=./internal/docscorpus,./internal/askjul,./internal/askjul/evalcases,./internal/admin,./internal/config,./internal/rbac,./internal/buildcaps,./cmd/jul ./internal/docscorpus ./internal/askjul ./internal/askjul/evalcases ./internal/admin ./internal/config ./internal/rbac ./internal/buildcaps ./cmd/jul
           go test -tags mcp -count=1 -coverprofile=mcp.cover -coverpkg=./internal/docscorpus,./internal/mcpserver,./internal/adminapi,./internal/buildcaps,./cmd/jul ./internal/docscorpus ./internal/mcpserver ./cmd/jul
-          askjul_coverage=$(awk 'NR > 1 && index($1, "jul/internal/askjul/") == 1 { statements += $2; if ($3 > 0) hit += $2 } END { if (statements > 0) printf "%.1f", hit*100/statements; else print "0.0" }' askjul.cover)
-          echo "internal/askjul coverage: ${askjul_coverage}% (floor: 90%)"
-          awk -v coverage="$askjul_coverage" 'BEGIN { if (coverage < 90) exit 1 }'
+          python3 scripts/test_check_askjul_statement_coverage.py
+          python3 scripts/check-askjul-statement-coverage.py askjul.cover
           # Diagnose and response-attribution regressions exercise these packages through their callers.
           go test -buildvcs=true -tags "askjul console waf wasmplugins" -count=1 \
             -coverpkg jul/internal/diagnose,jul/internal/middleware,jul/internal/upstream \
