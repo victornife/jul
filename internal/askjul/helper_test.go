@@ -582,14 +582,7 @@ func TestProcessRunnerClassifiesFailuresAndBoundsFrames(t *testing.T) {
 		})
 	}
 
-	runner := base
-	runner.env = []string{"ASKJUL_HELPER_TEST_CHILD=1", "ASKJUL_HELPER_TEST_MODE=sleep"}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
-	if got := runner.Run(ctx, validHelperRequest()); got.Reason != "request_timeout" || got.Egress != egressUnknown {
-		t.Fatalf("timed out helper = %+v", got)
-	}
-	ctx, cancel = context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if got := base.Run(ctx, validHelperRequest()); got.Reason != "request_cancelled" || got.Egress != egressNotSent {
 		t.Fatalf("cancelled helper = %+v", got)
@@ -605,24 +598,56 @@ func TestProcessRunnerClassifiesFailuresAndBoundsFrames(t *testing.T) {
 		t.Fatalf("unstartable helper = %+v", got)
 	}
 
-	runner.env = []string{"ASKJUL_HELPER_TEST_CHILD=1", "ASKJUL_HELPER_TEST_MODE=interrupt-wait"}
-	ctx, cancel = context.WithCancel(context.Background())
-	started := make(chan struct{})
-	go func() {
-		time.Sleep(100 * time.Millisecond)
-		close(started)
-		cancel()
-	}()
-	start := time.Now()
-	got := runner.Run(ctx, validHelperRequest())
-	<-started
-	cancel()
-	if got.Reason != "request_cancelled" || got.Egress != egressUnknown {
-		t.Fatalf("gracefully cancelled helper = %+v", got)
+	for _, tt := range []struct {
+		reason string
+		err    error
+	}{
+		{reason: "request_timeout", err: context.DeadlineExceeded},
+		{reason: "request_cancelled", err: context.Canceled},
+	} {
+		t.Run(tt.reason, func(t *testing.T) {
+			ready, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ready.Close()
+			if err := ready.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			runner := base
+			runner.env = []string{
+				"ASKJUL_HELPER_TEST_CHILD=1",
+				"ASKJUL_HELPER_TEST_MODE=interrupt-wait",
+				"ASKJUL_HELPER_TEST_READY=" + ready.Addr().String(),
+			}
+			ctx, end := context.WithCancelCause(context.Background())
+			result := make(chan helperResponse, 1)
+			go func() {
+				result <- runner.Run(helperTestContext{ctx}, validHelperRequest())
+			}()
+			conn, err := ready.AcceptTCP()
+			start := time.Now()
+			end(tt.err)
+			got := <-result
+			if err != nil {
+				t.Fatalf("helper did not signal readiness: %v (result: %+v)", err, got)
+			}
+			_ = conn.Close()
+			if got.Reason != tt.reason || got.Egress != egressUnknown {
+				t.Fatalf("stopped helper = %+v, want %s with unknown egress", got, tt.reason)
+			}
+			if elapsed := time.Since(start); elapsed < 750*time.Millisecond || elapsed > 3*time.Second {
+				t.Fatalf("helper termination grace = %s, want about one second", elapsed)
+			}
+		})
 	}
-	if elapsed := time.Since(start); elapsed < 750*time.Millisecond || elapsed > 3*time.Second {
-		t.Fatalf("helper termination grace = %s, want about one second", elapsed)
-	}
+}
+
+// Expose the test-triggered deadline or cancellation once the child is ready.
+type helperTestContext struct{ context.Context }
+
+func (c helperTestContext) Err() error {
+	return context.Cause(c.Context)
 }
 
 func TestAskJulHelperSubprocess(t *testing.T) {
@@ -641,12 +666,14 @@ func TestAskJulHelperSubprocess(t *testing.T) {
 	case "oversize-exit":
 		_, _ = os.Stdout.Write(bytes.Repeat([]byte("x"), maxHelperResponseBytes+1))
 		os.Exit(7)
-	case "sleep":
-		time.Sleep(time.Second)
-		os.Exit(0)
 	case "interrupt-wait":
 		interrupt := make(chan os.Signal, 1)
 		signal.Notify(interrupt, os.Interrupt)
+		conn, err := net.DialTimeout("tcp4", os.Getenv("ASKJUL_HELPER_TEST_READY"), 5*time.Second)
+		if err != nil {
+			os.Exit(8)
+		}
+		_ = conn.Close()
 		<-interrupt
 		time.Sleep(2 * time.Second)
 		os.Exit(0)

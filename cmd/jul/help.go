@@ -834,24 +834,27 @@ func allHelpTopics() []helpTopic {
 		},
 		{
 			Key:     "mcp",
-			Summary: "serve the read-only Jul operations tools to an MCP client over stdio",
+			Summary: "serve local Jul documentation or connected read-only operations over stdio",
 			Usage: []string{
+				"jul mcp --docs-only",
 				"jul mcp (--profile NAME | --endpoint URL) [--token-file FILE] [--allow-diagnose]",
 			},
-			Scope: "Remote · one configured Jul admin target · stdio is reserved for MCP.",
+			Scope: "Local documentation, or one connected Jul admin target · stdio is reserved for MCP.",
 			BuildProfile: func(flags buildcaps.Flags) string {
 				if !flags.MCP {
 					return "This command requires a binary built with the mcp tag."
 				}
-				return "The MCP host receives bounded structured results from the configured target."
+				return "The documentation catalog is local and offline; connected tools read the configured target."
 			},
 			Details: []string{
-				"Status and capabilities are available by default. --allow-diagnose grants the connected host access to request bounded native route and cache findings.",
+				"Use --docs-only for local documentation search, resources and curated prompts without a profile or credentials. Do not combine it with connection flags.",
+				"Connected mode exposes status and capabilities by default. --allow-diagnose grants the connected host access to bounded native route and cache findings.",
 				"Use a dedicated read-only role and a token file or mTLS credentials. The selected profile or explicit flags own the connection.",
 				"See docs/mcp.md for client setup and the data shared with the host.",
 			},
-			FlagSet: func() *flag.FlagSet { fs, _, _ := newMCPFlagSet(); return fs },
+			FlagSet: func() *flag.FlagSet { fs, _, _, _ := newMCPFlagSet(); return fs },
 			Examples: []string{
+				"jul mcp --docs-only",
 				"jul mcp --profile dev",
 				"jul mcp --profile dev --allow-diagnose",
 			},

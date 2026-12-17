@@ -7,6 +7,7 @@ package main
 
 import (
 	"errors"
+	"flag"
 	"fmt"
 	"strings"
 
@@ -27,12 +28,30 @@ func cmdMCP(args []string) int {
 }
 
 func runMCP(args []string, transport mcp.Transport) int {
-	fs, common, allowDiagnose := newMCPFlagSet()
+	fs, common, allowDiagnose, docsOnly := newMCPFlagSet()
 	if code, ok := parseCommandFlags(fs, "mcp", args); !ok {
 		return code
 	}
 	if fs.NArg() != 0 {
 		return renderUsageError(false, "mcp", "unexpected positional arguments")
+	}
+	if *docsOnly {
+		var explicit []string
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "endpoint", "profile", "token-file", "ca-file", "client-cert", "client-key", "timeout", "allow-diagnose":
+				explicit = append(explicit, "--"+f.Name)
+			}
+		})
+		if len(explicit) > 0 {
+			return renderUsageError(false, "mcp", "--docs-only cannot be combined with "+strings.Join(explicit, ", "))
+		}
+		server, err := mcpserver.NewDocsOnly()
+		if err != nil {
+			fmt.Fprintln(stderr, "jul mcp: could not initialize local documentation")
+			return 1
+		}
+		return runMCPServer(server, transport)
 	}
 	if (strings.TrimSpace(common.endpoint) == "") == (strings.TrimSpace(common.profile) == "") {
 		return renderUsageError(false, "mcp", "provide exactly one of --endpoint and --profile")
@@ -57,9 +76,17 @@ func runMCP(args []string, transport mcp.Transport) int {
 		fmt.Fprintln(stderr, warning)
 	}
 
+	server, err := mcpserver.New(client, cfg.Timeout, *allowDiagnose)
+	if err != nil {
+		fmt.Fprintln(stderr, "jul mcp: could not initialize local documentation")
+		return 1
+	}
+	return runMCPServer(server, transport)
+}
+
+func runMCPServer(server *mcp.Server, transport mcp.Transport) int {
 	ctx, cancel := remoteContext()
 	defer cancel()
-	server := mcpserver.New(client, cfg.Timeout, *allowDiagnose)
 	if err := server.Run(ctx, transport); err != nil && ctx.Err() == nil {
 		// The transport error may contain peer-controlled frame data.
 		fmt.Fprintln(stderr, "jul mcp: protocol connection failed")

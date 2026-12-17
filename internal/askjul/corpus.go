@@ -6,21 +6,15 @@
 package askjul
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
-	"fmt"
-	"io"
-	"path"
-	"sort"
 	"strings"
-	"unicode/utf8"
+
+	"jul/internal/docscorpus"
 )
 
 const (
-	maxCorpusBytes   = 512 << 10
-	maxSourceBytes   = 24 << 10
-	maxQuestionBytes = 2 << 10
+	maxCorpusBytes   = docscorpus.MaxCorpusBytes
+	maxSourceBytes   = docscorpus.MaxTopicBytes
+	maxQuestionBytes = docscorpus.MaxQuestionBytes
 	maxSources       = 4
 	maxAnswerBytes   = 8 << 10
 )
@@ -44,16 +38,7 @@ const (
 	statusInputRefused resultStatus = "input_refused"
 )
 
-type buildIdentity struct {
-	Product        string          `json:"product"`
-	Version        string          `json:"version"`
-	Commit         string          `json:"commit"`
-	Dirty          bool            `json:"dirty"`
-	OS             string          `json:"os"`
-	Arch           string          `json:"arch"`
-	ManifestDigest string          `json:"manifest_digest"`
-	Capabilities   map[string]bool `json:"capabilities"`
-}
+type buildIdentity = docscorpus.BuildIdentity
 
 type corpusManifest struct {
 	FormatVersion int               `json:"format_version"`
@@ -194,81 +179,19 @@ type providerQuestion struct {
 }
 
 func loadCorpus() (*corpus, error) {
-	return parseCorpusManifest(generatedCorpusJSON)
+	shared, err := docscorpus.LoadEmbedded()
+	if err != nil {
+		return nil, err
+	}
+	return convertCorpus(shared), nil
 }
 
 func parseCorpusManifest(raw string) (*corpus, error) {
-	var manifest corpusManifest
-	decoder := json.NewDecoder(strings.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&manifest); err != nil {
-		return nil, fmt.Errorf("decode embedded corpus manifest: %w", err)
+	shared, err := docscorpus.ParseManifest(raw)
+	if err != nil {
+		return nil, err
 	}
-	if decoder.Decode(new(any)) != io.EOF {
-		return nil, fmt.Errorf("embedded corpus manifest has trailing data")
-	}
-	if manifest.FormatVersion != 1 {
-		return nil, fmt.Errorf("unsupported embedded corpus format %d", manifest.FormatVersion)
-	}
-	if len(manifest.Topics) == 0 || len(manifest.Questions) == 0 {
-		return nil, fmt.Errorf("embedded corpus is empty")
-	}
-	c := &corpus{
-		manifest:  manifest,
-		topics:    make(map[string]corpusTopic, len(manifest.Topics)),
-		questions: make(map[string]curatedQuestion, len(manifest.Questions)),
-	}
-	for _, topic := range manifest.Topics {
-		if !validID(topic.ID) || c.topics[topic.ID].ID != "" {
-			return nil, fmt.Errorf("invalid or duplicate topic id %q", topic.ID)
-		}
-		if !strings.HasPrefix(topic.Source, "docs/") || path.Clean(topic.Source) != topic.Source ||
-			strings.Contains(topic.Source, "\\") || !validAnchor(topic.Anchor) || topic.Heading == "" {
-			return nil, fmt.Errorf("invalid source reference for topic %q", topic.ID)
-		}
-		if !utf8.ValidString(topic.Content) {
-			return nil, fmt.Errorf("topic %q is not valid UTF-8", topic.ID)
-		}
-		content := []byte(topic.Content)
-		if len(content) == 0 || len(content) > maxSourceBytes {
-			return nil, fmt.Errorf("topic %q has invalid content length %d", topic.ID, len(content))
-		}
-		sum := sha256.Sum256(content)
-		if hex.EncodeToString(sum[:]) != topic.SHA256 {
-			return nil, fmt.Errorf("topic %q content digest does not match manifest", topic.ID)
-		}
-		c.contentBytes += len(content)
-		c.topics[topic.ID] = topic
-		c.ordered = append(c.ordered, topic)
-	}
-	if c.contentBytes > maxCorpusBytes {
-		return nil, fmt.Errorf("embedded corpus is %d bytes; maximum is %d", c.contentBytes, maxCorpusBytes)
-	}
-	for _, question := range manifest.Questions {
-		if !validID(question.ID) || c.questions[question.ID].ID != "" {
-			return nil, fmt.Errorf("invalid or duplicate question id %q", question.ID)
-		}
-		if question.Text == "" || len(question.Text) > maxQuestionBytes || !utf8.ValidString(question.Text) {
-			return nil, fmt.Errorf("invalid curated question %q", question.ID)
-		}
-		if len(question.Topics) == 0 || len(question.Topics) > len(manifest.Topics) {
-			return nil, fmt.Errorf("question %q has invalid topic set", question.ID)
-		}
-		seenTopics := make(map[string]struct{}, len(question.Topics))
-		for _, topicID := range question.Topics {
-			if _, ok := c.topics[topicID]; !ok {
-				return nil, fmt.Errorf("question %q references unknown topic %q", question.ID, topicID)
-			}
-			if _, duplicate := seenTopics[topicID]; duplicate {
-				return nil, fmt.Errorf("question %q repeats topic %q", question.ID, topicID)
-			}
-			seenTopics[topicID] = struct{}{}
-		}
-		c.questions[question.ID] = question
-	}
-	sum := sha256.Sum256([]byte(raw))
-	c.digest = hex.EncodeToString(sum[:])
-	return c, nil
+	return convertCorpus(shared), nil
 }
 
 func (c *corpus) question(id string) (curatedQuestion, bool) {
@@ -280,48 +203,15 @@ func (c *corpus) question(id string) (curatedQuestion, bool) {
 }
 
 func (c *corpus) selectSources(q curatedQuestion) ([]corpusTopic, error) {
-	type scored struct {
-		topic corpusTopic
-		score int
+	shared, err := docscorpus.SelectSourcesFrom(sharedTopics(c.topics), docscorpus.Question{
+		ID: q.ID, Text: q.Text, Topics: q.Topics, Keywords: q.Keywords, Capabilities: q.Capabilities,
+	}, maxSources, maxSourceBytes)
+	if err != nil {
+		return nil, err
 	}
-	candidates := make([]scored, 0, len(q.Topics))
-	for _, id := range q.Topics {
-		topic, ok := c.topics[id]
-		if !ok {
-			return nil, fmt.Errorf("curated question %q references missing topic %q", q.ID, id)
-		}
-		text := strings.ToLower(topic.Heading + "\n" + topic.Content + "\n" + topic.ID)
-		score := 0
-		for _, keyword := range q.Keywords {
-			if strings.Contains(text, strings.ToLower(keyword)) {
-				score++
-			}
-		}
-		if score > 0 {
-			candidates = append(candidates, scored{topic: topic, score: score})
-		}
-	}
-	sort.Slice(candidates, func(i, j int) bool {
-		if candidates[i].score != candidates[j].score {
-			return candidates[i].score > candidates[j].score
-		}
-		return candidates[i].topic.ID < candidates[j].topic.ID
-	})
-	selected := make([]corpusTopic, 0, maxSources)
-	total := 0
-	for _, candidate := range candidates {
-		if len(selected) == maxSources {
-			break
-		}
-		size := len([]byte(candidate.topic.Content))
-		if total+size > maxSourceBytes {
-			continue
-		}
-		selected = append(selected, candidate.topic)
-		total += size
-	}
-	if len(selected) == 0 {
-		return nil, fmt.Errorf("no curated source matched question %q", q.ID)
+	selected := make([]corpusTopic, 0, len(shared))
+	for _, topic := range shared {
+		selected = append(selected, toAskJulTopic(topic))
 	}
 	return selected, nil
 }
@@ -374,27 +264,62 @@ func validateCitations(answer []string, allowed []citation) bool {
 }
 
 func validID(s string) bool {
-	if s == "" || len(s) > 64 {
-		return false
-	}
-	for _, r := range s {
-		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' {
-			return false
-		}
-	}
-	return true
+	return docscorpus.ValidID(s)
 }
 
 func validAnchor(s string) bool {
-	if s == "" || len(s) > 128 {
-		return false
+	return docscorpus.ValidAnchor(s)
+}
+
+func convertCorpus(shared *docscorpus.Corpus) *corpus {
+	converted := &corpus{
+		manifest: corpusManifest{
+			FormatVersion: 1,
+			Topics:        make([]corpusTopic, 0),
+			Questions:     make([]curatedQuestion, 0),
+		},
+		topics:       make(map[string]corpusTopic),
+		questions:    make(map[string]curatedQuestion),
+		digest:       shared.Digest(),
+		contentBytes: shared.ContentBytes(),
 	}
-	for _, r := range s {
-		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' && r != '_' {
-			return false
+	for _, topic := range shared.Topics() {
+		convertedTopic := toAskJulTopic(topic)
+		converted.ordered = append(converted.ordered, convertedTopic)
+		converted.topics[convertedTopic.ID] = convertedTopic
+		converted.manifest.Topics = append(converted.manifest.Topics, convertedTopic)
+	}
+	for _, question := range shared.Questions() {
+		convertedQuestion := curatedQuestion{
+			ID: question.ID, Text: question.Text, Topics: question.Topics,
+			Keywords: question.Keywords, Capabilities: question.Capabilities,
 		}
+		converted.questions[convertedQuestion.ID] = convertedQuestion
+		converted.manifest.Questions = append(converted.manifest.Questions, convertedQuestion)
 	}
-	return true
+	return converted
+}
+
+func toAskJulTopic(topic docscorpus.Topic) corpusTopic {
+	return corpusTopic{
+		ID: topic.ID, Source: topic.Source, Anchor: topic.Anchor, Heading: topic.Heading,
+		Capabilities: topic.Capabilities, SHA256: topic.SHA256, Content: topic.Content,
+	}
+}
+
+func toSharedTopic(topic corpusTopic) docscorpus.Topic {
+	return docscorpus.Topic{
+		ID: topic.ID, Source: topic.Source, Anchor: topic.Anchor, Heading: topic.Heading,
+		Capabilities: topic.Capabilities, SHA256: topic.SHA256, Content: topic.Content,
+	}
+}
+
+func sharedTopics(topics map[string]corpusTopic) map[string]docscorpus.Topic {
+	shared := make(map[string]docscorpus.Topic, len(topics))
+	for id, topic := range topics {
+		shared[id] = toSharedTopic(topic)
+	}
+	return shared
 }
 
 const maxGuidanceExcerptBytes = 700

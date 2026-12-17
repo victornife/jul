@@ -14,6 +14,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"jul/internal/docscorpus"
 )
 
 // Retrieval for open questions is deterministic lexical ranking (BM25) over
@@ -54,73 +56,8 @@ const (
 )
 
 var (
-	tokenPattern = regexp.MustCompile(`[a-z0-9]+(?:[_.\-/][a-z0-9]+)*`)
-	stopwords    = map[string]struct{}{}
+	capabilityNames = docscorpus.CapabilityNames()
 )
-
-func init() {
-	for _, word := range strings.Fields(`a about above after again all also am an and any are as at be because been
-		before being below between both but by can could did do does doing done down during each either else
-		ever every few for from further get gets got had has have having he her here hers how i if in into is
-		it its itself just me more most my myself no nor not now of off on once only or other our ours out
-		over own please same should so some such than that the their them then there these they this those
-		through to too under until up us very was we were what when where which while who whom why will with
-		would you your yours jul want need tell explain show use using way work works go even though make
-		happen happens like kind thing things possible possibly`) {
-		stopwords[word] = struct{}{}
-	}
-}
-
-// synonyms maps a stemmed question term to stemmed documentation terms that
-// operators use interchangeably. It is curated, small and release-bound.
-var synonyms = map[string][]string{}
-
-func init() {
-	for _, group := range [][]string{
-		{"validate", "check", "lint", "valid", "jul:check"},
-		{"verify", "check", "validate", "jul:check"},
-		{"valid", "check", "validate", "jul:check"},
-		{"test", "check", "probe", "tester", "simulate"},
-		{"backend", "upstream"},
-		{"upstream", "backend"},
-		{"route", "location", "match"},
-		{"location", "route"},
-		{"routing", "location", "match"},
-		{"wrong", "unexpected", "mismatch", "select", "route", "match", "location"},
-		{"mismatch", "wrong", "route", "match", "location"},
-		{"https", "tls", "acme", "certificate"},
-		{"certificate", "tls", "acme", "cert"},
-		{"cert", "certificate", "tls"},
-		{"letsencrypt", "acme"},
-		{"encrypt", "acme"},
-		{"restart", "reload"},
-		{"reload", "restart"},
-		{"apply", "reload", "plan"},
-		{"password", "secret", "credential"},
-		{"token", "secret", "credential"},
-		{"key", "secret", "credential"},
-		{"start", "serve", "run"},
-		{"run", "serve", "start"},
-		{"http3", "quic"},
-		{"quic", "http3"},
-		{"websocket", "upgrade"},
-		{"slow", "timeout", "latency"},
-		{"down", "health", "unhealthy"},
-		{"login", "auth"},
-		{"authenticat", "auth"},
-		{"turn", "enable"},
-		{"configure", "config", "configuration"},
-		{"configuration", "config", "configure"},
-		{"see", "inspect", "observ", "view"},
-		{"view", "inspect", "observ"},
-		{"webassembly", "wasm"},
-	} {
-		head := stem(group[0])
-		for _, word := range group[1:] {
-			synonyms[head] = append(synonyms[head], stem(word))
-		}
-	}
-}
 
 type indexedTopic struct {
 	topic   corpusTopic
@@ -147,54 +84,13 @@ type scoredTopic struct {
 // "jul" is a stopword, so "jul check" also yields the command term "jul:check";
 // that keeps command questions from collapsing to a common word.
 func tokenize(text string) []string {
-	var out []string
-	raws := tokenPattern.FindAllString(strings.ToLower(text), -1)
-	for i, raw := range raws {
-		if raw == "jul" && i+1 < len(raws) {
-			if _, stop := stopwords[raws[i+1]]; !stop && len(raws[i+1]) > 1 {
-				out = append(out, "jul:"+stem(raws[i+1]))
-			}
-		}
-		parts := strings.FieldsFunc(raw, func(r rune) bool { return r == '_' || r == '.' || r == '-' || r == '/' })
-		if len(parts) > 1 {
-			out = append(out, raw)
-		}
-		for _, part := range parts {
-			if _, stop := stopwords[part]; stop || len(part) < 2 {
-				continue
-			}
-			out = append(out, stem(part))
-		}
-	}
-	return out
+	return docscorpus.Tokenize(text)
 }
 
 // stem folds common English inflections so that validate, validates,
 // validated, validating and validation share one term.
 func stem(word string) string {
-	if word[0] >= '0' && word[0] <= '9' {
-		return word
-	}
-	switch {
-	case len(word) > 5 && strings.HasSuffix(word, "ies"):
-		word = word[:len(word)-3] + "y"
-	case len(word) > 6 && strings.HasSuffix(word, "ions"):
-		word = word[:len(word)-4]
-	case len(word) > 6 && strings.HasSuffix(word, "ion"):
-		word = word[:len(word)-3]
-	case len(word) > 5 && strings.HasSuffix(word, "ing"):
-		word = word[:len(word)-3]
-	case len(word) > 4 && strings.HasSuffix(word, "ied"):
-		word = word[:len(word)-3] + "y"
-	case len(word) > 4 && strings.HasSuffix(word, "ed"):
-		word = word[:len(word)-2]
-	case len(word) > 3 && strings.HasSuffix(word, "s") && !strings.HasSuffix(word, "ss"):
-		word = word[:len(word)-1]
-	}
-	if len(word) > 4 && strings.HasSuffix(word, "e") {
-		word = word[:len(word)-1]
-	}
-	return word
+	return docscorpus.Stem(word)
 }
 
 func newRetrievalIndex(topics []corpusTopic) *retrievalIndex {
@@ -302,7 +198,7 @@ func expand(terms map[string]float64) map[string]float64 {
 	out := make(map[string]float64, len(terms))
 	for term, weight := range terms {
 		out[term] = math.Max(out[term], weight)
-		for _, synonym := range synonyms[term] {
+		for _, synonym := range docscorpus.Synonyms(term) {
 			out[synonym] = math.Max(out[synonym], weight*synonymWeight)
 		}
 	}
@@ -332,7 +228,7 @@ func (idx *retrievalIndex) coverage(t indexedTopic, terms map[string]float64) fl
 			matched += weight
 			continue
 		}
-		for _, synonym := range synonyms[term] {
+		for _, synonym := range docscorpus.Synonyms(term) {
 			if t.weights[synonym] > 0 {
 				matched += weight * synonymWeight
 				break
@@ -525,23 +421,6 @@ func selectOpen(ranked []scoredTopic, compiled map[string]bool) selection {
 // ranks first. Only unambiguous names are listed: core features share words
 // with some capabilities (gRPC passthrough, HTTP streaming, Kubernetes
 // deployment), and Console questions are answered on every build.
-var capabilityNames = map[string][]string{
-	"acme":     {"acme", "let's encrypt", "letsencrypt"},
-	"brotli":   {"brotli"},
-	"consul":   {"consul"},
-	"grpc":     {"transcoding", "transcode"},
-	"http3":    {"http3", "http/3", "http 3", "quic"},
-	"importer": {"importer", "nginx import"},
-	"kubernetes": {"kubernetes", "kubernetes discovery", "kubernetes endpoints", "kubernetes service discovery",
-		"kubernetes upstream", "kubernetes upstreams", "kubernetes provider", "endpointslice", "endpointslices",
-		"discovery.kubernetes"},
-	"otel":         {"otel", "opentelemetry", "otlp"},
-	"stream_proxy": {"stream_proxy", "tcp proxy", "udp proxy", "l4 proxy"},
-	"waf":          {"waf", "web application firewall", "coraza", "modsecurity"},
-	"wasm_plugins": {"wasm", "webassembly"},
-	"zstd":         {"zstd", "zstandard"},
-}
-
 // namedCapabilities lists, sorted, the optional capabilities the question
 // asks about. A capability named only to exclude it ("a reverse proxy
 // without WAF or WebAssembly") is not one the answer depends on, nor is one
@@ -1183,7 +1062,7 @@ func modifiesNoun(words []string, cue, end int) bool {
 // plainNoun reports whether w can be part of a noun phrase: not a stopword,
 // gerund, list word, verb, state or other break word.
 func plainNoun(w string) bool {
-	if _, stop := stopwords[w]; stop || len(w) < 2 || strings.ContainsAny(w, "'.,") ||
+	if docscorpus.IsStopword(w) || len(w) < 2 || strings.ContainsAny(w, "'.,") ||
 		strings.HasSuffix(w, "ing") || in(nounBreaks, w) || in(exclusionLists, w) || in(exclusionVerbs, w) ||
 		in(exclusionStates, w) || in(exclusionOnStates, w) || in(exclusionStateVerbs, w) ||
 		in(exclusionStateLinks, w) || in(exclusionNegations, w) {
@@ -1393,7 +1272,7 @@ func joinerBefore(words []string) bool {
 		if in(addOnJoiners, words[i]) {
 			return true
 		}
-		if _, stop := stopwords[words[i]]; !stop {
+		if !docscorpus.IsStopword(words[i]) {
 			return false
 		}
 	}
@@ -1403,8 +1282,7 @@ func joinerBefore(words []string) bool {
 // subjectWord reports whether w can name a subject: not a stopword, except
 // "jul" ("How do I run Jul behind a WAF if available?").
 func subjectWord(w string) bool {
-	_, stop := stopwords[w]
-	return !stop || w == "jul"
+	return !docscorpus.IsStopword(w) || w == "jul"
 }
 
 func joinerOrStop(w string) bool {
@@ -1631,9 +1509,7 @@ func spelledOut(words []string, at int) ([]string, int) {
 }
 
 func gatedOn(topic corpusTopic, capabilities []string) bool {
-	return slices.ContainsFunc(topic.Capabilities, func(capability string) bool {
-		return slices.Contains(capabilities, capability)
-	})
+	return docscorpus.GatedOn(toSharedTopic(topic), capabilities)
 }
 
 // namedUnsupported reports the question as unsupported when it names a
@@ -1662,14 +1538,11 @@ func namedUnsupported(question string, ranked []scoredTopic, compiled map[string
 // coversCapabilities reports whether the sources are gated on every
 // required capability, so they answer a question that depends on them.
 func coversCapabilities(topics []corpusTopic, required []string) bool {
-	for _, capability := range required {
-		if !slices.ContainsFunc(topics, func(topic corpusTopic) bool {
-			return slices.Contains(topic.Capabilities, capability)
-		}) {
-			return false
-		}
+	shared := make([]docscorpus.Topic, 0, len(topics))
+	for _, topic := range topics {
+		shared = append(shared, toSharedTopic(topic))
 	}
-	return true
+	return docscorpus.CoversCapabilities(shared, required)
 }
 
 // preferNamed ranks the sources of a compiled capability the question names
@@ -1717,13 +1590,7 @@ func compiledOptional(optional []string, compiled map[string]bool) []string {
 }
 
 func missingCapabilities(required []string, compiled map[string]bool) []string {
-	var out []string
-	for _, capability := range required {
-		if !compiled[capability] {
-			out = append(out, capability)
-		}
-	}
-	return out
+	return docscorpus.MissingCapabilities(required, compiled)
 }
 
 // buildTopic renders the public build identity as a citable source, so that

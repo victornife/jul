@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"regexp"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -59,9 +60,19 @@ const diagnoseSchema = `{
 	}
 }`
 
-// New registers a fixed read-only catalog on one configured native client.
-func New(client *adminclient.Client, timeout time.Duration, allowDiagnose bool) *mcp.Server {
-	server := mcp.NewServer(&mcp.Implementation{Name: "jul", Version: "1.0.0"}, nil)
+var (
+	diagnoseHostPattern      = regexp.MustCompile(`^[^/ \t\r\n]+$`)
+	diagnosePathPattern      = regexp.MustCompile(`^/[^?# \t\r\n]*$`)
+	diagnoseMethodPattern    = regexp.MustCompile(`^[A-Za-z]*$`)
+	diagnoseRequestIDPattern = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_|~`-]*$")
+)
+
+// New registers the local documentation catalog and connected read-only tools.
+func New(client *adminclient.Client, timeout time.Duration, allowDiagnose bool) (*mcp.Server, error) {
+	server, err := newDocumentationServer(client, timeout, true, allowDiagnose)
+	if err != nil {
+		return nil, err
+	}
 
 	emptyInput := json.RawMessage(`{"type":"object","additionalProperties":false}`)
 	mcp.AddTool(server, readTool("get_status", "Read readiness, configuration authority, drift and pending restart for the configured Jul target.", emptyInput),
@@ -70,14 +81,7 @@ func New(client *adminclient.Client, timeout time.Duration, allowDiagnose bool) 
 			if err != nil {
 				return nil, statusResult{}, readError(err)
 			}
-			authority := status.ConfigAuthority
-			if authority != "file_owned" && authority != "managed" {
-				authority = "unknown"
-			}
-			return nil, statusResult{
-				Schema: "jul.mcp.status.v1", Ready: status.Ready, ConfigAuthority: authority,
-				DriftDetected: status.Drift.Detected, PendingRestart: status.PendingRestart.Pending,
-			}, nil
+			return nil, statusProjection(status), nil
 		})
 	mcp.AddTool(server, readTool("get_capabilities", "Read compiled feature flags and the configuration schema version on the configured Jul target.", emptyInput),
 		func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, capabilitiesResult, error) {
@@ -85,9 +89,7 @@ func New(client *adminclient.Client, timeout time.Duration, allowDiagnose bool) 
 			if err != nil {
 				return nil, capabilitiesResult{}, readError(err)
 			}
-			return nil, capabilitiesResult{
-				Schema: "jul.mcp.capabilities.v1", ConfigSchemaVersion: caps.ConfigSchemaVersion, Build: caps.Build,
-			}, nil
+			return nil, capabilitiesProjection(caps), nil
 		})
 	if allowDiagnose {
 		mcp.AddTool(server, readTool("diagnose_request", "Explain a route or cache outcome using the native read-only Diagnose API. Returns only bounded finding categories. Use scope values already approved for this MCP host.", json.RawMessage(diagnoseSchema)),
@@ -98,7 +100,13 @@ func New(client *adminclient.Client, timeout time.Duration, allowDiagnose bool) 
 				return nil, finding, err
 			})
 	}
-	return server
+	return server, nil
+}
+
+// NewDocsOnly constructs a local stdio catalog without resolving a profile,
+// loading credentials, or configuring a remote target.
+func NewDocsOnly() (*mcp.Server, error) {
+	return newDocumentationServer(nil, 0, false, false)
 }
 
 func readTool(name, description string, schema json.RawMessage) *mcp.Tool {
@@ -109,12 +117,8 @@ func readTool(name, description string, schema json.RawMessage) *mcp.Tool {
 }
 
 func diagnose(ctx context.Context, client *adminclient.Client, input diagnoseInput) (adminapi.FindingProjection, error) {
-	// JSON Schema counts characters; native Diagnose limits these fields in bytes.
-	if len(input.Host) > 261 || len(input.Path) > 2048 || len(input.Listen) > 261 {
-		return adminapi.FindingProjection{}, errors.New("host, path or listen exceeds its byte limit")
-	}
-	if input.Question != adminapi.DiagnosisQuestionCache && input.RequestID == "" {
-		return adminapi.FindingProjection{}, errors.New("route diagnosis requires an existing request ID")
+	if err := validateDiagnoseInput(input); err != nil {
+		return adminapi.FindingProjection{}, err
 	}
 	status, _, err := client.Status(ctx)
 	if err != nil {
@@ -144,6 +148,36 @@ func diagnose(ctx context.Context, client *adminclient.Client, input diagnoseInp
 		return adminapi.FindingProjection{}, errors.New("the Jul finding is stale or unsupported")
 	}
 	return projected, nil
+}
+
+func validateDiagnoseInput(input diagnoseInput) error {
+	if len(input.Host) > 261 || len(input.Path) > 2048 || len(input.Listen) > 261 ||
+		len(input.Method) > 16 || len(input.RequestID) > 128 {
+		return errors.New("host, path, method, listen or request ID exceeds its byte limit")
+	}
+	if !diagnoseHostPattern.MatchString(input.Host) {
+		return errors.New("host must be a non-empty host without spaces or slashes")
+	}
+	if !diagnosePathPattern.MatchString(input.Path) {
+		return errors.New("path must be absolute and contain no query, fragment or whitespace")
+	}
+	if !diagnoseMethodPattern.MatchString(input.Method) {
+		return errors.New("method must contain only ASCII letters")
+	}
+	if input.Scheme != "" && input.Scheme != "http" && input.Scheme != "https" {
+		return errors.New("scheme must be http or https")
+	}
+	if input.Question != "" && input.Question != adminapi.DiagnosisQuestionRoute &&
+		input.Question != adminapi.DiagnosisQuestionCache {
+		return errors.New("question must be route or cache")
+	}
+	if input.RequestID != "" && !diagnoseRequestIDPattern.MatchString(input.RequestID) {
+		return errors.New("request ID has invalid syntax")
+	}
+	if input.Question != adminapi.DiagnosisQuestionCache && input.RequestID == "" {
+		return errors.New("route diagnosis requires an existing request ID")
+	}
+	return nil
 }
 
 // Native error messages may include deployment details. Only closed messages
