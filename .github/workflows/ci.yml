@@ -104,13 +104,13 @@ jobs:
         run: for i in 1 2 3; do go mod download && exit 0; echo "go mod download failed (attempt $i)"; sleep $((i * 15)); done; exit 1
       - name: Test Ask Jul integration
         shell: bash
-        run: go test -buildvcs=true -tags askjul ./internal/askjul ./internal/askjul/evalcases ./internal/admin ./internal/config ./internal/rbac ./internal/buildcaps ./cmd/jul
+        run: go test -buildvcs=true -tags askjul ./internal/docscorpus ./internal/askjul ./internal/askjul/evalcases ./internal/admin ./internal/config ./internal/rbac ./internal/buildcaps ./cmd/jul
       - name: Test Ask Jul with the Full profile
         shell: bash
-        run: go test -buildvcs=true -tags "${{ env.FULL_TAGS }} askjul" ./internal/askjul ./internal/askjul/evalcases ./internal/admin ./internal/config ./internal/rbac ./internal/buildcaps ./cmd/jul
+        run: go test -buildvcs=true -tags "${{ env.FULL_TAGS }} askjul" ./internal/docscorpus ./internal/askjul ./internal/askjul/evalcases ./internal/admin ./internal/config ./internal/rbac ./internal/buildcaps ./cmd/jul
       - name: Test Jul MCP over stdio
         shell: bash
-        run: go test -tags mcp -run 'TestMCP' ./internal/mcpserver ./cmd/jul
+        run: go test -tags mcp ./internal/docscorpus ./internal/mcpserver ./cmd/jul
       # Builds release-shaped Lean/Full archives with and without askjul,
       # extracts them and qualifies the packaged binaries offline: identity,
       # capability matrix, 2 MiB size budget, unchanged help, explicit ask:use,
@@ -375,8 +375,8 @@ jobs:
           set -euo pipefail
           go test -race -count=1 -coverprofile=stream-load.cover scripts/burn-in-stream-load.go scripts/burn-in-stream-load_test.go
           go test -race -count=1 -coverprofile=http-load.cover scripts/burn-in-load.go scripts/burn-in-load_test.go
-          go test -buildvcs=true -tags "askjul console" -count=1 -coverprofile=askjul.cover ./internal/askjul ./internal/askjul/evalcases ./internal/admin ./internal/config ./internal/rbac ./internal/buildcaps ./cmd/jul
-          go test -tags mcp -count=1 -coverprofile=mcp.cover -coverpkg=./internal/mcpserver,./internal/adminapi,./internal/buildcaps,./cmd/jul ./internal/mcpserver ./cmd/jul
+          go test -buildvcs=true -tags "askjul console" -count=1 -coverprofile=askjul.cover -coverpkg=./internal/docscorpus,./internal/askjul,./internal/askjul/evalcases,./internal/admin,./internal/config,./internal/rbac,./internal/buildcaps,./cmd/jul ./internal/docscorpus ./internal/askjul ./internal/askjul/evalcases ./internal/admin ./internal/config ./internal/rbac ./internal/buildcaps ./cmd/jul
+          go test -tags mcp -count=1 -coverprofile=mcp.cover -coverpkg=./internal/docscorpus,./internal/mcpserver,./internal/adminapi,./internal/buildcaps,./cmd/jul ./internal/docscorpus ./internal/mcpserver ./cmd/jul
           askjul_coverage=$(awk 'NR > 1 && index($1, "jul/internal/askjul/") == 1 { statements += $2; if ($3 > 0) hit += $2 } END { if (statements > 0) printf "%.1f", hit*100/statements; else print "0.0" }' askjul.cover)
           echo "internal/askjul coverage: ${askjul_coverage}% (floor: 90%)"
           awk -v coverage="$askjul_coverage" 'BEGIN { if (coverage < 90) exit 1 }'

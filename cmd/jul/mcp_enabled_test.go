@@ -42,7 +42,7 @@ func TestMCPProfileTimeout(t *testing.T) {
 		{"override", []string{"--timeout", "2s"}, 2 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fs, common, _ := newMCPFlagSet()
+			fs, common, _, _ := newMCPFlagSet()
 			if err := fs.Parse(append([]string{"--profile", "reader"}, tc.args...)); err != nil {
 				t.Fatal(err)
 			}
@@ -81,6 +81,38 @@ func TestMCPCommandRequirements(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMCPDocsOnlyDoesNotResolveTargetAndRejectsConnectionFlags(t *testing.T) {
+	withCLIOutput(t, func(_ *bytes.Buffer, errOut *bytes.Buffer) {
+		if code := runMCP([]string{"--docs-only"}, failedMCPTransport{}); code != 1 ||
+			!strings.Contains(errOut.String(), "protocol connection failed") {
+			t.Fatalf("docs-only startup resolved or required a target: exit %d, stderr %q", code, errOut)
+		}
+	})
+	for _, args := range [][]string{
+		{"--docs-only", "--profile", "missing"},
+		{"--docs-only", "--endpoint", "http://127.0.0.1:1"},
+		{"--docs-only", "--token-file", "missing"},
+		{"--docs-only", "--ca-file", "missing"},
+		{"--docs-only", "--client-cert", "missing"},
+		{"--docs-only", "--client-key", "missing"},
+		{"--docs-only", "--timeout", "1s"},
+		{"--docs-only", "--allow-diagnose=false"},
+	} {
+		withCLIOutput(t, func(_ *bytes.Buffer, errOut *bytes.Buffer) {
+			if code := runMCP(args, failedMCPTransport{}); code != 2 ||
+				!strings.Contains(errOut.String(), "--docs-only cannot be combined") {
+				t.Errorf("docs-only accepted explicit connection options %v: exit %d, stderr %q", args, code, errOut)
+			}
+		})
+	}
+	withCLIOutput(t, func(out, _ *bytes.Buffer) {
+		if code := runMCP([]string{"--docs-only", "--help"}, failedMCPTransport{}); code != 0 ||
+			!strings.Contains(out.String(), "--docs-only") {
+			t.Fatalf("docs-only help exit %d, stdout %q", code, out)
+		}
+	})
 }
 
 func TestMCPTransportFailureDoesNotExposeFrame(t *testing.T) {
@@ -134,6 +166,32 @@ func TestMCPStdioCommand(t *testing.T) {
 	data, err := json.Marshal(result.StructuredContent)
 	if err != nil || !strings.Contains(string(data), `"ready":true`) {
 		t.Fatalf("unexpected status: %s (%v)", data, err)
+	}
+}
+
+func TestMCPDocsOnlyStdioCommand(t *testing.T) {
+	t.Setenv("JUL_MCP_TEST_COMMAND", "1")
+	t.Setenv("JUL_ENDPOINT", "http://127.0.0.1:1")
+	t.Setenv("JUL_TOKEN_FILE", "-")
+	t.Setenv("JUL_PROFILE", "missing-profile")
+
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestMCPStdioSubprocess$", "--", "mcp", "--docs-only")
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "docs-stdio-test", Version: "1"}, nil).Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = session.Close() }()
+	tools, err := session.ListTools(ctx, nil)
+	if err != nil || len(tools.Tools) != 1 || tools.Tools[0].Name != "search_docs" {
+		t.Fatalf("docs-only stdio catalog = %+v (%v)", tools, err)
+	}
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "search_docs", Arguments: map[string]string{"query": "start a first reverse proxy"},
+	})
+	if err != nil || result.IsError || result.StructuredContent == nil {
+		t.Fatalf("docs-only stdio search = %+v (%v)", result, err)
 	}
 }
 

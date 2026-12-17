@@ -8,7 +8,7 @@ package main
 import "fmt"
 
 func cmdMCP(args []string) int {
-	fs, _, _ := newMCPFlagSet()
+	fs, _, _, _ := newMCPFlagSet()
 	if code, ok := parseCommandFlags(fs, "mcp", args); !ok {
 		return code
 	}

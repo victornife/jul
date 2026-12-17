@@ -5,37 +5,9 @@
 
 package askjul
 
-import (
-	"runtime"
-	"runtime/debug"
-
-	"jul/internal/buildcaps"
-	"jul/internal/buildmeta"
-)
+import "jul/internal/docscorpus"
 
 func currentBuildIdentity() buildIdentity {
-	identity := buildIdentity{
-		Product:      "Jul.IA",
-		Version:      buildmeta.Version,
-		Commit:       "unknown",
-		OS:           runtime.GOOS,
-		Arch:         runtime.GOARCH,
-		Capabilities: make(map[string]bool),
-	}
-	for _, flag := range buildcaps.Compiled().Named() {
-		identity.Capabilities[flag.Name] = flag.Enabled
-	}
-	if info, ok := debug.ReadBuildInfo(); ok {
-		for _, setting := range info.Settings {
-			switch setting.Key {
-			case "vcs.revision":
-				if setting.Value != "" {
-					identity.Commit = setting.Value
-				}
-			case "vcs.modified":
-				identity.Dirty = setting.Value == "true"
-			}
-		}
-	}
+	identity := docscorpus.CurrentBuildIdentity("Jul.IA")
 	return identity
 }

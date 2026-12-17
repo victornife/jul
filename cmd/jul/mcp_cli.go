@@ -5,7 +5,7 @@ package main
 
 import "flag"
 
-func newMCPFlagSet() (*flag.FlagSet, *remoteCommon, *bool) {
+func newMCPFlagSet() (*flag.FlagSet, *remoteCommon, *bool, *bool) {
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	common := &remoteCommon{}
 	common.bindConnection(fs, 0)
@@ -13,5 +13,6 @@ func newMCPFlagSet() (*flag.FlagSet, *remoteCommon, *bool) {
 	fs.Lookup("token-file").Usage = "bearer token file; stdin is reserved for MCP"
 	fs.Lookup("timeout").Usage = "HTTP read timeout (defaults to the profile timeout or the standard timeout)"
 	allowDiagnose := fs.Bool("allow-diagnose", false, "let the MCP host request bounded route and cache findings")
-	return fs, common, allowDiagnose
+	docsOnly := fs.Bool("docs-only", false, "serve local documentation without connecting to a Jul target")
+	return fs, common, allowDiagnose, docsOnly
 }

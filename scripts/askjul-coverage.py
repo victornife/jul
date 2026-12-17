@@ -114,10 +114,10 @@ def load_owners(root: Path = ROOT) -> Owners:
     named = buildcaps[buildcaps.index("func (f Flags) Named()"):]
     capabilities = set(re.findall(r'\{"([a-z0-9_]+)",', named[:named.index("\n}\n")]))
 
-    generated = (root / "internal/askjul/corpus_generated.go").read_text(encoding="utf-8")
+    generated = (root / "internal/docscorpus/corpus_generated.go").read_text(encoding="utf-8")
     quoted = re.search(r'const generatedCorpusJSON = (".*")\n', generated)
     if quoted is None:
-        raise ValueError("internal/askjul/corpus_generated.go has no generatedCorpusJSON")
+        raise ValueError("internal/docscorpus/corpus_generated.go has no generatedCorpusJSON")
     corpus = json.loads(json.loads(quoted.group(1)))
     topics = {topic["id"]: topic for topic in corpus["topics"]}
 

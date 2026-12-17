@@ -20,6 +20,7 @@ import (
 	"jul/internal/adminapi"
 	"jul/internal/adminclient"
 	"jul/internal/buildcaps"
+	"jul/internal/docscorpus"
 )
 
 func testClient(t *testing.T, handler http.HandlerFunc) *adminclient.Client {
@@ -36,12 +37,36 @@ func testClient(t *testing.T, handler http.HandlerFunc) *adminclient.Client {
 func testSession(t *testing.T, client *adminclient.Client, diagnose bool) *mcp.ClientSession {
 	t.Helper()
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
-	server, err := New(client, time.Second, diagnose).Connect(t.Context(), serverTransport, nil)
+	serverImpl, err := New(client, time.Second, diagnose)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := serverImpl.Connect(t.Context(), serverTransport, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = server.Close() })
 	session, err := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1"}, nil).Connect(t.Context(), clientTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	return session
+}
+
+func testDocsSession(t *testing.T) *mcp.ClientSession {
+	t.Helper()
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	serverImpl, err := NewDocsOnly()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := serverImpl.Connect(t.Context(), serverTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "docs-test-client", Version: "1"}, nil).Connect(t.Context(), clientTransport, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +160,7 @@ func TestMCPReadOnlyCatalogAndProjections(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		expected := map[string]bool{"get_status": true, "get_capabilities": true}
+		expected := map[string]bool{"get_status": true, "get_capabilities": true, "search_docs": true}
 		if allowDiagnose {
 			expected["diagnose_request"] = true
 		}
@@ -147,6 +172,10 @@ func TestMCPReadOnlyCatalogAndProjections(t *testing.T) {
 				t.Fatalf("unexpected tool: %+v", tool)
 			}
 		}
+		resources, err := session.ListResources(t.Context(), nil)
+		if err != nil || len(resources.Resources) != 4 {
+			t.Fatalf("connected resource catalog = %+v (%v)", resources, err)
+		}
 
 		status := callTool(t, session, "get_status", nil)
 		caps := callTool(t, session, "get_capabilities", nil)
@@ -155,6 +184,25 @@ func TestMCPReadOnlyCatalogAndProjections(t *testing.T) {
 		}
 		checkResult(t, status, "jul.mcp.status.v1", "managed", "pending_restart")
 		checkResult(t, caps, "jul.mcp.capabilities.v1", "http3")
+		localCaps, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: "jul://capabilities"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		targetStatus, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: "jul://target/status"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		targetCaps, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: "jul://target/capabilities"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(localCaps.Contents[0].Text, `"http3":true`) != buildcaps.Compiled().HTTP3 {
+			t.Fatalf("local capability resource did not use this binary's build flags: %s", localCaps.Contents[0].Text)
+		}
+		checkResult(t, &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: targetStatus.Contents[0].Text}}}, "jul.mcp.status.v1")
+		if !strings.Contains(targetCaps.Contents[0].Text, `"http3":true`) {
+			t.Fatalf("live target capabilities were not read: %s", targetCaps.Contents[0].Text)
+		}
 		if allowDiagnose {
 			missingID := callTool(t, session, "diagnose_request", map[string]string{"host": "private-host", "path": "/example"})
 			if !missingID.IsError {
@@ -271,4 +319,167 @@ func TestMCPReadErrorUsesClosedMessages(t *testing.T) {
 			t.Errorf("readError(%v) = %q, want %q", tc.err, got, tc.want)
 		}
 	}
+}
+
+func TestMCPDocsOnlyCatalogSearchResourcesAndPrompts(t *testing.T) {
+	session := testDocsSession(t)
+	tools, err := session.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tools.Tools) != 1 || tools.Tools[0].Name != "search_docs" {
+		t.Fatalf("docs-only tool catalog = %+v", tools.Tools)
+	}
+	resources, err := session.ListResources(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resources.Resources) != 2 {
+		t.Fatalf("local resources = %+v", resources.Resources)
+	}
+	templates, err := session.ListResourceTemplates(t.Context(), nil)
+	if err != nil || len(templates.ResourceTemplates) != 1 {
+		t.Fatalf("topic resource templates = %+v (%v)", templates, err)
+	}
+
+	build, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: "jul://build"})
+	if err != nil || len(build.Contents) != 1 {
+		t.Fatalf("build resource = %+v (%v)", build, err)
+	}
+	var buildValue map[string]any
+	if err := json.Unmarshal([]byte(build.Contents[0].Text), &buildValue); err != nil {
+		t.Fatal(err)
+	}
+	if buildValue["source"] != "local_mcp_binary" || buildValue["schema"] != "jul.mcp.build.v1" {
+		t.Fatalf("unexpected local build resource: %+v", buildValue)
+	}
+	if len(mustJSON(t, build)) > resourceResultLimit {
+		t.Fatalf("build resource exceeds %d serialized bytes", resourceResultLimit)
+	}
+
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name: "search_docs", Arguments: json.RawMessage(`{"query":"How do I start a first reverse proxy?"}`),
+	})
+	if err != nil || result.IsError || result.StructuredContent == nil {
+		t.Fatalf("documentation search = %+v (%v)", result, err)
+	}
+	structured, err := json.Marshal(result.StructuredContent)
+	if err != nil || len(structured) > searchStructuredLimit {
+		t.Fatalf("search structured content is %d bytes (%v)", len(structured), err)
+	}
+	complete, err := json.Marshal(result)
+	if err != nil || len(complete) > searchResultLimit {
+		t.Fatalf("complete search result is %d bytes (%v)", len(complete), err)
+	}
+	var search searchResult
+	if err := json.Unmarshal(structured, &search); err != nil {
+		t.Fatal(err)
+	}
+	if search.Status != "matched" || len(search.Results) == 0 ||
+		search.Results[0].Citation.TopicID != search.Results[0].TopicID ||
+		search.Results[0].ResourceURI != "jul://docs/topics/"+search.Results[0].TopicID {
+		t.Fatalf("search result lacks its status, citation or resource link: %s", structured)
+	}
+
+	topic, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: search.Results[0].ResourceURI})
+	if err != nil || len(topic.Contents) != 1 || len(mustJSON(t, topic)) > resourceResultLimit {
+		t.Fatalf("topic resource = %+v (%v)", topic, err)
+	}
+	if !strings.Contains(topic.Contents[0].Text, `"source":"docs/`) ||
+		!strings.Contains(topic.Contents[0].Text, `"content":`) {
+		t.Fatalf("topic resource omitted citation or source content: %s", topic.Contents[0].Text)
+	}
+	if _, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: "jul://docs/topics/../CHANGELOG"}); err == nil {
+		t.Fatal("accepted a non-corpus resource URI")
+	}
+
+	prompt, err := session.GetPrompt(t.Context(), &mcp.GetPromptParams{Name: "jul-first-proxy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mustJSON(t, prompt)) > promptResultLimit || len(prompt.Messages) != 1 {
+		t.Fatalf("curated prompt size or shape is invalid: %+v", prompt)
+	}
+}
+
+func TestMCPSearchStrictInputAndUnavailableFeatures(t *testing.T) {
+	session := testDocsSession(t)
+	for _, raw := range []string{
+		`{"query":"proxy","extra":true}`,
+		`{"query":"proxy","query":"other"}`,
+		`{"query":"proxy","max_results":0}`,
+		`{"query":"proxy","max_results":5}`,
+		`{"query":""}`,
+		`{"query":3}`,
+		`[]`,
+	} {
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "search_docs", Arguments: json.RawMessage(raw)})
+		if err != nil || !result.IsError {
+			t.Errorf("search accepted invalid input %s: %+v (%v)", raw, result, err)
+		}
+	}
+	if result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "search_docs"}); err == nil && !result.IsError {
+		t.Fatal("search accepted missing arguments")
+	}
+	if buildcaps.Compiled().HTTP3 {
+		t.Skip("HTTP/3 is compiled into this test binary")
+	}
+	result := callTool(t, session, "search_docs", map[string]string{"query": "How do I enable HTTP/3?"})
+	encoded := mustJSON(t, result.StructuredContent)
+	if result.IsError || !strings.Contains(string(encoded), `"status":"unsupported"`) ||
+		!strings.Contains(string(encoded), `"missing_capabilities":["http3"]`) ||
+		strings.Contains(string(encoded), "Enable HTTP/3 over QUIC") {
+		t.Fatalf("unavailable-feature search leaked a gated excerpt: %s", encoded)
+	}
+	if buildcaps.Compiled().Importer {
+		t.Skip("NGINX importer is compiled into this test binary")
+	}
+	prompt, err := session.GetPrompt(t.Context(), &mcp.GetPromptParams{Name: "jul-nginx-importer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	promptJSON := mustJSON(t, prompt)
+	corpus, err := docscorpus.LoadEmbedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	importer, ok := corpus.Topic("nginx-importer")
+	if !ok {
+		t.Fatal("curated corpus omitted the importer topic")
+	}
+	if strings.Contains(string(promptJSON), importer.Content) ||
+		!strings.Contains(string(promptJSON), "importer") {
+		t.Fatalf("curated prompt leaked disabled feature content or omitted its gate: %s", promptJSON)
+	}
+	if _, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: "jul://docs/topics/nginx-importer"}); err == nil {
+		t.Fatal("read an uncompiled feature's documentation resource")
+	}
+}
+
+func TestLocalBuildProjectionOmitsUnpinnedMetadata(t *testing.T) {
+	identity := docscorpus.BuildIdentity{
+		Version: "dev", Commit: "untrusted-revision", SourcePinned: false, Dirty: false,
+		OS: "linux", Arch: "amd64", ManifestDigest: "corpus",
+		Capabilities: map[string]bool{"mcp": true},
+	}
+	projection := currentBuildProjection(identity)
+	encoded := mustJSON(t, projection)
+	if strings.Contains(string(encoded), "untrusted-revision") || strings.Contains(string(encoded), `"version"`) ||
+		projection.SourcePinned {
+		t.Fatalf("un-pinned source metadata exposed: %s", encoded)
+	}
+	identity.SourcePinned = true
+	projection = currentBuildProjection(identity)
+	if projection.Commit != identity.Commit || projection.Version != identity.Version {
+		t.Fatalf("pinned build metadata omitted: %+v", projection)
+	}
+}
+
+func mustJSON(t *testing.T, value any) []byte {
+	t.Helper()
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
 }

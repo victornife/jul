@@ -59,9 +59,12 @@ const diagnoseSchema = `{
 	}
 }`
 
-// New registers a fixed read-only catalog on one configured native client.
-func New(client *adminclient.Client, timeout time.Duration, allowDiagnose bool) *mcp.Server {
-	server := mcp.NewServer(&mcp.Implementation{Name: "jul", Version: "1.0.0"}, nil)
+// New registers the local documentation catalog and connected read-only tools.
+func New(client *adminclient.Client, timeout time.Duration, allowDiagnose bool) (*mcp.Server, error) {
+	server, err := newDocumentationServer(client, timeout, true)
+	if err != nil {
+		return nil, err
+	}
 
 	emptyInput := json.RawMessage(`{"type":"object","additionalProperties":false}`)
 	mcp.AddTool(server, readTool("get_status", "Read readiness, configuration authority, drift and pending restart for the configured Jul target.", emptyInput),
@@ -70,14 +73,7 @@ func New(client *adminclient.Client, timeout time.Duration, allowDiagnose bool) 
 			if err != nil {
 				return nil, statusResult{}, readError(err)
 			}
-			authority := status.ConfigAuthority
-			if authority != "file_owned" && authority != "managed" {
-				authority = "unknown"
-			}
-			return nil, statusResult{
-				Schema: "jul.mcp.status.v1", Ready: status.Ready, ConfigAuthority: authority,
-				DriftDetected: status.Drift.Detected, PendingRestart: status.PendingRestart.Pending,
-			}, nil
+			return nil, statusProjection(status), nil
 		})
 	mcp.AddTool(server, readTool("get_capabilities", "Read compiled feature flags and the configuration schema version on the configured Jul target.", emptyInput),
 		func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, capabilitiesResult, error) {
@@ -85,9 +81,7 @@ func New(client *adminclient.Client, timeout time.Duration, allowDiagnose bool) 
 			if err != nil {
 				return nil, capabilitiesResult{}, readError(err)
 			}
-			return nil, capabilitiesResult{
-				Schema: "jul.mcp.capabilities.v1", ConfigSchemaVersion: caps.ConfigSchemaVersion, Build: caps.Build,
-			}, nil
+			return nil, capabilitiesProjection(caps), nil
 		})
 	if allowDiagnose {
 		mcp.AddTool(server, readTool("diagnose_request", "Explain a route or cache outcome using the native read-only Diagnose API. Returns only bounded finding categories. Use scope values already approved for this MCP host.", json.RawMessage(diagnoseSchema)),
@@ -98,7 +92,13 @@ func New(client *adminclient.Client, timeout time.Duration, allowDiagnose bool) 
 				return nil, finding, err
 			})
 	}
-	return server
+	return server, nil
+}
+
+// NewDocsOnly constructs a local stdio catalog without resolving a profile,
+// loading credentials, or configuring a remote target.
+func NewDocsOnly() (*mcp.Server, error) {
+	return newDocumentationServer(nil, 0, false)
 }
 
 func readTool(name, description string, schema json.RawMessage) *mcp.Tool {
