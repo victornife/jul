@@ -23,6 +23,19 @@ import (
 // not latency, so it leaves room for contended CI runners.
 const reloadResultWait = 10 * time.Second
 
+type pendingDeadlineContext struct {
+	context.Context
+	deadline time.Time
+}
+
+func (c pendingDeadlineContext) Deadline() (time.Time, bool) {
+	return c.deadline, true
+}
+
+func (pendingDeadlineContext) Err() error {
+	return nil
+}
+
 func cfgWithReloadTimeout(addr string, timeout time.Duration) *config.Config {
 	c := cfgWith(addr)
 	c.Global.ReloadTimeout = config.Duration(timeout)
@@ -319,6 +332,19 @@ func TestSanitizeManagedReloadErrors(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestReloadContextTimedOutUsesExpiredDeadline(t *testing.T) {
+	ctx := pendingDeadlineContext{
+		Context:  context.Background(),
+		deadline: time.Now().Add(-time.Millisecond),
+	}
+	if ctx.Err() != nil {
+		t.Fatal("test context Err changed before deadline classification")
+	}
+	if !reloadContextTimedOut(ctx) {
+		t.Fatal("expired deadline was not classified as a timeout")
 	}
 }
 
