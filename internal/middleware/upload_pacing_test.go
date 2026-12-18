@@ -465,6 +465,36 @@ func TestUploadPacingDeadlineStaysArmedAfterEOF(t *testing.T) {
 	}
 }
 
+func TestUploadPacingFailurePublishesCauseBeforeObserver(t *testing.T) {
+	manager := newUploadManager(t, 1<<30, 1<<20)
+	opts := uploadOpts(http.MethodPost)
+	opts.MaxUploadDuration = 200 * time.Millisecond
+	requestContext := make(chan context.Context, 1)
+	observedCause := make(chan error, 1)
+	opts.OnFailure = func(string) {
+		observedCause <- context.Cause(<-requestContext)
+	}
+	h := newUploadHarness(t, manager, opts, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !AdmitUploadPacing(w, r) {
+			return
+		}
+		if _, err := io.ReadAll(r.Body); err != nil {
+			t.Error(err)
+		}
+		requestContext <- r.Context()
+		<-r.Context().Done()
+	}))
+
+	resp, err := h.server.Client().Post(h.server.URL, "application/octet-stream", strings.NewReader("payload"))
+	if err == nil {
+		_ = resp.Body.Close()
+	}
+	var paced *UploadPacingError
+	if cause := <-observedCause; !errors.As(cause, &paced) || paced.Reason != UploadReasonDuration {
+		t.Fatalf("failure observer cause = %v, want %s", cause, UploadReasonDuration)
+	}
+}
+
 // A reload fencing the candidate's route and method refuses the upload on
 // the old generation's route too, even where that route paces nothing, before
 // the body is read or dispatched.

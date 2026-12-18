@@ -1553,6 +1553,16 @@ func (s *Server) redactUnionLocked() redact.State {
 	return merged
 }
 
+func reloadContextTimedOut(ctx context.Context) bool {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return true
+	}
+	// Timer delivery can lag on a contended runner, so compare the wall-clock
+	// deadline as well as the context error.
+	deadline, ok := ctx.Deadline()
+	return ok && !time.Now().Before(deadline)
+}
+
 // doReload loads, validates, and applies a new configuration. On any failure it
 // logs and keeps the running configuration so a bad edit never causes downtime.
 //
@@ -1693,7 +1703,7 @@ func (s *Server) doReload(req ReloadRequest) {
 			result.DurationMS = time.Since(plan.start).Milliseconds()
 			result.Outcome = ReloadNotApplied
 			result.FailedPhase = phase.name
-			if errors.Is(reloadCtx.Err(), context.DeadlineExceeded) {
+			if reloadContextTimedOut(reloadCtx) {
 				result.TimedOut = true
 				result.TimedOutPhase = phase.name
 			}
@@ -1753,7 +1763,7 @@ func (s *Server) doReload(req ReloadRequest) {
 			result.DurationMS = time.Since(plan.start).Milliseconds()
 			result.Outcome = ReloadNotApplied
 			result.FailedPhase = "publish"
-			if errors.Is(reloadCtx.Err(), context.DeadlineExceeded) {
+			if reloadContextTimedOut(reloadCtx) {
 				result.TimedOut = true
 				result.TimedOutPhase = "publish"
 			}
@@ -1813,7 +1823,7 @@ func (s *Server) doReload(req ReloadRequest) {
 			result.DurationMS = time.Since(plan.start).Milliseconds()
 			result.Outcome = ReloadNotApplied
 			result.FailedPhase = phase.name
-			if errors.Is(reloadCtx.Err(), context.DeadlineExceeded) {
+			if reloadContextTimedOut(reloadCtx) {
 				result.TimedOut = true
 				result.TimedOutPhase = phase.name
 			}
@@ -1864,7 +1874,7 @@ func (s *Server) doReload(req ReloadRequest) {
 		result.DurationMS = time.Since(plan.start).Milliseconds()
 		result.Outcome = ReloadNotApplied
 		result.FailedPhase = "publish"
-		if errors.Is(reloadCtx.Err(), context.DeadlineExceeded) {
+		if reloadContextTimedOut(reloadCtx) {
 			result.TimedOut = true
 			result.TimedOutPhase = "publish"
 		}
@@ -1886,7 +1896,7 @@ func (s *Server) doReload(req ReloadRequest) {
 		result.DurationMS = time.Since(plan.start).Milliseconds()
 		result.Outcome = ReloadNotApplied
 		result.FailedPhase = "publish"
-		if errors.Is(reloadCtx.Err(), context.DeadlineExceeded) {
+		if reloadContextTimedOut(reloadCtx) {
 			result.TimedOut = true
 			result.TimedOutPhase = "publish"
 		}
@@ -1995,7 +2005,7 @@ func (s *Server) doReload(req ReloadRequest) {
 		result.Error += detail
 	}
 
-	if errors.Is(reloadCtx.Err(), context.DeadlineExceeded) {
+	if reloadContextTimedOut(reloadCtx) {
 		result.TimedOut = true
 		result.TimedOutPhase = "post_commit"
 		// A timeout after Publish cannot roll back safely; report the reload
