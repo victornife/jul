@@ -850,6 +850,7 @@ func allHelpTopics() []helpTopic {
 				"Use --docs-only for local documentation search, resources and curated prompts without a profile or credentials. Do not combine it with connection flags.",
 				"Connected mode exposes status and capabilities by default. --allow-diagnose grants the connected host access to bounded native route and cache findings.",
 				"Use a dedicated read-only role and a token file or mTLS credentials. The selected profile or explicit flags own the connection.",
+				"For a team HTTPS endpoint, configure [mcp] in the running Jul server instead.",
 				"See docs/mcp.md for client setup and the data shared with the host.",
 			},
 			FlagSet: func() *flag.FlagSet { fs, _, _, _ := newMCPFlagSet(); return fs },

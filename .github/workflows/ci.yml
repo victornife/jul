@@ -108,7 +108,7 @@ jobs:
       - name: Test Ask Jul with the Full profile
         shell: bash
         run: go test -buildvcs=true -tags "${{ env.FULL_TAGS }} askjul" ./internal/docscorpus ./internal/askjul ./internal/askjul/evalcases ./internal/admin ./internal/config ./internal/rbac ./internal/buildcaps ./cmd/jul
-      - name: Test Jul MCP over stdio
+      - name: Test Jul MCP over stdio and HTTPS
         shell: bash
         run: go test -tags mcp ./internal/docscorpus ./internal/mcpserver ./cmd/jul
       # Builds release-shaped Lean/Full archives with and without askjul,
@@ -376,7 +376,7 @@ jobs:
           go test -race -count=1 -coverprofile=stream-load.cover scripts/burn-in-stream-load.go scripts/burn-in-stream-load_test.go
           go test -race -count=1 -coverprofile=http-load.cover scripts/burn-in-load.go scripts/burn-in-load_test.go
           go test -buildvcs=true -tags "askjul console" -count=1 -coverprofile=askjul.cover -coverpkg=./internal/docscorpus,./internal/askjul,./internal/askjul/evalcases,./internal/admin,./internal/config,./internal/rbac,./internal/buildcaps,./cmd/jul ./internal/docscorpus ./internal/askjul ./internal/askjul/evalcases ./internal/admin ./internal/config ./internal/rbac ./internal/buildcaps ./cmd/jul
-          go test -tags mcp -count=1 -coverprofile=mcp.cover -coverpkg=./internal/docscorpus,./internal/mcpserver,./internal/adminapi,./internal/buildcaps,./cmd/jul ./internal/docscorpus ./internal/mcpserver ./cmd/jul
+          go test -tags mcp -count=1 -coverprofile=mcp.cover -coverpkg=./internal/docscorpus,./internal/mcpserver,./internal/admin,./internal/adminapi,./internal/app,./internal/auth,./internal/buildcaps,./internal/config,./cmd/jul ./internal/docscorpus ./internal/mcpserver ./internal/admin ./internal/app ./internal/auth ./internal/config ./cmd/jul
           python3 scripts/test_check_askjul_statement_coverage.py
           python3 scripts/check-askjul-statement-coverage.py askjul.cover
           # Diagnose and response-attribution regressions exercise these packages through their callers.

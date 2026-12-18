@@ -1,0 +1,34 @@
+# Example for an MCP-enabled binary. Replace the sample DNS names, issuer
+# subjects and TLS paths before serving. Set JUL_LOCAL_ADMIN_TOKEN separately.
+[admin]
+enabled = true
+listen = "127.0.0.1:9090"
+token = "${env:JUL_LOCAL_ADMIN_TOKEN}"
+
+[admin.rbac]
+enabled = true
+default_role = "admin"
+
+[[admin.rbac.roles]]
+name = "mcp_operator"
+permissions = ["status:read", "observability:read", "cache:inspect"]
+
+[mcp]
+enabled = true
+listen = "127.0.0.1:9443"
+resource = "https://jul.example.net:9443/mcp"
+issuer = "https://login.example.net"
+jwks_url = "https://login.example.net/oauth/jwks"
+cert = "/etc/jul/mcp.crt"
+key = "/etc/jul/mcp.key"
+allow_diagnose = true
+
+[mcp.subject_roles]
+"replace-with-issuer-subject" = "mcp_operator"
+
+[[servers]]
+listen = "127.0.0.1:8080"
+
+[[servers.locations]]
+match = { type = "prefix", path = "/" }
+return = 204

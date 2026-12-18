@@ -69,6 +69,19 @@ var (
 
 // New registers the local documentation catalog and connected read-only tools.
 func New(client *adminclient.Client, timeout time.Duration, allowDiagnose bool) (*mcp.Server, error) {
+	if client == nil {
+		return nil, errors.New("connected MCP server requires a configured Jul client")
+	}
+	return newConnectedServer(client, timeout, allowDiagnose)
+}
+
+type targetReader interface {
+	Status(context.Context) (adminapi.StatusResponse, adminclient.RawResponse, error)
+	Capabilities(context.Context) (adminapi.CapabilitiesResponse, adminclient.RawResponse, error)
+	Diagnose(context.Context, adminapi.DiagnoseRequest) (adminapi.Diagnosis, adminclient.RawResponse, error)
+}
+
+func newConnectedServer(client targetReader, timeout time.Duration, allowDiagnose bool) (*mcp.Server, error) {
 	server, err := newDocumentationServer(client, timeout, true, allowDiagnose)
 	if err != nil {
 		return nil, err
@@ -116,7 +129,7 @@ func readTool(name, description string, schema json.RawMessage) *mcp.Tool {
 	}
 }
 
-func diagnose(ctx context.Context, client *adminclient.Client, input diagnoseInput) (adminapi.FindingProjection, error) {
+func diagnose(ctx context.Context, client targetReader, input diagnoseInput) (adminapi.FindingProjection, error) {
 	if err := validateDiagnoseInput(input); err != nil {
 		return adminapi.FindingProjection{}, err
 	}

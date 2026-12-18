@@ -384,6 +384,8 @@ type Deps struct {
 	HTTP2ExtendedConnectEnabled bool
 	// HTTP3Compiled reports whether this binary includes the HTTP/3 server.
 	HTTP3Compiled bool
+	// MCPRunning reports whether the dedicated MCP HTTPS listener is serving.
+	MCPRunning func() bool
 	// Cache, when non-nil, backs the versioned cache invalidation endpoints.
 	Cache Purger
 	// Reload triggers a configuration reload. It returns an error if the

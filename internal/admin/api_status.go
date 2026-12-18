@@ -538,6 +538,7 @@ func (s *Server) runtimeStatus(c *config.Config) []FeatureStatus {
 	}
 
 	return []FeatureStatus{
+		{Group: "Protocols", Name: "MCP HTTPS listener", Active: s.deps.MCPRunning != nil && s.deps.MCPRunning()},
 		{Group: "Traffic", Name: "Virtual hosts", Active: len(c.Servers) > 0, Detail: vhostDetail},
 		{Group: "Traffic", Name: "Downstream send timeout", Active: sendTimeoutServers+sendTimeoutLocations > 0, Detail: countUnit(sendTimeoutServers, "server default") + "; " + countUnit(sendTimeoutLocations, "location override")},
 		{Group: "Traffic", Name: "Static MIME policy", Active: mimeLocs > 0, Detail: countDetailIf(mimeLocs, "static location")},

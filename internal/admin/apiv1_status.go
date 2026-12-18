@@ -29,20 +29,8 @@ func (s *Server) handleV1Status(w http.ResponseWriter, r *http.Request) {
 	if !requireExternalMethod(w, r, http.MethodGet) {
 		return
 	}
-	authority := s.currentAuthority()
 	live := s.liveSnapshot()
-	out := adminapi.StatusResponse{
-		APIVersion:      adminapi.APIVersion,
-		Ready:           s.dataPlaneReady(),
-		ServingVersion:  s.servingVersionOf(live),
-		AuthorityState:  authorityState(authority),
-		Drift:           driftState(authority),
-		PendingRestart:  s.pendingRestartState(),
-		LastApply:       s.lastApplySummary(),
-		BootID:          s.bootID(),
-		LedgerRetention: s.ledgerRetention(),
-	}
-	out.PersistedVersion = authority.DiskVersion
+	out := s.readV1Status(live)
 	var err error
 	out.Inspection, err = s.currentInspectionStatus(r, live)
 	if err != nil {
@@ -57,6 +45,23 @@ func (s *Server) handleV1Status(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(adminapi.DiagnosisHandoffActivatedHeader, live.ActivatedAt.UTC().Format(time.RFC3339Nano))
 	}
 	writeAPIJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) readV1Status(live server.LiveSnapshot) adminapi.StatusResponse {
+	authority := s.currentAuthority()
+	out := adminapi.StatusResponse{
+		APIVersion:      adminapi.APIVersion,
+		Ready:           s.dataPlaneReady(),
+		ServingVersion:  s.servingVersionOf(live),
+		AuthorityState:  authorityState(authority),
+		Drift:           driftState(authority),
+		PendingRestart:  s.pendingRestartState(),
+		LastApply:       s.lastApplySummary(),
+		BootID:          s.bootID(),
+		LedgerRetention: s.ledgerRetention(),
+	}
+	out.PersistedVersion = authority.DiskVersion
+	return out
 }
 
 func (s *Server) currentInspectionStatus(r *http.Request, live server.LiveSnapshot) (*adminapi.InspectionStatus, error) {
@@ -153,8 +158,12 @@ func (s *Server) handleV1Capabilities(w http.ResponseWriter, r *http.Request) {
 	if !requireExternalMethod(w, r, http.MethodGet) {
 		return
 	}
+	writeAPIJSON(w, http.StatusOK, s.readV1Capabilities())
+}
+
+func (s *Server) readV1Capabilities() adminapi.CapabilitiesResponse {
 	authority := s.currentAuthority()
-	writeAPIJSON(w, http.StatusOK, adminapi.CapabilitiesResponse{
+	return adminapi.CapabilitiesResponse{
 		APIVersion:          adminapi.APIVersion,
 		ConfigSchemaVersion: configcontract.ContractVersion,
 		Build:               s.buildCapabilities(),
@@ -163,7 +172,7 @@ func (s *Server) handleV1Capabilities(w http.ResponseWriter, r *http.Request) {
 		AuthorityState:      authorityState(authority),
 		BootID:              s.bootID(),
 		LedgerRetention:     s.ledgerRetention(),
-	})
+	}
 }
 
 // refreshExternalEndpointList derives capability discovery from the final

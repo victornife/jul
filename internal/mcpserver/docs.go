@@ -20,7 +20,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"jul/internal/adminapi"
-	"jul/internal/adminclient"
 	"jul/internal/docscorpus"
 )
 
@@ -84,7 +83,7 @@ type topicResource struct {
 	Truncated bool                       `json:"truncated"`
 }
 
-func newDocumentationServer(client *adminclient.Client, timeout time.Duration, connected, allowDiagnose bool) (*mcp.Server, error) {
+func newDocumentationServer(client targetReader, timeout time.Duration, connected, allowDiagnose bool) (*mcp.Server, error) {
 	corpus, err := docscorpus.LoadEmbedded()
 	if err != nil {
 		return nil, err
@@ -97,9 +96,6 @@ func newDocumentationServer(client *adminclient.Client, timeout time.Duration, c
 	registerDocumentation(server, corpus, identity, searchIndex)
 	registerOperatorPrompts(server, connected, allowDiagnose)
 	if connected {
-		if client == nil {
-			return nil, errors.New("connected MCP server requires a configured Jul client")
-		}
 		registerTargetResources(server, client, timeout)
 	}
 	return server, nil
@@ -452,7 +448,7 @@ func addJSONResource(server *mcp.Server, uri, name, description string, read fun
 	})
 }
 
-func registerTargetResources(server *mcp.Server, client *adminclient.Client, timeout time.Duration) {
+func registerTargetResources(server *mcp.Server, client targetReader, timeout time.Duration) {
 	addJSONResource(server, "jul://status", "status", "Current safe status projection from the configured Jul target.", func(parent context.Context) (any, error) {
 		ctx, cancel := context.WithTimeout(parent, timeout)
 		defer cancel()

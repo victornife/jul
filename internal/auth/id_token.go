@@ -32,6 +32,33 @@ func NewIDTokenVerifier(jwksURL, issuer, clientID string, client *http.Client, s
 // Verify verifies a bounded signed ID token. Nonce and admission mapping remain
 // transaction-specific duties of the Console relying party.
 func (v *IDTokenVerifier) Verify(ctx context.Context, raw string) (map[string]any, error) {
+	claims, err := v.verify(ctx, raw, false)
+	if err != nil {
+		return nil, err
+	}
+	aud, err := claims.GetAudience()
+	azp, present := claims["azp"]
+	if err != nil || (len(aud) > 1 && !present) || (present && azp != v.clientID) {
+		return nil, errors.New("invalid authorized party")
+	}
+	return map[string]any(claims), nil
+}
+
+// VerifyAccessToken verifies a signed JWT access token for the configured
+// audience, explicitly rejecting ID tokens and tokens for multiple resources.
+func (v *IDTokenVerifier) VerifyAccessToken(ctx context.Context, raw string) (jwt.MapClaims, error) {
+	claims, err := v.verify(ctx, raw, true)
+	if err != nil {
+		return nil, err
+	}
+	aud, err := claims.GetAudience()
+	if err != nil || len(aud) != 1 || aud[0] != v.clientID {
+		return nil, errors.New("invalid access token audience")
+	}
+	return claims, nil
+}
+
+func (v *IDTokenVerifier) verify(ctx context.Context, raw string, accessToken bool) (jwt.MapClaims, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -40,6 +67,9 @@ func (v *IDTokenVerifier) Verify(ctx context.Context, raw string) (map[string]an
 	}
 	claims := jwt.MapClaims{}
 	if _, err := v.validator.parser.ParseWithClaims(raw, claims, func(t *jwt.Token) (any, error) {
+		if accessToken && t.Header["typ"] != "at+jwt" && t.Header["typ"] != "application/at+jwt" {
+			return nil, errors.New("expected a JWT access token")
+		}
 		key, err := v.validator.keyFuncContext(ctx, t)
 		if err != nil {
 			return nil, err
@@ -62,10 +92,5 @@ func (v *IDTokenVerifier) Verify(ctx context.Context, raw string) (map[string]an
 	if err != nil || iat == nil {
 		return nil, errors.New("missing ID token issued-at")
 	}
-	aud, err := claims.GetAudience()
-	azp, present := claims["azp"]
-	if err != nil || (len(aud) > 1 && !present) || (present && azp != v.clientID) {
-		return nil, errors.New("invalid authorized party")
-	}
-	return map[string]any(claims), nil
+	return claims, nil
 }

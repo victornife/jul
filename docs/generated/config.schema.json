@@ -771,6 +771,58 @@
       },
       "type": "object"
     },
+    "mcp": {
+      "additionalProperties": false,
+      "properties": {
+        "allow_diagnose": {
+          "description": "Enable read-only request diagnosis on the MCP listener",
+          "type": "boolean"
+        },
+        "allowed_origins": {
+          "description": "Exact HTTPS origins allowed when an Origin header is supplied",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "cert": {
+          "description": "PEM certificate chain for the MCP listener",
+          "type": "string"
+        },
+        "enabled": {
+          "description": "Start the dedicated HTTPS MCP listener",
+          "type": "boolean"
+        },
+        "issuer": {
+          "description": "Exact trusted OAuth authorization-server issuer",
+          "type": "string"
+        },
+        "jwks_url": {
+          "description": "HTTPS URL of the trusted issuer's signing keys",
+          "type": "string"
+        },
+        "key": {
+          "description": "PEM private key for the MCP listener",
+          "type": "string"
+        },
+        "listen": {
+          "description": "MCP bind address, defaulting to 127.0.0.1:9443",
+          "type": "string"
+        },
+        "resource": {
+          "description": "Canonical HTTPS /mcp URL and token audience",
+          "type": "string"
+        },
+        "subject_roles": {
+          "additionalProperties": {
+            "description": "Map an exact issuer subject to a native RBAC role",
+            "type": "string"
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
     "mime": {
       "additionalProperties": false,
       "properties": {
