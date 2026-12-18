@@ -18,6 +18,7 @@ import {
   type AskJulTurn,
 } from "@/api/client.ts";
 import { usePermission } from "@/auth/usePermission.ts";
+import { MarkdownAnswer } from "@/components/MarkdownAnswer.tsx";
 import {
   findingContextForAskJul,
   useDiagnosisHandoff,
@@ -1254,7 +1255,7 @@ export function AskJulPanel() {
               {earlierConversation(
                 result.status === "clarification_needed" ? result.reason : undefined,
               )}
-              {result.answer && <p className="whitespace-pre-wrap text-sm">{result.answer}</p>}
+              {result.answer && <MarkdownAnswer answer={result.answer} />}
               {result.reason && <p className="text-sm text-jul-muted">Reason: {result.reason}</p>}
               {result.missing_capabilities && result.missing_capabilities.length > 0 && (
                 <p className="text-sm">

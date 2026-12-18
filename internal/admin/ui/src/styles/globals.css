@@ -65,6 +65,110 @@
   }
 }
 
+.ask-jul-markdown {
+  overflow-wrap: anywhere;
+  font-size: 0.875rem;
+  line-height: 1.625;
+  white-space: pre-wrap;
+}
+
+.ask-jul-markdown > :first-child {
+  margin-top: 0;
+}
+
+.ask-jul-markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.ask-jul-markdown :where(p, ul, ol, blockquote, pre, table) {
+  margin-block: 0.75rem;
+}
+
+.ask-jul-markdown :where(h1, h2, h3, h4) {
+  margin-top: 1.25rem;
+  margin-bottom: 0.5rem;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.ask-jul-markdown h1 {
+  font-size: 1.25rem;
+}
+
+.ask-jul-markdown h2 {
+  font-size: 1.125rem;
+}
+
+.ask-jul-markdown :where(h3, h4) {
+  font-size: 1rem;
+}
+
+.ask-jul-markdown ul {
+  padding-left: 1.5rem;
+  list-style: disc;
+}
+
+.ask-jul-markdown ol {
+  padding-left: 1.5rem;
+  list-style: decimal;
+}
+
+.ask-jul-markdown li + li {
+  margin-top: 0.25rem;
+}
+
+.ask-jul-markdown blockquote {
+  border-left: 3px solid var(--color-jul-border);
+  padding-left: 1rem;
+  color: var(--color-jul-muted);
+}
+
+.ask-jul-markdown :not(pre) > code {
+  border-radius: 0.25rem;
+  background: var(--color-jul-bg);
+  padding: 0.125rem 0.3rem;
+  font-family: var(--font-family-mono);
+  font-size: 0.8125rem;
+}
+
+.ask-jul-markdown pre {
+  overflow-x: auto;
+  border: 1px solid var(--color-jul-border);
+  border-radius: 0.375rem;
+  background: var(--color-jul-bg);
+  padding: 0.75rem;
+  white-space: pre;
+}
+
+.ask-jul-markdown pre code {
+  font-family: var(--font-family-mono);
+  font-size: 0.75rem;
+}
+
+.ask-jul-markdown table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+
+.ask-jul-markdown :where(th, td) {
+  border: 1px solid var(--color-jul-border);
+  padding: 0.375rem 0.5rem;
+  text-align: left;
+}
+
+.ask-jul-markdown th {
+  background: var(--color-jul-bg);
+  font-weight: 600;
+}
+
+.ask-jul-markdown hr {
+  margin-block: 1rem;
+  border: 0;
+  border-top: 1px solid var(--color-jul-border);
+}
+
 @container drawer (max-width: 40rem) {
   .drawer-body :where(.sm\:grid-cols-2, .sm\:grid-cols-3, .lg\:grid-cols-2, .lg\:grid-cols-3) {
     grid-template-columns: minmax(0, 1fr);
