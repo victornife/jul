@@ -348,6 +348,58 @@ func TestReloadContextTimedOutUsesExpiredDeadline(t *testing.T) {
 	}
 }
 
+func TestReloadPublishDeadlineReportsNotApplied(t *testing.T) {
+	addr := freePort(t)
+	src := &stubSource{}
+	const budget = 2 * time.Second
+	src.set(cfgWithReloadTimeout(addr, budget), nil)
+
+	factory := func(ctx context.Context, c *config.Config) (map[string]http.Handler, uint64, func() (upstream.SnapshotMap, func()), func(), error) {
+		RegisterPublishCheck(ctx, func() (func(), error) {
+			<-ctx.Done()
+			return func() {}, nil
+		})
+		return factoryFor(c, "v1"), 1, func() (upstream.SnapshotMap, func()) { return nil, nil }, func() {}, nil
+	}
+	srv := New(cfgWithReloadTimeout(addr, budget), nil, lifecycle.Fingerprint{}, quietLogger(), factory, src, func(context.Context, *config.Config) error { return nil })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	reload := make(chan ReloadRequest, 1)
+	done := make(chan error, 1)
+	go func() { done <- srv.Run(ctx, reload, redact.EmptyState()) }()
+	waitDialable(t, addr)
+
+	resultCh := make(chan ReloadResult, 1)
+	reload <- ReloadRequest{
+		Source:   ReloadSourceSIGHUP,
+		Deadline: time.Now().Add(budget),
+		Result:   resultCh,
+	}
+
+	var result ReloadResult
+	select {
+	case result = <-resultCh:
+	case <-time.After(reloadResultWait):
+		t.Fatal("timed out waiting for publish timeout result")
+	}
+	if result.Outcome != ReloadNotApplied {
+		t.Errorf("Outcome = %v, want %v", result.Outcome, ReloadNotApplied)
+	}
+	if result.FailedPhase != "publish" {
+		t.Errorf("FailedPhase = %q, want publish", result.FailedPhase)
+	}
+	if !result.TimedOut || result.TimedOutPhase != "publish" {
+		t.Errorf("timeout = %v phase = %q, want publish", result.TimedOut, result.TimedOutPhase)
+	}
+	if result.Published {
+		t.Error("Published = true, want false")
+	}
+
+	cancel()
+	<-done
+}
+
 // TestReloadPhaseTimingRecordsDurations verifies that phase durations are
 // recorded and exposed in the reload result.
 func TestReloadResultIncludesAdminSubsystem(t *testing.T) {
