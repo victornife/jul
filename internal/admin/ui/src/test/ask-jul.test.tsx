@@ -285,6 +285,54 @@ afterEach(() => {
 });
 
 describe("Ask Jul Help", () => {
+  it("renders safe GitHub-flavored Markdown in answers", async () => {
+    const markdown = [
+      "## Steps",
+      "",
+      "- Check the route",
+      "- Run `jul check`",
+      "",
+      "[Console docs](https://example.test/console)",
+      "",
+      "| Mode | Result |",
+      "| --- | --- |",
+      "| cache | inspected |",
+      "",
+      "![tracker](https://tracker.test/image.png)",
+      "",
+      '<img src="https://tracker.test/raw.png" onerror="alert(1)">',
+      "<script>unsafeMarkup()</script>",
+    ].join("\n");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const path = pathFromInput(input);
+        if (path === "/api/ask-jul") return Promise.resolve(response(overview));
+        if (path === "/api/ask-jul/prepare")
+          return Promise.resolve(response({ result: localAnswer({ answer: markdown }) }));
+        return Promise.resolve(response({ error: "not_found" }, 404));
+      }),
+    );
+
+    renderPanel();
+    fireEvent.change(await screen.findByLabelText("Your question"), {
+      target: { value: "How should I inspect the cache?" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Prepare answer" }));
+
+    expect(await screen.findByRole("heading", { name: "Steps" })).toBeInTheDocument();
+    expect(screen.getByText("Check the route")).toBeInTheDocument();
+    expect(screen.getAllByText("jul check", { selector: "code" }).length).toBeGreaterThan(0);
+    expect(screen.getByRole("table")).toHaveTextContent("cache");
+    expect(screen.getByRole("link", { name: "Console docs" })).toHaveAttribute(
+      "rel",
+      "noopener noreferrer",
+    );
+    expect(screen.getByText("[image omitted: tracker]")).toBeInTheDocument();
+    expect(document.querySelector(".ask-jul-markdown img")).toBeNull();
+    expect(screen.queryByText("unsafeMarkup()")).toBeNull();
+  });
+
   it("shows the exact bounded finding projection before provider confirmation", async () => {
     const finding_context = {
       schema: "jul.diagnosis.v1",

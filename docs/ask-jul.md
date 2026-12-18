@@ -618,6 +618,11 @@ again when you need current evidence.
 Every result has a **status**, an optional **reason**, and a **provider
 egress** value.
 
+The Console renders answer Markdown, including headings, lists, tables, links,
+quotes and fenced code. Raw HTML and images are not rendered. Plain-text answers
+keep their original line breaks, and links open in a new tab without an opener
+relationship.
+
 | Status | Meaning | What to do |
 | --- | --- | --- |
 | `available` | A provider answer grounded in the cited excerpts | Check it against the sources before acting |

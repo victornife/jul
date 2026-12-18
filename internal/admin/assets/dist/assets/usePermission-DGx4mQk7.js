@@ -1,0 +1,2 @@
+import{r as e}from"./rolldown-runtime-XKyaHtl9.js";import{x as t}from"./query-B6M3g6kX.js";var n=e(t(),1),r=(0,n.createContext)({identity:null,isLoading:!1,ready:!1,has:()=>!0});function i(){return(0,n.useContext)(r)}export{i as n,r as t};
+//# sourceMappingURL=usePermission-DGx4mQk7.js.map
