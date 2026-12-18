@@ -61,9 +61,9 @@ export default defineConfig({
       output: {
         manualChunks(id: string) {
           if (
-            id.includes("node_modules/react") ||
-            id.includes("node_modules/react-dom") ||
-            id.includes("node_modules/react-router-dom")
+            ["react", "react-dom", "react-router", "react-router-dom"].some((name) =>
+              id.includes(`node_modules/${name}/`),
+            )
           ) {
             return "vendor";
           }
