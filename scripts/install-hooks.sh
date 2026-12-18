@@ -23,5 +23,5 @@ done
 
 echo "Installed Git hooks: core.hooksPath -> .githooks"
 echo "  pre-commit : gofmt on staged Go files"
-echo "  pre-push   : gofmt + go vet/build/test (lean) [+ golangci-lint / frontend if available]"
+echo "  pre-push   : gofmt + affected Go vet/build/test [+ compatible lint / frontend]"
 echo "Bypass once with --no-verify; disable all with JUL_SKIP_HOOKS=1; uninstall with 'git config --unset core.hooksPath'."

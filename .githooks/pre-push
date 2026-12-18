@@ -1,11 +1,10 @@
 #!/bin/sh
-# Jul.IA pre-push hook — local parity with the CI *fast* gates (SEQ-08 / HP-04).
+# Jul.IA pre-push hook — fast affected-scope local checks (SEQ-08 / HP-04).
 #
-# Mirrors `make ci-fast` using the underlying tools directly (no make dependency,
-# so it works the same on Windows/macOS/Linux): gofmt, go vet, go build, and
-# go test on the lean profile — plus golangci-lint and the console frontend
-# checks when those toolchains are present. Go's build/test cache keeps repeat
-# runs quick.
+# Runs gofmt, go vet, go build, and go test only for Go packages changed in this
+# push — plus compatible golangci-lint and affected Console checks when those
+# toolchains are present. Full-repository checks remain in remote CI so a local
+# push does not duplicate the slower platform matrix and integration suites.
 #
 # This is a FAST subset, not the whole pipeline. It does NOT run: the full
 # build-tag profile, the race detector (needs a CGO toolchain), coverage floors,
@@ -24,6 +23,24 @@ fi
 
 fail=0
 step() { printf '\n== %s ==\n' "$1"; }
+
+version_ge() {
+	left_major=${1%%.*}
+	left_tail=${1#*.}
+	left_minor=${left_tail%%.*}
+	left_patch=${left_tail#*.}
+	[ "$left_patch" = "$left_tail" ] && left_patch=0
+	right_major=${2%%.*}
+	right_tail=${2#*.}
+	right_minor=${right_tail%%.*}
+	right_patch=${right_tail#*.}
+	[ "$right_patch" = "$right_tail" ] && right_patch=0
+	[ "$left_major" -gt "$right_major" ] && return 0
+	[ "$left_major" -lt "$right_major" ] && return 1
+	[ "$left_minor" -gt "$right_minor" ] && return 0
+	[ "$left_minor" -lt "$right_minor" ] && return 1
+	[ "$left_patch" -ge "$right_patch" ]
+}
 
 # gofmt is checked against each file's *committed* (LF-normalized) content, so a
 # CRLF working tree on Windows does not false-positive the way `gofmt -l .` does.
@@ -63,22 +80,52 @@ else
 	echo "OK"
 fi
 
-# 2. go vet (lean profile).
-step "go vet ./... (lean)"
-if go vet ./...; then echo "OK"; else fail=1; fi
+changed_packages=""
+for f in $changed_go; do
+	dir=${f%/*}
+	[ "$dir" = "$f" ] && dir="."
+	[ "$dir" = "." ] && package="." || package="./$dir"
+	if go list "$package" >/dev/null 2>&1; then
+		case " $changed_packages " in
+			*" $package "*) ;;
+			*) changed_packages="${changed_packages:+$changed_packages }$package" ;;
+		esac
+	fi
+done
 
-# 3. go build (lean profile).
-step "go build ./... (lean)"
-if go build ./...; then echo "OK"; else fail=1; fi
+if [ -n "$changed_packages" ]; then
+	step "go vet (changed Go packages)"
+	# Intentional word splitting: package paths cannot contain spaces.
+	if go vet $changed_packages; then echo "OK"; else fail=1; fi
 
-# 4. go test (lean profile).
-step "go test ./... (lean)"
-if go test ./...; then echo "OK"; else fail=1; fi
+	step "go build (changed Go packages)"
+	if go build $changed_packages; then echo "OK"; else fail=1; fi
 
-# 5. golangci-lint — only when installed (CI pins a version; this is best-effort).
+	step "go test (changed Go packages)"
+	if go test $changed_packages; then echo "OK"; else fail=1; fi
+else
+	step "Go package checks"
+	echo "skipped (no changed Go packages)"
+fi
+
+# 5. golangci-lint — only when its build Go version supports the module target.
 step "golangci-lint"
-if command -v golangci-lint >/dev/null 2>&1; then
-	if golangci-lint run; then echo "OK"; else fail=1; fi
+if [ -z "$changed_packages" ]; then
+	echo "skipped (no changed Go packages)"
+elif command -v golangci-lint >/dev/null 2>&1; then
+	lint_go=$(golangci-lint version 2>/dev/null \
+		| sed -n 's/.*built with go\([0-9][0-9.]*\).*/\1/p' \
+		| head -n 1)
+	target_go=$(go list -m -f '{{.GoVersion}}' 2>/dev/null || true)
+	if [ -z "$lint_go" ] || [ -z "$target_go" ]; then
+		echo "skipped (golangci-lint compatibility could not be verified)"
+	elif ! version_ge "$lint_go" "$target_go"; then
+		echo "skipped (golangci-lint built with Go $lint_go; module requires Go $target_go)"
+	elif golangci-lint run $changed_packages; then
+		echo "OK"
+	else
+		fail=1
+	fi
 else
 	echo "skipped (golangci-lint not installed)"
 fi
@@ -100,22 +147,33 @@ else
 	echo "skipped (no frontend changes)"
 fi
 
-# 7. Docs schema check.
+# 7. Docs schema check (opt-in because it is a repository-wide scan).
 step "docs-check"
-py=""
-if command -v python3 >/dev/null 2>&1; then
-	py=python3
-elif command -v python >/dev/null 2>&1; then
-	py=python
-fi
-if [ -n "$py" ]; then
-	if "$py" scripts/docs-check.py; then
+if [ "${JUL_HOOK_FULL_DOCS:-}" != "1" ]; then
+	echo "skipped (CI authoritative; set JUL_HOOK_FULL_DOCS=1 to run locally)"
+elif command -v python3 >/dev/null 2>&1 \
+	&& python3 -c 'import sys; sys.exit(0)' >/dev/null 2>&1; then
+	if python3 scripts/docs-check.py; then
+		echo "OK"
+	else
+		fail=1
+	fi
+elif command -v python >/dev/null 2>&1 \
+	&& python -c 'import sys; sys.exit(0)' >/dev/null 2>&1; then
+	if python scripts/docs-check.py; then
+		echo "OK"
+	else
+		fail=1
+	fi
+elif command -v py >/dev/null 2>&1 \
+	&& py -3 -c 'import sys; sys.exit(0)' >/dev/null 2>&1; then
+	if py -3 scripts/docs-check.py; then
 		echo "OK"
 	else
 		fail=1
 	fi
 else
-	echo "skipped (python/python3 not installed)"
+	echo "skipped (no working Python interpreter found)"
 fi
 
 if [ "$fail" -ne 0 ]; then

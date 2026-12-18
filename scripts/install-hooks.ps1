@@ -16,5 +16,5 @@ git config core.hooksPath .githooks
 
 Write-Host 'Installed Git hooks: core.hooksPath -> .githooks'
 Write-Host '  pre-commit : gofmt on staged Go files'
-Write-Host '  pre-push   : gofmt + go vet/build/test (lean) [+ golangci-lint / frontend if available]'
+Write-Host '  pre-push   : gofmt + affected Go vet/build/test [+ compatible lint / frontend]'
 Write-Host "Bypass once with --no-verify; disable all with JUL_SKIP_HOOKS=1; uninstall with 'git config --unset core.hooksPath'."

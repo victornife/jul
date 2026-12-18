@@ -66,12 +66,21 @@ What they check:
 | Hook | Checks | Mirrors |
 |------|--------|---------|
 | `pre-commit` | `gofmt` on staged Go files | CI `gofmt` gate |
-| `pre-push` | `gofmt`, `go vet`, `go build`, `go test` (lean) — plus `golangci-lint` and the console frontend checks **when installed** | `make ci-fast` |
+| `pre-push` | `gofmt`, `go vet`, `go build`, and `go test` for changed Go packages; compatible `golangci-lint` and affected Console checks **when usable** | Fast affected-scope subset of CI |
 
 The hooks are **non-destructive** (they only check, never rewrite files) and easy
 to bypass on purpose: pass `--no-verify` to a single `git commit`/`git push`, or
 set `JUL_SKIP_HOOKS=1` to disable them entirely. Uninstall with
 `git config --unset core.hooksPath`.
+
+The pre-push hook deliberately avoids repeating platform-dependent E2E tests and
+repository-wide work on every branch push. An unavailable or incompatible
+optional tool is reported as skipped instead of blocking unrelated code; the
+corresponding hosted CI gate remains authoritative.
+
+The repository-wide documentation schema scan is intentionally CI-owned. Set
+`JUL_HOOK_FULL_DOCS=1` for a push to opt into it locally when a working Python
+interpreter is useful for a docs-focused change.
 
 **Parity and limits.** The hooks are a fast subset, not the whole pipeline. They
 do **not** run the full build-tag profile, the race detector (needs a CGO
