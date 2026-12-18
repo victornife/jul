@@ -532,11 +532,14 @@ func (b *pacedUploadBody) fail(reason string) {
 	if slot != nil {
 		slot.Release()
 	}
+	// Publish the typed cause before interrupting the transport. Aborting an
+	// HTTP/1 read can cancel the parent request context first, which would make
+	// the child context retain plain context.Canceled instead.
+	b.cancel(failure)
 	if b.opts.OnFailure != nil {
 		b.opts.OnFailure(reason)
 	}
 	_ = b.owner.Abort()
-	b.cancel(failure)
 }
 
 // disarm ends the absolute bound once the upstream has the whole body.
