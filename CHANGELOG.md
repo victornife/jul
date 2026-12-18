@@ -198,6 +198,14 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
   GHSA-w3gc-668g-rf8f (Windows command injection through eslint's process
   launcher). Build-time tooling only; no runtime or shipped asset change.
 
+### Changed
+
+- Keep Git hooks local and incremental: pre-push checks changed Go packages,
+  safely skips incompatible optional lint or Python tooling, and the legacy
+  pre-commit install script delegates to the canonical staged-gofmt hook.
+  The full documentation scan is explicitly opt-in; repository-wide, platform,
+  coverage, and integration checks remain in CI.
+
 ### Fixed
 
 - Route Tester (`POST /api/routes/test`, `POST /api/v1/routes/test`) and
