@@ -911,14 +911,6 @@ func (i *wafResponseInterceptor) responseBufferWriteBytes(b []byte) uint64 {
 	return min(uint64(len(b)), limit-i.respBodyBytes)
 }
 
-func (i *wafResponseInterceptor) responseWriteReachesLimit(b []byte) bool {
-	limit := i.responseBufferLimit()
-	if limit == 0 {
-		return true
-	}
-	return i.respBodyBytes >= limit || uint64(len(b)) >= limit-i.respBodyBytes
-}
-
 func (i *wafResponseInterceptor) trueDownResponseState() {
 	if i.admission == nil || !i.admission.governed() || i.admission.r4 == nil {
 		return
@@ -1007,9 +999,12 @@ func (i *wafResponseInterceptor) Write(b []byte) (int, error) {
 			i.addPhase("response_body")
 			it, n, err = i.tx.WriteResponseBody(b)
 		}
-		reachesLimit := i.responseWriteReachesLimit(b)
+		// Reaching Jul's cap is not enough to trigger Coraza's implicit phase 4
+		// when the transaction's limit is higher.
+		implicitPhase4 := !i.responseBodyLimitRaised && !i.responseBodyLimitReject &&
+			satAdd(i.respBodyBytes, uint64(len(b))) >= i.responseBufferLimit()
 		var admissionErr error
-		if i.admission != nil && reachesLimit && !i.responseBodyLimitReject {
+		if i.admission != nil && implicitPhase4 {
 			r4Bytes := min(i.responseBufferLimit(), satAdd(i.respBodyBytes, uint64(len(b))))
 			admissionErr = i.admission.evaluate(i.admission.drained, func() error {
 				return i.admission.reserveState(&i.admission.r4, &i.admission.r4Amount, r4Estimate(i.argumentLimit, r4Bytes))
@@ -1027,9 +1022,11 @@ func (i *wafResponseInterceptor) Write(b []byte) (int, error) {
 		if err == nil && uint64(max(n, 0)) < potential && i.admission != nil {
 			i.admission.refundBuffer(satMul(2, potential-uint64(max(n, 0))))
 		}
-		if reachesLimit && !i.responseBodyLimitReject && err == nil {
-			i.phase4Evaluated = true
-			i.trueDownResponseState()
+		if implicitPhase4 && err == nil {
+			if state, ok := txState(i.tx); ok && state.LastPhase() == types.PhaseResponseBody {
+				i.phase4Evaluated = true
+				i.trueDownResponseState()
+			}
 		}
 		if it != nil {
 			i.responseInterrupted = true

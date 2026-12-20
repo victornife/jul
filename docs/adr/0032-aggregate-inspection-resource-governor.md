@@ -984,8 +984,10 @@ no lease and needs nothing, so an uninspected configuration has no minimum.
   sends to Coraza at the compiled limits used in this budget. A raised body larger than the
   compiled limit still fails closed (request `400` / `request_body_read_error`; response
   `500` / `response_body_buffer_error`) rather than growing. Lower per-transaction limits
-  still apply. `TestCtlBodyLimitRaiseCannotExceedCompiledBuffers` covers exact limits and
-  overflow on the serving path. No `ctl` action changes `ArgumentLimit`.
+  still apply. When the Coraza limit is higher, reaching Jul's response cap does not trigger
+  phase 4 in Coraza. Jul evaluates it under its own slot and R4 reservation before sending
+  the response. Regression tests cover the boundary, overflow and phase-4 accounting.
+  No `ctl` action changes `ArgumentLimit`.
 - **Where it runs.** The handler build shared by startup, reload and admin apply computes the
   minimum. The server attaches it to the limits it publishes, and the governor refuses
   enforce-mode limits below it. `jul check` and `jul --check` compile the effective WAF policies

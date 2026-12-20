@@ -433,33 +433,55 @@ func TestGovernedWAFChargesResponseBufferAndR3R4(t *testing.T) {
 }
 
 func TestGovernedWAFExplicitResponseBodyEvaluationIsCharged(t *testing.T) {
-	g := newGovernor(t, governedLimits(inspection.Enforce))
-	var during inspection.Snapshot
-	fw := governedFirewall(t, config.WAFConfig{
-		ResponseBodyCheck: true,
-		InlineRules: strings.Join([]string{
-			`SecResponseBodyAccess On`,
-			`SecResponseBodyMimeType text/plain`,
-			`SecResponseBodyLimit 16`,
-			`SecResponseBodyLimitAction ProcessPartial`,
-		}, "\n"),
-	}, g, Hooks{OnTransaction: func(string, string) { during = g.Snapshot() }})
-	body := "short"
-	h := fw.Middleware()(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/plain")
-		_, _ = io.WriteString(w, body)
-	}))
-	rr := httptest.NewRecorder()
-	h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/", nil))
-	if rr.Code != http.StatusOK || rr.Body.String() != body {
-		t.Fatalf("response = %d %q, want unchanged 200 body", rr.Code, rr.Body.String())
+	for _, tc := range []struct {
+		name  string
+		body  string
+		raise string
+	}{
+		{name: "below limit", body: "short"},
+		{name: "exact buffer cap with raised engine limit", body: "0123456789abcdef", raise: `SecAction "id:1,phase:3,pass,nolog,ctl:responseBodyLimit=32"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newGovernor(t, governedLimits(inspection.Enforce))
+			var during inspection.Snapshot
+			evaluations := 0
+			fw := governedFirewall(t, config.WAFConfig{
+				ResponseBodyCheck: true,
+				InlineRules: strings.Join([]string{
+					`SecResponseBodyLimit 16`,
+					`SecResponseBodyLimitAction ProcessPartial`,
+					tc.raise,
+					`SecAction "id:2,phase:4,pass,log"`,
+				}, "\n"),
+			}, g, Hooks{OnEvent: func(_, id string) {
+				if id == "2" {
+					evaluations++
+					during = g.Snapshot()
+				}
+			}})
+			h := fw.Middleware()(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/plain")
+				_, _ = io.WriteString(w, tc.body)
+				if evaluations != 0 {
+					t.Fatalf("phase 4 ran during Write, want it to run at response completion")
+				}
+			}))
+			rr := httptest.NewRecorder()
+			h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/", nil))
+			if rr.Code != http.StatusOK || rr.Body.String() != tc.body {
+				t.Fatalf("response = %d %q, want unchanged 200 body", rr.Code, rr.Body.String())
+			}
+			if evaluations != 1 || during.ActiveEvaluations != 1 {
+				t.Fatalf("phase 4 ran %d times with %d active slots, want once with a slot", evaluations, during.ActiveEvaluations)
+			}
+			r3Min := r3Estimate(responseHeaderShape(http.Header{"Content-Type": {"text/plain"}}))
+			r4Min := r4Estimate(0, uint64(len(tc.body)))
+			if during.Usage[inspection.WAFStateBytes] < r3Min+r4Min || during.Usage[inspection.BufferBytes] < 2*uint64(len(tc.body)) {
+				t.Fatalf("explicit response reservations missing: usage=%v, want R3+R4 >= %d and buffer >= %d", during.Usage, r3Min+r4Min, 2*len(tc.body))
+			}
+			assertDrained(t, g)
+		})
 	}
-	r3Min := r3Estimate(responseHeaderShape(http.Header{"Content-Type": {"text/plain"}}))
-	r4Min := r4Estimate(0, uint64(len(body)))
-	if during.Usage[inspection.WAFStateBytes] < r3Min+r4Min || during.Usage[inspection.BufferBytes] < 2*uint64(len(body)) {
-		t.Fatalf("explicit response reservations missing: usage=%v, want R3+R4 >= %d and buffer >= %d", during.Usage, r3Min+r4Min, 2*len(body))
-	}
-	assertDrained(t, g)
 }
 
 func TestGovernedWAFResponseBodyEvaluationSlotRefusal(t *testing.T) {
