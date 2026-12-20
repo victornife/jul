@@ -8,6 +8,7 @@ package waf
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"reflect"
@@ -416,33 +417,18 @@ func responseArgsHeld(tx types.Transaction) (uint64, bool) {
 	return uint64(len(s.Variables().ResponseArgs().FindAll())), true
 }
 
-// txResponseBodyLimit returns the effective per-transaction limit after
-// phase 3, falling back to the compiled limit if the Coraza wrapper changes.
-func txResponseBodyLimit(tx types.Transaction, fallback int64) int64 {
+// txBodyLimit reads the effective limit after the relevant header phase.
+func txBodyLimit(tx types.Transaction, field string) (int64, error) {
 	v, ok := innerTx(tx)
-	if !ok {
-		return fallback
+	if ok {
+		if f := v.FieldByName(field); f.IsValid() && f.Kind() == reflect.Int64 {
+			return f.Int(), nil
+		}
 	}
-	f := v.FieldByName("ResponseBodyLimit")
-	if !f.IsValid() || f.Kind() != reflect.Int64 {
-		return fallback
-	}
-	return f.Int()
+	return 0, fmt.Errorf("waf: Coraza transaction %s unavailable (%T)", field, tx)
 }
 
-// txRequestBodyLimit is the transaction's effective request body limit after
-// phase 1 (a ctl:requestBodyLimit can change it per transaction).
-func txRequestBodyLimit(tx types.Transaction, fallback int64) int64 {
-	v, ok := innerTx(tx)
-	if !ok {
-		return fallback
-	}
-	f := v.FieldByName("RequestBodyLimit")
-	if !f.IsValid() || f.Kind() != reflect.Int64 {
-		return fallback
-	}
-	return f.Int()
-}
+var errCompiledBodyLimit = errors.New("waf: body exceeds the compiled buffer limit")
 
 // bodyRead is the result of Jul's request-body read loop.
 type bodyRead struct {
@@ -459,15 +445,21 @@ type bodyRead struct {
 // deadline, charges buffered bytes before each write, and takes a slot and
 // R2 only for the write that can reach the body limit, where
 // ProcessPartial evaluates phase 2 implicitly. Like ReadRequestBodyFrom it
-// reads at most up to the limit, leaving the rest of the body unread.
-func (f *Firewall) readRequestBody(w http.ResponseWriter, r *http.Request, tx types.Transaction, a *wafAdmission) (res bodyRead, phase2 bool) {
-	limit := txRequestBodyLimit(tx, f.state.requestBodyLimit)
+// leaves the remaining body unread at the limit. If ctl raised the limit,
+// read one extra byte to detect overflow without writing it into Coraza.
+func (f *Firewall) readRequestBody(w http.ResponseWriter, r *http.Request, tx types.Transaction, a *wafAdmission, limit int64) (res bodyRead, phase2 bool) {
 	if limit <= 0 {
 		return res, false
 	}
+	compiled := f.state.requestBodyLimit
+	readLimit := limit
+	if limit > compiled {
+		readLimit = compiled + 1
+	}
 	inMemory := f.state.requestBodyInMemoryLimit
-	if inMemory <= 0 || inMemory > limit {
-		inMemory = limit
+	maxBuffered := min(limit, compiled)
+	if inMemory <= 0 || inMemory > maxBuffered {
+		inMemory = maxBuffered
 	}
 	if a.governed() {
 		owner := reqdeadline.From(r.Context())
@@ -500,7 +492,7 @@ func (f *Firewall) readRequestBody(w http.ResponseWriter, r *http.Request, tx ty
 	if r.ContentLength >= 0 && r.ContentLength < size {
 		size = r.ContentLength + 1
 	}
-	size = min(size, limit)
+	size = min(size, maxBuffered)
 	if err := a.chargeBuffer(uint64(size)); err != nil {
 		res.admission = err
 		return res, false
@@ -515,9 +507,13 @@ func (f *Firewall) readRequestBody(w http.ResponseWriter, r *http.Request, tx ty
 		}
 	}()
 
-	for res.written < limit {
-		n, rerr := r.Body.Read(buf[:min(int64(len(buf)), limit-res.written)])
+	for res.written < readLimit {
+		n, rerr := r.Body.Read(buf[:min(int64(len(buf)), readLimit-res.written)])
 		if n > 0 {
+			if res.written+int64(n) > compiled {
+				res.writeErr = errCompiledBodyLimit
+				return res, false
+			}
 			chunk := buf[:n]
 			keep := min(int64(n), max(0, inMemory-res.written))
 			if err := a.chargeBuffer(2 * uint64(keep)); err != nil {

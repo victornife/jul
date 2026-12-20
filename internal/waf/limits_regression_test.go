@@ -271,7 +271,7 @@ func TestBuildDirectivesGeneratedOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	order := []string{"Include @crs-setup.conf.example", "id:900000", "Include @owasp_crs/*.conf", "id:900001", "SecResponseBodyAccess Off", "SecResponseBodyMimeType text/plain text/html text/xml", "Include /rules/a.conf", "id:1,phase:1", "SecRuleEngine DetectionOnly"}
+	order := []string{"Include @crs-setup.conf.example", "id:900000", "Include @owasp_crs/*.conf", "id:900001", "SecResponseBodyAccess Off", "SecResponseBodyMimeTypesClear", "SecResponseBodyMimeType text/plain text/html text/xml", "Include /rules/a.conf", "id:1,phase:1", "SecRuleEngine DetectionOnly"}
 	last := -1
 	for _, want := range order {
 		i := strings.Index(d, want)
@@ -351,7 +351,7 @@ func TestResponseBodyInspectionOperatorOverrides(t *testing.T) {
 	}
 	offFile := file("off.conf", "SecResponseBodyAccess Off\n")
 	onFile := file("on.conf", "SecResponseBodyAccess On\n")
-	jsonFile := file("json.conf", "SecResponseBodyMimeType application/json\n")
+	jsonFile := file("json.conf", "SecResponseBodyMimeTypesClear\nSecResponseBodyMimeType application/json\n")
 
 	cases := []struct {
 		name      string
@@ -367,9 +367,10 @@ func TestResponseBodyInspectionOperatorOverrides(t *testing.T) {
 		{"inline On beats check=false", false, nil, "SecResponseBodyAccess On", true, DefaultResponseBodyMimeTypes, true, map[string]int{"text/plain": 403, "application/json": 200}},
 		{"file Off beats check=true", true, []string{offFile}, "", false, nil, true, map[string]int{"text/plain": 200}},
 		{"file On beats check=false", false, []string{onFile}, "", true, DefaultResponseBodyMimeTypes, true, map[string]int{"text/plain": 403}},
-		{"inline MIME change", true, nil, "SecResponseBodyMimeType application/json", true, []string{"application/json"}, true, map[string]int{"application/json": 403, "text/plain": 200}},
+		{"inline MIME addition", true, nil, "SecResponseBodyMimeType application/json", true, []string{"text/plain", "text/html", "text/xml", "application/json"}, true, map[string]int{"application/json": 403, "text/plain": 403}},
+		{"inline MIME replacement", true, nil, "SecResponseBodyMimeTypesClear\nSecResponseBodyMimeType application/json", true, []string{"application/json"}, true, map[string]int{"application/json": 403, "text/plain": 200}},
 		{"inline MIME clear", true, nil, "SecResponseBodyMimeTypesClear", true, nil, true, map[string]int{"text/plain": 200, "application/json": 200}},
-		{"inline after included file wins", true, []string{jsonFile}, "SecResponseBodyMimeType text/html", true, []string{"text/html"}, true, map[string]int{"text/html": 403, "application/json": 200}},
+		{"inline clear after included file wins", true, []string{jsonFile}, "SecResponseBodyMimeTypesClear\nSecResponseBodyMimeType text/html", true, []string{"text/html"}, true, map[string]int{"text/html": 403, "application/json": 200}},
 		{"included file alone applies", true, []string{jsonFile}, "", true, []string{"application/json"}, true, map[string]int{"application/json": 403, "text/plain": 200}},
 	}
 	for _, crs := range []bool{false, true} {

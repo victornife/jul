@@ -340,8 +340,10 @@ func calibrateResponseAudit(t *testing.T, fw *Firewall, tx types.Transaction, r 
 		t.Fatal(err)
 	}
 	reqHeaderCount, reqHeaderBytes, _ := requestHeaderShape(r, r.URL.RequestURI())
+	s, _ := txState(tx)
 	pre := auditPrecheck{
 		parts:          st.parts,
+		args:           countAuditArgs(s.Variables()),
 		reqHeaderCount: reqHeaderCount,
 		reqHeaderBytes: reqHeaderBytes,
 		respBodyBytes:  bodyBytes,
@@ -365,7 +367,7 @@ func calibrateResponseAudit(t *testing.T, fw *Firewall, tx types.Transaction, r 
 	built := allocated(func() {
 		al = inner.Addr().MethodByName("AuditLog").Call(nil)[0].Interface().(plugintypes.AuditLog)
 	})
-	shape := measureAuditRecord(al)
+	shape := measureAuditRecord(al, pre.args)
 	if est := constructionEstimate(pre); built > est || built > shape.construction {
 		t.Errorf("response audit construction allocated %d B; estimate %d B, measured bound %d B", built, est, shape.construction)
 	}
@@ -480,7 +482,8 @@ func calibrateAudit(t *testing.T, fw *Firewall, tx types.Transaction, r *http.Re
 	}
 	cnt, hb, _ := requestHeaderShape(r, uri)
 	pre := auditPrecheck{
-		parts: st.parts, reqHeaderCount: cnt + 1, reqHeaderBytes: hb + uint64(len("Host")+len(r.Host)),
+		parts: st.parts, args: countAuditArgs(s.Variables()),
+		reqHeaderCount: cnt + 1, reqHeaderBytes: hb + uint64(len("Host")+len(r.Host)),
 		bodyBytes: bTotal, uri: len(uri), host: len(r.Host), client: len("192.0.2.1"),
 		txID: len(tx.ID()), matched: tx.MatchedRules(),
 	}
@@ -494,7 +497,7 @@ func calibrateAudit(t *testing.T, fw *Firewall, tx types.Transaction, r *http.Re
 	built := allocated(func() {
 		al = inner.Addr().MethodByName("AuditLog").Call(nil)[0].Interface().(plugintypes.AuditLog)
 	})
-	shape := measureAuditRecord(al)
+	shape := measureAuditRecord(al, pre.args)
 	if built > est || built > shape.construction {
 		t.Errorf("audit construction allocated %d B; pre-logging estimate %d B, measured bound %d B", built, est, shape.construction)
 	}

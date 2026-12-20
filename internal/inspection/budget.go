@@ -42,11 +42,9 @@ const (
 )
 
 // WAFFacts are the compiled, request-independent engine limits of the WAF
-// guarding a route. They also bound ctl:requestBodyLimit and
-// ctl:responseBodyLimit raises: Coraza sizes each transaction's body buffers
-// from the compiled limits and refuses bytes beyond them, so a raise lifts
-// only the transaction's limit check (pinned by the waf package's
-// TestCtlBodyLimitRaiseCannotExceedCompiledBuffers).
+// guarding a route. Jul rejects bytes beyond these limits even when a
+// transaction's ctl:requestBodyLimit or ctl:responseBodyLimit raises
+// Coraza's buffer capacity.
 type WAFFacts struct {
 	RequestBodyLimit uint64
 	// RequestBodyInMemoryLimit is the compiled in-memory limit. Zero means it

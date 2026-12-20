@@ -979,14 +979,13 @@ no lease and needs nothing, so an uninspected configuration has no minimum.
   `SecResponseBodyLimit` and `SecArgumentsLimit` are honoured. Plugin terms come from the module's
   imports and configured limits. R4 and the response buffer are counted for every WAF route because
   `ctl:responseBodyAccess` can enable response inspection per transaction.
-- **Per-transaction raises.** `ctl:requestBodyLimit` and `ctl:responseBodyLimit` raise only the
-  transaction's limit check. Coraza creates each transaction's body buffers with the compiled
-  limits and refuses bytes beyond them, so the compiled limits used here also bound buffered and
-  parsed bytes under a raise. A raised body larger than the compiled limit fails closed (request
-  `400` `request_body_read_error`; response `response_body_buffer_error`) rather than growing.
-  `TestCtlBodyLimitRaiseCannotExceedCompiledBuffers` pins this for every request and response
-  write entry point, so a Coraza change that breaks it fails CI. No `ctl` action changes
-  `ArgumentLimit`.
+- **Per-transaction raises.** As of Coraza v3.8.2, `ctl:requestBodyLimit` and
+  `ctl:responseBodyLimit` can grow the engine's body buffers. Jul's connector caps what it
+  sends to Coraza at the compiled limits used in this budget. A raised body larger than the
+  compiled limit still fails closed (request `400` / `request_body_read_error`; response
+  `500` / `response_body_buffer_error`) rather than growing. Lower per-transaction limits
+  still apply. `TestCtlBodyLimitRaiseCannotExceedCompiledBuffers` covers exact limits and
+  overflow on the serving path. No `ctl` action changes `ArgumentLimit`.
 - **Where it runs.** The handler build shared by startup, reload and admin apply computes the
   minimum. The server attaches it to the limits it publishes, and the governor refuses
   enforce-mode limits below it. `jul check` and `jul --check` compile the effective WAF policies
@@ -1818,7 +1817,7 @@ I3a integrates the WAF request path (`internal/waf/admission.go`, `audit.go`, `o
   formatting and hands a detached, formatted copy to an I/O goroutine with a 5 s deadline.
   An abandoned write stays charged until the goroutine returns. A test checks that a record
   abandoned mid-write is unchanged after its pooled transaction is reused.
-- **Calibration.** `TestWAFReservationsCoverMeasuredAllocation` drives Coraza v3.8.1 with
+- **Calibration.** `TestWAFReservationsCoverMeasuredAllocation` drives Coraza with
   CRS v4.25.0 over query, large-header, urlencoded, mixed-at-`ArgumentLimit`, JSON, XML,
   multipart and raw requests. It runs them with audit parts H before K and K before H, a 1 KiB
   in-memory limit (spill), and `ProcessPartial`. It asserts that:
@@ -1827,11 +1826,14 @@ I3a integrates the WAF request path (`internal/waf/admission.go`, `audit.go`, `o
   - `ARGS_PATH` is empty;
   - audit construction and Native/JSON formatting allocations stay within their estimates.
 
-  Two findings changed the estimator:
-  - Coraza fills a K entry's `ErrorLog` only when H precedes K in `SecAuditLogParts`. Only that
-    order is quadratic, so the bound now follows the part order.
+  Findings that changed the estimator:
+  - Coraza builds `ErrorLog` for part K only when H precedes it in `SecAuditLogParts`.
+    Since v3.8.2 it builds it once per matched rule, not once per match.
   - `ErrorLog` allocates about 4.8× its length, so its bound now uses the exact truncated and
     quoted fields with a factor of 6.
+  - Coraza v3.8.2 snapshots query and path arguments for each record and copies them again,
+    with POST arguments, for parts C and I. R5 accounts for these copies and part C's
+    request-body read and truncation overhead.
 
   Part J's first use initialises Go's process-wide MIME table (about 0.7 MiB), so `New` loads it
   once instead of inside a governed record. With 1000 matching arguments, a full-parts record can

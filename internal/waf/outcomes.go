@@ -504,6 +504,15 @@ func (f *Firewall) serveHTTP(w http.ResponseWriter, r *http.Request, next http.H
 	// A phase-1 ctl:ruleEngine=Off makes Coraza ignore body writes, so the
 	// body is forwarded untouched, as ReadRequestBodyFrom did.
 	if !websocketx.IsExtendedRequest(r) && tx.IsRequestBodyAccessible() && !tx.IsRuleEngineOff() && r.Body != nil && r.Body != http.NoBody {
+		limit, err := txBodyLimit(tx, "RequestBodyLimit")
+		if err != nil {
+			outcome = OutcomeInspectionError
+			errorCategory = "transaction_state_unavailable"
+			clientStatus = http.StatusInternalServerError
+			mintSupportHeader(w.Header())
+			w.WriteHeader(clientStatus)
+			return
+		}
 		// Header-only rules have run; upload pacing admits before the first
 		// body read, so its 429 never replaces a phase-1 refusal.
 		if status, ok := middleware.UploadPacingAdmission(w, r); !ok {
@@ -513,7 +522,7 @@ func (f *Firewall) serveHTTP(w http.ResponseWriter, r *http.Request, next http.H
 			return
 		}
 		origBody := r.Body
-		res, ran := f.readRequestBody(w, r, tx, a)
+		res, ran := f.readRequestBody(w, r, tx, a, limit)
 		phase2 = ran
 		a.bodyBytes = uint64(max(res.written, 0))
 		if res.admission != nil {
@@ -721,6 +730,7 @@ type wafResponseInterceptor struct {
 	admission               *wafAdmission
 	onAdmissionFailure      func(error) int
 	responseBodyLimit       int64
+	responseBodyLimitRaised bool
 	responseBodyLimitReject bool
 	argumentLimit           uint64
 	// onCommit ends transaction ownership at a hijack; once committed the
@@ -832,7 +842,7 @@ func (i *wafResponseInterceptor) WriteHeader(statusCode int) {
 		}
 	}
 	if headerBytes > headerLimit && mode != inspection.Observe {
-		i.failResponseHeaderLimit()
+		i.failResponse("response_header_limit")
 		return
 	}
 
@@ -871,24 +881,26 @@ func (i *wafResponseInterceptor) WriteHeader(statusCode int) {
 		return
 	}
 
+	inspectBody := i.tx.IsResponseBodyAccessible() && i.tx.IsResponseBodyProcessable()
+	if inspectBody {
+		limit, err := txBodyLimit(i.tx, "ResponseBodyLimit")
+		if err != nil {
+			i.failResponse("transaction_state_unavailable")
+			return
+		}
+		i.responseBodyLimitRaised = limit > i.responseBodyLimit
+		i.responseBodyLimit = min(limit, i.responseBodyLimit)
+	}
 	if statusCode == http.StatusSwitchingProtocols {
 		i.flushWriteHeader()
 	}
-	if (websocketx.IsExtendedRequest(i.req) && statusCode == http.StatusOK) ||
-		!i.tx.IsResponseBodyAccessible() || !i.tx.IsResponseBodyProcessable() {
+	if (websocketx.IsExtendedRequest(i.req) && statusCode == http.StatusOK) || !inspectBody {
 		i.allowFlushing = true
 	}
 }
 
 func (i *wafResponseInterceptor) responseBufferLimit() uint64 {
-	if i.responseBodyLimit <= 0 {
-		return 0
-	}
-	limit := txResponseBodyLimit(i.tx, i.responseBodyLimit)
-	if limit <= 0 {
-		return 0
-	}
-	return min(uint64(i.responseBodyLimit), uint64(limit))
+	return uint64(max(i.responseBodyLimit, 0))
 }
 
 func (i *wafResponseInterceptor) responseBufferWriteBytes(b []byte) uint64 {
@@ -936,9 +948,12 @@ func (i *wafResponseInterceptor) failAdmission(err error) {
 	i.isWriteHeaderFlush = true
 }
 
-func (i *wafResponseInterceptor) failResponseHeaderLimit() {
+func (i *wafResponseInterceptor) failResponse(category string) {
 	i.responseFailed = true
-	i.errCategory = "response_header_limit"
+	i.errCategory = category
+	if i.isWriteHeaderFlush {
+		panic(http.ErrAbortHandler)
+	}
 	i.cleanHeaders()
 	i.w.Header().Set("Content-Length", "0")
 	i.statusCode = http.StatusInternalServerError
@@ -973,6 +988,10 @@ func (i *wafResponseInterceptor) Write(b []byte) (int, error) {
 
 	if i.tx.IsResponseBodyAccessible() && i.tx.IsResponseBodyProcessable() && !i.wroteBufferedBodyToDownstream {
 		potential := i.responseBufferWriteBytes(b)
+		if i.responseBodyLimitRaised && potential < uint64(len(b)) {
+			i.failResponse("response_body_buffer_error")
+			return 0, errCompiledBodyLimit
+		}
 		if i.admission != nil && potential > 0 {
 			if err := i.admission.chargeBuffer(satMul(2, potential)); err != nil {
 				i.failAdmission(err)
@@ -1119,7 +1138,7 @@ func (i *wafResponseInterceptor) finishResponse() error {
 	}
 	if !i.wroteHeader {
 		i.WriteHeader(http.StatusOK)
-		if i.tx.IsInterrupted() {
+		if i.responseFailed || i.tx.IsInterrupted() {
 			return nil
 		}
 	}

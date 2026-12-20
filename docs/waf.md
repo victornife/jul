@@ -292,7 +292,7 @@ The SecLang program is assembled deterministically:
    `crs_enabled`, followed by the generated argument-limit guard (rule
    `900001`);
 2. Jul's response-inspection default from `response_body_check`
-   (`SecResponseBodyAccess On|Off` and
+   (`SecResponseBodyAccess On|Off`, `SecResponseBodyMimeTypesClear`, then
    `SecResponseBodyMimeType text/plain text/html text/xml`);
 3. each `directives_files` entry, in order;
 4. the `inline_rules` snippet;
@@ -338,13 +338,19 @@ over static directives, not per-transaction `ctl:ruleEngine` actions.
   With `response_body_check = false` (the default) response bodies are not
   buffered or inspected, including with CRS; response headers (phase 3) and
   all request phases still are. Rule directives override the field
-  deliberately, because they come later:
+  deliberately, because they come later. Starting with Coraza v3.8.2,
+  `SecResponseBodyMimeType` adds to the current list instead of replacing it.
+  If your existing directives were meant to replace the list, put
+  `SecResponseBodyMimeTypesClear` before the MIME types you want:
 
   ```toml
   [waf]
   response_body_check = true
   # Inspect JSON instead of the default text types:
-  inline_rules = "SecResponseBodyMimeType application/json"
+  inline_rules = '''
+  SecResponseBodyMimeTypesClear
+  SecResponseBodyMimeType application/json
+  '''
   # Or keep the field but turn access off: "SecResponseBodyAccess Off"
   # Or select nothing: "SecResponseBodyMimeTypesClear"
   ```
