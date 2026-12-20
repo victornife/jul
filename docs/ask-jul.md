@@ -540,7 +540,8 @@ the panel gives local documentation help only.
    looks it up as written.
 6. With a provider configured, **Review before sending** lists the exact
    question, each **Carried turn**, the build facts and the **Documentation
-   excerpts**. Choose **Send to provider** or **Cancel**.
+   excerpts**. Excerpts render as Markdown; expand **Show exact source text
+   sent** to inspect the raw text. Choose **Send to provider** or **Cancel**.
 
 The review always matches what will be sent:
 
@@ -618,10 +619,10 @@ again when you need current evidence.
 Every result has a **status**, an optional **reason**, and a **provider
 egress** value.
 
-The Console renders answer Markdown, including headings, lists, tables, links,
-quotes and fenced code. Raw HTML and images are not rendered. Plain-text answers
-keep their original line breaks, and links open in a new tab without an opener
-relationship.
+The Console renders Markdown in answers and local guidance excerpts, including
+headings, lists, tables, links, quotes and fenced code. Raw HTML and images are
+not rendered. Plain text keeps its original line breaks, and links open in a new
+tab without an opener relationship. Excerpts may be truncated.
 
 | Status | Meaning | What to do |
 | --- | --- | --- |

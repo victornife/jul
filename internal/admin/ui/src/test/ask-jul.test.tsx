@@ -333,6 +333,100 @@ describe("Ask Jul Help", () => {
     expect(screen.queryByText("unsafeMarkup()")).toBeNull();
   });
 
+  it("renders local guidance excerpts as safe Markdown without a provider", async () => {
+    const excerpt = [
+      "A request is resolved in order:",
+      "",
+      "| Tier | Match type |",
+      "| --- | --- |",
+      "| 1 | `exact` |",
+      "",
+      "- **Path specificity** comes first.",
+      "",
+      "![tracker](https://tracker.test/image.png)",
+      "",
+      "<script>unsafeMarkup()</script>",
+      "",
+      "```toml",
+      'listen = ":8080"',
+    ].join("\n");
+    const guidance = [
+      {
+        topic_id: "route-selection",
+        heading: "Location selection",
+        source: "docs/core-http.md",
+        anchor: "location-selection",
+        excerpt,
+      },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const path = pathFromInput(input);
+        if (path === "/api/ask-jul") return Promise.resolve(response(overview));
+        if (path === "/api/ask-jul/prepare")
+          return Promise.resolve(response({ result: localAnswer({ guidance }) }));
+        return Promise.resolve(response({ error: "not_found" }, 404));
+      }),
+    );
+
+    renderPanel();
+    fireEvent.change(await screen.findByLabelText("Your question"), {
+      target: { value: "How are locations selected?" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Prepare answer" }));
+
+    expect(await screen.findByText(/Location selection · docs\/core-http.md/)).toBeInTheDocument();
+    expect(screen.getByRole("table")).toHaveTextContent("exact");
+    expect(screen.getByText("Path specificity", { selector: "strong" })).toBeInTheDocument();
+    expect(screen.getByText(/listen = ":8080"/, { selector: "code" })).toBeInTheDocument();
+    expect(screen.getByText("[image omitted: tracker]")).toBeInTheDocument();
+    expect(document.querySelector(".ask-jul-markdown img")).toBeNull();
+    expect(screen.queryByText("unsafeMarkup()")).toBeNull();
+  });
+
+  it("renders provider-review excerpts and retains the exact outgoing source text", async () => {
+    const content = "| Tier | Match |\n| --- | --- |\n| 1 | `exact` |\n\n<script>raw()</script>";
+    const request = providerQuestion();
+    const reviewedPreview = {
+      ...preview,
+      payload: {
+        ...preview.payload,
+        messages: [
+          preview.payload.messages[0],
+          {
+            role: "user",
+            content: JSON.stringify({
+              ...request,
+              sources: [{ ...request.sources[0], content }],
+            }),
+          },
+        ],
+      },
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const path = pathFromInput(input);
+        if (path === "/api/ask-jul") return Promise.resolve(response(overview));
+        if (path === "/api/ask-jul/prepare")
+          return Promise.resolve(response({ preview: reviewedPreview, result: answer }));
+        return Promise.resolve(response({ error: "not_found" }, 404));
+      }),
+    );
+
+    renderPanel();
+    fireEvent.change(await screen.findByLabelText("Your question"), {
+      target: { value: preview.question },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Prepare answer" }));
+    fireEvent.click(await screen.findByText(/route-selection · docs\/core-http.md/));
+    expect(screen.getByRole("table")).toHaveTextContent("exact");
+    const raw = screen.getByText("Show exact source text sent").closest("details");
+    expect(raw?.querySelector("pre")?.textContent).toBe(content);
+    expect(document.querySelector(".ask-jul-markdown script")).toBeNull();
+  });
+
   it("shows the exact bounded finding projection before provider confirmation", async () => {
     const finding_context = {
       schema: "jul.diagnosis.v1",

@@ -1193,9 +1193,15 @@ export function AskJulPanel() {
                           {source.topic_id} · {sourceRef(source.source, source.anchor)} ·{" "}
                           {String(new TextEncoder().encode(source.content).length)} bytes
                         </summary>
-                        <pre className="mt-3 overflow-x-auto whitespace-pre-wrap break-words text-xs">
-                          {source.content}
-                        </pre>
+                        <div className="mt-3">
+                          <MarkdownAnswer answer={source.content} />
+                        </div>
+                        <details className="mt-3 text-xs">
+                          <summary className="cursor-pointer">Show exact source text sent</summary>
+                          <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-words">
+                            {source.content}
+                          </pre>
+                        </details>
                       </details>
                     ))}
                   </div>
@@ -1271,7 +1277,9 @@ export function AskJulPanel() {
                   <summary className="cursor-pointer font-medium">
                     {item.heading} · {sourceRef(item.source, item.anchor)}
                   </summary>
-                  <pre className="mt-2 whitespace-pre-wrap text-xs">{item.excerpt}</pre>
+                  <div className="mt-2">
+                    <MarkdownAnswer answer={item.excerpt} />
+                  </div>
                 </details>
               ))}
               {result.citations?.map((citation) => {
