@@ -520,26 +520,62 @@ func TestGovernedWAFResponseBodyEvaluationSlotRefusal(t *testing.T) {
 	assertDrained(t, g)
 }
 
-func TestWAFAdmissionFailureAfterCommitAbortsWithoutReplacementStatus(t *testing.T) {
-	rr := httptest.NewRecorder()
-	rr.WriteHeader(http.StatusOK)
-	ic := &wafResponseInterceptor{
-		w:                  rr,
-		req:                httptest.NewRequest(http.MethodGet, "/", nil),
-		statusCode:         http.StatusOK,
-		flushedStatus:      http.StatusOK,
-		isWriteHeaderFlush: true,
+func TestWAFResponseMissingLimitStateFailsClosed(t *testing.T) {
+	fw := assessmentFirewall(t, config.WAFConfig{ResponseBodyCheck: true})
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	tx := fw.newTransaction()
+	t.Cleanup(func() { _ = tx.Close() })
+	tx.ProcessURI(req.URL.Path, req.Method, req.Proto)
+	if it := tx.ProcessRequestHeaders(); it != nil {
+		t.Fatalf("request interrupted: %+v", it)
 	}
-	func() {
-		defer func() {
-			if got := recover(); got != http.ErrAbortHandler {
-				t.Fatalf("panic = %v, want http.ErrAbortHandler", got)
+	if it, err := tx.ProcessRequestBody(); it != nil || err != nil {
+		t.Fatalf("request body: interruption=%+v error=%v", it, err)
+	}
+	rr := httptest.NewRecorder()
+	opaque := struct{ types.Transaction }{tx}
+	ic, w := newWAFResponseInterceptor(rr, req, opaque, http.StatusForbidden, func(string) {}, nil)
+	w.Header().Set("Content-Type", "text/plain")
+	_, _ = io.WriteString(w, "origin data")
+	if err := ic.finishResponse(); err != nil {
+		t.Fatal(err)
+	}
+	if rr.Code != http.StatusInternalServerError || rr.Body.Len() != 0 || ic.errCategory != "transaction_state_unavailable" {
+		t.Fatalf("status=%d body=%q category=%q; want an empty 500 for unavailable transaction state", rr.Code, rr.Body.String(), ic.errCategory)
+	}
+}
+
+func TestWAFResponseFailureAfterCommitAbortsWithoutReplacementStatus(t *testing.T) {
+	for name, fail := range map[string]func(*wafResponseInterceptor){
+		"admission": func(ic *wafResponseInterceptor) {
+			ic.failAdmission(&inspection.AdmissionError{Outcome: inspection.ByteSaturated})
+		},
+		"body buffer": func(ic *wafResponseInterceptor) {
+			ic.failResponse("response_body_buffer_error")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rr := httptest.NewRecorder()
+			rr.WriteHeader(http.StatusOK)
+			ic := &wafResponseInterceptor{
+				w:                  rr,
+				req:                httptest.NewRequest(http.MethodGet, "/", nil),
+				statusCode:         http.StatusOK,
+				flushedStatus:      http.StatusOK,
+				isWriteHeaderFlush: true,
 			}
-		}()
-		ic.failAdmission(&inspection.AdmissionError{Outcome: inspection.ByteSaturated})
-	}()
-	if rr.Code != http.StatusOK || rr.Body.Len() != 0 || ic.flushedStatus != http.StatusOK {
-		t.Fatalf("committed response was replaced: code=%d body=%q flushed=%d", rr.Code, rr.Body.String(), ic.flushedStatus)
+			func() {
+				defer func() {
+					if got := recover(); got != http.ErrAbortHandler {
+						t.Fatalf("panic = %v, want http.ErrAbortHandler", got)
+					}
+				}()
+				fail(ic)
+			}()
+			if rr.Code != http.StatusOK || rr.Body.Len() != 0 || ic.flushedStatus != http.StatusOK {
+				t.Fatalf("committed response was replaced: code=%d body=%q flushed=%d", rr.Code, rr.Body.String(), ic.flushedStatus)
+			}
+		})
 	}
 }
 
@@ -885,6 +921,25 @@ func TestGovernedWAFWritesAuditRecord(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGovernedWAFAuditsUploadedFiles(t *testing.T) {
+	g := newGovernor(t, governedLimits(inspection.Enforce))
+	target := filepath.Join(t.TempDir(), "audit.log")
+	fw := governedFirewall(t, config.WAFConfig{
+		InlineRules: "SecAuditEngine On\nSecAuditLogFormat Native\nSecAuditLogParts AJZ\nSecAuditLog " + target,
+	}, g, Hooks{})
+	rr := httptest.NewRecorder()
+	fw.Middleware()(newOKHandler()).ServeHTTP(rr, multipartRequest())
+	out, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Part J includes the file size and name even when the request body is not logged.
+	if rr.Code != http.StatusOK || !strings.Contains(string(out), `1,61440,"a.bin",`) {
+		t.Fatalf("status=%d audit=%q, want 200 with uploaded file metadata", rr.Code, out)
+	}
+	assertDrained(t, g)
 }
 
 func TestGovernedWAFDropsAuditRecordOverBudget(t *testing.T) {
