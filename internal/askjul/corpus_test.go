@@ -673,60 +673,76 @@ func TestConversationGroundingEvaluation(t *testing.T) {
 
 func TestEvaluationProviderPayloadBudget(t *testing.T) {
 	pack := loadEvaluationPack(t)
-	capabilities, err := evaluationProfile("full")
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := testService(t, true, capabilities, &fakeCredential{data: []byte("evaluation-credential")}, &fakeHelper{})
-	maximum, scenario := 0, ""
-	record := func(name string, p preview, got result) {
-		if p.Token == "" {
-			return
-		}
-		if got.Status != statusAvailable || p.RequestBytes <= 0 || p.RequestBytes > maxRequestBytes {
-			t.Errorf("%s: status=%s/%s serialized bytes=%d", name, got.Status, got.Reason, p.RequestBytes)
-			return
-		}
-		if p.RequestBytes > maximum {
-			maximum, scenario = p.RequestBytes, name
-		}
-	}
-	for _, testCase := range pack.OpenCases {
-		if testCase.Build != "full" && testCase.Build != "any" {
-			continue
-		}
-		context := Context{TopicIDs: testCase.ContextTopicIDs}
-		for _, question := range testCase.ContextQuestions {
-			context.Turns = append(context.Turns, Turn{Question: question})
-		}
-		p, got := s.prepareRequest(Request{Question: testCase.Query, Context: context}, s.build, "evaluation")
-		record(testCase.ID, p, got)
-	}
-	for _, testCase := range pack.ConversationCases {
-		if testCase.Build != "full" && testCase.Build != "any" {
-			continue
-		}
-		var context Context
-		for i, turn := range testCase.Turns {
-			p, got := s.prepareRequest(Request{Question: turn.Query, Context: context}, s.build, "evaluation")
-			record(fmt.Sprintf("%s turn %d", testCase.ID, i+1), p, got)
-			if got.CarryForward == nil {
-				continue
+	for _, build := range []string{"lean", "full"} {
+		t.Run(build, func(t *testing.T) {
+			capabilities, err := evaluationProfile(build)
+			if err != nil {
+				t.Fatal(err)
 			}
-			context.Turns = append(context.Turns, *got.CarryForward)
-			for len(context.Turns) > 0 {
-				if _, reason := s.corpus.validateContext(context); reason == "" {
-					break
+			s := testService(t, true, capabilities, &fakeCredential{data: []byte("evaluation-credential")}, &fakeHelper{})
+			local := testService(t, false, capabilities, nil, nil)
+			maximum, scenario := 0, ""
+			record := func(name, expectedStatus string, p preview, got result) {
+				t.Helper()
+				if expectedStatus != string(statusDisabled) {
+					if string(got.Status) != expectedStatus {
+						t.Errorf("%s: status=%s/%s, want %s", name, got.Status, got.Reason, expectedStatus)
+					}
+					return
 				}
-				context.Turns = context.Turns[1:]
+				if p.Token == "" || got.Status != statusAvailable {
+					t.Errorf("%s: supported case produced no available preview: %s/%s", name, got.Status, got.Reason)
+					return
+				}
+				defer s.confirm(t.Context(), p.Token, "evaluation", false, nil)
+				if p.RequestBytes <= 0 || p.RequestBytes > maxRequestBytes {
+					t.Errorf("%s: status=%s/%s serialized bytes=%d", name, got.Status, got.Reason, p.RequestBytes)
+					return
+				}
+				if p.RequestBytes > maximum {
+					maximum, scenario = p.RequestBytes, name
+				}
 			}
-		}
+			for _, testCase := range pack.OpenCases {
+				if testCase.Build != build && testCase.Build != "any" {
+					continue
+				}
+				context := Context{TopicIDs: testCase.ContextTopicIDs}
+				for _, question := range testCase.ContextQuestions {
+					context.Turns = append(context.Turns, Turn{Question: question})
+				}
+				p, got := s.prepareRequest(Request{Question: testCase.Query, Context: context}, s.build, "evaluation")
+				record(testCase.ID, testCase.ExpectedStatus, p, got)
+			}
+			for _, testCase := range pack.ConversationCases {
+				if testCase.Build != build && testCase.Build != "any" {
+					continue
+				}
+				var context Context
+				for i, turn := range testCase.Turns {
+					request := Request{Question: turn.Query, Context: context}
+					p, got := s.prepareRequest(request, s.build, "evaluation")
+					record(fmt.Sprintf("%s turn %d", testCase.ID, i+1), turn.ExpectedStatus, p, got)
+					_, grounded := local.prepareRequest(request, local.build, "evaluation")
+					if grounded.CarryForward == nil {
+						continue
+					}
+					context.Turns = append(context.Turns, *grounded.CarryForward)
+					for len(context.Turns) > 0 {
+						if _, reason := s.corpus.validateContext(context); reason == "" {
+							break
+						}
+						context.Turns = context.Turns[1:]
+					}
+				}
+			}
+			if maximum == 0 {
+				t.Fatal("no held-out case produced a serialized provider request")
+			}
+			t.Logf("largest held-out serialized provider request: %d bytes (%s; limit %d)",
+				maximum, scenario, maxRequestBytes)
+		})
 	}
-	if maximum == 0 {
-		t.Fatal("no held-out case produced a serialized provider request")
-	}
-	t.Logf("largest held-out serialized provider request: %d bytes (%s; limit %d)",
-		maximum, scenario, maxRequestBytes)
 }
 
 func missingCitedFacts(topics map[string]corpusTopic, citations []citation, facts []string) []string {

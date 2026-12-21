@@ -575,6 +575,34 @@ func TestMCPDocsOnlyCatalogSearchResourcesAndPrompts(t *testing.T) {
 	}
 }
 
+func TestMCPDocsOnlyFastCGIGuidance(t *testing.T) {
+	session := testDocsSession(t)
+	result := callTool(t, session, "search_docs", map[string]string{
+		"query": "How do I connect PHP-FPM over a Unix socket and override FastCGI CGI parameters?",
+	})
+	var search searchResult
+	if err := json.Unmarshal(mustJSON(t, result.StructuredContent), &search); err != nil {
+		t.Fatal(err)
+	}
+	if result.IsError || search.Status != "matched" || len(search.Results) == 0 ||
+		search.Results[0].TopicID != "config-fastcgi-uwsgi" {
+		t.Fatalf("FastCGI search = %+v", search)
+	}
+	citation := search.Results[0].Citation
+	if citation.Source != "docs/configuration.md" || citation.Anchor != "php-fpm-and-cgi-parameters" {
+		t.Fatalf("FastCGI provenance = %+v", citation)
+	}
+	resource, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: search.Results[0].ResourceURI})
+	if err != nil || len(resource.Contents) != 1 {
+		t.Fatalf("FastCGI resource = %+v (%v)", resource, err)
+	}
+	for _, fact := range []string{"fastcgi_pass", "unix:/run/php/php-fpm.sock", "fastcgi_params", "uwsgi_pass"} {
+		if !strings.Contains(resource.Contents[0].Text, fact) {
+			t.Errorf("FastCGI resource omitted %q", fact)
+		}
+	}
+}
+
 func TestMCPSearchStrictInputAndUnavailableFeatures(t *testing.T) {
 	session := testDocsSession(t)
 	for _, raw := range []string{

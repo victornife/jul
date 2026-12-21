@@ -16,13 +16,14 @@ import (
 	"jul/internal/buildcaps"
 )
 
-func TestProfileNamesOnlyLeanAndFull(t *testing.T) {
+func TestProfileNamesLeanFullAndConsole(t *testing.T) {
 	lean, full := map[string]bool{"ask_jul": true, "mcp": true}, map[string]bool{}
 	for _, flag := range (buildcaps.Flags{}).Named() {
 		full[flag.Name] = flag.Name != "ask_jul" && flag.Name != "mcp"
 	}
 	mixed := map[string]bool{"waf": true}
-	for capabilities, want := range map[*map[string]bool]string{&lean: "lean", &full: "full", &mixed: ""} {
+	console := map[string]bool{"console": true, "ask_jul": true}
+	for capabilities, want := range map[*map[string]bool]string{&lean: "lean", &full: "full", &console: "lean+console", &mixed: ""} {
 		if got := Profile(*capabilities); got != want {
 			t.Errorf("Profile(%v) = %q, want %q", *capabilities, got, want)
 		}
@@ -30,6 +31,10 @@ func TestProfileNamesOnlyLeanAndFull(t *testing.T) {
 	any := Conversation{Build: "any"}
 	if !any.Applies("lean") || !any.Applies("full") || any.Applies("") || (Conversation{Build: "lean"}).Applies("full") {
 		t.Fatal("Applies matched the wrong profiles")
+	}
+	if !(Conversation{Build: "lean+console"}).Applies(Profile(console)) ||
+		(Conversation{Build: "lean+console"}).Applies("full") || any.Applies("lean+console") {
+		t.Fatal("Console-specific cases must match the Console-only profile, not Lean/Full expectations")
 	}
 }
 

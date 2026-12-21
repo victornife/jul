@@ -71,7 +71,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
-| Explain | qualified | Cases: `route-mismatch-free-text`, `route-prefix-lean`, `route-prefix-full`, `routes-follow-up-test`, `routes-switch-from-cache`, `proxy-without-wasm-lean`, `proxy-without-wasm-full`, `proxy-without-wasm-plugins-lean`, `proxy-without-waf-or-wasm-lean`, `proxy-without-waf-or-wasm-full`, `proxy-without-optional-wasm-plugins-lean`, `proxy-with-no-waf-or-wasm-lean`, `proxy-with-waf-disabled-lean`, `proxy-with-waf-not-enabled-lean`, `proxy-with-waf-and-wasm-both-disabled-lean`. | [#804](https://github.com/victornife/jul/issues/804) |
+| Explain | qualified | Cases: `route-mismatch-free-text`, `route-prefix-lean`, `route-prefix-full`, `routes-follow-up-test`, `routes-switch-from-cache`, `proxy-without-wasm-lean`, `proxy-without-wasm-full`, `proxy-without-wasm-plugins-lean`, `proxy-without-waf-or-wasm-lean`, `proxy-without-waf-or-wasm-full`, `proxy-without-optional-wasm-plugins-lean`, `proxy-with-no-waf-or-wasm-lean`, `proxy-with-waf-disabled-lean`, `proxy-with-waf-not-enabled-lean`, `proxy-with-waf-and-wasm-both-disabled-lean`, `fastcgi-php-fpm-parameters-lean`, `fastcgi-php-fpm-parameters-full`. | [#804](https://github.com/victornife/jul/issues/804) |
 | Diagnose | qualified | Route selection and upstream attribution for the scenarios in the Diagnose fixture ground truth. | [ground-truth.json](../examples/ask-jul-baseline/diagnose/ground-truth.json) |
 | Propose | partial | Only the fixed S1 route-removal correction, revalidated against one finding. Jul never applies it. | [#792](https://github.com/victornife/jul/issues/792) |
 | Apply/Verify | partial | Native apply or file edit, then operator-triggered verification and explicit recovery for S1 and the P1 pool change, in both authority modes. | [verify-recover.md](../examples/ask-jul-baseline/diagnose/verify-recover.md) |
@@ -174,7 +174,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
-| Explain | qualified | Cases: `tls-manual-sni-lean`, `tls-manual-sni-full`, `tls-acme-lean`, `tls-acme-full`, `tls-mtls-lean`, `tls-mtls-full`, `tls-mtls-crl-lean`, `tls-mtls-crl-full`, `tls-follow-up-crl-lean`, `tls-switch-from-rate-limits`, `tls-switch-from-rate-limits-lean`, `tls-switch-to-acme-lean`, `avoid-acme-certificate-expiry-full`, `without-acme-downtime-lean`, `without-acme-downtime-full`, `admin-automation-switch-follow-up`, `admin-automation-switch-follow-up-lean`. | [#804](https://github.com/victornife/jul/issues/804) |
+| Explain | qualified | Cases: `tls-manual-sni-lean`, `tls-manual-sni-full`, `tls-acme-lean`, `tls-acme-full`, `tls-mtls-lean`, `tls-mtls-full`, `tls-mtls-crl-lean`, `tls-mtls-crl-full`, `tls-follow-up-crl-lean`, `tls-follow-up-crl-full`, `tls-switch-from-rate-limits`, `tls-switch-from-rate-limits-lean`, `tls-switch-to-acme-lean`, `avoid-acme-certificate-expiry-full`, `without-acme-downtime-lean`, `without-acme-downtime-full`, `admin-automation-switch-follow-up`, `admin-automation-switch-follow-up-lean`. | [#804](https://github.com/victornife/jul/issues/804) |
 | Diagnose | unavailable | Use jul check and jul doctor. |  |
 | Propose | unavailable | Edit TLS settings with jul plan and jul apply. |  |
 | Apply/Verify | unavailable | Use jul status after a native apply. |  |
@@ -256,7 +256,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
-| Explain | qualified | Cases: `traffic-rate-and-connection-limits-lean`, `traffic-rate-and-connection-limits-full`, `traffic-connection-cap-lean`, `traffic-connection-cap-full`, `traffic-quotas-lean`, `traffic-quotas-full`, `traffic-early-admission-lean`, `traffic-early-admission-full`, `traffic-download-post-pacing-lean`, `traffic-download-post-pacing-full`, `traffic-upload-pacing-lean`, `traffic-upload-pacing-full`, `traffic-console-policy-lean`, `traffic-console-policy-enabled`, `traffic-download-post-follow-up`, `traffic-switch-from-acme`. | [#804](https://github.com/victornife/jul/issues/804) |
+| Explain | qualified | Cases: `traffic-rate-and-connection-limits-lean`, `traffic-rate-and-connection-limits-full`, `traffic-connection-cap-lean`, `traffic-connection-cap-full`, `traffic-quotas-lean`, `traffic-quotas-full`, `traffic-early-admission-lean`, `traffic-early-admission-full`, `traffic-download-post-pacing-lean`, `traffic-download-post-pacing-full`, `traffic-upload-pacing-lean`, `traffic-upload-pacing-full`, `traffic-console-policy-lean`, `traffic-console-policy-enabled`, `traffic-download-post-follow-up`, `traffic-switch-from-acme`, `traffic-switch-from-tls-lean`. | [#804](https://github.com/victornife/jul/issues/804) |
 | Diagnose | unavailable | Use the quota and pacing metrics. |  |
 | Propose | unavailable | Edit policy with jul plan and jul apply. |  |
 | Apply/Verify | unavailable | Use jul status after a native apply. |  |

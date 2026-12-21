@@ -478,6 +478,12 @@ source = "docs/observability.md"
 heading = "Health and readiness"
 capabilities = []
 
+[[topics]]
+id = "config-fastcgi-uwsgi"
+source = "docs/configuration.md"
+heading = "PHP-FPM and CGI parameters"
+capabilities = []
+
 [[questions]]
 id = "first-proxy"
 text = "How do I start and validate a first reverse proxy?"

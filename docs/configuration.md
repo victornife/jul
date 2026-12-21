@@ -925,6 +925,8 @@ Pass requests to FastCGI or uWSGI application servers (PHP-FPM, Python
 applications, etc.). This replaces the need for a separate FastCGI front-end
 when Jul sits at the edge.
 
+#### PHP-FPM and CGI parameters
+
 ```toml
 [[servers.locations]]
 match = { type = "prefix", path = "/" }
@@ -936,6 +938,8 @@ fastcgi_pass = "unix:/run/php/php-fpm.sock"
 | `fastcgi_pass` | string | A named upstream, or `unix:/path.sock`, `tcp://host:port`, `host:port` |
 | `fastcgi_params` | table | Explicit CGI parameter overrides |
 | `uwsgi_pass` | string | Same forms as `fastcgi_pass` |
+
+#### FastCGI and uWSGI upstream pools
 
 **Both are full upstream pools.** Point either at a named `[[upstreams]]` and the
 route gets load balancing, active health checking, failure accounting and

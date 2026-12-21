@@ -2428,6 +2428,24 @@ build = "lean+console"
 expected_status = "disabled"
 expected_sources = ["diagnostics-console-diagnostics-guidance-445"]
 
+[[open_cases]]
+id = "fastcgi-php-fpm-parameters-lean"
+query = "How do I connect PHP-FPM over a Unix socket and override FastCGI CGI parameters?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-fastcgi-uwsgi"]
+expected_lead_source = "config-fastcgi-uwsgi"
+required_facts = ["fastcgi_pass", "unix:/run/php/php-fpm.sock", "fastcgi_params", "uwsgi_pass"]
+
+[[open_cases]]
+id = "fastcgi-php-fpm-parameters-full"
+query = "How do I connect PHP-FPM over a Unix socket and override FastCGI CGI parameters?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["config-fastcgi-uwsgi"]
+expected_lead_source = "config-fastcgi-uwsgi"
+required_facts = ["fastcgi_pass", "unix:/run/php/php-fpm.sock", "fastcgi_params", "uwsgi_pass"]
+
 [[conversation_cases]]
 id = "tls-follow-up-crl-lean"
 build = "lean"
@@ -2442,6 +2460,23 @@ expected_context_use = "none"
 query = "If I add another serial to crl_file, how do I reload that list to reject the newly revoked client?"
 expected_status = "disabled"
 expected_sources = ["config-tls", "mtls-configuration", "mtls-crl", "mtls-how-it-works"]
+required_facts = ["crl_file", "reload", "revoked"]
+expected_context_use = "included"
+
+[[conversation_cases]]
+id = "tls-follow-up-crl-full"
+build = "full"
+
+[[conversation_cases.turns]]
+query = "How does Jul use a configured CRL to reject revoked client certificates?"
+expected_status = "disabled"
+expected_sources = ["acme-dns-01-tls-and-mtls-compatibility", "mtls-configuration", "mtls-crl", "mtls-how-it-works"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "If I add another serial to crl_file, how do I reload that list to reject the newly revoked client?"
+expected_status = "disabled"
+expected_sources = ["acme-dns-01-tls-and-mtls-compatibility", "mtls-configuration", "mtls-crl", "mtls-how-it-works"]
 required_facts = ["crl_file", "reload", "revoked"]
 expected_context_use = "included"
 
@@ -2571,6 +2606,23 @@ build = "full"
 query = "For automatic ACME HTTPS, which port or DNS setup is required for HTTP-01, TLS-ALPN-01, and DNS-01?"
 expected_status = "disabled"
 expected_sources = ["acme-acme-challenges", "acme-automatic-https-acme", "acme-serverstlsacme", "config-automatic-https-acme"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "If a rate-limit header key or JWT claim is missing, does Jul fall back to the client's IP address?"
+expected_status = "disabled"
+expected_sources = ["auth-pipeline-precedence", "config-client-address-and-trusted-proxies", "config-rate-limit", "ratelimit-key-strategies"]
+expected_lead_source = "ratelimit-key-strategies"
+expected_context_use = "omitted"
+
+[[conversation_cases]]
+id = "traffic-switch-from-tls-lean"
+build = "lean"
+
+[[conversation_cases.turns]]
+query = "How does Jul choose a static front-end certificate by SNI without ACME?"
+expected_status = "disabled"
+expected_sources = ["acme-sni-certificate-selection"]
 expected_context_use = "none"
 
 [[conversation_cases.turns]]

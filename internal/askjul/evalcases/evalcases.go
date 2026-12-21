@@ -57,8 +57,9 @@ func Load(path string) ([]Conversation, error) {
 }
 
 // Profile names the evaluation profile a binary's capabilities match: "lean"
-// when it compiles no optional capability, "full" when it compiles all of
-// them, and "" otherwise. The optional Ask Jul and MCP interfaces do not count.
+// when it compiles no optional capability, "lean+console" for Console alone,
+// "full" when it compiles all of them, and "" otherwise. The optional Ask Jul
+// and MCP interfaces do not count.
 func Profile(capabilities map[string]bool) string {
 	compiled, total := 0, 0
 	for _, flag := range (buildcaps.Flags{}).Named() {
@@ -76,13 +77,16 @@ func Profile(capabilities map[string]bool) string {
 	case total:
 		return "full"
 	}
+	if compiled == 1 && capabilities["console"] {
+		return "lean+console"
+	}
 	return ""
 }
 
 // Applies reports whether the conversation is written for profile; "any"
 // conversations apply to both.
 func (c Conversation) Applies(profile string) bool {
-	return profile != "" && (c.Build == profile || c.Build == "any")
+	return profile != "" && (c.Build == profile || c.Build == "any" && (profile == "lean" || profile == "full"))
 }
 
 // Outcome is the part of a prepared result the cases check.
