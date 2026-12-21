@@ -602,6 +602,16 @@ the budget, not `max_instances`, bounds concurrent body preparation.
 
 ### Sizing instances and memory
 
+#### Idle and unused plugin declarations
+
+Jul compiles every configured WASM declaration at startup or reload and eagerly
+creates one idle instance, even if never invoked. WASM support alone declares
+none. Remove unused declarations to avoid this cost;
+`max_instances` caps later pool growth. Inspect `jul_plugin_instances` and
+process memory separately: logical capacity is not RSS.
+
+#### Instance and buffer budgets
+
 A plugin holds at most `max_instances` module instances. Each can grow to
 `memory_limit` of linear memory. A request holds one only for the duration
 of a guest call, not the whole request, and never while its body arrives (see

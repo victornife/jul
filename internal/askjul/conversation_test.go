@@ -171,10 +171,50 @@ func TestBuildCapabilityQuestion(t *testing.T) {
 		s := testService(t, true, map[string]bool{"importer": false}, &fakeCredential{data: []byte("test-secret")}, helper)
 		p, got := s.prepareRequest(Request{Question: question}, s.build, "operator")
 		if got.Status != statusUnsupported || p.Token != "" || !slices.Equal(got.MissingCapabilities, []string{"importer"}) ||
-			!slices.Equal(citedTopics(got), []string{buildTopicID, "nginx-importer"}) || len(got.Guidance) == 0 || helper.calls != 0 {
+			!slices.Equal(citedTopics(got), []string{buildTopicID}) || len(got.Guidance) == 0 || helper.calls != 0 {
 			t.Fatalf("result = %s/%s missing=%v sources=%v", got.Status, got.Reason, got.MissingCapabilities, citedTopics(got))
 		}
 	})
+}
+
+func TestBuildCapabilityQuestionPhrasings(t *testing.T) {
+	for _, question := range []string{
+		"Does this build have the NGINX importer?",
+		"Are Brotli and Zstandard available in the current binary?",
+		"Which optional features are compiled into this build?",
+		"Does this binary support HTTP/3?",
+	} {
+		if !asksAboutBuildCapabilities(question) {
+			t.Errorf("asksAboutBuildCapabilities(%q) = false", question)
+		}
+	}
+	for _, question := range []string{
+		"How do I build a binary with the NGINX importer?",
+		"How do I build a binary that includes the NGINX importer?",
+		"How can I compile a binary that supports ACME?",
+		"How to build a binary that includes ACME?",
+		"Does building the Admin Console automatically include Ask Jul?",
+		"Does this build include a configuration file?",
+		"How do I configure WAF in the current build?",
+	} {
+		if asksAboutBuildCapabilities(question) {
+			t.Errorf("asksAboutBuildCapabilities(%q) = true", question)
+		}
+	}
+
+	helper := &fakeHelper{result: helperResponse{
+		Content: `{"answer":"The importer is compiled into this build.","citation_topic_ids":["build-capabilities"],"insufficient_evidence":false}`,
+		Egress:  egressSent,
+	}}
+	s := testService(t, true, map[string]bool{"importer": true}, &fakeCredential{data: []byte("test-secret")}, helper)
+	_, got := s.prepareRequest(Request{Question: "Does this build have the NGINX importer?"}, s.build, "operator")
+	if got.Status != statusAvailable || !slices.Contains(citedTopics(got), buildTopicID) {
+		t.Fatalf("alternate capability question = %s/%s sources=%v", got.Status, got.Reason, citedTopics(got))
+	}
+	_, got = s.prepareRequest(Request{Question: "How do I build a binary that includes the NGINX importer?"}, s.build, "operator")
+	if got.Status != statusAvailable || slices.Contains(citedTopics(got), buildTopicID) {
+		t.Fatalf("procedural build question = %s/%s sources=%v", got.Status, got.Reason, citedTopics(got))
+	}
 }
 
 func TestDeclineRetiresPreparedToken(t *testing.T) {

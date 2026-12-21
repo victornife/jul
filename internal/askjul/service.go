@@ -394,7 +394,8 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 		// question ranks as in a fresh session so they cannot crowd out its
 		// own sources; only if it finds none alone is it resolved against
 		// them, and then only when its own words already cover a real share
-		// of an included topic. A follow-up needs one shared term.
+		// of an included topic. A follow-up must share a meaningful portion
+		// of its terms with a carried topic.
 		contextQuestions := make([]string, 0, len(context.Turns))
 		rankCarried := carried
 		if reference != referenceNone {
@@ -474,6 +475,17 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 				lookup = contextQuestions[len(contextQuestions)-1]
 			}
 			ranked := preferNamed(question, withoutGated(s.index.rank(lookup, contextQuestions, rankCarried), avoid), s.build.Capabilities)
+			if asksAboutBuildCapabilities(question) {
+				score := minRelevance
+				for _, candidate := range ranked {
+					if candidate.score > score {
+						score = candidate.score
+					}
+				}
+				ranked = append([]scoredTopic{{
+					topic: s.buildTopic, question: score, score: score, coverage: 1,
+				}}, ranked...)
+			}
 			chosen := selectOpen(ranked, s.build.Capabilities)
 			if named, _ := rankingTerms(question, s.build.Capabilities); named != lookup && left &&
 				len(chosen.topics) == 0 && len(chosen.missing) > 0 &&
@@ -542,14 +554,10 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 					base.Status = statusUnsupported
 					base.Reason = "required_capability_not_compiled"
 					base.MissingCapabilities = chosen.missing
-					// Cite the guidance shown and what is compiled in, a fact of this
-					// binary; with no page for the feature, the build is the guidance.
-					cited := append(append([]corpusTopic{}, chosen.blocked...), s.buildTopic)
-					if len(chosen.blocked) == 0 {
-						base.Guidance = guidanceFor(cited)
-					} else {
-						base.Guidance = guidanceFor(chosen.blocked)
-					}
+					// Do not expose setup excerpts for a feature this binary
+					// cannot serve. Its build facts are the only applicable guidance.
+					cited := []corpusTopic{s.buildTopic}
+					base.Guidance = guidanceFor(cited)
 					base.Citations = s.corpus.citations(cited, s.build)
 				case unresolved:
 					return clarify()

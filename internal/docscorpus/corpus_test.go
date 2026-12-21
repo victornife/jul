@@ -130,6 +130,12 @@ func TestSearchSuppressesUnavailableFeatureAndRanksSupportedDocs(t *testing.T) {
 	if got := NamedCapabilities("DNS discovery in Kubernetes"); containsString(got, "kubernetes") {
 		t.Fatalf("DNS discovery was incorrectly attributed to Kubernetes: %v", got)
 	}
+	if got := NamedCapabilities("Where can I inspect admin Console diagnostics?"); len(got) != 1 || got[0] != "console" {
+		t.Fatalf("admin Console was not classified as a build capability: %v", got)
+	}
+	if got := NamedCapabilities("How does the admin Console's global policy work?"); len(got) != 1 || got[0] != "console" {
+		t.Fatalf("possessive admin Console was not classified as a build capability: %v", got)
+	}
 }
 
 func TestSearchRejectsWeakActionWordMatches(t *testing.T) {

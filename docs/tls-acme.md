@@ -17,6 +17,10 @@ issuance and renewal. Selection is by SNI, so one listener can serve many names.
 
 ### Static certificate
 
+Bring your own certificates to serve HTTPS instead of automatic issuance: set
+the listener's static PEM certificate and private key. This works without the
+ACME build tag; select the listener's names with `server_names`.
+
 ```toml
 [[servers]]
 listen       = "0.0.0.0:443"
@@ -326,6 +330,10 @@ Let's Encrypt staging; those require a separately authorized disposable zone.
 
 ### SNI certificate selection
 
+For front-end TLS on a shared HTTPS listener, SNI selects the server
+certificate for the requested virtual host. This is separate from
+`backend_tls`, which verifies certificates presented by an upstream.
+
 On each handshake the provider matches the client's SNI name in order:
 
 1. **Exact** `server_name` value (for example `api.example.com`).
@@ -333,7 +341,6 @@ On each handshake the provider matches the client's SNI name in order:
 3. **Fallback** to the first-loaded static certificate.
 
 Names are lower-cased; an empty SNI goes straight to the static fallback.
-DNS-01 instead rejects empty, unconfigured and certificate-uncovered SNI.
 
 ### ACME challenges
 
@@ -352,7 +359,8 @@ receive that default before runtime construction.
 The issued server certificate feeds the same SNI, OCSP, TCP and QUIC policy
 as existing ACME certificates. Server-CA trust and client-CA trust are
 independent. The local Pebble matrix exercises all cells with certificate chain,
-SNI and ALPN verification:
+SNI and ALPN verification. For DNS-01, empty, unconfigured or
+certificate-uncovered SNI is rejected.
 
 DNS-01 automatically prefers an available ECDSA P-256 certificate when the
 client supports it, otherwise it serves an available RSA-2048 certificate
@@ -388,18 +396,26 @@ store.
 
 ### Certificate reload semantics
 
+#### Static certificate and client-auth reload
+
 | Source or policy | On configuration reload |
 | --- | --- |
 | Static `cert`/`key` | **Hot reload** — candidate material is parsed during Prepare and the retained listener provider swaps atomically at Publish (#100). |
-| ACME renewal under the running manager | **Automatic** — renewal continues without configuration reload. |
-| ACME enablement, domains, challenge, provider/TSIG, account, issuer, or cache | **Not reloaded** — process-owned manager identity/policy remains restart-bound or deferred. |
-| DNS-01 listener `server_names` | **Hot reload** when still covered by the fixed certificate names; the listener SNI scope swaps atomically. |
-| ACME `ocsp_stapling` | **Hot reload** — an atomic policy on the stable provider wrapper changes new certificate lookups without replacing the ACME manager or listener (#106). |
 | `client_auth` (mTLS) | Stable v2.0.0 is restart-bound. On post-tag `main`, data-plane client-auth policy is hot for new handshakes (#486, Beta); admin listener client auth remains restart-bound. See [mtls.md](mtls.md). |
 
 When configuration is applied through a validated write path, every referenced
 static `cert`/`key` pair is parsed before persistence. A broken or mismatched pair
 fails the apply up front rather than surfacing only during asynchronous reload.
+
+#### ACME certificate reload
+
+| Source or policy | On configuration reload |
+| --- | --- |
+| ACME renewal under the running manager | **Automatic** — renewal continues without configuration reload. |
+| ACME enablement, domains, challenge, provider/TSIG, account, issuer, or cache | **Not reloaded** — process-owned manager identity/policy remains restart-bound or deferred. |
+| DNS-01 listener `server_names` | **Hot reload** when still covered by the fixed certificate names; the listener SNI scope swaps atomically. |
+| ACME `ocsp_stapling` | **Hot reload** — an atomic policy on the stable provider wrapper changes new certificate lookups without replacing the ACME manager or listener (#106). |
+
 ACME-served addresses are skipped because their certificates are obtained at
 handshake time.
 

@@ -1,5 +1,7 @@
 # Download pacing
 
+## Configuration and sizing
+
 Download pacing is an opt-in, process-wide response-body budget. It is
 independent of request quotas and upstream admission. Set it below the
 available uplink capacity, leaving headroom for traffic outside the budget:
@@ -11,6 +13,15 @@ rate_bytes_per_second = 262144
 burst_bytes = 65536
 ```
 
+The sustained rate must be between 1 and 1,073,741,824 bytes/s and the burst
+between 65,536 and 16,777,216 bytes. Pacing is disabled by default; disabled
+settings may be retained. Every Jul process has its own budget, not a
+fleet-wide allocation. Account for the sum of rates and bursts across all
+replicas sharing an uplink, including capacity needed by replicas still
+serving traffic during maintenance.
+
+## Capacity calculations
+
 As an initial estimate, try 80–85% of measured raw ISP/NIC capacity, then
 validate against the actual bottleneck and latency under load. Convert bits/s
 to bytes/s by dividing by eight: 100 Mbit/s is 12,500,000 bytes/s, so an
@@ -18,12 +29,7 @@ to bytes/s by dividing by eight: 100 Mbit/s is 12,500,000 bytes/s, so an
 separately. This policy controls responses only; request bodies use the independent
 [upload pacing](upload-pacing.md) budget.
 
-The sustained rate must be between 1 and 1,073,741,824 bytes/s and the burst
-between 65,536 and 16,777,216 bytes. Pacing is disabled by default; disabled
-settings may be retained. Every Jul process has its own budget, not a
-fleet-wide allocation. Account for the sum of rates and bursts across all
-replicas sharing an uplink, including capacity needed by replicas still
-serving traffic during maintenance.
+## External link shaping
 
 If a hard aggregate link cap is required, pair these per-process budgets with
 operator-managed shaping at the actual shared egress bottleneck, such as a

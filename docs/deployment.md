@@ -186,6 +186,8 @@ sudo systemctl enable --now jul-readonly.service
 `CacheDirectory` and `LogsDirectory` remain writable for the disk cache, the
 ACME certificate cache, and access logs.
 
+#### CI evidence
+
 The [systemd deployment CI journey](../scripts/systemd-deployment-e2e.py)
 starts both shipped units on a disposable Ubuntu runner. It checks the editable
 unit's ownership, initial adoption, Apply, rollback and restart, then checks
@@ -251,6 +253,8 @@ docker run --rm \
   jul:local
 ```
 
+### Build profiles and capability checks
+
 - **Build profile.** The image default is `BUILD_TAGS="console"`: the lean
   core plus the admin Console. It is neither of the two released archive
   profiles. Build those explicitly when you need parity with a release archive:
@@ -263,6 +267,9 @@ docker run --rm \
   ```
 
   `jul capabilities` inside the container reports which features were compiled.
+
+### Build reproducibility
+
 - **Same toolchain as the releases.** The build stage uses the Go version in
   `go.mod`, which is also what the release workflow builds with. The Docker
   deployment CI job fails if the two diverge.
@@ -272,6 +279,9 @@ docker run --rm \
   Dependabot (the `docker` ecosystem in
   [.github/dependabot.yml](../.github/dependabot.yml)) bumps the digests on a
   schedule so the pins stay current without manual toil.
+
+### Runtime config and health
+
 - **Runs out of the box.** The image bakes a container-tailored config
   ([deploy/docker/server.toml](../deploy/docker/server.toml)): it enables the
   admin listener on loopback (so the built-in `HEALTHCHECK` works — see
@@ -289,6 +299,9 @@ docker run --rm \
   listener to a reachable interface, and only then publish that port (or use
   another authenticated, TLS-protected administrative path). The config file
   and key must be readable by the nonroot container user.
+
+### CI evidence
+
 - The [Docker deployment CI journey](../scripts/docker-deployment-e2e.py) builds
   the image and probes its baked site and healthcheck with named volumes. It
   then starts a separate disposable managed profile with a token-protected
@@ -298,6 +311,9 @@ docker run --rm \
   CI fetches the Dockerfile frontend and the same digest-pinned Go build image
   through a mirror to avoid Docker Hub authentication and rate-limit failures;
   the shipped Dockerfile and its image pins are unchanged.
+
+### Deployment variants and operations
+
 - For a **read-only** config, bind-mount your config file read-only:
   `-v /host/server.toml:/etc/jul/server.toml:ro` and skip the `jul-config`
   volume. Your file must enable `[admin]` for the `HEALTHCHECK` to pass, or
@@ -310,6 +326,9 @@ docker run --rm \
   `[admin.tls]`, and bind the listener on a reachable interface before mapping
   `-p 9090:9090`. By default it binds to `127.0.0.1` inside the container and
   is reachable only from inside the container (including its health probe).
+
+### Access logs at high throughput
+
 - **Access logs at high throughput.** The default config writes access logs to
   `stdout` (Docker's log driver). At ≥10,000 req/s this generates several MB/s
   of log output; if Docker's log driver buffers to disk it can fill container
@@ -325,6 +344,8 @@ docker run --rm \
   not suppress process, security, audit, health, metric, or trace output. Do not
   use `sinks = []` as an off setting: an enabled block with an explicit empty
   sink list is rejected. Access-log changes hot-apply (#98) — no restart needed.
+
+### Release-package evidence
 
 The [ordered deployment workflow](../.github/workflows/deployment-journeys-516.yml)
 also builds the full image from the frozen v2.2.0 Git archive. Its routed client
@@ -372,6 +393,8 @@ provisioned token.
 Point `servers.tls.acme.cache_dir`, the disk cache, the access-log file sink, and
 `history_dir` at the matching subdirectories.
 
+### CI evidence
+
 The [Windows service CI journey](../scripts/test-windows-service.ps1) builds and
 expands the full Windows ZIP, installs its default `jul` service and bundled
 scripts on an elevated disposable runner, checks the virtual
@@ -379,6 +402,8 @@ account, then exercises initial managed adoption, Apply, history rollback and
 restart with a loopback admin token. It provisions the fresh protected directory
 and runs a separate ordinary local user to deny config reads and history writes.
 Existing production directories still require their own ACL review.
+
+### Release-package evidence
 
 The [ordered deployment workflow](../.github/workflows/deployment-journeys-516.yml)
 uses unchanged published v2.2.0 full packages for three additional native
@@ -479,7 +504,9 @@ loopback IP SAN, use `-url https://<certificate-name>:<port>/readyz` with a name
 that resolves to the listener from the probe environment. Do not bypass TLS
 verification to make a probe pass.
 
-**Docker** — the image already declares this `HEALTHCHECK` (exec form, no shell),
+### Docker probe
+
+The image already declares this `HEALTHCHECK` (exec form, no shell),
 and its baked config enables the admin listener on loopback so the probe passes
 out of the box:
 
@@ -495,7 +522,9 @@ When your mounted config enables admin TLS, override the image healthcheck with
 an HTTPS `-url` and the required CA/client-certificate options; the baked probe
 is intended for its loopback plaintext default.
 
-**systemd** — confirm the admin endpoint is live after start:
+### systemd probe
+
+Confirm the admin endpoint is live after start:
 
 ```ini
 ExecStartPost=/usr/local/bin/jul healthcheck --config /etc/jul/server.toml --ready --quiet
@@ -504,7 +533,9 @@ ExecStartPost=/usr/local/bin/jul healthcheck --config /etc/jul/server.toml --rea
 For admin TLS, include `-ca-file` and, if required, the client certificate/key;
 use a full `-url` when the certificate name differs from the listener address.
 
-**Kubernetes** — use it as an exec probe (no `curl` needed in the image):
+### Kubernetes exec probes
+
+Use the healthcheck as an exec probe (no `curl` needed in the image):
 
 ```yaml
 livenessProbe:
@@ -549,18 +580,27 @@ maturity.
 
 Measured in the #422 host-fault runs ([soak-evidence.md](soak-evidence.md)):
 
+### Memory and file descriptors
+
 - **Memory (cgroup `MemoryMax`, container `--memory`).** The Go runtime does
   not derive a heap limit from the cgroup. Set `GOMEMLIMIT` to roughly 75% of
   the memory limit (for example `Environment=GOMEMLIMIT=750MiB` with
-  `MemoryMax=1G`); without it a memory cache near its cap plus concurrent large
-  responses was OOM-killed by the kernel within seconds under a 192 MiB limit.
+  `MemoryMax=1G`).
   Size `[cache] memory_max_size` well inside that budget.
 - **File descriptors (`LimitNOFILE`, `ulimit -n`).** At the limit Jul keeps
   serving what it can: accepts back off, upstream dials fail with
   `proxy_overloaded` and are **not** counted against backend health, and
   service returns as soon as descriptors free. Allow for two descriptors per
   proxied connection plus idle upstream keep-alives.
-- **Storage.** Bound the access log (`rotate_max_mb` × (`rotate_keep` + 1))
+
+### Memory-limit evidence
+
+Without `GOMEMLIMIT`, a memory cache near its cap plus concurrent large
+responses was OOM-killed by the kernel within seconds under a 192 MiB limit.
+
+### Storage budgets
+
+Bound the access log (`rotate_max_mb` × (`rotate_keep` + 1))
   and the disk cache (`disk_max_size`) so together they fit the filesystem
   with headroom. When storage is exhausted, access-log and disk-cache write
   failures are logged (throttled), and a managed apply whose configuration persistence fails returns

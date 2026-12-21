@@ -22,7 +22,7 @@ when the `http3` tag is present, HTTP/3 over QUIC.
 - [How it works](#how-it-works)
 - [Configuration](#configuration)
 - [Modes](#modes)
-- [Per-location enforcement](#per-location-enforcement)
+- [Client-certificate enforcement by path](#client-certificate-enforcement-by-path)
 - [Identity variables](#identity-variables)
 - [Certificate revocation (CRL)](#certificate-revocation-crl)
 - [SAN allow-list](#san-allow-list)
@@ -116,31 +116,25 @@ When multiple server blocks share one listen address, the strongest mode wins
 and the CA bundles, SAN allow-lists, and CRLs are unioned, so a client is
 admitted if any block on that address would admit it.
 
-## Per-location enforcement
+## Client-certificate enforcement by path
 
-`mode = "require"` is listener-wide. To keep a listener mostly open but lock down
-a subtree, use `mode = "request"` and set `require_client_cert` on the protected
-locations:
+`mode = "require"` is listener-wide. To leave a listener open generally but
+require verified certificates under `/admin`, use `mode = "request"` and set
+`require_client_cert` on that route:
 
 ```toml
-  [servers.tls.client_auth]
-  mode = "request"
-  ca_file = "/etc/jul/clients-ca.pem"
+[servers.tls.client_auth]
+mode = "request"
+ca_file = "/etc/jul/clients-ca.pem"
 
-  # Public — no certificate needed.
-  [[servers.locations]]
-  match = { type = "exact", path = "/health" }
-  return = 204
-
-  # Locked — a verified client certificate is mandatory here.
-  [[servers.locations]]
-  match = { type = "prefix", path = "/admin" }
-  proxy_pass = "http://127.0.0.1:9000"
-  require_client_cert = true
+[[servers.locations]]
+match = { type = "prefix", path = "/admin" }
+proxy_pass = "http://127.0.0.1:9000"
+require_client_cert = true
 ```
 
-A request to `/admin` without a verified certificate gets a 403; `/health`
-stays open.
+The listener can still serve anonymous traffic on other paths.
+Unauthenticated access to `/admin` gets a 403.
 
 ## Identity variables
 

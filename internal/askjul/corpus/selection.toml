@@ -31,6 +31,180 @@ source = "docs/cli.md"
 heading = "`jul import nginx`"
 capabilities = ["importer"]
 
+[[topics]]
+id = "migration-import-usage"
+source = "docs/nginx-importer.md"
+heading = "Usage"
+capabilities = ["importer"]
+
+[[topics]]
+id = "migration-include-security"
+source = "docs/nginx-importer.md"
+heading = "Include security"
+capabilities = ["importer"]
+
+[[topics]]
+id = "migration-assessment-provenance"
+source = "docs/nginx-importer.md"
+heading = "Assessment, provenance, and includes — MIG-ASSESS (`Beta` / `released`)"
+capabilities = ["importer"]
+
+[[topics]]
+id = "migration-known-limitations"
+source = "docs/nginx-importer.md"
+heading = "Known limitations"
+capabilities = ["importer"]
+
+[[topics]]
+id = "discovery-how-it-works"
+source = "docs/service-discovery.md"
+heading = "How it works"
+capabilities = []
+
+[[topics]]
+id = "discovery-dns"
+source = "docs/service-discovery.md"
+heading = "DNS"
+capabilities = []
+
+[[topics]]
+id = "discovery-dns-srv"
+source = "docs/service-discovery.md"
+heading = "DNS SRV"
+capabilities = []
+
+[[topics]]
+id = "discovery-consul"
+source = "docs/service-discovery.md"
+heading = "Consul"
+capabilities = ["consul"]
+
+[[topics]]
+id = "discovery-kubernetes"
+source = "docs/service-discovery.md"
+heading = "Kubernetes"
+capabilities = ["kubernetes"]
+
+[[topics]]
+id = "discovery-hot-reload"
+source = "docs/service-discovery.md"
+heading = "Hot reload"
+capabilities = []
+
+[[topics]]
+id = "discovery-backend-identity"
+source = "docs/service-discovery.md"
+heading = "Backend identity"
+capabilities = []
+
+[[topics]]
+id = "discovery-metrics"
+source = "docs/service-discovery.md"
+heading = "Metrics"
+capabilities = []
+
+[[topics]]
+id = "discovery-behaviour-matrix"
+source = "docs/service-discovery.md"
+heading = "Behaviour matrix"
+capabilities = []
+
+[[topics]]
+id = "compression-supported-encoders"
+source = "docs/compression.md"
+heading = "Encoder selection"
+capabilities = []
+
+[[topics]]
+id = "compression-gzip-core"
+source = "docs/compression.md"
+heading = "gzip (core)"
+capabilities = []
+
+[[topics]]
+id = "compression-brotli"
+source = "docs/compression.md"
+heading = "Brotli"
+capabilities = ["brotli"]
+
+[[topics]]
+id = "compression-zstd"
+source = "docs/compression.md"
+heading = "Zstandard"
+capabilities = ["zstd"]
+
+[[topics]]
+id = "compression-negotiation"
+source = "docs/compression.md"
+heading = "Negotiation"
+capabilities = []
+
+[[topics]]
+id = "compression-eligibility"
+source = "docs/compression.md"
+heading = "When compression applies"
+capabilities = []
+
+[[topics]]
+id = "admin-api-transport"
+source = "docs/admin-api.md"
+heading = "Transport: TLS or loopback, on every authenticated route"
+capabilities = []
+
+[[topics]]
+id = "admin-api-authentication"
+source = "docs/admin-api.md"
+heading = "Authentication and authorization"
+capabilities = []
+
+[[topics]]
+id = "admin-api-versioning"
+source = "docs/admin-api.md"
+heading = "Versioning"
+capabilities = []
+
+[[topics]]
+id = "console-enabling"
+source = "docs/console.md"
+heading = "Enabling the console"
+capabilities = ["console"]
+
+[[topics]]
+id = "console-status-panel"
+source = "docs/console.md"
+heading = "Status"
+capabilities = ["console"]
+
+[[topics]]
+id = "console-upstreams-panel"
+source = "docs/console.md"
+heading = "Upstreams"
+capabilities = ["console"]
+
+[[topics]]
+id = "console-certificates-panel"
+source = "docs/console.md"
+heading = "Certificates"
+capabilities = ["console"]
+
+[[topics]]
+id = "console-history-panel"
+source = "docs/console.md"
+heading = "History & rollback"
+capabilities = ["console"]
+
+[[topics]]
+id = "console-api-panel-map"
+source = "docs/console.md"
+heading = "API endpoint to panel map"
+capabilities = ["console"]
+
+[[topics]]
+id = "compression-configuration"
+source = "docs/compression.md"
+heading = "Config reference"
+capabilities = []
+
 # Feature-family coverage (#804). Operator-facing excerpts only: the full
 # documents do not fit the corpus budget. docs/ask-jul-coverage.yaml maps
 # each family to these topic ids and checks their capabilities.
@@ -112,6 +286,300 @@ source = "docs/grpc-transcoding.md"
 heading = "Known limitations"
 capabilities = ["grpc"]
 
+[[topics]]
+id = "mtls-how-it-works"
+source = "docs/mtls.md"
+heading = "How it works"
+capabilities = []
+
+[[topics]]
+id = "mtls-configuration"
+source = "docs/mtls.md"
+heading = "Configuration"
+capabilities = []
+
+[[topics]]
+id = "mtls-modes"
+source = "docs/mtls.md"
+heading = "Modes"
+capabilities = []
+
+[[topics]]
+id = "mtls-route-client-auth"
+source = "docs/mtls.md"
+heading = "Client-certificate enforcement by path"
+capabilities = []
+
+[[topics]]
+id = "mtls-crl"
+source = "docs/mtls.md"
+heading = "Certificate revocation (CRL)"
+capabilities = []
+
+[[topics]]
+id = "acme-sni-certificate-selection"
+source = "docs/tls-acme.md"
+heading = "SNI certificate selection"
+capabilities = []
+
+[[topics]]
+id = "acme-certificate-reload-semantics"
+source = "docs/tls-acme.md"
+heading = "Static certificate and client-auth reload"
+capabilities = []
+
+[[topics]]
+id = "egress-quick-start"
+source = "docs/egress.md"
+heading = "Quick start"
+capabilities = []
+
+[[topics]]
+id = "egress-allow-rule-semantics"
+source = "docs/egress.md"
+heading = "Semantics & precedence"
+capabilities = []
+
+[[topics]]
+id = "egress-errors"
+source = "docs/egress.md"
+heading = "Errors"
+capabilities = []
+
+[[topics]]
+id = "egress-metrics-and-logs"
+source = "docs/egress.md"
+heading = "Metrics, logs, and diagnostics"
+capabilities = []
+
+[[topics]]
+id = "security-posture-findings"
+source = "docs/security-posture.md"
+heading = "Current findings for external monitoring"
+capabilities = []
+
+[[topics]]
+id = "security-posture-admin-hardening"
+source = "docs/security-posture.md"
+heading = "Admin listener hardening checklist"
+capabilities = []
+
+[[topics]]
+id = "security-posture-secret-handling"
+source = "docs/security-posture.md"
+heading = "Secret handling"
+capabilities = []
+
+[[topics]]
+id = "admin-oidc-setup"
+source = "docs/admin-oidc.md"
+heading = "Configure and register the callback"
+capabilities = ["console"]
+
+[[topics]]
+id = "ratelimit-policy-scope"
+source = "docs/ratelimit.md"
+heading = "Policy scope"
+capabilities = []
+
+[[topics]]
+id = "ratelimit-key-strategies"
+source = "docs/ratelimit.md"
+heading = "Key strategies"
+capabilities = []
+
+[[topics]]
+id = "ratelimit-application-quotas"
+source = "docs/ratelimit.md"
+heading = "Composable application quotas (#745 Beta)"
+capabilities = []
+
+[[topics]]
+id = "ratelimit-early-admission"
+source = "docs/ratelimit.md"
+heading = "Early admission (#746 Beta)"
+capabilities = []
+
+[[topics]]
+id = "ratelimit-connection-cap"
+source = "docs/ratelimit.md"
+heading = "Connection cap"
+capabilities = []
+
+[[topics]]
+id = "ratelimit-console-global-policy"
+source = "docs/ratelimit.md"
+heading = "Console global-policy behavior (#81)"
+capabilities = ["console"]
+
+[[topics]]
+id = "download-response-accounting"
+source = "docs/download-pacing.md"
+heading = "Accounting and supported traffic"
+capabilities = []
+
+[[topics]]
+id = "download-response-operations"
+source = "docs/download-pacing.md"
+heading = "Operate and verify"
+capabilities = []
+
+[[topics]]
+id = "upload-body-configuration"
+source = "docs/upload-pacing.md"
+heading = "Configuration"
+capabilities = []
+
+[[topics]]
+id = "upload-body-eligibility"
+source = "docs/upload-pacing.md"
+heading = "Eligibility"
+capabilities = []
+
+[[topics]]
+id = "upload-body-accounting"
+source = "docs/upload-pacing.md"
+heading = "Accounting"
+capabilities = []
+
+[[topics]]
+id = "upload-body-operations"
+source = "docs/upload-pacing.md"
+heading = "Operator surfaces"
+capabilities = []
+
+[[topics]]
+id = "observability-route-metrics"
+source = "docs/observability.md"
+heading = "Per-route HTTP metrics"
+capabilities = []
+
+[[topics]]
+id = "observability-runtime-resources"
+source = "docs/observability.md"
+heading = "Runtime resources and capacity (#431)"
+capabilities = []
+
+[[topics]]
+id = "observability-otel-tracing"
+source = "docs/observability.md"
+heading = "OpenTelemetry tracing"
+capabilities = ["otel"]
+
+[[topics]]
+id = "observability-access-log-sinks"
+source = "docs/observability.md"
+heading = "Access-log sinks"
+capabilities = []
+
+[[topics]]
+id = "observability-access-log-fields"
+source = "docs/observability.md"
+heading = "Access-log fields"
+capabilities = []
+
+[[topics]]
+id = "observability-health-readiness"
+source = "docs/observability.md"
+heading = "Health and readiness"
+capabilities = []
+
+[[topics]]
+id = "config-fastcgi-uwsgi"
+source = "docs/configuration.md"
+heading = "PHP-FPM and CGI parameters"
+capabilities = []
+
+[[topics]]
+id = "http-uwsgi-setup"
+source = "docs/configuration.md"
+heading = "uWSGI application setup"
+capabilities = []
+
+[[topics]]
+id = "config-request-predicates"
+source = "docs/configuration.md"
+heading = "Predicate setup"
+capabilities = []
+
+[[topics]]
+id = "config-response-header-operations"
+source = "docs/configuration.md"
+heading = "Ordered response-header operations"
+capabilities = []
+
+[[topics]]
+id = "config-cors-setup"
+source = "docs/configuration.md"
+heading = "CORS setup"
+capabilities = []
+
+[[topics]]
+id = "config-request-predicate-constraints"
+source = "docs/configuration.md"
+heading = "Predicate safety and matching"
+capabilities = []
+
+[[topics]]
+id = "config-response-header-validation"
+source = "docs/configuration.md"
+heading = "Response-header safety"
+capabilities = []
+
+[[topics]]
+id = "config-cors-matching"
+source = "docs/configuration.md"
+heading = "CORS policy quick reference"
+capabilities = []
+
+[[topics]]
+id = "download-response-configuration"
+source = "docs/download-pacing.md"
+heading = "Configuration and sizing"
+capabilities = []
+
+[[topics]]
+id = "config-inspection-governor"
+source = "docs/configuration.md"
+heading = "`[global.inspection]`"
+capabilities = []
+
+[[topics]]
+id = "stream-proxy-protocol"
+source = "docs/stream-proxy.md"
+heading = "PROXY protocol setup"
+capabilities = ["stream_proxy"]
+
+[[topics]]
+id = "stream-udp-proxying"
+source = "docs/stream-proxy.md"
+heading = "UDP session setup"
+capabilities = ["stream_proxy"]
+
+[[topics]]
+id = "upstreams-passive-health-attribution"
+source = "docs/upstreams.md"
+heading = "Passive-health quick reference"
+capabilities = []
+
+[[topics]]
+id = "config-admin-mtls-setup"
+source = "docs/configuration.md"
+heading = "Require admin listener client certificates"
+capabilities = []
+
+[[topics]]
+id = "deployment-resource-limits"
+source = "docs/deployment.md"
+heading = "Memory and file descriptors"
+capabilities = []
+
+[[topics]]
+id = "wasm-unused-declarations"
+source = "docs/plugins.md"
+heading = "Idle and unused plugin declarations"
+capabilities = ["wasm_plugins"]
+
 [[questions]]
 id = "first-proxy"
 text = "How do I start and validate a first reverse proxy?"
@@ -154,6 +622,13 @@ capabilities = ["importer"]
 [[documents]]
 source = "docs/getting-started.md"
 prefix = "start"
+exclude = [
+  "Next steps",
+  "Getting started",
+  "Prerequisites",
+  "Starting the server with a config file",
+  "CLI help, version, and shell completion",
+]
 
 [documents.section_capabilities]
 "Enable the admin console" = ["console"]
@@ -162,6 +637,15 @@ prefix = "start"
 [[documents]]
 source = "docs/cli.md"
 prefix = "cli"
+exclude = [
+  "`jul ask`",
+  "`jul lint`",
+  "`jul fmt`",
+  "`jul completion`",
+  "`jul version-key init`",
+  "Local CLI reference",
+  "`jul doctor`",
+]
 
 [documents.section_capabilities]
 "`jul waf`" = ["waf"]
@@ -169,16 +653,23 @@ prefix = "cli"
 [[documents]]
 source = "docs/zeroconf.md"
 prefix = "zeroconf"
-exclude = ["Benchmarks"]
+exclude = ["Benchmarks", "GA status"]
 
 [[documents]]
 source = "docs/practical-guide.md"
 prefix = "guide"
+exclude = [
+  "What is still missing or outside our current scope",
+  "Grow, and move on when it serves you",
+  "Jul.IA — From Vision to a Running Application",
+  "When Jul.IA is a useful choice",
+]
 
 
 [[documents]]
 source = "docs/troubleshooting.md"
 prefix = "troubleshoot"
+exclude = ["Startup", "Soak & load-test interpretation"]
 
 [documents.section_capabilities]
 "Admin Console" = ["console"]
@@ -189,10 +680,13 @@ prefix = "troubleshoot"
 source = "docs/diagnostics.md"
 prefix = "diagnostics"
 
+[documents.section_capabilities]
+"Console diagnostics guidance (#445)" = ["console"]
 
 [[documents]]
 source = "docs/health.md"
 prefix = "health"
+exclude = ["Configuration reference", "GA status"]
 
 [[documents]]
 source = "docs/remote-cli.md"
@@ -202,12 +696,55 @@ prefix = "remote"
 "WAF outcome events (`jul waf events`)" = ["waf"]
 
 [[documents]]
-source = "docs/deployment-journeys.md"
-prefix = "journeys"
+source = "docs/deployment.md"
+prefix = "deployment"
+split = [
+  "Docker",
+  "systemd (Linux)",
+  "Read-only — `jul-readonly.service`",
+  "Windows service",
+]
+exclude = [
+  "Contents",
+  "The two shapes",
+  "Configuration authority",
+  "Directory layout",
+  "Health checks",
+  "Behind a reverse proxy or load balancer",
+  "What writes where",
+  "Resource limits",
+  "Shared administration with OIDC",
+  "Effective version confidentiality (#644, unreleased)",
+  "Plugins and MemoryDenyWriteExecute",
+  "CI evidence",
+  "Release-package evidence",
+  "Build reproducibility",
+  "Access logs at high throughput",
+  "Optional external operational alerts",
+]
 
 [[documents]]
 source = "docs/configuration.md"
 prefix = "config"
+exclude = [
+  "Strict TOML decoding and compatibility aliases",
+  "Declared sharing intent (`[servers.locations.sharing]`)",
+  "Request predicates",
+  "Response headers and CORS",
+  "Static file serving",
+  "Reverse proxy",
+  "FastCGI / uWSGI",
+  "gRPC transcoding (`[servers.locations.grpc_transcode]`, `grpc` build tag)",
+  "Redirect / control",
+  "Illustrative combined configuration",
+  "`[admin.tls.client_auth]`",
+  "MIME policy and response expiration",
+  "Admin Console/upload reloadability",
+  "Effective version confidentiality (#644, unreleased)",
+  "CLI JSON output",
+  "HTTP proxying to Unix sockets (#407)",
+]
+split = ["`[[servers.locations]]`", "`[admin]`", "`[admin.tls]`"]
 
 [documents.section_capabilities]
 "gRPC ↔ JSON transcoding (`grpc` build tag)" = ["grpc"]
@@ -215,16 +752,27 @@ prefix = "config"
 "HTTP/3 (QUIC)" = ["http3"]
 "`[plugins.<name>]`" = ["wasm_plugins"]
 "`[[stream]]`" = ["stream_proxy"]
+"Offered-ALPN TCP stream rules" = ["stream_proxy"]
 
 [[documents]]
 source = "docs/core-http.md"
 prefix = "http"
-exclude = ["Metrics", "Benchmarks", "See also"]
+exclude = ["Metrics", "Benchmarks", "See also", "Security / threat notes", "FastCGI / uWSGI"]
 
 [[documents]]
 source = "docs/upstreams.md"
 prefix = "upstreams"
-split = ["Retry"]
+split = ["Retry", "Admission and overload control"]
+exclude = [
+  "Contents",
+  "Requests versus sockets",
+  "Passive-health attribution",
+  "Reload",
+  "Scope",
+  "Sizing the limits",
+  "The accounting model in one place",
+  "Why two in-flight numbers disagree",
+]
 
 [[documents]]
 source = "docs/reload-semantics.md"
@@ -237,45 +785,81 @@ exclude = [
   "HTTP handler-generation retirement (resource teardown)",
   "HR-06B admin operational generation",
   "Final bounded runtime-policy transitions (#106)",
+  "The apply preflight (truthfulness gate)",
+  "Reload timeout and deadlines (`[global].reload_timeout`)",
+  "Planned-restart staging",
 ]
 
 
 [[documents]]
 source = "docs/secrets.md"
 prefix = "secrets"
-exclude = ["Benchmarks"]
+exclude = ["Benchmarks", "GA status"]
 
 
 [[documents]]
 source = "docs/auth.md"
 prefix = "auth"
-exclude = ["Benchmarks", "See also"]
+exclude = ["Benchmarks", "See also", "GA status", "Reload & resource lifecycle"]
 
 [[documents]]
 source = "docs/tls-acme.md"
 prefix = "acme"
-capabilities = ["acme"]
-exclude = ["Metrics", "Benchmarks", "See also"]
+exclude = [
+  "Metrics",
+  "Benchmarks",
+  "See also",
+  "GA status",
+  "DNS-01 manual recovery",
+  "Delegation and propagation",
+]
+split = ["Quick start", "Configuration reference", "Behaviour matrix", "DNS-01 with RFC 2136 and TSIG"]
+
+[documents.section_capabilities]
+"Automatic HTTPS (ACME)" = ["acme"]
+"`[servers.tls.acme]`" = ["acme"]
+"DNS-01 with RFC 2136 and TSIG" = ["acme"]
+"Behaviour matrix" = ["acme"]
+"ACME challenges" = ["acme"]
+"DNS-01 TLS and mTLS compatibility" = ["acme"]
+"ACME certificate reload" = ["acme"]
+"Restart-required ACME changes" = ["acme"]
+"Egress allow-list prerequisites" = ["acme"]
+"Limits" = ["acme"]
+"Security / threat notes" = ["acme"]
+"Verification" = ["acme"]
 
 [[documents]]
 source = "docs/http3.md"
 prefix = "http3"
-exclude = ["Benchmarks"]
+exclude = ["Benchmarks", "GA status"]
 capabilities = ["http3"]
 
 [[documents]]
 source = "docs/grpc-proxy.md"
 prefix = "grpc"
-exclude = ["Benchmarks", "See also"]
+exclude = ["Benchmarks", "See also", "GA status"]
 capabilities = ["grpc"]
 
 [[documents]]
 source = "docs/stream-proxy.md"
 prefix = "stream"
+exclude = ["PROXY protocol", "UDP proxying"]
+capabilities = ["stream_proxy"]
+
+[[documents]]
+source = "docs/stream-alpn.md"
+prefix = "stream-alpn"
+exclude = [
+  "Input and resource boundaries",
+  "Reload and management",
+  "Security and migration limits",
+]
+split = ["Configuration and precedence"]
 capabilities = ["stream_proxy"]
 
 [[documents]]
 source = "docs/otel.md"
 prefix = "otel"
-exclude = ["Benchmarks"]
+exclude = ["Benchmarks", "GA status"]
 capabilities = ["otel"]

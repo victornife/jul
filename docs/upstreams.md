@@ -543,6 +543,23 @@ the same downgrade one hop later.
 
 ### Passive-health attribution
 
+#### Passive-health quick reference
+
+Backend connect/reset/read/write failures, transport timeouts and malformed
+protocol exchanges count against passive health. Client cancellation, caller
+deadlines, Jul-owned retry deadlines, admission/policy failures and route-level
+TLS identity rejection stay neutral. Local file-descriptor exhaustion
+(`EMFILE`/`ENFILE`/`WSAEMFILE`) is neutral `proxy_overloaded`, not an unhealthy
+backend.
+
+An HTTP status is success by default, neutral when selected only in `retry_on`,
+and failure when selected in `circuit_on`, independently of retries. A neutral
+half-open attempt returns its probe slot without closing or reopening the
+circuit. Verify the bounded reason and attempts with `jul diagnose` for the
+request; do not infer circuit health from the client-facing status alone.
+
+#### Protocol attribution reference
+
 Every pooled adapter classifies an attempt before mutating shared passive
 health. The classifier owns one bounded reason and one explicit circuit
 consequence; adapters do not infer ownership after calling `MarkFailure`.
@@ -678,6 +695,24 @@ how a configuration comes to mean something its author did not intend. Removal i
 next major release.
 
 ### Rollout and rollback for `retry_on` and `circuit_on`
+
+#### Verify retries for one request
+
+Enable access logging and send a request with a known `X-Request-ID`. A reader
+needs `status:read` and `observability:read`. Inspect that request's upstream
+attempts with the native Diagnose walkthrough:
+
+```sh
+jul diagnose --endpoint http://127.0.0.1:9090 --token-file ./reader.token \
+  --host example.test --path /api/ --request-id retry-1
+```
+
+Compare `Attempt` entries and `Responded` with the serving target and request
+ID. Several attempts prove a retry was observed for that request, not merely
+configured. Missing access evidence is not proof of no retry. See
+[First use](ask-jul.md#first-use) for sending and correlating the request.
+
+#### Canary rollout
 
 Both keys are default-off. Enable them on a single canary replica first, always paired with a finite
 `retry_budget_percent` (for example `10`) and `retry_deadline` (for example `2s`):

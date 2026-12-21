@@ -629,6 +629,7 @@ var capabilityNames = map[string][]string{
 	"acme":         {"acme", "let's encrypt", "letsencrypt"},
 	"brotli":       {"brotli"},
 	"consul":       {"consul"},
+	"console":      {"admin console", "admin console's"},
 	"grpc":         {"transcoding", "transcode"},
 	"http3":        {"http3", "http/3", "http 3", "quic"},
 	"importer":     {"importer", "nginx import"},

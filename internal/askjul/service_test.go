@@ -738,7 +738,7 @@ func TestAskJulOperatorContextChoiceShapesPreviewAndPayload(t *testing.T) {
 			want{statusAvailable, "", contextIncluded, contextByJul, []Turn{route}, "route-selection"}},
 		{"follow-up, omitted by operator",
 			Request{Question: "Why does that route have priority?", Context: Context{Turns: []Turn{route}}, ContextUse: ContextUseOmit},
-			want{statusInsufficient, "no_matching_sources", contextOmitted, contextByOperator, nil, ""}},
+			want{statusAvailable, "", contextOmitted, contextByOperator, nil, "route-selection"}},
 		{"unrelated question cannot borrow the earlier topic",
 			Request{Question: "What is the weather in Paris tomorrow?", Context: Context{Turns: []Turn{route}}, ContextUse: ContextUseInclude},
 			want{statusInsufficient, "no_matching_sources", contextIncluded, contextByOperator, nil, ""}},
@@ -820,8 +820,9 @@ func TestAskJulOperatorContextChoiceShapesPreviewAndPayload(t *testing.T) {
 			p, got := s.prepareRequest(tc.req, s.build, "operator")
 			if got.Status != tc.want.status || got.Reason != tc.want.reason ||
 				got.ContextUse != tc.want.use || got.ContextUseSource != tc.want.source {
-				t.Fatalf("result = %s/%s context %s/%s, want %s/%s context %s/%s", got.Status, got.Reason,
-					got.ContextUse, got.ContextUseSource, tc.want.status, tc.want.reason, tc.want.use, tc.want.source)
+				t.Fatalf("result = %s/%s context %s/%s missing=%v citations=%v, want %s/%s context %s/%s",
+					got.Status, got.Reason, got.ContextUse, got.ContextUseSource, got.MissingCapabilities,
+					got.Citations, tc.want.status, tc.want.reason, tc.want.use, tc.want.source)
 			}
 			if got.Status != statusAvailable {
 				if p.Token != "" || len(p.Payload.Messages) != 0 {

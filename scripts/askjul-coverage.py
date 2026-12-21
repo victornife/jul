@@ -224,7 +224,7 @@ def check(manifest: dict, owners: Owners) -> list[str]:
                 errors.append(f"{where}: API surface {path} is not in docs/generated/openapi.json")
 
         for stage in STAGES:
-            errors.extend(check_stage(where, stage, family.get(stage), requires, matched, owners))
+            errors.extend(check_stage(where, stage, family.get(stage), requires, optional, matched, owners))
 
     for feature_id in sorted(set(owners.features) - set(assigned)):
         errors.append(f"feature {feature_id} in docs/feature-status.yaml has no coverage family")
@@ -236,8 +236,8 @@ def check(manifest: dict, owners: Owners) -> list[str]:
     return errors
 
 
-def check_stage(where: str, stage: str, entry: dict | None, requires: set[str], matched: set[str],
-                owners: Owners) -> list[str]:
+def check_stage(where: str, stage: str, entry: dict | None, requires: set[str], optional: set[str],
+                matched: set[str], owners: Owners) -> list[str]:
     where = f"{where} {stage}"
     if not isinstance(entry, dict):
         return [f"{where}: missing stage entry"]
@@ -267,7 +267,15 @@ def check_stage(where: str, stage: str, entry: dict | None, requires: set[str], 
         errors.append(f"{where}: {level} explain needs embedded corpus topics")
     cases = [owners.cases[c] for c in cited if c in owners.cases]
     for case in cases:
-        if not any(turn.sources & matched for turn in case.turns):
+        has_family_source = any(turn.sources & matched for turn in case.turns)
+        has_capability_evidence = any(
+            turn.status == "unsupported"
+            and turn.missing
+            and bool(turn.missing & (requires | optional))
+            and turn.sources == {"build-capabilities"}
+            for turn in case.turns
+        )
+        if not has_family_source and not has_capability_evidence:
             errors.append(f"{where}: case {case.id} cites none of the family's topics")
     if level != "qualified":
         return errors
@@ -283,16 +291,18 @@ def check_stage(where: str, stage: str, entry: dict | None, requires: set[str], 
         if not having:
             errors.append(f"{where}: qualified explain needs a full-build case that is grounded")
     conversations = [c for c in cases if c.kind == "conversation_cases"]
-    follow_up = any(prev.sources & matched and turn.sources & matched
-                    for c in conversations for prev, turn in zip(c.turns, c.turns[1:]))
-    switch = any(prev.sources and not prev.sources & matched and turn.sources & matched
-                 for c in conversations for prev, turn in zip(c.turns, c.turns[1:]))
-    if not follow_up:
-        errors.append(f"{where}: qualified explain needs a conversation case whose follow-up stays on the "
-                      "family's topics")
-    if not switch:
-        errors.append(f"{where}: qualified explain needs a conversation case that switches to the family "
-                      "from another topic")
+    for profile in (("full",) if requires else ("lean", "full")):
+        applicable = [c for c in conversations if c.build in (profile, "any")]
+        follow_up = any(prev.sources & matched and turn.sources & matched
+                        for c in applicable for prev, turn in zip(c.turns, c.turns[1:]))
+        switch = any(prev.sources and not prev.sources & matched and turn.sources & matched
+                     for c in applicable for prev, turn in zip(c.turns, c.turns[1:]))
+        if not follow_up:
+            errors.append(f"{where}: qualified explain needs a conversation case whose follow-up stays on the "
+                          f"family's topics ({profile})")
+        if not switch:
+            errors.append(f"{where}: qualified explain needs a conversation case that switches to the family "
+                          f"from another topic ({profile})")
     return errors
 
 

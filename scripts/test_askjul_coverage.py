@@ -79,6 +79,31 @@ class CoverageCheckTest(unittest.TestCase):
         errors = self.check(mutate)
         self.assertFails(errors, "family caching explain: case upstreams-follow-up cites none of the family's topics")
 
+    def test_unsupported_case_uses_only_relevant_capability_evidence(self):
+        case_type = COVERAGE["Case"]
+        turn_type = COVERAGE["Turn"]
+
+        def errors_for(missing):
+            owners = copy.copy(OWNERS)
+            owners.cases = {
+                **OWNERS.cases,
+                "waf-capability-only": case_type(
+                    "waf-capability-only", "open_cases", "lean",
+                    [turn_type("unsupported", {"build-capabilities"}, set(missing))],
+                ),
+            }
+
+            def mutate(manifest):
+                entry = family(manifest, "waf")["explain"]
+                entry["level"] = "partial"
+                entry["note"] = "Capability-only unsupported result."
+                entry["cases"] = ["waf-capability-only"]
+
+            return self.check(mutate, owners)
+
+        self.assertEqual(errors_for({"waf"}), [])
+        self.assertFails(errors_for({"acme"}), "case waf-capability-only cites none of the family's topics")
+
     def test_required_capability_cannot_be_downgraded_to_optional(self):
         def downgrade(manifest):
             waf = family(manifest, "waf")
@@ -113,6 +138,20 @@ class CoverageCheckTest(unittest.TestCase):
         errors = self.check(follow_up_only)
         self.assertFalse(any("follow-up stays" in error for error in errors), errors)
         self.assertFails(errors, "family caching explain: qualified explain needs a conversation case that switches")
+
+    def test_core_conversations_cannot_be_qualified_by_only_one_profile(self):
+        for family_id, case_id, scope in (
+            ("routes", "routes-follow-up-test-full", "follow-up"),
+            ("upstreams", "upstreams-switch-from-routes-full", "switches"),
+            ("config-lifecycle", "lifecycle-switch-from-cache-full", "switches"),
+        ):
+            with self.subTest(family=family_id):
+                def mutate(manifest):
+                    family(manifest, family_id)["explain"]["cases"].remove(case_id)
+                errors = self.check(mutate)
+                self.assertTrue(any(f"family {family_id} explain:" in error and
+                                    scope in error and "(full)" in error
+                                    for error in errors), errors)
 
     def test_conversation_cases_load_every_turn(self):
         case = OWNERS.cases["cache-bypass-follow-up"]

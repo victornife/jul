@@ -493,7 +493,7 @@ func classifyReference(question string) (string, referenceKind) {
 			// ("How does Jul pick its listener?", "requests … keep their
 			// headers"); "What is its default?" points back.
 			k = referenceWithContent
-			if q.subjectNamed(i) || (w == "their" && q.earlierPlural(i)) ||
+			if q.subjectNamed(i) || q.antecedent(i) == antecedentNamed || (w == "their" && q.earlierPlural(i)) ||
 				(q.at(i+1).word == "own" && q.quantified(i)) {
 				k = referenceNone
 			}

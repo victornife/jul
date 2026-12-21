@@ -31,6 +31,10 @@ const (
 	// relativeCutoff keeps secondary sources only when they are comparably
 	// relevant to the best match.
 	relativeCutoff = 0.45
+	// prominentSourceCutoff lets a high-relevance source use more than an
+	// even share of the excerpt budget when doing so still leaves room for
+	// the remaining selected sources.
+	prominentSourceCutoff = 0.9
 	// contextWeight scales terms from carried-forward questions so they steer
 	// a follow-up without outweighing what the operator just asked.
 	contextWeight = 0.4
@@ -41,14 +45,14 @@ const (
 	// that the best topic must contain. It rejects questions that match the
 	// corpus on one incidental word.
 	minCoverage = 0.5
-	// includedCoverage is the share of the question's own informative weight
-	// a carried topic must contain before it can stand in for the rest when
-	// the operator includes turns for a question Jul reads as self-contained.
-	// Unlike a follow-up, such a question gives no sign it refers back, so one
-	// incidental shared word ("the best route for a hiking trip") is not
-	// enough; at half of minCoverage the included turn supplies at most half
-	// the evidence the question would need on its own.
-	includedCoverage = minCoverage / 2
+	// secondaryCoverage prevents an incidental shared term from being treated
+	// as supporting evidence. It is also the minimum overlap for a carried
+	// topic to resolve a self-contained question with included context.
+	secondaryCoverage = minCoverage
+	includedCoverage  = minCoverage / 2
+	// followUpCoverage prevents a carried topic from crowding out the new
+	// evidence on a follow-up that shares only an incidental term with it.
+	followUpCoverage = minCoverage / 5
 	// synonymWeight scales curated synonyms added to a question.
 	synonymWeight = 0.6
 	bm25K1        = 1.2
@@ -142,6 +146,49 @@ func queryTerms(texts ...string) map[string]float64 {
 		}
 	}
 	return terms
+}
+
+func asksAboutBuildCapabilities(question string) bool {
+	question = strings.ToLower(question)
+	words := questionWords(question)
+	if len(words) >= 3 && words[0] == "how" {
+		buildVerb := words[1] == "to" && (words[2] == "build" || words[2] == "compile")
+		if len(words) >= 4 && (words[1] == "do" || words[1] == "can" || words[1] == "should" || words[1] == "would") {
+			switch words[2] {
+			case "i", "we", "you", "they":
+				buildVerb = words[3] == "build" || words[3] == "compile"
+			}
+		}
+		capabilityCheck := slices.Contains(words, "check") &&
+			(slices.Contains(words, "capability") || slices.Contains(words, "capabilities") ||
+				slices.Contains(words, "feature") || slices.Contains(words, "features"))
+		if buildVerb && !capabilityCheck {
+			return false
+		}
+	}
+	buildIdentity := slices.Contains(words, "build") || slices.Contains(words, "builds") ||
+		slices.Contains(words, "binary") || slices.Contains(words, "binaries")
+	if !buildIdentity {
+		return false
+	}
+	required, optional := capabilityMentions(question)
+	if len(required)+len(optional) == 0 &&
+		!strings.Contains(question, "capabilit") && !strings.Contains(question, "feature") {
+		return false
+	}
+	for _, relation := range [][]string{
+		questionWords("include"), questionWords("contain"), questionWords("compiled"),
+		questionWords("compile"), questionWords("support"), questionWords("available"),
+		questionWords("have"), questionWords("has"), questionWords("present"),
+		questionWords("built in"), questionWords("built into"), questionWords("built with"),
+	} {
+		for i := range words {
+			if phraseAt(words, i, relation) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // matchCuratedQuestion reuses a reviewed topic mapping only when the operator's
@@ -247,14 +294,14 @@ func (idx *retrievalIndex) coverage(t indexedTopic, terms map[string]float64) fl
 // nothing of its own or shares a term with that topic, so an earlier topic can
 // neither admit an unrelated question nor crowd out a valid new one.
 func (idx *retrievalIndex) rank(question string, contextQuestions []string, carried []string) []scoredTopic {
-	return idx.rankCarried(question, contextQuestions, carried, 0)
+	return idx.rankCarried(question, contextQuestions, carried, followUpCoverage, true)
 }
 
 // rankIncluded ranks a question Jul reads as self-contained against turns
 // the operator chose to include: a carried topic qualifies it only when the
 // question's own terms already cover includedCoverage of that topic.
 func (idx *retrievalIndex) rankIncluded(question string, contextQuestions []string, carried []string) []scoredTopic {
-	return idx.rankCarried(question, contextQuestions, carried, includedCoverage)
+	return idx.rankCarried(question, contextQuestions, carried, includedCoverage, false)
 }
 
 // singlesOut reports whether the question's own words point to one of the
@@ -293,7 +340,7 @@ func (idx *retrievalIndex) singlesOut(question string, turns []Turn) bool {
 	return bestShare > 0 && bestShare > rival
 }
 
-func (idx *retrievalIndex) rankCarried(question string, contextQuestions []string, carried []string, minShare float64) []scoredTopic {
+func (idx *retrievalIndex) rankCarried(question string, contextQuestions []string, carried []string, minShare float64, resolveContext bool) []scoredTopic {
 	own := queryTerms(question)
 	questionTerms := expand(own)
 	contextTerms := expand(queryTerms(contextQuestions...))
@@ -305,7 +352,7 @@ func (idx *retrievalIndex) rankCarried(question string, contextQuestions []strin
 	// the earlier questions' words filled in, so a generic verb ("How do I
 	// test that?") cannot select a page about something else.
 	resolved := own
-	if minShare == 0 && len(contextQuestions) > 0 {
+	if resolveContext && len(contextQuestions) > 0 {
 		resolved = maps.Clone(own)
 		for term := range queryTerms(contextQuestions...) {
 			if _, ok := resolved[term]; !ok {
@@ -332,12 +379,12 @@ func (idx *retrievalIndex) rankCarried(question string, contextQuestions []strin
 	}
 	if len(carried) > 0 {
 		bonus := math.Max(best, minRelevance) * carriedBonus
-		// A carried topic stands in for the question's own evidence only when
-		// it names nothing of its own or shares more than minShare with it.
+		// A carried topic is boosted only when the question has no own terms
+		// or a meaningful share of those terms matches the topic.
 		for i := range scored {
 			if slices.Contains(carried, scored[i].topic.ID) {
-				scored[i].score += bonus
-				if len(own) == 0 || (scored[i].coverage > 0 && scored[i].coverage >= minShare) {
+				if len(own) == 0 || scored[i].coverage >= minShare {
+					scored[i].score += bonus
 					scored[i].coverage = 1
 				}
 			}
@@ -356,7 +403,6 @@ func (idx *retrievalIndex) rankCarried(question string, contextQuestions []strin
 type selection struct {
 	topics  []corpusTopic
 	missing []string // capabilities a better-matching topic needs but this build lacks
-	blocked []corpusTopic
 }
 
 // selectOpen chooses up to maxSources supported topics within the source
@@ -382,19 +428,19 @@ func selectOpen(ranked []scoredTopic, compiled map[string]bool) selection {
 		return out
 	}
 	if lacking := missingCapabilities(ranked[lead].topic.Capabilities, compiled); len(lacking) > 0 {
-		out.blocked = append(out.blocked, ranked[lead].topic)
 		out.missing = lacking
 		return out
 	}
 	floor := ranked[lead].score * relativeCutoff
+	prominentFloor := ranked[lead].score * prominentSourceCutoff
 	total := 0
 	for i, candidate := range ranked[lead:] {
 		if candidate.score < floor || candidate.score < minRelevance || len(out.topics) == maxSources {
 			break
 		}
-		// A supporting source must share evidence with the current question,
-		// unless a back-reference resolved it to a carried topic.
-		if i > 0 && candidate.coverage == 0 {
+		// Supporting sources must answer a meaningful share of the current
+		// question, unless a back-reference resolved it to a carried topic.
+		if i > 0 && candidate.coverage < secondaryCoverage {
 			continue
 		}
 		if len(missingCapabilities(candidate.topic.Capabilities, compiled)) > 0 {
@@ -402,8 +448,12 @@ func selectOpen(ranked []scoredTopic, compiled map[string]bool) selection {
 		}
 		// A supporting source may use only its share of what the lead left,
 		// so one long general page cannot crowd out several focused ones.
+		// A nearly-as-relevant source may exceed that share if it still fits
+		// the hard total budget; otherwise an earlier focused topic can be
+		// displaced merely because a later source is shorter.
 		size := len(candidate.topic.Content)
-		if i > 0 && size > (maxSourceBytes-total)/(maxSources-len(out.topics)) {
+		if i > 0 && size > (maxSourceBytes-total)/(maxSources-len(out.topics)) &&
+			candidate.score < prominentFloor {
 			continue
 		}
 		if total+size > maxSourceBytes {
@@ -420,7 +470,7 @@ func selectOpen(ranked []scoredTopic, compiled map[string]bool) selection {
 // answers unsupported even when a general page that mentions the feature
 // ranks first. Only unambiguous names are listed: core features share words
 // with some capabilities (gRPC passthrough, HTTP streaming, Kubernetes
-// deployment), and Console questions are answered on every build.
+// deployment), and the unqualified word "console" is not a build gate.
 // namedCapabilities lists, sorted, the optional capabilities the question
 // asks about. A capability named only to exclude it ("a reverse proxy
 // without WAF or WebAssembly") is not one the answer depends on, nor is one
@@ -1514,7 +1564,7 @@ func gatedOn(topic corpusTopic, capabilities []string) bool {
 
 // namedUnsupported reports the question as unsupported when it names a
 // capability this build lacks and a source gated on that capability shares
-// evidence with the question. The best-ranked such source is the guidance.
+// evidence with the question.
 func namedUnsupported(question string, ranked []scoredTopic, compiled map[string]bool) (selection, bool) {
 	var missing []string
 	for _, capability := range namedCapabilities(question) {
@@ -1527,7 +1577,7 @@ func namedUnsupported(question string, ranked []scoredTopic, compiled map[string
 	}
 	for _, candidate := range ranked {
 		if candidate.coverage > 0 && gatedOn(candidate.topic, missing) {
-			return selection{missing: missing, blocked: []corpusTopic{candidate.topic}}, true
+			return selection{missing: missing}, true
 		}
 	}
 	// No source documents the capability on its own ("Kubernetes

@@ -24,14 +24,46 @@ tag and `zstd` requires the `zstd` build tag.
 
 ## Supported encoders
 
-| Encoding | Build tag | Library | Levels | Notes |
-| --- | --- | --- | --- | --- |
-| `gzip` | — (core) | `compress/gzip` | 1–9 (default 6) | Always available; universal fallback |
-| `br` | `brotli` | `github.com/andybalholm/brotli` | 0–11 (default 6) | Best compression ratio; slower than gzip |
-| `zstd` | `zstd` | `github.com/klauspost/compress/zstd` | 1–4 mapped to Speed* levels | Fastest; good ratio near gzip-9 |
+### Encoder selection
+
+Gzip is available in every build. Brotli and Zstandard are optional codecs;
+their build requirements and settings are described separately below.
 
 Configure preference order in `[compression].encoders`. The first encoder the
 client accepts (by q-value) is chosen, with server preference as the tie-break.
+
+### gzip (core)
+
+`gzip` uses Go's `compress/gzip` and is always available. Its compression level
+is 1–9, with 6 as the default. It is the universal fallback when optional codecs
+are not compiled in.
+
+First, enable gzip so Jul compresses responses:
+
+```toml
+[compression]
+enabled = true
+encoders = ["gzip"]
+```
+
+Negotiation avoids breaking old clients: check `Accept-Encoding: gzip`,
+`Content-Encoding: gzip` and `Vary: Accept-Encoding`. Clients that do not accept
+gzip receive an uncompressed response, not an incompatible encoding.
+
+### Brotli
+
+`br` uses `github.com/andybalholm/brotli` and requires the `brotli` build tag.
+Its compression level is 0–11, with 6 as the default. It can provide a better
+compression ratio than gzip at a higher CPU cost.
+
+### Zstandard
+
+`zstd` uses `github.com/klauspost/compress/zstd` and requires the `zstd` build
+tag. Jul maps configured levels 1–4 to the library's Speed* levels; it is fast
+and can provide a ratio near gzip level 9.
+
+To enable the Zstandard response encoder, set `enabled = true` and
+`encoders = ["zstd", "gzip"]` in `[compression]` for gzip fallback.
 
 ## Negotiation
 
