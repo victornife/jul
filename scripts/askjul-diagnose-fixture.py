@@ -106,6 +106,30 @@ class FixtureError(Exception):
     pass
 
 
+def require_status(operation: str, status: int, headers: dict, body: bytes = b"",
+                   expected: tuple[int, ...] = (200,)) -> None:
+    if status in expected:
+        return
+    detail = f"{operation} returned {status}"
+    if status == 429:
+        retry_after = next((value for name, value in headers.items()
+                            if name.lower() == "retry-after"), None)
+        if retry_after:
+            detail += f" (Retry-After: {retry_after}s)"
+    try:
+        envelope = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        envelope = {}
+    error = envelope.get("error") if isinstance(envelope, dict) else None
+    if isinstance(error, dict) and isinstance(error.get("code"), str):
+        detail += f" ({error['code']})"
+        error_details = error.get("details")
+        required = error_details.get("required_permission") if isinstance(error_details, dict) else None
+        if isinstance(required, str):
+            detail += f"; requires {required}"
+    raise FixtureError(detail)
+
+
 def port_free(port: int) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         # Match the servers' own SO_REUSEADDR so TIME_WAIT from a prior run is
@@ -239,9 +263,8 @@ class Lab:
         raise FixtureError(f"port {port} did not open")
 
     def status(self) -> dict:
-        code, _, body = http("GET", ADMIN + "/api/v1/status", token=self.reader_token)
-        if code != 200:
-            raise FixtureError(f"status returned {code}")
+        code, headers, body = http("GET", ADMIN + "/api/v1/status", token=self.reader_token)
+        require_status("GET /api/v1/status", code, headers, body)
         return json.loads(body)
 
     def cli_status(self, caller_env: dict | None = None) -> dict:
@@ -265,14 +288,14 @@ class Lab:
         return code, (json.loads(body) if code == 200 else {})
 
     def tail(self, limit: int = TAIL_LIMIT) -> list[dict]:
-        code, _, body = http("GET", f"{ADMIN}/api/observability/logs?limit={limit}", token=self.reader_token)
-        if code != 200:
-            raise FixtureError(f"log tail returned {code}")
+        code, headers, body = http("GET", f"{ADMIN}/api/observability/logs?limit={limit}", token=self.reader_token)
+        require_status("GET /api/observability/logs", code, headers, body)
         return json.loads(body)
 
     def diagnose_api(self, body: dict, token: str | None = None) -> tuple[int, dict]:
-        code, _, raw = http("POST", ADMIN + "/api/v1/diagnose", token=token if token is not None else self.reader_token,
-                            body=body)
+        code, headers, raw = http("POST", ADMIN + "/api/v1/diagnose",
+                                  token=token if token is not None else self.reader_token, body=body)
+        require_status("POST /api/v1/diagnose", code, headers, raw, expected=(200, 401, 403))
         return code, json.loads(raw or b"{}")
 
     def diagnose_cli(self, body: dict, token: str | None = None, *, text: bool = False) -> dict | str:
@@ -341,10 +364,9 @@ class Lab:
 
         Inspection reports the escaped path the cache keyed the decision under,
         which may be any spelling of it, so the whole host is read and filtered."""
-        code, _, body = http("POST", ADMIN + "/api/v1/cache/inspect", token=self.cache_token,
-                             body={"selector": {"kind": "host", "host": req["host"]}})
-        if code != 200:
-            raise FixtureError(f"cache inspect returned {code}")
+        code, headers, body = http("POST", ADMIN + "/api/v1/cache/inspect", token=self.cache_token,
+                                   body={"selector": {"kind": "host", "host": req["host"]}})
+        require_status("POST /api/v1/cache/inspect", code, headers, body)
         decisions = json.loads(body)["inspection"].get("decisions") or []
         exact = [{**d, "path": req["path"]} for d in decisions if urllib.parse.unquote(d.get("path", "")) == req["path"]]
         return sorted(exact, key=lambda d: d["observed_at"], reverse=True)
