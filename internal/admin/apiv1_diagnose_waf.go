@@ -17,6 +17,13 @@ import (
 	"jul/internal/waf"
 )
 
+const (
+	maxDiagnosisWAFOverrides = 64
+	// A comparison uses bounded route coordinates (including up to eight
+	// 128-byte names) and a compiled digest, not the full policy object.
+	diagnosisWAFOverrideBytes = 2 << 10
+)
+
 func normalizeWAFDiagnosisScope(sc adminapi.DiagnosisScope) (adminapi.DiagnosisScope, string) {
 	if sc.Method != "" || sc.Host != "" || sc.Path != "" || sc.Scheme != "" || sc.Listen != "" ||
 		sc.Pool != "" || sc.PoolScheme != "" || sc.IntendedTarget != "" {
@@ -132,9 +139,16 @@ func (s *Server) readWAFDiagnosis(ctx context.Context, live server.LiveSnapshot,
 			d.Code, d.Summary = adminapi.DiagnosisObservationUnavailable, "No compiled policy publication can verify this event."
 			return d
 		}
-		if ev.Route.Scope == "override" && len(policy.Overrides) > 64 {
-			d.Code, d.Summary = adminapi.DiagnosisLimitReached, "The compiled override policy view exceeds its binding budget."
-			return d
+		if ev.Route.Scope == "override" {
+			n := len(policy.Overrides)
+			if ev.Route.IdentityTruncated || len(ev.Route.ServerNames) > 8 || n > maxDiagnosisWAFOverrides ||
+				n > diagnose.MaxRecords-d.Provenance.RecordsRead ||
+				n*diagnosisWAFOverrideBytes > diagnose.MaxBytes-d.Provenance.BytesRead {
+				d.Code, d.Summary = adminapi.DiagnosisLimitReached, "The compiled override policy view exceeds its binding budget."
+				return d
+			}
+			d.Provenance.RecordsRead += n
+			d.Provenance.BytesRead += n * diagnosisWAFOverrideBytes
 		}
 		digest, bound := diagnosisWAFPolicyDigest(policy, ev)
 		if !bound {
@@ -174,8 +188,9 @@ func diagnosisWAFPolicyDigest(policy *WAFEffectivePolicy, ev waf.TransactionEven
 			ov := &policy.Overrides[i]
 			if ov.Listen != ev.Route.Listen || ov.MatchType != ev.Route.MatchType ||
 				ov.Path != ev.Route.PathPattern || ov.MatchOrdinal != ev.Route.MatchOrdinal ||
-				!slicesEqualStrings(canonicalPostureNames(ov.ServerNames), names) ||
-				(ev.Route.RouteID != "" && ev.Route.RouteID != ov.RouteID) {
+				ov.RouteID != ev.Route.RouteID ||
+				len(ov.ServerNames) != len(ev.Route.ServerNames) ||
+				!diagnosisWAFNamesMatch(ov.ServerNames, names) {
 				continue
 			}
 			if found != nil {
@@ -191,6 +206,15 @@ func diagnosisWAFPolicyDigest(policy *WAFEffectivePolicy, ev waf.TransactionEven
 		}
 	}
 	return "", false
+}
+
+func diagnosisWAFNamesMatch(candidate, names []string) bool {
+	for _, name := range candidate {
+		if len(name) > 128 {
+			return false
+		}
+	}
+	return slicesEqualStrings(canonicalPostureNames(candidate), names)
 }
 
 func projectWAFDiagnosisEvent(ev waf.TransactionEvent, historical bool) *adminapi.DiagnosisWAFEvent {

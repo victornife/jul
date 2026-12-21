@@ -5,6 +5,7 @@ package admin
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -15,8 +16,10 @@ import (
 
 	"jul/internal/adminapi"
 	"jul/internal/config"
+	"jul/internal/diagnose"
 	"jul/internal/middleware"
 	"jul/internal/observability"
+	"jul/internal/rbac"
 	"jul/internal/upstream"
 	"jul/internal/waf"
 )
@@ -137,25 +140,35 @@ func TestDiagnoseWAFOverrideNeedsUniquePolicyBinding(t *testing.T) {
 		Path: route.PathPattern, ServerNames: route.ServerNames, Enabled: true, Policy: &WAFPolicySummary{PolicyDigest: digest}}
 	otherHost := match
 	otherHost.ServerNames = []string{"other.test"}
+	oversizedHost := match
+	oversizedHost.ServerNames = []string{strings.Repeat("a", 129)}
 	disabled := match
 	disabled.Enabled, disabled.Policy = false, nil
 	for _, tc := range []struct {
 		name, want string
 		overrides  []WAFRouteOverride
+		scanned    int
+		truncated  bool
 	}{
-		{"exact", adminapi.DiagnosisWAFEventObserved, []WAFRouteOverride{otherHost, match}},
-		{"different host", adminapi.DiagnosisObservationUnavailable, []WAFRouteOverride{otherHost}},
-		{"ambiguous publication", adminapi.DiagnosisObservationUnavailable, []WAFRouteOverride{match, match}},
-		{"disabled now", adminapi.DiagnosisStaleGeneration, []WAFRouteOverride{disabled}},
-		{"override count beyond bound", adminapi.DiagnosisLimitReached, make([]WAFRouteOverride, 65)},
+		{"exact", adminapi.DiagnosisWAFEventObserved, []WAFRouteOverride{otherHost, match}, 1, false},
+		{"different host", adminapi.DiagnosisObservationUnavailable, []WAFRouteOverride{otherHost}, 1, false},
+		{"oversized host", adminapi.DiagnosisObservationUnavailable, []WAFRouteOverride{oversizedHost}, 1, false},
+		{"ambiguous publication", adminapi.DiagnosisObservationUnavailable, []WAFRouteOverride{match, match}, 1, false},
+		{"disabled now", adminapi.DiagnosisStaleGeneration, []WAFRouteOverride{disabled}, 1, false},
+		{"truncated coordinates", adminapi.DiagnosisLimitReached, []WAFRouteOverride{match}, 1, true},
+		{"exact byte budget", adminapi.DiagnosisWAFEventObserved, []WAFRouteOverride{otherHost, match}, waf.MaxInvestigationEvents - 1, false},
+		{"byte budget exceeded", adminapi.DiagnosisLimitReached, []WAFRouteOverride{match}, waf.MaxInvestigationEvents, false},
+		{"override count beyond bound", adminapi.DiagnosisLimitReached, make([]WAFRouteOverride, 65), 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			deps := newDiagnoseFixture().deps()
 			deps.WAFCompiled = true
+			coordinates := route
+			coordinates.IdentityTruncated = tc.truncated
 			deps.WAFInvestigation = func(waf.InvestigationFilter) waf.InvestigationSnapshot {
-				return waf.InvestigationSnapshot{Enabled: true, Scanned: 1, Events: []waf.TransactionEvent{{
+				return waf.InvestigationSnapshot{Enabled: true, Scanned: tc.scanned, Events: []waf.TransactionEvent{{
 					EventID: id, Time: time.Now(), Generation: 1, Mode: "block", Outcome: waf.OutcomeInspectionRefused,
-					PolicyDigest: digest, Route: route, ClientStatus: 503,
+					PolicyDigest: digest, Route: coordinates, ClientStatus: 503,
 				}}}
 			}
 			deps.WAFDiagnosisPolicy = func() *WAFEffectivePolicy {
@@ -166,7 +179,9 @@ func TestDiagnoseWAFOverrideNeedsUniquePolicyBinding(t *testing.T) {
 				t.Fatalf("unexpected finding: %d %s", status, raw)
 			}
 			if tc.want == adminapi.DiagnosisWAFEventObserved {
-				if len(d.Evidence) != 1 || d.Evidence[0].WAF == nil || d.Evidence[0].WAF.Outcome != waf.OutcomeInspectionRefused {
+				if len(d.Evidence) != 1 || d.Evidence[0].WAF == nil || d.Evidence[0].WAF.Outcome != waf.OutcomeInspectionRefused ||
+					d.Provenance.RecordsRead != tc.scanned+len(tc.overrides) ||
+					d.Provenance.BytesRead != tc.scanned*waf.MaxEventBytes+len(tc.overrides)*diagnosisWAFOverrideBytes {
 					t.Fatalf("missing refusal evidence: %s", raw)
 				}
 			} else if d.Conclusion != adminapi.ConclusionUnknown {
@@ -347,6 +362,59 @@ func TestDiagnoseRejectsIncompatibleSelectorsBeforeReaders(t *testing.T) {
 	}
 }
 
+func TestDiagnoseWAFHonorsOwnerRetention(t *testing.T) {
+	f := newDiagnoseFixture()
+	now := time.Now()
+	store := waf.NewInvestigationStore(2, time.Minute)
+	digest := "ev1:" + strings.Repeat("1", 32) + ":" + strings.Repeat("2", 64)
+	makeEvent := func(path string) string {
+		t.Helper()
+		id := store.NewEventID()
+		if _, ok := store.Record(waf.TransactionEvent{
+			EventID: id, Time: now, Generation: 1, Mode: "block",
+			Outcome: waf.OutcomeInspectionError, PolicyDigest: digest, ClientStatus: 500,
+			Route: waf.RouteAttribution{Scope: "override", PathPattern: path},
+		}); !ok {
+			t.Fatal("owner refused the event")
+		}
+		return id
+	}
+	path := "/" + strings.Repeat("a", 255)
+	id := makeEvent(path)
+	truncated := makeEvent(path + "a")
+	readAt := now.Add(time.Minute)
+	deps := f.deps()
+	deps.WAFCompiled = true
+	deps.WAFInvestigation = func(filter waf.InvestigationFilter) waf.InvestigationSnapshot {
+		return store.Snapshot(readAt, filter)
+	}
+	deps.WAFDiagnosisPolicy = func() *WAFEffectivePolicy {
+		return &WAFEffectivePolicy{Generation: 1, OverrideRoutes: 1, Overrides: []WAFRouteOverride{{
+			Path: path, Enabled: true, Policy: &WAFPolicySummary{PolicyDigest: digest},
+		}}}
+	}
+	s := newTestServer(t, config.AdminConfig{}, deps)
+	find := func(id string) adminapi.Diagnosis {
+		t.Helper()
+		status, d, _ := diagnoseRequest(t, s, `{"question":"waf","event_id":"`+id+`"}`, t.Context())
+		if status != http.StatusOK {
+			t.Fatalf("HTTP %d", status)
+		}
+		return d
+	}
+	if d := find(id); d.Code != adminapi.DiagnosisWAFEventObserved || len(d.Evidence) != 1 ||
+		d.Evidence[0].WAF == nil || d.Evidence[0].WAF.Outcome != waf.OutcomeInspectionError {
+		t.Fatalf("event at the retention boundary: %+v", d)
+	}
+	if d := find(truncated); d.Code != adminapi.DiagnosisLimitReached || len(d.Evidence) != 0 {
+		t.Fatalf("truncated event matched a shorter override: %+v", d)
+	}
+	readAt = readAt.Add(time.Nanosecond)
+	if d := find(id); d.Code != adminapi.DiagnosisWAFNoEvent || len(d.Evidence) != 0 {
+		t.Fatalf("expired event supported an outcome: %+v", d)
+	}
+}
+
 func TestDiagnoseTrafficDeadlineDoesNotReleaseReaderSlot(t *testing.T) {
 	deps := newDiagnoseFixture().deps()
 	entered, release := make(chan struct{}), make(chan struct{})
@@ -393,4 +461,89 @@ func TestDiagnoseTrafficDeadlineDoesNotReleaseReaderSlot(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	t.Fatalf("reader slot did not drain: %d %+v", status, d)
+}
+
+func TestDiagnoseTrafficCancelledReadIsIsolatedByPrincipal(t *testing.T) {
+	deps := newDiagnoseFixture().deps()
+	entered, release := make(chan struct{}), make(chan struct{})
+	var reads atomic.Int32
+	deps.RecentLogs = func(int) []observability.LogEntry {
+		if reads.Add(1) == 1 {
+			close(entered)
+			<-release
+		}
+		return nil
+	}
+	s := newTestServer(t, config.AdminConfig{}, deps)
+	t.Cleanup(func() {
+		close(release)
+		waitDiagnosesIdle(t, s)
+	})
+	identity := func(principal string) context.Context {
+		return rbac.WithIdentity(t.Context(), rbac.Identity{
+			Principal: principal, Permissions: []rbac.Permission{rbac.StatusRead, rbac.ObservabilityRead},
+		})
+	}
+	const body = `{"question":"traffic","host":"127.0.0.1:18081","path":"/api/","request_id":"decision"}`
+	ctx, cancel := context.WithCancel(identity("first"))
+	defer cancel()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/diagnose", strings.NewReader(body)).WithContext(ctx)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.handleV1Diagnose(rec, req)
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reader did not start")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("handler waited for cancelled reader")
+	}
+	if rec.Code == http.StatusOK || !strings.Contains(rec.Body.String(), "no finding was produced") {
+		t.Fatalf("cancelled request returned a finding: %d %s", rec.Code, rec.Body.String())
+	}
+	if _, d, _ := diagnoseRequest(t, s, body, identity("first")); d.Code != adminapi.DiagnosisLimitReached || reads.Load() != 1 {
+		t.Fatalf("cancelled reader released its own slot: %+v", d)
+	}
+	if _, d, _ := diagnoseRequest(t, s, body, identity("second")); d.Code != adminapi.DiagnosisTrafficUnknown || reads.Load() != 2 {
+		t.Fatalf("cancelled reader affected another principal: %+v", d)
+	}
+}
+
+func TestDiagnoseTrafficChargesInternalCorrelationFields(t *testing.T) {
+	f := newDiagnoseFixture()
+	f.record("decision", 429, "")
+	entry := &f.logs[0]
+	entry.Generation = 1
+	entry.ServingListener = f.cfg.Servers[0].Listen
+	entry.ClientPath = entry.Path
+	entry.Traffic = middleware.TrafficRateRejected
+	// Fill the rest of the byte budget without changing the selected record.
+	filler := observability.LogEntry{}
+	first, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty, err := json.Marshal(filler)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filler.Path = strings.Repeat("a", diagnose.MaxBytes-len(first)-len(empty)-len(entry.ClientPath)-len(entry.ServingListener)-10)
+	f.logs = append(f.logs, filler)
+	s := newTestServer(t, config.AdminConfig{}, f.deps())
+	const body = `{"question":"traffic","host":"127.0.0.1:18081","path":"/api/","request_id":"decision"}`
+	if _, d, raw := diagnoseRequest(t, s, body, t.Context()); d.Code != adminapi.DiagnosisTrafficObserved || d.Provenance.BytesRead != diagnose.MaxBytes {
+		t.Fatalf("exact budget did not complete: %s", raw)
+	}
+	f.logs[1].Path += "a"
+	if _, d, raw := diagnoseRequest(t, s, body, t.Context()); d.Code != adminapi.DiagnosisLimitReached || len(d.Evidence) != 0 {
+		t.Fatalf("over-budget scan retained a conclusion: %s", raw)
+	}
 }

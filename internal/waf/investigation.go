@@ -558,15 +558,18 @@ func sanitizeMatchedRuleSummary(r MatchedRuleSummary) MatchedRuleSummary {
 
 func sanitizeRouteAttribution(r RouteAttribution) RouteAttribution {
 	if len(r.RouteID) > 128 {
+		r.IdentityTruncated = true
 		r.RouteID = r.RouteID[:128]
 	}
 	r.RouteID = strings.Clone(r.RouteID)
 	if len(r.Listen) > 64 {
+		r.IdentityTruncated = true
 		r.Listen = r.Listen[:64]
 	}
 	r.Listen = strings.Clone(r.Listen)
 	r.MatchType = strings.Clone(r.MatchType)
 	if len(r.PathPattern) > 256 {
+		r.IdentityTruncated = true
 		r.PathPattern = r.PathPattern[:256]
 	}
 	r.PathPattern = strings.Clone(r.PathPattern)
@@ -596,12 +599,14 @@ func sanitizeRouteAttribution(r RouteAttribution) RouteAttribution {
 		r.Methods = methods
 	}
 	if len(r.ServerNames) > 8 {
+		r.IdentityTruncated = true
 		r.ServerNames = r.ServerNames[:8]
 	}
 	if len(r.ServerNames) > 0 {
 		names := make([]string, 0, len(r.ServerNames))
 		for _, n := range r.ServerNames {
 			if len(n) > 128 {
+				r.IdentityTruncated = true
 				n = n[:128]
 			}
 			names = append(names, strings.Clone(n))

@@ -124,6 +124,12 @@ func cmdRemoteDiagnose(args []string) int {
 		}
 		return renderRemoteError(common.json, "diagnose", err, r.RequestID)
 	}
+	switch question {
+	case adminapi.DiagnosisQuestionUpstream, adminapi.DiagnosisQuestionTraffic, adminapi.DiagnosisQuestionWAF:
+		if d.Scope.Question != question {
+			return renderRemoteError(common.json, "diagnose", errors.New("the server answered a different diagnosis question"), r.RequestID)
+		}
+	}
 	if common.json {
 		return writeJSON(map[string]any{"command": "diagnose", "ok": true, "diagnosis": d, "error": nil}, 0)
 	}

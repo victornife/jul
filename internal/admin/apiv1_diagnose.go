@@ -348,7 +348,8 @@ func (s *Server) tailAccess(r *http.Request, id string, cfg *config.Config) diag
 }
 
 // observeTail reads at most diagnose.MaxRecords tail entries and
-// diagnose.MaxBytes of their serialized form, keeping those that carry id.
+// diagnose.MaxBytes of their serialized form and internal correlation fields,
+// keeping those that carry id.
 func (s *Server) observeTail(ctx context.Context, access diagnose.ObservationState, id string) diagnose.Observation {
 	return s.observeTailBounded(ctx, access, id, diagnose.MaxRecords, diagnose.MaxBytes)
 }
@@ -371,9 +372,12 @@ func (s *Server) observeTailBounded(ctx context.Context, access diagnose.Observa
 		if err != nil {
 			return diagnose.Observation{State: diagnose.ObservationUnreadable}
 		}
-		if bytes += len(raw); bytes > maxBytes {
-			return diagnose.Observation{State: diagnose.ObservationLimit, Limit: "bytes", Records: i, Bytes: bytes - len(raw)}
+		// These fields are intentionally excluded from the public log JSON.
+		size := len(raw) + len(e.ClientPath) + len(e.ServingListener) + 5 // uint32 traffic flags and TLS
+		if size > maxBytes-bytes {
+			return diagnose.Observation{State: diagnose.ObservationLimit, Limit: "bytes", Records: i, Bytes: bytes}
 		}
+		bytes += size
 		if e.RequestID == id {
 			rec := diagnose.Record{
 				Time: e.Time, Method: e.Method, Host: e.Host, Path: e.Path,

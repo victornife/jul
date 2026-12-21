@@ -732,7 +732,8 @@ caps can refuse traffic before an HTTP request ID exists; check listener
 counters instead. Successful waits, later body pacing and observed-only quota
 decisions are not attributed by this question.
 
-The read is limited to 512 tail entries and 1 MiB of record data. A duplicate
+The read is limited to 512 tail entries and 1 MiB of record data, including
+internal request correlation fields. A duplicate
 ID, incompatible scope or conflicting decisions yields `evidence.ambiguous`;
 no corroborating record yields `traffic.no_decision_evidence`. The
 [fixture ground truth](../../examples/ask-jul-baseline/diagnose/ground-truth.json)
@@ -752,7 +753,11 @@ need `status:read` and `observability:read`.
 
 The bounded investigation ring holds up to 256 records for 15 minutes, at
 4 KiB per event. Diagnose charges that limit for each inspected slot and reads
-at most 256 slots; it projects at most one event. An exact retained event bound
+at most 256 slots; it projects at most one event. A current override event also
+requires complete route coordinates and an exact match in up to 64 compiled
+override entries, charged at 2 KiB each against the shared budget. If the ring
+scan leaves too little budget for binding, inspect the event and serving policy
+separately. An exact retained event bound
 to the serving generation and compiled policy returns `waf.event_observed`.
 It keeps mode, phases, outcome, origin contact/status, client status and partial
 delivery separate; it does not copy matched rule details or request data. A

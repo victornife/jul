@@ -421,6 +421,15 @@ func TestRouteCorrectionProposalRefusesChangedSourceAndInvalidBindings(t *testin
 		{"invalid scope", func(_ *Server, _ *config.Config, req *adminapi.RouteCorrectionProposalRequest) {
 			req.Finding.Scope.RequestID = "invalid\nrequest"
 		}, adminapi.CodeInvalidRequest},
+		{"upstream route fallback", func(_ *Server, _ *config.Config, req *adminapi.RouteCorrectionProposalRequest) {
+			req.Finding.Scope.Question = adminapi.DiagnosisQuestionUpstream
+		}, adminapi.CodeInvalidRequest},
+		{"traffic route fallback", func(_ *Server, _ *config.Config, req *adminapi.RouteCorrectionProposalRequest) {
+			req.Finding.Scope.Question = adminapi.DiagnosisQuestionTraffic
+		}, adminapi.CodeInvalidRequest},
+		{"waf route fallback", func(_ *Server, _ *config.Config, req *adminapi.RouteCorrectionProposalRequest) {
+			req.Finding.Scope.Question = adminapi.DiagnosisQuestionWAF
+		}, adminapi.CodeInvalidRequest},
 		{"preview unavailable", func(s *Server, _ *config.Config, _ *adminapi.RouteCorrectionProposalRequest) {
 			s.deps.LoadConfig = nil
 		}, adminapi.CodeNotImplemented},

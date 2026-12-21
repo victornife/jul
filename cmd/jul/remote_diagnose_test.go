@@ -105,10 +105,16 @@ func TestRemoteDiagnoseNativeQuestionsDoNotHandoff(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		if req.Question != adminapi.DiagnosisQuestionUpstream || req.Pool != "api" || req.Method != "" {
+		if req.Question != adminapi.DiagnosisQuestionUpstream || (req.Pool != "api" && req.Pool != "fallback") || req.Method != "" {
 			t.Errorf("invalid standalone pool request: %+v", req)
 		}
 		w.Header().Set("Content-Type", "application/json")
+		if req.Pool == "fallback" {
+			_ = json.NewEncoder(w).Encode(adminapi.Diagnosis{
+				Schema: adminapi.DiagnosisSchemaV1, Code: adminapi.DiagnosisRouteUnexpectedSelection, Conclusion: adminapi.ConclusionLikely,
+			})
+			return
+		}
 		_ = json.NewEncoder(w).Encode(adminapi.Diagnosis{
 			Schema: adminapi.DiagnosisSchemaV1, Code: adminapi.DiagnosisUpstreamNoEligible, Conclusion: adminapi.ConclusionObserved,
 			Scope: adminapi.DiagnosisScope{Question: req.Question, Pool: req.Pool},
@@ -132,6 +138,12 @@ func TestRemoteDiagnoseNativeQuestionsDoNotHandoff(t *testing.T) {
 		}
 		if !strings.Contains(out.String(), "1 serving members") || !strings.Contains(out.String(), "(at capacity); last probe passed true") {
 			t.Fatalf("missing operator pool/member evidence: %s", out)
+		}
+	})
+	withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
+		if code := cmdRemoteDiagnose(append(slices.Clone(base), "--question", "upstream", "--pool", "fallback")); code == 0 ||
+			out.Len() != 0 || !strings.Contains(errOut.String(), "answered a different diagnosis question") {
+			t.Fatalf("route fallback was not rejected: %d %s %s", code, out, errOut)
 		}
 	})
 	for _, args := range [][]string{

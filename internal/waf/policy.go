@@ -63,6 +63,9 @@ type RouteAttribution struct {
 	Methods             []string `json:"methods,omitempty"`
 	Predicates          string   `json:"predicates,omitempty"`
 	CanonicalPredicates string   `json:"canonical_predicates,omitempty"`
+	// IdentityTruncated means the retained route coordinates cannot identify a
+	// unique compiled override, even when they match a shorter route.
+	IdentityTruncated bool `json:"-"`
 }
 
 // MatchedRuleSummary is the bounded, secret-safe metadata for one matched rule
