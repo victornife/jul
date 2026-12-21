@@ -54,7 +54,10 @@ type LogEntry struct {
 	// ClientPath is the sanitized path the client sent when a location rewrite
 	// changed it to Path, or "". It is kept for request correlation and is not
 	// part of the tail's wire form.
-	ClientPath string `json:"-"`
+	ClientPath      string                     `json:"-"`
+	Traffic         middleware.TrafficDecision `json:"-"`
+	ServingListener string                     `json:"-"`
+	TLS             bool                       `json:"-"`
 }
 
 // UpstreamAttemptEntry is one upstream attempt in a log-tail entry. Outcome is
@@ -107,6 +110,10 @@ func (t *LogTail) Log(rec middleware.AccessRecord) {
 	// Draining generations keep their secrets in the installed union, so the
 	// state current at completion covers the generation that served the request.
 	secrets := redact.Global()
+	listener := rec.ServingListener
+	if len(listener) > 261 || secrets.Overlaps(listener) {
+		listener = ""
+	}
 	t.record(LogEntry{
 		Time:              rec.Time.UTC(),
 		Method:            rec.Method,
@@ -129,6 +136,9 @@ func (t *LogTail) Log(rec middleware.AccessRecord) {
 		AttemptsTruncated: rec.Upstream.Truncated(),
 		Responder:         backendLabel(secrets, rec.Upstream.Responder),
 		ClientPath:        sanitizedClientPath(rec.ClientPath),
+		Traffic:           rec.Traffic & middleware.TrafficDecisionMask,
+		ServingListener:   listener,
+		TLS:               rec.TLS,
 	})
 }
 

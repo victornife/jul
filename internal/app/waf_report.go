@@ -1062,6 +1062,14 @@ func (f *HandlerFactory) WAFEffective() *admin.WAFEffectivePolicy {
 	return f.wafEffectiveSnapshot(true)
 }
 
+// WAFDiagnosisPolicy returns the immutable compiled policy publication, without
+// assembling or evaluating the operator posture report.
+func (f *HandlerFactory) WAFDiagnosisPolicy() *admin.WAFEffectivePolicy {
+	f.moduleMu.Lock()
+	defer f.moduleMu.Unlock()
+	return f.liveWAF
+}
+
 func (f *HandlerFactory) wafEffectiveSnapshot(updateMetrics bool) *admin.WAFEffectivePolicy {
 	f.moduleMu.Lock()
 	var out admin.WAFEffectivePolicy

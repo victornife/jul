@@ -218,7 +218,7 @@ var v1WriteCatalog = []RouteSpec{
 	{Pattern: "/api/v1/diagnose", Methods: []string{http.MethodPost}, Permission: rbac.StatusRead, Stability: StabilityExternal,
 		LimitClasses: map[string]limitKind{http.MethodPost: limitRead},
 		Operations: map[string]ExternalOperation{http.MethodPost: {ID: "diagnoseRequest",
-			Summary:     "Explain one request against the serving snapshot and the access-log tail without sending traffic or changing state. Request evidence additionally needs observability:read.",
+			Summary:     "Explain one request or inspect one serving upstream pool without sending traffic or changing state. Request evidence additionally needs observability:read.",
 			RequestBody: "DiagnoseRequest", RequestContentTypes: []string{"application/json"}, MaxBodyBytes: v1BodyLimit,
 			Response: "Diagnosis", Errors: []string{"invalid_request", "operation_failed", "payload_too_large", "unsupported_media_type"}}},
 		Handler: func(s *Server) http.Handler { return http.HandlerFunc(s.handleV1Diagnose) }},

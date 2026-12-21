@@ -403,7 +403,8 @@ func (c *circuit) state() BackendState {
 // never told about. An operator diagnosing a flapping backend would then be
 // looking at a state that never existed.
 type CircuitStatus struct {
-	State BackendState
+	eligible bool
+	State    BackendState
 	// OpenUntil is when the cooldown ends. Zero unless State is circuit_open.
 	OpenUntil time.Time
 	// ProbesRemaining is how many more half-open probes may be admitted before
@@ -431,6 +432,7 @@ func (c *circuit) status() CircuitStatus {
 	switch {
 	case c.phase == phaseClosed:
 		st.State = StateAvailable
+		st.eligible = true
 	case c.phase == phaseOpen && c.now().Before(c.openUntil):
 		st.State = StateCircuitOpen
 		st.OpenUntil = c.openUntil
@@ -438,6 +440,7 @@ func (c *circuit) status() CircuitStatus {
 		// Either already half-open, or open with an elapsed cooldown, which is
 		// the same thing to the next request: it becomes a probe.
 		st.State = StateCircuitHalfOpen
+		st.eligible = c.phase == phaseOpen || c.maxProbes <= 0 || c.probesInFlight < c.maxProbes
 		if r := c.maxProbes - c.probesInFlight; r > 0 {
 			st.ProbesRemaining = r
 		}

@@ -99,7 +99,8 @@ type Pool struct {
 	// backends holds the current backend set as an immutable slice published
 	// via an atomic pointer, so Pick performs a lock-free read on the hot path
 	// while UpdateBackends swaps the whole set atomically.
-	backends atomic.Pointer[[]*Backend]
+	backends      atomic.Pointer[[]*Backend]
+	probeInterval atomic.Int64
 
 	// updateMu serializes UpdateBackends so concurrent updates (config reload
 	// and dynamic service discovery) each merge against a stable snapshot.

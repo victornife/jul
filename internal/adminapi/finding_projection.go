@@ -95,6 +95,9 @@ func (f FindingProjection) Validate() error {
 
 // ProjectDiagnosis selects and validates only the categorical fields in a current native finding.
 func ProjectDiagnosis(d Diagnosis) (FindingProjection, error) {
+	if !AllowsDiagnosisHandoff(d.Scope.Question) {
+		return FindingProjection{}, errors.New("this diagnosis question does not support Ask Jul handoff")
+	}
 	if d.Schema != DiagnosisSchemaV1 || d.Freshness.State != "current" {
 		return FindingProjection{}, errors.New("finding is stale or invalid; diagnose again")
 	}

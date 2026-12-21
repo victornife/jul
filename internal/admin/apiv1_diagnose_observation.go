@@ -1,0 +1,195 @@
+// Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+// SPDX-License-Identifier: agpl
+
+package admin
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"jul/internal/adminapi"
+	"jul/internal/diagnose"
+	"jul/internal/middleware"
+	"jul/internal/rbac"
+	"jul/internal/server"
+)
+
+type nativeObservationReader func(context.Context, server.LiveSnapshot, adminapi.Diagnosis, func() bool) adminapi.Diagnosis
+
+func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request, scope adminapi.DiagnosisScope, req adminapi.DiagnoseRequest, read nativeObservationReader) (adminapi.Diagnosis, int, error) {
+	live := s.liveSnapshot()
+	d := adminapi.Diagnosis{
+		Schema: adminapi.DiagnosisSchemaV1, Scope: scope, Target: s.diagnosisTarget(live),
+		Conclusion: adminapi.ConclusionUnknown, Attribution: adminapi.AttributionUnknown,
+		Simulation: adminapi.DiagnosisSimulation{Intent: "unknown"},
+		Evidence:   []adminapi.DiagnosisEvidence{},
+		Freshness:  adminapi.DiagnosisFreshness{State: "unknown", ObservedAt: adminapi.Timestamp(time.Now()), GenerationActivatedAt: adminapi.Timestamp(live.ActivatedAt)},
+		Provenance: adminapi.DiagnosisProvenance{Producer: "jul", Build: s.deps.Version, Provider: "not_used"},
+		NextCheck: adminapi.DiagnosisNextCheck{Confirm: "Verify the serving target and diagnose again.", Jul: []adminapi.DiagnosisNativeCheck{
+			{CLI: "jul status --json", API: "GET /api/v1/status", Permission: "status:read", Purpose: "Verify the serving target."},
+		}},
+	}
+	unknown := func(code, summary string) (adminapi.Diagnosis, int, error) {
+		d.Code, d.Summary = code, summary
+		if code == adminapi.DiagnosisStaleGeneration {
+			d.Freshness.State = "stale"
+		}
+		return d, 0, nil
+	}
+	if diagnose.TargetMismatch(req.Target, d.Target) {
+		return unknown(adminapi.DiagnosisTargetMismatch, "The supplied target is not serving. No evidence was read.")
+	}
+	auth := s.requestAdminSnapshot(r)
+	authorized := func() bool { return s.currentAuth() == auth }
+	if !authorized() || !callerHas(r, rbac.StatusRead) || !callerHas(r, rbac.ObservabilityRead) {
+		return unknown(adminapi.DiagnosisPermissionDenied, "Request evidence requires current status:read and observability:read permissions.")
+	}
+	if diagnose.TargetMismatch(req.SentUnder, d.Target) {
+		return unknown(adminapi.DiagnosisStaleGeneration, "The supplied reference belongs to a superseded serving target.")
+	}
+	if d.Target.Generation == 0 || d.Target.BootID == "" || d.Target.ServingVersion == "" || live.ActivatedAt.IsZero() {
+		return unknown(adminapi.DiagnosisObservationUnavailable, "The evidence cannot be bound to a verifiable serving target.")
+	}
+	principal := s.callerPrincipal(r)
+	if _, busy := s.diagnoses.LoadOrStore(principal, struct{}{}); busy {
+		return unknown(adminapi.DiagnosisLimitReached, "Another diagnosis by this principal is in progress.")
+	}
+	ready := make(chan adminapi.Diagnosis, 1)
+	go func(input adminapi.Diagnosis) {
+		if ctx.Err() == nil && authorized() {
+			input = read(ctx, live, input, authorized)
+		}
+		s.diagnoses.Delete(principal)
+		ready <- input
+	}(d)
+	var observed adminapi.Diagnosis
+	select {
+	case observed = <-ready:
+	case <-ctx.Done():
+	}
+	if err := ctx.Err(); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return unknown(adminapi.DiagnosisLimitReached, "The duration budget ended before the evidence read finished.")
+		}
+		return adminapi.Diagnosis{}, 0, err
+	}
+	if !authorized() {
+		return unknown(adminapi.DiagnosisPermissionDenied, "Authorization changed during the read. No evidence is disclosed.")
+	}
+	if s.diagnosisTarget(s.liveSnapshot()) != d.Target {
+		return unknown(adminapi.DiagnosisStaleGeneration, "The serving target changed while evidence was read.")
+	}
+	return observed, observed.Provenance.EvidenceReads, nil
+}
+
+func (s *Server) readTrafficDiagnosis(ctx context.Context, live server.LiveSnapshot, d adminapi.Diagnosis, authorized func() bool) adminapi.Diagnosis {
+	d.Code, d.Summary = adminapi.DiagnosisTrafficUnknown, "No authoritative local control decision was recorded for this request."
+	d.Limitations = []string{
+		"A connection limit can refuse a connection before any HTTP request ID exists. Check listener connection-limit counters; they cannot identify this request.",
+		"Successful pacing waits and pacing failures outside the recorded admission phase are not classified here.",
+	}
+	d.NextCheck = adminapi.DiagnosisNextCheck{
+		Confirm: "Check the authorized access-log tail and the listener's traffic-control metrics. A status or a slow response alone cannot establish a local decision.",
+		Jul:     []adminapi.DiagnosisNativeCheck{{API: "GET /api/observability/logs", Permission: "observability:read", Purpose: "Inspect the completed request by ID."}},
+		Docs:    "docs/ratelimit.md",
+	}
+	if s.deps.RecentLogs == nil || live.EffectiveConfig == nil || !live.EffectiveConfig.Observability.AccessLog.IsEnabled() {
+		d.Code, d.Summary = adminapi.DiagnosisObservationUnavailable, "The completed-request access-log tail is not enabled or available."
+		return d
+	}
+	if ctx.Err() != nil || !authorized() {
+		return d
+	}
+	obs := s.observeTail(ctx, diagnose.ObservationRead, d.Scope.RequestID)
+	d.Provenance.EvidenceReads, d.Provenance.RecordsRead, d.Provenance.BytesRead = 1, obs.Records, obs.Bytes
+	switch {
+	case obs.State == diagnose.ObservationLimit:
+		d.Code, d.Summary = adminapi.DiagnosisLimitReached, "The access-log read did not complete within its budget."
+	case obs.State != diagnose.ObservationRead:
+		d.Code, d.Summary = adminapi.DiagnosisObservationUnavailable, "The access-log tail could not be read."
+	case len(obs.Matches) > 1:
+		d.Code, d.Summary = adminapi.DiagnosisAmbiguous, "Multiple completed requests carry the supplied request ID."
+	case obs.Full && len(obs.Matches) == 0:
+		d.Limitations = append(d.Limitations, "The tail is full; a completed request may have been evicted.")
+	case len(obs.Matches) == 1:
+		return s.classifyTrafficRecord(live, d, obs.Matches[0])
+	}
+	return d
+}
+
+func (s *Server) classifyTrafficRecord(live server.LiveSnapshot, d adminapi.Diagnosis, record diagnose.Record) adminapi.Diagnosis {
+	if record.Generation == 0 || record.Time.IsZero() || record.Time.After(time.Now()) {
+		d.Code, d.Summary = adminapi.DiagnosisObservationUnavailable, "The record has no verifiable serving provenance."
+		return d
+	}
+	if record.Generation != d.Target.Generation || record.Time.Before(live.ActivatedAt) {
+		d.Code, d.Summary, d.Freshness.State = adminapi.DiagnosisStaleGeneration, "The recorded request predates the current serving generation.", "stale"
+		return d
+	}
+	rt, err := s.diagnoseRouters.get(live.Generation, live.EffectiveConfig)
+	if err != nil {
+		d.Code, d.Summary = adminapi.DiagnosisObservationUnavailable, "The request listener could not be verified."
+		return d
+	}
+	listeners := rt.ListenersForHost(d.Scope.Host)
+	key := diagnoseKey(d.Scope)
+	path := record.Path
+	if record.ClientPath != "" {
+		path = record.ClientPath
+	}
+	if key.Inexact != "" || record.Listen == "" || !slices.Contains(listeners, record.Listen) ||
+		(d.Scope.Listen == "" && len(listeners) != 1) ||
+		(d.Scope.Listen != "" && d.Scope.Listen != record.Listen) ||
+		record.Method != key.Method || !strings.EqualFold(record.Host, key.Host) || path != key.Path ||
+		record.TLS != (d.Scope.Scheme == "https") {
+		d.Code, d.Summary = adminapi.DiagnosisAmbiguous, "The request ID does not identify a completed record in the supplied request scope."
+		return d
+	}
+	add := func(control, phase, category string) {
+		d.Evidence = append(d.Evidence, adminapi.DiagnosisEvidence{Type: "observed", Source: "access_log.tail",
+			RequestID: d.Scope.RequestID, Generation: record.Generation, Time: adminapi.Timestamp(record.Time), Status: record.Status,
+			Traffic: &adminapi.DiagnosisTrafficDecision{Control: control, Phase: phase, Decision: "refused", Category: category}})
+	}
+	for _, result := range []struct {
+		bit               middleware.TrafficDecision
+		control, category string
+	}{
+		{middleware.TrafficRateRejected, "rate_limit", "rate"},
+		{middleware.TrafficQuotaRejected, "application_quota", "budget"},
+		{middleware.TrafficQuotaCapacity, "application_quota", "operation_capacity"},
+		{middleware.TrafficQuotaStale, "application_quota", "stale_authorization"},
+		{middleware.TrafficAdmissionRate, "early_admission", "rate"},
+		{middleware.TrafficAdmissionCapacity, "early_admission", "capacity"},
+		{middleware.TrafficAdmissionStale, "early_admission", "stale_authorization"},
+	} {
+		if record.Traffic&result.bit != 0 {
+			add(result.control, "request", result.category)
+		}
+	}
+	for _, direction := range []string{"download", "upload"} {
+		for _, category := range []string{"queue_full", "timeout", "unavailable"} {
+			if record.PacingReason == direction+"_admission_"+category {
+				add(direction+"_pacing", "before_upstream_dispatch", category)
+				if direction == "download" {
+					d.NextCheck.Docs = "docs/download-pacing.md"
+				} else {
+					d.NextCheck.Docs = "docs/upload-pacing.md"
+				}
+			}
+		}
+	}
+	if len(d.Evidence) != 0 {
+		if len(d.Evidence) != 1 || record.Status < 400 || record.Status > 599 {
+			d.Evidence = nil
+			d.Code, d.Summary = adminapi.DiagnosisAmbiguous, "The completed record has conflicting refusal evidence."
+			return d
+		}
+		d.Code, d.Conclusion, d.Freshness.State = adminapi.DiagnosisTrafficObserved, adminapi.ConclusionObserved, "current"
+		d.Summary = "A Jul traffic control recorded a local refusal for this request."
+	}
+	return d
+}

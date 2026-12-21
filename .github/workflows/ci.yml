@@ -381,15 +381,23 @@ jobs:
           python3 scripts/check-askjul-statement-coverage.py askjul.cover
           # Diagnose and response-attribution regressions exercise these packages through their callers.
           go test -buildvcs=true -tags "askjul console waf wasmplugins" -count=1 \
-            -coverpkg jul/internal/diagnose,jul/internal/middleware,jul/internal/upstream \
+            -coverpkg jul/internal/admin,jul/internal/adminapi,jul/internal/diagnose,jul/internal/middleware,jul/internal/upstream,jul/internal/waf \
             -coverprofile diagnose-integration.cover \
             -run '^Test(Diagnose|SynchronousValidationRecordsAttemptWithoutNamingCachedResponse$|ProxyUnixHTTP|WAFResponseInterventionDoesNotRecordOriginAsResponder$|ResponsePhaseRejectDoesNotRecordOriginResponder$)' \
             ./internal/admin ./internal/cache ./internal/handler ./internal/waf ./internal/plugins
+          # Instrument the native CLI and runtime owners through actual loopback requests.
+          mkdir diagnose-lean-data diagnose-waf-data
+          diagnose_pkgs=jul/cmd/jul,jul/internal/admin,jul/internal/adminapi,jul/internal/app,jul/internal/diagnose,jul/internal/middleware,jul/internal/observability,jul/internal/respwriter,jul/internal/server,jul/internal/upstream,jul/internal/waf
+          go build -cover -coverpkg "$diagnose_pkgs" -o diagnose-lean ./cmd/jul
+          go build -tags waf -cover -coverpkg "$diagnose_pkgs" -o diagnose-waf ./cmd/jul
+          GOCOVERDIR="$PWD/diagnose-lean-data" python3 scripts/askjul-diagnose-fixture.py --jul ./diagnose-lean --evidence diagnose-lean.json
+          GOCOVERDIR="$PWD/diagnose-waf-data" python3 scripts/askjul-diagnose-fixture.py --jul ./diagnose-waf --evidence diagnose-waf.json
+          go tool covdata textfmt -i=diagnose-lean-data,diagnose-waf-data -o diagnose-live.cover
           python3 scripts/test_check_added_go_coverage.py
           (cd examples/plugins && go test -count=1 -coverprofile=../../inspect-load.cover ./inspect-load/inspect ./inspect-nobody/nobody)
           sed -i 's|^juliaplugins/|examples/plugins/|' inspect-load.cover
           git diff --unified=0 origin/main...HEAD -- '*.go' | python3 scripts/strip_moved_lines.py > stream-load.diff
-          python3 scripts/check-added-go-coverage.py --diff stream-load.diff --profile cover.out --profile askjul.cover --profile mcp.cover --profile diagnose-integration.cover --profile stream-load.cover --profile http-load.cover --profile inspect-load.cover --profile native-coverage/windows-lean.cover --profile native-coverage/windows-full.cover > stream-load-coverage.json
+          python3 scripts/check-added-go-coverage.py --diff stream-load.diff --profile cover.out --profile askjul.cover --profile mcp.cover --profile diagnose-integration.cover --profile diagnose-live.cover --profile stream-load.cover --profile http-load.cover --profile inspect-load.cover --profile native-coverage/windows-lean.cover --profile native-coverage/windows-full.cover > stream-load-coverage.json
       - name: signed-URL policy coverage (separate guest module)
         shell: bash
         run: |
@@ -490,6 +498,9 @@ jobs:
             askjul.cover
             mcp.cover
             diagnose-integration.cover
+            diagnose-live.cover
+            diagnose-lean.json
+            diagnose-waf.json
             stream-load.cover
             http-load.cover
             stream-load.diff
@@ -498,7 +509,7 @@ jobs:
       - name: upload to Codecov
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5  # v7.1.1
         with:
-          files: ./cover.out,./askjul.cover,./mcp.cover,./diagnose-integration.cover,./signed-url-policy.cover,./stream-load.cover,./http-load.cover,./native-coverage/windows-lean.cover,./native-coverage/windows-full.cover,./pacing-fixture-coverage.xml
+          files: ./cover.out,./askjul.cover,./mcp.cover,./diagnose-integration.cover,./diagnose-live.cover,./signed-url-policy.cover,./stream-load.cover,./http-load.cover,./native-coverage/windows-lean.cover,./native-coverage/windows-full.cover,./pacing-fixture-coverage.xml
           disable_search: true
           fail_ci_if_error: true
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1056,6 +1067,10 @@ jobs:
       # match the Zod schemas in client.ts (schema-drift detection).
       - name: run real-server e2e
         run: pnpm --dir ${{ env.CONSOLE_UI }} exec playwright test --project=real-server
+      - name: Native Diagnose Console without WAF
+        env:
+          JUL_DIAGNOSE_NO_WAF: "1"
+        run: pnpm --dir ${{ env.CONSOLE_UI }} exec playwright test --project=diagnose-real-server --grep 'Diagnose never shows a resolved secret'
       - name: WebSocket upstream preview, apply and trusted HTTP/3 tunnel
         run: pnpm --dir ${{ env.CONSOLE_UI }} exec playwright test --project=websocket-real-server
       - name: upload Playwright report

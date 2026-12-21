@@ -20,6 +20,8 @@ import (
 	"jul/internal/rbac"
 	"jul/internal/router"
 	"jul/internal/server"
+	"jul/internal/upstream"
+	"jul/internal/waf"
 )
 
 const (
@@ -100,6 +102,149 @@ func diagnoseRequest(t *testing.T, s *Server, body string, ctx context.Context) 
 
 const s1Body = `{"host":"127.0.0.1:18081","path":"/api/","request_id":"diag-s1","intended_target":"` + diagAPI + `"}`
 
+func TestDiagnoseUpstreamUsesBoundPoolEvidence(t *testing.T) {
+	const body = `{"question":"upstream","pool":"origin"}`
+	f := newDiagnoseFixture()
+	for _, tc := range []struct {
+		name      string
+		body      string
+		active    string
+		sampleAge time.Duration
+		eligible  bool
+		total     int
+		fenced    bool
+		found     bool
+		want      string
+		observed  bool
+	}{
+		{"eligible", body, "healthy", time.Millisecond, true, 1, true, true, adminapi.DiagnosisUpstreamEligible, true},
+		{"excluded", body, "unhealthy", time.Millisecond, false, 1, true, true, adminapi.DiagnosisUpstreamNoEligible, true},
+		{"disabled", body, "disabled", 0, true, 1, true, true, adminapi.DiagnosisUpstreamHealthUnknown, false},
+		{"stale", body, "unhealthy", 3 * time.Second, false, 1, true, true, adminapi.DiagnosisStaleGeneration, false},
+		{"fenced", body, "healthy", time.Millisecond, true, 1, false, true, adminapi.DiagnosisStaleGeneration, false},
+		{"missing", body, "", 0, false, 0, true, false, adminapi.DiagnosisUpstreamHealthUnknown, false},
+		{"truncated", body, "healthy", time.Millisecond, true, maxDiagnosisPoolMembers + 1, true, true, adminapi.DiagnosisLimitReached, false},
+		{"target mismatch", `{"question":"upstream","pool":"origin","target":{"boot_id":"older"}}`, "", 0, false, 0, true, false, adminapi.DiagnosisTargetMismatch, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reads atomic.Int32
+			deps := f.deps()
+			deps.PoolHealth = func(gen uint64, key upstream.PoolSnapshotKey, limit int) (upstream.PoolHealth, bool, func() bool) {
+				reads.Add(1)
+				if gen != 1 || key.Name != "origin" || key.Scheme != "http" || limit != maxDiagnosisPoolMembers {
+					t.Errorf("unexpected pool read: %d %+v %d", gen, key, limit)
+				}
+				view := upstream.PoolHealth{Total: tc.total, Interval: time.Second}
+				for range min(tc.total, limit) {
+					m := upstream.MemberHealth{Identity: upstream.BackendIdentity{Address: "127.0.0.1:12345"},
+						Active: tc.active, Circuit: upstream.StateAvailable, Eligible: tc.eligible, ProbePassed: tc.eligible}
+					if tc.sampleAge != 0 {
+						m.ProbeAt = time.Now().Add(-tc.sampleAge)
+					}
+					view.Members = append(view.Members, m)
+				}
+				return view, tc.found, func() bool { return tc.fenced }
+			}
+			s := newTestServer(t, config.AdminConfig{}, deps)
+			code, d, _ := diagnoseRequest(t, s, tc.body, t.Context())
+			if code != http.StatusOK || d.Code != tc.want || (d.Conclusion == adminapi.ConclusionObserved) != tc.observed ||
+				d.Scope.Pool != "origin" || d.Provenance.Provider != "not_used" || d.NextCheck.Confirm == "" {
+				t.Fatalf("unexpected finding: %d %+v", code, d)
+			}
+			wantReads := int32(1)
+			if tc.want == adminapi.DiagnosisTargetMismatch {
+				wantReads = 0
+			}
+			if reads.Load() != wantReads || d.Provenance.EvidenceReads != int(wantReads) || d.Provenance.RecordsRead > maxDiagnosisPoolMembers ||
+				d.Provenance.BytesRead > diagnose.MaxBytes || (!tc.fenced && len(d.Evidence) != 0) {
+				t.Fatalf("unexpected read or disclosure: %d %+v", reads.Load(), d)
+			}
+			if _, err := adminapi.ProjectDiagnosis(d); err == nil {
+				t.Fatal("upstream finding must not be accepted for Ask Jul handoff")
+			}
+		})
+	}
+}
+
+func TestDiagnoseUpstreamFencesRevokedAuthority(t *testing.T) {
+	f := newDiagnoseFixture()
+	deps := f.deps()
+	entered, release := make(chan struct{}), make(chan struct{})
+	deps.PoolHealth = func(_ uint64, _ upstream.PoolSnapshotKey, _ int) (upstream.PoolHealth, bool, func() bool) {
+		close(entered)
+		<-release
+		return upstream.PoolHealth{Members: []upstream.MemberHealth{{Active: "disabled", Identity: upstream.BackendIdentity{Address: "member-must-not-appear"}}}, Total: 1}, true, func() bool { return true }
+	}
+	const initialToken = "initial-diagnose-test-token-0123456789"
+	s := newTestServer(t, config.AdminConfig{Token: initialToken}, deps)
+	req := withLocalAddr(httptest.NewRequest(http.MethodPost, "/api/v1/diagnose", strings.NewReader(
+		`{"question":"upstream","pool":"api","host":"127.0.0.1:18081","path":"/api/","request_id":"diag-s1"}`,
+	)), "127.0.0.1:43210")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+initialToken)
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	handler := s.routes()
+	go func() {
+		defer close(done)
+		handler.ServeHTTP(rec, req)
+	}()
+	select {
+	case <-entered:
+	case <-done:
+		t.Fatalf("request ended before reaching pool reader: %d %s", rec.Code, rec.Body.String())
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("request did not enter pool reader")
+	}
+	s.UpdateLiveAdminConfig(config.AdminConfig{Token: "new-diagnose-test-token-0123456789"})
+	close(release)
+	<-done
+	var d adminapi.Diagnosis
+	if err := json.Unmarshal(rec.Body.Bytes(), &d); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusOK || d.Code != adminapi.DiagnosisPermissionDenied ||
+		f.logReads.Load() != 0 || len(d.Evidence) != 0 || d.Provenance.EvidenceReads != 0 ||
+		strings.Contains(rec.Body.String(), "member-must-not-appear") {
+		t.Fatalf("revocation disclosed or read protected state: %d %+v", rec.Code, d)
+	}
+}
+
+func TestDiagnoseUpstreamDeadlineHoldsReadSlot(t *testing.T) {
+	deps := newDiagnoseFixture().deps()
+	entered, release := make(chan struct{}), make(chan struct{})
+	deps.PoolHealth = func(_ uint64, _ upstream.PoolSnapshotKey, _ int) (upstream.PoolHealth, bool, func() bool) {
+		close(entered)
+		<-release
+		return upstream.PoolHealth{}, false, func() bool { return true }
+	}
+	s := newTestServer(t, config.AdminConfig{}, deps)
+	prev := diagnoseBudget
+	diagnoseBudget = 100 * time.Millisecond
+	defer func() { diagnoseBudget = prev }()
+	defer func() {
+		close(release)
+		waitDiagnosesIdle(t, s)
+	}()
+	const body = `{"question":"upstream","pool":"api"}`
+	start := time.Now()
+	code, d, _ := diagnoseRequest(t, s, body, t.Context())
+	select {
+	case <-entered:
+	default:
+		t.Fatal("did not enter the pool reader")
+	}
+	if code != http.StatusOK || !strings.Contains(d.Summary, "duration") || d.Code != adminapi.DiagnosisLimitReached ||
+		d.Conclusion != adminapi.ConclusionUnknown || time.Since(start) > time.Second {
+		t.Fatalf("blocked pool reader did not yield promptly: %d %+v", code, d)
+	}
+	_, d, _ = diagnoseRequest(t, s, body, t.Context())
+	if d.Code != adminapi.DiagnosisLimitReached || !strings.Contains(d.Summary, "in progress") {
+		t.Fatalf("abandoned pool reader did not keep its principal slot: %+v", d)
+	}
+}
+
 // TestDiagnosePermissionsThroughRoutes checks the native gates on the real
 // route table: status:read reaches the simulation, request evidence also
 // needs observability:read, and ask:use alone reads nothing.
@@ -107,7 +252,19 @@ func TestDiagnosePermissionsThroughRoutes(t *testing.T) {
 	f := newDiagnoseFixture()
 	f.record("diag-s1", 200, "")
 	f.attribute(1, diagPortalAddr, attempted(1, diagPortalAddr, "response", 200))
-	s := newTestServer(t, config.AdminConfig{RBAC: config.AdminRBACConfig{Enabled: true}}, f.deps())
+	deps := f.deps()
+	var poolReads atomic.Int32
+	var wafReads atomic.Int32
+	deps.WAFCompiled = true
+	deps.WAFInvestigation = func(waf.InvestigationFilter) waf.InvestigationSnapshot {
+		wafReads.Add(1)
+		return waf.InvestigationSnapshot{Enabled: true}
+	}
+	deps.PoolHealth = func(_ uint64, _ upstream.PoolSnapshotKey, _ int) (upstream.PoolHealth, bool, func() bool) {
+		poolReads.Add(1)
+		return upstream.PoolHealth{Members: []upstream.MemberHealth{{Active: "disabled", Circuit: upstream.StateAvailable}}, Total: 1}, true, func() bool { return true }
+	}
+	s := newTestServer(t, config.AdminConfig{RBAC: config.AdminRBACConfig{Enabled: true}}, deps)
 	tokens := map[string]string{
 		"reader":      "diagnose-reader-token-0123456789ab",
 		"status-only": "diagnose-status-token-0123456789ab",
@@ -135,8 +292,8 @@ func TestDiagnosePermissionsThroughRoutes(t *testing.T) {
 	}
 	s.UpdatePolicy(policy)
 	handler := s.routes()
-	call := func(principal string) (int, adminapi.Diagnosis) {
-		req := withLocalAddr(httptest.NewRequest(http.MethodPost, "/api/v1/diagnose", strings.NewReader(s1Body)), "127.0.0.1:43210")
+	callWithBody := func(principal, body string) (int, adminapi.Diagnosis) {
+		req := withLocalAddr(httptest.NewRequest(http.MethodPost, "/api/v1/diagnose", strings.NewReader(body)), "127.0.0.1:43210")
 		req.Header.Set("Content-Type", "application/json")
 		if principal != "" {
 			req.Header.Set("Authorization", "Bearer "+tokens[principal])
@@ -149,6 +306,7 @@ func TestDiagnosePermissionsThroughRoutes(t *testing.T) {
 		}
 		return rec.Code, d
 	}
+	call := func(principal string) (int, adminapi.Diagnosis) { return callWithBody(principal, s1Body) }
 
 	code, d := call("reader")
 	if code != http.StatusOK || d.Code != adminapi.DiagnosisRouteUnexpectedSelection || d.Attribution != adminapi.AttributionObserved || d.Simulation.Intent != "differs" {
@@ -181,6 +339,29 @@ func TestDiagnosePermissionsThroughRoutes(t *testing.T) {
 	}
 	if f.logReads.Load() != 1 {
 		t.Fatalf("status-only, ask-only and anonymous callers read the tail: %d reads", f.logReads.Load())
+	}
+	const upstreamRef = `{"question":"upstream","pool":"api","host":"127.0.0.1:18081","path":"/api/","request_id":"diag-s1"}`
+	if code, _ := callWithBody("ask-only", upstreamRef); code != http.StatusForbidden || poolReads.Load() != 0 {
+		t.Fatalf("status entry gate: status=%d, pool reads=%d", code, poolReads.Load())
+	}
+	code, d = callWithBody("status-only", upstreamRef)
+	if code != http.StatusOK || d.Code != adminapi.DiagnosisPermissionDenied ||
+		poolReads.Load() != 1 || f.logReads.Load() != 1 ||
+		len(d.Evidence) != 2 || d.Evidence[1].MemberHealth == nil || len(d.NextCheck.Jul) != 1 {
+		t.Fatalf("status-only must get the pool without reading request evidence: %d %+v", code, d)
+	}
+	trafficRef := `{"question":"traffic","host":"127.0.0.1:18081","path":"/api/","request_id":"diag-s1"}`
+	wafRef := `{"question":"waf","event_id":"wev_0123456789abcdef0123456789abcdef"}`
+	for _, body := range []string{trafficRef, wafRef} {
+		if code, _ := callWithBody("ask-only", body); code != http.StatusForbidden {
+			t.Fatalf("status entry gate: status=%d for %s", code, body)
+		}
+		code, d := callWithBody("status-only", body)
+		if code != http.StatusOK || d.Code != adminapi.DiagnosisPermissionDenied || len(d.Evidence) != 0 ||
+			d.Provenance.EvidenceReads != 0 || len(d.NextCheck.Jul) != 1 ||
+			d.NextCheck.Jul[0].Permission != "status:read" || wafReads.Load() != 0 || f.logReads.Load() != 1 {
+			t.Fatalf("unauthorized source was read or disclosed: %d %+v", code, d)
+		}
 	}
 
 	for _, tc := range []struct {
@@ -240,6 +421,12 @@ func TestDiagnosePermissionsThroughRoutes(t *testing.T) {
 				}
 				if permission := got.Header().Get(adminapi.DiagnosisAskJulHandoffHeader); permission != want {
 					t.Errorf("%s diagnosis attestation = %q, want %q", q.question, permission, want)
+				}
+			}
+			for _, body := range []string{`{"question":"upstream","pool":"api"}`, trafficRef, wafRef} {
+				native := request(http.MethodPost, "/api/v1/diagnose", body)
+				if native.Header().Get(adminapi.DiagnosisAskJulHandoffHeader) != "" {
+					t.Fatalf("native diagnosis must not attest to Ask Jul handoff: %s", body)
 				}
 			}
 		})
@@ -473,6 +660,11 @@ func TestDiagnoseRejectsInvalidScope(t *testing.T) {
 		`{"host":"h","path":"/","method":"G3T"}`,
 		`{"host":"h","path":"/","request_id":"has space"}`,
 		`{"host":"h","path":"/","listen":"` + strings.Repeat("x", 300) + `"}`,
+		`{"question":"upstream","pool":"../origin"}`,
+		`{"question":"upstream","pool":"origin","pool_scheme":"tcp"}`,
+		`{"question":"upstream","pool":"origin","host":"a"}`,
+		`{"question":"upstream","pool":"origin","request_id":"r1"}`,
+		`{"question":"route","pool":"origin","host":"a","path":"/"}`,
 		`not json`,
 	} {
 		if status, _, _ := diagnoseRequest(t, s, body, context.Background()); status != http.StatusBadRequest {

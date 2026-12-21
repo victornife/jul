@@ -154,6 +154,7 @@ type InvestigationFilter struct {
 	PathPrefix string
 	Since      time.Time
 	Limit      int
+	ScanLimit  int
 }
 
 // InvestigationSnapshot is the point-in-time read projection of the bounded
@@ -171,6 +172,8 @@ type InvestigationSnapshot struct {
 	DroppedTotal   uint64             `json:"dropped_total"`
 	LastEventAt    string             `json:"last_event_at,omitempty"`
 	Events         []TransactionEvent `json:"events"`
+	Scanned        int                `json:"-"`
+	ScanTruncated  bool               `json:"-"`
 }
 
 // EvidenceState returns the authoritative bounded evidence state ("unavailable",
@@ -397,6 +400,10 @@ func (s *InvestigationStore) Snapshot(now time.Time, filter InvestigationFilter)
 	if s.full {
 		n = len(s.buf)
 	}
+	scanned := n
+	if filter.ScanLimit > 0 {
+		scanned = min(n, filter.ScanLimit)
+	}
 	limit := filter.Limit
 	if limit <= 0 || limit > len(s.buf) {
 		limit = len(s.buf)
@@ -405,7 +412,7 @@ func (s *InvestigationStore) Snapshot(now time.Time, filter InvestigationFilter)
 	retained := 0
 	activeTruncated := false
 	events := make([]TransactionEvent, 0, min(n, limit))
-	for i := 0; i < n; i++ {
+	for i := 0; i < scanned; i++ {
 		idx := (s.next - 1 - i + len(s.buf)) % len(s.buf)
 		ev := s.buf[idx]
 		if ev.Time.IsZero() || now.Sub(ev.Time) > s.ttl {
@@ -442,6 +449,8 @@ func (s *InvestigationStore) Snapshot(now time.Time, filter InvestigationFilter)
 		DroppedTotal:   s.droppedTotal,
 		LastEventAt:    lastAt,
 		Events:         events,
+		Scanned:        scanned,
+		ScanTruncated:  scanned < n,
 	}
 }
 

@@ -11,6 +11,78 @@ import (
 	"jul/internal/config"
 )
 
+// MemberHealth reports separate active-probe and passive-circuit observations.
+type MemberHealth struct {
+	Identity    BackendIdentity
+	ProbeAt     time.Time
+	ProbePassed bool
+	Active      string
+	Circuit     BackendState
+	AtCapacity  bool
+	Eligible    bool
+}
+
+type PoolHealth struct {
+	Members    []MemberHealth
+	Total      int
+	Dynamic    bool
+	Interval   time.Duration
+	Superseded bool
+}
+
+// ReadHealth reads only this published pool's membership, without reserving
+// capacity or half-open probe slots. The returned fence checks membership
+// again in constant time without retaining a lock across the read.
+func (s *PoolSnapshot) ReadHealth(limit int) (PoolHealth, func() bool) {
+	p := s.pool
+	epoch := p.backends.Load()
+	members := s.backends
+	if s.dynamic {
+		members = *epoch
+	}
+	policy := p.Policy()
+	current := func() bool {
+		select {
+		case <-p.Done():
+			return false
+		default:
+			return p.backends.Load() == epoch && p.Policy() == policy
+		}
+	}
+	if !s.dynamic && s.memberEpoch != epoch {
+		// The frozen view need not be ordered like the new set. Do not infer
+		// which individual members were removed from a pointer or index mismatch.
+		return PoolHealth{Total: len(members), Superseded: true}, current
+	}
+	out := PoolHealth{
+		Members: make([]MemberHealth, 0, min(len(members), max(0, limit))),
+		Total:   len(members), Dynamic: s.dynamic, Interval: time.Duration(p.probeInterval.Load()),
+	}
+	capacity := policy.MaxActivePerBackend()
+	for _, b := range members[:cap(out.Members)] {
+		active := b.ActiveHealthy()
+		probe := b.lastProbe.Load()
+		circuit := b.circuit.status()
+		m := MemberHealth{Identity: b.Identity(), Circuit: circuit.State, Active: "pending"}
+		switch {
+		case out.Interval == 0:
+			m.Active = "disabled"
+		case probe != nil:
+			m.ProbeAt, m.ProbePassed = probe.at, probe.passed
+			if active == probe.healthy {
+				m.Active = "healthy"
+				if !active {
+					m.Active = "unhealthy"
+				}
+			}
+		}
+		m.AtCapacity = capacity > 0 && b.Inflight() >= capacity
+		m.Eligible = active && circuit.eligible && !m.AtCapacity
+		out.Members = append(out.Members, m)
+	}
+	return out, current
+}
+
 // PoolSnapshot is an immutable point-in-time view of a pool's backend set and
 // selection parameters. It is embedded in request context by the factory's
 // generation-scoped snapshot middleware so an in-flight request never observes
@@ -23,10 +95,11 @@ import (
 // selection to the live pool at request time. This keeps in-flight requests
 // on the converged backend view instead of freezing them to a stale seed.
 type PoolSnapshot struct {
-	key      PoolSnapshotKey
-	strategy string
-	backends []*Backend
-	balancer Balancer
+	key         PoolSnapshotKey
+	strategy    string
+	backends    []*Backend
+	memberEpoch *[]*Backend
+	balancer    Balancer
 
 	// pool is the live pool this snapshot was captured from. For dynamic pools
 	// it is used to serve request-time backend views.
@@ -78,13 +151,15 @@ func (s *PoolSnapshot) Key() PoolSnapshotKey { return s.key }
 // selection state advances per request and concurrent snapshots do not race
 // on shared backend state.
 func (p *Pool) Snapshot() *PoolSnapshot {
+	epoch := p.backends.Load()
 	return &PoolSnapshot{
-		key:      PoolSnapshotKey{Name: p.name, Scheme: p.scheme},
-		strategy: p.strategy,
-		backends: p.Backends(),
-		balancer: p.newBalancer(),
-		pool:     p,
-		dynamic:  p.dynamic,
+		key:         PoolSnapshotKey{Name: p.name, Scheme: p.scheme},
+		strategy:    p.strategy,
+		backends:    *epoch,
+		memberEpoch: epoch,
+		balancer:    p.newBalancer(),
+		pool:        p,
+		dynamic:     p.dynamic,
 	}
 }
 

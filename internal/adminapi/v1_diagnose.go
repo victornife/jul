@@ -39,20 +39,39 @@ const (
 	DiagnosisTargetMismatch           = "target.mismatch"
 	// Cache question codes (#804). Cache decisions are path-level samples:
 	// none of these names the cache outcome of one specific request.
-	DiagnosisCacheDisabled       = "cache.disabled"
-	DiagnosisCacheBypassObserved = "cache.bypass_observed"
-	DiagnosisCacheNotStored      = "cache.not_stored_observed"
-	DiagnosisCacheStoredObserved = "cache.stored_observed"
-	DiagnosisCacheReuseObserved  = "cache.reuse_observed"
-	DiagnosisCacheReuseRefused   = "cache.reuse_refused_observed"
-	DiagnosisCacheNoEvidence     = "cache.no_evidence"
+	DiagnosisCacheDisabled         = "cache.disabled"
+	DiagnosisCacheBypassObserved   = "cache.bypass_observed"
+	DiagnosisCacheNotStored        = "cache.not_stored_observed"
+	DiagnosisCacheStoredObserved   = "cache.stored_observed"
+	DiagnosisCacheReuseObserved    = "cache.reuse_observed"
+	DiagnosisCacheReuseRefused     = "cache.reuse_refused_observed"
+	DiagnosisCacheNoEvidence       = "cache.no_evidence"
+	DiagnosisUpstreamEligible      = "upstream.eligible"
+	DiagnosisUpstreamNoEligible    = "upstream.no_eligible_members"
+	DiagnosisUpstreamHealthUnknown = "upstream.health_unknown"
+	DiagnosisUpstreamRetryObserved = "upstream.retry_observed"
+	DiagnosisTrafficObserved       = "traffic.decision_observed"
+	DiagnosisTrafficUnknown        = "traffic.no_decision_evidence"
+	DiagnosisWAFUnavailable        = "waf.capability_unavailable"
+	DiagnosisWAFDisabled           = "waf.evidence_disabled"
+	DiagnosisWAFNoEvent            = "waf.no_event"
+	DiagnosisWAFUnboundHint        = "waf.unbound_hint"
+	DiagnosisWAFEventObserved      = "waf.event_observed"
 )
 
 // Diagnosis questions. The empty question is the route question.
 const (
-	DiagnosisQuestionRoute = "route"
-	DiagnosisQuestionCache = "cache"
+	DiagnosisQuestionRoute    = "route"
+	DiagnosisQuestionCache    = "cache"
+	DiagnosisQuestionUpstream = "upstream"
+	DiagnosisQuestionTraffic  = "traffic"
+	DiagnosisQuestionWAF      = "waf"
 )
+
+// AllowsDiagnosisHandoff is the explicit allowlist for Ask Jul projections.
+func AllowsDiagnosisHandoff(question string) bool {
+	return question == "" || question == DiagnosisQuestionRoute || question == DiagnosisQuestionCache
+}
 
 // Attribution states.
 const (
@@ -84,8 +103,9 @@ type DiagnoseRequest struct {
 	Method string `json:"method,omitempty"`
 	// Scheme defaults to http; use https to simulate a TLS request.
 	Scheme string `json:"scheme,omitempty"`
-	Host   string `json:"host"`
-	Path   string `json:"path"`
+	// Host and Path are required for each request-scoped question.
+	Host string `json:"host,omitempty"`
+	Path string `json:"path,omitempty"`
 	// Listen selects the listener when more than one accepts Host.
 	Listen string `json:"listen,omitempty"`
 	// RequestID is the single request reference (the X-Request-ID it carried).
@@ -99,10 +119,13 @@ type DiagnoseRequest struct {
 	// Target is the serving_version and boot_id the operator expects to diagnose.
 	// A difference from the live target is target.mismatch and reads no evidence.
 	Target *DiagnosisTarget `json:"target,omitempty"`
-	// Question selects what to explain: "route" (the default) or "cache",
-	// which also reads the serving cache policy and, with cache:inspect, the
-	// opt-in cache decision samples for the path.
+	// Question selects what to explain: "route" (default), "cache", or "upstream".
 	Question string `json:"question,omitempty"`
+	// Pool and PoolScheme select a named serving upstream (http by default).
+	Pool       string `json:"pool,omitempty"`
+	PoolScheme string `json:"pool_scheme,omitempty"`
+	EventID    string `json:"event_id,omitempty"`
+	TraceID    string `json:"trace_id,omitempty"`
 }
 
 // RouteCorrectionProposalRequest asks Jul to revalidate one selected finding
@@ -164,8 +187,12 @@ type DiagnosisScope struct {
 	Path           string `json:"path"`
 	RequestID      string `json:"request_id,omitempty"`
 	IntendedTarget string `json:"intended_target,omitempty"`
-	// Question is "cache" for a cache diagnosis; omitted for the route question.
-	Question string `json:"question,omitempty"`
+	// Question is omitted for the route question.
+	Question   string `json:"question,omitempty"`
+	Pool       string `json:"pool,omitempty"`
+	PoolScheme string `json:"pool_scheme,omitempty"`
+	EventID    string `json:"event_id,omitempty"`
+	TraceID    string `json:"trace_id,omitempty"`
 }
 
 // DiagnosisSimulation compares the serving simulation with the intended
@@ -218,8 +245,48 @@ type DiagnosisEvidence struct {
 	// CachePolicy is the serving cache policy for the selected location.
 	CachePolicy *DiagnosisCachePolicy `json:"cache_policy,omitempty"`
 	// Decision is one sampled cache decision for the path.
-	Decision *DiagnosisCacheDecision `json:"decision,omitempty"`
-	Detail   string                  `json:"detail,omitempty"`
+	Decision     *DiagnosisCacheDecision   `json:"decision,omitempty"`
+	PoolHealth   *DiagnosisPoolHealth      `json:"pool_health,omitempty"`
+	MemberHealth *DiagnosisMemberHealth    `json:"member_health,omitempty"`
+	Traffic      *DiagnosisTrafficDecision `json:"traffic_decision,omitempty"`
+	WAF          *DiagnosisWAFEvent        `json:"waf_event,omitempty"`
+	Detail       string                    `json:"detail,omitempty"`
+}
+
+type DiagnosisTrafficDecision struct {
+	Control  string `json:"control"`
+	Phase    string `json:"phase"`
+	Decision string `json:"decision"`
+	Category string `json:"category"`
+}
+
+type DiagnosisWAFEvent struct {
+	EventID         string   `json:"event_id"`
+	Outcome         string   `json:"outcome"`
+	Mode            string   `json:"mode"`
+	PolicyDigest    string   `json:"policy_digest"`
+	Phases          []string `json:"phases_evaluated"`
+	WouldInterrupt  bool     `json:"would_interrupt"`
+	OriginReached   bool     `json:"origin_reached"`
+	OriginStatus    int      `json:"origin_status,omitempty"`
+	ClientStatus    int      `json:"client_status,omitempty"`
+	PartialResponse bool     `json:"partial_response_delivered"`
+	Historical      bool     `json:"historical,omitempty"`
+}
+
+type DiagnosisPoolHealth struct {
+	Members         int   `json:"members"`
+	Dynamic         bool  `json:"dynamic"`
+	ProbeIntervalMs int64 `json:"probe_interval_ms"`
+}
+
+type DiagnosisMemberHealth struct {
+	Backend     string `json:"backend"`
+	Active      string `json:"active"`
+	ProbePassed *bool  `json:"probe_passed,omitempty"`
+	Circuit     string `json:"circuit"`
+	AtCapacity  bool   `json:"at_capacity"`
+	Eligible    bool   `json:"eligible"`
 }
 
 // DiagnosisCachePolicy is whether the serving configuration lets the cache

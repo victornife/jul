@@ -94,6 +94,12 @@ type probeState struct {
 	healthy         bool
 }
 
+type probeObservation struct {
+	at      time.Time
+	healthy bool
+	passed  bool
+}
+
 // healthChecker runs active probes for one pool until the pool is closed.
 type healthChecker struct {
 	pool     *Pool
@@ -130,6 +136,7 @@ func (p *Pool) StartHealthChecks(cfg config.HealthCheckConfig, onHealth HealthHo
 // represented identity verification.
 func (p *Pool) StartHealthChecksWithTLS(cfg config.HealthCheckConfig, policy *backendtls.Policy, onHealth HealthHook, onProbe ProbeHook) {
 	params := healthParamsFrom(cfg)
+	p.probeInterval.Store(int64(params.interval))
 	hc := &healthChecker{
 		pool:     p,
 		params:   params,
@@ -228,6 +235,10 @@ func (hc *healthChecker) probeOne(b *Backend) {
 	if hc.onProbe != nil {
 		hc.onProbe(hc.pool.name, "", ok, time.Since(start))
 	}
+	completed := time.Now()
+	defer func() {
+		b.lastProbe.Store(&probeObservation{at: completed, passed: ok, healthy: st.healthy})
+	}()
 
 	if ok {
 		st.consecutiveFail = 0

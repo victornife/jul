@@ -50,9 +50,12 @@ type AccessRecord struct {
 	// reached an upstream or reached one successfully.
 	UpstreamReason string
 	// PacingReason is a bounded download-pacing refusal or termination reason.
-	PacingReason string
-	UserAgent    string
-	Proto        string
+	PacingReason    string
+	Traffic         TrafficDecision
+	ServingListener string
+	TLS             bool
+	UserAgent       string
+	Proto           string
 	// Generation is the serving handler generation that dispatched the
 	// request, or 0 when the request was not dispatched by a serving generation.
 	Generation uint64
@@ -281,23 +284,25 @@ func AccessLogSet(set *AccessSinkSet) Middleware {
 					status = 0
 				}
 				record := AccessRecord{
-					Time:           start,
-					Method:         r.Method,
-					Host:           r.Host,
-					Path:           r.URL.Path,
-					ClientPath:     recordedClientPath(r.Context()),
-					Query:          r.URL.RawQuery,
-					Status:         status,
-					Bytes:          rec.Bytes(),
-					Duration:       time.Since(start),
-					Client:         addrText(clientaddr.Client(r)),
-					Peer:           addrText(clientaddr.Peer(r)),
-					RequestID:      RequestIDFrom(r.Context()),
-					UpstreamReason: UpstreamReasonFrom(r.Context()),
-					PacingReason:   PacingReasonFrom(r.Context()),
-					TraceID:        TraceIDFrom(r.Context()),
-					UserAgent:      r.UserAgent(),
-					Proto:          r.Proto,
+					Time:            start,
+					Method:          r.Method,
+					Host:            r.Host,
+					Path:            r.URL.Path,
+					ClientPath:      recordedClientPath(r.Context()),
+					Query:           r.URL.RawQuery,
+					Status:          status,
+					Bytes:           rec.Bytes(),
+					Duration:        time.Since(start),
+					Client:          addrText(clientaddr.Client(r)),
+					Peer:            addrText(clientaddr.Peer(r)),
+					RequestID:       RequestIDFrom(r.Context()),
+					UpstreamReason:  UpstreamReasonFrom(r.Context()),
+					PacingReason:    PacingReasonFrom(r.Context()),
+					TraceID:         TraceIDFrom(r.Context()),
+					UserAgent:       r.UserAgent(),
+					Proto:           r.Proto,
+					TLS:             r.TLS != nil,
+					ServingListener: respwriter.ServingListener(r.Context()),
 				}
 				if id, ok := clientaddr.FromContext(r.Context()); ok {
 					record.ClientSource, record.ClientResult = id.Source.String(), id.Result.String()
@@ -306,6 +311,7 @@ func AccessLogSet(set *AccessSinkSet) Middleware {
 				record.Upstream = UpstreamAttemptsFrom(r.Context())
 				emit := func() {
 					record.PacingReason = PacingReasonFrom(r.Context())
+					record.Traffic = trafficDecisionFrom(r.Context())
 					for i, s := range sinks {
 						if held == nil {
 							s.Log(record)

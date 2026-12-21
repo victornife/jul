@@ -123,6 +123,7 @@ type Backend struct {
 	// consecutive failed probes. Backends without active checks stay true for
 	// their whole lifetime. It composes with the passive cooldown in available.
 	activeHealthy atomic.Bool
+	lastProbe     atomic.Pointer[probeObservation]
 
 	// affinityID and affinitySum are the backend's rendezvous_v1 identity and
 	// its hash, fixed at construction because network and address are.

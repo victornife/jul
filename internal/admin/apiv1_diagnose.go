@@ -28,6 +28,7 @@ import (
 	"jul/internal/middleware"
 	"jul/internal/observability"
 	"jul/internal/rbac"
+	"jul/internal/redact"
 	"jul/internal/router"
 	"jul/internal/server"
 	"jul/internal/upstream"
@@ -67,7 +68,8 @@ func (s *Server) handleV1Diagnose(w http.ResponseWriter, r *http.Request) {
 	}
 	d.Provenance.DurationMs = time.Since(start).Milliseconds()
 	permission := s.askJulHandoffPermission(r)
-	if (permission == "allowed" || (permission == "route" && scope.Question != adminapi.DiagnosisQuestionCache)) &&
+	if adminapi.AllowsDiagnosisHandoff(scope.Question) &&
+		(permission == "allowed" || (permission == "route" && scope.Question != adminapi.DiagnosisQuestionCache)) &&
 		d.Code != adminapi.DiagnosisPermissionDenied {
 		w.Header().Set(adminapi.DiagnosisAskJulHandoffHeader, "allowed")
 	}
@@ -97,13 +99,55 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 		Listen:         strings.TrimSpace(req.Listen),
 		RequestID:      strings.TrimSpace(req.RequestID),
 		IntendedTarget: strings.TrimSpace(req.IntendedTarget),
+		Pool:           strings.TrimSpace(req.Pool),
+		PoolScheme:     strings.ToLower(strings.TrimSpace(req.PoolScheme)),
+		EventID:        strings.TrimSpace(req.EventID),
+		TraceID:        strings.TrimSpace(req.TraceID),
 	}
 	switch q := strings.ToLower(strings.TrimSpace(req.Question)); q {
 	case "", adminapi.DiagnosisQuestionRoute:
 	case adminapi.DiagnosisQuestionCache:
 		sc.Question = q
+	case adminapi.DiagnosisQuestionTraffic:
+		sc.Question = q
+		if sc.RequestID == "" || sc.IntendedTarget != "" {
+			return sc, "traffic diagnosis requires request_id and does not take intended_target"
+		}
+	case adminapi.DiagnosisQuestionWAF:
+		sc.Question = q
+		return normalizeWAFDiagnosisScope(sc)
+	case adminapi.DiagnosisQuestionUpstream:
+		sc.Question = q
+		if sc.EventID != "" || sc.TraceID != "" {
+			return sc, "event_id and trace_id apply to the waf question only"
+		}
+		if sc.Pool == "" || len(sc.Pool) > 128 || strings.Trim(sc.Pool, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.") != "" ||
+			sc.Pool == "." || sc.Pool == ".." || redact.Global().Overlaps(sc.Pool) {
+			return sc, "pool must be a safe upstream name of at most 128 bytes"
+		}
+		if sc.PoolScheme == "" {
+			sc.PoolScheme = "http"
+		}
+		if sc.PoolScheme != "http" && sc.PoolScheme != "https" {
+			return sc, "pool_scheme must be http or https"
+		}
+		if sc.IntendedTarget != "" {
+			return sc, "intended_target applies to the route question only"
+		}
+		if sc.RequestID == "" {
+			if sc.Method != "" || sc.Scheme != "" || sc.Host != "" || sc.Path != "" || sc.Listen != "" {
+				return sc, "route fields require request_id for an upstream diagnosis"
+			}
+			return sc, ""
+		}
 	default:
-		return sc, "question must be route or cache"
+		return sc, "question must be route, cache, upstream, traffic or waf"
+	}
+	if sc.EventID != "" || sc.TraceID != "" {
+		return sc, "event_id and trace_id apply to the waf question only"
+	}
+	if sc.Question != adminapi.DiagnosisQuestionUpstream && (sc.Pool != "" || sc.PoolScheme != "") {
+		return sc, "pool and pool_scheme apply to the upstream question only"
 	}
 	if sc.Method == "" {
 		sc.Method = http.MethodGet
@@ -139,6 +183,15 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 // abandons the rest. The worker keeps the principal's slot until it finishes,
 // so an abandoned read still counts against the one-diagnosis limit.
 func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.DiagnosisScope, req adminapi.DiagnoseRequest) (adminapi.Diagnosis, int, error) {
+	if scope.Question == adminapi.DiagnosisQuestionUpstream {
+		return s.diagnoseUpstream(ctx, r, scope, req)
+	}
+	if scope.Question == adminapi.DiagnosisQuestionTraffic {
+		return s.diagnoseNativeObservation(ctx, r, scope, req, s.readTrafficDiagnosis)
+	}
+	if scope.Question == adminapi.DiagnosisQuestionWAF {
+		return s.diagnoseNativeObservation(ctx, r, scope, req, s.readWAFDiagnosis)
+	}
 	live := s.liveSnapshot()
 	in := diagnose.Input{
 		Scope:       scope,
@@ -297,11 +350,18 @@ func (s *Server) tailAccess(r *http.Request, id string, cfg *config.Config) diag
 // observeTail reads at most diagnose.MaxRecords tail entries and
 // diagnose.MaxBytes of their serialized form, keeping those that carry id.
 func (s *Server) observeTail(ctx context.Context, access diagnose.ObservationState, id string) diagnose.Observation {
+	return s.observeTailBounded(ctx, access, id, diagnose.MaxRecords, diagnose.MaxBytes)
+}
+
+func (s *Server) observeTailBounded(ctx context.Context, access diagnose.ObservationState, id string, maxRecords, maxBytes int) diagnose.Observation {
 	if access != diagnose.ObservationRead {
 		return diagnose.Observation{State: access}
 	}
-	entries := s.deps.RecentLogs(diagnose.MaxRecords)
-	obs := diagnose.Observation{State: diagnose.ObservationRead, Full: len(entries) >= diagnose.MaxRecords}
+	entries := s.deps.RecentLogs(maxRecords)
+	if len(entries) > maxRecords {
+		return diagnose.Observation{State: diagnose.ObservationLimit, Limit: "records"}
+	}
+	obs := diagnose.Observation{State: diagnose.ObservationRead, Full: len(entries) >= maxRecords}
 	bytes := 0
 	for i, e := range entries {
 		if i%64 == 0 && ctx.Err() != nil {
@@ -311,7 +371,7 @@ func (s *Server) observeTail(ctx context.Context, access diagnose.ObservationSta
 		if err != nil {
 			return diagnose.Observation{State: diagnose.ObservationUnreadable}
 		}
-		if bytes += len(raw); bytes > diagnose.MaxBytes {
+		if bytes += len(raw); bytes > maxBytes {
 			return diagnose.Observation{State: diagnose.ObservationLimit, Limit: "bytes", Records: i, Bytes: bytes - len(raw)}
 		}
 		if e.RequestID == id {
@@ -321,6 +381,7 @@ func (s *Server) observeTail(ctx context.Context, access diagnose.ObservationSta
 				Generation: e.Generation, AttemptsTotal: e.AttemptsTotal,
 				AttemptsTruncated: e.AttemptsTruncated, Responder: e.Responder,
 				ClientPath: e.ClientPath,
+				Traffic:    e.Traffic, PacingReason: e.PacingReason, Listen: e.ServingListener, TLS: e.TLS,
 			}
 			for _, at := range e.Attempts {
 				rec.Attempts = append(rec.Attempts, adminapi.DiagnosisAttempt{N: at.N, Backend: at.Backend, Outcome: at.Outcome, Status: at.Status})

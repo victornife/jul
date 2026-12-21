@@ -18,6 +18,7 @@ type upstreamReasonHolder struct{ v atomic.Pointer[string] }
 func enableUpstreamReason(r *http.Request) *http.Request {
 	if scope := requestScopeFrom(r.Context()); scope != nil && scope.upstreamReason == nil {
 		scope.upstreamReason = &scope.reasonBuf
+		scope.traffic = &scope.trafficBuf
 		if scope.attempts == nil {
 			scope.attempts = &scope.attemptsBuf
 		}
@@ -34,6 +35,7 @@ func enableUpstreamReason(r *http.Request) *http.Request {
 func WithUpstreamReason(ctx context.Context) context.Context {
 	scope := cloneRequestScope(ctx)
 	scope.upstreamReason = &scope.reasonBuf
+	scope.traffic = &scope.trafficBuf
 	scope.attempts = &scope.attemptsBuf
 	if scope.clientPath == nil {
 		scope.clientPath = &scope.clientPathBuf

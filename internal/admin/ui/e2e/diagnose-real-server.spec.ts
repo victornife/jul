@@ -265,14 +265,18 @@ test("S1 Console reviews without mutation and explains correction and recovery i
 // A serving target expanded from a secret reference must never reach the
 // Console finding, the API body or the CLI: Diagnose shows only the
 // published, unresolved form.
-test("Diagnose never shows a resolved secret in Console, API or CLI", async ({ page }) => {
+test("Diagnose never shows a resolved secret in Console, API or CLI", async ({ page }, testInfo) => {
   test.setTimeout(180_000);
+  page.setDefaultTimeout(15_000);
   const root = resolve(import.meta.dirname, "../../../..");
   const dir = await mkdtemp(resolve(await realpath(tmpdir()), "jul-diagnose-e2e-"));
   const binary = resolve(dir, "jul");
   const token = `jul-diagnose-e2e-${randomUUID()}`;
+  const statusToken = `jul-diagnose-status-${randomUUID()}`;
   const canary = `diag-e2e-canary-${randomUUID().slice(0, 8)}`;
+  let probeStatus = 200;
   const origin = createServer((_req, res) => {
+    if (_req.url === "/probe") res.statusCode = probeStatus;
     res.end("ok");
   });
   await new Promise<void>((ok) => origin.listen(0, "127.0.0.1", ok));
@@ -302,6 +306,8 @@ test("Diagnose never shows a resolved secret in Console, API or CLI", async ({ p
     ...process.env,
     JUL_EFFECTIVE_VERSION_KEY_FILE: resolve(dir, "version.key"),
     DIAG_E2E_TARGET: `127.0.0.1:${originAddress.port}/${canary}`,
+    DIAG_E2E_TOKEN: token,
+    DIAG_E2E_STATUS_TOKEN: statusToken,
   };
   const api = await request.newContext({
     baseURL: adminURL,
@@ -311,12 +317,23 @@ test("Diagnose never shows a resolved secret in Console, API or CLI", async ({ p
   let server: ReturnType<typeof spawn> | undefined;
   let output = "";
   try {
-    execFileSync("go", ["build", "-tags", "console", "-o", binary, "./cmd/jul"], {
+    const waf = process.env.JUL_DIAGNOSE_NO_WAF !== "1";
+    execFileSync("go", ["build", "-tags", waf ? "console waf" : "console", "-o", binary, "./cmd/jul"], {
       cwd: root, env, timeout: 120_000, stdio: "pipe",
     });
     execFileSync(binary, ["version-key", "init"], { cwd: root, env, stdio: "pipe" });
     const configPath = resolve(dir, "jul.toml");
     await writeFile(configPath, `
+${waf ? `[global.inspection]
+max_buffered_bytes = "512m"
+[waf]
+enabled = true
+mode = "block"
+inline_rules = '''
+SecRule REQUEST_HEADERS:X-Fixture-Marker "@streq diagnose" "id:100001,phase:1,deny,status:403,log"
+SecRule REQUEST_HEADERS:X-Fixture-Marker "@streq response" "id:100002,phase:3,deny,status:403,log"
+'''
+` : ""}
 [observability.access_log]
 sinks = ["file"]
 file = ${JSON.stringify(resolve(dir, "access.log"))}
@@ -335,15 +352,42 @@ proxy_pass = "http://${plainBackend}"
 [[servers.locations]]
 match = { type = "exact", path = "/go/" }
 redirect = "/login?next=${canary}#${canary}"
+[[servers.locations]]
+match = { type = "exact", path = "/rate/" }
+return = 204
+[servers.locations.rate_limit]
+enabled = true
+rate = 1
+burst = 1
 [[upstreams]]
 name = "backend"
 [[upstreams.servers]]
 address = "127.0.0.1:${originAddress.port}"
+[upstreams.health_check]
+enabled = true
+path = "/probe"
+interval = "1s"
+timeout = "500ms"
+unhealthy_threshold = 1
+healthy_threshold = 1
 [admin]
 enabled = true
 listen = "127.0.0.1:${adminPort}"
-token = "${token}"
 console = true
+[admin.rbac]
+enabled = true
+default_role = "viewer"
+[[admin.rbac.roles]]
+name = "status_only"
+permissions = ["status:read"]
+[[admin.rbac.principals]]
+name = "diagnose-reader"
+role = "admin"
+token = "\${env:DIAG_E2E_TOKEN}"
+[[admin.rbac.principals]]
+name = "diagnose-status"
+role = "status_only"
+token = "\${env:DIAG_E2E_STATUS_TOKEN}"
 `);
     server = spawn(binary, ["serve", "-config", configPath], { cwd: root, env });
     const recordOutput = (chunk: Buffer) => { output = (output + chunk.toString()).slice(-65_536); };
@@ -425,12 +469,12 @@ console = true
     await page.goto(`${adminURL}/operations/diagnose`);
     const tokenDialog = page.getByRole("dialog", { name: "Admin token required" });
     await tokenDialog.getByLabel("Token").fill(token);
-    await tokenDialog.getByRole("button", { name: "Save & retry" }).click();
+    await tokenDialog.getByRole("button", { name: "Save & retry" }).press("Enter");
     await page.getByLabel("Host (with port when not 80/443)").fill(scope.host);
     await page.getByLabel("Path (no query)").fill("/");
     await page.getByLabel("Request ID (X-Request-ID)").fill("diag-e2e-1");
     const finding = page.waitForResponse((r) => r.url().endsWith("/api/v1/diagnose"));
-    await page.getByRole("button", { name: "Diagnose" }).click();
+    await page.getByRole("button", { name: "Diagnose" }).press("Enter");
     expect((await finding).status()).toBe(200);
     await expect(page.getByText("evidence.target_unattributed").first()).toBeVisible();
     await expect(page.getByText("${env:DIAG_E2E_TARGET}").first()).toBeVisible();
@@ -440,7 +484,7 @@ console = true
     await page.getByLabel("Path (no query)").fill("/plain/x");
     await page.getByLabel("Request ID (X-Request-ID)").fill("diag-e2e-plain");
     const plainResponse = page.waitForResponse((r) => r.url().endsWith("/api/v1/diagnose"));
-    await page.getByRole("button", { name: "Diagnose" }).click();
+    await page.getByRole("button", { name: "Diagnose" }).press("Enter");
     expect((await plainResponse).status()).toBe(200);
     await expect(page.getByText("route.selection_observed").first()).toBeVisible();
     const attemptsSection = page.getByRole("region", { name: "Upstream attempts" });
@@ -461,13 +505,213 @@ console = true
     await page.getByLabel("Path (no query)").fill("/go/");
     await page.getByLabel("Request ID (X-Request-ID)").fill(redirectID);
     const redirect = page.waitForResponse((r) => r.url().endsWith("/api/v1/diagnose"));
-    await page.getByRole("button", { name: "Diagnose" }).click();
+    await page.getByRole("button", { name: "Diagnose" }).press("Enter");
     expect((await redirect).status()).toBe(200);
     await expect(page.getByText("/login?REDACTED").first()).toBeVisible();
     const observedSection = page.getByRole("region", { name: "Observed request" });
     await expect(observedSection).toContainText("upstream attempt count unavailable");
     await expect(observedSection).not.toContainText("0 upstream attempt");
     expect(await page.content()).not.toContain(canary);
+
+    await page.getByRole("radio", { name: "Is this upstream pool eligible to serve?" }).press("Space");
+    await page.getByLabel("Request ID (X-Request-ID)").clear();
+    await page.getByLabel("Upstream pool", { exact: true }).fill("backend");
+    const poolScope = { question: "upstream", pool: "backend", pool_scheme: "http" };
+    const poolFinding = async () => {
+      const result = await api.post("/api/v1/diagnose", { data: poolScope });
+      expect(result.status()).toBe(200);
+      return result.json();
+    };
+    const normalizedPool = (data: { code: string; conclusion: string; scope: unknown; target: unknown; next_check: unknown; evidence: { time?: string }[] }) => ({
+      code: data.code, conclusion: data.conclusion, scope: data.scope, target: data.target, next_check: data.next_check,
+      evidence: data.evidence.map(({ time: _time, ...event }) => event),
+    });
+    for (const [status, memberState, code, verdict] of [
+      [503, "health_unhealthy", "upstream.no_eligible_members", "unhealthy"],
+      [200, "available", "upstream.eligible", "healthy"],
+    ] as const) {
+      probeStatus = status;
+      await expect.poll(async () => {
+        const response = await api.get("/api/v1/upstreams/backend");
+        const result = (await response.json()) as { upstream?: { backends: { state: string }[] } };
+        return result.upstream?.backends[0]?.state;
+      }).toBe(memberState);
+      const fromAPI = await poolFinding();
+      expect(fromAPI).toMatchObject({ code, conclusion: "observed", scope: poolScope });
+      const args = ["diagnose", "--endpoint", adminURL, "--question", "upstream", "--pool", "backend"];
+      const opts = { cwd: root, env: { ...env, JUL_TOKEN: token }, timeout: 15_000, encoding: "utf8" as const };
+      const fromCLI = JSON.parse(execFileSync(binary, [...args, "--json"], opts)).diagnosis;
+      expect(normalizedPool(fromCLI)).toEqual(normalizedPool(fromAPI));
+      expect(execFileSync(binary, args, opts)).toContain(`active ${verdict}; passive available`);
+      const received = page.waitForResponse((r) => r.url().endsWith("/api/v1/diagnose"));
+      await page.getByRole("button", { name: "Diagnose" }).press("Enter");
+      expect(normalizedPool(await (await received).json())).toEqual(normalizedPool(fromAPI));
+      await expect(page.getByLabel("Serving pool health")).toContainText(`active ${verdict}; circuit available`);
+      await expect(page.getByLabel("Next check")).toContainText("GET /api/v1/upstreams/backend");
+      await expect(page.getByRole("button", { name: "Open Ask Jul with this finding" })).toHaveCount(0);
+      await testInfo.attach(`upstream-${verdict}`, {
+        body: await page.getByRole("article", { name: "Diagnosis finding" }).ariaSnapshot(),
+        contentType: "text/plain",
+      });
+    }
+    const trajectoryCase = async (label: string, conclusion: string, data: object, flags: string[], credential = token) => {
+      const response = await api.post("/api/v1/diagnose", { data, headers: { Authorization: `Bearer ${credential}` } });
+      expect(response.status()).toBe(200);
+      const fromAPI = await response.json();
+      expect(fromAPI).toMatchObject({ code: label, conclusion, provenance: { provider: "not_used" } });
+      const args = ["diagnose", "--endpoint", adminURL, "--token-file", "-", ...flags];
+      const opts = { cwd: root, env, input: credential, timeout: 15_000, encoding: "utf8" as const };
+      const fromCLI = JSON.parse(execFileSync(binary, [...args, "--json"], opts)).diagnosis;
+      expect(normalizedPool(fromCLI)).toEqual(normalizedPool(fromAPI));
+      const text = execFileSync(binary, args, opts);
+      expect(text).toContain(label);
+      const received = page.waitForResponse((r) => r.url().endsWith("/api/v1/diagnose"));
+      await page.getByRole("button", { name: "Diagnose" }).press("Enter");
+      const fromConsole = await (await received).json();
+      expect(normalizedPool(fromConsole)).toEqual(normalizedPool(fromAPI));
+      const finding = page.getByLabel("Diagnosis finding");
+      await expect(finding).toContainText(label);
+      await expect(page.getByRole("button", { name: "Open Ask Jul with this finding" })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Review route correction" })).toHaveCount(0);
+      if (label === "evidence.permission_denied") {
+        expect(fromAPI).toMatchObject({ evidence: [], provenance: { evidence_reads: 0 } });
+        expect(text).not.toContain("Observed (");
+      }
+      await testInfo.attach(`${flags[1]}-${label}.txt`, { body: text + "\n" + await finding.ariaSnapshot(), contentType: "text/plain" });
+      if (process.env.JUL_DIAGNOSE_CAPTURE === "1" && label !== "evidence.permission_denied") {
+        await testInfo.attach(`${flags[1]}-${label}.png`, {
+          body: await page.screenshot({ timeout: 4_000 }), contentType: "image/png",
+        });
+      }
+      return fromAPI;
+    };
+    const openTraffic = async (id: string) => {
+      await page.getByRole("radio", { name: "Which traffic control refused this request?" }).press("Space");
+      await page.getByLabel("Host (with port when not 80/443)").fill(scope.host);
+      await page.getByLabel("Path (no query)").fill("/rate/");
+      await page.getByLabel("Request ID (X-Request-ID)").fill(id);
+    };
+    const trafficCase = (id: string, code: string, conclusion: string, credential = token) => trajectoryCase(code, conclusion,
+      { question: "traffic", method: "GET", host: scope.host, path: "/rate/", request_id: id },
+      ["--question", "traffic", "--host", scope.host, "--path", "/rate/", "--request-id", id], credential);
+    const rateID = "diag-console-rate";
+    const rateURL = `http://${scope.host}/rate/`;
+    expect((await traffic.get(rateURL)).status()).toBe(204);
+    expect((await traffic.get(rateURL, { headers: { "X-Request-ID": rateID } })).status()).toBe(429);
+    await openTraffic(rateID);
+    const refusal = await trafficCase(rateID, "traffic.decision_observed", "observed");
+    expect(refusal).toMatchObject({ evidence: [{ traffic_decision: { control: "rate_limit", decision: "refused" } }] });
+    await expect(page.getByLabel("Traffic-control evidence")).toContainText("rate_limit");
+    await openTraffic("diag-console-missing");
+    await trafficCase("diag-console-missing", "traffic.no_decision_evidence", "unknown");
+
+    const openWAF = async (id: string) => {
+      await page.getByRole("radio", { name: "What did WAF record for this transaction?" }).press("Space");
+      await page.getByLabel("WAF event ID", { exact: true }).fill(id);
+    };
+    const wafCase = (id: string, code: string, conclusion: string, credential = token) => trajectoryCase(code, conclusion,
+      { question: "waf", event_id: id }, ["--question", "waf", "--event-id", id], credential);
+    const absent = "wev_00000000000000000000000000000000";
+    let wafID = absent;
+    if (waf) {
+      for (const [marker, outcome] of [["diagnose", "interrupted_request"], ["response", "interrupted_response"]] as const) {
+        const sent = await traffic.get(`http://${scope.host}/plain/x`, { headers: { "X-Fixture-Marker": marker } });
+        expect(sent.status()).toBe(403);
+        wafID = sent.headers()["x-jul-waf-event"];
+        expect(wafID).toMatch(/^wev_[0-9a-f]{32}$/);
+        await openWAF(wafID);
+        const found = await wafCase(wafID, "waf.event_observed", "observed");
+        expect(found).toMatchObject({ evidence: [{ waf_event: { outcome, origin_reached: marker === "response" } }] });
+        await expect(page.getByLabel("WAF event", { exact: true })).toContainText(outcome);
+      }
+    }
+    await openWAF(absent);
+    await wafCase(absent, waf ? "waf.no_event" : "waf.capability_unavailable", "unknown");
+    await page.getByRole("radio", { name: "Is this upstream pool eligible to serve?" }).press("Space");
+    await page.getByLabel("Request ID (X-Request-ID)").fill("");
+    const original = (await poolFinding() as { target: { serving_version: string; boot_id: string } }).target;
+    const raw = await readFile(configPath, "utf8");
+    const nextConfig = raw.replace("[upstreams.health_check]\nenabled = true", "[upstreams.health_check]\nenabled = false");
+    await writeFile(configPath, waf ? nextConfig.replace('mode = "block"', 'mode = "detect"') : nextConfig);
+    server.kill("SIGHUP");
+    await expect.poll(async () => {
+      const { serving_version } = await (await api.get("/api/v1/status")).json() as { serving_version: string };
+      return serving_version;
+    }).not.toBe(original.serving_version);
+
+    const sharedCase = async (label: string, data: object, flags: string[], credential: string) => {
+      const response = await api.post("/api/v1/diagnose", { data, headers: { Authorization: `Bearer ${credential}` } });
+      expect(response.status()).toBe(200);
+      const fromAPI = await response.json();
+      expect(fromAPI).toMatchObject({ code: label, conclusion: "unknown", target: { boot_id: original.boot_id } });
+      const args = ["diagnose", "--endpoint", adminURL, "--token-file", "-", "--question", "upstream", "--pool", "backend", ...flags];
+      const opts = { cwd: root, env, input: credential, timeout: 15_000, encoding: "utf8" as const };
+      const fromCLI = JSON.parse(execFileSync(binary, [...args, "--json"], opts)).diagnosis;
+      expect(normalizedPool(fromCLI)).toEqual(normalizedPool(fromAPI));
+      const text = execFileSync(binary, args, opts);
+      expect(text).toContain(label);
+      expect(text).not.toContain("Responded:");
+      const received = page.waitForResponse((r) => r.url().endsWith("/api/v1/diagnose"));
+      await page.getByRole("button", { name: "Diagnose" }).press("Enter");
+      const fromConsole = await (await received).json();
+      expect(normalizedPool(fromConsole)).toEqual(normalizedPool(fromAPI));
+      await expect(page.getByLabel("Diagnosis finding")).toContainText(label);
+      return fromAPI;
+    };
+    const disabled = await sharedCase("upstream.health_unknown", poolScope, [], token);
+    expect(disabled).toMatchObject({ evidence: [expect.anything(), { member_health: { active: "disabled" } }] });
+    await expect(page.getByLabel("Serving pool health")).toContainText("active disabled");
+
+    const sentVersion = page.getByLabel("Sent under serving_version (optional)");
+    await sentVersion.fill(original.serving_version);
+    const stale = await sharedCase("evidence.stale_generation",
+      { ...poolScope, sent_under: { serving_version: original.serving_version } },
+      ["--sent-under-version", original.serving_version], token);
+    expect(stale).toMatchObject({ evidence: [], provenance: { evidence_reads: 0 } });
+    await expect(page.getByLabel("Serving pool health")).not.toContainText("active disabled");
+    await sentVersion.fill("");
+    await openTraffic(rateID);
+    await trafficCase(rateID, "evidence.stale_generation", "unknown");
+    if (waf) {
+      await openWAF(wafID);
+      const staleEvent = await wafCase(wafID, "evidence.stale_generation", "unknown");
+      expect(staleEvent).toMatchObject({ evidence: [{ waf_event: { historical: true } }] });
+      const detectID = "diag-console-detect";
+      const passed = await traffic.get(`http://${scope.host}/plain/x`, {
+        headers: { "X-Fixture-Marker": "diagnose", "X-Request-ID": detectID },
+      });
+      expect(passed.status()).toBe(200);
+      let detected: { event_id: string }[] = [];
+      await expect.poll(async () => {
+        const result = await api.get(`/api/v1/waf/events?request_id=${detectID}`);
+        expect(result.status()).toBe(200);
+        ({ events: detected } = await result.json() as { events: { event_id: string }[] });
+        return detected.length;
+      }).toBe(1);
+      await openWAF(detected[0].event_id);
+      const observation = await wafCase(detected[0].event_id, "waf.event_observed", "observed");
+      expect(observation).toMatchObject({ evidence: [{ waf_event: {
+        outcome: "matched_observed", mode: "detect", origin_status: 200, client_status: 200,
+      } }] });
+    }
+
+    await page.evaluate((value) => sessionStorage.setItem("jul_admin_token", value), statusToken);
+    await page.reload();
+    await page.getByRole("radio", { name: "Is this upstream pool eligible to serve?" }).press("Space");
+    await page.getByLabel("Upstream pool", { exact: true }).fill("backend");
+    await page.getByLabel("Request ID (X-Request-ID)").fill("diag-e2e-plain");
+    await page.getByLabel("Host (with port when not 80/443)").fill(scope.host);
+    await page.getByLabel("Path (no query)").fill("/plain/x");
+    const denied = await sharedCase("evidence.permission_denied",
+      { ...poolScope, method: "GET", request_id: "diag-e2e-plain", host: scope.host, path: "/plain/x" },
+      ["--request-id", "diag-e2e-plain", "--host", scope.host, "--path", "/plain/x"], statusToken);
+    expect(denied).toMatchObject({ provenance: { evidence_reads: 1 } });
+    expect(denied.evidence.every((entry: { source: string }) => entry.source === "upstream.pool")).toBe(true);
+    await expect(page.getByLabel("Next check")).not.toContainText("api/observability/logs");
+    await openTraffic(rateID);
+    await trafficCase(rateID, "evidence.permission_denied", "unknown", statusToken);
+    await openWAF(wafID);
+    await wafCase(wafID, "evidence.permission_denied", "unknown", statusToken);
   } finally {
     await traffic.dispose();
     await api.dispose();
