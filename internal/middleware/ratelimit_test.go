@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -165,6 +166,90 @@ func TestRateLimiterReloadUpdatesBucketParams(t *testing.T) {
 	}
 	if got := e.lim.Burst(); got != 9 {
 		t.Errorf("rate.Limiter burst = %d, want 9", got)
+	}
+}
+
+func TestRateLimiterConcurrentPolicyDecisions(t *testing.T) {
+	store := newTestStore(t)
+	var mismatches atomic.Int64
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func(admit bool) {
+			defer wg.Done()
+			<-start
+			for j := 0; j < 2000; j++ {
+				limit, burst := rate.Limit(0), 0
+				if admit {
+					limit, burst = rate.Inf, 1
+				}
+				ok, _ := store.allow("shared", limit, burst)
+				if ok != admit {
+					mismatches.Add(1)
+				}
+			}
+		}(i%2 == 0)
+	}
+	close(start)
+	wg.Wait()
+	if n := mismatches.Load(); n != 0 {
+		t.Fatalf("%d decisions used a concurrently changed policy", n)
+	}
+}
+
+func TestObservedRateLimitRecordsActualRoutePolicy(t *testing.T) {
+	store := newTestStore(t)
+	var records []AccessRecord
+	sink := sinkFn(func(rec AccessRecord) { records = append(records, rec) })
+	limiter := store.ObservedRateLimit("route", 1, 1, RateOwnerRoute, "route-a", "header:X-Client", nil)
+	handler := RequestID()(AccessLog(sink)(limiter(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))))
+	for range 2 {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.Header.Set("X-Client", "private-client-value")
+		handler.ServeHTTP(httptest.NewRecorder(), r)
+	}
+	if len(records) != 2 {
+		t.Fatalf("got %d records, want 2", len(records))
+	}
+	for i, rec := range records {
+		d := rec.RateDecision
+		if d == nil || !d.MatchesRoute("route-a", 1, 1, "header:X-Client") || d.Allowed() != (i == 0) {
+			t.Fatalf("record %d did not preserve the route decision", i)
+		}
+		if d.MatchesRoute("route-b", 1, 1, "header:X-Client") ||
+			d.MatchesRoute("route-a", 2, 1, "header:X-Client") ||
+			d.MatchesRoute("route-a", 1, 2, "header:X-Client") ||
+			d.MatchesRoute("route-a", 1, 1, "ip") {
+			t.Fatalf("record %d matched a different route or policy", i)
+		}
+	}
+}
+
+func TestObservedRateLimitWithholdsNonRouteAndMultipleDecisions(t *testing.T) {
+	store := newTestStore(t)
+	for _, owner := range []RateDecisionOwner{RateOwnerGlobal, RateOwnerPreflight} {
+		var record AccessRecord
+		limiter := store.ObservedRateLimit("other", 1, 1, owner, "route-a", "ip", nil)
+		handler := RequestID()(AccessLog(sinkFn(func(rec AccessRecord) { record = rec }))(
+			limiter(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))))
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+		if record.RateDecision == nil || record.RateDecision.Owner() != owner ||
+			record.RateDecision.MatchesRoute("route-a", 1, 1, "ip") {
+			t.Fatal("a non-route decision must not qualify as a route policy")
+		}
+	}
+	var record AccessRecord
+	first := store.ObservedRateLimit("first", 1, 1, RateOwnerPreflight, "", "ip", nil)
+	second := store.ObservedRateLimit("second", 1, 1, RateOwnerRoute, "route-a", "ip", nil)
+	handler := RequestID()(AccessLog(sinkFn(func(rec AccessRecord) { record = rec }))(
+		first(second(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})))))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+	if record.RateDecision == nil || record.RateDecision.MatchesRoute("route-a", 1, 1, "ip") ||
+		record.RateDecision.Owner() != rateOwnerAmbiguous {
+		t.Fatal("multiple decisions must be ambiguous")
 	}
 }
 

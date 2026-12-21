@@ -5,13 +5,17 @@ package upstream
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"io"
 	"maps"
 	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"jul/internal/backendtls"
@@ -92,12 +96,23 @@ type probeState struct {
 	consecutiveOK   int
 	consecutiveFail int
 	healthy         bool
+	directPasses    uint64
+	directFailures  uint64
+	directPassSince time.Time
+	directFailSince time.Time
 }
 
 type probeObservation struct {
-	at      time.Time
-	healthy bool
-	passed  bool
+	at              time.Time
+	healthy         bool
+	passed          bool
+	httpStatus      int
+	directHTTP      bool
+	policy          [sha256.Size]byte
+	directPasses    uint64
+	directFailures  uint64
+	directPassSince time.Time
+	directFailSince time.Time
 }
 
 // healthChecker runs active probes for one pool until the pool is closed.
@@ -111,8 +126,10 @@ type healthChecker struct {
 	// policy is the pool's resolved backend trust policy, reused by a "grpc"
 	// probe so it verifies a backend exactly as live gRPC traffic does. nil
 	// keeps Go's TLS defaults, as for the HTTP/TCP probes.
-	policy *backendtls.Policy
-	states map[*Backend]*probeState
+	policy     *backendtls.Policy
+	states     map[*Backend]*probeState
+	policyOnce sync.Once
+	policyID   [sha256.Size]byte
 }
 
 // StartHealthChecks launches the active health-check goroutine for the pool. It
@@ -225,7 +242,7 @@ func (hc *healthChecker) probeOne(b *Backend) {
 	}
 
 	start := time.Now()
-	ok := hc.probe(b)
+	ok, status, direct := hc.probeWithStatus(b)
 	// A probe that finishes after its pool retired belongs to a dead resource:
 	// its verdict must not reach the metrics hooks, which are keyed by pool name
 	// and therefore shared with a same-name replacement pool.
@@ -236,8 +253,35 @@ func (hc *healthChecker) probeOne(b *Backend) {
 		hc.onProbe(hc.pool.name, "", ok, time.Since(start))
 	}
 	completed := time.Now()
+	hc.policyOnce.Do(func() { hc.policyID = healthParamsID(hc.params) })
+	switch {
+	case direct && ok:
+		if st.directPasses == 0 {
+			st.directPassSince = completed
+		}
+		if st.directPasses < ^uint64(0) {
+			st.directPasses++
+		}
+		st.directFailures, st.directFailSince = 0, time.Time{}
+	case direct:
+		if st.directFailures == 0 {
+			st.directFailSince = completed
+		}
+		if st.directFailures < ^uint64(0) {
+			st.directFailures++
+		}
+		st.directPasses, st.directPassSince = 0, time.Time{}
+	default:
+		st.directPasses, st.directFailures = 0, 0
+		st.directPassSince, st.directFailSince = time.Time{}, time.Time{}
+	}
 	defer func() {
-		b.lastProbe.Store(&probeObservation{at: completed, passed: ok, healthy: st.healthy})
+		b.lastProbe.Store(&probeObservation{
+			at: completed, passed: ok, healthy: st.healthy, httpStatus: status,
+			directHTTP: direct, policy: hc.policyID, directPasses: st.directPasses,
+			directFailures: st.directFailures, directPassSince: st.directPassSince,
+			directFailSince: st.directFailSince,
+		})
 	}()
 
 	if ok {
@@ -273,10 +317,51 @@ func (hc *healthChecker) probeOne(b *Backend) {
 	}
 }
 
+// healthParamsID binds an observation to the settings used by its checker
+// without retaining or exposing header values or body matchers in a snapshot.
+func healthParamsID(p healthParams) [sha256.Size]byte {
+	h := sha256.New()
+	writeNumber := func(n uint64) {
+		var b [8]byte
+		binary.BigEndian.PutUint64(b[:], n)
+		_, _ = h.Write(b[:])
+	}
+	writeString := func(s string) {
+		writeNumber(uint64(len(s)))
+		_, _ = io.WriteString(h, s)
+	}
+	writeString(p.typ)
+	writeString(p.path)
+	writeString(p.host)
+	writeNumber(uint64(len(p.headers)))
+	for _, k := range slices.Sorted(maps.Keys(p.headers)) {
+		writeString(k)
+		writeString(p.headers[k])
+	}
+	writeNumber(uint64(p.interval))
+	writeNumber(uint64(p.timeout))
+	writeNumber(uint64(p.healthyThreshold))
+	writeNumber(uint64(p.unhealthyThreshold))
+	writeNumber(uint64(len(p.expectStatus)))
+	for _, status := range p.expectStatus {
+		writeNumber(uint64(status))
+	}
+	writeString(p.expectBody)
+	writeString(p.service)
+	var out [sha256.Size]byte
+	copy(out[:], h.Sum(nil))
+	return out
+}
+
 // probe performs one probe of the configured type, returning whether it passed.
 // The probe is cancelled when the pool retires so an in-flight probe never
 // outlives its owner by up to a full probe timeout.
 func (hc *healthChecker) probe(b *Backend) bool {
+	ok, _, _ := hc.probeWithStatus(b)
+	return ok
+}
+
+func (hc *healthChecker) probeWithStatus(b *Backend) (bool, int, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), hc.params.timeout)
 	defer cancel()
 	if hc.pool != nil {
@@ -292,21 +377,26 @@ func (hc *healthChecker) probe(b *Backend) bool {
 	}
 	switch hc.params.typ {
 	case "tcp":
-		return hc.probeTCP(ctx, b)
+		return hc.probeTCP(ctx, b), 0, false
 	case "grpc":
-		return hc.probeGRPC(ctx, b)
+		return hc.probeGRPC(ctx, b), 0, false
 	default:
-		return hc.probeHTTP(ctx, b)
+		return hc.probeHTTPWithStatus(ctx, b)
 	}
 }
 
 // probeHTTP issues a GET to the backend's probe path and checks the status (and
 // optionally a body substring).
 func (hc *healthChecker) probeHTTP(ctx context.Context, b *Backend) bool {
+	ok, _, _ := hc.probeHTTPWithStatus(ctx, b)
+	return ok
+}
+
+func (hc *healthChecker) probeHTTPWithStatus(ctx context.Context, b *Backend) (bool, int, bool) {
 	u := &url.URL{Scheme: b.URL.Scheme, Host: b.Address, Path: hc.params.path}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return false
+		return false, 0, false
 	}
 	req.Host = hc.params.host
 	req.Header.Set("User-Agent", "jul-healthcheck")
@@ -315,25 +405,26 @@ func (hc *healthChecker) probeHTTP(ctx context.Context, b *Backend) bool {
 	}
 	resp, err := hc.client.Do(req)
 	if err != nil {
-		return false
+		return false, 0, false
 	}
+	direct := resp.Request != nil && resp.Request.Response == nil
 	defer func() {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
 		_ = resp.Body.Close()
 	}()
 	if !statusAllowed(resp.StatusCode, hc.params.expectStatus) {
-		return false
+		return false, resp.StatusCode, direct
 	}
 	if hc.params.expectBody != "" {
 		body, err := io.ReadAll(io.LimitReader(resp.Body, (64<<10)+1))
 		if err != nil || len(body) > 64<<10 {
-			return false
+			return false, resp.StatusCode, direct
 		}
 		if !strings.Contains(string(body), hc.params.expectBody) {
-			return false
+			return false, resp.StatusCode, direct
 		}
 	}
-	return true
+	return true, resp.StatusCode, direct
 }
 
 // probeTCP succeeds if a connection to the backend can be established. It dials

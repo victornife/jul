@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"jul/internal/adminapi"
+	"jul/internal/adminclient"
 )
 
 func TestRemoteRouteCorrectionProposalCLI(t *testing.T) {
@@ -127,6 +128,107 @@ func TestRemoteRouteCorrectionProposalCLI(t *testing.T) {
 		adminapi.RouteCorrectionProposalExport,
 	}) {
 		t.Fatalf("actions = %v", actions)
+	}
+}
+
+func TestRemoteSelectiveProposalCLIBindsSavedIntent(t *testing.T) {
+	finding := adminapi.Diagnosis{
+		Schema: adminapi.DiagnosisSchemaV1, Code: adminapi.DiagnosisTrafficObserved,
+		Scope:  adminapi.DiagnosisScope{Question: "traffic", Host: "fixture.test", Path: "/rate/", RequestID: "rate-1"},
+		Target: adminapi.DiagnosisTarget{Kind: "serving", ServingVersion: "ev1:one", BootID: "boot-1", Generation: 1},
+	}
+	intent := adminapi.ProposalIntent{OwnerReference: "policy-owner", Rate: 1}
+	review := adminclient.RouteCorrectionProposalResponse{
+		Schema: adminapi.SelectiveProposalSchema, Action: "review", State: "reviewed",
+		Target: finding.Target, FindingCode: finding.Code, RequestID: finding.Scope.RequestID,
+		BaseVersion: "base-1", Authority: adminapi.ProposalAuthority{Mode: "managed", Source: "explicit"},
+		Assessment: json.RawMessage(`{"valid":true,"diff":{"summary":"One edit"},"lifecycle":{"can_apply_hot":true}}`),
+		Selective: &adminapi.SelectiveProposalReview{Recipe: adminapi.ProposalRouteRate, Intent: intent,
+			ReviewID: "prv2_fixture", EvidenceExpiresAt: "2026-12-21T00:00:00Z",
+			Edit: adminapi.ProposalEdit{Resource: "rate", Field: "rate_limit.rate", Before: "2/s", After: "1/s"}},
+	}
+	exported := review
+	exported.Action, exported.State = "export", "exported"
+	exported.Patch = &adminapi.SelectivePatchOperation{
+		Op: "route_set_rate_limit", Listen: "127.0.0.1:18081", ServerNames: new([]string{}),
+		MatchType: "exact", Path: "/rate/",
+		RateLimit: &adminapi.ProposalRateLimit{Enabled: true, Rate: 1, Burst: 3, Key: "ip"},
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/diagnose/proposal" {
+			t.Errorf("unexpected endpoint %s", r.URL.Path)
+		}
+		var request adminapi.RouteCorrectionProposalRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			return
+		}
+		expected := adminapi.SelectiveProposal{Recipe: adminapi.ProposalRouteRate, Intent: intent, ReviewID: review.Selective.ReviewID}
+		if request.Action != "export" || request.BaseVersion != review.BaseVersion ||
+			request.Selective == nil || *request.Selective != expected {
+			t.Errorf("invalid export request: %+v", request)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(exported); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	put := func(name string, v any) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	tokenPath := filepath.Join(dir, "token")
+	if err := os.WriteFile(tokenPath, []byte("selective-proposal-cli-fixture-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	base := []string{"--endpoint", server.URL, "--token-file", tokenPath,
+		"--diagnosis-file", put("finding.json", finding), "--json"}
+	saved := put("review.json", map[string]any{"command": "propose", "ok": true, "proposal": review})
+	withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
+		if code := cmdRemoteProposal(append(append([]string{}, base...), "--export", "--review-file", saved)); code != 0 {
+			t.Fatal(code, out.String(), errOut.String())
+		}
+		var reply struct {
+			Patch struct {
+				BaseVersion string                                  `json:"base_version"`
+				Ops         []adminapi.SelectivePatchOperation      `json:"ops"`
+				Review      adminapi.RouteCorrectionProposalRequest `json:"proposal_review"`
+			} `json:"patch"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &reply); err != nil {
+			t.Fatal(err)
+		}
+		if reply.Patch.BaseVersion != review.BaseVersion || !reflect.DeepEqual(reply.Patch.Ops, []adminapi.SelectivePatchOperation{*exported.Patch}) ||
+			!reflect.DeepEqual(reply.Patch.Review.Finding, finding) || reply.Patch.Review.Selective.ReviewID != review.Selective.ReviewID {
+			t.Fatalf("missing native binding: %s", out)
+		}
+	})
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--export", "--native-review", "--review-file", saved}, "mutually exclusive"},
+		{[]string{"--rate", "1"}, "require --recipe"},
+		{[]string{"--native-review", "--recipe", "route_rate_limit", "--review-file", saved}, "for a saved route_target"},
+		{[]string{"--native-review", "--review-file", saved}, "requires a saved route_target"},
+		{[]string{"--export", "--review-file", saved, "--recipe", "route_rate_limit", "--rate", "2"}, "differ from the saved review"},
+	} {
+		withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
+			if code := cmdRemoteProposal(append(append([]string{}, base...), tc.args...)); code == 0 ||
+				!strings.Contains(out.String()+errOut.String(), tc.want) {
+				t.Fatalf("invalid flags accepted: %v: %q / %q", tc.args, out.String(), errOut.String())
+			}
+		})
 	}
 }
 

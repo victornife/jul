@@ -3,13 +3,14 @@
  * SPDX-License-Identifier: agpl
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { DiagnosePanel } from "@/features/operations/DiagnosePanel.tsx";
 import { OperationsPanel } from "@/features/operations/OperationsPanel.tsx";
 import { DiagnosisHandoffProvider } from "@/features/operations/DiagnosisHandoffProvider.tsx";
 import { PermissionContext } from "@/auth/usePermission.ts";
 import { authToken, type Diagnosis, type Identity } from "@/api/client.ts";
+import { takePendingDraft } from "@/lib/configDraftHandoff.ts";
 
 function finding(): Diagnosis {
   return {
@@ -297,6 +298,453 @@ function renderDiagnosePanel() {
 }
 
 describe("diagnose panel", () => {
+  it.each([false, true])(
+    "opens native sharing review only for the same route (changed: %s)",
+    async (changed) => {
+      const d = s1Finding();
+      d.scope.intended_target = "http://pool";
+      d.evidence = d.evidence.map((ev) =>
+        ev.fact === "outcome" ? { ...ev, route_id: "route-id" } : ev,
+      );
+      const start = routeProposal();
+      const intent = { owner_reference: "routing-owner", pool: "pool" };
+      const warning = "entry target or upstream backend configuration changed";
+      const edit = {
+        resource: "route-id",
+        field: "proxy_pass",
+        before: "http://127.0.0.1:18082",
+        after: "http://pool",
+      };
+      const assessment = {
+        ...start.assessment,
+        diff: {
+          summary: "One target change",
+          modifications: [{ kind: "location", before: edit.before, after: edit.after }],
+        },
+        sharing: {
+          requires_acknowledgement: true,
+          entries: [
+            {
+              ref: { kind: "route_id", route_id: "route-id" },
+              display_label: "Route",
+              expect: "present",
+              class: "uncertain",
+              declared_mode_before: "not_declared",
+              declared_mode_after: "not_declared",
+              requires_acknowledgement: true,
+              triggers_retirement: true,
+              reasons: [warning],
+              retirement_bound: "2s",
+            },
+          ],
+        },
+      };
+      const expires = "2099-01-01T00:00:00Z";
+      const review = {
+        ...start,
+        schema: "jul.selective-proposal.v1",
+        assessment,
+        selective: {
+          recipe: "route_target",
+          intent,
+          review_id: "prv2_fixture",
+          edit,
+          evidence: d.evidence,
+          evidence_expires_at: expires,
+          verification: "Read the exact responder.",
+          recovery: "Review History.",
+        },
+      };
+      const native = {
+        schema: "jul.native-sharing-review-intent.v1",
+        route_id: "route-id",
+        pool: "pool",
+        base_version: review.base_version,
+        authority: review.authority,
+        target: review.target,
+        evidence_expires_at: expires,
+        review_id: review.selective.review_id,
+        warning,
+        retirement_bound: "2s",
+      };
+      const api = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        switch (requestPath(input)) {
+          case "/api/v1/diagnose":
+            return Promise.resolve(json(d));
+          case "/api/v1/diagnose/proposal": {
+            const body = requestBody(init);
+            expect(body).toMatchObject({ selective: { recipe: "route_target", intent } });
+            return Promise.resolve(
+              json(
+                body.action === "review"
+                  ? review
+                  : { ...review, action: "export", state: "exported", native_intent: native },
+              ),
+            );
+          }
+          case "/api/routes":
+            return Promise.resolve(
+              json([
+                {
+                  listen: "127.0.0.1:18081",
+                  http3: false,
+                  h2c: false,
+                  locations: [
+                    {
+                      route_id: native.route_id,
+                      type: "exact",
+                      match: "/api/",
+                      action: "proxy",
+                      auth: false,
+                      cache: false,
+                      secure: false,
+                      target: changed ? "http://another-pool" : edit.before,
+                    },
+                  ],
+                },
+              ]),
+            );
+          case "/api/config/pending-restart":
+            return Promise.resolve(json({ pending: false }));
+          case "/api/config/patch/preview":
+            expect(requestBody(init)).toMatchObject({
+              base_version: review.base_version,
+              ops: [{ op: "route_set_target", server_names: [], target: edit.after }],
+              proposal_review: {
+                action: "native_review",
+                selective: { review_id: native.review_id, intent },
+              },
+            });
+            return Promise.resolve(json({
+              ...assessment,
+              diff: { ...assessment.diff, sharing: assessment.sharing },
+              proposal_sharing_acknowledgement: "psa1_fixture",
+            }));
+          default:
+            throw new Error(`Unexpected request ${requestPath(input)}`);
+        }
+      });
+      globalThis.fetch = api;
+      renderDiagnosePanel();
+      fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
+        target: { value: d.scope.host },
+      });
+      fireEvent.change(screen.getByLabelText("Path (no query)"), {
+        target: { value: d.scope.path },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+      fireEvent.change(
+        await screen.findByLabelText("Operator-confirmed owner or approval reference"),
+        { target: { value: intent.owner_reference } },
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Review correction" }));
+      expect(await screen.findByText(/Old-target exchanges retire within 2s/)).toHaveTextContent(
+        warning,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Revalidate and export review intent" }));
+      const exported = await screen.findByLabelText("Typed native sharing intent");
+      expect(JSON.parse(exported.textContent)).toMatchObject(native);
+      expect(JSON.parse(exported.textContent)).not.toHaveProperty("ops");
+      fireEvent.click(screen.getByRole("button", { name: "Open native sharing review" }));
+      if (changed) {
+        expect(await screen.findByText(/reviewed route no longer matches/)).toBeVisible();
+        expect(takePendingDraft()).toBeNull();
+        expect(api).toHaveBeenCalledTimes(4);
+      } else {
+        await waitFor(() => {
+          expect(api).toHaveBeenCalledTimes(6);
+          expect(screen.queryByText("Revalidating proposal…")).not.toBeInTheDocument();
+        });
+        expect(takePendingDraft()).toMatchObject({
+          proposalReview: { action: "native_review" },
+          proposalSharingAcknowledgement: "psa1_fixture",
+        });
+      }
+    },
+  );
+
+  it("exports an exact health edit with its pool consumers, but withholds a mismatched binding", async () => {
+    const d = s1Finding();
+    d.code = "upstream.no_eligible_members";
+    d.scope = { method: "", host: "", path: "", question: "upstream", pool: "healthpool" };
+    d.evidence = [
+      {
+        type: "observed",
+        source: "upstream.pool",
+        member_health: {
+          backend: "127.0.0.1:18082",
+          active: "unhealthy",
+          eligible: false,
+          at_capacity: false,
+          circuit: "available",
+          probe_policy_bound: true,
+          probe_passed: false,
+          probe_http_status: 404,
+          probe_direct_failures: 2,
+        },
+      },
+    ];
+    const intent = {
+      owner_reference: "service-owner",
+      member: "127.0.0.1:18082",
+      readiness_path: "/ready",
+    };
+    const review = {
+      ...routeProposal(),
+      schema: "jul.selective-proposal.v1",
+      finding_code: d.code,
+      request_id: "",
+      selective: {
+        recipe: "http_health_path",
+        intent,
+        review_id: "prv2_fixture",
+        evidence: d.evidence,
+        edit: {
+          resource: "healthpool",
+          field: "health_check.path",
+          before: "/old",
+          after: "/ready",
+        },
+        evidence_expires_at: "2099-01-01T00:00:00Z",
+        verification: "Wait for 3 scheduled passes.",
+        recovery: "Restore source.",
+        route_consumers: [
+          { route_id: "health-route", listen: "127.0.0.1:18081", server_names: ["health.test"], match: "prefix", path: "/" },
+        ],
+      },
+    };
+    const patch = {
+      op: "upstream_set_health_check",
+      upstream: "healthpool",
+      health_check: {
+        enabled: true,
+        type: "http",
+        path: "/ready",
+        interval: "750ms",
+        timeout: "300ms",
+        healthy_threshold: 3,
+        unhealthy_threshold: 2,
+        expect_status: [202],
+      },
+    };
+    let exports = 0;
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (requestPath(input) === "/api/v1/diagnose") return Promise.resolve(json(d));
+      expect(requestPath(input)).toBe("/api/v1/diagnose/proposal");
+      const body = requestBody(init);
+      expect(body).toMatchObject({ selective: { recipe: "http_health_path", intent } });
+      return Promise.resolve(
+        json(
+          body.action === "review"
+            ? review
+            : {
+                ...review,
+                action: "export",
+                state: "exported",
+                patch_operation: patch,
+                base_version: ++exports === 1 ? review.base_version : "unreviewed-base",
+              },
+        ),
+      );
+    });
+    renderDiagnosePanel();
+    fireEvent.click(
+      screen.getByRole("radio", { name: "Is this upstream pool eligible to serve?" }),
+    );
+    fireEvent.change(screen.getByLabelText("Upstream pool", { exact: true }), {
+      target: { value: "healthpool" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    fireEvent.change(await screen.findByLabelText("Failed member"), {
+      target: { value: intent.member },
+    });
+    fireEvent.change(screen.getByLabelText("Owner-confirmed readiness path"), {
+      target: { value: intent.readiness_path },
+    });
+    expect(screen.getByRole("button", { name: "Review correction" })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Operator-confirmed owner or approval reference"), {
+      target: { value: intent.owner_reference },
+    });
+    const exportPatch = async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Review correction" }));
+      expect(await screen.findByText("Pool consumer:", { exact: false })).toHaveTextContent(
+        "server names: health.test; route ID: health-route",
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Revalidate and export patch" }));
+    };
+    await exportPatch();
+    expect(
+      JSON.parse((await screen.findByLabelText("Typed patch export")).textContent),
+    ).toMatchObject({
+      ops: [patch],
+      proposal_review: { selective: { intent, review_id: review.selective.review_id } },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Reject proposal" }));
+    await exportPatch();
+    expect(await screen.findByText(/Proposal unavailable/)).toBeVisible();
+    expect(screen.queryByLabelText("Typed patch export")).not.toBeInTheDocument();
+  });
+
+  it("revalidates a typed rate export, then rejects it without making a native request", async () => {
+    const d = s1Finding();
+    d.code = "traffic.decision_observed";
+    d.conclusion = "observed";
+    d.scope.question = "traffic";
+    d.evidence = [
+      {
+        type: "observed",
+        source: "access_log.tail",
+        route_id: "route-rate",
+        traffic_decision: {
+          control: "rate_limit",
+          phase: "request",
+          decision: "allowed",
+          category: "rate",
+          route_policy_bound: true,
+        },
+      },
+    ];
+    const start = routeProposal();
+    const intent = { owner_reference: "fixture-owner", rate: 1 };
+    const review = {
+      ...start,
+      schema: "jul.selective-proposal.v1",
+      finding_code: d.code,
+      selective: {
+        recipe: "route_rate_limit",
+        intent,
+        review_id: "prv2_fixture",
+        edit: { resource: "route-rate", field: "rate_limit.rate", before: "2/s", after: "1/s" },
+        evidence: d.evidence,
+        evidence_expires_at: "2099-01-01T00:00:00Z",
+        verification: "Observe local decisions.",
+        recovery: "Review History.",
+      },
+      assessment: {
+        ...start.assessment,
+        diff: {
+          summary: "One edit",
+          modifications: [{ kind: "location", before: "2/s", after: "1/s" }],
+        },
+      },
+    };
+    const patch = {
+      op: "route_set_rate_limit",
+      listen: "127.0.0.1:18081",
+      server_names: [],
+      match_type: "exact",
+      path: "/api/",
+      rate_limit: { enabled: true, rate: 1, burst: 2, key: "ip" },
+    };
+    const api = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (requestPath(input) === "/api/v1/diagnose") return Promise.resolve(json(d));
+      expect(requestPath(input)).toBe("/api/v1/diagnose/proposal");
+      const body = requestBody(init);
+      if (body.action === "review") {
+        expect(body).toMatchObject({ selective: { recipe: "route_rate_limit", intent } });
+        return Promise.resolve(json(review));
+      }
+      expect(body).toMatchObject({
+        action: "export",
+        base_version: review.base_version,
+        authority: review.authority,
+        selective: { recipe: "route_rate_limit", intent, review_id: review.selective.review_id },
+      });
+      return Promise.resolve(
+        json({ ...review, action: "export", state: "exported", patch_operation: patch }),
+      );
+    });
+    globalThis.fetch = api;
+    renderDiagnosePanel();
+    fireEvent.click(screen.getByLabelText("Which traffic control decided this request?"));
+    fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
+      target: { value: d.scope.host },
+    });
+    fireEvent.change(screen.getByLabelText("Path (no query)"), { target: { value: d.scope.path } });
+    fireEvent.change(screen.getByLabelText("Request ID (X-Request-ID)"), {
+      target: { value: d.scope.request_id },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    const button = await screen.findByRole("button", { name: "Review correction" });
+    expect(button).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Operator-confirmed owner or approval reference"), {
+      target: { value: intent.owner_reference },
+    });
+    const rate = screen.getByLabelText("Owner-confirmed requests per second");
+    fireEvent.change(rate, { target: { value: "0" } });
+    expect(button).toBeDisabled();
+    fireEvent.change(rate, { target: { value: "1" } });
+    fireEvent.click(button);
+    expect(await screen.findByLabelText("Exact semantic diff")).toHaveTextContent("2/s → 1/s");
+    expect(screen.queryByLabelText("Typed patch export")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Revalidate and export patch" }));
+    const exported = await screen.findByLabelText("Typed patch export");
+    expect(JSON.parse(exported.textContent)).toMatchObject({
+      base_version: review.base_version,
+      ops: [patch],
+      proposal_review: {
+        action: "export",
+        selective: { intent, review_id: review.selective.review_id },
+      },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Reject proposal" }));
+    expect(exported).not.toBeInTheDocument();
+    expect(api).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(["intent", "cancel", "credential"])(
+    "ignores a late denial after changing %s",
+    async (change) => {
+      const d = s1Finding();
+      d.scope.intended_target = "http://pool";
+      const observed = d.evidence.find((e) => e.fact === "outcome");
+      if (!observed) throw new Error("missing route fixture evidence");
+      observed.route_id = "route-id";
+      let resolveDenied: (response: Response) => void = () => {
+        throw new Error("denial fixture was not started");
+      };
+      const deferred = new Promise<Response>((resolve) => {
+        resolveDenied = resolve;
+      });
+      const api = vi.fn((input: RequestInfo | URL) => {
+        if (requestPath(input) === "/api/v1/diagnose") return Promise.resolve(json(d));
+        expect(requestPath(input)).toBe("/api/v1/diagnose/proposal");
+        return deferred;
+      });
+      globalThis.fetch = api;
+      renderDiagnosePanel();
+      fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
+        target: { value: d.scope.host },
+      });
+      fireEvent.change(screen.getByLabelText("Path (no query)"), {
+        target: { value: d.scope.path },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+      const owner = await screen.findByLabelText("Operator-confirmed owner or approval reference");
+      fireEvent.change(owner, { target: { value: "first-owner" } });
+      fireEvent.click(screen.getByRole("button", { name: "Review correction" }));
+      await screen.findByText("Revalidating proposal…");
+      if (change === "credential") {
+        act(() => {
+          authToken.set("replacement-test-token");
+        });
+      } else if (change === "intent") {
+        fireEvent.change(owner, { target: { value: "second-owner" } });
+      } else {
+        fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      }
+      await act(async () => {
+        resolveDenied(json({ error: { code: "forbidden", message: "old denial" } }, 403));
+        await deferred;
+      });
+      expect(screen.queryByText(/old denial|Access changed/)).not.toBeInTheDocument();
+      expect(screen.queryByLabelText("Exact semantic diff")).not.toBeInTheDocument();
+      if (change !== "credential")
+        expect(screen.getByLabelText("Diagnosis finding")).toBeInTheDocument();
+      expect(api).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it("requires exactly one WAF selector and suppresses a forged route handoff", async () => {
     const api = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
       expect(requestBody(init)).toEqual({ question: "waf", event_id: eventID });
@@ -356,6 +804,7 @@ describe("diagnose panel", () => {
                 phase: "request",
                 decision: "refused",
                 category: "rate",
+                route_policy_bound: true,
               },
             },
           ],
@@ -363,7 +812,7 @@ describe("diagnose panel", () => {
       );
     });
     renderDiagnosePanel();
-    fireEvent.click(screen.getByLabelText("Which traffic control refused this request?"));
+    fireEvent.click(screen.getByLabelText("Which traffic control decided this request?"));
     fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
       target: { value: "127.0.0.1:18081" },
     });
@@ -376,6 +825,9 @@ describe("diagnose panel", () => {
     fireEvent.click(button);
     expect(await screen.findByLabelText("Traffic-control evidence")).toHaveTextContent(
       "rate_limit: refused (rate) at request; client status 429",
+    );
+    expect(screen.getByLabelText("Traffic-control evidence")).toHaveTextContent(
+      "current route rate policy matched the recorded local decision",
     );
     expect(screen.getByLabelText("Next check")).toBeInTheDocument();
     expect(screen.queryByLabelText("Simulated route")).not.toBeInTheDocument();
@@ -406,6 +858,10 @@ describe("diagnose panel", () => {
             circuit: "available",
             at_capacity: false,
             probe_passed: true,
+            probe_http_status: 200,
+            probe_policy_bound: true,
+            probe_direct_passes: 2,
+            probe_direct_pass_since: "2026-12-13T19:59:59Z",
           },
           time: "2026-12-13T20:00:00Z",
         },
@@ -425,6 +881,10 @@ describe("diagnose panel", () => {
     fireEvent.click(button);
     expect(await screen.findByLabelText("Serving pool health")).toHaveTextContent(
       "127.0.0.1:18083: active healthy; circuit available; eligible; last probe passed",
+    );
+    expect(screen.getByLabelText("Serving pool health")).toHaveTextContent("HTTP status 200");
+    expect(screen.getByLabelText("Serving pool health")).toHaveTextContent(
+      "current HTTP probe policy matched; direct passes 2 since 2026-12-13T19:59:59Z",
     );
     expect(screen.getByLabelText("Next check")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Open Ask Jul/ })).not.toBeInTheDocument();

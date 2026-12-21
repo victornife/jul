@@ -1,4 +1,4 @@
-# Verify and recover route changes in the S1 fixture
+# Verify and recover native changes in the Diagnose fixtures
 
 This runbook is for the disposable, provider-off [S1 fixture](README.md) only.
 It continues the [#793 review/export handoff][handoff] under the [#794 GO][go]
@@ -249,6 +249,79 @@ file-owned restore runs `jul check` on the exact restore bytes, previews them
 with a read-only `jul plan`, asks for confirmation, and only then stops Jul
 and writes the same bytes. The runner then requires the corrected S1 route
 to be observed again before the S1 recovery.
+
+## Selective proposal fixtures
+
+The `native selective reviews` Playwright journey uses a Lean native CLI,
+the same admin API as the product, and a real Console build without an Ask
+Jul provider. For each row it runs `file_owned` and `managed` independently.
+The native serving/Console owners maintain the [fixture](../../../internal/admin/ui/e2e/diagnose-real-server.spec.ts).
+
+| ID | Reviewed field | Before and after | Independent check and control |
+| --- | --- | --- | --- |
+| SP3-R | `api-route.proxy_pass` | Direct `127.0.0.1:18082` to `apipool` | Correlate `WRONG-ORIGIN` versus `INTENDED-POOL`, unchanged route ID and actual responder. Check `/control/` reaches the original healthy pool. The sole native audience warning requires acknowledgement; old exchanges retire within 2s in this fixture. |
+| SP3-H | `healthpool.health_check.path` | `/old-ready` to `/new-ready` | Require direct 404 failures before publication, then three successful scheduled 202s and eligibility. The origin returns 202 only for the new path with the preserved Host and header. Preserve the 750ms interval, 300ms timeout, and 2/3 unhealthy/healthy thresholds. Check `apipool` separately. |
+| SP3-L | `rate-fixture.rate_limit.rate` | 2/s to 1/s | Confirm the effective route rate, burst 2 and key `ip`. After refill, issue two immediate requests and a third 650ms later, stopping within one second. Require attributed allow/allow/allow before and after recovery, allow/allow/refuse after publication. Check `/control/` independently. |
+
+Run from the repository root:
+
+```sh
+pnpm --dir internal/admin/ui run build
+pnpm --dir internal/admin/ui exec playwright test \
+  --project=diagnose-real-server --grep 'native selective reviews' --reporter=list,html
+```
+
+The fixture attaches CLI and Console transcripts, source and serving identities,
+operator receipts, and pre-change, changed, denied and recovered observations to
+the Playwright report (CI artifact `selective-proposal-browser-evidence`).
+It compares source bytes, serving identity, history, the access log and origin
+request counts across review/export. Route intents are not executable and the bound native
+preview refuses an extra operation, denied reader, or ineligible destination
+at the same source base. A direct bound apply without acknowledgement is
+refused before publication. Console submits the acknowledgement for the
+current native assessment only after the operator checks the audience box.
+The file-owned health fixture has two ID-less consumers with identical
+listener, match and path; CLI, API and Console distinguish their server names.
+The separately authorized managed apply is verified
+against its exact terminal receipt. The file owner checks and publishes the
+exact candidate; admin apply is refused. Recovery is distinct in both modes
+and repeats the same observation against the restored base. An observation with
+insufficient grants returns no evidence and does not send traffic or recover.
+
+## Observe separately authorized changes
+
+The checks below use native evidence without a proposal. They do not qualify
+new Apply/Verify scope. Diagnose does not publish a change, send a request, or
+recover a previous revision. Stop on an unexpected result; keep the evidence
+and leave any further test or recovery to the operator.
+
+- **Cache invalidation:** Review the exact selector through [native cache
+  invalidation](../../../docs/cache.md#scoped-cache-invalidation-and-origin-grouping-tags).
+  After a separately authorized invalidation, check its result for incomplete
+  work. Use [`jul cache inspect`](../../../docs/cache.md#bounded-cache-inspection)
+  with `cache:inspect` for the exact host and path, then send one authorized
+  request with a fresh ID. Correlate its outcome using the [cache Diagnose
+  question](../../../docs/specs/ask-jul-diagnose.md#cache-question-804).
+  Compare the observed decision and origin evidence with what the lab
+  predeclared, and check an out-of-scope control. A missing inspector entry
+  alone does not prove invalidation; a later request may have repopulated it.
+- **Traffic-policy publication:** Verify the reviewed source and its terminal
+  serving publication before testing. Predeclare the lab route, control,
+  request count, time window, cadence and expected decisions. Use fresh
+  request IDs and the [traffic Diagnose question](../../../docs/specs/ask-jul-diagnose.md#traffic-protection)
+  with `status:read` and `observability:read`. Check the actual local control
+  and refusal category, and ensure the serving target did not change. An
+  origin 429 is not a local rate decision; absence of a recorded refusal
+  does not identify which controls allowed a request.
+- **WAF policy publication:** After the reviewed revision is serving, check
+  the [effective WAF policy and investigation
+  views](../../../docs/waf.md#bounded-waf-outcome-investigation-632-and-gateway-posture-633).
+  Send one authorized benign fixture request and use the exact issued event
+  ID with the [WAF Diagnose question](../../../docs/specs/ask-jul-diagnose.md#waf-transaction).
+  Compare the current generation, policy digest, route scope and observed
+  outcome to the expected publication. A historical event or client request
+  ID alone is not evidence of the new policy. A response status alone does
+  not prove what WAF inspected.
 
 ## Read verification outcomes
 

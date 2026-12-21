@@ -72,24 +72,31 @@ type SharingPlanFinding struct {
 	Created  bool   `json:"created"`
 }
 
+// SharingAudienceReason identifies a narrowly classified audience change.
+// It does not assert that the rest of the configuration is unchanged.
+type SharingAudienceReason string
+
+const SharingAudienceReasonRouteTarget SharingAudienceReason = "route_target_changed"
+
 // SharingEntryDelta is the per-entry audience-delta classification and intent
 // assessment in a plan response (spec §4.5, §8.4, §9.5, ADR 0026 #642 amendment).
 type SharingEntryDelta struct {
-	Ref                       SharingEntryRef      `json:"ref"`
-	DisplayLabel              string               `json:"display_label"`
-	Expect                    string               `json:"expect"`
-	Class                     string               `json:"class"`
-	DeclaredModeBefore        string               `json:"declared_mode_before"`
-	DeclaredModeAfter         string               `json:"declared_mode_after"`
-	DeclaredModeWidened       bool                 `json:"declared_mode_widened"`
-	RequiresAcknowledgement   bool                 `json:"requires_acknowledgement"`
-	TriggersRetirement        bool                 `json:"triggers_retirement"`
-	KeepOpenEligible          bool                 `json:"keep_open_eligible"`
-	OpenExchangesSnapshot     int                  `json:"open_exchanges_snapshot"`
-	RetirementBound           string               `json:"retirement_bound,omitempty"`
-	Reasons                   []string             `json:"reasons,omitempty"`
-	IntentFindings            []SharingPlanFinding `json:"intent_findings,omitempty"`
-	ProviderChecklistRequired bool                 `json:"provider_checklist_required"`
+	Ref                       SharingEntryRef       `json:"ref"`
+	DisplayLabel              string                `json:"display_label"`
+	Expect                    string                `json:"expect"`
+	Class                     string                `json:"class"`
+	DeclaredModeBefore        string                `json:"declared_mode_before"`
+	DeclaredModeAfter         string                `json:"declared_mode_after"`
+	DeclaredModeWidened       bool                  `json:"declared_mode_widened"`
+	RequiresAcknowledgement   bool                  `json:"requires_acknowledgement"`
+	TriggersRetirement        bool                  `json:"triggers_retirement"`
+	KeepOpenEligible          bool                  `json:"keep_open_eligible"`
+	OpenExchangesSnapshot     int                   `json:"open_exchanges_snapshot"`
+	RetirementBound           string                `json:"retirement_bound,omitempty"`
+	Reasons                   []string              `json:"reasons,omitempty"`
+	AudienceReasonCode        SharingAudienceReason `json:"audience_reason_code,omitempty"`
+	IntentFindings            []SharingPlanFinding  `json:"intent_findings,omitempty"`
+	ProviderChecklistRequired bool                  `json:"provider_checklist_required"`
 }
 
 // SharingFileBackedEntry names an entry that depends on file-backed access
@@ -988,6 +995,16 @@ func classifyEntryPair(
 		retirementBound = "2s"
 	}
 
+	var audienceReason SharingAudienceReason
+	if targetChanged && len(classes) == 1 && len(reasons) == 1 && !sharingMetaChanged && !modeWidened {
+		beforeLocation := b.loc
+		beforeLocation.ProxyPass = a.loc.ProxyPass
+		if b.loc.ProxyPass != "" && a.loc.ProxyPass != "" && b.loc.ProxyPass != a.loc.ProxyPass &&
+			entryTargetAndUpstreamEqual(beforeRaw, afterRaw, beforeLocation, a.loc) {
+			audienceReason = SharingAudienceReasonRouteTarget
+		}
+	}
+
 	return SharingEntryDelta{
 		Ref:                       ref,
 		DisplayLabel:              entryDisplayLabel(a.srv, a.loc),
@@ -1001,6 +1018,7 @@ func classifyEntryPair(
 		KeepOpenEligible:          keepOpenEligible,
 		RetirementBound:           retirementBound,
 		Reasons:                   reasons,
+		AudienceReasonCode:        audienceReason,
 		IntentFindings:            findings,
 		ProviderChecklistRequired: entryRequiresProviderChecklist(beforeRaw, beforeEff, b.srvIdx, b.locIdx) || entryRequiresProviderChecklist(afterRaw, afterEff, a.srvIdx, a.locIdx),
 	}

@@ -6,6 +6,7 @@
 import { z } from "zod";
 import {
   DiagnosisTargetSchema,
+  DiagnosisEvidenceSchema,
   PatchLifecycleSchema,
   PatchResultSchema,
   SharingPlanReportSchema,
@@ -27,27 +28,158 @@ const ProposalAuthoritySchema = z.object({
   drift: z.boolean(),
 });
 
-export const RouteCorrectionProposalSchema = z.object({
-  schema: z.literal("jul.route-correction-proposal.v1"),
-  action: z.enum(["review", "export"]),
-  state: z.enum(["reviewed", "invalid", "blocked", "exported"]),
+const ProposalBaseSchema = z.object({
   finding_code: z.string(),
   request_id: z.string(),
   target: DiagnosisTargetSchema,
   authority: ProposalAuthoritySchema,
   base_version: z.string(),
-  operation: RouteCorrectionOperationSchema.optional(),
   assessment: PatchResultSchema.extend({
     lifecycle: PatchLifecycleSchema,
     sharing: SharingPlanReportSchema.optional(),
   }),
   handoff: z.string(),
 });
+
+export const ProposalRecipeSchema = z.enum([
+  "route_target",
+  "http_health_path",
+  "route_rate_limit",
+]);
+const ProposalIntentSchema = z.object({
+  owner_reference: z.string(),
+  pool: z.string().optional(),
+  member: z.string().optional(),
+  readiness_path: z.string().optional(),
+  rate: z.number().int().optional(),
+});
+export type ProposalRecipe = z.infer<typeof ProposalRecipeSchema>;
+export type ProposalIntent = z.infer<typeof ProposalIntentSchema>;
+
+const SelectiveProposalSchema = ProposalBaseSchema.extend({
+  schema: z.literal("jul.selective-proposal.v1"),
+  action: z.enum(["review", "export", "native_review"]),
+  state: z.enum(["reviewed", "exported", "native_reviewed"]),
+  selective: z.object({
+    recipe: ProposalRecipeSchema,
+    intent: ProposalIntentSchema,
+    review_id: z.string(),
+    edit: z.object({
+      resource: z.string(),
+      field: z.string(),
+      before: z.string(),
+      after: z.string(),
+    }),
+    evidence: z.array(DiagnosisEvidenceSchema),
+    evidence_expires_at: z.string(),
+    verification: z.string(),
+    recovery: z.string(),
+    route_consumers: z
+      .array(
+        z.object({
+          route_id: z.string().optional(),
+          listen: z.string(),
+          server_names: z.array(z.string()),
+          match: z.string(),
+          path: z.string(),
+        }),
+      )
+      .optional(),
+  }),
+  patch_operation: z
+    .discriminatedUnion("op", [
+      z.object({
+        op: z.literal("upstream_set_health_check"),
+        upstream: z.string(),
+        health_check: z.object({
+          enabled: z.literal(true),
+          type: z.literal("http"),
+          path: z.string(),
+          host: z.string().optional(),
+          interval: z.string(),
+          timeout: z.string(),
+          healthy_threshold: z.number(),
+          unhealthy_threshold: z.number(),
+          expect_status: z.array(z.number()).optional(),
+        }),
+      }),
+      z.object({
+        op: z.literal("route_set_rate_limit"),
+        listen: z.string(),
+        server_names: z.array(z.string()),
+        match_type: z.string(),
+        path: z.string(),
+        rate_limit: z.object({
+          enabled: z.literal(true),
+          rate: z.number(),
+          burst: z.number(),
+          key: z.string(),
+        }),
+      }),
+    ])
+    .transform((op) => {
+      if (op.op !== "upstream_set_health_check") return op;
+      const { host, expect_status: statuses, ...policy } = op.health_check;
+      return {
+        ...op,
+        health_check: {
+          ...policy,
+          ...(host !== undefined ? { host } : {}),
+          ...(statuses !== undefined ? { expect_status: statuses } : {}),
+        },
+      };
+    })
+    .optional(),
+  native_intent: z
+    .object({
+      schema: z.literal("jul.native-sharing-review-intent.v1"),
+      route_id: z.string(),
+      pool: z.string(),
+      base_version: z.string(),
+      authority: ProposalAuthoritySchema,
+      target: DiagnosisTargetSchema,
+      evidence_expires_at: z.string(),
+      review_id: z.string(),
+      warning: z.string(),
+      retirement_bound: z.string(),
+    })
+    .optional(),
+}).refine((p) => {
+  if (p.state === "reviewed")
+    return p.action === "review" && !p.native_intent && !p.patch_operation;
+  if (p.selective.recipe === "route_target") {
+    return (
+      p.native_intent &&
+      !p.patch_operation &&
+      p.action === (p.state === "native_reviewed" ? "native_review" : "export")
+    );
+  }
+  return (
+    p.state === "exported" &&
+    p.action === "export" &&
+    !p.native_intent &&
+    p.patch_operation?.op ===
+      (p.selective.recipe === "http_health_path"
+        ? "upstream_set_health_check"
+        : "route_set_rate_limit")
+  );
+});
+
+export const RouteCorrectionProposalSchema = z.discriminatedUnion("schema", [
+  ProposalBaseSchema.extend({
+    schema: z.literal("jul.route-correction-proposal.v1"),
+    action: z.enum(["review", "export"]),
+    state: z.enum(["reviewed", "invalid", "blocked", "exported"]),
+    operation: RouteCorrectionOperationSchema.optional(),
+  }),
+  SelectiveProposalSchema,
+]);
 export type RouteCorrectionProposal = z.infer<typeof RouteCorrectionProposalSchema>;
 
 export interface RouteCorrectionProposalInput {
-  action: "review" | "export";
+  action: "review" | "export" | "native_review";
   finding: Diagnosis;
   base_version?: string;
   authority?: z.infer<typeof ProposalAuthoritySchema>;
+  selective?: { recipe: ProposalRecipe; intent: ProposalIntent; review_id?: string };
 }

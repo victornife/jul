@@ -195,13 +195,23 @@ func TestHealthCheckExpectBody(t *testing.T) {
 	if !pass.probe(b) {
 		t.Error("probe should pass when body contains expected substring")
 	}
-	fail := testChecker(p, healthParamsFrom(config.HealthCheckConfig{
+	failCfg := config.HealthCheckConfig{
 		Enabled: true, Type: "http", Path: "/", ExpectBody: "NOT_SERVING",
 		Interval: config.Duration(time.Second), Timeout: config.Duration(500 * time.Millisecond),
 		HealthyThreshold: 1, UnhealthyThreshold: 1,
-	}))
+	}
+	fail := testChecker(p, healthParamsFrom(failCfg))
 	if fail.probe(b) {
 		t.Error("probe should fail when body lacks expected substring")
+	}
+	fail.probeOne(b)
+	if obs := b.lastProbe.Load(); obs == nil || obs.passed || obs.httpStatus != http.StatusOK {
+		t.Fatalf("body mismatch must retain the actual HTTP status: %+v", obs)
+	}
+	p.probeInterval.Store(int64(time.Second))
+	view, fence := p.Snapshot().ReadHealth(1)
+	if !fence() || len(view.Members) != 1 || !view.Members[0].MatchesHTTPProbe(failCfg) {
+		t.Fatal("body mismatch must retain the matching probe policy")
 	}
 }
 
@@ -245,6 +255,10 @@ func TestHealthCheckTCP(t *testing.T) {
 	}))
 	if !hc.probe(b) {
 		t.Error("tcp probe should pass while the listener accepts")
+	}
+	hc.probeOne(b)
+	if obs := b.lastProbe.Load(); obs == nil || !obs.passed || obs.httpStatus != 0 {
+		t.Fatalf("TCP probe must not report an HTTP status: %+v", obs)
 	}
 	_ = ln.Close()
 	// On Linux the kernel's TCP stack can complete a queued connection at zero

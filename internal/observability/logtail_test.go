@@ -4,7 +4,10 @@
 package observability
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +15,24 @@ import (
 	"jul/internal/middleware"
 	"jul/internal/redact"
 )
+
+func TestLogTailWithholdsSensitiveOrUnboundedRateRoute(t *testing.T) {
+	prev := redact.Global()
+	t.Cleanup(func() { redact.Install(prev) })
+	redact.Install(redact.NewState([]string{"secret-route-label"}, 0))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	store := middleware.NewRateLimiterStore(ctx, time.Minute, time.Minute)
+	for _, routeID := range []string{"secret-route-label", strings.Repeat("x", 65)} {
+		tail := NewLogTail(1)
+		limiter := store.ObservedRateLimit(routeID, 1, 1, middleware.RateOwnerRoute, routeID, "ip", nil)
+		handler := middleware.RequestID()(middleware.AccessLog(tail)(limiter(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))))
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+		if got := tail.Snapshot(1); len(got) != 1 || got[0].RateDecision != nil {
+			t.Fatal("sensitive or unbounded rate route must not be retained")
+		}
+	}
+}
 
 func TestLogTailSnapshotNewestFirstAndLimit(t *testing.T) {
 	lt := NewLogTail(8)

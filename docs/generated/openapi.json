@@ -1893,7 +1893,7 @@
             }
           },
           "409": {
-            "description": "`stale_base_version` — Optimistic-concurrency failure: the configuration changed since base_version was observed.",
+            "description": "`stale_base_version` — Optimistic-concurrency failure: the configuration changed since base_version was observed.\n\n`stale_evidence` — The diagnosis, serving target, configuration authority, or authorization changed after the proposal was reviewed. Rerun Diagnose.\n\n`drift_detected` — Managed authority with an external write present on disk — including an adoption whose bytes changed under it at the verification fence.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1983,6 +1983,8 @@
           "validation_failed",
           "operation_failed",
           "stale_base_version",
+          "stale_evidence",
+          "drift_detected",
           "not_implemented",
           "operation_timeout",
           "payload_too_large",
@@ -2118,7 +2120,7 @@
             }
           },
           "409": {
-            "description": "`stale_base_version` — Optimistic-concurrency failure: the configuration changed since base_version was observed.\n\n`drift_detected` — Managed authority with an external write present on disk — including an adoption whose bytes changed under it at the verification fence.\n\n`config_authority_read_only` — The server is in file_owned authority and does not write configuration. This is a property of the server, identical for every principal including a wildcard admin, which is why it is 409 and not 403.\n\n`pending_restart_conflict` — A staged planned restart blocks this operation.\n\n`restart_required` — The candidate cannot be hot-applied. The named subsystems require a restart.\n\n`admin_reachability_confirmation_required` — The change would alter admin reachability and must be confirmed explicitly.\n\n`idempotency_key_reused` — The Idempotency-Key matches a recorded operation with a different request fingerprint. The recorded operation is named by its route template, never by a concrete path.\n\n`idempotency_key_in_flight` — The Idempotency-Key matches an operation that has not reached a terminal state. Poll the named apply_id rather than retrying.",
+            "description": "`stale_base_version` — Optimistic-concurrency failure: the configuration changed since base_version was observed.\n\n`stale_evidence` — The diagnosis, serving target, configuration authority, or authorization changed after the proposal was reviewed. Rerun Diagnose.\n\n`drift_detected` — Managed authority with an external write present on disk — including an adoption whose bytes changed under it at the verification fence.\n\n`config_authority_read_only` — The server is in file_owned authority and does not write configuration. This is a property of the server, identical for every principal including a wildcard admin, which is why it is 409 and not 403.\n\n`pending_restart_conflict` — A staged planned restart blocks this operation.\n\n`restart_required` — The candidate cannot be hot-applied. The named subsystems require a restart.\n\n`admin_reachability_confirmation_required` — The change would alter admin reachability and must be confirmed explicitly.\n\n`idempotency_key_reused` — The Idempotency-Key matches a recorded operation with a different request fingerprint. The recorded operation is named by its route template, never by a concrete path.\n\n`idempotency_key_in_flight` — The Idempotency-Key matches an operation that has not reached a terminal state. Poll the named apply_id rather than retrying.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2207,6 +2209,7 @@
           "validation_failed",
           "operation_failed",
           "stale_base_version",
+          "stale_evidence",
           "drift_detected",
           "config_authority_read_only",
           "pending_restart_conflict",
@@ -3115,7 +3118,7 @@
     "/api/v1/diagnose/proposal": {
       "post": {
         "operationId": "reviewRouteCorrectionProposal",
-        "summary": "Revalidate an observed S1 unexpected-route finding and assess exactly one location removal. Review and export are read-only; apply, stage and reload are unavailable.",
+        "summary": "Review, export or revalidate one supported correction against its qualified Diagnose evidence and native assessment. S1 and selective recipes are read-only.",
         "tags": [
           "status"
         ],
@@ -3238,6 +3241,16 @@
                 }
               }
             }
+          },
+          "504": {
+            "description": "`operation_timeout` — reload_timeout was exceeded before the operation reached a terminal state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -3263,6 +3276,7 @@
           "stale_evidence",
           "drift_detected",
           "operation_failed",
+          "operation_timeout",
           "not_implemented",
           "payload_too_large",
           "unsupported_media_type"
@@ -5140,6 +5154,9 @@
                     "items": {
                       "type": "object",
                       "properties": {
+                        "audience_reason_code": {
+                          "type": "string"
+                        },
                         "class": {
                           "type": "string"
                         },
@@ -7299,6 +7316,9 @@
                     "items": {
                       "type": "object",
                       "properties": {
+                        "audience_reason_code": {
+                          "type": "string"
+                        },
                         "class": {
                           "type": "string"
                         },
@@ -7834,6 +7854,9 @@
                 "items": {
                   "type": "object",
                   "properties": {
+                    "audience_reason_code": {
+                      "type": "string"
+                    },
                     "class": {
                       "type": "string"
                     },
@@ -8580,7 +8603,28 @@
               "eligible": {
                 "type": "boolean"
               },
+              "probe_direct_fail_since": {
+                "type": "string"
+              },
+              "probe_direct_failures": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "probe_direct_pass_since": {
+                "type": "string"
+              },
+              "probe_direct_passes": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "probe_http_status": {
+                "type": "integer",
+                "format": "int64"
+              },
               "probe_passed": {
+                "type": "boolean"
+              },
+              "probe_policy_bound": {
                 "type": "boolean"
               }
             },
@@ -8627,6 +8671,9 @@
           "responder": {
             "type": "string"
           },
+          "route_id": {
+            "type": "string"
+          },
           "selected": {
             "$ref": "#/components/schemas/DiagnosisSelection"
           },
@@ -8654,6 +8701,9 @@
               },
               "phase": {
                 "type": "string"
+              },
+              "route_policy_bound": {
+                "type": "boolean"
               }
             },
             "required": [
@@ -10998,6 +11048,92 @@
               ],
               "additionalProperties": false
             }
+          },
+          "proposal_review": {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string"
+              },
+              "authority": {
+                "type": "object",
+                "properties": {
+                  "config_authority": {
+                    "type": "string"
+                  },
+                  "config_authority_source": {
+                    "type": "string"
+                  },
+                  "config_state": {
+                    "type": "string"
+                  },
+                  "drift": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "config_authority",
+                  "config_authority_source",
+                  "drift"
+                ],
+                "additionalProperties": false
+              },
+              "base_version": {
+                "type": "string"
+              },
+              "finding": {
+                "$ref": "#/components/schemas/Diagnosis"
+              },
+              "selective": {
+                "type": "object",
+                "properties": {
+                  "intent": {
+                    "type": "object",
+                    "properties": {
+                      "member": {
+                        "type": "string"
+                      },
+                      "owner_reference": {
+                        "type": "string"
+                      },
+                      "pool": {
+                        "type": "string"
+                      },
+                      "rate": {
+                        "type": "integer",
+                        "format": "int64"
+                      },
+                      "readiness_path": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "owner_reference"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "recipe": {
+                    "type": "string"
+                  },
+                  "review_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "intent",
+                  "recipe"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "action",
+              "finding"
+            ],
+            "additionalProperties": false
+          },
+          "proposal_sharing_acknowledgement": {
+            "type": "string"
           }
         },
         "required": [
@@ -11196,6 +11332,9 @@
                     "items": {
                       "type": "object",
                       "properties": {
+                        "audience_reason_code": {
+                          "type": "string"
+                        },
                         "class": {
                           "type": "string"
                         },
@@ -11718,6 +11857,9 @@
               "additionalProperties": false
             }
           },
+          "proposal_sharing_acknowledgement": {
+            "type": "string"
+          },
           "sharing": {
             "type": "object",
             "properties": {
@@ -11732,6 +11874,9 @@
                 "items": {
                   "type": "object",
                   "properties": {
+                    "audience_reason_code": {
+                      "type": "string"
+                    },
                     "class": {
                       "type": "string"
                     },
@@ -12412,6 +12557,47 @@
           },
           "finding": {
             "$ref": "#/components/schemas/Diagnosis"
+          },
+          "selective": {
+            "type": "object",
+            "properties": {
+              "intent": {
+                "type": "object",
+                "properties": {
+                  "member": {
+                    "type": "string"
+                  },
+                  "owner_reference": {
+                    "type": "string"
+                  },
+                  "pool": {
+                    "type": "string"
+                  },
+                  "rate": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "readiness_path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "owner_reference"
+                ],
+                "additionalProperties": false
+              },
+              "recipe": {
+                "type": "string"
+              },
+              "review_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "intent",
+              "recipe"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [
@@ -12617,6 +12803,9 @@
                         "items": {
                           "type": "object",
                           "properties": {
+                            "audience_reason_code": {
+                              "type": "string"
+                            },
                             "class": {
                               "type": "string"
                             },
@@ -13139,6 +13328,9 @@
                   "additionalProperties": false
                 }
               },
+              "proposal_sharing_acknowledgement": {
+                "type": "string"
+              },
               "sharing": {
                 "type": "object",
                 "properties": {
@@ -13153,6 +13345,9 @@
                     "items": {
                       "type": "object",
                       "properties": {
+                        "audience_reason_code": {
+                          "type": "string"
+                        },
                         "class": {
                           "type": "string"
                         },
@@ -13606,6 +13801,74 @@
           "handoff": {
             "type": "string"
           },
+          "native_intent": {
+            "type": "object",
+            "properties": {
+              "authority": {
+                "type": "object",
+                "properties": {
+                  "config_authority": {
+                    "type": "string"
+                  },
+                  "config_authority_source": {
+                    "type": "string"
+                  },
+                  "config_state": {
+                    "type": "string"
+                  },
+                  "drift": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "config_authority",
+                  "config_authority_source",
+                  "drift"
+                ],
+                "additionalProperties": false
+              },
+              "base_version": {
+                "type": "string"
+              },
+              "evidence_expires_at": {
+                "type": "string"
+              },
+              "pool": {
+                "type": "string"
+              },
+              "retirement_bound": {
+                "type": "string"
+              },
+              "review_id": {
+                "type": "string"
+              },
+              "route_id": {
+                "type": "string"
+              },
+              "schema": {
+                "type": "string"
+              },
+              "target": {
+                "$ref": "#/components/schemas/DiagnosisTarget"
+              },
+              "warning": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "authority",
+              "base_version",
+              "evidence_expires_at",
+              "pool",
+              "retirement_bound",
+              "review_id",
+              "route_id",
+              "schema",
+              "target",
+              "warning"
+            ],
+            "additionalProperties": false
+          },
           "operation": {
             "type": "object",
             "properties": {
@@ -13637,11 +13900,234 @@
             ],
             "additionalProperties": false
           },
+          "patch_operation": {
+            "type": "object",
+            "properties": {
+              "health_check": {
+                "type": "object",
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "expect_status": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "format": "int64"
+                    }
+                  },
+                  "healthy_threshold": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "host": {
+                    "type": "string"
+                  },
+                  "interval": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "timeout": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "type": "string"
+                  },
+                  "unhealthy_threshold": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "enabled",
+                  "healthy_threshold",
+                  "interval",
+                  "path",
+                  "timeout",
+                  "type",
+                  "unhealthy_threshold"
+                ],
+                "additionalProperties": false
+              },
+              "listen": {
+                "type": "string"
+              },
+              "match_type": {
+                "type": "string"
+              },
+              "op": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "rate_limit": {
+                "type": "object",
+                "properties": {
+                  "burst": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "key": {
+                    "type": "string"
+                  },
+                  "rate": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "burst",
+                  "enabled",
+                  "key",
+                  "rate"
+                ],
+                "additionalProperties": false
+              },
+              "server_names": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "upstream": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "op"
+            ],
+            "additionalProperties": false
+          },
           "request_id": {
             "type": "string"
           },
           "schema": {
             "type": "string"
+          },
+          "selective": {
+            "type": "object",
+            "properties": {
+              "edit": {
+                "type": "object",
+                "properties": {
+                  "after": {
+                    "type": "string"
+                  },
+                  "before": {
+                    "type": "string"
+                  },
+                  "field": {
+                    "type": "string"
+                  },
+                  "resource": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "after",
+                  "before",
+                  "field",
+                  "resource"
+                ],
+                "additionalProperties": false
+              },
+              "evidence": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/DiagnosisEvidence"
+                }
+              },
+              "evidence_expires_at": {
+                "type": "string"
+              },
+              "intent": {
+                "type": "object",
+                "properties": {
+                  "member": {
+                    "type": "string"
+                  },
+                  "owner_reference": {
+                    "type": "string"
+                  },
+                  "pool": {
+                    "type": "string"
+                  },
+                  "rate": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "readiness_path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "owner_reference"
+                ],
+                "additionalProperties": false
+              },
+              "recipe": {
+                "type": "string"
+              },
+              "recovery": {
+                "type": "string"
+              },
+              "review_id": {
+                "type": "string"
+              },
+              "route_consumers": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "listen": {
+                      "type": "string"
+                    },
+                    "match": {
+                      "type": "string"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "route_id": {
+                      "type": "string"
+                    },
+                    "server_names": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "listen",
+                    "match",
+                    "path",
+                    "server_names"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "verification": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "edit",
+              "evidence",
+              "evidence_expires_at",
+              "intent",
+              "recipe",
+              "recovery",
+              "review_id",
+              "verification"
+            ],
+            "additionalProperties": false
           },
           "state": {
             "type": "string"

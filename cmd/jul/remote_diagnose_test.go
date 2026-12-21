@@ -121,7 +121,9 @@ func TestRemoteDiagnoseNativeQuestionsDoNotHandoff(t *testing.T) {
 			Evidence: []adminapi.DiagnosisEvidence{
 				{Type: "observed", Source: "upstream.pool", PoolHealth: &adminapi.DiagnosisPoolHealth{Members: 1, ProbeIntervalMs: 1000}},
 				{Type: "observed", Source: "upstream.pool", Time: "2026-01-01T00:00:00Z", MemberHealth: &adminapi.DiagnosisMemberHealth{
-					Backend: "127.0.0.1:8081", Active: "healthy", Circuit: "available", Eligible: false, AtCapacity: true, ProbePassed: new(true),
+					Backend: "127.0.0.1:8081", Active: "healthy", Circuit: "available", Eligible: false, AtCapacity: true,
+					ProbePassed: new(true), ProbeHTTPStatus: 200, ProbePolicyBound: true,
+					ProbeDirectPasses: 2, ProbeDirectPassSince: "2026-01-01T00:00:00Z",
 				}},
 			},
 		})
@@ -136,7 +138,9 @@ func TestRemoteDiagnoseNativeQuestionsDoNotHandoff(t *testing.T) {
 		if code := cmdRemoteDiagnose(append(slices.Clone(base), "--question", "upstream", "--pool", "api")); code != 0 {
 			t.Fatal(code, errOut.String())
 		}
-		if !strings.Contains(out.String(), "1 serving members") || !strings.Contains(out.String(), "(at capacity); last probe passed true") {
+		if !strings.Contains(out.String(), "1 serving members") || !strings.Contains(out.String(), "(at capacity); last probe passed true") ||
+			!strings.Contains(out.String(), "HTTP status 200") ||
+			!strings.Contains(out.String(), "current HTTP probe policy matched; direct passes 2 since 2026-01-01T00:00:00Z") {
 			t.Fatalf("missing operator pool/member evidence: %s", out)
 		}
 	})
@@ -298,6 +302,19 @@ func TestRemoteDiagnoseCLI(t *testing.T) {
 				t.Fatal(code, out.String(), errOut.String())
 			}
 		})
+	}
+}
+
+func TestRenderDiagnosisRouteRatePolicy(t *testing.T) {
+	var out bytes.Buffer
+	renderDiagnosis(&out, adminapi.Diagnosis{Evidence: []adminapi.DiagnosisEvidence{{
+		Status: 200, Traffic: &adminapi.DiagnosisTrafficDecision{
+			Control: "rate_limit", Phase: "request", Decision: "allowed", Category: "rate", RoutePolicyBound: true,
+		},
+	}}})
+	if !strings.Contains(out.String(), "rate_limit: allowed") ||
+		!strings.Contains(out.String(), "Current route rate policy matched the recorded local decision.") {
+		t.Fatalf("missing route rate policy evidence: %s", out.String())
 	}
 }
 

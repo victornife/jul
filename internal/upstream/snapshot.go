@@ -5,6 +5,7 @@ package upstream
 
 import (
 	"context"
+	"crypto/sha256"
 	"time"
 
 	"jul/internal/affinity"
@@ -13,13 +14,30 @@ import (
 
 // MemberHealth reports separate active-probe and passive-circuit observations.
 type MemberHealth struct {
-	Identity    BackendIdentity
-	ProbeAt     time.Time
-	ProbePassed bool
-	Active      string
-	Circuit     BackendState
-	AtCapacity  bool
-	Eligible    bool
+	Identity             BackendIdentity
+	ProbeAt              time.Time
+	ProbePassed          bool
+	ProbeHTTPStatus      int
+	ProbeDirectPasses    uint64
+	ProbeDirectFailures  uint64
+	ProbeDirectPassSince time.Time
+	ProbeDirectFailSince time.Time
+	Active               string
+	Circuit              BackendState
+	AtCapacity           bool
+	Eligible             bool
+	probePolicy          [sha256.Size]byte
+	directHTTP           bool
+}
+
+// MatchesHTTPProbe binds a response received without redirects to the checker's
+// settings. Callers must also check freshness, member identity and the pool fence.
+func (m MemberHealth) MatchesHTTPProbe(cfg config.HealthCheckConfig) bool {
+	if !cfg.Enabled || m.ProbeAt.IsZero() || m.ProbeHTTPStatus == 0 || !m.directHTTP {
+		return false
+	}
+	params := healthParamsFrom(cfg)
+	return params.typ == "http" && m.probePolicy == healthParamsID(params)
 }
 
 type PoolHealth struct {
@@ -68,7 +86,11 @@ func (s *PoolSnapshot) ReadHealth(limit int) (PoolHealth, func() bool) {
 		case out.Interval == 0:
 			m.Active = "disabled"
 		case probe != nil:
-			m.ProbeAt, m.ProbePassed = probe.at, probe.passed
+			m.ProbeAt, m.ProbePassed, m.ProbeHTTPStatus = probe.at, probe.passed, probe.httpStatus
+			m.probePolicy = probe.policy
+			m.directHTTP = probe.directHTTP
+			m.ProbeDirectPasses, m.ProbeDirectFailures = probe.directPasses, probe.directFailures
+			m.ProbeDirectPassSince, m.ProbeDirectFailSince = probe.directPassSince, probe.directFailSince
 			if active == probe.healthy {
 				m.Active = "healthy"
 				if !active {

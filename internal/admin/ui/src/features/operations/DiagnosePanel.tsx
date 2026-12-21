@@ -10,19 +10,26 @@ import {
   UNAUTHORIZED_EVENT,
   allowsDiagnosisHandoff,
   diagnoseRequest,
+  fetchRoutes,
   routeCorrectionProposal,
   captureAdminIdentity,
   type DiagnoseInput,
+  type ConfigPatch,
   type DiagnoseQuestion,
   type Diagnosis,
   type DiagnosisEvidence,
 } from "@/api/client.ts";
 import type {
+  ProposalIntent,
+  ProposalRecipe,
   RouteCorrectionProposal,
   RouteCorrectionProposalInput,
 } from "@/api/routeCorrectionProposal.ts";
 import { usePermission } from "@/auth/usePermission.ts";
 import { useDiagnosisHandoff } from "@/features/operations/diagnosisHandoff.ts";
+import { setPendingDraft } from "@/lib/configDraftHandoff.ts";
+import { restoreRouteSelection } from "@/lib/routePatch.ts";
+import { previewPatchBatchDraft } from "@/lib/useRunPatchBatch.ts";
 
 function optionalTarget(version: string, boot: string) {
   const v = version.trim();
@@ -60,6 +67,9 @@ function EvidenceLine({ ev, intent }: { readonly ev: DiagnosisEvidence; readonly
     return (
       <li>
         {t.control}: {t.decision} ({t.category}) at {t.phase}; client status {ev.status ?? "-"}
+        {t.route_policy_bound
+          ? "; current route rate policy matched the recorded local decision"
+          : ""}
       </li>
     );
   }
@@ -94,6 +104,12 @@ function EvidenceLine({ ev, intent }: { readonly ev: DiagnosisEvidence; readonly
         {member.at_capacity ? " (at capacity)" : ""}
         {member.probe_passed !== undefined
           ? `; last probe ${member.probe_passed ? "passed" : "failed"} at ${ev.time ?? "unknown time"}`
+          : ""}
+        {member.probe_http_status !== undefined
+          ? `; HTTP status ${String(member.probe_http_status)}`
+          : ""}
+        {member.probe_policy_bound
+          ? `; current HTTP probe policy matched; direct passes ${String(member.probe_direct_passes ?? 0)} since ${member.probe_direct_pass_since ?? "—"}; direct failures ${String(member.probe_direct_failures ?? 0)} since ${member.probe_direct_fail_since ?? "—"}`
           : ""}
       </li>
     );
@@ -309,26 +325,206 @@ function Finding({ d }: { readonly d: Diagnosis }) {
   );
 }
 
+function selectiveRecipe(d: Diagnosis): ProposalRecipe | undefined {
+  if (d.freshness.state !== "current") return undefined;
+  if (
+    d.code === "route.unexpected_selection" &&
+    /^[a-zA-Z0-9_.-]{1,128}$/.test(d.scope.intended_target?.replace(/^https?:\/\//, "") ?? "") &&
+    d.evidence.some((ev) => ev.fact === "outcome" && ev.route_id)
+  ) {
+    return "route_target";
+  }
+  if (
+    (d.code === "upstream.no_eligible_members" || d.code === "upstream.eligible") &&
+    d.evidence.some(
+      ({ member_health: h }) =>
+        h?.probe_policy_bound &&
+        h.probe_passed === false &&
+        h.active === "unhealthy" &&
+        (h.probe_http_status === 404 || h.probe_http_status === 410),
+    )
+  ) {
+    return "http_health_path";
+  }
+  if (
+    d.code === "traffic.decision_observed" &&
+    d.evidence.some(
+      (ev) =>
+        ev.traffic_decision?.route_policy_bound &&
+        !(ev.traffic_decision.decision === "allowed" && ev.status === 429),
+    )
+  ) {
+    return "route_rate_limit";
+  }
+  return undefined;
+}
+
+function SelectiveProposalForm({
+  recipe,
+  finding,
+  onIntent,
+}: {
+  readonly recipe: ProposalRecipe;
+  readonly finding: Diagnosis;
+  readonly onIntent: (intent: ProposalIntent | undefined) => void;
+}) {
+  const id = useId();
+  const [owner, setOwner] = useState("");
+  const [path, setPath] = useState("");
+  const [rate, setRate] = useState("");
+  const [member, setMember] = useState("");
+  const pool = finding.scope.intended_target?.replace(/^https?:\/\//, "") ?? "";
+  const members = finding.evidence.flatMap(({ member_health: h }) =>
+    h?.probe_policy_bound &&
+    h.probe_passed === false &&
+    h.active === "unhealthy" &&
+    (h.probe_http_status === 404 || h.probe_http_status === 410)
+      ? [h.backend]
+      : [],
+  );
+  function change(nextOwner: string, nextPath: string, nextRate: string, nextMember: string) {
+    const ref = nextOwner.trim();
+    if (!ref) {
+      onIntent(undefined);
+      return;
+    }
+    switch (recipe) {
+      case "route_target":
+        onIntent(/^[a-zA-Z0-9_.-]{1,128}$/.test(pool) ? { owner_reference: ref, pool } : undefined);
+        break;
+      case "http_health_path":
+        onIntent(
+          nextPath.startsWith("/") && nextMember
+            ? { owner_reference: ref, readiness_path: nextPath, member: nextMember }
+            : undefined,
+        );
+        break;
+      case "route_rate_limit":
+        onIntent(
+          /^[1-9][0-9]*$/.test(nextRate) && Number.isSafeInteger(Number(nextRate))
+            ? { owner_reference: ref, rate: Number(nextRate) }
+            : undefined,
+        );
+        break;
+    }
+  }
+  return (
+    <div className="grid gap-2 text-sm">
+      {recipe === "route_target" ? (
+        <p>
+          Intended existing pool: <code>{pool || "Diagnose again with the intended pool"}</code>
+        </p>
+      ) : null}
+      <label htmlFor={`${id}-owner`}>Operator-confirmed owner or approval reference</label>
+      <input
+        id={`${id}-owner`}
+        value={owner}
+        maxLength={128}
+        className="rounded border border-jul-border bg-transparent px-2 py-1"
+        onChange={(e) => {
+          const value = e.target.value;
+          setOwner(value);
+          change(value, path, rate, member);
+        }}
+      />
+      {recipe === "http_health_path" ? (
+        <>
+          <label htmlFor={`${id}-member`}>Failed member</label>
+          <select
+            id={`${id}-member`}
+            value={member}
+            className="rounded border border-jul-border bg-transparent px-2 py-1"
+            onChange={(e) => {
+              const value = e.target.value;
+              setMember(value);
+              change(owner, path, rate, value);
+            }}
+          >
+            <option value="">Select the exact member</option>
+            {members.map((backend) => (
+              <option key={backend} value={backend}>
+                {backend}
+              </option>
+            ))}
+          </select>
+          <label htmlFor={`${id}-path`}>Owner-confirmed readiness path</label>
+          <input
+            id={`${id}-path`}
+            value={path}
+            maxLength={256}
+            className="rounded border border-jul-border bg-transparent px-2 py-1"
+            onChange={(e) => {
+              const value = e.target.value;
+              setPath(value);
+              change(owner, value, rate, member);
+            }}
+          />
+        </>
+      ) : null}
+      {recipe === "route_rate_limit" ? (
+        <>
+          <label htmlFor={`${id}-rate`}>Owner-confirmed requests per second</label>
+          <input
+            id={`${id}-rate`}
+            value={rate}
+            inputMode="numeric"
+            className="rounded border border-jul-border bg-transparent px-2 py-1"
+            onChange={(e) => {
+              const value = e.target.value;
+              setRate(value);
+              change(owner, path, value, member);
+            }}
+          />
+        </>
+      ) : null}
+    </div>
+  );
+}
+
 function RouteProposal({
+  finding,
   proposal,
   loading,
   error,
   canPropose,
+  recipe,
+  intentReady,
+  children,
   onReview,
   onExport,
+  onNativeReview,
   onCancel,
   onReject,
 }: {
+  readonly finding: Diagnosis;
   readonly proposal: RouteCorrectionProposal | undefined;
   readonly loading: boolean;
   readonly error: string;
   readonly canPropose: boolean;
+  readonly recipe?: ProposalRecipe | undefined;
+  readonly intentReady?: boolean;
+  readonly children?: React.ReactNode;
   readonly onReview: () => void;
   readonly onExport: () => void;
+  readonly onNativeReview: () => void;
   readonly onCancel: () => void;
   readonly onReject: () => void;
 }) {
   const [copyMessage, setCopyMessage] = useState("");
+  const selective = proposal?.schema === "jul.selective-proposal.v1" ? proposal : undefined;
+  const operation =
+    proposal?.schema === "jul.route-correction-proposal.v1"
+      ? proposal.operation
+      : selective?.patch_operation;
+  const handoff =
+    selective?.native_intent ??
+    (operation && proposal
+      ? {
+          base_version: proposal.base_version,
+          ops: [operation],
+          ...(selective ? { proposal_review: selectiveExportBinding(selective, finding) } : {}),
+        }
+      : undefined);
   const modifications = proposal?.assessment.diff.modifications ?? [];
   const valueFreeLifecycleProjections =
     modifications.length > 0 &&
@@ -340,14 +536,16 @@ function RouteProposal({
     );
 
   async function copyPatch() {
-    if (!proposal?.operation) return;
+    if (!handoff) return;
     try {
       const assertIdentity = captureAdminIdentity();
-      await navigator.clipboard.writeText(
-        JSON.stringify({ base_version: proposal.base_version, ops: [proposal.operation] }, null, 2),
-      );
+      await navigator.clipboard.writeText(JSON.stringify(handoff, null, 2));
       assertIdentity();
-      setCopyMessage("Typed patch copied. It remains a review artifact.");
+      setCopyMessage(
+        selective?.native_intent
+          ? "Review-only intent copied. It cannot be applied."
+          : "Typed patch copied. It remains a review artifact.",
+      );
     } catch (err) {
       setCopyMessage(
         err instanceof Error
@@ -357,30 +555,63 @@ function RouteProposal({
     }
   }
 
+  function selectiveExportBinding(
+    proposal: Extract<RouteCorrectionProposal, { schema: "jul.selective-proposal.v1" }>,
+    finding: Diagnosis,
+  ): RouteCorrectionProposalInput {
+    return {
+      action: "export",
+      finding,
+      base_version: proposal.base_version,
+      authority: proposal.authority,
+      selective: {
+        recipe: proposal.selective.recipe,
+        intent: proposal.selective.intent,
+        review_id: proposal.selective.review_id,
+      },
+    };
+  }
+
   return (
     <section
       aria-label="Route correction proposal"
       className="space-y-3 rounded border border-jul-border p-3"
     >
-      <h3 className="font-medium">Review one route correction</h3>
+      <h3 className="font-medium">
+        {recipe ? "Review a bounded correction" : "Review one route correction"}
+      </h3>
       <p className="text-sm">
-        The bounded S1 proposal removes only the competing exact <code>/api/</code> route on{" "}
-        <code>127.0.0.1:18081</code>. Jul revalidates the finding and native plan before export.
+        {recipe ? (
+          "Jul revalidates the finding and native plan. Review and export never publish configuration or send traffic."
+        ) : (
+          <>
+            The bounded S1 proposal removes only the competing exact <code>/api/</code> route on{" "}
+            <code>127.0.0.1:18081</code>. Jul revalidates the finding and native plan before export.
+          </>
+        )}
       </p>
+      {children}
       {!canPropose ? (
         <p role="status" className="text-sm text-jul-muted">
           Review/export needs status:read, observability:read, config:write and config:raw.
         </p>
       ) : null}
       {!proposal ? (
-        <button
-          type="button"
-          onClick={onReview}
-          disabled={loading || !canPropose}
-          className="rounded border border-jul-border px-3 py-1 text-sm disabled:opacity-50"
-        >
-          Review route correction
-        </button>
+        <>
+          <button
+            type="button"
+            onClick={onReview}
+            disabled={loading || !canPropose || Boolean(recipe && !intentReady)}
+            className="rounded border border-jul-border px-3 py-1 text-sm disabled:opacity-50"
+          >
+            {recipe ? "Review correction" : "Review route correction"}
+          </button>
+          {recipe && !intentReady ? (
+            <p role="status" className="text-sm">
+              Complete the owner-confirmed intent before review.
+            </p>
+          ) : null}
+        </>
       ) : (
         <div className="space-y-3 text-sm">
           <p>
@@ -394,6 +625,41 @@ function RouteProposal({
           </p>
           <p>{proposal.assessment.summary}</p>
           <p aria-label="Native diff">{proposal.assessment.diff.summary}</p>
+          {selective ? (
+            <>
+              <p aria-label="Exact semantic diff">
+                <code>
+                  {selective.selective.edit.resource} {selective.selective.edit.field}
+                </code>
+                : <code>{selective.selective.edit.before}</code> →{" "}
+                <code>{selective.selective.edit.after}</code>
+              </p>
+              <p>
+                Intent: operator-confirmed reference{" "}
+                <code>{selective.selective.intent.owner_reference}</code>.
+              </p>
+              <p>
+                Evidence expires at <time>{selective.selective.evidence_expires_at}</time>.
+              </p>
+              <ul aria-label="Proposal evidence">
+                {selective.selective.evidence.map((ev, index) => (
+                  <EvidenceLine key={index} ev={ev} intent="unknown" />
+                ))}
+              </ul>
+              {selective.selective.route_consumers?.map((c, index) => (
+                <p key={index}>
+                  Pool consumer:{" "}
+                  <code>
+                    {c.listen} {c.match} {c.path}; server names:{" "}
+                    {c.server_names.length > 0 ? c.server_names.join(", ") : "(unnamed virtual host)"}
+                    {c.route_id ? `; route ID: ${c.route_id}` : ""}
+                  </code>
+                </p>
+              ))}
+              <p>Verify: {selective.selective.verification}</p>
+              <p>Recover: {selective.selective.recovery}</p>
+            </>
+          ) : null}
           {proposal.assessment.diff.removals?.map((entry, index) => (
             <p key={`${entry.name ?? entry.kind}-${String(index)}`}>
               Removal: <code>{entry.name ?? entry.kind}</code> — {entry.detail}
@@ -412,6 +678,13 @@ function RouteProposal({
               Plan warning: {warning}
             </p>
           ))}
+          {selective?.selective.recipe === "route_target" &&
+            selective.assessment.sharing?.entries.map((entry, index) => (
+              <p key={entry.ref.route_id ?? index} role="note">
+                Native sharing review required: {entry.reasons?.join("; ")}. Old-target exchanges
+                retire within {entry.retirement_bound} by default.
+              </p>
+            ))}
           <p>
             Lifecycle metadata: hot={String(proposal.assessment.lifecycle.can_apply_hot)}, restart
             staging={String(proposal.assessment.lifecycle.can_stage_restart)}. Sharing
@@ -434,25 +707,27 @@ function RouteProposal({
             </pre>
           </details>
           <p>{proposal.handoff}</p>
-          {proposal.operation ? (
+          {handoff ? (
             <div className="space-y-2">
-              <p>Typed patch handoff (no candidate source bytes are included):</p>
+              <p>
+                {selective?.native_intent
+                  ? "Native sharing review required (not an apply payload):"
+                  : "Typed patch handoff (no candidate source bytes are included):"}
+              </p>
               <pre
-                aria-label="Typed patch export"
+                aria-label={
+                  selective?.native_intent ? "Typed native sharing intent" : "Typed patch export"
+                }
                 className="overflow-auto whitespace-pre-wrap text-xs"
               >
-                {JSON.stringify(
-                  { base_version: proposal.base_version, ops: [proposal.operation] },
-                  null,
-                  2,
-                )}
+                {JSON.stringify(handoff, null, 2)}
               </pre>
               <button
                 type="button"
                 onClick={() => void copyPatch()}
                 className="rounded border border-jul-border px-3 py-1 text-sm"
               >
-                Copy patch JSON
+                {selective?.native_intent ? "Copy review intent JSON" : "Copy patch JSON"}
               </button>
               {copyMessage ? <p role="status">{copyMessage}</p> : null}
             </div>
@@ -462,10 +737,24 @@ function RouteProposal({
               <button
                 type="button"
                 onClick={onExport}
-                disabled={loading || !proposal.assessment.valid}
+                disabled={loading || !canPropose || !proposal.assessment.valid}
                 className="rounded bg-jul-accent px-3 py-1 text-sm text-white disabled:opacity-50"
               >
-                Revalidate and export patch
+                {recipe === "route_target"
+                  ? "Revalidate and export review intent"
+                  : "Revalidate and export patch"}
+              </button>
+            ) : null}
+            {selective && handoff ? (
+              <button
+                type="button"
+                onClick={onNativeReview}
+                disabled={loading || !canPropose}
+                className="rounded border border-jul-border px-3 py-1 text-sm disabled:opacity-50"
+              >
+                {selective.native_intent
+                  ? "Open native sharing review"
+                  : "Open native configuration review"}
               </button>
             ) : null}
             <button
@@ -543,12 +832,14 @@ export function DiagnosePanel() {
   const [sentBoot, setSentBoot] = useState("");
   const [finding, setFinding] = useState<Diagnosis | undefined>(() => handoffDiagnosis);
   const [proposal, setProposal] = useState<RouteCorrectionProposal>();
+  const [proposalIntent, setProposalIntent] = useState<ProposalIntent>();
   const [error, setError] = useState("");
   const [proposalError, setProposalError] = useState("");
   const [loading, setLoading] = useState(false);
   const [proposalLoading, setProposalLoading] = useState(false);
   const request = useRef<AbortController | null>(null);
   const proposalRequest = useRef<AbortController | null>(null);
+  const recipe = finding ? selectiveRecipe(finding) : undefined;
 
   useEffect(() => {
     const revoke = () => {
@@ -557,6 +848,7 @@ export function DiagnosePanel() {
       setFinding(undefined);
       clearDiagnosis();
       setProposal(undefined);
+      setProposalIntent(undefined);
       setLoading(false);
       setProposalLoading(false);
       setError("Access changed. Refresh your credentials and diagnose again.");
@@ -566,7 +858,9 @@ export function DiagnosePanel() {
       request.current?.abort();
       proposalRequest.current?.abort();
       setFinding(undefined);
+      clearDiagnosis();
       setProposal(undefined);
+      setProposalIntent(undefined);
       setLoading(false);
       setProposalLoading(false);
       setError("Credentials changed. Diagnose again before reviewing or exporting.");
@@ -592,6 +886,7 @@ export function DiagnosePanel() {
     setFinding(undefined);
     clearDiagnosis();
     setProposal(undefined);
+    setProposalIntent(undefined);
     setLoading(false);
     setProposalLoading(false);
     setError("Access identity changed. Diagnose again before reviewing or exporting.");
@@ -639,6 +934,7 @@ export function DiagnosePanel() {
     setFinding(undefined);
     clearDiagnosis();
     setProposal(undefined);
+    setProposalIntent(undefined);
     const sentUnder = optionalTarget(sentVersion, sentBoot);
     const input: DiagnoseInput = {
       ...(question !== "route" ? { question } : {}),
@@ -698,24 +994,108 @@ export function DiagnosePanel() {
   }
 
   async function runProposal(action: RouteCorrectionProposalInput["action"]) {
-    if (!finding) return;
+    if (!finding || (recipe && !proposalIntent)) return;
+    const binding = action !== "review" ? proposal : undefined;
+    if (action !== "review" && !binding) return;
+    if (action === "native_review" && binding?.schema !== "jul.selective-proposal.v1") return;
     proposalRequest.current?.abort();
     const controller = new AbortController();
     proposalRequest.current = controller;
     setProposalLoading(true);
     setProposalError("");
     try {
+      const assertIdentity = captureAdminIdentity();
       const input: RouteCorrectionProposalInput = {
-        action,
+        action: action === "native_review" && recipe !== "route_target" ? "export" : action,
         finding,
-        ...(action === "export" && proposal
-          ? { base_version: proposal.base_version, authority: proposal.authority }
+        ...(binding ? { base_version: binding.base_version, authority: binding.authority } : {}),
+        ...(recipe && proposalIntent
+          ? {
+              selective: {
+                recipe,
+                intent: proposalIntent,
+                ...(binding?.schema === "jul.selective-proposal.v1"
+                  ? { review_id: binding.selective.review_id }
+                  : {}),
+              },
+            }
           : {}),
       };
+      if (action === "native_review" && binding?.schema === "jul.selective-proposal.v1") {
+        const nativeIntent = binding.native_intent;
+        let op: ConfigPatch | undefined = binding.patch_operation;
+        if (nativeIntent) {
+          const selection = restoreRouteSelection(await fetchRoutes(), {
+            version: 3,
+            route_id: nativeIntent.route_id,
+          });
+          controller.signal.throwIfAborted();
+          assertIdentity();
+          if (
+            selection?.loc.action !== "proxy" ||
+            selection.loc.target !== binding.selective.edit.before
+          ) {
+            setProposal(undefined);
+            setProposalError(
+              "The reviewed route no longer matches. Run Diagnose and review again.",
+            );
+            return;
+          }
+          op = {
+            op: "route_set_target",
+            listen: selection.route.listen,
+            server_names: selection.route.server_names ?? [],
+            match_type: selection.loc.type,
+            path: selection.loc.match,
+            target: binding.selective.edit.after,
+          };
+        }
+        if (!op) throw new Error("Export the reviewed handoff before opening native review.");
+        const draft = await previewPatchBatchDraft(
+          [op],
+          binding.base_version,
+          input,
+          controller.signal,
+        );
+        controller.signal.throwIfAborted();
+        if (proposalRequest.current !== controller) return;
+        assertIdentity();
+        setPendingDraft(draft);
+        void navigate("/config");
+        return;
+      }
       const next = await routeCorrectionProposal(input, controller.signal);
-      if (!controller.signal.aborted) setProposal(next);
+      if (controller.signal.aborted || proposalRequest.current !== controller) return;
+      assertIdentity();
+      if (
+        next.schema === "jul.selective-proposal.v1" &&
+        (next.selective.recipe !== recipe ||
+          next.action !== action ||
+          next.target.boot_id !== finding.target.boot_id ||
+          next.target.serving_version !== finding.target.serving_version ||
+          next.target.generation !== finding.target.generation ||
+          next.finding_code !== finding.code ||
+          next.request_id !== (finding.scope.request_id ?? "") ||
+          next.selective.intent.owner_reference !== proposalIntent?.owner_reference ||
+          next.selective.intent.pool !== proposalIntent.pool ||
+          next.selective.intent.member !== proposalIntent.member ||
+          next.selective.intent.readiness_path !== proposalIntent.readiness_path ||
+          next.selective.intent.rate !== proposalIntent.rate ||
+          (binding?.schema === "jul.selective-proposal.v1" &&
+            (next.base_version !== binding.base_version ||
+              next.authority.config_authority !== binding.authority.config_authority ||
+              next.authority.config_authority_source !==
+                binding.authority.config_authority_source ||
+              next.authority.config_state !== binding.authority.config_state ||
+              next.authority.drift !== binding.authority.drift ||
+              next.selective.review_id !== binding.selective.review_id)))
+      ) {
+        throw new Error("The proposal response did not match the requested binding.");
+      }
+      setProposal(next);
     } catch (err) {
       if (controller.signal.aborted) return;
+      if (recipe) setProposal(undefined);
       setProposalError(
         err instanceof ApiError
           ? err.message
@@ -752,6 +1132,7 @@ export function DiagnosePanel() {
     setFinding(undefined);
     clearDiagnosis();
     setProposal(undefined);
+    setProposalIntent(undefined);
     setProposalError("");
   };
 
@@ -795,7 +1176,7 @@ export function DiagnosePanel() {
               ["route", "Which route and upstream handled it?"],
               ["cache", "Why did the cache bypass, store or reuse it?"],
               ["upstream", "Is this upstream pool eligible to serve?"],
-              ["traffic", "Which traffic control refused this request?"],
+              ["traffic", "Which traffic control decided this request?"],
               ["waf", "What did WAF record for this transaction?"],
             ] as const
           ).map(([value, label]) => (
@@ -927,13 +1308,18 @@ export function DiagnosePanel() {
           Open Ask Jul with this finding
         </button>
       ) : null}
-      {question === "route" &&
-      (finding?.scope.question === undefined || finding.scope.question === "route") &&
-      finding?.code === "route.unexpected_selection" ? (
+      {finding &&
+      (recipe ||
+        (question === "route" &&
+          (finding.scope.question === undefined || finding.scope.question === "route") &&
+          finding.code === "route.unexpected_selection")) ? (
         <RouteProposal
+          finding={finding}
           proposal={proposal}
           loading={proposalLoading}
           error={proposalError}
+          recipe={recipe}
+          intentReady={Boolean(proposalIntent)}
           canPropose={
             has("status:read") &&
             has("observability:read") &&
@@ -942,9 +1328,21 @@ export function DiagnosePanel() {
           }
           onReview={() => void runProposal("review")}
           onExport={() => void runProposal("export")}
+          onNativeReview={() => void runProposal("native_review")}
           onCancel={cancelProposal}
           onReject={rejectProposal}
-        />
+        >
+          {recipe ? (
+            <SelectiveProposalForm
+              recipe={recipe}
+              finding={finding}
+              onIntent={(intent) => {
+                rejectProposal();
+                setProposalIntent(intent);
+              }}
+            />
+          ) : null}
+        </RouteProposal>
       ) : null}
     </div>
   );

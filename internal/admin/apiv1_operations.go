@@ -124,6 +124,19 @@ func (s *Server) handleV1ConfigPatch(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, r, adminapi.Errorf(adminapi.CodeInvalidRequest, "At least one patch operation is required.").WithDetails(adminapi.Details{Field: "ops"}))
 		return
 	}
+	if req.ProposalReview != nil {
+		if !req.allowsBoundReview(r) {
+			writeAPIError(w, r, adminapi.Errorf(adminapi.CodeInvalidRequest, "A bound proposal only allows a hot apply with default retirement behavior."))
+			return
+		}
+		response, _, apiErr := s.proposalPatch(r, req.ProposalReview, req.BaseVersion, req.Ops, nil)
+		if apiErr != nil {
+			writeAPIError(w, r, apiErr)
+			return
+		}
+		writeAPIJSON(w, http.StatusOK, response.Assessment)
+		return
+	}
 	_, execution, err := s.executeCurrentPatchBatch(r.Context(), nil, false, req.BaseVersion, req.Ops)
 	if err != nil {
 		s.writeV1PatchExecutionError(w, r, err, req.BaseVersion)

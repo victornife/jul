@@ -5,11 +5,14 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"jul/internal/config"
+	"jul/internal/middleware"
 )
 
 // ADR 0018 §10's preflight rate guard is its own scope, evaluated a second
@@ -122,5 +125,47 @@ func TestPreflightRateLimitScopeIsSeparateFromTheRequestLimiter(t *testing.T) {
 	h.ServeHTTP(rec, get)
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("ordinary GET after the preflight scope was exhausted = %d, want 204 (separate scope)", rec.Code)
+	}
+}
+
+func TestRateDecisionEvidenceUsesRealFactoryOwnership(t *testing.T) {
+	f, cleanup := minimalFactory(t)
+	defer cleanup()
+	cfg := preflightRateLimitConfig(t, &config.RateLimitConfig{Enabled: true, Rate: 1, Burst: 1, Key: "header:X-Client-Token"})
+	routeID := "private-route-id"
+	cfg.Servers[0].Locations[0].RouteID = &routeID
+	if err := config.Validate(cfg); err != nil {
+		t.Fatal(err)
+	}
+	handlers, _, err := f.Build(context.Background(), cfg, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := handlers["127.0.0.1:0"]
+	doPreflight(h)
+	entry := f.AccessLogTail.Snapshot(1)[0]
+	if entry.RateDecision == nil || entry.RateDecision.Owner() != middleware.RateOwnerPreflight ||
+		entry.RateDecision.MatchesRoute(routeID, 1, 1, "header:X-Client-Token") {
+		t.Fatal("preflight must not qualify as a route rate decision")
+	}
+	for i := range 2 {
+		req := httptest.NewRequest(http.MethodGet, "http://h/", nil)
+		req.Header.Set("X-Client-Token", "private-client-value")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		entry = f.AccessLogTail.Snapshot(1)[0]
+		if entry.RateDecision == nil || !entry.RateDecision.MatchesRoute(routeID, 1, 1, "header:X-Client-Token") ||
+			entry.RateDecision.Allowed() != (i == 0) {
+			t.Fatalf("GET %d missing matching route decision", i)
+		}
+	}
+	wire, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, private := range []string{routeID, "X-Client-Token", "private-client-value", "RateDecision"} {
+		if strings.Contains(string(wire), private) {
+			t.Fatalf("public log entry exposed %q", private)
+		}
 	}
 }

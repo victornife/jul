@@ -258,7 +258,7 @@ Inspect or preview a running deployment (remote — requires admin endpoint; rea
   jul status            Show active/persisted config version, drift, reload state, and budget
   jul plan              Dry-run a candidate TOML against the live server (/api/v1/config/plan)
   jul diff              Compare a candidate TOML or history revision against active state
-  jul propose           Review or export the fixed S1 route correction from a diagnosis finding
+  jul propose           Review or export one bounded correction from a qualifying diagnosis
   jul export            Export the redacted structured configuration from the live server
   jul diagnostics       Fetch live remote status and capabilities (/api/v1)
   jul diagnose          Explain one request against the serving routes and access-log tail
@@ -1039,17 +1039,18 @@ func allHelpTopics() []helpTopic {
 		},
 		{
 			Key:     "propose",
-			Summary: "review or export the fixed S1 wrong-route correction from a diagnosis finding",
+			Summary: "review or export one bounded correction from a qualifying diagnosis",
 			Usage: []string{
-				"jul propose [--endpoint <url> | --profile <name>] --diagnosis-file <finding.json> [--export --review-file <review.json>] [--json]",
+				"jul propose [--endpoint <url> | --profile <name>] --diagnosis-file <finding.json> [--recipe <name> --owner-reference <reference>] [--json]",
+				"jul propose --diagnosis-file <finding.json> --review-file <review.json> (--export | --native-review) [--json]",
 			},
 			Scope:        "Remote (/api/v1/diagnose/proposal) · read-only; requires status:read, observability:read, config:write and config:raw.",
 			RemoteCommon: true,
 			Details: []string{
-				"The server revalidates the supplied jul.diagnosis.v1 finding, serving target, source route, authority and base_version before returning one exact /api/ location_remove patch.",
-				"Without --export, Jul returns the native patch assessment only. Save and inspect that assessment with --json, then pass it to --export --review-file. Export revalidates the saved base and authority; it never writes, applies, stages or reloads configuration.",
-				"Only the S1 wrong-route case is supported. Stale, ambiguous, unsupported, invalid or non-matching candidates block export. Managed mode hands off to the normal operator-owned workflow; file-owned mode leaves source edits to source control.",
-				"Use 'jul diagnose --json' to create the input file. Walkthrough: docs/ask-jul.md#review-a-route-correction.",
+				"Omit --recipe for the existing fixed S1 route-removal pilot. Selective recipes are route_target (--pool), http_health_path (--member and --readiness-path), and route_rate_limit (--rate).",
+				"Save and inspect the native assessment with --json, then use --export --review-file. Jul revalidates the finding, evidence, principal, authority and source. Review and export never write, apply, stage or reload configuration.",
+				"A route_target export is a non-executable sharing-review intent. Use --native-review to revalidate it at handoff; it cannot acknowledge the warning or authorize apply.",
+				"Use 'jul diagnose --json' to create the input file. Walkthrough: docs/ask-jul.md#review-a-selective-correction.",
 			},
 			FlagSet: func() *flag.FlagSet { fs, _, _ := newRemoteProposalFlagSet(); return fs },
 			Examples: []string{

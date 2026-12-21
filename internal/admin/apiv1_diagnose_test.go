@@ -153,6 +153,7 @@ func TestDiagnoseUpstreamUsesBoundPoolEvidence(t *testing.T) {
 						Active: tc.active, Circuit: upstream.StateAvailable, Eligible: tc.eligible, ProbePassed: tc.eligible}
 					if tc.sampleAge != 0 {
 						m.ProbeAt = time.Now().Add(-tc.sampleAge)
+						m.ProbeHTTPStatus = http.StatusServiceUnavailable
 					}
 					view.Members = append(view.Members, m)
 				}
@@ -172,10 +173,81 @@ func TestDiagnoseUpstreamUsesBoundPoolEvidence(t *testing.T) {
 				d.Provenance.BytesRead > diagnose.MaxBytes || (!tc.fenced && len(d.Evidence) != 0) {
 				t.Fatalf("unexpected read or disclosure: %d %+v", reads.Load(), d)
 			}
+			if tc.name == "excluded" && (len(d.Evidence) != 2 || d.Evidence[1].MemberHealth == nil ||
+				d.Evidence[1].MemberHealth.ProbeHTTPStatus != http.StatusServiceUnavailable) {
+				t.Fatalf("missing observed HTTP probe status: %+v", d.Evidence)
+			}
 			if _, err := adminapi.ProjectDiagnosis(d); err == nil {
 				t.Fatal("upstream finding must not be accepted for Ask Jul handoff")
 			}
 		})
+	}
+}
+
+func TestDiagnoseUpstreamBindsScheduledHTTPProbePolicy(t *testing.T) {
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.NotFound(w, nil)
+	}))
+	defer origin.Close()
+	check := config.HealthCheckConfig{
+		Enabled: true, Type: "http", Path: "/old-ready",
+		Interval: config.Duration(100 * time.Millisecond), Timeout: config.Duration(80 * time.Millisecond),
+		HealthyThreshold: 2, UnhealthyThreshold: 3,
+		Headers: map[string]string{"Authorization": "private-probe-header"},
+	}
+	up := config.UpstreamConfig{
+		Name: "origin", Strategy: "round_robin", HealthCheck: &check,
+		Servers: []config.UpstreamServer{{Address: strings.TrimPrefix(origin.URL, "http://")}},
+	}
+	pool, err := upstream.NewPool(up, "http")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	pool.StartHealthChecks(check, nil, nil)
+	f := newDiagnoseFixture()
+	f.cfg.Upstreams = []config.UpstreamConfig{up}
+	deps := f.deps()
+	deps.PoolHealth = func(_ uint64, _ upstream.PoolSnapshotKey, _ int) (upstream.PoolHealth, bool, func() bool) {
+		view, current := pool.Snapshot().ReadHealth(1)
+		return view, true, current
+	}
+	s := newTestServer(t, config.AdminConfig{}, deps)
+	const body = `{"question":"upstream","pool":"origin"}`
+	deadline := time.Now().Add(4 * time.Second)
+	for {
+		_, d, wire := diagnoseRequest(t, s, body, t.Context())
+		if strings.Contains(wire, "private-probe-header") || strings.Contains(wire, "/old-ready") {
+			t.Fatal("probe policy disclosed nonpublic configuration")
+		}
+		if len(d.Evidence) == 2 && d.Evidence[1].MemberHealth != nil {
+			m := d.Evidence[1].MemberHealth
+			if m.ProbePolicyBound && m.ProbeDirectFailures >= 3 {
+				if d.Code != adminapi.DiagnosisUpstreamNoEligible || m.ProbeHTTPStatus != http.StatusNotFound ||
+					m.ProbeDirectFailSince == "" || m.ProbeDirectPasses != 0 {
+					t.Fatalf("unexpected bound probe finding: %+v", d)
+				}
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("scheduled probe evidence did not reach its threshold: %+v", d)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	changed := check
+	changed.Path = "/other"
+	f.cfg.Upstreams[0].HealthCheck = &changed
+	_, d, _ := diagnoseRequest(t, s, body, t.Context())
+	if len(d.Evidence) != 2 || d.Evidence[1].MemberHealth == nil || d.Evidence[1].MemberHealth.ProbePolicyBound {
+		t.Fatal("an old policy's response was bound to the changed path")
+	}
+	f.cfg.Upstreams[0].HealthCheck = &check
+	f.activated = time.Now().Add(time.Second)
+	_, d, _ = diagnoseRequest(t, s, body, t.Context())
+	if d.Code != adminapi.DiagnosisStaleGeneration || len(d.Evidence) != 2 ||
+		d.Evidence[1].MemberHealth == nil || d.Evidence[1].MemberHealth.ProbePolicyBound {
+		t.Fatal("a probe predating the serving generation was bound as current")
 	}
 }
 

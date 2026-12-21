@@ -66,14 +66,15 @@ families:
       Diagnose fixture ground truth.
     evidence: ../examples/ask-jul-baseline/diagnose/ground-truth.json
   propose:
-    level: partial
-    note: Only the fixed S1 route-removal correction, revalidated against one
-      finding. Jul never applies it.
-    evidence: https://github.com/victornife/jul/issues/792
+    level: qualified
+    note: S1 exact removal and SP3-R stable route target to a current eligible
+      static HTTP(S) pool. Target changes export only a native sharing-review
+      intent, never an executable patch.
+    evidence: ../examples/ask-jul-baseline/diagnose/verify-recover.md
   apply_verify:
-    level: partial
-    note: Native apply or file edit, then operator-triggered verification and
-      explicit recovery for S1 and the P1 pool change, in both authority modes.
+    level: qualified
+    note: S1 and SP3-R only, with separate native publication, one correlated
+      route/responder observation, and explicit recovery in both authorities.
     evidence: ../examples/ask-jul-baseline/diagnose/verify-recover.md
 
 - id: upstreams
@@ -84,8 +85,8 @@ families:
   docs: [upstreams.md, health.md]
   topics: ['upstreams-*', 'health-*', config-upstreams]
   surfaces:
-    cli: [jul check, jul diagnose, jul status]
-    api: [/api/v1/diagnose, '/api/v1/upstreams/{name}']
+    cli: [jul check, jul diagnose, jul propose, jul status]
+    api: [/api/v1/diagnose, /api/v1/diagnose/proposal, '/api/v1/upstreams/{name}']
     console: [Operations → Diagnose]
   explain:
     level: qualified
@@ -100,13 +101,15 @@ families:
       and a static HTTP(S) pool retry with an exact completed request in a full tail.'
     evidence: ../examples/ask-jul-baseline/diagnose/ground-truth.json
   propose:
-    level: unavailable
-    note: Edit the pool with jul plan and jul apply or the file-owned source.
+    level: qualified
+    note: SP3-H only; owner-confirmed literal HTTP readiness path for a
+      bound direct scheduled 404/410 on one static member. No other pool change.
+    evidence: ../examples/ask-jul-baseline/diagnose/verify-recover.md
   apply_verify:
-    level: partial
-    note: Verification of one operator-authored pool change (P1) that must
-      show the ordered retry; Jul authors no upstream change.
-    evidence: https://github.com/victornife/jul/issues/814
+    level: qualified
+    note: SP3-H scheduled probe outcome, threshold and eligibility in either
+      authority. P1 operator-authored pool change still requires ordered retry.
+    evidence: ../examples/ask-jul-baseline/diagnose/verify-recover.md
 
 - id: caching
   name: Response cache
@@ -357,8 +360,8 @@ families:
   topics: [config-rate-limit, upstreams-admission-and-overload-control, 'ratelimit-*',
     'download-*', 'upload-*']
   surfaces:
-    cli: [jul check, jul diagnose]
-    api: [/api/v1/diagnose]
+    cli: [jul check, jul diagnose, jul propose]
+    api: [/api/v1/diagnose, /api/v1/diagnose/proposal]
     console: [Traffic, Operations → Diagnose]
   explain:
     level: qualified
@@ -377,8 +380,17 @@ families:
       POST response/upload admission refusals. No pre-ID connection refusal,
       successful pacing wait or later body-phase attribution.'
     evidence: ../examples/ask-jul-baseline/diagnose/ground-truth.json
-  propose: {level: unavailable, note: Edit policy with jul plan and jul apply.}
-  apply_verify: {level: unavailable, note: Use jul status after a native apply.}
+  propose:
+    level: qualified
+    note: SP3-L only; a tighter positive sustained rate on an explicitly
+      configured local limiter with a current, policy-bound decision.
+    evidence: ../examples/ask-jul-baseline/diagnose/verify-recover.md
+  apply_verify:
+    level: qualified
+    note: SP3-L effective rate and bounded attributed allow/refuse observations,
+      after independent publication and recovery in both authorities. No quota,
+      admission, pacing or general traffic-policy qualification.
+    evidence: ../examples/ask-jul-baseline/diagnose/verify-recover.md
 
 - id: observability
   name: Metrics, tracing, logs and diagnostics

@@ -729,7 +729,7 @@ walkthrough is [Diagnose a request](ask-jul.md#diagnose-a-request).
 
 ### `POST /api/v1/diagnose/proposal`
 
-Reviews or exports the single bounded S1 correction for a current
+With no `selective` field, reviews or exports the bounded S1 correction for a current
 `route.unexpected_selection` finding on `GET /api/`: remove the exact
 `/api/` location on `127.0.0.1:18081`, leaving the existing prefix route to
 `127.0.0.1:18083`. The request carries the selected `jul.diagnosis.v1` finding;
@@ -761,6 +761,54 @@ The CLI saves the review with `jul propose --diagnosis-file finding.json --json`
 and exports with `--export --review-file review.json`; the Console exposes
 review, revalidated export/copy and reject from
 **Operations → Diagnose**. See the [bounded S1 walkthrough](ask-jul.md#review-a-route-correction).
+
+#### Selective recipes
+
+Send the same `finding` with `selective: {"recipe": "...", "intent": {...}}`.
+The recipe accepts only these intent fields in addition to `owner_reference`:
+
+| Recipe | Intent | Export |
+| --- | --- | --- |
+| `route_target` | `pool` from the finding's intended target | `native_intent`: `jul.native-sharing-review-intent.v1`, not a patch |
+| `http_health_path` | `member`, `readiness_path` | `patch_operation`: `upstream_set_health_check` |
+| `route_rate_limit` | `rate` (positive integer requests/second) | `patch_operation`: `route_set_rate_limit` |
+
+`jul.selective-proposal.v1` review includes `selective.review_id`, the exact
+`selective.edit`, decisive evidence, expiry, verification and recovery criteria,
+and the native assessment. It does not include an executable operation or
+candidate TOML. Send `selective.review_id`, `base_version`, and the complete
+`authority` for export. The original finding and exact intent are required.
+Jul keeps at most 128 review bindings, for up to one minute and never beyond
+the supporting evidence window. `native_review` revalidates an exported
+route-target intent but does not acknowledge the warning or authorize apply.
+Review rejects undisclosable or additional edits with `validation_failed`,
+and an out-of-scope intent with `invalid_request`. Stale or lost evidence,
+changed assessment, mismatched principal and expired binding return
+`stale_evidence`; source changes (even comments) return `stale_base_version`.
+Drift takes precedence over a source mismatch on a still-current target.
+
+Native structured patch preview/apply accepts optional `proposal_review`:
+the complete selective revalidation request (`native_review` for route
+target, `export` for health or rate). The outer request must separately
+supply the exact native operation and base. Jul reruns the same handoff
+checks before returning the native preview or, with separate apply
+permission, handing it to the native hot-apply coordinator. A route intent
+by itself is not an apply payload. A bound route-target preview returns an
+opaque `proposal_sharing_acknowledgement` for the exact native assessment.
+After the operator acknowledges that audience warning, send the value as
+`proposal_sharing_acknowledgement` on the outer apply request. Missing or
+mismatched values return `400 invalid_request` before publication. The value
+does not carry apply authority, apply to another review, or override
+retirement. The optional binding cannot be combined
+with staging, a cache cutover choice or keeping old exchanges open. The
+health and rate patch envelopes copied from the Console or printed by
+`jul propose --export` include this binding. Keep it intact at native review;
+an operator using a different principal must obtain their own fresh review.
+
+Health-path reviews list each `route_consumers` entry by listener, literal
+`server_names` (empty for an unnamed virtual host), match type and path, and
+route ID when present. Jul withholds review if any consumer is ambiguous,
+undisclosable, or outside the bound of 32 consumers and 64 KiB for the list.
 
 ## What is deliberately not published
 

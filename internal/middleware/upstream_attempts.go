@@ -34,6 +34,7 @@ type UpstreamAttempts struct {
 	N         int
 	Total     int
 	Responder string
+	RouteID   string
 }
 
 // Recorded returns the attempts retained in order.
@@ -111,9 +112,19 @@ func ClearUpstreamResponder(ctx context.Context) {
 	if scope == nil || scope.attempts == nil {
 		return
 	}
+
 	scope.attempts.mu.Lock()
 	scope.attempts.v.Responder = ""
 	scope.attempts.mu.Unlock()
+}
+
+// RecordServingRoute retains the router's selected stable ID for the log tail.
+func RecordServingRoute(ctx context.Context, id string) {
+	if scope := requestScopeFrom(ctx); scope != nil && scope.attempts != nil {
+		scope.attempts.mu.Lock()
+		scope.attempts.v.RouteID = id
+		scope.attempts.mu.Unlock()
+	}
 }
 
 // UpstreamAttemptsFrom returns a copy of the request's attempt history.

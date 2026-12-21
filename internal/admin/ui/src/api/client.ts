@@ -194,7 +194,7 @@ function parseRetryAfter(resp: Response): number | undefined {
   return undefined;
 }
 
-async function api<T>(path: string, init?: RequestInit): Promise<T> {
+async function api<T>(path: string, init?: RequestInit, discardAborted = false): Promise<T> {
   const assertIdentity = captureAdminIdentity();
   const token = authToken.get();
   const headers = new Headers(init?.headers);
@@ -202,6 +202,7 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   headers.set("Accept", "application/json");
   if (token) headers.set("Authorization", `Bearer ${token}`);
   const resp = await fetch(`/api${path}`, { ...init, headers });
+  if (discardAborted) init?.signal?.throwIfAborted();
   assertIdentity();
   if (!resp.ok) {
     if (resp.status === 401) notifyUnauthorized();
@@ -226,6 +227,7 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError(path, resp.status, msg, parseRetryAfter(resp));
   }
   const data = (await resp.json()) as T;
+  if (discardAborted) init?.signal?.throwIfAborted();
   assertIdentity();
   return data;
 }
@@ -2565,8 +2567,10 @@ export type PendingRestartResponse = z.infer<typeof PendingRestartResponseSchema
  * Fetches the current managed planned-restart status. Returns {pending: false}
  * when no staged restart exists (never 404).
  */
-export function fetchPendingRestart(): Promise<PendingRestartResponse> {
-  return api<unknown>("/config/pending-restart").then((d) => PendingRestartResponseSchema.parse(d));
+export function fetchPendingRestart(signal?: AbortSignal): Promise<PendingRestartResponse> {
+  return api<unknown>("/config/pending-restart", signal ? { signal } : undefined, true).then((d) =>
+    PendingRestartResponseSchema.parse(d),
+  );
 }
 
 /**
@@ -2660,6 +2664,7 @@ export const SharingEntryDeltaSchema = z.object({
   open_exchanges_snapshot: z.number().optional(),
   retirement_bound: z.string().optional(),
   reasons: z.array(z.string()).optional(),
+  audience_reason_code: z.string().optional(),
   intent_findings: z.array(SharingPlanFindingSchema).optional(),
   provider_checklist_required: z.boolean().default(false),
 });
@@ -3446,6 +3451,7 @@ export const PatchResultSchema = z.object({
   valid: z.boolean().default(true),
   validation_errors: z.array(ValidationIssueSchema).default([]),
   lifecycle: PatchLifecycleSchema.optional(),
+  proposal_sharing_acknowledgement: z.string().optional(),
 });
 export type PatchResult = z.infer<typeof PatchResultSchema>;
 
@@ -3495,6 +3501,8 @@ export async function patchConfigBatch(
   ops: ConfigPatch[],
   baseVersion?: string,
   cacheCutover: CacheCutoverMode = "",
+  proposalReview?: import("./routeCorrectionProposal.ts").RouteCorrectionProposalInput,
+  signal?: AbortSignal,
 ): Promise<PatchResult> {
   const assertIdentity = captureAdminIdentity();
   const headers = new Headers();
@@ -3510,7 +3518,9 @@ export async function patchConfigBatch(
       base_version: baseVersion,
       ops,
       ...(cacheCutover ? { cache_cutover: cacheCutover } : {}),
+      ...(proposalReview ? { proposal_review: proposalReview } : {}),
     }),
+    ...(signal ? { signal } : {}),
   });
   let data: unknown = null;
   try {
@@ -3518,6 +3528,7 @@ export async function patchConfigBatch(
   } catch {
     data = null;
   }
+  signal?.throwIfAborted();
   assertIdentity();
   if (!resp.ok) {
     if (resp.status === 401) notifyUnauthorized();
@@ -3556,6 +3567,7 @@ export type PatchCandidate = z.infer<typeof PatchCandidateSchema>;
 export async function fetchPatchCandidate(
   ops: ConfigPatch[],
   baseVersion?: string,
+  proposalReview?: import("./routeCorrectionProposal.ts").RouteCorrectionProposalInput,
 ): Promise<PatchCandidate> {
   const assertIdentity = captureAdminIdentity();
   const headers = new Headers();
@@ -3567,7 +3579,7 @@ export async function fetchPatchCandidate(
   const resp = await fetch("/api/config/patch/candidate", {
     method: "POST",
     headers,
-    body: JSON.stringify({ base_version: baseVersion, ops }),
+    body: JSON.stringify({ base_version: baseVersion, ops, proposal_review: proposalReview }),
   });
   let data: unknown = null;
   try {
@@ -3883,8 +3895,9 @@ function classifyPatchFailure(
     );
   }
   let message = `${String(status)} ${statusText}`;
-  const body = data as { error?: string } | null;
-  if (body?.error) message = body.error;
+  const body = data as { error?: string | { message?: string } } | null;
+  if (typeof body?.error === "string") message = body.error;
+  else if (body?.error?.message) message = body.error.message;
   throw new ApiError(path, status, message, parseRetryAfter(response));
 }
 
@@ -3949,7 +3962,8 @@ function classifyApplyFailure(path: string, status: number, data: unknown): neve
               : "rejected";
     throw new ConfigApplyOutcomeError(path, status, kind, result);
   }
-  throw new ApiError(path, status, `HTTP ${String(status)}`);
+  const body = data as { error?: { message?: string } } | null;
+  throw new ApiError(path, status, body?.error?.message ?? `HTTP ${String(status)}`);
 }
 
 /**
@@ -4095,6 +4109,8 @@ export async function applyPatchBatch(
   mode: ApplyMode = "hot",
   confirmAdmin = false,
   cacheCutover: CacheCutoverMode = "",
+  proposalReview?: import("./routeCorrectionProposal.ts").RouteCorrectionProposalInput,
+  proposalSharingAcknowledgement?: string,
 ): Promise<PatchApplyResult> {
   const headers = new Headers();
   headers.set("X-Jul-Console", "1");
@@ -4114,6 +4130,8 @@ export async function applyPatchBatch(
       base_version: baseVersion,
       ops,
       ...(cacheCutover ? { cache_cutover: cacheCutover } : {}),
+      ...(proposalReview ? { proposal_review: proposalReview } : {}),
+      ...(proposalSharingAcknowledgement ? { proposal_sharing_acknowledgement: proposalSharingAcknowledgement } : {}),
     }),
   });
   let data: unknown = null;
@@ -4883,7 +4901,7 @@ export const DiagnosisTargetSchema = z.object({
 });
 export type DiagnosisTarget = z.infer<typeof DiagnosisTargetSchema>;
 
-const DiagnosisEvidenceSchema = z.object({
+export const DiagnosisEvidenceSchema = z.object({
   type: z.enum(["simulated", "observed", "unavailable"]),
   source: z.string(),
   // fact separates an observed record's outcome, its attempts and the
@@ -4903,6 +4921,7 @@ const DiagnosisEvidenceSchema = z.object({
     .optional(),
   candidates: z.number().optional(),
   request_id: z.string().optional(),
+  route_id: z.string().optional(),
   method: z.string().optional(),
   host: z.string().optional(),
   path: z.string().optional(),
@@ -4937,6 +4956,12 @@ const DiagnosisEvidenceSchema = z.object({
       at_capacity: z.boolean(),
       eligible: z.boolean(),
       probe_passed: z.boolean().optional(),
+      probe_http_status: z.number().optional(),
+      probe_policy_bound: z.boolean().optional(),
+      probe_direct_passes: z.number().int().nonnegative().optional(),
+      probe_direct_failures: z.number().int().nonnegative().optional(),
+      probe_direct_pass_since: z.string().optional(),
+      probe_direct_fail_since: z.string().optional(),
     })
     .optional(),
   traffic_decision: z.object({
@@ -4944,6 +4969,7 @@ const DiagnosisEvidenceSchema = z.object({
     phase: z.string(),
     decision: z.string(),
     category: z.string(),
+    route_policy_bound: z.boolean().optional(),
   }).optional(),
   waf_event: z.object({
     event_id: z.string(),
@@ -5077,12 +5103,16 @@ export async function routeCorrectionProposal(
   input: import("./routeCorrectionProposal.ts").RouteCorrectionProposalInput,
   signal?: AbortSignal,
 ): Promise<import("./routeCorrectionProposal.ts").RouteCorrectionProposal> {
-  const data = await api<unknown>("/v1/diagnose/proposal", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-    ...(signal ? { signal } : {}),
-  });
+  const data = await api<unknown>(
+    "/v1/diagnose/proposal",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+      ...(signal ? { signal } : {}),
+    },
+    true,
+  );
   const { RouteCorrectionProposalSchema } = await import("./routeCorrectionProposal.ts");
   return RouteCorrectionProposalSchema.parse(data);
 }

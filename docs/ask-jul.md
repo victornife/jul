@@ -25,6 +25,7 @@ This guide takes about ten minutes without a provider. It covers:
 8. [Read a result](#read-a-result)
 9. [Diagnose a request](#diagnose-a-request)
 10. [Review a route correction](#review-a-route-correction)
+11. [Review a selective correction](#review-a-selective-correction)
 11. [Troubleshooting](#troubleshooting)
 12. [Turn it off or remove it](#turn-it-off-or-remove-it)
 13. [Privacy questions](#privacy-questions)
@@ -1060,6 +1061,64 @@ response. For recovery in the file-owned fixture, stop Jul, restore the
 original `jul.toml`, run `jul check`, restart, and confirm `PORTAL-FALLBACK`;
 managed rollback is a separate human-owned operation. Neither this proposal
 flow nor a failed/unknown post-change check performs automatic recovery.
+
+## Review a selective correction
+
+**Operations → Diagnose** and `jul propose --recipe` can review exactly one
+operator-specified correction. They use native evidence and the native patch
+planner without an Ask Jul provider, and never send a request to the proxy.
+Review and export require `status:read`, `observability:read`, `config:write`
+and `config:raw`; they do not require or grant apply or rollback permission.
+
+| Recipe | What you need | Independent check after publication |
+| --- | --- | --- |
+| `route_target` | A fresh observed request on one uniquely selectable route with a stable ID. Diagnose with the intended existing static HTTP(S) pool, which must have a currently eligible member. | One fresh request: unchanged route ID, intended pool, observed responder, expected status and endpoint marker. |
+| `http_health_path` | A direct scheduled 404 or 410 under the exact static member's current HTTP probe; confirm the literal replacement path with the service owner. Only the path can change. If the existing body matcher cannot be preserved by the typed operation, use the owning source. | Wait for fresh scheduled passes at the new path to meet the preserved threshold in the new generation. Check eligibility and the unchanged control pool. |
+| `route_rate_limit` | A fresh request attributed to the same route-local limiter under its actual active policy. A bare 429 is insufficient. Confirm a positive lower sustained rate with the policy owner; the source must explicitly set enabled, burst and key. | Inspect the effective rate and compare a predeclared, bounded sequence of fresh local allows/refusals with the control route. A lower rate may refuse more requests. |
+
+For the CLI, save `jul diagnose --json` as `finding.json`. Save a review
+and inspect its exact diff, authority, warning and evidence expiry before
+exporting:
+
+```bash
+jul propose --profile lab --diagnosis-file finding.json \
+  --recipe http_health_path --member 127.0.0.1:18082 \
+  --readiness-path /new-ready --owner-reference service-owner --json > review.json
+jul propose --profile lab --diagnosis-file finding.json \
+  --review-file review.json --export
+```
+
+For route targets use `--recipe route_target --pool <name>`; for the rate
+recipe use `--recipe route_rate_limit --rate <requests-per-second>`. The
+owner or approval reference records operator confirmation, not proof of
+prior approval. In the Console, fill the corresponding intent fields, then
+choose **Review correction**, revalidate/export, copy or reject. A bounded
+review lasts at most one minute. If source, authority, permissions, serving
+state, native assessment or evidence changes, run Diagnose and review again;
+resolve drift before continuing.
+
+**Native sharing review required:** changing a route target does not prove
+that its audience is unchanged. Jul hands off only a non-executable intent
+when the route target is the sole native sharing uncertainty. The default
+retirement still ends old-target exchanges. For managed authority, use
+**Open native sharing review** in the Console, compare the exact diff and
+explicitly acknowledge the warning in the normal apply confirmation.
+`jul propose --native-review` revalidates the saved route review but cannot
+acknowledge, approve or apply it.
+
+For health and rate corrections, use **Open native configuration review**
+or carry the whole exported patch envelope, including `proposal_review`,
+to native review. Keep the exact base and single operation together. A
+different operator credential needs its own fresh Diagnose and review.
+
+For all three recipes, wait for the exact managed terminal receipt before
+verifying. Pending, staged or saved-but-not-live changes are not verified.
+For file-owned authority, the source owner checks the reviewed exact
+candidate and base, then publishes through the owning workflow. Recover
+separately through native History review and rollback, or through the source
+owner's reviewed restoration of the prior revision. After recovery, repeat
+the independent observation; never roll back automatically. See the
+[selective fixture and controls](../examples/ask-jul-baseline/diagnose/verify-recover.md#selective-proposal-fixtures).
 
 ## Troubleshooting
 

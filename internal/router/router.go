@@ -417,6 +417,7 @@ func (r *Router) forListener(addr string, requirePreselection bool) http.Handler
 			return
 		}
 		middleware.SetHTTPMetricLabels(req, metricHost, loc.metricRoute)
+		middleware.RecordServingRoute(req.Context(), loc.routeID)
 		sendTimeout := srv.sendTimeout
 		if loc.overrideSendTimeout {
 			sendTimeout = loc.sendTimeout

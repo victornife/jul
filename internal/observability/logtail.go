@@ -56,6 +56,8 @@ type LogEntry struct {
 	// part of the tail's wire form.
 	ClientPath      string                     `json:"-"`
 	Traffic         middleware.TrafficDecision `json:"-"`
+	RateDecision    *middleware.RateDecision   `json:"-"`
+	RouteID         string                     `json:"-"`
 	ServingListener string                     `json:"-"`
 	TLS             bool                       `json:"-"`
 }
@@ -122,6 +124,14 @@ func (t *LogTail) Log(rec middleware.AccessRecord) {
 	if len(listener) > 261 || secrets.Overlaps(listener) {
 		listener = ""
 	}
+	rateDecision := rec.RateDecision
+	if rateDecision != nil && (len(rateDecision.RouteID()) > 64 || secrets.Overlaps(rateDecision.RouteID())) {
+		rateDecision = nil
+	}
+	routeID := rec.Upstream.RouteID
+	if len(routeID) > 64 || secrets.Overlaps(routeID) {
+		routeID = ""
+	}
 	t.record(LogEntry{
 		Time:              rec.Time.UTC(),
 		Method:            rec.Method,
@@ -145,6 +155,8 @@ func (t *LogTail) Log(rec middleware.AccessRecord) {
 		Responder:         backendLabel(secrets, rec.Upstream.Responder),
 		ClientPath:        sanitizedClientPath(rec.ClientPath),
 		Traffic:           rec.Traffic & middleware.TrafficDecisionMask,
+		RateDecision:      rateDecision,
+		RouteID:           routeID,
 		ServingListener:   listener,
 		TLS:               rec.TLS,
 	})

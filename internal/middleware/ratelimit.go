@@ -52,6 +52,7 @@ type rateLimiterShard struct {
 }
 
 type rateLimiterEntry struct {
+	mu       sync.RWMutex
 	lim      *rate.Limiter
 	limit    rate.Limit
 	burst    int
@@ -104,7 +105,6 @@ func (l *scopedLimiter) Allow(key string) (bool, time.Duration) {
 func (s *RateLimiterStore) allow(key string, limit rate.Limit, burst int) (bool, time.Duration) {
 	sh := &s.shards[shardIndex(key)]
 	now := time.Now()
-
 	sh.mu.Lock()
 	e := sh.entries[key]
 	if e == nil {
@@ -118,23 +118,39 @@ func (s *RateLimiterStore) allow(key string, limit rate.Limit, burst int) (bool,
 		sh.entries[key] = e
 	} else {
 		sh.order.MoveToBack(e.elem)
-		if e.limit != limit {
-			e.lim.SetLimit(limit)
-			e.limit = limit
-		}
-		if e.burst != burst {
-			e.lim.SetBurst(burst)
-			e.burst = burst
-		}
 	}
 	e.lastSeen = now
-	lim := e.lim
 	sh.mu.Unlock()
 
-	// rate.Limiter is itself concurrency-safe, so the reservation runs outside
-	// the shard lock. Reserve (not Allow) is used to recover the wait time for
-	// Retry-After; a rejected request cancels its reservation so it does not
-	// consume a token it never used.
+	// Readers with the same policy may reserve concurrently. A policy change
+	// excludes reservations so each decision uses the caller's parameters.
+	if !e.mu.TryRLock() {
+		e.mu.RLock()
+		now = time.Now()
+	}
+	if e.limit == limit && e.burst == burst {
+		ok, retry := reserveRate(e.lim, now)
+		e.mu.RUnlock()
+		return ok, retry
+	}
+	e.mu.RUnlock()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	now = time.Now()
+	if e.limit != limit {
+		e.lim.SetLimitAt(now, limit)
+		e.limit = limit
+	}
+	if e.burst != burst {
+		e.lim.SetBurstAt(now, burst)
+		e.burst = burst
+	}
+	return reserveRate(e.lim, now)
+}
+
+func reserveRate(lim *rate.Limiter, now time.Time) (bool, time.Duration) {
+	// Reserve exposes the wait time for Retry-After; rejected reservations
+	// are cancelled so they do not consume a token.
 	r := lim.ReserveN(now, 1)
 	if !r.OK() {
 		return false, 0
@@ -197,6 +213,22 @@ type KeyFunc func(*http.Request) string
 // rounded up); onLimited, when non-nil, is invoked on each rejection for
 // observability. A nil lim or key disables the middleware.
 func RateLimit(lim Limiter, key KeyFunc, onLimited func()) Middleware {
+	return rateLimit(lim, key, onLimited, nil, nil)
+}
+
+// ObservedRateLimit binds retained decisions to the scoped limiter and key
+// policy created here. It does not retain per-request accounting keys.
+func (s *RateLimiterStore) ObservedRateLimit(scope string, ratePerSec, burst int, owner RateDecisionOwner, routeID, keySpec string, onLimited func()) Middleware {
+	base := RateDecision{
+		owner: owner, routeID: routeID, rate: ratePerSec, burst: burst,
+		keyID: sha256.Sum256([]byte(keySpec)),
+	}
+	allowed, refused := base, base
+	allowed.allowed = true
+	return rateLimit(s.Scoped(scope, ratePerSec, burst), RateKeyFunc(keySpec), onLimited, &allowed, &refused)
+}
+
+func rateLimit(lim Limiter, key KeyFunc, onLimited func(), allowed, refused *RateDecision) Middleware {
 	return func(next http.Handler) http.Handler {
 		if lim == nil || key == nil {
 			return next
@@ -204,6 +236,9 @@ func RateLimit(lim Limiter, key KeyFunc, onLimited func()) Middleware {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ok, retryAfter := lim.Allow(key(r))
 			if !ok {
+				if refused != nil {
+					recordRateDecision(r.Context(), refused)
+				}
 				RecordTrafficDecision(r.Context(), TrafficRateRejected)
 				if retryAfter > 0 {
 					secs := int((retryAfter + time.Second - 1) / time.Second)
@@ -217,6 +252,9 @@ func RateLimit(lim Limiter, key KeyFunc, onLimited func()) Middleware {
 				}
 				http.Error(w, "429 Too Many Requests", http.StatusTooManyRequests)
 				return
+			}
+			if allowed != nil {
+				recordRateDecision(r.Context(), allowed)
 			}
 			next.ServeHTTP(w, r)
 		})

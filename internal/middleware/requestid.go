@@ -28,20 +28,22 @@ type requestScopeKey struct{}
 // single allocation attached by RequestID's initial r.WithContext call, avoiding
 // repeated http.Request and context.valueCtx clones down the hot path.
 type requestScope struct {
-	requestID      string
-	labels         *HTTPMetricLabels
-	upstreamReason *upstreamReasonHolder
-	pacingReason   *upstreamReasonHolder
-	traffic        *atomic.Uint32
-	attempts       *upstreamAttemptsHolder
-	clientPath     *upstreamReasonHolder
-	policyWriter   *policyWriter
-	labelsBuf      HTTPMetricLabels
-	reasonBuf      upstreamReasonHolder
-	pacingBuf      upstreamReasonHolder
-	trafficBuf     atomic.Uint32
-	attemptsBuf    upstreamAttemptsHolder
-	clientPathBuf  upstreamReasonHolder
+	requestID       string
+	labels          *HTTPMetricLabels
+	upstreamReason  *upstreamReasonHolder
+	pacingReason    *upstreamReasonHolder
+	traffic         *atomic.Uint32
+	rateDecision    *atomic.Pointer[RateDecision]
+	attempts        *upstreamAttemptsHolder
+	clientPath      *upstreamReasonHolder
+	policyWriter    *policyWriter
+	labelsBuf       HTTPMetricLabels
+	reasonBuf       upstreamReasonHolder
+	pacingBuf       upstreamReasonHolder
+	trafficBuf      atomic.Uint32
+	rateDecisionBuf atomic.Pointer[RateDecision]
+	attemptsBuf     upstreamAttemptsHolder
+	clientPathBuf   upstreamReasonHolder
 }
 
 func requestScopeFrom(ctx context.Context) *requestScope {
@@ -57,6 +59,7 @@ func cloneRequestScope(ctx context.Context) *requestScope {
 			upstreamReason: prev.upstreamReason,
 			pacingReason:   prev.pacingReason,
 			traffic:        prev.traffic,
+			rateDecision:   prev.rateDecision,
 			attempts:       prev.attempts,
 			clientPath:     prev.clientPath,
 			policyWriter:   prev.policyWriter,

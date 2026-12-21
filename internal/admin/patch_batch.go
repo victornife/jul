@@ -364,6 +364,16 @@ func (s *Server) executeCurrentPatchBatch(
 	if err != nil {
 		return MutationBaseline{}, patchBatchExecution{}, &patchBaselineError{Err: err}
 	}
+	return s.executePatchAgainstSource(ctx, reqCtx, state, requestedVersion, ops)
+}
+
+func (s *Server) executePatchAgainstSource(
+	ctx context.Context,
+	reqCtx *ApplyRequestContext,
+	state MutationBaseline,
+	requestedVersion string,
+	ops []patchRequest,
+) (MutationBaseline, patchBatchExecution, error) {
 	if reqCtx != nil {
 		reqCtx.Baseline = &state
 	}

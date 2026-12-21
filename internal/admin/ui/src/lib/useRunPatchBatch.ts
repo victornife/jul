@@ -16,6 +16,7 @@ import {
   type PatchOperationSummary,
   type PatchResult,
 } from "@/api/client.ts";
+import type { RouteCorrectionProposalInput } from "@/api/routeCorrectionProposal.ts";
 import {
   recommendPatchAction,
   setPendingDraft,
@@ -107,13 +108,29 @@ export function patchResultToPendingDraft(
 export async function previewPatchBatchDraft(
   ops: readonly ConfigPatch[],
   baseVersion?: string,
+  proposalReview?: RouteCorrectionProposalInput,
+  signal?: AbortSignal,
 ): Promise<PendingPatchDraft> {
   const assertIdentity = captureAdminIdentity();
-  const pendingResponse = await fetchPendingRestart();
-  const pendingSnapshot = snapshotPendingRestart(pendingResponse);
-  const result = await patchConfigBatch([...ops], baseVersion);
+  const pendingResponse = signal ? await fetchPendingRestart(signal) : await fetchPendingRestart();
+  signal?.throwIfAborted();
   assertIdentity();
-  return patchResultToPendingDraft(ops, result, baseVersion, pendingSnapshot);
+  const pendingSnapshot = snapshotPendingRestart(pendingResponse);
+  const result = proposalReview
+    ? await patchConfigBatch([...ops], baseVersion, "", proposalReview, signal)
+    : await patchConfigBatch([...ops], baseVersion);
+  assertIdentity();
+  if (proposalReview?.selective?.recipe === "route_target" &&
+      (!result.proposal_sharing_acknowledgement || !result.diff.sharing?.requires_acknowledgement)) {
+    throw new Error("Native preview did not return the current sharing acknowledgement. Return to Diagnose and review again.");
+  }
+  return {
+    ...patchResultToPendingDraft(ops, result, baseVersion, pendingSnapshot),
+    ...(proposalReview ? { proposalReview } : {}),
+    ...(result.proposal_sharing_acknowledgement ? {
+      proposalSharingAcknowledgement: result.proposal_sharing_acknowledgement,
+    } : {}),
+  };
 }
 
 export interface RunPatchBatch {
