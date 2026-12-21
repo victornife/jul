@@ -57,6 +57,30 @@ func TestLogTailRingOverwrites(t *testing.T) {
 	}
 }
 
+func TestLogTailExactRequestSurvivesWrapAndRejectsDuplicates(t *testing.T) {
+	tail := NewLogTail(3)
+	tail.record(LogEntry{RequestID: "retry", Status: 200})
+	tail.record(LogEntry{RequestID: "other"})
+	tail.record(LogEntry{RequestID: "retry", Status: 201})
+	if entry, count := tail.LookupRequest("retry"); count != 2 || entry.RequestID != "" {
+		t.Fatalf("full tail hid a duplicate: %+v, %d", entry, count)
+	}
+	// Replacing a slot with the same ID must not alter the duplicate count.
+	tail.record(LogEntry{RequestID: "retry", Status: 202})
+	if _, count := tail.LookupRequest("retry"); count != 2 {
+		t.Fatalf("same-ID replacement changed count: %d", count)
+	}
+	tail.record(LogEntry{})
+	tail.record(LogEntry{RequestID: "new"})
+	if entry, count := tail.LookupRequest("retry"); count != 1 || entry.Status != 202 {
+		t.Fatalf("surviving retry was not recovered: %+v, %d", entry, count)
+	}
+	tail.record(LogEntry{RequestID: "newest"})
+	if _, count := tail.LookupRequest("retry"); count != 0 {
+		t.Fatalf("evicted request remained indexed: %d", count)
+	}
+}
+
 func TestLogTailLogRedactsAndNormalizes(t *testing.T) {
 	lt := NewLogTail(4)
 	lt.Log(middleware.AccessRecord{

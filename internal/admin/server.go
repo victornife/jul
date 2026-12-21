@@ -451,6 +451,8 @@ type Deps struct {
 	// from the bounded ring buffer for the Console v2 Operations Log tab
 	// (Phase 4g). Nil omits the tab.
 	RecentLogs func(limit int) []observability.LogEntry
+	// LookupRecentRequest returns a record only when its ID is unique in the tail.
+	LookupRecentRequest func(id string) (observability.LogEntry, int)
 	// SubscribeLogs registers a live follower for the Operations Log stream. It
 	// returns a receive channel of new entries and an unsubscribe function the
 	// caller must invoke when the stream closes. Nil disables log streaming.

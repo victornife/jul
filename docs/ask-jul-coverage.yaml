@@ -97,7 +97,7 @@ families:
     level: qualified
     note: 'Native upstream pool owner; Lean CLI/API and Console: U1–U6 cover
       a bounded current pool view, probe state, stale and denied references,
-      and a static HTTP(S) pool retry with an exact completed request.'
+      and a static HTTP(S) pool retry with an exact completed request in a full tail.'
     evidence: ../examples/ask-jul-baseline/diagnose/ground-truth.json
   propose:
     level: unavailable
@@ -159,9 +159,10 @@ families:
     evidence: https://github.com/victornife/jul/issues/804
   diagnose:
     level: qualified
-    note: 'Native WAF investigation owner; CLI/API and Console: W1–W9 cover
+    note: 'Native WAF investigation owner; CLI/API and Console: W1–W10 cover
       capability absence without waf and exact retained, policy-bound events
-      with waf. Client request and trace IDs remain hints only.'
+      with waf, including an override event in a full ring. Client request
+      and trace IDs remain hints only.'
     evidence: ../examples/ask-jul-baseline/diagnose/ground-truth.json
   propose:
     level: deferred

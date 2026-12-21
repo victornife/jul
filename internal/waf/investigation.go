@@ -414,7 +414,7 @@ func (s *InvestigationStore) Snapshot(now time.Time, filter InvestigationFilter)
 	events := make([]TransactionEvent, 0, min(n, limit))
 	for i := 0; i < scanned; i++ {
 		idx := (s.next - 1 - i + len(s.buf)) % len(s.buf)
-		ev := s.buf[idx]
+		ev := &s.buf[idx]
 		if ev.Time.IsZero() || now.Sub(ev.Time) > s.ttl {
 			continue
 		}
@@ -426,7 +426,7 @@ func (s *InvestigationStore) Snapshot(now time.Time, filter InvestigationFilter)
 			continue
 		}
 		if len(events) < limit {
-			events = append(events, cloneTransactionEvent(ev))
+			events = append(events, cloneTransactionEvent(*ev))
 		}
 	}
 
@@ -454,7 +454,7 @@ func (s *InvestigationStore) Snapshot(now time.Time, filter InvestigationFilter)
 	}
 }
 
-func matchesInvestigationFilter(ev TransactionEvent, f InvestigationFilter) bool {
+func matchesInvestigationFilter(ev *TransactionEvent, f InvestigationFilter) bool {
 	if f.EventID != "" && ev.EventID != f.EventID {
 		return false
 	}

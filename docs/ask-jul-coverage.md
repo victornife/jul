@@ -90,7 +90,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
 | Explain | qualified | Cases: `upstream-retries`, `upstreams-follow-up`, `upstreams-switch-from-routes`, `upstreams-switch-from-routes-full`, `passive-health-neutral-attempts-lean`, `passive-health-neutral-attempts-full`. | [#804](https://github.com/victornife/jul/issues/804) |
-| Diagnose | qualified | Native upstream pool owner; Lean CLI/API and Console: U1–U6 cover a bounded current pool view, probe state, stale and denied references, and a static HTTP(S) pool retry with an exact completed request. | [ground-truth.json](../examples/ask-jul-baseline/diagnose/ground-truth.json) |
+| Diagnose | qualified | Native upstream pool owner; Lean CLI/API and Console: U1–U6 cover a bounded current pool view, probe state, stale and denied references, and a static HTTP(S) pool retry with an exact completed request in a full tail. | [ground-truth.json](../examples/ask-jul-baseline/diagnose/ground-truth.json) |
 | Propose | unavailable | Edit the pool with jul plan and jul apply or the file-owned source. |  |
 | Apply/Verify | partial | Verification of one operator-authored pool change (P1) that must show the ordered retry; Jul authors no upstream change. | [#814](https://github.com/victornife/jul/issues/814) |
 
@@ -126,7 +126,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
 | Explain | qualified | Cases: `waf-location-lean`, `waf-location-full`, `waf-mode-lean`, `waf-mode-full`, `waf-config-spelled-out-lean`, `waf-config-spelled-out-full`, `waf-follow-up-full`, `waf-switch-full`, `waf-switch-lean`, `proxy-with-waf-enabled-lean`, `http3-with-waf-http3-only`, `firewall-words-apart-waf-only`. | [#804](https://github.com/victornife/jul/issues/804) |
-| Diagnose | qualified | Native WAF investigation owner; CLI/API and Console: W1–W9 cover capability absence without waf and exact retained, policy-bound events with waf. Client request and trace IDs remain hints only. | [ground-truth.json](../examples/ask-jul-baseline/diagnose/ground-truth.json) |
+| Diagnose | qualified | Native WAF investigation owner; CLI/API and Console: W1–W10 cover capability absence without waf and exact retained, policy-bound events with waf, including an override event in a full ring. Client request and trace IDs remain hints only. | [ground-truth.json](../examples/ask-jul-baseline/diagnose/ground-truth.json) |
 | Propose | deferred | Tuning stays on jul waf evaluate and its reviewable exceptions. | [#804](https://github.com/victornife/jul/issues/804) |
 | Apply/Verify | deferred | Native WAF promotion and asset verification remain the owners. | [#804](https://github.com/victornife/jul/issues/804) |
 

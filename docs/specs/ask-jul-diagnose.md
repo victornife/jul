@@ -694,16 +694,18 @@ request reference the separately bound retry/responder may produce
 current member view never explains the earlier retry.
 
 The member view reads up to 32 members and reserves 32 KiB of the shared 1 MiB
-evidence budget for their projection. A combined request read uses the remaining
-record and byte budgets, and stops without a retry conclusion if the scan is
-incomplete. The two-second deadline and one in-flight slot per principal still
-apply. Check the named pool at `GET /api/v1/upstreams/{name}`, the
+evidence budget for their projection. The access-log owner keeps a request-ID
+index over all 512 retained records, evicting index entries with the ring.
+The exact lookup reads at most one record, even when the tail is full, and
+returns ambiguous if that ID occurs more than once. The matched record must fit
+the remaining byte budget. The two-second deadline and one in-flight slot per
+principal still apply. Check the named pool at `GET /api/v1/upstreams/{name}`, the
 [active probe settings](../health.md), and, for a retry, the authorized
 access-log tail. Neither Ask Jul nor proposal review consumes this finding.
 
 The live [fixture ground truth](../../examples/ask-jul-baseline/diagnose/ground-truth.json)
 defines `U1` (disabled), `U2` (request evidence denied), `U3` (superseded),
-`U4`/`U5` (active exclusion and recovery), and `U6` (retry and responder).
+`U4`/`U5` (active exclusion and recovery), and `U6` (retry and responder in a full tail).
 
 ## Traffic protection
 
@@ -752,13 +754,14 @@ identity and return `waf.unbound_hint`. The server must include `waf`; callers
 need `status:read` and `observability:read`.
 
 The bounded investigation ring holds up to 256 records for 15 minutes, at
-4 KiB per event. Diagnose charges that limit for each inspected slot and reads
-at most 256 slots; it projects at most one event. A current override event also
-requires complete route coordinates and an exact match in up to 64 compiled
-override entries, charged at 2 KiB each against the shared budget. If the ring
-scan leaves too little budget for binding, inspect the event and serving policy
-separately. An exact retained event bound
-to the serving generation and compiled policy returns `waf.event_observed`.
+4 KiB per event. The exact lookup charges 128 bytes of metadata per inspected
+slot, including expired ones, and 4 KiB for each copied match (at most two,
+to detect duplicate IDs). It projects at most one event. A current override
+event also requires complete route coordinates and an exact match in up to 64 compiled
+override entries, charged at 2 KiB each against the shared budget. A full ring
+and the maximum override view fit within 320 records and 164 KiB when an
+exact match is unique. An exact retained event bound to the serving generation
+and compiled policy returns `waf.event_observed`.
 It keeps mode, phases, outcome, origin contact/status, client status and partial
 delivery separate; it does not copy matched rule details or request data. A
 superseded generation or policy yields historical context only. On a non-WAF
@@ -767,7 +770,7 @@ missing event are `waf.evidence_disabled` and `waf.no_event` respectively.
 None establishes that a request passed inspection. See the
 [investigation event view](../waf.md#bounded-waf-outcome-investigation-632-and-gateway-posture-633)
 and [fixture ground truth](../../examples/ask-jul-baseline/diagnose/ground-truth.json),
-`W1`–`W9`.
+`W1`–`W10`, including an exact override event in a full ring.
 
 For both questions, selector rejection precedes evidence access. The handler
 then checks target, authority, reference generation and read admission in that

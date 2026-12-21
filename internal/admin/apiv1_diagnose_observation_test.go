@@ -156,8 +156,7 @@ func TestDiagnoseWAFOverrideNeedsUniquePolicyBinding(t *testing.T) {
 		{"ambiguous publication", adminapi.DiagnosisObservationUnavailable, []WAFRouteOverride{match, match}, 1, false},
 		{"disabled now", adminapi.DiagnosisStaleGeneration, []WAFRouteOverride{disabled}, 1, false},
 		{"truncated coordinates", adminapi.DiagnosisLimitReached, []WAFRouteOverride{match}, 1, true},
-		{"exact byte budget", adminapi.DiagnosisWAFEventObserved, []WAFRouteOverride{otherHost, match}, waf.MaxInvestigationEvents - 1, false},
-		{"byte budget exceeded", adminapi.DiagnosisLimitReached, []WAFRouteOverride{match}, waf.MaxInvestigationEvents, false},
+		{"full ring and maximum override count", adminapi.DiagnosisWAFEventObserved, append(make([]WAFRouteOverride, maxDiagnosisWAFOverrides-1), match), waf.MaxInvestigationEvents, false},
 		{"override count beyond bound", adminapi.DiagnosisLimitReached, make([]WAFRouteOverride, 65), 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -181,7 +180,7 @@ func TestDiagnoseWAFOverrideNeedsUniquePolicyBinding(t *testing.T) {
 			if tc.want == adminapi.DiagnosisWAFEventObserved {
 				if len(d.Evidence) != 1 || d.Evidence[0].WAF == nil || d.Evidence[0].WAF.Outcome != waf.OutcomeInspectionRefused ||
 					d.Provenance.RecordsRead != tc.scanned+len(tc.overrides) ||
-					d.Provenance.BytesRead != tc.scanned*waf.MaxEventBytes+len(tc.overrides)*diagnosisWAFOverrideBytes {
+					d.Provenance.BytesRead != tc.scanned*diagnosisWAFSlotBytes+waf.MaxEventBytes+len(tc.overrides)*diagnosisWAFOverrideBytes {
 					t.Fatalf("missing refusal evidence: %s", raw)
 				}
 			} else if d.Conclusion != adminapi.ConclusionUnknown {
@@ -198,6 +197,7 @@ func TestDiagnoseUpstreamRetryRejectsUnboundRequestRecords(t *testing.T) {
 		alter      func(*diagnoseFixture)
 		dynamic    bool
 		noTail     bool
+		noLookup   bool
 	}{
 		{name: "real retry and responder", want: adminapi.DiagnosisUpstreamRetryObserved},
 		{name: "other listener", want: adminapi.DiagnosisAmbiguous, alter: func(f *diagnoseFixture) { f.logs[0].ServingListener = "elsewhere" }},
@@ -205,12 +205,16 @@ func TestDiagnoseUpstreamRetryRejectsUnboundRequestRecords(t *testing.T) {
 		{name: "stale retry", want: adminapi.DiagnosisStaleGeneration, alter: func(f *diagnoseFixture) { f.gen.Add(1) }},
 		{name: "duplicate ID", want: adminapi.DiagnosisAmbiguous, alter: func(f *diagnoseFixture) { f.logs = append(f.logs, f.logs[0]) }},
 		{name: "no exact record", want: adminapi.DiagnosisObservationUnavailable, alter: func(f *diagnoseFixture) { f.logs[0].RequestID = "elsewhere" }},
+		{name: "no exact lookup reader", want: adminapi.DiagnosisObservationUnavailable, noLookup: true, noTail: true},
+		{name: "unserializable matched record", want: adminapi.DiagnosisObservationUnavailable, alter: func(f *diagnoseFixture) {
+			f.logs[0].Time = time.Date(10_000, 1, 1, 0, 0, 0, 0, time.UTC)
+		}},
 		{name: "no retry", want: adminapi.DiagnosisObservationUnavailable, alter: func(f *diagnoseFixture) {
 			f.attribute(1, diagAPIAddr, attempted(1, diagAPIAddr, "response", 200))
 		}},
 		{name: "dynamic membership is not history", want: adminapi.DiagnosisObservationUnavailable, dynamic: true, noTail: true},
-		{name: "bounded tail cannot use a partial scan", want: adminapi.DiagnosisLimitReached, alter: func(f *diagnoseFixture) {
-			f.logs = append(f.logs, make([]observability.LogEntry, 510)...)
+		{name: "matched record exceeds byte budget", want: adminapi.DiagnosisLimitReached, alter: func(f *diagnoseFixture) {
+			f.logs[0].ClientPath = strings.Repeat("a", 1<<20)
 		}},
 		{name: "access logging is disabled", want: adminapi.DiagnosisObservationUnavailable, noTail: true, alter: func(f *diagnoseFixture) {
 			f.cfg.Observability.AccessLog.Enabled = new(false)
@@ -226,6 +230,10 @@ func TestDiagnoseUpstreamRetryRejectsUnboundRequestRecords(t *testing.T) {
 				tc.alter(f)
 			}
 			deps := f.deps()
+			deps.RecentLogs = nil
+			if tc.noLookup {
+				deps.LookupRecentRequest = nil
+			}
 			deps.PoolHealth = func(uint64, upstream.PoolSnapshotKey, int) (upstream.PoolHealth, bool, func() bool) {
 				return upstream.PoolHealth{Total: 2, Dynamic: tc.dynamic, Members: []upstream.MemberHealth{
 					{Identity: upstream.BackendIdentity{Address: diagSpareAddr}, Active: "disabled", Circuit: upstream.StateAvailable, Eligible: true},
@@ -320,7 +328,7 @@ func TestDiagnoseWAFRequiresExactCurrentEvent(t *testing.T) {
 				if len(d.Evidence) != 1 || d.Evidence[0].WAF == nil ||
 					d.Evidence[0].WAF.Historical != (tc.want == adminapi.DiagnosisStaleGeneration) ||
 					d.Evidence[0].WAF.OriginStatus != 200 || d.Evidence[0].WAF.ClientStatus != 403 ||
-					d.Provenance.BytesRead != tc.records*waf.MaxEventBytes {
+					d.Provenance.BytesRead != tc.records*diagnosisWAFSlotBytes+waf.MaxEventBytes {
 					t.Fatalf("incorrect event projection: %s", raw)
 				}
 			} else {
@@ -400,7 +408,12 @@ func TestDiagnoseNativeObservationFailsClosedWithoutCurrentSources(t *testing.T)
 func TestDiagnoseWAFHonorsOwnerRetention(t *testing.T) {
 	f := newDiagnoseFixture()
 	now := time.Now()
-	store := waf.NewInvestigationStore(2, time.Minute)
+	store := waf.NewInvestigationStore(waf.MaxInvestigationEvents, time.Minute)
+	for range waf.MaxInvestigationEvents - 2 {
+		if _, ok := store.Record(waf.TransactionEvent{Time: now.Add(-2 * time.Minute)}); !ok {
+			t.Fatal("owner refused a filler event")
+		}
+	}
 	digest := "ev1:" + strings.Repeat("1", 32) + ":" + strings.Repeat("2", 64)
 	makeEvent := func(path string) string {
 		t.Helper()
@@ -438,7 +451,8 @@ func TestDiagnoseWAFHonorsOwnerRetention(t *testing.T) {
 		return d
 	}
 	if d := find(id); d.Code != adminapi.DiagnosisWAFEventObserved || len(d.Evidence) != 1 ||
-		d.Evidence[0].WAF == nil || d.Evidence[0].WAF.Outcome != waf.OutcomeInspectionError {
+		d.Evidence[0].WAF == nil || d.Evidence[0].WAF.Outcome != waf.OutcomeInspectionError ||
+		d.Provenance.RecordsRead != waf.MaxInvestigationEvents+1 {
 		t.Fatalf("event at the retention boundary: %+v", d)
 	}
 	if d := find(truncated); d.Code != adminapi.DiagnosisLimitReached || len(d.Evidence) != 0 {

@@ -59,13 +59,14 @@ func (s *Server) diagnoseUpstream(ctx context.Context, r *http.Request, scope ad
 		d.Code, d.Summary = adminapi.DiagnosisLimitReached, "Another diagnosis by this principal is in progress."
 		return d, 0, nil
 	}
-	access := s.tailAccess(r, scope.RequestID, live.EffectiveConfig)
+	access := requestEvidenceAccess(r, scope.RequestID, live.EffectiveConfig, s.deps.LookupRecentRequest != nil)
 	type result struct {
-		read    bool
-		health  upstream.PoolHealth
-		found   bool
-		current func() bool
-		in      diagnose.Input
+		read      bool
+		health    upstream.PoolHealth
+		found     bool
+		current   func() bool
+		in        diagnose.Input
+		duplicate bool
 	}
 	ready := make(chan result, 1)
 	go func() {
@@ -89,7 +90,7 @@ func (s *Server) diagnoseUpstream(ctx context.Context, r *http.Request, scope ad
 			}
 			in.Key = diagnoseKey(key)
 			if ctx.Err() == nil && s.currentAuth() == auth && got.current != nil && got.current() {
-				in.Observation = s.observeTailBounded(ctx, access, scope.RequestID, diagnose.MaxRecords-len(got.health.Members), diagnose.MaxBytes-diagnosisPoolBytes)
+				in.Observation, got.duplicate = s.observeExactRetry(scope.RequestID)
 			}
 		}
 		s.diagnoses.Delete(principal)
@@ -181,7 +182,7 @@ func (s *Server) diagnoseUpstream(ctx context.Context, r *http.Request, scope ad
 	case scope.RequestID != "" && got.health.Dynamic:
 		d.Code, d.Summary = adminapi.DiagnosisObservationUnavailable, "The dynamic pool's current members cannot verify which pool handled this request."
 	case scope.RequestID != "":
-		classifyUpstreamReference(&d, got.in)
+		classifyUpstreamReference(&d, got.in, got.duplicate)
 	case stale:
 		d.Code, d.Summary, d.Freshness.State = adminapi.DiagnosisStaleGeneration, "Probe evidence predates this generation or exceeds its freshness window.", "stale"
 	case incomplete:
@@ -209,7 +210,26 @@ func (s *Server) diagnoseUpstream(ctx context.Context, r *http.Request, scope ad
 	return d, d.Provenance.EvidenceReads, nil
 }
 
-func classifyUpstreamReference(d *adminapi.Diagnosis, in diagnose.Input) {
+func (s *Server) observeExactRetry(id string) (diagnose.Observation, bool) {
+	entry, matches := s.deps.LookupRecentRequest(id)
+	obs := diagnose.Observation{State: diagnose.ObservationRead}
+	if matches != 1 {
+		return obs, matches > 1
+	}
+	raw, err := json.Marshal(entry)
+	if err != nil {
+		return diagnose.Observation{State: diagnose.ObservationUnreadable}, false
+	}
+	size := diagnosisLogBytes(entry, raw)
+	if size > diagnose.MaxBytes-diagnosisPoolBytes {
+		return diagnose.Observation{State: diagnose.ObservationLimit, Limit: "bytes"}, false
+	}
+	obs.Records, obs.Bytes = 1, size
+	obs.Matches = []diagnose.Record{diagnosisLogRecord(entry)}
+	return obs, false
+}
+
+func classifyUpstreamReference(d *adminapi.Diagnosis, in diagnose.Input, duplicate bool) {
 	obs := in.Observation
 	d.NextCheck.Confirm = "Check the correlated attempts and responding backend in the access-log tail. Pool health now cannot explain an older request."
 	d.NextCheck.Jul = append(d.NextCheck.Jul, adminapi.DiagnosisNativeCheck{API: "GET /api/observability/logs", Permission: "observability:read", Purpose: "Inspect the request record."})
@@ -219,7 +239,11 @@ func classifyUpstreamReference(d *adminapi.Diagnosis, in diagnose.Input) {
 		d.NextCheck.Docs = diagnose.DocsAccessLog
 		return
 	}
-	if obs.State == diagnose.ObservationLimit || obs.Full {
+	if duplicate {
+		d.Code, d.Summary = adminapi.DiagnosisAmbiguous, "Multiple completed requests carry the supplied request ID."
+		return
+	}
+	if obs.State == diagnose.ObservationLimit {
 		d.Code, d.Summary = adminapi.DiagnosisLimitReached, "The request record set was incomplete within the read budget."
 		return
 	}

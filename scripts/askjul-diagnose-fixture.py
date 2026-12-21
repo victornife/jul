@@ -264,8 +264,8 @@ class Lab:
                              body={"method": req["method"], "host": req["host"], "path": req["path"]})
         return code, (json.loads(body) if code == 200 else {})
 
-    def tail(self) -> list[dict]:
-        code, _, body = http("GET", f"{ADMIN}/api/observability/logs?limit={TAIL_LIMIT}", token=self.reader_token)
+    def tail(self, limit: int = TAIL_LIMIT) -> list[dict]:
+        code, _, body = http("GET", f"{ADMIN}/api/observability/logs?limit={limit}", token=self.reader_token)
         if code != 200:
             raise FixtureError(f"log tail returned {code}")
         return json.loads(body)
@@ -1274,14 +1274,25 @@ SecRule REQUEST_HEADERS:X-Fixture-Marker "@streq response" "id:100002,phase:3,de
 '''
 
 """
-        lab.write_config("fixed.toml", edit=lambda text: text.replace("\n[[servers]]\n", "\n" + policy + "[[servers]]\n", 1))
+        override = """
+[[servers.locations]]
+match = { type = "exact", path = "/diagnose-waf-override" }
+proxy_pass = "http://127.0.0.1:18083"
+[servers.locations.waf]
+enabled = true
+mode = "block"
+inline_rules = '''
+SecRule REQUEST_HEADERS:X-Fixture-Marker "@streq diagnose" "id:100003,phase:1,deny,status:403,log"
+'''
+"""
+        lab.write_config("fixed.toml", edit=lambda text: text.replace("\n[[servers]]\n", "\n" + policy + "[[servers]]\n", 1) + override)
         config = lab.run("check", "-config", str(lab.server_toml))
         if config.returncode:
             raise FixtureError(f"WAF fixture configuration rejected: {config.stderr.strip()}")
         lab.reload(lab.status()["serving_version"])
 
-    def send(request_id: str, marker: str, status: int) -> str:
-        code, hdr, _ = http("GET", PROXY + "/api/", headers={"X-Request-ID": request_id, "X-Fixture-Marker": marker})
+    def send(request_id: str, marker: str, status: int, path: str = "/api/") -> str:
+        code, hdr, _ = http("GET", PROXY + path, headers={"X-Request-ID": request_id, "X-Fixture-Marker": marker})
         check(failures, request_id, "client status", code, status)
         issued = next((v for k, v in hdr.items() if k.lower() == "x-jul-waf-event"), "")
         deadline = time.monotonic() + STARTUP_DEADLINE
@@ -1308,6 +1319,17 @@ SecRule REQUEST_HEADERS:X-Fixture-Marker "@streq response" "id:100002,phase:3,de
     capture("W7-hint", {"request_id": "W5-request"})
     capture("W8-missing", {"event_id": missing})
     capture("W9-denied", {"event_id": request}, lab.status_token)
+    for _ in range(256):
+        code, _, _ = http("GET", PROXY + "/api/", headers={"X-Fixture-Marker": "diagnose"})
+        if code != 403:
+            raise FixtureError(f"WAF ring filler returned {code}")
+    sid = "W10-override-full-ring"
+    event_id = send(sid, "diagnose", 403, "/diagnose-waf-override")
+    code, _, raw = http("GET", ADMIN + "/api/v1/waf/events?event_id=" + event_id, token=lab.reader_token)
+    native = json.loads(raw)
+    check(failures, sid, "native ring at capacity", (code, native.get("stats", {}).get("retained_events")), (200, 256))
+    check(failures, sid, "native override route", [e.get("route", {}).get("scope") for e in native.get("events", [])], ["override"])
+    capture(sid, {"event_id": event_id})
 
 
 def run_cache_scenarios(lab: "Lab", truth: dict, failures: list[str], evidence: dict) -> None:
@@ -1683,6 +1705,10 @@ def main() -> int:
         lab.start_slow_upstream(18085)
         r1 = next(s for s in truth["scenarios"] if s["id"] == "R1-retry-first-fails")
         rreq = r1["request"]
+        for i in range(512):
+            if lab.send({**rreq, "path": "/"}, f"diag-tail-fill-{i}")["status"] != 200:
+                raise FixtureError("retry tail filler did not reach its origin")
+        check(failures, "U6-retry-and-responder", "native tail at capacity", len(lab.tail(512)), 512)
         responses = {rid: lab.send(rreq, rid) for rid in r1["request_ids"]}
         retried = [rid for rid in responses if len((lab.tail_record(rid) or {}).get("attempts") or []) == 2]
         check(failures, "R1-retry-first-fails", "a request started on the dead member and retried", bool(retried), True)
@@ -1694,6 +1720,7 @@ def main() -> int:
             product = diagnose_product(lab, failures, sid,
                                        {**rreq, "question": "upstream", "pool": "apipool", "request_id": retried[0]},
                                        truth["pool_scenarios"][sid])
+            check(failures, sid, "two pool members and one indexed record", product["records_read"], 3)
             evidence["pool_scenarios"].append({"id": sid, "product": product})
 
         # R2 (G3): a request is in flight on the slow upstream when a reload lands.

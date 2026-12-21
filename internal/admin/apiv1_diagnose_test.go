@@ -72,6 +72,18 @@ func (f *diagnoseFixture) deps() Deps {
 			return server.LiveSnapshot{EffectiveConfig: f.cfg, RawConfig: f.cfg, EffectiveVersion: "ev1:gen" + string(rune('0'+gen)), Generation: gen, ActivatedAt: f.activated}
 		},
 		BootID: func() string { return "boot-1" },
+		LookupRecentRequest: func(id string) (observability.LogEntry, int) {
+			f.logReads.Add(1)
+			var entry observability.LogEntry
+			count := 0
+			for _, candidate := range f.logs {
+				if candidate.RequestID == id {
+					entry = candidate
+					count++
+				}
+			}
+			return entry, count
+		},
 		RecentLogs: func(limit int) []observability.LogEntry {
 			f.logReads.Add(1)
 			if f.bumpOnLog {

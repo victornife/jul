@@ -301,6 +301,8 @@ test("Diagnose never shows a resolved secret in Console, API or CLI", async ({ p
   const adminPort = await freePort();
   let servingPort = await freePort();
   while (servingPort === adminPort) servingPort = await freePort();
+  let deadPort = await freePort();
+  while ([servingPort, adminPort].includes(deadPort)) deadPort = await freePort();
   const adminURL = `http://127.0.0.1:${adminPort}`;
   const env = {
     ...process.env,
@@ -349,6 +351,19 @@ proxy_pass = "http://backend?token=${canary}"
 [[servers.locations]]
 match = { type = "prefix", path = "/plain/" }
 proxy_pass = "http://${plainBackend}"
+${waf ? `[[servers.locations]]
+match = { type = "exact", path = "/waf-override/" }
+proxy_pass = "http://${plainBackend}"
+[servers.locations.waf]
+enabled = true
+mode = "block"
+inline_rules = '''
+SecRule REQUEST_HEADERS:X-Fixture-Marker "@streq diagnose" "id:100003,phase:1,deny,status:403,log"
+'''
+` : ""}
+[[servers.locations]]
+match = { type = "exact", path = "/retry/" }
+proxy_pass = "http://retry-pool"
 [[servers.locations]]
 match = { type = "exact", path = "/go/" }
 redirect = "/login?next=${canary}#${canary}"
@@ -370,6 +385,12 @@ interval = "1s"
 timeout = "500ms"
 unhealthy_threshold = 1
 healthy_threshold = 1
+[[upstreams]]
+name = "retry-pool"
+strategy = "round_robin"
+servers = ["127.0.0.1:${deadPort}", "${plainBackend}"]
+[upstreams.resilience]
+max_fails = 100
 [admin]
 enabled = true
 listen = "127.0.0.1:${adminPort}"
@@ -590,6 +611,36 @@ token = "\${env:DIAG_E2E_STATUS_TOKEN}"
       }
       return fromAPI;
     };
+    const retryPath = "/retry/";
+    for (let i = 0; i < 512; i++) {
+      expect((await traffic.get(`http://${scope.host}/plain/x`)).status()).toBe(200);
+    }
+    for (const id of ["diag-full-retry-1", "diag-full-retry-2"]) {
+      expect((await traffic.get(`http://${scope.host}${retryPath}`, { headers: { "X-Request-ID": id } })).status()).toBe(200);
+    }
+    const fullTail = async () => {
+      const tail = await api.get("/api/observability/logs?limit=512");
+      expect(tail.status()).toBe(200);
+      return await tail.json() as { request_id?: string; attempts?: { backend: string }[]; responder?: string }[];
+    };
+    let retryID: string | undefined;
+    await expect.poll(async () => {
+      const rows = await fullTail();
+      retryID = rows.find((row) => row.request_id?.startsWith("diag-full-retry-") &&
+        row.attempts?.length === 2 && row.responder === plainBackend)?.request_id;
+      return [rows.length, Boolean(retryID)];
+    }).toEqual([512, true]);
+    if (!retryID) throw new Error("full tail did not retain the completed retry");
+    await page.getByLabel("Upstream pool", { exact: true }).fill("retry-pool");
+    await page.getByLabel("Request ID (X-Request-ID)").fill(retryID);
+    await page.getByLabel("Host (with port when not 80/443)").fill(scope.host);
+    await page.getByLabel("Path (no query)").fill(retryPath);
+    const retry = await trajectoryCase("upstream.retry_observed", "observed",
+      { question: "upstream", pool: "retry-pool", host: scope.host, path: retryPath, request_id: retryID },
+      ["--question", "upstream", "--pool", "retry-pool", "--host", scope.host, "--path", retryPath, "--request-id", retryID]);
+    expect(retry).toMatchObject({ provenance: { records_read: 3 } });
+    await expect(page.getByLabel("Serving pool health")).toContainText(plainBackend);
+
     const openTraffic = async (id: string) => {
       await page.getByRole("radio", { name: "Which traffic control refused this request?" }).press("Space");
       await page.getByLabel("Host (with port when not 80/443)").fill(scope.host);
@@ -629,11 +680,30 @@ token = "\${env:DIAG_E2E_STATUS_TOKEN}"
         expect(found).toMatchObject({ evidence: [{ waf_event: { outcome, origin_reached: marker === "response" } }] });
         await expect(page.getByLabel("WAF event", { exact: true })).toContainText(outcome);
       }
+      for (let i = 0; i < 256; i++) {
+        expect((await traffic.get(`http://${scope.host}/plain/x`, { headers: { "X-Fixture-Marker": "diagnose" } })).status()).toBe(403);
+      }
+      const override = await traffic.get(`http://${scope.host}/waf-override/`, { headers: { "X-Fixture-Marker": "diagnose" } });
+      expect(override.status()).toBe(403);
+      wafID = override.headers()["x-jul-waf-event"];
+      expect(wafID).toMatch(/^wev_[0-9a-f]{32}$/);
+      await expect.poll(async () => {
+        const native = await api.get(`/api/v1/waf/events?event_id=${wafID}`);
+        return await native.json();
+      }).toMatchObject({ stats: { retained_events: 256 }, events: [{ event_id: wafID, route: { scope: "override" } }] });
+      await openWAF(wafID);
+      const bound = await wafCase(wafID, "waf.event_observed", "observed");
+      expect(bound).toMatchObject({
+        evidence: [{ waf_event: { outcome: "interrupted_request", origin_reached: false } }],
+        provenance: { records_read: 257 },
+      });
+      await expect(page.getByLabel("WAF event", { exact: true })).toContainText("interrupted_request");
     }
     await openWAF(absent);
     await wafCase(absent, waf ? "waf.no_event" : "waf.capability_unavailable", "unknown");
     await page.getByRole("radio", { name: "Is this upstream pool eligible to serve?" }).press("Space");
     await page.getByLabel("Request ID (X-Request-ID)").fill("");
+    await page.getByLabel("Upstream pool", { exact: true }).fill("backend");
     const original = (await poolFinding() as { target: { serving_version: string; boot_id: string } }).target;
     const raw = await readFile(configPath, "utf8");
     const nextConfig = raw.replace("[upstreams.health_check]\nenabled = true", "[upstreams.health_check]\nenabled = false");

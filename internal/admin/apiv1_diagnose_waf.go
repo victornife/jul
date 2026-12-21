@@ -19,6 +19,9 @@ import (
 
 const (
 	maxDiagnosisWAFOverrides = 64
+	// An exact scan reads each slot's timestamp, truncation flags and event ID;
+	// only matching live events are copied out of the ring.
+	diagnosisWAFSlotBytes = 128
 	// A comparison uses bounded route coordinates (including up to eight
 	// 128-byte names) and a compiled digest, not the full policy object.
 	diagnosisWAFOverrideBytes = 2 << 10
@@ -80,7 +83,7 @@ func (s *Server) readWAFDiagnosis(ctx context.Context, live server.LiveSnapshot,
 		return d
 	}
 	snap := s.deps.WAFInvestigation(waf.InvestigationFilter{
-		EventID: d.Scope.EventID, Limit: 2, ScanLimit: min(waf.MaxInvestigationEvents, diagnose.MaxBytes/waf.MaxEventBytes),
+		EventID: d.Scope.EventID, Limit: 2, ScanLimit: waf.MaxInvestigationEvents,
 	})
 	d.Provenance.EvidenceReads = 1
 	d.Provenance.RecordsRead = snap.Scanned
@@ -89,7 +92,7 @@ func (s *Server) readWAFDiagnosis(ctx context.Context, live server.LiveSnapshot,
 		d.Code, d.Summary = adminapi.DiagnosisLimitReached, "The WAF event search did not complete within its budget."
 		return d
 	}
-	d.Provenance.BytesRead = snap.Scanned * waf.MaxEventBytes
+	d.Provenance.BytesRead = snap.Scanned*diagnosisWAFSlotBytes + len(snap.Events)*waf.MaxEventBytes
 	if !snap.Enabled {
 		d.Code, d.Summary = adminapi.DiagnosisWAFDisabled, "WAF investigation event collection is disabled."
 		return d

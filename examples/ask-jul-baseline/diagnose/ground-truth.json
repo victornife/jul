@@ -29,7 +29,8 @@
     "W6-response": {"code": "waf.event_observed", "conclusion": "observed", "waf": [["interrupted_response", false]]},
     "W7-hint": {"code": "waf.unbound_hint", "conclusion": "unknown", "waf": []},
     "W8-missing": {"code": "waf.no_event", "conclusion": "unknown", "waf": []},
-    "W9-denied": {"code": "evidence.permission_denied", "conclusion": "unknown", "waf": []}
+    "W9-denied": {"code": "evidence.permission_denied", "conclusion": "unknown", "waf": []},
+    "W10-override-full-ring": {"code": "waf.event_observed", "conclusion": "observed", "waf": [["interrupted_request", false]]}
   },
   "pool_scenarios": {
     "U1-probes-disabled": {

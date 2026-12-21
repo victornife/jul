@@ -235,7 +235,7 @@ func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.D
 		read  bool
 	}
 	obsc := make(chan observed, 1)
-	evidence := s.tailAccess(r, scope.RequestID, live.EffectiveConfig)
+	evidence := requestEvidenceAccess(r, scope.RequestID, live.EffectiveConfig, s.deps.RecentLogs != nil)
 	cacheAccess := diagnose.CacheNotRead
 	cacheDetail := ""
 	authBefore := s.currentAuth()
@@ -330,10 +330,10 @@ func (s *Server) diagnosisTarget(live server.LiveSnapshot) adminapi.DiagnosisTar
 	return adminapi.DiagnosisTarget{Kind: "serving", ServingVersion: s.servingVersionOf(live), BootID: s.bootID(), Generation: live.Generation}
 }
 
-// tailAccess decides, before any read, whether request evidence may be read:
+// requestEvidenceAccess decides, before any read, whether request evidence may be read:
 // it returns the observation to report instead, or ObservationRead when the
 // read may proceed. It runs on the handler goroutine, which owns r.
-func (s *Server) tailAccess(r *http.Request, id string, cfg *config.Config) diagnose.ObservationState {
+func requestEvidenceAccess(r *http.Request, id string, cfg *config.Config, hasReader bool) diagnose.ObservationState {
 	switch {
 	case id == "":
 		return diagnose.ObservationNotRequested
@@ -341,7 +341,7 @@ func (s *Server) tailAccess(r *http.Request, id string, cfg *config.Config) diag
 		return diagnose.ObservationDenied
 	case cfg != nil && !cfg.Observability.AccessLog.IsEnabled():
 		return diagnose.ObservationDisabled
-	case s.deps.RecentLogs == nil:
+	case !hasReader:
 		return diagnose.ObservationUnreadable
 	}
 	return diagnose.ObservationRead
@@ -351,18 +351,14 @@ func (s *Server) tailAccess(r *http.Request, id string, cfg *config.Config) diag
 // diagnose.MaxBytes of their serialized form and internal correlation fields,
 // keeping those that carry id.
 func (s *Server) observeTail(ctx context.Context, access diagnose.ObservationState, id string) diagnose.Observation {
-	return s.observeTailBounded(ctx, access, id, diagnose.MaxRecords, diagnose.MaxBytes)
-}
-
-func (s *Server) observeTailBounded(ctx context.Context, access diagnose.ObservationState, id string, maxRecords, maxBytes int) diagnose.Observation {
 	if access != diagnose.ObservationRead {
 		return diagnose.Observation{State: access}
 	}
-	entries := s.deps.RecentLogs(maxRecords)
-	if len(entries) > maxRecords {
+	entries := s.deps.RecentLogs(diagnose.MaxRecords)
+	if len(entries) > diagnose.MaxRecords {
 		return diagnose.Observation{State: diagnose.ObservationLimit, Limit: "records"}
 	}
-	obs := diagnose.Observation{State: diagnose.ObservationRead, Full: len(entries) >= maxRecords}
+	obs := diagnose.Observation{State: diagnose.ObservationRead, Full: len(entries) >= diagnose.MaxRecords}
 	bytes := 0
 	for i, e := range entries {
 		if i%64 == 0 && ctx.Err() != nil {
@@ -372,29 +368,37 @@ func (s *Server) observeTailBounded(ctx context.Context, access diagnose.Observa
 		if err != nil {
 			return diagnose.Observation{State: diagnose.ObservationUnreadable}
 		}
-		// These fields are intentionally excluded from the public log JSON.
-		size := len(raw) + len(e.ClientPath) + len(e.ServingListener) + 5 // uint32 traffic flags and TLS
-		if size > maxBytes-bytes {
+		size := diagnosisLogBytes(e, raw)
+		if size > diagnose.MaxBytes-bytes {
 			return diagnose.Observation{State: diagnose.ObservationLimit, Limit: "bytes", Records: i, Bytes: bytes}
 		}
 		bytes += size
 		if e.RequestID == id {
-			rec := diagnose.Record{
-				Time: e.Time, Method: e.Method, Host: e.Host, Path: e.Path,
-				Status: e.Status, UpstreamReason: e.UpstreamReason,
-				Generation: e.Generation, AttemptsTotal: e.AttemptsTotal,
-				AttemptsTruncated: e.AttemptsTruncated, Responder: e.Responder,
-				ClientPath: e.ClientPath,
-				Traffic:    e.Traffic, PacingReason: e.PacingReason, Listen: e.ServingListener, TLS: e.TLS,
-			}
-			for _, at := range e.Attempts {
-				rec.Attempts = append(rec.Attempts, adminapi.DiagnosisAttempt{N: at.N, Backend: at.Backend, Outcome: at.Outcome, Status: at.Status})
-			}
-			obs.Matches = append(obs.Matches, rec)
+			obs.Matches = append(obs.Matches, diagnosisLogRecord(e))
 		}
 	}
 	obs.Records, obs.Bytes = len(entries), bytes
 	return obs
+}
+
+func diagnosisLogBytes(e observability.LogEntry, raw []byte) int {
+	// These fields are intentionally excluded from the public log JSON.
+	return len(raw) + len(e.ClientPath) + len(e.ServingListener) + 5 // uint32 traffic flags and TLS
+}
+
+func diagnosisLogRecord(e observability.LogEntry) diagnose.Record {
+	rec := diagnose.Record{
+		Time: e.Time, Method: e.Method, Host: e.Host, Path: e.Path,
+		Status: e.Status, UpstreamReason: e.UpstreamReason,
+		Generation: e.Generation, AttemptsTotal: e.AttemptsTotal,
+		AttemptsTruncated: e.AttemptsTruncated, Responder: e.Responder,
+		ClientPath: e.ClientPath,
+		Traffic:    e.Traffic, PacingReason: e.PacingReason, Listen: e.ServingListener, TLS: e.TLS,
+	}
+	for _, at := range e.Attempts {
+		rec.Attempts = append(rec.Attempts, adminapi.DiagnosisAttempt{N: at.N, Backend: at.Backend, Outcome: at.Outcome, Status: at.Status})
+	}
+	return rec
 }
 
 // callerHas reports whether the request's principal holds perm. A caller
