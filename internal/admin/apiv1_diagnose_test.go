@@ -125,6 +125,7 @@ func TestDiagnoseUpstreamUsesBoundPoolEvidence(t *testing.T) {
 		{"missing", body, "", 0, false, 0, true, false, adminapi.DiagnosisUpstreamHealthUnknown, false},
 		{"truncated", body, "healthy", time.Millisecond, true, maxDiagnosisPoolMembers + 1, true, true, adminapi.DiagnosisLimitReached, false},
 		{"target mismatch", `{"question":"upstream","pool":"origin","target":{"boot_id":"older"}}`, "", 0, false, 0, true, false, adminapi.DiagnosisTargetMismatch, false},
+		{"sent under past boot", `{"question":"upstream","pool":"origin","sent_under":{"boot_id":"older"}}`, "", 0, false, 0, true, false, adminapi.DiagnosisStaleGeneration, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var reads atomic.Int32
@@ -152,7 +153,7 @@ func TestDiagnoseUpstreamUsesBoundPoolEvidence(t *testing.T) {
 				t.Fatalf("unexpected finding: %d %+v", code, d)
 			}
 			wantReads := int32(1)
-			if tc.want == adminapi.DiagnosisTargetMismatch {
+			if tc.want == adminapi.DiagnosisTargetMismatch || tc.name == "sent under past boot" {
 				wantReads = 0
 			}
 			if reads.Load() != wantReads || d.Provenance.EvidenceReads != int(wantReads) || d.Provenance.RecordsRead > maxDiagnosisPoolMembers ||

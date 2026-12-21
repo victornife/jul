@@ -39,9 +39,9 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 | Family | Build | Explain | Diagnose | Propose | Apply/Verify |
 | --- | --- | --- | --- | --- | --- |
 | [Routing and core HTTP](#routes) | all builds; optional `http3` | qualified | qualified | partial | partial |
-| [Upstreams, health and resilience](#upstreams) | all builds; optional `stream_proxy`, `grpc`, `console`, `importer` | qualified | partial | unavailable | partial |
+| [Upstreams, health and resilience](#upstreams) | all builds; optional `stream_proxy`, `grpc`, `console`, `importer` | qualified | qualified | unavailable | partial |
 | [Response cache](#caching) | all builds; optional `console` | qualified | qualified | unavailable | unavailable |
-| [Web application firewall](#waf) | needs `waf`; optional `console` | qualified | deferred | deferred | deferred |
+| [Web application firewall](#waf) | needs `waf`; optional `console` | qualified | qualified | deferred | deferred |
 | [WebAssembly plugins](#wasm) | needs `wasm_plugins`; optional `console` | qualified | deferred | deferred | deferred |
 | [gRPC passthrough and transcoding](#grpc) | needs `grpc` | qualified | deferred | deferred | deferred |
 | [TLS, automatic HTTPS and mTLS](#tls) | all builds; optional `acme` | qualified | unavailable | unavailable | unavailable |
@@ -49,7 +49,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 | [L4 stream proxy](#stream) | needs `stream_proxy` | qualified | unavailable | unavailable | unavailable |
 | [Response compression](#compression) | all builds; optional `brotli`, `zstd` | qualified | unavailable | unavailable | unavailable |
 | [Authentication, secrets and egress](#access-security) | all builds; optional `console`, `waf` | qualified | unavailable | unavailable | unavailable |
-| [Rate limits, quotas, admission and pacing](#traffic-protection) | all builds; optional `console` | qualified | unavailable | unavailable | unavailable |
+| [Rate limits, quotas, admission and pacing](#traffic-protection) | all builds; optional `console` | qualified | qualified | unavailable | unavailable |
 | [Metrics, tracing, logs and diagnostics](#observability) | all builds; optional `otel`, `console` | qualified | unavailable | unavailable | unavailable |
 | [Configuration, reload and authority](#config-lifecycle) | all builds; optional `console` | qualified | unavailable | unavailable | partial |
 | [Admin API, remote CLI and admin TLS](#admin-automation) | all builds | qualified | unavailable | unavailable | unavailable |
@@ -84,13 +84,13 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 - **Build:** all builds; optional `stream_proxy`, `grpc`, `console`, `importer`
 - **Documents:** [upstreams.md](upstreams.md), [health.md](health.md)
 - **CLI:** `jul check`, `jul diagnose`, `jul status`
-- **API:** `/api/v1/diagnose`
+- **API:** `/api/v1/diagnose`, `/api/v1/upstreams/{name}`
 - **Console:** Operations → Diagnose
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
 | Explain | qualified | Cases: `upstream-retries`, `upstreams-follow-up`, `upstreams-switch-from-routes`, `upstreams-switch-from-routes-full`, `passive-health-neutral-attempts-lean`, `passive-health-neutral-attempts-full`. | [#804](https://github.com/victornife/jul/issues/804) |
-| Diagnose | partial | Upstream attempts and the responding backend inside a route finding; no standalone upstream or health diagnosis. | [ground-truth.json](../examples/ask-jul-baseline/diagnose/ground-truth.json) |
+| Diagnose | qualified | Native upstream pool owner; Lean CLI/API and Console: U1–U6 cover a bounded current pool view, probe state, stale and denied references, and a static HTTP(S) pool retry with an exact completed request. | [ground-truth.json](../examples/ask-jul-baseline/diagnose/ground-truth.json) |
 | Propose | unavailable | Edit the pool with jul plan and jul apply or the file-owned source. |  |
 | Apply/Verify | partial | Verification of one operator-authored pool change (P1) that must show the ordered retry; Jul authors no upstream change. | [#814](https://github.com/victornife/jul/issues/814) |
 
@@ -119,14 +119,14 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 - **Features:** Y2-06 (Web application firewall (WAF)), WAF-PROVENANCE (Serving WAF policy and provenance visibility), WAF-OPS (WAF policy evaluation, tuning, and outcome investigation)
 - **Build:** needs `waf`; optional `console`
 - **Documents:** [waf.md](waf.md)
-- **CLI:** `jul waf <subcmd>`, `jul waf events`
-- **API:** `/api/v1/waf/events`
-- **Console:** Security → WAF
+- **CLI:** `jul waf <subcmd>`, `jul waf events`, `jul diagnose`
+- **API:** `/api/v1/waf/events`, `/api/v1/diagnose`
+- **Console:** Security → WAF, Operations → Diagnose
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
 | Explain | qualified | Cases: `waf-location-lean`, `waf-location-full`, `waf-mode-lean`, `waf-mode-full`, `waf-config-spelled-out-lean`, `waf-config-spelled-out-full`, `waf-follow-up-full`, `waf-switch-full`, `waf-switch-lean`, `proxy-with-waf-enabled-lean`, `http3-with-waf-http3-only`, `firewall-words-apart-waf-only`. | [#804](https://github.com/victornife/jul/issues/804) |
-| Diagnose | deferred | Needs its own feature-domain tranche once operator tasks and evidence owners are known. Use jul waf events meanwhile. | [#804](https://github.com/victornife/jul/issues/804) |
+| Diagnose | qualified | Native WAF investigation owner; CLI/API and Console: W1–W9 cover capability absence without waf and exact retained, policy-bound events with waf. Client request and trace IDs remain hints only. | [ground-truth.json](../examples/ask-jul-baseline/diagnose/ground-truth.json) |
 | Propose | deferred | Tuning stays on jul waf evaluate and its reviewable exceptions. | [#804](https://github.com/victornife/jul/issues/804) |
 | Apply/Verify | deferred | Native WAF promotion and asset verification remain the owners. | [#804](https://github.com/victornife/jul/issues/804) |
 
@@ -251,13 +251,14 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 - **Features:** Y1-03 (Rate + connection limiting), APP-QUOTA (Composable application quotas and protected classes), EARLY-ADMISSION (Early traffic admission and operation capacity limits), HTTP-GET-PACING (HTTP GET download pacing), HTTP-POST-PACING (HTTP POST response pacing), HTTP-UPLOAD-PACING (Flat HTTP upload pacing)
 - **Build:** all builds; optional `console`
 - **Documents:** [ratelimit.md](ratelimit.md), [download-pacing.md](download-pacing.md), [upload-pacing.md](upload-pacing.md), [configuration.md](configuration.md)
-- **CLI:** `jul check`
-- **Console:** Traffic
+- **CLI:** `jul check`, `jul diagnose`
+- **API:** `/api/v1/diagnose`
+- **Console:** Traffic, Operations → Diagnose
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
 | Explain | qualified | Cases: `traffic-rate-and-connection-limits-lean`, `traffic-rate-and-connection-limits-full`, `traffic-connection-cap-lean`, `traffic-connection-cap-full`, `traffic-quotas-lean`, `traffic-quotas-full`, `traffic-early-admission-lean`, `traffic-early-admission-full`, `traffic-download-post-pacing-lean`, `traffic-download-post-pacing-full`, `traffic-upload-pacing-lean`, `traffic-upload-pacing-full`, `traffic-console-policy-lean`, `traffic-console-policy-enabled`, `traffic-download-post-follow-up`, `traffic-switch-from-acme`, `traffic-switch-from-tls-lean`, `download-pacing-enable-size-lean`, `download-pacing-enable-size-full`. | [#804](https://github.com/victornife/jul/issues/804) |
-| Diagnose | unavailable | Use the quota and pacing metrics. |  |
+| Diagnose | qualified | Native traffic-control owners via the completed-request tail; Lean CLI/API and Console: T1–T9 cover rate, quota, early admission and terminal POST response/upload admission refusals. No pre-ID connection refusal, successful pacing wait or later body-phase attribution. | [ground-truth.json](../examples/ask-jul-baseline/diagnose/ground-truth.json) |
 | Propose | unavailable | Edit policy with jul plan and jul apply. |  |
 | Apply/Verify | unavailable | Use jul status after a native apply. |  |
 

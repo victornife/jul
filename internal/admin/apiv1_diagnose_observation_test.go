@@ -350,6 +350,7 @@ func TestDiagnoseRejectsIncompatibleSelectorsBeforeReaders(t *testing.T) {
 		`{"question":"upstream","pool":"api","trace_id":"0123456789abcdef0123456789abcdef"}`,
 		`{"question":"upstream","pool":"api","pool_scheme":"grpcs"}`,
 		`{"question":"upstream","pool":"api","host":"127.0.0.1"}`,
+		`{"question":"upstream","pool":"api","intended_target":"other"}`,
 		`{"question":"waf","host":"127.0.0.1","request_id":"abc"}`,
 		`{"question":"waf","event_id":"client-id"}`,
 		`{"question":"waf","request_id":"bad id"}`,
@@ -359,6 +360,40 @@ func TestDiagnoseRejectsIncompatibleSelectorsBeforeReaders(t *testing.T) {
 		if status, _, raw := diagnoseRequest(t, s, body, context.Background()); status != http.StatusBadRequest || f.logReads.Load() != 0 {
 			t.Fatalf("invalid selector %s: %d %s", body, status, raw)
 		}
+	}
+}
+
+func TestDiagnoseNativeObservationFailsClosedWithoutCurrentSources(t *testing.T) {
+	const traffic = `{"question":"traffic","host":"127.0.0.1:18081","path":"/api/","request_id":"decision"}`
+	const event = `{"question":"waf","event_id":"wev_0123456789abcdef0123456789abcdef"}`
+	for _, tc := range []struct {
+		name, body, want string
+		configure        func(*diagnoseFixture, *Deps)
+	}{
+		{"no tail", traffic, adminapi.DiagnosisObservationUnavailable, func(_ *diagnoseFixture, d *Deps) { d.RecentLogs = nil }},
+		{"missing boot", traffic, adminapi.DiagnosisObservationUnavailable, func(_ *diagnoseFixture, d *Deps) { d.BootID = func() string { return "" } }},
+		{"reload during read", traffic, adminapi.DiagnosisStaleGeneration, func(f *diagnoseFixture, _ *Deps) { f.bumpOnLog = true }},
+		{"excess records", traffic, adminapi.DiagnosisLimitReached, func(_ *diagnoseFixture, d *Deps) {
+			d.RecentLogs = func(limit int) []observability.LogEntry { return make([]observability.LogEntry, limit+1) }
+		}},
+		{"no investigation reader", event, adminapi.DiagnosisWAFDisabled, func(_ *diagnoseFixture, d *Deps) { d.WAFCompiled = true }},
+		{"no serving policy", event, adminapi.DiagnosisWAFDisabled, func(_ *diagnoseFixture, d *Deps) {
+			d.WAFCompiled = true
+			d.WAFInvestigation = func(waf.InvestigationFilter) waf.InvestigationSnapshot {
+				return waf.InvestigationSnapshot{Enabled: true}
+			}
+			d.WAFDiagnosisPolicy = func() *WAFEffectivePolicy { return &WAFEffectivePolicy{Generation: 1} }
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDiagnoseFixture()
+			deps := f.deps()
+			tc.configure(f, &deps)
+			status, d, raw := diagnoseRequest(t, newTestServer(t, config.AdminConfig{}, deps), tc.body, t.Context())
+			if status != http.StatusOK || d.Code != tc.want || d.Conclusion != adminapi.ConclusionUnknown || len(d.Evidence) != 0 {
+				t.Fatalf("unexpected diagnostic outcome: %d %s", status, raw)
+			}
+		})
 	}
 }
 
