@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -133,8 +134,29 @@ func TestSelectiveProposalBindsStaleAndConflictingInputs(t *testing.T) {
 					return s.deps.Authority()
 				}
 			}, adminapi.CodeStaleEvidence},
+			{"authority changes at source recheck", func(s *Server, _ *diagnoseFixture, _ *adminapi.RouteCorrectionProposalRequest) {
+				s.deps.AuthorityForConfig = func(*config.Config) ConfigAuthorityStatus {
+					return ConfigAuthorityStatus{Mode: mode, Source: "changed"}
+				}
+			}, adminapi.CodeStaleEvidence},
+			{"drift discovered at source recheck", func(s *Server, _ *diagnoseFixture, _ *adminapi.RouteCorrectionProposalRequest) {
+				s.deps.AuthorityForConfig = func(*config.Config) ConfigAuthorityStatus {
+					return ConfigAuthorityStatus{Mode: mode, Source: "explicit", Drift: true}
+				}
+			}, adminapi.CodeDriftDetected},
 			{"source unreadable", func(s *Server, _ *diagnoseFixture, _ *adminapi.RouteCorrectionProposalRequest) {
 				s.deps.ReadConfigRaw = func() ([]byte, error) { return nil, errors.New("private path") }
+			}, adminapi.CodeOperationFailed},
+			{"native preview completes but source recheck fails", func(s *Server, _ *diagnoseFixture, _ *adminapi.RouteCorrectionProposalRequest) {
+				rawReader := s.deps.ReadConfigRaw
+				calls := 0
+				s.deps.ReadConfigRaw = func() ([]byte, error) {
+					calls++
+					if calls == 2 {
+						return nil, errors.New("private path")
+					}
+					return rawReader()
+				}
 			}, adminapi.CodeOperationFailed},
 			{"last source read unavailable", func(s *Server, _ *diagnoseFixture, _ *adminapi.RouteCorrectionProposalRequest) {
 				rawReader := s.deps.ReadConfigRaw
@@ -185,6 +207,17 @@ func TestSelectiveProposalBindsStaleAndConflictingInputs(t *testing.T) {
 					return readLogs(limit)
 				}
 			}, adminapi.CodeDriftDetected},
+			{"authorization revoked during final source read", func(s *Server, _ *diagnoseFixture, _ *adminapi.RouteCorrectionProposalRequest) {
+				read := s.deps.ReadConfigRaw
+				calls := 0
+				s.deps.ReadConfigRaw = func() ([]byte, error) {
+					calls++
+					if calls == 3 {
+						s.CommitPreparedAuth(PrepareAuth(config.AdminConfig{Token: "new-during-final-source-read"}, nil))
+					}
+					return read()
+				}
+			}, adminapi.CodeStaleEvidence},
 			{"unreviewed base", func(_ *Server, _ *diagnoseFixture, req *adminapi.RouteCorrectionProposalRequest) {
 				req.BaseVersion = ""
 			}, adminapi.CodeInvalidRequest},
@@ -331,31 +364,40 @@ func TestSelectiveProposalRefusesAmbiguousSelectorAtReview(t *testing.T) {
 }
 
 func TestSelectiveProposalWithholdsUnsafeNativePlan(t *testing.T) {
-	for _, phase := range []string{"review", "export"} {
-		t.Run(phase, func(t *testing.T) {
-			s, fixture, req := selectiveRouteFixture(t, "managed")
-			if phase == "export" {
-				req = bindSelectiveReview(req, callRouteProposal(t, s, req))
-			}
-			// The effective configuration now has a different target TLS
-			// policy, while the same route and raw source are still visible.
-			live := s.deps.LiveSnapshot
-			s.deps.LiveSnapshot = func() server.LiveSnapshot {
-				snapshot := live()
-				resolved := cloneProposalScope(t, fixture.cfg)
-				resolved.Upstreams[0].BackendTLS = &config.BackendTLSConfig{ServerName: "another-service.test"}
-				snapshot.EffectiveConfig = resolved
-				return snapshot
-			}
-			want := adminapi.CodeInvalidRequest
-			if phase == "export" {
-				want = adminapi.CodeStaleEvidence
-			}
-			got := callRouteProposalError(t, s, req)
-			if got.Error.Code != want || !strings.Contains(got.Error.Message, "TLS trust") {
-				t.Fatalf("wanted withheld plan with trust guidance: %+v", got.Error)
-			}
-		})
+	for _, tc := range []struct {
+		name, reviewHint, exportHint string
+		change                       func(*config.Config)
+		code                         adminapi.Code
+	}{
+		{"different destination trust", "TLS trust", "TLS trust", func(c *config.Config) {
+			c.Upstreams[0].BackendTLS = &config.BackendTLSConfig{ServerName: "another-service.test"}
+		}, adminapi.CodeInvalidRequest},
+		{"candidate resets an unrelated effective field", "does not change exactly", "no longer matches the reviewed edit", func(c *config.Config) {
+			c.Global.LogLevel = "debug"
+		}, adminapi.CodeValidationFailed},
+	} {
+		for _, phase := range []string{"review", "export"} {
+			t.Run(tc.name+"/"+phase, func(t *testing.T) {
+				s, fixture, req := selectiveRouteFixture(t, "managed")
+				want, hint := tc.code, tc.reviewHint
+				if phase == "export" {
+					req = bindSelectiveReview(req, callRouteProposal(t, s, req))
+					want, hint = adminapi.CodeStaleEvidence, tc.exportHint
+				}
+				live := s.deps.LiveSnapshot
+				s.deps.LiveSnapshot = func() server.LiveSnapshot {
+					snapshot := live()
+					resolved := cloneProposalScope(t, fixture.cfg)
+					tc.change(resolved)
+					snapshot.EffectiveConfig = resolved
+					return snapshot
+				}
+				got := callRouteProposalError(t, s, req)
+				if got.Error.Code != want || !strings.Contains(got.Error.Message, hint) {
+					t.Fatalf("unsafe plan did not withhold the handoff: %+v", got.Error)
+				}
+			})
+		}
 	}
 }
 
@@ -372,8 +414,217 @@ func TestSelectiveProposalReviewCapacityReturnsTypedRefusal(t *testing.T) {
 	}
 }
 
+func TestSelectiveProposalRefusesLostDestination(t *testing.T) {
+	for _, phase := range []string{"before preview", "during preview", "native review", "membership changes during preview", "membership changes after review"} {
+		t.Run(phase, func(t *testing.T) {
+			s, _, req := selectiveRouteFixture(t, "managed")
+			if phase == "native review" || phase == "membership changes after review" {
+				req = bindSelectiveReview(req, callRouteProposal(t, s, req))
+				req.Action = adminapi.ProposalNativeReview
+			}
+			snapshot := s.deps.PoolHealth
+			reads := 0
+			s.deps.PoolHealth = func(gen uint64, key upstream.PoolSnapshotKey, limit int) (upstream.PoolHealth, bool, func() bool) {
+				reads++
+				pool, found, current := snapshot(gen, key, limit)
+				switch phase {
+				case "membership changes during preview":
+					if reads > 1 {
+						pool.Members[0].Identity.Address = diagPortalAddr
+					}
+				case "membership changes after review":
+					pool.Members[0].Identity.Address = diagPortalAddr
+				default:
+					if phase != "during preview" || reads > 1 {
+						pool.Members[0].Eligible = false
+					}
+				}
+				return pool, found, current
+			}
+			hint := "eligible, identifiable membership"
+			switch phase {
+			case "membership changes during preview":
+				hint = "eligible membership changed during review"
+			case "membership changes after review":
+				hint = "reviewed evidence or native assessment changed"
+			}
+			got := callRouteProposalError(t, s, req)
+			if got.Error.Code != adminapi.CodeStaleEvidence || !strings.Contains(got.Error.Message, hint) {
+				t.Fatalf("lost destination eligibility did not withhold the handoff: %+v", got.Error)
+			}
+		})
+	}
+}
+
+func TestSelectiveProposalHealthBindsNativePreviewAndCandidate(t *testing.T) {
+	var probeStatus atomic.Int32
+	probeStatus.Store(http.StatusNotFound)
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/old" || r.Host != "probe.example.test" || r.Header.Get("X-Probe-Policy") != "fixture" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(int(probeStatus.Load()))
+	}))
+	t.Cleanup(origin.Close)
+	f := newDiagnoseFixture()
+	cfg := proposalScopeFixture(t)
+	cfg.Servers[0].Locations[0].ProxyPass = "http://pool"
+	member := strings.TrimPrefix(origin.URL, "http://")
+	cfg.Upstreams[0].Servers[0].Address = member
+	hc := cfg.Upstreams[0].HealthCheck
+	hc.Host = "probe.example.test"
+	hc.Headers = map[string]string{"X-Probe-Policy": "fixture"}
+	hc.Interval = config.Duration(250 * time.Millisecond)
+	hc.Timeout = config.Duration(100 * time.Millisecond)
+	hc.ExpectStatus = []int{http.StatusAccepted}
+	raw, err := config.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.cfg, err = config.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := upstream.NewPool(f.cfg.Upstreams[0], "http")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	pool.StartHealthChecks(*f.cfg.Upstreams[0].HealthCheck, nil, nil)
+	deps := f.deps()
+	deps.ReadConfigRaw = func() ([]byte, error) { return slices.Clone(raw), nil }
+	deps.WriteConfigRaw = func([]byte) error { t.Error("health review wrote source"); return nil }
+	deps.Reload = func() error { t.Error("health review reloaded configuration"); return nil }
+	deps.Authority = func() ConfigAuthorityStatus { return ConfigAuthorityStatus{Mode: "file_owned", Source: "explicit"} }
+	deps.PoolHealth = func(_ uint64, _ upstream.PoolSnapshotKey, limit int) (upstream.PoolHealth, bool, func() bool) {
+		view, current := pool.Snapshot().ReadHealth(limit)
+		return view, true, current
+	}
+	s := newTestServer(t, config.AdminConfig{}, deps)
+	diagnoseProbe := func(wantStatus int) adminapi.Diagnosis {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			status, finding, reply := diagnoseRequest(t, s, `{"question":"upstream","pool":"pool","pool_scheme":"http"}`, t.Context())
+			if status != http.StatusOK {
+				t.Fatalf("Diagnose status %d: %s", status, reply)
+			}
+			if finding.Code == adminapi.DiagnosisUpstreamNoEligible && len(finding.Evidence) == 2 {
+				m := finding.Evidence[1].MemberHealth
+				if m != nil && m.ProbePolicyBound && m.ProbeHTTPStatus == wantStatus {
+					return finding
+				}
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("scheduled probe did not reach status %d: %s", wantStatus, reply)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	req := adminapi.RouteCorrectionProposalRequest{
+		Action: adminapi.RouteCorrectionProposalReview, Finding: diagnoseProbe(http.StatusNotFound),
+		Selective: &adminapi.SelectiveProposal{Recipe: adminapi.ProposalHealthPath,
+			Intent: adminapi.ProposalIntent{OwnerReference: "service-owner", Member: member, ReadinessPath: "/new"}},
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(*adminapi.RouteCorrectionProposalRequest)
+		code adminapi.Code
+	}{
+		{"URL instead of literal path", func(p *adminapi.RouteCorrectionProposalRequest) {
+			p.Selective.Intent.ReadinessPath = "http://probe.example.test/new"
+		}, adminapi.CodeInvalidRequest},
+		{"wrong member", func(p *adminapi.RouteCorrectionProposalRequest) {
+			p.Selective.Intent.Member = "127.0.0.1:9999"
+		}, adminapi.CodeStaleEvidence},
+		{"historical evidence", func(p *adminapi.RouteCorrectionProposalRequest) {
+			p.Finding.Evidence[1].Generation--
+		}, adminapi.CodeStaleEvidence},
+		{"probe time before failure streak", func(p *adminapi.RouteCorrectionProposalRequest) {
+			p.Finding.Evidence[1].Time = adminapi.Timestamp(f.activated)
+		}, adminapi.CodeStaleEvidence},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			candidate := req
+			args := *req.Selective
+			candidate.Selective = &args
+			candidate.Finding.Evidence = slices.Clone(req.Finding.Evidence)
+			tc.edit(&candidate)
+			if got := callRouteProposalError(t, s, candidate); got.Error.Code != tc.code {
+				t.Fatalf("want %s, got %+v", tc.code, got.Error)
+			}
+		})
+	}
+	review := callRouteProposal(t, s, req)
+	wantEdit := adminapi.ProposalEdit{Resource: "pool", Field: "health_check.path", Before: "/old", After: "/new"}
+	if review.State != "reviewed" || review.Patch != nil || review.Selective.Edit != wantEdit ||
+		len(review.Selective.RouteConsumers) != 1 || review.Selective.RouteConsumers[0].RouteID != "route-a" {
+		t.Fatalf("health review did not disclose exactly the intended edit and consumer: %+v", review)
+	}
+	req = bindSelectiveReview(req, review)
+	exported := callRouteProposal(t, s, req)
+	if exported.State != "exported" || exported.Patch == nil || exported.Patch.HealthCheck == nil ||
+		exported.Patch.HealthCheck.Path != "/new" {
+		t.Fatalf("health export lost the reviewed operation: %+v", exported)
+	}
+	data, err := json.Marshal(exported.Patch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var op patchRequest
+	if err := json.Unmarshal(data, &op); err != nil {
+		t.Fatal(err)
+	}
+	patch := patchApplyRequest{BaseVersion: review.BaseVersion, Ops: []patchRequest{op}, ProposalReview: &req}
+	preview := submitSelectivePatch(t, s, "/api/config/patch/preview", patch)
+	var assessment patchPreviewResponse
+	if preview.Code != http.StatusOK || json.Unmarshal(preview.Body.Bytes(), &assessment) != nil ||
+		!assessment.Valid || len(assessment.Diff.Modifications) != 1 ||
+		assessment.Diff.Modifications[0].After != "/new" {
+		t.Fatalf("invalid bound preview: %d %s", preview.Code, preview.Body)
+	}
+	candidate := submitSelectivePatch(t, s, "/api/config/patch/candidate", patch)
+	var wire patchCandidateResponse
+	if candidate.Code != http.StatusOK || json.Unmarshal(candidate.Body.Bytes(), &wire) != nil {
+		t.Fatalf("invalid bound candidate: %d %s", candidate.Code, candidate.Body)
+	}
+	parsed, err := config.Parse([]byte(wire.Candidate))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := *f.cfg.Upstreams[0].HealthCheck
+	want.Path = "/new"
+	if !reflect.DeepEqual(parsed.Upstreams[0].HealthCheck, &want) || !reflect.DeepEqual(wire.Diff, assessment.Diff) {
+		t.Fatal("native candidate changed another probe field or differed from native preview")
+	}
+	reject := func(path string, patch patchApplyRequest) {
+		t.Helper()
+		rec := submitSelectivePatch(t, s, path, patch)
+		var envelope adminapi.Envelope
+		if rec.Code != http.StatusConflict || json.Unmarshal(rec.Body.Bytes(), &envelope) != nil ||
+			envelope.Error.Code != adminapi.CodeStaleEvidence || bytes.Contains(rec.Body.Bytes(), []byte(`"candidate"`)) {
+			t.Fatalf("unreviewed operation or stale probe returned native output: %d %s", rec.Code, rec.Body)
+		}
+	}
+	changed := *op.HealthCheck
+	changed.Timeout = "80ms"
+	tampered := patch
+	tampered.Ops = slices.Clone(patch.Ops)
+	tampered.Ops[0].HealthCheck = &changed
+	reject("/api/config/patch/candidate", tampered)
+
+	probeStatus.Store(http.StatusServiceUnavailable)
+	diagnoseProbe(http.StatusServiceUnavailable)
+	if got := callRouteProposalError(t, s, req); got.Error.Code != adminapi.CodeStaleEvidence {
+		t.Fatalf("changed probe at the same base did not invalidate export: %+v", got.Error)
+	}
+	reject("/api/config/patch/preview", patch)
+	reject("/api/config/patch/candidate", patch)
+}
+
 func TestSelectiveProposalRateRejectsCloseMatchesAndLostEvidence(t *testing.T) {
-	for _, name := range []string{"upstream 429", "other control", "ambiguous request", "preserve burst", "lost evidence"} {
+	for _, name := range []string{"upstream 429", "other control", "ambiguous request", "no rate decrease", "preserve burst", "lost evidence"} {
 		t.Run(name, func(t *testing.T) {
 			s, fixture, _ := selectiveRouteFixture(t, "file_owned")
 			cfg := cloneProposalScope(t, fixture.cfg)
@@ -414,6 +665,12 @@ func TestSelectiveProposalRateRejectsCloseMatchesAndLostEvidence(t *testing.T) {
 					Intent: adminapi.ProposalIntent{OwnerReference: "fixture-owner", Rate: 1}},
 			}
 			switch name {
+			case "no rate decrease":
+				req.Selective.Intent.Rate = 2
+				if e := callRouteProposalError(t, s, req); e.Error.Code != adminapi.CodeInvalidRequest ||
+					!strings.Contains(e.Error.Message, "positive decrease") {
+					t.Fatalf("non-tightening rate was not refused: %+v", e.Error)
+				}
 			case "preserve burst", "lost evidence":
 				review := callRouteProposal(t, s, req)
 				req = bindSelectiveReview(req, review)
