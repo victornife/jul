@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import tomllib
 import unittest
 
 SCRIPT = Path(__file__).with_name("askjul-verify-fixture.py")
@@ -18,6 +19,28 @@ S1 = runpy.run_path(str(SCRIPT))
 
 
 class ObservationTest(unittest.TestCase):
+    def test_diagnose_lab_uses_finite_read_budget(self):
+        config = S1["FIXTURE"]["build_config"](Path(tempfile.gettempdir()), "jul.toml")
+        parsed = tomllib.loads(config)
+        self.assertEqual(parsed["admin"]["rate_limit_read_per_min"], 6000)
+
+    def test_unexpected_rate_limit_reports_retry_after_without_credentials(self):
+        with self.assertRaises(S1["FIXTURE"]["FixtureError"]) as raised:
+            S1["FIXTURE"]["require_status"](
+                "GET /api/v1/status", 429, {"Retry-After": "15", "Authorization": "secret"},
+                b'{"error":{"code":"rate_limited","message":"secret","details":{"required_permission":"status:read"}}}',
+            )
+        self.assertIn("GET /api/v1/status returned 429", str(raised.exception))
+        self.assertIn("Retry-After: 15s", str(raised.exception))
+        self.assertIn("rate_limited", str(raised.exception))
+        self.assertIn("requires status:read", str(raised.exception))
+        self.assertNotIn("secret", str(raised.exception))
+
+    def test_diagnose_permission_controls_remain_expected_statuses(self):
+        require_status = S1["FIXTURE"]["require_status"]
+        require_status("POST /api/v1/diagnose", 401, {}, expected=(200, 401, 403))
+        require_status("POST /api/v1/diagnose", 403, {}, expected=(200, 401, 403))
+
     def test_partial_or_stale_evidence_never_verifies(self):
         target = {"boot_id": "boot", "serving_version": "ev1:fixture", "generation": 2}
         response = {"curl_exit": 0, "vantage": "loopback_through_jul", "echo_matches": True,

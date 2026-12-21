@@ -15,6 +15,9 @@ format = "json"
 [admin]
 enabled = true
 listen = "127.0.0.1:18090"
+# Fixture requests share one loopback read bucket across status, logs, diagnosis
+# and cache inspection; keep it finite but independent of CI execution speed.
+rate_limit_read_per_min = 6000
 
 [admin.rbac]
 enabled = true

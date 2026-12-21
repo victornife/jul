@@ -11,7 +11,7 @@ use the [verify/recover runbook](verify-recover.md).
 
 | File | Purpose |
 | --- | --- |
-| `lab-overlay.toml.in` | Fragment adding a JSON access-log file, a loopback admin listener on 18090 and five RBAC principals: an admin, the diagnosis reader (`status:read` and `observability:read`), the cache reader (adds `cache:inspect`), and two negative controls holding only `status:read` or only `ask:use`. Not a standalone configuration. |
+| `lab-overlay.toml.in` | Fragment adding a JSON access-log file, a loopback admin listener on 18090 with a finite fixture-only read budget, and five RBAC principals: an admin, the diagnosis reader (`status:read` and `observability:read`), the cache reader (adds `cache:inspect`), and two negative controls holding only `status:read` or only `ask:use`. Not a standalone configuration. |
 | `retry.toml` | Serving configuration for R1 and R2 (G3): `/api/` proxies to the pool `apipool`, whose first member, 18084, never listens, with one retry to 18083 |
 | `pool.toml` | Operator-authored P1 change for the [verification runbook](verify-recover.md#verify-an-operator-authored-change-p1): starting from `../fixed.toml`, `/api/` moves to the pool `apipool` (dead 18084, then 18083). Diagnose never proposes it. |
 | `cache.toml` | Serving configuration for the cache scenarios C1 to C18b (#804): the response cache with `decision_samples = true`; `/` proxies to 18082 uncached, `/api/` proxies to 18083 with `cache = true` and `bypass_cookies = ["session"]`, `/legacy/` is rewritten to `/api/` before it proxies to 18083, and `/api/swr/`, `/api/slow/`, `/api/sie/` and `/api/origin/` proxy to the lab upstream on 18085 (stale-while-revalidate, a slow answer, a `stale-if-error` origin that fails on its second request, and an origin that sets the `Cache-Control` named by the last path segment) |
@@ -29,6 +29,9 @@ script stops before starting anything. It builds `server.toml` from
 `../jul.toml` or `../fixed.toml` plus the overlay inside a new `0700`
 directory, validates each with `jul check`, generates per-run tokens that are
 never written to disk, and removes the directory unless `--keep` is given.
+The overlay's 6000-requests-per-minute read budget is finite but avoids making
+the fixture's combined status, log, diagnosis and cache-inspection calls
+depend on runner timing; production rate-limit defaults are unchanged.
 Every `JUL_*` variable and proxy setting from your shell is removed before
 anything starts, so the lab never uses your `JUL_TOKEN_FILE`, `JUL_TOKEN` or
 endpoint. `jul status --json` receives the reader token on stdin
