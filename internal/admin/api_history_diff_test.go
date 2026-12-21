@@ -5,14 +5,124 @@ package admin
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
 	"jul/internal/config"
 	"jul/internal/rbac"
 )
+
+func TestHistoryDeleteAuthorizationAndAudit(t *testing.T) {
+	customRoles := map[string][]string{
+		"rollback-only": {string(rbac.HistoryRead), string(rbac.HistoryRollback)},
+	}
+	principals := []rbac.PrincipalDef{
+		{Name: "admin", Role: rbac.RoleAdmin, Token: rbAdminTok},
+		{Name: "rollback-only", Role: "rollback-only", Token: rbRollbackOnlyTok},
+	}
+	pol, err := rbac.Build(true, "admin", customRoles, principals, "", timeNow())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newTestServer(t, config.AdminConfig{HistoryDir: t.TempDir(), HistoryKeep: 50}, Deps{})
+	s.UpdatePolicy(pol)
+	id, metaErr, err := s.hist.snapshotWithMeta([]byte("a = 1\n"), &HistoryMetadata{})
+	if err != nil || metaErr != nil {
+		t.Fatalf("snapshot: %v, metadata: %v", err, metaErr)
+	}
+	handler := s.routes()
+	request := func(token, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		rr := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/config/history", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		handler.ServeHTTP(rr, req)
+		return rr
+	}
+	body := `{"ids":["` + id + `"]}`
+	if rr := request(rbRollbackOnlyTok, body); rr.Code != http.StatusForbidden {
+		t.Fatalf("rollback-only delete: %d", rr.Code)
+	}
+	if _, err := s.hist.get(id); err != nil {
+		t.Fatalf("forbidden request deleted snapshot: %v", err)
+	}
+	if rr := request(rbAdminTok, `{"ids":["`+id+`","../secret"]}`); rr.Code != http.StatusBadRequest {
+		t.Fatalf("invalid batch: %d", rr.Code)
+	}
+	if _, err := s.hist.get(id); err != nil {
+		t.Fatalf("invalid batch deleted snapshot: %v", err)
+	}
+	rr := request(rbAdminTok, `{"ids":["`+id+`","missing"]}`)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("admin delete: %d", rr.Code)
+	}
+	var response struct {
+		Results []struct {
+			ID    string `json:"id"`
+			Error string `json:"error"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Results) != 2 || response.Results[0].ID != id || response.Results[0].Error != "" || response.Results[1].Error != "snapshot not found" {
+		t.Fatalf("partial results: %+v", response.Results)
+	}
+	if _, err := s.hist.get(id); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("snapshot remains: %v", err)
+	}
+	events := s.audit.snapshot("history.delete", "", 0)
+	if len(events) != 2 || events[0].Result != "failure" || events[1].Result != "success" || events[1].ResourceID != id {
+		t.Fatalf("unexpected audit events: %+v", events)
+	}
+}
+
+func TestHistoryDeleteBatchUsesOneWriteRequest(t *testing.T) {
+	s := newTestServer(t, config.AdminConfig{
+		HistoryDir: t.TempDir(), HistoryKeep: 100, RateLimitWritePerMin: 1,
+	}, Deps{})
+	ids := make([]string, 0, 70)
+	for range 70 {
+		id, err := s.hist.snapshot([]byte("a = 1\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	body, err := json.Marshal(map[string]any{"ids": ids})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr := httptest.NewRecorder()
+	s.routes().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/config/history", strings.NewReader(string(body))))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("batch delete: %d %s", rr.Code, rr.Body.String())
+	}
+	var response struct {
+		Results []struct {
+			Error string `json:"error"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Results) != len(ids) {
+		t.Fatalf("got %d results for %d ids", len(response.Results), len(ids))
+	}
+	for _, result := range response.Results {
+		if result.Error != "" {
+			t.Fatalf("unexpected batch error: %s", result.Error)
+		}
+	}
+	entries, err := s.hist.list()
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("history after deletion: %v, %v", entries, err)
+	}
+}
 
 // historyDiffAuthzServer builds a routes() stack under RBAC with a seeded
 // history snapshot, proving the N-02 contract for GET

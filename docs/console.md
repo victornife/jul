@@ -532,13 +532,20 @@ available only if that snapshot was successfully retained; it is not guaranteed
 after history-storage failure or pruning. Restart-bound changes use the
 supported staging workflow rather than claiming they became live.
 
-Snapshots are pruned to `history_keep` (default 50). Endpoints:
+Snapshots are pruned to `history_keep` (default 50).
+Administrators with `admin:manage` can also permanently delete individual or
+selected snapshots from History after confirmation. Deleting a snapshot removes
+its rollback option and metadata, not the current configuration or audit events;
+recovery snapshots can also be deleted and are flagged in the confirmation.
+
+Endpoints:
 
 | Method & path | Purpose |
 | --- | --- |
 | `GET /api/history` | List snapshots (`id`, `time`, `size`), newest first |
 | `GET /api/history/get?id=<id>` | Raw TOML of one snapshot |
 | `POST /api/history/rollback` | Body `{"id":"<id>"}` — re-apply + reload |
+| `POST /api/config/history` | Delete selected snapshots and metadata with `{"ids":["<id>"]}` (`admin:manage`); returns a per-ID result and records each attempt in the audit log |
 
 ### Setup wizard
 
@@ -1437,7 +1444,7 @@ consumes the endpoints below.
 | Search & Discovery | `GET /api/search` |
 | Operations | `GET /api/observability/{requests,failing-routes,timeline,upstream-history,cert-history,logs}`, `POST /api/v1/diagnose` (Diagnose tab), `POST /api/v1/diagnose/proposal` (S1 review/export), `GET /api/observability/logs/stream` (SSE), `GET /api/admin/health`, `POST /api/admin/client-errors`, `GET /api/events` (SSE) |
 | Audit | `GET /api/audit`, `GET /api/audit/export` |
-| Config editor / History | `GET /api/config`, `GET /api/config/history[/{id}]`, `POST /api/config/{raw,validate,preview,diff,apply,patch,patch/preview,patch/candidate,patch/apply,rollback}` |
+| Config editor / History | `GET /api/config`, `GET /api/config/history[/{id}]`, `POST /api/config/{history,raw,validate,preview,diff,apply,patch,patch/preview,patch/candidate,patch/apply,rollback}` |
 | Setup Wizard | `GET /api/wizard`, `POST /api/wizard/generate` |
 | Operational actions | `POST /api/v1/cache/purge/preview`, `POST /api/v1/cache/purge`, `GET /api/v1/cache/purges/{operation_id}`, `POST /reload` |
 

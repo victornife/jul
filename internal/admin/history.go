@@ -84,9 +84,8 @@ type history struct {
 	// while dir remains immutable for the process lifetime (#106/#159).
 	keep atomic.Int64
 
-	// pruneMu serializes destructive retention passes. Listing/reading remain
-	// concurrent and tolerate a snapshot disappearing between directory read
-	// and stat, as before.
+	// pruneMu serializes snapshot creation and destructive history operations.
+	// Listing/reading remain concurrent and tolerate snapshots disappearing.
 	pruneMu sync.Mutex
 	remove  func(string) error // test seam; nil means os.Remove
 }
@@ -153,6 +152,16 @@ func (h *history) snapshot(raw []byte) (string, error) {
 	if !h.enabled() || len(strings.TrimSpace(string(raw))) == 0 {
 		return "", nil
 	}
+	h.pruneMu.Lock()
+	defer h.pruneMu.Unlock()
+	id, err := h.snapshotLocked(raw)
+	if err == nil {
+		_ = h.pruneLocked()
+	}
+	return id, err
+}
+
+func (h *history) snapshotLocked(raw []byte) (string, error) {
 	if err := os.MkdirAll(h.dir, 0o750); err != nil {
 		return "", fmt.Errorf("create history dir: %w", err)
 	}
@@ -163,7 +172,6 @@ func (h *history) snapshot(raw []byte) (string, error) {
 	if err := atomicfile.Write(path, raw, 0o600); err != nil {
 		return "", fmt.Errorf("write snapshot: %w", err)
 	}
-	h.prune()
 	return id, nil
 }
 
@@ -204,9 +212,18 @@ func (h *history) nextSnapshotID(now time.Time) (id string, path string, err err
 // degraded-history condition rather than a failed save. When meta is nil this
 // behaves exactly like snapshot.
 func (h *history) snapshotWithMeta(raw []byte, meta *HistoryMetadata) (id string, metaErr error, err error) {
-	id, err = h.snapshot(raw)
-	if err != nil || id == "" || meta == nil {
+	if !h.enabled() || len(strings.TrimSpace(string(raw))) == 0 {
+		return "", nil, nil
+	}
+	h.pruneMu.Lock()
+	defer h.pruneMu.Unlock()
+	id, err = h.snapshotLocked(raw)
+	if err != nil || id == "" {
 		return id, nil, err
+	}
+	defer func() { _ = h.pruneLocked() }()
+	if meta == nil {
+		return id, nil, nil
 	}
 	m := *meta
 	m.SchemaVersion = historyMetaSchemaVersion
@@ -302,6 +319,30 @@ func (h *history) get(id string) ([]byte, error) {
 	return os.ReadFile(filepath.Join(h.dir, id+historyExt))
 }
 
+// delete removes the sidecar first, leaving a usable raw snapshot if it fails.
+func (h *history) delete(id string) error {
+	if !h.enabled() {
+		return fmt.Errorf("history is disabled")
+	}
+	if !validHistoryID(id) {
+		return fmt.Errorf("invalid snapshot id")
+	}
+	h.pruneMu.Lock()
+	defer h.pruneMu.Unlock()
+
+	path := filepath.Join(h.dir, id+historyExt)
+	if _, err := os.Stat(path); err != nil {
+		return err
+	}
+	if err := h.removeFile(filepath.Join(h.dir, id+historyMetaExt)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove history metadata: %w", err)
+	}
+	if err := h.removeFile(path); err != nil {
+		return fmt.Errorf("remove history snapshot: %w", err)
+	}
+	return nil
+}
+
 // snapshotFiles returns snapshot filenames sorted newest-first.
 func (h *history) snapshotFiles() ([]string, error) {
 	entries, err := os.ReadDir(h.dir)
@@ -327,23 +368,24 @@ func (h *history) snapshotFiles() ([]string, error) {
 	return names, nil
 }
 
-// prune deletes the oldest snapshots beyond the current retention bound.
+// pruneCurrent deletes the oldest snapshots beyond the current retention bound.
 // Snapshot writes retain the historical best-effort behavior; explicit
 // post-Publish retention tightening uses pruneCurrent so failures can be
 // surfaced as advisory/degraded state without rolling back the applied config.
-func (h *history) prune() { _ = h.pruneCurrent() }
-
 func (h *history) pruneCurrent() error {
 	if h == nil {
 		return nil
 	}
+	h.pruneMu.Lock()
+	defer h.pruneMu.Unlock()
+	return h.pruneLocked()
+}
+
+func (h *history) pruneLocked() error {
 	keep := h.retention()
 	if keep <= 0 {
 		return nil
 	}
-	h.pruneMu.Lock()
-	defer h.pruneMu.Unlock()
-
 	names, err := h.snapshotFiles()
 	if err != nil {
 		return err

@@ -4,12 +4,85 @@
 package admin
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
+
+func TestHistoryDeleteSnapshotAndMetadata(t *testing.T) {
+	h := newHistory(t.TempDir(), 50)
+	id, metaErr, err := h.snapshotWithMeta([]byte("a = 1\n"), &HistoryMetadata{})
+	if err != nil || metaErr != nil {
+		t.Fatalf("snapshot: %v, metadata: %v", err, metaErr)
+	}
+	if err := h.delete("../secret"); err == nil {
+		t.Fatal("path traversal accepted")
+	}
+	if err := h.delete(id); err != nil {
+		t.Fatal(err)
+	}
+	for _, ext := range []string{historyExt, historyMetaExt} {
+		if _, err := os.Stat(filepath.Join(h.dir, id+ext)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s still exists: %v", ext, err)
+		}
+	}
+	if err := h.delete(id); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("repeat delete: %v", err)
+	}
+}
+
+func TestHistoryDeleteMetadataFailurePreservesSnapshot(t *testing.T) {
+	h := newHistory(t.TempDir(), 50)
+	id, metaErr, err := h.snapshotWithMeta([]byte("a = 1\n"), &HistoryMetadata{})
+	if err != nil || metaErr != nil {
+		t.Fatalf("snapshot: %v, metadata: %v", err, metaErr)
+	}
+	h.remove = func(path string) error {
+		if filepath.Ext(path) == historyMetaExt {
+			return errors.New("injected failure")
+		}
+		return os.Remove(path)
+	}
+	if err := h.delete(id); err == nil {
+		t.Fatal("expected metadata removal failure")
+	}
+	for _, ext := range []string{historyExt, historyMetaExt} {
+		if _, err := os.Stat(filepath.Join(h.dir, id+ext)); err != nil {
+			t.Fatalf("%s removed after failure: %v", ext, err)
+		}
+	}
+}
+
+func TestHistoryConcurrentSnapshotAndDeleteLeavesNoSidecars(t *testing.T) {
+	h := newHistory(t.TempDir(), 0)
+	var wg sync.WaitGroup
+	for range 5 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 20 {
+				id, metaErr, err := h.snapshotWithMeta([]byte("a = 1\n"), &HistoryMetadata{})
+				if err != nil || metaErr != nil {
+					t.Errorf("snapshot: %v, metadata: %v", err, metaErr)
+					return
+				}
+				if err := h.delete(id); err != nil {
+					t.Errorf("delete: %v", err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	entries, err := os.ReadDir(h.dir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("remaining history files: %v, error: %v", entries, err)
+	}
+}
 
 func TestHistorySnapshotAndList(t *testing.T) {
 	dir := t.TempDir()

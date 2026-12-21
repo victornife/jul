@@ -138,6 +138,87 @@ afterEach(() => {
   takePendingDraft();
 });
 
+describe("history deletion", () => {
+  it("confirms individual deletion, warns about recovery, and follows permission changes", async () => {
+    network((url, init) => {
+      if (url === "/api/config/history" && !init.method)
+        return json([{ id: "snap-1", time: "2026-10-13T00:00:00Z", size: 5, reason: "recovery" }]);
+      if (url === "/api/config/history" && init.method === "POST")
+        return json({ results: [{ id: "snap-1" }] });
+      return undefined;
+    });
+    const view = render(
+      <Scope permissions={["admin:manage"]}>
+        <HistoryPanel />
+      </Scope>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    const dialog = screen.getByRole("dialog");
+    expect(
+      within(dialog).getByText("This selection includes a recovery snapshot."),
+    ).toBeInTheDocument();
+    const submit = within(dialog).getByRole("button", { name: "Delete snapshot" });
+    view.rerender(
+      <Scope permissions={[]}>
+        <HistoryPanel />
+      </Scope>,
+    );
+    expect(submit).toBeDisabled();
+    expect(
+      fetchMock.mock.calls.filter(
+        ([url, init]) => url === "/api/config/history" && init?.method === "POST",
+      ),
+    ).toHaveLength(0);
+    view.rerender(
+      <Scope permissions={["admin:manage"]}>
+        <HistoryPanel />
+      </Scope>,
+    );
+    fireEvent.click(submit);
+    await waitFor(() => {
+      expect(
+        fetchMock.mock.calls.filter(
+          ([url, init]) => url === "/api/config/history" && init?.method === "POST",
+        ),
+      ).toHaveLength(1);
+    });
+  });
+
+  it("deletes only selected snapshots and reports partial failure", async () => {
+    network((url, init) => {
+      if (url === "/api/config/history" && !init.method)
+        return json([
+          { id: "snap-1", time: "2026-10-13T00:00:00Z", size: 5 },
+          { id: "snap-2", time: "2026-10-13T00:00:01Z", size: 5 },
+          { id: "snap-3", time: "2026-10-13T00:00:02Z", size: 5 },
+        ]);
+      if (url === "/api/config/history" && init.method === "POST")
+        return json({ results: [{ id: "snap-1" }, { id: "snap-2", error: "disk error" }] });
+      return undefined;
+    });
+    render(
+      <Scope permissions={["admin:manage"]}>
+        <HistoryPanel />
+      </Scope>,
+    );
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Select snapshot snap-1" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select snapshot snap-2" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete selected (2)" }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete snapshots" }));
+    await waitFor(() => {
+      expect(within(dialog).getByRole("alert")).toHaveTextContent("snap-2");
+    });
+    const requests = fetchMock.mock.calls.filter(
+      ([url, init]) => url === "/api/config/history" && init?.method === "POST",
+    );
+    expect(requests).toHaveLength(1);
+    expect(JSON.parse(requests[0]?.[1]?.body as string)).toEqual({ ids: ["snap-1", "snap-2"] });
+    expect(screen.getByRole("checkbox", { name: "Select snapshot snap-1" })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Select snapshot snap-2" })).toBeChecked();
+  });
+});
+
 describe("open confirmations follow the current permission grants", () => {
   it("blocks a prepared rollback after revocation and requires an explicit click after recovery", async () => {
     network((url) =>

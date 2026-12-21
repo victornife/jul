@@ -8,6 +8,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   fetchHistory,
   fetchHistorySnapshot,
+  deleteHistorySnapshots,
   diffHistorySnapshot,
   rollback,
   describeApiError,
@@ -270,11 +271,21 @@ function EntryRow({
   entry,
   onView,
   onRollback,
+  onDelete,
+  onSelect,
+  selected,
+  canDelete,
+  deleting,
   rolling,
 }: {
   readonly entry: HistoryEntry;
   readonly onView: (id: string) => void;
   readonly onRollback: (id: string) => void;
+  readonly onDelete: (id: string) => void;
+  readonly onSelect: (id: string, selected: boolean) => void;
+  readonly selected: boolean;
+  readonly canDelete: boolean;
+  readonly deleting: boolean;
   readonly rolling: boolean;
 }) {
   const isRecovery = entry.reason === "recovery";
@@ -286,6 +297,17 @@ function EntryRow({
         isRecovery ? " bg-jul-danger/5" : ""
       }`}
     >
+      <td className="px-4 py-3">
+        <input
+          type="checkbox"
+          aria-label={`Select snapshot ${entry.id}`}
+          checked={selected}
+          disabled={!canDelete || deleting}
+          onChange={(e) => {
+            onSelect(entry.id, e.target.checked);
+          }}
+        />
+      </td>
       <td className="px-4 py-3 font-mono text-xs text-jul-muted">{entry.id}</td>
       <td className="px-4 py-3 text-sm text-jul-text">{formatTime(entry.time)}</td>
       <td className="px-4 py-3">
@@ -301,6 +323,16 @@ function EntryRow({
             className="rounded-md border border-jul-border px-2 py-0.5 text-xs text-jul-muted hover:text-jul-text"
           >
             View
+          </button>
+          <button
+            onClick={() => {
+              onDelete(entry.id);
+            }}
+            disabled={!canDelete || deleting}
+            title={ready && !canDelete ? "Requires the admin:manage permission." : undefined}
+            className="rounded-md border border-jul-danger/40 px-2 py-0.5 text-xs text-jul-danger hover:bg-jul-danger/10 disabled:opacity-50"
+          >
+            Delete
           </button>
           <button
             onClick={() => {
@@ -348,6 +380,9 @@ export function HistoryPanel() {
   const qc = useQueryClient();
   const { has } = usePermission();
   const [viewing, setViewing] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [deleteIds, setDeleteIds] = useState<string[] | null>(null);
+  const [deleteFailures, setDeleteFailures] = useState<{ id: string; message: string }[]>([]);
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [rollingId, setRollingId] = useState<string | null>(null);
   const [adminChallenge, setAdminChallenge] = useState<AdminChallenge | null>(null);
@@ -368,6 +403,36 @@ export function HistoryPanel() {
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ["history"],
     queryFn: fetchHistory,
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: async (ids: string[]) => {
+      try {
+        const results = await deleteHistorySnapshots(ids);
+        const byId = new Map(results.map((result) => [result.id, result]));
+        return ids.flatMap((id) => {
+          const result = byId.get(id);
+          if (!result) return [{ id, message: "No deletion result was returned." }];
+          return result.error ? [{ id, message: result.error }] : [];
+        });
+      } catch (error) {
+        const message = describeApiError(error, "the snapshots").message;
+        return ids.map((id) => ({ id, message }));
+      }
+    },
+    onSuccess: (failed, ids) => {
+      const failedIds = failed.map((failure) => failure.id);
+      setSelected((previous) =>
+        previous.filter((id) => !ids.includes(id) || failedIds.includes(id)),
+      );
+      setDeleteIds(failed.length ? failedIds : null);
+      setDeleteFailures(failed);
+      void qc.invalidateQueries({ queryKey: ["history"] });
+      for (const id of ids) {
+        qc.removeQueries({ queryKey: ["history-snap", id] });
+        qc.removeQueries({ queryKey: ["history-rollback-diff", id] });
+      }
+    },
   });
 
   const rollbackMutation = useMutation({
@@ -582,6 +647,11 @@ export function HistoryPanel() {
   if (isError || !data)
     return <PanelError error={error} resource="the history" onRetry={() => void refetch()} />;
 
+  const canDelete = has("admin:manage");
+  const selectedVisible = data
+    .filter((entry) => selected.includes(entry.id))
+    .map((entry) => entry.id);
+
   return (
     <div className="space-y-6">
       <div className="space-y-1">
@@ -657,6 +727,21 @@ export function HistoryPanel() {
         />
       )}
 
+      {data.length > 0 && (
+        <button
+          type="button"
+          disabled={!canDelete || selectedVisible.length === 0 || deleteMutation.isPending}
+          title={!canDelete ? "Requires the admin:manage permission." : undefined}
+          onClick={() => {
+            setDeleteFailures([]);
+            setDeleteIds(selectedVisible);
+          }}
+          className="rounded-md border border-jul-danger/40 px-3 py-1 text-sm text-jul-danger hover:bg-jul-danger/10 disabled:opacity-50"
+        >
+          Delete selected ({selectedVisible.length})
+        </button>
+      )}
+
       {data.length === 0 ? (
         <EmptyState
           title="No snapshots yet"
@@ -667,6 +752,17 @@ export function HistoryPanel() {
           <table className="w-full text-left text-sm">
             <thead>
               <tr className="border-b border-jul-border text-xs text-jul-muted">
+                <th className="px-4 py-2">
+                  <input
+                    type="checkbox"
+                    aria-label="Select all snapshots"
+                    checked={selectedVisible.length === data.length}
+                    disabled={!canDelete || deleteMutation.isPending}
+                    onChange={(e) => {
+                      setSelected(e.target.checked ? data.map((entry) => entry.id) : []);
+                    }}
+                  />
+                </th>
                 <th className="px-4 py-2">ID</th>
                 <th className="px-4 py-2">Time</th>
                 <th className="px-4 py-2">Origin</th>
@@ -692,12 +788,66 @@ export function HistoryPanel() {
                     setFinalizationNotice(null);
                     rollbackMutation.reset();
                   }}
+                  onDelete={(id) => {
+                    setDeleteFailures([]);
+                    setDeleteIds([id]);
+                  }}
+                  onSelect={(id, checked) => {
+                    setSelected((previous) =>
+                      checked ? [...previous, id] : previous.filter((value) => value !== id),
+                    );
+                  }}
+                  selected={selected.includes(entry.id)}
+                  canDelete={canDelete}
+                  deleting={deleteMutation.isPending}
                   rolling={rollingId === entry.id}
                 />
               ))}
             </tbody>
           </table>
         </div>
+      )}
+
+      {deleteIds && (
+        <ConfirmDialog
+          title={deleteIds.length === 1 ? "Delete this snapshot?" : "Delete selected snapshots?"}
+          confirmLabel={deleteIds.length === 1 ? "Delete snapshot" : "Delete snapshots"}
+          danger
+          busy={deleteMutation.isPending}
+          confirmDisabled={!canDelete}
+          onConfirm={() => {
+            if (canDelete) deleteMutation.mutate(deleteIds);
+          }}
+          onCancel={() => {
+            setDeleteIds(null);
+            setDeleteFailures([]);
+          }}
+        >
+          <p>
+            Permanently delete{" "}
+            {deleteIds.length === 1 ? "this snapshot" : `${String(deleteIds.length)} snapshots`}.
+            Deleted snapshots cannot be viewed or used for rollback. The current configuration and
+            audit records are not affected.
+          </p>
+          {deleteIds.some((id) => data.find((entry) => entry.id === id)?.reason === "recovery") && (
+            <p className="mt-2 text-jul-danger">This selection includes a recovery snapshot.</p>
+          )}
+          {!canDelete && (
+            <p className="mt-2 text-jul-warning">Requires the admin:manage permission.</p>
+          )}
+          {deleteFailures.length > 0 && (
+            <div role="alert" className="mt-2 text-jul-danger">
+              <p>Some deletions could not be confirmed. Refresh history before retrying.</p>
+              <ul>
+                {deleteFailures.map((failure) => (
+                  <li key={failure.id}>
+                    {failure.id}: {failure.message}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </ConfirmDialog>
       )}
 
       {confirmId && (
