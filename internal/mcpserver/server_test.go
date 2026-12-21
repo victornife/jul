@@ -608,7 +608,7 @@ func TestMCPSearchStrictInputAndUnavailableFeatures(t *testing.T) {
 	alternativesJSON := mustJSON(t, alternatives.StructuredContent)
 	if alternatives.IsError || !strings.Contains(string(alternativesJSON), `"status":"matched"`) ||
 		!strings.Contains(string(alternativesJSON), `"missing_capabilities":["http3"]`) ||
-		!strings.Contains(string(alternativesJSON), `"topic_id":"http`) ||
+		!strings.Contains(string(alternativesJSON), "HTTP/2") ||
 		strings.Contains(string(alternativesJSON), "Enable HTTP/3 over QUIC") {
 		t.Fatalf("search lost supported HTTP alternatives or leaked gated material: %s", alternativesJSON)
 	}

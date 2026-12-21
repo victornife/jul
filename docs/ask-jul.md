@@ -228,18 +228,14 @@ Provider egress: not_sent
 Ask Jul: unsupported (required_capability_not_compiled)
 This build does not include: importer.
 
-`jul import nginx` — docs/cli.md#jul-import-nginx
-Translate or assess NGINX configuration with a binary built using
-`-tags importer`. …
-Source: docs/cli.md#jul-import-nginx (Jul dev, local source reference; this build is not pinned to a clean commit)
 Source: jul capabilities --json (generated from this binary, Jul dev)
 ```
 
 `unsupported` is a correct answer, not an error: the feature exists in Jul
-but not in this binary, and the cited section tells you which build tag adds
-it. In a build that includes the importer, the same question returns the
-importer guidance. Jul never sends documentation for a feature your binary
-lacks. Naming the feature in words works the same way: "Web Application
+but not in this binary. Jul cites the running build's capability list without
+including setup excerpts for the unavailable feature. In a build that includes
+the importer, the same question returns the importer guidance. Naming the
+feature in words works the same way: "Web Application
 Firewall", "WebAssembly", "QUIC" and "HTTP 3" are read as `waf`,
 `wasm_plugins` and `http3`. Naming a feature only to rule it out does not: "How do I configure a
 reverse proxy without using WebAssembly?" answers with the core reverse-proxy

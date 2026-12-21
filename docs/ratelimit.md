@@ -382,8 +382,11 @@ the soak test (criterion 5) was completed on 2026-07-04.
 
 ## Console global-policy behavior (#81)
 
-The global editor uses the distinct complete global projection and a sparse
+Use the global editor for the `[rate_limit]` default applied to every
+location; a location can override its own `enabled`, `key`, `rate` and `burst`.
+The global editor uses a distinct complete global projection and sparse
 `rate_limit_global_set`, while route projections and `route_set_rate_limit`
-remain unchanged and cannot use `max_conns`. Disabled policies retain dormant
-key/rate/burst/max-connections values. The listener-level `max_conns` cap
-hot-applies on retained and newly created listeners at Publish (#106).
+remain unchanged. `max_conns` is listener-global and cannot be changed in the
+route editor. Disabled policies retain dormant key/rate/burst/max-connections
+values. The listener-level `max_conns` cap hot-applies on retained and newly
+created listeners at Publish (#106).

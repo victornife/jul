@@ -37,6 +37,8 @@ preflight rather than silently ignored.
 > that external files and backends will exist when the server starts. Start the
 > server and exercise its routes before treating a deployment as verified.
 
+## Illustrative combined configuration
+
 An illustrative combined configuration follows. To run it, provide
 `JUL_ADMIN_TOKEN` in the Jul process environment, create
 `/srv/www/example/index.html`, start HTTP backends on `127.0.0.1:3000` and

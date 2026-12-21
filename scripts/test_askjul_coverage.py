@@ -79,6 +79,31 @@ class CoverageCheckTest(unittest.TestCase):
         errors = self.check(mutate)
         self.assertFails(errors, "family caching explain: case upstreams-follow-up cites none of the family's topics")
 
+    def test_unsupported_case_uses_only_relevant_capability_evidence(self):
+        case_type = COVERAGE["Case"]
+        turn_type = COVERAGE["Turn"]
+
+        def errors_for(missing):
+            owners = copy.copy(OWNERS)
+            owners.cases = {
+                **OWNERS.cases,
+                "waf-capability-only": case_type(
+                    "waf-capability-only", "open_cases", "lean",
+                    [turn_type("unsupported", {"build-capabilities"}, set(missing))],
+                ),
+            }
+
+            def mutate(manifest):
+                entry = family(manifest, "waf")["explain"]
+                entry["level"] = "partial"
+                entry["note"] = "Capability-only unsupported result."
+                entry["cases"] = ["waf-capability-only"]
+
+            return self.check(mutate, owners)
+
+        self.assertEqual(errors_for({"waf"}), [])
+        self.assertFails(errors_for({"acme"}), "case waf-capability-only cites none of the family's topics")
+
     def test_required_capability_cannot_be_downgraded_to_optional(self):
         def downgrade(manifest):
             waf = family(manifest, "waf")

@@ -90,7 +90,12 @@ func TestAskJulConsoleConversationEvaluation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !c.Applies(profile) {
+			applyExpectations := c.Applies(profile)
+			if c.ID == "console-api-acme-unavailable" {
+				hasACME := runtime.BuildInfo().Capabilities["acme"]
+				applyExpectations = !hasACME
+			}
+			if !applyExpectations {
 				return
 			}
 			checked++

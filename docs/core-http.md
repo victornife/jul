@@ -76,7 +76,7 @@ The highest score wins. When nothing scores above 0, the request falls to the
 ## Location selection
 
 A request is resolved against the server's locations by walking four tiers in a
-fixed order and taking the first candidate whose predicates all match:
+fixed priority order and taking the first candidate whose predicates all match:
 
 | Tier | Match type | Candidates, in order |
 | --- | --- | --- |

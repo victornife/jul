@@ -326,6 +326,10 @@ Let's Encrypt staging; those require a separately authorized disposable zone.
 
 ### SNI certificate selection
 
+For front-end TLS on a shared HTTPS listener, SNI selects the server
+certificate for the requested virtual host. This is separate from
+`backend_tls`, which verifies certificates presented by an upstream.
+
 On each handshake the provider matches the client's SNI name in order:
 
 1. **Exact** `server_name` value (for example `api.example.com`).
@@ -333,7 +337,6 @@ On each handshake the provider matches the client's SNI name in order:
 3. **Fallback** to the first-loaded static certificate.
 
 Names are lower-cased; an empty SNI goes straight to the static fallback.
-DNS-01 instead rejects empty, unconfigured and certificate-uncovered SNI.
 
 ### ACME challenges
 
@@ -352,7 +355,8 @@ receive that default before runtime construction.
 The issued server certificate feeds the same SNI, OCSP, TCP and QUIC policy
 as existing ACME certificates. Server-CA trust and client-CA trust are
 independent. The local Pebble matrix exercises all cells with certificate chain,
-SNI and ALPN verification:
+SNI and ALPN verification. For DNS-01, empty, unconfigured or
+certificate-uncovered SNI is rejected.
 
 DNS-01 automatically prefers an available ECDSA P-256 certificate when the
 client supports it, otherwise it serves an available RSA-2048 certificate

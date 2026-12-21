@@ -362,24 +362,40 @@ func TestAskJulChatIncludeAndStandaloneRepeatTheTurn(t *testing.T) {
 		"Earlier conversation: not included (chosen by you).",
 		"Type /include to ask it again with the earlier conversation.",
 		"Earlier conversation: included (chosen by you).",
-		"Type /standalone to ask it again without the earlier conversation.",
 		// A self-contained question after an earlier turn.
 		"Earlier conversation: not included (chosen by Jul).",
-		// Two different earlier exchanges: Jul asks which one "Why?" follows.
-		"Remove the earlier turns it does not follow with /context drop N, or type /standalone to ask it on its own.",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("output omitted %q:\n%s", want, text)
 		}
 	}
 	// "/standalone" looked the bare question up instead of asking again for context.
-	if strings.Count(text, "(ambiguous_reference)") != 2 || strings.Count(text, "(ambiguous_context)") != 1 {
-		t.Errorf("clarifications: reference=%d context=%d, want 2 and 1:\n%s",
+	if strings.Count(text, "(ambiguous_reference)") != 2 || strings.Count(text, "(ambiguous_context)") != 0 {
+		t.Errorf("clarifications: reference=%d context=%d, want 2 and 0:\n%s",
 			strings.Count(text, "(ambiguous_reference)"), strings.Count(text, "(ambiguous_context)"), text)
 	}
 	// The repeated "Why?" replaced its own turn rather than stacking a duplicate.
 	if strings.Count(text, `"question": "Why?"`) != 1 {
 		t.Errorf("carried \"Why?\" turns = %d, want 1:\n%s", strings.Count(text, `"question": "Why?"`), text)
+	}
+}
+
+func TestAskJulChatRequestsClarificationForAmbiguousContext(t *testing.T) {
+	var out, errOut bytes.Buffer
+	useAskJulStreams(t, &out, &errOut, strings.NewReader(
+		"/new\nHow do I start and validate a first reverse proxy?\n"+
+			"How do I configure retries for an upstream?\nWhy?\n/quit\n"))
+	if code := cmdAskJul(nil); code != 0 {
+		t.Fatalf("exit code = %d, stderr=%s", code, errOut.String())
+	}
+	text := out.String()
+	for _, want := range []string{
+		"Ask Jul: clarification_needed (ambiguous_context)",
+		"This question could follow more than one earlier question. Remove the earlier turns it does not refer to, or ask again with more detail.",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("output omitted %q:\n%s", want, text)
+		}
 	}
 }
 

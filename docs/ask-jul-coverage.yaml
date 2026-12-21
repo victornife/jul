@@ -223,14 +223,19 @@ families:
   requires: []
   optional: [acme]
   docs: [tls-acme.md, mtls.md, configuration.md]
-  topics: ['acme-*', config-tls, config-automatic-https-acme, start-enable-tls]
+  topics: ['acme-*', 'mtls-*', config-tls, config-admintls, config-automatic-https-acme, start-enable-tls]
   surfaces:
     cli: [jul check]
     api: []
     console: []
   explain:
-    level: partial
-    note: ACME sources are capability-gated; no held-out TLS question yet.
+    level: qualified
+    cases: [tls-manual-sni-lean, tls-manual-sni-full, tls-acme-lean, tls-acme-full,
+      tls-mtls-lean, tls-mtls-full, tls-mtls-crl-lean, tls-mtls-crl-full,
+      tls-follow-up-crl-lean, tls-switch-from-rate-limits, tls-switch-from-rate-limits-lean,
+      tls-switch-to-acme-lean, avoid-acme-certificate-expiry-full, without-acme-downtime-lean,
+      without-acme-downtime-full, admin-automation-switch-follow-up,
+      admin-automation-switch-follow-up-lean]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose: {level: unavailable, note: Use jul check and jul doctor.}
   propose: {level: unavailable, note: Edit TLS settings with jul plan and jul apply.}
@@ -269,8 +274,10 @@ families:
     api: []
     console: []
   explain:
-    level: partial
-    note: Stream sources are capability-gated; no held-out stream question yet.
+    level: qualified
+    cases: [stream-tcp-pool-full, stream-tcp-pool-lean, stream-active-connections-full,
+      stream-offered-alpn-full, stream-switch-follow-up-full, stream-switch-lean,
+      stream-metric-follow-up-full]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose: {level: unavailable, note: Use jul check and the stream metrics.}
   propose: {level: unavailable, note: Edit stream rules with jul plan and jul apply.}
@@ -282,15 +289,18 @@ families:
   requires: []
   optional: [brotli, zstd]
   docs: [compression.md, configuration.md]
-  topics: [config-compression]
+  topics: ['compression-*', config-compression]
   surfaces:
     cli: [jul check]
     api: []
     console: []
   explain:
-    level: partial
-    note: Only the configuration reference is embedded; Brotli and Zstd
-      availability comes from the build-capabilities source.
+    level: qualified
+    cases: [compression-gzip-core-lean, compression-gzip-core-full,
+      compression-brotli-only, compression-zstd-only, compression-brotli-missing,
+      compression-zstd-missing, excluded-brotli-make-jul-compress-lean,
+      brotli-not-first-compress-lean, avoiding-zstd-keeping-gzip-lean,
+      compression-switch-follow-up]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose: {level: unavailable, note: Inspect response headers with your client.}
   propose: {level: unavailable, note: "Edit [compression] with jul plan and jul apply."}
@@ -302,15 +312,19 @@ families:
   requires: []
   optional: [console, waf]
   docs: [auth.md, secrets.md, egress.md, security-posture.md, admin-oidc.md]
-  topics: ['auth-*', 'secrets-*', config-egress, config-serverslocationsauth, config-admin-oidc]
+  topics: ['auth-*', 'secrets-*', 'egress-*', 'security-posture-*', admin-oidc-setup,
+    config-egress, config-serverslocationsauth, config-admin-oidc]
   surfaces:
     cli: [jul check, jul posture]
     api: []
     console: [Security]
   explain:
-    level: partial
-    note: Authentication and secrets guides are embedded; no held-out
-      access-security question yet.
+    level: qualified
+    cases: [access-controls-lean, access-controls-full, access-secret-redaction-lean,
+      access-secret-redaction-full, access-egress-lean, access-egress-full,
+      access-posture-lean, access-posture-full, access-oidc-lean, access-oidc-full,
+      access-secret-redaction-follow-up, access-security-switch-from-tls,
+      access-security-switch-from-tls-full]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose: {level: unavailable, note: Use jul posture and the access log.}
   propose: {level: unavailable, note: Edit policy with jul plan and jul apply.}
@@ -322,15 +336,20 @@ families:
   requires: []
   optional: [console]
   docs: [ratelimit.md, download-pacing.md, upload-pacing.md, configuration.md]
-  topics: [config-rate-limit, upstreams-admission-and-overload-control]
+  topics: [config-rate-limit, upstreams-admission-and-overload-control, 'ratelimit-*',
+    'download-*', 'upload-*']
   surfaces:
     cli: [jul check]
     api: []
     console: [Traffic]
   explain:
-    level: partial
-    note: Only the rate-limit reference and upstream admission are embedded;
-      quota and pacing guides are not.
+    level: qualified
+    cases: [traffic-rate-and-connection-limits-lean, traffic-rate-and-connection-limits-full,
+      traffic-connection-cap-lean, traffic-connection-cap-full, traffic-quotas-lean,
+      traffic-quotas-full, traffic-early-admission-lean, traffic-early-admission-full,
+      traffic-download-post-pacing-lean, traffic-download-post-pacing-full,
+      traffic-upload-pacing-lean, traffic-upload-pacing-full, traffic-console-policy-lean,
+      traffic-console-policy-enabled, traffic-download-post-follow-up, traffic-switch-from-acme]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose: {level: unavailable, note: Use the quota and pacing metrics.}
   propose: {level: unavailable, note: Edit policy with jul plan and jul apply.}
@@ -342,16 +361,22 @@ families:
   requires: []
   optional: [otel, console]
   docs: [otel.md, observability.md, diagnostics.md, configuration.md]
-  topics: ['otel-*', 'diagnostics-*', config-observabilityaccess-log, config-observabilitymetrics,
+  topics: ['otel-*', 'diagnostics-*', 'observability-*', config-observabilityaccess-log, config-observabilitymetrics,
     config-observabilitytracing]
   surfaces:
     cli: [jul doctor, jul support-bundle, jul diagnostics]
     api: []
     console: [Operations]
   explain:
-    level: partial
-    note: OTel sources are capability-gated; no held-out observability question
-      yet.
+    level: qualified
+    cases: [observability-route-metrics-lean, observability-route-metrics-full,
+      observability-resource-pressure-lean, observability-resource-pressure-full,
+      observability-access-logs-lean, observability-access-logs-full,
+      observability-local-diagnostics-lean, observability-local-diagnostics-full,
+      observability-tracing-lean, observability-tracing-full,
+      observability-console-diagnostics-lean, observability-console-diagnostics-enabled,
+      observability-resource-follow-up, observability-switch-from-access,
+      observability-otel-switch-lean]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose: {level: unavailable, note: Use jul doctor and jul support-bundle.}
   propose: {level: unavailable, note: Edit observability with jul plan and jul apply.}
@@ -385,16 +410,16 @@ families:
   features: [AUTO-API, AUTO-CLI, ADMIN-TLS]
   requires: []
   optional: []
-  docs: [admin-api.md, remote-cli.md, deployment.md]
-  topics: ['remote-*', config-admin, cli-at-a-glance]
+  docs: [admin-api.md, remote-cli.md, deployment.md, configuration.md]
+  topics: ['admin-api-*', 'remote-*', config-admin, config-admintls]
   surfaces:
     cli: [jul status, jul diagnostics, jul export]
     api: [/api/v1/routes]
     console: []
   explain:
-    level: partial
-    note: Remote CLI and admin configuration are embedded; the admin API guide
-      is not.
+    level: qualified
+    cases: [admin-automation-api-lean, admin-automation-api-full,
+      admin-automation-switch-full, admin-automation-switch-lean]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose: {level: unavailable, note: Use jul diagnostics.}
   propose: {level: unavailable, note: Not applicable.}
@@ -406,15 +431,16 @@ families:
   requires: [console]
   optional: []
   docs: [console.md]
-  topics: [start-enable-the-admin-console, troubleshoot-admin-console]
+  topics: [console-enabling, 'console-*', start-enable-the-admin-console,
+    troubleshoot-admin-console, diagnostics-console-diagnostics-guidance-445]
   surfaces:
     cli: []
     api: []
     console: [Help → Ask Jul]
   explain:
-    level: partial
-    note: Enabling and troubleshooting the Console are embedded and
-      capability-gated; the Console guide is not.
+    level: qualified
+    cases: [console-enable-full, console-enable-lean, console-askjul-requirements-full,
+      console-switch-follow-up-full, console-switch-lean, console-api-acme-unavailable]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose: {level: unavailable, note: Use the Console's own health and status views.}
   propose: {level: unavailable, note: Not applicable.}
@@ -426,16 +452,16 @@ families:
   requires: [importer]
   optional: []
   docs: [nginx-importer.md, nginx-assessment.md]
-  topics: [nginx-importer]
+  topics: [nginx-importer, 'migration-*']
   surfaces:
     cli: [jul import nginx]
     api: []
     console: []
   explain:
-    level: partial
-    cases: [importer-import-lean, importer-import-full]
-    note: Import questions are grounded and build-accurate, but "convert my
-      nginx.conf" finds no source because the importer guide is not embedded.
+    level: qualified
+    cases: [importer-import-lean, importer-import-full, migration-assessment-full,
+      migration-importer-console-only, migration-switch-follow-up-full,
+      migration-switch-lean, migration-console-api-missing-importer]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose: {level: unavailable, note: Use jul import nginx --assess.}
   propose: {level: unavailable, note: Not applicable.}
@@ -446,16 +472,21 @@ families:
   features: [Y2-05]
   requires: []
   optional: [consul, kubernetes]
-  docs: [service-discovery.md]
-  topics: [troubleshoot-service-discovery]
+  docs: [service-discovery.md, troubleshooting.md, configuration.md]
+  topics: ['discovery-*', troubleshoot-service-discovery, config-upstreams]
   surfaces:
     cli: [jul check]
     api: []
     console: []
   explain:
-    level: partial
-    note: Only troubleshooting is embedded; the discovery guide is not, and
-      Consul and Kubernetes availability comes from build-capabilities.
+    level: qualified
+    cases: [kubernetes-discovery-lean, consul-discovery-lean, consul-discovery-on-kubernetes-consul-only,
+      kubernetes-service-discovery-lean, kubernetes-discover-upstreams-lean,
+      kubernetes-endpointslices-lean, dns-discovery-in-kubernetes-lean,
+      kubernetes-discovery-excluded-lean, with-consul-then-removed-services-lean,
+      discovery-dns-empty-refresh-lean,
+      discovery-kubernetes-only, discovery-switch-follow-up,
+      discovery-kubernetes-switch-full, discovery-kubernetes-switch-lean]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose: {level: unavailable, note: Use jul status and the discovery metrics.}
   propose: {level: unavailable, note: Not applicable.}
@@ -466,15 +497,19 @@ families:
   features: [DEPLOY-PKG]
   requires: []
   optional: []
-  docs: [deployment.md, deployment-journeys.md]
-  topics: ['journeys-*', cli-jul-healthcheck]
+  docs: [deployment.md, cli.md, observability.md, practical-guide.md]
+  topics: ['deployment-*', cli-jul-healthcheck, observability-health-readiness,
+    guide-configure-a-deployment-and-the-console, guide-what-you-need-to-bring]
   surfaces:
     cli: [jul healthcheck]
     api: []
     console: []
   explain:
-    level: partial
-    note: Deployment journeys are embedded; no held-out deployment question yet.
+    level: qualified
+    cases: [deployment-systemd-lean, deployment-systemd-full, deployment-windows-full,
+      deployment-docker-full, deployment-healthcheck-lean, deployment-healthcheck-full,
+      deployment-switch-follow-up, deployment-switch-follow-up-lean,
+      deployment-systemd-follow-up]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose: {level: unavailable, note: Use jul doctor.}
   propose: {level: unavailable, note: Not applicable.}
