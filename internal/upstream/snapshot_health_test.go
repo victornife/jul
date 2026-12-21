@@ -60,7 +60,7 @@ func TestPoolSnapshotHealthTransitions(t *testing.T) {
 		}
 	}
 
-	c, clock := testCircuit(1, time.Second, 1)
+	c, clock := testCircuit(1, time.Second, 2)
 	passive := pool.Backends()[1]
 	passive.circuit = c
 	if !c.failure(c.admit()) {
@@ -79,9 +79,23 @@ func TestPoolSnapshotHealthTransitions(t *testing.T) {
 	if !c.admit().ok() {
 		t.Fatal("diagnosis must not consume a half-open slot")
 	}
+	second := c.admit()
+	if !second.ok() {
+		t.Fatal("second half-open probe slot was consumed")
+	}
 	view, _ = snap.ReadHealth(2)
 	if view.Members[1].Eligible {
-		t.Fatalf("occupied half-open slot must exclude the backend: %+v", view.Members[1])
+		t.Fatalf("occupied half-open slots must exclude the backend: %+v", view.Members[1])
+	}
+	c.releaseProbe(second)
+	view, _ = snap.ReadHealth(2)
+	if !view.Members[1].Eligible {
+		t.Fatalf("the released probe slot must be eligible before the timeout: %+v", view.Members[1])
+	}
+	clock.advance(time.Second)
+	view, _ = snap.ReadHealth(2)
+	if view.Members[1].Eligible || c.admit().ok() {
+		t.Fatalf("an expired half-open window cannot admit a probe: %+v", view.Members[1])
 	}
 
 	pool.UpdateBackends([]config.UpstreamServer{servers[1], servers[0]})

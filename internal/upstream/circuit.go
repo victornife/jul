@@ -440,7 +440,8 @@ func (c *circuit) status() CircuitStatus {
 		// Either already half-open, or open with an elapsed cooldown, which is
 		// the same thing to the next request: it becomes a probe.
 		st.State = StateCircuitHalfOpen
-		st.eligible = c.phase == phaseOpen || c.maxProbes <= 0 || c.probesInFlight < c.maxProbes
+		st.eligible = c.phase == phaseOpen ||
+			(c.now().Before(c.halfOpenUntil) && (c.maxProbes <= 0 || c.probesInFlight < c.maxProbes))
 		if r := c.maxProbes - c.probesInFlight; r > 0 {
 			st.ProbesRemaining = r
 		}
