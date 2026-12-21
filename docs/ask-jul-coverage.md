@@ -71,7 +71,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
-| Explain | qualified | Cases: `route-mismatch-free-text`, `route-prefix-lean`, `route-prefix-full`, `routes-follow-up-test`, `routes-switch-from-cache`, `proxy-without-wasm-lean`, `proxy-without-wasm-full`, `proxy-without-wasm-plugins-lean`, `proxy-without-waf-or-wasm-lean`, `proxy-without-waf-or-wasm-full`, `proxy-without-optional-wasm-plugins-lean`, `proxy-with-no-waf-or-wasm-lean`, `proxy-with-waf-disabled-lean`, `proxy-with-waf-not-enabled-lean`, `proxy-with-waf-and-wasm-both-disabled-lean`, `fastcgi-php-fpm-parameters-lean`, `fastcgi-php-fpm-parameters-full`. | [#804](https://github.com/victornife/jul/issues/804) |
+| Explain | qualified | Cases: `route-mismatch-free-text`, `route-prefix-lean`, `route-prefix-full`, `routes-follow-up-test`, `routes-switch-from-cache`, `proxy-without-wasm-lean`, `proxy-without-wasm-full`, `proxy-without-wasm-plugins-lean`, `proxy-without-waf-or-wasm-lean`, `proxy-without-waf-or-wasm-full`, `proxy-without-optional-wasm-plugins-lean`, `proxy-with-no-waf-or-wasm-lean`, `proxy-with-waf-disabled-lean`, `proxy-with-waf-not-enabled-lean`, `proxy-with-waf-and-wasm-both-disabled-lean`, `fastcgi-php-fpm-parameters-lean`, `fastcgi-php-fpm-parameters-full`, `uwsgi-application-lean`, `uwsgi-application-full`, `route-header-query-predicates-lean`, `route-header-query-predicates-full`, `route-response-header-operations-lean`, `route-response-header-operations-full`, `route-cors-settings-lean`, `route-cors-settings-full`, `routes-follow-up-test-full`, `route-header-safety-lean`, `route-header-safety-full`, `route-cors-safety-lean`, `route-cors-safety-full`, `route-predicate-safety-lean`, `route-predicate-safety-full`. | [#804](https://github.com/victornife/jul/issues/804) |
 | Diagnose | qualified | Route selection and upstream attribution for the scenarios in the Diagnose fixture ground truth. | [ground-truth.json](../examples/ask-jul-baseline/diagnose/ground-truth.json) |
 | Propose | partial | Only the fixed S1 route-removal correction, revalidated against one finding. Jul never applies it. | [#792](https://github.com/victornife/jul/issues/792) |
 | Apply/Verify | partial | Native apply or file edit, then operator-triggered verification and explicit recovery for S1 and the P1 pool change, in both authority modes. | [verify-recover.md](../examples/ask-jul-baseline/diagnose/verify-recover.md) |
@@ -89,7 +89,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
-| Explain | qualified | Cases: `upstream-retries`, `upstreams-follow-up`, `upstreams-switch-from-routes`. | [#804](https://github.com/victornife/jul/issues/804) |
+| Explain | qualified | Cases: `upstream-retries`, `upstreams-follow-up`, `upstreams-switch-from-routes`, `upstreams-switch-from-routes-full`, `passive-health-neutral-attempts-lean`, `passive-health-neutral-attempts-full`. | [#804](https://github.com/victornife/jul/issues/804) |
 | Diagnose | partial | Upstream attempts and the responding backend inside a route finding; no standalone upstream or health diagnosis. | [ground-truth.json](../examples/ask-jul-baseline/diagnose/ground-truth.json) |
 | Propose | unavailable | Edit the pool with jul plan and jul apply or the file-owned source. |  |
 | Apply/Verify | partial | Verification of one operator-authored pool change (P1) that must show the ordered retry; Jul authors no upstream change. | [#814](https://github.com/victornife/jul/issues/814) |
@@ -142,7 +142,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
-| Explain | qualified | Cases: `wasm-response-lean`, `wasm-response-full`, `wasm-abi-full`, `wasm-follow-up-full`, `wasm-switch-full`, `wasm-switch-lean`, `wasm-plugin-without-console-lean`, `proxy-without-waf-with-wasm-lean`. | [#804](https://github.com/victornife/jul/issues/804) |
+| Explain | qualified | Cases: `wasm-response-lean`, `wasm-response-full`, `wasm-abi-full`, `wasm-follow-up-full`, `wasm-switch-full`, `wasm-switch-lean`, `wasm-plugin-without-console-lean`, `proxy-without-waf-with-wasm-lean`, `with-wasm-then-unused-plugins-full`. | [#804](https://github.com/victornife/jul/issues/804) |
 | Diagnose | deferred | Needs its own feature-domain tranche. | [#804](https://github.com/victornife/jul/issues/804) |
 | Propose | deferred | Needs its own feature-domain tranche. | [#804](https://github.com/victornife/jul/issues/804) |
 | Apply/Verify | deferred | Module upload and pinning stay on their native workflow. | [#804](https://github.com/victornife/jul/issues/804) |
@@ -174,7 +174,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
-| Explain | qualified | Cases: `tls-manual-sni-lean`, `tls-manual-sni-full`, `tls-acme-lean`, `tls-acme-full`, `tls-mtls-lean`, `tls-mtls-full`, `tls-mtls-crl-lean`, `tls-mtls-crl-full`, `tls-follow-up-crl-lean`, `tls-follow-up-crl-full`, `tls-switch-from-rate-limits`, `tls-switch-from-rate-limits-lean`, `tls-switch-to-acme-lean`, `avoid-acme-certificate-expiry-full`, `without-acme-downtime-lean`, `without-acme-downtime-full`, `admin-automation-switch-follow-up`, `admin-automation-switch-follow-up-lean`. | [#804](https://github.com/victornife/jul/issues/804) |
+| Explain | qualified | Cases: `tls-manual-sni-lean`, `tls-manual-sni-full`, `tls-acme-lean`, `tls-acme-full`, `tls-mtls-lean`, `tls-mtls-full`, `tls-mtls-crl-lean`, `tls-mtls-crl-full`, `tls-follow-up-crl-lean`, `tls-follow-up-crl-full`, `tls-switch-from-rate-limits`, `tls-switch-from-rate-limits-lean`, `tls-switch-to-acme-lean`, `avoid-acme-certificate-expiry-full`, `without-acme-downtime-lean`, `without-acme-downtime-full`, `admin-automation-switch-follow-up`, `admin-automation-switch-follow-up-lean`, `avoiding-acme-bringing-own-certificates-lean`, `without-acme-then-failing-that-lean`, `admin-mtls-token-restart-lean`, `admin-mtls-token-restart-full`. | [#804](https://github.com/victornife/jul/issues/804) |
 | Diagnose | unavailable | Use jul check and jul doctor. |  |
 | Propose | unavailable | Edit TLS settings with jul plan and jul apply. |  |
 | Apply/Verify | unavailable | Use jul status after a native apply. |  |
@@ -206,7 +206,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
-| Explain | qualified | Cases: `stream-tcp-pool-full`, `stream-tcp-pool-lean`, `stream-active-connections-full`, `stream-offered-alpn-full`, `stream-switch-follow-up-full`, `stream-switch-lean`, `stream-metric-follow-up-full`. | [#804](https://github.com/victornife/jul/issues/804) |
+| Explain | qualified | Cases: `stream-tcp-pool-full`, `stream-tcp-pool-lean`, `stream-active-connections-full`, `stream-offered-alpn-full`, `stream-switch-follow-up-full`, `stream-switch-lean`, `stream-metric-follow-up-full`, `stream-proxy-protocol-full`, `stream-proxy-protocol-lean`, `stream-udp-session-cap-full`, `stream-udp-session-cap-lean`. | [#804](https://github.com/victornife/jul/issues/804) |
 | Diagnose | unavailable | Use jul check and the stream metrics. |  |
 | Propose | unavailable | Edit stream rules with jul plan and jul apply. |  |
 | Apply/Verify | unavailable | Use jul status after a native apply. |  |
@@ -256,7 +256,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
-| Explain | qualified | Cases: `traffic-rate-and-connection-limits-lean`, `traffic-rate-and-connection-limits-full`, `traffic-connection-cap-lean`, `traffic-connection-cap-full`, `traffic-quotas-lean`, `traffic-quotas-full`, `traffic-early-admission-lean`, `traffic-early-admission-full`, `traffic-download-post-pacing-lean`, `traffic-download-post-pacing-full`, `traffic-upload-pacing-lean`, `traffic-upload-pacing-full`, `traffic-console-policy-lean`, `traffic-console-policy-enabled`, `traffic-download-post-follow-up`, `traffic-switch-from-acme`, `traffic-switch-from-tls-lean`. | [#804](https://github.com/victornife/jul/issues/804) |
+| Explain | qualified | Cases: `traffic-rate-and-connection-limits-lean`, `traffic-rate-and-connection-limits-full`, `traffic-connection-cap-lean`, `traffic-connection-cap-full`, `traffic-quotas-lean`, `traffic-quotas-full`, `traffic-early-admission-lean`, `traffic-early-admission-full`, `traffic-download-post-pacing-lean`, `traffic-download-post-pacing-full`, `traffic-upload-pacing-lean`, `traffic-upload-pacing-full`, `traffic-console-policy-lean`, `traffic-console-policy-enabled`, `traffic-download-post-follow-up`, `traffic-switch-from-acme`, `traffic-switch-from-tls-lean`, `download-pacing-enable-size-lean`, `download-pacing-enable-size-full`. | [#804](https://github.com/victornife/jul/issues/804) |
 | Diagnose | unavailable | Use the quota and pacing metrics. |  |
 | Propose | unavailable | Edit policy with jul plan and jul apply. |  |
 | Apply/Verify | unavailable | Use jul status after a native apply. |  |
@@ -267,13 +267,13 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 
 - **Features:** Y1-10 (OTel tracing + access-log sinks), ROUTE-METRICS (Per-route HTTP metrics and bounded hosts), OPS-DIAG (Local diagnostics and support bundles), OPS-RESOURCES (Runtime resources, capacity headroom, and HTTP bandwidth), OPS-DIAG-UX (Resource-pressure diagnostics guidance in Console)
 - **Build:** all builds; optional `otel`, `console`
-- **Documents:** [otel.md](otel.md), [observability.md](observability.md), [diagnostics.md](diagnostics.md), [configuration.md](configuration.md)
+- **Documents:** [otel.md](otel.md), [observability.md](observability.md), [diagnostics.md](diagnostics.md), [configuration.md](configuration.md), [deployment.md](deployment.md)
 - **CLI:** `jul doctor`, `jul support-bundle`, `jul diagnostics`
 - **Console:** Operations
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
-| Explain | qualified | Cases: `observability-route-metrics-lean`, `observability-route-metrics-full`, `observability-resource-pressure-lean`, `observability-resource-pressure-full`, `observability-access-logs-lean`, `observability-access-logs-full`, `observability-local-diagnostics-lean`, `observability-local-diagnostics-full`, `observability-tracing-lean`, `observability-tracing-full`, `observability-console-diagnostics-lean`, `observability-console-diagnostics-enabled`, `observability-resource-follow-up`, `observability-switch-from-access`, `observability-otel-switch-lean`. | [#804](https://github.com/victornife/jul/issues/804) |
+| Explain | qualified | Cases: `observability-route-metrics-lean`, `observability-route-metrics-full`, `observability-resource-pressure-lean`, `observability-resource-pressure-full`, `observability-access-logs-lean`, `observability-access-logs-full`, `observability-local-diagnostics-lean`, `observability-local-diagnostics-full`, `observability-tracing-lean`, `observability-tracing-full`, `observability-console-diagnostics-lean`, `observability-console-diagnostics-enabled`, `observability-resource-follow-up`, `observability-switch-from-access`, `observability-otel-switch-lean`, `otel-traces-excluded-monitor-latency-lean`, `inspection-governor-settings-lean`, `inspection-governor-settings-full`, `deployment-memory-fd-limits-lean`, `deployment-memory-fd-limits-full`, `deployment-resource-switch-lean`. | [#804](https://github.com/victornife/jul/issues/804) |
 | Diagnose | unavailable | Use jul doctor and jul support-bundle. |  |
 | Propose | unavailable | Edit observability with jul plan and jul apply. |  |
 | Apply/Verify | unavailable | Use jul status after a native apply. |  |
@@ -290,7 +290,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
-| Explain | qualified | Cases: `self-contained-check-that-clause`, `command-lookup-jul-check`, `lifecycle-follow-up`, `lifecycle-switch-from-cache`. | [#804](https://github.com/victornife/jul/issues/804) |
+| Explain | qualified | Cases: `self-contained-check-that-clause`, `command-lookup-jul-check`, `lifecycle-follow-up`, `lifecycle-switch-from-cache`, `lifecycle-switch-from-cache-full`, `reload-deadline-contract-lean`, `reload-deadline-contract-full`. | [#804](https://github.com/victornife/jul/issues/804) |
 | Diagnose | unavailable | Use jul status and jul diff. |  |
 | Propose | unavailable | Use jul plan. |  |
 | Apply/Verify | partial | Rollback preview and recovery are exercised only by the S1 fixture. | [verify-recover.md](../examples/ask-jul-baseline/diagnose/verify-recover.md) |
@@ -307,7 +307,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
-| Explain | qualified | Cases: `admin-automation-api-lean`, `admin-automation-api-full`, `admin-automation-switch-full`, `admin-automation-switch-lean`. | [#804](https://github.com/victornife/jul/issues/804) |
+| Explain | qualified | Cases: `admin-automation-api-lean`, `admin-automation-api-full`, `admin-automation-switch-full`, `admin-automation-switch-lean`, `admin-mtls-token-restart-lean`, `admin-mtls-token-restart-full`. | [#804](https://github.com/victornife/jul/issues/804) |
 | Diagnose | unavailable | Use jul diagnostics. |  |
 | Propose | unavailable | Not applicable. |  |
 | Apply/Verify | unavailable | Not applicable. |  |
@@ -371,7 +371,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
-| Explain | qualified | Cases: `deployment-systemd-lean`, `deployment-systemd-full`, `deployment-windows-full`, `deployment-docker-full`, `deployment-healthcheck-lean`, `deployment-healthcheck-full`, `deployment-switch-follow-up`, `deployment-switch-follow-up-lean`, `deployment-systemd-follow-up`. | [#804](https://github.com/victornife/jul/issues/804) |
+| Explain | qualified | Cases: `deployment-systemd-lean`, `deployment-systemd-full`, `deployment-windows-full`, `deployment-docker-full`, `deployment-healthcheck-lean`, `deployment-healthcheck-full`, `deployment-switch-follow-up`, `deployment-switch-follow-up-lean`, `deployment-systemd-follow-up`, `deployment-memory-fd-limits-lean`, `deployment-memory-fd-limits-full`, `deployment-resource-switch-lean`. | [#804](https://github.com/victornife/jul/issues/804) |
 | Diagnose | unavailable | Use jul doctor. |  |
 | Propose | unavailable | Not applicable. |  |
 | Apply/Verify | unavailable | Not applicable. |  |

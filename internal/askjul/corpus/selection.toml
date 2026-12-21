@@ -112,7 +112,7 @@ capabilities = []
 [[topics]]
 id = "compression-supported-encoders"
 source = "docs/compression.md"
-heading = "Supported encoders"
+heading = "Encoder selection"
 capabilities = []
 
 [[topics]]
@@ -323,6 +323,12 @@ heading = "SNI certificate selection"
 capabilities = []
 
 [[topics]]
+id = "acme-certificate-reload-semantics"
+source = "docs/tls-acme.md"
+heading = "Static certificate and client-auth reload"
+capabilities = []
+
+[[topics]]
 id = "egress-quick-start"
 source = "docs/egress.md"
 heading = "Quick start"
@@ -483,6 +489,96 @@ id = "config-fastcgi-uwsgi"
 source = "docs/configuration.md"
 heading = "PHP-FPM and CGI parameters"
 capabilities = []
+
+[[topics]]
+id = "http-uwsgi-setup"
+source = "docs/configuration.md"
+heading = "uWSGI application setup"
+capabilities = []
+
+[[topics]]
+id = "config-request-predicates"
+source = "docs/configuration.md"
+heading = "Predicate setup"
+capabilities = []
+
+[[topics]]
+id = "config-response-header-operations"
+source = "docs/configuration.md"
+heading = "Ordered response-header operations"
+capabilities = []
+
+[[topics]]
+id = "config-cors-setup"
+source = "docs/configuration.md"
+heading = "CORS setup"
+capabilities = []
+
+[[topics]]
+id = "config-request-predicate-constraints"
+source = "docs/configuration.md"
+heading = "Predicate safety and matching"
+capabilities = []
+
+[[topics]]
+id = "config-response-header-validation"
+source = "docs/configuration.md"
+heading = "Response-header safety"
+capabilities = []
+
+[[topics]]
+id = "config-cors-matching"
+source = "docs/configuration.md"
+heading = "CORS policy quick reference"
+capabilities = []
+
+[[topics]]
+id = "download-response-configuration"
+source = "docs/download-pacing.md"
+heading = "Configuration and sizing"
+capabilities = []
+
+[[topics]]
+id = "config-inspection-governor"
+source = "docs/configuration.md"
+heading = "`[global.inspection]`"
+capabilities = []
+
+[[topics]]
+id = "stream-proxy-protocol"
+source = "docs/stream-proxy.md"
+heading = "PROXY protocol setup"
+capabilities = ["stream_proxy"]
+
+[[topics]]
+id = "stream-udp-proxying"
+source = "docs/stream-proxy.md"
+heading = "UDP session setup"
+capabilities = ["stream_proxy"]
+
+[[topics]]
+id = "upstreams-passive-health-attribution"
+source = "docs/upstreams.md"
+heading = "Passive-health quick reference"
+capabilities = []
+
+[[topics]]
+id = "config-admin-mtls-setup"
+source = "docs/configuration.md"
+heading = "Require admin listener client certificates"
+capabilities = []
+
+[[topics]]
+id = "deployment-resource-limits"
+source = "docs/deployment.md"
+heading = "Memory and file descriptors"
+capabilities = []
+
+[[topics]]
+id = "wasm-unused-declarations"
+source = "docs/plugins.md"
+heading = "Idle and unused plugin declarations"
+capabilities = ["wasm_plugins"]
 
 [[questions]]
 id = "first-proxy"
@@ -726,7 +822,7 @@ split = ["Quick start", "Configuration reference", "Behaviour matrix", "DNS-01 w
 "Behaviour matrix" = ["acme"]
 "ACME challenges" = ["acme"]
 "DNS-01 TLS and mTLS compatibility" = ["acme"]
-"Certificate reload semantics" = ["acme"]
+"ACME certificate reload" = ["acme"]
 "Restart-required ACME changes" = ["acme"]
 "Egress allow-list prerequisites" = ["acme"]
 "Limits" = ["acme"]

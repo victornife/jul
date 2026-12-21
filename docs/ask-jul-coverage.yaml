@@ -39,7 +39,9 @@ families:
   optional: [http3]
   docs: [core-http.md, configuration.md, unix-http-upstreams.md]
   topics: [route-selection, first-proxy, 'http-*', config-servers, config-serverslocations,
-    config-fastcgi-uwsgi, route-tester, diagnose-first-use]
+    config-fastcgi-uwsgi, config-request-predicates, config-response-header-operations,
+    config-cors-setup, config-request-predicate-constraints, config-response-header-validation,
+    config-cors-matching, route-tester, diagnose-first-use]
   surfaces:
     cli: [jul check, jul diagnose, jul propose, jul apply, jul rollback]
     api: [/api/v1/routes/test, /api/v1/diagnose, /api/v1/diagnose/proposal]
@@ -51,7 +53,12 @@ families:
       proxy-without-waf-or-wasm-lean, proxy-without-waf-or-wasm-full, proxy-without-optional-wasm-plugins-lean,
       proxy-with-no-waf-or-wasm-lean, proxy-with-waf-disabled-lean, proxy-with-waf-not-enabled-lean,
       proxy-with-waf-and-wasm-both-disabled-lean, fastcgi-php-fpm-parameters-lean,
-      fastcgi-php-fpm-parameters-full]
+      fastcgi-php-fpm-parameters-full, uwsgi-application-lean, uwsgi-application-full,
+      route-header-query-predicates-lean, route-header-query-predicates-full,
+      route-response-header-operations-lean, route-response-header-operations-full,
+      route-cors-settings-lean, route-cors-settings-full, routes-follow-up-test-full,
+      route-header-safety-lean, route-header-safety-full, route-cors-safety-lean,
+      route-cors-safety-full, route-predicate-safety-lean, route-predicate-safety-full]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose:
     level: qualified
@@ -82,7 +89,9 @@ families:
     console: [Operations → Diagnose]
   explain:
     level: qualified
-    cases: [upstream-retries, upstreams-follow-up, upstreams-switch-from-routes]
+    cases: [upstream-retries, upstreams-follow-up, upstreams-switch-from-routes,
+      upstreams-switch-from-routes-full, passive-health-neutral-attempts-lean,
+      passive-health-neutral-attempts-full]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose:
     level: partial
@@ -176,7 +185,7 @@ families:
     level: qualified
     cases: [wasm-response-lean, wasm-response-full, wasm-abi-full, wasm-follow-up-full, wasm-switch-full,
       wasm-switch-lean, wasm-plugin-without-console-lean,
-      proxy-without-waf-with-wasm-lean]
+      proxy-without-waf-with-wasm-lean, with-wasm-then-unused-plugins-full]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose:
     level: deferred
@@ -225,7 +234,8 @@ families:
   requires: []
   optional: [acme]
   docs: [tls-acme.md, mtls.md, configuration.md]
-  topics: ['acme-*', 'mtls-*', config-tls, config-admintls, config-automatic-https-acme, start-enable-tls]
+  topics: ['acme-*', 'mtls-*', config-tls, config-admintls, config-admin-mtls-setup,
+    config-automatic-https-acme, start-enable-tls]
   surfaces:
     cli: [jul check]
     api: []
@@ -237,7 +247,9 @@ families:
       tls-follow-up-crl-lean, tls-follow-up-crl-full, tls-switch-from-rate-limits, tls-switch-from-rate-limits-lean,
       tls-switch-to-acme-lean, avoid-acme-certificate-expiry-full, without-acme-downtime-lean,
       without-acme-downtime-full, admin-automation-switch-follow-up,
-      admin-automation-switch-follow-up-lean]
+      admin-automation-switch-follow-up-lean, avoiding-acme-bringing-own-certificates-lean,
+      without-acme-then-failing-that-lean, admin-mtls-token-restart-lean,
+      admin-mtls-token-restart-full]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose: {level: unavailable, note: Use jul check and jul doctor.}
   propose: {level: unavailable, note: Edit TLS settings with jul plan and jul apply.}
@@ -279,7 +291,8 @@ families:
     level: qualified
     cases: [stream-tcp-pool-full, stream-tcp-pool-lean, stream-active-connections-full,
       stream-offered-alpn-full, stream-switch-follow-up-full, stream-switch-lean,
-      stream-metric-follow-up-full]
+      stream-metric-follow-up-full, stream-proxy-protocol-full, stream-proxy-protocol-lean,
+      stream-udp-session-cap-full, stream-udp-session-cap-lean]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose: {level: unavailable, note: Use jul check and the stream metrics.}
   propose: {level: unavailable, note: Edit stream rules with jul plan and jul apply.}
@@ -352,7 +365,7 @@ families:
       traffic-download-post-pacing-lean, traffic-download-post-pacing-full,
       traffic-upload-pacing-lean, traffic-upload-pacing-full, traffic-console-policy-lean,
       traffic-console-policy-enabled, traffic-download-post-follow-up, traffic-switch-from-acme,
-      traffic-switch-from-tls-lean]
+      traffic-switch-from-tls-lean, download-pacing-enable-size-lean, download-pacing-enable-size-full]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose: {level: unavailable, note: Use the quota and pacing metrics.}
   propose: {level: unavailable, note: Edit policy with jul plan and jul apply.}
@@ -363,9 +376,9 @@ families:
   features: [Y1-10, ROUTE-METRICS, OPS-DIAG, OPS-RESOURCES, OPS-DIAG-UX]
   requires: []
   optional: [otel, console]
-  docs: [otel.md, observability.md, diagnostics.md, configuration.md]
+  docs: [otel.md, observability.md, diagnostics.md, configuration.md, deployment.md]
   topics: ['otel-*', 'diagnostics-*', 'observability-*', config-observabilityaccess-log, config-observabilitymetrics,
-    config-observabilitytracing]
+    config-observabilitytracing, config-inspection-governor, deployment-resource-limits]
   surfaces:
     cli: [jul doctor, jul support-bundle, jul diagnostics]
     api: []
@@ -379,7 +392,10 @@ families:
       observability-tracing-lean, observability-tracing-full,
       observability-console-diagnostics-lean, observability-console-diagnostics-enabled,
       observability-resource-follow-up, observability-switch-from-access,
-      observability-otel-switch-lean]
+      observability-otel-switch-lean, otel-traces-excluded-monitor-latency-lean,
+      inspection-governor-settings-lean, inspection-governor-settings-full,
+      deployment-memory-fd-limits-lean, deployment-memory-fd-limits-full,
+      deployment-resource-switch-lean]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose: {level: unavailable, note: Use jul doctor and jul support-bundle.}
   propose: {level: unavailable, note: Edit observability with jul plan and jul apply.}
@@ -391,7 +407,7 @@ families:
   requires: []
   optional: [console]
   docs: [reload-semantics.md, hot-reload-strategy.md, zeroconf.md, effective-versions.md, generated/config-reference.md]
-  topics: [configuration-authority, 'reload-*', 'zeroconf-*', cli-check]
+  topics: [configuration-authority, 'reload-*', 'zeroconf-*', cli-check, config-global]
   surfaces:
     cli: [jul check, jul lint, jul plan, jul apply, jul stage, jul rollback, jul status]
     api: []
@@ -399,7 +415,8 @@ families:
   explain:
     level: qualified
     cases: [self-contained-check-that-clause, command-lookup-jul-check, lifecycle-follow-up,
-      lifecycle-switch-from-cache]
+      lifecycle-switch-from-cache, lifecycle-switch-from-cache-full,
+      reload-deadline-contract-lean, reload-deadline-contract-full]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose: {level: unavailable, note: Use jul status and jul diff.}
   propose: {level: unavailable, note: Use jul plan.}
@@ -414,7 +431,7 @@ families:
   requires: []
   optional: []
   docs: [admin-api.md, remote-cli.md, deployment.md, configuration.md]
-  topics: ['admin-api-*', 'remote-*', config-admin, config-admintls]
+  topics: ['admin-api-*', 'remote-*', config-admin, config-admintls, config-admin-mtls-setup]
   surfaces:
     cli: [jul status, jul diagnostics, jul export]
     api: [/api/v1/routes]
@@ -422,7 +439,8 @@ families:
   explain:
     level: qualified
     cases: [admin-automation-api-lean, admin-automation-api-full,
-      admin-automation-switch-full, admin-automation-switch-lean]
+      admin-automation-switch-full, admin-automation-switch-lean, admin-mtls-token-restart-lean,
+      admin-mtls-token-restart-full]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose: {level: unavailable, note: Use jul diagnostics.}
   propose: {level: unavailable, note: Not applicable.}
@@ -512,7 +530,8 @@ families:
     cases: [deployment-systemd-lean, deployment-systemd-full, deployment-windows-full,
       deployment-docker-full, deployment-healthcheck-lean, deployment-healthcheck-full,
       deployment-switch-follow-up, deployment-switch-follow-up-lean,
-      deployment-systemd-follow-up]
+      deployment-systemd-follow-up, deployment-memory-fd-limits-lean,
+      deployment-memory-fd-limits-full, deployment-resource-switch-lean]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose: {level: unavailable, note: Use jul doctor.}
   propose: {level: unavailable, note: Not applicable.}

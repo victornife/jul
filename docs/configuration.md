@@ -152,7 +152,7 @@ config_authority = "managed"
 | `log_format` | string | Exact lowercase `text` (human-readable, default) or `json`; invalid values are rejected rather than falling back to text |
 | `access_log` / `error_log` | string | Deprecated compatibility fields; accepted but ignored by the current runtime. Configure access records under `[observability.access_log]`; application logs use the process logger. |
 | `shutdown_timeout` | duration | Grace period to drain in-flight requests on shutdown (also bounds the HTTP/3 drain) |
-| `reload_timeout` | duration | Maximum duration for a configuration reload before it is reported as `timed_out`. Zero or omitted defaults to 10s. The timeout is advisory: the swap still completes, but a warning is logged and the apply response includes `previous_reload.timed_out: true`. The Console surfaces this as a distinct "Applied — reload exceeded the configured timeout" warning so the operator knows to investigate slow reload paths (WAF rule compilation, WASM plugin loading, large config) or raise this value. See [reload-semantics.md](reload-semantics.md) |
+| `reload_timeout` | duration | One deadline uses the currently serving `global.reload_timeout`; omitted/zero uses 10s. Exceeding it before persistence returns `504` with `timed_out_phase`, leaving disk unchanged. Before Publish, expiry cancels with `not_applied`, keeping the previous generation; persisted candidates can return `202 saved_not_live`. After Publish, activation completes despite expiry, recorded as `applied_degraded`. A candidate timeout change governs the next transaction. See [deadline semantics](reload-semantics.md#reload-timeout-and-deadlines-globalreload-timeout). |
 | `redact_min_secret_length` | int | Shortest resolved secret value masked from logs; `0` uses the default (4). Lower it (down to 1) for short secrets, accepting possible masking of incidental log text |
 | `config_authority` | string | Who owns configuration persistence and drift detection: `managed` (Jul.IA owns the file; the Console/API may write it) or `file_owned` (an external file or GitOps pipeline owns it; every mutating admin endpoint is refused). `controller_owned` is reserved and rejected. **Omitted resolves to `file_owned`** — a fixed default that is never derived from `[admin].enabled` or any other field. Restart-required; can only change through `stage_restart`. See [reload-semantics.md](reload-semantics.md#configuration-authority-managed-vs-file-owned) and [deployment.md](deployment.md#configuration-authority) |
 
@@ -603,6 +603,8 @@ query parameters. See [Request predicates](#request-predicates) below.
 Predicates filter within that candidate set; they never promote a route past a
 more specific path.
 
+#### Predicate setup
+
 ```toml
 [[servers.locations]]
 proxy_pass = "http://api"
@@ -630,6 +632,17 @@ across fields.
 `headers` and `query` are arrays of tables rather than maps, because declaration
 order is preserved and round-tripped, and because one name may carry more than
 one predicate.
+
+#### Predicate safety and matching
+
+`match.headers` names are case-insensitive; values are not. `present`, `exact`
+and RE2 `regex` test each field line, never comma-joined; one matching line
+suffices. `Host` and `:` pseudo-headers are rejected. Forwarded identity headers
+require listener `trusted_proxies` and still lint as an error.
+`match.query` supports `present` and `exact` with URL decoding (`+` is space,
+`;` is not a separator); any matching occurrence suffices. Malformed escapes
+make that pair absent, not a 400. Method misses continue routing, ending in
+404 rather than 405.
 
 #### `methods`
 
@@ -727,9 +740,11 @@ policy. Both apply outside the cache and outside compression's own headers, and
 both apply to every response the location produces — normal, error (401, 403,
 429, 502, 413), a cache hit, and a panic recovered after route selection.
 
+#### Ordered response-header operations
+
 ```toml
 [[servers.locations.response_headers]]
-op = "set"                    # add | set | remove
+op = "set"
 name = "X-Frame-Options"
 value = "DENY"
 
@@ -746,9 +761,23 @@ name = "X-Powered-By"
 An **ordered list**, not a map: operations apply top to bottom, and a later one
 observes the earlier ones' effect — `set` followed by two `add`s is the
 canonical way to express a deterministic multi-value header. `add` is
-`Header.Add`, `set` is `Header.Set`, `remove` is `Header.Del`. `value` is
-required for `add`/`set` (an empty string is legal and emits an empty field
-value; omitting it is an error) and forbidden for `remove`.
+`Header.Add` (append a value), `set` is `Header.Set`, `remove` is `Header.Del`.
+
+#### Response-header validation
+
+##### Response-header safety
+
+`response_headers` rejects invalid names/field values, hop-by-hop fields and
+`Content-Encoding` (compression owns it). Any `Vary` operation is rejected on
+`cache = true` locations; elsewhere only `add` is allowed. CORS-enabled locations
+reject `Access-Control-*` operations. `value` is mandatory for `add`/`set` and
+forbidden for `remove`. Limits: 32 operations per location, 4 KiB per value and
+8 KiB added per response.
+
+##### Validation details
+
+`value` is required for `add`/`set` (an empty string is legal and emits an empty
+field value; omitting it is an error) and forbidden for `remove`.
 
 **Rejected at validation:** names that are not RFC 9110 tokens or that start
 with `:`; values carrying any byte outside RFC 9110 §5.5's field-value grammar
@@ -775,6 +804,8 @@ rejected.
 
 #### CORS
 
+##### CORS setup
+
 ```toml
 [servers.locations.cors]
 enabled = true
@@ -785,6 +816,27 @@ exposed_headers = ["X-Request-Id"]
 allow_credentials = true
 max_age = "10m"
 ```
+
+CORS is not authorization. Generic response-header operations run first, then
+CORS removes upstream `Access-Control-*` fields and emits its own policy.
+Verify the response with an `Origin` header; a disallowed origin receives no
+CORS grant but is still routed and served.
+
+##### CORS matching and preflight
+
+###### CORS policy quick reference
+
+Origins match exactly (scheme/host/port), not subdomain wildcards or regex.
+`allowed_origins = ["*"]` forbids `allow_credentials = true` and other origins;
+it omits `Vary: Origin`, while every non-wildcard policy appends it.
+Allowed methods and headers govern preflight only; ordinary routing uses
+`match.methods`. Header/method lists reject `"*"`; every requested header must
+be explicitly allowed. Preflight is OPTIONS with one Origin and one valid
+Access-Control-Request-Method field. Approved preflights return 204 without
+upstream/cache access; denied ones fall through normally without a CORS grant.
+`max_age` must be whole seconds from 0 to 24h.
+
+###### CORS policy details
 
 **CORS is not authorization.** A disallowed origin is still routed,
 authenticated, rate-limited and served exactly as without a `[cors]` block; it
@@ -938,6 +990,20 @@ fastcgi_pass = "unix:/run/php/php-fpm.sock"
 | `fastcgi_pass` | string | A named upstream, or `unix:/path.sock`, `tcp://host:port`, `host:port` |
 | `fastcgi_params` | table | Explicit CGI parameter overrides |
 | `uwsgi_pass` | string | Same forms as `fastcgi_pass` |
+
+#### uWSGI application setup
+
+To serve a Python application over the uWSGI packet protocol:
+
+```toml
+[[servers.locations]]
+match = { type = "prefix", path = "/" }
+uwsgi_pass = "unix:/run/uwsgi/app.sock"
+```
+
+uWSGI reconnects per request; connections are not pooled for reuse. Check with
+`jul check`, then send a request through the route and verify the application's
+response.
 
 #### FastCGI and uWSGI upstream pools
 
@@ -1629,21 +1695,26 @@ An off-loopback admin listener also requires a token or enabled RBAC;
 
 Optionally requires or requests a client certificate on the admin listener,
 reusing [`servers.*.tls.client_auth`](#mutual-tls-client-certificates)'s exact
-vocabulary and validation directly rather than a second one. It **composes
-with — does not replace —** the bearer-token/RBAC layer: the handshake itself
-gates the connection, and every request that reaches the handler still goes
-through the normal auth chokepoint, so a valid client certificate never
-bypasses the token or RBAC check and a valid token never bypasses the
-certificate requirement. The admin listener's client-auth block remains
-restart-required. Data-plane `servers.*.tls.client_auth` policy and CA/CRL
-content are hot-reloadable on retained TLS listeners on post-v2.0.0 `main`
-(#486; Beta); see [mTLS](mtls.md#operational-notes).
+vocabulary and validation directly rather than a second one.
+
+##### Require admin listener client certificates
+
+Admin client certificates compose with the configured bearer-token/RBAC
+policy: neither a valid certificate nor token bypasses the other configured
+check. The client-auth block is restart-required.
 
 ```toml
 [admin.tls.client_auth]
 mode = "require"
 ca_file = "/etc/jul/admin-clients-ca.pem"
 ```
+
+##### Admin client-auth fields
+
+Data-plane `servers.*.tls.client_auth` policy and CA/CRL content are
+hot-reloadable on retained TLS listeners on post-v2.0.0 `main` (#486; Beta);
+see [mTLS](mtls.md#operational-notes). This does not change the admin listener's
+restart requirement.
 
 | Key | Type | Description |
 | --- | ---- | ----------- |
@@ -2006,7 +2077,7 @@ listen = "0.0.0.0:443"
   "api.example.com" = "api_pool"
   "*"               = "default_pool"
 
-# UDP relay with PROXY protocol.
+# Plain UDP relay (PROXY protocol is TCP-only).
 [[stream]]
 listen = "0.0.0.0:53"
 protocol = "udp"

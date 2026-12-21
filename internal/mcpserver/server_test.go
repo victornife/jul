@@ -603,6 +603,84 @@ func TestMCPDocsOnlyFastCGIGuidance(t *testing.T) {
 	}
 }
 
+func TestMCPDocsOnlyOperatorGuidance(t *testing.T) {
+	session := testDocsSession(t)
+	for _, tc := range []struct {
+		query string
+		topic string
+		facts []string
+	}{
+		{"uWSGI Unix socket reconnect connections", "http-uwsgi-setup", []string{"uwsgi_pass", "reconnects per request", "not pooled"}},
+		{"route match.headers match.query predicates", "config-request-predicates", []string{"servers.locations.match.headers", "servers.locations.match.query", "ANDed"}},
+		{"ordered response_headers add set remove", "config-response-header-operations", []string{"Header.Add", "Header.Set", "Header.Del", "top to bottom"}},
+		{"CORS allowed_origins allowed_headers allow_credentials", "config-cors-setup", []string{"[servers.locations.cors]", "not authorization"}},
+		{"response_headers Vary cache Content-Encoding validation", "config-response-header-validation", []string{"Any `Vary` operation is rejected", "cache = true", "Content-Encoding", "compression owns it"}},
+		{"CORS wildcard allowed_origins denied preflight", "config-cors-matching", []string{"forbids", "allow_credentials = true", "204", "denied ones fall through"}},
+		{"match.headers malformed query escapes Host", "config-request-predicate-constraints", []string{"never comma-joined", "trusted_proxies", "not a 400"}},
+		{"global.reload_timeout not_applied applied_degraded", "config-global", []string{"currently serving", "Before Publish", "not_applied", "applied_degraded", "timed_out_phase"}},
+		{"download_pacing rate_bytes_per_second burst_bytes", "download-response-configuration", []string{"[download_pacing]", "enabled = true", "rate_bytes_per_second", "burst_bytes"}},
+		{"systemd MemoryMax GOMEMLIMIT LimitNOFILE", "deployment-resource-limits", []string{"MemoryMax", "GOMEMLIMIT", "LimitNOFILE", "--memory"}},
+		{"inspection governor max_buffered_bytes max_concurrent_evaluations", "config-inspection-governor", []string{"[global.inspection]", "evaluation_queue_timeout", "observe", "enforce"}},
+		{"passive health EMFILE retry_on circuit_on", "upstreams-passive-health-attribution", []string{"EMFILE", "ENFILE", "proxy_overloaded", "neutral", "half-open"}},
+		{"admin.tls.client_auth client certificates token RBAC restart", "config-admin-mtls-setup", []string{"[admin.tls.client_auth]", "restart-required", "token", "RBAC"}},
+		{"serve HTTPS with my own certificate private key", "acme-static-certificate", []string{"[servers.tls]", "cert", "key", "server_names"}},
+		{"gzip Accept-Encoding Content-Encoding", "compression-gzip-core", []string{"encoders", "gzip", "Accept-Encoding", "uncompressed"}},
+		{"retry request jul diagnose --request-id", "upstreams-rollout-and-rollback-for-retry-on-and-circuit-on", []string{"jul diagnose", "--request-id", "observability:read"}},
+		{"static certificate client_auth reload", "acme-certificate-reload-semantics", []string{"Static `cert`/`key`", "Hot reload", "admin listener client auth remains restart-bound"}},
+	} {
+		t.Run(tc.topic, func(t *testing.T) {
+			result := callTool(t, session, "search_docs", map[string]string{"query": tc.query})
+			var search searchResult
+			if err := json.Unmarshal(mustJSON(t, result.StructuredContent), &search); err != nil {
+				t.Fatal(err)
+			}
+			if result.IsError || search.Status != "matched" {
+				t.Fatalf("core documentation search = %+v", search)
+			}
+			for _, hit := range search.Results {
+				if hit.TopicID != tc.topic {
+					continue
+				}
+				resource, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: hit.ResourceURI})
+				if err != nil || len(resource.Contents) != 1 {
+					t.Fatalf("operator resource = %+v (%v)", resource, err)
+				}
+				var topic struct {
+					Content string `json:"content"`
+				}
+				if err := json.Unmarshal([]byte(resource.Contents[0].Text), &topic); err != nil {
+					t.Fatal(err)
+				}
+				for _, fact := range tc.facts {
+					if !strings.Contains(topic.Content, fact) {
+						t.Errorf("resource omitted %q", fact)
+					}
+				}
+				return
+			}
+			t.Fatalf("operator topic %q not found: %+v", tc.topic, search)
+		})
+	}
+}
+
+func TestMCPDocsOnlyStreamCapabilityFiltering(t *testing.T) {
+	if buildcaps.Compiled().StreamProxy {
+		t.Skip("stream proxy is compiled into this test binary")
+	}
+	session := testDocsSession(t)
+	result := callTool(t, session, "search_docs", map[string]string{
+		"query": "How do I enable TCP stream PROXY protocol with trusted_proxies?",
+	})
+	var search searchResult
+	if err := json.Unmarshal(mustJSON(t, result.StructuredContent), &search); err != nil {
+		t.Fatal(err)
+	}
+	if result.IsError || search.Status != "required_capability_not_compiled" ||
+		len(search.Results) != 0 || strings.Join(search.MissingCapabilities, ",") != "stream_proxy" {
+		t.Fatalf("unavailable stream documentation = %+v", search)
+	}
+}
+
 func TestMCPSearchStrictInputAndUnavailableFeatures(t *testing.T) {
 	session := testDocsSession(t)
 	for _, raw := range []string{

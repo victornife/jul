@@ -671,6 +671,35 @@ func TestConversationGroundingEvaluation(t *testing.T) {
 	}
 }
 
+func TestRetryFollowUpShowsRequestVerificationInLocalGuidance(t *testing.T) {
+	services := evaluationServices(t)
+	for _, profile := range []string{"lean", "full"} {
+		t.Run(profile, func(t *testing.T) {
+			s := services[profile]
+			_, first := s.prepareRequest(Request{Question: "How does Jul retry a failed upstream request?"}, s.build, "evaluation")
+			if first.CarryForward == nil {
+				t.Fatal("retry question produced no carried context")
+			}
+			_, got := s.prepareRequest(Request{
+				Question: "How do I see if that happened for a request?",
+				Context:  Context{Turns: []Turn{*first.CarryForward}},
+			}, s.build, "evaluation")
+			if got.Status != statusDisabled || got.ContextUse != contextIncluded {
+				t.Fatalf("retry follow-up = %s/%s, context=%s", got.Status, got.Reason, got.ContextUse)
+			}
+			var excerpts strings.Builder
+			for _, guidance := range got.Guidance {
+				excerpts.WriteString(guidance.Excerpt)
+			}
+			for _, fact := range []string{"jul diagnose", "--request-id", "observability:read"} {
+				if !strings.Contains(excerpts.String(), fact) {
+					t.Errorf("local guidance omitted %q", fact)
+				}
+			}
+		})
+	}
+}
+
 func TestEvaluationProviderPayloadBudget(t *testing.T) {
 	pack := loadEvaluationPack(t)
 	for _, build := range []string{"lean", "full"} {
@@ -682,7 +711,7 @@ func TestEvaluationProviderPayloadBudget(t *testing.T) {
 			s := testService(t, true, capabilities, &fakeCredential{data: []byte("evaluation-credential")}, &fakeHelper{})
 			local := testService(t, false, capabilities, nil, nil)
 			maximum, scenario := 0, ""
-			record := func(name, expectedStatus string, p preview, got result) {
+			record := func(name, expectedStatus string, facts []string, p preview, got result) {
 				t.Helper()
 				if expectedStatus != string(statusDisabled) {
 					if string(got.Status) != expectedStatus {
@@ -702,6 +731,27 @@ func TestEvaluationProviderPayloadBudget(t *testing.T) {
 				if p.RequestBytes > maximum {
 					maximum, scenario = p.RequestBytes, name
 				}
+				var question providerQuestion
+				for _, message := range p.Payload.Messages {
+					if message.Role == "user" {
+						if err := json.Unmarshal([]byte(message.Content), &question); err != nil {
+							t.Fatalf("%s: decode prepared sources: %v", name, err)
+						}
+					}
+				}
+				if len(question.Sources) == 0 {
+					t.Fatalf("%s: preview has no prepared sources", name)
+				}
+				var content strings.Builder
+				for _, source := range question.Sources {
+					content.WriteString(strings.ToLower(source.Content))
+					content.WriteByte('\n')
+				}
+				for _, fact := range facts {
+					if !strings.Contains(content.String(), strings.ToLower(fact)) {
+						t.Errorf("%s: prepared source excerpts omit required fact %q", name, fact)
+					}
+				}
 			}
 			for _, testCase := range pack.OpenCases {
 				if testCase.Build != build && testCase.Build != "any" {
@@ -712,7 +762,7 @@ func TestEvaluationProviderPayloadBudget(t *testing.T) {
 					context.Turns = append(context.Turns, Turn{Question: question})
 				}
 				p, got := s.prepareRequest(Request{Question: testCase.Query, Context: context}, s.build, "evaluation")
-				record(testCase.ID, testCase.ExpectedStatus, p, got)
+				record(testCase.ID, testCase.ExpectedStatus, testCase.RequiredFacts, p, got)
 			}
 			for _, testCase := range pack.ConversationCases {
 				if testCase.Build != build && testCase.Build != "any" {
@@ -722,7 +772,7 @@ func TestEvaluationProviderPayloadBudget(t *testing.T) {
 				for i, turn := range testCase.Turns {
 					request := Request{Question: turn.Query, Context: context}
 					p, got := s.prepareRequest(request, s.build, "evaluation")
-					record(fmt.Sprintf("%s turn %d", testCase.ID, i+1), turn.ExpectedStatus, p, got)
+					record(fmt.Sprintf("%s turn %d", testCase.ID, i+1), turn.ExpectedStatus, turn.RequiredFacts, p, got)
 					_, grounded := local.prepareRequest(request, local.build, "evaluation")
 					if grounded.CarryForward == nil {
 						continue

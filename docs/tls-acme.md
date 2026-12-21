@@ -17,6 +17,10 @@ issuance and renewal. Selection is by SNI, so one listener can serve many names.
 
 ### Static certificate
 
+Bring your own certificates to serve HTTPS instead of automatic issuance: set
+the listener's static PEM certificate and private key. This works without the
+ACME build tag; select the listener's names with `server_names`.
+
 ```toml
 [[servers]]
 listen       = "0.0.0.0:443"
@@ -392,18 +396,26 @@ store.
 
 ### Certificate reload semantics
 
+#### Static certificate and client-auth reload
+
 | Source or policy | On configuration reload |
 | --- | --- |
 | Static `cert`/`key` | **Hot reload** — candidate material is parsed during Prepare and the retained listener provider swaps atomically at Publish (#100). |
-| ACME renewal under the running manager | **Automatic** — renewal continues without configuration reload. |
-| ACME enablement, domains, challenge, provider/TSIG, account, issuer, or cache | **Not reloaded** — process-owned manager identity/policy remains restart-bound or deferred. |
-| DNS-01 listener `server_names` | **Hot reload** when still covered by the fixed certificate names; the listener SNI scope swaps atomically. |
-| ACME `ocsp_stapling` | **Hot reload** — an atomic policy on the stable provider wrapper changes new certificate lookups without replacing the ACME manager or listener (#106). |
 | `client_auth` (mTLS) | Stable v2.0.0 is restart-bound. On post-tag `main`, data-plane client-auth policy is hot for new handshakes (#486, Beta); admin listener client auth remains restart-bound. See [mtls.md](mtls.md). |
 
 When configuration is applied through a validated write path, every referenced
 static `cert`/`key` pair is parsed before persistence. A broken or mismatched pair
 fails the apply up front rather than surfacing only during asynchronous reload.
+
+#### ACME certificate reload
+
+| Source or policy | On configuration reload |
+| --- | --- |
+| ACME renewal under the running manager | **Automatic** — renewal continues without configuration reload. |
+| ACME enablement, domains, challenge, provider/TSIG, account, issuer, or cache | **Not reloaded** — process-owned manager identity/policy remains restart-bound or deferred. |
+| DNS-01 listener `server_names` | **Hot reload** when still covered by the fixed certificate names; the listener SNI scope swaps atomically. |
+| ACME `ocsp_stapling` | **Hot reload** — an atomic policy on the stable provider wrapper changes new certificate lookups without replacing the ACME manager or listener (#106). |
+
 ACME-served addresses are skipped because their certificates are obtained at
 handshake time.
 

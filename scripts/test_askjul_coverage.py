@@ -139,6 +139,20 @@ class CoverageCheckTest(unittest.TestCase):
         self.assertFalse(any("follow-up stays" in error for error in errors), errors)
         self.assertFails(errors, "family caching explain: qualified explain needs a conversation case that switches")
 
+    def test_core_conversations_cannot_be_qualified_by_only_one_profile(self):
+        for family_id, case_id, scope in (
+            ("routes", "routes-follow-up-test-full", "follow-up"),
+            ("upstreams", "upstreams-switch-from-routes-full", "switches"),
+            ("config-lifecycle", "lifecycle-switch-from-cache-full", "switches"),
+        ):
+            with self.subTest(family=family_id):
+                def mutate(manifest):
+                    family(manifest, family_id)["explain"]["cases"].remove(case_id)
+                errors = self.check(mutate)
+                self.assertTrue(any(f"family {family_id} explain:" in error and
+                                    scope in error and "(full)" in error
+                                    for error in errors), errors)
+
     def test_conversation_cases_load_every_turn(self):
         case = OWNERS.cases["cache-bypass-follow-up"]
         self.assertEqual((case.kind, case.build), ("conversation_cases", "any"))

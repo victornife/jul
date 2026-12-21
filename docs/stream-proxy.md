@@ -133,6 +133,8 @@ the proxy's address). The HAProxy **PROXY protocol** carries the real client and
 destination addresses across the hop. Jul.IA implements both v1 (text) and v2
 (binary) in-house — no extra dependency.
 
+### PROXY protocol setup
+
 ```toml
 # Receive a PROXY header from an upstream L4 balancer, and forward one onward.
 [[stream]]
@@ -148,6 +150,11 @@ trusted_proxies = ["10.0.0.0/8"]
 | `in` | Parse a PROXY v1/v2 header from the client and use the advertised client address |
 | `out` | Prepend a PROXY v2 header (with the real client address) to the backend connection |
 | `both` | Parse inbound **and** emit outbound |
+
+Only trusted peers may send an inbound header; an untrusted peer is refused.
+Outbound mode requires a backend that understands PROXY v2.
+
+### PROXY trust boundary
 
 **`trusted_proxies` is required whenever a header is ingested** (`in` or
 `both`), and rejected when none is. A PROXY header is an *assertion*, not a
@@ -169,6 +176,8 @@ Enable `out` only when the backend understands the PROXY protocol (e.g. NGINX
 
 ## UDP proxying
 
+### UDP session setup
+
 Set `protocol = "udp"` for a connectionless relay. Jul.IA keeps a per-client
 **session** keyed by the source address: the first datagram from a client dials a
 backend and starts forwarding replies back; the session is reaped after
@@ -185,6 +194,10 @@ max_udp_sessions = 20000
 
 UDP is a plain relay: SNI routing, TLS passthrough, and the PROXY protocol do not
 apply and are rejected on a UDP block.
+
+The per-listener cap defaults to `10000`. At the cap, a new client's datagram
+is dropped unless an already-idle session can be reclaimed. Active sessions
+are never evicted to admit a new client.
 
 ### Session model, limits, and the public internet
 

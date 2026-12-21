@@ -4,6 +4,324 @@
 version = 2
 provider_answer_quality = "not_run_without_authorized_real_provider"
 
+# Configuration regressions use decisive operator facts, not incidental feature
+# names. The payload-budget gate also checks these facts in prepared sources.
+[[open_cases]]
+id = "reload-deadline-contract-lean"
+query = "What happens if a configuration reload exceeds global.reload_timeout?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-global", "reload-console-planned-restart-action-selection-81"]
+expected_lead_source = "config-global"
+required_facts = ["currently serving", "Before Publish", "not_applied", "202 saved_not_live", "After Publish", "applied_degraded", "504", "timed_out_phase"]
+
+[[open_cases]]
+id = "reload-deadline-contract-full"
+query = "What happens if a configuration reload exceeds global.reload_timeout?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["config-global", "reload-console-planned-restart-action-selection-81"]
+expected_lead_source = "config-global"
+required_facts = ["currently serving", "Before Publish", "not_applied", "202 saved_not_live", "After Publish", "applied_degraded", "504", "timed_out_phase"]
+
+[[open_cases]]
+id = "route-header-safety-lean"
+query = "Can I set Vary or Content-Encoding using response_headers on a cached location?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-response-header-validation", "compression-negotiation", "compression-eligibility", "compression-gzip-core"]
+expected_lead_source = "config-response-header-validation"
+required_facts = ["compression owns it", "Any `Vary` operation is rejected", "cache = true", "only `add`", "Access-Control-*"]
+
+[[open_cases]]
+id = "route-header-safety-full"
+query = "Can I set Vary or Content-Encoding using response_headers on a cached location?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["config-response-header-validation", "compression-negotiation", "compression-eligibility", "compression-gzip-core"]
+expected_lead_source = "config-response-header-validation"
+required_facts = ["compression owns it", "Any `Vary` operation is rejected", "cache = true", "only `add`", "Access-Control-*"]
+
+[[open_cases]]
+id = "route-cors-safety-lean"
+query = "Can I combine wildcard allowed_origins and allow_credentials, and what happens to a denied preflight?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-cors-matching", "config-cors-setup"]
+expected_lead_source = "config-cors-matching"
+required_facts = ["forbids", "allow_credentials = true", "204", "denied ones fall through", "match.methods"]
+
+[[open_cases]]
+id = "route-cors-safety-full"
+query = "Can I combine wildcard allowed_origins and allow_credentials, and what happens to a denied preflight?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["config-cors-matching", "config-cors-setup"]
+expected_lead_source = "config-cors-matching"
+required_facts = ["forbids", "allow_credentials = true", "204", "denied ones fall through", "match.methods"]
+
+[[open_cases]]
+id = "route-predicate-safety-lean"
+query = "Can match.headers join repeated header lines or match Host, and do malformed query escapes return a 400?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-request-predicate-constraints", "route-tester"]
+expected_lead_source = "config-request-predicate-constraints"
+required_facts = ["never comma-joined", "Host", "trusted_proxies", "not a 400"]
+
+[[open_cases]]
+id = "route-predicate-safety-full"
+query = "Can match.headers join repeated header lines or match Host, and do malformed query escapes return a 400?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["config-request-predicate-constraints", "route-tester"]
+expected_lead_source = "config-request-predicate-constraints"
+required_facts = ["never comma-joined", "Host", "trusted_proxies", "not a 400"]
+
+[[open_cases]]
+id = "uwsgi-application-lean"
+query = "How do I connect a Python uWSGI application over a Unix socket, and are its connections reused?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["http-uwsgi-setup", "upstreams-pool-basics"]
+required_facts = ["uwsgi_pass", "unix:/run/uwsgi/app.sock", "reconnects per request", "not pooled"]
+
+[[open_cases]]
+id = "uwsgi-application-full"
+query = "How do I connect a Python uWSGI application over a Unix socket, and are its connections reused?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["http-uwsgi-setup", "upstreams-pool-basics"]
+required_facts = ["uwsgi_pass", "unix:/run/uwsgi/app.sock", "reconnects per request", "not pooled"]
+
+[[open_cases]]
+id = "route-header-query-predicates-lean"
+query = "How can I select a route by an X-Tenant header and a version query parameter?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["admin-api-versioning", "config-request-predicates"]
+required_facts = ["servers.locations.match.headers", "servers.locations.match.query", "X-Tenant", "version", "ANDed"]
+
+[[open_cases]]
+id = "route-header-query-predicates-full"
+query = "How can I select a route by an X-Tenant header and a version query parameter?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["admin-api-versioning", "config-request-predicates"]
+required_facts = ["servers.locations.match.headers", "servers.locations.match.query", "X-Tenant", "version", "ANDed"]
+
+[[open_cases]]
+id = "route-response-header-operations-lean"
+query = "How do I set a response header, append another value, and remove an upstream header in a defined order?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-response-header-operations", "route-tester"]
+required_facts = ["servers.locations.response_headers", "top to bottom", "Header.Add", "Header.Set", "Header.Del"]
+
+[[open_cases]]
+id = "route-response-header-operations-full"
+query = "How do I set a response header, append another value, and remove an upstream header in a defined order?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["config-response-header-operations", "route-tester"]
+required_facts = ["servers.locations.response_headers", "top to bottom", "Header.Add", "Header.Set", "Header.Del"]
+
+[[open_cases]]
+id = "route-cors-settings-lean"
+query = "What do I put in the CORS policy to allow a web application origin and its Authorization header?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-cors-setup", "ratelimit-application-quotas"]
+required_facts = ["[servers.locations.cors]", "allowed_origins", "allowed_headers", "allow_credentials", "not authorization"]
+
+[[open_cases]]
+id = "route-cors-settings-full"
+query = "What do I put in the CORS policy to allow a web application origin and its Authorization header?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["config-cors-setup", "ratelimit-application-quotas"]
+required_facts = ["[servers.locations.cors]", "allowed_origins", "allowed_headers", "allow_credentials", "not authorization"]
+
+[[open_cases]]
+id = "download-pacing-enable-size-lean"
+query = "How do I enable download pacing and choose its sustained rate and burst for a shared uplink?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-structured-sparse-global-operations", "download-response-configuration", "download-response-operations", "upload-body-configuration"]
+required_facts = ["[download_pacing]", "enabled = true", "rate_bytes_per_second", "burst_bytes", "process", "replicas"]
+
+[[open_cases]]
+id = "download-pacing-enable-size-full"
+query = "How do I enable download pacing and choose its sustained rate and burst for a shared uplink?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["config-structured-sparse-global-operations", "download-response-configuration", "download-response-operations", "upload-body-configuration"]
+required_facts = ["[download_pacing]", "enabled = true", "rate_bytes_per_second", "burst_bytes", "process", "replicas"]
+
+[[open_cases]]
+id = "deployment-memory-fd-limits-lean"
+query = "How should I set systemd MemoryMax, GOMEMLIMIT and LimitNOFILE for Jul?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["deployment-resource-limits"]
+required_facts = ["MemoryMax", "--memory", "GOMEMLIMIT", "75%", "LimitNOFILE", "two descriptors"]
+
+[[open_cases]]
+id = "deployment-memory-fd-limits-full"
+query = "How should I set systemd MemoryMax, GOMEMLIMIT and LimitNOFILE for Jul?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["deployment-resource-limits"]
+required_facts = ["MemoryMax", "--memory", "GOMEMLIMIT", "75%", "LimitNOFILE", "two descriptors"]
+
+[[open_cases]]
+id = "inspection-governor-settings-lean"
+query = "How do I configure the inspection governor's buffered-byte budget and concurrent evaluation slots?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["config-inspection-governor"]
+required_facts = ["[global.inspection]", "max_buffered_bytes", "max_concurrent_evaluations", "evaluation_queue_timeout", "enforce", "observe"]
+
+[[open_cases]]
+id = "inspection-governor-settings-full"
+query = "How do I configure the inspection governor's buffered-byte budget and concurrent evaluation slots?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["config-inspection-governor"]
+required_facts = ["[global.inspection]", "max_buffered_bytes", "max_concurrent_evaluations", "evaluation_queue_timeout", "enforce", "observe"]
+
+[[open_cases]]
+id = "stream-proxy-protocol-full"
+query = "How do I receive the client's PROXY v1 header on a TCP stream and send PROXY v2 to its backend?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["config-client-address-and-trusted-proxies", "stream-proxy-protocol", "upstreams-consistent-hash-affinity"]
+required_facts = ["proxy_protocol", "both", "trusted_proxies", "v1/v2", "PROXY v2", "untrusted"]
+
+[[open_cases]]
+id = "stream-proxy-protocol-lean"
+query = "How do I receive the client's PROXY v1 header on a TCP stream and send PROXY v2 to its backend?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities"]
+expected_missing_capabilities = ["stream_proxy"]
+
+[[open_cases]]
+id = "stream-udp-session-cap-full"
+query = "How do I relay UDP and limit client sessions; does a new client evict an active session when the cap is full?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["config-stream", "stream-configuration", "stream-metrics", "stream-udp-proxying"]
+required_facts = ["protocol = \"udp\"", "idle_timeout", "max_udp_sessions", "10000", "dropped", "never evicted", "TCP"]
+
+[[open_cases]]
+id = "stream-udp-session-cap-lean"
+query = "How do I relay UDP and limit client sessions; does a new client evict an active session when the cap is full?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities"]
+expected_missing_capabilities = ["stream_proxy"]
+
+[[open_cases]]
+id = "passive-health-neutral-attempts-lean"
+query = "Do local file descriptor exhaustion and retry-only HTTP statuses count against backend passive health?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["auth-schemes", "upstreams-passive-health-attribution", "upstreams-retry"]
+required_facts = ["EMFILE", "ENFILE", "proxy_overloaded", "neutral", "retry_on", "circuit_on", "half-open"]
+
+[[open_cases]]
+id = "passive-health-neutral-attempts-full"
+query = "Do local file descriptor exhaustion and retry-only HTTP statuses count against backend passive health?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["auth-schemes", "upstreams-passive-health-attribution", "upstreams-retry"]
+required_facts = ["EMFILE", "ENFILE", "proxy_overloaded", "neutral", "retry_on", "circuit_on", "half-open"]
+
+[[open_cases]]
+id = "admin-mtls-token-restart-lean"
+query = "How do I require client certificates on the admin listener, and do I still need a token and a restart?"
+build = "lean"
+expected_status = "disabled"
+expected_sources = ["acme-certificate-reload-semantics", "config-admin-mtls-setup", "config-admintls", "security-posture-admin-hardening"]
+required_facts = ["[admin.tls.client_auth]", "mode = \"require\"", "ca_file", "restart-required", "token", "RBAC"]
+
+[[open_cases]]
+id = "admin-mtls-token-restart-full"
+query = "How do I require client certificates on the admin listener, and do I still need a token and a restart?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["acme-certificate-reload-semantics", "config-admin-mtls-setup", "config-admintls", "security-posture-admin-hardening"]
+required_facts = ["[admin.tls.client_auth]", "mode = \"require\"", "ca_file", "restart-required", "token", "RBAC"]
+
+[[conversation_cases]]
+id = "routes-follow-up-test-full"
+build = "full"
+
+[[conversation_cases.turns]]
+query = "Which location handles a request when two prefixes match?"
+expected_status = "disabled"
+expected_sources = ["config-serverslocations", "http-request-lifecycle", "route-selection", "start-reverse-proxy-with-load-balancing"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "How do I test that?"
+expected_status = "disabled"
+expected_sources = ["route-tester"]
+required_facts = ["/api/routes/test", "never dials"]
+expected_context_use = "included"
+
+[[conversation_cases]]
+id = "upstreams-switch-from-routes-full"
+build = "full"
+
+[[conversation_cases.turns]]
+query = "Which location handles a request when two prefixes match?"
+expected_status = "disabled"
+expected_sources = ["config-serverslocations", "http-request-lifecycle", "route-selection", "start-reverse-proxy-with-load-balancing"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "How do I see if a request was retried?"
+expected_status = "disabled"
+expected_sources = ["config-inspection-governor", "diagnose-first-use", "observability-otel-tracing", "upstreams-rollout-and-rollback-for-retry-on-and-circuit-on"]
+required_facts = ["jul diagnose", "--request-id", "observability:read"]
+expected_context_use = "omitted"
+
+[[conversation_cases]]
+id = "lifecycle-switch-from-cache-full"
+build = "full"
+
+[[conversation_cases.turns]]
+query = "What does a cache bypass mean?"
+expected_status = "disabled"
+expected_sources = ["cache-result-values", "cache-observed-decisions", "cache-configuration", "remote-authority-modes"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "Which changes need a restart instead of a reload?"
+expected_status = "disabled"
+expected_sources = ["reload-changes-that-require-a-restart", "reload-console-planned-restart-action-selection-81", "reload-managed-apply-coordinator", "remote-cache-cutover-on-configuration-changes"]
+required_facts = ["restart_required", "Listener bind-time settings", "Admin structural resources"]
+expected_context_use = "omitted"
+
+[[conversation_cases]]
+id = "deployment-resource-switch-lean"
+build = "lean"
+
+[[conversation_cases.turns]]
+query = "How does Jul use a configured CRL to reject revoked client certificates?"
+expected_status = "disabled"
+expected_sources = ["config-tls", "mtls-configuration", "mtls-crl", "mtls-how-it-works"]
+expected_context_use = "none"
+
+[[conversation_cases.turns]]
+query = "How should I set systemd MemoryMax, GOMEMLIMIT and LimitNOFILE for Jul?"
+expected_status = "disabled"
+expected_sources = ["deployment-resource-limits"]
+required_facts = ["MemoryMax", "GOMEMLIMIT", "LimitNOFILE"]
+expected_context_use = "omitted"
+
 # Production grounding evidence (#788). Each case runs the real curated prepare
 # path with the shipped question mappings, keywords and corpus, unchanged. The
 # Expected sources pin the reviewed release corpus, and required facts come
@@ -243,6 +561,15 @@ expected_sources = ["cli-check", "config-configuration-reference", "start-valida
 # fresh session looks it up) or bare (keeps carried turns; a fresh session
 # asks). The grammar matrix in corpus_test.go covers the patterns these
 # examples come from.
+[[reference_cases]]
+query = "How do I enable HTTP/2 and inspect its settings?"
+reference = "none"
+[[reference_cases]]
+query = "For production traffic, what is its default?"
+reference = "with_content"
+[[reference_cases]]
+query = "What are their connection limits?"
+reference = "with_content"
 [[reference_cases]]
 query = "How do I validate that?"
 reference = "bare"
@@ -928,7 +1255,8 @@ expected_context_use = "none"
 [[conversation_cases.turns]]
 query = "How do I see if that happened for a request?"
 expected_status = "disabled"
-expected_sources = ["config-upstreams", "upstreams-rollout-and-rollback-for-retry-on-and-circuit-on", "upstreams-what-is-retried-and-what-is-not", "upstreams-the-budget-is-what-actually-bounds-amplification"]
+expected_sources = ["upstreams-rollout-and-rollback-for-retry-on-and-circuit-on", "upstreams-the-budget-is-what-actually-bounds-amplification", "upstreams-what-is-retried-and-what-is-not"]
+required_facts = ["jul diagnose", "--request-id", "observability:read"]
 expected_context_use = "included"
 
 [[conversation_cases]]
@@ -944,7 +1272,8 @@ expected_context_use = "none"
 [[conversation_cases.turns]]
 query = "How do I see if a request was retried?"
 expected_status = "disabled"
-expected_sources = ["config-global", "http-reverse-proxy", "upstreams-the-deadline-dominates", "upstreams-what-a-rejected-request-looks-like"]
+expected_sources = ["config-inspection-governor", "diagnose-first-use", "remote-commands", "upstreams-rollout-and-rollback-for-retry-on-and-circuit-on"]
+required_facts = ["jul diagnose", "--request-id", "observability:read"]
 expected_context_use = "omitted"
 
 [[conversation_cases]]
@@ -1063,7 +1392,7 @@ expected_context_use = "none"
 [[conversation_cases.turns]]
 query = "How do I load a WASM plugin for one location?"
 expected_status = "disabled"
-expected_sources = ["config-plugins", "wasm-concepts", "troubleshoot-plugin-development", "wasm-abi-choice"]
+expected_sources = ["config-plugins", "troubleshoot-plugin-development", "wasm-concepts", "wasm-unused-declarations"]
 expected_context_use = "omitted"
 
 [[conversation_cases]]
@@ -1216,7 +1545,8 @@ expected_context_use = "none"
 [[conversation_cases.turns]]
 query = "Which changes need a restart instead of a reload?"
 expected_status = "disabled"
-expected_sources = ["reload-console-planned-restart-action-selection-81", "remote-cache-cutover-on-configuration-changes", "reload-managed-apply-coordinator", "troubleshoot-reloads"]
+expected_sources = ["reload-changes-that-require-a-restart", "reload-console-planned-restart-action-selection-81", "reload-managed-apply-coordinator", "remote-cache-cutover-on-configuration-changes"]
+required_facts = ["restart_required", "Listener bind-time settings", "Admin structural resources"]
 expected_context_use = "omitted"
 
 # Capability mentions the first gating missed (#818 adversarial pass): a
@@ -1325,7 +1655,7 @@ expected_context_use = "none"
 [[conversation_cases.turns]]
 query = "Which rules does it apply?"
 expected_status = "disabled"
-expected_sources = ["config-configuration-apply-modes", "config-global", "reload-managed-apply-terminal-ledger", "troubleshoot-reloads"]
+expected_sources = ["config-configuration-apply-modes", "reload-managed-apply-terminal-ledger", "troubleshoot-reloads"]
 expected_context_use = "included"
 
 # Pass-2 held-out phrasings: fillers after "without", "&" and "/" lists,
@@ -1392,7 +1722,7 @@ id = "waf-isnt-enabled-lean"
 query = "How do I configure rate limiting when WAF isn't enabled?"
 build = "lean"
 expected_status = "disabled"
-expected_sources = ["auth-pipeline-precedence", "config-global", "config-rate-limit", "http-limits"]
+expected_sources = ["auth-pipeline-precedence", "config-rate-limit", "config-structured-sparse-global-operations", "http-limits"]
 
 [[open_cases]]
 id = "wasm-isnt-compiled-in-lean"
@@ -1514,7 +1844,9 @@ id = "excluded-brotli-make-jul-compress-lean"
 query = "Without Brotli, how do I make Jul compress responses?"
 build = "lean"
 expected_status = "disabled"
-expected_sources = ["compression-eligibility"]
+expected_sources = ["compression-gzip-core", "compression-eligibility"]
+expected_lead_source = "compression-gzip-core"
+required_facts = ["enabled = true", "encoders = [\"gzip\"]", "Accept-Encoding", "uncompressed"]
 
 [[open_cases]]
 id = "excluded-waf-add-them-to-a-pool-lean"
@@ -1607,7 +1939,9 @@ id = "otel-traces-excluded-monitor-latency-lean"
 query = "How do I monitor latency without OpenTelemetry traces?"
 build = "lean"
 expected_status = "disabled"
-expected_sources = ["mtls-crl", "security-posture-findings"]
+expected_sources = ["mtls-crl", "observability-route-metrics", "security-posture-findings"]
+required_facts = ["jul_http_request_duration_seconds", "/metrics"]
+expected_lead_source = "observability-route-metrics"
 
 [[open_cases]]
 id = "otel-metrics-excluded-tcp-still-needs-stream-lean"
@@ -1629,7 +1963,8 @@ id = "brotli-not-first-compress-lean"
 query = "How do I compress responses without Brotli first?"
 build = "lean"
 expected_status = "disabled"
-expected_sources = ["compression-eligibility", "compression-negotiation", "config-compression", "http-core-middleware"]
+expected_sources = ["compression-eligibility", "compression-gzip-core", "compression-negotiation", "http-core-middleware"]
+required_facts = ["enabled = true", "encoders = [\"gzip\"]"]
 
 [[open_cases]]
 id = "kubernetes-discovery-excluded-lean"
@@ -1746,7 +2081,7 @@ id = "avoid-acme-dependency-lean"
 query = "How do I serve HTTPS and avoid an ACME dependency?"
 build = "lean"
 expected_status = "disabled"
-expected_sources = ["acme-build-tags", "acme-tls-automatic-https-acme", "mtls-route-client-auth", "troubleshoot-egress-allow-list"]
+expected_sources = ["acme-build-tags", "acme-static-certificate", "acme-tls-automatic-https-acme", "troubleshoot-egress-allow-list"]
 
 [[open_cases]]
 id = "without-consul-dependency-lean"
@@ -1767,7 +2102,7 @@ id = "avoiding-zstd-keeping-gzip-lean"
 query = "How do I compress responses avoiding zstd keeping gzip?"
 build = "lean"
 expected_status = "disabled"
-expected_sources = ["compression-gzip-core", "compression-negotiation", "compression-supported-encoders", "config-compression"]
+expected_sources = ["compression-configuration", "compression-gzip-core", "compression-negotiation", "config-compression"]
 
 [[open_cases]]
 id = "avoiding-waf-applying-rate-limits-lean"
@@ -1781,7 +2116,9 @@ id = "avoiding-acme-bringing-own-certificates-lean"
 query = "How do I serve HTTPS avoiding ACME bringing my own certificates?"
 build = "lean"
 expected_status = "disabled"
-expected_sources = ["auth-schemes", "guide-julia-from-vision-to-a-running-application", "guide-what-you-can-use-today", "guide-what-you-need-to-bring"]
+expected_sources = ["acme-static-certificate", "guide-what-you-can-use-today", "guide-what-you-need-to-bring"]
+required_facts = ["[servers.tls]", "server_names", "example.com.crt", "example.com.key"]
+expected_lead_source = "acme-static-certificate"
 
 [[open_cases]]
 id = "grpc-streams-without-waf-lean"
@@ -1804,21 +2141,25 @@ id = "without-acme-failing-full"
 query = "How do I renew certificates without ACME failing?"
 build = "full"
 expected_status = "disabled"
-expected_sources = ["acme-certificate-reload-semantics", "acme-dns-01-tls-and-mtls-compatibility", "config-automatic-https-acme"]
+expected_sources = ["acme-dns-01-tls-and-mtls-compatibility", "config-automatic-https-acme"]
 
 [[open_cases]]
 id = "without-acme-then-failing-that-lean"
 query = "How do I serve HTTPS without ACME? Failing that, how do I use my own certificate?"
 build = "lean"
 expected_status = "disabled"
-expected_sources = ["acme-build-tags", "acme-tls-automatic-https-acme", "mtls-how-it-works", "troubleshoot-backend-tls-failures"]
+expected_sources = ["acme-build-tags", "acme-certificate-reload-semantics", "acme-static-certificate", "mtls-how-it-works"]
+required_facts = ["[servers.tls]", "server_names", "example.com.crt", "example.com.key"]
+expected_lead_source = "acme-static-certificate"
 
 [[open_cases]]
 id = "without-brotli-then-breaking-sentence-lean"
 query = "How do I compress responses without Brotli? Breaking old clients is not an option."
 build = "lean"
 expected_status = "disabled"
-expected_sources = ["observability-route-metrics"]
+expected_sources = ["compression-gzip-core", "observability-route-metrics", "http-reverse-proxy"]
+required_facts = ["encoders = [\"gzip\"]", "Accept-Encoding", "uncompressed"]
+expected_lead_source = "compression-gzip-core"
 
 [[open_cases]]
 id = "without-waf-paren-or-wasm-lean"
@@ -1832,7 +2173,7 @@ id = "without-brotli-paren-or-zstd-lean"
 query = "How do I compress responses without Brotli (or zstd)?"
 build = "lean"
 expected_status = "disabled"
-expected_sources = ["compression-eligibility", "compression-negotiation", "config-compression", "http-core-middleware"]
+expected_sources = ["compression-eligibility", "compression-gzip-core", "compression-negotiation", "config-compression"]
 
 [[open_cases]]
 id = "without-waf-sentence-or-wasm-lean"
@@ -1877,7 +2218,9 @@ id = "with-wasm-then-unused-plugins-full"
 query = "Running with WASM plugins. Unused plugins, do they cost memory?"
 build = "full"
 expected_status = "disabled"
-expected_sources = ["observability-runtime-resources", "troubleshoot-plugin-development"]
+expected_sources = ["troubleshoot-plugin-development", "wasm-unused-declarations"]
+required_facts = ["eagerly", "idle instance", "every", "jul_plugin_instances"]
+expected_lead_source = "wasm-unused-declarations"
 
 [[open_cases]]
 id = "paren-without-waf-then-wasm-plugins-lean"
@@ -2111,7 +2454,7 @@ id = "tls-mtls-lean"
 query = "How do I set client_auth mode to request certificates and require a verified client certificate only under /admin?"
 build = "lean"
 expected_status = "disabled"
-expected_sources = ["config-tls", "mtls-configuration", "mtls-how-it-works", "mtls-route-client-auth"]
+expected_sources = ["acme-certificate-reload-semantics", "mtls-configuration", "mtls-how-it-works", "mtls-route-client-auth"]
 required_facts = ["require_client_cert", "mode = \"request\""]
 
 [[open_cases]]
@@ -2119,7 +2462,7 @@ id = "tls-mtls-full"
 query = "How do I set client_auth mode to request certificates and require a verified client certificate only under /admin?"
 build = "full"
 expected_status = "disabled"
-expected_sources = ["config-tls", "mtls-configuration", "mtls-how-it-works", "mtls-route-client-auth"]
+expected_sources = ["acme-certificate-reload-semantics", "mtls-configuration", "mtls-how-it-works", "mtls-route-client-auth"]
 required_facts = ["require_client_cert", "mode = \"request\""]
 
 [[open_cases]]
@@ -2241,7 +2584,7 @@ id = "traffic-connection-cap-lean"
 query = "When the per-listener max_conns cap is full, does Jul reject the next connection or hold it until a slot is free?"
 build = "lean"
 expected_status = "disabled"
-expected_sources = ["config-global", "config-rate-limit", "ratelimit-application-quotas", "ratelimit-connection-cap"]
+expected_sources = ["config-rate-limit", "config-structured-sparse-global-operations", "ratelimit-application-quotas", "ratelimit-connection-cap"]
 expected_lead_source = "ratelimit-connection-cap"
 required_facts = ["kernel", "slot"]
 
@@ -2250,7 +2593,7 @@ id = "traffic-connection-cap-full"
 query = "When the per-listener max_conns cap is full, does Jul reject the next connection or hold it until a slot is free?"
 build = "full"
 expected_status = "disabled"
-expected_sources = ["config-rate-limit", "http3-behaviour-matrix", "ratelimit-application-quotas", "ratelimit-connection-cap"]
+expected_sources = ["config-rate-limit", "config-structured-sparse-global-operations", "http3-behaviour-matrix", "ratelimit-connection-cap"]
 expected_lead_source = "ratelimit-connection-cap"
 required_facts = ["kernel", "slot"]
 
@@ -2291,7 +2634,7 @@ id = "traffic-download-post-pacing-lean"
 query = "Which responses are included in download byte pacing by default, how does download_pacing_post change POST behavior, and what counter records charged bytes?"
 build = "lean"
 expected_status = "disabled"
-expected_sources = ["download-response-accounting"]
+expected_sources = ["config-structured-sparse-global-operations", "download-response-accounting"]
 required_facts = ["download_pacing_post", "jul_download_pacing_charged_bytes_total"]
 
 [[open_cases]]
@@ -2299,7 +2642,7 @@ id = "traffic-download-post-pacing-full"
 query = "Which responses are included in download byte pacing by default, how does download_pacing_post change POST behavior, and what counter records charged bytes?"
 build = "full"
 expected_status = "disabled"
-expected_sources = ["download-response-accounting"]
+expected_sources = ["config-structured-sparse-global-operations", "download-response-accounting"]
 required_facts = ["download_pacing_post", "jul_download_pacing_charged_bytes_total"]
 
 [[open_cases]]
@@ -2307,7 +2650,7 @@ id = "traffic-upload-pacing-lean"
 query = "Which request methods are eligible through upload_pacing_methods, and how do chunked bodies and waiter refusals behave?"
 build = "lean"
 expected_status = "disabled"
-expected_sources = ["config-global", "download-response-accounting", "upload-body-eligibility", "upload-body-operations"]
+expected_sources = ["download-response-accounting", "upload-body-eligibility", "upload-body-operations"]
 required_facts = ["jul_upload_pacing_waiters", "upload_unsupported_request"]
 
 [[open_cases]]
@@ -2315,7 +2658,7 @@ id = "traffic-upload-pacing-full"
 query = "Which request methods are eligible through upload_pacing_methods, and how do chunked bodies and waiter refusals behave?"
 build = "full"
 expected_status = "disabled"
-expected_sources = ["config-global", "download-response-accounting", "upload-body-eligibility", "upload-body-operations"]
+expected_sources = ["download-response-accounting", "upload-body-eligibility", "upload-body-operations"]
 required_facts = ["jul_upload_pacing_waiters", "upload_unsupported_request"]
 
 [[open_cases]]
@@ -2555,7 +2898,7 @@ build = "lean"
 [[conversation_cases.turns]]
 query = "How do I set client_auth mode to request certificates and require a verified client certificate only under /admin?"
 expected_status = "disabled"
-expected_sources = ["config-tls", "mtls-configuration", "mtls-how-it-works", "mtls-route-client-auth"]
+expected_sources = ["acme-certificate-reload-semantics", "mtls-configuration", "mtls-how-it-works", "mtls-route-client-auth"]
 expected_context_use = "none"
 
 [[conversation_cases.turns]]
@@ -2572,7 +2915,7 @@ build = "full"
 [[conversation_cases.turns]]
 query = "How do I set client_auth mode to request certificates and require a verified client certificate only under /admin?"
 expected_status = "disabled"
-expected_sources = ["config-tls", "mtls-configuration", "mtls-how-it-works", "mtls-route-client-auth"]
+expected_sources = ["acme-certificate-reload-semantics", "mtls-configuration", "mtls-how-it-works", "mtls-route-client-auth"]
 expected_context_use = "none"
 
 [[conversation_cases.turns]]
@@ -2589,13 +2932,13 @@ build = "any"
 [[conversation_cases.turns]]
 query = "Which responses are included in download byte pacing by default, how does download_pacing_post change POST behavior, and what counter records charged bytes?"
 expected_status = "disabled"
-expected_sources = ["download-response-accounting"]
+expected_sources = ["config-structured-sparse-global-operations", "download-response-accounting"]
 expected_context_use = "none"
 
 [[conversation_cases.turns]]
 query = "After that POST opt-in, which metric confirms the bytes charged by download pacing?"
 expected_status = "disabled"
-expected_sources = ["download-response-accounting"]
+expected_sources = ["config-structured-sparse-global-operations", "download-response-accounting"]
 expected_context_use = "included"
 
 [[conversation_cases]]
@@ -2672,7 +3015,7 @@ build = "lean"
 [[conversation_cases.turns]]
 query = "Which responses are included in download byte pacing by default, how does download_pacing_post change POST behavior, and what counter records charged bytes?"
 expected_status = "disabled"
-expected_sources = ["download-response-accounting"]
+expected_sources = ["config-structured-sparse-global-operations", "download-response-accounting"]
 expected_context_use = "none"
 
 [[conversation_cases.turns]]
@@ -2924,7 +3267,7 @@ id = "compression-gzip-core-lean"
 query = "Can Jul compress a JSON response with gzip in this build, and which response header confirms the encoding?"
 build = "lean"
 expected_status = "disabled"
-expected_sources = ["compression-eligibility", "compression-negotiation", "config-compression"]
+expected_sources = ["compression-eligibility", "compression-gzip-core", "compression-negotiation", "config-compression"]
 required_facts = ["gzip", "Accept-Encoding", "Content-Encoding"]
 
 [[open_cases]]
@@ -2932,7 +3275,7 @@ id = "compression-gzip-core-full"
 query = "Can Jul compress a JSON response with gzip in this build, and which response header confirms the encoding?"
 build = "full"
 expected_status = "disabled"
-expected_sources = ["compression-eligibility", "compression-negotiation", "config-compression"]
+expected_sources = ["compression-eligibility", "compression-gzip-core", "compression-negotiation", "config-compression"]
 required_facts = ["gzip", "Accept-Encoding", "Content-Encoding"]
 
 [[open_cases]]
@@ -2948,7 +3291,8 @@ id = "compression-zstd-only"
 query = "How do I enable Zstandard as the preferred response encoder?"
 build = "lean+zstd"
 expected_status = "disabled"
-expected_sources = ["compression-supported-encoders"]
+expected_sources = ["compression-zstd", "compression-supported-encoders"]
+expected_lead_source = "compression-zstd"
 required_facts = ["zstd", "encoders"]
 
 [[open_cases]]
@@ -2980,13 +3324,13 @@ expected_context_use = "none"
 [[conversation_cases.turns]]
 query = "Can this build use gzip when a client accepts it?"
 expected_status = "disabled"
-expected_sources = ["compression-configuration", "compression-negotiation", "compression-supported-encoders", "config-compression"]
+expected_sources = ["compression-gzip-core", "compression-negotiation", "compression-supported-encoders", "config-compression"]
 expected_context_use = "omitted"
 
 [[conversation_cases.turns]]
 query = "And which response header shows the selected compression encoder?"
 expected_status = "disabled"
-expected_sources = ["compression-configuration", "compression-negotiation", "compression-supported-encoders", "config-compression"]
+expected_sources = ["compression-gzip-core", "compression-negotiation", "compression-supported-encoders", "config-compression"]
 required_facts = ["Content-Encoding"]
 expected_context_use = "included"
 
@@ -2995,7 +3339,7 @@ id = "admin-automation-api-lean"
 query = "Which authentication header does a client send when calling Jul's stable /api/v1 admin routes?"
 build = "lean"
 expected_status = "disabled"
-expected_sources = ["admin-api-transport", "admin-api-versioning", "remote-commands", "upstreams-consistent-hash-affinity"]
+expected_sources = ["admin-api-transport", "admin-api-versioning", "http-reverse-proxy", "remote-commands"]
 required_facts = ["/api/v1", "Authorization"]
 
 [[open_cases]]
@@ -3003,7 +3347,7 @@ id = "admin-automation-api-full"
 query = "Which authentication header does a client send when calling Jul's stable /api/v1 admin routes?"
 build = "full"
 expected_status = "disabled"
-expected_sources = ["admin-api-transport", "admin-api-versioning", "remote-commands", "upstreams-consistent-hash-affinity"]
+expected_sources = ["admin-api-transport", "admin-api-versioning", "http-reverse-proxy", "remote-commands"]
 required_facts = ["/api/v1", "Authorization"]
 
 [[conversation_cases]]

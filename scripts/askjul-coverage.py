@@ -291,16 +291,18 @@ def check_stage(where: str, stage: str, entry: dict | None, requires: set[str], 
         if not having:
             errors.append(f"{where}: qualified explain needs a full-build case that is grounded")
     conversations = [c for c in cases if c.kind == "conversation_cases"]
-    follow_up = any(prev.sources & matched and turn.sources & matched
-                    for c in conversations for prev, turn in zip(c.turns, c.turns[1:]))
-    switch = any(prev.sources and not prev.sources & matched and turn.sources & matched
-                 for c in conversations for prev, turn in zip(c.turns, c.turns[1:]))
-    if not follow_up:
-        errors.append(f"{where}: qualified explain needs a conversation case whose follow-up stays on the "
-                      "family's topics")
-    if not switch:
-        errors.append(f"{where}: qualified explain needs a conversation case that switches to the family "
-                      "from another topic")
+    for profile in (("full",) if requires else ("lean", "full")):
+        applicable = [c for c in conversations if c.build in (profile, "any")]
+        follow_up = any(prev.sources & matched and turn.sources & matched
+                        for c in applicable for prev, turn in zip(c.turns, c.turns[1:]))
+        switch = any(prev.sources and not prev.sources & matched and turn.sources & matched
+                     for c in applicable for prev, turn in zip(c.turns, c.turns[1:]))
+        if not follow_up:
+            errors.append(f"{where}: qualified explain needs a conversation case whose follow-up stays on the "
+                          f"family's topics ({profile})")
+        if not switch:
+            errors.append(f"{where}: qualified explain needs a conversation case that switches to the family "
+                          f"from another topic ({profile})")
     return errors
 
 

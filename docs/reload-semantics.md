@@ -1022,6 +1022,7 @@ very large configs or environments with slow DNS.
 
 ## Changes that require a restart
 
+Use a restart instead of a reload for startup-owned settings.
 The authoritative list is the Go registry; the complete per-path table is the
 generated [configuration lifecycle reference](generated/config-lifecycle.md),
 with the same data in [`config-lifecycle.yaml`](config-lifecycle.yaml) and

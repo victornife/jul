@@ -118,6 +118,10 @@ detail; no historical chart, termination control or new collector is added.
 
 ### Per-route HTTP metrics
 
+Monitor HTTP latency without distributed tracing using
+`jul_http_request_duration_seconds` on `/metrics`; no OpenTelemetry build tag
+is needed. Authenticate the scrape over TLS or loopback.
+
 This additive capability is **Beta / implemented**, with a
 [runnable example](../testdata/route-metrics.toml), Console Status visibility and
 a RED/response-byte chart in the selected route's detail drawer. Charts derive
