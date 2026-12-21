@@ -74,11 +74,11 @@ const (
 )
 
 // history persists point-in-time snapshots of the raw configuration so the
-// console can offer one-click rollback. It is safe for concurrent use through
-// the admin server's single-flight request handling; filesystem operations are
-// idempotent and tolerate races by ignoring already-removed files.
+// console can offer rollback. Mutations are serialized; reads tolerate
+// snapshots disappearing concurrently.
 type history struct {
-	dir string
+	dir        string
+	configPath string
 
 	// keep is policy, not backend identity. It changes atomically at Publish
 	// while dir remains immutable for the process lifetime (#106/#159).
@@ -187,20 +187,22 @@ func (h *history) snapshotLocked(raw []byte) (string, error) {
 // error other than not-exist stops the walk instead of looping forever.
 func (h *history) nextSnapshotID(now time.Time) (id string, path string, err error) {
 	baseID := now.UTC().Format(historyTimeLayout)
+nextID:
 	for suffix := 0; ; suffix++ {
 		candidateID := baseID
 		if suffix > 0 {
 			candidateID = fmt.Sprintf("%s_%d", baseID, suffix)
 		}
 		candidatePath := filepath.Join(h.dir, candidateID+historyExt)
-		switch _, statErr := os.Stat(candidatePath); {
-		case statErr == nil:
-			continue // collision; try the next stable suffix
-		case os.IsNotExist(statErr):
-			return candidateID, candidatePath, nil
-		default:
-			return "", "", fmt.Errorf("check snapshot collision: %w", statErr)
+		for _, path := range []string{candidatePath, filepath.Join(h.dir, candidateID+historyMetaExt)} {
+			switch _, statErr := os.Lstat(path); {
+			case statErr == nil:
+				continue nextID
+			case !errors.Is(statErr, os.ErrNotExist):
+				return "", "", fmt.Errorf("check snapshot collision: %w", statErr)
+			}
 		}
+		return candidateID, candidatePath, nil
 	}
 }
 
@@ -254,7 +256,18 @@ func (h *history) getMeta(id string) (*HistoryMetadata, error) {
 	if !validHistoryID(id) {
 		return nil, fmt.Errorf("invalid snapshot id")
 	}
-	data, err := os.ReadFile(filepath.Join(h.dir, id+historyMetaExt))
+	path := filepath.Join(h.dir, id+historyMetaExt)
+	active, err := h.activeConfigInfo()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := historyFileInfo(path, active); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil // raw-only snapshot; no metadata is not an error
@@ -279,7 +292,7 @@ func (h *history) list() ([]historyEntry, error) {
 	}
 	out := make([]historyEntry, 0, len(names))
 	for _, name := range names {
-		fi, err := os.Stat(filepath.Join(h.dir, name))
+		fi, err := os.Lstat(filepath.Join(h.dir, name))
 		if err != nil {
 			continue // removed concurrently; skip
 		}
@@ -307,8 +320,7 @@ func (h *history) list() ([]historyEntry, error) {
 	return out, nil
 }
 
-// get returns the raw TOML of a single snapshot. The id is validated to a strict
-// charset so it can never escape the history directory (path-traversal safe).
+// get returns the raw TOML of a recognized snapshot.
 func (h *history) get(id string) ([]byte, error) {
 	if !h.enabled() {
 		return nil, fmt.Errorf("history is disabled")
@@ -316,10 +328,17 @@ func (h *history) get(id string) ([]byte, error) {
 	if !validHistoryID(id) {
 		return nil, fmt.Errorf("invalid snapshot id")
 	}
-	return os.ReadFile(filepath.Join(h.dir, id+historyExt))
+	active, err := h.activeConfigInfo()
+	if err != nil {
+		return nil, err
+	}
+	path := filepath.Join(h.dir, id+historyExt)
+	if _, err := historyFileInfo(path, active); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
 }
 
-// delete removes the sidecar first, leaving a usable raw snapshot if it fails.
 func (h *history) delete(id string) error {
 	if !h.enabled() {
 		return fmt.Errorf("history is disabled")
@@ -330,21 +349,102 @@ func (h *history) delete(id string) error {
 	h.pruneMu.Lock()
 	defer h.pruneMu.Unlock()
 
-	path := filepath.Join(h.dir, id+historyExt)
-	if _, err := os.Stat(path); err != nil {
+	active, err := h.activeConfigInfo()
+	if err != nil {
 		return err
 	}
-	if err := h.removeFile(filepath.Join(h.dir, id+historyMetaExt)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove history metadata: %w", err)
+	return h.removeSnapshot(id, active)
+}
+
+type activeHistoryConfig struct {
+	path string
+	info os.FileInfo
+}
+
+func (h *history) activeConfigInfo() (activeHistoryConfig, error) {
+	var active activeHistoryConfig
+	if h.configPath == "" {
+		return active, nil
 	}
+	path, err := filepath.Abs(h.configPath)
+	if err != nil {
+		return active, err
+	}
+	active.path = path
+	resolved, err := filepath.EvalSymlinks(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return active, nil
+	}
+	if err != nil {
+		return active, fmt.Errorf("resolve active configuration: %w", err)
+	}
+	active.path = resolved
+	active.info, err = os.Stat(resolved)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return active, fmt.Errorf("check active configuration: %w", err)
+	}
+	return active, nil
+}
+
+func historyFileInfo(path string, active activeHistoryConfig) (os.FileInfo, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, os.ErrNotExist
+	}
+	// Compare paths as well as file identity: an atomic config save can
+	// replace the active inode after we obtained its identity.
+	if active.path != "" && strings.EqualFold(filepath.Base(path), filepath.Base(active.path)) {
+		resolved, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return nil, err
+		}
+		absolute, err := filepath.Abs(resolved)
+		if err != nil {
+			return nil, err
+		}
+		if strings.EqualFold(absolute, active.path) {
+			return nil, os.ErrNotExist
+		}
+	}
+	if active.info != nil && os.SameFile(info, active.info) {
+		return nil, os.ErrNotExist
+	}
+	return info, nil
+}
+
+var errHistoryMetadataCleanup = errors.New("snapshot deleted, but its metadata could not be removed")
+
+func (h *history) removeSnapshot(id string, active activeHistoryConfig) error {
+	path := filepath.Join(h.dir, id+historyExt)
+	if _, err := historyFileInfo(path, active); err != nil {
+		return err
+	}
+	meta := filepath.Join(h.dir, id+historyMetaExt)
+	_, metaErr := historyFileInfo(meta, active)
+	if metaErr != nil && !errors.Is(metaErr, os.ErrNotExist) {
+		return fmt.Errorf("check history metadata: %w", metaErr)
+	}
+	// Preserve the recovery warning if removing the snapshot fails.
 	if err := h.removeFile(path); err != nil {
 		return fmt.Errorf("remove history snapshot: %w", err)
+	}
+	if metaErr == nil {
+		if err := h.removeFile(meta); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%w: %v", errHistoryMetadataCleanup, err)
+		}
 	}
 	return nil
 }
 
 // snapshotFiles returns snapshot filenames sorted newest-first.
 func (h *history) snapshotFiles() ([]string, error) {
+	active, err := h.activeConfigInfo()
+	if err != nil {
+		return nil, err
+	}
 	entries, err := os.ReadDir(h.dir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -354,13 +454,20 @@ func (h *history) snapshotFiles() ([]string, error) {
 	}
 	names := make([]string, 0, len(entries))
 	for _, e := range entries {
-		if e.IsDir() {
+		if !e.Type().IsRegular() {
 			continue
 		}
 		name := e.Name()
 		id := strings.TrimSuffix(name, historyExt)
 		if name == id || !validHistoryID(id) {
 			continue // not a <id>.toml snapshot we wrote
+		}
+		if active.path != "" {
+			if _, err := historyFileInfo(filepath.Join(h.dir, name), active); errors.Is(err, os.ErrNotExist) {
+				continue
+			} else if err != nil {
+				return nil, err
+			}
 		}
 		names = append(names, name)
 	}
@@ -390,18 +497,18 @@ func (h *history) pruneLocked() error {
 	if err != nil {
 		return err
 	}
+	if len(names) <= keep {
+		return nil
+	}
+	active, err := h.activeConfigInfo()
+	if err != nil {
+		return err
+	}
 	var errs []error
-	for _, name := range names[min(len(names), keep):] {
-		// AC-05: remove the metadata sidecar alongside the raw snapshot. Remove
-		// the sidecar first so a partial failure can at worst leave a raw-only
-		// snapshot, which is an explicitly supported backward-compatible form.
+	for _, name := range names[keep:] {
 		id := strings.TrimSuffix(name, historyExt)
-		if err := h.removeFile(filepath.Join(h.dir, id+historyMetaExt)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			errs = append(errs, fmt.Errorf("remove history metadata: %w", err))
-			continue // preserve the raw+sidecar pair on metadata deletion failure
-		}
-		if err := h.removeFile(filepath.Join(h.dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			errs = append(errs, fmt.Errorf("remove history snapshot: %w", err))
+		if err := h.removeSnapshot(id, active); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
@@ -414,45 +521,31 @@ func (h *history) removeFile(path string) error {
 	return os.Remove(path)
 }
 
-// validHistoryID reports whether id is a safe snapshot identifier: a non-empty
-// string of a conservative charset with no path separators or "..". This is the
-// sole gate protecting get() from path traversal.
+// validHistoryID accepts only names produced by current or older Jul versions.
 func validHistoryID(id string) bool {
-	if id == "" || len(id) > 64 || strings.Contains(id, "..") {
-		return false
-	}
-	for _, r := range id {
-		switch {
-		case r >= '0' && r <= '9', r >= 'A' && r <= 'Z', r >= 'a' && r <= 'z',
-			r == '.', r == '-', r == '_':
-		default:
-			return false
-		}
-	}
-	return true
+	return len(id) <= 64 && !parseHistoryID(id).IsZero()
 }
 
-// parseHistoryID recovers the snapshot time from its ID, tolerating the optional
-// "_N" collision suffix appended by snapshot() when two writes land in the same
-// millisecond. A parse failure yields the zero time rather than an error so
-// listing never fails on a malformed-but-safe name. The suffix is stripped only
-// when it is a trailing run of decimal digits AND the remaining prefix is itself
-// a valid timestamp, so an underscore that is genuinely part of an unexpected
-// name is never mistaken for a counter.
+// parseHistoryID accepts flat "_N" suffixes and legacy nested "_N" or "-N"
+// suffixes. A name outside those formats yields the zero time.
 func parseHistoryID(id string) time.Time {
-	base := id
-	if i := strings.LastIndexByte(base, '_'); i > 0 {
-		suffix := base[i+1:]
-		if isDecimalDigits(suffix) {
-			candidate := base[:i]
-			if _, err := time.Parse(historyTimeLayout, candidate); err == nil {
-				base = candidate
+	if len(id) < len(historyTimeLayout) {
+		return time.Time{}
+	}
+	base := id[:len(historyTimeLayout)]
+	t, err := time.Parse(historyTimeLayout, base)
+	if err != nil || t.Format(historyTimeLayout) != base {
+		return time.Time{}
+	}
+	if suffix := id[len(historyTimeLayout):]; suffix != "" {
+		if suffix[0] != '_' && suffix[0] != '-' {
+			return time.Time{}
+		}
+		for counter := range strings.SplitSeq(suffix[1:], suffix[:1]) {
+			if !isDecimalDigits(counter) {
+				return time.Time{}
 			}
 		}
-	}
-	t, err := time.Parse(historyTimeLayout, base)
-	if err != nil {
-		return time.Time{}
 	}
 	return t
 }

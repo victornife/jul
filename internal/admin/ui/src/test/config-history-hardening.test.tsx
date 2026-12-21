@@ -217,6 +217,30 @@ describe("history deletion", () => {
     expect(screen.getByRole("checkbox", { name: "Select snapshot snap-1" })).not.toBeChecked();
     expect(screen.getByRole("checkbox", { name: "Select snapshot snap-2" })).toBeChecked();
   });
+
+  it("keeps snapshots selected after an unavailable delete and lets the operator cancel", async () => {
+    network((url, init) =>
+      url === "/api/config/history" && init.method === "POST"
+        ? json({ error: "History unavailable" }, 503)
+        : undefined,
+    );
+    render(
+      <Scope permissions={["admin:manage"]}>
+        <HistoryPanel />
+      </Scope>,
+    );
+    const selectAll = await screen.findByRole("checkbox", { name: "Select all snapshots" });
+    fireEvent.click(selectAll);
+    fireEvent.click(screen.getByRole("button", { name: "Delete selected (1)" }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete snapshot" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("snap-1");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(selectAll).toBeChecked();
+    fireEvent.click(selectAll);
+    expect(screen.getByRole("button", { name: "Delete selected (0)" })).toBeDisabled();
+  });
 });
 
 describe("open confirmations follow the current permission grants", () => {

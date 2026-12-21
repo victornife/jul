@@ -515,28 +515,18 @@ No private-key material is ever returned. Backed by `GET /api/certs`.
 
 ### History & rollback
 
-Managed mutations capture the previous configuration as part of preparation.
-After the operation reaches its terminal outcome, the history finalizer writes
-the applicable previous/recovery snapshot and metadata to `history_dir`.
-This durable write is not guaranteed to finish before the new configuration is
-live. History persistence failure is advisory: an operation may commit and
-report degraded history health. See [deployment.md](deployment.md) and
-[ADR 0015](adr/0015-managed-apply-terminal-ledger.md).
+After a managed operation finishes, its previous or recovery snapshot and
+metadata are saved to `history_dir`. Saving may finish after the configuration
+goes live; failure is advisory. See [ADR 0015](adr/0015-managed-apply-terminal-ledger.md).
 
-The History panel lists snapshots newest-first. Ordinary **Preview** uses a
-raw-authorized comparison diff; complete stored TOML additionally requires `history:raw`.
-**Roll back** uses the validated managed write path, with conflict, authority,
-trust/admin-change and lifecycle checks. A live rollback records its previous
-configuration through the same terminal finalizer. A reverse rollback is
-available only if that snapshot was successfully retained; it is not guaranteed
-after history-storage failure or pruning. Restart-bound changes use the
-supported staging workflow rather than claiming they became live.
+History lists snapshots newest first, up to `history_keep` (default 50).
+Preview diffs require `config:raw`; viewing saved TOML requires `history:raw`.
+Rollback runs the usual managed-write checks and saves the prior configuration
+for reversal if history storage and retention permit. Stage restart-bound changes.
 
-Snapshots are pruned to `history_keep` (default 50).
-Administrators with `admin:manage` can also permanently delete individual or
-selected snapshots from History after confirmation. Deleting a snapshot removes
-its rollback option and metadata, not the current configuration or audit events;
-recovery snapshots can also be deleted and are flagged in the confirmation.
+With `admin:manage`, **Delete** and **Delete selected** permanently remove
+confirmed snapshots and metadata, not the active configuration or audit
+records. Confirmation flags recovery snapshots.
 
 Endpoints:
 
@@ -545,7 +535,7 @@ Endpoints:
 | `GET /api/history` | List snapshots (`id`, `time`, `size`), newest first |
 | `GET /api/history/get?id=<id>` | Raw TOML of one snapshot |
 | `POST /api/history/rollback` | Body `{"id":"<id>"}` — re-apply + reload |
-| `POST /api/config/history` | Delete selected snapshots and metadata with `{"ids":["<id>"]}` (`admin:manage`); returns a per-ID result and records each attempt in the audit log |
+| `POST /api/config/history` | Delete `{"ids":["<id>"]}`; returns and audits each result |
 
 ### Setup wizard
 
@@ -1498,9 +1488,9 @@ commitments, keyboard-shortcut map, and verification live in
   minimal configuration GUI uses a separate legacy inline-script/style policy.
   The SPA talks only to same-origin `/api` endpoints. #514's bounded review
   records this distinction; it is not universal security certification.
-- **Path-traversal safe:** snapshot identifiers are validated against a strict
-  charset (`[0-9A-Za-z._-]`, no separators or `..`), so the history endpoints
-  can never read or write outside `history_dir`.
+- **Snapshot protection:** History recognizes Jul's timestamped snapshot names,
+  including legacy collision suffixes. It excludes the active config and
+  does not follow snapshot symlinks.
 - **Validate-before-apply:** no edit (form, raw, wizard, or rollback) is written
   unless it parses and validates. An invalid edit is rejected with a message and
   the running configuration keeps serving unchanged.

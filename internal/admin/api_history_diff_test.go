@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -50,13 +51,16 @@ func TestHistoryDeleteAuthorizationAndAudit(t *testing.T) {
 	if _, err := s.hist.get(id); err != nil {
 		t.Fatalf("forbidden request deleted snapshot: %v", err)
 	}
+	if rr := request(rbAdminTok, `{"ids":null}`); rr.Code != http.StatusBadRequest {
+		t.Fatalf("empty batch: %d", rr.Code)
+	}
 	if rr := request(rbAdminTok, `{"ids":["`+id+`","../secret"]}`); rr.Code != http.StatusBadRequest {
 		t.Fatalf("invalid batch: %d", rr.Code)
 	}
 	if _, err := s.hist.get(id); err != nil {
 		t.Fatalf("invalid batch deleted snapshot: %v", err)
 	}
-	rr := request(rbAdminTok, `{"ids":["`+id+`","missing"]}`)
+	rr := request(rbAdminTok, `{"ids":["`+id+`","20200101T000000.000Z"]}`)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("admin delete: %d", rr.Code)
 	}
@@ -78,6 +82,40 @@ func TestHistoryDeleteAuthorizationAndAudit(t *testing.T) {
 	events := s.audit.snapshot("history.delete", "", 0)
 	if len(events) != 2 || events[0].Result != "failure" || events[1].Result != "success" || events[1].ResourceID != id {
 		t.Fatalf("unexpected audit events: %+v", events)
+	}
+}
+
+func TestHistoryDeleteReportsPartialFilesystemFailures(t *testing.T) {
+	s := newTestServer(t, config.AdminConfig{HistoryDir: t.TempDir(), HistoryKeep: 50}, Deps{})
+	ids := make([]string, 0, 2)
+	for range 2 {
+		id, metaErr, err := s.hist.snapshotWithMeta([]byte("a = 1\n"), &HistoryMetadata{Reason: historyReasonRecovery})
+		if err != nil || metaErr != nil {
+			t.Fatalf("snapshot: %v, metadata: %v", err, metaErr)
+		}
+		ids = append(ids, id)
+	}
+	s.hist.remove = func(path string) error {
+		switch filepath.Base(path) {
+		case ids[0] + historyExt, ids[1] + historyMetaExt:
+			return os.ErrPermission
+		default:
+			return os.Remove(path)
+		}
+	}
+	body, err := json.Marshal(map[string]any{"ids": ids})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr := httptest.NewRecorder()
+	s.routes().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/config/history", strings.NewReader(string(body))))
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"error":"could not delete snapshot"`) ||
+		!strings.Contains(rr.Body.String(), `"error":"`+errHistoryMetadataCleanup.Error()+`"`) {
+		t.Fatalf("unexpected deletion results: %d %s", rr.Code, rr.Body.String())
+	}
+	entries, err := s.hist.list()
+	if err != nil || len(entries) != 1 || entries[0].ID != ids[0] || entries[0].Reason != historyReasonRecovery {
+		t.Fatalf("history after deletion failures: %+v, %v", entries, err)
 	}
 }
 

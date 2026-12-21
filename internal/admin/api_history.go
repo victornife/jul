@@ -272,14 +272,10 @@ func (s *Server) recordHistory(prev []byte) {
 	}
 }
 
-// handleConfigHistoryList serves the v2 snapshot index at GET /api/config/history.
-func (s *Server) handleConfigHistoryList(w http.ResponseWriter, r *http.Request) {
+// handleConfigHistory lists or deletes snapshots according to the route's allowed methods.
+func (s *Server) handleConfigHistory(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		s.handleConfigHistoryDelete(w, r)
-		return
-	}
-	if r.Method != http.MethodGet {
-		methodNotAllowed(w, http.MethodGet+", "+http.MethodPost)
 		return
 	}
 	entries, err := s.hist.list()
@@ -348,7 +344,11 @@ func (s *Server) handleConfigHistoryDelete(w http.ResponseWriter, r *http.Reques
 				if s.log != nil {
 					s.log.Warn("config history deletion failed", "id", id, "error", err)
 				}
-				out.Error = "could not delete snapshot"
+				if errors.Is(err, errHistoryMetadataCleanup) {
+					out.Error = errHistoryMetadataCleanup.Error()
+				} else {
+					out.Error = "could not delete snapshot"
+				}
 			}
 		} else {
 			s.recordAuditResource(r, "history.delete", "history", id, "success", "snapshot deleted")

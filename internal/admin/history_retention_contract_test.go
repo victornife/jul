@@ -32,7 +32,7 @@ func TestHistoryRetentionPrunesRawAndSidecarAsPair(t *testing.T) {
 	}
 }
 
-func TestHistoryRetentionMetadataDeleteFailurePreservesPair(t *testing.T) {
+func TestHistoryRetentionReportsMetadataCleanupFailure(t *testing.T) {
 	h := newHistory(t.TempDir(), 2)
 	seedHistoryWithMeta(t, h, 2)
 	entries, err := h.list()
@@ -47,13 +47,14 @@ func TestHistoryRetentionMetadataDeleteFailurePreservesPair(t *testing.T) {
 		}
 		return os.Remove(path)
 	}
-	if err := h.pruneCurrent(); err == nil {
-		t.Fatal("expected prune degradation")
+	if err := h.pruneCurrent(); !errors.Is(err, errHistoryMetadataCleanup) {
+		t.Fatalf("expected prune degradation, got %v", err)
 	}
-	for _, ext := range []string{historyExt, historyMetaExt} {
-		if _, err := os.Stat(filepath.Join(h.dir, oldest+ext)); err != nil {
-			t.Fatalf("pair member %s was removed after metadata failure: %v", ext, err)
-		}
+	if _, err := os.Stat(filepath.Join(h.dir, oldest+historyExt)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("snapshot after metadata cleanup failure: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(h.dir, oldest+historyMetaExt)); err != nil {
+		t.Fatalf("metadata after cleanup failure: %v", err)
 	}
 }
 
