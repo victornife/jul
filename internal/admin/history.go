@@ -439,6 +439,30 @@ func (h *history) removeSnapshot(id string, active activeHistoryConfig) error {
 	return nil
 }
 
+// pruneSnapshot preserves both files when metadata removal fails. Manual
+// deletion instead removes the raw file first to preserve recovery warnings.
+func (h *history) pruneSnapshot(id string, active activeHistoryConfig) error {
+	path := filepath.Join(h.dir, id+historyExt)
+	if _, err := historyFileInfo(path, active); err != nil {
+		return err
+	}
+	meta := filepath.Join(h.dir, id+historyMetaExt)
+	if _, err := historyFileInfo(meta, active); err == nil {
+		if err := h.removeFile(meta); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove history metadata: %w", err)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("check history metadata: %w", err)
+	}
+	if _, err := historyFileInfo(path, active); err != nil {
+		return err
+	}
+	if err := h.removeFile(path); err != nil {
+		return fmt.Errorf("remove history snapshot: %w", err)
+	}
+	return nil
+}
+
 // snapshotFiles returns snapshot filenames sorted newest-first.
 func (h *history) snapshotFiles() ([]string, error) {
 	active, err := h.activeConfigInfo()
@@ -507,7 +531,7 @@ func (h *history) pruneLocked() error {
 	var errs []error
 	for _, name := range names[keep:] {
 		id := strings.TrimSuffix(name, historyExt)
-		if err := h.removeSnapshot(id, active); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := h.pruneSnapshot(id, active); err != nil && !errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, err)
 		}
 	}

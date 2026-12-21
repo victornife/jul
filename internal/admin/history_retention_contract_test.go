@@ -32,7 +32,7 @@ func TestHistoryRetentionPrunesRawAndSidecarAsPair(t *testing.T) {
 	}
 }
 
-func TestHistoryRetentionReportsMetadataCleanupFailure(t *testing.T) {
+func TestHistoryRetentionMetadataDeleteFailurePreservesPair(t *testing.T) {
 	h := newHistory(t.TempDir(), 2)
 	seedHistoryWithMeta(t, h, 2)
 	entries, err := h.list()
@@ -41,20 +41,56 @@ func TestHistoryRetentionReportsMetadataCleanupFailure(t *testing.T) {
 	}
 	oldest := entries[len(entries)-1].ID
 	h.setRetention(1)
+	removeErr := errors.New("injected metadata delete failure")
 	h.remove = func(path string) error {
 		if filepath.Ext(path) == historyMetaExt {
-			return errors.New("injected metadata delete failure")
+			return removeErr
 		}
 		return os.Remove(path)
 	}
-	if err := h.pruneCurrent(); !errors.Is(err, errHistoryMetadataCleanup) {
+	if err := h.pruneCurrent(); !errors.Is(err, removeErr) {
 		t.Fatalf("expected prune degradation, got %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(h.dir, oldest+historyExt)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("snapshot after metadata cleanup failure: %v", err)
+	for _, ext := range []string{historyExt, historyMetaExt} {
+		if _, err := os.Stat(filepath.Join(h.dir, oldest+ext)); err != nil {
+			t.Fatalf("pair member %s removed after metadata failure: %v", ext, err)
+		}
 	}
-	if _, err := os.Stat(filepath.Join(h.dir, oldest+historyMetaExt)); err != nil {
-		t.Fatalf("metadata after cleanup failure: %v", err)
+	if _, err := h.get(oldest); err != nil {
+		t.Fatalf("snapshot is not available for rollback: %v", err)
+	}
+	h.remove = nil
+	if err := h.pruneCurrent(); err != nil {
+		t.Fatalf("retry prune: %v", err)
+	}
+	for _, ext := range []string{historyExt, historyMetaExt} {
+		if _, err := os.Stat(filepath.Join(h.dir, oldest+ext)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("pair member %s survived retry: %v", ext, err)
+		}
+	}
+}
+
+func TestHistorySnapshotRetentionPreservesRecoveryOnMetadataFailure(t *testing.T) {
+	h := newHistory(t.TempDir(), 1)
+	id, metaErr, err := h.snapshotWithMeta([]byte("value = 1\n"), &HistoryMetadata{Reason: historyReasonRecovery})
+	if err != nil || metaErr != nil {
+		t.Fatalf("snapshot: %v, metadata: %v", err, metaErr)
+	}
+	h.remove = func(path string) error {
+		if filepath.Ext(path) == historyMetaExt {
+			return os.ErrPermission
+		}
+		return os.Remove(path)
+	}
+	if _, err := h.snapshot([]byte("value = 2\n")); err != nil {
+		t.Fatalf("snapshot with best-effort retention: %v", err)
+	}
+	entries, err := h.list()
+	if err != nil || len(entries) != 2 || entries[1].ID != id || entries[1].Reason != historyReasonRecovery {
+		t.Fatalf("recovery snapshot after retention failure: %+v, %v", entries, err)
+	}
+	if _, err := h.get(id); err != nil {
+		t.Fatalf("recovery snapshot is not available for rollback: %v", err)
 	}
 }
 

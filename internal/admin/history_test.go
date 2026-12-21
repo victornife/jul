@@ -130,6 +130,9 @@ func TestHistoryProtectsConfigAliasAndReplacement(t *testing.T) {
 	if err := h.removeSnapshot(configID, active); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("delete after config replacement: %v", err)
 	}
+	if err := h.pruneSnapshot(configID, active); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("prune after config replacement: %v", err)
+	}
 	got, err := os.ReadFile(configPath)
 	if err != nil || string(got) != "current" {
 		t.Fatalf("active config after delete: %q, %v", got, err)
