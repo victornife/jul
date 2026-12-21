@@ -553,6 +553,11 @@ token = "\${env:DIAG_E2E_STATUS_TOKEN}"
         body: await page.getByRole("article", { name: "Diagnosis finding" }).ariaSnapshot(),
         contentType: "text/plain",
       });
+      if (process.env.JUL_DIAGNOSE_CAPTURE === "1") {
+        await testInfo.attach(`upstream-${verdict}.png`, {
+          body: await page.screenshot({ timeout: 4_000 }), contentType: "image/png",
+        });
+      }
     }
     const trajectoryCase = async (label: string, conclusion: string, data: object, flags: string[], credential = token) => {
       const response = await api.post("/api/v1/diagnose", { data, headers: { Authorization: `Bearer ${credential}` } });

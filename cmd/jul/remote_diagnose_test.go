@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -94,6 +95,57 @@ func TestAskJulHandoffChecksPermissionsAndTarget(t *testing.T) {
 	denied.Code = adminapi.DiagnosisPermissionDenied
 	if err := checkAskJulHandoff(context.Background(), client, denied, response, false); err == nil {
 		t.Fatal("permission-denied finding accepted")
+	}
+}
+
+func TestRemoteDiagnoseNativeQuestionsDoNotHandoff(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req adminapi.DiagnoseRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		if req.Question != adminapi.DiagnosisQuestionUpstream || req.Pool != "api" || req.Method != "" {
+			t.Errorf("invalid standalone pool request: %+v", req)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(adminapi.Diagnosis{
+			Schema: adminapi.DiagnosisSchemaV1, Code: adminapi.DiagnosisUpstreamNoEligible, Conclusion: adminapi.ConclusionObserved,
+			Scope: adminapi.DiagnosisScope{Question: req.Question, Pool: req.Pool},
+			Evidence: []adminapi.DiagnosisEvidence{
+				{Type: "observed", Source: "upstream.pool", PoolHealth: &adminapi.DiagnosisPoolHealth{Members: 1, ProbeIntervalMs: 1000}},
+				{Type: "observed", Source: "upstream.pool", Time: "2026-01-01T00:00:00Z", MemberHealth: &adminapi.DiagnosisMemberHealth{
+					Backend: "127.0.0.1:8081", Active: "healthy", Circuit: "available", Eligible: false, AtCapacity: true, ProbePassed: new(true),
+				}},
+			},
+		})
+	}))
+	defer ts.Close()
+	file := filepath.Join(t.TempDir(), "admin.token")
+	if err := os.WriteFile(file, []byte("test-diagnose-token-32-chars-00000"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	base := []string{"--endpoint", ts.URL, "--token-file", file}
+	withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
+		if code := cmdRemoteDiagnose(append(slices.Clone(base), "--question", "upstream", "--pool", "api")); code != 0 {
+			t.Fatal(code, errOut.String())
+		}
+		if !strings.Contains(out.String(), "1 serving members") || !strings.Contains(out.String(), "(at capacity); last probe passed true") {
+			t.Fatalf("missing operator pool/member evidence: %s", out)
+		}
+	})
+	for _, args := range [][]string{
+		{"--question", "upstream"},
+		{"--question", "upstream", "--pool", "api", "--ask"},
+		{"--question", "traffic", "--host", "test", "--path", "/"},
+		{"--question", "waf", "--trace-id", "test", "--request-id", "test"},
+		{"--question", "waf", "--event-id", "wev_0123456789abcdef0123456789abcdef", "--ask"},
+	} {
+		withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
+			if code := cmdRemoteDiagnose(append(slices.Clone(base), args...)); code == 0 {
+				t.Fatalf("invalid arguments %v succeeded: %s %s", args, out, errOut)
+			}
+		})
 	}
 }
 
