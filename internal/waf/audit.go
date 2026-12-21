@@ -132,7 +132,7 @@ func (w *auditWriter) Write(al plugintypes.AuditLog) error {
 		}
 		return w.writeLine(bts)
 	}
-	shape := measureAuditRecord(al)
+	shape := measureAuditRecord(al, ac.args)
 	ac.reconcileConstruction(shape.construction)
 	fmtCharge, err := ac.lease.Charge(inspection.AuditBytes, formatEstimate(shape, w.kind))
 	if err != nil {
@@ -188,6 +188,7 @@ func (w *auditWriter) writeLine(bts []byte) error {
 type auditTxCtx struct {
 	gov        *inspection.Governor
 	lease      *inspection.Lease
+	args       auditArgCounts
 	precharged uint64
 	extra      []*inspection.Charge
 	dropped    bool
@@ -397,10 +398,11 @@ func auditRelevant(st txAuditState, re *regexp.Regexp, status string) bool {
 	}
 }
 
-// Calibrated audit-record cost terms (internal/waf/audit_calibration_test.go
-// checks them against the pinned Coraza with CRS).
+// Calibrated audit-record cost terms, checked against Coraza with CRS.
 const (
 	auditRecordBaseBytes   = 4 << 10
+	auditRequestBodyBytes  = 8 << 10 // Part C reader, small allocations and truncation marker.
+	auditArgEntryBytes     = 192     // Copied map, key list, and per-key slices (not string bytes).
 	auditHeaderEntryBytes  = 128
 	auditFileEntryBytes    = 512
 	auditMessageEntryBytes = 512
@@ -418,6 +420,7 @@ const (
 // auditPrecheck is what Jul knows before ProcessLogging builds a record.
 type auditPrecheck struct {
 	parts             types.AuditLogParts
+	args              auditArgCounts
 	reqHeaderCount    uint64
 	reqHeaderBytes    uint64
 	bodyBytes         uint64
@@ -432,6 +435,37 @@ type auditPrecheck struct {
 
 type auditedRule interface {
 	Audit() bool
+}
+
+type auditArgCounts struct {
+	queryAndPath uint64
+	post         uint64
+}
+
+func auditValueCount(c interface{ FindAll() []types.MatchData }) uint64 {
+	if counter, ok := c.(interface{ TotalValues() int }); ok {
+		return uint64(counter.TotalValues())
+	}
+	return uint64(len(c.FindAll()))
+}
+
+func countAuditArgs(v plugintypes.TransactionVariables) auditArgCounts {
+	return auditArgCounts{
+		queryAndPath: auditValueCount(v.ArgsGet()) + auditValueCount(v.ArgsPath()),
+		post:         auditValueCount(v.ArgsPost()),
+	}
+}
+
+func (a auditArgCounts) copyCost(parts types.AuditLogParts) uint64 {
+	// Coraza always snapshots GET and path arguments and recopies them with
+	// POST arguments for each C or I part.
+	n := a.queryAndPath
+	for _, p := range parts {
+		if p == types.AuditLogPartRequestBody || p == types.AuditLogPartRequestBodyAlternative {
+			n += a.queryAndPath + a.post
+		}
+	}
+	return auditArgEntryBytes * n
 }
 
 // errorLogBound bounds len(mr.ErrorLog()): each quoted field expands at
@@ -479,12 +513,12 @@ func partIndex(parts types.AuditLogParts, p types.AuditLogPart) int {
 // constructionEstimate bounds the bytes tx.AuditLog() allocates for the
 // declared parts.
 func constructionEstimate(p auditPrecheck) uint64 {
-	n := uint64(auditRecordBaseBytes)
+	n := auditRecordBaseBytes + p.args.copyCost(p.parts)
 	if hasPart(p.parts, types.AuditLogPartRequestHeaders) {
 		n += auditHeaderEntryBytes*p.reqHeaderCount + 4*p.reqHeaderBytes
 	}
 	if hasPart(p.parts, types.AuditLogPartRequestBody) {
-		n += 4 * p.bodyBytes
+		n += auditRequestBodyBytes + 4*p.bodyBytes
 	}
 	if hasPart(p.parts, types.AuditLogPartIntermediaryResponseBody) {
 		n += 2 * p.respBodyBytes
@@ -509,10 +543,8 @@ func constructionEstimate(p auditPrecheck) uint64 {
 		m := uint64(len(mr.MatchedDatas()))
 		switch {
 		case k && h && hi < ki:
-			// Coraza fills a K entry's ErrorLog only when H precedes K in
-			// the parts; each one re-walks all of the rule's matches, so
-			// the cost is quadratic in m.
-			n += m * (auditMessageEntryBytes + auditErrorLogAlloc*errorLogBound(mr, p))
+			// Coraza builds one ErrorLog per rule when H precedes K.
+			n += m*auditMessageEntryBytes + auditErrorLogAlloc*errorLogBound(mr, p)
 		case k:
 			n += m * auditMessageEntryBytes
 		default:
@@ -549,9 +581,9 @@ func (s *auditShape) headers(h map[string][]string) uint64 {
 	return bytes
 }
 
-func measureAuditRecord(al plugintypes.AuditLog) auditShape {
+func measureAuditRecord(al plugintypes.AuditLog, args auditArgCounts) auditShape {
 	var s auditShape
-	s.construction = auditRecordBaseBytes
+	s.construction = auditRecordBaseBytes + args.copyCost(al.Parts())
 	t := al.Transaction()
 	if t == nil {
 		return s
@@ -574,6 +606,9 @@ func measureAuditRecord(al plugintypes.AuditLog) auditShape {
 		body := req.Body()
 		s.str(body)
 		s.construction += 4 * uint64(len(body))
+		if hasPart(al.Parts(), types.AuditLogPartRequestBody) {
+			s.construction += auditRequestBodyBytes
+		}
 		for _, f := range req.Files() {
 			s.str(f.Name())
 			s.str(f.Mime())
@@ -700,12 +735,21 @@ func (f *Firewall) prepareAudit(tx types.Transaction, a *wafAdmission, respHeade
 		a.gov.NoteAuditDrop(inspection.AuditDropBudget)
 		return
 	}
+	state, ok := txState(tx)
+	if !ok {
+		disableTxAudit(tx)
+		a.gov.NoteAuditDrop(inspection.AuditDropBudget)
+		return
+	}
+	vars := state.Variables()
+	a.audit.args = countAuditArgs(vars)
 	if !auditRelevant(st, f.audit.relevantStatus, statusString(status)) {
 		// Coraza writes nothing; a phase-5 change is reconciled in Write.
 		return
 	}
 	p := auditPrecheck{
 		parts:          st.parts,
+		args:           a.audit.args,
 		reqHeaderCount: a.reqHeaderCount,
 		reqHeaderBytes: a.reqHeaderBytes,
 		bodyBytes:      a.bodyBytes,
@@ -724,8 +768,8 @@ func (f *Firewall) prepareAudit(tx types.Transaction, a *wafAdmission, respHeade
 	if ic != nil {
 		p.respBodyBytes = ic.respBodyBytes
 	}
-	if s, ok := txState(tx); ok {
-		p.files = uint64(len(s.Variables().Files().FindAll()))
+	if hasPart(st.parts, types.AuditLogPartUploadedFiles) {
+		p.files = auditValueCount(vars.Files())
 	}
 	est := constructionEstimate(p)
 	if _, err := a.charge(inspection.AuditBytes, est); err != nil {

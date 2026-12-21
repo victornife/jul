@@ -242,8 +242,8 @@ type WAFConfig struct {
 	RequestBodyLimit Size `toml:"request_body_limit"`
 	// ResponseBodyCheck enables inspection of text/plain, text/html and
 	// text/xml response bodies (phase 4) with or without CRS; false disables it.
-	// Operator SecResponseBodyAccess/SecResponseBodyMimeType directives override
-	// it. It buffers in-scope responses up to Coraza's response-body limit and so
+	// Operators can override access and add or clear MIME types with directives.
+	// It buffers in-scope responses up to Coraza's response-body limit and so
 	// adds latency and memory; leave it off unless outbound rules are needed.
 	ResponseBodyCheck bool `toml:"response_body_check"`
 }

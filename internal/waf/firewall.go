@@ -177,6 +177,13 @@ func New(ctx context.Context, cfg config.WAFConfig, opts Options) (*Firewall, er
 		_ = closeWAF(w)
 		return nil, err
 	}
+	for _, field := range []string{"RequestBodyLimit", "ResponseBodyLimit"} {
+		if _, err := txBodyLimit(probe, field); err != nil {
+			_ = probe.Close()
+			_ = closeWAF(w)
+			return nil, err
+		}
+	}
 	if _, ok := innerTx(probe); !ok && enforceGoverned {
 		_ = probe.Close()
 		_ = closeWAF(w)
@@ -523,8 +530,9 @@ func buildDirectives(cfg config.WAFConfig) (string, error) {
 	}
 
 	// Jul's response-inspection default follows the embedded configuration and
-	// precedes operator files and inline rules, so a deliberate operator
-	// SecResponseBodyAccess / SecResponseBodyMimeType still wins (#698). It is
+	// precedes operator files and inline rules so they can override it (#698).
+	// The clear prevents Coraza's additive MIME directive from retaining the
+	// embedded selection (or adding a second copy of the same defaults). It is
 	// a directive rather than a coraza.WAFConfig option because Coraza applies
 	// those options after every directive, overriding the operator.
 	// The MIME selection is set either way, so an operator who only turns
@@ -534,7 +542,7 @@ func buildDirectives(cfg config.WAFConfig) (string, error) {
 	} else {
 		b.WriteString("SecResponseBodyAccess Off\n")
 	}
-	fmt.Fprintf(&b, "SecResponseBodyMimeType %s\n", strings.Join(DefaultResponseBodyMimeTypes, " "))
+	fmt.Fprintf(&b, "SecResponseBodyMimeTypesClear\nSecResponseBodyMimeType %s\n", strings.Join(DefaultResponseBodyMimeTypes, " "))
 
 	for i, path := range cfg.DirectivesFiles {
 		if strings.ContainsAny(path, "\r\n") {
@@ -665,7 +673,7 @@ func compiledEngine(w coraza.WAF) (reflect.Value, error) {
 // engineState is the compiled, request-independent engine configuration
 // after every directive (embedded, generated and operator) was applied.
 // Request-specific ctl: actions can still change a single transaction, but
-// body buffers keep the compiled limits as their capacity.
+// Jul's connector never buffers more than the compiled limits.
 type engineState struct {
 	responseBodyAccess    bool
 	responseBodyMimeTypes []string

@@ -200,6 +200,10 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ### Changed
 
+- Upgrade Coraza to v3.8.2. Custom `SecResponseBodyMimeType` directives now
+  append to the inspection list. To replace it, use `SecResponseBodyMimeTypesClear`
+  first. Jul's default list and compiled body limits are unchanged.
+
 - Keep Git hooks local and incremental: pre-push checks changed Go packages,
   safely skips incompatible optional lint or Python tooling, and the legacy
   pre-commit install script delegates to the canonical staged-gofmt hook.
