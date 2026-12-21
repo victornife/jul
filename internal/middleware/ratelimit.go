@@ -204,6 +204,7 @@ func RateLimit(lim Limiter, key KeyFunc, onLimited func()) Middleware {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ok, retryAfter := lim.Allow(key(r))
 			if !ok {
+				RecordTrafficDecision(r.Context(), TrafficRateRejected)
 				if retryAfter > 0 {
 					secs := int((retryAfter + time.Second - 1) / time.Second)
 					if secs < 1 {

@@ -67,6 +67,9 @@ func TestProjectDiagnosisRejectsInvalidAndStaleFindings(t *testing.T) {
 		{"code", func(d *Diagnosis) { d.Code = "private" }, "is invalid"},
 		{"unsupported evidence", func(d *Diagnosis) { d.Evidence[0].Fact = "private" }, "unsupported evidence"},
 		{"invalid tuple", func(d *Diagnosis) { d.Evidence[0].Source = "cache.decisions" }, "is invalid"},
+		{"upstream route fallback", func(d *Diagnosis) { d.Scope.Question = DiagnosisQuestionUpstream }, "does not support"},
+		{"traffic route fallback", func(d *Diagnosis) { d.Scope.Question = DiagnosisQuestionTraffic }, "does not support"},
+		{"waf route fallback", func(d *Diagnosis) { d.Scope.Question = DiagnosisQuestionWAF }, "does not support"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := Diagnosis{

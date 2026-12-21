@@ -85,7 +85,7 @@ families:
   topics: ['upstreams-*', 'health-*', config-upstreams]
   surfaces:
     cli: [jul check, jul diagnose, jul status]
-    api: [/api/v1/diagnose]
+    api: [/api/v1/diagnose, '/api/v1/upstreams/{name}']
     console: [Operations → Diagnose]
   explain:
     level: qualified
@@ -94,9 +94,10 @@ families:
       passive-health-neutral-attempts-full]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose:
-    level: partial
-    note: Upstream attempts and the responding backend inside a route finding;
-      no standalone upstream or health diagnosis.
+    level: qualified
+    note: 'Native upstream pool owner; Lean CLI/API and Console: U1–U6 cover
+      a bounded current pool view, probe state, stale and denied references,
+      and a static HTTP(S) pool retry with an exact completed request in a full tail.'
     evidence: ../examples/ask-jul-baseline/diagnose/ground-truth.json
   propose:
     level: unavailable
@@ -147,9 +148,9 @@ families:
   docs: [waf.md]
   topics: ['waf-*', cli-jul-waf, remote-waf-outcome-events-jul-waf-events]
   surfaces:
-    cli: [jul waf <subcmd>, jul waf events]
-    api: [/api/v1/waf/events]
-    console: [Security → WAF]
+    cli: [jul waf <subcmd>, jul waf events, jul diagnose]
+    api: [/api/v1/waf/events, /api/v1/diagnose]
+    console: [Security → WAF, Operations → Diagnose]
   explain:
     level: qualified
     cases: [waf-location-lean, waf-location-full, waf-mode-lean, waf-mode-full, waf-config-spelled-out-lean,
@@ -157,10 +158,12 @@ families:
       http3-with-waf-http3-only, firewall-words-apart-waf-only]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose:
-    level: deferred
-    note: Needs its own feature-domain tranche once operator tasks and evidence
-      owners are known. Use jul waf events meanwhile.
-    evidence: https://github.com/victornife/jul/issues/804
+    level: qualified
+    note: 'Native WAF investigation owner; CLI/API and Console: W1–W10 cover
+      capability absence without waf and exact retained, policy-bound events
+      with waf, including an override event in a full ring. Client request
+      and trace IDs remain hints only.'
+    evidence: ../examples/ask-jul-baseline/diagnose/ground-truth.json
   propose:
     level: deferred
     note: Tuning stays on jul waf evaluate and its reviewable exceptions.
@@ -354,9 +357,9 @@ families:
   topics: [config-rate-limit, upstreams-admission-and-overload-control, 'ratelimit-*',
     'download-*', 'upload-*']
   surfaces:
-    cli: [jul check]
-    api: []
-    console: [Traffic]
+    cli: [jul check, jul diagnose]
+    api: [/api/v1/diagnose]
+    console: [Traffic, Operations → Diagnose]
   explain:
     level: qualified
     cases: [traffic-rate-and-connection-limits-lean, traffic-rate-and-connection-limits-full,
@@ -367,7 +370,13 @@ families:
       traffic-console-policy-enabled, traffic-download-post-follow-up, traffic-switch-from-acme,
       traffic-switch-from-tls-lean, download-pacing-enable-size-lean, download-pacing-enable-size-full]
     evidence: https://github.com/victornife/jul/issues/804
-  diagnose: {level: unavailable, note: Use the quota and pacing metrics.}
+  diagnose:
+    level: qualified
+    note: 'Native traffic-control owners via the completed-request tail; Lean
+      CLI/API and Console: T1–T9 cover rate, quota, early admission and terminal
+      POST response/upload admission refusals. No pre-ID connection refusal,
+      successful pacing wait or later body-phase attribution.'
+    evidence: ../examples/ask-jul-baseline/diagnose/ground-truth.json
   propose: {level: unavailable, note: Edit policy with jul plan and jul apply.}
   apply_verify: {level: unavailable, note: Use jul status after a native apply.}
 

@@ -58,6 +58,7 @@ func BuildAdminDeps(productName, version string, src config.Source, subsystems S
 	deps.ObserveManagedApplyLookup = subsystems.Metrics.ObserveManagedApplyLookup
 	deps.EgressBlocked = subsystems.Metrics.EgressBlocked
 	deps.RecentLogs = subsystems.LogTail.Snapshot
+	deps.LookupRecentRequest = subsystems.LogTail.LookupRequest
 	deps.SubscribeLogs = subsystems.LogTail.Subscribe
 
 	deps.PluginsCompiled = subsystems.PluginsCompiled

@@ -56,9 +56,11 @@ func quotaMiddleware(binding *quotaBinding, operation string, logger *slog.Logge
 			}
 			switch decision.Reason {
 			case quota.ReasonStaleAuthorization:
+				middleware.RecordTrafficDecision(r.Context(), middleware.TrafficQuotaStale)
 				w.Header().Set("Retry-After", "1")
 				http.Error(w, "503 Service Unavailable", http.StatusServiceUnavailable)
 			case quota.ReasonOperationCapacity:
+				middleware.RecordTrafficDecision(r.Context(), middleware.TrafficQuotaCapacity)
 				http.Error(w, "503 Service Unavailable", http.StatusServiceUnavailable)
 			default:
 				if binding.mode == "observe" {
@@ -71,6 +73,7 @@ func quotaMiddleware(binding *quotaBinding, operation string, logger *slog.Logge
 				if release != nil {
 					release()
 				}
+				middleware.RecordTrafficDecision(r.Context(), middleware.TrafficQuotaRejected)
 				if decision.RetryAfter > 0 {
 					seconds := int((decision.RetryAfter + time.Second - 1) / time.Second)
 					if seconds < 1 {

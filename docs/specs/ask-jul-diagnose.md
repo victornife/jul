@@ -659,6 +659,126 @@ selector, the policy and decision sections, the missing-permission note and
 the cache-topic handoff to Ask Jul. Packaged run evidence:
 [2026-12-16-804-cache-diagnose](../reviews/evidence/2026-12-16-804-cache-diagnose/run-commands.txt).
 
+## Named upstream pool
+
+`jul diagnose --question upstream --pool apipool` reads the serving handler's
+named HTTP pool snapshot. Add `--pool-scheme https` for the separate HTTPS pool.
+In **Operations → Diagnose**, select **Is this upstream pool eligible to serve?**
+and enter the same pool. No request is sent, no provider is used, and Lean
+supports this operation without `askjul`.
+
+`status:read` owns the pool evidence. The finding shows the serving membership
+count and whether discovery supplies it. For each displayed member it separates
+the last probe's outcome and time from its hysteresis verdict, its passive
+circuit state, and whether the current backend capacity cap excludes it. The
+selection eligibility is a point-in-time read, not a reserved slot, a health
+guarantee, or a statement about an earlier request.
+
+To inspect a retry, add `--request-id`, `--host` and `--path` (and the request's
+method, scheme, or listener where needed). This reads the exact request's
+access-tail attempts only with `observability:read`. This path requires a
+verifiable static proxy pool, one unambiguous record in the serving generation,
+and a complete attempt sequence. Dynamic membership, missing or masked labels
+and ambiguous request scopes cannot establish a retry for the selected pool.
+
+Target mismatch, superseded references, and denied authority stop evidence
+access. A membership or serving change invalidates the snapshot. An over-limit
+or incomplete read cannot produce a positive inference from its prefix. In a
+complete standalone view, any probe from before generation activation, from
+the future, or older than twice the configured interval yields
+`evidence.stale_generation`. Pending and disabled probes are distinct and
+yield `upstream.health_unknown`, as does a missing pool. A complete current
+view yields `upstream.eligible` or `upstream.no_eligible_members`. With a
+request reference the separately bound retry/responder may produce
+`upstream.retry_observed`, even when there is no active probe verdict; the
+current member view never explains the earlier retry.
+
+The member view reads up to 32 members and reserves 32 KiB of the shared 1 MiB
+evidence budget for their projection. The access-log owner keeps a request-ID
+index over all 512 retained records, evicting index entries with the ring.
+The exact lookup reads at most one record, even when the tail is full, and
+returns ambiguous if that ID occurs more than once. The matched record must fit
+the remaining byte budget. The two-second deadline and one in-flight slot per
+principal still apply. Check the named pool at `GET /api/v1/upstreams/{name}`, the
+[active probe settings](../health.md), and, for a retry, the authorized
+access-log tail. Neither Ask Jul nor proposal review consumes this finding.
+
+The live [fixture ground truth](../../examples/ask-jul-baseline/diagnose/ground-truth.json)
+defines `U1` (disabled), `U2` (request evidence denied), `U3` (superseded),
+`U4`/`U5` (active exclusion and recovery), and `U6` (retry and responder in a full tail).
+
+## Traffic protection
+
+```sh
+jul diagnose --profile lab --question traffic --host localhost:18081 \
+  --path /diagnose-rate --request-id T1-rate
+```
+
+Use the original method and scheme, and set `--listen` when more than one
+serving listener accepts the host. In **Operations → Diagnose**, select
+**Which traffic control refused this request?** The access-log tail must be
+enabled and the principal needs both `status:read` and `observability:read`.
+Lean supports this without `askjul`.
+
+`traffic.decision_observed` requires one current completed record, bound to the
+request method, host, path, scheme and listener. Legacy rate limiting,
+enforced application quotas and early admission record refusal categories at
+the decision owner. The supported pacing decisions are terminal admission
+refusals for opted-in POST response credit and the upload's first-grant
+admission; they occur before dispatch. A matching upstream status, a slow
+request and missing or evicted evidence cannot establish a local refusal.
+Use the [traffic-control status and metrics](../ratelimit.md), the
+[download failure counters](../download-pacing.md), or the
+[upload admission counters](../upload-pacing.md) for context. Connection
+caps can refuse traffic before an HTTP request ID exists; check listener
+counters instead. Successful waits, later body pacing and observed-only quota
+decisions are not attributed by this question.
+
+The read is limited to 512 tail entries and 1 MiB of record data, including
+internal request correlation fields. A duplicate
+ID, incompatible scope or conflicting decisions yields `evidence.ambiguous`;
+no corroborating record yields `traffic.no_decision_evidence`. The
+[fixture ground truth](../../examples/ask-jul-baseline/diagnose/ground-truth.json)
+defines `T1`–`T9`.
+
+## WAF transaction
+
+```sh
+jul diagnose --profile lab --question waf --event-id "$JUL_WAF_EVENT_ID"
+```
+
+Copy the Jul-issued ID from `X-Jul-WAF-Event` or the authorized `jul waf events`
+view for a detect-only match. In **Operations → Diagnose**, select **What did
+WAF record for this transaction?** Request/trace ID hints alone never establish
+identity and return `waf.unbound_hint`. The server must include `waf`; callers
+need `status:read` and `observability:read`.
+
+The bounded investigation ring holds up to 256 records for 15 minutes, at
+4 KiB per event. The exact lookup charges 128 bytes of metadata per inspected
+slot, including expired ones, and 4 KiB for each copied match (at most two,
+to detect duplicate IDs). It projects at most one event. A current override
+event also requires complete route coordinates and an exact match in up to 64 compiled
+override entries, charged at 2 KiB each against the shared budget. A full ring
+and the maximum override view fit within 320 records and 164 KiB when an
+exact match is unique. An exact retained event bound to the serving generation
+and compiled policy returns `waf.event_observed`.
+It keeps mode, phases, outcome, origin contact/status, client status and partial
+delivery separate; it does not copy matched rule details or request data. A
+superseded generation or policy yields historical context only. On a non-WAF
+build the result is `waf.capability_unavailable`; disabled collection and a
+missing event are `waf.evidence_disabled` and `waf.no_event` respectively.
+None establishes that a request passed inspection. See the
+[investigation event view](../waf.md#bounded-waf-outcome-investigation-632-and-gateway-posture-633)
+and [fixture ground truth](../../examples/ask-jul-baseline/diagnose/ground-truth.json),
+`W1`–`W10`, including an exact override event in a full ring.
+
+For both questions, selector rejection precedes evidence access. The handler
+then checks target, authority, reference generation and read admission in that
+order. Readers enforce the two-second deadline and one-in-flight slot per
+principal; authority and serving identity must still hold before evidence can
+be returned. Exceeded limits return `evidence.limit_reached`, not a conclusion
+from a prefix.
+
 ## Decision request for #62 / #113
 
 Select #792 for implementation with this exact scope. This supersedes the

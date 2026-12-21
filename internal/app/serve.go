@@ -551,6 +551,7 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 	// The serving generation's compiled WAF policy (#440), never the on-disk
 	// candidate.
 	deps.WAFEffective = f.WAFEffective
+	deps.WAFDiagnosisPolicy = f.WAFDiagnosisPolicy
 	deps.EvaluateWAF = f.HandleAdminWAFEvaluate
 	deps.WAFInvestigation = f.WAFInvestigationSnapshot
 	deps.ObserveSecurityPosture = metrics.ObserveSecurityPostureFindings
@@ -620,6 +621,7 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 	// Make the live bound-listener snapshot available to the admin overview
 	// for the pending-restart check (R9-11).
 	deps.LiveSnapshot = srv.LiveSnapshot
+	deps.PoolHealth = srv.ReadPoolHealth
 
 	// Re-wire the reload trigger so admin apply sends a typed ReloadRequest
 	// carrying the exact preflight candidate. The candidate is part of the

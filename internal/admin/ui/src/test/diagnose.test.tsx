@@ -167,7 +167,12 @@ function cacheFinding(): Diagnosis {
       fact: "decision",
       host: "127.0.0.1:18081",
       path: "/api/",
-      decision: { reason: "response_stored", stage: "publication", for_request: true, background: true },
+      decision: {
+        reason: "response_stored",
+        stage: "publication",
+        for_request: true,
+        background: true,
+      },
     },
     {
       type: "observed",
@@ -292,6 +297,139 @@ function renderDiagnosePanel() {
 }
 
 describe("diagnose panel", () => {
+  it("requires exactly one WAF selector and suppresses a forged route handoff", async () => {
+    const api = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      expect(requestBody(init)).toEqual({ question: "waf", event_id: eventID });
+      return Promise.resolve(json(s1Finding()));
+    });
+    const eventID = "wev_0123456789abcdef0123456789abcdef";
+    globalThis.fetch = api;
+    renderDiagnosePanel();
+    fireEvent.click(screen.getByLabelText("What did WAF record for this transaction?"));
+    const button = screen.getByRole("button", { name: "Diagnose" });
+    const event = screen.getByLabelText("WAF event ID");
+    const hint = screen.getByLabelText("WAF request ID hint");
+    expect(button).toBeDisabled();
+    fireEvent.change(event, { target: { value: "not-issued" } });
+    expect(button).toBeDisabled();
+    fireEvent.change(event, { target: { value: eventID } });
+    fireEvent.change(hint, { target: { value: "client-request" } });
+    expect(button).toBeDisabled();
+    expect(api).not.toHaveBeenCalled();
+    fireEvent.change(hint, { target: { value: "" } });
+    fireEvent.click(button);
+    expect(await screen.findByRole("alert")).toHaveTextContent("answered a different question");
+    expect(screen.queryByLabelText("Diagnosis finding")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Open Ask Jul|Review route correction/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("requires a traffic request ID and renders only its authorized owner evidence", async () => {
+    globalThis.fetch = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      expect(requestBody(init)).toEqual({
+        question: "traffic",
+        method: "GET",
+        host: "127.0.0.1:18081",
+        path: "/rate/",
+        request_id: "traffic-id",
+      });
+      return Promise.resolve(
+        json({
+          ...finding(),
+          scope: {
+            question: "traffic",
+            method: "GET",
+            host: "127.0.0.1:18081",
+            path: "/rate/",
+            request_id: "traffic-id",
+          },
+          code: "traffic.decision_observed",
+          conclusion: "observed",
+          evidence: [
+            {
+              type: "observed",
+              source: "access_log.tail",
+              status: 429,
+              traffic_decision: {
+                control: "rate_limit",
+                phase: "request",
+                decision: "refused",
+                category: "rate",
+              },
+            },
+          ],
+        }),
+      );
+    });
+    renderDiagnosePanel();
+    fireEvent.click(screen.getByLabelText("Which traffic control refused this request?"));
+    fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
+      target: { value: "127.0.0.1:18081" },
+    });
+    fireEvent.change(screen.getByLabelText("Path (no query)"), { target: { value: "/rate/" } });
+    const button = screen.getByRole("button", { name: "Diagnose" });
+    expect(button).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Request ID (X-Request-ID)"), {
+      target: { value: "traffic-id" },
+    });
+    fireEvent.click(button);
+    expect(await screen.findByLabelText("Traffic-control evidence")).toHaveTextContent(
+      "rate_limit: refused (rate) at request; client status 429",
+    );
+    expect(screen.getByLabelText("Next check")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Simulated route")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Open Ask Jul/ })).not.toBeInTheDocument();
+  });
+
+  it("diagnoses a standalone upstream pool without route fields or Ask Jul handoff", async () => {
+    const d: Diagnosis = {
+      ...finding(),
+      code: "upstream.eligible",
+      conclusion: "observed",
+      scope: {
+        question: "upstream",
+        pool: "api",
+        pool_scheme: "http",
+        method: "",
+        host: "",
+        path: "",
+      },
+      evidence: [
+        {
+          type: "observed",
+          source: "upstream.pool",
+          member_health: {
+            backend: "127.0.0.1:18083",
+            eligible: true,
+            active: "healthy",
+            circuit: "available",
+            at_capacity: false,
+            probe_passed: true,
+          },
+          time: "2026-12-13T20:00:00Z",
+        },
+      ],
+    };
+    const api = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      expect(requestBody(init)).toEqual({ question: "upstream", pool: "api", pool_scheme: "http" });
+      return Promise.resolve(json(d));
+    });
+    globalThis.fetch = api;
+    renderDiagnosePanel();
+    fireEvent.click(screen.getByLabelText("Is this upstream pool eligible to serve?"));
+    const button = screen.getByRole("button", { name: "Diagnose" });
+    fireEvent.change(screen.getByLabelText("Upstream pool"), { target: { value: "not/a/pool" } });
+    expect(button).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Upstream pool"), { target: { value: "api" } });
+    fireEvent.click(button);
+    expect(await screen.findByLabelText("Serving pool health")).toHaveTextContent(
+      "127.0.0.1:18083: active healthy; circuit available; eligible; last probe passed",
+    );
+    expect(screen.getByLabelText("Next check")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Open Ask Jul/ })).not.toBeInTheDocument();
+  });
+
   it("sends the scope and renders simulation, observation and attribution separately", async () => {
     const bodies: unknown[] = [];
     globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {

@@ -2984,7 +2984,7 @@
     "/api/v1/diagnose": {
       "post": {
         "operationId": "diagnoseRequest",
-        "summary": "Explain one request against the serving snapshot and the access-log tail without sending traffic or changing state. Request evidence additionally needs observability:read.",
+        "summary": "Explain one request or inspect one serving upstream pool without sending traffic or changing state. Request evidence additionally needs observability:read.",
         "tags": [
           "status"
         ],
@@ -8340,6 +8340,9 @@
       "DiagnoseRequest": {
         "type": "object",
         "properties": {
+          "event_id": {
+            "type": "string"
+          },
           "host": {
             "type": "string"
           },
@@ -8353,6 +8356,12 @@
             "type": "string"
           },
           "path": {
+            "type": "string"
+          },
+          "pool": {
+            "type": "string"
+          },
+          "pool_scheme": {
             "type": "string"
           },
           "question": {
@@ -8369,12 +8378,11 @@
           },
           "target": {
             "$ref": "#/components/schemas/DiagnosisTarget"
+          },
+          "trace_id": {
+            "type": "string"
           }
         },
-        "required": [
-          "host",
-          "path"
-        ],
         "additionalProperties": false
       },
       "Diagnosis": {
@@ -8554,11 +8562,64 @@
           "host": {
             "type": "string"
           },
+          "member_health": {
+            "type": "object",
+            "properties": {
+              "active": {
+                "type": "string"
+              },
+              "at_capacity": {
+                "type": "boolean"
+              },
+              "backend": {
+                "type": "string"
+              },
+              "circuit": {
+                "type": "string"
+              },
+              "eligible": {
+                "type": "boolean"
+              },
+              "probe_passed": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "active",
+              "at_capacity",
+              "backend",
+              "circuit",
+              "eligible"
+            ],
+            "additionalProperties": false
+          },
           "method": {
             "type": "string"
           },
           "path": {
             "type": "string"
+          },
+          "pool_health": {
+            "type": "object",
+            "properties": {
+              "dynamic": {
+                "type": "boolean"
+              },
+              "members": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "probe_interval_ms": {
+                "type": "integer",
+                "format": "int64"
+              }
+            },
+            "required": [
+              "dynamic",
+              "members",
+              "probe_interval_ms"
+            ],
+            "additionalProperties": false
           },
           "request_id": {
             "type": "string"
@@ -8579,11 +8640,89 @@
           "time": {
             "type": "string"
           },
+          "traffic_decision": {
+            "type": "object",
+            "properties": {
+              "category": {
+                "type": "string"
+              },
+              "control": {
+                "type": "string"
+              },
+              "decision": {
+                "type": "string"
+              },
+              "phase": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "category",
+              "control",
+              "decision",
+              "phase"
+            ],
+            "additionalProperties": false
+          },
           "type": {
             "type": "string"
           },
           "upstream_reason": {
             "type": "string"
+          },
+          "waf_event": {
+            "type": "object",
+            "properties": {
+              "client_status": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "event_id": {
+                "type": "string"
+              },
+              "historical": {
+                "type": "boolean"
+              },
+              "mode": {
+                "type": "string"
+              },
+              "origin_reached": {
+                "type": "boolean"
+              },
+              "origin_status": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "outcome": {
+                "type": "string"
+              },
+              "partial_response_delivered": {
+                "type": "boolean"
+              },
+              "phases_evaluated": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "policy_digest": {
+                "type": "string"
+              },
+              "would_interrupt": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "event_id",
+              "mode",
+              "origin_reached",
+              "outcome",
+              "partial_response_delivered",
+              "phases_evaluated",
+              "policy_digest",
+              "would_interrupt"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [
@@ -8701,6 +8840,9 @@
       "DiagnosisScope": {
         "type": "object",
         "properties": {
+          "event_id": {
+            "type": "string"
+          },
           "host": {
             "type": "string"
           },
@@ -8716,6 +8858,12 @@
           "path": {
             "type": "string"
           },
+          "pool": {
+            "type": "string"
+          },
+          "pool_scheme": {
+            "type": "string"
+          },
           "question": {
             "type": "string"
           },
@@ -8723,6 +8871,9 @@
             "type": "string"
           },
           "scheme": {
+            "type": "string"
+          },
+          "trace_id": {
             "type": "string"
           }
         },

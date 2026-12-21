@@ -248,6 +248,7 @@ func routeCorrectionDiffOnlyRemovesS1Route(execution patchBatchExecution) bool {
 
 func eligibleRouteCorrectionFinding(d adminapi.Diagnosis) bool {
 	if d.Schema != adminapi.DiagnosisSchemaV1 ||
+		(d.Scope.Question != "" && d.Scope.Question != adminapi.DiagnosisQuestionRoute) ||
 		d.Code != adminapi.DiagnosisRouteUnexpectedSelection ||
 		d.Conclusion != adminapi.ConclusionLikely ||
 		d.Simulation.Intent != "differs" ||

@@ -37,6 +37,7 @@ import (
 	"jul/internal/observability"
 	"jul/internal/rbac"
 	"jul/internal/server"
+	"jul/internal/upstream"
 	"jul/internal/versionid"
 	"jul/internal/waf"
 )
@@ -397,6 +398,7 @@ type Deps struct {
 	// server. Used by PendingRestartCheck to evaluate listener rebind against
 	// actually-bound addresses rather than the on-disk baseline.
 	LiveSnapshot func() server.LiveSnapshot
+	PoolHealth   func(uint64, upstream.PoolSnapshotKey, int) (upstream.PoolHealth, bool, func() bool)
 
 	// StreamStatus reports the most recent L4 stream-proxy reload outcome for the
 	// Console Overview. Because stream listeners reload asynchronously after the
@@ -449,6 +451,8 @@ type Deps struct {
 	// from the bounded ring buffer for the Console v2 Operations Log tab
 	// (Phase 4g). Nil omits the tab.
 	RecentLogs func(limit int) []observability.LogEntry
+	// LookupRecentRequest returns a record only when its ID is unique in the tail.
+	LookupRecentRequest func(id string) (observability.LogEntry, int)
 	// SubscribeLogs registers a live follower for the Operations Log stream. It
 	// returns a receive channel of new entries and an unsubscribe function the
 	// caller must invoke when the stream closes. Nil disables log streaming.
@@ -478,7 +482,8 @@ type Deps struct {
 
 	// WAFEffective returns the WAF policy the serving handler generation
 	// enforces (#440). Nil omits waf_effective from /api/security.
-	WAFEffective func() *WAFEffectivePolicy
+	WAFEffective       func() *WAFEffectivePolicy
+	WAFDiagnosisPolicy func() *WAFEffectivePolicy
 
 	// EvaluateWAF runs or records a bounded synthetic fixture evaluation for
 	// the serving or candidate WAF policy (#630).

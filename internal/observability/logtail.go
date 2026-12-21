@@ -54,7 +54,10 @@ type LogEntry struct {
 	// ClientPath is the sanitized path the client sent when a location rewrite
 	// changed it to Path, or "". It is kept for request correlation and is not
 	// part of the tail's wire form.
-	ClientPath string `json:"-"`
+	ClientPath      string                     `json:"-"`
+	Traffic         middleware.TrafficDecision `json:"-"`
+	ServingListener string                     `json:"-"`
+	TLS             bool                       `json:"-"`
 }
 
 // UpstreamAttemptEntry is one upstream attempt in a log-tail entry. Outcome is
@@ -78,6 +81,13 @@ type LogTail struct {
 	next int
 	full bool
 	subs map[chan LogEntry]struct{}
+	byID map[string]requestSlots
+}
+
+type requestSlots struct {
+	count int
+	// XOR permits recovering the sole slot after a duplicate is overwritten.
+	xor int
 }
 
 // NewLogTail returns a LogTail retaining the most recent capacity entries. A
@@ -89,6 +99,7 @@ func NewLogTail(capacity int) *LogTail {
 	return &LogTail{
 		buf:  make([]LogEntry, capacity),
 		subs: make(map[chan LogEntry]struct{}),
+		byID: make(map[string]requestSlots, capacity),
 	}
 }
 
@@ -107,6 +118,10 @@ func (t *LogTail) Log(rec middleware.AccessRecord) {
 	// Draining generations keep their secrets in the installed union, so the
 	// state current at completion covers the generation that served the request.
 	secrets := redact.Global()
+	listener := rec.ServingListener
+	if len(listener) > 261 || secrets.Overlaps(listener) {
+		listener = ""
+	}
 	t.record(LogEntry{
 		Time:              rec.Time.UTC(),
 		Method:            rec.Method,
@@ -129,6 +144,9 @@ func (t *LogTail) Log(rec middleware.AccessRecord) {
 		AttemptsTruncated: rec.Upstream.Truncated(),
 		Responder:         backendLabel(secrets, rec.Upstream.Responder),
 		ClientPath:        sanitizedClientPath(rec.ClientPath),
+		Traffic:           rec.Traffic & middleware.TrafficDecisionMask,
+		ServingListener:   listener,
+		TLS:               rec.TLS,
 	})
 }
 
@@ -189,6 +207,19 @@ func peerIfDifferent(rec middleware.AccessRecord) string {
 // a slow SSE reader never stalls the access-log path.
 func (t *LogTail) record(e LogEntry) {
 	t.mu.Lock()
+	old := t.buf[t.next].RequestID
+	if old != "" && old != e.RequestID {
+		slots := t.byID[old]
+		if slots.count == 1 {
+			delete(t.byID, old)
+		} else {
+			t.byID[old] = requestSlots{count: slots.count - 1, xor: slots.xor ^ t.next}
+		}
+	}
+	if e.RequestID != "" && e.RequestID != old {
+		slots := t.byID[e.RequestID]
+		t.byID[e.RequestID] = requestSlots{count: slots.count + 1, xor: slots.xor ^ t.next}
+	}
 	t.buf[t.next] = e
 	t.next = (t.next + 1) % len(t.buf)
 	if t.next == 0 {
@@ -201,6 +232,18 @@ func (t *LogTail) record(e LogEntry) {
 		}
 	}
 	t.mu.Unlock()
+}
+
+// LookupRequest checks the entire retained identity index. It returns a record
+// only for a unique ID, plus the retained match count.
+func (t *LogTail) LookupRequest(id string) (LogEntry, int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	slots := t.byID[id]
+	if slots.count != 1 {
+		return LogEntry{}, slots.count
+	}
+	return t.buf[slots.xor], 1
 }
 
 // Snapshot returns up to limit retained entries, newest-first. A non-positive

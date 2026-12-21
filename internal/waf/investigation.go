@@ -154,6 +154,7 @@ type InvestigationFilter struct {
 	PathPrefix string
 	Since      time.Time
 	Limit      int
+	ScanLimit  int
 }
 
 // InvestigationSnapshot is the point-in-time read projection of the bounded
@@ -171,6 +172,8 @@ type InvestigationSnapshot struct {
 	DroppedTotal   uint64             `json:"dropped_total"`
 	LastEventAt    string             `json:"last_event_at,omitempty"`
 	Events         []TransactionEvent `json:"events"`
+	Scanned        int                `json:"-"`
+	ScanTruncated  bool               `json:"-"`
 }
 
 // EvidenceState returns the authoritative bounded evidence state ("unavailable",
@@ -397,6 +400,10 @@ func (s *InvestigationStore) Snapshot(now time.Time, filter InvestigationFilter)
 	if s.full {
 		n = len(s.buf)
 	}
+	scanned := n
+	if filter.ScanLimit > 0 {
+		scanned = min(n, filter.ScanLimit)
+	}
 	limit := filter.Limit
 	if limit <= 0 || limit > len(s.buf) {
 		limit = len(s.buf)
@@ -405,9 +412,9 @@ func (s *InvestigationStore) Snapshot(now time.Time, filter InvestigationFilter)
 	retained := 0
 	activeTruncated := false
 	events := make([]TransactionEvent, 0, min(n, limit))
-	for i := 0; i < n; i++ {
+	for i := 0; i < scanned; i++ {
 		idx := (s.next - 1 - i + len(s.buf)) % len(s.buf)
-		ev := s.buf[idx]
+		ev := &s.buf[idx]
 		if ev.Time.IsZero() || now.Sub(ev.Time) > s.ttl {
 			continue
 		}
@@ -419,7 +426,7 @@ func (s *InvestigationStore) Snapshot(now time.Time, filter InvestigationFilter)
 			continue
 		}
 		if len(events) < limit {
-			events = append(events, cloneTransactionEvent(ev))
+			events = append(events, cloneTransactionEvent(*ev))
 		}
 	}
 
@@ -442,10 +449,12 @@ func (s *InvestigationStore) Snapshot(now time.Time, filter InvestigationFilter)
 		DroppedTotal:   s.droppedTotal,
 		LastEventAt:    lastAt,
 		Events:         events,
+		Scanned:        scanned,
+		ScanTruncated:  scanned < n,
 	}
 }
 
-func matchesInvestigationFilter(ev TransactionEvent, f InvestigationFilter) bool {
+func matchesInvestigationFilter(ev *TransactionEvent, f InvestigationFilter) bool {
 	if f.EventID != "" && ev.EventID != f.EventID {
 		return false
 	}
@@ -549,15 +558,18 @@ func sanitizeMatchedRuleSummary(r MatchedRuleSummary) MatchedRuleSummary {
 
 func sanitizeRouteAttribution(r RouteAttribution) RouteAttribution {
 	if len(r.RouteID) > 128 {
+		r.IdentityTruncated = true
 		r.RouteID = r.RouteID[:128]
 	}
 	r.RouteID = strings.Clone(r.RouteID)
 	if len(r.Listen) > 64 {
+		r.IdentityTruncated = true
 		r.Listen = r.Listen[:64]
 	}
 	r.Listen = strings.Clone(r.Listen)
 	r.MatchType = strings.Clone(r.MatchType)
 	if len(r.PathPattern) > 256 {
+		r.IdentityTruncated = true
 		r.PathPattern = r.PathPattern[:256]
 	}
 	r.PathPattern = strings.Clone(r.PathPattern)
@@ -587,12 +599,14 @@ func sanitizeRouteAttribution(r RouteAttribution) RouteAttribution {
 		r.Methods = methods
 	}
 	if len(r.ServerNames) > 8 {
+		r.IdentityTruncated = true
 		r.ServerNames = r.ServerNames[:8]
 	}
 	if len(r.ServerNames) > 0 {
 		names := make([]string, 0, len(r.ServerNames))
 		for _, n := range r.ServerNames {
 			if len(n) > 128 {
+				r.IdentityTruncated = true
 				n = n[:128]
 			}
 			names = append(names, strings.Clone(n))

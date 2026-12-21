@@ -642,14 +642,27 @@ the Console's **Operations → Diagnose** renders. The call is read-only. It
 sends no traffic, never reads the configuration file on disk, and does not need
 `config:write`.
 
-- **Body:** `host` and `path` (required); `method` (default `GET`), `scheme`
+- **Body:** For route and cache, `host` and `path` are required. `method` (default `GET`), `scheme`
   (default `http`; set `https` for a TLS request, which matters for
   `redirect_https` listeners), `listen`,
   `request_id`, `intended_target`, `sent_under` and `target` (each
-  `{serving_version, boot_id}`) are optional.
+  `{serving_version, boot_id}`) are optional. For `question: "upstream"`,
+  `pool` names one serving upstream and `pool_scheme` selects `http` (default)
+  or `https`. Route fields are accepted only with `request_id`, in which case
+  `host` and `path` are required. Upstream findings do not support handoff to
+  Ask Jul or route correction proposals.
+  For `question: "traffic"`, supply `host`, `path` and `request_id`, with the
+  original method, scheme and listener where needed. For `question: "waf"`,
+  supply exactly one of `event_id`, `request_id` or `trace_id` and no route or
+  pool fields. Only the server-issued `event_id` binds an event. Neither
+  question supports handoff or proposals. See the
+  [traffic](specs/ask-jul-diagnose.md#traffic-protection) and
+  [WAF](specs/ask-jul-diagnose.md#waf-transaction) evidence contracts.
 - **Permissions:** `status:read` runs the simulation. Without
   `observability:read` the finding is `evidence.permission_denied` and still
-  shows the simulation. `ask:use` grants nothing here.
+  shows the simulation for a route finding. For traffic and WAF, a denied
+  observation has no evidence and does not invoke the evidence reader.
+  `ask:use` grants nothing here.
 - **Binding:** `target` must equal the live `serving_version`/`boot_id` (and
   `generation`, when given), or
   the finding is `target.mismatch` and no evidence is read. If `sent_under`

@@ -4,7 +4,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { UNAUTHORIZED_EVENT, type Diagnosis } from "@/api/client.ts";
+import { allowsDiagnosisHandoff, UNAUTHORIZED_EVENT, type Diagnosis } from "@/api/client.ts";
 import { DiagnosisHandoffContext } from "@/features/operations/diagnosisHandoff.ts";
 import { usePermission } from "@/auth/usePermission.ts";
 import type { AskJulSnapshot } from "@/features/help/askJulConversation.ts";
@@ -52,6 +52,7 @@ export function DiagnosisHandoffProvider({ children }: { readonly children: Reac
   }, []);
   const setDiagnosis = useCallback(
     (diagnosis: Diagnosis) => {
+      if (!allowsDiagnosisHandoff(diagnosis.scope.question)) return;
       if (
         storedRef.current?.identityKey === currentIdentityKey &&
         storedRef.current.value === diagnosis

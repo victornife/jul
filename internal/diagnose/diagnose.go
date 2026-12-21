@@ -19,6 +19,7 @@ import (
 
 	"jul/internal/adminapi"
 	"jul/internal/config"
+	"jul/internal/middleware"
 )
 
 // Budgets approved for the #792 pilot.
@@ -114,7 +115,11 @@ type Record struct {
 	Responder         string
 	// ClientPath is the path the client sent when a location rewrite changed
 	// it to Path, or "". The request is correlated by the path it was sent to.
-	ClientPath string
+	ClientPath   string
+	Traffic      middleware.TrafficDecision
+	PacingReason string
+	Listen       string
+	TLS          bool
 }
 
 // sentTo is the path the client sent the recorded request to.

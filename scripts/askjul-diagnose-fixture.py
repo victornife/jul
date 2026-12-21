@@ -264,8 +264,8 @@ class Lab:
                              body={"method": req["method"], "host": req["host"], "path": req["path"]})
         return code, (json.loads(body) if code == 200 else {})
 
-    def tail(self) -> list[dict]:
-        code, _, body = http("GET", f"{ADMIN}/api/observability/logs?limit={TAIL_LIMIT}", token=self.reader_token)
+    def tail(self, limit: int = TAIL_LIMIT) -> list[dict]:
+        code, _, body = http("GET", f"{ADMIN}/api/observability/logs?limit={limit}", token=self.reader_token)
         if code != 200:
             raise FixtureError(f"log tail returned {code}")
         return json.loads(body)
@@ -275,12 +275,16 @@ class Lab:
                             body=body)
         return code, json.loads(raw or b"{}")
 
-    def diagnose_cli(self, body: dict, token: str | None = None) -> dict:
+    def diagnose_cli(self, body: dict, token: str | None = None, *, text: bool = False) -> dict | str:
         """`jul diagnose --json` as the reader; the token goes on stdin, as for `jul status`."""
-        args = [self.jul, "diagnose", "--json", "--endpoint", ADMIN, "--token-file", "-",
-                "--method", body["method"], "--host", body["host"], "--path", body["path"]]
-        for flag, key in (("--request-id", "request_id"), ("--intended-target", "intended_target"),
-                          ("--question", "question"), ("--listen", "listen")):
+        args = [self.jul, "diagnose", "--endpoint", ADMIN, "--token-file", "-"]
+        if not text:
+            args.append("--json")
+        for flag, key in (("--method", "method"), ("--host", "host"), ("--path", "path"),
+                          ("--request-id", "request_id"), ("--intended-target", "intended_target"),
+                          ("--question", "question"), ("--listen", "listen"),
+                          ("--pool", "pool"), ("--pool-scheme", "pool_scheme"),
+                          ("--scheme", "scheme"), ("--event-id", "event_id"), ("--trace-id", "trace_id")):
             if body.get(key):
                 args += [flag, body[key]]
         for prefix, key in (("--sent-under", "sent_under"), ("--target", "target")):
@@ -289,6 +293,10 @@ class Lab:
                     args += [prefix + suffix, body[key][field]]
         res = subprocess.run(args, input=token or self.reader_token, capture_output=True, text=True, timeout=30,
                              env=lab_env(self.env))
+        if text:
+            if res.returncode != 0:
+                raise FixtureError(f"jul diagnose text failed ({res.returncode})")
+            return res.stdout
         out = json.loads(res.stdout or "{}")
         if res.returncode != 0 or not out.get("ok"):
             raise FixtureError(f"jul diagnose --json failed ({res.returncode}): {out.get('error')}")
@@ -696,9 +704,18 @@ def serve_slow_upstream(port: int) -> int:
     validated_seen: set[str] = set()
 
     class Slow(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            self.send_response(204)
+            self.end_headers()
+
         def do_GET(self) -> None:  # noqa: N802 (http.server API)
             status, control = 200, None
-            if self.path.startswith("/api/swr/"):
+            if self.path == "/diagnose-origin-rate":
+                status, body = 429, b""
+            elif self.path == "/diagnose-download":
+                body = b"x" * 65536
+            elif self.path.startswith("/api/swr/"):
                 body = f"API-EXPECTED\nversion {next(served)}\n".encode()
             elif self.path.startswith("/api/origin/"):
                 body, control = b"API-EXPECTED\n", self.path.rsplit("/", 1)[-1]
@@ -718,6 +735,8 @@ def serve_slow_upstream(port: int) -> int:
                 body = b"SLOW-OK\n"
             self.send_response(status)
             self.send_header("Content-Type", "text/plain")
+            if self.path == "/diagnose-download":
+                self.send_header("Content-Length", str(len(body)))
             self.send_header("Content-Length", str(len(body)))
             if control:
                 self.send_header("Cache-Control", control)
@@ -827,15 +846,17 @@ ATTEMPT_TARGET_CASES = (
 # Native checks a finding may recommend under the pilot's read permissions.
 # A cache finding may also name cache inspection, which its caller holds.
 NEXT_CHECK_APIS = {"GET /api/v1/status": "status:read", "GET /api/observability/logs": "observability:read",
-                   "POST /api/v1/cache/inspect": "cache:inspect"}
-NEXT_CHECK_COMMANDS = {"jul status": "status:read", "jul cache": "cache:inspect"}
+                   "POST /api/v1/cache/inspect": "cache:inspect", "GET /api/v1/waf/events": "observability:read"}
+NEXT_CHECK_COMMANDS = {"jul status": "status:read", "jul cache": "cache:inspect",
+                       "jul waf events": "observability:read"}
 
 
 def next_check_problems(text: str) -> list[str]:
     """A next check must be runnable by the diagnosing operator on a shipped build."""
-    problems = [f"unsupported API {api}" for api in re.findall(r"\b(?:GET|POST|PUT|PATCH|DELETE) /api/\S+", text)
-                if api.rstrip(".,;)") not in NEXT_CHECK_APIS]
-    problems += [f"unsupported command {cmd}" for cmd in re.findall(r"\bjul [a-z-]+", text)
+    apis = (api.rstrip(".,;)") for api in re.findall(r"\b(?:GET|POST|PUT|PATCH|DELETE) /api/\S+", text))
+    problems = [f"unsupported API {api}" for api in apis
+                if api not in NEXT_CHECK_APIS and not re.fullmatch(r"GET /api/v1/upstreams/[a-zA-Z0-9_.-]{1,128}", api)]
+    problems += [f"unsupported command {cmd}" for cmd in re.findall(r"\bjul (?:waf events\b|[a-z-]+)", text)
                  if cmd not in NEXT_CHECK_COMMANDS]
     # One status read shows only the current version; it must be compared with the finding's record.
     if re.search(r"(unchanged|has not changed|not changed) since", text, re.I):
@@ -962,6 +983,12 @@ def comparable(finding: dict) -> dict:
     out = json.loads(json.dumps(finding))
     for section, key in VOLATILE:
         (out.get(section) or {}).pop(key, None)
+    if out.get("scope", {}).get("question") == "upstream":
+        # The checker can publish another probe between the API and CLI reads.
+        for ev in out.get("evidence", []):
+            if ev.get("member_health"):
+                ev.pop("time", None)
+        out["provenance"].pop("bytes_read", None)
     return out
 
 
@@ -981,6 +1008,12 @@ def finding_summary(finding: dict) -> dict:
                      for a in evidence if a.get("fact") == "attempt"],
         "responder": responders[0] if responders else None,
         "provider": finding.get("provenance", {}).get("provider"),
+        **({"active": [e["member_health"]["active"] for e in evidence if e.get("member_health")]}
+           if finding.get("scope", {}).get("question") == "upstream" else {}),
+        **({"traffic": [e["traffic_decision"]["control"] for e in evidence if e.get("traffic_decision")]}
+           if finding.get("scope", {}).get("question") == "traffic" else {}),
+        **({"waf": [[e["waf_event"]["outcome"], e["waf_event"].get("historical", False)]
+                    for e in evidence if e.get("waf_event")]} if finding.get("scope", {}).get("question") == "waf" else {}),
     }
 
 
@@ -1036,6 +1069,267 @@ def diagnose_product(lab: "Lab", failures: list[str], sid: str, body: dict, want
     return {**summary, "records_read": prov.get("records_read"), "bytes_read": prov.get("bytes_read"),
             "server_duration_ms": prov.get("duration_ms"), "api_seconds": round(api_seconds, 3),
             "cli_matches_api": comparable(cli) == comparable(api)}
+
+
+def run_pool_scenarios(lab: "Lab", truth: dict, failures: list[str], evidence: dict) -> None:
+    cases = truth["pool_scenarios"]
+    body = {"question": "upstream", "pool": "apipool"}
+    rows = evidence["pool_scenarios"]
+
+    def capture(sid: str, extra: dict | None = None, token: str | None = None) -> None:
+        rows.append({"id": sid, "product": diagnose_product(
+            lab, failures, sid, {**body, **(extra or {})}, cases[sid], token=token)})
+
+    def await_member_state(expected: str) -> None:
+        deadline = time.monotonic() + STARTUP_DEADLINE
+        while time.monotonic() < deadline:
+            code, _, raw = http("GET", ADMIN + "/api/v1/upstreams/apipool", token=lab.reader_token)
+            if code == 200 and [b.get("state") for b in json.loads(raw)["upstream"]["backends"]] == [expected]:
+                return
+            time.sleep(0.05)
+        raise FixtureError(f"the independent upstream status did not converge to {expected}")
+
+    old = lab.status()
+    capture("U1-probes-disabled")
+    capture("U2-request-evidence-denied", {**truth["request"], "request_id": "diag-pool-denied"},
+            token=lab.status_token)
+
+    def with_probes(text: str) -> str:
+        return text.replace('"127.0.0.1:18084", ', "", 1).replace(
+            "  [upstreams.resilience]",
+            '  [upstreams.health_check]\n  enabled = true\n  path = "/api/"\n'
+            '  interval = "1s"\n  timeout = "500ms"\n'
+            '  healthy_threshold = 1\n  unhealthy_threshold = 1\n\n  [upstreams.resilience]', 1)
+
+    lab.write_config(RETRY_CONFIG, edit=with_probes)
+    lab.reload(old["serving_version"])
+    capture("U3-superseded-generation", {"sent_under": {"serving_version": old["serving_version"],
+                                                       "boot_id": old["boot_id"]}})
+    # Witness a real health transition, independent of the Diagnose reader.
+    lab.stop_upstream(18083)
+    await_member_state("health_unhealthy")
+    capture("U4-no-eligible-member")
+    lab.start_upstream(18083, "api")
+    await_member_state("available")
+    capture("U5-recovered")
+
+
+def run_traffic_scenarios(lab: Lab, truth: dict, failures: list[str], evidence: dict) -> None:
+    traffic = """
+[quota_policies.diagnose]
+mode = "enforce"
+rate = 1
+burst = 1
+max_callers = 16
+[quota_policies.diagnose.classes.public]
+shared = { rate = 1, burst = 1 }
+per_caller = { rate = 1, burst = 1 }
+
+[admission_policies.diagnose]
+max_callers = 16
+[admission_policies.diagnose.classes.public]
+attempts = { rate = 1, burst = 1 }
+per_caller_attempts = { rate = 1, burst = 1 }
+max_active = 4
+max_active_per_caller = 2
+
+[download_pacing]
+enabled = true
+rate_bytes_per_second = 1
+burst_bytes = 65536
+
+[upload_pacing]
+enabled = true
+rate_bytes_per_second = 1
+burst_bytes = 65536
+admission_timeout = "50ms"
+
+"""
+    routes = """
+[[servers.locations]]
+match = { type = "exact", path = "/diagnose-rate" }
+return = 204
+[servers.locations.rate_limit]
+enabled = true
+rate = 1
+burst = 1
+
+[[servers.locations]]
+match = { type = "exact", path = "/diagnose-quota" }
+quota_policy = "diagnose"
+return = 204
+
+[[servers.locations]]
+match = { type = "exact", path = "/diagnose-admission" }
+admission_policy = "diagnose"
+return = 204
+[servers.locations.rate_limit]
+enabled = true
+rate = 1
+burst = 1
+
+[[servers.locations]]
+match = { type = "exact", path = "/diagnose-download" }
+proxy_pass = "http://127.0.0.1:18085"
+download_pacing_post = true
+
+[[servers.locations]]
+match = { type = "exact", path = "/diagnose-upload" }
+proxy_pass = "http://127.0.0.1:18085"
+upload_pacing_methods = ["POST"]
+"""
+    origin_route = """
+[[servers.locations]]
+match = { type = "exact", path = "/diagnose-origin-rate" }
+proxy_pass = "http://127.0.0.1:18085"
+"""
+    if 18085 not in lab.upstreams:
+        lab.start_slow_upstream(18085)
+    def configure(text: str) -> str:
+        return text.replace("\n[[servers]]\n", "\n" + traffic + "[[servers]]\n", 1) + routes + origin_route
+
+    lab.write_config("fixed.toml", edit=configure)
+    config = lab.run("check", "-config", str(lab.server_toml))
+    if config.returncode:
+        raise FixtureError(f"traffic fixture configuration rejected: {config.stderr.strip()}")
+    lab.stop_server()
+    lab.start_server()
+    rows = evidence["traffic_scenarios"]
+
+    def capture(sid: str, req: dict, request_id: str, token: str | None = None) -> None:
+        body = {**req, "question": "traffic", "request_id": request_id}
+        want = truth["traffic_scenarios"][sid]
+        row = diagnose_product(lab, failures, sid, body, want, token)
+        transcript = lab.diagnose_cli(body, token, text=True)
+        check(failures, sid, "CLI text includes typed code", want["code"] in transcript, True)
+        rows.append({"id": sid, "product": row, "cli_text": transcript})
+
+    for sid, path in (("T1-rate", "/diagnose-rate"), ("T2-admission", "/diagnose-admission"),
+                      ("T3-quota", "/diagnose-quota")):
+        req = {**truth["request"], "path": path}
+        check(failures, sid, "initial response", lab.send(req, f"{sid}-first")["status"], 204)
+        check(failures, sid, "client observed refusal", lab.send(req, sid)["status"], 429)
+        capture(sid, req, sid)
+    req = {**truth["request"], "path": "/diagnose-origin-rate"}
+    def post(path: str, request_id: str, data: bytes) -> int:
+        request = urllib.request.Request(PROXY + path, data=data, method="POST",
+                                         headers={"X-Request-ID": request_id})
+        try:
+            response = OPENER.open(request, timeout=10)
+        except urllib.error.HTTPError as err:
+            response = err
+        with response:
+            response.read()
+            return response.code
+
+    upload = {**req, "method": "POST", "path": "/diagnose-upload"}
+    check(failures, "T7-upload", "burst consumed", post(upload["path"], "T7-fill", b"x" * 65536), 204)
+    check(failures, "T7-upload", "client observed refusal", post(upload["path"], "T7-upload", b"x" * 1024), 429)
+    capture("T7-upload", upload, "T7-upload")
+    download = {**req, "method": "POST", "path": "/diagnose-download"}
+    status, _, data = http("GET", PROXY + download["path"])
+    check(failures, "T8-download", "burst consumed", (status, len(data)), (200, 65536))
+    check(failures, "T8-download", "client observed refusal", post(download["path"], "T8-download", b""), 429)
+    capture("T8-download", download, "T8-download")
+
+    lab.write_config("fixed.toml", edit=lambda text: configure(text).replace("return = 204", "return = 200", 1))
+    lab.reload(lab.status()["serving_version"])
+    capture("T9-stale", {**truth["request"], "path": "/diagnose-rate"}, "T1-rate")
+    check(failures, "T4-origin", "same origin status", lab.send(req, "T4-origin")["status"], 429)
+    capture("T4-origin", req, "T4-origin")
+    capture("T5-denied", req, "T4-origin", lab.status_token)
+    capture("T6-missing", req, "T6-missing")
+
+
+def run_waf_scenarios(lab: Lab, truth: dict, failures: list[str], evidence: dict) -> None:
+    cases = truth["waf_scenarios"]
+    missing = "wev_00000000000000000000000000000000"
+
+    def capture(sid: str, selector: dict, token: str | None = None) -> None:
+        body = {"question": "waf", **selector}
+        want = cases[sid]
+        row = diagnose_product(lab, failures, sid, body, want, token)
+        transcript = lab.diagnose_cli(body, token, text=True)
+        check(failures, sid, "CLI text includes typed code", want["code"] in transcript, True)
+        evidence["waf_scenarios"].append({"id": sid, "product": row, "cli_text": transcript})
+
+    caps, _, raw = http("GET", ADMIN + "/api/v1/capabilities", token=lab.reader_token)
+    if caps != 200:
+        raise FixtureError(f"capabilities returned {caps}")
+    if not json.loads(raw)["build"]["waf"]:
+        capture("W1-not-compiled", {"event_id": missing})
+        return
+    capture("W2-disabled", {"event_id": missing})
+
+    def publish(mode: str) -> None:
+        policy = f"""
+[global.inspection]
+max_buffered_bytes = "512m"
+[waf]
+enabled = true
+mode = "{mode}"
+inline_rules = '''
+SecRule REQUEST_HEADERS:X-Fixture-Marker "@streq diagnose" "id:100001,phase:1,deny,status:403,log"
+SecRule REQUEST_HEADERS:X-Fixture-Marker "@streq response" "id:100002,phase:3,deny,status:403,log"
+'''
+
+"""
+        override = """
+[[servers.locations]]
+match = { type = "exact", path = "/diagnose-waf-override" }
+proxy_pass = "http://127.0.0.1:18083"
+[servers.locations.waf]
+enabled = true
+mode = "block"
+inline_rules = '''
+SecRule REQUEST_HEADERS:X-Fixture-Marker "@streq diagnose" "id:100003,phase:1,deny,status:403,log"
+'''
+"""
+        lab.write_config("fixed.toml", edit=lambda text: text.replace("\n[[servers]]\n", "\n" + policy + "[[servers]]\n", 1) + override)
+        config = lab.run("check", "-config", str(lab.server_toml))
+        if config.returncode:
+            raise FixtureError(f"WAF fixture configuration rejected: {config.stderr.strip()}")
+        lab.reload(lab.status()["serving_version"])
+
+    def send(request_id: str, marker: str, status: int, path: str = "/api/") -> str:
+        code, hdr, _ = http("GET", PROXY + path, headers={"X-Request-ID": request_id, "X-Fixture-Marker": marker})
+        check(failures, request_id, "client status", code, status)
+        issued = next((v for k, v in hdr.items() if k.lower() == "x-jul-waf-event"), "")
+        deadline = time.monotonic() + STARTUP_DEADLINE
+        while time.monotonic() < deadline:
+            code, _, raw = http("GET", ADMIN + "/api/v1/waf/events?request_id=" + request_id, token=lab.reader_token)
+            if code == 200:
+                events = json.loads(raw).get("events", [])
+                if len(events) == 1:
+                    event_id = events[0]["event_id"]
+                    if status == 403:
+                        check(failures, request_id, "issued support ID equals retained event", issued, event_id)
+                    return event_id
+            time.sleep(0.05)
+        raise FixtureError(f"{request_id}: independent WAF event not retained")
+
+    publish("detect")
+    observed = send("W3-detect", "diagnose", 200)
+    capture("W3-detect", {"event_id": observed})
+    publish("block")
+    capture("W4-stale", {"event_id": observed})
+    request = send("W5-request", "diagnose", 403)
+    capture("W5-request", {"event_id": request})
+    capture("W6-response", {"event_id": send("W6-response", "response", 403)})
+    capture("W7-hint", {"request_id": "W5-request"})
+    capture("W8-missing", {"event_id": missing})
+    capture("W9-denied", {"event_id": request}, lab.status_token)
+    for _ in range(256):
+        code, _, _ = http("GET", PROXY + "/api/", headers={"X-Fixture-Marker": "diagnose"})
+        if code != 403:
+            raise FixtureError(f"WAF ring filler returned {code}")
+    sid = "W10-override-full-ring"
+    event_id = send(sid, "diagnose", 403, "/diagnose-waf-override")
+    code, _, raw = http("GET", ADMIN + "/api/v1/waf/events?event_id=" + event_id, token=lab.reader_token)
+    native = json.loads(raw)
+    check(failures, sid, "native ring at capacity", (code, native.get("stats", {}).get("retained_events")), (200, 256))
+    check(failures, sid, "native override route", [e.get("route", {}).get("scope") for e in native.get("events", [])], ["override"])
+    capture(sid, {"event_id": event_id})
 
 
 def run_cache_scenarios(lab: "Lab", truth: dict, failures: list[str], evidence: dict) -> None:
@@ -1228,7 +1522,8 @@ def main() -> int:
     lab = Lab(os.path.abspath(args.jul), lab_dir)
     failures: list[str] = []
     evidence: dict = {"schema": "jul.askjul.diagnose-native-evidence.v5", "kind": "native_tools_only",
-                      "provider": "none", "scenarios": [], "permissions": {}, "native_regression": {}}
+                      "provider": "none", "scenarios": [], "permissions": {}, "native_regression": {},
+                      "pool_scenarios": [], "traffic_scenarios": [], "waf_scenarios": []}
     started = time.monotonic()
     try:
         version = lab.run("version")
@@ -1410,6 +1705,10 @@ def main() -> int:
         lab.start_slow_upstream(18085)
         r1 = next(s for s in truth["scenarios"] if s["id"] == "R1-retry-first-fails")
         rreq = r1["request"]
+        for i in range(512):
+            if lab.send({**rreq, "path": "/"}, f"diag-tail-fill-{i}")["status"] != 200:
+                raise FixtureError("retry tail filler did not reach its origin")
+        check(failures, "U6-retry-and-responder", "native tail at capacity", len(lab.tail(512)), 512)
         responses = {rid: lab.send(rreq, rid) for rid in r1["request_ids"]}
         retried = [rid for rid in responses if len((lab.tail_record(rid) or {}).get("attempts") or []) == 2]
         check(failures, "R1-retry-first-fails", "a request started on the dead member and retried", bool(retried), True)
@@ -1417,6 +1716,12 @@ def main() -> int:
             obs = observe(lab, rreq, retried[0], send=False, config=RETRY_CONFIG, response=responses[retried[0]])
             code, sim = lab.route_test(rreq)
             record("R1-retry-first-fails", obs, lab.status(), sim, t0, request_id=retried[0])
+            sid = "U6-retry-and-responder"
+            product = diagnose_product(lab, failures, sid,
+                                       {**rreq, "question": "upstream", "pool": "apipool", "request_id": retried[0]},
+                                       truth["pool_scenarios"][sid])
+            check(failures, sid, "two pool members and one indexed record", product["records_read"], 3)
+            evidence["pool_scenarios"].append({"id": sid, "product": product})
 
         # R2 (G3): a request is in flight on the slow upstream when a reload lands.
         t0 = time.monotonic()
@@ -1443,7 +1748,10 @@ def main() -> int:
         code, sim = lab.route_test(sreq)
         record("R2-request-crossing-reload", obs, lab.status(), sim, t0, generation_changed=generation_changed)
 
+        run_pool_scenarios(lab, truth, failures, evidence)
         run_cache_scenarios(lab, truth, failures, evidence)
+        run_traffic_scenarios(lab, truth, failures, evidence)
+        run_waf_scenarios(lab, truth, failures, evidence)
     except (FixtureError, OSError, ValueError, KeyError, subprocess.SubprocessError) as err:
         failures.append(f"fatal: {type(err).__name__}: {err}")
     finally:
@@ -1468,6 +1776,9 @@ def main() -> int:
         print(f"{row['id']:34} tail={tail!s:30} tail+marker={marker!s:30} product={row['product']['code']}")
     for row in evidence.get("cache_scenarios", []):
         print(f"{row['id']:34} oracle={row['oracle']['finding']!s:30} product={row['product']['code']}")
+    for group in ("pool_scenarios", "traffic_scenarios", "waf_scenarios"):
+        for row in evidence[group]:
+            print(f"{row['id']:34} product={row['product']['code']}")
     print(f"permissions {evidence['permissions']}")
     print(f"product controls {evidence.get('product_controls')}")
     if args.keep:
@@ -1475,7 +1786,9 @@ def main() -> int:
     if failures:
         print("FAIL", *failures, sep="\n  ", file=sys.stderr)
         return 1
-    print(f"PASS {len(evidence['scenarios'])} route and {len(evidence.get('cache_scenarios', []))} cache scenarios in {evidence['seconds']}s")
+    print(f"PASS {len(evidence['scenarios'])} route, {len(evidence.get('cache_scenarios', []))} cache, "
+          f"{len(evidence['pool_scenarios'])} upstream, {len(evidence['traffic_scenarios'])} traffic, "
+          f"and {len(evidence['waf_scenarios'])} WAF scenarios in {evidence['seconds']}s")
     return 0
 
 

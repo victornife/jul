@@ -19,6 +19,8 @@ import (
 type remoteDiagnoseFlags struct {
 	method, scheme, host, path, listen, requestID, intended string
 	question                                                string
+	pool, poolScheme                                        string
+	eventID, traceID                                        string
 	sentVersion, sentBoot, targetVersion, targetBoot        string
 	askJul                                                  bool
 	askSettings                                             string
@@ -34,7 +36,11 @@ func newRemoteDiagnoseFlagSet() (*flag.FlagSet, *remoteCommon, *remoteDiagnoseFl
 	fs.StringVar(&f.scheme, "scheme", "", "request scheme: http (default) or https for TLS")
 	// Empty sends no question, so the route question also works against a
 	// server that predates the field.
-	fs.StringVar(&f.question, "question", "", "what to diagnose: route (routing and upstream; the default) or cache (the response cache's decision)")
+	fs.StringVar(&f.question, "question", "", "what to diagnose: route (default), cache, upstream, traffic, or waf")
+	fs.StringVar(&f.pool, "pool", "", "named serving upstream for --question upstream")
+	fs.StringVar(&f.poolScheme, "pool-scheme", "", "upstream transport: http (default) or https")
+	fs.StringVar(&f.eventID, "event-id", "", "Jul-issued WAF event ID")
+	fs.StringVar(&f.traceID, "trace-id", "", "WAF trace ID hint (not an event identity)")
 	fs.StringVar(&f.listen, "listen", "", "listener address, when several accept the host")
 	fs.StringVar(&f.requestID, "request-id", "", "X-Request-ID the request carried")
 	fs.StringVar(&f.intended, "intended-target", "", "location target or upstream name the request should reach")
@@ -62,8 +68,29 @@ func cmdRemoteDiagnose(args []string) int {
 		return code
 	}
 	common := *commonPtr
-	if strings.TrimSpace(f.host) == "" || strings.TrimSpace(f.path) == "" {
+	question := strings.ToLower(strings.TrimSpace(f.question))
+	upstreamQuestion := question == adminapi.DiagnosisQuestionUpstream
+	wafQuestion := question == adminapi.DiagnosisQuestionWAF
+	if upstreamQuestion && strings.TrimSpace(f.pool) == "" {
+		return renderUsageError(common.json, "diagnose", "--pool is required for the upstream question")
+	}
+	standalone := wafQuestion || upstreamQuestion && strings.TrimSpace(f.requestID) == ""
+	if !standalone && (strings.TrimSpace(f.host) == "" || strings.TrimSpace(f.path) == "") {
 		return renderUsageError(common.json, "diagnose", "--host and --path are required")
+	}
+	if question == adminapi.DiagnosisQuestionTraffic && strings.TrimSpace(f.requestID) == "" {
+		return renderUsageError(common.json, "diagnose", "--request-id is required for the traffic question")
+	}
+	if wafQuestion {
+		n := 0
+		for _, id := range []string{f.eventID, f.traceID, f.requestID} {
+			if strings.TrimSpace(id) != "" {
+				n++
+			}
+		}
+		if n != 1 {
+			return renderUsageError(common.json, "diagnose", "the waf question requires exactly one of --event-id, --request-id or --trace-id")
+		}
 	}
 	if (f.askSettings != "" && !f.askJul) || (f.askJul && common.json) {
 		return renderUsageError(common.json, "diagnose", "--ask-settings requires --ask, and --ask cannot be combined with --json")
@@ -73,6 +100,19 @@ func cmdRemoteDiagnose(args []string) int {
 		RequestID: f.requestID, IntendedTarget: f.intended,
 		SentUnder: optionalTarget(f.sentVersion, f.sentBoot),
 		Target:    optionalTarget(f.targetVersion, f.targetBoot),
+		Pool:      f.pool, PoolScheme: f.poolScheme,
+		EventID: f.eventID, TraceID: f.traceID,
+	}
+	if standalone {
+		req.Method = ""
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "method" {
+				req.Method = f.Value.String()
+			}
+		})
+	}
+	if f.askJul && !adminapi.AllowsDiagnosisHandoff(question) {
+		return renderUsageError(common.json, "diagnose", "this question does not support --ask")
 	}
 	ctx, cancel := remoteContext()
 	defer cancel()
@@ -83,6 +123,12 @@ func cmdRemoteDiagnose(args []string) int {
 			return 130
 		}
 		return renderRemoteError(common.json, "diagnose", err, r.RequestID)
+	}
+	switch question {
+	case adminapi.DiagnosisQuestionUpstream, adminapi.DiagnosisQuestionTraffic, adminapi.DiagnosisQuestionWAF:
+		if d.Scope.Question != question {
+			return renderRemoteError(common.json, "diagnose", errors.New("the server answered a different diagnosis question"), r.RequestID)
+		}
 	}
 	if common.json {
 		return writeJSON(map[string]any{"command": "diagnose", "ok": true, "diagnosis": d, "error": nil}, 0)
@@ -102,6 +148,9 @@ func cmdRemoteDiagnose(args []string) int {
 }
 
 func checkAskJulHandoff(ctx context.Context, client *adminclient.Client, finding adminapi.Diagnosis, response adminclient.RawResponse, refresh bool) error {
+	if !adminapi.AllowsDiagnosisHandoff(finding.Scope.Question) {
+		return errors.New("this diagnosis question does not support Ask Jul handoff")
+	}
 	if finding.Target.Kind != "serving" || finding.Target.BootID == "" || finding.Target.ServingVersion == "" {
 		return errors.New("the finding has no verifiable serving target; diagnose again")
 	}
@@ -136,8 +185,32 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 	fmt.Fprintf(w, "Diagnosis: %s (conclusion: %s)\n", d.Code, d.Conclusion)
 	fmt.Fprintln(w, d.Summary)
 	fmt.Fprintln(w)
+	if d.Scope.Question == adminapi.DiagnosisQuestionUpstream {
+		fmt.Fprintf(w, "Serving pool: %s (%s)\n", d.Scope.Pool, d.Scope.PoolScheme)
+	}
 	for _, ev := range d.Evidence {
 		switch {
+		case ev.Traffic != nil:
+			t := ev.Traffic
+			fmt.Fprintf(w, "Observed %s: %s (%s) at %s; client status %d\n", t.Control, t.Decision, t.Category, t.Phase, ev.Status)
+		case ev.WAF != nil:
+			e := ev.WAF
+			fmt.Fprintf(w, "WAF event %s: %s, mode %s, policy %s, generation %d at %s\n", e.EventID, e.Outcome, e.Mode, e.PolicyDigest, ev.Generation, ev.Time)
+			fmt.Fprintf(w, "  Phases: %s; would interrupt %t; origin reached %t (status %d); client status %d; partial response %t; historical %t\n",
+				strings.Join(e.Phases, ", "), e.WouldInterrupt, e.OriginReached, e.OriginStatus, e.ClientStatus, e.PartialResponse, e.Historical)
+		case ev.PoolHealth != nil:
+			fmt.Fprintf(w, "Observed (%s): %d serving members (discovery: %t), probe interval %d ms\n",
+				ev.Source, ev.PoolHealth.Members, ev.PoolHealth.Dynamic, ev.PoolHealth.ProbeIntervalMs)
+		case ev.MemberHealth != nil:
+			h := ev.MemberHealth
+			fmt.Fprintf(w, "  Member %s: active %s; passive %s; eligible %t", h.Backend, h.Active, h.Circuit, h.Eligible)
+			if h.AtCapacity {
+				fmt.Fprint(w, " (at capacity)")
+			}
+			if h.ProbePassed != nil {
+				fmt.Fprintf(w, "; last probe passed %t at %s", *h.ProbePassed, ev.Time)
+			}
+			fmt.Fprintln(w)
 		case ev.Type == "simulated" && ev.Selected != nil:
 			s := ev.Selected
 			dest := s.Target
@@ -146,7 +219,7 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 			}
 			line := fmt.Sprintf("Simulated (%s):  %s %s on %s -> %s %s", ev.Against, s.MatchType, s.Match, s.Listen, s.Action, emptyDash(dest))
 			// The cache question takes no intended target, so it has no comparison to show.
-			if d.Scope.Question != adminapi.DiagnosisQuestionCache {
+			if d.Scope.Question == "" || d.Scope.Question == adminapi.DiagnosisQuestionRoute || d.Scope.Question == adminapi.DiagnosisQuestionUpstream {
 				line += " (intended target: " + d.Simulation.Intent + ")"
 			}
 			fmt.Fprintln(w, line)

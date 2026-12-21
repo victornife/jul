@@ -8,6 +8,7 @@ import {
   ApiError,
   FORBIDDEN_EVENT,
   UNAUTHORIZED_EVENT,
+  allowsDiagnosisHandoff,
   diagnoseRequest,
   routeCorrectionProposal,
   captureAdminIdentity,
@@ -41,14 +42,62 @@ function cachePolicyText(p: NonNullable<DiagnosisEvidence["cache_policy"]>): str
   ].join(", ");
 }
 
-function decisionOrigin(d: { readonly for_request?: boolean | undefined; readonly background?: boolean | undefined }): string {
+function decisionOrigin(d: {
+  readonly for_request?: boolean | undefined;
+  readonly background?: boolean | undefined;
+}): string {
   if (d.background) {
-    return d.for_request ? " — made by a background refresh this request triggered" : " — made by a background refresh";
+    return d.for_request
+      ? " — made by a background refresh this request triggered"
+      : " — made by a background refresh";
   }
   return d.for_request ? " — made for this request" : "";
 }
 
 function EvidenceLine({ ev, intent }: { readonly ev: DiagnosisEvidence; readonly intent: string }) {
+  if (ev.traffic_decision) {
+    const t = ev.traffic_decision;
+    return (
+      <li>
+        {t.control}: {t.decision} ({t.category}) at {t.phase}; client status {ev.status ?? "-"}
+      </li>
+    );
+  }
+  if (ev.waf_event) {
+    const e = ev.waf_event;
+    return (
+      <li>
+        {e.historical ? "Historical event: " : "Event: "}
+        <code>{e.event_id}</code>; {e.outcome}, mode {e.mode}; policy <code>{e.policy_digest}</code>
+        , generation {ev.generation}, at {ev.time}; phases {e.phases_evaluated.join(", ") || "-"};
+        would interrupt {String(e.would_interrupt)}; origin reached {String(e.origin_reached)}{" "}
+        (status {e.origin_status ?? "-"}); client status {e.client_status ?? "-"}; partial response{" "}
+        {String(e.partial_response_delivered)}
+      </li>
+    );
+  }
+  if (ev.pool_health) {
+    const pool = ev.pool_health;
+    return (
+      <li>
+        {pool.members} serving members ({pool.dynamic ? "discovered" : "static"}); probe interval{" "}
+        {pool.probe_interval_ms} ms
+      </li>
+    );
+  }
+  if (ev.member_health) {
+    const member = ev.member_health;
+    return (
+      <li>
+        <code>{member.backend}</code>: active {member.active}; circuit {member.circuit};{" "}
+        {member.eligible ? "eligible" : "excluded"}
+        {member.at_capacity ? " (at capacity)" : ""}
+        {member.probe_passed !== undefined
+          ? `; last probe ${member.probe_passed ? "passed" : "failed"} at ${ev.time ?? "unknown time"}`
+          : ""}
+      </li>
+    );
+  }
   if (ev.cache_policy) {
     return <li>{cachePolicyText(ev.cache_policy)}</li>;
   }
@@ -130,6 +179,15 @@ function EvidenceLine({ ev, intent }: { readonly ev: DiagnosisEvidence; readonly
 
 function Finding({ d }: { readonly d: Diagnosis }) {
   const cacheQuestion = d.scope.question === "cache";
+  const poolQuestion = d.scope.question === "upstream";
+  const requestQuestion = allowsDiagnosisHandoff(d.scope.question);
+  const evidenceLabel = poolQuestion
+    ? "Serving pool health"
+    : d.scope.question === "waf"
+      ? "WAF event"
+      : d.scope.question === "traffic"
+        ? "Traffic-control evidence"
+        : "Observed request";
   const isPolicy = (e: DiagnosisEvidence) => e.cache_policy !== undefined;
   const isDecision = (e: DiagnosisEvidence) => e.fact === "decision";
   const simulated = d.evidence.filter((e) => e.type === "simulated" && !isPolicy(e));
@@ -150,14 +208,16 @@ function Finding({ d }: { readonly d: Diagnosis }) {
         </p>
         <p>{d.summary}</p>
       </header>
-      <section aria-label="Simulated route">
-        <h3 className="font-medium">Simulated route (serving configuration)</h3>
-        <ul className="list-disc pl-5">
-          {simulated.map((ev, i) => (
-            <EvidenceLine key={i} ev={ev} intent={intent} />
-          ))}
-        </ul>
-      </section>
+      {requestQuestion ? (
+        <section aria-label="Simulated route">
+          <h3 className="font-medium">Simulated route (serving configuration)</h3>
+          <ul className="list-disc pl-5">
+            {simulated.map((ev, i) => (
+              <EvidenceLine key={i} ev={ev} intent={intent} />
+            ))}
+          </ul>
+        </section>
+      ) : null}
       {policies.length > 0 ? (
         <section aria-label="Cache policy">
           <h3 className="font-medium">Cache policy (serving configuration)</h3>
@@ -168,8 +228,14 @@ function Finding({ d }: { readonly d: Diagnosis }) {
           </ul>
         </section>
       ) : null}
-      <section aria-label="Observed request">
-        <h3 className="font-medium">Observed request (access-log tail)</h3>
+      <section aria-label={evidenceLabel}>
+        <h3 className="font-medium">
+          {poolQuestion
+            ? `Serving pool ${d.scope.pool ?? ""} (${d.scope.pool_scheme ?? "http"})`
+            : requestQuestion
+              ? "Observed request (access-log tail)"
+              : evidenceLabel}
+        </h3>
         <ul className="list-disc pl-5">
           {observed.map((ev, i) => (
             <EvidenceLine key={i} ev={ev} intent={intent} />
@@ -196,7 +262,7 @@ function Finding({ d }: { readonly d: Diagnosis }) {
           </ul>
         </section>
       ) : null}
-      {cacheQuestion ? null : (
+      {cacheQuestion || (!poolQuestion && !requestQuestion) ? null : (
         <p>
           Upstream attribution: <strong>{d.attribution}</strong>
         </p>
@@ -468,6 +534,11 @@ export function DiagnosePanel() {
   const [listen, setListen] = useState(() => handoffDiagnosis?.scope.listen ?? "");
   const [requestId, setRequestId] = useState(() => handoffDiagnosis?.scope.request_id ?? "");
   const [intended, setIntended] = useState(() => handoffDiagnosis?.scope.intended_target ?? "");
+  const [pool, setPool] = useState("");
+  const [eventId, setEventId] = useState("");
+  const [traceId, setTraceId] = useState("");
+  const [wafRequestId, setWafRequestId] = useState("");
+  const [poolScheme, setPoolScheme] = useState<"http" | "https">("http");
   const [sentVersion, setSentVersion] = useState("");
   const [sentBoot, setSentBoot] = useState("");
   const [finding, setFinding] = useState<Diagnosis | undefined>(() => handoffDiagnosis);
@@ -536,8 +607,26 @@ export function DiagnosePanel() {
     );
   }
 
+  const poolQuestion = question === "upstream";
+  const wafQuestion = question === "waf";
+  const needsRoute = !wafQuestion && (!poolQuestion || Boolean(requestId.trim()));
+  const invalidPool =
+    poolQuestion &&
+    (!/^[a-zA-Z0-9_.-]{1,128}$/.test(pool.trim()) || [".", ".."].includes(pool.trim()));
+  const invalidWAF =
+    wafQuestion &&
+    ([eventId, traceId, wafRequestId].filter((id) => id.trim() !== "").length !== 1 ||
+      (eventId.trim() !== "" && !/^wev_[0-9a-f]{32}$/.test(eventId.trim())) ||
+      (traceId.trim() !== "" && !/^[0-9a-f]{32}$/.test(traceId.trim())));
+  const invalid =
+    invalidPool ||
+    invalidWAF ||
+    (question === "traffic" && requestId.trim() === "") ||
+    (needsRoute && (host.trim() === "" || path.trim() === ""));
+
   async function submit(e: SyntheticEvent) {
     e.preventDefault();
+    if (invalid) return;
     request.current?.abort();
     proposalRequest.current?.abort();
     proposalRequest.current = null;
@@ -551,23 +640,40 @@ export function DiagnosePanel() {
     clearDiagnosis();
     setProposal(undefined);
     const sentUnder = optionalTarget(sentVersion, sentBoot);
-    const cache = question === "cache";
     const input: DiagnoseInput = {
-      ...(cache ? { question } : {}),
-      method: method.trim().toUpperCase(),
-      ...(scheme === "https" ? { scheme } : {}),
-      host: host.trim(),
-      path: path.trim(),
-      ...(listen.trim() ? { listen: listen.trim() } : {}),
-      ...(requestId.trim() ? { request_id: requestId.trim() } : {}),
-      ...(!cache && intended.trim() ? { intended_target: intended.trim() } : {}),
+      ...(question !== "route" ? { question } : {}),
+      ...(poolQuestion ? { pool: pool.trim(), pool_scheme: poolScheme } : {}),
+      ...(needsRoute
+        ? {
+            method: method.trim().toUpperCase(),
+            ...(scheme === "https" ? { scheme } : {}),
+            host: host.trim(),
+            path: path.trim(),
+            ...(listen.trim() ? { listen: listen.trim() } : {}),
+          }
+        : {}),
+      ...(wafQuestion
+        ? {
+            ...(eventId.trim() ? { event_id: eventId.trim() } : {}),
+            ...(traceId.trim() ? { trace_id: traceId.trim() } : {}),
+            ...(wafRequestId.trim() ? { request_id: wafRequestId.trim() } : {}),
+          }
+        : requestId.trim()
+          ? { request_id: requestId.trim() }
+          : {}),
+      ...(question === "route" && intended.trim() ? { intended_target: intended.trim() } : {}),
       ...(sentUnder ? { sent_under: sentUnder } : {}),
     };
     try {
       const d = await diagnoseRequest(input, controller.signal);
       if (!controller.signal.aborted) {
+        if ((d.scope.question ?? "route") !== question) {
+          setError("Diagnosis unavailable: the response answered a different question.");
+          return;
+        }
         setFinding(d);
-        saveDiagnosis(d);
+        if (allowsDiagnosisHandoff(question) && allowsDiagnosisHandoff(d.scope.question))
+          saveDiagnosis(d);
       }
     } catch (err) {
       if (controller.signal.aborted) return;
@@ -688,6 +794,9 @@ export function DiagnosePanel() {
             [
               ["route", "Which route and upstream handled it?"],
               ["cache", "Why did the cache bypass, store or reuse it?"],
+              ["upstream", "Is this upstream pool eligible to serve?"],
+              ["traffic", "Which traffic control refused this request?"],
+              ["waf", "What did WAF record for this transaction?"],
             ] as const
           ).map(([value, label]) => (
             <label key={value} className="flex items-center gap-1">
@@ -711,39 +820,81 @@ export function DiagnosePanel() {
             sampled decisions.
           </p>
         ) : null}
-        {field("Method", "method", method, setMethod)}
-        <div className="flex flex-col gap-1">
-          <label htmlFor={`${id}-scheme`} className="text-xs text-jul-muted">
-            Scheme
-          </label>
-          <select
-            id={`${id}-scheme`}
-            value={scheme}
-            onChange={(e) => {
-              if (e.target.value === "http" || e.target.value === "https") {
-                setScheme(e.target.value);
-              }
-              resetFinding();
-            }}
-            className="rounded border border-jul-border bg-transparent px-2 py-1 text-sm"
-          >
-            <option value="http">HTTP</option>
-            <option value="https">HTTPS (TLS)</option>
-          </select>
-        </div>
-        {field("Host (with port when not 80/443)", "host", host, setHost)}
-        {field("Path (no query)", "path", path, setPath)}
-        {field("Listener (optional)", "listen", listen, setListen)}
-        {field("Request ID (X-Request-ID)", "request-id", requestId, setRequestId)}
+        {poolQuestion ? (
+          <>
+            {field("Upstream pool", "pool", pool, setPool)}
+            <div className="flex flex-col gap-1">
+              <label htmlFor={`${id}-pool-scheme`} className="text-xs text-jul-muted">
+                Pool scheme
+              </label>
+              <select
+                id={`${id}-pool-scheme`}
+                value={poolScheme}
+                onChange={(e) => {
+                  setPoolScheme(e.target.value === "https" ? "https" : "http");
+                  resetFinding();
+                }}
+                className="rounded border border-jul-border bg-transparent px-2 py-1 text-sm"
+              >
+                <option value="http">HTTP</option>
+                <option value="https">HTTPS</option>
+              </select>
+            </div>
+          </>
+        ) : null}
+        {needsRoute ? (
+          <>
+            {field("Method", "method", method, setMethod)}
+            <div className="flex flex-col gap-1">
+              <label htmlFor={`${id}-scheme`} className="text-xs text-jul-muted">
+                Scheme
+              </label>
+              <select
+                id={`${id}-scheme`}
+                value={scheme}
+                onChange={(e) => {
+                  if (e.target.value === "http" || e.target.value === "https") {
+                    setScheme(e.target.value);
+                  }
+                  resetFinding();
+                }}
+                className="rounded border border-jul-border bg-transparent px-2 py-1 text-sm"
+              >
+                <option value="http">HTTP</option>
+                <option value="https">HTTPS (TLS)</option>
+              </select>
+            </div>
+            {field("Host (with port when not 80/443)", "host", host, setHost)}
+            {field("Path (no query)", "path", path, setPath)}
+            {field("Listener (optional)", "listen", listen, setListen)}
+          </>
+        ) : null}
+        {wafQuestion ? (
+          <>
+            {field("WAF event ID", "event-id", eventId, setEventId)}
+            {field("WAF request ID hint", "waf-request-id", wafRequestId, setWafRequestId)}
+            {field("WAF trace ID hint", "trace-id", traceId, setTraceId)}
+            <p className="col-span-2 text-xs text-jul-muted">
+              Enter one selector. Only a Jul-issued event ID can establish the transaction outcome.
+            </p>
+          </>
+        ) : (
+          field("Request ID (X-Request-ID)", "request-id", requestId, setRequestId)
+        )}
         {question === "route"
           ? field("Intended target (optional)", "intended", intended, setIntended)
           : null}
-        {field("Sent under serving_version (optional)", "sent-version", sentVersion, setSentVersion)}
+        {field(
+          "Sent under serving_version (optional)",
+          "sent-version",
+          sentVersion,
+          setSentVersion,
+        )}
         {field("Sent under boot_id (optional)", "sent-boot", sentBoot, setSentBoot)}
         <div className="col-span-2 flex gap-2">
           <button
             type="submit"
-            disabled={loading || host.trim() === "" || path.trim() === ""}
+            disabled={loading || invalid}
             className="rounded bg-jul-accent px-3 py-1 text-sm text-white disabled:opacity-50"
           >
             Diagnose
@@ -762,7 +913,9 @@ export function DiagnosePanel() {
       {loading ? <p role="status">Diagnosing…</p> : null}
       {error ? <p role="alert">{error}</p> : null}
       {finding ? <Finding d={finding} /> : null}
-      {finding ? (
+      {finding &&
+      allowsDiagnosisHandoff(question) &&
+      allowsDiagnosisHandoff(finding.scope.question) ? (
         <button
           type="button"
           onClick={() => {
@@ -774,7 +927,9 @@ export function DiagnosePanel() {
           Open Ask Jul with this finding
         </button>
       ) : null}
-      {finding?.code === "route.unexpected_selection" ? (
+      {question === "route" &&
+      (finding?.scope.question === undefined || finding.scope.question === "route") &&
+      finding?.code === "route.unexpected_selection" ? (
         <RouteProposal
           proposal={proposal}
           loading={proposalLoading}

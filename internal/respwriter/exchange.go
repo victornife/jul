@@ -203,16 +203,24 @@ type genStep struct {
 
 type exchangeCtxKey struct{}
 type genIDCtxKey struct{}
+type servingRequest struct {
+	generation uint64
+	listener   string
+}
 type exchangeSlotCtxKey struct{}
 
 // WithExchangeRegistry attaches reg and genID to ctx so Router.For and
 // proxy handlers can register active exchanges and 101 upgraded sessions.
-func WithExchangeRegistry(ctx context.Context, reg *ExchangeRegistry, genID uint64) context.Context {
+func WithExchangeRegistry(ctx context.Context, reg *ExchangeRegistry, genID uint64, listener ...string) context.Context {
 	if reg == nil {
 		return ctx
 	}
 	ctx = context.WithValue(ctx, exchangeCtxKey{}, reg)
-	ctx = context.WithValue(ctx, genIDCtxKey{}, genID)
+	binding := servingRequest{generation: genID}
+	if len(listener) != 0 {
+		binding.listener = listener[0]
+	}
+	ctx = context.WithValue(ctx, genIDCtxKey{}, binding)
 	ctx = context.WithValue(ctx, exchangeSlotCtxKey{}, &atomic.Pointer[ActiveExchange]{})
 	return ctx
 }
@@ -220,8 +228,13 @@ func WithExchangeRegistry(ctx context.Context, reg *ExchangeRegistry, genID uint
 // ExchangeRegistryFrom extracts the *ExchangeRegistry and generation ID from ctx.
 func ExchangeRegistryFrom(ctx context.Context) (*ExchangeRegistry, uint64) {
 	reg, _ := ctx.Value(exchangeCtxKey{}).(*ExchangeRegistry)
-	genID, _ := ctx.Value(genIDCtxKey{}).(uint64)
-	return reg, genID
+	binding, _ := ctx.Value(genIDCtxKey{}).(servingRequest)
+	return reg, binding.generation
+}
+
+func ServingListener(ctx context.Context) string {
+	binding, _ := ctx.Value(genIDCtxKey{}).(servingRequest)
+	return binding.listener
 }
 
 type activeExchangeCtxKey struct{}

@@ -650,6 +650,22 @@ type LiveSnapshot struct {
 	ActivatedAt time.Time
 }
 
+// ReadPoolHealth reads a named pool from the same generation snapshot that
+// handlers use. A publication racing this read invalidates its fence.
+func (s *Server) ReadPoolHealth(generation uint64, key upstream.PoolSnapshotKey, limit int) (upstream.PoolHealth, bool, func() bool) {
+	g := s.handlers.Load()
+	current := func() bool { return s.handlers.Load() == g }
+	if g == nil || g.genID != generation {
+		return upstream.PoolHealth{}, false, func() bool { return false }
+	}
+	pool := g.snapshots[key]
+	if pool == nil {
+		return upstream.PoolHealth{}, false, current
+	}
+	health, membership := pool.ReadHealth(limit)
+	return health, true, func() bool { return current() && membership() }
+}
+
 // Exchanges returns the server's active exchange and upgrade registry.
 func (s *Server) Exchanges() *respwriter.ExchangeRegistry {
 	if s == nil {
@@ -1382,7 +1398,7 @@ func (s *Server) dynamicHandler(addr string) http.Handler {
 		// working after ServeHTTP returns (cache stale revalidation) can hold
 		// this generation open instead of escaping its accounting.
 		ctx = background.WithLease(ctx, g)
-		ctx = respwriter.WithExchangeRegistry(ctx, s.exchanges, g.genID)
+		ctx = respwriter.WithExchangeRegistry(ctx, s.exchanges, g.genID, addr)
 		// One read-deadline owner per request or stream, on the transport's
 		// own writer (ADR 0032 H6). End runs before the handler returns, so
 		// no inspection timer or abort touches w afterwards.

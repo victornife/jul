@@ -4922,8 +4922,43 @@ const DiagnosisEvidenceSchema = z.object({
     })
     .optional(),
   responder: z.string().optional(),
-  // The cache question (#804): the switches the cache handler checks, and
-  // one of the cache's own sampled decisions for the host and path.
+  pool_health: z
+    .object({
+      members: z.number(),
+      dynamic: z.boolean(),
+      probe_interval_ms: z.number(),
+    })
+    .optional(),
+  member_health: z
+    .object({
+      backend: z.string(),
+      active: z.string(),
+      circuit: z.string(),
+      at_capacity: z.boolean(),
+      eligible: z.boolean(),
+      probe_passed: z.boolean().optional(),
+    })
+    .optional(),
+  traffic_decision: z.object({
+    control: z.string(),
+    phase: z.string(),
+    decision: z.string(),
+    category: z.string(),
+  }).optional(),
+  waf_event: z.object({
+    event_id: z.string(),
+    outcome: z.string(),
+    mode: z.string(),
+    policy_digest: z.string(),
+    phases_evaluated: z.array(z.string()),
+    would_interrupt: z.boolean(),
+    origin_reached: z.boolean(),
+    origin_status: z.number().optional(),
+    client_status: z.number().optional(),
+    partial_response_delivered: z.boolean(),
+    historical: z.boolean().optional(),
+  }).optional(),
+  // Cache policy switches and sampled decisions for the host and path.
   cache_policy: z
     .object({
       enabled: z.boolean(),
@@ -4959,7 +4994,11 @@ export const DiagnosisSchema = z.object({
     listen: z.string().optional(),
     request_id: z.string().optional(),
     intended_target: z.string().optional(),
-    question: z.enum(["route", "cache"]).optional(),
+    question: z.enum(["route", "cache", "upstream", "traffic", "waf"]).optional(),
+    pool: z.string().optional(),
+    pool_scheme: z.enum(["http", "https"]).optional(),
+    event_id: z.string().optional(),
+    trace_id: z.string().optional(),
   }),
   simulation: z.object({ intent: z.string() }),
   attribution: z.string(),
@@ -4998,14 +5037,22 @@ export const DiagnosisSchema = z.object({
 });
 export type Diagnosis = z.infer<typeof DiagnosisSchema>;
 
-export type DiagnoseQuestion = "route" | "cache";
+export type DiagnoseQuestion = "route" | "cache" | "upstream" | "traffic" | "waf";
+
+export function allowsDiagnosisHandoff(question?: DiagnoseQuestion): boolean {
+  return question === undefined || question === "route" || question === "cache";
+}
 
 export interface DiagnoseInput {
   question?: DiagnoseQuestion;
-  method: string;
+  method?: string;
   scheme?: "http" | "https";
-  host: string;
-  path: string;
+  host?: string;
+  path?: string;
+  pool?: string;
+  pool_scheme?: "http" | "https";
+  event_id?: string;
+  trace_id?: string;
   listen?: string;
   request_id?: string;
   intended_target?: string;

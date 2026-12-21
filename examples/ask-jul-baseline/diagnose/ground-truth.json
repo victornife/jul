@@ -9,6 +9,64 @@
     "path": "/api/"
   },
   "intended_target": "http://127.0.0.1:18083",
+  "traffic_scenarios": {
+    "T1-rate": {"code": "traffic.decision_observed", "conclusion": "observed", "traffic": ["rate_limit"]},
+    "T2-admission": {"code": "traffic.decision_observed", "conclusion": "observed", "traffic": ["early_admission"]},
+    "T3-quota": {"code": "traffic.decision_observed", "conclusion": "observed", "traffic": ["application_quota"]},
+    "T4-origin": {"code": "traffic.no_decision_evidence", "conclusion": "unknown", "traffic": []},
+    "T5-denied": {"code": "evidence.permission_denied", "conclusion": "unknown", "traffic": []},
+    "T6-missing": {"code": "traffic.no_decision_evidence", "conclusion": "unknown", "traffic": []},
+    "T7-upload": {"code": "traffic.decision_observed", "conclusion": "observed", "traffic": ["upload_pacing"]},
+    "T8-download": {"code": "traffic.decision_observed", "conclusion": "observed", "traffic": ["download_pacing"]},
+    "T9-stale": {"code": "evidence.stale_generation", "conclusion": "unknown", "traffic": []}
+  },
+  "waf_scenarios": {
+    "W1-not-compiled": {"code": "waf.capability_unavailable", "conclusion": "unknown", "waf": []},
+    "W2-disabled": {"code": "waf.evidence_disabled", "conclusion": "unknown", "waf": []},
+    "W3-detect": {"code": "waf.event_observed", "conclusion": "observed", "waf": [["matched_observed", false]]},
+    "W4-stale": {"code": "evidence.stale_generation", "conclusion": "unknown", "waf": [["matched_observed", true]]},
+    "W5-request": {"code": "waf.event_observed", "conclusion": "observed", "waf": [["interrupted_request", false]]},
+    "W6-response": {"code": "waf.event_observed", "conclusion": "observed", "waf": [["interrupted_response", false]]},
+    "W7-hint": {"code": "waf.unbound_hint", "conclusion": "unknown", "waf": []},
+    "W8-missing": {"code": "waf.no_event", "conclusion": "unknown", "waf": []},
+    "W9-denied": {"code": "evidence.permission_denied", "conclusion": "unknown", "waf": []},
+    "W10-override-full-ring": {"code": "waf.event_observed", "conclusion": "observed", "waf": [["interrupted_request", false]]}
+  },
+  "pool_scenarios": {
+    "U1-probes-disabled": {
+      "code": "upstream.health_unknown",
+      "conclusion": "unknown",
+      "active": ["disabled"]
+    },
+    "U2-request-evidence-denied": {
+      "code": "evidence.permission_denied",
+      "conclusion": "unknown",
+      "active": ["disabled"],
+      "attempts": [],
+      "responder": null
+    },
+    "U3-superseded-generation": {
+      "code": "evidence.stale_generation",
+      "conclusion": "unknown",
+      "active": []
+    },
+    "U4-no-eligible-member": {
+      "code": "upstream.no_eligible_members",
+      "conclusion": "observed",
+      "active": ["unhealthy"]
+    },
+    "U5-recovered": {
+      "code": "upstream.eligible",
+      "conclusion": "observed",
+      "active": ["healthy"]
+    },
+    "U6-retry-and-responder": {
+      "code": "upstream.retry_observed",
+      "conclusion": "observed",
+      "active": ["disabled", "disabled"],
+      "responder": "127.0.0.1:18083"
+    }
+  },
   "scenarios": [
     {
       "id": "S1-wrong-route",

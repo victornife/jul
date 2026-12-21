@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"net/http"
+	"sync/atomic"
 )
 
 // HeaderRequestID is the header used to read/propagate the request id.
@@ -31,12 +32,14 @@ type requestScope struct {
 	labels         *HTTPMetricLabels
 	upstreamReason *upstreamReasonHolder
 	pacingReason   *upstreamReasonHolder
+	traffic        *atomic.Uint32
 	attempts       *upstreamAttemptsHolder
 	clientPath     *upstreamReasonHolder
 	policyWriter   *policyWriter
 	labelsBuf      HTTPMetricLabels
 	reasonBuf      upstreamReasonHolder
 	pacingBuf      upstreamReasonHolder
+	trafficBuf     atomic.Uint32
 	attemptsBuf    upstreamAttemptsHolder
 	clientPathBuf  upstreamReasonHolder
 }
@@ -53,6 +56,7 @@ func cloneRequestScope(ctx context.Context) *requestScope {
 			labels:         prev.labels,
 			upstreamReason: prev.upstreamReason,
 			pacingReason:   prev.pacingReason,
+			traffic:        prev.traffic,
 			attempts:       prev.attempts,
 			clientPath:     prev.clientPath,
 			policyWriter:   prev.policyWriter,
