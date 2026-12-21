@@ -19,6 +19,7 @@ func enableUpstreamReason(r *http.Request) *http.Request {
 	if scope := requestScopeFrom(r.Context()); scope != nil && scope.upstreamReason == nil {
 		scope.upstreamReason = &scope.reasonBuf
 		scope.traffic = &scope.trafficBuf
+		scope.rateDecision = &scope.rateDecisionBuf
 		if scope.attempts == nil {
 			scope.attempts = &scope.attemptsBuf
 		}
@@ -36,6 +37,7 @@ func WithUpstreamReason(ctx context.Context) context.Context {
 	scope := cloneRequestScope(ctx)
 	scope.upstreamReason = &scope.reasonBuf
 	scope.traffic = &scope.trafficBuf
+	scope.rateDecision = &scope.rateDecisionBuf
 	scope.attempts = &scope.attemptsBuf
 	if scope.clientPath == nil {
 		scope.clientPath = &scope.clientPathBuf

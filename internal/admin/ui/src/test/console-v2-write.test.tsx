@@ -49,6 +49,7 @@ import {
   type PendingPatchDraft,
 } from "@/lib/configDraftHandoff.ts";
 import type { ConfigDiff, ConfigPatch, PatchLifecycle } from "@/api/client.ts";
+import type { RouteCorrectionProposalInput } from "@/api/routeCorrectionProposal.ts";
 
 const realFetch = globalThis.fetch;
 
@@ -200,7 +201,9 @@ function installRouter(): Counters {
   globalThis.fetch = vi.fn((input: string) => {
     const url = input;
     if (url === "/api/config") {
-      return Promise.resolve(json({ raw: 'listen = ":8443"\n', path: "/etc/jul.toml", base_version: "v1" }));
+      return Promise.resolve(
+        json({ raw: 'listen = ":8443"\n', path: "/etc/jul.toml", base_version: "v1" }),
+      );
     }
     if (url === "/api/config/validate") {
       return Promise.resolve(json({ ok: true, message: "Configuration is valid." }));
@@ -324,7 +327,11 @@ describe("DiffView", () => {
   });
 
   it("keeps all critical and truncation notices visible", () => {
-    const entry = (code: string, kind: "critical" | "warning" | "tradeoff" | "information", message: string) => ({
+    const entry = (
+      code: string,
+      kind: "critical" | "warning" | "tradeoff" | "information",
+      message: string,
+    ) => ({
       code,
       kind,
       scope: "route",
@@ -333,12 +340,21 @@ describe("DiffView", () => {
       message,
     });
     render(
-      <DiffView diff={{ summary: "changes", explanations: [
-        entry("one", "warning", "First warning"),
-        entry("two", "warning", "Second warning"),
-        entry("three", "critical", "Critical consequence"),
-        entry("catalogue.scope_summarized", "information", "Additional consequences summarized"),
-      ] }} />,
+      <DiffView
+        diff={{
+          summary: "changes",
+          explanations: [
+            entry("one", "warning", "First warning"),
+            entry("two", "warning", "Second warning"),
+            entry("three", "critical", "Critical consequence"),
+            entry(
+              "catalogue.scope_summarized",
+              "information",
+              "Additional consequences summarized",
+            ),
+          ],
+        }}
+      />,
     );
     expect(screen.getByText("Critical consequence")).toBeVisible();
     expect(screen.getByText("Additional consequences summarized")).toBeVisible();
@@ -418,38 +434,45 @@ describe("ConfigPanel apply flow", () => {
     const previews: Array<{ base: string | null; candidate: string | undefined }> = [];
     const diff = (base: string): ConfigDiff => ({
       summary: "1 change",
-      explanations: [{
-        code: "test.baseline",
-        kind: "critical",
-        scope: "route",
-        evidence_source: "candidate_configuration",
-        evidence_state: "candidate_only",
-        message: `Consequence for ${base}`,
-      }],
+      explanations: [
+        {
+          code: "test.baseline",
+          kind: "critical",
+          scope: "route",
+          evidence_source: "candidate_configuration",
+          evidence_state: "candidate_only",
+          message: `Consequence for ${base}`,
+        },
+      ],
     });
     globalThis.fetch = vi.fn((input: string, init?: RequestInit) => {
-      if (input === "/api/config") return Promise.resolve(json({ raw: `# ${version}\n`, base_version: version }));
+      if (input === "/api/config")
+        return Promise.resolve(json({ raw: `# ${version}\n`, base_version: version }));
       if (input === "/api/config/pending-restart") return Promise.resolve(json({ pending: false }));
       if (input === "/api/config/validate") return Promise.resolve(json({ ok: true }));
       if (input === "/api/config/diff") return Promise.resolve(json(diff(version)));
       if (input === "/api/config/preview") {
         const base = new Headers(init?.headers).get("X-Jul-Base-Version");
         previews.push({ base, candidate: typeof init?.body === "string" ? init.body : undefined });
-        return Promise.resolve(json({
-          ok: true,
-          base_version: base,
-          valid: true,
-          validation_errors: [],
-          lifecycle: HOT_LIFECYCLE,
-          diff: diff(version),
-        }));
+        return Promise.resolve(
+          json({
+            ok: true,
+            base_version: base,
+            valid: true,
+            validation_errors: [],
+            lifecycle: HOT_LIFECYCLE,
+            diff: diff(version),
+          }),
+        );
       }
       throw new Error(`unexpected fetch: ${input}`);
     }) as unknown as typeof fetch;
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const panel = () => (
       <QueryClientProvider client={qc}>
-        <MemoryRouter><ConfigPanel /></MemoryRouter>
+        <MemoryRouter>
+          <ConfigPanel />
+        </MemoryRouter>
       </QueryClientProvider>
     );
 
@@ -489,7 +512,8 @@ describe("ConfigPanel apply flow", () => {
           }
           return Promise.resolve(json({ raw: `# ${version}\n`, base_version: version }));
         }
-        if (input === "/api/config/pending-restart") return Promise.resolve(json({ pending: false }));
+        if (input === "/api/config/pending-restart")
+          return Promise.resolve(json({ pending: false }));
         if (input === "/api/config/validate") return Promise.resolve(json({ ok: true }));
         if (input.startsWith("/api/config/preview")) {
           const base = new Headers(init?.headers).get("X-Jul-Base-Version");
@@ -499,21 +523,25 @@ describe("ConfigPanel apply flow", () => {
               resolveConflict = resolve;
             });
           }
-          return Promise.resolve(json({
-            ok: true,
-            base_version: base,
-            valid: true,
-            validation_errors: [],
-            lifecycle: HOT_LIFECYCLE,
-            diff: { summary: "Old baseline advice" },
-          }));
+          return Promise.resolve(
+            json({
+              ok: true,
+              base_version: base,
+              valid: true,
+              validation_errors: [],
+              lifecycle: HOT_LIFECYCLE,
+              diff: { summary: "Old baseline advice" },
+            }),
+          );
         }
         throw new Error(`unexpected fetch: ${input}`);
       }) as unknown as typeof fetch;
       const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
       render(
         <QueryClientProvider client={qc}>
-          <MemoryRouter><ConfigPanel /></MemoryRouter>
+          <MemoryRouter>
+            <ConfigPanel />
+          </MemoryRouter>
         </QueryClientProvider>,
       );
 
@@ -571,7 +599,8 @@ describe("ConfigPanel apply flow", () => {
   it("hides raw advice when configuration invalidation discovers a newer baseline", async () => {
     let version = "v1";
     globalThis.fetch = vi.fn((input: string, init?: RequestInit) => {
-      if (input === "/api/config") return Promise.resolve(json({ raw: `# ${version}\n`, base_version: version }));
+      if (input === "/api/config")
+        return Promise.resolve(json({ raw: `# ${version}\n`, base_version: version }));
       if (input === "/api/config/pending-restart") return Promise.resolve(json({ pending: false }));
       if (input === "/api/config/validate") return Promise.resolve(json({ ok: true }));
       if (input === "/api/config/preview") {
@@ -587,7 +616,9 @@ describe("ConfigPanel apply flow", () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={qc}>
-        <MemoryRouter><ConfigPanel /></MemoryRouter>
+        <MemoryRouter>
+          <ConfigPanel />
+        </MemoryRouter>
       </QueryClientProvider>,
     );
     fireEvent.change(await screen.findByLabelText("editor"), {
@@ -609,12 +640,15 @@ describe("ConfigPanel apply flow", () => {
       const previews = vi.fn();
       globalThis.fetch = vi.fn((input: string) => {
         if (input === "/api/config") {
-          return Promise.resolve(json({
-            raw: 'listen = ":8443"\n',
-            ...(failure === "missing base" ? {} : { base_version: "v1" }),
-          }));
+          return Promise.resolve(
+            json({
+              raw: 'listen = ":8443"\n',
+              ...(failure === "missing base" ? {} : { base_version: "v1" }),
+            }),
+          );
         }
-        if (input === "/api/config/pending-restart") return Promise.resolve(json({ pending: false }));
+        if (input === "/api/config/pending-restart")
+          return Promise.resolve(json({ pending: false }));
         if (input === "/api/config/validate") return Promise.resolve(json({ ok: true }));
         if (input === "/api/config/preview") {
           previews();
@@ -622,7 +656,11 @@ describe("ConfigPanel apply flow", () => {
         }
         throw new Error(`unexpected fetch: ${input}`);
       }) as unknown as typeof fetch;
-      render(<Wrapper><ConfigPanel /></Wrapper>);
+      render(
+        <Wrapper>
+          <ConfigPanel />
+        </Wrapper>,
+      );
       fireEvent.change(await screen.findByLabelText("editor"), {
         target: { value: 'listen = ":9000"\n' },
       });
@@ -642,21 +680,24 @@ describe("ConfigPanel apply flow", () => {
   it("refreshes each raw handoff against its own candidate and pinned base", async () => {
     const previews: string[] = [];
     globalThis.fetch = vi.fn((input: string, init?: RequestInit) => {
-      if (input === "/api/config") return Promise.resolve(json({ raw: "# baseline\n", base_version: "v1" }));
+      if (input === "/api/config")
+        return Promise.resolve(json({ raw: "# baseline\n", base_version: "v1" }));
       if (input === "/api/config/pending-restart") {
-        return Promise.resolve(json({
-          pending: true,
-          status: {
-            state: "managed_staged",
-            managed: true,
-            staged: true,
-            staged_version: "v1",
-            serving_version: "serving",
-            subsystems: ["cache"],
-            discard_available: true,
-            inconsistent: false,
-          },
-        }));
+        return Promise.resolve(
+          json({
+            pending: true,
+            status: {
+              state: "managed_staged",
+              managed: true,
+              staged: true,
+              staged_version: "v1",
+              serving_version: "serving",
+              subsystems: ["cache"],
+              discard_available: true,
+              inconsistent: false,
+            },
+          }),
+        );
       }
       if (input === "/api/config/preview") {
         const candidate = typeof init?.body === "string" ? init.body : "";
@@ -669,7 +710,9 @@ describe("ConfigPanel apply flow", () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const panel = () => (
       <QueryClientProvider client={qc}>
-        <MemoryRouter><ConfigPanel /></MemoryRouter>
+        <MemoryRouter>
+          <ConfigPanel />
+        </MemoryRouter>
       </QueryClientProvider>
     );
     const handoff = (toml: string) => ({
@@ -696,7 +739,8 @@ describe("ConfigPanel apply flow", () => {
 
   it("hides a raw handoff's lifecycle assessment when its base has changed", async () => {
     globalThis.fetch = vi.fn((input: string) => {
-      if (input === "/api/config") return Promise.resolve(json({ raw: "# latest\n", base_version: "v2" }));
+      if (input === "/api/config")
+        return Promise.resolve(json({ raw: "# latest\n", base_version: "v2" }));
       if (input === "/api/config/pending-restart") return Promise.resolve(json({ pending: false }));
       throw new Error(`unexpected fetch: ${input}`);
     }) as unknown as typeof fetch;
@@ -710,11 +754,17 @@ describe("ConfigPanel apply flow", () => {
       pendingRestart: { state: "none", subsystems: [] },
       candidateState: "memory_only",
     });
-    render(<Wrapper><ConfigPanel /></Wrapper>);
+    render(
+      <Wrapper>
+        <ConfigPanel />
+      </Wrapper>,
+    );
 
     expect(await screen.findByText(/The base configuration changed/)).toBeVisible();
     expect(screen.queryByText("Old baseline advice")).not.toBeInTheDocument();
-    expect(screen.queryByRole("region", { name: "Cache lifecycle assessment" })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("region", { name: "Cache lifecycle assessment" }),
+    ).not.toBeInTheDocument();
   });
 
   it("requires explicit confirmation before applying", async () => {
@@ -849,14 +899,19 @@ describe("ConfigPanel apply flow", () => {
     globalThis.fetch = vi.fn((input: string) => {
       const url = input;
       if (url === "/api/config") {
-        return Promise.resolve(json({ raw: 'listen = ":8443"\n', path: "/etc/jul.toml", base_version: "v1" }));
+        return Promise.resolve(
+          json({ raw: 'listen = ":8443"\n', path: "/etc/jul.toml", base_version: "v1" }),
+        );
       }
       if (url === "/api/config/validate") {
         return Promise.resolve(json({ ok: true, message: "Configuration is valid." }));
       }
       if (url === "/api/config/preview") {
         return Promise.resolve(
-          rawPreview("v1", { summary: "1 change", additions: [{ kind: "listener", name: ":9000" }] }),
+          rawPreview("v1", {
+            summary: "1 change",
+            additions: [{ kind: "listener", name: ":9000" }],
+          }),
         );
       }
       if (url === "/api/config/apply?base_version=v1") {
@@ -1281,6 +1336,104 @@ describe("ConfigPanel apply flow", () => {
       expect(patchBtn).toBeDisabled();
     });
   });
+
+  it.each([403, 503])(
+    "blocks a bound proposal when native candidate validation returns %s",
+    async (status) => {
+      takePendingDraft();
+      const review: RouteCorrectionProposalInput = {
+        action: "export",
+        base_version: "v1",
+        authority: {
+          config_authority: "managed",
+          config_authority_source: "explicit",
+          drift: false,
+        },
+        selective: {
+          recipe: "route_rate_limit" as const,
+          review_id: "prv2_fixture",
+          intent: { owner_reference: "rate-owner", rate: 1 },
+        },
+        finding: {
+          schema: "jul.diagnosis.v1",
+          code: "traffic.decision_observed",
+          summary: "One local decision.",
+          conclusion: "observed",
+          scope: {
+            method: "GET",
+            host: "example.test",
+            path: "/",
+            question: "traffic" as const,
+            request_id: "fixture",
+          },
+          simulation: { intent: "unknown" },
+          attribution: "observed",
+          evidence: [],
+          target: {
+            kind: "serving",
+            serving_version: "ev1:fixture",
+            boot_id: "fixture",
+            generation: 1,
+          },
+          freshness: { observed_at: "2026-12-13T20:00:00Z", state: "current" },
+          provenance: {
+            producer: "jul",
+            evidence_reads: 1,
+            records_read: 1,
+            bytes_read: 10,
+            duration_ms: 1,
+            provider: "not_used",
+          },
+          next_check: { confirm: "Read the exact request.", jul: [], docs: "docs/ratelimit.md" },
+        },
+      };
+      const fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url === "/api/config") {
+          return Promise.resolve(
+            json({ raw: 'listen = ":8443"\n', path: "/etc/jul.toml", base_version: "v1" }),
+          );
+        }
+        if (url === "/api/config/pending-restart") return Promise.resolve(json({ pending: false }));
+        if (url === "/api/config/patch/candidate") {
+          expect(init?.body).toContain("prv2_fixture");
+          return Promise.resolve(
+            json({ error: { code: "refused", message: "Could not revalidate." } }, status),
+          );
+        }
+        throw new Error(`unexpected fetch: ${url}`);
+      });
+      globalThis.fetch = fetch;
+      setPendingDraft({
+        ...structuredDraft({
+          ops: [
+            {
+              op: "route_set_rate_limit",
+              listen: ":8443",
+              server_names: [],
+              match_type: "exact",
+              path: "/",
+              rate_limit: { enabled: true, rate: 1, burst: 2, key: "ip" },
+            },
+          ],
+          baseVersion: "v1",
+          previewDiff: { summary: "One change" },
+        }),
+        proposalReview: review,
+      });
+      render(
+        <Wrapper>
+          <ConfigPanel />
+        </Wrapper>,
+      );
+      expect(
+        await screen.findByText(/The reviewed proposal could not be revalidated/),
+      ).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Apply live" })).toBeDisabled();
+      expect(document.querySelector('[data-source-view="candidate-readonly"]')).toBeNull();
+    },
+  );
 
   it("degrades to diff-only when the protected candidate endpoint returns 403", async () => {
     takePendingDraft(); // clear any leftover handoff state
@@ -1895,7 +2048,8 @@ describe("ConfigPanel apply flow", () => {
         );
       }
       if (input === "/api/config/validate") return Promise.resolve(json({ ok: true }));
-      if (input === "/api/config/preview") return Promise.resolve(rawPreview("v1", { summary: "change" }));
+      if (input === "/api/config/preview")
+        return Promise.resolve(rawPreview("v1", { summary: "change" }));
       if (input === "/api/config/apply?base_version=v1") {
         return Promise.resolve(
           json(
@@ -2010,7 +2164,8 @@ describe("ConfigPanel apply flow", () => {
         return Promise.resolve(json({ raw: 'listen = ":8443"\n', base_version: "v1" }));
       }
       if (input === "/api/config/validate") return Promise.resolve(json({ ok: true }));
-      if (input === "/api/config/preview") return Promise.resolve(rawPreview("v1", { summary: "change" }));
+      if (input === "/api/config/preview")
+        return Promise.resolve(rawPreview("v1", { summary: "change" }));
       if (input === "/api/config/apply?base_version=v1") {
         return Promise.resolve(
           json(
@@ -2099,7 +2254,8 @@ describe("ConfigPanel apply flow", () => {
         return Promise.resolve(json({ raw: 'listen = ":8443"\n', base_version: "v1" }));
       }
       if (input === "/api/config/validate") return Promise.resolve(json({ ok: true }));
-      if (input === "/api/config/preview") return Promise.resolve(rawPreview("v1", { summary: "change" }));
+      if (input === "/api/config/preview")
+        return Promise.resolve(rawPreview("v1", { summary: "change" }));
       if (input === "/api/config/apply?base_version=v1") {
         return Promise.resolve(
           json(
@@ -2172,7 +2328,8 @@ describe("ConfigPanel apply flow", () => {
         return Promise.resolve(json({ raw: 'listen = ":8443"\n', base_version: "v1" }));
       }
       if (input === "/api/config/validate") return Promise.resolve(json({ ok: true }));
-      if (input === "/api/config/preview") return Promise.resolve(rawPreview("v1", { summary: "change" }));
+      if (input === "/api/config/preview")
+        return Promise.resolve(rawPreview("v1", { summary: "change" }));
       if (input === "/api/config/apply?base_version=v1") {
         return Promise.resolve(
           json(
@@ -2241,7 +2398,8 @@ describe("ConfigPanel apply flow", () => {
         return Promise.resolve(json({ raw: 'listen = ":8443"\n', base_version: "v1" }));
       }
       if (input === "/api/config/validate") return Promise.resolve(json({ ok: true }));
-      if (input === "/api/config/preview") return Promise.resolve(rawPreview("v1", { summary: "change" }));
+      if (input === "/api/config/preview")
+        return Promise.resolve(rawPreview("v1", { summary: "change" }));
       if (input === "/api/config/apply?base_version=v1") {
         // AC-14: an immediate terminal result — the reload applied live
         // synchronously (200), NOT saved_not_live — that still carries an exact
@@ -2337,7 +2495,8 @@ describe("ConfigPanel apply flow", () => {
         return Promise.resolve(json({ raw: 'listen = ":8443"\n', base_version: "v1" }));
       }
       if (input === "/api/config/validate") return Promise.resolve(json({ ok: true }));
-      if (input === "/api/config/preview") return Promise.resolve(rawPreview("v1", { summary: "change" }));
+      if (input === "/api/config/preview")
+        return Promise.resolve(rawPreview("v1", { summary: "change" }));
       if (input === "/api/config/apply?base_version=v1") {
         return Promise.resolve(
           json(
@@ -2451,7 +2610,8 @@ describe("ConfigPanel apply flow", () => {
         return Promise.resolve(json({ raw: 'listen = ":8443"\n', base_version: "v1" }));
       }
       if (input === "/api/config/validate") return Promise.resolve(json({ ok: true }));
-      if (input === "/api/config/preview") return Promise.resolve(rawPreview("v1", { summary: "change" }));
+      if (input === "/api/config/preview")
+        return Promise.resolve(rawPreview("v1", { summary: "change" }));
       if (input === "/api/config/apply?base_version=v1") {
         return Promise.resolve(
           json(

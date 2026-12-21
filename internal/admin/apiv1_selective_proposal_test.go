@@ -1,0 +1,636 @@
+// Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+// SPDX-License-Identifier: agpl
+
+package admin
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"jul/internal/adminapi"
+	"jul/internal/config"
+	"jul/internal/middleware"
+	"jul/internal/observability"
+	"jul/internal/rbac"
+	"jul/internal/server"
+	"jul/internal/upstream"
+)
+
+func selectiveRouteFixture(t *testing.T, mode string) (*Server, *diagnoseFixture, adminapi.RouteCorrectionProposalRequest) {
+	t.Helper()
+	f := newDiagnoseFixture()
+	f.cfg.Servers[0].Locations[2].RouteID = new("wrong-route")
+	f.cfg.Upstreams = []config.UpstreamConfig{{Name: "pool", Servers: []config.UpstreamServer{{Address: diagAPIAddr}}}}
+	raw, err := config.Marshal(f.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.cfg, err = config.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.record("review-route", 200, "")
+	f.attribute(1, diagPortalAddr, attempted(1, diagPortalAddr, "response", 200))
+	f.logs[0].RouteID = "wrong-route"
+	deps := f.deps()
+	deps.ReadConfigRaw = func() ([]byte, error) { return slices.Clone(raw), nil }
+	deps.Authority = func() ConfigAuthorityStatus { return ConfigAuthorityStatus{Mode: mode, Source: "explicit"} }
+	deps.WriteConfigRaw = func([]byte) error { t.Error("proposal wrote configuration"); return nil }
+	deps.Reload = func() error { t.Error("proposal reloaded configuration"); return nil }
+	deps.PoolHealth = func(_ uint64, _ upstream.PoolSnapshotKey, _ int) (upstream.PoolHealth, bool, func() bool) {
+		return upstream.PoolHealth{Total: 1, Interval: time.Second, Members: []upstream.MemberHealth{{
+			Identity: upstream.BackendIdentity{Address: diagAPIAddr}, Active: "healthy",
+			Circuit: upstream.StateAvailable, ProbeAt: time.Now(), ProbePassed: true, Eligible: true,
+		}}}, true, func() bool { return true }
+	}
+	s := newTestServer(t, config.AdminConfig{}, deps)
+	status, finding, reply := diagnoseRequest(t, s, `{"host":"127.0.0.1:18081","path":"/api/","request_id":"review-route","intended_target":"http://pool"}`, t.Context())
+	if status != 200 || finding.Code != adminapi.DiagnosisRouteUnexpectedSelection {
+		t.Fatalf("route fixture: %d %s", status, reply)
+	}
+	return s, f, adminapi.RouteCorrectionProposalRequest{
+		Action: adminapi.RouteCorrectionProposalReview, Finding: finding,
+		Selective: &adminapi.SelectiveProposal{Recipe: adminapi.ProposalRouteTarget,
+			Intent: adminapi.ProposalIntent{OwnerReference: "fixture-owner", Pool: "pool"}},
+	}
+}
+
+func bindSelectiveReview(req adminapi.RouteCorrectionProposalRequest, review routeCorrectionProposalResponse) adminapi.RouteCorrectionProposalRequest {
+	selected := *req.Selective
+	selected.ReviewID = review.Selective.ReviewID
+	req.Selective, req.Action = &selected, adminapi.RouteCorrectionProposalExport
+	req.BaseVersion, req.Authority = review.BaseVersion, &review.Authority
+	return req
+}
+
+func TestSelectiveProposalBindsStaleAndConflictingInputs(t *testing.T) {
+	for _, mode := range []string{"managed", "file_owned"} {
+		for _, tc := range []struct {
+			name   string
+			change func(*Server, *diagnoseFixture, *adminapi.RouteCorrectionProposalRequest)
+			code   adminapi.Code
+		}{
+			{"changed boot", func(_ *Server, f *diagnoseFixture, _ *adminapi.RouteCorrectionProposalRequest) { f.gen.Add(1) }, adminapi.CodeStaleEvidence},
+			{"raw edit not reflected in serving", func(s *Server, _ *diagnoseFixture, _ *adminapi.RouteCorrectionProposalRequest) {
+				read := s.deps.ReadConfigRaw
+				s.deps.ReadConfigRaw = func() ([]byte, error) {
+					raw, err := read()
+					return append(raw, []byte("\n# updated source comment\n")...), err
+				}
+			}, adminapi.CodeStaleBaseVersion},
+			{"source and drift changed", func(s *Server, _ *diagnoseFixture, req *adminapi.RouteCorrectionProposalRequest) {
+				s.deps.Authority = func() ConfigAuthorityStatus { return ConfigAuthorityStatus{Mode: mode, Drift: true} }
+				req.BaseVersion = "other"
+			}, adminapi.CodeDriftDetected},
+			{"authority changed", func(s *Server, _ *diagnoseFixture, _ *adminapi.RouteCorrectionProposalRequest) {
+				s.deps.Authority = func() ConfigAuthorityStatus { return ConfigAuthorityStatus{Mode: mode, Source: "changed"} }
+			}, adminapi.CodeStaleEvidence},
+			{"owner confirmation changed", func(_ *Server, _ *diagnoseFixture, req *adminapi.RouteCorrectionProposalRequest) {
+				req.Selective.Intent.OwnerReference = "another-owner"
+			}, adminapi.CodeStaleEvidence},
+			{"review expired", func(s *Server, _ *diagnoseFixture, req *adminapi.RouteCorrectionProposalRequest) {
+				id := req.Selective.ReviewID
+				expired := s.proposalReviews.reviews[id]
+				expired.expires = time.Now().Add(-time.Second)
+				s.proposalReviews.reviews[id] = expired
+			}, adminapi.CodeStaleEvidence},
+			{"interleaved source edit", func(s *Server, f *diagnoseFixture, _ *adminapi.RouteCorrectionProposalRequest) {
+				sourceRead := s.deps.ReadConfigRaw
+				calls := 0
+				s.deps.ReadConfigRaw = func() ([]byte, error) {
+					calls++
+					if calls == 2 {
+						cfg := cloneProposalScope(t, f.cfg)
+						cfg.Global.LogLevel = "debug"
+						return config.Marshal(cfg)
+					}
+					return sourceRead()
+				}
+			}, adminapi.CodeStaleBaseVersion},
+			{"log evidence lost at final source read", func(s *Server, f *diagnoseFixture, _ *adminapi.RouteCorrectionProposalRequest) {
+				sourceRead := s.deps.ReadConfigRaw
+				calls := 0
+				s.deps.ReadConfigRaw = func() ([]byte, error) {
+					calls++
+					if calls == 2 {
+						f.logs = nil
+					}
+					return sourceRead()
+				}
+			}, adminapi.CodeStaleEvidence},
+			{"final authorization revoked", func(s *Server, _ *diagnoseFixture, _ *adminapi.RouteCorrectionProposalRequest) {
+				s.deps.AuthorityForConfig = func(*config.Config) ConfigAuthorityStatus {
+					s.CommitPreparedAuth(PrepareAuth(config.AdminConfig{Token: "new-auth-generation"}, nil))
+					return s.deps.Authority()
+				}
+			}, adminapi.CodeStaleEvidence},
+			{"source unreadable", func(s *Server, _ *diagnoseFixture, _ *adminapi.RouteCorrectionProposalRequest) {
+				s.deps.ReadConfigRaw = func() ([]byte, error) { return nil, errors.New("private path") }
+			}, adminapi.CodeOperationFailed},
+			{"last source read unavailable", func(s *Server, _ *diagnoseFixture, _ *adminapi.RouteCorrectionProposalRequest) {
+				rawReader := s.deps.ReadConfigRaw
+				calls := 0
+				s.deps.ReadConfigRaw = func() ([]byte, error) {
+					calls++
+					if calls == 3 {
+						return nil, errors.New("private path")
+					}
+					return rawReader()
+				}
+			}, adminapi.CodeOperationFailed},
+			{"source changed during final evidence read", func(s *Server, _ *diagnoseFixture, _ *adminapi.RouteCorrectionProposalRequest) {
+				rawReader, readLogs := s.deps.ReadConfigRaw, s.deps.RecentLogs
+				calls := 0
+				s.deps.RecentLogs = func(limit int) []observability.LogEntry {
+					calls++
+					if calls == 2 {
+						s.deps.ReadConfigRaw = func() ([]byte, error) {
+							data, err := rawReader()
+							return append(data, []byte("\n# edit during final diagnostic read\n")...), err
+						}
+					}
+					return readLogs(limit)
+				}
+			}, adminapi.CodeStaleBaseVersion},
+			{"authority changed during final evidence read", func(s *Server, _ *diagnoseFixture, _ *adminapi.RouteCorrectionProposalRequest) {
+				readLogs := s.deps.RecentLogs
+				calls := 0
+				s.deps.RecentLogs = func(limit int) []observability.LogEntry {
+					calls++
+					if calls == 2 {
+						s.deps.Authority = func() ConfigAuthorityStatus { return ConfigAuthorityStatus{Mode: mode, Source: "changed"} }
+					}
+					return readLogs(limit)
+				}
+			}, adminapi.CodeStaleEvidence},
+			{"drift discovered during final evidence read", func(s *Server, _ *diagnoseFixture, _ *adminapi.RouteCorrectionProposalRequest) {
+				readLogs := s.deps.RecentLogs
+				calls := 0
+				s.deps.RecentLogs = func(limit int) []observability.LogEntry {
+					calls++
+					if calls == 2 {
+						s.deps.Authority = func() ConfigAuthorityStatus {
+							return ConfigAuthorityStatus{Mode: mode, Source: "explicit", Drift: true}
+						}
+					}
+					return readLogs(limit)
+				}
+			}, adminapi.CodeDriftDetected},
+			{"unreviewed base", func(_ *Server, _ *diagnoseFixture, req *adminapi.RouteCorrectionProposalRequest) {
+				req.BaseVersion = ""
+			}, adminapi.CodeInvalidRequest},
+		} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				s, f, req := selectiveRouteFixture(t, mode)
+				review := callRouteProposal(t, s, req)
+				req = bindSelectiveReview(req, review)
+				tc.change(s, f, &req)
+				rejected := callRouteProposalError(t, s, req)
+				if rejected.Error.Code != tc.code || strings.Contains(rejected.Error.Message, "private path") {
+					t.Fatalf("error = %+v, want %s", rejected.Error, tc.code)
+				}
+				if tc.name == "source changed during final evidence read" &&
+					rejected.Error.Details.CurrentVersion != review.BaseVersion {
+					t.Fatalf("comment-only edit returned the wrong canonical identity: %+v", rejected.Error.Details)
+				}
+			})
+		}
+	}
+}
+
+func TestSelectiveProposalReviewOnlyAndCrossPrincipal(t *testing.T) {
+	adminToken := "selective-admin-fixture-token"
+	reviewToken := "selective-review-fixture-token"
+	for _, mode := range []string{"managed", "file_owned"} {
+		t.Run(mode, func(t *testing.T) {
+			s, fixture, req := selectiveRouteFixture(t, mode)
+			grants := []string{"status:read", "observability:read", "config:write", "config:raw"}
+			roles := map[string][]string{"review": grants}
+			principals := []rbac.PrincipalDef{{Name: "admin", Role: rbac.RoleAdmin, Token: adminToken},
+				{Name: "reviewer", Role: "review", Token: reviewToken}}
+			for i := range grants {
+				role := "no-" + strings.ReplaceAll(grants[i], ":", "-")
+				roles[role] = slices.Delete(slices.Clone(grants), i, i+1)
+				principals = append(principals, rbac.PrincipalDef{Name: role, Role: role, Token: role + "-fixture-token"})
+			}
+			policy, err := rbac.Build(true, rbac.RoleViewer, roles, principals, "", time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.UpdatePolicy(policy)
+			call := func(token string, proposal adminapi.RouteCorrectionProposalRequest, code int) []byte {
+				t.Helper()
+				body, err := json.Marshal(proposal)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r := httptest.NewRequest(http.MethodPost, "/api/v1/diagnose/proposal", bytes.NewReader(body))
+				r.Header.Set("Authorization", "Bearer "+token)
+				r.Header.Set("Content-Type", "application/json")
+				w := httptest.NewRecorder()
+				s.routes().ServeHTTP(w, r)
+				if w.Code != code {
+					t.Fatalf("HTTP %d, want %d: %s", w.Code, code, w.Body)
+				}
+				return w.Body.Bytes()
+			}
+			for _, p := range principals[2:] {
+				reads := fixture.logReads.Load()
+				call(p.Token, req, http.StatusForbidden)
+				if fixture.logReads.Load() != reads {
+					t.Fatal("entry denial read restricted request evidence")
+				}
+			}
+			var review routeCorrectionProposalResponse
+			if err := json.Unmarshal(call(reviewToken, req, http.StatusOK), &review); err != nil {
+				t.Fatal(err)
+			}
+			req = bindSelectiveReview(req, review)
+			native := call(reviewToken, req, http.StatusOK)
+			if !bytes.Contains(native, []byte(adminapi.NativeSharingIntentSchema)) || bytes.Contains(native, []byte(`"ops"`)) {
+				t.Fatalf("invalid review-only intent: %s", native)
+			}
+			reads := fixture.logReads.Load()
+			if raw := call(adminToken, req, http.StatusConflict); !bytes.Contains(raw, []byte(`"stale_evidence"`)) ||
+				bytes.Contains(raw, []byte(`"assessment"`)) || fixture.logReads.Load() != reads {
+				t.Fatalf("cross-principal reuse: %s", raw)
+			}
+		})
+	}
+}
+
+func TestSelectiveProposalRejectsAdditionalNativeAssessment(t *testing.T) {
+	s, _, req := selectiveRouteFixture(t, "managed")
+	review := callRouteProposal(t, s, req)
+	edit := review.Selective.Edit
+	makeRecipe := proposalRecipe{edit: edit, warning: review.Assessment.Diff.Warnings[0]}
+	for _, change := range []func(*patchPreviewResponse){
+		func(a *patchPreviewResponse) { a.Diff.Warnings = append(a.Diff.Warnings, "unrelated warning") },
+		func(a *patchPreviewResponse) {
+			a.Diff.Explanations = append(a.Diff.Explanations, ConfigExplanation{Code: "trust.changed", Kind: "warning"})
+		},
+		func(a *patchPreviewResponse) { a.Sharing.Entries[0].AudienceReasonCode = "" },
+		func(a *patchPreviewResponse) {
+			a.Sharing.Entries[0].Reasons = append(a.Sharing.Entries[0].Reasons, "another reason")
+		},
+		func(a *patchPreviewResponse) { a.Lifecycle.Changes[0].Reserved = true },
+		func(a *patchPreviewResponse) { a.Diff.Modifications[0].After = "***" },
+		func(a *patchPreviewResponse) { a.Diff.Modifications[0].Before, a.Diff.Modifications[0].After = "", "" },
+		func(a *patchPreviewResponse) { a.Sharing.AcknowledgementEntries = nil },
+	} {
+		raw, err := json.Marshal(review.Assessment)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var assessment patchPreviewResponse
+		if err := json.Unmarshal(raw, &assessment); err != nil {
+			t.Fatal(err)
+		}
+		change(&assessment)
+		if proposalAssessmentAllowed(assessment, makeRecipe, adminapi.ProposalRouteTarget) {
+			t.Fatalf("broader or undisclosable native assessment accepted: %+v", assessment)
+		}
+	}
+}
+
+func TestSelectiveProposalRefusesAmbiguousSelectorAtReview(t *testing.T) {
+	s, fixture, req := selectiveRouteFixture(t, "managed")
+	configured := cloneProposalScope(t, fixture.cfg)
+	routes := &configured.Servers[0].Locations
+	sibling := (*routes)[2]
+	sibling.RouteID = new("post-sibling")
+	sibling.Match.Methods = []string{"POST"}
+	*routes = append(*routes, sibling)
+	raw, err := config.Marshal(configured)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.cfg, err = config.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.deps.ReadConfigRaw = func() ([]byte, error) { return slices.Clone(raw), nil }
+	status, finding, reply := diagnoseRequest(t, s, `{"host":"127.0.0.1:18081","path":"/api/","request_id":"review-route","intended_target":"http://pool"}`, t.Context())
+	if status != 200 || finding.Code != adminapi.DiagnosisRouteUnexpectedSelection {
+		t.Fatalf("route fixture: %d %s", status, reply)
+	}
+	req.Finding = finding
+	got := callRouteProposalError(t, s, req)
+	if got.Error.Code != adminapi.CodeInvalidRequest || !strings.Contains(got.Error.Message, "unique native selector") {
+		t.Fatalf("ambiguous source selector advanced to export: %+v", got.Error)
+	}
+}
+
+func TestSelectiveProposalWithholdsUnsafeNativePlan(t *testing.T) {
+	for _, phase := range []string{"review", "export"} {
+		t.Run(phase, func(t *testing.T) {
+			s, fixture, req := selectiveRouteFixture(t, "managed")
+			if phase == "export" {
+				req = bindSelectiveReview(req, callRouteProposal(t, s, req))
+			}
+			// The effective configuration now has a different target TLS
+			// policy, while the same route and raw source are still visible.
+			live := s.deps.LiveSnapshot
+			s.deps.LiveSnapshot = func() server.LiveSnapshot {
+				snapshot := live()
+				resolved := cloneProposalScope(t, fixture.cfg)
+				resolved.Upstreams[0].BackendTLS = &config.BackendTLSConfig{ServerName: "another-service.test"}
+				snapshot.EffectiveConfig = resolved
+				return snapshot
+			}
+			want := adminapi.CodeInvalidRequest
+			if phase == "export" {
+				want = adminapi.CodeStaleEvidence
+			}
+			got := callRouteProposalError(t, s, req)
+			if got.Error.Code != want || !strings.Contains(got.Error.Message, "TLS trust") {
+				t.Fatalf("wanted withheld plan with trust guidance: %+v", got.Error)
+			}
+		})
+	}
+}
+
+func TestSelectiveProposalReviewCapacityReturnsTypedRefusal(t *testing.T) {
+	s, _, req := selectiveRouteFixture(t, "managed")
+	review := callRouteProposal(t, s, req)
+	entry := s.proposalReviews.reviews[review.Selective.ReviewID]
+	for i := 1; i < proposalReviewCapacity; i++ {
+		s.proposalReviews.reviews[fmt.Sprintf("prv2_%064x", i)] = entry
+	}
+	got := callRouteProposalError(t, s, req)
+	if got.Error.Code != adminapi.CodeRateLimited || !strings.Contains(got.Error.Message, "active proposal review limit") {
+		t.Fatalf("unexpected exhausted review response: %+v", got.Error)
+	}
+}
+
+func TestSelectiveProposalRateRejectsCloseMatchesAndLostEvidence(t *testing.T) {
+	for _, name := range []string{"upstream 429", "other control", "ambiguous request", "preserve burst", "lost evidence"} {
+		t.Run(name, func(t *testing.T) {
+			s, fixture, _ := selectiveRouteFixture(t, "file_owned")
+			cfg := cloneProposalScope(t, fixture.cfg)
+			cfg.Servers[0].Locations[2].RateLimit = &config.RateLimitConfig{Enabled: true, Rate: 2, Burst: 3, Key: "ip"}
+			raw, err := config.Marshal(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fixture.cfg, err = config.Parse(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.deps.ReadConfigRaw = func() ([]byte, error) { return slices.Clone(raw), nil }
+			store := middleware.NewRateLimiterStore(t.Context(), time.Minute, time.Minute)
+			tail := observability.NewLogTail(1)
+			limiter := store.ObservedRateLimit("route", 2, 3, middleware.RateOwnerRoute, "wrong-route", "ip", nil)
+			handler := middleware.RequestID()(middleware.AccessLog(tail)(limiter(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))))
+			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "http://example.test/", nil))
+			log := &fixture.logs[0]
+			log.RateDecision = tail.Snapshot(1)[0].RateDecision
+			log.ServingListener = cfg.Servers[0].Listen
+			switch name {
+			case "upstream 429":
+				log.Status = 429
+			case "other control":
+				log.Status = 429
+				log.Traffic = middleware.TrafficQuotaRejected
+			case "ambiguous request":
+				fixture.logs = append(fixture.logs, *log)
+			}
+			status, finding, reply := diagnoseRequest(t, s, `{"question":"traffic","host":"127.0.0.1:18081","path":"/api/","request_id":"review-route"}`, t.Context())
+			if status != 200 {
+				t.Fatalf("rate finding: %d %s", status, reply)
+			}
+			req := adminapi.RouteCorrectionProposalRequest{
+				Action: adminapi.RouteCorrectionProposalReview, Finding: finding,
+				Selective: &adminapi.SelectiveProposal{Recipe: adminapi.ProposalRouteRate,
+					Intent: adminapi.ProposalIntent{OwnerReference: "fixture-owner", Rate: 1}},
+			}
+			switch name {
+			case "preserve burst", "lost evidence":
+				review := callRouteProposal(t, s, req)
+				req = bindSelectiveReview(req, review)
+				exported := callRouteProposal(t, s, req)
+				if p := exported.Patch; p == nil || p.RateLimit == nil || p.RateLimit.Burst != 3 || p.RateLimit.Key != "ip" {
+					t.Fatalf("did not preserve exact limiter intent: %+v", p)
+				}
+				if name == "lost evidence" {
+					fixture.logs = nil
+					if e := callRouteProposalError(t, s, req); e.Error.Code != adminapi.CodeStaleEvidence {
+						t.Fatal(e.Error)
+					}
+					break
+				}
+				data, err := json.Marshal(exported.Patch)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var op patchRequest
+				if err := json.Unmarshal(data, &op); err != nil {
+					t.Fatal(err)
+				}
+				op.RateLimit.Burst = new(1)
+				var response adminapi.Envelope
+				rec := submitSelectivePatch(t, s, "/api/v1/config/patch", patchApplyRequest{
+					BaseVersion: review.BaseVersion, Ops: []patchRequest{op}, ProposalReview: &req,
+				})
+				if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+					t.Fatal(err)
+				}
+				if rec.Code != http.StatusConflict || response.Error.Code != adminapi.CodeStaleEvidence {
+					t.Fatalf("unsafe handoff: %d %s", rec.Code, rec.Body)
+				}
+			default:
+				if e := callRouteProposalError(t, s, req); e.Error.Code != adminapi.CodeStaleEvidence {
+					t.Fatal(e.Error)
+				}
+			}
+		})
+	}
+}
+
+func submitSelectivePatch(t *testing.T, s *Server, path string, patch patchApplyRequest) *httptest.ResponseRecorder {
+	t.Helper()
+	type operation struct {
+		patchRequest
+		ServerNames *[]string `json:"server_names,omitempty"`
+	}
+	wire := struct {
+		patchApplyRequest
+		Ops []operation `json:"ops"`
+	}{patchApplyRequest: patch}
+	for _, op := range patch.Ops {
+		selected := operation{patchRequest: op}
+		if op.ServerNames != nil {
+			selected.ServerNames = &op.ServerNames
+		}
+		wire.Ops = append(wire.Ops, selected)
+	}
+	body, err := json.Marshal(wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	s.routes().ServeHTTP(w, r)
+	return w
+}
+
+func TestSelectiveProposalRejectsInvalidRequestsAndUncertainSources(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*Server, *diagnoseFixture, *adminapi.RouteCorrectionProposalRequest)
+		code adminapi.Code
+	}{
+		{"review with foreign base", func(_ *Server, _ *diagnoseFixture, p *adminapi.RouteCorrectionProposalRequest) {
+			p.BaseVersion = "other"
+		}, adminapi.CodeInvalidRequest},
+		{"unrecognized action", func(_ *Server, _ *diagnoseFixture, p *adminapi.RouteCorrectionProposalRequest) {
+			p.Action = "apply"
+		}, adminapi.CodeInvalidRequest},
+		{"unrecognized recipe", func(_ *Server, _ *diagnoseFixture, p *adminapi.RouteCorrectionProposalRequest) {
+			p.Selective.Recipe = "cache"
+		}, adminapi.CodeInvalidRequest},
+		{"unbound exposed owner data", func(_ *Server, _ *diagnoseFixture, p *adminapi.RouteCorrectionProposalRequest) {
+			p.Selective.Intent.OwnerReference = "https://auth.example/?token=unreviewed"
+		}, adminapi.CodeInvalidRequest},
+		{"unnormalized finding", func(_ *Server, _ *diagnoseFixture, p *adminapi.RouteCorrectionProposalRequest) {
+			p.Finding.Scope.Host = " " + p.Finding.Scope.Host
+		}, adminapi.CodeInvalidRequest},
+		{"intent differs from diagnosed pool", func(_ *Server, _ *diagnoseFixture, p *adminapi.RouteCorrectionProposalRequest) {
+			p.Selective.Intent.Pool = "another-pool"
+		}, adminapi.CodeInvalidRequest},
+		{"too many evidence records", func(_ *Server, _ *diagnoseFixture, p *adminapi.RouteCorrectionProposalRequest) {
+			p.Finding.Evidence = make([]adminapi.DiagnosisEvidence, maxDiagnosisPoolMembers+2)
+		}, adminapi.CodeInvalidRequest},
+		{"cache finding presented as health", func(_ *Server, _ *diagnoseFixture, p *adminapi.RouteCorrectionProposalRequest) {
+			p.Finding.Scope.Question = adminapi.DiagnosisQuestionCache
+			p.Finding.Scope.IntendedTarget = ""
+			p.Selective.Recipe = adminapi.ProposalHealthPath
+			p.Selective.Intent = adminapi.ProposalIntent{OwnerReference: "service-owner", Member: diagAPIAddr, ReadinessPath: "/ready"}
+		}, adminapi.CodeInvalidRequest},
+		{"borrowed evidence", func(_ *Server, _ *diagnoseFixture, p *adminapi.RouteCorrectionProposalRequest) {
+			p.Finding.Provenance.Provider = "different"
+		}, adminapi.CodeStaleEvidence},
+		{"historical request", func(_ *Server, _ *diagnoseFixture, p *adminapi.RouteCorrectionProposalRequest) {
+			p.Finding.Freshness.State = "stale"
+		}, adminapi.CodeStaleEvidence},
+		{"unmatched route", func(_ *Server, f *diagnoseFixture, _ *adminapi.RouteCorrectionProposalRequest) {
+			f.logs[0].RequestID = "another-id"
+		}, adminapi.CodeStaleEvidence},
+		{"authority unavailable", func(s *Server, _ *diagnoseFixture, _ *adminapi.RouteCorrectionProposalRequest) {
+			s.deps.Authority = func() ConfigAuthorityStatus { return ConfigAuthorityStatus{Mode: "unknown"} }
+		}, adminapi.CodeOperationFailed},
+		{"serving differs from authoritative source", func(s *Server, f *diagnoseFixture, _ *adminapi.RouteCorrectionProposalRequest) {
+			source := cloneProposalScope(t, f.cfg)
+			source.Global.LogLevel = "debug"
+			s.deps.ReadConfigRaw = func() ([]byte, error) { return config.Marshal(source) }
+		}, adminapi.CodeDriftDetected},
+		{"log read revoked", func(s *Server, _ *diagnoseFixture, _ *adminapi.RouteCorrectionProposalRequest) {
+			read := s.deps.RecentLogs
+			s.deps.RecentLogs = func(limit int) []observability.LogEntry {
+				s.CommitPreparedAuth(PrepareAuth(config.AdminConfig{Token: "new-during-evidence-read"}, nil))
+				return read(limit)
+			}
+		}, adminapi.CodeStaleEvidence},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, fixture, request := selectiveRouteFixture(t, "managed")
+			tc.edit(s, fixture, &request)
+			if got := callRouteProposalError(t, s, request); got.Error.Code != tc.code {
+				t.Fatalf("want %s, got %+v", tc.code, got.Error)
+			}
+		})
+	}
+}
+
+func TestSelectiveProposalManagedNativeFenceSerializesCompetingApply(t *testing.T) {
+	s, _, req := selectiveRouteFixture(t, "managed")
+	review := callRouteProposal(t, s, req)
+	req = bindSelectiveReview(req, review)
+	req.Action = adminapi.ProposalNativeReview
+	op := patchRequest{
+		Op: "route_set_target", Listen: "127.0.0.1:18081", ServerNames: []string{},
+		MatchType: "exact", Path: "/api/", Target: "http://pool",
+	}
+	path := "/api/v1/config/patch/apply"
+	patch := patchApplyRequest{BaseVersion: review.BaseVersion, Ops: []patchRequest{op}, ProposalReview: &req}
+	if got := submitSelectivePatch(t, s, "/api/v1/config/patch", patch); got.Code != http.StatusOK {
+		t.Fatalf("bound preview: %d %s", got.Code, got.Body)
+	}
+	for _, tc := range []struct {
+		path  string
+		patch patchApplyRequest
+		code  string
+	}{
+		{"/api/v1/config/patch?mode=stage_restart", patch, "invalid_request"},
+		{"/api/config/patch/preview?mode=stage_restart", patch, "hot apply"},
+		{"/api/v1/config/patch", patchApplyRequest{BaseVersion: "other", Ops: patch.Ops, ProposalReview: &req}, "invalid_request"},
+	} {
+		if got := submitSelectivePatch(t, s, tc.path, tc.patch); got.Code != 400 || !strings.Contains(got.Body.String(), tc.code) {
+			t.Fatalf("invalid draft %s: %d %s", tc.path, got.Code, got.Body)
+		}
+	}
+	badPatch := patch
+	badPatch.Ops = slices.Clone(patch.Ops)
+	badPatch.Ops[0].Target = "http://wrong"
+	if got := submitSelectivePatch(t, s, path, badPatch); got.Code != http.StatusConflict ||
+		!strings.Contains(got.Body.String(), `"stale_evidence"`) {
+		t.Fatalf("v1 lost the selective error: %d %s", got.Code, got.Body)
+	}
+
+	var persisted atomic.Pointer[[]byte]
+	source := s.deps.ReadConfigRaw
+	s.deps.ReadConfigRaw = func() ([]byte, error) {
+		if raw := persisted.Load(); raw != nil {
+			return slices.Clone(*raw), nil
+		}
+		return source()
+	}
+	entered, commit := make(chan struct{}), make(chan struct{})
+	var applied atomic.Int32
+	s.deps.ApplyConfig = func(_ ApplyRequestContext, cfg *config.Config, mode string) (ConfigApplyResult, error) {
+		if applied.Add(1) != 1 {
+			return ConfigApplyResult{}, errors.New("stale native apply reached publication")
+		}
+		raw, err := config.Marshal(cfg)
+		if err != nil {
+			return ConfigApplyResult{}, err
+		}
+		close(entered)
+		select {
+		case <-commit:
+		case <-t.Context().Done():
+			return ConfigApplyResult{}, t.Context().Err()
+		}
+		persisted.Store(&raw)
+		return ConfigApplyResult{OK: true, Mode: mode, Version: configVersion(raw)}, nil
+	}
+	winner, loser := make(chan *httptest.ResponseRecorder, 1), make(chan *httptest.ResponseRecorder, 1)
+	go func() { winner <- submitSelectivePatch(t, s, path, patch) }()
+	select {
+	case <-entered:
+	case got := <-winner:
+		t.Fatalf("bound apply failed before publication: %d %s", got.Code, got.Body)
+	case <-time.After(2 * time.Second):
+		t.Fatal("bound apply did not reach publication")
+	}
+	unbound := patch
+	unbound.ProposalReview = nil
+	go func() { loser <- submitSelectivePatch(t, s, path, unbound) }()
+	close(commit)
+	if got := <-winner; got.Code != http.StatusOK {
+		t.Fatalf("bound publication failed: %d %s", got.Code, got.Body)
+	}
+	if got := <-loser; got.Code != http.StatusConflict || !strings.Contains(got.Body.String(), `"stale_base_version"`) || applied.Load() != 1 {
+		t.Fatalf("native base fence did not refuse competing apply: %d %s", got.Code, got.Body)
+	}
+}

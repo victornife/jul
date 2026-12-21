@@ -1941,15 +1941,38 @@ func TestCompleteWithdrawalAndKeepOpenEligibility(t *testing.T) {
 	pureUncertainCand, _ := baseCfg.Clone()
 	pureUncertainCand.Servers[0].Locations[0].ProxyPass = "http://127.0.0.1:9002"
 	repPure := s.BuildSharingPlanReport(baseCfg, baseCfg, pureUncertainCand, pureUncertainCand, true, nil, true)
-	if len(repPure.Entries) != 1 || repPure.Entries[0].Class != AudienceDeltaUncertain || !repPure.Entries[0].TriggersRetirement || !repPure.Entries[0].KeepOpenEligible {
+	if len(repPure.Entries) != 1 || repPure.Entries[0].Class != AudienceDeltaUncertain || !repPure.Entries[0].TriggersRetirement || !repPure.Entries[0].KeepOpenEligible ||
+		repPure.Entries[0].AudienceReasonCode != SharingAudienceReasonRouteTarget {
 		t.Fatalf("pure uncertain change must have KeepOpenEligible=true, got %+v", repPure.Entries)
 	}
 
 	mixedCand, _ := pureUncertainCand.Clone()
 	mixedCand.Servers[0].Locations[0].Auth = &config.AuthConfig{Allow: []string{"10.0.0.0/8"}}
 	repMixed := s.BuildSharingPlanReport(baseCfg, baseCfg, mixedCand, mixedCand, true, nil, true)
-	if len(repMixed.Entries) != 1 || repMixed.Entries[0].Class != AudienceDeltaUncertain || !repMixed.Entries[0].TriggersRetirement || repMixed.Entries[0].KeepOpenEligible {
+	if len(repMixed.Entries) != 1 || repMixed.Entries[0].Class != AudienceDeltaUncertain || !repMixed.Entries[0].TriggersRetirement || repMixed.Entries[0].KeepOpenEligible ||
+		repMixed.Entries[0].AudienceReasonCode != "" {
 		t.Fatalf("Point 1: mixed narrowing + uncertain change must have Class=uncertain and KeepOpenEligible=false, got %+v", repMixed.Entries)
+	}
+	extraChange, _ := pureUncertainCand.Clone()
+	extraChange.Servers[0].Locations[0].RateLimit = &config.RateLimitConfig{Enabled: true, Rate: 1, Burst: 2, Key: "ip"}
+	repExtra := s.BuildSharingPlanReport(baseCfg, baseCfg, extraChange, extraChange, true, nil, true)
+	if len(repExtra.Entries) != 1 || repExtra.Entries[0].AudienceReasonCode != SharingAudienceReasonRouteTarget {
+		t.Fatalf("non-audience changes do not change the classified audience reason: %+v", repExtra.Entries)
+	}
+	extraUpstream, _ := pureUncertainCand.Clone()
+	extraUpstream.Upstreams = append(extraUpstream.Upstreams, config.UpstreamConfig{Name: "other"})
+	repUpstream := s.BuildSharingPlanReport(baseCfg, baseCfg, extraUpstream, extraUpstream, true, nil, true)
+	if len(repUpstream.Entries) != 1 || repUpstream.Entries[0].AudienceReasonCode != SharingAudienceReasonRouteTarget {
+		t.Fatalf("the reason does not certify unrelated upstream edits: %+v", repUpstream.Entries)
+	}
+	poolBefore, _ := baseCfg.Clone()
+	poolBefore.Upstreams = []config.UpstreamConfig{{Name: "destination", Servers: []config.UpstreamServer{{Address: "127.0.0.1:9003"}}}}
+	poolAfter, _ := poolBefore.Clone()
+	poolAfter.Servers[0].Locations[0].ProxyPass = "http://destination"
+	poolAfter.Upstreams[0].Servers[0].Address = "127.0.0.1:9004"
+	repPool := s.BuildSharingPlanReport(poolBefore, poolBefore, poolAfter, poolAfter, true, nil, true)
+	if len(repPool.Entries) != 1 || repPool.Entries[0].AudienceReasonCode != "" {
+		t.Fatalf("a target change plus altered destination membership must not receive the reason: %+v", repPool.Entries)
 	}
 
 	// 4. diffConfigs covers Withdrawn false->true and true->false (with warning),

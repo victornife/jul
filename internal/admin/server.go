@@ -768,7 +768,8 @@ type Server struct {
 	// (P2-12).
 	// diagnoses holds one entry per principal with a diagnosis in progress,
 	// enforcing the one-diagnosis-per-principal budget (#792).
-	diagnoses sync.Map
+	diagnoses       sync.Map
+	proposalReviews proposalReviewStore
 	// diagnoseRouters holds the routing table compiled for the current serving
 	// generation, so diagnoses of one generation compile it once.
 	diagnoseRouters diagnoseRouterCache

@@ -52,6 +52,7 @@ type AccessRecord struct {
 	// PacingReason is a bounded download-pacing refusal or termination reason.
 	PacingReason    string
 	Traffic         TrafficDecision
+	RateDecision    *RateDecision
 	ServingListener string
 	TLS             bool
 	UserAgent       string
@@ -312,6 +313,7 @@ func AccessLogSet(set *AccessSinkSet) Middleware {
 				emit := func() {
 					record.PacingReason = PacingReasonFrom(r.Context())
 					record.Traffic = trafficDecisionFrom(r.Context())
+					record.RateDecision = rateDecisionFrom(r.Context())
 					for i, s := range sinks {
 						if held == nil {
 							s.Log(record)

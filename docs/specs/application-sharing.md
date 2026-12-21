@@ -1140,6 +1140,13 @@ class or retirement.
 | Host names, match, predicates, rewrites, request plugins or their module content, block order, or entry addition or removal changed anywhere in the block; credential method replaced; JWT issuer, audience or key URL changed; forward-auth URL or response headers changed; htpasswd entries added or changed; any change to WAF rules, rule-file contents, the Core Rule Set, paranoia, body limit or response inspection (rule removal can remove an `allow` or exclusion); `client_address` or PROXY settings changed | `uncertain` for every affected entry |
 | Any change not matched exactly above | `uncertain` |
 
+For the narrow case where the sole classified audience reason is a changed
+`proxy_pass` target, the entry also reports
+`audience_reason_code: "route_target_changed"`. This code describes the
+audience classification only: it does not certify that the rest of the
+configuration is unchanged, eliminate other findings, or waive acknowledgement
+or retirement.
+
 The WAF mode rules (SD-14) depend on the pinned engine's behaviour. #641 keeps
 a real-HTTP regression test of a body over the limit in `block` mode (413,
 action not reached) and `detect` mode (200, whole body delivered), plus a test

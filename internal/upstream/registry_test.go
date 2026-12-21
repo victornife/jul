@@ -350,6 +350,72 @@ func TestRegistryStartsHealthChecks(t *testing.T) {
 	}
 }
 
+func TestRegistryProbeEvidenceTracksPolicyReplacement(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/ready" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		http.NotFound(w, req)
+	}))
+	defer srv.Close()
+	r := NewRegistry(RegistryOptions{})
+	defer r.CloseAll()
+	up := upstreamCfg("api", "round_robin", strings.TrimPrefix(srv.URL, "http://"))
+	up.HealthCheck = &config.HealthCheckConfig{
+		Enabled: true, Type: "http", Path: "/old", Interval: config.Duration(50 * time.Millisecond),
+		Timeout: config.Duration(40 * time.Millisecond), HealthyThreshold: 2, UnhealthyThreshold: 3,
+	}
+	build := func() *Pool {
+		t.Helper()
+		r.Begin()
+		p, err := r.For(context.Background(), up, "http")
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Commit()
+		r.Activate()
+		return p
+	}
+	wait := func(p *Pool, wantStatus int, wantPasses, wantFailures uint64) MemberHealth {
+		t.Helper()
+		deadline := time.Now().Add(4 * time.Second)
+		for time.Now().Before(deadline) {
+			view, current := p.Snapshot().ReadHealth(1)
+			if current() && len(view.Members) == 1 {
+				member := view.Members[0]
+				if member.ProbeHTTPStatus == wantStatus && member.ProbeDirectPasses >= wantPasses &&
+					member.ProbeDirectFailures >= wantFailures && member.MatchesHTTPProbe(*up.HealthCheck) {
+					return member
+				}
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatal("scheduled probes did not reach the expected policy and threshold")
+		return MemberHealth{}
+	}
+	old := build()
+	oldPolicy := *up.HealthCheck
+	failed := wait(old, http.StatusNotFound, 0, 3)
+	if failed.Active != "unhealthy" || failed.ProbeDirectFailSince.IsZero() {
+		t.Fatalf("failed probe threshold was not reflected in health: %+v", failed)
+	}
+	_, oldCurrent := old.Snapshot().ReadHealth(1)
+	up.HealthCheck = &config.HealthCheckConfig{
+		Enabled: true, Type: "http", Path: "/ready", Interval: oldPolicy.Interval,
+		Timeout: oldPolicy.Timeout, HealthyThreshold: 2, UnhealthyThreshold: 3,
+	}
+	current := build()
+	if current == old || oldCurrent() || failed.MatchesHTTPProbe(*up.HealthCheck) {
+		t.Fatal("a replaced policy must not reuse or authorize the old observation")
+	}
+	passed := wait(current, http.StatusOK, 2, 0)
+	if passed.Active != "healthy" || !passed.Eligible || passed.ProbeDirectPassSince.IsZero() ||
+		passed.MatchesHTTPProbe(oldPolicy) {
+		t.Fatalf("new policy did not independently reach its success threshold: %+v", passed)
+	}
+}
+
 // TestRegistryWiresPassiveHealthHookWithoutActiveChecks pins that a pool built
 // with no [upstreams.health_check] still gets OnHealth, so a passive
 // (dial-triggered) cooldown transition reaches the same gauge/Console

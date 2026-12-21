@@ -24,17 +24,20 @@ const (
 )
 
 type routeCorrectionProposalResponse struct {
-	Schema      string                             `json:"schema"`
-	Action      string                             `json:"action"`
-	State       string                             `json:"state"`
-	FindingCode string                             `json:"finding_code"`
-	RequestID   string                             `json:"request_id"`
-	Target      adminapi.DiagnosisTarget           `json:"target"`
-	Authority   adminapi.ProposalAuthority         `json:"authority"`
-	BaseVersion string                             `json:"base_version"`
-	Operation   *adminapi.RouteCorrectionOperation `json:"operation,omitempty"`
-	Assessment  patchPreviewResponse               `json:"assessment"`
-	Handoff     string                             `json:"handoff"`
+	Schema       string                             `json:"schema"`
+	Action       string                             `json:"action"`
+	State        string                             `json:"state"`
+	FindingCode  string                             `json:"finding_code"`
+	RequestID    string                             `json:"request_id"`
+	Target       adminapi.DiagnosisTarget           `json:"target"`
+	Authority    adminapi.ProposalAuthority         `json:"authority"`
+	BaseVersion  string                             `json:"base_version"`
+	Operation    *adminapi.RouteCorrectionOperation `json:"operation,omitempty"`
+	Assessment   patchPreviewResponse               `json:"assessment"`
+	Handoff      string                             `json:"handoff"`
+	Selective    *adminapi.SelectiveProposalReview  `json:"selective,omitempty"`
+	Patch        *adminapi.SelectivePatchOperation  `json:"patch_operation,omitempty"`
+	NativeIntent *adminapi.NativeSharingIntent      `json:"native_intent,omitempty"`
 }
 
 func (s *Server) handleV1RouteCorrectionProposal(w http.ResponseWriter, r *http.Request) {
@@ -58,6 +61,15 @@ func (s *Server) handleV1RouteCorrectionProposal(w http.ResponseWriter, r *http.
 	var req adminapi.RouteCorrectionProposalRequest
 	if _, apiErr := readV1JSON(w, r, &req); apiErr != nil {
 		writeAPIError(w, r, apiErr)
+		return
+	}
+	if req.Selective != nil {
+		result, err := s.reviewSelectiveProposal(r, req, nil)
+		if err != nil {
+			writeAPIError(w, r, err)
+			return
+		}
+		writeAPIJSON(w, http.StatusOK, result)
 		return
 	}
 	if req.Action != adminapi.RouteCorrectionProposalReview && req.Action != adminapi.RouteCorrectionProposalExport {

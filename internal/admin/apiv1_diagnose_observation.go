@@ -182,14 +182,48 @@ func (s *Server) classifyTrafficRecord(live server.LiveSnapshot, d adminapi.Diag
 			}
 		}
 	}
+	bound := s.trafficRoutePolicyBound(live, d.Scope, record)
+	if len(d.Evidence) == 0 && record.PacingReason == "" && bound && record.RateDecision.Allowed() {
+		add("rate_limit", "request", "rate")
+		d.Evidence[0].Traffic.Decision = "allowed"
+		d.Evidence[0].Traffic.RoutePolicyBound = true
+	}
 	if len(d.Evidence) != 0 {
-		if len(d.Evidence) != 1 || record.Status < 400 || record.Status > 599 {
+		decision := d.Evidence[0].Traffic
+		if len(d.Evidence) != 1 || record.Status < 100 || record.Status > 599 ||
+			(decision.Decision == "refused" && record.Status < 400) ||
+			(decision.Control == "rate_limit" && bound && record.RateDecision.Allowed() && decision.Decision == "refused") {
 			d.Evidence = nil
 			d.Code, d.Summary = adminapi.DiagnosisAmbiguous, "The completed record has conflicting refusal evidence."
 			return d
 		}
+		if decision.Control == "rate_limit" && decision.Decision == "refused" && bound && !record.RateDecision.Allowed() {
+			decision.RoutePolicyBound = true
+		}
+		if decision.RoutePolicyBound {
+			d.Evidence[0].RouteID = record.RateDecision.RouteID()
+		}
 		d.Code, d.Conclusion, d.Freshness.State = adminapi.DiagnosisTrafficObserved, adminapi.ConclusionObserved, "current"
-		d.Summary = "A Jul traffic control recorded a local refusal for this request."
+		if decision.Decision == "allowed" {
+			d.Summary = "The route's current local rate policy allowed this request. The final status may have another cause."
+		} else {
+			d.Summary = "A Jul traffic control recorded a local refusal for this request."
+		}
 	}
 	return d
+}
+
+func (s *Server) trafficRoutePolicyBound(live server.LiveSnapshot, scope adminapi.DiagnosisScope, record diagnose.Record) bool {
+	if record.RateDecision == nil {
+		return false
+	}
+	simulation, _ := s.simulateServing(live, scope)
+	loc := simulation.Location
+	if simulation.Selected == nil || loc == nil || loc.RouteID == nil || loc.RateLimit == nil || !loc.RateLimit.Enabled {
+		return false
+	}
+	if _, _, unique := proposalRouteIndex(live.EffectiveConfig, *loc.RouteID); !unique {
+		return false
+	}
+	return record.RateDecision.MatchesRoute(*loc.RouteID, loc.RateLimit.Rate, loc.RateLimit.Burst, loc.RateLimit.Key)
 }

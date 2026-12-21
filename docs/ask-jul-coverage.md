@@ -38,8 +38,8 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 
 | Family | Build | Explain | Diagnose | Propose | Apply/Verify |
 | --- | --- | --- | --- | --- | --- |
-| [Routing and core HTTP](#routes) | all builds; optional `http3` | qualified | qualified | partial | partial |
-| [Upstreams, health and resilience](#upstreams) | all builds; optional `stream_proxy`, `grpc`, `console`, `importer` | qualified | qualified | unavailable | partial |
+| [Routing and core HTTP](#routes) | all builds; optional `http3` | qualified | qualified | qualified | qualified |
+| [Upstreams, health and resilience](#upstreams) | all builds; optional `stream_proxy`, `grpc`, `console`, `importer` | qualified | qualified | qualified | qualified |
 | [Response cache](#caching) | all builds; optional `console` | qualified | qualified | unavailable | unavailable |
 | [Web application firewall](#waf) | needs `waf`; optional `console` | qualified | qualified | deferred | deferred |
 | [WebAssembly plugins](#wasm) | needs `wasm_plugins`; optional `console` | qualified | deferred | deferred | deferred |
@@ -49,7 +49,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 | [L4 stream proxy](#stream) | needs `stream_proxy` | qualified | unavailable | unavailable | unavailable |
 | [Response compression](#compression) | all builds; optional `brotli`, `zstd` | qualified | unavailable | unavailable | unavailable |
 | [Authentication, secrets and egress](#access-security) | all builds; optional `console`, `waf` | qualified | unavailable | unavailable | unavailable |
-| [Rate limits, quotas, admission and pacing](#traffic-protection) | all builds; optional `console` | qualified | qualified | unavailable | unavailable |
+| [Rate limits, quotas, admission and pacing](#traffic-protection) | all builds; optional `console` | qualified | qualified | qualified | qualified |
 | [Metrics, tracing, logs and diagnostics](#observability) | all builds; optional `otel`, `console` | qualified | unavailable | unavailable | unavailable |
 | [Configuration, reload and authority](#config-lifecycle) | all builds; optional `console` | qualified | unavailable | unavailable | partial |
 | [Admin API, remote CLI and admin TLS](#admin-automation) | all builds | qualified | unavailable | unavailable | unavailable |
@@ -73,8 +73,8 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 | --- | --- | --- | --- |
 | Explain | qualified | Cases: `route-mismatch-free-text`, `route-prefix-lean`, `route-prefix-full`, `routes-follow-up-test`, `routes-switch-from-cache`, `proxy-without-wasm-lean`, `proxy-without-wasm-full`, `proxy-without-wasm-plugins-lean`, `proxy-without-waf-or-wasm-lean`, `proxy-without-waf-or-wasm-full`, `proxy-without-optional-wasm-plugins-lean`, `proxy-with-no-waf-or-wasm-lean`, `proxy-with-waf-disabled-lean`, `proxy-with-waf-not-enabled-lean`, `proxy-with-waf-and-wasm-both-disabled-lean`, `fastcgi-php-fpm-parameters-lean`, `fastcgi-php-fpm-parameters-full`, `uwsgi-application-lean`, `uwsgi-application-full`, `route-header-query-predicates-lean`, `route-header-query-predicates-full`, `route-response-header-operations-lean`, `route-response-header-operations-full`, `route-cors-settings-lean`, `route-cors-settings-full`, `routes-follow-up-test-full`, `route-header-safety-lean`, `route-header-safety-full`, `route-cors-safety-lean`, `route-cors-safety-full`, `route-predicate-safety-lean`, `route-predicate-safety-full`. | [#804](https://github.com/victornife/jul/issues/804) |
 | Diagnose | qualified | Route selection and upstream attribution for the scenarios in the Diagnose fixture ground truth. | [ground-truth.json](../examples/ask-jul-baseline/diagnose/ground-truth.json) |
-| Propose | partial | Only the fixed S1 route-removal correction, revalidated against one finding. Jul never applies it. | [#792](https://github.com/victornife/jul/issues/792) |
-| Apply/Verify | partial | Native apply or file edit, then operator-triggered verification and explicit recovery for S1 and the P1 pool change, in both authority modes. | [verify-recover.md](../examples/ask-jul-baseline/diagnose/verify-recover.md) |
+| Propose | qualified | S1 exact removal and SP3-R stable route target to a current eligible static HTTP(S) pool. Target changes export only a native sharing-review intent, never an executable patch. | [verify-recover.md](../examples/ask-jul-baseline/diagnose/verify-recover.md) |
+| Apply/Verify | qualified | S1 and SP3-R only, with separate native publication, one correlated route/responder observation, and explicit recovery in both authorities. | [verify-recover.md](../examples/ask-jul-baseline/diagnose/verify-recover.md) |
 
 <a id="upstreams"></a>
 
@@ -83,16 +83,16 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 - **Features:** CGC-RES (Upstream resilience (admission, retry, circuit)), APP-OUTCOME (Application-outcome classification for retries and circuits), UT-BE (Backend TLS trust (backend_tls)), LB-AFFINITY (Deterministic consistent-hash affinity), Y1-05 (Active health checks (HTTP / TCP probes))
 - **Build:** all builds; optional `stream_proxy`, `grpc`, `console`, `importer`
 - **Documents:** [upstreams.md](upstreams.md), [health.md](health.md)
-- **CLI:** `jul check`, `jul diagnose`, `jul status`
-- **API:** `/api/v1/diagnose`, `/api/v1/upstreams/{name}`
+- **CLI:** `jul check`, `jul diagnose`, `jul propose`, `jul status`
+- **API:** `/api/v1/diagnose`, `/api/v1/diagnose/proposal`, `/api/v1/upstreams/{name}`
 - **Console:** Operations → Diagnose
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
 | Explain | qualified | Cases: `upstream-retries`, `upstreams-follow-up`, `upstreams-switch-from-routes`, `upstreams-switch-from-routes-full`, `passive-health-neutral-attempts-lean`, `passive-health-neutral-attempts-full`. | [#804](https://github.com/victornife/jul/issues/804) |
 | Diagnose | qualified | Native upstream pool owner; Lean CLI/API and Console: U1–U6 cover a bounded current pool view, probe state, stale and denied references, and a static HTTP(S) pool retry with an exact completed request in a full tail. | [ground-truth.json](../examples/ask-jul-baseline/diagnose/ground-truth.json) |
-| Propose | unavailable | Edit the pool with jul plan and jul apply or the file-owned source. |  |
-| Apply/Verify | partial | Verification of one operator-authored pool change (P1) that must show the ordered retry; Jul authors no upstream change. | [#814](https://github.com/victornife/jul/issues/814) |
+| Propose | qualified | SP3-H only; owner-confirmed literal HTTP readiness path for a bound direct scheduled 404/410 on one static member. No other pool change. | [verify-recover.md](../examples/ask-jul-baseline/diagnose/verify-recover.md) |
+| Apply/Verify | qualified | SP3-H scheduled probe outcome, threshold and eligibility in either authority. P1 operator-authored pool change still requires ordered retry. | [verify-recover.md](../examples/ask-jul-baseline/diagnose/verify-recover.md) |
 
 <a id="caching"></a>
 
@@ -251,16 +251,16 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 - **Features:** Y1-03 (Rate + connection limiting), APP-QUOTA (Composable application quotas and protected classes), EARLY-ADMISSION (Early traffic admission and operation capacity limits), HTTP-GET-PACING (HTTP GET download pacing), HTTP-POST-PACING (HTTP POST response pacing), HTTP-UPLOAD-PACING (Flat HTTP upload pacing)
 - **Build:** all builds; optional `console`
 - **Documents:** [ratelimit.md](ratelimit.md), [download-pacing.md](download-pacing.md), [upload-pacing.md](upload-pacing.md), [configuration.md](configuration.md)
-- **CLI:** `jul check`, `jul diagnose`
-- **API:** `/api/v1/diagnose`
+- **CLI:** `jul check`, `jul diagnose`, `jul propose`
+- **API:** `/api/v1/diagnose`, `/api/v1/diagnose/proposal`
 - **Console:** Traffic, Operations → Diagnose
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
 | Explain | qualified | Cases: `traffic-rate-and-connection-limits-lean`, `traffic-rate-and-connection-limits-full`, `traffic-connection-cap-lean`, `traffic-connection-cap-full`, `traffic-quotas-lean`, `traffic-quotas-full`, `traffic-early-admission-lean`, `traffic-early-admission-full`, `traffic-download-post-pacing-lean`, `traffic-download-post-pacing-full`, `traffic-upload-pacing-lean`, `traffic-upload-pacing-full`, `traffic-console-policy-lean`, `traffic-console-policy-enabled`, `traffic-download-post-follow-up`, `traffic-switch-from-acme`, `traffic-switch-from-tls-lean`, `download-pacing-enable-size-lean`, `download-pacing-enable-size-full`. | [#804](https://github.com/victornife/jul/issues/804) |
 | Diagnose | qualified | Native traffic-control owners via the completed-request tail; Lean CLI/API and Console: T1–T9 cover rate, quota, early admission and terminal POST response/upload admission refusals. No pre-ID connection refusal, successful pacing wait or later body-phase attribution. | [ground-truth.json](../examples/ask-jul-baseline/diagnose/ground-truth.json) |
-| Propose | unavailable | Edit policy with jul plan and jul apply. |  |
-| Apply/Verify | unavailable | Use jul status after a native apply. |  |
+| Propose | qualified | SP3-L only; a tighter positive sustained rate on an explicitly configured local limiter with a current, policy-bound decision. | [verify-recover.md](../examples/ask-jul-baseline/diagnose/verify-recover.md) |
+| Apply/Verify | qualified | SP3-L effective rate and bounded attributed allow/refuse observations, after independent publication and recovery in both authorities. No quota, admission, pacing or general traffic-policy qualification. | [verify-recover.md](../examples/ask-jul-baseline/diagnose/verify-recover.md) |
 
 <a id="observability"></a>
 

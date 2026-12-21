@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"jul/internal/adminapi"
+	"jul/internal/config"
 	"jul/internal/diagnose"
 	"jul/internal/rbac"
 	"jul/internal/redact"
@@ -143,6 +144,10 @@ func (s *Server) diagnoseUpstream(ctx context.Context, r *http.Request, scope ad
 		PoolHealth: &adminapi.DiagnosisPoolHealth{Members: got.health.Total, Dynamic: got.health.Dynamic, ProbeIntervalMs: got.health.Interval.Milliseconds()}})
 	now := time.Now()
 	d.Freshness.ObservedAt = adminapi.Timestamp(now)
+	var check *config.HealthCheckConfig
+	if i, ok := uniqueUpstreamIndex(live.EffectiveConfig, scope.Pool); ok {
+		check = live.EffectiveConfig.Upstreams[i].HealthCheck
+	}
 	eligible, incomplete, stale := false, false, false
 	for _, member := range got.health.Members {
 		label := upstream.AttemptLabel(member.Identity)
@@ -158,6 +163,19 @@ func (s *Server) diagnoseUpstream(ctx context.Context, r *http.Request, scope ad
 			}
 			ev.Time = adminapi.Timestamp(member.ProbeAt)
 			ev.MemberHealth.ProbePassed = &member.ProbePassed
+			ev.MemberHealth.ProbeHTTPStatus = member.ProbeHTTPStatus
+			if check != nil && ev.MemberHealth.Active != "stale" && ev.MemberHealth.Active != "pending" &&
+				ev.MemberHealth.Active != "disabled" && member.MatchesHTTPProbe(*check) {
+				ev.MemberHealth.ProbePolicyBound = true
+				ev.MemberHealth.ProbeDirectPasses = member.ProbeDirectPasses
+				ev.MemberHealth.ProbeDirectFailures = member.ProbeDirectFailures
+				if !member.ProbeDirectPassSince.IsZero() {
+					ev.MemberHealth.ProbeDirectPassSince = member.ProbeDirectPassSince.UTC().Format(time.RFC3339Nano)
+				}
+				if !member.ProbeDirectFailSince.IsZero() {
+					ev.MemberHealth.ProbeDirectFailSince = member.ProbeDirectFailSince.UTC().Format(time.RFC3339Nano)
+				}
+			}
 		}
 		switch ev.MemberHealth.Active {
 		case "disabled", "pending", "stale":

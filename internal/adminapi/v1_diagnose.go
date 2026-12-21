@@ -136,6 +136,7 @@ type RouteCorrectionProposalRequest struct {
 	Finding     Diagnosis          `json:"finding"`
 	BaseVersion string             `json:"base_version,omitempty"`
 	Authority   *ProposalAuthority `json:"authority,omitempty"`
+	Selective   *SelectiveProposal `json:"selective,omitempty"`
 }
 
 // ProposalAuthority is the non-sensitive authority fence echoed from review
@@ -228,6 +229,7 @@ type DiagnosisEvidence struct {
 	Selected       *DiagnosisSelection `json:"selected,omitempty"`
 	Candidates     int                 `json:"candidates,omitempty"`
 	RequestID      string              `json:"request_id,omitempty"`
+	RouteID        string              `json:"route_id,omitempty"`
 	Method         string              `json:"method,omitempty"`
 	Host           string              `json:"host,omitempty"`
 	Path           string              `json:"path,omitempty"`
@@ -254,10 +256,11 @@ type DiagnosisEvidence struct {
 }
 
 type DiagnosisTrafficDecision struct {
-	Control  string `json:"control"`
-	Phase    string `json:"phase"`
-	Decision string `json:"decision"`
-	Category string `json:"category"`
+	Control          string `json:"control"`
+	Phase            string `json:"phase"`
+	Decision         string `json:"decision"`
+	Category         string `json:"category"`
+	RoutePolicyBound bool   `json:"route_policy_bound,omitempty"`
 }
 
 type DiagnosisWAFEvent struct {
@@ -281,12 +284,18 @@ type DiagnosisPoolHealth struct {
 }
 
 type DiagnosisMemberHealth struct {
-	Backend     string `json:"backend"`
-	Active      string `json:"active"`
-	ProbePassed *bool  `json:"probe_passed,omitempty"`
-	Circuit     string `json:"circuit"`
-	AtCapacity  bool   `json:"at_capacity"`
-	Eligible    bool   `json:"eligible"`
+	Backend              string `json:"backend"`
+	Active               string `json:"active"`
+	ProbePassed          *bool  `json:"probe_passed,omitempty"`
+	ProbeHTTPStatus      int    `json:"probe_http_status,omitempty"`
+	ProbePolicyBound     bool   `json:"probe_policy_bound,omitempty"`
+	ProbeDirectPasses    uint64 `json:"probe_direct_passes,omitempty"`
+	ProbeDirectFailures  uint64 `json:"probe_direct_failures,omitempty"`
+	ProbeDirectPassSince string `json:"probe_direct_pass_since,omitempty"`
+	ProbeDirectFailSince string `json:"probe_direct_fail_since,omitempty"`
+	Circuit              string `json:"circuit"`
+	AtCapacity           bool   `json:"at_capacity"`
+	Eligible             bool   `json:"eligible"`
 }
 
 // DiagnosisCachePolicy is whether the serving configuration lets the cache

@@ -16,6 +16,7 @@ import {
   type PendingRestartResponse,
   type ValidationIssue,
 } from "@/api/client.ts";
+import type { RouteCorrectionProposalInput } from "@/api/routeCorrectionProposal.ts";
 
 export type RecommendedConfigAction = "hot" | "stage_restart" | "update_staged" | "none";
 export type CandidateAvailability = "not_requested" | "memory_only" | "hidden" | "unavailable";
@@ -42,6 +43,7 @@ export interface PendingPatchDraft {
   readonly pendingRestart?: PendingRestartSnapshot | undefined;
   readonly candidateState: CandidateAvailability;
   readonly requiresFreshPreview: boolean;
+  readonly proposalReview?: RouteCorrectionProposalInput;
   /** Populated only in ConfigPanel after a separately authorized request. */
   readonly candidate?: string | undefined;
 }
@@ -83,6 +85,7 @@ export interface LegacyPendingPatchDraftInput {
   readonly pendingRestart?: PendingRestartSnapshot | undefined;
   readonly candidateState?: CandidateAvailability | undefined;
   readonly requiresFreshPreview?: boolean | undefined;
+  readonly proposalReview?: RouteCorrectionProposalInput;
   /** Ignored: source TOML never crosses the ordinary structured handoff. */
   readonly candidate?: string | undefined;
 }
@@ -183,6 +186,7 @@ function normalizeInput(draft: PendingDraftInput): PendingDraft {
     ...(draft.pendingRestart !== undefined ? { pendingRestart: draft.pendingRestart } : {}),
     candidateState: draft.candidateState ?? "not_requested",
     requiresFreshPreview: draft.requiresFreshPreview ?? missingAssessment,
+    ...(draft.proposalReview ? { proposalReview: draft.proposalReview } : {}),
     // Candidate is deliberately omitted even if a legacy caller supplied it.
   };
 }

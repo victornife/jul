@@ -671,7 +671,15 @@ supports this operation without `askjul`.
 count and whether discovery supplies it. For each displayed member it separates
 the last probe's outcome and time from its hysteresis verdict, its passive
 circuit state, and whether the current backend capacity cap excludes it. The
-selection eligibility is a point-in-time read, not a reserved slot, a health
+last HTTP response status is shown when a response was received; a transport
+failure or non-HTTP probe has no HTTP status. This outcome alone does not
+identify the probe path or justify changing it. When a direct HTTP response
+matches the current serving health-check settings, the finding marks the
+policy as bound and shows consecutive direct successes or failures and their
+start time. It does not disclose the path, headers, or body matcher. A streak
+may predate publication; its time and the serving generation must be checked
+before using it as post-change evidence. Selection eligibility is a
+point-in-time read, not a reserved slot, a health
 guarantee, or a statement about an earlier request.
 
 To inspect a retry, add `--request-id`, `--host` and `--path` (and the request's
@@ -716,7 +724,7 @@ jul diagnose --profile lab --question traffic --host localhost:18081 \
 
 Use the original method and scheme, and set `--listen` when more than one
 serving listener accepts the host. In **Operations → Diagnose**, select
-**Which traffic control refused this request?** The access-log tail must be
+**Which traffic control decided this request?** The access-log tail must be
 enabled and the principal needs both `status:read` and `observability:read`.
 Lean supports this without `askjul`.
 
@@ -727,6 +735,11 @@ the decision owner. The supported pacing decisions are terminal admission
 refusals for opted-in POST response credit and the upload's first-grant
 admission; they occur before dispatch. A matching upstream status, a slow
 request and missing or evicted evidence cannot establish a local refusal.
+An attributable allow or refusal from a route-local rate limiter can also
+report that its exact recorded policy matches the current selected route.
+The accounting key value is never included. An allow does not explain the
+final client status, which may have another cause. The evidence time still
+needs to be checked for the intended verification or proposal workflow.
 Use the [traffic-control status and metrics](../ratelimit.md), the
 [download failure counters](../download-pacing.md), or the
 [upload admission counters](../upload-pacing.md) for context. Connection

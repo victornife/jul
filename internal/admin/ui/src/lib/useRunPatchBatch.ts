@@ -16,6 +16,7 @@ import {
   type PatchOperationSummary,
   type PatchResult,
 } from "@/api/client.ts";
+import type { RouteCorrectionProposalInput } from "@/api/routeCorrectionProposal.ts";
 import {
   recommendPatchAction,
   setPendingDraft,
@@ -107,13 +108,22 @@ export function patchResultToPendingDraft(
 export async function previewPatchBatchDraft(
   ops: readonly ConfigPatch[],
   baseVersion?: string,
+  proposalReview?: RouteCorrectionProposalInput,
+  signal?: AbortSignal,
 ): Promise<PendingPatchDraft> {
   const assertIdentity = captureAdminIdentity();
-  const pendingResponse = await fetchPendingRestart();
-  const pendingSnapshot = snapshotPendingRestart(pendingResponse);
-  const result = await patchConfigBatch([...ops], baseVersion);
+  const pendingResponse = signal ? await fetchPendingRestart(signal) : await fetchPendingRestart();
+  signal?.throwIfAborted();
   assertIdentity();
-  return patchResultToPendingDraft(ops, result, baseVersion, pendingSnapshot);
+  const pendingSnapshot = snapshotPendingRestart(pendingResponse);
+  const result = proposalReview
+    ? await patchConfigBatch([...ops], baseVersion, "", proposalReview, signal)
+    : await patchConfigBatch([...ops], baseVersion);
+  assertIdentity();
+  return {
+    ...patchResultToPendingDraft(ops, result, baseVersion, pendingSnapshot),
+    ...(proposalReview ? { proposalReview } : {}),
+  };
 }
 
 export interface RunPatchBatch {

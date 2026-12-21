@@ -383,7 +383,7 @@ func (s *Server) observeTail(ctx context.Context, access diagnose.ObservationSta
 
 func diagnosisLogBytes(e observability.LogEntry, raw []byte) int {
 	// These fields are intentionally excluded from the public log JSON.
-	return len(raw) + len(e.ClientPath) + len(e.ServingListener) + 5 // uint32 traffic flags and TLS
+	return len(raw) + len(e.ClientPath) + len(e.ServingListener) + len(e.RouteID) + 5 + e.RateDecision.EvidenceBytes() // uint32 traffic flags and TLS
 }
 
 func diagnosisLogRecord(e observability.LogEntry) diagnose.Record {
@@ -391,9 +391,9 @@ func diagnosisLogRecord(e observability.LogEntry) diagnose.Record {
 		Time: e.Time, Method: e.Method, Host: e.Host, Path: e.Path,
 		Status: e.Status, UpstreamReason: e.UpstreamReason,
 		Generation: e.Generation, AttemptsTotal: e.AttemptsTotal,
-		AttemptsTruncated: e.AttemptsTruncated, Responder: e.Responder,
+		AttemptsTruncated: e.AttemptsTruncated, Responder: e.Responder, RouteID: e.RouteID,
 		ClientPath: e.ClientPath,
-		Traffic:    e.Traffic, PacingReason: e.PacingReason, Listen: e.ServingListener, TLS: e.TLS,
+		Traffic:    e.Traffic, RateDecision: e.RateDecision, PacingReason: e.PacingReason, Listen: e.ServingListener, TLS: e.TLS,
 	}
 	for _, at := range e.Attempts {
 		rec.Attempts = append(rec.Attempts, adminapi.DiagnosisAttempt{N: at.N, Backend: at.Backend, Outcome: at.Outcome, Status: at.Status})

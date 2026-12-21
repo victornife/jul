@@ -113,10 +113,12 @@ type Record struct {
 	AttemptsTotal     int
 	AttemptsTruncated bool
 	Responder         string
+	RouteID           string
 	// ClientPath is the path the client sent when a location rewrite changed
 	// it to Path, or "". The request is correlated by the path it was sent to.
 	ClientPath   string
 	Traffic      middleware.TrafficDecision
+	RateDecision *middleware.RateDecision
 	PacingReason string
 	Listen       string
 	TLS          bool
@@ -513,6 +515,7 @@ func observedEvidence(id string, r Record) adminapi.DiagnosisEvidence {
 	}
 	if r.attributed() {
 		ev.Fact, ev.Generation = "outcome", r.Generation
+		ev.RouteID = r.RouteID
 		ev.AttemptsTotal, ev.AttemptsTruncated = r.AttemptsTotal, r.AttemptsTruncated
 	}
 	return ev

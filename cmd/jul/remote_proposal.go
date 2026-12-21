@@ -21,6 +21,9 @@ type remoteProposalFlags struct {
 	diagnosisFile string
 	reviewFile    string
 	export        bool
+	nativeReview  bool
+	recipe        string
+	intent        adminapi.ProposalIntent
 }
 
 func newRemoteProposalFlagSet() (*flag.FlagSet, *remoteCommon, *remoteProposalFlags) {
@@ -29,7 +32,14 @@ func newRemoteProposalFlagSet() (*flag.FlagSet, *remoteCommon, *remoteProposalFl
 	flags := &remoteProposalFlags{}
 	fs.StringVar(&flags.diagnosisFile, "diagnosis-file", "", "jul.diagnosis.v1 JSON file from 'jul diagnose --json' (required)")
 	fs.StringVar(&flags.reviewFile, "review-file", "", "saved JSON output from 'jul propose --json' (required with --export)")
-	fs.BoolVar(&flags.export, "export", false, "revalidate a saved review and print the typed patch handoff; does not apply or stage")
+	fs.BoolVar(&flags.export, "export", false, "revalidate a saved review and print its typed handoff; does not apply or stage")
+	fs.BoolVar(&flags.nativeReview, "native-review", false, "revalidate a saved route-target review at the native handoff; does not approve or apply")
+	fs.StringVar(&flags.recipe, "recipe", "", "selective recipe: route_target, http_health_path, or route_rate_limit (omit for S1)")
+	fs.StringVar(&flags.intent.OwnerReference, "owner-reference", "", "operator-confirmed owner or approval reference")
+	fs.StringVar(&flags.intent.Pool, "pool", "", "intended existing pool for route_target")
+	fs.StringVar(&flags.intent.Member, "member", "", "exact failed member for http_health_path")
+	fs.StringVar(&flags.intent.ReadinessPath, "readiness-path", "", "owner-confirmed literal path for http_health_path")
+	fs.IntVar(&flags.intent.Rate, "rate", 0, "owner-confirmed positive requests per second for route_rate_limit")
 	common.bind(fs)
 	return fs, common, flags
 }
@@ -52,16 +62,44 @@ func cmdRemoteProposal(args []string) int {
 	request := adminapi.RouteCorrectionProposalRequest{
 		Action: adminapi.RouteCorrectionProposalReview, Finding: finding,
 	}
-	if flags.export != (strings.TrimSpace(flags.reviewFile) != "") {
-		return renderUsageError(common.json, "propose", "--export and --review-file must be used together")
+	if flags.export && flags.nativeReview {
+		return renderUsageError(common.json, "propose", "--export and --native-review are mutually exclusive")
 	}
-	if flags.export {
+	if flags.recipe != "" {
+		request.Selective = &adminapi.SelectiveProposal{Recipe: flags.recipe, Intent: flags.intent}
+	} else if flags.intent != (adminapi.ProposalIntent{}) {
+		return renderUsageError(common.json, "propose", "selective intent flags require --recipe")
+	}
+	if flags.nativeReview && flags.recipe != "" && flags.recipe != adminapi.ProposalRouteTarget {
+		return renderUsageError(common.json, "propose", "--native-review is for a saved route_target review")
+	}
+	bound := flags.export || flags.nativeReview
+	if bound != (strings.TrimSpace(flags.reviewFile) != "") {
+		return renderUsageError(common.json, "propose", "--export or --native-review must be used with --review-file")
+	}
+	var saved adminclient.RouteCorrectionProposalResponse
+	if bound {
 		review, err := readProposalReview(flags.reviewFile, finding)
 		if err != nil {
 			return renderUsageError(common.json, "propose", err.Error())
 		}
+		saved = review
 		request.Action = adminapi.RouteCorrectionProposalExport
 		request.BaseVersion, request.Authority = review.BaseVersion, &review.Authority
+		if p := review.Selective; p != nil {
+			if request.Selective != nil && (request.Selective.Recipe != p.Recipe || request.Selective.Intent != p.Intent) {
+				return renderUsageError(common.json, "propose", "the intent flags differ from the saved review")
+			}
+			request.Selective = &adminapi.SelectiveProposal{Recipe: p.Recipe, Intent: p.Intent, ReviewID: p.ReviewID}
+		} else if request.Selective != nil {
+			return renderUsageError(common.json, "propose", "the review file contains an S1 review, not a selective recipe")
+		}
+		if flags.nativeReview {
+			if request.Selective == nil || request.Selective.Recipe != adminapi.ProposalRouteTarget {
+				return renderUsageError(common.json, "propose", "--native-review requires a saved route_target review")
+			}
+			request.Action = adminapi.ProposalNativeReview
+		}
 	}
 
 	ctx, cancel := remoteContext()
@@ -73,6 +111,9 @@ func cmdRemoteProposal(args []string) int {
 			return 130
 		}
 		return renderRemoteError(common.json, "propose", err, raw.RequestID)
+	}
+	if request.Selective != nil {
+		return renderSelectiveProposal(common.json, request, result, saved.Selective)
 	}
 	if flags.export {
 		if result.State != "exported" || result.Operation == nil ||
@@ -113,10 +154,11 @@ func readProposalReview(path string, finding adminapi.Diagnosis) (adminclient.Ro
 		return envelope.Proposal, fmt.Errorf("review file is not valid proposal JSON: %w", err)
 	}
 	review := envelope.Proposal
-	if envelope.Command != "propose" || !envelope.OK ||
-		review.Schema != adminapi.RouteCorrectionProposalSchemaV1 ||
+	isSelective := review.Schema == adminapi.SelectiveProposalSchema && review.Selective != nil && review.Selective.ReviewID != ""
+	isS1 := review.Schema == adminapi.RouteCorrectionProposalSchemaV1 && review.Selective == nil
+	if envelope.Command != "propose" || !envelope.OK || (!isS1 && !isSelective) ||
 		review.Action != adminapi.RouteCorrectionProposalReview || review.State != "reviewed" ||
-		review.Operation != nil || !proposalAssessmentValid(review.Assessment) ||
+		review.Operation != nil || review.Patch != nil || review.NativeIntent != nil || !proposalAssessmentValid(review.Assessment) ||
 		strings.TrimSpace(review.BaseVersion) == "" ||
 		(review.Authority.Mode != "managed" && review.Authority.Mode != "file_owned") {
 		return review, errors.New("review file must contain a successful review from 'jul propose --json'")
@@ -127,12 +169,87 @@ func readProposalReview(path string, finding adminapi.Diagnosis) (adminclient.Ro
 	return review, nil
 }
 
+func renderSelectiveProposal(jsonOutput bool, request adminapi.RouteCorrectionProposalRequest, result adminclient.RouteCorrectionProposalResponse, saved *adminapi.SelectiveProposalReview) int {
+	p := result.Selective
+	if result.Schema != adminapi.SelectiveProposalSchema || p == nil ||
+		p.Recipe != request.Selective.Recipe || p.Intent != request.Selective.Intent ||
+		result.Action != request.Action || result.Target != request.Finding.Target ||
+		result.FindingCode != request.Finding.Code || result.RequestID != request.Finding.Scope.RequestID ||
+		result.Operation != nil || !proposalAssessmentValid(result.Assessment) {
+		return renderUsageError(jsonOutput, "propose", "the server did not return the expected selective assessment; run Diagnose and review again")
+	}
+	var patch any
+	if saved == nil {
+		if result.State != "reviewed" || p.ReviewID == "" || result.Patch != nil || result.NativeIntent != nil {
+			return renderUsageError(jsonOutput, "propose", "the server did not return a review-only assessment")
+		}
+	} else {
+		if p.ReviewID != saved.ReviewID || result.BaseVersion != request.BaseVersion || result.Authority != *request.Authority ||
+			p.Edit != saved.Edit || p.EvidenceExpiresAt != saved.EvidenceExpiresAt {
+			return renderUsageError(jsonOutput, "propose", "the server returned a different reviewed binding; run Diagnose and review again")
+		}
+		if p.Recipe == adminapi.ProposalRouteTarget {
+			expected := "exported"
+			if request.Action == adminapi.ProposalNativeReview {
+				expected = "native_reviewed"
+			}
+			if result.State != expected || result.Patch != nil || result.NativeIntent == nil ||
+				result.NativeIntent.Schema != adminapi.NativeSharingIntentSchema || result.NativeIntent.RouteID != p.Edit.Resource ||
+				result.NativeIntent.Pool != p.Intent.Pool || result.NativeIntent.ReviewID != p.ReviewID ||
+				result.NativeIntent.BaseVersion != result.BaseVersion || result.NativeIntent.Authority != result.Authority ||
+				result.NativeIntent.Target != result.Target || result.NativeIntent.EvidenceExpiry != p.EvidenceExpiresAt ||
+				result.NativeIntent.Warning == "" || result.NativeIntent.RetirementBound == "" {
+				return renderUsageError(jsonOutput, "propose", "the server did not return a review-only native sharing intent")
+			}
+		} else {
+			if result.State != "exported" || result.Patch == nil || result.NativeIntent != nil {
+				return renderUsageError(jsonOutput, "propose", "the server did not return a bound typed patch")
+			}
+			patch = struct {
+				BaseVersion string                                  `json:"base_version"`
+				Ops         []adminapi.SelectivePatchOperation      `json:"ops"`
+				Review      adminapi.RouteCorrectionProposalRequest `json:"proposal_review"`
+			}{result.BaseVersion, []adminapi.SelectivePatchOperation{*result.Patch}, request}
+		}
+	}
+	if jsonOutput {
+		return renderRouteProposal(true, result, patch, 0)
+	}
+	fmt.Fprintf(stdout, "Selective proposal %s: %s\nIntent: operator-confirmed reference %s\n", p.Recipe, result.State, p.Intent.OwnerReference)
+	fmt.Fprintf(stdout, "Semantic diff: %s %s: %s -> %s\n", p.Edit.Resource, p.Edit.Field, p.Edit.Before, p.Edit.After)
+	fmt.Fprintf(stdout, "Evidence expires: %s\n", p.EvidenceExpiresAt)
+	for _, e := range p.Evidence {
+		if e.Time != "" {
+			fmt.Fprintf(stdout, "Evidence: %s at %s (generation %d)\n", e.Source, e.Time, e.Generation)
+		}
+	}
+	for _, c := range p.RouteConsumers {
+		fmt.Fprintf(stdout, "Pool consumer: %s %s %s %s\n", c.RouteID, c.Listen, c.Match, c.Path)
+	}
+	fmt.Fprintf(stdout, "Verify: %s\nRecover: %s\n", p.Verification, p.Recovery)
+	renderRouteProposalText(stdout, result, patch)
+	if result.NativeIntent != nil {
+		raw, err := json.MarshalIndent(result.NativeIntent, "", "  ")
+		if err != nil {
+			return renderUsageError(false, "propose", "could not encode the native intent")
+		}
+		fmt.Fprintln(stdout, string(raw))
+	}
+	return 0
+}
+
 func readProposalFinding(path string) (adminapi.Diagnosis, error) {
-	raw, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return adminapi.Diagnosis{}, fmt.Errorf("cannot read diagnosis file: %w", err)
 	}
-	if len(raw) > 64<<10 {
+	defer f.Close()
+	const maxFindingBytes = 64 << 10
+	raw, err := io.ReadAll(io.LimitReader(f, maxFindingBytes+1))
+	if err != nil {
+		return adminapi.Diagnosis{}, fmt.Errorf("cannot read diagnosis file: %w", err)
+	}
+	if len(raw) > maxFindingBytes {
 		return adminapi.Diagnosis{}, errors.New("diagnosis file exceeds 64 KiB")
 	}
 	var envelope struct {
@@ -209,13 +326,19 @@ func renderRouteProposalText(w io.Writer, proposal adminclient.RouteCorrectionPr
 		} `json:"lifecycle"`
 		Sharing struct {
 			RequiresAcknowledgement bool `json:"requires_acknowledgement"`
+			Entries                 []struct {
+				Reasons         []string `json:"reasons"`
+				RetirementBound string   `json:"retirement_bound"`
+			} `json:"entries"`
 		} `json:"sharing"`
 	}
 	if err := json.Unmarshal(proposal.Assessment, &assessment); err != nil {
 		fmt.Fprintf(w, "Proposal assessment unavailable: %v\n", err)
 		return
 	}
-	fmt.Fprintf(w, "Route correction: %s (%s)\n", proposal.State, proposal.FindingCode)
+	if proposal.Selective == nil {
+		fmt.Fprintf(w, "Route correction: %s (%s)\n", proposal.State, proposal.FindingCode)
+	}
 	fmt.Fprintf(w, "Request ID: %s\nTarget: serving_version %s, boot_id %s, generation %d\n",
 		proposal.RequestID, proposal.Target.ServingVersion, proposal.Target.BootID, proposal.Target.Generation)
 	fmt.Fprintf(w, "Authority: %s (%s), base_version %s\n", proposal.Authority.Mode, proposal.Authority.Source, proposal.BaseVersion)
@@ -230,9 +353,16 @@ func renderRouteProposalText(w io.Writer, proposal adminclient.RouteCorrectionPr
 	fmt.Fprintf(w, "Lifecycle metadata: hot=%t stage_restart=%t; sharing acknowledgement required=%t\n",
 		assessment.Lifecycle.CanApplyHot, assessment.Lifecycle.CanStageRestart,
 		assessment.Sharing.RequiresAcknowledgement)
-	if len(assessment.Diff.Modifications) > 0 {
-		fmt.Fprintf(w, "The native diff also lists %d value-free wildcard lifecycle projections for the removed route.\n",
-			len(assessment.Diff.Modifications))
+	if proposal.Selective == nil {
+		if len(assessment.Diff.Modifications) > 0 {
+			fmt.Fprintf(w, "The native diff also lists %d value-free wildcard lifecycle projections for the removed route.\n",
+				len(assessment.Diff.Modifications))
+		}
+	} else {
+		for _, entry := range assessment.Sharing.Entries {
+			fmt.Fprintf(w, "Native sharing warning: %s; old-target exchanges retire within %s by default.\n",
+				strings.Join(entry.Reasons, "; "), entry.RetirementBound)
+		}
 	}
 	fmt.Fprintln(w, proposal.Handoff)
 	if patch != nil {

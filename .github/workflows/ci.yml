@@ -344,7 +344,7 @@ jobs:
         run: go test -race -p 2 -timeout 20m -tags "${{ env.FULL_TAGS }}" ./...
 
   coverage:
-    needs: test-windows
+    needs: [test-windows, console-e2e-real-server]
     name: coverage gate
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -366,7 +366,7 @@ jobs:
       - name: Native platform coverage for the complete changed diff
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          pattern: native-windows-coverage-*
+          pattern: native-*-coverage-*
           path: native-coverage
           merge-multiple: true
       - name: Load-generator regressions and complete changed Go coverage
@@ -397,7 +397,7 @@ jobs:
           (cd examples/plugins && go test -count=1 -coverprofile=../../inspect-load.cover ./inspect-load/inspect ./inspect-nobody/nobody)
           sed -i 's|^juliaplugins/|examples/plugins/|' inspect-load.cover
           git diff --unified=0 origin/main...HEAD -- '*.go' | python3 scripts/strip_moved_lines.py > stream-load.diff
-          python3 scripts/check-added-go-coverage.py --diff stream-load.diff --profile cover.out --profile askjul.cover --profile mcp.cover --profile diagnose-integration.cover --profile diagnose-live.cover --profile stream-load.cover --profile http-load.cover --profile inspect-load.cover --profile native-coverage/windows-lean.cover --profile native-coverage/windows-full.cover > stream-load-coverage.json
+          python3 scripts/check-added-go-coverage.py --diff stream-load.diff --profile cover.out --profile askjul.cover --profile mcp.cover --profile diagnose-integration.cover --profile diagnose-live.cover --profile stream-load.cover --profile http-load.cover --profile inspect-load.cover --profile native-coverage/windows-lean.cover --profile native-coverage/windows-full.cover --profile native-coverage/selective-live.cover > stream-load-coverage.json
       - name: signed-URL policy coverage (separate guest module)
         shell: bash
         run: |
@@ -509,7 +509,7 @@ jobs:
       - name: upload to Codecov
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5  # v7.1.1
         with:
-          files: ./cover.out,./askjul.cover,./mcp.cover,./diagnose-integration.cover,./diagnose-live.cover,./signed-url-policy.cover,./stream-load.cover,./http-load.cover,./native-coverage/windows-lean.cover,./native-coverage/windows-full.cover,./pacing-fixture-coverage.xml
+          files: ./cover.out,./askjul.cover,./mcp.cover,./diagnose-integration.cover,./diagnose-live.cover,./signed-url-policy.cover,./stream-load.cover,./http-load.cover,./native-coverage/windows-lean.cover,./native-coverage/windows-full.cover,./native-coverage/selective-live.cover,./pacing-fixture-coverage.xml
           disable_search: true
           fail_ci_if_error: true
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1071,6 +1071,32 @@ jobs:
         env:
           JUL_DIAGNOSE_NO_WAF: "1"
         run: pnpm --dir ${{ env.CONSOLE_UI }} exec playwright test --project=diagnose-real-server --grep 'Diagnose never shows a resolved secret'
+      - name: Native selective proposal, publication and recovery
+        shell: bash
+        env:
+          PLAYWRIGHT_HTML_OUTPUT_DIR: ${{ runner.temp }}/selective-browser-evidence
+        run: |
+          set -euo pipefail
+          export GOCOVERDIR="$RUNNER_TEMP/selective-cov"
+          export JUL_S1_CONSOLE_BIN="$RUNNER_TEMP/selective-console"
+          export JUL_SELECTIVE_LEAN_BIN="$RUNNER_TEMP/selective-lean"
+          mkdir "$GOCOVERDIR"
+          pkgs=jul/cmd/jul,jul/internal/admin,jul/internal/adminclient,jul/internal/adminapi,jul/internal/app,jul/internal/middleware,jul/internal/observability,jul/internal/router,jul/internal/upstream
+          go build -cover -coverpkg "$pkgs" -o "$JUL_SELECTIVE_LEAN_BIN" ./cmd/jul
+          go build -tags console -cover -coverpkg "$pkgs" -o "$JUL_S1_CONSOLE_BIN" ./cmd/jul
+          pnpm --dir "$CONSOLE_UI" exec playwright test --project=diagnose-real-server --grep 'S1 Console|native selective reviews' --reporter=github,html
+          go tool covdata textfmt -i="$GOCOVERDIR" -o selective-live.cover
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        if: always()
+        with:
+          name: selective-proposal-browser-evidence
+          path: ${{ runner.temp }}/selective-browser-evidence/
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: native-linux-coverage-selective
+          path: selective-live.cover
+          if-no-files-found: error
       - name: WebSocket upstream preview, apply and trusted HTTP/3 tunnel
         run: pnpm --dir ${{ env.CONSOLE_UI }} exec playwright test --project=websocket-real-server
       - name: upload Playwright report

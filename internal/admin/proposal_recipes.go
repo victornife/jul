@@ -1,0 +1,230 @@
+// Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+// SPDX-License-Identifier: agpl
+
+package admin
+
+import (
+	"net/url"
+	"path"
+	"reflect"
+	"strconv"
+	"strings"
+	"time"
+
+	"jul/internal/adminapi"
+	"jul/internal/config"
+	"jul/internal/redact"
+	"jul/internal/server"
+	"jul/internal/upstream"
+)
+
+const maxProposalConsumers = 32
+
+type proposalRecipe struct {
+	op         patchRequest
+	edit       adminapi.ProposalEdit
+	consumer   []adminapi.ProposalRouteConsumer
+	verify     string
+	targetPool *adminapi.DiagnoseRequest
+	warning    string
+}
+
+func proposalText(value string, maxBytes int) bool {
+	if value == "" || len(value) > maxBytes || config.ContainsSecretRef(value) ||
+		redact.Global().Overlaps(value) || redactTarget(value) != value {
+		return false
+	}
+	for _, c := range value {
+		if c < ' ' || c > '~' {
+			return false
+		}
+	}
+	return true
+}
+
+func proposalPathLiteral(value string) bool {
+	return proposalText(value, 256) && strings.HasPrefix(value, "/") &&
+		strings.Trim(value, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/_.-") == "" &&
+		(path.Clean(value) == value || path.Clean(value)+"/" == value && value != "//")
+}
+
+func proposalRouteOperation(state *config.Config, routeID string) (patchRequest, bool) {
+	sel, ok := proposalRouteSelector(state, routeID)
+	if !ok || !proposalText(routeID, 64) || !proposalText(sel.Listen, 261) ||
+		!proposalText(sel.Path, 2048) || len(sel.ServerNames) > 32 {
+		return patchRequest{}, false
+	}
+	for _, name := range sel.ServerNames {
+		if !proposalText(name, 261) {
+			return patchRequest{}, false
+		}
+	}
+	return patchRequest{Listen: sel.Listen, ServerNames: sel.ServerNames, MatchType: sel.MatchType, Path: sel.Path}, true
+}
+
+func (s *Server) deriveProposal(state MutationBaseline, live server.LiveSnapshot, finding adminapi.Diagnosis, req adminapi.SelectiveProposal) (proposalRecipe, *adminapi.Error) {
+	switch req.Recipe {
+	case adminapi.ProposalRouteTarget:
+		return s.deriveTargetProposal(state.Config, live, finding, req.Intent)
+	case adminapi.ProposalHealthPath:
+		return deriveHealthProposal(state.Config, live.EffectiveConfig, finding, req.Intent)
+	case adminapi.ProposalRouteRate:
+		return s.deriveRateProposal(state, live, finding, req.Intent)
+	default:
+		return proposalRecipe{}, adminapi.Errorf(adminapi.CodeInvalidRequest, "Unsupported proposal recipe.")
+	}
+}
+
+func (s *Server) deriveTargetProposal(source *config.Config, live server.LiveSnapshot, f adminapi.Diagnosis, intent adminapi.ProposalIntent) (proposalRecipe, *adminapi.Error) {
+	simulation, _ := s.simulateServing(live, f.Scope)
+	id := proposalEvidenceRoute(f)
+	if id == "" || simulation.Selected == nil || simulation.Selected.Action != "proxy" ||
+		simulation.Location == nil || routeID(simulation.Location) != id || simulation.Location.GRPC ||
+		simulation.TargetRedacted {
+		return proposalIneligible("The observed request does not match one stable, unambiguous HTTP proxy route. Inspect the route and run Diagnose again.")
+	}
+	op, ok := proposalRouteOperation(source, id)
+	if !ok {
+		return proposalIneligible("The stable route does not resolve to a unique native selector. Inspect the source route before reviewing.")
+	}
+	i, j, _ := proposalRouteIndex(source, id)
+	sourceServer, sourceRoute := &source.Servers[i], &source.Servers[i].Locations[j]
+	old := sourceRoute.ProxyPass
+	u, err := url.Parse(old)
+	if err != nil || !proposalText(old, 1024) || u.User != nil || u.Host == "" || u.ForceQuery ||
+		u.RawQuery != "" || u.Fragment != "" || u.RawPath != "" || u.Path != "" ||
+		(u.Scheme != "http" && u.Scheme != "https") || old != simulation.Location.ProxyPass {
+		return proposalIneligible("The current target is not a disclosed literal HTTP(S) origin. Use native Routes and inspect its effective target.")
+	}
+	dest, ok := uniqueUpstreamIndex(live.EffectiveConfig, intent.Pool)
+	if !ok {
+		return proposalIneligible("The intended pool is not uniquely configured. Inspect the upstream inventory.")
+	}
+	previousPool := config.ResolveLocationUpstreamName(live.EffectiveConfig, *simulation.Location)
+	var oldTLS *config.BackendTLSConfig
+	if oldIndex, found := uniqueUpstreamIndex(live.EffectiveConfig, previousPool); found {
+		oldTLS = live.EffectiveConfig.Upstreams[oldIndex].BackendTLS
+	}
+	if !backendTLSConfigsEqual(oldTLS, live.EffectiveConfig.Upstreams[dest].BackendTLS) {
+		return proposalIneligible("The destination has different upstream TLS trust settings. Use native configuration review.")
+	}
+	target := u.Scheme + "://" + intent.Pool
+	if f.Scope.IntendedTarget != intent.Pool && f.Scope.IntendedTarget != target {
+		return proposalIneligible("The diagnosed target scheme differs from the route's existing scheme. Use native review for a protocol change.")
+	}
+	if old == target {
+		return proposalIneligible("The route already names that pool. Run Diagnose with the intended pool.")
+	}
+	op.Op, op.Target = "route_set_target", target
+	return proposalRecipe{
+		op: op, edit: adminapi.ProposalEdit{Resource: id, Field: "proxy_pass", Before: old, After: target},
+		targetPool: &adminapi.DiagnoseRequest{Question: adminapi.DiagnosisQuestionUpstream, Pool: intent.Pool, PoolScheme: u.Scheme, Target: &f.Target},
+		verify:     "After separate publication, confirm the serving revision, send one operator-authorized request with a unique ID, and confirm the same route, intended pool, observed responder, status and expected endpoint marker. Check the control route independently.",
+		warning:    routeRetargetWarning(locationLabel(sourceRoute), serverPreviewKey(*sourceServer)),
+	}, nil
+}
+
+func deriveHealthProposal(source, effective *config.Config, f adminapi.Diagnosis, intent adminapi.ProposalIntent) (proposalRecipe, *adminapi.Error) {
+	pool := f.Scope.Pool
+	i, found := uniqueUpstreamIndex(source, pool)
+	j, current := uniqueUpstreamIndex(effective, pool)
+	if !found || !current {
+		return proposalIneligible("The upstream does not resolve uniquely in source and serving configuration. Inspect the upstream inventory.")
+	}
+	hc, serving := source.Upstreams[i].HealthCheck, effective.Upstreams[j].HealthCheck
+	if hc == nil || !hc.Enabled || hc.Type != "http" || serving == nil || serving.Path != hc.Path ||
+		!proposalPathLiteral(hc.Path) || hc.Path == intent.ReadinessPath {
+		return proposalIneligible("The existing HTTP probe path is not a different disclosed literal path. Inspect the owning service's health-check settings.")
+	}
+	// Headers are preserved by the native operation when omitted. A body
+	// matcher has no equivalent preservation field and may be sensitive.
+	if hc.ExpectBody != "" || hc.Service != "" || hc.Host != "" && !proposalText(hc.Host, 261) {
+		return proposalIneligible("The native operation cannot export the preserved health policy safely. Review the path in the owning source instead.")
+	}
+	memberMatches := 0
+	for _, backend := range effective.Upstreams[j].Servers {
+		if upstream.ServerLabel(backend.Address, f.Scope.PoolScheme) == intent.Member {
+			memberMatches++
+		}
+	}
+	if memberMatches != 1 {
+		return proposalIneligible("The failed probe cannot be bound to one configured member. Inspect the serving pool membership.")
+	}
+	consumers, ok := proposalPoolConsumers(effective, pool)
+	sourceConsumers, sourceOK := proposalPoolConsumers(source, pool)
+	if !ok || !sourceOK || len(consumers) == 0 || !reflect.DeepEqual(consumers, sourceConsumers) {
+		return proposalIneligible("The pool's complete route consumer list cannot be disclosed within the preview bound. Inspect the upstream and resource consumers in native configuration review.")
+	}
+	op := patchRequest{Op: "upstream_set_health_check", Upstream: pool, HealthCheck: &upstreamHealthCheck{
+		Enabled: true, Type: "http", Path: intent.ReadinessPath, Host: hc.Host,
+		Interval: time.Duration(hc.Interval).String(), Timeout: time.Duration(hc.Timeout).String(),
+		HealthyThreshold: hc.HealthyThreshold, UnhealthyThreshold: hc.UnhealthyThreshold, ExpectStatus: hc.ExpectStatus,
+	}}
+	return proposalRecipe{
+		op: op, edit: adminapi.ProposalEdit{Resource: pool, Field: "health_check.path", Before: hc.Path, After: intent.ReadinessPath},
+		consumer: consumers,
+		verify:   "Have the service owner confirm the replacement path and expected status. After publication, wait for scheduled direct passes at the new path to meet the unchanged threshold in the new generation, confirm the member is eligible, and check the control pool. Confirm a fresh responder separately if claiming restored traffic.",
+	}, nil
+}
+
+func proposalPoolConsumers(cfg *config.Config, pool string) ([]adminapi.ProposalRouteConsumer, bool) {
+	var consumers []adminapi.ProposalRouteConsumer
+	for _, srv := range cfg.Servers {
+		for _, loc := range srv.Locations {
+			if config.ResolveLocationUpstreamName(cfg, loc) != pool {
+				continue
+			}
+			id := routeID(&loc)
+			if len(consumers) == maxProposalConsumers || !proposalText(srv.Listen, 261) ||
+				!proposalText(loc.Match.Path, 2048) || id != "" && !proposalText(id, 64) {
+				return nil, false
+			}
+			consumers = append(consumers, adminapi.ProposalRouteConsumer{
+				RouteID: id, Listen: srv.Listen, Match: loc.Match.Type, Path: loc.Match.Path,
+			})
+		}
+	}
+	return consumers, true
+}
+
+func (s *Server) deriveRateProposal(state MutationBaseline, live server.LiveSnapshot, f adminapi.Diagnosis, intent adminapi.ProposalIntent) (proposalRecipe, *adminapi.Error) {
+	simulation, _ := s.simulateServing(live, f.Scope)
+	id := proposalEvidenceRoute(f)
+	if id == "" || simulation.Location == nil || routeID(simulation.Location) != id {
+		return proposalIneligible("The recorded limiter does not identify the same stable route as the serving selection. Inspect the exact request and Diagnose again.")
+	}
+	op, ok := proposalRouteOperation(state.Config, id)
+	if !ok {
+		return proposalIneligible("The rate decision's route has no unambiguous source selector. Inspect native Routes.")
+	}
+	i, j, _ := proposalRouteIndex(state.Config, id)
+	policy := state.Config.Servers[i].Locations[j].RateLimit
+	if policy == nil || !policy.Enabled || policy.Rate <= intent.Rate || !proposalText(policy.Key, 261) ||
+		!reflect.DeepEqual(policy, simulation.Location.RateLimit) {
+		return proposalIneligible("The intended rate must be a positive decrease to the route's matching configured and effective local rate policy.")
+	}
+	explicit, err := proposalExplicitRouteRate(state.Raw, id)
+	if err != nil || !explicit {
+		return proposalIneligible("The source must explicitly set enabled, burst and key for this route. Inspect its authoritative rate-limit block.")
+	}
+	op.Op = "route_set_rate_limit"
+	op.RateLimit = &rateLimitPatch{Enabled: new(true), Rate: &intent.Rate, Burst: &policy.Burst, Key: &policy.Key}
+	return proposalRecipe{
+		op: op, edit: adminapi.ProposalEdit{Resource: id, Field: "rate_limit.rate", Before: strconv.Itoa(policy.Rate) + "/s", After: strconv.Itoa(intent.Rate) + "/s"},
+		verify: "The lower sustained rate can increase local refusals. After publication, confirm the effective rate and use a small predeclared request sequence with unique IDs to verify actual local allow/refuse decisions. Check the control route and stop on any unexpected result.",
+	}, nil
+}
+
+func proposalIneligible(message string) (proposalRecipe, *adminapi.Error) {
+	return proposalRecipe{}, adminapi.Errorf(adminapi.CodeInvalidRequest, "%s", message)
+}
+
+func proposalEvidenceRoute(f adminapi.Diagnosis) string {
+	for _, event := range f.Evidence {
+		if event.Source == "access_log.tail" && event.RequestID == f.Scope.RequestID && event.RouteID != "" &&
+			event.Generation == f.Target.Generation {
+			return event.RouteID
+		}
+	}
+	return ""
+}

@@ -748,16 +748,21 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 	locRateLimit := func(srv config.ServerConfig, loc config.LocationConfig) middleware.Middleware {
 		rl := c.RateLimit
 		scope := "global"
+		owner := middleware.RateOwnerGlobal
+		routeID := ""
 		if loc.RateLimit != nil {
 			rl = *loc.RateLimit
 			scope = "loc:" + LocationScope(srv, loc)
+			owner = middleware.RateOwnerRoute
+			if loc.RouteID != nil {
+				routeID = *loc.RouteID
+			}
 		}
 		if !rl.Enabled {
 			return nil
 		}
 		kind := RateKeyKind(rl.Key)
-		lim := f.RLStore.Scoped(scope, rl.Rate, rl.Burst)
-		return middleware.RateLimit(lim, middleware.RateKeyFunc(rl.Key), func() {
+		return f.RLStore.ObservedRateLimit(scope, rl.Rate, rl.Burst, owner, routeID, rl.Key, func() {
 			f.Metrics.ObserveRateLimited(kind)
 		})
 	}
@@ -985,8 +990,7 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 		if !rl.Enabled {
 			return nil
 		}
-		lim := f.RLStore.Scoped(scope, rl.Rate, rl.Burst)
-		return middleware.RateLimit(lim, middleware.RateKeyFunc("ip"), func() {
+		return f.RLStore.ObservedRateLimit(scope, rl.Rate, rl.Burst, middleware.RateOwnerPreflight, "", "ip", func() {
 			f.Metrics.ObserveRateLimited("ip")
 		})
 	}

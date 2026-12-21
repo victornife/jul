@@ -524,7 +524,7 @@ function AuthorizedConfigPanel() {
   // Pending-restart state: surfaced as a persistent banner and changes primary action.
   const pendingRestartQuery = useQuery({
     queryKey: ["pending-restart"],
-    queryFn: fetchPendingRestart,
+    queryFn: () => fetchPendingRestart(),
     staleTime: 0,
     refetchOnWindowFocus: true,
   });
@@ -754,6 +754,7 @@ function AuthorizedConfigPanel() {
       "config-patch-assessment-refresh",
       patchDraft?.baseVersion,
       patchDraft?.ops ?? [],
+      patchDraft?.proposalReview?.selective?.review_id,
       currentPendingSnapshot?.state,
       currentPendingSnapshot?.stagedVersion,
       currentPendingSnapshot?.servingVersion,
@@ -762,6 +763,9 @@ function AuthorizedConfigPanel() {
     queryFn: async () => {
       if (patchDraft === null || currentPendingSnapshot === undefined) {
         throw new Error("No structured patch is available to preview.");
+      }
+      if (patchDraft.proposalReview) {
+        throw new Error("Configuration state changed. Return to Diagnose for fresh evidence and review.");
       }
       const result = await patchConfigBatch(patchDraft.ops, patchDraft.baseVersion);
       return patchResultToPendingDraft(
@@ -997,10 +1001,11 @@ function AuthorizedConfigPanel() {
   // endpoint is config:raw-gated and pins base_version, so a concurrent change
   // surfaces as a stale preview (409) rather than being silently clobbered.
   const patchCandidateQuery = useQuery({
-    queryKey: ["config-patch-candidate", patchDraft?.baseVersion, patchDraft?.ops ?? []],
+    queryKey: ["config-patch-candidate", patchDraft?.baseVersion, patchDraft?.ops ?? [],
+      patchDraft?.proposalReview?.selective?.review_id],
     queryFn: async () => {
       const expectedBaseVersion = patchDraft?.baseVersion;
-      const result = await fetchPatchCandidate(patchDraft?.ops ?? [], expectedBaseVersion);
+      const result = await fetchPatchCandidate(patchDraft?.ops ?? [], expectedBaseVersion, patchDraft?.proposalReview);
       if (expectedBaseVersion !== undefined && result.base_version !== expectedBaseVersion) {
         throw new Error("The candidate response did not match the reviewed base version.");
       }
@@ -1017,11 +1022,12 @@ function AuthorizedConfigPanel() {
     staleTime: Infinity,
   });
   const candidateError = patchCandidateQuery.error;
-  // A 409 means the persisted config moved since the preview was prepared and
-  // must block apply. A 403 or an ordinary source-view failure hides candidate
-  // TOML and degrades to the already reviewed structured diff; config:raw is a
-  // rendering permission, not an additional prerequisite for atomic apply.
-  const candidateStale = candidateError instanceof ConfigConflictError;
+  // Ordinary patches may still apply after a source-view failure. A proposal
+  // must complete its bound native review with the same evidence and grants.
+  const candidateStale =
+    candidateError instanceof ConfigConflictError ||
+    (patchDraft?.proposalReview !== undefined &&
+      (patchCandidateQuery.isError || !canRawPerm || rawForbidden));
   const candidateForbidden = candidateError instanceof ApiError && candidateError.status === 403;
   const candidateFailed = patchCandidateQuery.isError && !candidateStale && !candidateForbidden;
   // Wait only while the optional source view is actively loading. A stale
@@ -1107,6 +1113,7 @@ function AuthorizedConfigPanel() {
         "hot",
         confirmAdmin,
         cacheCutover,
+        patchDraft.proposalReview,
       );
     },
     onSuccess: (res, variables) => {
@@ -1838,9 +1845,9 @@ function AuthorizedConfigPanel() {
             <div className="rounded-md border border-jul-warning/40 bg-jul-warning/10 p-3 text-sm">
               <p className="font-medium text-jul-warning">Preview is stale</p>
               <p className="mt-1 text-xs text-jul-muted">
-                The persisted configuration changed since this patch was prepared, so the proposed
-                candidate could not be generated. Return to the originating editor and regenerate
-                the preview before applying.
+                {patchDraft.proposalReview
+                  ? "The reviewed proposal could not be revalidated. Return to Diagnose for fresh evidence and review."
+                  : "The persisted configuration changed since this patch was prepared, so the proposed candidate could not be generated. Return to the originating editor and regenerate the preview before applying."}
               </p>
             </div>
           )}

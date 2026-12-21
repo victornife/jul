@@ -3,7 +3,64 @@
 
 package middleware
 
-import "context"
+import (
+	"context"
+	"crypto/sha256"
+)
+
+type RateDecisionOwner uint8
+
+const (
+	RateOwnerRoute RateDecisionOwner = iota + 1
+	RateOwnerGlobal
+	RateOwnerPreflight
+	rateOwnerAmbiguous
+)
+
+// RateDecision is immutable request-local evidence; it never retains a key value.
+type RateDecision struct {
+	owner   RateDecisionOwner
+	routeID string
+	rate    int
+	burst   int
+	keyID   [sha256.Size]byte
+	allowed bool
+}
+
+func (d *RateDecision) Owner() RateDecisionOwner { return d.owner }
+func (d *RateDecision) RouteID() string          { return d.routeID }
+func (d *RateDecision) Allowed() bool            { return d.allowed }
+
+// EvidenceBytes conservatively charges the retained, non-wire evidence.
+func (d *RateDecision) EvidenceBytes() int {
+	if d == nil {
+		return 0
+	}
+	return len(d.routeID) + 64
+}
+
+// MatchesRoute checks policy identity, not freshness or request provenance.
+func (d *RateDecision) MatchesRoute(routeID string, rate, burst int, key string) bool {
+	return d != nil && d.owner == RateOwnerRoute && routeID != "" && d.routeID == routeID &&
+		d.rate == rate && d.burst == burst && d.keyID == sha256.Sum256([]byte(key))
+}
+
+var ambiguousRateDecision = RateDecision{owner: rateOwnerAmbiguous}
+
+func recordRateDecision(ctx context.Context, d *RateDecision) {
+	if scope := requestScopeFrom(ctx); scope != nil && scope.rateDecision != nil {
+		if !scope.rateDecision.CompareAndSwap(nil, d) {
+			scope.rateDecision.Store(&ambiguousRateDecision)
+		}
+	}
+}
+
+func rateDecisionFrom(ctx context.Context) *RateDecision {
+	if scope := requestScopeFrom(ctx); scope != nil && scope.rateDecision != nil {
+		return scope.rateDecision.Load()
+	}
+	return nil
+}
 
 type TrafficDecision uint32
 

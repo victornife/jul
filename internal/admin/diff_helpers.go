@@ -246,6 +246,10 @@ func locationCoordinates(l *config.LocationConfig) string {
 	return t + " " + l.Match.Path
 }
 
+func routeRetargetWarning(route, server string) string {
+	return fmt.Sprintf("Changing the target of route %s on %s redirects matching traffic to a different backend or destination.", route, server)
+}
+
 // locationLabel is the operator-facing name of a route in the diff. It carries a
 // predicate summary so two routes sharing a path are distinguishable in a
 // preview rather than appearing as the same line twice.
@@ -600,7 +604,7 @@ func diffLocationFields(server, key string, b, a *config.LocationConfig, beforeG
 	coverLocationAction(b, a, d)
 	if locationTarget(b) != locationTarget(a) {
 		d.mod(DiffEntry{Kind: "location", Name: name, Before: orNone(locationTarget(b)), After: orNone(locationTarget(a)), Detail: "Change target of route " + key}, "route "+name+" target")
-		d.warn("Changing the target of route %s on %s redirects matching traffic to a different backend or destination.", key, server)
+		d.Warnings = append(d.Warnings, routeRetargetWarning(key, server))
 		d.explain(candidateExplanation(
 			"routing.target_retargeted",
 			"warning",

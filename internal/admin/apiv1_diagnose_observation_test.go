@@ -24,6 +24,122 @@ import (
 	"jul/internal/waf"
 )
 
+func TestDiagnosisRetainsAndChargesPrivateRateEvidence(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	store := middleware.NewRateLimiterStore(ctx, time.Minute, time.Minute)
+	tail := observability.NewLogTail(1)
+	limiter := store.ObservedRateLimit("route", 3, 5, middleware.RateOwnerRoute, "route-a", "header:X-Client", nil)
+	handler := middleware.RequestID()(middleware.AccessLog(tail)(limiter(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))))
+	req := httptest.NewRequest(http.MethodGet, "http://example.test/", nil)
+	req.Header.Set("X-Client", "private-value")
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+	entry := tail.Snapshot(1)[0]
+	wire, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(wire), "route-a") || strings.Contains(string(wire), "private-value") {
+		t.Fatal("private rate evidence leaked into the public log entry")
+	}
+	record := diagnosisLogRecord(entry)
+	if record.RateDecision == nil || !record.RateDecision.MatchesRoute("route-a", 3, 5, "header:X-Client") ||
+		!record.RateDecision.Allowed() {
+		t.Fatal("diagnosis did not retain the owner-bound decision")
+	}
+	want := len(wire) + len(entry.ClientPath) + len(entry.ServingListener) + 5 + record.RateDecision.EvidenceBytes()
+	if got := diagnosisLogBytes(entry, wire); got != want {
+		t.Fatalf("diagnosis evidence budget charge = %d, want %d", got, want)
+	}
+}
+
+func TestDiagnoseTrafficBindsRouteRatePolicy(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	decision := func(owner middleware.RateDecisionOwner, route, key string, allowed bool) *middleware.RateDecision {
+		t.Helper()
+		store := middleware.NewRateLimiterStore(ctx, time.Minute, time.Minute)
+		tail := observability.NewLogTail(2)
+		limit := store.ObservedRateLimit("route", 1, 1, owner, route, key, nil)
+		handler := middleware.RequestID()(middleware.AccessLog(tail)(limit(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))))
+		for i := 0; i < 2; i++ {
+			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "http://example.test/", nil))
+		}
+		for _, entry := range tail.Snapshot(2) {
+			if entry.RateDecision != nil && entry.RateDecision.Allowed() == allowed {
+				return entry.RateDecision
+			}
+		}
+		t.Fatal("limiter did not record the expected decision")
+		return nil
+	}
+	allowed := decision(middleware.RateOwnerRoute, "route-a", "ip", true)
+	refused := decision(middleware.RateOwnerRoute, "route-a", "ip", false)
+	global := decision(middleware.RateOwnerGlobal, "", "ip", true)
+	preflight := decision(middleware.RateOwnerPreflight, "", "ip", true)
+	wrongKey := decision(middleware.RateOwnerRoute, "route-a", "header:X-Client", true)
+	wrongRoute := decision(middleware.RateOwnerRoute, "route-b", "ip", true)
+	const body = `{"question":"traffic","host":"127.0.0.1:18081","path":"/api/","request_id":"decision"}`
+	for _, tc := range []struct {
+		name        string
+		decision    *middleware.RateDecision
+		status      int
+		flag        middleware.TrafficDecision
+		alter       func(*diagnoseFixture)
+		wantCode    string
+		wantOutcome string
+		wantBound   bool
+	}{
+		{"allowed", allowed, 200, 0, nil, adminapi.DiagnosisTrafficObserved, "allowed", true},
+		{"allowed with upstream 429", allowed, 429, 0, nil, adminapi.DiagnosisTrafficObserved, "allowed", true},
+		{"refused", refused, 429, middleware.TrafficRateRejected, nil, adminapi.DiagnosisTrafficObserved, "refused", true},
+		{"unbound refusal", refused, 429, middleware.TrafficRateRejected, func(f *diagnoseFixture) {
+			f.cfg.Servers[0].Locations[2].RateLimit.Burst = 2
+		}, adminapi.DiagnosisTrafficObserved, "refused", false},
+		{"different policy", wrongKey, 200, 0, nil, adminapi.DiagnosisTrafficUnknown, "", false},
+		{"different route", wrongRoute, 200, 0, nil, adminapi.DiagnosisTrafficUnknown, "", false},
+		{"global policy", global, 200, 0, nil, adminapi.DiagnosisTrafficUnknown, "", false},
+		{"preflight policy", preflight, 200, 0, nil, adminapi.DiagnosisTrafficUnknown, "", false},
+		{"unknown header predicate", allowed, 200, 0, func(f *diagnoseFixture) {
+			f.cfg.Servers[0].Locations[2].Match.Headers = []config.HeaderMatch{{Name: "X-Selected", Op: "present"}}
+		}, adminapi.DiagnosisTrafficUnknown, "", false},
+		{"later quota refusal", allowed, 429, middleware.TrafficQuotaRejected, nil, adminapi.DiagnosisTrafficObserved, "refused", false},
+		{"disabled policy", allowed, 200, 0, func(f *diagnoseFixture) {
+			f.cfg.Servers[0].Locations[2].RateLimit.Enabled = false
+		}, adminapi.DiagnosisTrafficUnknown, "", false},
+		{"duplicate route ID", allowed, 200, 0, func(f *diagnoseFixture) {
+			f.cfg.Servers[0].Locations[1].RouteID = f.cfg.Servers[0].Locations[2].RouteID
+		}, adminapi.DiagnosisTrafficUnknown, "", false},
+		{"stale generation", allowed, 200, 0, func(f *diagnoseFixture) { f.gen.Add(1) }, adminapi.DiagnosisStaleGeneration, "", false},
+		{"conflicting result", allowed, 429, middleware.TrafficRateRejected, nil, adminapi.DiagnosisAmbiguous, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDiagnoseFixture()
+			id := "route-a"
+			f.cfg.Servers[0].Locations[2].RouteID = &id
+			f.cfg.Servers[0].Locations[2].RateLimit = &config.RateLimitConfig{Enabled: true, Rate: 1, Burst: 1, Key: "ip"}
+			f.record("decision", tc.status, "")
+			f.logs[0].Generation, f.logs[0].ServingListener = 1, f.cfg.Servers[0].Listen
+			f.logs[0].Traffic, f.logs[0].RateDecision = tc.flag, tc.decision
+			if tc.alter != nil {
+				tc.alter(f)
+			}
+			status, d, raw := diagnoseRequest(t, newTestServer(t, config.AdminConfig{}, f.deps()), body, t.Context())
+			if status != http.StatusOK || d.Code != tc.wantCode {
+				t.Fatalf("unexpected finding: %d %s", status, raw)
+			}
+			if tc.wantOutcome == "" {
+				if len(d.Evidence) != 0 {
+					t.Fatalf("unexpected evidence: %s", raw)
+				}
+			} else if len(d.Evidence) != 1 || d.Evidence[0].Traffic == nil ||
+				d.Evidence[0].Traffic.Decision != tc.wantOutcome || d.Evidence[0].Traffic.RoutePolicyBound != tc.wantBound {
+				t.Fatalf("incorrect rate binding: %s", raw)
+			}
+		})
+	}
+}
+
 func TestDiagnoseWAFRevocationStopsSubsequentPolicyRead(t *testing.T) {
 	deps := newDiagnoseFixture().deps()
 	deps.WAFCompiled = true

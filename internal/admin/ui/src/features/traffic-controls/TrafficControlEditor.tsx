@@ -460,7 +460,7 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
       const candidate = upsertTopLevelTable(raw.raw, "cache", generateCacheToml(cache));
       const pendingResponse = await queryClient.fetchQuery({
         queryKey: ["pending-restart"],
-        queryFn: fetchPendingRestart,
+        queryFn: () => fetchPendingRestart(),
         staleTime: 0,
       });
       const pendingSnapshot = snapshotPendingRestart(pendingResponse);

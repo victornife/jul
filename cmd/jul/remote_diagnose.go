@@ -193,6 +193,9 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 		case ev.Traffic != nil:
 			t := ev.Traffic
 			fmt.Fprintf(w, "Observed %s: %s (%s) at %s; client status %d\n", t.Control, t.Decision, t.Category, t.Phase, ev.Status)
+			if t.RoutePolicyBound {
+				fmt.Fprintln(w, "  Current route rate policy matched the recorded local decision.")
+			}
 		case ev.WAF != nil:
 			e := ev.WAF
 			fmt.Fprintf(w, "WAF event %s: %s, mode %s, policy %s, generation %d at %s\n", e.EventID, e.Outcome, e.Mode, e.PolicyDigest, ev.Generation, ev.Time)
@@ -209,6 +212,13 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 			}
 			if h.ProbePassed != nil {
 				fmt.Fprintf(w, "; last probe passed %t at %s", *h.ProbePassed, ev.Time)
+			}
+			if h.ProbeHTTPStatus != 0 {
+				fmt.Fprintf(w, "; HTTP status %d", h.ProbeHTTPStatus)
+			}
+			if h.ProbePolicyBound {
+				fmt.Fprintf(w, "; current HTTP probe policy matched; direct passes %d since %s; direct failures %d since %s",
+					h.ProbeDirectPasses, emptyDash(h.ProbeDirectPassSince), h.ProbeDirectFailures, emptyDash(h.ProbeDirectFailSince))
 			}
 			fmt.Fprintln(w)
 		case ev.Type == "simulated" && ev.Selected != nil:

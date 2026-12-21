@@ -45,6 +45,7 @@ import {
   sharingPlanRequiresAck,
 } from "@/lib/sharingIntent.ts";
 import { setPendingDraft, takePendingDraft } from "@/lib/configDraftHandoff.ts";
+import { SharingEntryDeltaSchema } from "@/api/client.ts";
 import type {
   ConfigDiff,
   LocationProjection,
@@ -312,6 +313,15 @@ describe("DiffView and ConfigPanel widening acknowledgement gate", () => {
       entries: [],
     },
   };
+
+  it("preserves the native typed audience reason in a plan", () => {
+    const entry = SharingEntryDeltaSchema.parse({
+      ...wideningReport.entries[0],
+      class: "uncertain",
+      audience_reason_code: "route_target_changed",
+    });
+    expect(entry.audience_reason_code).toBe("route_target_changed");
+  });
 
   it("renders SharingPlanSummary in DiffView", () => {
     const diff: ConfigDiff = {
