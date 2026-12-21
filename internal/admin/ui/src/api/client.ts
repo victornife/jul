@@ -2513,6 +2513,19 @@ export function fetchHistorySnapshot(id: string): Promise<HistorySnapshot> {
   );
 }
 
+export function deleteHistorySnapshots(
+  ids: string[],
+): Promise<{ id: string; error?: string | undefined }[]> {
+  return api<unknown>("/config/history", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ids }),
+  }).then((data) =>
+    z.object({ results: z.array(z.object({ id: z.string(), error: z.string().optional() })) })
+      .parse(data).results,
+  );
+}
+
 export async function rollback(
   id: string,
   confirmAdmin = false,

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 
 	"jul/internal/config"
@@ -271,10 +272,10 @@ func (s *Server) recordHistory(prev []byte) {
 	}
 }
 
-// handleConfigHistoryList serves the v2 snapshot index at GET /api/config/history.
-func (s *Server) handleConfigHistoryList(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		methodNotAllowed(w, http.MethodGet)
+// handleConfigHistory lists or deletes snapshots according to the route's allowed methods.
+func (s *Server) handleConfigHistory(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		s.handleConfigHistoryDelete(w, r)
 		return
 	}
 	entries, err := s.hist.list()
@@ -288,8 +289,7 @@ func (s *Server) handleConfigHistoryList(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, entries)
 }
 
-// handleConfigHistoryGet serves a single snapshot by path parameter at
-// GET /api/config/history/{id}. The id is validated to prevent path traversal.
+// handleConfigHistoryGet serves a single snapshot by path parameter.
 func (s *Server) handleConfigHistoryGet(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		methodNotAllowed(w, http.MethodGet)
@@ -307,6 +307,55 @@ func (s *Server) handleConfigHistoryGet(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"id": id, "raw": string(raw)})
+}
+
+func (s *Server) handleConfigHistoryDelete(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IDs []string `json:"ids"`
+	}
+	body, err := readBoundedBody(r, 1<<20)
+	if err == nil {
+		err = json.Unmarshal(body, &req)
+	}
+	if err != nil || len(req.IDs) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "provide a non-empty list of snapshot ids"})
+		return
+	}
+	seen := make(map[string]bool, len(req.IDs))
+	for _, id := range req.IDs {
+		if !validHistoryID(id) || seen[id] {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid or duplicate snapshot id"})
+			return
+		}
+		seen[id] = true
+	}
+	type result struct {
+		ID    string `json:"id"`
+		Error string `json:"error,omitempty"`
+	}
+	results := make([]result, 0, len(req.IDs))
+	for _, id := range req.IDs {
+		out := result{ID: id}
+		if err := s.hist.delete(id); err != nil {
+			s.recordAuditResource(r, "history.delete", "history", id, "failure", "snapshot deletion failed")
+			if errors.Is(err, os.ErrNotExist) {
+				out.Error = "snapshot not found"
+			} else {
+				if s.log != nil {
+					s.log.Warn("config history deletion failed", "id", id, "error", err)
+				}
+				if errors.Is(err, errHistoryMetadataCleanup) {
+					out.Error = errHistoryMetadataCleanup.Error()
+				} else {
+					out.Error = "could not delete snapshot"
+				}
+			}
+		} else {
+			s.recordAuditResource(r, "history.delete", "history", id, "success", "snapshot deleted")
+		}
+		results = append(results, out)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"results": results})
 }
 
 // historyRollbackDiff is the rollback-preview response: the structured diff plus

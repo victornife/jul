@@ -926,6 +926,7 @@ func New(cfg config.AdminConfig, log *slog.Logger, deps Deps) *Server {
 		health:         newConsoleHealth(),
 		quit:           make(chan struct{}),
 	}
+	s.hist.configPath = deps.ConfigPath
 	s.audit.publicTokenID = s.publicTokenID
 	if cfg.TLS != nil && cfg.TLS.Enabled {
 		provider, err := server.NewSingleCertProvider(cfg.TLS.Cert, cfg.TLS.Key)

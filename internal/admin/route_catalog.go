@@ -645,10 +645,13 @@ var Catalog = []RouteSpec{
 		Handler: func(s *Server) http.Handler { return http.HandlerFunc(s.handleManagedApplyGet) },
 	},
 	{
-		Pattern:    "/api/config/history",
-		Methods:    []string{http.MethodGet},
-		Permission: rbac.HistoryRead,
-		Handler:    func(s *Server) http.Handler { return http.HandlerFunc(s.handleConfigHistoryList) },
+		Pattern: "/api/config/history",
+		Methods: []string{http.MethodGet, http.MethodPost},
+		Permissions: map[string]rbac.Permission{
+			http.MethodGet:  rbac.HistoryRead,
+			http.MethodPost: rbac.AdminManage,
+		},
+		Handler: func(s *Server) http.Handler { return http.HandlerFunc(s.handleConfigHistory) },
 	},
 	{
 		Pattern: "/api/config/history/{id}",

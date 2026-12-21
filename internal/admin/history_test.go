@@ -4,12 +4,192 @@
 package admin
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
+
+	"jul/internal/config"
 )
+
+func TestHistoryDeleteSnapshotAndMetadata(t *testing.T) {
+	h := newHistory(t.TempDir(), 50)
+	id, metaErr, err := h.snapshotWithMeta([]byte("a = 1\n"), &HistoryMetadata{})
+	if err != nil || metaErr != nil {
+		t.Fatalf("snapshot: %v, metadata: %v", err, metaErr)
+	}
+	if err := h.delete("../secret"); err == nil {
+		t.Fatal("path traversal accepted")
+	}
+	if err := h.delete(id); err != nil {
+		t.Fatal(err)
+	}
+	for _, ext := range []string{historyExt, historyMetaExt} {
+		if _, err := os.Stat(filepath.Join(h.dir, id+ext)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s still exists: %v", ext, err)
+		}
+	}
+	if err := h.delete(id); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("repeat delete: %v", err)
+	}
+}
+
+func TestHistoryDeleteRawFailurePreservesRecoveryMetadata(t *testing.T) {
+	h := newHistory(t.TempDir(), 50)
+	id, metaErr, err := h.snapshotWithMeta([]byte("a = 1\n"), &HistoryMetadata{Reason: historyReasonRecovery})
+	if err != nil || metaErr != nil {
+		t.Fatalf("snapshot: %v, metadata: %v", err, metaErr)
+	}
+	h.remove = func(path string) error {
+		if filepath.Ext(path) == historyExt {
+			return errors.New("injected failure")
+		}
+		return os.Remove(path)
+	}
+	if err := h.delete(id); err == nil {
+		t.Fatal("expected snapshot removal failure")
+	}
+	for _, ext := range []string{historyExt, historyMetaExt} {
+		if _, err := os.Stat(filepath.Join(h.dir, id+ext)); err != nil {
+			t.Fatalf("%s removed after failure: %v", ext, err)
+		}
+	}
+	entries, err := h.list()
+	if err != nil || len(entries) != 1 || entries[0].Reason != historyReasonRecovery {
+		t.Fatalf("recovery classification after failed delete: %+v, %v", entries, err)
+	}
+}
+
+func TestHistoryProtectsActiveConfigAndUnrelatedFiles(t *testing.T) {
+	dir := t.TempDir()
+	activeID, legacyID := "20240101T120000.000Z", "20240101T120001.000Z-1-2"
+	configPath := filepath.Join(dir, activeID+historyExt)
+	s := newTestServer(t, config.AdminConfig{HistoryDir: dir, HistoryKeep: 1}, Deps{ConfigPath: configPath})
+	for _, id := range []string{"server", activeID, legacyID} {
+		if err := os.WriteFile(filepath.Join(dir, id+historyExt), []byte("a = 1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := s.hist
+	entries, err := h.list()
+	if err != nil || len(entries) != 1 || entries[0].ID != legacyID || entries[0].Time.IsZero() {
+		t.Fatalf("history entries: %+v, %v", entries, err)
+	}
+	for _, id := range []string{"server", activeID} {
+		if err := h.delete(id); err == nil {
+			t.Fatalf("deleted non-snapshot %s", id)
+		}
+		if _, err := h.get(id); err == nil {
+			t.Fatalf("read non-snapshot %s", id)
+		}
+	}
+	if _, err := h.snapshot([]byte("a = 2\n")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.get(legacyID); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("legacy snapshot was not pruned: %v", err)
+	}
+	for _, id := range []string{"server", activeID} {
+		if _, err := os.Stat(filepath.Join(dir, id+historyExt)); err != nil {
+			t.Fatalf("non-snapshot %s removed: %v", id, err)
+		}
+	}
+}
+
+func TestHistoryProtectsConfigAliasAndReplacement(t *testing.T) {
+	dir := t.TempDir()
+	configID := "20240101T120000.000Z"
+	aliasID := "20240101T120000.000Z_1"
+	h := newHistory(dir, 50)
+	configPath := filepath.Join(dir, configID+historyExt)
+	h.configPath = configPath
+	if err := os.WriteFile(configPath, []byte("prior"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(dir, aliasID+historyExt)
+	if err := os.Link(configPath, alias); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.delete(aliasID); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("delete config alias: %v", err)
+	}
+	active, err := h.activeConfigInfo()
+	if err != nil {
+		t.Fatal(err)
+	}
+	staged := filepath.Join(dir, "staged.toml")
+	if err := os.WriteFile(staged, []byte("current"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(staged, configPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.removeSnapshot(configID, active); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("delete after config replacement: %v", err)
+	}
+	if err := h.pruneSnapshot(configID, active); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("prune after config replacement: %v", err)
+	}
+	got, err := os.ReadFile(configPath)
+	if err != nil || string(got) != "current" {
+		t.Fatalf("active config after delete: %q, %v", got, err)
+	}
+}
+
+func TestHistoryFailsClosedOnUnresolvableConfig(t *testing.T) {
+	h := newHistory(t.TempDir(), 1)
+	h.configPath = filepath.Join(h.dir, "server.toml")
+	raw := []byte("a = 1\n")
+	id, err := h.snapshot(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(h.configPath, h.configPath); err != nil {
+		t.Skipf("cannot create config symlink: %v", err)
+	}
+	if _, err := h.list(); err == nil {
+		t.Fatal("listed snapshots when the active config could not be resolved")
+	}
+	if _, err := h.get(id); err == nil {
+		t.Fatal("read snapshot when the active config could not be resolved")
+	}
+	if err := h.delete(id); err == nil {
+		t.Fatal("deleted snapshot when the active config could not be resolved")
+	}
+	if got, err := os.ReadFile(filepath.Join(h.dir, id+historyExt)); err != nil || string(got) != string(raw) {
+		t.Fatalf("snapshot after refused deletion: %q, %v", got, err)
+	}
+}
+
+func TestHistoryConcurrentSnapshotAndDeleteLeavesNoSidecars(t *testing.T) {
+	h := newHistory(t.TempDir(), 0)
+	var wg sync.WaitGroup
+	for range 5 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 20 {
+				id, metaErr, err := h.snapshotWithMeta([]byte("a = 1\n"), &HistoryMetadata{})
+				if err != nil || metaErr != nil {
+					t.Errorf("snapshot: %v, metadata: %v", err, metaErr)
+					return
+				}
+				if err := h.delete(id); err != nil {
+					t.Errorf("delete: %v", err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	entries, err := os.ReadDir(h.dir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("remaining history files: %v, error: %v", entries, err)
+	}
+}
 
 func TestHistorySnapshotAndList(t *testing.T) {
 	dir := t.TempDir()
@@ -132,13 +312,13 @@ func TestHistoryDisabledNoOps(t *testing.T) {
 }
 
 func TestValidHistoryID(t *testing.T) {
-	good := []string{"20240101T120000.000Z", "20240101T120000.000Z-1", "abc_DEF-123"}
+	good := []string{"20240101T120000.000Z", "20240101T120000.000Z-1", "20240101T120000.000Z_1_2"}
 	for _, id := range good {
 		if !validHistoryID(id) {
 			t.Errorf("validHistoryID(%q) = false, want true", id)
 		}
 	}
-	bad := []string{"", "..", "a/b", "a\\b", "a..b", "x/", string(make([]byte, 65))}
+	bad := []string{"", "..", "a/b", "a\\b", "server", "20240230T120000.000Z", "20240101T120000.000Z.extra", string(make([]byte, 65))}
 	for _, id := range bad {
 		if validHistoryID(id) {
 			t.Errorf("validHistoryID(%q) = true, want false", id)

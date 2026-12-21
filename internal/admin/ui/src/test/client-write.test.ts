@@ -125,6 +125,7 @@ describe("reviewed Console write inventory", () => {
       diagnoseRequest: ["POST"], // read-only diagnosis (#792); sends no traffic, changes nothing
       routeCorrectionProposal: ["POST"], // read-only review/export; never applies or stages
       executeCachePurge: ["POST"],
+      deleteHistorySnapshots: ["POST"],
       rollback: ["POST"],
       discardPendingRestart: ["POST"],
       diffConfig: ["POST"],
