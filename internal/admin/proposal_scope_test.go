@@ -5,6 +5,7 @@ package admin
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -223,6 +224,52 @@ func TestProposalHealthDeclinesUnpreservableOrUnboundedChanges(t *testing.T) {
 			if recipe.op.Op != "" || rejection == nil || rejection.Code != adminapi.CodeInvalidRequest ||
 				!strings.Contains(rejection.Message, tc.hint) || strings.Contains(rejection.Message, "private-probe-marker") {
 				t.Fatalf("want actionable refusal with no operation, got %+v", rejection)
+			}
+		})
+	}
+}
+
+func TestProposalHealthDisclosesDistinctVirtualHostConsumers(t *testing.T) {
+	cfg := proposalScopeFixture(t)
+	first := &cfg.Servers[0]
+	first.ServerNames = []string{"first.example.test"}
+	first.Locations[0].RouteID = nil
+	first.Locations[0].ProxyPass = "http://pool"
+	second := *first
+	second.ServerNames = []string{"second.example.test"}
+	cfg.Servers = append(cfg.Servers, second)
+	consumers, ok := proposalPoolConsumers(cfg, "pool")
+	if !ok || len(consumers) != 2 || consumers[0].Listen != consumers[1].Listen ||
+		consumers[0].Match != consumers[1].Match || consumers[0].Path != consumers[1].Path ||
+		!slices.Equal(consumers[0].ServerNames, []string{"first.example.test"}) ||
+		!slices.Equal(consumers[1].ServerNames, []string{"second.example.test"}) {
+		t.Fatalf("same-listener consumers are not distinguishable: %+v", consumers)
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(*config.Config)
+	}{
+		{"same selector with no route IDs", func(cfg *config.Config) {
+			cfg.Servers[1].ServerNames = cfg.Servers[0].ServerNames
+		}},
+		{"unresolved server name", func(cfg *config.Config) {
+			cfg.Servers[1].ServerNames = []string{"${env:PRIVATE_SERVER_NAME}"}
+		}},
+		{"too many server names", func(cfg *config.Config) {
+			cfg.Servers[1].ServerNames = make([]string, 33)
+			for i := range cfg.Servers[1].ServerNames {
+				cfg.Servers[1].ServerNames[i] = fmt.Sprintf("host-%d.example.test", i)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			unsafe := cloneProposalScope(t, cfg)
+			tc.edit(unsafe)
+			finding := adminapi.Diagnosis{Scope: adminapi.DiagnosisScope{Pool: "pool", PoolScheme: "http"}}
+			intent := adminapi.ProposalIntent{OwnerReference: "service-owner", Member: "127.0.0.1:8080", ReadinessPath: "/new"}
+			recipe, rejection := deriveHealthProposal(unsafe, unsafe, finding, intent)
+			if recipe.op.Op != "" || rejection == nil || !strings.Contains(rejection.Message, "complete route consumer list") {
+				t.Fatalf("unsafe consumer was disclosed: %+v %+v", recipe, rejection)
 			}
 		})
 	}

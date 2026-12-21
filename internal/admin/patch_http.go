@@ -30,11 +30,12 @@ import (
 // patchApplyRequest is a server-side, atomic, conflict-checked batch of patch
 // operations. Empty BaseVersion is the existing explicit force mode.
 type patchApplyRequest struct {
-	BaseVersion     string                                   `json:"base_version,omitempty"`
-	Ops             []patchRequest                           `json:"ops"`
-	KeepOpenEntries []string                                 `json:"keep_open_entries,omitempty"`
-	CacheCutover    string                                   `json:"cache_cutover,omitempty"`
-	ProposalReview  *adminapi.RouteCorrectionProposalRequest `json:"proposal_review,omitempty"`
+	BaseVersion                    string                                   `json:"base_version,omitempty"`
+	Ops                            []patchRequest                           `json:"ops"`
+	KeepOpenEntries                []string                                 `json:"keep_open_entries,omitempty"`
+	CacheCutover                   string                                   `json:"cache_cutover,omitempty"`
+	ProposalReview                 *adminapi.RouteCorrectionProposalRequest `json:"proposal_review,omitempty"`
+	ProposalSharingAcknowledgement string                                   `json:"proposal_sharing_acknowledgement,omitempty"`
 }
 
 func (s *Server) proposalPatch(r *http.Request, req *adminapi.RouteCorrectionProposalRequest, base string, ops []patchRequest, trace *ApplyRequestContext) (routeCorrectionProposalResponse, nativeProposalPatch, *adminapi.Error) {
@@ -60,15 +61,16 @@ type conflictResponse struct {
 // patchPreviewResponse is the secret-safe typed assessment shared by the
 // legacy single preview, batch preview, and privileged candidate route.
 type patchPreviewResponse struct {
-	OK                 bool                    `json:"ok"`
-	Summary            string                  `json:"summary"`
-	OperationSummaries []patchOperationSummary `json:"operation_summaries"`
-	BaseVersion        string                  `json:"base_version"`
-	Valid              bool                    `json:"valid"`
-	Diff               ConfigDiff              `json:"diff"`
-	ValidationErrors   []validationError       `json:"validation_errors"`
-	Lifecycle          patchLifecycleSummary   `json:"lifecycle"`
-	Sharing            *SharingPlanReport      `json:"sharing,omitempty"`
+	OK                             bool                    `json:"ok"`
+	Summary                        string                  `json:"summary"`
+	OperationSummaries             []patchOperationSummary `json:"operation_summaries"`
+	BaseVersion                    string                  `json:"base_version"`
+	Valid                          bool                    `json:"valid"`
+	Diff                           ConfigDiff              `json:"diff"`
+	ValidationErrors               []validationError       `json:"validation_errors"`
+	Lifecycle                      patchLifecycleSummary   `json:"lifecycle"`
+	Sharing                        *SharingPlanReport      `json:"sharing,omitempty"`
+	ProposalSharingAcknowledgement string                  `json:"proposal_sharing_acknowledgement,omitempty"`
 }
 
 // patchCandidateResponse adds unresolved canonical TOML to the same assessment.
@@ -393,12 +395,13 @@ func (s *Server) handleConfigPatchApply(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	s.applyPatchOps(w, r, patchApplyParams{
-		ops:             req.Ops,
-		baseVersion:     req.BaseVersion,
-		proposalReview:  req.ProposalReview,
-		keepOpenEntries: req.KeepOpenEntries,
-		mode:            mode,
-		auditAction:     auditActionPatch,
+		ops:                            req.Ops,
+		baseVersion:                    req.BaseVersion,
+		proposalReview:                 req.ProposalReview,
+		proposalSharingAcknowledgement: req.ProposalSharingAcknowledgement,
+		keepOpenEntries:                req.KeepOpenEntries,
+		mode:                           mode,
+		auditAction:                    auditActionPatch,
 	})
 }
 
@@ -412,12 +415,13 @@ const (
 
 // patchApplyParams is one already-decoded, already-authorized batch apply.
 type patchApplyParams struct {
-	ops             []patchRequest
-	baseVersion     string
-	proposalReview  *adminapi.RouteCorrectionProposalRequest
-	keepOpenEntries []string
-	mode            string
-	auditAction     string
+	ops                            []patchRequest
+	baseVersion                    string
+	proposalReview                 *adminapi.RouteCorrectionProposalRequest
+	proposalSharingAcknowledgement string
+	keepOpenEntries                []string
+	mode                           string
+	auditAction                    string
 }
 
 // applyPatchOps runs the shared apply pipeline: fresh baseline under applyMu,
@@ -483,7 +487,13 @@ func (s *Server) applyPatchOps(w http.ResponseWriter, r *http.Request, params pa
 	if params.proposalReview == nil {
 		state, execution, err = s.executeCurrentPatchBatch(opCtx, &reqCtx, true, params.baseVersion, params.ops)
 	} else {
-		_, native, apiErr := s.proposalPatch(r.WithContext(opCtx), params.proposalReview, params.baseVersion, params.ops, &reqCtx)
+		response, native, apiErr := s.proposalPatch(r.WithContext(opCtx), params.proposalReview, params.baseVersion, params.ops, &reqCtx)
+		if apiErr == nil && params.proposalReview.Selective.Recipe == adminapi.ProposalRouteTarget &&
+			(response.Assessment.ProposalSharingAcknowledgement == "" ||
+				response.Assessment.ProposalSharingAcknowledgement != params.proposalSharingAcknowledgement) {
+			apiErr = adminapi.Errorf(adminapi.CodeInvalidRequest, "Acknowledge the current audience change in native patch preview before applying the route proposal.").
+				WithDetails(adminapi.Details{Field: "proposal_sharing_acknowledgement"})
+		}
 		if apiErr != nil {
 			s.recordAudit(r, params.auditAction, "config", "failure", string(apiErr.Code))
 			writeAPIError(w, r, apiErr)

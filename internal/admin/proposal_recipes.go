@@ -4,6 +4,7 @@
 package admin
 
 import (
+	"encoding/json"
 	"net/url"
 	"path"
 	"reflect"
@@ -51,15 +52,22 @@ func proposalPathLiteral(value string) bool {
 func proposalRouteOperation(state *config.Config, routeID string) (patchRequest, bool) {
 	sel, ok := proposalRouteSelector(state, routeID)
 	if !ok || !proposalText(routeID, 64) || !proposalText(sel.Listen, 261) ||
-		!proposalText(sel.Path, 2048) || len(sel.ServerNames) > 32 {
+		!proposalText(sel.Path, 2048) || !proposalServerNamesDisclosable(sel.ServerNames) {
 		return patchRequest{}, false
 	}
-	for _, name := range sel.ServerNames {
+	return patchRequest{Listen: sel.Listen, ServerNames: sel.ServerNames, MatchType: sel.MatchType, Path: sel.Path}, true
+}
+
+func proposalServerNamesDisclosable(names []string) bool {
+	if len(names) > 32 {
+		return false
+	}
+	for _, name := range names {
 		if !proposalText(name, 261) {
-			return patchRequest{}, false
+			return false
 		}
 	}
-	return patchRequest{Listen: sel.Listen, ServerNames: sel.ServerNames, MatchType: sel.MatchType, Path: sel.Path}, true
+	return true
 }
 
 func (s *Server) deriveProposal(state MutationBaseline, live server.LiveSnapshot, finding adminapi.Diagnosis, req adminapi.SelectiveProposal) (proposalRecipe, *adminapi.Error) {
@@ -169,22 +177,35 @@ func deriveHealthProposal(source, effective *config.Config, f adminapi.Diagnosis
 
 func proposalPoolConsumers(cfg *config.Config, pool string) ([]adminapi.ProposalRouteConsumer, bool) {
 	var consumers []adminapi.ProposalRouteConsumer
-	for _, srv := range cfg.Servers {
-		for _, loc := range srv.Locations {
+	for i, srv := range cfg.Servers {
+		for j, loc := range srv.Locations {
 			if config.ResolveLocationUpstreamName(cfg, loc) != pool {
 				continue
 			}
 			id := routeID(&loc)
 			if len(consumers) == maxProposalConsumers || !proposalText(srv.Listen, 261) ||
-				!proposalText(loc.Match.Path, 2048) || id != "" && !proposalText(id, 64) {
+				!proposalText(loc.Match.Type, 32) || !proposalText(loc.Match.Path, 2048) ||
+				!proposalServerNamesDisclosable(srv.ServerNames) || id != "" && !proposalText(id, 64) {
+				return nil, false
+			}
+			if id == "" {
+				si, li, err := findLocationIndex(cfg, routeTarget{
+					Listen: srv.Listen, ServerNames: srv.ServerNames, MatchType: loc.Match.Type, Path: loc.Match.Path,
+				})
+				if err != nil || si != i || li != j {
+					return nil, false
+				}
+			} else if si, li, ok := proposalRouteIndex(cfg, id); !ok || si != i || li != j {
 				return nil, false
 			}
 			consumers = append(consumers, adminapi.ProposalRouteConsumer{
-				RouteID: id, Listen: srv.Listen, Match: loc.Match.Type, Path: loc.Match.Path,
+				RouteID: id, Listen: srv.Listen, ServerNames: append([]string{}, srv.ServerNames...),
+				Match: loc.Match.Type, Path: loc.Match.Path,
 			})
 		}
 	}
-	return consumers, true
+	raw, err := json.Marshal(consumers)
+	return consumers, err == nil && len(raw) <= proposalDisclosureBytes
 }
 
 func (s *Server) deriveRateProposal(state MutationBaseline, live server.LiveSnapshot, f adminapi.Diagnosis, intent adminapi.ProposalIntent) (proposalRecipe, *adminapi.Error) {

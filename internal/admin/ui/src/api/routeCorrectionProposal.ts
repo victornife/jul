@@ -79,6 +79,7 @@ const SelectiveProposalSchema = ProposalBaseSchema.extend({
         z.object({
           route_id: z.string().optional(),
           listen: z.string(),
+          server_names: z.array(z.string()),
           match: z.string(),
           path: z.string(),
         }),

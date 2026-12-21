@@ -3451,6 +3451,7 @@ export const PatchResultSchema = z.object({
   valid: z.boolean().default(true),
   validation_errors: z.array(ValidationIssueSchema).default([]),
   lifecycle: PatchLifecycleSchema.optional(),
+  proposal_sharing_acknowledgement: z.string().optional(),
 });
 export type PatchResult = z.infer<typeof PatchResultSchema>;
 
@@ -4109,6 +4110,7 @@ export async function applyPatchBatch(
   confirmAdmin = false,
   cacheCutover: CacheCutoverMode = "",
   proposalReview?: import("./routeCorrectionProposal.ts").RouteCorrectionProposalInput,
+  proposalSharingAcknowledgement?: string,
 ): Promise<PatchApplyResult> {
   const headers = new Headers();
   headers.set("X-Jul-Console", "1");
@@ -4129,6 +4131,7 @@ export async function applyPatchBatch(
       ops,
       ...(cacheCutover ? { cache_cutover: cacheCutover } : {}),
       ...(proposalReview ? { proposal_review: proposalReview } : {}),
+      ...(proposalSharingAcknowledgement ? { proposal_sharing_acknowledgement: proposalSharingAcknowledgement } : {}),
     }),
   });
   let data: unknown = null;

@@ -989,11 +989,13 @@ function AuthorizedConfigPanel() {
       ? !rawGuard.blocked && !rawAssessmentRefresh.isFetching
       : rawPreviewReady;
 
-  const assessmentReady = baseAssessmentReady && (cacheCutover === "" || cutoverReady);
+  const boundSharingReview = patchDraft?.proposalReview?.selective?.recipe === "route_target";
+  const assessmentReady = baseAssessmentReady && (cacheCutover === "" || cutoverReady) &&
+    (!boundSharingReview || (!!patchDraft.proposalSharingAcknowledgement && sharingPlanRequiresAck(previewDiff?.sharing)));
 
   useEffect(() => {
     setSharingAcknowledged(false);
-  }, [previewDiff]);
+  }, [previewDiff, patchDraft?.proposalSharingAcknowledgement]);
 
   // N-01 (WS05): when a config:raw operator is reviewing a structured patch,
   // fetch the true server-computed candidate TOML so the source view can show
@@ -1114,6 +1116,7 @@ function AuthorizedConfigPanel() {
         confirmAdmin,
         cacheCutover,
         patchDraft.proposalReview,
+        sharingAcknowledged ? patchDraft.proposalSharingAcknowledgement : undefined,
       );
     },
     onSuccess: (res, variables) => {

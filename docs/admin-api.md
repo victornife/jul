@@ -793,11 +793,22 @@ target, `export` for health or rate). The outer request must separately
 supply the exact native operation and base. Jul reruns the same handoff
 checks before returning the native preview or, with separate apply
 permission, handing it to the native hot-apply coordinator. A route intent
-by itself is not an apply payload. The optional binding cannot be combined
+by itself is not an apply payload. A bound route-target preview returns an
+opaque `proposal_sharing_acknowledgement` for the exact native assessment.
+After the operator acknowledges that audience warning, send the value as
+`proposal_sharing_acknowledgement` on the outer apply request. Missing or
+mismatched values return `400 invalid_request` before publication. The value
+does not carry apply authority, apply to another review, or override
+retirement. The optional binding cannot be combined
 with staging, a cache cutover choice or keeping old exchanges open. The
 health and rate patch envelopes copied from the Console or printed by
 `jul propose --export` include this binding. Keep it intact at native review;
 an operator using a different principal must obtain their own fresh review.
+
+Health-path reviews list each `route_consumers` entry by listener, literal
+`server_names` (empty for an unnamed virtual host), match type and path, and
+route ID when present. Jul withholds review if any consumer is ambiguous,
+undisclosable, or outside the bound of 32 consumers and 64 KiB for the list.
 
 ## What is deliberately not published
 

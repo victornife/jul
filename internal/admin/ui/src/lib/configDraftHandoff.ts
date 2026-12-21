@@ -44,6 +44,7 @@ export interface PendingPatchDraft {
   readonly candidateState: CandidateAvailability;
   readonly requiresFreshPreview: boolean;
   readonly proposalReview?: RouteCorrectionProposalInput;
+  readonly proposalSharingAcknowledgement?: string;
   /** Populated only in ConfigPanel after a separately authorized request. */
   readonly candidate?: string | undefined;
 }
@@ -86,6 +87,7 @@ export interface LegacyPendingPatchDraftInput {
   readonly candidateState?: CandidateAvailability | undefined;
   readonly requiresFreshPreview?: boolean | undefined;
   readonly proposalReview?: RouteCorrectionProposalInput;
+  readonly proposalSharingAcknowledgement?: string;
   /** Ignored: source TOML never crosses the ordinary structured handoff. */
   readonly candidate?: string | undefined;
 }
@@ -186,7 +188,12 @@ function normalizeInput(draft: PendingDraftInput): PendingDraft {
     ...(draft.pendingRestart !== undefined ? { pendingRestart: draft.pendingRestart } : {}),
     candidateState: draft.candidateState ?? "not_requested",
     requiresFreshPreview: draft.requiresFreshPreview ?? missingAssessment,
-    ...(draft.proposalReview ? { proposalReview: draft.proposalReview } : {}),
+    ...(draft.proposalReview ? {
+      proposalReview: draft.proposalReview,
+      ...(draft.proposalSharingAcknowledgement ? {
+        proposalSharingAcknowledgement: draft.proposalSharingAcknowledgement,
+      } : {}),
+    } : {}),
     // Candidate is deliberately omitted even if a legacy caller supplied it.
   };
 }

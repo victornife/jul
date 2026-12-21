@@ -120,9 +120,16 @@ export async function previewPatchBatchDraft(
     ? await patchConfigBatch([...ops], baseVersion, "", proposalReview, signal)
     : await patchConfigBatch([...ops], baseVersion);
   assertIdentity();
+  if (proposalReview?.selective?.recipe === "route_target" &&
+      (!result.proposal_sharing_acknowledgement || !result.diff.sharing?.requires_acknowledgement)) {
+    throw new Error("Native preview did not return the current sharing acknowledgement. Return to Diagnose and review again.");
+  }
   return {
     ...patchResultToPendingDraft(ops, result, baseVersion, pendingSnapshot),
     ...(proposalReview ? { proposalReview } : {}),
+    ...(result.proposal_sharing_acknowledgement ? {
+      proposalSharingAcknowledgement: result.proposal_sharing_acknowledgement,
+    } : {}),
   };
 }
 

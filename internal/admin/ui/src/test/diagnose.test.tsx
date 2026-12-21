@@ -415,7 +415,11 @@ describe("diagnose panel", () => {
                 selective: { review_id: native.review_id, intent },
               },
             });
-            return Promise.resolve(json(assessment));
+            return Promise.resolve(json({
+              ...assessment,
+              diff: { ...assessment.diff, sharing: assessment.sharing },
+              proposal_sharing_acknowledgement: "psa1_fixture",
+            }));
           default:
             throw new Error(`Unexpected request ${requestPath(input)}`);
         }
@@ -451,7 +455,10 @@ describe("diagnose panel", () => {
           expect(api).toHaveBeenCalledTimes(6);
           expect(screen.queryByText("Revalidating proposal…")).not.toBeInTheDocument();
         });
-        expect(takePendingDraft()).toMatchObject({ proposalReview: { action: "native_review" } });
+        expect(takePendingDraft()).toMatchObject({
+          proposalReview: { action: "native_review" },
+          proposalSharingAcknowledgement: "psa1_fixture",
+        });
       }
     },
   );
@@ -502,7 +509,7 @@ describe("diagnose panel", () => {
         verification: "Wait for 3 scheduled passes.",
         recovery: "Restore source.",
         route_consumers: [
-          { route_id: "health-route", listen: "127.0.0.1:18081", match: "prefix", path: "/" },
+          { route_id: "health-route", listen: "127.0.0.1:18081", server_names: ["health.test"], match: "prefix", path: "/" },
         ],
       },
     };
@@ -561,7 +568,7 @@ describe("diagnose panel", () => {
     const exportPatch = async () => {
       fireEvent.click(screen.getByRole("button", { name: "Review correction" }));
       expect(await screen.findByText("Pool consumer:", { exact: false })).toHaveTextContent(
-        "health-route",
+        "server names: health.test; route ID: health-route",
       );
       fireEvent.click(screen.getByRole("button", { name: "Revalidate and export patch" }));
     };

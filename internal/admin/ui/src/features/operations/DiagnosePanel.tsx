@@ -650,7 +650,9 @@ function RouteProposal({
                 <p key={index}>
                   Pool consumer:{" "}
                   <code>
-                    {c.route_id} {c.listen} {c.match} {c.path}
+                    {c.listen} {c.match} {c.path}; server names:{" "}
+                    {c.server_names.length > 0 ? c.server_names.join(", ") : "(unnamed virtual host)"}
+                    {c.route_id ? `; route ID: ${c.route_id}` : ""}
                   </code>
                 </p>
               ))}

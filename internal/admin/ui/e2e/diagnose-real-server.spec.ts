@@ -409,7 +409,14 @@ expect_status = [202]
   rate = 2
   burst = 2
   key = "ip"
-`;
+` + (mode === "file_owned" ? ["docs.fixture", "status.fixture"].map((host) => `
+[[servers]]
+listen = "127.0.0.1:18081"
+server_names = ["${host}"]
+  [[servers.locations]]
+  match = { type = "prefix", path = "/ready-consumer/" }
+  proxy_pass = "http://healthpool"
+`).join("") : "");
       const configPath = resolve(lab, "server.toml");
       const key = resolve(lab, "version.key");
       execFileSync(binary, ["version-key", "init", "-file", key], { env, stdio: "pipe" });
@@ -573,6 +580,18 @@ expect_status = [202]
           expect(text).toContain(expectedReview.selective.edit.after);
           expect(text).toContain(`Authority: ${mode}`);
           expect(text).toContain("Jul did not apply, stage, or reload configuration.");
+          const namedConsumers = recipe === "http_health_path" && mode === "file_owned" ?
+            ["docs.fixture", "status.fixture"].map((host) => ({
+              listen: "127.0.0.1:18081", server_names: [host], match: "prefix", path: "/ready-consumer/",
+            })) : [];
+          for (const consumer of namedConsumers) {
+            expect(text).toContain(`server names: ${consumer.server_names[0]}`);
+          }
+          if (namedConsumers.length > 0) {
+            expect(fromCLI).toMatchObject({ proposal: { selective: {
+              route_consumers: expect.arrayContaining(namedConsumers),
+            } } });
+          }
           await page.goto(`${adminURL}/operations/diagnose`);
           await fill();
           await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
@@ -595,6 +614,12 @@ expect_status = [202]
             base_version: baseVersion, authority: { config_authority: mode },
             selective: { edit: expectedReview.selective.edit },
           });
+          for (const consumer of namedConsumers) {
+            await expect(page.getByText(
+              `${consumer.listen} ${consumer.match} ${consumer.path}; server names: ${consumer.server_names[0]}`,
+              { exact: true },
+            )).toBeVisible();
+          }
           const exportFromPage = proposalResponse();
           await page.getByRole("button", { name: /Revalidate and export/ }).press("Enter");
           expect((await exportFromPage).status(), await (await exportFromPage).text()).toBe(200);
@@ -752,6 +777,13 @@ expect_status = [202]
           const review = await reviewResponse.json();
           expect(review).toMatchObject({ base_version: baseVersion, authority: { config_authority: mode },
             state: "reviewed", selective: { edit } });
+          if (isHealth && mode === "file_owned") {
+            expect(review.selective.route_consumers).toEqual(expect.arrayContaining(
+              ["docs.fixture", "status.fixture"].map((host) => ({
+                listen: "127.0.0.1:18081", server_names: [host], match: "prefix", path: "/ready-consumer/",
+              })),
+            ));
+          }
           expect(review).not.toHaveProperty("patch_operation");
           const exportResponse = await api.post("/api/v1/diagnose/proposal", {
             data: { action: "export", finding: exactFinding, base_version: baseVersion, authority: review.authority,
@@ -990,15 +1022,20 @@ expect_status = [202]
         const uiPreview = await nativeResponse.json() as {
           base_version: string; diff: unknown;
           sharing: { requires_acknowledgement: boolean; entries: unknown[] };
+          proposal_sharing_acknowledgement: string;
         };
         expect(uiPreview.base_version).toBe(baseVersion);
         expect(uiPreview.diff).toEqual(plan.diff);
         expect(uiPreview.sharing).toMatchObject({
           requires_acknowledgement: true, entries: plan.sharing.entries,
         });
+        expect(uiPreview.proposal_sharing_acknowledgement).toMatch(/^psa1_[0-9a-f]{64}$/);
         const uiCandidate = await candidateFromPage;
         expect(uiCandidate.status(), await uiCandidate.text()).toBe(200);
-        expect(await uiCandidate.json()).toMatchObject({ candidate: plan.candidate });
+        expect(await uiCandidate.json()).toMatchObject({
+          candidate: plan.candidate,
+          proposal_sharing_acknowledgement: uiPreview.proposal_sharing_acknowledgement,
+        });
         const sharing = page.getByLabel("Sharing and audience assessment");
         await expect(sharing).toContainText("api-route");
         await expect(sharing).toContainText("Uncertain audience change");
@@ -1015,6 +1052,13 @@ expect_status = [202]
           data: boundPatch, headers: { Authorization: `Bearer ${env.FIXTURE_READER_TOKEN}` },
         });
         expect(denied.status()).toBe(403);
+        if (mode === "managed") {
+          const notAcknowledged = await api.post("/api/v1/config/patch/apply", { data: boundPatch });
+          expect(notAcknowledged.status()).toBe(400);
+          expect(await notAcknowledged.json()).toMatchObject({
+            error: { code: "invalid_request", details: { field: "proposal_sharing_acknowledgement" } },
+          });
+        }
         const afterReview = await status();
         for (const field of ["boot_id", "serving_version", "persisted_version", "last_apply"]) {
           expect(afterReview[field], field).toEqual(before[field]);
@@ -1035,7 +1079,10 @@ expect_status = [202]
           await confirm.click({ force: true });
           const applied = await apply;
           expect(applied.ok(), await applied.text()).toBe(true);
-          expect(applied.request().postDataJSON()).toMatchObject({ proposal_review: { action: "native_review" } });
+          expect(applied.request().postDataJSON()).toMatchObject({
+            proposal_review: { action: "native_review" },
+            proposal_sharing_acknowledgement: uiPreview.proposal_sharing_acknowledgement,
+          });
           receipt = await terminalApply(applied);
         } else {
           const refused = await api.post("/api/v1/config/patch/apply", { data: boundPatch });

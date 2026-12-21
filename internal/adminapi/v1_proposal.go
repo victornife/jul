@@ -37,10 +37,11 @@ type ProposalEdit struct {
 }
 
 type ProposalRouteConsumer struct {
-	RouteID string `json:"route_id,omitempty"`
-	Listen  string `json:"listen"`
-	Match   string `json:"match"`
-	Path    string `json:"path"`
+	RouteID     string   `json:"route_id,omitempty"`
+	Listen      string   `json:"listen"`
+	ServerNames []string `json:"server_names"`
+	Match       string   `json:"match"`
+	Path        string   `json:"path"`
 }
 
 type SelectiveProposalReview struct {

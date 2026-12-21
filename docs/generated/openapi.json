@@ -11131,6 +11131,9 @@
               "finding"
             ],
             "additionalProperties": false
+          },
+          "proposal_sharing_acknowledgement": {
+            "type": "string"
           }
         },
         "required": [
@@ -11853,6 +11856,9 @@
               ],
               "additionalProperties": false
             }
+          },
+          "proposal_sharing_acknowledgement": {
+            "type": "string"
           },
           "sharing": {
             "type": "object",
@@ -13322,6 +13328,9 @@
                   "additionalProperties": false
                 }
               },
+              "proposal_sharing_acknowledgement": {
+                "type": "string"
+              },
               "sharing": {
                 "type": "object",
                 "properties": {
@@ -14087,12 +14096,19 @@
                     },
                     "route_id": {
                       "type": "string"
+                    },
+                    "server_names": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     }
                   },
                   "required": [
                     "listen",
                     "match",
-                    "path"
+                    "path",
+                    "server_names"
                   ],
                   "additionalProperties": false
                 }

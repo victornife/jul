@@ -359,6 +359,17 @@ func renderRouteProposalText(w io.Writer, proposal adminclient.RouteCorrectionPr
 				len(assessment.Diff.Modifications))
 		}
 	} else {
+		for _, consumer := range proposal.Selective.RouteConsumers {
+			names := strings.Join(consumer.ServerNames, ", ")
+			if names == "" {
+				names = "(unnamed virtual host)"
+			}
+			fmt.Fprintf(w, "Pool consumer: %s %s %s; server names: %s", consumer.Listen, consumer.Match, consumer.Path, names)
+			if consumer.RouteID != "" {
+				fmt.Fprintf(w, "; route ID: %s", consumer.RouteID)
+			}
+			fmt.Fprintln(w)
+		}
 		for _, entry := range assessment.Sharing.Entries {
 			fmt.Fprintf(w, "Native sharing warning: %s; old-target exchanges retire within %s by default.\n",
 				strings.Join(entry.Reasons, "; "), entry.RetirementBound)

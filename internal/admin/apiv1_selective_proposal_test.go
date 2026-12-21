@@ -820,9 +820,34 @@ func TestSelectiveProposalManagedNativeFenceSerializesCompetingApply(t *testing.
 	}
 	path := "/api/v1/config/patch/apply"
 	patch := patchApplyRequest{BaseVersion: review.BaseVersion, Ops: []patchRequest{op}, ProposalReview: &req}
-	if got := submitSelectivePatch(t, s, "/api/v1/config/patch", patch); got.Code != http.StatusOK {
+	got := submitSelectivePatch(t, s, "/api/v1/config/patch", patch)
+	var nativePreview patchPreviewResponse
+	if got.Code != http.StatusOK || json.Unmarshal(got.Body.Bytes(), &nativePreview) != nil ||
+		!strings.HasPrefix(nativePreview.ProposalSharingAcknowledgement, "psa1_") {
 		t.Fatalf("bound preview: %d %s", got.Code, got.Body)
 	}
+	otherRequest := req
+	otherRequest.Selective = new(*req.Selective)
+	otherRequest.Selective.ReviewID = ""
+	otherRequest.Action = adminapi.RouteCorrectionProposalReview
+	otherRequest.BaseVersion, otherRequest.Authority = "", nil
+	otherRequest = bindSelectiveReview(otherRequest, callRouteProposal(t, s, otherRequest))
+	otherRequest.Action = adminapi.ProposalNativeReview
+	for _, applyPath := range []string{"/api/config/patch/apply", path} {
+		for _, rejected := range []patchApplyRequest{
+			patch,
+			{BaseVersion: patch.BaseVersion, Ops: patch.Ops, ProposalReview: &otherRequest,
+				ProposalSharingAcknowledgement: nativePreview.ProposalSharingAcknowledgement},
+		} {
+			refused := submitSelectivePatch(t, s, applyPath, rejected)
+			var envelope adminapi.Envelope
+			if refused.Code != http.StatusBadRequest || json.Unmarshal(refused.Body.Bytes(), &envelope) != nil ||
+				envelope.Error.Code != adminapi.CodeInvalidRequest || envelope.Error.Details.Field != "proposal_sharing_acknowledgement" {
+				t.Fatalf("missing or wrong-review acknowledgement was accepted: %d %s", refused.Code, refused.Body)
+			}
+		}
+	}
+	patch.ProposalSharingAcknowledgement = nativePreview.ProposalSharingAcknowledgement
 	for _, tc := range []struct {
 		path  string
 		patch patchApplyRequest
@@ -882,6 +907,7 @@ func TestSelectiveProposalManagedNativeFenceSerializesCompetingApply(t *testing.
 	}
 	unbound := patch
 	unbound.ProposalReview = nil
+	unbound.ProposalSharingAcknowledgement = ""
 	go func() { loser <- submitSelectivePatch(t, s, path, unbound) }()
 	close(commit)
 	if got := <-winner; got.Code != http.StatusOK {

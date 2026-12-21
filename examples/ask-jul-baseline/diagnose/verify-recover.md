@@ -277,7 +277,12 @@ the Playwright report (CI artifact `selective-proposal-browser-evidence`).
 It compares source bytes, serving identity, history, the access log and origin
 request counts across review/export. Route intents are not executable and the bound native
 preview refuses an extra operation, denied reader, or ineligible destination
-at the same source base. The separately authorized managed apply is verified
+at the same source base. A direct bound apply without acknowledgement is
+refused before publication. Console submits the acknowledgement for the
+current native assessment only after the operator checks the audience box.
+The file-owned health fixture has two ID-less consumers with identical
+listener, match and path; CLI, API and Console distinguish their server names.
+The separately authorized managed apply is verified
 against its exact terminal receipt. The file owner checks and publishes the
 exact candidate; admin apply is refused. Recovery is distinct in both modes
 and repeats the same observation against the restored base. An observation with

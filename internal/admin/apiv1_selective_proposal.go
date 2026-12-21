@@ -302,6 +302,12 @@ func (s *Server) reviewSelectiveProposal(r *http.Request, req adminapi.RouteCorr
 	}
 	if native != nil {
 		native.state, native.plan = state, plan
+		if args.Recipe == adminapi.ProposalRouteTarget {
+			out.Assessment.ProposalSharingAcknowledgement = fmt.Sprintf("psa1_%x", proposalDigest(struct {
+				ReviewID   string
+				Assessment [sha256.Size]byte
+			}{id, binding.assessment}))
+		}
 	}
 	return out, nil
 }
