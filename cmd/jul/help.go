@@ -1102,17 +1102,19 @@ func allHelpTopics() []helpTopic {
 			Key:     "rollback",
 			Summary: "preview and roll back a running server to a previous configuration history revision",
 			Usage: []string{
-				"jul rollback [--endpoint <url> | --profile <name>] --history-id <id> [--base-version ver] [--idempotency-key key] [--json]",
+				"jul rollback [--endpoint <url> | --profile <name>] --history-id <id> [--base-version ver] [--diagnosis-serving-version <ev1-version> --diagnosis-boot-id <id> --diagnosis-generation <n>] [--idempotency-key key] [--json]",
 			},
 			Scope:        "Remote (/api/v1) · requires admin endpoint · MUTATES RUNNING DEPLOYMENT.",
 			RemoteCommon: true,
 			Details: []string{
 				"Fetches the history diff preview first, verifies --base-version when provided, and polls until terminal state.",
+				"Diagnosis-bound rollback requires all three --diagnosis-* flags and --base-version; the review binds the managed serving target and generation to preview and submission.",
 			},
 			FlagSet: func() *flag.FlagSet { fs, _, _ := newRemoteRollbackFlagSet(); return fs },
 			Examples: []string{
 				"jul rollback --endpoint http://127.0.0.1:9090 --token-file /etc/jul/admin.token --history-id hist_01JXYZ",
 				"jul rollback --profile prod --history-id hist_01JXYZ --idempotency-key rb-20260420 --json",
+				"jul rollback --profile prod --history-id hist_01JXYZ --base-version sha256:REVIEWED --diagnosis-serving-version ev1:REVIEWED --diagnosis-boot-id boot-123 --diagnosis-generation 42 --json",
 			},
 		},
 		{

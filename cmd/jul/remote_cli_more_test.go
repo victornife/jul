@@ -217,6 +217,58 @@ func TestRollbackFailureAndHumanPreview(t *testing.T) {
 	})
 }
 
+func TestRollbackBindsDiagnosisPreviewAndSubmission(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/config/history/h/diff", func(w http.ResponseWriter, r *http.Request) {
+		for name, want := range map[string]string{
+			"diagnosis_serving_version": "ev1:reviewed",
+			"diagnosis_boot_id":         "boot-reviewed",
+			"diagnosis_generation":      "7",
+			"diagnosis_authority":       "managed",
+			"diagnosis_base_version":    "base-reviewed",
+		} {
+			if got := r.URL.Query().Get(name); got != want {
+				t.Errorf("%s = %q, want %q", name, got, want)
+			}
+		}
+		io.WriteString(w, `{"base_version":"base-reviewed","changes":[]}`)
+	})
+	mux.HandleFunc("/api/v1/status", func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, statusJSON("managed", "managed_clean"))
+	})
+	mux.HandleFunc("/api/v1/config/rollback", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ID              string                          `json:"id"`
+			BaseVersion     string                          `json:"base_version"`
+			DiagnosisReview adminapi.HistoryDiagnosisReview `json:"diagnosis_review"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode rollback request: %v", err)
+			return
+		}
+		if body.ID != "h" || body.BaseVersion != "base-reviewed" ||
+			body.DiagnosisReview != (adminapi.HistoryDiagnosisReview{
+				ServingVersion: "ev1:reviewed", BootID: "boot-reviewed", Generation: 7, Authority: "managed",
+			}) {
+			t.Errorf("rollback body = %+v", body)
+		}
+		io.WriteString(w, `{"api_version":"v1","apply_id":"rl_done","state":"terminal","terminal":true,"outcome":"applied_live","ok":true,"degraded":[],"boot_id":"boot"}`)
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
+		code := cmdRemoteRollback([]string{
+			"--endpoint", ts.URL, "--history-id", "h", "--base-version", "base-reviewed",
+			"--diagnosis-serving-version", "ev1:reviewed", "--diagnosis-boot-id", "boot-reviewed",
+			"--diagnosis-generation", "7", "--idempotency-key", "rollback-diagnosis-1", "--json",
+		})
+		if code != 0 || !json.Valid(out.Bytes()) {
+			t.Fatalf("code=%d out=%s err=%s", code, out, errOut)
+		}
+	})
+}
+
 func TestMutationFailureAndWaitBranches(t *testing.T) {
 	candidate := writeRemoteCandidate(t)
 	// Status failure before submit.

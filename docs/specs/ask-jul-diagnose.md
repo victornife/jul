@@ -327,7 +327,9 @@ not route divergence. Keep raw source revisions separate from effective
 `serving_version`. If the source, serving generation, authority or caller's
 authorization changes during the read, or if the source cannot be verified,
 return an inconclusive finding. Neither simulation sends traffic or publishes
-configuration.
+configuration. Route equivalence includes the selected virtual host and route
+identity (`server_names`, selected server/location indices and `route_id`),
+not only the displayed listener, match, action and target.
 
 A proven managed regression can lead to the existing native rollback preview
 for an operator-selected retained revision. Use the server-side History diff
@@ -892,6 +894,9 @@ two-second budget; it retains that principal's diagnosis slot until it exits.
 Only route selections and safe provenance are returned: source and serving
 base versions are not compared to `serving_version`, and destination URL
 paths, raw configuration, resolved secrets and loader errors are not exposed.
+Selection equality includes virtual-host and route identity as well as the
+displayed routing outcome, preventing same-looking routes on different hosts
+or route entries from being called equivalent.
 
 | Comparison | Finding | Claim and next check |
 | --- | --- | --- |
@@ -909,9 +914,11 @@ base. The final rollback request carries the same diagnosis target fence, so a
 target change after preview is rejected rather than applied. Preview is
 read-only and never triggers rollback. In `file_owned` mode, no managed
 rollback handoff is offered: the source owner retains the publication
-boundary. The real-server Console walkthrough covers a managed staged
-divergence and a file-owned equivalent selection; focused tests cover stale
-target rejection and the rollback request binding.
+boundary. The real-server Console walkthrough covers a bound managed rollback
+through its terminal receipt and fresh serving observation, plus file-owned
+divergence before owner publication and recovery after publication. CLI tests
+verify that the diagnosis target and reviewed base bind both preview and
+submission.
 
 ## Decision request for #62 / #113
 

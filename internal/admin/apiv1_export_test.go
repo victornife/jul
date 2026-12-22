@@ -376,6 +376,154 @@ func TestV1HistoryDiffRevalidationRefusesDeletedRevisionAndChangedBase(t *testin
 	}
 }
 
+func TestHistoryDiagnosisBindingRejectsMalformedValues(t *testing.T) {
+	valid := url.Values{
+		"diagnosis_serving_version": {"ev1:reviewed"},
+		"diagnosis_boot_id":         {"boot-1"},
+		"diagnosis_generation":      {"7"},
+		"diagnosis_authority":       {"managed"},
+	}
+	for _, tc := range []struct {
+		name  string
+		query url.Values
+		valid bool
+	}{
+		{name: "absent", query: url.Values{}, valid: true},
+		{name: "valid", query: valid, valid: true},
+		{name: "duplicate field", query: url.Values{"diagnosis_authority": {"managed", "managed"}}},
+		{name: "duplicate base", query: func() url.Values {
+			q := valid.Clone()
+			q["diagnosis_base_version"] = []string{"base-a", "base-b"}
+			return q
+		}()},
+		{name: "incomplete", query: url.Values{"diagnosis_authority": {"managed"}}},
+		{name: "invalid generation", query: func() url.Values {
+			q := valid.Clone()
+			q.Set("diagnosis_generation", "not-a-number")
+			return q
+		}()},
+		{name: "empty target field", query: func() url.Values {
+			q := valid.Clone()
+			q.Set("diagnosis_serving_version", " ")
+			return q
+		}()},
+		{name: "invalid authority", query: func() url.Values {
+			q := valid.Clone()
+			q.Set("diagnosis_authority", "file_owned")
+			return q
+		}()},
+		{name: "long base version", query: func() url.Values {
+			q := valid.Clone()
+			q.Set("diagnosis_base_version", strings.Repeat("x", 129))
+			return q
+		}()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/?"+tc.query.Encode(), nil)
+			binding, apiErr := readHistoryDiagnosisBinding(req)
+			if tc.valid && apiErr != nil {
+				t.Fatalf("valid binding rejected: %v", apiErr)
+			}
+			if !tc.valid && (apiErr == nil || apiErr.Code != adminapi.CodeInvalidRequest || binding != nil) {
+				t.Fatalf("malformed binding = %+v, %v", binding, apiErr)
+			}
+		})
+	}
+	for _, review := range []*adminapi.HistoryDiagnosisReview{
+		nil,
+		{ServingVersion: "ev1:reviewed", BootID: "boot-1", Generation: 7, Authority: "managed"},
+		{ServingVersion: "ev1:reviewed", Generation: 7, Authority: "managed"},
+	} {
+		binding, apiErr := historyDiagnosisBindingFromReview(review)
+		if review == nil && (binding != nil || apiErr != nil) {
+			t.Fatalf("nil review = %+v, %v", binding, apiErr)
+		}
+		if review != nil && review.BootID == "" && (binding != nil || apiErr == nil) {
+			t.Fatalf("invalid review = %+v, %v", binding, apiErr)
+		}
+	}
+}
+
+func TestV1HistoryDiffRejectsMalformedBindingAndRevalidatesEvidence(t *testing.T) {
+	t.Run("duplicate binding value", func(t *testing.T) {
+		s, dir := historyDiffServer(t)
+		id := writeHistorySnapshot(t, dir, secretBearingConfig)
+		rr := getV1(t, s, "/api/v1/config/history/"+id+
+			"/diff?diagnosis_authority=managed&diagnosis_authority=managed", "")
+		if rr.Code != http.StatusBadRequest || decodeEnvelope(t, rr).Error.Code != adminapi.CodeInvalidRequest {
+			t.Fatalf("duplicate binding = %d: %s", rr.Code, rr.Body.String())
+		}
+	})
+	for _, tc := range []struct {
+		name       string
+		configRead func(*Server, *config.Config)
+		liveChange bool
+		wantStatus int
+	}{
+		{name: "configuration read failure", configRead: func(s *Server, cfg *config.Config) {
+			reads := 0
+			s.deps.LoadConfig = func() (*config.Config, error) {
+				reads++
+				if reads == 2 {
+					return nil, fmt.Errorf("unavailable")
+				}
+				return cfg, nil
+			}
+		}, wantStatus: http.StatusServiceUnavailable},
+		{name: "base changed during preview", configRead: func(s *Server, cfg *config.Config) {
+			reads := 0
+			changed := *cfg
+			changed.Global.LogLevel = "warn"
+			s.deps.LoadConfig = func() (*config.Config, error) {
+				reads++
+				if reads == 2 {
+					return &changed, nil
+				}
+				return cfg, nil
+			}
+		}, wantStatus: http.StatusConflict},
+		{name: "serving target changed during preview", liveChange: true, wantStatus: http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, dir := historyDiffServer(t)
+			id := writeHistorySnapshot(t, dir, secretBearingConfig)
+			cfg, err := config.Parse([]byte(secretBearingConfig))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.configRead != nil {
+				tc.configRead(s, cfg)
+			}
+			liveReads := 0
+			s.deps.BootID = func() string { return "boot-1" }
+			s.deps.LiveSnapshot = func() server.LiveSnapshot {
+				liveReads++
+				gen := uint64(1)
+				if tc.liveChange && liveReads > 1 {
+					gen = 2
+				}
+				return server.LiveSnapshot{
+					RawConfig: cfg, EffectiveConfig: cfg, EffectiveVersion: "ev1:target",
+					Generation: gen,
+				}
+			}
+			target := s.diagnosisTarget(server.LiveSnapshot{
+				RawConfig: cfg, EffectiveConfig: cfg, EffectiveVersion: "ev1:target", Generation: 1,
+			})
+			query := url.Values{
+				"diagnosis_serving_version": {target.ServingVersion},
+				"diagnosis_boot_id":         {target.BootID},
+				"diagnosis_generation":      {"1"},
+				"diagnosis_authority":       {"managed"},
+			}
+			rr := getV1(t, s, "/api/v1/config/history/"+id+"/diff?"+query.Encode(), "")
+			if rr.Code != tc.wantStatus {
+				t.Fatalf("preview = %d, want %d: %s", rr.Code, tc.wantStatus, rr.Body.String())
+			}
+		})
+	}
+}
+
 func TestV1RollbackRejectsChangedDiagnosisTarget(t *testing.T) {
 	s := exportServer(t)
 	cfg, err := config.Parse([]byte(secretBearingConfig))
@@ -400,6 +548,51 @@ func TestV1RollbackRejectsChangedDiagnosisTarget(t *testing.T) {
 	}
 	if got := decodeEnvelope(t, rec).Error.Code; got != adminapi.CodeStaleEvidence {
 		t.Fatalf("error code = %q", got)
+	}
+}
+
+func TestV1RollbackRejectsMalformedDiagnosisReview(t *testing.T) {
+	s := exportServer(t)
+	rr := postV1JSON(t, s, "/api/v1/config/rollback", "", "", map[string]any{
+		"id": "retained", "base_version": "base-reviewed",
+		"diagnosis_review": map[string]any{
+			"serving_version": "ev1:reviewed", "generation": 3, "authority": "managed",
+		},
+	})
+	if rr.Code != http.StatusBadRequest || decodeEnvelope(t, rr).Error.Code != adminapi.CodeInvalidRequest {
+		t.Fatalf("malformed rollback review = %d: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestHistoryRollbackRequiresReviewedBaseOnlyWhenDiagnosisBound(t *testing.T) {
+	s, _ := historyDiffServer(t)
+	s.deps.WriteConfigRaw = func([]byte) error { return nil }
+	validReview := `{"serving_version":"ev1:reviewed","boot_id":"boot-1","generation":7,"authority":"managed"}`
+	for _, tc := range []struct {
+		name       string
+		body       string
+		wantStatus int
+	}{
+		{
+			name:       "diagnosis binding requires reviewed base",
+			body:       `{"id":"missing","diagnosis_review":` + validReview + `}`,
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "unbound legacy request keeps optional base",
+			body:       `{"id":"missing"}`,
+			wantStatus: http.StatusNotFound,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/config/rollback", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			s.handleConfigRollback(rec, req)
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("rollback = %d, want %d: %s", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+		})
 	}
 }
 

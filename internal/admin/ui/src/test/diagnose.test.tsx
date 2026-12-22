@@ -9,7 +9,8 @@ import { DiagnosePanel } from "@/features/operations/DiagnosePanel.tsx";
 import { OperationsPanel } from "@/features/operations/OperationsPanel.tsx";
 import { DiagnosisHandoffProvider } from "@/features/operations/DiagnosisHandoffProvider.tsx";
 import { PermissionContext } from "@/auth/usePermission.ts";
-import { authToken, type Diagnosis, type Identity } from "@/api/client.ts";
+import { authToken, type Identity } from "@/api/client.ts";
+import type { Diagnosis } from "@/api/diagnosis.ts";
 import { takePendingDraft } from "@/lib/configDraftHandoff.ts";
 
 function finding(): Diagnosis {

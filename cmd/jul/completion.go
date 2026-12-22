@@ -138,7 +138,7 @@ _jul() {
         status) COMPREPLY=( $(compgen -W "${remote_common} --apply-id" -- "${cur}") ) ;;
         apply) COMPREPLY=( $(compgen -W "${remote_common} --config --base-version --idempotency-key --confirm-admin --cache-cutover --poll-timeout --adopt-external --adopt-mode" -- "${cur}") ) ;;
         stage) COMPREPLY=( $(compgen -W "${remote_common} --config --base-version --idempotency-key --confirm-admin --poll-timeout" -- "${cur}") ) ;;
-        rollback) COMPREPLY=( $(compgen -W "${remote_common} --history-id --base-version --idempotency-key --confirm-admin --cache-cutover --poll-timeout" -- "${cur}") ) ;;
+        rollback) COMPREPLY=( $(compgen -W "${remote_common} --history-id --base-version --diagnosis-serving-version --diagnosis-boot-id --diagnosis-generation --idempotency-key --confirm-admin --cache-cutover --poll-timeout" -- "${cur}") ) ;;
         postcondition) COMPREPLY=( $(compgen -W "${remote_common} --file" -- "${cur}") ) ;;
         export|diagnostics) COMPREPLY=( $(compgen -W "${remote_common}" -- "${cur}") ) ;;
         diagnose) COMPREPLY=( $(compgen -W "${remote_common} --host --path --method --scheme --listen --request-id --intended-target --sent-under-version --sent-under-boot --target-version --target-boot" -- "${cur}") ) ;;
@@ -213,7 +213,7 @@ _jul() {
         status) compadd -- $remote_common --apply-id ;;
         apply) compadd -- $remote_common --config --base-version --idempotency-key --confirm-admin --cache-cutover --poll-timeout --adopt-external --adopt-mode ;;
         stage) compadd -- $remote_common --config --base-version --idempotency-key --confirm-admin --poll-timeout ;;
-        rollback) compadd -- $remote_common --history-id --base-version --idempotency-key --confirm-admin --cache-cutover --poll-timeout ;;
+        rollback) compadd -- $remote_common --history-id --base-version --diagnosis-serving-version --diagnosis-boot-id --diagnosis-generation --idempotency-key --confirm-admin --cache-cutover --poll-timeout ;;
         postcondition) compadd -- $remote_common --file ;;
         export|diagnostics) compadd -- $remote_common ;;
         diagnose) compadd -- $remote_common --host --path --method --scheme --listen --request-id --intended-target --sent-under-version --sent-under-boot --target-version --target-boot ;;
@@ -367,7 +367,7 @@ Register-ArgumentCompleter -Native -CommandName jul -ScriptBlock {
         'status' { $remote + @('--apply-id') }
         'apply' { $remote + @('--config','--base-version','--idempotency-key','--confirm-admin','--cache-cutover','--poll-timeout','--adopt-external','--adopt-mode') }
         'stage' { $remote + @('--config','--base-version','--idempotency-key','--confirm-admin','--poll-timeout') }
-        'rollback' { $remote + @('--history-id','--base-version','--idempotency-key','--confirm-admin','--cache-cutover','--poll-timeout') }
+        'rollback' { $remote + @('--history-id','--base-version','--diagnosis-serving-version','--diagnosis-boot-id','--diagnosis-generation','--idempotency-key','--confirm-admin','--cache-cutover','--poll-timeout') }
         'postcondition' { $remote + @('--file') }
         'export' { $remote }
         'diagnostics' { $remote }

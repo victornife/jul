@@ -70,6 +70,13 @@ jul propose --endpoint http://127.0.0.1:9090 --token-file ./proposal.token \
 
 See the [full review, export and rejection flow](ask-jul.md#review-a-route-correction).
 
+### Diagnosis-bound rollback
+
+`jul rollback` can bind a managed disk finding with its serving version, boot
+ID and generation; all three flags and `--base-version` are required. Values
+come from the finding and reviewed base. File-owned rollback remains
+owner-controlled.
+
 Run `jul help` (or `jul --help`) for the full command overview separating
 read-only inspection commands from live deployment mutations, and `jul help
 <command>` (including nested commands such as `jul help cache purge` or `jul

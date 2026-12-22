@@ -37,6 +37,36 @@ func TestDiagnoseDiskComparesRoutingRatherThanConfigurationVersions(t *testing.T
 			conclusion: adminapi.ConclusionObserved,
 		},
 		{
+			name: "different selected virtual host",
+			serving: func() *adminapi.DiagnosisSelection {
+				copy := *source
+				copy.ServerNames = []string{"other.example"}
+				return &copy
+			}(),
+			relation: "route_divergent", code: adminapi.DiagnosisFileActiveDivergence,
+			conclusion: adminapi.ConclusionObserved,
+		},
+		{
+			name: "different stable route identity",
+			serving: func() *adminapi.DiagnosisSelection {
+				copy := *source
+				copy.RouteID = "another-route"
+				return &copy
+			}(),
+			relation: "route_divergent", code: adminapi.DiagnosisFileActiveDivergence,
+			conclusion: adminapi.ConclusionObserved,
+		},
+		{
+			name: "different route coordinates without stable IDs",
+			serving: func() *adminapi.DiagnosisSelection {
+				copy := *source
+				copy.LocationIndex = 1
+				return &copy
+			}(),
+			relation: "route_divergent", code: adminapi.DiagnosisFileActiveDivergence,
+			conclusion: adminapi.ConclusionObserved,
+		},
+		{
 			name: "both deterministically reject", serving: nil,
 			relation: "route_equivalent", code: adminapi.DiagnosisRouteSelectionObserved,
 			conclusion: adminapi.ConclusionObserved,

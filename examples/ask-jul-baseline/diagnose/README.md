@@ -213,7 +213,14 @@ snapshot; it does not inspect a request record or claim what handled past
 traffic. It needs `status:read` and `diagnose:disk`, not `config:write` or
 `observability:read`. The source is read twice by the bounded diagnosis worker,
 and a source, authority or serving change makes the result inconclusive. The
-managed fixture stages a route change without publishing it, so API, CLI and
-Console must report `config.file_active_divergence`; the file-owned fixture
-compares an owner-reloaded source and serving snapshot and reports
-`route_equivalent`. The managed History preview is read-only and target-bound.
+managed fixture stages route changes without publishing them, compares
+virtual-host and route identity as well as the displayed selection, then
+completes a diagnosis-bound History rollback. It checks the rollback's exact
+terminal receipt and makes a fresh disk diagnosis against the current serving
+target. The Console submits the reviewed `base_version` and diagnosis binding;
+the CLI test checks that the same target and base bind both preview and
+submission. In file-owned mode, a source change before owner publication
+reports `route_divergent` without offering managed rollback. After owner
+publication the same source reports `route_equivalent`; a later recovery
+change is also observed as divergent before publication and equivalent after
+the owner reloads it.

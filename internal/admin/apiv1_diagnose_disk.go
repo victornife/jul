@@ -127,9 +127,7 @@ func (s *Server) diagnoseDiskRead(
 	}
 
 	in.SourceVersion = server.CanonicalVersion(source)
-	in.SourceSimulation, _ = s.simulateServing(server.LiveSnapshot{
-		RawConfig: source, EffectiveConfig: source,
-	}, scope)
+	in.SourceSimulation, _ = s.simulateConfiguredSource(source, scope)
 	in.ServingSimulation, _ = s.simulateServing(live, scope)
 	if live.RawConfig != nil {
 		in.ServingBaseVersion = server.CanonicalVersion(live.RawConfig)

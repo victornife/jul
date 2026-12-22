@@ -192,7 +192,7 @@ route it asked for.
 | `/api/v1/cache/purge/preview` | POST | external | `cache:purge` |
 | `/api/v1/cache/purge` | POST | external | `cache:purge` |
 | `/api/v1/cache/purges/{operation_id}` | GET | external | any of `cache:purge`, `audit:read`, `admin:manage` |
-| `/api/v1/diagnose` | POST | external | `status:read`; request evidence also needs `observability:read` |
+| `/api/v1/diagnose` | POST | external | `status:read`; request evidence also needs `observability:read`; disk also needs `diagnose:disk` |
 | `/api/v1/diagnose/proposal` | POST | external | `config:write`, `config:raw`, `status:read`, `observability:read` |
 
 The probes and the scrape target keep their **current unversioned paths**.
@@ -638,9 +638,10 @@ Explains one request (#792): which location and target the **serving**
 generation selects for its method, host and path, and what the access-log tail
 recorded for its `X-Request-ID`. The response is one `jul.diagnosis.v1`
 finding, the same object `jul diagnose --json` prints under `.diagnosis` and
-the Console's **Operations → Diagnose** renders. The call is read-only. It
-sends no traffic, never reads the configuration file on disk, and does not need
-`config:write`.
+the Console's **Operations → Diagnose** renders. The call is read-only and
+sends no traffic. Request diagnoses do not read the configuration file on
+disk; the opt-in `question: "disk"` reads the configured source under the
+separate `diagnose:disk` permission and does not need `config:write`.
 
 - **Body:** For route and cache, `host` and `path` are required. `method` (default `GET`), `scheme`
   (default `http`; set `https` for a TLS request, which matters for
@@ -664,13 +665,20 @@ sends no traffic, never reads the configuration file on disk, and does not need
   serving snapshot. It never substitutes `last_apply`. File-owned changes
   without a compatible managed receipt are reported as unavailable; they are
   not inferred from disk fingerprints or the global latest result.
+  For `question: "disk"`, supply `host`, `path`, and optionally `method`,
+  `scheme`, `listen`, and `target`; `request_id`, `intended_target`, and
+  `apply_id` are not accepted. The server reads its configured source twice,
+  compares its selected route with a pinned serving snapshot, then verifies
+  the source, authority, authorization and serving identity are unchanged.
 - **Permissions:** `status:read` runs the simulation. Without
   `observability:read` the finding is `evidence.permission_denied` and still
   shows the simulation for a route finding. For traffic and WAF, a denied
   observation has no evidence and does not invoke the evidence reader.
   Reload diagnosis requires `status:read` for both the exact receipt and
   current serving projection; the native ledger's ownership restrictions
-  continue to apply. `ask:use` grants nothing here.
+  continue to apply. Disk diagnosis requires `status:read` and `diagnose:disk`,
+  but neither `observability:read` nor `config:write`. `ask:use` grants nothing
+  here.
 - **Binding:** `target` must equal the live `serving_version`/`boot_id` (and
   `generation`, when given), or
   the finding is `target.mismatch` and no evidence is read. If `sent_under`
@@ -701,7 +709,10 @@ derived from the redacted target and set only when it names a configured
  reference, `simulation.intent` is `unknown` for a supplied URL; a matching
  configured `upstream` pool name remains comparable. A supplied target that
  cannot be compared does not establish an intended-target conclusion. The
-  request takes no headers or query string. The finding is `route.indeterminate`
+  request takes no headers or query string. Disk route-equivalence compares
+  listener, selected virtual-host names, server/location indices, stable
+  `route_id`, match, action and target; same displayed values on a different
+  virtual host or route are divergent. The finding is `route.indeterminate`
   when `match.headers`, `match.query`, or the CORS preflight headers on an
   `OPTIONS` request could change the winner. A matched withdrawn location
   has `selected.action: "withdrawn"` and omits `target` and `upstream`; the

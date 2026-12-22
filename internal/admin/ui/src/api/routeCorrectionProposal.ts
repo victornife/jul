@@ -5,13 +5,15 @@
 
 import { z } from "zod";
 import {
-  DiagnosisTargetSchema,
-  DiagnosisEvidenceSchema,
   PatchLifecycleSchema,
   PatchResultSchema,
   SharingPlanReportSchema,
-  type Diagnosis,
 } from "./client.ts";
+import {
+  DiagnosisEvidenceSchema,
+  DiagnosisTargetSchema,
+  type Diagnosis,
+} from "./diagnosis.ts";
 
 const RouteCorrectionOperationSchema = z.object({
   op: z.literal("location_remove"),

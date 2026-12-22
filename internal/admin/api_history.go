@@ -472,6 +472,12 @@ func (s *Server) handleConfigRollback(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, r, apiErr)
 		return
 	}
+	if diagnosisBinding != nil && strings.TrimSpace(req.BaseVersion) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "base_version is required for a diagnosis-bound rollback.",
+		})
+		return
+	}
 	if !prepareCacheCutoverRequest(w, r, req.CacheCutover, r.URL.Query().Get("mode")) {
 		return
 	}

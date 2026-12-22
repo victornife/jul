@@ -9216,11 +9216,28 @@
           "listen": {
             "type": "string"
           },
+          "location_index": {
+            "type": "integer",
+            "format": "int64"
+          },
           "match": {
             "type": "string"
           },
           "match_type": {
             "type": "string"
+          },
+          "route_id": {
+            "type": "string"
+          },
+          "server_index": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "server_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "target": {
             "type": "string"
@@ -9232,8 +9249,10 @@
         "required": [
           "action",
           "listen",
+          "location_index",
           "match",
-          "match_type"
+          "match_type",
+          "server_index"
         ],
         "additionalProperties": false
       },

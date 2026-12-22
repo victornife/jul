@@ -721,11 +721,22 @@ func callerHas(r *http.Request, perm rbac.Permission) bool {
 // configuration at the same coordinates, as status does, so an expanded
 // secret reference never reaches a status:read caller.
 func (s *Server) simulateServing(live server.LiveSnapshot, scope adminapi.DiagnosisScope) (diagnose.Simulation, []string) {
+	return s.simulateServingWithCache(&s.diagnoseRouters, live, scope)
+}
+
+func (s *Server) simulateConfiguredSource(source *config.Config, scope adminapi.DiagnosisScope) (diagnose.Simulation, []string) {
+	var cache diagnoseRouterCache
+	return s.simulateServingWithCache(&cache, server.LiveSnapshot{
+		RawConfig: source, EffectiveConfig: source,
+	}, scope)
+}
+
+func (s *Server) simulateServingWithCache(cache *diagnoseRouterCache, live server.LiveSnapshot, scope adminapi.DiagnosisScope) (diagnose.Simulation, []string) {
 	cfg := live.EffectiveConfig
 	if cfg == nil {
 		return diagnose.Simulation{Problem: "no serving configuration is published."}, nil
 	}
-	rt, err := s.diagnoseRouters.get(live.Generation, cfg)
+	rt, err := cache.get(live.Generation, cfg)
 	if err != nil {
 		return diagnose.Simulation{Problem: "the serving configuration could not be compiled into a routing table."}, nil
 	}
@@ -760,8 +771,9 @@ func (s *Server) simulateServing(live server.LiveSnapshot, scope adminapi.Diagno
 		}
 		return diagnose.Simulation{
 			Selected: &adminapi.DiagnosisSelection{
-				Listen: raw.Servers[ex.ServerIndex].Listen, MatchType: "listener",
-				Action: adminapi.DiagnosisActionRedirectHTTPS,
+				Listen: raw.Servers[ex.ServerIndex].Listen, ServerNames: raw.Servers[ex.ServerIndex].ServerNames,
+				ServerIndex: ex.ServerIndex, LocationIndex: -1,
+				MatchType: "listener", Action: adminapi.DiagnosisActionRedirectHTTPS,
 			},
 			Scheme:         "http",
 			BackendsKnown:  true,
@@ -781,7 +793,11 @@ func (s *Server) simulateServing(live server.LiveSnapshot, scope adminapi.Diagno
 	}
 	srv := &raw.Servers[ex.ServerIndex]
 	lp := projectLocation(raw, srv, &srv.Locations[selected.LocationIndex])
-	selection := &adminapi.DiagnosisSelection{Listen: srv.Listen, MatchType: lp.Type, Match: lp.Match}
+	selection := &adminapi.DiagnosisSelection{
+		Listen: srv.Listen, ServerNames: srv.ServerNames,
+		ServerIndex: ex.ServerIndex, LocationIndex: selected.LocationIndex,
+		RouteID: lp.RouteID, MatchType: lp.Type, Match: lp.Match,
+	}
 	var targetRedacted bool
 	var backends []string
 	backendsKnown := true

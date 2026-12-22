@@ -4,7 +4,8 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { allowsDiagnosisHandoff, UNAUTHORIZED_EVENT, type Diagnosis } from "@/api/client.ts";
+import { allowsDiagnosisHandoff, UNAUTHORIZED_EVENT } from "@/api/client.ts";
+import type { Diagnosis } from "@/api/diagnosis.ts";
 import { DiagnosisHandoffContext } from "@/features/operations/diagnosisHandoff.ts";
 import { usePermission } from "@/auth/usePermission.ts";
 import type { AskJulSnapshot } from "@/features/help/askJulConversation.ts";

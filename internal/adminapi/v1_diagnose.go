@@ -440,12 +440,16 @@ const DiagnosisActionRewriteRedirect = "rewrite_redirect"
 // A withdrawn location has no Target or Upstream because the gate returns 403.
 // A redirecting rewrite likewise omits the configured action's target.
 type DiagnosisSelection struct {
-	Listen    string `json:"listen"`
-	MatchType string `json:"match_type"`
-	Match     string `json:"match"`
-	Action    string `json:"action"`
-	Target    string `json:"target,omitempty"`
-	Upstream  string `json:"upstream,omitempty"`
+	Listen        string   `json:"listen"`
+	ServerNames   []string `json:"server_names,omitempty"`
+	ServerIndex   int      `json:"server_index"`
+	LocationIndex int      `json:"location_index"`
+	RouteID       string   `json:"route_id,omitempty"`
+	MatchType     string   `json:"match_type"`
+	Match         string   `json:"match"`
+	Action        string   `json:"action"`
+	Target        string   `json:"target,omitempty"`
+	Upstream      string   `json:"upstream,omitempty"`
 }
 
 // DiagnosisFreshness relates the observation to the serving generation.

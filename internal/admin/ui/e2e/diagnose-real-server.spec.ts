@@ -11,7 +11,8 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { test, expect, request, type APIRequestContext, type Page } from "@playwright/test";
-import { DiagnosisSchema, type Diagnosis, type DiagnosisReload } from "../src/api/client";
+import type { Diagnosis, DiagnosisReload } from "../src/api/diagnosis";
+import { DiagnosisSchema } from "../src/api/diagnosis";
 
 test.use({ extraHTTPHeaders: {} });
 
@@ -826,7 +827,12 @@ test("S1 Console reviews without mutation and explains correction and recovery i
             .getByRole("dialog")
             .getByRole("button", { name: "Roll back", exact: true })
             .press("Enter");
-          expect((await secondRollback).ok()).toBe(true);
+          const secondRollbackResponse = await secondRollback;
+          expect(secondRollbackResponse.ok()).toBe(true);
+          const secondRollbackResult = (await secondRollbackResponse.json()) as {
+            apply_id?: string;
+          };
+          expect(secondRollbackResult.apply_id).toBeTruthy();
           await expect
             .poll(async () => (await status()).serving_version)
             .toBe(before.serving_version);
@@ -1015,7 +1021,8 @@ test("S1 Console reviews without mutation and explains correction and recovery i
             .fill(String(stagedTarget.serving_version));
           await page.getByLabel("Expected boot_id (optional)").fill(String(stagedTarget.boot_id));
           const consoleDiskResponse = page.waitForResponse((response) =>
-            response.url().endsWith(diagnoseURL),
+            response.url().endsWith(diagnoseURL) &&
+            response.request().postDataJSON().question === "disk",
           );
           await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
           const consoleDisk = await consoleDiskResponse;
@@ -1111,6 +1118,248 @@ test("S1 Console reviews without mutation and explains correction and recovery i
             null,
           );
           expect(restarted.target.boot_id).not.toBe(staged.target.boot_id);
+
+          const restartedSource = await readFile(configPath, "utf8");
+          const fixedWithCache = restartedSource.replace(
+            'match = { type = "exact", path = "/api/" }',
+            'match = { type = "prefix", path = "/api/" }',
+          );
+          expect(fixedWithCache).not.toBe(restartedSource);
+          const fixedWithCachePath = resolve(lab, "fixed-with-cache.toml");
+          await writeFile(fixedWithCachePath, fixedWithCache, { mode: 0o600 });
+          const fixedWithCacheApply = cli(
+            "apply",
+            "--config",
+            fixedWithCachePath,
+            "--base-version",
+            String((await status()).persisted_version),
+            "--idempotency-key",
+            "s1-fixed-with-cache-1",
+            "--poll-timeout",
+            "10s",
+          );
+          expect(fixedWithCacheApply).toMatchObject({
+            terminal: true,
+            outcome: "applied_live",
+          });
+          const wrongWithCache = fixedWithCache.replace(
+            'match = { type = "prefix", path = "/api/" }',
+            'match = { type = "exact", path = "/api/" }',
+          );
+          const wrongWithCachePath = resolve(lab, "wrong-with-cache.toml");
+          await writeFile(wrongWithCachePath, wrongWithCache, { mode: 0o600 });
+          const wrongWithCacheApply = cli(
+            "apply",
+            "--config",
+            wrongWithCachePath,
+            "--base-version",
+            String((await status()).persisted_version),
+            "--idempotency-key",
+            "s1-wrong-with-cache-1",
+            "--poll-timeout",
+            "10s",
+          );
+          expect(wrongWithCacheApply).toMatchObject({
+            terminal: true,
+            outcome: "applied_live",
+          });
+
+          const rollbackStage = await stage("10MB", routeCorrected);
+          expect(rollbackStage).toMatchObject({ outcome: "staged", terminal: true });
+          const rollbackTarget = await status();
+          const rollbackDiskRequest = {
+            question: "disk",
+            method: "GET",
+            host: scope.host,
+            path: "/api/health",
+            target: {
+              serving_version: rollbackTarget.serving_version,
+              boot_id: rollbackTarget.boot_id,
+            },
+          };
+          const rollbackDiskResponse = await api.post(diagnoseURL, {
+            data: rollbackDiskRequest,
+          });
+          expect(rollbackDiskResponse.status()).toBe(200);
+          const rollbackDisk = DiagnosisSchema.parse(await rollbackDiskResponse.json());
+          expect(rollbackDisk.disk?.relation).toBe("route_divergent");
+
+          const rollbackHistory = (await (
+            await api.get("/api/v1/config/history")
+          ).json()) as { entries: { id: string; apply_id: string }[] };
+          const rollbackRestore = rollbackHistory.entries.find(
+            (row) => row.apply_id === fixedWithCacheApply.apply_id,
+          );
+          if (!rollbackRestore)
+            throw new Error("Managed rollback history did not retain the corrected route");
+          await page.goto(`${adminURL}/operations/diagnose`);
+          await page
+            .getByRole("radio", {
+              name: "Does the configured source route differently than serving?",
+            })
+            .press("Space");
+          await page.getByLabel("Host (with port when not 80/443)").fill(scope.host);
+          await page.getByLabel("Path (no query)").fill(rollbackDiskRequest.path);
+          await page
+            .getByLabel("Expected serving_version (optional)")
+            .fill(String(rollbackTarget.serving_version));
+          await page
+            .getByLabel("Expected boot_id (optional)")
+            .fill(String(rollbackTarget.boot_id));
+          const consoleRollbackDiskResponse = page.waitForResponse((response) =>
+            response.url().endsWith(diagnoseURL) &&
+            response.request().postDataJSON().question === "disk",
+          );
+          await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
+          const consoleRollbackDisk = await consoleRollbackDiskResponse;
+          expect(consoleRollbackDisk.status()).toBe(200);
+          expect(DiagnosisSchema.parse(await consoleRollbackDisk.json()).disk).toEqual(
+            rollbackDisk.disk,
+          );
+          await page
+            .getByRole("button", { name: "Review retained rollback revisions" })
+            .press("Enter");
+          const rollbackRow = page
+            .getByRole("row")
+            .filter({ hasText: rollbackRestore.id });
+          const boundPreviewResponse = page.waitForResponse((response) =>
+            response.url().includes(
+              `/api/v1/config/history/${rollbackRestore.id}/diff?`,
+            ),
+          );
+          await rollbackRow
+            .getByRole("button", { name: "Rollback", exact: true })
+            .press("Enter");
+          const boundPreview = await boundPreviewResponse;
+          expect(boundPreview.status()).toBe(200);
+          const boundPreviewURL = new URL(boundPreview.url());
+          expect(boundPreviewURL.searchParams.get("diagnosis_serving_version")).toBe(
+            String(rollbackTarget.serving_version),
+          );
+          expect(boundPreviewURL.searchParams.get("diagnosis_boot_id")).toBe(
+            String(rollbackTarget.boot_id),
+          );
+          expect(boundPreviewURL.searchParams.get("diagnosis_generation")).toBe(
+            String(rollbackDisk.target.generation),
+          );
+          expect(boundPreviewURL.searchParams.get("diagnosis_authority")).toBe("managed");
+          const boundPreviewBody = (await boundPreview.json()) as { base_version: string };
+          expect(boundPreviewBody.base_version).not.toBe("");
+          const discardResponse = await api.post("/api/config/pending-restart/discard");
+          expect(discardResponse.status()).toBe(200);
+          await expect.poll(async () => (await status()).pending_restart.pending).toBe(false);
+          expect((await status()).serving_version).toBe(rollbackTarget.serving_version);
+          await page.reload();
+          const refreshedRollbackRow = page
+            .getByRole("row")
+            .filter({ hasText: rollbackRestore.id });
+          await expect(refreshedRollbackRow).toBeVisible();
+          const refreshedPreviewResponse = page.waitForResponse((response) =>
+            response.url().includes(
+              `/api/v1/config/history/${rollbackRestore.id}/diff?`,
+            ),
+          );
+          await refreshedRollbackRow
+            .getByRole("button", { name: "Rollback", exact: true })
+            .press("Enter");
+          const refreshedPreview = await refreshedPreviewResponse;
+          expect(refreshedPreview.status()).toBe(200);
+          const refreshedPreviewBody = (await refreshedPreview.json()) as {
+            base_version: string;
+          };
+          expect(refreshedPreviewBody.base_version).not.toBe("");
+          const boundRollbackDialog = page.getByRole("dialog");
+          const reviewedPreviewResponse = page.waitForResponse((response) => {
+            const url = new URL(response.url());
+            return (
+              url.pathname.endsWith(
+                `/api/v1/config/history/${rollbackRestore.id}/diff`,
+              ) && url.searchParams.has("diagnosis_base_version")
+            );
+          });
+          const boundRollbackResponse = page.waitForResponse((response) =>
+            response.url().endsWith("/api/v1/config/rollback"),
+          );
+          await boundRollbackDialog
+            .getByRole("button", { name: "Roll back", exact: true })
+            .press("Enter");
+          const reviewedPreview = await reviewedPreviewResponse;
+          expect(reviewedPreview.status()).toBe(200);
+          expect(
+            new URL(reviewedPreview.url()).searchParams.get("diagnosis_base_version"),
+          ).toBe(refreshedPreviewBody.base_version);
+          const boundRollback = await boundRollbackResponse;
+          const boundRollbackText = await boundRollback.text();
+          expect(boundRollback.status(), boundRollbackText).toBe(200);
+          const boundRollbackBody = JSON.parse(boundRollbackText) as {
+            apply_id?: string;
+            terminal?: boolean;
+            outcome?: string;
+          };
+          expect(boundRollbackBody.apply_id).toBeTruthy();
+          expect(boundRollback.request().postDataJSON()).toMatchObject({
+            id: rollbackRestore.id,
+            base_version: refreshedPreviewBody.base_version,
+            diagnosis_review: {
+              serving_version: rollbackTarget.serving_version,
+              boot_id: rollbackTarget.boot_id,
+              generation: rollbackDisk.target.generation,
+              authority: "managed",
+            },
+          });
+          await expect
+            .poll(async () => {
+              const receipt = await api.get(
+                `/api/v1/config/applies/${boundRollbackBody.apply_id}`,
+              );
+              if (!receipt.ok()) return null;
+              return receipt.json();
+            })
+            .toMatchObject({
+              apply_id: boundRollbackBody.apply_id,
+              terminal: true,
+            });
+          const terminalRollbackReceipt = await (
+            await api.get(`/api/v1/config/applies/${boundRollbackBody.apply_id}`)
+          ).json();
+          expect(terminalRollbackReceipt).toMatchObject({
+            apply_id: boundRollbackBody.apply_id,
+            terminal: true,
+            outcome: "applied_live",
+          });
+          expect(boundRollbackBody.terminal).toBe(true);
+
+          const recoveredTarget = await status();
+          const recoveredDiskRequest = {
+            ...rollbackDiskRequest,
+            target: {
+              serving_version: recoveredTarget.serving_version,
+              boot_id: recoveredTarget.boot_id,
+            },
+          };
+          const recoveredDiskResponse = await api.post(diagnoseURL, {
+            data: recoveredDiskRequest,
+          });
+          expect(recoveredDiskResponse.status()).toBe(200);
+          const recoveredDisk = DiagnosisSchema.parse(await recoveredDiskResponse.json());
+          expect(recoveredDisk).toMatchObject({
+            code: "route.selection_observed",
+            disk: { relation: "route_equivalent", config_authority: "managed" },
+          });
+          const recoveredByCLI = cli(
+            "diagnose",
+            "--question",
+            "disk",
+            "--host",
+            scope.host,
+            "--path",
+            rollbackDiskRequest.path,
+            "--target-version",
+            String(recoveredTarget.serving_version),
+            "--target-boot",
+            String(recoveredTarget.boot_id),
+          ) as { diagnosis: Diagnosis };
+          expect(recoveredByCLI.diagnosis.disk).toEqual(recoveredDisk.disk);
         } else {
           const fixed = await readFile(
             resolve(root, "examples/ask-jul-baseline/fixed.toml"),
@@ -1125,6 +1374,56 @@ test("S1 Console reviews without mutation and explains correction and recovery i
               .not.toBe(previous.serving_version);
             expect((await status()).boot_id).toBe(previous.boot_id);
           };
+
+          const unpublishedRequest = {
+            question: "disk",
+            method: "GET",
+            host: scope.host,
+            path: scope.path,
+          };
+          await page.goto(`${adminURL}/operations/diagnose`);
+          await page
+            .getByRole("radio", {
+              name: "Does the configured source route differently than serving?",
+            })
+            .press("Space");
+          await page.getByLabel("Host (with port when not 80/443)").fill(scope.host);
+          await page.getByLabel("Path (no query)").fill(scope.path);
+          const unpublishedConsoleResponse = page.waitForResponse((response) =>
+            response.url().endsWith(diagnoseURL) &&
+            response.request().postDataJSON().question === "disk",
+          );
+          await writeFile(configPath, source(fixed), { mode: 0o600 });
+          const consoleDiagnose = page
+            .getByRole("button", { name: "Diagnose", exact: true })
+            .press("Enter");
+          const [unpublishedResponse, unpublishedConsole] = await Promise.all([
+            api.post(diagnoseURL, { data: unpublishedRequest }),
+            unpublishedConsoleResponse,
+          ]);
+          await consoleDiagnose;
+          expect(unpublishedResponse.status()).toBe(200);
+          const unpublishedFinding = DiagnosisSchema.parse(await unpublishedResponse.json());
+          expect(unpublishedFinding).toMatchObject({
+            code: "config.file_active_divergence",
+            conclusion: "observed",
+            disk: {
+              relation: "route_divergent",
+              config_authority: "file_owned",
+              source: "configuration_source",
+            },
+          });
+          expect(unpublishedConsole.status()).toBe(200);
+          expect(DiagnosisSchema.parse(await unpublishedConsole.json()).disk).toEqual(
+            unpublishedFinding.disk,
+          );
+          await expect(
+            page.getByRole("button", { name: "Review retained rollback revisions" }),
+          ).toHaveCount(0);
+          await expect(
+            page.getByRole("region", { name: "Configured source comparison" }),
+          ).toContainText("route_divergent");
+
           await publishFile(fixed, before);
           const fileOwnedTarget = await status();
           const diskRequest = {
@@ -1179,7 +1478,8 @@ test("S1 Console reviews without mutation and explains correction and recovery i
             .getByLabel("Expected boot_id (optional)")
             .fill(String(fileOwnedTarget.boot_id));
           const consoleDiskResponse = page.waitForResponse((response) =>
-            response.url().endsWith(diagnoseURL),
+            response.url().endsWith(diagnoseURL) &&
+            response.request().postDataJSON().question === "disk",
           );
           await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
           const consoleDisk = await consoleDiskResponse;
@@ -1212,7 +1512,53 @@ test("S1 Console reviews without mutation and explains correction and recovery i
           await expect(page.getByRole("article", { name: "Diagnosis finding" })).toContainText(
             "file_owned",
           );
+          await writeFile(configPath, source(base), { mode: 0o600 });
+          const recoveryRequest = {
+            question: "disk",
+            method: "GET",
+            host: scope.host,
+            path: scope.path,
+          };
+          const recoveryResponse = await api.post(diagnoseURL, {
+            data: recoveryRequest,
+          });
+          expect(recoveryResponse.status()).toBe(200);
+          const recoveryFinding = DiagnosisSchema.parse(await recoveryResponse.json());
+          expect(recoveryFinding.disk).toMatchObject({
+            relation: "route_divergent",
+            config_authority: "file_owned",
+          });
+          const recoveryByCLI = cli(
+            "diagnose",
+            "--question",
+            "disk",
+            "--host",
+            scope.host,
+            "--path",
+            scope.path,
+            "--target-version",
+            String(current.serving_version),
+            "--target-boot",
+            String(current.boot_id),
+          ) as { diagnosis: Diagnosis };
+          expect(recoveryByCLI.diagnosis.disk).toEqual(recoveryFinding.disk);
+
           await publishFile(base, current);
+          const recoveredFileTarget = await status();
+          const recoveredFileResponse = await api.post(diagnoseURL, {
+            data: {
+              ...recoveryRequest,
+              target: {
+                serving_version: recoveredFileTarget.serving_version,
+                boot_id: recoveredFileTarget.boot_id,
+              },
+            },
+          });
+          expect(recoveredFileResponse.status()).toBe(200);
+          expect(DiagnosisSchema.parse(await recoveredFileResponse.json()).disk).toMatchObject({
+            relation: "route_equivalent",
+            config_authority: "file_owned",
+          });
         }
         await explain("PORTAL-FALLBACK", 18082);
       } finally {

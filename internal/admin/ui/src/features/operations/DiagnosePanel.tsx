@@ -16,9 +16,8 @@ import {
   type DiagnoseInput,
   type ConfigPatch,
   type DiagnoseQuestion,
-  type Diagnosis,
-  type DiagnosisEvidence,
 } from "@/api/client.ts";
+import type { Diagnosis, DiagnosisEvidence } from "@/api/diagnosis.ts";
 import type {
   ProposalIntent,
   ProposalRecipe,
@@ -927,6 +926,11 @@ function selectionText(
   if (!selection) return state === "no_match" ? "No route selected" : state;
   return [
     selection.listen,
+    selection.server_names?.join(", "),
+    selection.route_id,
+    selection.server_index !== undefined && selection.location_index !== undefined
+      ? `server ${String(selection.server_index)} / location ${String(selection.location_index)}`
+      : undefined,
     selection.match_type,
     selection.match || "(listener)",
     selection.action,
