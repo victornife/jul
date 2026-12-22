@@ -8854,6 +8854,9 @@
           "type": {
             "type": "string"
           },
+          "upstream_not_attempted": {
+            "type": "string"
+          },
           "upstream_reason": {
             "type": "string"
           },

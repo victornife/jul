@@ -224,6 +224,7 @@ func (h *proxyHandler) ReloadInputIdentity() (string, *x509.CertPool) {
 // correctness outranks CPU savings on the rejection path.
 func (h *proxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err := admitTraced(r, h.admission, h.retire); err != nil {
+		middleware.RecordUpstreamNotAttempted(r.Context(), middleware.UpstreamNotAttemptedAdmission)
 		writeAdmissionError(w, err)
 		return
 	}
@@ -655,6 +656,9 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 		}
 	})
 	if err != nil {
+		if attempts == 0 && stop == upstream.StopNoBackend && errors.Is(err, upstream.ErrNoAvailableBackend) && req.Context().Err() == nil {
+			middleware.RecordUpstreamNotAttempted(req.Context(), middleware.UpstreamNotAttemptedNoBackend)
+		}
 		if attempts == 0 && t.dialFailure != nil && req.Context().Err() == nil {
 			// Every backend was already in cooldown before this call made any
 			// attempt of its own: count it (bounded reason "no_backend"), same as

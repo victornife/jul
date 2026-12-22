@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"io"
 	"math/big"
 	"net"
@@ -502,6 +503,29 @@ func TestTLSFailureCategory(t *testing.T) {
 		err := dial(&tls.Config{ServerName: "wrong.internal", RootCAs: pool, MinVersion: tls.VersionTLS12})
 		if got := tlsFailureCategory(err); got != "hostname_mismatch" {
 			t.Fatalf("category = %q for %v", got, err)
+		}
+	})
+
+	t.Run("bounded verification and handshake categories", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			err  error
+			want string
+		}{
+			{"wrapped unknown verification", &tls.CertificateVerificationError{Err: errors.New("unknown failure")}, "tls_other"},
+			{"wrapped expired certificate", &tls.CertificateVerificationError{Err: x509.CertificateInvalidError{Reason: x509.Expired}}, "certificate_expired"},
+			{"invalid certificate", x509.CertificateInvalidError{Reason: x509.NotAuthorizedToSign}, "certificate_invalid"},
+			{"record header", tls.RecordHeaderError{}, "tls_handshake"},
+			{"protocol version", errors.New("tls: protocol version not supported"), "tls_version"},
+			{"client certificate", errors.New("tls: certificate required"), "client_certificate"},
+			{"handshake failure", errors.New("tls: handshake failure"), "tls_handshake"},
+			{"other TLS error", errors.New("tls: unexpected message"), "tls_other"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if got := tlsFailureCategory(tc.err); got != tc.want {
+					t.Fatalf("category = %q, want %q", got, tc.want)
+				}
+			})
 		}
 	})
 

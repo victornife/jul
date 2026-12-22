@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"jul/internal/config"
+	"jul/internal/middleware"
 	"jul/internal/upstream"
 )
 
@@ -74,12 +75,17 @@ func TestProxyAdmissionRejectsOverLimit(t *testing.T) {
 	waitActive(t, adm, 1)
 
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	var access middleware.AccessRecord
+	logged := middleware.AccessLog(sinkFunc(func(r middleware.AccessRecord) { access = r }))(h)
+	logged.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503", rec.Code)
 	}
 	if got := rec.Header().Get("Retry-After"); got == "" {
 		t.Fatal("overload response carries no Retry-After")
+	}
+	if access.Upstream.Total != 0 || access.Upstream.NotAttempted != middleware.UpstreamNotAttemptedAdmission {
+		t.Fatalf("admission refusal lacks explicit no-attempt evidence: %+v", access.Upstream)
 	}
 
 	unblock.Do(func() { close(block) })

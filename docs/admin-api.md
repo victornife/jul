@@ -738,6 +738,10 @@ derived from the redacted target and set only when it names a configured
   backend TLS attempt), and `responder` only when an upstream response was
   relayed. `tls_failure` is a bounded category, not an error string or
   certificate identity; absence does not prove a successful TLS handshake.
+  When the HTTP proxy explicitly rejects admission or finds no eligible
+  backend before any attempt, `upstream_not_attempted` records
+  `admission_rejected` or `no_eligible_backend`, respectively. An absent
+  marker is not evidence that no connection was attempted.
   A record without these fields keeps the earlier
   output. An absent `attempts_total` is unavailable, not zero; CLI and Console
   preserve that distinction. `target.generation` is the serving generation

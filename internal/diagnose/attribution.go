@@ -10,6 +10,7 @@ import (
 
 	"jul/internal/adminapi"
 	"jul/internal/backendtls"
+	"jul/internal/middleware"
 	"jul/internal/redact"
 )
 
@@ -47,6 +48,15 @@ func attribution(r Record) (string, string) {
 
 // selfContradiction checks the facts one record states about its attempts.
 func selfContradiction(r Record) string {
+	if r.UpstreamNotAttempted != "" {
+		if r.UpstreamNotAttempted != middleware.UpstreamNotAttemptedAdmission &&
+			r.UpstreamNotAttempted != middleware.UpstreamNotAttemptedNoBackend {
+			return "the record has an unrecognized no-attempt reason"
+		}
+		if r.AttemptsTotal != 0 || len(r.Attempts) != 0 || r.Responder != "" {
+			return "the record reports both a no-attempt reason and upstream attribution"
+		}
+	}
 	if r.AttemptsTotal < len(r.Attempts) || r.AttemptsTruncated != (r.AttemptsTotal > len(r.Attempts)) {
 		return fmt.Sprintf("the record counts %d attempts but lists %d", r.AttemptsTotal, len(r.Attempts))
 	}
@@ -100,6 +110,19 @@ func attributedFinding(d *adminapi.Diagnosis, in Input, r Record, contradiction 
 		d.NextCheck = next("Read the record directly and compare its attempts with the upstream logs.", logsCheck(), statusCheck())
 		return
 	}
+	if r.UpstreamNotAttempted != "" && sel.Action == "proxy" && r.Listen != "" &&
+		r.Listen == in.Simulation.ServingListen && r.TLS == (in.Scope.Scheme == "https") &&
+		(sel.RouteID == "" || r.RouteID == sel.RouteID) {
+		d.Code, d.Conclusion, d.Attribution = adminapi.DiagnosisUpstreamErrorObserved, adminapi.ConclusionObserved, adminapi.AttributionObserved
+		if r.UpstreamNotAttempted == middleware.UpstreamNotAttemptedNoBackend {
+			d.Summary = fmt.Sprintf("For request %s, no backend was eligible and Jul made no upstream connection attempt; the request returned %d.", in.Scope.RequestID, r.Status)
+			d.NextCheck = next("Inspect the pool's eligibility and health for a fresh request.", statusCheck())
+		} else {
+			d.Summary = fmt.Sprintf("For request %s, proxy admission rejected the upstream work before any connection attempt; the request returned %d.", in.Scope.RequestID, r.Status)
+			d.NextCheck = next("Inspect the proxy admission limits and the request's bounded refusal reason.", statusCheck(), logsCheck())
+		}
+		return
+	}
 	if redactedBackend(r) {
 		d.Code = adminapi.DiagnosisTargetUnattributed
 		d.Limitations = append(d.Limitations, "A backend address comes from a secret reference and is masked, so the attempts are not compared with the simulation.")
@@ -111,6 +134,7 @@ func attributedFinding(d *adminapi.Diagnosis, in Input, r Record, contradiction 
 	case adminapi.AttributionUnknown:
 		d.Code = adminapi.DiagnosisTargetUnattributed
 		if r.AttemptsTotal == 0 {
+			d.Limitations = append(d.Limitations, "The access-log record contains no upstream attempt details; this does not establish that no upstream attempt occurred.")
 			d.Summary = fmt.Sprintf("%s %s The record contains no upstream attempt details, so neither an attempt nor its absence can be established.", outcome, selection)
 			if check, ok := terminalActionCheck(sel.Action); ok {
 				d.NextCheck = check

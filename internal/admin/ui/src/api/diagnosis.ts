@@ -51,6 +51,7 @@ export const DiagnosisEvidenceSchema = z.object({
   generation: z.number().optional(),
   attempts_total: z.number().optional(),
   attempts_truncated: z.boolean().optional(),
+  upstream_not_attempted: z.enum(["admission_rejected", "no_eligible_backend"]).optional(),
   attempt: z
     .object({
       n: z.number(),

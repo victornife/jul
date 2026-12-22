@@ -11,6 +11,7 @@ import (
 	"jul/internal/adminapi"
 	"jul/internal/backendtls"
 	"jul/internal/config"
+	"jul/internal/middleware"
 	"jul/internal/observability"
 	"jul/internal/redact"
 	"jul/internal/server"
@@ -220,6 +221,19 @@ func TestDiagnoseAttribution(t *testing.T) {
 				}
 				if len(d.Limitations) != 1 || !strings.Contains(d.Limitations[0], "does not establish that no upstream attempt occurred") {
 					t.Errorf("limitation: %v", d.Limitations)
+				}
+			}},
+		{"explicit no eligible backend", func(f *diagnoseFixture) {
+			f.record("diag-s1", 503, "upstream_unavailable")
+			f.attribute(1, "")
+			f.logs[0].ServingListener = f.cfg.Servers[0].Listen
+			f.logs[0].UpstreamNotAttempted = middleware.UpstreamNotAttemptedNoBackend
+		}, s1Body, adminapi.DiagnosisUpstreamErrorObserved, adminapi.ConclusionObserved, adminapi.AttributionObserved,
+			func(t *testing.T, d adminapi.Diagnosis) {
+				outcome := evidenceFacts(d, "outcome")
+				if len(outcome) != 1 || outcome[0].UpstreamNotAttempted != middleware.UpstreamNotAttemptedNoBackend ||
+					!strings.Contains(d.Summary, "no backend was eligible") {
+					t.Errorf("explicit refusal not attributed: %+v", d)
 				}
 			}},
 		{"A22 upstream error on an unintended target", func(f *diagnoseFixture) {

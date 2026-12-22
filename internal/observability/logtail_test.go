@@ -246,6 +246,17 @@ func TestLogTailRendersAttemptHistory(t *testing.T) {
 	}
 }
 
+func TestLogTailRetainsNoAttemptEvidence(t *testing.T) {
+	tail := NewLogTail(1)
+	rec := middleware.AccessRecord{Time: time.Now(), Status: 503, Generation: 9}
+	rec.Upstream.NotAttempted = middleware.UpstreamNotAttemptedNoBackend
+	tail.Log(rec)
+	got := tail.Snapshot(0)[0]
+	if got.UpstreamNotAttempted != middleware.UpstreamNotAttemptedNoBackend || got.AttemptsTotal != 0 || got.Responder != "" {
+		t.Fatalf("no-attempt entry = %+v", got)
+	}
+}
+
 func TestLogTailMasksSecretSourcedBackends(t *testing.T) {
 	prev := redact.Global()
 	t.Cleanup(func() { redact.Install(prev) })

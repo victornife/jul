@@ -324,10 +324,11 @@ type DiagnosisEvidence struct {
 	Generation uint64 `json:"generation,omitempty"`
 	// AttemptsTotal counts every upstream attempt; AttemptsTruncated marks an
 	// outcome whose attempts are not all recorded.
-	AttemptsTotal     int               `json:"attempts_total,omitempty"`
-	AttemptsTruncated bool              `json:"attempts_truncated,omitempty"`
-	Attempt           *DiagnosisAttempt `json:"attempt,omitempty"`
-	Responder         string            `json:"responder,omitempty"`
+	AttemptsTotal        int               `json:"attempts_total,omitempty"`
+	AttemptsTruncated    bool              `json:"attempts_truncated,omitempty"`
+	UpstreamNotAttempted string            `json:"upstream_not_attempted,omitempty"`
+	Attempt              *DiagnosisAttempt `json:"attempt,omitempty"`
+	Responder            string            `json:"responder,omitempty"`
 	// CachePolicy is the serving cache policy for the selected location.
 	CachePolicy *DiagnosisCachePolicy `json:"cache_policy,omitempty"`
 	// Decision is one sampled cache decision for the path.
