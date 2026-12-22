@@ -738,6 +738,8 @@ derived from the redacted target and set only when it names a configured
   backend TLS attempt), and `responder` only when an upstream response was
   relayed. `tls_failure` is a bounded category, not an error string or
   certificate identity; absence does not prove a successful TLS handshake.
+  When a native trust store provides only a generic rejection, Jul reports
+  `tls_other` rather than guessing which certificate check failed.
   When the HTTP proxy explicitly rejects admission or finds no eligible
   backend before any attempt, `upstream_not_attempted` records
   `admission_rejected` or `no_eligible_backend`, respectively. An absent
