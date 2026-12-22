@@ -16,9 +16,8 @@ import {
   type DiagnoseInput,
   type ConfigPatch,
   type DiagnoseQuestion,
-  type Diagnosis,
-  type DiagnosisEvidence,
 } from "@/api/client.ts";
+import type { Diagnosis, DiagnosisEvidence } from "@/api/diagnosis.ts";
 import type {
   ProposalIntent,
   ProposalRecipe,
@@ -208,16 +207,19 @@ function Finding({ d }: { readonly d: Diagnosis }) {
   const cacheQuestion = d.scope.question === "cache";
   const poolQuestion = d.scope.question === "upstream";
   const reloadQuestion = d.scope.question === "reload";
+  const diskQuestion = d.scope.question === "disk";
   const requestQuestion = allowsDiagnosisHandoff(d.scope.question);
   const evidenceLabel = poolQuestion
     ? "Serving pool health"
     : reloadQuestion
       ? "Reload evidence"
-      : d.scope.question === "waf"
-        ? "WAF event"
-        : d.scope.question === "traffic"
-          ? "Traffic-control evidence"
-          : "Observed request";
+      : diskQuestion
+        ? "Disk evidence reads"
+        : d.scope.question === "waf"
+          ? "WAF event"
+          : d.scope.question === "traffic"
+            ? "Traffic-control evidence"
+            : "Observed request";
   const isPolicy = (e: DiagnosisEvidence) => e.cache_policy !== undefined;
   const isDecision = (e: DiagnosisEvidence) => e.fact === "decision";
   const simulated = d.evidence.filter((e) => e.type === "simulated" && !isPolicy(e));
@@ -314,6 +316,39 @@ function Finding({ d }: { readonly d: Diagnosis }) {
                 ))}
             </ul>
           ) : null}
+        </section>
+      ) : null}
+      {d.disk ? (
+        <section aria-label="Configured source comparison" className="space-y-2">
+          <h3 className="font-medium">Configured source vs serving route</h3>
+          <dl className="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1">
+            <dt>Authority / source</dt>
+            <dd>
+              {d.disk.config_authority} · {d.disk.source}
+            </dd>
+            <dt>Route relation</dt>
+            <dd>{d.disk.relation}</dd>
+            <dt>Source selection</dt>
+            <dd>{selectionText(d.disk.source_state, d.disk.source_selection)}</dd>
+            <dt>Serving selection</dt>
+            <dd>{selectionText(d.disk.serving_state, d.disk.serving_selection)}</dd>
+            {d.disk.source_version ? (
+              <>
+                <dt>Source version</dt>
+                <dd>
+                  <code>{d.disk.source_version}</code>
+                </dd>
+              </>
+            ) : null}
+            {d.disk.serving_base_version ? (
+              <>
+                <dt>Serving base version</dt>
+                <dd>
+                  <code>{d.disk.serving_base_version}</code>
+                </dd>
+              </>
+            ) : null}
+          </dl>
         </section>
       ) : null}
       {requestQuestion ? (
@@ -743,7 +778,9 @@ function RouteProposal({
                   Pool consumer:{" "}
                   <code>
                     {c.listen} {c.match} {c.path}; server names:{" "}
-                    {c.server_names.length > 0 ? c.server_names.join(", ") : "(unnamed virtual host)"}
+                    {c.server_names.length > 0
+                      ? c.server_names.join(", ")
+                      : "(unnamed virtual host)"}
                     {c.route_id ? `; route ID: ${c.route_id}` : ""}
                   </code>
                 </p>
@@ -882,6 +919,27 @@ function RouteProposal({
   );
 }
 
+function selectionText(
+  state: string,
+  selection: NonNullable<Diagnosis["disk"]>["source_selection"],
+) {
+  if (!selection) return state === "no_match" ? "No route selected" : state;
+  return [
+    selection.listen,
+    selection.server_names?.join(", "),
+    selection.route_id,
+    selection.server_index !== undefined && selection.location_index !== undefined
+      ? `server ${String(selection.server_index)} / location ${String(selection.location_index)}`
+      : undefined,
+    selection.match_type,
+    selection.match || "(listener)",
+    selection.action,
+    selection.upstream ?? selection.target,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
 // DiagnosePanel explains one request against the serving configuration. It
 // reads evidence only: it sends no traffic and changes nothing.
 export function DiagnosePanel() {
@@ -1000,6 +1058,7 @@ export function DiagnosePanel() {
   const poolQuestion = question === "upstream";
   const wafQuestion = question === "waf";
   const reloadQuestion = question === "reload";
+  const diskQuestion = question === "disk";
   const needsRoute =
     !reloadQuestion && !wafQuestion && (!poolQuestion || Boolean(requestId.trim()));
   const invalidPool =
@@ -1014,6 +1073,7 @@ export function DiagnosePanel() {
     invalidPool ||
     invalidWAF ||
     (reloadQuestion && (applyId.trim() === "" || applyId.trim().length > 64)) ||
+    (diskQuestion && !has("diagnose:disk")) ||
     (question === "traffic" && requestId.trim() === "") ||
     (needsRoute && (host.trim() === "" || path.trim() === ""));
 
@@ -1038,7 +1098,7 @@ export function DiagnosePanel() {
     const input: DiagnoseInput = {
       ...(question !== "route" ? { question } : {}),
       ...(reloadQuestion ? { apply_id: applyId.trim() } : {}),
-      ...(reloadQuestion && target ? { target } : {}),
+      ...((reloadQuestion || diskQuestion) && target ? { target } : {}),
       ...(poolQuestion ? { pool: pool.trim(), pool_scheme: poolScheme } : {}),
       ...(needsRoute
         ? {
@@ -1055,11 +1115,11 @@ export function DiagnosePanel() {
             ...(traceId.trim() ? { trace_id: traceId.trim() } : {}),
             ...(wafRequestId.trim() ? { request_id: wafRequestId.trim() } : {}),
           }
-        : !reloadQuestion && requestId.trim()
+        : !reloadQuestion && !diskQuestion && requestId.trim()
           ? { request_id: requestId.trim() }
           : {}),
       ...(question === "route" && intended.trim() ? { intended_target: intended.trim() } : {}),
-      ...(!reloadQuestion && sentUnder ? { sent_under: sentUnder } : {}),
+      ...(!reloadQuestion && !diskQuestion && sentUnder ? { sent_under: sentUnder } : {}),
     };
     try {
       const d = await diagnoseRequest(input, controller.signal);
@@ -1092,6 +1152,26 @@ export function DiagnosePanel() {
     request.current = null;
     setLoading(false);
     setError("Cancelled. No finding was produced and nothing was changed.");
+  }
+
+  function openRollbackReview() {
+    if (
+      !finding ||
+      finding.disk?.relation !== "route_divergent" ||
+      finding.disk.config_authority !== "managed"
+    ) {
+      return;
+    }
+    void navigate("/history", {
+      state: {
+        diagnosisRollbackReview: {
+          target: finding.target,
+          authority: finding.disk.config_authority,
+          source_version: finding.disk.source_version,
+          scope: finding.scope,
+        },
+      },
+    });
   }
 
   async function runProposal(action: RouteCorrectionProposalInput["action"]) {
@@ -1279,6 +1359,7 @@ export function DiagnosePanel() {
               ["traffic", "Which traffic control decided this request?"],
               ["waf", "What did WAF record for this transaction?"],
               ["reload", "What happened to this exact managed apply?"],
+              ["disk", "Does the configured source route differently than serving?"],
             ] as const
           ).map(([value, label]) => (
             <label key={value} className="flex items-center gap-1">
@@ -1287,6 +1368,12 @@ export function DiagnosePanel() {
                 name={`${id}-question`}
                 value={value}
                 checked={question === value}
+                disabled={value === "disk" && !has("diagnose:disk")}
+                title={
+                  value === "disk" && !has("diagnose:disk")
+                    ? "Requires diagnose:disk and status:read."
+                    : undefined
+                }
                 onChange={() => {
                   setQuestion(value);
                   resetFinding();
@@ -1296,6 +1383,11 @@ export function DiagnosePanel() {
             </label>
           ))}
         </fieldset>
+        {diskQuestion && !has("diagnose:disk") ? (
+          <p role="note" className="col-span-2 text-xs text-jul-muted">
+            Configured-source comparison requires the opt-in diagnose:disk permission.
+          </p>
+        ) : null}
         {question === "cache" && !has("cache:inspect") ? (
           <p role="note" className="col-span-2 text-xs text-jul-muted">
             Without cache:inspect the finding shows the serving cache policy only, not the cache's
@@ -1352,16 +1444,7 @@ export function DiagnosePanel() {
           </>
         ) : null}
         {reloadQuestion ? (
-          <>
-            {field("Exact managed apply ID", "apply-id", applyId, setApplyId)}
-            {field(
-              "Expected serving_version (optional)",
-              "target-version",
-              targetVersion,
-              setTargetVersion,
-            )}
-            {field("Expected boot_id (optional)", "target-boot", targetBoot, setTargetBoot)}
-          </>
+          <>{field("Exact managed apply ID", "apply-id", applyId, setApplyId)}</>
         ) : wafQuestion ? (
           <>
             {field("WAF event ID", "event-id", eventId, setEventId)}
@@ -1371,13 +1454,24 @@ export function DiagnosePanel() {
               Enter one selector. Only a Jul-issued event ID can establish the transaction outcome.
             </p>
           </>
-        ) : (
+        ) : !diskQuestion ? (
           field("Request ID (X-Request-ID)", "request-id", requestId, setRequestId)
-        )}
+        ) : null}
+        {reloadQuestion || diskQuestion ? (
+          <>
+            {field(
+              "Expected serving_version (optional)",
+              "target-version",
+              targetVersion,
+              setTargetVersion,
+            )}
+            {field("Expected boot_id (optional)", "target-boot", targetBoot, setTargetBoot)}
+          </>
+        ) : null}
         {question === "route"
           ? field("Intended target (optional)", "intended", intended, setIntended)
           : null}
-        {!reloadQuestion ? (
+        {!reloadQuestion && !diskQuestion ? (
           <>
             {field(
               "Sent under serving_version (optional)",
@@ -1410,6 +1504,28 @@ export function DiagnosePanel() {
       {loading ? <p role="status">Diagnosing…</p> : null}
       {error ? <p role="alert">{error}</p> : null}
       {finding ? <Finding d={finding} /> : null}
+      {finding?.disk?.relation === "route_divergent" &&
+      finding.disk.config_authority === "managed" ? (
+        <div className="space-y-2">
+          <p className="text-xs text-jul-muted">
+            Review a retained revision in Configuration History. The native preview is read-only;
+            rollback remains a separate operator action.
+          </p>
+          <button
+            type="button"
+            disabled={!has("history:rollback") || !has("config:raw")}
+            onClick={openRollbackReview}
+            className="rounded border border-jul-border px-3 py-1 text-sm disabled:opacity-50"
+            title={
+              !has("history:rollback") || !has("config:raw")
+                ? "The native rollback preview requires history:rollback and config:raw."
+                : undefined
+            }
+          >
+            Review retained rollback revisions
+          </button>
+        </div>
+      ) : null}
       {finding &&
       allowsDiagnosisHandoff(question) &&
       allowsDiagnosisHandoff(finding.scope.question) ? (

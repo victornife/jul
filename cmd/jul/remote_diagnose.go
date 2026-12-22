@@ -37,7 +37,7 @@ func newRemoteDiagnoseFlagSet() (*flag.FlagSet, *remoteCommon, *remoteDiagnoseFl
 	fs.StringVar(&f.scheme, "scheme", "", "request scheme: http (default) or https for TLS")
 	// Empty sends no question, so the route question also works against a
 	// server that predates the field.
-	fs.StringVar(&f.question, "question", "", "what to diagnose: route (default), cache, upstream, traffic, waf, or reload")
+	fs.StringVar(&f.question, "question", "", "what to diagnose: route (default), cache, upstream, traffic, waf, reload, or disk")
 	fs.StringVar(&f.pool, "pool", "", "named serving upstream for --question upstream")
 	fs.StringVar(&f.poolScheme, "pool-scheme", "", "upstream transport: http (default) or https")
 	fs.StringVar(&f.eventID, "event-id", "", "Jul-issued WAF event ID")
@@ -74,6 +74,7 @@ func cmdRemoteDiagnose(args []string) int {
 	upstreamQuestion := question == adminapi.DiagnosisQuestionUpstream
 	wafQuestion := question == adminapi.DiagnosisQuestionWAF
 	reloadQuestion := question == adminapi.DiagnosisQuestionReload
+	diskQuestion := question == adminapi.DiagnosisQuestionDisk
 	if reloadQuestion {
 		methodProvided := false
 		fs.Visit(func(flag *flag.Flag) {
@@ -91,6 +92,12 @@ func cmdRemoteDiagnose(args []string) int {
 		}
 	} else if strings.TrimSpace(f.applyID) != "" {
 		return renderUsageError(common.json, "diagnose", "--apply-id applies to the reload question only")
+	}
+	if diskQuestion && (strings.TrimSpace(f.requestID) != "" || strings.TrimSpace(f.intended) != "" ||
+		strings.TrimSpace(f.sentVersion) != "" || strings.TrimSpace(f.sentBoot) != "" ||
+		strings.TrimSpace(f.pool) != "" || strings.TrimSpace(f.poolScheme) != "" ||
+		strings.TrimSpace(f.eventID) != "" || strings.TrimSpace(f.traceID) != "") {
+		return renderUsageError(common.json, "diagnose", "the disk question accepts only a route request and an optional target")
 	}
 	if upstreamQuestion && strings.TrimSpace(f.pool) == "" {
 		return renderUsageError(common.json, "diagnose", "--pool is required for the upstream question")
@@ -146,7 +153,7 @@ func cmdRemoteDiagnose(args []string) int {
 		return renderRemoteError(common.json, "diagnose", err, r.RequestID)
 	}
 	switch question {
-	case adminapi.DiagnosisQuestionUpstream, adminapi.DiagnosisQuestionTraffic, adminapi.DiagnosisQuestionWAF, adminapi.DiagnosisQuestionReload:
+	case adminapi.DiagnosisQuestionUpstream, adminapi.DiagnosisQuestionTraffic, adminapi.DiagnosisQuestionWAF, adminapi.DiagnosisQuestionReload, adminapi.DiagnosisQuestionDisk:
 		if d.Scope.Question != question {
 			return renderRemoteError(common.json, "diagnose", errors.New("the server answered a different diagnosis question"), r.RequestID)
 		}
@@ -348,7 +355,21 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 			fmt.Fprintln(w)
 		}
 	}
-	if d.Scope.Question != adminapi.DiagnosisQuestionCache && d.Scope.Question != adminapi.DiagnosisQuestionReload {
+	if d.Disk != nil {
+		fmt.Fprintf(w, "Configured source comparison:  %s (%s, %s)\n",
+			d.Disk.Relation, d.Disk.ConfigAuthority, d.Disk.Source)
+		fmt.Fprintf(w, "  Source selection:  %s\n", diagnosisDiskSelection(d.Disk.SourceState, d.Disk.SourceSelection))
+		fmt.Fprintf(w, "  Serving selection:  %s\n", diagnosisDiskSelection(d.Disk.ServingState, d.Disk.ServingSelection))
+		if d.Disk.SourceVersion != "" {
+			fmt.Fprintf(w, "  Source version:  %s\n", d.Disk.SourceVersion)
+		}
+		if d.Disk.ServingBaseVersion != "" {
+			fmt.Fprintf(w, "  Serving base version:  %s\n", d.Disk.ServingBaseVersion)
+		}
+	}
+	if d.Scope.Question != adminapi.DiagnosisQuestionCache &&
+		d.Scope.Question != adminapi.DiagnosisQuestionReload &&
+		d.Scope.Question != adminapi.DiagnosisQuestionDisk {
 		fmt.Fprintf(w, "Upstream attribution:  %s\n", d.Attribution)
 	}
 	gen := ""
@@ -381,6 +402,22 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 	p := d.Provenance
 	fmt.Fprintf(w, "Read:  %d evidence reads, %d records, %d bytes, %d ms; provider %s\n",
 		p.EvidenceReads, p.RecordsRead, p.BytesRead, p.DurationMs, p.Provider)
+}
+
+func diagnosisDiskSelection(state string, selection *adminapi.DiagnosisSelection) string {
+	if selection == nil {
+		if state == "no_match" {
+			return "no route selected"
+		}
+		return state
+	}
+	parts := []string{selection.Listen, selection.MatchType, selection.Match, selection.Action}
+	if selection.Upstream != "" {
+		parts = append(parts, selection.Upstream)
+	} else if selection.Target != "" {
+		parts = append(parts, selection.Target)
+	}
+	return strings.Join(parts, " · ")
 }
 
 // cachePolicyLine names each switch the cache handler checks, in the order a

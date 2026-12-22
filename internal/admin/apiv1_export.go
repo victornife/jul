@@ -5,6 +5,7 @@ package admin
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 
 	"jul/internal/adminapi"
@@ -81,6 +82,17 @@ func (s *Server) handleV1HistoryDiff(w http.ResponseWriter, r *http.Request) {
 	if !requireExternalMethod(w, r, http.MethodGet) {
 		return
 	}
+	binding, apiErr := readHistoryDiagnosisBinding(r)
+	if apiErr != nil {
+		writeAPIError(w, r, apiErr)
+		return
+	}
+	if binding != nil {
+		if apiErr := s.validateHistoryDiagnosisBinding(binding); apiErr != nil {
+			writeAPIError(w, r, apiErr)
+			return
+		}
+	}
 	id := r.PathValue("id")
 	raw, err := s.hist.get(id)
 	if err != nil {
@@ -99,6 +111,10 @@ func (s *Server) handleV1HistoryDiff(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, r, apiErr)
 		return
 	}
+	if binding != nil && binding.baseVersion != "" && binding.baseVersion != state.Version {
+		writeAPIError(w, r, staleHistoryDiagnosisBinding())
+		return
+	}
 
 	var moduleDigests map[string]string
 	beforeEffective, _ := s.patchRuntimeBaseline(nil, state.Config, &moduleDigests)
@@ -107,6 +123,21 @@ func (s *Server) handleV1HistoryDiff(w http.ResponseWriter, r *http.Request) {
 		afterEffective = candidate.Effective
 	}
 	diff := diffConfigsWithEffectiveCutover(state.Config, after, beforeEffective, afterEffective, config.CacheCutoverMode(r.Context()), observeCutoverModules(r.Context(), afterEffective, moduleDigests))
+	if binding != nil {
+		current, currentErr := s.v1ConfigState()
+		if currentErr != nil {
+			writeAPIError(w, r, currentErr)
+			return
+		}
+		if current.Version != state.Version {
+			writeAPIError(w, r, staleHistoryDiagnosisBinding())
+			return
+		}
+		if apiErr := s.validateHistoryDiagnosisBinding(binding); apiErr != nil {
+			writeAPIError(w, r, apiErr)
+			return
+		}
+	}
 	writeAPIJSON(w, http.StatusOK, adminapi.HistoryDiffResponse{
 		APIVersion:    adminapi.APIVersion,
 		BaseVersion:   state.Version,
@@ -119,6 +150,94 @@ func (s *Server) handleV1HistoryDiff(w http.ResponseWriter, r *http.Request) {
 		Modifications: v1DiffEntries(diff.Modifications),
 		CacheCutover:  diff.CacheCutover,
 	})
+}
+
+type historyDiagnosisBinding struct {
+	servingVersion string
+	bootID         string
+	generation     uint64
+	authority      string
+	baseVersion    string
+}
+
+func readHistoryDiagnosisBinding(r *http.Request) (*historyDiagnosisBinding, *adminapi.Error) {
+	query := r.URL.Query()
+	names := []string{
+		"diagnosis_serving_version", "diagnosis_boot_id", "diagnosis_generation", "diagnosis_authority",
+	}
+	present := 0
+	for _, name := range names {
+		if len(query[name]) > 0 {
+			present++
+		}
+		if len(query[name]) > 1 {
+			return nil, adminapi.Errorf(adminapi.CodeInvalidRequest, "Diagnosis review binding must contain one value per field.")
+		}
+	}
+	if len(query["diagnosis_base_version"]) > 1 {
+		return nil, adminapi.Errorf(adminapi.CodeInvalidRequest, "Diagnosis review binding must contain one base version.")
+	}
+	if present == 0 && len(query["diagnosis_base_version"]) == 0 {
+		return nil, nil
+	}
+	if present != len(names) {
+		return nil, adminapi.Errorf(adminapi.CodeInvalidRequest, "Diagnosis review binding is incomplete.")
+	}
+	version := strings.TrimSpace(query.Get("diagnosis_serving_version"))
+	bootID := strings.TrimSpace(query.Get("diagnosis_boot_id"))
+	authority := strings.TrimSpace(query.Get("diagnosis_authority"))
+	generationText := strings.TrimSpace(query.Get("diagnosis_generation"))
+	generation, err := strconv.ParseUint(generationText, 10, 64)
+	if err != nil || generation == 0 || version == "" || bootID == "" || authority != "managed" {
+		return nil, adminapi.Errorf(adminapi.CodeInvalidRequest, "Diagnosis review binding is invalid.")
+	}
+	baseVersion := strings.TrimSpace(query.Get("diagnosis_base_version"))
+	if len(baseVersion) > 128 {
+		return nil, adminapi.Errorf(adminapi.CodeInvalidRequest, "Diagnosis review base version is invalid.")
+	}
+	return &historyDiagnosisBinding{
+		servingVersion: version,
+		bootID:         bootID,
+		generation:     generation,
+		authority:      authority,
+		baseVersion:    baseVersion,
+	}, nil
+}
+
+func (s *Server) validateHistoryDiagnosisBinding(binding *historyDiagnosisBinding) *adminapi.Error {
+	if binding == nil {
+		return nil
+	}
+	authority := s.currentAuthority()
+	target := s.diagnosisTarget(s.liveSnapshot())
+	if authority.Mode != binding.authority || target.Kind != "serving" ||
+		target.ServingVersion != binding.servingVersion || target.BootID != binding.bootID ||
+		target.Generation != binding.generation {
+		return staleHistoryDiagnosisBinding()
+	}
+	return nil
+}
+
+func historyDiagnosisBindingFromReview(review *adminapi.HistoryDiagnosisReview) (*historyDiagnosisBinding, *adminapi.Error) {
+	if review == nil {
+		return nil, nil
+	}
+	binding := &historyDiagnosisBinding{
+		servingVersion: strings.TrimSpace(review.ServingVersion),
+		bootID:         strings.TrimSpace(review.BootID),
+		generation:     review.Generation,
+		authority:      strings.TrimSpace(review.Authority),
+	}
+	if binding.servingVersion == "" || binding.bootID == "" || binding.generation == 0 ||
+		binding.authority != "managed" {
+		return nil, adminapi.Errorf(adminapi.CodeInvalidRequest, "Diagnosis rollback binding is invalid.")
+	}
+	return binding, nil
+}
+
+func staleHistoryDiagnosisBinding() *adminapi.Error {
+	return adminapi.Errorf(adminapi.CodeStaleEvidence,
+		"The managed authority or serving target changed since this diagnosis; diagnose again.")
 }
 
 func v1DiffEntries(in []DiffEntry) []adminapi.DiffEntry {

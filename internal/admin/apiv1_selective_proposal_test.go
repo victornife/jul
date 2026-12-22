@@ -456,6 +456,61 @@ func TestSelectiveProposalRefusesLostDestination(t *testing.T) {
 	}
 }
 
+func TestSelectiveProposalHealthEvidenceProbePrecision(t *testing.T) {
+	second := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	now := second.Add(2 * time.Second)
+	args := adminapi.SelectiveProposal{Recipe: adminapi.ProposalHealthPath, Intent: adminapi.ProposalIntent{Member: diagPortalAddr}}
+	generation := uint64(1)
+	finding := func(start, probe time.Time, failures uint64) adminapi.Diagnosis {
+		passed := false
+		return adminapi.Diagnosis{
+			Code:       adminapi.DiagnosisUpstreamNoEligible,
+			Conclusion: adminapi.ConclusionObserved,
+			Target:     adminapi.DiagnosisTarget{Generation: generation},
+			Freshness:  adminapi.DiagnosisFreshness{State: "current", GenerationActivatedAt: adminapi.Timestamp(second.Add(-time.Minute))},
+			Provenance: adminapi.DiagnosisProvenance{Producer: "jul", Provider: "not_used"},
+			Evidence: []adminapi.DiagnosisEvidence{
+				{Type: "observed", Source: "upstream.pool", Generation: generation, PoolHealth: &adminapi.DiagnosisPoolHealth{Members: 1}},
+				{Type: "observed", Source: "upstream.pool", Generation: generation, Time: adminapi.Timestamp(probe),
+					MemberHealth: &adminapi.DiagnosisMemberHealth{
+						Backend: diagPortalAddr, Active: "unhealthy", ProbePolicyBound: true,
+						ProbePassed: &passed, ProbeHTTPStatus: http.StatusNotFound, ProbeDirectFailures: failures,
+						ProbeDirectFailSince: start.Format(time.RFC3339Nano),
+					}},
+			},
+		}
+	}
+	start := second.Add(100 * time.Millisecond)
+	probe := second.Add(850 * time.Millisecond)
+	reviewed, _, ok := proposalEvidence(finding(start, probe, 2), args, now)
+	if !ok {
+		t.Fatal("a producer-rounded probe in the failure streak's first second must support review")
+	}
+	for _, tc := range []struct {
+		name      string
+		start     time.Time
+		probe     time.Time
+		wantValid bool
+		wantSame  bool
+	}{
+		{"probe advances during same streak", start, probe.Add(time.Second), true, true},
+		{"recovery followed by a new streak in the same second", second.Add(600 * time.Millisecond), probe, true, false},
+		{"probe before the failure streak's second", start, second.Add(-time.Millisecond), false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			observed, _, valid := proposalEvidence(finding(tc.start, tc.probe, 3), args, now)
+			if valid != tc.wantValid {
+				t.Fatalf("evidence valid = %t, want %t", valid, tc.wantValid)
+			}
+			if valid {
+				if got := proposalDigest(reviewed) == proposalDigest(observed); got != tc.wantSame {
+					t.Fatalf("review digest match = %t, want %t", got, tc.wantSame)
+				}
+			}
+		})
+	}
+}
+
 func TestSelectiveProposalHealthBindsNativePreviewAndCandidate(t *testing.T) {
 	var probeStatus atomic.Int32
 	probeStatus.Store(http.StatusNotFound)
@@ -475,7 +530,7 @@ func TestSelectiveProposalHealthBindsNativePreviewAndCandidate(t *testing.T) {
 	hc := cfg.Upstreams[0].HealthCheck
 	hc.Host = "probe.example.test"
 	hc.Headers = map[string]string{"X-Probe-Policy": "fixture"}
-	hc.Interval = config.Duration(250 * time.Millisecond)
+	hc.Interval = config.Duration(1 * time.Second)
 	hc.Timeout = config.Duration(100 * time.Millisecond)
 	hc.ExpectStatus = []int{http.StatusAccepted}
 	raw, err := config.Marshal(cfg)
@@ -544,12 +599,20 @@ func TestSelectiveProposalHealthBindsNativePreviewAndCandidate(t *testing.T) {
 		{"probe time before failure streak", func(p *adminapi.RouteCorrectionProposalRequest) {
 			p.Finding.Evidence[1].Time = adminapi.Timestamp(f.activated)
 		}, adminapi.CodeStaleEvidence},
+		{"new failure streak", func(p *adminapi.RouteCorrectionProposalRequest) {
+			p.Finding.Evidence[1].MemberHealth.ProbeDirectFailSince =
+				f.activated.Add(250 * time.Millisecond).Format(time.RFC3339Nano)
+		}, adminapi.CodeStaleEvidence},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			candidate := req
 			args := *req.Selective
 			candidate.Selective = &args
 			candidate.Finding.Evidence = slices.Clone(req.Finding.Evidence)
+			if len(candidate.Finding.Evidence) > 1 && candidate.Finding.Evidence[1].MemberHealth != nil {
+				memberHealth := *candidate.Finding.Evidence[1].MemberHealth
+				candidate.Finding.Evidence[1].MemberHealth = &memberHealth
+			}
 			tc.edit(&candidate)
 			if got := callRouteProposalError(t, s, candidate); got.Error.Code != tc.code {
 				t.Fatalf("want %s, got %+v", tc.code, got.Error)

@@ -149,7 +149,7 @@ var v1WriteCatalog = []RouteSpec{
 		Stability:  StabilityExternal,
 		Operations: map[string]ExternalOperation{http.MethodPost: {
 			ID:                  "rollbackConfig",
-			Summary:             "Roll back to a stored history revision through the managed coordinator, bound to the reviewed base_version.",
+			Summary:             "Roll back to a stored history revision through the managed coordinator, bound to the reviewed base_version and optional diagnosis serving target.",
 			RequestBody:         "ConfigRollbackRequest",
 			RequestContentTypes: []string{"application/json"},
 			MaxBodyBytes:        v1BodyLimit,
@@ -159,7 +159,7 @@ var v1WriteCatalog = []RouteSpec{
 			},
 			Response:                  "ConfigApplyResponse",
 			AdditionalSuccessStatuses: []int{http.StatusAccepted},
-			Errors:                    []string{"not_found", "validation_failed", "stale_base_version", "drift_detected", "config_authority_read_only", "pending_restart_conflict", "restart_required", "admin_reachability_confirmation_required", "idempotency_key_reused", "idempotency_key_in_flight", "operation_timeout", "not_implemented", "payload_too_large", "unsupported_media_type"},
+			Errors:                    []string{"not_found", "validation_failed", "stale_base_version", "stale_evidence", "drift_detected", "config_authority_read_only", "pending_restart_conflict", "restart_required", "admin_reachability_confirmation_required", "idempotency_key_reused", "idempotency_key_in_flight", "operation_timeout", "not_implemented", "payload_too_large", "unsupported_media_type"},
 		}},
 		Handler: func(s *Server) http.Handler { return http.HandlerFunc(s.handleV1Rollback) },
 	},

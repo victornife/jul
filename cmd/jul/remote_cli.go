@@ -547,12 +547,15 @@ func runAdoption(client *adminclient.Client, common remoteCommon, base, idem, mo
 }
 
 type remoteRollbackFlags struct {
-	historyID    string
-	base         string
-	idem         string
-	confirmAdmin bool
-	cacheCutover string
-	pollTimeout  time.Duration
+	historyID           string
+	base                string
+	diagnosisVersion    string
+	diagnosisBootID     string
+	diagnosisGeneration uint64
+	idem                string
+	confirmAdmin        bool
+	cacheCutover        string
+	pollTimeout         time.Duration
 }
 
 func newRemoteRollbackFlagSet() (*flag.FlagSet, *remoteCommon, *remoteRollbackFlags) {
@@ -561,6 +564,9 @@ func newRemoteRollbackFlagSet() (*flag.FlagSet, *remoteCommon, *remoteRollbackFl
 	opts := &remoteRollbackFlags{}
 	fs.StringVar(&opts.historyID, "history-id", "", "history revision to restore")
 	fs.StringVar(&opts.base, "base-version", "", "reviewed canonical base version; must match preview when supplied")
+	fs.StringVar(&opts.diagnosisVersion, "diagnosis-serving-version", "", "serving_version from the managed disk diagnosis")
+	fs.StringVar(&opts.diagnosisBootID, "diagnosis-boot-id", "", "boot_id from the managed disk diagnosis")
+	fs.Uint64Var(&opts.diagnosisGeneration, "diagnosis-generation", 0, "generation from the managed disk diagnosis")
 	fs.StringVar(&opts.idem, "idempotency-key", "", "stable 8-128 byte [A-Za-z0-9_-] automation key")
 	fs.BoolVar(&opts.confirmAdmin, "confirm-admin", false, "explicitly confirm a control-plane reachability change")
 	fs.StringVar(&opts.cacheCutover, "cache-cutover", "", "one-change cache behavior: retain or invalidate")
@@ -585,9 +591,30 @@ func cmdRemoteRollback(args []string) int {
 	if *historyID == "" {
 		return renderUsageError(common.json, "rollback", "--history-id is required")
 	}
+	hasDiagnosisBinding := opts.diagnosisVersion != "" || opts.diagnosisBootID != "" || opts.diagnosisGeneration != 0
+	var review *adminapi.HistoryDiagnosisReview
+	if hasDiagnosisBinding {
+		if strings.TrimSpace(opts.diagnosisVersion) == "" || strings.TrimSpace(opts.diagnosisBootID) == "" ||
+			opts.diagnosisGeneration == 0 || strings.TrimSpace(*base) == "" {
+			return renderUsageError(common.json, "rollback",
+				"diagnosis-bound rollback requires --diagnosis-serving-version, --diagnosis-boot-id, --diagnosis-generation, and --base-version")
+		}
+		review = &adminapi.HistoryDiagnosisReview{
+			ServingVersion: strings.TrimSpace(opts.diagnosisVersion),
+			BootID:         strings.TrimSpace(opts.diagnosisBootID),
+			Generation:     opts.diagnosisGeneration,
+			Authority:      "managed",
+		}
+	}
 	ctx, cancel := remoteContext()
 	defer cancel()
-	preview, err := client.HistoryDiff(ctx, *historyID, *cacheCutover)
+	var preview adminclient.RawResponse
+	var err error
+	if review != nil {
+		preview, err = client.HistoryDiffForDiagnosis(ctx, *historyID, *review, *base, *cacheCutover)
+	} else {
+		preview, err = client.HistoryDiff(ctx, *historyID, *cacheCutover)
+	}
 	if err != nil {
 		return renderRemoteError(common.json, "rollback", err, preview.RequestID)
 	}
@@ -605,7 +632,14 @@ func cmdRemoteRollback(args []string) int {
 	if !common.json {
 		fmt.Fprintf(stdout, "rollback preview for %s against base %s\n", *historyID, previewBase)
 	}
-	prepared, err := client.PrepareRollback(*historyID, previewBase, *idem, *confirmAdmin, *cacheCutover)
+	var prepared adminclient.PreparedMutation
+	if review != nil {
+		prepared, err = client.PrepareRollbackForDiagnosis(
+			*historyID, previewBase, *idem, *confirmAdmin, *review, *cacheCutover,
+		)
+	} else {
+		prepared, err = client.PrepareRollback(*historyID, previewBase, *idem, *confirmAdmin, *cacheCutover)
+	}
 	if err != nil {
 		return renderUsageError(common.json, "rollback", err.Error())
 	}

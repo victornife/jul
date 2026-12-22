@@ -9,7 +9,7 @@ To continue the approved S1 route correction through verification and
 human-operated recovery, and to verify the operator-authored P1 change (#814),
 use the [verify/recover runbook](verify-recover.md).
 
-## Exact reload walkthrough
+## Exact reload and disk-source walkthrough
 
 With Go, Node, pnpm, the Console dependencies and Playwright Chromium already
 installed, run from the repository root:
@@ -27,7 +27,7 @@ Ports 18081, 18082, 18083 and 18090 must be free. Expect `2 passed`.
 
 | Walkthrough | Native evidence |
 | --- | --- |
-| `S1 Console` | A comment-only managed apply is `no_change`. A route correction publishes, a rollback restores the old route, and a later apply restoring the first fingerprint does not make the first receipt current. An unavailable ID stays unavailable. Revoking `status:read` removes access through all three surfaces. A second restart stage supersedes the first, and restarting makes its old boot-scoped receipt stale. An owner-operated file reload changes the live route without creating a managed receipt. The Console can switch from a populated request diagnosis to reload. |
+| `S1 Console` | A comment-only managed apply is `no_change`. A route correction publishes, a rollback restores the old route, and a later apply restoring the first fingerprint does not make the first receipt current. An unavailable ID stays unavailable. Revoking `status:read` removes access through all three surfaces. A second restart stage supersedes the first, and restarting makes its old boot-scoped receipt stale. A staged managed route divergence is compared by API, CLI and Console; its History preview is bound to the serving target and leaves state unchanged. In file-owned mode, the same source comparison reports route equivalence and offers no managed rollback handoff. An owner-operated file reload changes the live route without creating a managed receipt. The Console can switch from a populated request diagnosis to reload. |
 | `Reload Diagnose tracks` | [reload.toml](reload.toml) runs against the real coordinator, reload loop, ledger and Admin handler in a test-only Console build, with a Lean CLI. A controlled preparation failure is rejected and restores the old source; a controlled stream failure after publication leaves HTTP serving the new route. A gated reload returns `202 saved_not_live`; the new bytes are on disk while the old route still serves. Releasing preparation makes the same ID terminal `applied_live`, and the earlier degraded receipt becomes historical. Switching the Console's expected serving version discards an outstanding response for the old target. The changed route has a distinct marker and `/control` is unchanged. |
 
 The fault hooks exist only in the Go test binary. The delayed case advances
@@ -208,11 +208,19 @@ an ID whose decisions all belong to another method or listener is ambiguous. The
 version and no validator, so the refresh stores a new body rather than
 revalidating with a 304.
 
-The product does not simulate the file on disk, so S3 reports the serving
-route it observed rather than divergence. The S3 row is diagnosed against the
-version that serves it.
-
-S3 simulates the file on disk with the existing route tester, which needs
-`config:write`. The proposed tail-only pilot has no read-only disk simulation,
-so it defers divergence (A3). The oracle reports divergence with or without a
-request record, and the self-test covers both.
+The `disk` question compares the configured source with a pinned serving
+snapshot; it does not inspect a request record or claim what handled past
+traffic. It needs `status:read` and `diagnose:disk`, not `config:write` or
+`observability:read`. The source is read twice by the bounded diagnosis worker,
+and a source, authority or serving change makes the result inconclusive. The
+managed fixture stages route changes without publishing them, compares
+virtual-host and route identity as well as the displayed selection, then
+completes a diagnosis-bound History rollback. It checks the rollback's exact
+terminal receipt and makes a fresh disk diagnosis against the current serving
+target. The Console submits the reviewed `base_version` and diagnosis binding;
+the CLI test checks that the same target and base bind both preview and
+submission. In file-owned mode, a source change before owner publication
+reports `route_divergent` without offering managed rollback. After owner
+publication the same source reports `route_equivalent`; a later recovery
+change is also observed as divergent before publication and equivalent after
+the owner reloads it.

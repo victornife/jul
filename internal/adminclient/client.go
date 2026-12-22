@@ -424,6 +424,34 @@ func (c *Client) HistoryDiff(ctx context.Context, id string, cacheCutover ...str
 	return c.do(ctx, operation("diffHistoryRevision"), map[string]string{"id": id}, q, nil, "", "")
 }
 
+func (c *Client) HistoryDiffForDiagnosis(
+	ctx context.Context,
+	id string,
+	review adminapi.HistoryDiagnosisReview,
+	baseVersion string,
+	cacheCutover ...string,
+) (RawResponse, error) {
+	if err := validateHistoryDiagnosisReview(review); err != nil {
+		return RawResponse{}, err
+	}
+	if strings.TrimSpace(baseVersion) == "" {
+		return RawResponse{}, errors.New("diagnosis-bound history preview requires base_version")
+	}
+	q := make(url.Values)
+	if len(cacheCutover) > 0 && cacheCutover[0] != "" {
+		if err := config.ValidateCacheCutoverMode(cacheCutover[0], "hot"); err != nil {
+			return RawResponse{}, err
+		}
+		q.Set("cache_cutover", cacheCutover[0])
+	}
+	q.Set("diagnosis_serving_version", review.ServingVersion)
+	q.Set("diagnosis_boot_id", review.BootID)
+	q.Set("diagnosis_generation", fmt.Sprint(review.Generation))
+	q.Set("diagnosis_authority", review.Authority)
+	q.Set("diagnosis_base_version", baseVersion)
+	return c.do(ctx, operation("diffHistoryRevision"), map[string]string{"id": id}, q, nil, "", "")
+}
+
 func (c *Client) History(ctx context.Context, limit int, cursor string) (adminapi.HistoryListResponse, RawResponse, error) {
 	q := make(url.Values)
 	if limit > 0 {
@@ -558,12 +586,34 @@ func (c *Client) PrepareApply(candidate []byte, baseVersion, mode, idemKey strin
 }
 
 type rollbackRequest struct {
-	ID           string `json:"id"`
-	BaseVersion  string `json:"base_version"`
-	CacheCutover string `json:"cache_cutover,omitempty"`
+	ID              string                           `json:"id"`
+	BaseVersion     string                           `json:"base_version"`
+	CacheCutover    string                           `json:"cache_cutover,omitempty"`
+	DiagnosisReview *adminapi.HistoryDiagnosisReview `json:"diagnosis_review,omitempty"`
 }
 
 func (c *Client) PrepareRollback(id, baseVersion, idemKey string, confirmAdmin bool, cacheCutover ...string) (PreparedMutation, error) {
+	return c.prepareRollback(id, baseVersion, idemKey, confirmAdmin, nil, cacheCutover...)
+}
+
+func (c *Client) PrepareRollbackForDiagnosis(
+	id, baseVersion, idemKey string,
+	confirmAdmin bool,
+	review adminapi.HistoryDiagnosisReview,
+	cacheCutover ...string,
+) (PreparedMutation, error) {
+	if err := validateHistoryDiagnosisReview(review); err != nil {
+		return PreparedMutation{}, err
+	}
+	return c.prepareRollback(id, baseVersion, idemKey, confirmAdmin, &review, cacheCutover...)
+}
+
+func (c *Client) prepareRollback(
+	id, baseVersion, idemKey string,
+	confirmAdmin bool,
+	review *adminapi.HistoryDiagnosisReview,
+	cacheCutover ...string,
+) (PreparedMutation, error) {
 	if strings.TrimSpace(id) == "" || strings.TrimSpace(baseVersion) == "" {
 		return PreparedMutation{}, errors.New("history id and base_version are required")
 	}
@@ -584,7 +634,9 @@ func (c *Client) PrepareRollback(id, baseVersion, idemKey string, confirmAdmin b
 	if err := config.ValidateCacheCutoverMode(cutover, "hot"); err != nil {
 		return PreparedMutation{}, err
 	}
-	body, err := json.Marshal(rollbackRequest{ID: id, BaseVersion: baseVersion, CacheCutover: cutover})
+	body, err := json.Marshal(rollbackRequest{
+		ID: id, BaseVersion: baseVersion, CacheCutover: cutover, DiagnosisReview: review,
+	})
 	if err != nil {
 		return PreparedMutation{}, err
 	}
@@ -593,6 +645,14 @@ func (c *Client) PrepareRollback(id, baseVersion, idemKey string, confirmAdmin b
 		q.Set("confirm_admin", "true")
 	}
 	return PreparedMutation{Operation: operation("rollbackConfig"), Query: q, Body: body, ContentType: "application/json", IdempotencyKey: idemKey}, nil
+}
+
+func validateHistoryDiagnosisReview(review adminapi.HistoryDiagnosisReview) error {
+	if strings.TrimSpace(review.ServingVersion) == "" || strings.TrimSpace(review.BootID) == "" ||
+		review.Generation == 0 || review.Authority != "managed" {
+		return errors.New("invalid managed diagnosis review")
+	}
+	return nil
 }
 
 // AdoptRequest is the published adoption wire request. It is kept here because

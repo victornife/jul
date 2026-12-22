@@ -204,7 +204,7 @@ func TestStatusAPI(t *testing.T) {
 		statusRows[f.Name] = f
 	}
 	wantActive := []string{
-		"MCP HTTPS listener",
+		"MCP HTTPS listener", "Configuration diagnosis",
 		"Virtual hosts", "Static file serving", "Reverse proxy", "Response cache",
 		"Downstream send timeout",
 		"Compression", "Rate limiting", "Download pacing", "Upload pacing", "Early admission", "Application quotas", "TLS", "Mutual TLS (client certs)", "ACME DNS-01 (RFC 2136)",
@@ -236,6 +236,10 @@ func TestStatusAPI(t *testing.T) {
 	if got := statusRows["Upload pacing"].Detail; !strings.Contains(got, "1048576 bytes/s") || !strings.Contains(got, "1 opted-in route;") ||
 		!strings.Contains(got, "max duration 1h0m0s") {
 		t.Errorf("upload pacing status detail = %q", got)
+	}
+	if got := statusRows["Configuration diagnosis"].Detail; !strings.Contains(got, "configured-source comparison") ||
+		!strings.Contains(got, "diagnose:disk") {
+		t.Errorf("configuration diagnosis status detail = %q", got)
 	}
 	wantInactive := []string{"FastCGI / uWSGI", "gRPC passthrough", "L4 stream proxy", "WASM plugins", "Secret references", "Web application firewall (WAF)"}
 	for _, name := range wantInactive {

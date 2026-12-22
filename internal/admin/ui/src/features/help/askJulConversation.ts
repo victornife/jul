@@ -6,10 +6,10 @@
 import type {
   AskJulContext,
   AskJulFindingContext,
-  DiagnosisTarget,
   AskJulResult,
   AskJulTurn,
 } from "@/api/client.ts";
+import type { DiagnosisTarget } from "@/api/diagnosis.ts";
 
 // The generated build topic comes from this binary, not from a documentation
 // file, so it is the only source without an anchor.

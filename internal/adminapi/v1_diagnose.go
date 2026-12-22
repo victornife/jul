@@ -41,6 +41,7 @@ const (
 	DiagnosisReloadInProgress         = "reload.in_progress"
 	DiagnosisReloadHistorical         = "reload.historical"
 	DiagnosisReloadRestartStaged      = "reload.restart_staged"
+	DiagnosisFileActiveDivergence     = "config.file_active_divergence"
 	// Cache question codes (#804). Cache decisions are path-level samples:
 	// none of these names the cache outcome of one specific request.
 	DiagnosisCacheDisabled         = "cache.disabled"
@@ -71,6 +72,7 @@ const (
 	DiagnosisQuestionTraffic  = "traffic"
 	DiagnosisQuestionWAF      = "waf"
 	DiagnosisQuestionReload   = "reload"
+	DiagnosisQuestionDisk     = "disk"
 )
 
 // AllowsDiagnosisHandoff is the explicit allowlist for Ask Jul projections.
@@ -124,7 +126,8 @@ type DiagnoseRequest struct {
 	// Target is the serving_version and boot_id the operator expects to diagnose.
 	// A difference from the live target is target.mismatch and reads no evidence.
 	Target *DiagnosisTarget `json:"target,omitempty"`
-	// Question selects what to explain: "route" (default), "cache", or "upstream".
+	// Question selects what to explain: route (default), cache, upstream,
+	// reload, or the configured-source versus serving route selection.
 	Question string `json:"question,omitempty"`
 	// Pool and PoolScheme select a named serving upstream (http by default).
 	Pool       string `json:"pool,omitempty"`
@@ -184,6 +187,7 @@ type Diagnosis struct {
 	Provenance  DiagnosisProvenance `json:"provenance"`
 	NextCheck   DiagnosisNextCheck  `json:"next_check"`
 	Reload      *DiagnosisReload    `json:"reload,omitempty"`
+	Disk        *DiagnosisDisk      `json:"disk,omitempty"`
 }
 
 // DiagnosisScope is the normalized request the finding describes.
@@ -251,6 +255,29 @@ type DiagnosisPendingStage struct {
 	StagedVersion     string   `json:"staged_version,omitempty"`
 	VersionComparison string   `json:"version_comparison,omitempty"`
 	Subsystems        []string `json:"subsystems,omitempty"`
+}
+
+// DiagnosisDisk contains only redacted routing selections and version
+// provenance. It never includes a source path or configuration bytes.
+type DiagnosisDisk struct {
+	Relation           string              `json:"relation"`
+	Source             string              `json:"source"`
+	ConfigAuthority    string              `json:"config_authority"`
+	SourceVersion      string              `json:"source_version,omitempty"`
+	ServingBaseVersion string              `json:"serving_base_version,omitempty"`
+	SourceSelection    *DiagnosisSelection `json:"source_selection,omitempty"`
+	ServingSelection   *DiagnosisSelection `json:"serving_selection,omitempty"`
+	SourceState        string              `json:"source_state"`
+	ServingState       string              `json:"serving_state"`
+}
+
+// HistoryDiagnosisReview binds a rollback submission to the managed serving
+// target that produced its disk-diagnosis finding.
+type HistoryDiagnosisReview struct {
+	ServingVersion string `json:"serving_version"`
+	BootID         string `json:"boot_id"`
+	Generation     uint64 `json:"generation"`
+	Authority      string `json:"authority"`
 }
 
 // DiagnosisSimulation compares the serving simulation with the intended
@@ -413,12 +440,16 @@ const DiagnosisActionRewriteRedirect = "rewrite_redirect"
 // A withdrawn location has no Target or Upstream because the gate returns 403.
 // A redirecting rewrite likewise omits the configured action's target.
 type DiagnosisSelection struct {
-	Listen    string `json:"listen"`
-	MatchType string `json:"match_type"`
-	Match     string `json:"match"`
-	Action    string `json:"action"`
-	Target    string `json:"target,omitempty"`
-	Upstream  string `json:"upstream,omitempty"`
+	Listen        string   `json:"listen"`
+	ServerNames   []string `json:"server_names,omitempty"`
+	ServerIndex   int      `json:"server_index"`
+	LocationIndex int      `json:"location_index"`
+	RouteID       string   `json:"route_id,omitempty"`
+	MatchType     string   `json:"match_type"`
+	Match         string   `json:"match"`
+	Action        string   `json:"action"`
+	Target        string   `json:"target,omitempty"`
+	Upstream      string   `json:"upstream,omitempty"`
 }
 
 // DiagnosisFreshness relates the observation to the serving generation.

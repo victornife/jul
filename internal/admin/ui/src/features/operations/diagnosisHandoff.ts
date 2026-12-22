@@ -7,8 +7,8 @@ import { createContext, useContext } from "react";
 import {
   AskJulFindingContextSchema,
   type AskJulFindingContext,
-  type Diagnosis,
 } from "@/api/client.ts";
+import type { Diagnosis } from "@/api/diagnosis.ts";
 import type { AskJulSnapshot } from "@/features/help/askJulConversation.ts";
 
 export interface DiagnosisHandoffValue {

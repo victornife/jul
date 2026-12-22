@@ -1698,7 +1698,7 @@
     "/api/v1/config/history/{id}/diff": {
       "get": {
         "operationId": "diffHistoryRevision",
-        "summary": "What rolling back to a stored revision would change, against the persisted configuration, with the base_version to bind the rollback to what was reviewed.",
+        "summary": "What rolling back to a stored revision would change, against the persisted configuration, with the base_version to bind the rollback to what was reviewed. A diagnosis-bound review also fences the managed authority and serving target.",
         "tags": [
           "configuration"
         ],
@@ -1722,6 +1722,46 @@
                 "invalidate"
               ]
             }
+          },
+          {
+            "name": "diagnosis_serving_version",
+            "in": "query",
+            "description": "Serving version from the originating managed disk diagnosis.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "diagnosis_boot_id",
+            "in": "query",
+            "description": "Boot ID from the originating managed disk diagnosis.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "diagnosis_generation",
+            "in": "query",
+            "description": "Serving generation from the originating managed disk diagnosis.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "diagnosis_authority",
+            "in": "query",
+            "description": "Must be managed for a diagnosis-bound rollback review.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "diagnosis_base_version",
+            "in": "query",
+            "description": "Reviewed base version for a revalidation request.",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -1739,6 +1779,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HistoryDiffResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_request` — The request was malformed: an unparseable body, an unknown field, a bad parameter or a missing required parameter.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             }
@@ -1765,6 +1815,16 @@
           },
           "404": {
             "description": "`not_found` — The addressed resource does not exist. Returned only to a caller that already holds the required permission.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`stale_evidence` — The diagnosis, serving target, configuration authority, or authorization changed after the proposal was reviewed. Rerun Diagnose.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1820,8 +1880,10 @@
           "forbidden",
           "rate_limited",
           "internal_error",
+          "invalid_request",
           "not_found",
-          "storage_unavailable"
+          "storage_unavailable",
+          "stale_evidence"
         ]
       }
     },
@@ -2635,7 +2697,7 @@
     "/api/v1/config/rollback": {
       "post": {
         "operationId": "rollbackConfig",
-        "summary": "Roll back to a stored history revision through the managed coordinator, bound to the reviewed base_version.",
+        "summary": "Roll back to a stored history revision through the managed coordinator, bound to the reviewed base_version and optional diagnosis serving target.",
         "tags": [
           "configuration"
         ],
@@ -2746,7 +2808,7 @@
             }
           },
           "409": {
-            "description": "`stale_base_version` — Optimistic-concurrency failure: the configuration changed since base_version was observed.\n\n`drift_detected` — Managed authority with an external write present on disk — including an adoption whose bytes changed under it at the verification fence.\n\n`config_authority_read_only` — The server is in file_owned authority and does not write configuration. This is a property of the server, identical for every principal including a wildcard admin, which is why it is 409 and not 403.\n\n`pending_restart_conflict` — A staged planned restart blocks this operation.\n\n`restart_required` — The candidate cannot be hot-applied. The named subsystems require a restart.\n\n`admin_reachability_confirmation_required` — The change would alter admin reachability and must be confirmed explicitly.\n\n`idempotency_key_reused` — The Idempotency-Key matches a recorded operation with a different request fingerprint. The recorded operation is named by its route template, never by a concrete path.\n\n`idempotency_key_in_flight` — The Idempotency-Key matches an operation that has not reached a terminal state. Poll the named apply_id rather than retrying.",
+            "description": "`stale_base_version` — Optimistic-concurrency failure: the configuration changed since base_version was observed.\n\n`stale_evidence` — The diagnosis, serving target, configuration authority, or authorization changed after the proposal was reviewed. Rerun Diagnose.\n\n`drift_detected` — Managed authority with an external write present on disk — including an adoption whose bytes changed under it at the verification fence.\n\n`config_authority_read_only` — The server is in file_owned authority and does not write configuration. This is a property of the server, identical for every principal including a wildcard admin, which is why it is 409 and not 403.\n\n`pending_restart_conflict` — A staged planned restart blocks this operation.\n\n`restart_required` — The candidate cannot be hot-applied. The named subsystems require a restart.\n\n`admin_reachability_confirmation_required` — The change would alter admin reachability and must be confirmed explicitly.\n\n`idempotency_key_reused` — The Idempotency-Key matches a recorded operation with a different request fingerprint. The recorded operation is named by its route template, never by a concrete path.\n\n`idempotency_key_in_flight` — The Idempotency-Key matches an operation that has not reached a terminal state. Poll the named apply_id rather than retrying.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2835,6 +2897,7 @@
           "not_found",
           "validation_failed",
           "stale_base_version",
+          "stale_evidence",
           "drift_detected",
           "config_authority_read_only",
           "pending_restart_conflict",
@@ -8323,6 +8386,31 @@
           "cache_cutover": {
             "type": "string"
           },
+          "diagnosis_review": {
+            "type": "object",
+            "properties": {
+              "authority": {
+                "type": "string"
+              },
+              "boot_id": {
+                "type": "string"
+              },
+              "generation": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "serving_version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "authority",
+              "boot_id",
+              "generation",
+              "serving_version"
+            ],
+            "additionalProperties": false
+          },
           "id": {
             "type": "string"
           }
@@ -8422,6 +8510,46 @@
           },
           "conclusion": {
             "type": "string"
+          },
+          "disk": {
+            "type": "object",
+            "properties": {
+              "config_authority": {
+                "type": "string"
+              },
+              "relation": {
+                "type": "string"
+              },
+              "serving_base_version": {
+                "type": "string"
+              },
+              "serving_selection": {
+                "$ref": "#/components/schemas/DiagnosisSelection"
+              },
+              "serving_state": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string"
+              },
+              "source_selection": {
+                "$ref": "#/components/schemas/DiagnosisSelection"
+              },
+              "source_state": {
+                "type": "string"
+              },
+              "source_version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "config_authority",
+              "relation",
+              "serving_state",
+              "source",
+              "source_state"
+            ],
+            "additionalProperties": false
           },
           "evidence": {
             "type": "array",
@@ -9088,11 +9216,28 @@
           "listen": {
             "type": "string"
           },
+          "location_index": {
+            "type": "integer",
+            "format": "int64"
+          },
           "match": {
             "type": "string"
           },
           "match_type": {
             "type": "string"
+          },
+          "route_id": {
+            "type": "string"
+          },
+          "server_index": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "server_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "target": {
             "type": "string"
@@ -9104,8 +9249,10 @@
         "required": [
           "action",
           "listen",
+          "location_index",
           "match",
-          "match_type"
+          "match_type",
+          "server_index"
         ],
         "additionalProperties": false
       },

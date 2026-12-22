@@ -239,6 +239,11 @@ preserves that preview's base fence, submits the history id and polls the normal
 transaction ledger. It never downloads a raw historical snapshot to rebuild or
 diff locally.
 
+`jul rollback` can bind a managed disk finding with its serving version, boot
+ID and generation; all three flags and `--base-version` are required. Values
+come from the finding and reviewed base. File-owned rollback remains
+owner-controlled.
+
 External adoption stays under the apply namespace:
 
 ```sh

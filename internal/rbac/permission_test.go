@@ -28,6 +28,7 @@ func TestResourceWildcardKnown(t *testing.T) {
 		{"history:*", true},
 		{"unknown:*", false},
 		{"status:read", true},
+		{"diagnose:disk", true},
 		{"nonesuch", false},
 	}
 	for _, c := range cases {

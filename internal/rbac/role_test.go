@@ -40,6 +40,17 @@ func TestPredefinedRolesStableContract(t *testing.T) {
 	}
 }
 
+func TestDiskDiagnosisGrantIsNotImplicitInReadRoles(t *testing.T) {
+	for _, role := range []string{RoleViewer, RoleOperator, RoleAuditor} {
+		if RoleHas(role, DiagnoseDisk) {
+			t.Errorf("%s unexpectedly has opt-in %s", role, DiagnoseDisk)
+		}
+	}
+	if !RoleHas(RoleAdmin, DiagnoseDisk) {
+		t.Fatal("admin wildcard should cover the disk diagnosis grant")
+	}
+}
+
 func TestIsPredefined(t *testing.T) {
 	for _, name := range PredefinedNames() {
 		if !IsPredefined(name) {

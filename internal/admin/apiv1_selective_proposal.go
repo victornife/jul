@@ -367,7 +367,23 @@ func proposalEvidence(f adminapi.Diagnosis, args adminapi.SelectiveProposal, now
 			break
 		}
 		if expires, ok := proposalRequestEvidenceExpiry(f, "outcome", now); ok {
-			return f.Evidence, expires, true
+			observed := make([]adminapi.DiagnosisEvidence, 0, 1)
+			for _, ev := range f.Evidence {
+				if ev.Type == "observed" && ev.Source == "access_log.tail" &&
+					ev.Fact == "outcome" && ev.RouteID == proposalEvidenceRoute(f) &&
+					ev.Generation == f.Target.Generation {
+					stable := ev
+					stable.Attempt = nil
+					stable.AttemptsTotal = 0
+					stable.AttemptsTruncated = false
+					stable.Time = ""
+					observed = append(observed, stable)
+				}
+			}
+			if len(observed) != 1 {
+				break
+			}
+			return observed, expires, true
 		}
 	case adminapi.ProposalRouteRate:
 		if f.Code != adminapi.DiagnosisTrafficObserved || f.Conclusion != adminapi.ConclusionObserved || len(f.Evidence) != 1 ||
@@ -411,6 +427,8 @@ func proposalEvidence(f adminapi.Diagnosis, args adminapi.SelectiveProposal, now
 		start, err := time.Parse(time.RFC3339Nano, h.ProbeDirectFailSince)
 		probe, probeErr := time.Parse(time.RFC3339Nano, member.Time)
 		activated, activatedErr := time.Parse(time.RFC3339Nano, f.Freshness.GenerationActivatedAt)
+		// The probe timestamp is rendered at second precision; retain the exact
+		// streak start in the evidence used to bind the review.
 		if err != nil || probeErr != nil || activatedErr != nil || start.Before(activated) ||
 			start.Truncate(time.Second).After(probe) || probe.After(now) {
 			break
@@ -419,6 +437,7 @@ func proposalEvidence(f adminapi.Diagnosis, args adminapi.SelectiveProposal, now
 		// failure streak, member or policy still invalidates the review.
 		stable := *h
 		stable.ProbeDirectFailures = 0
+		stable.ProbeDirectPasses = 0
 		member.MemberHealth, member.Time = &stable, ""
 		expires := probe.Add(proposalEvidenceLifetime)
 		return []adminapi.DiagnosisEvidence{member}, expires, expires.After(now)

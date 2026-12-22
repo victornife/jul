@@ -44,6 +44,9 @@ const (
 type Simulation struct {
 	Selected   *adminapi.DiagnosisSelection
 	Candidates int
+	// Determinate means the router established either a selected route or a
+	// conclusive no-route result; missing inputs and unstable configs are false.
+	Determinate bool
 	// TargetRedacted means the displayed target differs from the configured
 	// value, so intent cannot be compared against that display.
 	TargetRedacted bool
