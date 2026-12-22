@@ -430,16 +430,19 @@ families:
   docs: [reload-semantics.md, hot-reload-strategy.md, zeroconf.md, effective-versions.md, generated/config-reference.md]
   topics: [configuration-authority, 'reload-*', 'zeroconf-*', cli-check, config-global]
   surfaces:
-    cli: [jul check, jul lint, jul plan, jul apply, jul stage, jul rollback, jul status]
-    api: []
-    console: [Configuration]
+    cli: [jul check, jul lint, jul plan, jul apply, jul stage, jul rollback, jul status, jul diagnose]
+    api: [/api/v1/diagnose, '/api/v1/config/applies/{apply_id}', /api/v1/status]
+    console: [Configuration, Operations → Diagnose]
   explain:
     level: qualified
     cases: [self-contained-check-that-clause, command-lookup-jul-check, lifecycle-follow-up,
       lifecycle-switch-from-cache, lifecycle-switch-from-cache-full,
       reload-deadline-contract-lean, reload-deadline-contract-full]
     evidence: https://github.com/victornife/jul/issues/804
-  diagnose: {level: unavailable, note: Use jul status and jul diff.}
+  diagnose:
+    level: partial
+    note: A real CLI/API/Console fixture covers applied_live, no_change, supersession after rollback, and live-route response agreement. Delayed publication, competing receipts, restart and authority boundaries are unit-tested but still need live fixture evidence.
+    evidence: specs/ask-jul-diagnose.md
   propose: {level: unavailable, note: Use jul plan.}
   apply_verify:
     level: partial

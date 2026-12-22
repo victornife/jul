@@ -163,6 +163,17 @@ function EvidenceLine({ ev, intent }: { readonly ev: DiagnosisEvidence; readonly
       </li>
     );
   }
+  if (
+    ev.fact === "apply_receipt" ||
+    ev.fact === "serving_status" ||
+    ev.fact === "pending_restart"
+  ) {
+    return (
+      <li>
+        Observed ({ev.source}): {ev.detail}
+      </li>
+    );
+  }
   if (ev.type === "observed") {
     return (
       <li>
@@ -196,14 +207,17 @@ function EvidenceLine({ ev, intent }: { readonly ev: DiagnosisEvidence; readonly
 function Finding({ d }: { readonly d: Diagnosis }) {
   const cacheQuestion = d.scope.question === "cache";
   const poolQuestion = d.scope.question === "upstream";
+  const reloadQuestion = d.scope.question === "reload";
   const requestQuestion = allowsDiagnosisHandoff(d.scope.question);
   const evidenceLabel = poolQuestion
     ? "Serving pool health"
-    : d.scope.question === "waf"
-      ? "WAF event"
-      : d.scope.question === "traffic"
-        ? "Traffic-control evidence"
-        : "Observed request";
+    : reloadQuestion
+      ? "Reload evidence"
+      : d.scope.question === "waf"
+        ? "WAF event"
+        : d.scope.question === "traffic"
+          ? "Traffic-control evidence"
+          : "Observed request";
   const isPolicy = (e: DiagnosisEvidence) => e.cache_policy !== undefined;
   const isDecision = (e: DiagnosisEvidence) => e.fact === "decision";
   const simulated = d.evidence.filter((e) => e.type === "simulated" && !isPolicy(e));
@@ -224,6 +238,84 @@ function Finding({ d }: { readonly d: Diagnosis }) {
         </p>
         <p>{d.summary}</p>
       </header>
+      {d.reload ? (
+        <section aria-label="Exact apply receipt" className="space-y-2">
+          <h3 className="font-medium">Exact managed-apply receipt</h3>
+          <dl className="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1">
+            <dt>Apply ID</dt>
+            <dd>
+              <code>{d.reload.apply_id}</code>
+            </dd>
+            <dt>State / outcome</dt>
+            <dd>
+              {d.reload.receipt_available
+                ? `${d.reload.state} / ${d.reload.outcome ?? "not recorded"}`
+                : "receipt unavailable"}
+            </dd>
+            <dt>Mode</dt>
+            <dd>{d.reload.mode ?? "—"}</dd>
+            {d.reload.receipt_available ? (
+              <>
+                <dt>Persisted / published</dt>
+                <dd>
+                  {String(d.reload.persisted)} / {String(d.reload.published)}
+                </dd>
+                <dt>Receipt serving_version</dt>
+                <dd>
+                  <code>{d.reload.serving_version ?? "—"}</code>
+                </dd>
+              </>
+            ) : null}
+            <dt>Current relation</dt>
+            <dd>{d.reload.serving_relation}</dd>
+            {d.reload.current_authority ? (
+              <>
+                <dt>Current config authority</dt>
+                <dd>
+                  {d.reload.current_authority} ({d.reload.authority_source ?? "source unknown"})
+                  {d.reload.authority_state ? ` · ${d.reload.authority_state}` : ""}
+                </dd>
+              </>
+            ) : null}
+            {d.reload.deadline ? (
+              <>
+                <dt>Deadline</dt>
+                <dd>{d.reload.deadline}</dd>
+              </>
+            ) : null}
+            {d.reload.pending_restart ? (
+              <>
+                <dt>Current pending restart</dt>
+                <dd>
+                  {d.reload.pending_restart.state}
+                  {d.reload.pending_restart.staged_version
+                    ? ` · staged ${d.reload.pending_restart.staged_version}`
+                    : ""}
+                  {d.reload.pending_restart.subsystems?.length
+                    ? ` · ${d.reload.pending_restart.subsystems.join(", ")}`
+                    : ""}
+                </dd>
+              </>
+            ) : null}
+          </dl>
+          {(["http", "stream", "admin"] as const).some((name) => d.reload?.[name]) ? (
+            <ul className="list-disc pl-5">
+              {(["http", "stream", "admin"] as const)
+                .flatMap((name) => {
+                  const phase = d.reload?.[name];
+                  return phase
+                    ? [
+                        `${name}: ${phase.status}${phase.duration_ms === undefined ? "" : ` (${String(phase.duration_ms)} ms)`}`,
+                      ]
+                    : [];
+                })
+                .map((phase) => (
+                  <li key={phase}>{phase}</li>
+                ))}
+            </ul>
+          ) : null}
+        </section>
+      ) : null}
       {requestQuestion ? (
         <section aria-label="Simulated route">
           <h3 className="font-medium">Simulated route (serving configuration)</h3>
@@ -827,9 +919,12 @@ export function DiagnosePanel() {
   const [eventId, setEventId] = useState("");
   const [traceId, setTraceId] = useState("");
   const [wafRequestId, setWafRequestId] = useState("");
+  const [applyId, setApplyId] = useState(() => handoffDiagnosis?.scope.apply_id ?? "");
   const [poolScheme, setPoolScheme] = useState<"http" | "https">("http");
   const [sentVersion, setSentVersion] = useState("");
   const [sentBoot, setSentBoot] = useState("");
+  const [targetVersion, setTargetVersion] = useState("");
+  const [targetBoot, setTargetBoot] = useState("");
   const [finding, setFinding] = useState<Diagnosis | undefined>(() => handoffDiagnosis);
   const [proposal, setProposal] = useState<RouteCorrectionProposal>();
   const [proposalIntent, setProposalIntent] = useState<ProposalIntent>();
@@ -904,7 +999,9 @@ export function DiagnosePanel() {
 
   const poolQuestion = question === "upstream";
   const wafQuestion = question === "waf";
-  const needsRoute = !wafQuestion && (!poolQuestion || Boolean(requestId.trim()));
+  const reloadQuestion = question === "reload";
+  const needsRoute =
+    !reloadQuestion && !wafQuestion && (!poolQuestion || Boolean(requestId.trim()));
   const invalidPool =
     poolQuestion &&
     (!/^[a-zA-Z0-9_.-]{1,128}$/.test(pool.trim()) || [".", ".."].includes(pool.trim()));
@@ -916,6 +1013,7 @@ export function DiagnosePanel() {
   const invalid =
     invalidPool ||
     invalidWAF ||
+    (reloadQuestion && (applyId.trim() === "" || applyId.trim().length > 64)) ||
     (question === "traffic" && requestId.trim() === "") ||
     (needsRoute && (host.trim() === "" || path.trim() === ""));
 
@@ -936,8 +1034,11 @@ export function DiagnosePanel() {
     setProposal(undefined);
     setProposalIntent(undefined);
     const sentUnder = optionalTarget(sentVersion, sentBoot);
+    const target = optionalTarget(targetVersion, targetBoot);
     const input: DiagnoseInput = {
       ...(question !== "route" ? { question } : {}),
+      ...(reloadQuestion ? { apply_id: applyId.trim() } : {}),
+      ...(reloadQuestion && target ? { target } : {}),
       ...(poolQuestion ? { pool: pool.trim(), pool_scheme: poolScheme } : {}),
       ...(needsRoute
         ? {
@@ -958,7 +1059,7 @@ export function DiagnosePanel() {
           ? { request_id: requestId.trim() }
           : {}),
       ...(question === "route" && intended.trim() ? { intended_target: intended.trim() } : {}),
-      ...(sentUnder ? { sent_under: sentUnder } : {}),
+      ...(!reloadQuestion && sentUnder ? { sent_under: sentUnder } : {}),
     };
     try {
       const d = await diagnoseRequest(input, controller.signal);
@@ -1158,9 +1259,8 @@ export function DiagnosePanel() {
       <div className="space-y-1">
         <h2 className="text-lg font-semibold">Diagnose a request</h2>
         <p className="max-w-3xl text-sm text-jul-muted">
-          Shows which route the serving configuration selects for a request and what the access-log
-          tail recorded for its request ID, or why the response cache bypassed, stored or reused it.
-          Diagnosis reads evidence only: it sends no traffic, changes nothing, and uses no provider.
+          Read-only diagnosis of a request, a cache decision, or the outcome of one exact managed
+          apply. It sends no traffic, changes nothing, and uses no provider.
         </p>
       </div>
       <form
@@ -1178,6 +1278,7 @@ export function DiagnosePanel() {
               ["upstream", "Is this upstream pool eligible to serve?"],
               ["traffic", "Which traffic control decided this request?"],
               ["waf", "What did WAF record for this transaction?"],
+              ["reload", "What happened to this exact managed apply?"],
             ] as const
           ).map(([value, label]) => (
             <label key={value} className="flex items-center gap-1">
@@ -1250,7 +1351,18 @@ export function DiagnosePanel() {
             {field("Listener (optional)", "listen", listen, setListen)}
           </>
         ) : null}
-        {wafQuestion ? (
+        {reloadQuestion ? (
+          <>
+            {field("Exact managed apply ID", "apply-id", applyId, setApplyId)}
+            {field(
+              "Expected serving_version (optional)",
+              "target-version",
+              targetVersion,
+              setTargetVersion,
+            )}
+            {field("Expected boot_id (optional)", "target-boot", targetBoot, setTargetBoot)}
+          </>
+        ) : wafQuestion ? (
           <>
             {field("WAF event ID", "event-id", eventId, setEventId)}
             {field("WAF request ID hint", "waf-request-id", wafRequestId, setWafRequestId)}
@@ -1265,13 +1377,17 @@ export function DiagnosePanel() {
         {question === "route"
           ? field("Intended target (optional)", "intended", intended, setIntended)
           : null}
-        {field(
-          "Sent under serving_version (optional)",
-          "sent-version",
-          sentVersion,
-          setSentVersion,
-        )}
-        {field("Sent under boot_id (optional)", "sent-boot", sentBoot, setSentBoot)}
+        {!reloadQuestion ? (
+          <>
+            {field(
+              "Sent under serving_version (optional)",
+              "sent-version",
+              sentVersion,
+              setSentVersion,
+            )}
+            {field("Sent under boot_id (optional)", "sent-boot", sentBoot, setSentBoot)}
+          </>
+        ) : null}
         <div className="col-span-2 flex gap-2">
           <button
             type="submit"

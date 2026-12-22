@@ -37,6 +37,10 @@ const (
 	DiagnosisPermissionDenied         = "evidence.permission_denied"
 	DiagnosisLimitReached             = "evidence.limit_reached"
 	DiagnosisTargetMismatch           = "target.mismatch"
+	DiagnosisReloadOutcomeObserved    = "reload.outcome_observed"
+	DiagnosisReloadInProgress         = "reload.in_progress"
+	DiagnosisReloadHistorical         = "reload.historical"
+	DiagnosisReloadRestartStaged      = "reload.restart_staged"
 	// Cache question codes (#804). Cache decisions are path-level samples:
 	// none of these names the cache outcome of one specific request.
 	DiagnosisCacheDisabled         = "cache.disabled"
@@ -66,6 +70,7 @@ const (
 	DiagnosisQuestionUpstream = "upstream"
 	DiagnosisQuestionTraffic  = "traffic"
 	DiagnosisQuestionWAF      = "waf"
+	DiagnosisQuestionReload   = "reload"
 )
 
 // AllowsDiagnosisHandoff is the explicit allowlist for Ask Jul projections.
@@ -126,6 +131,7 @@ type DiagnoseRequest struct {
 	PoolScheme string `json:"pool_scheme,omitempty"`
 	EventID    string `json:"event_id,omitempty"`
 	TraceID    string `json:"trace_id,omitempty"`
+	ApplyID    string `json:"apply_id,omitempty"`
 }
 
 // RouteCorrectionProposalRequest asks Jul to revalidate one selected finding
@@ -177,6 +183,7 @@ type Diagnosis struct {
 	Freshness   DiagnosisFreshness  `json:"freshness"`
 	Provenance  DiagnosisProvenance `json:"provenance"`
 	NextCheck   DiagnosisNextCheck  `json:"next_check"`
+	Reload      *DiagnosisReload    `json:"reload,omitempty"`
 }
 
 // DiagnosisScope is the normalized request the finding describes.
@@ -194,6 +201,56 @@ type DiagnosisScope struct {
 	PoolScheme string `json:"pool_scheme,omitempty"`
 	EventID    string `json:"event_id,omitempty"`
 	TraceID    string `json:"trace_id,omitempty"`
+	ApplyID    string `json:"apply_id,omitempty"`
+}
+
+// DiagnosisReload is a safe projection of one native apply-ledger receipt and
+// the independently-read current serving status. It deliberately omits raw
+// errors and configuration bytes.
+type DiagnosisReload struct {
+	ApplyID          string                 `json:"apply_id"`
+	ReceiptAvailable bool                   `json:"receipt_available"`
+	State            string                 `json:"state"`
+	Operation        string                 `json:"operation,omitempty"`
+	Mode             string                 `json:"mode,omitempty"`
+	Outcome          ReloadOutcome          `json:"outcome,omitempty"`
+	Terminal         bool                   `json:"terminal"`
+	StartedAt        string                 `json:"started_at,omitempty"`
+	CompletedAt      string                 `json:"completed_at,omitempty"`
+	Deadline         string                 `json:"deadline,omitempty"`
+	Persisted        bool                   `json:"persisted"`
+	Published        bool                   `json:"published"`
+	PersistedVersion string                 `json:"persisted_version,omitempty"`
+	DesiredVersion   string                 `json:"desired_version,omitempty"`
+	ServingVersion   string                 `json:"serving_version,omitempty"`
+	TimedOut         bool                   `json:"timed_out,omitempty"`
+	TimedOutPhase    string                 `json:"timed_out_phase,omitempty"`
+	FailedPhase      string                 `json:"failed_phase,omitempty"`
+	CurrentAuthority string                 `json:"current_authority,omitempty"`
+	AuthoritySource  string                 `json:"authority_source,omitempty"`
+	AuthorityState   string                 `json:"authority_state,omitempty"`
+	HTTP             *DiagnosisReloadPhase  `json:"http,omitempty"`
+	Stream           *DiagnosisReloadPhase  `json:"stream,omitempty"`
+	Admin            *DiagnosisReloadPhase  `json:"admin,omitempty"`
+	ServingRelation  string                 `json:"serving_relation"`
+	PendingRestart   *DiagnosisPendingStage `json:"pending_restart,omitempty"`
+}
+
+// DiagnosisReloadPhase contains only the bounded native subsystem outcome;
+// free-form error details are intentionally not exposed.
+type DiagnosisReloadPhase struct {
+	Status     string `json:"status"`
+	DurationMS int64  `json:"duration_ms,omitempty"`
+}
+
+// DiagnosisPendingStage is the current pending-restart state from the
+// status:read source, not an inference from the apply receipt.
+type DiagnosisPendingStage struct {
+	State             string   `json:"state"`
+	StagedAt          string   `json:"staged_at,omitempty"`
+	StagedVersion     string   `json:"staged_version,omitempty"`
+	VersionComparison string   `json:"version_comparison,omitempty"`
+	Subsystems        []string `json:"subsystems,omitempty"`
 }
 
 // DiagnosisSimulation compares the serving simulation with the intended

@@ -991,12 +991,13 @@ func allHelpTopics() []helpTopic {
 		},
 		{
 			Key:     "diagnose",
-			Summary: "explain a serving route, cache, upstream pool, traffic refusal, or WAF event",
+			Summary: "explain a serving route, cache, upstream pool, traffic refusal, WAF event, or exact reload receipt",
 			Usage: []string{
 				"jul diagnose [--endpoint <url> | --profile <name>] --host <host[:port]> --path <path> [--question route|cache] [--method GET] [--scheme http|https] [--listen addr] [--request-id id] [--intended-target target] [--ask [--ask-settings FILE]] [--json]",
 				"jul diagnose --question upstream --pool NAME [--pool-scheme http|https] [--request-id id --host HOST --path PATH] [--json]",
 				"jul diagnose --question traffic --host HOST --path PATH --request-id ID [--method METHOD] [--scheme http|https] [--listen ADDR] [--json]",
 				"jul diagnose --question waf (--event-id ID | --request-id HINT | --trace-id HINT) [--json]",
+				"jul diagnose --question reload --apply-id ID [--target-version VERSION] [--target-boot BOOT_ID] [--json]",
 				"Use --scheme https when the diagnosed request arrived over TLS; the default is http.",
 			},
 			Scope:        "Remote (/api/v1/diagnose) · requires admin endpoint · read-only; sends no traffic. Needs status:read; request evidence also needs observability:read, and --question cache decisions need cache:inspect.",
@@ -1010,6 +1011,7 @@ func allHelpTopics() []helpTopic {
 				"--question cache shows whether the serving configuration lets the cache handle the request, then reads the cache's own sampled decisions for that host and path (cache:inspect; [cache].decision_samples, kept 60 s). With --request-id, only a decision the cache made for that request ID, method and listener decides, and a decision for no such request leaves the outcome unknown with the samples as path context; without it, the newest decision for the method, listener and path is likely, not certain, to be the request's. --intended-target applies to the route question only and is refused with --question cache. Walkthrough: docs/cache.md#diagnose-a-cache-outcome.",
 				"--ask prints the finding and opens an interactive Ask Jul session (requires the askjul build tag); only the finding schema, allowlisted code, conclusion, freshness and up to eight categorical evidence entries can be included in a provider review. The free-form finding and request details stay local. Every send still requires exact review and confirmation. --ask-settings FILE selects the private operator settings file; --ask cannot be combined with --json.",
 				"Upstream, traffic and WAF findings are native-only. The pool uses status:read; exact request observations and WAF events use observability:read. WAF requires a waf server build and only its Jul-issued event ID can establish an outcome.",
+				"The reload question reads one exact managed-apply ledger receipt and independently checks the current serving identity. It never substitutes the global latest apply; pending and saved_not_live remain provisional, and a differing serving fingerprint is historical. Requires status:read and does not support --ask.",
 				"Without --ask, exits 0 whenever a finding is produced, whatever its code, and 130 when cancelled first. With --ask, the subsequent Ask Jul session uses its own exit codes; the finding was already printed. Walkthrough: docs/ask-jul.md#diagnose-a-request.",
 			},
 			FlagSet: func() *flag.FlagSet { fs, _, _ := newRemoteDiagnoseFlagSet(); return fs },

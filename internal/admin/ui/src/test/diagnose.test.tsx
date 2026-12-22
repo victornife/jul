@@ -890,6 +890,70 @@ describe("diagnose panel", () => {
     expect(screen.queryByRole("button", { name: /Open Ask Jul/ })).not.toBeInTheDocument();
   });
 
+  it("diagnoses one exact managed apply without request fields or provider handoff", async () => {
+    const d: Diagnosis = {
+      ...finding(),
+      code: "reload.outcome_observed",
+      conclusion: "observed",
+      summary: "The exact receipt matches current serving status.",
+      scope: {
+        question: "reload",
+        apply_id: "rl_abcdef123456_4",
+        method: "",
+        host: "",
+        path: "",
+      },
+      evidence: [
+        {
+          type: "observed",
+          source: "managed_apply.ledger",
+          fact: "apply_receipt",
+          detail: "The exact apply ID was read from the native process-local ledger.",
+        },
+        {
+          type: "observed",
+          source: "runtime.status",
+          fact: "serving_status",
+          detail: "Current serving identity was read independently.",
+        },
+      ],
+      reload: {
+        apply_id: "rl_abcdef123456_4",
+        receipt_available: true,
+        state: "terminal",
+        mode: "hot",
+        outcome: "applied_live",
+        terminal: true,
+        persisted: true,
+        published: true,
+        serving_version: "ev1:abc",
+        serving_relation: "current",
+        http: { status: "ok", duration_ms: 10 },
+      },
+    };
+    const api = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      expect(requestBody(init)).toEqual({
+        question: "reload",
+        apply_id: "rl_abcdef123456_4",
+      });
+      return Promise.resolve(json(d));
+    });
+    globalThis.fetch = api;
+    renderDiagnosePanel();
+    fireEvent.click(screen.getByLabelText("What happened to this exact managed apply?"));
+    fireEvent.change(screen.getByLabelText("Exact managed apply ID"), {
+      target: { value: "rl_abcdef123456_4" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    expect(await screen.findByLabelText("Exact apply receipt")).toHaveTextContent(
+      "terminal / applied_live",
+    );
+    expect(screen.getByLabelText("Reload evidence")).toHaveTextContent("managed_apply.ledger");
+    expect(screen.getByText("current", { exact: true })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Open Ask Jul/ })).not.toBeInTheDocument();
+    expect(api).toHaveBeenCalledTimes(1);
+  });
+
   it("sends the scope and renders simulation, observation and attribution separately", async () => {
     const bodies: unknown[] = [];
     globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {

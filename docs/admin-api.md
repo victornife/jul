@@ -658,17 +658,31 @@ sends no traffic, never reads the configuration file on disk, and does not need
   question supports handoff or proposals. See the
   [traffic](specs/ask-jul-diagnose.md#traffic-protection) and
   [WAF](specs/ask-jul-diagnose.md#waf-transaction) evidence contracts.
+  For `question: "reload"`, supply exactly one `apply_id` and optionally a
+  `target` (`serving_version`, `boot_id`, and `generation`). Reload diagnosis
+  joins only that ID from the process-local managed-apply ledger to a fresh
+  serving snapshot. It never substitutes `last_apply`. File-owned changes
+  without a compatible managed receipt are reported as unavailable; they are
+  not inferred from disk fingerprints or the global latest result.
 - **Permissions:** `status:read` runs the simulation. Without
   `observability:read` the finding is `evidence.permission_denied` and still
   shows the simulation for a route finding. For traffic and WAF, a denied
   observation has no evidence and does not invoke the evidence reader.
-  `ask:use` grants nothing here.
+  Reload diagnosis requires `status:read` for both the exact receipt and
+  current serving projection; the native ledger's ownership restrictions
+  continue to apply. `ask:use` grants nothing here.
 - **Binding:** `target` must equal the live `serving_version`/`boot_id` (and
   `generation`, when given), or
   the finding is `target.mismatch` and no evidence is read. If `sent_under`
   differs from the live target, or the record's own `generation` is not the
   serving one, the request belongs to another generation and the finding is
   `evidence.stale_generation`.
+  A reload receipt is current only when its effective `serving_version` equals
+  the independently-read current `serving_version`. Persisted/source
+  `base_version` values are a different identity domain and are never compared
+  with `serving_version`. Pending, finalizing and `saved_not_live` receipts are
+  provisional; staged state is shown only when current native pending-restart
+  status confirms it.
 - **Budgets:** one request ID, at most 512 tail records and 1 MiB of record
   data, 2 seconds, and one diagnosis at a time per principal. Hitting a budget
   yields `evidence.limit_reached` with no conclusion. The duration budget

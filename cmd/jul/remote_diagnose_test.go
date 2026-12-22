@@ -105,6 +105,7 @@ func TestRemoteDiagnoseNativeQuestionsDoNotHandoff(t *testing.T) {
 			t.Error(err)
 			return
 		}
+
 		if req.Question != adminapi.DiagnosisQuestionUpstream || (req.Pool != "api" && req.Pool != "fallback") || req.Method != "" {
 			t.Errorf("invalid standalone pool request: %+v", req)
 		}
@@ -391,5 +392,64 @@ func TestRenderDiagnosisCacheQuestion(t *testing.T) {
 	}
 	if strings.Contains(text, "Upstream attribution") || strings.Contains(text, "intended target") {
 		t.Fatalf("cache finding shows upstream attribution or an intended target:\n%s", text)
+	}
+}
+
+func TestRemoteDiagnoseReloadUsesExactApplyID(t *testing.T) {
+	const applyID = "rl_abcdef123456_4"
+	calls := 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/diagnose" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		var req adminapi.DiagnoseRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		if req.Question != adminapi.DiagnosisQuestionReload || req.ApplyID != applyID ||
+			req.Method != "" || req.Host != "" || req.Path != "" || req.SentUnder != nil ||
+			req.Target == nil || req.Target.ServingVersion != "ev1:current" {
+			t.Errorf("invalid reload diagnosis request: %+v", req)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(adminapi.Diagnosis{
+			Schema:      adminapi.DiagnosisSchemaV1,
+			Code:        adminapi.DiagnosisReloadOutcomeObserved,
+			Conclusion:  adminapi.ConclusionObserved,
+			Summary:     "The exact receipt matches current serving status.",
+			Scope:       adminapi.DiagnosisScope{Question: adminapi.DiagnosisQuestionReload, ApplyID: applyID},
+			Simulation:  adminapi.DiagnosisSimulation{Intent: "unknown"},
+			Attribution: "not_applicable",
+			Target:      adminapi.DiagnosisTarget{Kind: "serving", ServingVersion: "ev1:current", BootID: "abcdef123456"},
+			Evidence:    []adminapi.DiagnosisEvidence{{Type: "observed", Source: "managed_apply.ledger", Fact: "apply_receipt", Detail: "Exact receipt read."}},
+			Freshness:   adminapi.DiagnosisFreshness{State: "current", ObservedAt: "2026-01-01T00:00:00Z"},
+			Provenance:  adminapi.DiagnosisProvenance{Provider: "not_used"},
+			NextCheck:   adminapi.DiagnosisNextCheck{Confirm: "Compare exact receipt and current status."},
+			Reload: &adminapi.DiagnosisReload{
+				ApplyID: applyID, ReceiptAvailable: true, State: "terminal", Outcome: adminapi.OutcomeAppliedLive,
+				Terminal: true, Persisted: true, Published: true, ServingVersion: "ev1:current",
+				ServingRelation: "current",
+			},
+		})
+	}))
+	defer ts.Close()
+
+	withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
+		code := cmdRemoteDiagnose([]string{
+			"--endpoint", ts.URL, "--question", "reload", "--apply-id", applyID,
+			"--target-version", "ev1:current", "--target-boot", "abcdef123456",
+		})
+		if code != 0 {
+			t.Fatalf("diagnose exit code %d, stderr: %s", code, errOut.String())
+		}
+		if !strings.Contains(out.String(), applyID) || !strings.Contains(out.String(), "current relation: current") ||
+			!strings.Contains(out.String(), "managed_apply.ledger") {
+			t.Fatalf("reload diagnosis output missing exact receipt details:\n%s", out.String())
+		}
+	})
+	if calls != 1 {
+		t.Fatalf("diagnosis requests = %d, want 1", calls)
 	}
 }

@@ -4920,7 +4920,17 @@ export const DiagnosisEvidenceSchema = z.object({
   // fact separates an observed record's outcome, its attempts and the
   // responder, and a sampled cache decision; records without attribution
   // omit it.
-  fact: z.enum(["outcome", "attempt", "responder", "decision"]).optional(),
+  fact: z
+    .enum([
+      "outcome",
+      "attempt",
+      "responder",
+      "decision",
+      "apply_receipt",
+      "serving_status",
+      "pending_restart",
+    ])
+    .optional(),
   against: z.string().optional(),
   selected: z
     .object({
@@ -4977,26 +4987,30 @@ export const DiagnosisEvidenceSchema = z.object({
       probe_direct_fail_since: z.string().optional(),
     })
     .optional(),
-  traffic_decision: z.object({
-    control: z.string(),
-    phase: z.string(),
-    decision: z.string(),
-    category: z.string(),
-    route_policy_bound: z.boolean().optional(),
-  }).optional(),
-  waf_event: z.object({
-    event_id: z.string(),
-    outcome: z.string(),
-    mode: z.string(),
-    policy_digest: z.string(),
-    phases_evaluated: z.array(z.string()),
-    would_interrupt: z.boolean(),
-    origin_reached: z.boolean(),
-    origin_status: z.number().optional(),
-    client_status: z.number().optional(),
-    partial_response_delivered: z.boolean(),
-    historical: z.boolean().optional(),
-  }).optional(),
+  traffic_decision: z
+    .object({
+      control: z.string(),
+      phase: z.string(),
+      decision: z.string(),
+      category: z.string(),
+      route_policy_bound: z.boolean().optional(),
+    })
+    .optional(),
+  waf_event: z
+    .object({
+      event_id: z.string(),
+      outcome: z.string(),
+      mode: z.string(),
+      policy_digest: z.string(),
+      phases_evaluated: z.array(z.string()),
+      would_interrupt: z.boolean(),
+      origin_reached: z.boolean(),
+      origin_status: z.number().optional(),
+      client_status: z.number().optional(),
+      partial_response_delivered: z.boolean(),
+      historical: z.boolean().optional(),
+    })
+    .optional(),
   // Cache policy switches and sampled decisions for the host and path.
   cache_policy: z
     .object({
@@ -5020,6 +5034,59 @@ export const DiagnosisEvidenceSchema = z.object({
 });
 export type DiagnosisEvidence = z.infer<typeof DiagnosisEvidenceSchema>;
 
+const DiagnosisReloadPhaseSchema = z.object({
+  status: z.enum(["ok", "failed", "timed_out", "skipped", "not_run"]),
+  duration_ms: z.number().optional(),
+});
+
+const DiagnosisPendingStageSchema = z.object({
+  state: z.string(),
+  staged_at: z.string().optional(),
+  staged_version: z.string().optional(),
+  version_comparison: z.string().optional(),
+  subsystems: z.array(z.string()).optional(),
+});
+
+export const DiagnosisReloadSchema = z.object({
+  apply_id: z.string(),
+  receipt_available: z.boolean(),
+  state: z.string(),
+  operation: z.string().optional(),
+  mode: z.string().optional(),
+  outcome: z
+    .enum([
+      "applied_live",
+      "applied_degraded",
+      "no_change",
+      "not_applied",
+      "saved_not_live",
+      "staged",
+      "owned_not_serving",
+    ])
+    .optional(),
+  terminal: z.boolean(),
+  started_at: z.string().optional(),
+  completed_at: z.string().optional(),
+  deadline: z.string().optional(),
+  persisted: z.boolean(),
+  published: z.boolean(),
+  persisted_version: z.string().optional(),
+  desired_version: z.string().optional(),
+  serving_version: z.string().optional(),
+  timed_out: z.boolean().optional(),
+  timed_out_phase: z.string().optional(),
+  failed_phase: z.string().optional(),
+  current_authority: z.string().optional(),
+  authority_source: z.string().optional(),
+  authority_state: z.string().optional(),
+  http: DiagnosisReloadPhaseSchema.optional(),
+  stream: DiagnosisReloadPhaseSchema.optional(),
+  admin: DiagnosisReloadPhaseSchema.optional(),
+  serving_relation: z.string(),
+  pending_restart: DiagnosisPendingStageSchema.optional(),
+});
+export type DiagnosisReload = z.infer<typeof DiagnosisReloadSchema>;
+
 export const DiagnosisSchema = z.object({
   schema: z.literal("jul.diagnosis.v1"),
   code: z.string(),
@@ -5033,7 +5100,8 @@ export const DiagnosisSchema = z.object({
     listen: z.string().optional(),
     request_id: z.string().optional(),
     intended_target: z.string().optional(),
-    question: z.enum(["route", "cache", "upstream", "traffic", "waf"]).optional(),
+    question: z.enum(["route", "cache", "upstream", "traffic", "waf", "reload"]).optional(),
+    apply_id: z.string().optional(),
     pool: z.string().optional(),
     pool_scheme: z.enum(["http", "https"]).optional(),
     event_id: z.string().optional(),
@@ -5043,6 +5111,7 @@ export const DiagnosisSchema = z.object({
   attribution: z.string(),
   target: DiagnosisTargetSchema,
   evidence: z.array(DiagnosisEvidenceSchema),
+  reload: DiagnosisReloadSchema.optional(),
   limitations: z.array(z.string()).nullish(),
   freshness: z.object({
     observed_at: z.string(),
@@ -5076,7 +5145,7 @@ export const DiagnosisSchema = z.object({
 });
 export type Diagnosis = z.infer<typeof DiagnosisSchema>;
 
-export type DiagnoseQuestion = "route" | "cache" | "upstream" | "traffic" | "waf";
+export type DiagnoseQuestion = "route" | "cache" | "upstream" | "traffic" | "waf" | "reload";
 
 export function allowsDiagnosisHandoff(question?: DiagnoseQuestion): boolean {
   return question === undefined || question === "route" || question === "cache";
@@ -5092,6 +5161,7 @@ export interface DiagnoseInput {
   pool_scheme?: "http" | "https";
   event_id?: string;
   trace_id?: string;
+  apply_id?: string;
   listen?: string;
   request_id?: string;
   intended_target?: string;

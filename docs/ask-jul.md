@@ -743,6 +743,32 @@ The request scheme defaults to HTTP. Pass `--scheme https` (or choose
 **HTTPS (TLS)** in the Console) when diagnosing a request that arrived over
 TLS; this matters for listeners that redirect plain HTTP to HTTPS.
 
+### Diagnose an exact reload
+
+The **reload** question answers what one managed apply recorded and what is
+serving now. It reads the exact process-local managed-apply ID and joins that
+receipt with a separate current serving-status read; it never substitutes
+`last_apply`. In the Console, select **What happened to this exact managed
+apply?** and enter the ID. In the CLI:
+
+```bash
+jul diagnose --question reload --apply-id rl_abcdef123456_4 \
+  --endpoint http://127.0.0.1:9090 --token-file ./reader.token
+```
+
+This question requires `status:read`, is provider-off, and makes no changes.
+Pending and finalizing transactions (including `saved_not_live`) are
+provisional. Re-read the same ID with `jul status --apply-id ID --json` after
+the reported deadline; a terminal receipt is described as historical if its
+effective `serving_version` differs from current status. `no_change` remains
+`no_change`: persisted source or metadata may change without a new published
+generation. A staged restart is shown only when current native status reports
+it. Source `base_version` and persisted fingerprints are not comparable to
+the effective serving identity. If the record is missing, expired, malformed,
+from another boot, or inaccessible, the finding says what could not be
+established. A file-owned reload without a compatible managed receipt is not
+inferred from the disk or a global latest result.
+
 ### First use
 
 You need a running Jul with access logging enabled, which also feeds the

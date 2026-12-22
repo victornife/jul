@@ -51,7 +51,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 | [Authentication, secrets and egress](#access-security) | all builds; optional `console`, `waf` | qualified | unavailable | unavailable | unavailable |
 | [Rate limits, quotas, admission and pacing](#traffic-protection) | all builds; optional `console` | qualified | qualified | qualified | qualified |
 | [Metrics, tracing, logs and diagnostics](#observability) | all builds; optional `otel`, `console` | qualified | unavailable | unavailable | unavailable |
-| [Configuration, reload and authority](#config-lifecycle) | all builds; optional `console` | qualified | unavailable | unavailable | partial |
+| [Configuration, reload and authority](#config-lifecycle) | all builds; optional `console` | qualified | partial | unavailable | partial |
 | [Admin API, remote CLI and admin TLS](#admin-automation) | all builds | qualified | unavailable | unavailable | unavailable |
 | [Console](#console) | needs `console` | qualified | unavailable | unavailable | unavailable |
 | [NGINX import and migration assessment](#migration) | needs `importer` | qualified | unavailable | unavailable | unavailable |
@@ -286,13 +286,14 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 - **Features:** reload-tx (Configuration reload transaction), HR-SELECTED (Selected runtime policy hot reload), AUTO-AUTH (Configuration authority and managed drift), AUTO-CONTRACT (Generated configuration contracts and route identity), Y1-08 (Zero-config + jul lint), KEYLESS-LOOPBACK (Explicit-loopback keyless zero-config startup)
 - **Build:** all builds; optional `console`
 - **Documents:** [reload-semantics.md](reload-semantics.md), [hot-reload-strategy.md](hot-reload-strategy.md), [zeroconf.md](zeroconf.md), [effective-versions.md](effective-versions.md), [generated/config-reference.md](generated/config-reference.md)
-- **CLI:** `jul check`, `jul lint`, `jul plan`, `jul apply`, `jul stage`, `jul rollback`, `jul status`
-- **Console:** Configuration
+- **CLI:** `jul check`, `jul lint`, `jul plan`, `jul apply`, `jul stage`, `jul rollback`, `jul status`, `jul diagnose`
+- **API:** `/api/v1/diagnose`, `/api/v1/config/applies/{apply_id}`, `/api/v1/status`
+- **Console:** Configuration, Operations → Diagnose
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
 | Explain | qualified | Cases: `self-contained-check-that-clause`, `command-lookup-jul-check`, `lifecycle-follow-up`, `lifecycle-switch-from-cache`, `lifecycle-switch-from-cache-full`, `reload-deadline-contract-lean`, `reload-deadline-contract-full`. | [#804](https://github.com/victornife/jul/issues/804) |
-| Diagnose | unavailable | Use jul status and jul diff. |  |
+| Diagnose | partial | A real CLI/API/Console fixture covers applied_live, no_change, supersession after rollback, and live-route response agreement. Delayed publication, competing receipts, restart and authority boundaries are unit-tested but still need live fixture evidence. | [ask-jul-diagnose.md](specs/ask-jul-diagnose.md) |
 | Propose | unavailable | Use jul plan. |  |
 | Apply/Verify | partial | Rollback preview and recovery are exercised only by the S1 fixture. | [verify-recover.md](../examples/ask-jul-baseline/diagnose/verify-recover.md) |
 

@@ -21,6 +21,7 @@ type remoteDiagnoseFlags struct {
 	question                                                string
 	pool, poolScheme                                        string
 	eventID, traceID                                        string
+	applyID                                                 string
 	sentVersion, sentBoot, targetVersion, targetBoot        string
 	askJul                                                  bool
 	askSettings                                             string
@@ -36,11 +37,12 @@ func newRemoteDiagnoseFlagSet() (*flag.FlagSet, *remoteCommon, *remoteDiagnoseFl
 	fs.StringVar(&f.scheme, "scheme", "", "request scheme: http (default) or https for TLS")
 	// Empty sends no question, so the route question also works against a
 	// server that predates the field.
-	fs.StringVar(&f.question, "question", "", "what to diagnose: route (default), cache, upstream, traffic, or waf")
+	fs.StringVar(&f.question, "question", "", "what to diagnose: route (default), cache, upstream, traffic, waf, or reload")
 	fs.StringVar(&f.pool, "pool", "", "named serving upstream for --question upstream")
 	fs.StringVar(&f.poolScheme, "pool-scheme", "", "upstream transport: http (default) or https")
 	fs.StringVar(&f.eventID, "event-id", "", "Jul-issued WAF event ID")
 	fs.StringVar(&f.traceID, "trace-id", "", "WAF trace ID hint (not an event identity)")
+	fs.StringVar(&f.applyID, "apply-id", "", "exact managed apply ID for --question reload")
 	fs.StringVar(&f.listen, "listen", "", "listener address, when several accept the host")
 	fs.StringVar(&f.requestID, "request-id", "", "X-Request-ID the request carried")
 	fs.StringVar(&f.intended, "intended-target", "", "location target or upstream name the request should reach")
@@ -71,10 +73,29 @@ func cmdRemoteDiagnose(args []string) int {
 	question := strings.ToLower(strings.TrimSpace(f.question))
 	upstreamQuestion := question == adminapi.DiagnosisQuestionUpstream
 	wafQuestion := question == adminapi.DiagnosisQuestionWAF
+	reloadQuestion := question == adminapi.DiagnosisQuestionReload
+	if reloadQuestion {
+		methodProvided := false
+		fs.Visit(func(flag *flag.Flag) {
+			if flag.Name == "method" {
+				methodProvided = true
+			}
+		})
+		if strings.TrimSpace(f.applyID) == "" {
+			return renderUsageError(common.json, "diagnose", "--apply-id is required for the reload question")
+		}
+		if f.host != "" || f.path != "" || f.listen != "" || f.requestID != "" || f.intended != "" ||
+			f.pool != "" || f.poolScheme != "" || f.eventID != "" || f.traceID != "" ||
+			f.sentVersion != "" || f.sentBoot != "" || methodProvided || f.scheme != "" {
+			return renderUsageError(common.json, "diagnose", "the reload question accepts only --apply-id and an optional target")
+		}
+	} else if strings.TrimSpace(f.applyID) != "" {
+		return renderUsageError(common.json, "diagnose", "--apply-id applies to the reload question only")
+	}
 	if upstreamQuestion && strings.TrimSpace(f.pool) == "" {
 		return renderUsageError(common.json, "diagnose", "--pool is required for the upstream question")
 	}
-	standalone := wafQuestion || upstreamQuestion && strings.TrimSpace(f.requestID) == ""
+	standalone := reloadQuestion || wafQuestion || upstreamQuestion && strings.TrimSpace(f.requestID) == ""
 	if !standalone && (strings.TrimSpace(f.host) == "" || strings.TrimSpace(f.path) == "") {
 		return renderUsageError(common.json, "diagnose", "--host and --path are required")
 	}
@@ -101,7 +122,7 @@ func cmdRemoteDiagnose(args []string) int {
 		SentUnder: optionalTarget(f.sentVersion, f.sentBoot),
 		Target:    optionalTarget(f.targetVersion, f.targetBoot),
 		Pool:      f.pool, PoolScheme: f.poolScheme,
-		EventID: f.eventID, TraceID: f.traceID,
+		EventID: f.eventID, TraceID: f.traceID, ApplyID: f.applyID,
 	}
 	if standalone {
 		req.Method = ""
@@ -125,7 +146,7 @@ func cmdRemoteDiagnose(args []string) int {
 		return renderRemoteError(common.json, "diagnose", err, r.RequestID)
 	}
 	switch question {
-	case adminapi.DiagnosisQuestionUpstream, adminapi.DiagnosisQuestionTraffic, adminapi.DiagnosisQuestionWAF:
+	case adminapi.DiagnosisQuestionUpstream, adminapi.DiagnosisQuestionTraffic, adminapi.DiagnosisQuestionWAF, adminapi.DiagnosisQuestionReload:
 		if d.Scope.Question != question {
 			return renderRemoteError(common.json, "diagnose", errors.New("the server answered a different diagnosis question"), r.RequestID)
 		}
@@ -190,6 +211,8 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 	}
 	for _, ev := range d.Evidence {
 		switch {
+		case ev.Fact == "apply_receipt" || ev.Fact == "serving_status" || ev.Fact == "pending_restart":
+			fmt.Fprintf(w, "Observed (%s):  %s\n", ev.Source, ev.Detail)
 		case ev.Traffic != nil:
 			t := ev.Traffic
 			fmt.Fprintf(w, "Observed %s: %s (%s) at %s; client status %d\n", t.Control, t.Decision, t.Category, t.Phase, ev.Status)
@@ -287,7 +310,45 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 			fmt.Fprintf(w, "Unavailable (%s):  %s\n", ev.Source, ev.Detail)
 		}
 	}
-	if d.Scope.Question != adminapi.DiagnosisQuestionCache {
+	if d.Reload != nil {
+		receipt := d.Reload
+		if receipt.ReceiptAvailable {
+			fmt.Fprintf(w, "Apply:  %s; state %s; outcome %s; mode %s\n",
+				receipt.ApplyID, receipt.State, emptyDash(string(receipt.Outcome)), emptyDash(receipt.Mode))
+			fmt.Fprintf(w, "Persisted:  %t; published: %t; receipt serving_version: %s; current relation: %s\n",
+				receipt.Persisted, receipt.Published, emptyDash(receipt.ServingVersion), receipt.ServingRelation)
+		} else {
+			fmt.Fprintf(w, "Apply:  %s; exact managed receipt unavailable; current relation: %s\n",
+				receipt.ApplyID, receipt.ServingRelation)
+		}
+		if receipt.CurrentAuthority != "" {
+			fmt.Fprintf(w, "Current config authority:  %s (%s)", receipt.CurrentAuthority, emptyDash(receipt.AuthoritySource))
+			if receipt.AuthorityState != "" {
+				fmt.Fprintf(w, " · %s", receipt.AuthorityState)
+			}
+			fmt.Fprintln(w)
+		}
+		if receipt.ReceiptAvailable && receipt.Deadline != "" {
+			fmt.Fprintf(w, "Deadline:  %s\n", receipt.Deadline)
+		}
+		for _, item := range []struct {
+			name  string
+			phase *adminapi.DiagnosisReloadPhase
+		}{{"http", receipt.HTTP}, {"stream", receipt.Stream}, {"admin", receipt.Admin}} {
+			name, phase := item.name, item.phase
+			if receipt.ReceiptAvailable && phase != nil {
+				fmt.Fprintf(w, "  %s: %s (%d ms)\n", name, phase.Status, phase.DurationMS)
+			}
+		}
+		if receipt.PendingRestart != nil {
+			fmt.Fprintf(w, "Current pending restart:  %s", receipt.PendingRestart.State)
+			if receipt.PendingRestart.StagedVersion != "" {
+				fmt.Fprintf(w, " (staged_version %s)", receipt.PendingRestart.StagedVersion)
+			}
+			fmt.Fprintln(w)
+		}
+	}
+	if d.Scope.Question != adminapi.DiagnosisQuestionCache && d.Scope.Question != adminapi.DiagnosisQuestionReload {
 		fmt.Fprintf(w, "Upstream attribution:  %s\n", d.Attribution)
 	}
 	gen := ""

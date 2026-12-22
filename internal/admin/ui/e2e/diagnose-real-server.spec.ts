@@ -139,8 +139,15 @@ test("S1 Console reviews without mutation and explains correction and recovery i
           });
           expect(route.status()).toBe(200);
           const { base_version: baseVersion } = (await route.json()) as { base_version: string };
-          expect(cli("apply", "--adopt-external", "--base-version", baseVersion, "--poll-timeout", "10s")).toMatchObject({
-            terminal: true, outcome: "no_change",
+          const adoption = cli("apply", "--adopt-external", "--base-version", baseVersion, "--poll-timeout", "10s") as {
+            apply_id: string;
+          };
+          expect(adoption).toMatchObject({ terminal: true, outcome: "no_change" });
+          const noChange = cli("diagnose", "--question", "reload", "--apply-id", adoption.apply_id)
+            .diagnosis as { code: string; reload: { apply_id: string; outcome: string; serving_relation: string } };
+          expect(noChange).toMatchObject({
+            code: "reload.outcome_observed",
+            reload: { apply_id: adoption.apply_id, outcome: "no_change", serving_relation: "current" },
           });
         }
         const requestID = await sample("PORTAL-FALLBACK");
@@ -226,6 +233,46 @@ test("S1 Console reviews without mutation and explains correction and recovery i
           await writeFile(candidate, ((await prepared.json()) as { candidate: string }).candidate, { mode: 0o600 });
           const applied = cli("apply", "--config", candidate, "--base-version", patch.base_version, "--poll-timeout", "10s");
           expect(applied).toMatchObject({ terminal: true, outcome: "applied_live" });
+          const reloadCLI = cli("diagnose", "--question", "reload", "--apply-id", String(applied.apply_id))
+            .diagnosis as {
+              code: string;
+              target: { serving_version: string };
+              reload: { apply_id: string; outcome: string; serving_relation: string };
+            };
+          const reloadAPIResponse = await api.post("/api/v1/diagnose", {
+            data: { question: "reload", apply_id: applied.apply_id },
+          });
+          expect(reloadAPIResponse.status()).toBe(200);
+          const reloadAPI = await reloadAPIResponse.json() as typeof reloadCLI;
+          expect(reloadCLI).toMatchObject({
+            code: "reload.outcome_observed",
+            reload: { apply_id: applied.apply_id, outcome: "applied_live", serving_relation: "current" },
+          });
+          expect(reloadAPI).toMatchObject({
+            code: reloadCLI.code,
+            target: { serving_version: reloadCLI.target.serving_version },
+            reload: reloadCLI.reload,
+          });
+          const missingApplyID = String(applied.apply_id).replace(/_[0-9]+$/, "_999999999");
+          const unavailableCLI = cli("diagnose", "--question", "reload", "--apply-id", missingApplyID)
+            .diagnosis as {
+              code: string;
+              reload: { apply_id: string; receipt_available: boolean };
+            };
+          expect(unavailableCLI).toMatchObject({
+            code: "evidence.observation_unavailable",
+            reload: { apply_id: missingApplyID, receipt_available: false },
+          });
+          const servingAfterApply = await status();
+          expect(reloadAPI.target.serving_version).toBe(servingAfterApply.serving_version);
+          await page.goto(`${adminURL}/operations/diagnose`);
+          await page.getByRole("radio", { name: "What happened to this exact managed apply?" }).press("Space");
+          await page.getByLabel("Exact managed apply ID").fill(String(applied.apply_id));
+          await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
+          const reloadFinding = page.getByRole("article", { name: "Diagnosis finding" });
+          await expect(reloadFinding).toContainText("reload.outcome_observed");
+          await expect(page.getByRole("region", { name: "Exact apply receipt" })).toContainText(String(applied.apply_id));
+          await expect(reloadFinding).toContainText(reloadCLI.target.serving_version);
           await explain("API-EXPECTED", 18083);
           const history = (await (await api.get("/api/v1/config/history")).json()) as {
             entries: { id: string; apply_id: string; previous_version: string }[];
@@ -242,6 +289,24 @@ test("S1 Console reviews without mutation and explains correction and recovery i
           await dialog.getByRole("button", { name: "Roll back", exact: true }).press("Enter");
           expect((await rollback).ok()).toBe(true);
           await expect.poll(async () => (await status()).serving_version).toBe(before.serving_version);
+          const historicalCLI = cli("diagnose", "--question", "reload", "--apply-id", String(applied.apply_id))
+            .diagnosis as {
+              code: string;
+              target: { serving_version: string };
+              reload: { apply_id: string; serving_relation: string };
+            };
+          expect(historicalCLI).toMatchObject({
+            code: "reload.historical",
+            target: { serving_version: before.serving_version },
+            reload: { apply_id: applied.apply_id, serving_relation: "historical" },
+          });
+          await page.goto(`${adminURL}/operations/diagnose`);
+          await page.getByRole("radio", { name: "What happened to this exact managed apply?" }).press("Space");
+          await page.getByLabel("Exact managed apply ID").fill(String(applied.apply_id));
+          await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
+          const historicalFinding = page.getByRole("article", { name: "Diagnosis finding" });
+          await expect(historicalFinding).toContainText("reload.historical");
+          await expect(historicalFinding).toContainText(before.serving_version);
         } else {
           const fixed = await readFile(resolve(root, "examples/ask-jul-baseline/fixed.toml"), "utf8");
           await deploy(source(fixed));
