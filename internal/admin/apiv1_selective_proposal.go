@@ -436,7 +436,9 @@ func proposalEvidence(f adminapi.Diagnosis, args adminapi.SelectiveProposal, now
 		stable := *h
 		stable.ProbeDirectFailures = 0
 		stable.ProbeDirectPasses = 0
-		stable.ProbeDirectFailSince = ""
+		if streak, err := time.Parse(time.RFC3339Nano, h.ProbeDirectFailSince); err == nil {
+			stable.ProbeDirectFailSince = streak.UTC().Truncate(time.Second).Format(time.RFC3339)
+		}
 		member.MemberHealth, member.Time = &stable, ""
 		expires := probe.Add(proposalEvidenceLifetime)
 		return []adminapi.DiagnosisEvidence{member}, expires, expires.After(now)

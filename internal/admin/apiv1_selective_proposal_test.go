@@ -544,12 +544,20 @@ func TestSelectiveProposalHealthBindsNativePreviewAndCandidate(t *testing.T) {
 		{"probe time before failure streak", func(p *adminapi.RouteCorrectionProposalRequest) {
 			p.Finding.Evidence[1].Time = adminapi.Timestamp(f.activated)
 		}, adminapi.CodeStaleEvidence},
+		{"new failure streak", func(p *adminapi.RouteCorrectionProposalRequest) {
+			p.Finding.Evidence[1].MemberHealth.ProbeDirectFailSince =
+				f.activated.Add(time.Second).Format(time.RFC3339Nano)
+		}, adminapi.CodeStaleEvidence},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			candidate := req
 			args := *req.Selective
 			candidate.Selective = &args
 			candidate.Finding.Evidence = slices.Clone(req.Finding.Evidence)
+			if len(candidate.Finding.Evidence) > 1 && candidate.Finding.Evidence[1].MemberHealth != nil {
+				memberHealth := *candidate.Finding.Evidence[1].MemberHealth
+				candidate.Finding.Evidence[1].MemberHealth = &memberHealth
+			}
 			tc.edit(&candidate)
 			if got := callRouteProposalError(t, s, candidate); got.Error.Code != tc.code {
 				t.Fatalf("want %s, got %+v", tc.code, got.Error)

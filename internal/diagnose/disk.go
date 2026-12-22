@@ -159,6 +159,11 @@ func sameSelection(a, b *adminapi.DiagnosisSelection) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}
+	if a.RouteID != "" && a.RouteID == b.RouteID {
+		return a.Listen == b.Listen && slices.Equal(a.ServerNames, b.ServerNames) &&
+			a.MatchType == b.MatchType && a.Match == b.Match &&
+			a.Action == b.Action && a.Target == b.Target && a.Upstream == b.Upstream
+	}
 	return a.Listen == b.Listen && slices.Equal(a.ServerNames, b.ServerNames) &&
 		a.ServerIndex == b.ServerIndex && a.LocationIndex == b.LocationIndex &&
 		a.RouteID == b.RouteID && a.MatchType == b.MatchType && a.Match == b.Match &&

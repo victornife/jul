@@ -12,7 +12,7 @@ import (
 func TestDiagnoseDiskComparesRoutingRatherThanConfigurationVersions(t *testing.T) {
 	source := &adminapi.DiagnosisSelection{
 		Listen: "127.0.0.1:8080", MatchType: "prefix", Match: "/api/",
-		Action: "proxy", Upstream: "api",
+		Action: "proxy", Upstream: "api", RouteID: "api-route",
 	}
 	serving := *source
 	for _, tc := range []struct {
@@ -61,9 +61,21 @@ func TestDiagnoseDiskComparesRoutingRatherThanConfigurationVersions(t *testing.T
 			serving: func() *adminapi.DiagnosisSelection {
 				copy := *source
 				copy.LocationIndex = 1
+				copy.RouteID = ""
 				return &copy
 			}(),
 			relation: "route_divergent", code: adminapi.DiagnosisFileActiveDivergence,
+			conclusion: adminapi.ConclusionObserved,
+		},
+		{
+			name: "same stable route moved behind unrelated location",
+			serving: func() *adminapi.DiagnosisSelection {
+				copy := *source
+				copy.RouteID = "api-route"
+				copy.LocationIndex = 4
+				return &copy
+			}(),
+			relation: "route_equivalent", code: adminapi.DiagnosisRouteSelectionObserved,
 			conclusion: adminapi.ConclusionObserved,
 		},
 		{
