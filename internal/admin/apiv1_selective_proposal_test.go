@@ -56,8 +56,12 @@ func TestSelectiveBackendTLSNameReview(t *testing.T) {
 			}
 			snapshot := deps.LiveSnapshot
 			matchesRemaining := -1
+			trackLoadedPolicy := true
 			deps.LiveSnapshot = func() server.LiveSnapshot {
 				live := snapshot()
+				if !trackLoadedPolicy {
+					return live
+				}
 				live.BackendTLSMatches = func(id, fingerprint string, roots *x509.CertPool) bool {
 					if matchesRemaining == 0 {
 						return false
@@ -89,8 +93,54 @@ func TestSelectiveBackendTLSNameReview(t *testing.T) {
 			}
 			bound := bindSelectiveReview(req, review)
 			export := callRouteProposal(t, s, bound)
-			if export.Patch == nil || export.Patch.Op != "route_set_backend_tls_server_name" || export.Patch.ServerName != "new.example" {
+			if export.Patch == nil || export.Patch.ServerNames == nil ||
+				export.Patch.Op != "route_set_backend_tls_server_name" || export.Patch.ServerName != "new.example" {
 				t.Fatalf("wrong export: %+v", export)
+			}
+			patch := patchApplyRequest{BaseVersion: bound.BaseVersion, Ops: []patchRequest{{
+				Op: export.Patch.Op, Listen: export.Patch.Listen, ServerNames: *export.Patch.ServerNames,
+				MatchType: export.Patch.MatchType, Path: export.Patch.Path, ServerName: export.Patch.ServerName,
+			}}}
+			if denied := submitSelectivePatch(t, s, "/api/config/patch/preview", patch); denied.Code != http.StatusBadRequest {
+				t.Fatalf("unbound preview: %d %s", denied.Code, denied.Body)
+			}
+			patch.ProposalReview = &bound
+			preview := submitSelectivePatch(t, s, "/api/config/patch/preview", patch)
+			var plan patchPreviewResponse
+			if preview.Code != http.StatusOK || json.Unmarshal(preview.Body.Bytes(), &plan) != nil ||
+				!plan.Valid || plan.ProposalSharingAcknowledgement == "" {
+				t.Fatalf("bound preview missing native sharing acknowledgement: %d %s", preview.Code, preview.Body)
+			}
+			trackLoadedPolicy = false
+			if got := callRouteProposalError(t, s, bound); got.Error.Code != adminapi.CodeStaleEvidence {
+				t.Fatalf("missing installed policy: %+v", got)
+			}
+			trackLoadedPolicy = true
+			unproven := req
+			unproven.Finding.Conclusion = adminapi.ConclusionUnknown
+			if got := callRouteProposalError(t, s, unproven); got.Error.Code != adminapi.CodeStaleEvidence {
+				t.Fatalf("nondecisive finding accepted: %+v", got)
+			}
+			for _, fact := range []string{"outcome", "attempt", "responder"} {
+				bad := req
+				bad.Finding.Evidence = slices.Clone(req.Finding.Evidence)
+				for _, ev := range req.Finding.Evidence {
+					if ev.Fact == fact || fact == "responder" && ev.Fact == "attempt" {
+						ev.Fact = fact
+						bad.Finding.Evidence = append(bad.Finding.Evidence, ev)
+						break
+					}
+				}
+				if got := callRouteProposalError(t, s, bad); got.Error.Code != adminapi.CodeStaleEvidence {
+					t.Fatalf("contradictory %s evidence was not refused: %+v", fact, got)
+				}
+			}
+			otherRecipe := *req.Selective
+			otherRecipe.Recipe = adminapi.ProposalRouteTarget
+			bad := req
+			bad.Selective = &otherRecipe
+			if got := callRouteProposalError(t, s, bad); got.Error.Code != adminapi.CodeInvalidRequest {
+				t.Fatalf("name accepted for non-TLS recipe: %+v", got)
 			}
 			matchesRemaining = 1
 			if got := callRouteProposalError(t, s, bound); got.Error.Code != adminapi.CodeStaleEvidence ||
@@ -119,6 +169,24 @@ func TestSelectiveBackendTLSNameReview(t *testing.T) {
 				t.Fatalf("changed generation: %+v", got)
 			}
 		})
+	}
+}
+
+func TestBackendTLSNameOperationRequiresExactVerifiedRoute(t *testing.T) {
+	cfg := newDiagnoseFixture().cfg
+	loc := &cfg.Servers[0].Locations[2]
+	loc.BackendTLS = &config.BackendTLSConfig{ServerName: "before.example", InsecureSkipVerify: true}
+	op := patchRequest{Op: "route_set_backend_tls_server_name", Listen: cfg.Servers[0].Listen,
+		MatchType: loc.Match.Type, Path: "/not-a-route", ServerName: "after.example"}
+	if _, err := applyPatch(cfg, op); err == nil {
+		t.Fatal("patch accepted a missing route")
+	}
+	op.Path = loc.Match.Path
+	if _, err := applyPatch(cfg, op); err == nil || !strings.Contains(err.Error(), "verified route-local policy") {
+		t.Fatalf("patch accepted an unverified route: %v", err)
+	}
+	if loc.BackendTLS.ServerName != "before.example" {
+		t.Fatal("ineligible patch mutated the route")
 	}
 }
 
