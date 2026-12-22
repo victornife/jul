@@ -428,7 +428,7 @@ func proposalEvidence(f adminapi.Diagnosis, args adminapi.SelectiveProposal, now
 		probe, probeErr := time.Parse(time.RFC3339Nano, member.Time)
 		activated, activatedErr := time.Parse(time.RFC3339Nano, f.Freshness.GenerationActivatedAt)
 		if err != nil || probeErr != nil || activatedErr != nil || start.Before(activated) ||
-			start.Truncate(time.Second).After(probe) || probe.After(now) {
+			start.After(probe) || probe.After(now) {
 			break
 		}
 		// Periodic probes may advance the sample and counter. A new outcome,
@@ -436,9 +436,6 @@ func proposalEvidence(f adminapi.Diagnosis, args adminapi.SelectiveProposal, now
 		stable := *h
 		stable.ProbeDirectFailures = 0
 		stable.ProbeDirectPasses = 0
-		if streak, err := time.Parse(time.RFC3339Nano, h.ProbeDirectFailSince); err == nil {
-			stable.ProbeDirectFailSince = streak.UTC().Truncate(time.Second).Format(time.RFC3339)
-		}
 		member.MemberHealth, member.Time = &stable, ""
 		expires := probe.Add(proposalEvidenceLifetime)
 		return []adminapi.DiagnosisEvidence{member}, expires, expires.After(now)

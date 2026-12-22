@@ -304,6 +304,14 @@ func (idx *retrievalIndex) rankIncluded(question string, contextQuestions []stri
 	return idx.rankCarried(question, contextQuestions, carried, includedCoverage, false)
 }
 
+func staticServingQuestion(question string) bool {
+	words := questionWords(question)
+	return slices.Contains(words, "static") &&
+		(slices.Contains(words, "file") || slices.Contains(words, "files") ||
+			slices.Contains(words, "directory") || slices.Contains(words, "serve") ||
+			slices.Contains(words, "serving"))
+}
+
 // singlesOut reports whether the question's own words point to one of the
 // distinct earlier exchanges: the topics of some turn cover them better than
 // those of every turn about different topics ("Why does that route have
@@ -376,6 +384,16 @@ func (idx *retrievalIndex) rankCarried(question string, contextQuestions []strin
 		}
 		scored = append(scored, scoredTopic{topic: t.topic, question: q, score: score, coverage: coverage})
 		best = math.Max(best, q)
+	}
+	if staticServingQuestion(question) {
+		bonus := math.Max(best, minRelevance) * carriedBonus
+		for i := range scored {
+			if scored[i].topic.ID == "http-static-file-serving" ||
+				scored[i].topic.ID == "start-serve-a-directory" {
+				scored[i].score += bonus
+				scored[i].coverage = math.Max(scored[i].coverage, secondaryCoverage)
+			}
+		}
 	}
 	if len(carried) > 0 {
 		bonus := math.Max(best, minRelevance) * carriedBonus

@@ -475,7 +475,7 @@ func TestSelectiveProposalHealthBindsNativePreviewAndCandidate(t *testing.T) {
 	hc := cfg.Upstreams[0].HealthCheck
 	hc.Host = "probe.example.test"
 	hc.Headers = map[string]string{"X-Probe-Policy": "fixture"}
-	hc.Interval = config.Duration(250 * time.Millisecond)
+	hc.Interval = config.Duration(1 * time.Second)
 	hc.Timeout = config.Duration(100 * time.Millisecond)
 	hc.ExpectStatus = []int{http.StatusAccepted}
 	raw, err := config.Marshal(cfg)
@@ -546,7 +546,7 @@ func TestSelectiveProposalHealthBindsNativePreviewAndCandidate(t *testing.T) {
 		}, adminapi.CodeStaleEvidence},
 		{"new failure streak", func(p *adminapi.RouteCorrectionProposalRequest) {
 			p.Finding.Evidence[1].MemberHealth.ProbeDirectFailSince =
-				f.activated.Add(time.Second).Format(time.RFC3339Nano)
+				f.activated.Add(250 * time.Millisecond).Format(time.RFC3339Nano)
 		}, adminapi.CodeStaleEvidence},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

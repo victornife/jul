@@ -205,6 +205,12 @@ source = "docs/compression.md"
 heading = "Config reference"
 capabilities = []
 
+[[topics]]
+id = "http-static-file-serving"
+source = "docs/core-http.md"
+heading = "Static file serving"
+capabilities = []
+
 # Feature-family coverage (#804). Operator-facing excerpts only: the full
 # documents do not fit the corpus budget. docs/ask-jul-coverage.yaml maps
 # each family to these topic ids and checks their capabilities.
