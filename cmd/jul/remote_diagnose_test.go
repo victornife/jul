@@ -430,7 +430,8 @@ func TestRemoteDiagnoseReloadUsesExactApplyID(t *testing.T) {
 			Reload: &adminapi.DiagnosisReload{
 				ApplyID: applyID, ReceiptAvailable: true, State: "terminal", Outcome: adminapi.OutcomeAppliedLive,
 				Terminal: true, Persisted: true, Published: true, ServingVersion: "ev1:current",
-				ServingRelation: "current",
+				ServingRelation: "current", Deadline: "2026-01-01T00:00:10Z",
+				HTTP: &adminapi.DiagnosisReloadPhase{Status: "ok", DurationMS: 5},
 			},
 		})
 	}))
@@ -444,12 +445,102 @@ func TestRemoteDiagnoseReloadUsesExactApplyID(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("diagnose exit code %d, stderr: %s", code, errOut.String())
 		}
-		if !strings.Contains(out.String(), applyID) || !strings.Contains(out.String(), "current relation: current") ||
-			!strings.Contains(out.String(), "managed_apply.ledger") {
-			t.Fatalf("reload diagnosis output missing exact receipt details:\n%s", out.String())
+		for _, want := range []string{
+			applyID, "current relation: current", "managed_apply.ledger",
+			"Deadline:  2026-01-01T00:00:10Z", "http: ok (5 ms)",
+		} {
+			if !strings.Contains(out.String(), want) {
+				t.Fatalf("missing %q in reload diagnosis:\n%s", want, out.String())
+			}
 		}
 	})
 	if calls != 1 {
 		t.Fatalf("diagnosis requests = %d, want 1", calls)
+	}
+}
+
+func TestRemoteDiagnoseReloadRejectsCrossQuestionArguments(t *testing.T) {
+	const applyID = "rl_abcdef123456_4"
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("invalid flags reached the server: %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer ts.Close()
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"missing apply ID", []string{"--question", "reload"}, "--apply-id is required"},
+		{"explicit default method", []string{"--question", "reload", "--apply-id", applyID, "--method", "GET"}, "accepts only --apply-id and an optional target"},
+		{"request ID", []string{"--question", "reload", "--apply-id", applyID, "--request-id", "preceding-request"}, "accepts only --apply-id and an optional target"},
+		{"apply ID on route question", []string{"--question", "route", "--apply-id", applyID, "--host", "example.test", "--path", "/"}, "--apply-id applies to the reload question only"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
+				code := cmdRemoteDiagnose(append([]string{"--endpoint", ts.URL}, tc.args...))
+				if code != 2 || out.Len() != 0 || !strings.Contains(errOut.String(), tc.want) {
+					t.Fatalf("exit %d, stdout %q, stderr %q; want usage error containing %q", code, out, errOut, tc.want)
+				}
+			})
+		})
+	}
+}
+
+func TestRenderDiagnosisReloadSeparatesStagingAndAuthorityFromServing(t *testing.T) {
+	const applyID = "rl_abcdef123456_4"
+	for _, tc := range []struct {
+		name    string
+		receipt adminapi.DiagnosisReload
+		want    []string
+		absent  string
+	}{
+		{
+			name: "staged candidate is not the serving version",
+			receipt: adminapi.DiagnosisReload{
+				ApplyID: applyID, ReceiptAvailable: true, State: "terminal", Terminal: true,
+				Outcome: adminapi.OutcomeStaged, Mode: "stage_restart", Persisted: true,
+				ServingVersion: "ev1:current", ServingRelation: "restart_required",
+				PendingRestart: &adminapi.DiagnosisPendingStage{State: "managed_staged", StagedVersion: "ev1:next"},
+			},
+			want: []string{
+				"outcome staged; mode stage_restart",
+				"Persisted:  true; published: false; receipt serving_version: ev1:current; current relation: restart_required",
+				"Current pending restart:  managed_staged (staged_version ev1:next)",
+				"Target:  serving_version ev1:current",
+			},
+			absent: "serving_version ev1:next",
+		},
+		{
+			name: "file-owned authority does not prove a reload",
+			receipt: adminapi.DiagnosisReload{
+				ApplyID: applyID, State: "unavailable", ServingRelation: "unknown",
+				CurrentAuthority: "file_owned", AuthoritySource: "explicit", AuthorityState: "file_owned_clean",
+			},
+			want: []string{
+				"Apply:  " + applyID + "; exact managed receipt unavailable; current relation: unknown",
+				"Current config authority:  file_owned (explicit) · file_owned_clean",
+				"Target:  serving_version ev1:current",
+			},
+			absent: "Persisted:",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			renderDiagnosis(&out, adminapi.Diagnosis{
+				Scope:  adminapi.DiagnosisScope{Question: adminapi.DiagnosisQuestionReload, ApplyID: applyID},
+				Target: adminapi.DiagnosisTarget{Kind: "serving", ServingVersion: "ev1:current"},
+				Reload: &tc.receipt,
+			})
+			for _, want := range tc.want {
+				if !strings.Contains(out.String(), want) {
+					t.Fatalf("missing %q in:\n%s", want, out.String())
+				}
+			}
+			if strings.Contains(out.String(), tc.absent) {
+				t.Fatalf("unexpected %q in:\n%s", tc.absent, out.String())
+			}
+		})
 	}
 }
