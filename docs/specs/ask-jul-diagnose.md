@@ -808,12 +808,13 @@ requires `status:read`.
 | Exact receipt / current evidence | Finding | Claim and next check |
 | --- | --- | --- |
 | `pending` or `finalizing` | `reload.in_progress`, `unknown` | Show the native state and deadline. `saved_not_live` remains provisional: persistence alone does not establish a serving outcome. Re-read the same apply ID after its deadline. |
-| Terminal `applied_live` and effective receipt `serving_version` equals current status | `reload.outcome_observed`, `observed` | The exact apply published, and its effective serving fingerprint is still current. |
-| Terminal `applied_degraded` and effective receipt version equals current status | `reload.outcome_observed`, `observed` | The exact apply is serving, but display bounded HTTP/stream/admin subsystem status and direct the operator to inspect any failed or timed-out phase. |
+| Terminal `applied_live` or `applied_degraded`, matching effective fingerprint and publication identity | `reload.outcome_observed`, `observed` | The exact published activation is current. For degraded outcomes show bounded subsystem status and direct the operator to inspect failed or timed-out phases. |
+| Terminal outcome with matching fingerprint but no publication identity | `reload.outcome_observed`, `observed` | The receipt's outcome and fingerprint match are observed separately; the match alone does not establish that the exact operation is current. |
 | Terminal `no_change`, `published=false`, and effective receipt version equals current status | `reload.outcome_observed`, `observed` | Preserve `no_change`. Persisted source or metadata may differ without a new serving generation. |
 | Terminal `not_applied`, `published=false`, and receipt version equals current status | `reload.outcome_observed`, `observed` | The rejected change was not published; the matching effective receipt version identifies the still-serving configuration. |
-| Terminal recognized outcome, but receipt effective version differs from current status | `reload.historical`, `unknown` | The receipt is historical. Use current status to describe what serves now; do not attribute a later publish to this apply. |
-| Terminal `staged`, with native current status `managed_staged` | `reload.restart_staged`, `observed` | A managed restart is staged, not serving. If current status no longer reports the stage, do not claim it remains pending. |
+| Terminal recognized outcome without a comparable serving fingerprint | `evidence.observation_unavailable`, `unknown` | Preserve the receipt's outcome (for example `not_applied` after a preparation failure), but do not attribute the independently observed serving identity to that receipt. |
+| Terminal recognized outcome, but receipt effective version or known publication identity differs from current status | `reload.historical`, `unknown` | The receipt is historical, including a later return to the same fingerprint. Use current status to describe what serves now. |
+| Terminal `staged`, current `managed_staged`, and comparable staged candidate fingerprints match | `reload.restart_staged`, `observed` | The recorded candidate matches the pending candidate, not serving; fingerprint equality alone does not prove which stage operation is current. A differing candidate is historical; missing comparison evidence is unknown. |
 | Malformed ID or inconsistent lifecycle/outcome fields | `evidence.malformed` or `evidence.inconsistent`, `unknown` | Do not infer success from a partial or contradictory receipt. |
 | Valid ID with no retained record, including expired/evicted records | `evidence.observation_unavailable`, `unknown` | Name the exact receipt as unavailable; inspect the native history or status path if retained. |
 | Boot-scoped ID from another process | `evidence.stale_generation`, `unknown` | The old process-local ledger cannot prove the current outcome. |
@@ -823,10 +824,19 @@ requires `status:read`.
 Only effective serving identities in the `ev1:` domain are compared:
 the receipt's `ReloadResult.ServingVersion` and current status's
 `serving_version`. Persisted/source `base_version` and canonical disk
-fingerprints are a different domain and are not compared. A separate current
-pending-restart read is the only source for staged/restart state. The finding
+fingerprints are a different domain and are not compared. Current-publication
+claims also require matching process-local activation identities recorded at
+publication. A separate current pending-restart read is the only source for
+staged/restart state and is compared with the receipt's staged effective
+candidate. Both reads are subject to the diagnosis duration and concurrency
+budgets. The finding
 retains the receipt's persisted status and safe subsystem outcomes but omits
 free-form errors and configuration bytes.
+
+The [exact reload walkthrough](../../examples/ask-jul-baseline/diagnose/README.md#exact-reload-walkthrough)
+checks the real CLI, Admin API and embedded Console against native receipts
+and data-plane responses. It qualifies only reload diagnosis; it does not
+compare file and serving route simulations.
 
 ## Decision request for #62 / #113
 

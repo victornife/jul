@@ -13,7 +13,7 @@
 # Scope:
 #   - every *.toml at the repository root (server*.toml, dev-server.toml)
 #   - every scripts/burn-in/*.toml profile
-#   - every examples/**/jul.toml and examples/migrate/imported.toml
+#   - every *.toml under examples/, except the non-deployment TOML below
 #
 # Deliberately out of scope:
 #   - examples/rust-proxy/Cargo.toml and examples/rust-proxy/.cargo/config.toml
@@ -122,6 +122,10 @@ done
 echo "== examples/"
 while IFS= read -r -d '' f; do
 	case "$f" in
+	examples/ask-jul-baseline/diagnose/reload.toml)
+		FIXTURE_ADMIN_TOKEN=placeholder-token-for-config-check check "$f"
+		continue
+		;;
 	examples/plugins/signed-url/jul.toml)
 		# Opaque guest parameters are runtime-checked; build the shipped source
 		# and validate the sample with the same CWD semantics as its recipe.

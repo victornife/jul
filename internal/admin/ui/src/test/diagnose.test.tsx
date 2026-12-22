@@ -932,14 +932,27 @@ describe("diagnose panel", () => {
       },
     };
     const api = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
-      expect(requestBody(init)).toEqual({
-        question: "reload",
-        apply_id: "rl_abcdef123456_4",
-      });
+      const body = requestBody(init);
+      if (body.question !== "reload") {
+        expect(body.request_id).toBe("previous-request");
+        return Promise.resolve(json(finding()));
+      }
+      expect(body).toEqual({ question: "reload", apply_id: "rl_abcdef123456_4" });
       return Promise.resolve(json(d));
     });
     globalThis.fetch = api;
     renderDiagnosePanel();
+    fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
+      target: { value: "127.0.0.1" },
+    });
+    fireEvent.change(screen.getByLabelText("Path (no query)"), {
+      target: { value: "/api/" },
+    });
+    fireEvent.change(screen.getByLabelText("Request ID (X-Request-ID)"), {
+      target: { value: "previous-request" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    await screen.findByText("evidence.target_unattributed");
     fireEvent.click(screen.getByLabelText("What happened to this exact managed apply?"));
     fireEvent.change(screen.getByLabelText("Exact managed apply ID"), {
       target: { value: "rl_abcdef123456_4" },
@@ -951,7 +964,7 @@ describe("diagnose panel", () => {
     expect(screen.getByLabelText("Reload evidence")).toHaveTextContent("managed_apply.ledger");
     expect(screen.getByText("current", { exact: true })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Open Ask Jul/ })).not.toBeInTheDocument();
-    expect(api).toHaveBeenCalledTimes(1);
+    expect(api).toHaveBeenCalledTimes(2);
   });
 
   it("sends the scope and renders simulation, observation and attribution separately", async () => {

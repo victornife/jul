@@ -24,18 +24,21 @@ const (
 // ReloadInput contains one exact managed-apply receipt and an independent
 // current serving snapshot. The classifier performs no reads or mutations.
 type ReloadInput struct {
-	Scope           adminapi.DiagnosisScope
-	Target          adminapi.DiagnosisTarget
-	Authority       string
-	AuthoritySource string
-	AuthorityState  string
-	Activated       time.Time
-	Now             time.Time
-	Reference       string
-	Receipt         *adminapi.DiagnosisReload
-	EvidenceReads   int
-	RecordsRead     int
-	BytesRead       int
+	Scope                  adminapi.DiagnosisScope
+	Target                 adminapi.DiagnosisTarget
+	Authority              string
+	AuthoritySource        string
+	AuthorityState         string
+	Activated              time.Time
+	Now                    time.Time
+	Reference              string
+	Receipt                *adminapi.DiagnosisReload
+	PublicationActivation  uint64
+	CurrentActivation      uint64
+	StagedCandidateVersion string
+	EvidenceReads          int
+	RecordsRead            int
+	BytesRead              int
 }
 
 // DiagnoseReload classifies an exact managed-apply receipt against the
@@ -209,20 +212,28 @@ func DiagnoseReload(in ReloadInput) adminapi.Diagnosis {
 			d.Summary = "The receipt records " + string(receipt.Outcome) + ", but its serving fingerprint cannot be compared with the current serving identity."
 			return d
 		}
-		if receipt.ServingVersion != in.Target.ServingVersion {
+		publicationKnown := receipt.Published && in.PublicationActivation != 0 && in.CurrentActivation != 0
+		if receipt.ServingVersion != in.Target.ServingVersion ||
+			(publicationKnown && in.PublicationActivation != in.CurrentActivation) {
 			receipt.ServingRelation = "historical"
 			d.Reload = &receipt
 			d.Code = adminapi.DiagnosisReloadHistorical
-			d.Summary = "The exact receipt records " + string(receipt.Outcome) + ", but a different serving fingerprint is current. Treat this receipt as historical."
+			d.Summary = "The exact receipt records " + string(receipt.Outcome) + ", but its serving identity is no longer current. Treat this receipt as historical."
 			d.NextCheck.Confirm = "Use the current serving_version and boot_id below for what serves now; inspect the exact newer apply receipt or restart evidence separately."
 			return d
 		}
-		receipt.ServingRelation = "current"
+		receipt.ServingRelation = "fingerprint_matches"
+		if publicationKnown {
+			receipt.ServingRelation = "current"
+		}
 		d.Reload = &receipt
 		d.Code = adminapi.DiagnosisReloadOutcomeObserved
 		d.Conclusion = adminapi.ConclusionObserved
 		d.Freshness.State = "current"
 		d.Summary = reloadOutcomeSummary(receipt.Outcome)
+		if receipt.ServingRelation == "fingerprint_matches" {
+			d.Summary += " The matching fingerprint alone does not establish that this operation's publication is current."
+		}
 		return d
 	case adminapi.OutcomeSavedNotLive:
 		d.Code = adminapi.DiagnosisInconsistent
@@ -248,11 +259,26 @@ func DiagnoseReload(in ReloadInput) adminapi.Diagnosis {
 			d.Summary = "The apply receipt records a staged restart, but current native status no longer reports managed_staged."
 			return d
 		}
+		if in.StagedCandidateVersion == "" || receipt.PendingRestart.StagedVersion == "" ||
+			receipt.PendingRestart.VersionComparison != "same_context" {
+			receipt.ServingRelation = "unknown"
+			d.Reload = &receipt
+			d.Code = adminapi.DiagnosisObservationUnavailable
+			d.Summary = "A managed restart is staged, but the exact receipt's staged candidate cannot be compared with the current pending candidate."
+			return d
+		}
+		if in.StagedCandidateVersion != receipt.PendingRestart.StagedVersion {
+			receipt.ServingRelation = "historical"
+			d.Reload = &receipt
+			d.Code = adminapi.DiagnosisReloadHistorical
+			d.Summary = "The exact receipt staged a different candidate from the one currently pending; treat the receipt as historical."
+			return d
+		}
 		receipt.ServingRelation = "restart_required"
 		d.Reload = &receipt
 		d.Code = adminapi.DiagnosisReloadRestartStaged
 		d.Conclusion = adminapi.ConclusionObserved
-		d.Summary = "The exact apply receipt and current native status confirm a managed restart is staged; the staged configuration is not claimed to be serving."
+		d.Summary = "The exact receipt's staged candidate fingerprint matches the current managed pending candidate; this does not prove which stage operation is current, and the staged configuration is not claimed to be serving."
 		return d
 	case adminapi.OutcomeOwnedNotServing:
 		receipt.ServingRelation = "unknown"

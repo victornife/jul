@@ -51,7 +51,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 | [Authentication, secrets and egress](#access-security) | all builds; optional `console`, `waf` | qualified | unavailable | unavailable | unavailable |
 | [Rate limits, quotas, admission and pacing](#traffic-protection) | all builds; optional `console` | qualified | qualified | qualified | qualified |
 | [Metrics, tracing, logs and diagnostics](#observability) | all builds; optional `otel`, `console` | qualified | unavailable | unavailable | unavailable |
-| [Configuration, reload and authority](#config-lifecycle) | all builds; optional `console` | qualified | partial | unavailable | partial |
+| [Configuration, reload and authority](#config-lifecycle) | all builds; optional `console` | qualified | qualified | unavailable | partial |
 | [Admin API, remote CLI and admin TLS](#admin-automation) | all builds | qualified | unavailable | unavailable | unavailable |
 | [Console](#console) | needs `console` | qualified | unavailable | unavailable | unavailable |
 | [NGINX import and migration assessment](#migration) | needs `importer` | qualified | unavailable | unavailable | unavailable |
@@ -293,7 +293,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
 | Explain | qualified | Cases: `self-contained-check-that-clause`, `command-lookup-jul-check`, `lifecycle-follow-up`, `lifecycle-switch-from-cache`, `lifecycle-switch-from-cache-full`, `reload-deadline-contract-lean`, `reload-deadline-contract-full`. | [#804](https://github.com/victornife/jul/issues/804) |
-| Diagnose | partial | A real CLI/API/Console fixture covers applied_live, no_change, supersession after rollback, and live-route response agreement. Delayed publication, competing receipts, restart and authority boundaries are unit-tested but still need live fixture evidence. | [ask-jul-diagnose.md](specs/ask-jul-diagnose.md) |
+| Diagnose | qualified | Exact managed-apply reload diagnosis only. Native CLI/API/Console checks cover delayed publication, no-change, rejection, degradation, competing receipts, restart staging and stale boots, read-grant loss, target switches, and the file-owned boundary. This does not qualify disk-versus-serving route simulation. | [README.md](../examples/ask-jul-baseline/diagnose/README.md) |
 | Propose | unavailable | Use jul plan. |  |
 | Apply/Verify | partial | Rollback preview and recovery are exercised only by the S1 fixture. | [verify-recover.md](../examples/ask-jul-baseline/diagnose/verify-recover.md) |
 

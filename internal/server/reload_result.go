@@ -70,9 +70,12 @@ type ReloadResult struct {
 	Outcome        ReloadOutcome `json:"outcome"`
 	Persisted      bool          `json:"persisted"`
 	Published      bool          `json:"published"`
-	TimedOut       bool          `json:"timed_out"`
-	TimedOutPhase  string        `json:"timed_out_phase,omitempty"`
-	FailedPhase    string        `json:"failed_phase,omitempty"`
+	// Publication identity is process-local evidence for correlating a receipt
+	// with a live snapshot, not an externally persisted version.
+	PublicationActivation uint64 `json:"-"`
+	TimedOut              bool   `json:"timed_out"`
+	TimedOutPhase         string `json:"timed_out_phase,omitempty"`
+	FailedPhase           string `json:"failed_phase,omitempty"`
 	// PhaseDurations records wall-clock time spent in each named reload phase
 	// (resolve/validate/lifecycle/change_assessment/prepare/stage_listeners/
 	// publish/activate) in

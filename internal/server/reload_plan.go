@@ -116,7 +116,8 @@ type ReloadPlan struct {
 	hasDeferredUnaryDrain bool
 
 	// published is true once Publish has succeeded; it gates Abort safety.
-	published bool
+	published     bool
+	newActivation bool
 	// phaseDurations records wall-clock time spent in each named phase.
 	phaseDurations map[string]time.Duration
 	publishGuard   *PublishGuard
@@ -173,6 +174,7 @@ func (p *ReloadPlan) PublishInspectionLimitsOnly() error {
 	if guestWarning != nil && p.s.log != nil {
 		p.s.log.Warn("inspection configuration below a minimum", "error", guestWarning)
 	}
+	p.newActivation = true
 	p.AdoptMetadata()
 	p.PreparedAdmin.Abort()
 	p.published = true
@@ -579,6 +581,7 @@ func (p *ReloadPlan) Publish() (retirePrev func(), err error) {
 			p.published = true
 		}
 	}()
+	p.newActivation = true
 	if p.pacingTuningOnly && pacingPublished {
 		if err := p.ctx.Err(); err != nil {
 			return nil, fmt.Errorf("publish: %w", err)
@@ -796,14 +799,17 @@ func (p *ReloadPlan) runtimeState(gen uint64) *runtimeState {
 	if p.EffectiveVersion == "" {
 		p.EffectiveVersion = p.s.versions.Config(p.s.cfg)
 	}
-	return &runtimeState{
+	state := &runtimeState{
 		PluginModules:    p.s.loadedPluginModuleDigests(),
 		EffectiveVersion: p.EffectiveVersion,
 		EffectiveConfig:  p.s.cfg,
 		RawConfig:        p.s.rawCfg,
 		Listeners:        p.s.boundListenerSnapshot(),
 		Generation:       gen,
+		newActivation:    p.newActivation,
 	}
+	p.newActivation = false
+	return state
 }
 
 // Activate releases the staged TCP listeners to accept connections. It must be

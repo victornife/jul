@@ -1055,7 +1055,7 @@ export function DiagnosePanel() {
             ...(traceId.trim() ? { trace_id: traceId.trim() } : {}),
             ...(wafRequestId.trim() ? { request_id: wafRequestId.trim() } : {}),
           }
-        : requestId.trim()
+        : !reloadQuestion && requestId.trim()
           ? { request_id: requestId.trim() }
           : {}),
       ...(question === "route" && intended.trim() ? { intended_target: intended.trim() } : {}),

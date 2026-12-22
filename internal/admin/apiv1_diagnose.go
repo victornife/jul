@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"jul/internal/adminapi"
@@ -318,11 +319,73 @@ func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.D
 	return diagnose.Diagnose(in), reads, nil
 }
 
+// startDiagnosisWorker returns nil when the principal already has a worker.
+// The worker, not the waiting request, releases the slot before delivering
+// the result, even if the request has timed out.
+func startDiagnosisWorker[T any](s *Server, r *http.Request, read func() T) <-chan T {
+	principal := s.callerPrincipal(r)
+	if _, busy := s.diagnoses.LoadOrStore(principal, struct{}{}); busy {
+		return nil
+	}
+	ready := make(chan T, 1)
+	go func() {
+		result := read()
+		s.diagnoses.Delete(principal)
+		ready <- result
+	}()
+	return ready
+}
+
 func (s *Server) diagnoseReload(
 	ctx context.Context,
 	r *http.Request,
 	scope adminapi.DiagnosisScope,
 	req adminapi.DiagnoseRequest,
+) (adminapi.Diagnosis, int, error) {
+	var completed atomic.Int32
+	stopped := func() (adminapi.Diagnosis, int, error) {
+		reads := int(completed.Load())
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return adminapi.Diagnosis{}, reads, ctx.Err()
+		}
+		return diagnose.DiagnoseReload(diagnose.ReloadInput{
+			Scope: scope, Now: time.Now(), Reference: diagnose.ReloadReferenceLimitReached, EvidenceReads: reads,
+		}), reads, nil
+	}
+	if ctx.Err() != nil {
+		return stopped()
+	}
+	type result struct {
+		diagnosis adminapi.Diagnosis
+		reads     int
+		err       error
+	}
+	ready := startDiagnosisWorker(s, r, func() result {
+		d, reads, err := s.diagnoseReloadRead(ctx, r, scope, req, &completed)
+		return result{d, reads, err}
+	})
+	if ready == nil {
+		d, reads, err := stopped()
+		d.Summary = "Another diagnosis by this principal is in progress."
+		return d, reads, err
+	}
+	select {
+	case got := <-ready:
+		if ctx.Err() != nil {
+			return stopped()
+		}
+		return got.diagnosis, got.reads, got.err
+	case <-ctx.Done():
+		return stopped()
+	}
+}
+
+func (s *Server) diagnoseReloadRead(
+	ctx context.Context,
+	r *http.Request,
+	scope adminapi.DiagnosisScope,
+	req adminapi.DiagnoseRequest,
+	completed *atomic.Int32,
 ) (adminapi.Diagnosis, int, error) {
 	if err := ctx.Err(); err != nil {
 		if errors.Is(err, context.Canceled) {
@@ -337,8 +400,9 @@ func (s *Server) diagnoseReload(
 	target := s.diagnosisTarget(live)
 	in := diagnose.ReloadInput{
 		Scope: scope, Target: target, Activated: live.ActivatedAt, Now: time.Now(),
-		EvidenceReads: 1,
+		EvidenceReads: 1, CurrentActivation: live.ActivationID,
 	}
+	completed.Store(int32(in.EvidenceReads))
 	var projectionErr error
 	if !callerHas(r, rbac.StatusRead) || auth != s.currentAuth() {
 		in.Reference = diagnose.ReloadReferenceDenied
@@ -363,6 +427,7 @@ func (s *Server) diagnoseReload(
 			case s.deps.ManagedApplies == nil:
 				in.Reference = diagnose.ReloadReferenceUnavailable
 				in.EvidenceReads++
+				completed.Store(int32(in.EvidenceReads))
 			default:
 				if err := ctx.Err(); errors.Is(err, context.Canceled) {
 					return adminapi.Diagnosis{}, in.EvidenceReads, err
@@ -372,15 +437,24 @@ func (s *Server) diagnoseReload(
 				}
 				in.EvidenceReads++
 				record, found := s.deps.ManagedApplies.Get(scope.ApplyID)
+				completed.Store(int32(in.EvidenceReads))
 				if !found {
 					in.Reference = diagnose.ReloadReferenceUnavailable
 					break
 				}
 				in.RecordsRead = 1
 				in.Reference = diagnose.ReloadReferenceFound
+				if record.Result.Reload != nil {
+					in.PublicationActivation = record.Result.Reload.PublicationActivation
+				}
+				if record.Result.PendingRestart != nil &&
+					record.Result.PendingRestart.State == "managed_staged" {
+					in.StagedCandidateVersion = record.Result.PendingRestart.StagedVersion
+				}
 				pending := s.pendingRestartState()
 				if s.deps.PendingRestart != nil {
 					in.EvidenceReads++
+					completed.Store(int32(in.EvidenceReads))
 				}
 				in.Receipt = diagnosisReloadReceipt(record, pending)
 				in.Receipt.ReceiptAvailable = true
@@ -404,11 +478,12 @@ func (s *Server) diagnoseReload(
 	if auth != s.currentAuth() {
 		in.Reference = diagnose.ReloadReferenceDenied
 		in.Receipt = nil
-	} else if afterTarget != target {
+	} else if afterTarget != target || after.ActivationID != live.ActivationID || !after.ActivatedAt.Equal(live.ActivatedAt) {
 		in.Reference = diagnose.ReloadReferenceTargetChanged
 		in.Receipt = nil
 		in.Target = afterTarget
 		in.Activated = after.ActivatedAt
+		in.CurrentActivation = after.ActivationID
 	} else {
 		authorityAfter := s.currentAuthority()
 		if in.Authority != "" && (authorityAfter.Mode != in.Authority ||
@@ -453,9 +528,6 @@ func diagnosisReloadReceipt(record ManagedApplyRecord, pending adminapi.PendingR
 	if receipt.PersistedVersion == "" {
 		receipt.PersistedVersion = result.PersistedVersion
 	}
-	if receipt.ServingVersion == "" {
-		receipt.ServingVersion = result.ServingVersion
-	}
 	if result.Reload != nil {
 		reload := result.Reload
 		receipt.Outcome = adminapi.ReloadOutcome(reload.Outcome)
@@ -466,9 +538,6 @@ func diagnosisReloadReceipt(record ManagedApplyRecord, pending adminapi.PendingR
 		}
 		if receipt.DesiredVersion == "" {
 			receipt.DesiredVersion = reload.DesiredVersion
-		}
-		if receipt.ServingVersion == "" {
-			receipt.ServingVersion = reload.ServingVersion
 		}
 		if receipt.StartedAt == "" && !reload.StartedAt.IsZero() {
 			receipt.StartedAt = adminapi.Timestamp(reload.StartedAt)

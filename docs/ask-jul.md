@@ -759,11 +759,14 @@ jul diagnose --question reload --apply-id rl_abcdef123456_4 \
 This question requires `status:read`, is provider-off, and makes no changes.
 Pending and finalizing transactions (including `saved_not_live`) are
 provisional. Re-read the same ID with `jul status --apply-id ID --json` after
-the reported deadline; a terminal receipt is described as historical if its
-effective `serving_version` differs from current status. `no_change` remains
-`no_change`: persisted source or metadata may change without a new published
-generation. A staged restart is shown only when current native status reports
-it. Source `base_version` and persisted fingerprints are not comparable to
+the reported deadline; a terminal receipt is historical if its effective
+`serving_version` or recorded publication identity differs from current
+status. A matching fingerprint alone does not establish that the same
+publication is current. `no_change` remains `no_change`: persisted source or
+metadata may change without a new published generation. A staged restart is
+reported only when its recorded candidate fingerprint matches the current
+managed pending candidate; that match does not prove which stage operation is
+current. Source `base_version` and persisted fingerprints are not comparable to
 the effective serving identity. If the record is missing, expired, malformed,
 from another boot, or inaccessible, the finding says what could not be
 established. A file-owned reload without a compatible managed receipt is not

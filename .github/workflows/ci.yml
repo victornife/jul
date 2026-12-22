@@ -1071,7 +1071,7 @@ jobs:
         env:
           JUL_DIAGNOSE_NO_WAF: "1"
         run: pnpm --dir ${{ env.CONSOLE_UI }} exec playwright test --project=diagnose-real-server --grep 'Diagnose never shows a resolved secret'
-      - name: Native selective proposal, publication and recovery
+      - name: Native reload diagnosis, selective proposal, publication and recovery
         shell: bash
         env:
           PLAYWRIGHT_HTML_OUTPUT_DIR: ${{ runner.temp }}/selective-browser-evidence
@@ -1081,10 +1081,10 @@ jobs:
           export JUL_S1_CONSOLE_BIN="$RUNNER_TEMP/selective-console"
           export JUL_SELECTIVE_LEAN_BIN="$RUNNER_TEMP/selective-lean"
           mkdir "$GOCOVERDIR"
-          pkgs=jul/cmd/jul,jul/internal/admin,jul/internal/adminclient,jul/internal/adminapi,jul/internal/app,jul/internal/middleware,jul/internal/observability,jul/internal/router,jul/internal/upstream
+          pkgs=jul/cmd/jul,jul/internal/admin,jul/internal/adminclient,jul/internal/adminapi,jul/internal/app,jul/internal/diagnose,jul/internal/middleware,jul/internal/observability,jul/internal/router,jul/internal/server,jul/internal/upstream
           go build -cover -coverpkg "$pkgs" -o "$JUL_SELECTIVE_LEAN_BIN" ./cmd/jul
           go build -tags console -cover -coverpkg "$pkgs" -o "$JUL_S1_CONSOLE_BIN" ./cmd/jul
-          pnpm --dir "$CONSOLE_UI" exec playwright test --project=diagnose-real-server --grep 'S1 Console|native selective reviews' --reporter=github,html
+          pnpm --dir "$CONSOLE_UI" exec playwright test --project=diagnose-real-server --grep 'S1 Console|Reload Diagnose tracks|native selective reviews' --reporter=github,html
           go tool covdata textfmt -i="$GOCOVERDIR" -o selective-live.cover
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         if: always()

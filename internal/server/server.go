@@ -389,19 +389,31 @@ type runtimeState struct {
 	// ActivatedAt is when this generation and effective version began serving.
 	// It is stamped after the handler swap, so a request record older than it
 	// may belong to an earlier generation.
-	ActivatedAt time.Time
+	ActivatedAt   time.Time
+	ActivationID  uint64
+	newActivation bool
 }
 
 // storeRuntimeState publishes state, stamping when it began serving. A
 // republication of the same generation and effective version, such as a
 // listener-set refresh, keeps the earlier activation time.
 func (s *Server) storeRuntimeState(state *runtimeState) {
-	if prev := s.runtimeState.Load(); prev != nil && !prev.ActivatedAt.IsZero() &&
-		prev.Generation == state.Generation && prev.EffectiveVersion == state.EffectiveVersion {
+	prev := s.runtimeState.Load()
+	same := prev != nil && !prev.ActivatedAt.IsZero() &&
+		prev.Generation == state.Generation && prev.EffectiveVersion == state.EffectiveVersion
+	if same {
 		state.ActivatedAt = prev.ActivatedAt
 	} else {
 		state.ActivatedAt = time.Now()
 	}
+	if prev == nil {
+		state.ActivationID = 1
+	} else if !same || state.newActivation {
+		state.ActivationID = prev.ActivationID + 1
+	} else {
+		state.ActivationID = prev.ActivationID
+	}
+	state.newActivation = false
 	s.runtimeState.Store(state)
 }
 
@@ -648,6 +660,9 @@ type LiveSnapshot struct {
 	// ActivatedAt is when Generation and EffectiveVersion began serving. A
 	// request recorded before it cannot be attributed to this snapshot.
 	ActivatedAt time.Time
+	// ActivationID distinguishes process-local publications even if an earlier
+	// effective version is later restored.
+	ActivationID uint64
 }
 
 // ReadPoolHealth reads a named pool from the same generation snapshot that
@@ -689,6 +704,7 @@ func (s *Server) LiveSnapshot() LiveSnapshot {
 			Generation:       rs.Generation,
 			Exchanges:        s.exchanges,
 			ActivatedAt:      rs.ActivatedAt,
+			ActivationID:     rs.ActivationID,
 		}
 	}
 	return LiveSnapshot{Listeners: map[string]BoundListenerInfo{}, Exchanges: s.exchanges}
@@ -1569,6 +1585,13 @@ func (s *Server) redactUnionLocked() redact.State {
 	return merged
 }
 
+func recordPublicationIdentity(result *ReloadResult, before, after LiveSnapshot) {
+	if after.Generation == 0 || after.ActivationID == 0 || before.ActivationID == after.ActivationID {
+		return
+	}
+	result.PublicationActivation = after.ActivationID
+}
+
 func reloadContextTimedOut(ctx context.Context) bool {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return true
@@ -1773,6 +1796,7 @@ func (s *Server) doReload(req ReloadRequest) {
 	}
 
 	if plan.inspectionLimitsOnly {
+		before := s.LiveSnapshot()
 		if err := plan.PublishInspectionLimitsOnly(); err != nil {
 			plan.Abort()
 			result.CompletedAt = time.Now()
@@ -1791,6 +1815,7 @@ func (s *Server) doReload(req ReloadRequest) {
 		result.DurationMS = time.Since(plan.start).Milliseconds()
 		result.Outcome = ReloadAppliedLive
 		result.Published = true
+		recordPublicationIdentity(&result, before, s.LiveSnapshot())
 		result.ServingVersion = s.LiveSnapshot().EffectiveVersion
 		result.HTTP = ReloadSubsystemResult{Status: ReloadSubsystemSkipped}
 		result.Stream = ReloadSubsystemResult{Status: ReloadSubsystemSkipped}
@@ -1906,6 +1931,7 @@ func (s *Server) doReload(req ReloadRequest) {
 	}
 
 	// Phase 7: publish — this is the point of no return.
+	beforePublication := s.LiveSnapshot()
 	if _, err := plan.Publish(); err != nil {
 		plan.Abort()
 		result.CompletedAt = time.Now()
@@ -1921,6 +1947,7 @@ func (s *Server) doReload(req ReloadRequest) {
 		return
 	}
 	result.Published = true
+	recordPublicationIdentity(&result, beforePublication, s.LiveSnapshot())
 	result.PluginModules = plan.pluginChanges
 	result.CacheCutover = plan.cacheCutover
 

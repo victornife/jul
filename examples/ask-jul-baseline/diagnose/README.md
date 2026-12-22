@@ -9,6 +9,32 @@ To continue the approved S1 route correction through verification and
 human-operated recovery, and to verify the operator-authored P1 change (#814),
 use the [verify/recover runbook](verify-recover.md).
 
+## Exact reload walkthrough
+
+With Go, Node, pnpm, the Console dependencies and Playwright Chromium already
+installed, run from the repository root:
+
+```bash
+pnpm --dir internal/admin/ui run build
+pnpm --dir internal/admin/ui exec playwright test --project=diagnose-real-server \
+  --grep 'S1 Console|Reload Diagnose tracks'
+```
+
+The tests use disposable directories, generated credentials and loopback only.
+They run `jul check` on the configurations, then compare the API finding with
+CLI JSON and the finding rendered by the embedded Console. The provider is off.
+Ports 18081, 18082, 18083 and 18090 must be free. Expect `2 passed`.
+
+| Walkthrough | Native evidence |
+| --- | --- |
+| `S1 Console` | A comment-only managed apply is `no_change`. A route correction publishes, a rollback restores the old route, and a later apply restoring the first fingerprint does not make the first receipt current. An unavailable ID stays unavailable. Revoking `status:read` removes access through all three surfaces. A second restart stage supersedes the first, and restarting makes its old boot-scoped receipt stale. An owner-operated file reload changes the live route without creating a managed receipt. The Console can switch from a populated request diagnosis to reload. |
+| `Reload Diagnose tracks` | [reload.toml](reload.toml) runs against the real coordinator, reload loop, ledger and Admin handler in a test-only Console build, with a Lean CLI. A controlled preparation failure is rejected and restores the old source; a controlled stream failure after publication leaves HTTP serving the new route. A gated reload returns `202 saved_not_live`; the new bytes are on disk while the old route still serves. Releasing preparation makes the same ID terminal `applied_live`, and the earlier degraded receipt becomes historical. Switching the Console's expected serving version discards an outstanding response for the old target. The changed route has a distinct marker and `/control` is unchanged. |
+
+The fault hooks exist only in the Go test binary. The delayed case advances
+the coordinator's wait clock separately from the real reload deadline, so
+the provisional state can be checked without sleeping or making publication
+depend on runner timing.
+
 | File | Purpose |
 | --- | --- |
 | `lab-overlay.toml.in` | Fragment adding a JSON access-log file, a loopback admin listener on 18090 with a finite fixture-only read budget, and five RBAC principals: an admin, the diagnosis reader (`status:read` and `observability:read`), the cache reader (adds `cache:inspect`), and two negative controls holding only `status:read` or only `ask:use`. Not a standalone configuration. |

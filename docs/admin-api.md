@@ -677,12 +677,15 @@ sends no traffic, never reads the configuration file on disk, and does not need
   differs from the live target, or the record's own `generation` is not the
   serving one, the request belongs to another generation and the finding is
   `evidence.stale_generation`.
-  A reload receipt is current only when its effective `serving_version` equals
-  the independently-read current `serving_version`. Persisted/source
+  A published reload receipt is current only when its recorded process-local
+  activation and effective `serving_version` both match the independently-read
+  current snapshot. Without activation evidence, fingerprint equality is
+  reported as `fingerprint_matches`, not proof of the current operation. Persisted/source
   `base_version` values are a different identity domain and are never compared
   with `serving_version`. Pending, finalizing and `saved_not_live` receipts are
-  provisional; staged state is shown only when current native pending-restart
-  status confirms it.
+  provisional; staged state requires a matching recorded candidate and current
+  native pending-restart fingerprint. Matching candidates do not prove which
+  stage operation is current.
 - **Budgets:** one request ID, at most 512 tail records and 1 MiB of record
   data, 2 seconds, and one diagnosis at a time per principal. Hitting a budget
   yields `evidence.limit_reached` with no conclusion. The duration budget
