@@ -904,6 +904,10 @@ the raw error, host, certificate subject or file path becoming a label:
 `client_certificate` · `certificate_expired` · `certificate_invalid` ·
 `tls_version` · `tls_handshake` · `tls_other`
 
+The category is as specific as the verifier's evidence. A native trust store
+can report a generic certificate rejection, which Jul records as `tls_other`
+rather than guessing that the authority or hostname was wrong.
+
 ## Reload behaviour
 
 `backend_tls` is **hot reload**, and that classification was earned rather than

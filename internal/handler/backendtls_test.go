@@ -491,7 +491,12 @@ func TestTLSFailureCategory(t *testing.T) {
 	}
 
 	t.Run("unknown authority", func(t *testing.T) {
-		err := dial(&tls.Config{ServerName: "inventory.internal", MinVersion: tls.VersionTLS12})
+		// Native trust stores may report only an untyped verification failure.
+		roots := x509.NewCertPool()
+		if !roots.AppendCertsFromPEM(newBackendPKI(t).caPEM) {
+			t.Fatal("could not load unrelated fixture CA")
+		}
+		err := dial(&tls.Config{ServerName: "inventory.internal", RootCAs: roots, MinVersion: tls.VersionTLS12})
 		if got := tlsFailureCategory(err); got != "unknown_authority" {
 			t.Fatalf("category = %q for %v", got, err)
 		}

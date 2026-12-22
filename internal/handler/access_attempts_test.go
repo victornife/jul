@@ -91,6 +91,7 @@ func TestProxyRecordsNoEligibleBackendWithoutAnAttempt(t *testing.T) {
 
 func TestProxyRecordsBackendTLSFailureWithoutResponder(t *testing.T) {
 	ca := newBackendPKI(t)
+	unrelatedCA := newBackendPKI(t)
 	origin := tlsBackend(t, &tls.Config{
 		Certificates: []tls.Certificate{ca.issue(t, "backend", []string{"inventory.internal"}, nil)},
 	}, okBackend())
@@ -99,7 +100,7 @@ func TestProxyRecordsBackendTLSFailureWithoutResponder(t *testing.T) {
 		policy   config.BackendTLSConfig
 	}{
 		{backendtls.FailureHostnameMismatch, config.BackendTLSConfig{ServerName: "wrong.internal", CAMode: "file_only", CAFile: ca.caPath}},
-		{backendtls.FailureUnknownAuthority, config.BackendTLSConfig{ServerName: "inventory.internal"}},
+		{backendtls.FailureUnknownAuthority, config.BackendTLSConfig{ServerName: "inventory.internal", CAMode: "file_only", CAFile: unrelatedCA.caPath}},
 	} {
 		t.Run(tc.category, func(t *testing.T) {
 			rec := recordAttempts(t, newProxy(t, config.LocationConfig{ProxyPass: origin.URL, BackendTLS: &tc.policy}, nil), 1)[0]
