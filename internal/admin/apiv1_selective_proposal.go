@@ -427,8 +427,10 @@ func proposalEvidence(f adminapi.Diagnosis, args adminapi.SelectiveProposal, now
 		start, err := time.Parse(time.RFC3339Nano, h.ProbeDirectFailSince)
 		probe, probeErr := time.Parse(time.RFC3339Nano, member.Time)
 		activated, activatedErr := time.Parse(time.RFC3339Nano, f.Freshness.GenerationActivatedAt)
+		// The probe timestamp is rendered at second precision; retain the exact
+		// streak start in the evidence used to bind the review.
 		if err != nil || probeErr != nil || activatedErr != nil || start.Before(activated) ||
-			start.After(probe) || probe.After(now) {
+			start.Truncate(time.Second).After(probe) || probe.After(now) {
 			break
 		}
 		// Periodic probes may advance the sample and counter. A new outcome,

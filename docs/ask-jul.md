@@ -1126,6 +1126,11 @@ review lasts at most one minute. If source, authority, permissions, serving
 state, native assessment or evidence changes, run Diagnose and review again;
 resolve drift before continuing.
 
+For a health-path review, fresh failures in the same streak can refresh the
+probe evidence without invalidating the review. Recovery followed by a new
+failure streak requires a new review, even if both streaks start in the same
+second and report the same HTTP status.
+
 **Native sharing review required:** changing a route target does not prove
 that its audience is unchanged. Jul hands off only a non-executable intent
 when the route target is the sole native sharing uncertainty. The default
