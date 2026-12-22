@@ -216,7 +216,11 @@ func TestLogTailRendersAttemptHistory(t *testing.T) {
 		}
 		rec.Upstream.List[i] = middleware.UpstreamAttempt{Backend: b, Outcome: outcome}
 	}
+	rec.Upstream.List[1].TLSFailure = "unbounded transport error"
+	rec.Upstream.List[2].Outcome = "upstream_tls_identity"
+	rec.Upstream.List[2].TLSFailure = "hostname_mismatch"
 	rec.Upstream.List[3].Status = 200
+	rec.Upstream.List[3].TLSFailure = "unknown_authority"
 	rec.Upstream.N, rec.Upstream.Total, rec.Upstream.Responder = 4, 5, "e:1"
 	tail.Log(rec)
 	tail.Log(middleware.AccessRecord{Time: time.Now(), Status: 200})
@@ -232,7 +236,7 @@ func TestLogTailRendersAttemptHistory(t *testing.T) {
 	want := []UpstreamAttemptEntry{
 		{N: 1, Backend: "a:1", Outcome: "upstream_connect_failed"},
 		{N: 2, Backend: "b:1", Outcome: "unrecognized"},
-		{N: 3, Backend: "c:1", Outcome: "upstream_connect_failed"},
+		{N: 3, Backend: "c:1", Outcome: "upstream_tls_identity", TLSFailure: "hostname_mismatch"},
 		{N: 4, Backend: "d:1", Outcome: "response", Status: 200},
 	}
 	for i := range want {

@@ -699,7 +699,9 @@ func diagnosisLogRecord(e observability.LogEntry) diagnose.Record {
 		Traffic:    e.Traffic, RateDecision: e.RateDecision, PacingReason: e.PacingReason, Listen: e.ServingListener, TLS: e.TLS,
 	}
 	for _, at := range e.Attempts {
-		rec.Attempts = append(rec.Attempts, adminapi.DiagnosisAttempt{N: at.N, Backend: at.Backend, Outcome: at.Outcome, Status: at.Status})
+		rec.Attempts = append(rec.Attempts, adminapi.DiagnosisAttempt{
+			N: at.N, Backend: at.Backend, Outcome: at.Outcome, Status: at.Status, TLSFailure: at.TLSFailure,
+		})
 	}
 	return rec
 }

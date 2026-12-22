@@ -21,9 +21,10 @@ const AttemptOutcomeResponse = "response"
 // the bounded label the proxy uses for the attempt (host:port, or an opaque
 // unix:<hash>); Status is set only for a response outcome.
 type UpstreamAttempt struct {
-	Backend string
-	Outcome string
-	Status  int
+	Backend    string
+	Outcome    string
+	Status     int
+	TLSFailure string
 }
 
 // UpstreamAttempts is the bounded, ordered attempt history of one request and
@@ -72,7 +73,16 @@ func CarryUpstreamAttempts(ctx, src context.Context) context.Context {
 // no-op without an access-log scope or without a backend label, so an attempt
 // that never reached a backend is not described as one.
 func RecordUpstreamAttempt(ctx context.Context, backend, outcome string, status int) {
-	if backend == "" || outcome == "" {
+	recordUpstreamAttempt(ctx, UpstreamAttempt{Backend: backend, Outcome: outcome, Status: status})
+}
+
+// RecordUpstreamFailure records a transport reason and any bounded TLS category.
+func RecordUpstreamFailure(ctx context.Context, backend, outcome, tlsFailure string) {
+	recordUpstreamAttempt(ctx, UpstreamAttempt{Backend: backend, Outcome: outcome, TLSFailure: tlsFailure})
+}
+
+func recordUpstreamAttempt(ctx context.Context, attempt UpstreamAttempt) {
+	if attempt.Backend == "" || attempt.Outcome == "" {
 		return
 	}
 	scope := requestScopeFrom(ctx)
@@ -83,10 +93,10 @@ func RecordUpstreamAttempt(ctx context.Context, backend, outcome string, status 
 	h.mu.Lock()
 	h.v.Total++
 	if h.v.N < MaxRecordedAttempts {
-		if outcome != AttemptOutcomeResponse {
-			status = 0
+		if attempt.Outcome != AttemptOutcomeResponse {
+			attempt.Status = 0
 		}
-		h.v.List[h.v.N] = UpstreamAttempt{Backend: backend, Outcome: outcome, Status: status}
+		h.v.List[h.v.N] = attempt
 		h.v.N++
 	}
 	h.mu.Unlock()

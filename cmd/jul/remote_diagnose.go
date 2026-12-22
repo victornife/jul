@@ -288,6 +288,8 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 			at := ev.Attempt
 			if at.Outcome == adminapi.AttemptOutcomeResponse {
 				fmt.Fprintf(w, "  Attempt %d:  %s response %d\n", at.N, at.Backend, at.Status)
+			} else if at.TLSFailure != "" {
+				fmt.Fprintf(w, "  Attempt %d:  %s %s; backend TLS: %s (no response)\n", at.N, at.Backend, at.Outcome, at.TLSFailure)
 			} else {
 				fmt.Fprintf(w, "  Attempt %d:  %s %s (no response)\n", at.N, at.Backend, at.Outcome)
 			}

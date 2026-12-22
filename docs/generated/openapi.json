@@ -8629,6 +8629,9 @@
               "status": {
                 "type": "integer",
                 "format": "int64"
+              },
+              "tls_failure": {
+                "type": "string"
               }
             },
             "required": [

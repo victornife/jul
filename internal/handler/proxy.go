@@ -628,7 +628,13 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 		aspan.RecordError(err)
 		aspan.End()
 		err = inbound.Attribute(err)
-		middleware.RecordUpstreamAttempt(req.Context(), backendLabel, string(upstream.ReasonFor(err, req.Context())), 0)
+		tlsFailure := tlsFailureCategory(err)
+		reason := string(upstream.ReasonFor(err, req.Context()))
+		if t.tlsBackend {
+			middleware.RecordUpstreamFailure(req.Context(), backendLabel, reason, tlsFailure)
+		} else {
+			middleware.RecordUpstreamAttempt(req.Context(), backendLabel, reason, 0)
+		}
 		if errors.Is(err, errExtendedConnectUnsupported) || errors.Is(err, errWebSocketH3StreamUnavailable) {
 			t.pool.RecordAttempt(b, upstream.JulPolicyFailure(""))
 			return upstream.AttemptResult{Err: err, Terminal: true}
@@ -645,7 +651,7 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 		return upstream.AttemptResult{
 			Err:             err,
 			ResponseStarted: committed != nil && committed.Load(),
-			Terminal:        tlsFailureCategory(err) != "",
+			Terminal:        tlsFailure != "",
 		}
 	})
 	if err != nil {

@@ -734,8 +734,11 @@ derived from the redacted target and set only when it names a configured
   separate. Observed evidence from the tail is split by `fact`: `outcome`
   (status, `upstream_reason`, the handling `generation`, `attempts_total`,
   `attempts_truncated`), one `attempt` per recorded upstream attempt in order
-  (`n`, `backend`, `outcome`, `status`), and `responder` only when an upstream
-  response was relayed. A record without these fields keeps the earlier
+  (`n`, `backend`, `outcome`, `status`, and optional `tls_failure` for a failed
+  backend TLS attempt), and `responder` only when an upstream response was
+  relayed. `tls_failure` is a bounded category, not an error string or
+  certificate identity; absence does not prove a successful TLS handshake.
+  A record without these fields keeps the earlier
   output. An absent `attempts_total` is unavailable, not zero; CLI and Console
   preserve that distinction. `target.generation` is the serving generation
   simulated; a supplied `target.generation` that differs is `target.mismatch`.

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"jul/internal/adminapi"
+	"jul/internal/backendtls"
 	"jul/internal/redact"
 )
 
@@ -55,6 +56,9 @@ func selfContradiction(r Record) string {
 		}
 		if (at.Outcome == adminapi.AttemptOutcomeResponse) != (at.Status != 0) {
 			return fmt.Sprintf("attempt %d states a status only a response can have", i+1)
+		}
+		if at.TLSFailure != "" && (at.Outcome == adminapi.AttemptOutcomeResponse || !backendtls.ValidFailureCategory(at.TLSFailure)) {
+			return fmt.Sprintf("attempt %d has invalid TLS failure evidence", i+1)
 		}
 	}
 	if r.Responder == "" {
@@ -152,11 +156,16 @@ func attributedFinding(d *adminapi.Diagnosis, in Input, r Record, contradiction 
 		d.NextCheck = next(fmt.Sprintf("Change the %s location %s, or add a more specific one, so %s reaches %s; then send the request again.",
 			sel.MatchType, sel.Match, in.Scope.Path, in.Scope.IntendedTarget), statusCheck())
 		d.NextCheck.Docs = DocsLocations
-	case r.UpstreamReason != "":
+	case r.UpstreamReason != "" || last.TLSFailure != "":
 		d.Code = adminapi.DiagnosisUpstreamErrorObserved
 		d.Conclusion = adminapi.ConclusionObserved
 		d.Summary = fmt.Sprintf("%s %s", outcome, selection)
-		d.NextCheck = next(fmt.Sprintf("Check whether %s accepts connections, and its own log for X-Request-ID %s.", last.Backend, in.Scope.RequestID), statusCheck(), logsCheck())
+		if last.TLSFailure != "" {
+			d.NextCheck = next("Inspect the configured backend TLS policy and the certificate or handshake logs for this backend.", statusCheck(), logsCheck())
+			d.NextCheck.Docs = "docs/upstreams.md"
+		} else {
+			d.NextCheck = next(fmt.Sprintf("Check whether %s accepts connections, and its own log for X-Request-ID %s.", last.Backend, in.Scope.RequestID), statusCheck(), logsCheck())
+		}
 	default:
 		d.Code = adminapi.DiagnosisRouteSelectionObserved
 		d.Conclusion = adminapi.ConclusionObserved
@@ -202,6 +211,9 @@ func describeHistory(r Record) string {
 func describeAttempt(at adminapi.DiagnosisAttempt) string {
 	if at.Outcome == adminapi.AttemptOutcomeResponse {
 		return fmt.Sprintf("%s (response %d)", at.Backend, at.Status)
+	}
+	if backendtls.ValidFailureCategory(at.TLSFailure) {
+		return fmt.Sprintf("%s (%s; backend TLS: %s)", at.Backend, at.Outcome, at.TLSFailure)
 	}
 	return fmt.Sprintf("%s (%s)", at.Backend, at.Outcome)
 }

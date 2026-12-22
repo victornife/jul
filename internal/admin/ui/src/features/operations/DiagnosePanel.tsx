@@ -149,7 +149,8 @@ function EvidenceLine({ ev, intent }: { readonly ev: DiagnosisEvidence; readonly
           </>
         ) : (
           <>
-            <code>{at.outcome}</code> (no response)
+            <code>{at.outcome}</code>
+            {at.tls_failure && <>; backend TLS: <code>{at.tls_failure}</code></>} (no response)
           </>
         )}
       </li>

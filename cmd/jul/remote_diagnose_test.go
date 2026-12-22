@@ -345,6 +345,19 @@ func TestRenderDiagnosisAttemptHistory(t *testing.T) {
 	}
 }
 
+func TestRenderDiagnosisBackendTLSFailure(t *testing.T) {
+	var out bytes.Buffer
+	renderDiagnosis(&out, adminapi.Diagnosis{Evidence: []adminapi.DiagnosisEvidence{{
+		Type: "observed", Source: "access_log.tail", Fact: "attempt",
+		Attempt: &adminapi.DiagnosisAttempt{N: 1, Backend: "127.0.0.1:8443", Outcome: "upstream_tls_identity", TLSFailure: "unknown_authority"},
+	}}})
+	text := out.String()
+	if !strings.Contains(text, "Attempt 1:  127.0.0.1:8443 upstream_tls_identity; backend TLS: unknown_authority (no response)") ||
+		strings.Contains(text, "Responded:") {
+		t.Fatalf("want a TLS failure without a responder; got:\n%s", text)
+	}
+}
+
 func TestRenderDiagnosisMissingAttemptCountAsUnavailable(t *testing.T) {
 	var out bytes.Buffer
 	renderDiagnosis(&out, adminapi.Diagnosis{

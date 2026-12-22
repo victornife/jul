@@ -1318,6 +1318,32 @@ describe("diagnose panel", () => {
     expect(screen.getByText(/generation 3 · freshness/)).toBeInTheDocument();
   });
 
+  it("renders a correlated backend TLS failure without a responder", async () => {
+    const d = finding();
+    d.evidence = [{
+      type: "observed",
+      source: "access_log.tail",
+      fact: "attempt",
+      attempt: {
+        n: 1,
+        backend: "127.0.0.1:8443",
+        outcome: "upstream_tls_identity",
+        tls_failure: "hostname_mismatch",
+      },
+    }];
+    globalThis.fetch = vi.fn(() => Promise.resolve(json(d)));
+    renderDiagnosePanel();
+    fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
+      target: { value: "h" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    const attempts = await screen.findByLabelText("Upstream attempts");
+    expect(attempts).toHaveTextContent(
+      "127.0.0.1:8443 upstream_tls_identity; backend TLS: hostname_mismatch (no response)",
+    );
+    expect(attempts).not.toHaveTextContent("Responded:");
+  });
+
   it("does not render a missing attempt count as zero", async () => {
     const d = finding();
     d.evidence = [

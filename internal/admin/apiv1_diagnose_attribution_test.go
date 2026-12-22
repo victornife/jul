@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"jul/internal/adminapi"
+	"jul/internal/backendtls"
 	"jul/internal/config"
 	"jul/internal/observability"
 	"jul/internal/redact"
@@ -92,6 +93,22 @@ func TestDiagnoseAttribution(t *testing.T) {
 				}
 				if !strings.Contains(d.NextCheck.Confirm, diagAPIAddr+" accepts connections") {
 					t.Errorf("next check: %q", d.NextCheck.Confirm)
+				}
+			}},
+		{"correlated backend TLS failure", func(f *diagnoseFixture) {
+			s2(f)
+			f.logs[0].UpstreamReason = "upstream_tls_identity"
+			attempt := attempted(1, diagAPIAddr, "upstream_tls_identity", 0)
+			attempt.TLSFailure = backendtls.FailureHostnameMismatch
+			f.attribute(1, "", attempt)
+		}, s2Body, adminapi.DiagnosisUpstreamErrorObserved, adminapi.ConclusionObserved, adminapi.AttributionObserved,
+			func(t *testing.T, d adminapi.Diagnosis) {
+				at := evidenceFacts(d, "attempt")
+				if len(at) != 1 || at[0].Attempt.TLSFailure != backendtls.FailureHostnameMismatch ||
+					len(evidenceFacts(d, "responder")) != 0 ||
+					!strings.Contains(d.Summary, "backend TLS: hostname_mismatch") ||
+					!strings.Contains(d.NextCheck.Confirm, "configured backend TLS policy") {
+					t.Errorf("TLS failure was not attributed to the attempt: %+v", d)
 				}
 			}},
 		{"A37 retry: first fails, second responds", func(f *diagnoseFixture) {

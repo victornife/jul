@@ -418,12 +418,14 @@ type DiagnosisCacheDecision struct {
 
 // DiagnosisAttempt is one upstream attempt as the record names it. Backend is
 // host:port, or an opaque unix:<hash> for a unix socket. Outcome is "response"
-// with Status, or an upstream_reason.
+// with Status, or an upstream_reason. TLSFailure is a bounded category for a
+// failed TLS attempt, not the underlying transport error.
 type DiagnosisAttempt struct {
-	N       int    `json:"n"`
-	Backend string `json:"backend"`
-	Outcome string `json:"outcome"`
-	Status  int    `json:"status,omitempty"`
+	N          int    `json:"n"`
+	Backend    string `json:"backend"`
+	Outcome    string `json:"outcome"`
+	Status     int    `json:"status,omitempty"`
+	TLSFailure string `json:"tls_failure,omitempty"`
 }
 
 // DiagnosisActionWithdrawn is the effective action for a withdrawn location.

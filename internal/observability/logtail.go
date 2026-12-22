@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"jul/internal/backendtls"
 	"jul/internal/middleware"
 	"jul/internal/redact"
 	"jul/internal/upstream"
@@ -65,10 +66,11 @@ type LogEntry struct {
 // UpstreamAttemptEntry is one upstream attempt in a log-tail entry. Outcome is
 // "response" (with Status) or a reason from the upstream taxonomy.
 type UpstreamAttemptEntry struct {
-	N       int    `json:"n"`
-	Backend string `json:"backend"`
-	Outcome string `json:"outcome"`
-	Status  int    `json:"status,omitempty"`
+	N          int    `json:"n"`
+	Backend    string `json:"backend"`
+	Outcome    string `json:"outcome"`
+	Status     int    `json:"status,omitempty"`
+	TLSFailure string `json:"tls_failure,omitempty"`
 }
 
 // LogTail is a fixed-size circular buffer of the most recent access-log entries
@@ -182,7 +184,11 @@ func attemptEntries(a *middleware.UpstreamAttempts, secrets redact.State) []Upst
 		if outcome != middleware.AttemptOutcomeResponse && !upstream.Reason(outcome).Valid() {
 			outcome = "unrecognized"
 		}
-		out[i] = UpstreamAttemptEntry{N: i + 1, Backend: backendLabel(secrets, at.Backend), Outcome: outcome, Status: at.Status}
+		entry := UpstreamAttemptEntry{N: i + 1, Backend: backendLabel(secrets, at.Backend), Outcome: outcome, Status: at.Status}
+		if outcome != middleware.AttemptOutcomeResponse && backendtls.ValidFailureCategory(at.TLSFailure) {
+			entry.TLSFailure = at.TLSFailure
+		}
+		out[i] = entry
 	}
 	return out
 }

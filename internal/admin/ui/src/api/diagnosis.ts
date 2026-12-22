@@ -57,6 +57,7 @@ export const DiagnosisEvidenceSchema = z.object({
       backend: z.string(),
       outcome: z.string(),
       status: z.number().optional(),
+      tls_failure: z.string().optional(),
     })
     .optional(),
   responder: z.string().optional(),
