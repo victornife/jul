@@ -310,6 +310,33 @@ stays in the fixture as ground truth for the oracle, which reports divergence
 with or without a request record. A3 enters scope with its own decision
 naming one disk source and its permission.
 
+### PR 2 design: compare the configured source with serving
+
+The proposed A3 question requires `status:read` and a dedicated
+`diagnose:disk` grant. It will not add this grant to existing named roles or
+change the route tester's permission. The only disk input is the source the
+target Jul is configured to load, in either authority mode. Callers cannot
+supply a file path or candidate TOML. Return only redacted route selections,
+source and serving provenance, and freshness. Do not expose source paths,
+raw TOML, resolved secrets, or underlying loader errors.
+
+Simulate the same method, listener, host and path on that source and a pinned
+serving snapshot through the native routing consumers. Compare selections, not
+configuration bytes: a different source revision with equivalent routing is
+not route divergence. Keep raw source revisions separate from effective
+`serving_version`. If the source, serving generation, authority or caller's
+authorization changes during the read, or if the source cannot be verified,
+return an inconclusive finding. Neither simulation sends traffic or publishes
+configuration.
+
+A proven managed regression can lead to the existing native rollback preview
+for an operator-selected retained revision. Use the server-side History diff
+under `history:rollback` and bind the review to the revision, reviewed base,
+authority and serving target. If a revision is deleted, pruned or unreadable
+at preview or revalidation, refuse the handoff. A preview never executes a
+rollback. Under `file_owned`, direct the operator to review the source and use
+the owner's existing publication workflow instead.
+
 ## Permissions and data
 
 - **Native first.** Diagnosis needs `status:read` and `observability:read`.
@@ -837,6 +864,54 @@ The [exact reload walkthrough](../../examples/ask-jul-baseline/diagnose/README.m
 checks the real CLI, Admin API and embedded Console against native receipts
 and data-plane responses. It qualifies only reload diagnosis; it does not
 compare file and serving route simulations.
+
+## Configured source versus serving (PR 2)
+
+The opt-in `question: "disk"` answers: “Does the configured source select a
+different route than the current serving snapshot?” It takes the request
+coordinates (`method`, `host`, `path`, and optional `scheme`/`listen`) plus an
+optional serving `target`; it accepts no request ID, intended target, source
+path or candidate TOML. For example:
+
+```sh
+jul diagnose --question disk --host example.test --path /api/ \
+  --target-version ev1:… --target-boot <boot-id>
+```
+
+The API is `POST /api/v1/diagnose` with the same fields and
+`"question":"disk"`. Operations → Diagnose exposes the same question. The
+finding is provider-off and read-only. It requires `status:read` and the
+dedicated `diagnose:disk` permission; it needs neither `observability:read`
+nor `config:write`. `diagnose:disk` is not added to predefined non-admin roles.
+
+The bounded diagnosis worker reads the target's configured source twice,
+simulates the same request against that source and a pinned serving snapshot,
+then verifies that source, authority, authorization and serving identity did
+not change. A stalled worker cannot block the HTTP request beyond the shared
+two-second budget; it retains that principal's diagnosis slot until it exits.
+Only route selections and safe provenance are returned: source and serving
+base versions are not compared to `serving_version`, and destination URL
+paths, raw configuration, resolved secrets and loader errors are not exposed.
+
+| Comparison | Finding | Claim and next check |
+| --- | --- | --- |
+| Same selected route | `route.selection_observed`, `observed` | `disk.relation` is `route_equivalent`; this does not establish what handled a past request. |
+| Different selected routes | `config.file_active_divergence`, `observed` | `disk.relation` is `route_divergent`; this compares routing outcomes, not config fingerprints. |
+| Redacted/indeterminate target or unreadable source | `evidence.observation_unavailable` | No divergence claim; inspect the named next check. |
+| Changed source, authority or serving target | `evidence.stale_generation`; a supplied target that is already stale returns `target.mismatch` | No comparison claim; retry against a verified target. |
+| Missing `diagnose:disk` grant | HTTP 403 `forbidden` | Ask an administrator for the dedicated read-only grant. |
+| Exhausted duration or per-principal slot budget | `evidence.limit_reached` | Retry when the diagnosis slot is available. Authorization changes during a read fail closed. |
+
+For managed authority, a proven divergence can offer a link to Configuration
+History. The operator chooses a retained revision; the server computes the
+preview and revalidates the serving target, authority, revision and reviewed
+base. The final rollback request carries the same diagnosis target fence, so a
+target change after preview is rejected rather than applied. Preview is
+read-only and never triggers rollback. In `file_owned` mode, no managed
+rollback handoff is offered: the source owner retains the publication
+boundary. The real-server Console walkthrough covers a managed staged
+divergence and a file-owned equivalent selection; focused tests cover stale
+target rejection and the rollback request binding.
 
 ## Decision request for #62 / #113
 

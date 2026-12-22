@@ -29,19 +29,27 @@ function stableReload(finding: Diagnosis) {
 }
 
 async function checkReload(
-  page: Page, api: APIRequestContext, cli: (verb: string, ...args: string[]) => Record<string, unknown>,
-  id: string, code: string, conclusion: Diagnosis["conclusion"], receipt: Partial<DiagnosisReload> | null,
+  page: Page,
+  api: APIRequestContext,
+  cli: (verb: string, ...args: string[]) => Record<string, unknown>,
+  id: string,
+  code: string,
+  conclusion: Diagnosis["conclusion"],
+  receipt: Partial<DiagnosisReload> | null,
   servingVersion?: string,
 ) {
   const data = {
-    question: "reload", apply_id: id,
+    question: "reload",
+    apply_id: id,
     ...(servingVersion ? { target: { serving_version: servingVersion } } : {}),
   };
   const response = await api.post(diagnoseURL, { data });
   expect(response.status()).toBe(200);
   const native = DiagnosisSchema.parse(await response.json());
   expect(native).toMatchObject({
-    code, conclusion, scope: { question: "reload", apply_id: id },
+    code,
+    conclusion,
+    scope: { question: "reload", apply_id: id },
     provenance: { provider: "not_used" },
   });
   if (receipt) expect(native.reload).toMatchObject({ apply_id: id, ...receipt });
@@ -59,7 +67,9 @@ async function checkReload(
   const consoleResponse = await received;
   expect(consoleResponse.status()).toBe(200);
   expect(consoleResponse.request().postDataJSON()).toEqual(data);
-  expect(stableReload(DiagnosisSchema.parse(await consoleResponse.json()))).toEqual(stableReload(native));
+  expect(stableReload(DiagnosisSchema.parse(await consoleResponse.json()))).toEqual(
+    stableReload(native),
+  );
   const finding = page.getByRole("article", { name: "Diagnosis finding" });
   await expect(finding).toContainText(code);
   await expect(finding).toContainText(`conclusion ${conclusion}`);
@@ -73,7 +83,9 @@ async function checkReload(
   return native;
 }
 
-test("Reload Diagnose tracks delayed publication, rejection and degradation via native receipts", async ({ page }) => {
+test("Reload Diagnose tracks delayed publication, rejection and degradation via native receipts", async ({
+  page,
+}) => {
   test.setTimeout(180_000);
   page.setDefaultTimeout(12_000);
   const root = resolve(import.meta.dirname, "../../../..");
@@ -96,11 +108,15 @@ test("Reload Diagnose tracks delayed publication, rejection and degradation via 
   try {
     if (!leanBinary) {
       execFileSync("go", ["build", "-o", binary, "./cmd/jul"], {
-        cwd: root, env, timeout: 120_000,
+        cwd: root,
+        env,
+        timeout: 120_000,
       });
     }
     execFileSync("go", ["test", "-c", "-tags", "console", "-o", fixture, "./internal/app"], {
-      cwd: root, env, timeout: 120_000,
+      cwd: root,
+      env,
+      timeout: 120_000,
     });
 
     const listener = createServer();
@@ -110,42 +126,57 @@ test("Reload Diagnose tracks delayed publication, rejection and degradation via 
     });
     const addr = listener.address();
     await new Promise<void>((ok, fail) => listener.close((err) => (err ? fail(err) : ok())));
-    if (!addr || typeof addr === "string") throw new Error("No loopback address for the reload fixture");
-    const seed = await readFile(resolve(root, "examples/ask-jul-baseline/diagnose/reload.toml"), "utf8");
+    if (!addr || typeof addr === "string")
+      throw new Error("No loopback address for the reload fixture");
+    const seed = await readFile(
+      resolve(root, "examples/ask-jul-baseline/diagnose/reload.toml"),
+      "utf8",
+    );
     const source = seed.replace("127.0.0.1:18087", `127.0.0.1:${addr.port}`);
     const configPath = resolve(dir, "server.toml");
     await writeFile(configPath, source, { mode: 0o600 });
     execFileSync(binary, ["check", "-config", configPath], { env, timeout: 10_000 });
 
     const child = spawn(fixture, ["-test.run=^TestReloadDiagnoseFixture$", "-test.timeout=90s"], {
-      cwd: dir, env: { ...env, JUL_RELOAD_DIAGNOSE_FIXTURE: dir },
+      cwd: dir,
+      env: { ...env, JUL_RELOAD_DIAGNOSE_FIXTURE: dir },
     });
     proc = child;
     for (const stream of [child.stdout, child.stderr]) {
-      stream.on("data", (chunk: Buffer) => { output = (output + chunk.toString()).slice(-16_384); });
+      stream.on("data", (chunk: Buffer) => {
+        output = (output + chunk.toString()).slice(-16_384);
+      });
     }
     const ready = resolve(dir, "admin-url");
-    await expect.poll(async () => {
-      if (child.exitCode !== null || child.signalCode !== null) throw new Error(output);
-      try {
-        return await readFile(ready, "utf8");
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-        return "";
-      }
-    }).toMatch(/^http:\/\/127\.0\.0\.1:/);
+    await expect
+      .poll(async () => {
+        if (child.exitCode !== null || child.signalCode !== null) throw new Error(output);
+        try {
+          return await readFile(ready, "utf8");
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+          return "";
+        }
+      })
+      .toMatch(/^http:\/\/127\.0\.0\.1:/);
     const adminURL = await readFile(ready, "utf8");
     const client = await request.newContext({
-      baseURL: adminURL, extraHTTPHeaders: { Authorization: `Bearer ${token}` },
+      baseURL: adminURL,
+      extraHTTPHeaders: { Authorization: `Bearer ${token}` },
     });
     api = client;
-    const cli = (verb: string, ...args: string[]) => JSON.parse(execFileSync(binary, [
-      verb, "--endpoint", adminURL, "--token-file", "-", "--json", "--timeout", "5s", ...args,
-    ], { env, input: token, timeout: 10_000, encoding: "utf8" })) as Record<string, unknown>;
+    const cli = (verb: string, ...args: string[]) =>
+      JSON.parse(
+        execFileSync(
+          binary,
+          [verb, "--endpoint", adminURL, "--token-file", "-", "--json", "--timeout", "5s", ...args],
+          { env, input: token, timeout: 10_000, encoding: "utf8" },
+        ),
+      ) as Record<string, unknown>;
     const status = async () => {
       const response = await client.get("/api/v1/status");
       expect(response.status()).toBe(200);
-      return await response.json() as { serving_version: string; boot_id: string };
+      return (await response.json()) as { serving_version: string; boot_id: string };
     };
     const serving = async (code: number, marker: string) => {
       const url = `http://127.0.0.1:${addr.port}`;
@@ -157,13 +188,16 @@ test("Reload Diagnose tracks delayed publication, rejection and degradation via 
       expect(control.headers()["x-fixture-route"]).toBe("control");
     };
     const candidate = (code: number, marker: string) =>
-      source.replace("return = 200", `return = ${code}`).replace('value = "baseline"', `value = "${marker}"`);
+      source
+        .replace("return = 200", `return = ${code}`)
+        .replace('value = "baseline"', `value = "${marker}"`);
     const submit = async (body: string, httpStatus: number) => {
       const response = await client.post("/api/config/apply", {
-        data: body, headers: { "Content-Type": "application/toml" },
+        data: body,
+        headers: { "Content-Type": "application/toml" },
       });
       expect(response.status(), await response.text()).toBe(httpStatus);
-      const result = await response.json() as { apply_id: string; reload: { outcome: string } };
+      const result = (await response.json()) as { apply_id: string; reload: { outcome: string } };
       expect(result.apply_id).toMatch(/^rl_[0-9a-f]{12}_\d+$/);
       return result;
     };
@@ -179,11 +213,27 @@ test("Reload Diagnose tracks delayed publication, rejection and degradation via 
 
     const rejected = await submit(candidate(203, "rejected"), 409);
     expect(await exact(rejected.apply_id, 200)).toMatchObject({
-      apply_id: rejected.apply_id, outcome: "not_applied", terminal: true, restored: true,
+      apply_id: rejected.apply_id,
+      outcome: "not_applied",
+      terminal: true,
+      restored: true,
     });
-    await checkReload(page, client, cli, rejected.apply_id, "evidence.observation_unavailable", "unknown", {
-      outcome: "not_applied", failed_phase: "prepare", terminal: true, published: false, serving_relation: "unknown",
-    }, boot.serving_version);
+    await checkReload(
+      page,
+      client,
+      cli,
+      rejected.apply_id,
+      "evidence.observation_unavailable",
+      "unknown",
+      {
+        outcome: "not_applied",
+        failed_phase: "prepare",
+        terminal: true,
+        published: false,
+        serving_relation: "unknown",
+      },
+      boot.serving_version,
+    );
     expect(await readFile(configPath, "utf8")).toBe(source);
     expect(await status()).toMatchObject(boot);
     await serving(200, "baseline");
@@ -193,10 +243,23 @@ test("Reload Diagnose tracks delayed publication, rejection and degradation via 
     const published = await status();
     expect(published.serving_version).not.toBe(boot.serving_version);
     expect(published.boot_id).toBe(boot.boot_id);
-    await checkReload(page, client, cli, degraded.apply_id, "reload.outcome_observed", "observed", {
-      terminal: true, outcome: "applied_degraded", published: true, serving_relation: "current",
-      http: { status: "ok" }, stream: { status: "failed" },
-    }, published.serving_version);
+    await checkReload(
+      page,
+      client,
+      cli,
+      degraded.apply_id,
+      "reload.outcome_observed",
+      "observed",
+      {
+        terminal: true,
+        outcome: "applied_degraded",
+        published: true,
+        serving_relation: "current",
+        http: { status: "ok" },
+        stream: { status: "failed" },
+      },
+      published.serving_version,
+    );
     await expect(page.getByLabel("Exact apply receipt")).toContainText("stream: failed");
     expect(await readFile(configPath, "utf8")).toBe(degradedSource);
     await serving(201, "degraded");
@@ -204,12 +267,29 @@ test("Reload Diagnose tracks delayed publication, rejection and degradation via 
     const delayedSource = candidate(202, "delayed");
     const delayed = await submit(delayedSource, 202);
     expect(await exact(delayed.apply_id, 202)).toMatchObject({
-      apply_id: delayed.apply_id, outcome: "saved_not_live", terminal: false, deadline: expect.any(String),
+      apply_id: delayed.apply_id,
+      outcome: "saved_not_live",
+      terminal: false,
+      deadline: expect.any(String),
     });
-    await checkReload(page, client, cli, delayed.apply_id, "reload.in_progress", "unknown", {
-      state: "pending", terminal: false, outcome: "saved_not_live", persisted: true,
-      published: false, serving_relation: "not_terminal", deadline: expect.any(String),
-    }, published.serving_version);
+    await checkReload(
+      page,
+      client,
+      cli,
+      delayed.apply_id,
+      "reload.in_progress",
+      "unknown",
+      {
+        state: "pending",
+        terminal: false,
+        outcome: "saved_not_live",
+        persisted: true,
+        published: false,
+        serving_relation: "not_terminal",
+        deadline: expect.any(String),
+      },
+      published.serving_version,
+    );
     expect(await readFile(configPath, "utf8")).toBe(delayedSource);
     expect(await status()).toMatchObject(published);
     await serving(201, "degraded");
@@ -219,47 +299,82 @@ test("Reload Diagnose tracks delayed publication, rejection and degradation via 
     const captured = Promise.withResolvers<Diagnosis>();
     const deliver = Promise.withResolvers<void>();
     const delivered = Promise.withResolvers<void>();
-    await page.route(`**${diagnoseURL}`, async (route) => {
-      try {
-        const response = await route.fetch();
-        captured.resolve(DiagnosisSchema.parse(await response.json()));
-        await deliver.promise;
-        await route.fulfill({ response });
-      } catch (error) {
-        captured.reject(error);
-        throw error;
-        child.stdin.end();
-        const exited = new Promise<number | null>((ok) => child.once("exit", ok));
-        const exitCode = child.exitCode ?? (child.signalCode === null ? await exited : null);
-        expect(exitCode, output).toBe(0);
-      } finally {
-        delivered.resolve();
-      }
-    }, { times: 1 });
+    await page.route(
+      `**${diagnoseURL}`,
+      async (route) => {
+        try {
+          const response = await route.fetch();
+          captured.resolve(DiagnosisSchema.parse(await response.json()));
+          await deliver.promise;
+          await route.fulfill({ response });
+        } catch (error) {
+          captured.reject(error);
+          throw error;
+          child.stdin.end();
+          const exited = new Promise<number | null>((ok) => child.once("exit", ok));
+          const exitCode = child.exitCode ?? (child.signalCode === null ? await exited : null);
+          expect(exitCode, output).toBe(0);
+        } finally {
+          delivered.resolve();
+        }
+      },
+      { times: 1 },
+    );
     try {
       await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
       expect(await captured.promise).toMatchObject({
-        code: "reload.in_progress", target: { serving_version: published.serving_version },
+        code: "reload.in_progress",
+        target: { serving_version: published.serving_version },
       });
       child.stdin.write("\n");
-      await expect.poll(async () => (await client.get(`/api/v1/config/applies/${delayed.apply_id}`)).status()).toBe(200);
+      await expect
+        .poll(async () => (await client.get(`/api/v1/config/applies/${delayed.apply_id}`)).status())
+        .toBe(200);
       expect(await exact(delayed.apply_id, 200)).toMatchObject({
-        apply_id: delayed.apply_id, outcome: "applied_live", terminal: true,
+        apply_id: delayed.apply_id,
+        outcome: "applied_live",
+        terminal: true,
       });
       const current = await status();
       expect(current.serving_version).not.toBe(published.serving_version);
-      const cancelled = page.waitForEvent("requestfailed", (req) => req.url().endsWith(diagnoseURL));
+      const cancelled = page.waitForEvent("requestfailed", (req) =>
+        req.url().endsWith(diagnoseURL),
+      );
       await page.getByLabel(targetVersionLabel).fill(current.serving_version);
       await cancelled;
       deliver.resolve();
       await delivered.promise;
       await expect(page.getByRole("article", { name: "Diagnosis finding" })).toHaveCount(0);
-      await checkReload(page, client, cli, delayed.apply_id, "reload.outcome_observed", "observed", {
-        terminal: true, outcome: "applied_live", published: true, serving_relation: "current",
-      }, current.serving_version);
-      await checkReload(page, client, cli, degraded.apply_id, "reload.historical", "unknown", {
-        terminal: true, outcome: "applied_degraded", published: true, serving_relation: "historical",
-      }, current.serving_version);
+      await checkReload(
+        page,
+        client,
+        cli,
+        delayed.apply_id,
+        "reload.outcome_observed",
+        "observed",
+        {
+          terminal: true,
+          outcome: "applied_live",
+          published: true,
+          serving_relation: "current",
+        },
+        current.serving_version,
+      );
+      await checkReload(
+        page,
+        client,
+        cli,
+        degraded.apply_id,
+        "reload.historical",
+        "unknown",
+        {
+          terminal: true,
+          outcome: "applied_degraded",
+          published: true,
+          serving_relation: "historical",
+        },
+        current.serving_version,
+      );
       expect(await status()).toMatchObject(current);
       expect(await readFile(configPath, "utf8")).toBe(delayedSource);
       await serving(202, "delayed");
@@ -334,7 +449,9 @@ test("S1 Console reviews without mutation and explains correction and recovery i
       [18082, "portal"],
       [18083, "api"],
     ] as const) {
-      const body = await readFile(resolve(root, `examples/ask-jul-baseline/${source}/api/index.html`));
+      const body = await readFile(
+        resolve(root, `examples/ask-jul-baseline/${source}/api/index.html`),
+      );
       const origin = createServer((_req, res) => res.end(body));
       await new Promise<void>((ok, fail) => {
         origin.once("error", fail);
@@ -344,17 +461,22 @@ test("S1 Console reviews without mutation and explains correction and recovery i
     }
     const base = await readFile(resolve(root, "examples/ask-jul-baseline/jul.toml"), "utf8");
     const overlayTemplate = await readFile(
-      resolve(root, "examples/ask-jul-baseline/diagnose/lab-overlay.toml.in"), "utf8",
+      resolve(root, "examples/ask-jul-baseline/diagnose/lab-overlay.toml.in"),
+      "utf8",
     );
     for (const mode of ["file_owned", "managed"]) {
       const lab = await mkdtemp(resolve(dir, `${mode}-`));
-      const overlay = overlayTemplate.replaceAll("@LAB@", lab).replace(
-        "[admin]\n", `[admin]\nconsole = true\nhistory_dir = ${JSON.stringify(resolve(lab, "history"))}\n`,
-      );
+      const overlay = overlayTemplate
+        .replaceAll("@LAB@", lab)
+        .replace(
+          "[admin]\n",
+          `[admin]\nconsole = true\nhistory_dir = ${JSON.stringify(resolve(lab, "history"))}\n`,
+        );
       const source = (raw: string) => {
         const cut = raw.indexOf("[[servers]]");
         return (raw.slice(0, cut) + overlay + "\n" + raw.slice(cut)).replace(
-          'config_authority = "file_owned"', `config_authority = "${mode}"`,
+          'config_authority = "file_owned"',
+          `config_authority = "${mode}"`,
         );
       };
       let sourceBefore = source(base);
@@ -371,57 +493,127 @@ test("S1 Console reviews without mutation and explains correction and recovery i
           await stop();
           await writeFile(configPath, raw, { mode: 0o600 });
           execFileSync(binary, ["check", "-config", configPath], { env, stdio: "pipe" });
-          const proc = spawn(binary, ["serve", "-config", configPath, "-effective-version-key-file", key], {
-            cwd: lab, env, stdio: "ignore",
-          });
+          const proc = spawn(
+            binary,
+            ["serve", "-config", configPath, "-effective-version-key-file", key],
+            {
+              cwd: lab,
+              env,
+              stdio: "ignore",
+            },
+          );
           server = proc;
-          await expect.poll(async () => {
-            if (proc.exitCode !== null || proc.signalCode !== null) throw new Error("S1 Jul exited before ready");
-            try {
-              return (await api.get("/readyz", { timeout: 500 })).status();
-            } catch {
-              return 0;
-            }
-          }, { timeout: 15_000 }).toBe(200);
+          await expect
+            .poll(
+              async () => {
+                if (proc.exitCode !== null || proc.signalCode !== null)
+                  throw new Error("S1 Jul exited before ready");
+                try {
+                  return (await api.get("/readyz", { timeout: 500 })).status();
+                } catch {
+                  return 0;
+                }
+              },
+              { timeout: 15_000 },
+            )
+            .toBe(200);
         };
-        const cli = (verb: string, ...args: string[]) => JSON.parse(execFileSync(binary, [
-          verb, "--endpoint", adminURL, "--token-file", "-", "--json", "--timeout", "5s", ...args,
-        ], { env, input: token, timeout: 20_000, encoding: "utf8" })) as Record<string, unknown>;
-        const status = async () => (await (await api.get("/api/v1/status")).json()) as Record<string, unknown>;
+        const cli = (verb: string, ...args: string[]) =>
+          JSON.parse(
+            execFileSync(
+              binary,
+              [
+                verb,
+                "--endpoint",
+                adminURL,
+                "--token-file",
+                "-",
+                "--json",
+                "--timeout",
+                "5s",
+                ...args,
+              ],
+              { env, input: token, timeout: 20_000, encoding: "utf8" },
+            ),
+          ) as Record<string, unknown>;
+        const status = async () =>
+          (await (await api.get("/api/v1/status")).json()) as Record<string, unknown>;
         const sample = async (marker: string) => {
           const id = `s1-console-${randomUUID()}`;
-          const { stdout } = await promisify(execFile)("python3", [
-            "-B", "-c",
-            "from pathlib import Path; import runpy,sys,json; " +
-              "print(json.dumps(runpy.run_path(sys.argv[1])['probe'](sys.argv[2], Path(sys.argv[3]))))",
-            resolve(root, "scripts/askjul-verify-fixture.py"), id, lab,
-          ], { env, timeout: 5_000 });
-          expect(JSON.parse(stdout)).toMatchObject({ status: 200, marker, echo_matches: true, curl_exit: 0 });
+          const { stdout } = await promisify(execFile)(
+            "python3",
+            [
+              "-B",
+              "-c",
+              "from pathlib import Path; import runpy,sys,json; " +
+                "print(json.dumps(runpy.run_path(sys.argv[1])['probe'](sys.argv[2], Path(sys.argv[3]))))",
+              resolve(root, "scripts/askjul-verify-fixture.py"),
+              id,
+              lab,
+            ],
+            { env, timeout: 5_000 },
+          );
+          expect(JSON.parse(stdout)).toMatchObject({
+            status: 200,
+            marker,
+            echo_matches: true,
+            curl_exit: 0,
+          });
           return id;
         };
         await deploy(sourceBefore);
-        await page.addInitScript((value) => sessionStorage.setItem("jul_admin_token", value), token);
+        await page.addInitScript(
+          (value) => sessionStorage.setItem("jul_admin_token", value),
+          token,
+        );
         if (mode === "managed") {
           const route = await api.post("/api/v1/routes/test", {
             data: { method: "GET", host: "127.0.0.1:18081", path: "/api/" },
           });
           expect(route.status()).toBe(200);
           const { base_version: baseVersion } = (await route.json()) as { base_version: string };
-          const adoption = cli("apply", "--adopt-external", "--base-version", baseVersion, "--poll-timeout", "10s") as {
+          const adoption = cli(
+            "apply",
+            "--adopt-external",
+            "--base-version",
+            baseVersion,
+            "--poll-timeout",
+            "10s",
+          ) as {
             apply_id: string;
           };
           expect(adoption).toMatchObject({ terminal: true, outcome: "no_change" });
           const initialServing = String((await status()).serving_version);
           const commented = resolve(lab, "comment-only.toml");
-          sourceBefore += "\n# Equivalent source: this comment does not affect the serving configuration.\n";
+          sourceBefore +=
+            "\n# Equivalent source: this comment does not affect the serving configuration.\n";
           await writeFile(commented, sourceBefore, { mode: 0o600 });
-          const noChange = cli("apply", "--config", commented, "--base-version", baseVersion, "--poll-timeout", "10s");
+          const noChange = cli(
+            "apply",
+            "--config",
+            commented,
+            "--base-version",
+            baseVersion,
+            "--poll-timeout",
+            "10s",
+          );
           expect(noChange).toMatchObject({ terminal: true, outcome: "no_change" });
           expect(await readFile(configPath, "utf8")).toBe(sourceBefore);
           await page.goto(`${adminURL}/operations/diagnose`);
-          await checkReload(page, api, cli, String(noChange.apply_id), "reload.outcome_observed", "observed", {
-            outcome: "no_change", published: false, serving_relation: "fingerprint_matches",
-          }, initialServing);
+          await checkReload(
+            page,
+            api,
+            cli,
+            String(noChange.apply_id),
+            "reload.outcome_observed",
+            "observed",
+            {
+              outcome: "no_change",
+              published: false,
+              serving_relation: "fingerprint_matches",
+            },
+            initialServing,
+          );
         }
         const requestID = await sample("PORTAL-FALLBACK");
         const before = await status();
@@ -494,7 +686,8 @@ test("S1 Console reviews without mutation and explains correction and recovery i
           await expect(finding).toContainText(`boot_id ${String(current.boot_id)}`);
           await expect(finding).toContainText(String(current.serving_version));
           expect(await status()).toMatchObject({
-            boot_id: current.boot_id, serving_version: current.serving_version,
+            boot_id: current.boot_id,
+            serving_version: current.serving_version,
           });
         };
 
@@ -502,23 +695,61 @@ test("S1 Console reviews without mutation and explains correction and recovery i
           const prepared = await api.post("/api/config/patch/candidate", { data: patch });
           expect(prepared.status()).toBe(200);
           const candidate = resolve(lab, "candidate.toml");
-          await writeFile(candidate, ((await prepared.json()) as { candidate: string }).candidate, { mode: 0o600 });
-          const applied = cli("apply", "--config", candidate, "--base-version", patch.base_version, "--poll-timeout", "10s");
+          await writeFile(candidate, ((await prepared.json()) as { candidate: string }).candidate, {
+            mode: 0o600,
+          });
+          const applied = cli(
+            "apply",
+            "--config",
+            candidate,
+            "--base-version",
+            patch.base_version,
+            "--poll-timeout",
+            "10s",
+          );
           expect(applied).toMatchObject({ terminal: true, outcome: "applied_live" });
           const servingAfterApply = await status();
           await page.goto(`${adminURL}/operations/diagnose`);
-          await checkReload(page, api, cli, String(applied.apply_id), "reload.outcome_observed", "observed", {
-            outcome: "applied_live", serving_relation: "current",
-          }, String(servingAfterApply.serving_version));
+          await checkReload(
+            page,
+            api,
+            cli,
+            String(applied.apply_id),
+            "reload.outcome_observed",
+            "observed",
+            {
+              outcome: "applied_live",
+              serving_relation: "current",
+            },
+            String(servingAfterApply.serving_version),
+          );
           const missingApplyID = String(applied.apply_id).replace(/_[0-9]+$/, "_999999999");
-          await checkReload(page, api, cli, missingApplyID, "evidence.observation_unavailable", "unknown", {
-            receipt_available: false, serving_relation: "unknown",
-          });
+          await checkReload(
+            page,
+            api,
+            cli,
+            missingApplyID,
+            "evidence.observation_unavailable",
+            "unknown",
+            {
+              receipt_available: false,
+              serving_relation: "unknown",
+            },
+          );
           await explain("API-EXPECTED", 18083);
           // The route form still has its request ID when the question switches.
-          await checkReload(page, api, cli, String(applied.apply_id), "reload.outcome_observed", "observed", {
-            outcome: "applied_live", serving_relation: "current",
-          });
+          await checkReload(
+            page,
+            api,
+            cli,
+            String(applied.apply_id),
+            "reload.outcome_observed",
+            "observed",
+            {
+              outcome: "applied_live",
+              serving_relation: "current",
+            },
+          );
           const history = (await (await api.get("/api/v1/config/history")).json()) as {
             entries: { id: string; apply_id: string; previous_version: string }[];
           };
@@ -533,32 +764,72 @@ test("S1 Console reviews without mutation and explains correction and recovery i
           const rollback = page.waitForResponse(`${adminURL}/api/config/rollback`);
           await dialog.getByRole("button", { name: "Roll back", exact: true }).press("Enter");
           expect((await rollback).ok()).toBe(true);
-          await expect.poll(async () => (await status()).serving_version).toBe(before.serving_version);
+          await expect
+            .poll(async () => (await status()).serving_version)
+            .toBe(before.serving_version);
           await page.goto(`${adminURL}/operations/diagnose`);
-          await checkReload(page, api, cli, String(applied.apply_id), "reload.historical", "unknown", {
-            outcome: "applied_live", serving_relation: "historical",
-          }, String(before.serving_version));
+          await checkReload(
+            page,
+            api,
+            cli,
+            String(applied.apply_id),
+            "reload.historical",
+            "unknown",
+            {
+              outcome: "applied_live",
+              serving_relation: "historical",
+            },
+            String(before.serving_version),
+          );
 
-          const reapplied = cli("apply", "--config", candidate, "--base-version", patch.base_version, "--poll-timeout", "10s");
+          const reapplied = cli(
+            "apply",
+            "--config",
+            candidate,
+            "--base-version",
+            patch.base_version,
+            "--poll-timeout",
+            "10s",
+          );
           expect(reapplied).toMatchObject({ terminal: true, outcome: "applied_live" });
           expect(reapplied.apply_id).not.toBe(applied.apply_id);
           expect((await status()).serving_version).toBe(servingAfterApply.serving_version);
-          await checkReload(page, api, cli, String(applied.apply_id), "reload.historical", "unknown", {
-            outcome: "applied_live", serving_relation: "historical",
-          }, String(servingAfterApply.serving_version));
+          await checkReload(
+            page,
+            api,
+            cli,
+            String(applied.apply_id),
+            "reload.historical",
+            "unknown",
+            {
+              outcome: "applied_live",
+              serving_relation: "historical",
+            },
+            String(servingAfterApply.serving_version),
+          );
           const updatedHistory = (await (await api.get("/api/v1/config/history")).json()) as {
             entries: { id: string; apply_id: string }[];
           };
-          const secondRestore = updatedHistory.entries.find((row) => row.apply_id === reapplied.apply_id);
+          const secondRestore = updatedHistory.entries.find(
+            (row) => row.apply_id === reapplied.apply_id,
+          );
           if (!secondRestore) throw new Error("Managed S1 history did not record the second apply");
           await page.goto(`${adminURL}/history`);
-          await page.getByRole("row").filter({ hasText: secondRestore.id })
-            .getByRole("button", { name: "Rollback", exact: true }).press("Enter");
+          await page
+            .getByRole("row")
+            .filter({ hasText: secondRestore.id })
+            .getByRole("button", { name: "Rollback", exact: true })
+            .press("Enter");
           await expect(page.getByRole("dialog")).toContainText("exact /api/");
           const secondRollback = page.waitForResponse(`${adminURL}/api/config/rollback`);
-          await page.getByRole("dialog").getByRole("button", { name: "Roll back", exact: true }).press("Enter");
+          await page
+            .getByRole("dialog")
+            .getByRole("button", { name: "Roll back", exact: true })
+            .press("Enter");
           expect((await secondRollback).ok()).toBe(true);
-          await expect.poll(async () => (await status()).serving_version).toBe(before.serving_version);
+          await expect
+            .poll(async () => (await status()).serving_version)
+            .toBe(before.serving_version);
 
           await test.step("a reader loses status:read in a real managed publication", async () => {
             const id = String(applied.apply_id);
@@ -567,11 +838,14 @@ test("S1 Console reviews without mutation and explains correction and recovery i
             const reader = await page.context().newPage();
             try {
               await reader.addInitScript(
-                (value) => sessionStorage.setItem("jul_admin_token", value), env.FIXTURE_READER_TOKEN,
+                (value) => sessionStorage.setItem("jul_admin_token", value),
+                env.FIXTURE_READER_TOKEN,
               );
               const allowed = await api.post(diagnoseURL, { data, headers: auth });
               expect(allowed.status()).toBe(200);
-              expect(await allowed.json()).toMatchObject({ reload: { apply_id: id, receipt_available: true } });
+              expect(await allowed.json()).toMatchObject({
+                reload: { apply_id: id, receipt_available: true },
+              });
               await reader.goto(`${adminURL}/operations/diagnose`);
               await reader.getByRole("radio", { name: reloadRadio }).press("Space");
               await reader.getByLabel("Exact managed apply ID").fill(id);
@@ -579,29 +853,64 @@ test("S1 Console reviews without mutation and explains correction and recovery i
               await expect(reader.getByLabel("Exact apply receipt")).toContainText(id);
 
               const reduced = resolve(lab, "reader-revoked.toml");
-              await writeFile(reduced, (await readFile(configPath, "utf8")).replace(
-                'name = "diagnose_reader"\npermissions = ["status:read", "observability:read"]',
-                'name = "diagnose_reader"\npermissions = ["observability:read"]',
-              ), { mode: 0o600 });
-              const change = cli("apply", "--config", reduced, "--base-version", String((await status()).persisted_version));
+              await writeFile(
+                reduced,
+                (await readFile(configPath, "utf8")).replace(
+                  'name = "diagnose_reader"\npermissions = ["status:read", "observability:read"]',
+                  'name = "diagnose_reader"\npermissions = ["observability:read"]',
+                ),
+                { mode: 0o600 },
+              );
+              const change = cli(
+                "apply",
+                "--config",
+                reduced,
+                "--base-version",
+                String((await status()).persisted_version),
+              );
               expect(change).toMatchObject({ terminal: true, outcome: "applied_live" });
               const refused = await api.post(diagnoseURL, { data, headers: auth });
               expect(refused.status()).toBe(403);
               expect(await refused.json()).toMatchObject({ error: { code: "forbidden" } });
-              const remote = spawnSync(binary, [
-                "diagnose", "--endpoint", adminURL, "--token-file", "-", "--json", "--timeout", "5s",
-                "--question", "reload", "--apply-id", id,
-              ], { env, input: env.FIXTURE_READER_TOKEN, timeout: 10_000, encoding: "utf8" });
+              const remote = spawnSync(
+                binary,
+                [
+                  "diagnose",
+                  "--endpoint",
+                  adminURL,
+                  "--token-file",
+                  "-",
+                  "--json",
+                  "--timeout",
+                  "5s",
+                  "--question",
+                  "reload",
+                  "--apply-id",
+                  id,
+                ],
+                { env, input: env.FIXTURE_READER_TOKEN, timeout: 10_000, encoding: "utf8" },
+              );
               expect(remote.error).toBeUndefined();
               expect(remote.status).not.toBe(0);
-              expect(JSON.parse(remote.stdout)).toMatchObject({ ok: false, error: { code: "forbidden" } });
+              expect(JSON.parse(remote.stdout)).toMatchObject({
+                ok: false,
+                error: { code: "forbidden" },
+              });
               await reader.reload();
-              await expect(reader.getByText("Permission denied: diagnosis needs status:read", { exact: false })).toBeVisible();
+              await expect(
+                reader.getByText("Permission denied: diagnosis needs status:read", {
+                  exact: false,
+                }),
+              ).toBeVisible();
               await expect(reader.getByLabel("Exact apply receipt")).toHaveCount(0);
               const restored = resolve(lab, "reader-restored.toml");
               await writeFile(restored, sourceBefore, { mode: 0o600 });
               const restoreGrant = cli(
-                "apply", "--config", restored, "--base-version", String((await status()).persisted_version),
+                "apply",
+                "--config",
+                restored,
+                "--base-version",
+                String((await status()).persisted_version),
               );
               expect(restoreGrant).toMatchObject({ terminal: true, outcome: "applied_live" });
               expect((await api.post(diagnoseURL, { data, headers: auth })).status()).toBe(200);
@@ -610,55 +919,299 @@ test("S1 Console reviews without mutation and explains correction and recovery i
             }
           });
 
-          const stage = async (size: string) => {
+          const stage = async (size: string, raw = sourceBefore) => {
             const stagedCandidate = resolve(lab, `stage-${size}.toml`);
-            await writeFile(stagedCandidate, sourceBefore.replace(
-              "\n[[servers]]\n", `\n[cache]\nenabled = true\nmemory_max_size = "${size}"\n\n[[servers]]\n`,
-            ), { mode: 0o600 });
+            await writeFile(
+              stagedCandidate,
+              raw.replace(
+                "\n[[servers]]\n",
+                `\n[cache]\nenabled = true\nmemory_max_size = "${size}"\n\n[[servers]]\n`,
+              ),
+              { mode: 0o600 },
+            );
             const baseVersion = String((await status()).persisted_version);
-            const command = spawnSync(binary, [
-              "stage", "--endpoint", adminURL, "--token-file", "-", "--json", "--timeout", "5s",
-              "--config", stagedCandidate, "--base-version", baseVersion, "--poll-timeout", "10s",
-            ], { env, input: token, timeout: 20_000, encoding: "utf8" });
+            const command = spawnSync(
+              binary,
+              [
+                "stage",
+                "--endpoint",
+                adminURL,
+                "--token-file",
+                "-",
+                "--json",
+                "--timeout",
+                "5s",
+                "--config",
+                stagedCandidate,
+                "--base-version",
+                baseVersion,
+                "--poll-timeout",
+                "10s",
+              ],
+              { env, input: token, timeout: 20_000, encoding: "utf8" },
+            );
             expect(command.error).toBeUndefined();
             expect(command.status, `${command.stderr}\n${command.stdout}`).toBe(3);
-            return JSON.parse(command.stdout) as { apply_id: string; outcome: string; terminal: boolean };
+            return JSON.parse(command.stdout) as {
+              apply_id: string;
+              outcome: string;
+              terminal: boolean;
+            };
           };
-          const firstStage = await stage("8MB");
+          const routeCorrected = sourceBefore.replace(
+            'match = { type = "exact", path = "/api/" }',
+            'match = { type = "prefix", path = "/api/" }',
+          );
+          expect(routeCorrected).not.toBe(sourceBefore);
+          const firstStage = await stage("8MB", routeCorrected);
           expect(firstStage).toMatchObject({ outcome: "staged", terminal: true });
-          await page.goto(`${adminURL}/operations/diagnose`);
-          await checkReload(page, api, cli, firstStage.apply_id, "reload.restart_staged", "observed", {
-            outcome: "staged", serving_relation: "restart_required",
+
+          const stagedTarget = await status();
+          const diskRequest = {
+            question: "disk",
+            method: "GET",
+            host: scope.host,
+            path: scope.path,
+            target: {
+              serving_version: stagedTarget.serving_version,
+              boot_id: stagedTarget.boot_id,
+            },
+          };
+          const diskResponse = await api.post(diagnoseURL, { data: diskRequest });
+          expect(diskResponse.status()).toBe(200);
+          const diskFinding = DiagnosisSchema.parse(await diskResponse.json());
+          expect(diskFinding).toMatchObject({
+            code: "config.file_active_divergence",
+            conclusion: "observed",
+            scope: { question: "disk", path: scope.path },
+            disk: { relation: "route_divergent", config_authority: "managed" },
           });
+          const cliDisk = cli(
+            "diagnose",
+            "--question",
+            "disk",
+            "--host",
+            scope.host,
+            "--path",
+            scope.path,
+            "--target-version",
+            String(stagedTarget.serving_version),
+            "--target-boot",
+            String(stagedTarget.boot_id),
+          ) as { diagnosis: Diagnosis };
+          expect(cliDisk.diagnosis.code).toBe(diskFinding.code);
+          expect(cliDisk.diagnosis.disk).toEqual(diskFinding.disk);
+
+          await page.goto(`${adminURL}/operations/diagnose`);
+          await page
+            .getByRole("radio", {
+              name: "Does the configured source route differently than serving?",
+            })
+            .press("Space");
+          await page.getByLabel("Host (with port when not 80/443)").fill(scope.host);
+          await page.getByLabel("Path (no query)").fill(scope.path);
+          await page
+            .getByLabel("Expected serving_version (optional)")
+            .fill(String(stagedTarget.serving_version));
+          await page.getByLabel("Expected boot_id (optional)").fill(String(stagedTarget.boot_id));
+          const consoleDiskResponse = page.waitForResponse((response) =>
+            response.url().endsWith(diagnoseURL),
+          );
+          await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
+          const consoleDisk = await consoleDiskResponse;
+          expect(consoleDisk.status()).toBe(200);
+          expect(consoleDisk.request().postDataJSON()).toEqual(diskRequest);
+          expect(DiagnosisSchema.parse(await consoleDisk.json()).disk).toEqual(diskFinding.disk);
+          await expect(page.getByRole("article", { name: "Diagnosis finding" })).toContainText(
+            "config.file_active_divergence",
+          );
+          await expect(
+            page.getByRole("region", { name: "Configured source comparison" }),
+          ).toContainText("route_divergent");
+
+          const stagedHistory = (await (await api.get("/api/v1/config/history")).json()) as {
+            entries: { id: string; apply_id: string }[];
+          };
+          const stagedRestore = stagedHistory.entries.find(
+            (row) => row.apply_id === firstStage.apply_id,
+          );
+          if (!stagedRestore)
+            throw new Error("Restart-stage history did not retain the prior source");
+          await page
+            .getByRole("button", { name: "Review retained rollback revisions" })
+            .press("Enter");
+          const stagedRow = page.getByRole("row").filter({ hasText: stagedRestore.id });
+          const previewResponse = page.waitForResponse((response) =>
+            response.url().includes(`/api/v1/config/history/${stagedRestore.id}/diff?`),
+          );
+          await stagedRow.getByRole("button", { name: "Rollback", exact: true }).press("Enter");
+          const preview = await previewResponse;
+          expect(preview.status()).toBe(200);
+          const previewURL = new URL(preview.url());
+          expect(previewURL.searchParams.get("diagnosis_serving_version")).toBe(
+            String(stagedTarget.serving_version),
+          );
+          expect(previewURL.searchParams.get("diagnosis_boot_id")).toBe(
+            String(stagedTarget.boot_id),
+          );
+          expect(previewURL.searchParams.get("diagnosis_generation")).toBe(
+            String(diskFinding.target.generation),
+          );
+          expect(previewURL.searchParams.get("diagnosis_authority")).toBe("managed");
+          const rollbackDialog = page.getByRole("dialog");
+          await expect(rollbackDialog).toContainText("ev1:");
+          await rollbackDialog.getByRole("button", { name: "Cancel" }).press("Enter");
+          const afterPreviewStatus = await status();
+          expect(afterPreviewStatus).toMatchObject({
+            serving_version: stagedTarget.serving_version,
+            persisted_version: stagedTarget.persisted_version,
+          });
+
+          await page.goto(`${adminURL}/operations/diagnose`);
+          await checkReload(
+            page,
+            api,
+            cli,
+            firstStage.apply_id,
+            "reload.restart_staged",
+            "observed",
+            {
+              outcome: "staged",
+              serving_relation: "restart_required",
+            },
+          );
           const secondStage = await stage("9MB");
           expect(secondStage).toMatchObject({ outcome: "staged", terminal: true });
           expect(secondStage.apply_id).not.toBe(firstStage.apply_id);
           await checkReload(page, api, cli, firstStage.apply_id, "reload.historical", "unknown", {
-            outcome: "staged", serving_relation: "historical",
+            outcome: "staged",
+            serving_relation: "historical",
           });
-          const staged = await checkReload(page, api, cli, secondStage.apply_id, "reload.restart_staged", "observed", {
-            outcome: "staged", serving_relation: "restart_required",
-          });
+          const staged = await checkReload(
+            page,
+            api,
+            cli,
+            secondStage.apply_id,
+            "reload.restart_staged",
+            "observed",
+            {
+              outcome: "staged",
+              serving_relation: "restart_required",
+            },
+          );
           await deploy(await readFile(configPath, "utf8"));
           await page.goto(`${adminURL}/operations/diagnose`);
-          const restarted = await checkReload(page, api, cli, secondStage.apply_id, "evidence.stale_generation", "unknown", null);
+          const restarted = await checkReload(
+            page,
+            api,
+            cli,
+            secondStage.apply_id,
+            "evidence.stale_generation",
+            "unknown",
+            null,
+          );
           expect(restarted.target.boot_id).not.toBe(staged.target.boot_id);
         } else {
-          const fixed = await readFile(resolve(root, "examples/ask-jul-baseline/fixed.toml"), "utf8");
+          const fixed = await readFile(
+            resolve(root, "examples/ask-jul-baseline/fixed.toml"),
+            "utf8",
+          );
           const publishFile = async (content: string, previous: Record<string, unknown>) => {
             await writeFile(configPath, source(content), { mode: 0o600 });
-            if (!server?.kill("SIGHUP")) throw new Error("Could not signal the owner-operated reload");
-            await expect.poll(async () => (await status()).serving_version).not.toBe(previous.serving_version);
+            if (!server?.kill("SIGHUP"))
+              throw new Error("Could not signal the owner-operated reload");
+            await expect
+              .poll(async () => (await status()).serving_version)
+              .not.toBe(previous.serving_version);
             expect((await status()).boot_id).toBe(previous.boot_id);
           };
           await publishFile(fixed, before);
+          const fileOwnedTarget = await status();
+          const diskRequest = {
+            question: "disk",
+            method: "GET",
+            host: scope.host,
+            path: scope.path,
+            target: {
+              serving_version: fileOwnedTarget.serving_version,
+              boot_id: fileOwnedTarget.boot_id,
+            },
+          };
+          const diskResponse = await api.post(diagnoseURL, { data: diskRequest });
+          expect(diskResponse.status()).toBe(200);
+          const diskFinding = DiagnosisSchema.parse(await diskResponse.json());
+          expect(diskFinding).toMatchObject({
+            code: "route.selection_observed",
+            conclusion: "observed",
+            disk: {
+              relation: "route_equivalent",
+              config_authority: "file_owned",
+              source: "configuration_source",
+            },
+          });
+          const cliDisk = cli(
+            "diagnose",
+            "--question",
+            "disk",
+            "--host",
+            scope.host,
+            "--path",
+            scope.path,
+            "--target-version",
+            String(fileOwnedTarget.serving_version),
+            "--target-boot",
+            String(fileOwnedTarget.boot_id),
+          ) as { diagnosis: Diagnosis };
+          expect(cliDisk.diagnosis.code).toBe(diskFinding.code);
+          expect(cliDisk.diagnosis.disk).toEqual(diskFinding.disk);
+          await page.goto(`${adminURL}/operations/diagnose`);
+          await page
+            .getByRole("radio", {
+              name: "Does the configured source route differently than serving?",
+            })
+            .press("Space");
+          await page.getByLabel("Host (with port when not 80/443)").fill(scope.host);
+          await page.getByLabel("Path (no query)").fill(scope.path);
+          await page
+            .getByLabel("Expected serving_version (optional)")
+            .fill(String(fileOwnedTarget.serving_version));
+          await page
+            .getByLabel("Expected boot_id (optional)")
+            .fill(String(fileOwnedTarget.boot_id));
+          const consoleDiskResponse = page.waitForResponse((response) =>
+            response.url().endsWith(diagnoseURL),
+          );
+          await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
+          const consoleDisk = await consoleDiskResponse;
+          expect(consoleDisk.status()).toBe(200);
+          expect(consoleDisk.request().postDataJSON()).toEqual(diskRequest);
+          expect(DiagnosisSchema.parse(await consoleDisk.json()).disk).toEqual(diskFinding.disk);
+          await expect(
+            page.getByRole("button", { name: "Review retained rollback revisions" }),
+          ).toHaveCount(0);
+          await expect(
+            page.getByRole("region", { name: "Configured source comparison" }),
+          ).toContainText("route_equivalent");
+
           await explain("API-EXPECTED", 18083);
           const current = await status();
           const unavailableID = `rl_${String(current.boot_id)}_999999999`;
-          await checkReload(page, api, cli, unavailableID, "evidence.observation_unavailable", "unknown", {
-            receipt_available: false, current_authority: "file_owned",
-          }, String(current.serving_version));
-          await expect(page.getByRole("article", { name: "Diagnosis finding" })).toContainText("file_owned");
+          await checkReload(
+            page,
+            api,
+            cli,
+            unavailableID,
+            "evidence.observation_unavailable",
+            "unknown",
+            {
+              receipt_available: false,
+              current_authority: "file_owned",
+            },
+            String(current.serving_version),
+          );
+          await expect(page.getByRole("article", { name: "Diagnosis finding" })).toContainText(
+            "file_owned",
+          );
           await publishFile(base, current);
         }
         await explain("PORTAL-FALLBACK", 18082);
@@ -721,18 +1274,29 @@ test("native selective reviews preserve their authority and scope", async ({ pag
     }
     if (!process.env.JUL_S1_CONSOLE_BIN) {
       execFileSync("go", ["build", "-tags", "console", "-o", binary, "./cmd/jul"], {
-        cwd: root, env, timeout: 120_000, stdio: "pipe",
+        cwd: root,
+        env,
+        timeout: 120_000,
+        stdio: "pipe",
       });
     }
     if (!process.env.JUL_SELECTIVE_LEAN_BIN) {
       execFileSync("go", ["build", "-o", lean, "./cmd/jul"], {
-        cwd: root, env, timeout: 120_000, stdio: "pipe",
+        cwd: root,
+        env,
+        timeout: 120_000,
+        stdio: "pipe",
       });
     }
-    for (const [port, marker] of [[18082, "WRONG-ORIGIN"], [18083, "INTENDED-POOL"]] as const) {
+    for (const [port, marker] of [
+      [18082, "WRONG-ORIGIN"],
+      [18083, "INTENDED-POOL"],
+    ] as const) {
       const origin = createServer((req, res) => {
         if (req.url === "/old-ready" || req.url === "/new-ready") {
-          const ready = req.url === "/new-ready" && req.headers.host === "health.fixture" &&
+          const ready =
+            req.url === "/new-ready" &&
+            req.headers.host === "health.fixture" &&
             req.headers["x-fixture-probe"] === "scheduled";
           res.statusCode = ready ? 202 : req.url === "/old-ready" ? oldProbeStatus : 404;
           res.end();
@@ -754,17 +1318,25 @@ test("native selective reviews preserve their authority and scope", async ({ pag
     }
     const base = await readFile(resolve(root, "examples/ask-jul-baseline/fixed.toml"), "utf8");
     const overlayTemplate = await readFile(
-      resolve(root, "examples/ask-jul-baseline/diagnose/lab-overlay.toml.in"), "utf8",
+      resolve(root, "examples/ask-jul-baseline/diagnose/lab-overlay.toml.in"),
+      "utf8",
     );
     const adminURL = "http://127.0.0.1:18090";
     await page.addInitScript((value) => sessionStorage.setItem("jul_admin_token", value), token);
     for (const mode of ["file_owned", "managed"]) {
       const lab = await mkdtemp(resolve(dir, `${mode}-`));
-      const overlay = overlayTemplate.replaceAll("@LAB@", lab).replace(
-        "[admin]\n", `[admin]\nconsole = true\nhistory_dir = ${JSON.stringify(resolve(lab, "history"))}\n`,
-      );
-      const source = base.replace('config_authority = "file_owned"', `config_authority = "${mode}"`)
-        .replace("[[servers]]", `${overlay}
+      const overlay = overlayTemplate
+        .replaceAll("@LAB@", lab)
+        .replace(
+          "[admin]\n",
+          `[admin]\nconsole = true\nhistory_dir = ${JSON.stringify(resolve(lab, "history"))}\n`,
+        );
+      const source =
+        base
+          .replace('config_authority = "file_owned"', `config_authority = "${mode}"`)
+          .replace(
+            "[[servers]]",
+            `${overlay}
 [[admin.rbac.roles]]
 name = "fixture_recovery"
 permissions = ["status:read", "history:rollback", "config:raw"]
@@ -801,9 +1373,12 @@ healthy_threshold = 3
 unhealthy_threshold = 2
 expect_status = [202]
 
-[[servers]]`)
-        .replace('match = { type = "prefix", path = "/api/" }\n  proxy_pass = "http://127.0.0.1:18083"',
-          'match = { type = "prefix", path = "/api/" }\n  route_id = "api-route"\n  proxy_pass = "http://127.0.0.1:18082"') +
+[[servers]]`,
+          )
+          .replace(
+            'match = { type = "prefix", path = "/api/" }\n  proxy_pass = "http://127.0.0.1:18083"',
+            'match = { type = "prefix", path = "/api/" }\n  route_id = "api-route"\n  proxy_pass = "http://127.0.0.1:18082"',
+          ) +
         `
   [[servers.locations]]
   match = { type = "prefix", path = "/control/" }
@@ -822,19 +1397,27 @@ expect_status = [202]
   rate = 2
   burst = 2
   key = "ip"
-` + (mode === "file_owned" ? ["docs.fixture", "status.fixture"].map((host) => `
+` +
+        (mode === "file_owned"
+          ? ["docs.fixture", "status.fixture"]
+              .map(
+                (host) => `
 [[servers]]
 listen = "127.0.0.1:18081"
 server_names = ["${host}"]
   [[servers.locations]]
   match = { type = "prefix", path = "/ready-consumer/" }
   proxy_pass = "http://healthpool"
-`).join("") : "");
+`,
+              )
+              .join("")
+          : "");
       const configPath = resolve(lab, "server.toml");
       const key = resolve(lab, "version.key");
       execFileSync(binary, ["version-key", "init", "-file", key], { env, stdio: "pipe" });
       const api = await request.newContext({
-        baseURL: adminURL, extraHTTPHeaders: { Authorization: `Bearer ${token}` },
+        baseURL: adminURL,
+        extraHTTPHeaders: { Authorization: `Bearer ${token}` },
       });
       const traffic = await request.newContext();
       try {
@@ -842,56 +1425,91 @@ server_names = ["${host}"]
           const toCheck = resolve(lab, "checked-source.toml");
           await writeFile(toCheck, raw, { mode: 0o600 });
           execFileSync(binary, ["check", "-config", toCheck], { env, stdio: "pipe" });
-          if (reviewedSource !== undefined && await readFile(configPath, "utf8") !== reviewedSource) {
-            throw new Error("Source owner base moved; review the current source before publication.");
+          if (
+            reviewedSource !== undefined &&
+            (await readFile(configPath, "utf8")) !== reviewedSource
+          ) {
+            throw new Error(
+              "Source owner base moved; review the current source before publication.",
+            );
           }
           await stop();
           await writeFile(configPath, raw, { mode: 0o600 });
-          const proc = spawn(binary, ["serve", "-config", configPath, "-effective-version-key-file", key], {
-            env, stdio: "ignore",
-          });
+          const proc = spawn(
+            binary,
+            ["serve", "-config", configPath, "-effective-version-key-file", key],
+            {
+              env,
+              stdio: "ignore",
+            },
+          );
           server = proc;
-          await expect.poll(async () => {
-            if (proc.exitCode !== null || proc.signalCode !== null) throw new Error("Jul exited before ready");
-            try { return (await api.get("/readyz", { timeout: 500 })).status(); } catch { return 0; }
-          }, { timeout: 15_000 }).toBe(200);
+          await expect
+            .poll(
+              async () => {
+                if (proc.exitCode !== null || proc.signalCode !== null)
+                  throw new Error("Jul exited before ready");
+                try {
+                  return (await api.get("/readyz", { timeout: 500 })).status();
+                } catch {
+                  return 0;
+                }
+              },
+              { timeout: 15_000 },
+            )
+            .toBe(200);
         };
-        const cliTextAs = (credential: string, verb: string, ...args: string[]) => execFileSync(process.env.JUL_SELECTIVE_LEAN_BIN ?? lean, [
-          verb, "--endpoint", adminURL, "--token-file", "-", "--timeout", "5s", ...args,
-        ], { env, input: credential, timeout: 20_000, encoding: "utf8" });
+        const cliTextAs = (credential: string, verb: string, ...args: string[]) =>
+          execFileSync(
+            process.env.JUL_SELECTIVE_LEAN_BIN ?? lean,
+            [verb, "--endpoint", adminURL, "--token-file", "-", "--timeout", "5s", ...args],
+            { env, input: credential, timeout: 20_000, encoding: "utf8" },
+          );
         const cliText = (verb: string, ...args: string[]) => cliTextAs(token, verb, ...args);
         const cli = (verb: string, ...args: string[]) =>
           JSON.parse(cliText(verb, "--json", ...args)) as Record<string, unknown>;
         const recoveryCLI = (verb: string, ...args: string[]) =>
-          JSON.parse(cliTextAs(env.FIXTURE_ROLLBACK_TOKEN, verb, "--json", ...args)) as Record<string, unknown>;
-        const status = async () => (await (await api.get("/api/v1/status")).json()) as Record<string, unknown>;
+          JSON.parse(cliTextAs(env.FIXTURE_ROLLBACK_TOKEN, verb, "--json", ...args)) as Record<
+            string,
+            unknown
+          >;
+        const status = async () =>
+          (await (await api.get("/api/v1/status")).json()) as Record<string, unknown>;
         const currentBase = async () => {
           const response = await api.post("/api/v1/routes/test", {
             data: { method: "GET", host: "127.0.0.1:18081", path: "/api/" },
           });
           expect(response.ok()).toBe(true);
-          return (await response.json() as { base_version: string }).base_version;
+          return ((await response.json()) as { base_version: string }).base_version;
         };
         const sourceDigest = async () =>
-          createHash("sha256").update(await readFile(configPath)).digest("hex");
+          createHash("sha256")
+            .update(await readFile(configPath))
+            .digest("hex");
         const observationState = async () => {
           const current = await status();
-          return { base_version: await currentBase(), source_digest: await sourceDigest(),
-            boot_id: current.boot_id, serving_version: current.serving_version };
+          return {
+            base_version: await currentBase(),
+            source_digest: await sourceDigest(),
+            boot_id: current.boot_id,
+            serving_version: current.serving_version,
+          };
         };
         const terminalApply = async (response: { json: () => Promise<unknown> }) => {
-          const submitted = await response.json() as { apply_id: string };
+          const submitted = (await response.json()) as { apply_id: string };
           expect(submitted.apply_id).toBeTruthy();
           let result: { persisted_version?: string; serving_version?: string } | undefined;
-          await expect.poll(async () => {
-            const receipt = await api.get(`/api/config/applies/${submitted.apply_id}`);
-            const payload = await receipt.json();
-            if (receipt.status() !== 200 || payload.state !== "terminal") return payload.state;
-            expect(payload.id).toBe(submitted.apply_id);
-            expect(payload.result).toMatchObject({ reload: { outcome: "applied_live" } });
-            result = payload.result;
-            return payload.state;
-          }).toBe("terminal");
+          await expect
+            .poll(async () => {
+              const receipt = await api.get(`/api/config/applies/${submitted.apply_id}`);
+              const payload = await receipt.json();
+              if (receipt.status() !== 200 || payload.state !== "terminal") return payload.state;
+              expect(payload.id).toBe(submitted.apply_id);
+              expect(payload.result).toMatchObject({ reload: { outcome: "applied_live" } });
+              result = payload.result;
+              return payload.state;
+            })
+            .toBe("terminal");
           expect(await currentBase()).toBe(result?.persisted_version);
           expect((await status()).serving_version).toBe(result?.serving_version);
           return { apply_id: submitted.apply_id, ...result };
@@ -905,31 +1523,53 @@ server_names = ["${host}"]
           expect(result.status()).toBe(200);
           expect(await result.text()).toBe(marker);
           let observed: unknown;
-          await expect.poll(async () => {
-            const response = await api.post("/api/v1/diagnose", {
-              data: { host: "127.0.0.1:18081", path: "/api/", request_id: requestID,
-                intended_target: "http://apipool" },
-            });
-            expect(response.status()).toBe(200);
-            const finding = await response.json() as {
-              code: string; attribution: string; freshness: { state: string };
-              target: { boot_id: string; serving_version: string };
-              evidence: { fact?: string; responder?: string; selected?: { match?: string; upstream?: string } }[];
-            };
-            if (finding.code !== code) return finding.code;
-            observed = finding;
-            expect(finding.attribution).toBe("observed");
-            expect(finding.freshness.state).toBe("current");
-            expect(finding.target).toMatchObject({
-              boot_id: beforeRequest.boot_id, serving_version: beforeRequest.serving_version,
-            });
-            expect(finding.evidence).toContainEqual(expect.objectContaining({ fact: "responder", responder }));
-            expect(finding.evidence).toContainEqual(expect.objectContaining({ fact: "outcome", route_id: "api-route" }));
-            expect(finding.evidence).toContainEqual(expect.objectContaining({
-              selected: expect.objectContaining({ match: "/api/", ...(marker === "INTENDED-POOL" ? { upstream: "apipool" } : {}) }),
-            }));
-            return finding.code;
-          }).toBe(code);
+          await expect
+            .poll(async () => {
+              const response = await api.post("/api/v1/diagnose", {
+                data: {
+                  host: "127.0.0.1:18081",
+                  path: "/api/",
+                  request_id: requestID,
+                  intended_target: "http://apipool",
+                },
+              });
+              expect(response.status()).toBe(200);
+              const finding = (await response.json()) as {
+                code: string;
+                attribution: string;
+                freshness: { state: string };
+                target: { boot_id: string; serving_version: string };
+                evidence: {
+                  fact?: string;
+                  responder?: string;
+                  selected?: { match?: string; upstream?: string };
+                }[];
+              };
+              if (finding.code !== code) return finding.code;
+              observed = finding;
+              expect(finding.attribution).toBe("observed");
+              expect(finding.freshness.state).toBe("current");
+              expect(finding.target).toMatchObject({
+                boot_id: beforeRequest.boot_id,
+                serving_version: beforeRequest.serving_version,
+              });
+              expect(finding.evidence).toContainEqual(
+                expect.objectContaining({ fact: "responder", responder }),
+              );
+              expect(finding.evidence).toContainEqual(
+                expect.objectContaining({ fact: "outcome", route_id: "api-route" }),
+              );
+              expect(finding.evidence).toContainEqual(
+                expect.objectContaining({
+                  selected: expect.objectContaining({
+                    match: "/api/",
+                    ...(marker === "INTENDED-POOL" ? { upstream: "apipool" } : {}),
+                  }),
+                }),
+              );
+              return finding.code;
+            })
+            .toBe(code);
           expect((await status()).serving_version).toBe(beforeRequest.serving_version);
           return observed;
         };
@@ -941,8 +1581,16 @@ server_names = ["${host}"]
         await deploy(source);
         const baseVersion = await currentBase();
         if (mode === "managed") {
-          expect(cli("apply", "--adopt-external", "--base-version", baseVersion, "--poll-timeout", "10s"))
-            .toMatchObject({ terminal: true, outcome: "no_change" });
+          expect(
+            cli(
+              "apply",
+              "--adopt-external",
+              "--base-version",
+              baseVersion,
+              "--poll-timeout",
+              "10s",
+            ),
+          ).toMatchObject({ terminal: true, outcome: "no_change" });
         }
         const diagnose = async (data: object) => {
           const response = await api.post("/api/v1/diagnose", { data });
@@ -950,9 +1598,12 @@ server_names = ["${host}"]
           return response.json();
         };
         const exercisePropose = async (
-          recipe: string, expectedReview: { selective: { edit: { after: string } } },
+          recipe: string,
+          expectedReview: { selective: { edit: { after: string } } },
           expectedExport: { patch_operation?: unknown; native_intent?: { route_id: string } },
-          diagFlags: string[], intentFlags: string[], fill: () => Promise<void>,
+          diagFlags: string[],
+          intentFlags: string[],
+          fill: () => Promise<void>,
         ) => {
           const before = await status();
           const history = await (await api.get("/api/v1/config/history?limit=16")).json();
@@ -964,46 +1615,98 @@ server_names = ["${host}"]
           const reviewFile = resolve(lab, `${recipe}-review.json`);
           const diagnosis = cli("diagnose", ...diagFlags);
           await writeFile(diagnosisFile, JSON.stringify(diagnosis), { mode: 0o600 });
-          const args = ["--diagnosis-file", diagnosisFile, "--recipe", recipe,
-            "--owner-reference", "fixture-owner", ...intentFlags];
+          const args = [
+            "--diagnosis-file",
+            diagnosisFile,
+            "--recipe",
+            recipe,
+            "--owner-reference",
+            "fixture-owner",
+            ...intentFlags,
+          ];
           const fromCLI = cli("propose", ...args);
-          expect(fromCLI).toMatchObject({ ok: true, proposal: {
-            base_version: baseVersion, state: "reviewed", authority: { config_authority: mode },
-            selective: { edit: expectedReview.selective.edit },
-          } });
+          expect(fromCLI).toMatchObject({
+            ok: true,
+            proposal: {
+              base_version: baseVersion,
+              state: "reviewed",
+              authority: { config_authority: mode },
+              selective: { edit: expectedReview.selective.edit },
+            },
+          });
           await writeFile(reviewFile, JSON.stringify(fromCLI), { mode: 0o600 });
-          const exportedCLI = cli("propose", "--diagnosis-file", diagnosisFile, "--review-file", reviewFile, "--export");
-          expect(exportedCLI).toMatchObject({ ok: true, proposal: {
-            base_version: baseVersion, state: "exported",
-            ...(expectedExport.patch_operation ? { patch_operation: expectedExport.patch_operation } :
-              { native_intent: { route_id: expectedExport.native_intent?.route_id, warning: "entry target or upstream backend configuration changed", retirement_bound: "2s" } }),
-          } });
+          const exportedCLI = cli(
+            "propose",
+            "--diagnosis-file",
+            diagnosisFile,
+            "--review-file",
+            reviewFile,
+            "--export",
+          );
+          expect(exportedCLI).toMatchObject({
+            ok: true,
+            proposal: {
+              base_version: baseVersion,
+              state: "exported",
+              ...(expectedExport.patch_operation
+                ? { patch_operation: expectedExport.patch_operation }
+                : {
+                    native_intent: {
+                      route_id: expectedExport.native_intent?.route_id,
+                      warning: "entry target or upstream backend configuration changed",
+                      retirement_bound: "2s",
+                    },
+                  }),
+            },
+          });
           if (expectedExport.patch_operation) {
             expect(exportedCLI.patch).toMatchObject({
-              base_version: baseVersion, ops: [expectedExport.patch_operation],
-              proposal_review: { action: "export", base_version: baseVersion, finding: diagnosis.diagnosis,
-                selective: { recipe, review_id: expect.stringMatching(/^prv2_/) } },
+              base_version: baseVersion,
+              ops: [expectedExport.patch_operation],
+              proposal_review: {
+                action: "export",
+                base_version: baseVersion,
+                finding: diagnosis.diagnosis,
+                selective: { recipe, review_id: expect.stringMatching(/^prv2_/) },
+              },
             });
           }
           if (expectedExport.native_intent) {
-            expect(cli("propose", "--diagnosis-file", diagnosisFile, "--review-file", reviewFile, "--native-review"))
-              .toMatchObject({ proposal: { state: "native_reviewed" } });
+            expect(
+              cli(
+                "propose",
+                "--diagnosis-file",
+                diagnosisFile,
+                "--review-file",
+                reviewFile,
+                "--native-review",
+              ),
+            ).toMatchObject({ proposal: { state: "native_reviewed" } });
           }
           const text = cliText("propose", ...args);
           expect(text).toContain(expectedReview.selective.edit.after);
           expect(text).toContain(`Authority: ${mode}`);
           expect(text).toContain("Jul did not apply, stage, or reload configuration.");
-          const namedConsumers = recipe === "http_health_path" && mode === "file_owned" ?
-            ["docs.fixture", "status.fixture"].map((host) => ({
-              listen: "127.0.0.1:18081", server_names: [host], match: "prefix", path: "/ready-consumer/",
-            })) : [];
+          const namedConsumers =
+            recipe === "http_health_path" && mode === "file_owned"
+              ? ["docs.fixture", "status.fixture"].map((host) => ({
+                  listen: "127.0.0.1:18081",
+                  server_names: [host],
+                  match: "prefix",
+                  path: "/ready-consumer/",
+                }))
+              : [];
           for (const consumer of namedConsumers) {
             expect(text).toContain(`server names: ${consumer.server_names[0]}`);
           }
           if (namedConsumers.length > 0) {
-            expect(fromCLI).toMatchObject({ proposal: { selective: {
-              route_consumers: expect.arrayContaining(namedConsumers),
-            } } });
+            expect(fromCLI).toMatchObject({
+              proposal: {
+                selective: {
+                  route_consumers: expect.arrayContaining(namedConsumers),
+                },
+              },
+            });
           }
           await page.goto(`${adminURL}/operations/diagnose`);
           await fill();
@@ -1017,35 +1720,54 @@ server_names = ["${host}"]
           } else if (recipe === "route_rate_limit") {
             await page.getByLabel("Owner-confirmed requests per second").fill("1");
           }
-          const proposalResponse = () => page.waitForResponse((response) =>
-            response.url().endsWith("/api/v1/diagnose/proposal") && response.request().method() === "POST");
+          const proposalResponse = () =>
+            page.waitForResponse(
+              (response) =>
+                response.url().endsWith("/api/v1/diagnose/proposal") &&
+                response.request().method() === "POST",
+            );
           const reviewFromPage = proposalResponse();
           await expect(openReview).toBeEnabled();
           await openReview.press("Enter");
           expect((await reviewFromPage).status(), await (await reviewFromPage).text()).toBe(200);
           expect(await (await reviewFromPage).json()).toMatchObject({
-            base_version: baseVersion, authority: { config_authority: mode },
+            base_version: baseVersion,
+            authority: { config_authority: mode },
             selective: { edit: expectedReview.selective.edit },
           });
           for (const consumer of namedConsumers) {
-            await expect(page.getByText(
-              `${consumer.listen} ${consumer.match} ${consumer.path}; server names: ${consumer.server_names[0]}`,
-              { exact: true },
-            )).toBeVisible();
+            await expect(
+              page.getByText(
+                `${consumer.listen} ${consumer.match} ${consumer.path}; server names: ${consumer.server_names[0]}`,
+                { exact: true },
+              ),
+            ).toBeVisible();
           }
           const exportFromPage = proposalResponse();
           await page.getByRole("button", { name: /Revalidate and export/ }).press("Enter");
           expect((await exportFromPage).status(), await (await exportFromPage).text()).toBe(200);
-          expect(await (await exportFromPage).json()).toMatchObject(expectedExport.patch_operation ?
-            { patch_operation: expectedExport.patch_operation } :
-            { native_intent: { route_id: expectedExport.native_intent?.route_id } });
-          const exported = page.getByLabel(expectedExport.native_intent ? "Typed native sharing intent" : "Typed patch export");
+          expect(await (await exportFromPage).json()).toMatchObject(
+            expectedExport.patch_operation
+              ? { patch_operation: expectedExport.patch_operation }
+              : { native_intent: { route_id: expectedExport.native_intent?.route_id } },
+          );
+          const exported = page.getByLabel(
+            expectedExport.native_intent ? "Typed native sharing intent" : "Typed patch export",
+          );
           await expect(exported).toBeVisible();
-          await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: adminURL });
-          await page.getByRole("button", { name: expectedExport.native_intent ? "Copy review intent JSON" : "Copy patch JSON" }).press("Enter");
-          await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(await exported.textContent());
+          await page
+            .context()
+            .grantPermissions(["clipboard-read", "clipboard-write"], { origin: adminURL });
+          await page
+            .getByRole("button", {
+              name: expectedExport.native_intent ? "Copy review intent JSON" : "Copy patch JSON",
+            })
+            .press("Enter");
+          await expect
+            .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+            .toBe(await exported.textContent());
           await testInfo.attach(`${mode}-${recipe}.txt`, {
-            body: `${text}\n${await exported.textContent() ?? ""}`,
+            body: `${text}\n${(await exported.textContent()) ?? ""}`,
             contentType: "text/plain",
           });
           const after = await status();
@@ -1061,34 +1783,59 @@ server_names = ["${host}"]
         const healthObservation = async (ready: boolean) => {
           const serving = await status();
           let observed: unknown;
-          await expect.poll(async () => {
-            const f = await diagnose(healthScope);
-            const h = f.evidence.find((e: { member_health?: { backend: string } }) =>
-              e.member_health?.backend === "127.0.0.1:18082")?.member_health;
-            if (!h?.probe_policy_bound || h.probe_http_status !== (ready ? 202 : 404)) return false;
-            if ((ready ? h.probe_direct_passes : h.probe_direct_failures) < (ready ? 3 : 2)) return false;
-            if (h.eligible !== ready || h.active !== (ready ? "healthy" : "unhealthy")) return false;
-            expect(f.target).toMatchObject({ boot_id: serving.boot_id, serving_version: serving.serving_version });
-            observed = f;
-            return true;
-          }, { timeout: 12_000 }).toBe(true);
+          await expect
+            .poll(
+              async () => {
+                const f = await diagnose(healthScope);
+                const h = f.evidence.find(
+                  (e: { member_health?: { backend: string } }) =>
+                    e.member_health?.backend === "127.0.0.1:18082",
+                )?.member_health;
+                if (!h?.probe_policy_bound || h.probe_http_status !== (ready ? 202 : 404))
+                  return false;
+                if ((ready ? h.probe_direct_passes : h.probe_direct_failures) < (ready ? 3 : 2))
+                  return false;
+                if (h.eligible !== ready || h.active !== (ready ? "healthy" : "unhealthy"))
+                  return false;
+                expect(f.target).toMatchObject({
+                  boot_id: serving.boot_id,
+                  serving_version: serving.serving_version,
+                });
+                observed = f;
+                return true;
+              },
+              { timeout: 12_000 },
+            )
+            .toBe(true);
           expect((await status()).serving_version).toBe(serving.serving_version);
           return observed;
         };
         const rateScope = (requestID: string) => ({
-          question: "traffic", method: "GET", host: "127.0.0.1:18081",
-          path: "/rate-fixture/", request_id: requestID,
+          question: "traffic",
+          method: "GET",
+          host: "127.0.0.1:18081",
+          path: "/rate-fixture/",
+          request_id: requestID,
         });
-        const rateRequest = async (id: string) => traffic.get("http://127.0.0.1:18081/rate-fixture/", {
-          headers: { "X-Request-ID": id }, timeout: 300,
-        });
+        const rateRequest = async (id: string) =>
+          traffic.get("http://127.0.0.1:18081/rate-fixture/", {
+            headers: { "X-Request-ID": id },
+            timeout: 300,
+          });
         const rateObservation = async (limited: boolean) => {
           const serving = await status();
           const routes = await api.get("/api/routes");
           expect(routes.status()).toBe(200);
-          const inventory = await routes.json() as { locations: { route_id?: string; rate_limit_detail?: unknown }[] }[];
-          expect(inventory.flatMap((server) => server.locations).find((route) => route.route_id === "rate-fixture"))
-            .toMatchObject({ rate_limit_detail: { enabled: true, key: "ip", rate: limited ? 1 : 2, burst: 2 } });
+          const inventory = (await routes.json()) as {
+            locations: { route_id?: string; rate_limit_detail?: unknown }[];
+          }[];
+          expect(
+            inventory
+              .flatMap((server) => server.locations)
+              .find((route) => route.route_id === "rate-fixture"),
+          ).toMatchObject({
+            rate_limit_detail: { enabled: true, key: "ip", rate: limited ? 1 : 2, burst: 2 },
+          });
           await new Promise<void>((ok) => setTimeout(ok, 2_100));
           const ids = Array.from({ length: 3 }, () => `rate-observe-${randomUUID()}`);
           const start = performance.now();
@@ -1101,41 +1848,69 @@ server_names = ["${host}"]
           expect(performance.now() - spent).toBeGreaterThanOrEqual(500);
           const decisions: unknown[] = [];
           for (const [i, id] of ids.entries()) {
-            await expect.poll(async () => {
-              const f = await diagnose(rateScope(id));
-              if (f.code !== "traffic.decision_observed") return f.code;
-              expect(f.target).toMatchObject({ boot_id: serving.boot_id, serving_version: serving.serving_version });
-              expect(f.evidence).toMatchObject([{ route_id: "rate-fixture", traffic_decision: {
-                control: "rate_limit", decision: i === 2 && limited ? "refused" : "allowed",
-                route_policy_bound: true,
-              } }]);
-              decisions.push(f);
-              return f.code;
-            }).toBe("traffic.decision_observed");
+            await expect
+              .poll(async () => {
+                const f = await diagnose(rateScope(id));
+                if (f.code !== "traffic.decision_observed") return f.code;
+                expect(f.target).toMatchObject({
+                  boot_id: serving.boot_id,
+                  serving_version: serving.serving_version,
+                });
+                expect(f.evidence).toMatchObject([
+                  {
+                    route_id: "rate-fixture",
+                    traffic_decision: {
+                      control: "rate_limit",
+                      decision: i === 2 && limited ? "refused" : "allowed",
+                      route_policy_bound: true,
+                    },
+                  },
+                ]);
+                decisions.push(f);
+                return f.code;
+              })
+              .toBe("traffic.decision_observed");
           }
           expect((await status()).serving_version).toBe(serving.serving_version);
           return { requestId: ids[2]!, decisions };
         };
-        const recover = async (previous: string, published: string, edit: { before: string; after: string }) => {
+        const recover = async (
+          previous: string,
+          published: string,
+          edit: { before: string; after: string },
+        ) => {
           let receipt: Record<string, unknown> | undefined;
           let preview: Record<string, unknown> | undefined;
           const before = await observationState();
           if (mode === "managed") {
-            const history = await (await api.get("/api/v1/config/history")).json() as {
+            const history = (await (await api.get("/api/v1/config/history")).json()) as {
               entries: { id: string; version?: string; previous_version: string }[];
             };
             const restore = history.entries.find((entry) => entry.previous_version === baseVersion);
             if (!restore) throw new Error("Missing native recovery history");
             preview = recoveryCLI("diff", "--history-id", restore.id);
-            expect(preview).toMatchObject({ base_version: before.base_version, history_id: restore.id });
-            expect(preview.modifications).toContainEqual(expect.objectContaining({ before: edit.after, after: edit.before }));
+            expect(preview).toMatchObject({
+              base_version: before.base_version,
+              history_id: restore.id,
+            });
+            expect(preview.modifications).toContainEqual(
+              expect.objectContaining({ before: edit.after, after: edit.before }),
+            );
             const refused = await api.post("/api/v1/config/rollback", {
               data: { base_version: before.base_version, history_id: restore.id },
               headers: { Authorization: `Bearer ${env.FIXTURE_STATUS_TOKEN}` },
             });
             expect(refused.status()).toBe(403);
             expect(await observationState()).toEqual(before);
-            receipt = recoveryCLI("rollback", "--history-id", restore.id, "--base-version", before.base_version, "--poll-timeout", "10s");
+            receipt = recoveryCLI(
+              "rollback",
+              "--history-id",
+              restore.id,
+              "--base-version",
+              before.base_version,
+              "--poll-timeout",
+              "10s",
+            );
             expect(receipt).toMatchObject({ terminal: true, outcome: "applied_live" });
           } else {
             await expect(deploy(previous, previous)).rejects.toThrow("Source owner base moved");
@@ -1144,14 +1919,15 @@ server_names = ["${host}"]
             expect(await readFile(configPath, "utf8")).toBe(previous);
           }
           expect(await currentBase()).toBe(baseVersion);
-          return { ...await observationState(), preview, receipt };
+          return { ...(await observationState()), preview, receipt };
         };
         const deniedObservation = async (scope: object) => {
           const before = await observationState();
           const count = originRequests;
           const trafficLog = await readFile(resolve(lab, "access.log"), "utf8");
           const response = await api.post("/api/v1/diagnose", {
-            data: scope, headers: { Authorization: `Bearer ${env.FIXTURE_ASK_TOKEN}` },
+            data: scope,
+            headers: { Authorization: `Bearer ${env.FIXTURE_ASK_TOKEN}` },
           });
           expect(response.status()).toBe(403);
           const body = await response.json();
@@ -1163,23 +1939,51 @@ server_names = ["${host}"]
           return { outcome: "denied", status: response.status(), ...before };
         };
         for (const [recipe, intent, edit, patchOp] of [
-          ["http_health_path",
+          [
+            "http_health_path",
             { member: "127.0.0.1:18082", readiness_path: "/new-ready" },
-            { resource: "healthpool", field: "health_check.path", before: "/old-ready", after: "/new-ready" },
-            { op: "upstream_set_health_check", upstream: "healthpool", health_check: {
-              enabled: true, type: "http", path: "/new-ready", host: "health.fixture", interval: "750ms",
-              timeout: "300ms", healthy_threshold: 3, unhealthy_threshold: 2, expect_status: [202],
-            } }],
-          ["route_rate_limit", { rate: 1 },
+            {
+              resource: "healthpool",
+              field: "health_check.path",
+              before: "/old-ready",
+              after: "/new-ready",
+            },
+            {
+              op: "upstream_set_health_check",
+              upstream: "healthpool",
+              health_check: {
+                enabled: true,
+                type: "http",
+                path: "/new-ready",
+                host: "health.fixture",
+                interval: "750ms",
+                timeout: "300ms",
+                healthy_threshold: 3,
+                unhealthy_threshold: 2,
+                expect_status: [202],
+              },
+            },
+          ],
+          [
+            "route_rate_limit",
+            { rate: 1 },
             { resource: "rate-fixture", field: "rate_limit.rate", before: "2/s", after: "1/s" },
-            { op: "route_set_rate_limit", listen: "127.0.0.1:18081", server_names: [],
-              match_type: "exact", path: "/rate-fixture/",
-              rate_limit: { enabled: true, rate: 1, burst: 2, key: "ip" } }],
+            {
+              op: "route_set_rate_limit",
+              listen: "127.0.0.1:18081",
+              server_names: [],
+              match_type: "exact",
+              path: "/rate-fixture/",
+              rate_limit: { enabled: true, rate: 1, burst: 2, key: "ip" },
+            },
+          ],
         ] as const) {
           const isHealth = recipe === "http_health_path";
           const baselineRate = isHealth ? undefined : await rateObservation(false);
           const requestScope = rateScope(baselineRate?.requestId ?? "");
-          const exactFinding = isHealth ? await healthObservation(false) : await diagnose(requestScope);
+          const exactFinding = isHealth
+            ? await healthObservation(false)
+            : await diagnose(requestScope);
           const sourceBefore = await readFile(configPath, "utf8");
           await observeControl();
           const selective = { recipe, intent: { ...intent, owner_reference: "fixture-owner" } };
@@ -1188,64 +1992,128 @@ server_names = ["${host}"]
           });
           expect(reviewResponse.status(), await reviewResponse.text()).toBe(200);
           const review = await reviewResponse.json();
-          expect(review).toMatchObject({ base_version: baseVersion, authority: { config_authority: mode },
-            state: "reviewed", selective: { edit } });
+          expect(review).toMatchObject({
+            base_version: baseVersion,
+            authority: { config_authority: mode },
+            state: "reviewed",
+            selective: { edit },
+          });
           if (isHealth && mode === "file_owned") {
-            expect(review.selective.route_consumers).toEqual(expect.arrayContaining(
-              ["docs.fixture", "status.fixture"].map((host) => ({
-                listen: "127.0.0.1:18081", server_names: [host], match: "prefix", path: "/ready-consumer/",
-              })),
-            ));
+            expect(review.selective.route_consumers).toEqual(
+              expect.arrayContaining(
+                ["docs.fixture", "status.fixture"].map((host) => ({
+                  listen: "127.0.0.1:18081",
+                  server_names: [host],
+                  match: "prefix",
+                  path: "/ready-consumer/",
+                })),
+              ),
+            );
           }
           expect(review).not.toHaveProperty("patch_operation");
           const exportResponse = await api.post("/api/v1/diagnose/proposal", {
-            data: { action: "export", finding: exactFinding, base_version: baseVersion, authority: review.authority,
-              selective: { ...selective, review_id: review.selective.review_id } },
+            data: {
+              action: "export",
+              finding: exactFinding,
+              base_version: baseVersion,
+              authority: review.authority,
+              selective: { ...selective, review_id: review.selective.review_id },
+            },
           });
           expect(exportResponse.status(), await exportResponse.text()).toBe(200);
           const exported = await exportResponse.json();
           expect(exported.patch_operation).toEqual(patchOp);
-          await exercisePropose(recipe, review, exported, isHealth ?
-            ["--question", "upstream", "--pool", "healthpool"] :
-            ["--question", "traffic", "--host", requestScope.host, "--path", requestScope.path, "--request-id", requestScope.request_id],
-          isHealth ? ["--member", "127.0.0.1:18082", "--readiness-path", "/new-ready"] : ["--rate", "1"], async () => {
-            if (isHealth) {
-              await page.getByRole("radio", { name: "Is this upstream pool eligible to serve?" }).press("Space");
-              await page.getByLabel("Upstream pool", { exact: true }).fill("healthpool");
-            } else {
-              await page.getByRole("radio", { name: "Which traffic control decided this request?" }).press("Space");
-              await page.getByLabel("Host (with port when not 80/443)").fill(requestScope.host);
-              await page.getByLabel("Path (no query)").fill(requestScope.path);
-              await page.getByLabel("Request ID (X-Request-ID)").fill(requestScope.request_id);
-            }
-          });
-          const previewFromPage = page.waitForResponse((response) =>
-            response.url().endsWith("/api/config/patch/preview") && response.request().method() === "POST");
-          const candidateFromPage = page.waitForResponse((response) =>
-            response.url().endsWith("/api/config/patch/candidate") && response.request().method() === "POST");
-          await page.getByRole("button", { name: "Open native configuration review" }).press("Enter");
+          await exercisePropose(
+            recipe,
+            review,
+            exported,
+            isHealth
+              ? ["--question", "upstream", "--pool", "healthpool"]
+              : [
+                  "--question",
+                  "traffic",
+                  "--host",
+                  requestScope.host,
+                  "--path",
+                  requestScope.path,
+                  "--request-id",
+                  requestScope.request_id,
+                ],
+            isHealth
+              ? ["--member", "127.0.0.1:18082", "--readiness-path", "/new-ready"]
+              : ["--rate", "1"],
+            async () => {
+              if (isHealth) {
+                await page
+                  .getByRole("radio", { name: "Is this upstream pool eligible to serve?" })
+                  .press("Space");
+                await page.getByLabel("Upstream pool", { exact: true }).fill("healthpool");
+              } else {
+                await page
+                  .getByRole("radio", { name: "Which traffic control decided this request?" })
+                  .press("Space");
+                await page.getByLabel("Host (with port when not 80/443)").fill(requestScope.host);
+                await page.getByLabel("Path (no query)").fill(requestScope.path);
+                await page.getByLabel("Request ID (X-Request-ID)").fill(requestScope.request_id);
+              }
+            },
+          );
+          const previewFromPage = page.waitForResponse(
+            (response) =>
+              response.url().endsWith("/api/config/patch/preview") &&
+              response.request().method() === "POST",
+          );
+          const candidateFromPage = page.waitForResponse(
+            (response) =>
+              response.url().endsWith("/api/config/patch/candidate") &&
+              response.request().method() === "POST",
+          );
+          await page
+            .getByRole("button", { name: "Open native configuration review" })
+            .press("Enter");
           const consolePlan = await previewFromPage;
           expect(consolePlan.status(), await consolePlan.text()).toBe(200);
           expect(consolePlan.request().postDataJSON()).toMatchObject({
-            base_version: baseVersion, ops: [patchOp], proposal_review: { action: "export", selective: { recipe } },
+            base_version: baseVersion,
+            ops: [patchOp],
+            proposal_review: { action: "export", selective: { recipe } },
           });
-          expect(await consolePlan.json()).toMatchObject({ diff: { modifications: review.assessment.diff.modifications } });
+          expect(await consolePlan.json()).toMatchObject({
+            diff: { modifications: review.assessment.diff.modifications },
+          });
           await expect(page).toHaveURL(/\/config$/);
-          const patch = { base_version: baseVersion, ops: [exported.patch_operation],
-            proposal_review: { action: "export", finding: exactFinding, base_version: baseVersion,
-              authority: review.authority, selective: { ...selective, review_id: review.selective.review_id } } };
+          const patch = {
+            base_version: baseVersion,
+            ops: [exported.patch_operation],
+            proposal_review: {
+              action: "export",
+              finding: exactFinding,
+              base_version: baseVersion,
+              authority: review.authority,
+              selective: { ...selective, review_id: review.selective.review_id },
+            },
+          };
           const candidate = await candidateFromPage;
           expect(candidate.status(), await candidate.text()).toBe(200);
           expect(candidate.request().postDataJSON()).toMatchObject({
-            base_version: baseVersion, ops: [patchOp], proposal_review: { action: "export", selective: { recipe } },
+            base_version: baseVersion,
+            ops: [patchOp],
+            proposal_review: { action: "export", selective: { recipe } },
           });
           const plan = await candidate.json();
-          expect(plan).toMatchObject({ valid: true, base_version: baseVersion, lifecycle: { can_apply_hot: true } });
+          expect(plan).toMatchObject({
+            valid: true,
+            base_version: baseVersion,
+            lifecycle: { can_apply_hot: true },
+          });
           expect(plan.diff.modifications).toEqual(review.assessment.diff.modifications);
           expect(await currentBase()).toBe(baseVersion);
           if (isHealth) {
             const refused = await api.post("/api/config/patch/candidate", {
-              data: { ...patch, ops: [{ ...patchOp, health_check: { ...patchOp.health_check, timeout: "1s" } }] },
+              data: {
+                ...patch,
+                ops: [{ ...patchOp, health_check: { ...patchOp.health_check, timeout: "1s" } }],
+              },
             });
             expect(refused.status()).toBe(409);
             expect(await refused.json()).toMatchObject({ error: { code: "stale_evidence" } });
@@ -1273,12 +2141,19 @@ server_names = ["${host}"]
           const verified = isHealth ? await healthObservation(true) : await rateObservation(true);
           await observeControl();
           const recovery = await recover(sourceBefore, plan.candidate, edit);
-          const recovered = isHealth ? await healthObservation(false) : await rateObservation(false);
+          const recovered = isHealth
+            ? await healthObservation(false)
+            : await rateObservation(false);
           if (isHealth) {
             const wrongMember = await api.post("/api/v1/diagnose/proposal", {
-              data: { action: "review", finding: recovered, selective: {
-                ...selective, intent: { ...selective.intent, member: "127.0.0.1:18083" },
-              } },
+              data: {
+                action: "review",
+                finding: recovered,
+                selective: {
+                  ...selective,
+                  intent: { ...selective.intent, member: "127.0.0.1:18083" },
+                },
+              },
             });
             expect(wrongMember.status()).toBe(409);
             expect(await wrongMember.json()).toMatchObject({ error: { code: "stale_evidence" } });
@@ -1287,15 +2162,24 @@ server_names = ["${host}"]
             });
             expect(response.status(), await response.text()).toBe(200);
             const newReview = await response.json();
-            const newBinding = { action: "export", finding: recovered, base_version: baseVersion,
-              authority: newReview.authority, selective: { ...selective, review_id: newReview.selective.review_id } };
+            const newBinding = {
+              action: "export",
+              finding: recovered,
+              base_version: baseVersion,
+              authority: newReview.authority,
+              selective: { ...selective, review_id: newReview.selective.review_id },
+            };
             oldProbeStatus = 503;
             try {
-              await expect.poll(async () => {
-                const f = await diagnose(healthScope);
-                return f.evidence.find((e: { member_health?: { backend: string } }) =>
-                  e.member_health?.backend === "127.0.0.1:18082")?.member_health?.probe_http_status;
-              }).toBe(503);
+              await expect
+                .poll(async () => {
+                  const f = await diagnose(healthScope);
+                  return f.evidence.find(
+                    (e: { member_health?: { backend: string } }) =>
+                      e.member_health?.backend === "127.0.0.1:18082",
+                  )?.member_health?.probe_http_status;
+                })
+                .toBe(503);
               const rejected = await api.post("/api/config/patch/candidate", {
                 data: { ...patch, proposal_review: newBinding },
               });
@@ -1309,82 +2193,157 @@ server_names = ["${host}"]
           }
           await observeControl();
           await testInfo.attach(`${mode}-${recipe}-verification.json`, {
-            body: JSON.stringify({
-              edit, base_version: baseVersion, pre_change: baselineRate ?? exactFinding,
-              published, receipt, denial, verified, recovery, recovered,
-            }, null, 2),
+            body: JSON.stringify(
+              {
+                edit,
+                base_version: baseVersion,
+                pre_change: baselineRate ?? exactFinding,
+                published,
+                receipt,
+                denial,
+                verified,
+                recovery,
+                recovered,
+              },
+              null,
+              2,
+            ),
             contentType: "application/json",
           });
         }
-        const finding = await observe("WRONG-ORIGIN", "127.0.0.1:18082", "route.unexpected_selection");
-        await expect.poll(async () => {
-          const response = await api.post("/api/v1/diagnose", {
-            data: { question: "upstream", pool: "apipool", pool_scheme: "http" },
-          });
-          expect(response.status()).toBe(200);
-          const finding = await response.json() as {
-            code: string; freshness: { state: string };
-            evidence: { member_health?: { eligible: boolean } }[];
-          };
-          if (finding.code === "upstream.eligible") {
-            expect(finding.freshness.state).toBe("current");
-            expect(finding.evidence.some((item) => item.member_health?.eligible)).toBe(true);
-          }
-          return finding.code;
-        }, { timeout: 15_000 }).toBe("upstream.eligible");
+        const finding = await observe(
+          "WRONG-ORIGIN",
+          "127.0.0.1:18082",
+          "route.unexpected_selection",
+        );
+        await expect
+          .poll(
+            async () => {
+              const response = await api.post("/api/v1/diagnose", {
+                data: { question: "upstream", pool: "apipool", pool_scheme: "http" },
+              });
+              expect(response.status()).toBe(200);
+              const finding = (await response.json()) as {
+                code: string;
+                freshness: { state: string };
+                evidence: { member_health?: { eligible: boolean } }[];
+              };
+              if (finding.code === "upstream.eligible") {
+                expect(finding.freshness.state).toBe("current");
+                expect(finding.evidence.some((item) => item.member_health?.eligible)).toBe(true);
+              }
+              return finding.code;
+            },
+            { timeout: 15_000 },
+          )
+          .toBe("upstream.eligible");
         await observeControl();
         const before = await status();
         const sourceBeforeRoute = await readFile(configPath, "utf8");
         const historyBefore = await (await api.get("/api/v1/config/history?limit=16")).json();
         const requestsBeforeReview = originRequests;
-        const selective = { recipe: "route_target", intent: { pool: "apipool", owner_reference: "fixture-owner" } };
-        const propose = (action: string, binding = {}) => api.post("/api/v1/diagnose/proposal", {
-          data: { action, finding, selective, ...binding },
-        });
+        const selective = {
+          recipe: "route_target",
+          intent: { pool: "apipool", owner_reference: "fixture-owner" },
+        };
+        const propose = (action: string, binding = {}) =>
+          api.post("/api/v1/diagnose/proposal", {
+            data: { action, finding, selective, ...binding },
+          });
         const reviewResponse = await propose("review");
         if (!reviewResponse.ok()) {
           const native = await api.post("/api/config/patch/preview", {
-            data: { base_version: baseVersion, ops: [{ op: "route_set_target", listen: "127.0.0.1:18081",
-              server_names: [], match_type: "prefix", path: "/api/", target: "http://apipool" }] },
+            data: {
+              base_version: baseVersion,
+              ops: [
+                {
+                  op: "route_set_target",
+                  listen: "127.0.0.1:18081",
+                  server_names: [],
+                  match_type: "prefix",
+                  path: "/api/",
+                  target: "http://apipool",
+                },
+              ],
+            },
           });
-          throw new Error(`Proposal review: ${await reviewResponse.text()}; native preview: ${await native.text()}`);
+          throw new Error(
+            `Proposal review: ${await reviewResponse.text()}; native preview: ${await native.text()}`,
+          );
         }
         expect(reviewResponse.status(), await reviewResponse.text()).toBe(200);
         const review = await reviewResponse.json();
-        expect(review).toMatchObject({ schema: "jul.selective-proposal.v1", state: "reviewed", base_version: baseVersion,
-          selective: { edit: { resource: "api-route", field: "proxy_pass", before: "http://127.0.0.1:18082", after: "http://apipool" } } });
+        expect(review).toMatchObject({
+          schema: "jul.selective-proposal.v1",
+          state: "reviewed",
+          base_version: baseVersion,
+          selective: {
+            edit: {
+              resource: "api-route",
+              field: "proxy_pass",
+              before: "http://127.0.0.1:18082",
+              after: "http://apipool",
+            },
+          },
+        });
         expect(review.operation ?? review.patch_operation ?? review.native_intent).toBeUndefined();
-        const binding = { base_version: baseVersion, authority: review.authority,
-          selective: { ...selective, review_id: review.selective.review_id } };
+        const binding = {
+          base_version: baseVersion,
+          authority: review.authority,
+          selective: { ...selective, review_id: review.selective.review_id },
+        };
         const exportResponse = await propose("export", binding);
         expect(exportResponse.status(), await exportResponse.text()).toBe(200);
         const exported = await exportResponse.json();
         expect(exported.native_intent).toMatchObject({
-          schema: "jul.native-sharing-review-intent.v1", route_id: "api-route", pool: "apipool", base_version: baseVersion,
-          warning: "entry target or upstream backend configuration changed", retirement_bound: "2s",
+          schema: "jul.native-sharing-review-intent.v1",
+          route_id: "api-route",
+          pool: "apipool",
+          base_version: baseVersion,
+          warning: "entry target or upstream backend configuration changed",
+          retirement_bound: "2s",
         });
         expect(exported.native_intent).not.toHaveProperty("ops");
         const confirmedResponse = await propose("native_review", binding);
         expect(confirmedResponse.status(), await confirmedResponse.text()).toBe(200);
-        expect(await confirmedResponse.json()).toMatchObject({ state: "native_reviewed", native_intent: exported.native_intent });
+        expect(await confirmedResponse.json()).toMatchObject({
+          state: "native_reviewed",
+          native_intent: exported.native_intent,
+        });
         const patch = {
           base_version: baseVersion,
-          ops: [{ op: "route_set_target", listen: "127.0.0.1:18081", server_names: [],
-            match_type: "prefix", path: "/api/", target: "http://apipool" }],
+          ops: [
+            {
+              op: "route_set_target",
+              listen: "127.0.0.1:18081",
+              server_names: [],
+              match_type: "prefix",
+              path: "/api/",
+              target: "http://apipool",
+            },
+          ],
         };
         const preview = await api.post("/api/config/patch/candidate", { data: patch });
         expect(preview.status()).toBe(200);
-        const plan = await preview.json() as {
-          valid: boolean; candidate: string;
+        const plan = (await preview.json()) as {
+          valid: boolean;
+          candidate: string;
           diff: {
-            additions?: unknown[]; removals?: unknown[];
+            additions?: unknown[];
+            removals?: unknown[];
             modifications?: { name: string; before?: string; after?: string }[];
           };
           lifecycle: { can_apply_hot: boolean };
-          sharing: { requires_acknowledgement: boolean; entries: {
-            ref: { route_id?: string }; class: string; reasons: string[];
-            triggers_retirement: boolean; retirement_bound: string;
-          }[] };
+          sharing: {
+            requires_acknowledgement: boolean;
+            entries: {
+              ref: { route_id?: string };
+              class: string;
+              reasons: string[];
+              triggers_retirement: boolean;
+              retirement_bound: string;
+            }[];
+          };
         };
         expect(plan.valid).toBe(true);
         expect(plan.lifecycle.can_apply_hot).toBe(true);
@@ -1404,43 +2363,72 @@ server_names = ["${host}"]
         expect(plan.sharing.requires_acknowledgement).toBe(true);
         expect(plan.sharing.entries).toHaveLength(1);
         expect(plan.sharing.entries[0]).toMatchObject({
-          ref: { route_id: "api-route" }, class: "uncertain",
+          ref: { route_id: "api-route" },
+          class: "uncertain",
           audience_reason_code: "route_target_changed",
           reasons: ["entry target or upstream backend configuration changed"],
-          triggers_retirement: true, retirement_bound: "2s",
+          triggers_retirement: true,
+          retirement_bound: "2s",
         });
         const candidate = resolve(lab, "candidate.toml");
         await writeFile(candidate, plan.candidate, { mode: 0o600 });
         execFileSync(binary, ["check", "-config", candidate], { env, stdio: "pipe" });
         const nativePlan = cli("plan", "--config", candidate, "--base-version", baseVersion);
-        expect(nativePlan.sharing).toMatchObject({ requires_acknowledgement: true, entries: plan.sharing.entries });
-        await exercisePropose("route_target", review, exported,
-          ["--host", "127.0.0.1:18081", "--path", "/api/", "--request-id", review.request_id, "--intended-target", "http://apipool"],
-          ["--pool", "apipool"], async () => {
+        expect(nativePlan.sharing).toMatchObject({
+          requires_acknowledgement: true,
+          entries: plan.sharing.entries,
+        });
+        await exercisePropose(
+          "route_target",
+          review,
+          exported,
+          [
+            "--host",
+            "127.0.0.1:18081",
+            "--path",
+            "/api/",
+            "--request-id",
+            review.request_id,
+            "--intended-target",
+            "http://apipool",
+          ],
+          ["--pool", "apipool"],
+          async () => {
             await page.getByLabel("Host (with port when not 80/443)").fill("127.0.0.1:18081");
             await page.getByLabel("Path (no query)").fill("/api/");
             await page.getByLabel("Request ID (X-Request-ID)").fill(review.request_id);
             await page.getByLabel("Intended target (optional)").fill("http://apipool");
-          });
+          },
+        );
         const nativeReview = page.getByRole("button", { name: "Open native sharing review" });
         await expect(nativeReview).toBeEnabled();
-        const previewed = page.waitForResponse((response) =>
-          response.url().endsWith("/api/config/patch/preview") && response.request().method() === "POST");
-        const candidateFromPage = page.waitForResponse((response) =>
-          response.url().endsWith("/api/config/patch/candidate") && response.request().method() === "POST");
+        const previewed = page.waitForResponse(
+          (response) =>
+            response.url().endsWith("/api/config/patch/preview") &&
+            response.request().method() === "POST",
+        );
+        const candidateFromPage = page.waitForResponse(
+          (response) =>
+            response.url().endsWith("/api/config/patch/candidate") &&
+            response.request().method() === "POST",
+        );
         await nativeReview.press("Enter");
         const nativeResponse = await previewed;
         expect(nativeResponse.status(), await nativeResponse.text()).toBe(200);
-        expect(nativeResponse.request().postDataJSON()).toMatchObject({ proposal_review: { action: "native_review" } });
-        const uiPreview = await nativeResponse.json() as {
-          base_version: string; diff: unknown;
+        expect(nativeResponse.request().postDataJSON()).toMatchObject({
+          proposal_review: { action: "native_review" },
+        });
+        const uiPreview = (await nativeResponse.json()) as {
+          base_version: string;
+          diff: unknown;
           sharing: { requires_acknowledgement: boolean; entries: unknown[] };
           proposal_sharing_acknowledgement: string;
         };
         expect(uiPreview.base_version).toBe(baseVersion);
         expect(uiPreview.diff).toEqual(plan.diff);
         expect(uiPreview.sharing).toMatchObject({
-          requires_acknowledgement: true, entries: plan.sharing.entries,
+          requires_acknowledgement: true,
+          entries: plan.sharing.entries,
         });
         expect(uiPreview.proposal_sharing_acknowledgement).toMatch(/^psa1_[0-9a-f]{64}$/);
         const uiCandidate = await candidateFromPage;
@@ -1452,24 +2440,47 @@ server_names = ["${host}"]
         const sharing = page.getByLabel("Sharing and audience assessment");
         await expect(sharing).toContainText("api-route");
         await expect(sharing).toContainText("Uncertain audience change");
-        await expect(sharing).toContainText("entry target or upstream backend configuration changed");
+        await expect(sharing).toContainText(
+          "entry target or upstream backend configuration changed",
+        );
         await expect(sharing).toContainText("Open connections ended within 2s");
-        const boundPatch = { ...patch, proposal_review: { action: "native_review", finding, ...binding } };
+        const boundPatch = {
+          ...patch,
+          proposal_review: { action: "native_review", finding, ...binding },
+        };
         const extra = await api.post("/api/config/patch/preview", {
-          data: { ...boundPatch, ops: [...boundPatch.ops, { op: "route_toggle_cache",
-            listen: "127.0.0.1:18081", server_names: [], match_type: "prefix", path: "/api/", enabled: true }] },
+          data: {
+            ...boundPatch,
+            ops: [
+              ...boundPatch.ops,
+              {
+                op: "route_toggle_cache",
+                listen: "127.0.0.1:18081",
+                server_names: [],
+                match_type: "prefix",
+                path: "/api/",
+                enabled: true,
+              },
+            ],
+          },
         });
         expect(extra.status()).toBe(409);
         expect((await extra.json()).error.code).toBe("stale_evidence");
         const denied = await api.post("/api/config/patch/preview", {
-          data: boundPatch, headers: { Authorization: `Bearer ${env.FIXTURE_READER_TOKEN}` },
+          data: boundPatch,
+          headers: { Authorization: `Bearer ${env.FIXTURE_READER_TOKEN}` },
         });
         expect(denied.status()).toBe(403);
         if (mode === "managed") {
-          const notAcknowledged = await api.post("/api/v1/config/patch/apply", { data: boundPatch });
+          const notAcknowledged = await api.post("/api/v1/config/patch/apply", {
+            data: boundPatch,
+          });
           expect(notAcknowledged.status()).toBe(400);
           expect(await notAcknowledged.json()).toMatchObject({
-            error: { code: "invalid_request", details: { field: "proposal_sharing_acknowledgement" } },
+            error: {
+              code: "invalid_request",
+              details: { field: "proposal_sharing_acknowledgement" },
+            },
           });
         }
         const afterReview = await status();
@@ -1477,18 +2488,27 @@ server_names = ["${host}"]
           expect(afterReview[field], field).toEqual(before[field]);
         }
         expect(await readFile(configPath, "utf8")).toBe(sourceBeforeRoute);
-        expect(await (await api.get("/api/v1/config/history?limit=16")).json()).toEqual(historyBefore);
+        expect(await (await api.get("/api/v1/config/history?limit=16")).json()).toEqual(
+          historyBefore,
+        );
         expect(originRequests).toBe(requestsBeforeReview);
         let receipt: Awaited<ReturnType<typeof terminalApply>> | undefined;
         if (mode === "managed") {
-          await page.getByRole("button", { name: "Apply live", exact: true }).click({ force: true });
+          await page
+            .getByRole("button", { name: "Apply live", exact: true })
+            .click({ force: true });
           const dialog = page.getByRole("dialog", { name: "Apply live?" });
           const confirm = dialog.getByRole("button", { name: "Apply live", exact: true });
           await expect(confirm).toBeDisabled();
-          await dialog.getByRole("checkbox", { name: /I acknowledge the audience change/ }).check({ force: true });
+          await dialog
+            .getByRole("checkbox", { name: /I acknowledge the audience change/ })
+            .check({ force: true });
           await expect(confirm).toBeEnabled();
-          const apply = page.waitForResponse((response) =>
-            response.url().endsWith("/api/config/patch/apply") && response.request().method() === "POST");
+          const apply = page.waitForResponse(
+            (response) =>
+              response.url().endsWith("/api/config/patch/apply") &&
+              response.request().method() === "POST",
+          );
           await confirm.click({ force: true });
           const applied = await apply;
           expect(applied.ok(), await applied.text()).toBe(true);
@@ -1500,31 +2520,64 @@ server_names = ["${host}"]
         } else {
           const refused = await api.post("/api/v1/config/patch/apply", { data: boundPatch });
           expect(refused.status()).toBe(409);
-          expect((await refused.json() as { error: { code: string } }).error.code).toBe("config_authority_read_only");
+          expect(((await refused.json()) as { error: { code: string } }).error.code).toBe(
+            "config_authority_read_only",
+          );
           const refreshed = await api.post("/api/config/patch/candidate", { data: boundPatch });
           expect(refreshed.status(), await refreshed.text()).toBe(200);
-          expect(await refreshed.json()).toMatchObject({ candidate: plan.candidate, sharing: plan.sharing });
+          expect(await refreshed.json()).toMatchObject({
+            candidate: plan.candidate,
+            sharing: plan.sharing,
+          });
           expect(await currentBase()).toBe(baseVersion);
           await deploy(plan.candidate, sourceBeforeRoute);
         }
         const published = await observationState();
-        const denial = await deniedObservation({ host: "127.0.0.1:18081", path: "/api/",
-          request_id: review.request_id, intended_target: "http://apipool" });
-        const verified = await observe("INTENDED-POOL", "127.0.0.1:18083", "route.selection_observed");
+        const denial = await deniedObservation({
+          host: "127.0.0.1:18081",
+          path: "/api/",
+          request_id: review.request_id,
+          intended_target: "http://apipool",
+        });
+        const verified = await observe(
+          "INTENDED-POOL",
+          "127.0.0.1:18083",
+          "route.selection_observed",
+        );
         await observeControl();
         const recovery = await recover(sourceBeforeRoute, plan.candidate, review.selective.edit);
-        await expect.poll(async () => (await diagnose({ question: "upstream", pool: "apipool" })).code)
+        await expect
+          .poll(async () => (await diagnose({ question: "upstream", pool: "apipool" })).code)
           .toBe("upstream.eligible");
-        const recovered = await observe("WRONG-ORIGIN", "127.0.0.1:18082", "route.unexpected_selection");
+        const recovered = await observe(
+          "WRONG-ORIGIN",
+          "127.0.0.1:18082",
+          "route.unexpected_selection",
+        );
         await observeControl();
         await testInfo.attach(`${mode}-route_target-verification.json`, {
-          body: JSON.stringify({
-            edit: review.selective.edit, base_version: baseVersion, pre_change: finding, published,
-            receipt, denial, verified, recovery, recovered,
-          }, null, 2),
+          body: JSON.stringify(
+            {
+              edit: review.selective.edit,
+              base_version: baseVersion,
+              pre_change: finding,
+              published,
+              receipt,
+              denial,
+              verified,
+              recovery,
+              recovered,
+            },
+            null,
+            2,
+          ),
           contentType: "application/json",
         });
-        const lostFinding = await observe("WRONG-ORIGIN", "127.0.0.1:18082", "route.unexpected_selection");
+        const lostFinding = await observe(
+          "WRONG-ORIGIN",
+          "127.0.0.1:18082",
+          "route.unexpected_selection",
+        );
         const lostReviewResponse = await api.post("/api/v1/diagnose/proposal", {
           data: { action: "review", finding: lostFinding, selective },
         });
@@ -1533,15 +2586,25 @@ server_names = ["${host}"]
         const unchanged = await readFile(configPath, "utf8");
         destinationReady = false;
         try {
-          await expect.poll(async () => (await diagnose({ question: "upstream", pool: "apipool" })).code)
+          await expect
+            .poll(async () => (await diagnose({ question: "upstream", pool: "apipool" })).code)
             .toBe("upstream.no_eligible_members");
           const stale = await api.post("/api/config/patch/preview", {
-            data: { ...boundPatch, proposal_review: { action: "native_review", finding: lostFinding,
-              base_version: baseVersion, authority: lostReview.authority,
-              selective: { ...selective, review_id: lostReview.selective.review_id } } },
+            data: {
+              ...boundPatch,
+              proposal_review: {
+                action: "native_review",
+                finding: lostFinding,
+                base_version: baseVersion,
+                authority: lostReview.authority,
+                selective: { ...selective, review_id: lostReview.selective.review_id },
+              },
+            },
           });
           expect(stale.status()).toBe(409);
-          expect(await stale.json()).toMatchObject({ error: { code: "stale_evidence", message: expect.stringContaining("eligible") } });
+          expect(await stale.json()).toMatchObject({
+            error: { code: "stale_evidence", message: expect.stringContaining("eligible") },
+          });
           expect(await currentBase()).toBe(baseVersion);
           expect(await readFile(configPath, "utf8")).toBe(unchanged);
         } finally {
@@ -1565,7 +2628,9 @@ server_names = ["${host}"]
 // A serving target expanded from a secret reference must never reach the
 // Console finding, the API body or the CLI: Diagnose shows only the
 // published, unresolved form.
-test("Diagnose never shows a resolved secret in Console, API or CLI", async ({ page }, testInfo) => {
+test("Diagnose never shows a resolved secret in Console, API or CLI", async ({
+  page,
+}, testInfo) => {
   test.setTimeout(180_000);
   page.setDefaultTimeout(15_000);
   const root = resolve(import.meta.dirname, "../../../..");
@@ -1581,14 +2646,16 @@ test("Diagnose never shows a resolved secret in Console, API or CLI", async ({ p
   });
   await new Promise<void>((ok) => origin.listen(0, "127.0.0.1", ok));
   const originAddress = origin.address();
-  if (!originAddress || typeof originAddress === "string") throw new Error("origin has no TCP address");
+  if (!originAddress || typeof originAddress === "string")
+    throw new Error("origin has no TCP address");
   const plain = createServer((_req, res) => {
     if (_req.url === "/plain/upstream-429") res.statusCode = 429;
     res.end("plain");
   });
   await new Promise<void>((ok) => plain.listen(0, "127.0.0.1", ok));
   const plainAddress = plain.address();
-  if (!plainAddress || typeof plainAddress === "string") throw new Error("plain origin has no TCP address");
+  if (!plainAddress || typeof plainAddress === "string")
+    throw new Error("plain origin has no TCP address");
   const plainBackend = `127.0.0.1:${String(plainAddress.port)}`;
   const secretBackend = `127.0.0.1:${String(originAddress.port)}`;
   const freePort = async () => {
@@ -1596,7 +2663,7 @@ test("Diagnose never shows a resolved secret in Console, API or CLI", async ({ p
     await new Promise<void>((ok) => listener.listen(0, "127.0.0.1", ok));
     const address = listener.address();
     if (!address || typeof address === "string") throw new Error("listener has no TCP address");
-    await new Promise<void>((ok, fail) => listener.close((err) => err ? fail(err) : ok()));
+    await new Promise<void>((ok, fail) => listener.close((err) => (err ? fail(err) : ok())));
     return address.port;
   };
   const adminPort = await freePort();
@@ -1621,13 +2688,24 @@ test("Diagnose never shows a resolved secret in Console, API or CLI", async ({ p
   let output = "";
   try {
     const waf = process.env.JUL_DIAGNOSE_NO_WAF !== "1";
-    execFileSync("go", ["build", "-tags", waf ? "console waf" : "console", "-o", binary, "./cmd/jul"], {
-      cwd: root, env, timeout: 120_000, stdio: "pipe",
-    });
+    execFileSync(
+      "go",
+      ["build", "-tags", waf ? "console waf" : "console", "-o", binary, "./cmd/jul"],
+      {
+        cwd: root,
+        env,
+        timeout: 120_000,
+        stdio: "pipe",
+      },
+    );
     execFileSync(binary, ["version-key", "init"], { cwd: root, env, stdio: "pipe" });
     const configPath = resolve(dir, "jul.toml");
-    await writeFile(configPath, `
-${waf ? `[global.inspection]
+    await writeFile(
+      configPath,
+      `
+${
+  waf
+    ? `[global.inspection]
 max_buffered_bytes = "512m"
 [waf]
 enabled = true
@@ -1636,7 +2714,9 @@ inline_rules = '''
 SecRule REQUEST_HEADERS:X-Fixture-Marker "@streq diagnose" "id:100001,phase:1,deny,status:403,log"
 SecRule REQUEST_HEADERS:X-Fixture-Marker "@streq response" "id:100002,phase:3,deny,status:403,log"
 '''
-` : ""}
+`
+    : ""
+}
 [observability.access_log]
 sinks = ["file"]
 file = ${JSON.stringify(resolve(dir, "access.log"))}
@@ -1652,7 +2732,9 @@ proxy_pass = "http://backend?token=${canary}"
 [[servers.locations]]
 match = { type = "prefix", path = "/plain/" }
 proxy_pass = "http://${plainBackend}"
-${waf ? `[[servers.locations]]
+${
+  waf
+    ? `[[servers.locations]]
 match = { type = "exact", path = "/waf-override/" }
 proxy_pass = "http://${plainBackend}"
 [servers.locations.waf]
@@ -1661,7 +2743,9 @@ mode = "block"
 inline_rules = '''
 SecRule REQUEST_HEADERS:X-Fixture-Marker "@streq diagnose" "id:100003,phase:1,deny,status:403,log"
 '''
-` : ""}
+`
+    : ""
+}
 [[servers.locations]]
 match = { type = "exact", path = "/retry/" }
 proxy_pass = "http://retry-pool"
@@ -1712,69 +2796,148 @@ token = "\${env:DIAG_E2E_TOKEN}"
 name = "diagnose-status"
 role = "status_only"
 token = "\${env:DIAG_E2E_STATUS_TOKEN}"
-`);
+`,
+    );
     server = spawn(binary, ["serve", "-config", configPath], { cwd: root, env });
-    const recordOutput = (chunk: Buffer) => { output = (output + chunk.toString()).slice(-65_536); };
+    const recordOutput = (chunk: Buffer) => {
+      output = (output + chunk.toString()).slice(-65_536);
+    };
     server.stdout?.on("data", recordOutput);
     server.stderr?.on("data", recordOutput);
-    await expect.poll(async () => {
-      if (server?.exitCode !== null || server.signalCode !== null) throw new Error(`jul exited: ${output}`);
-      try {
-        return (await api.get("/healthz", { timeout: 500 })).status();
-      } catch {
-        return 0;
-      }
-    }, { timeout: 30_000 }).toBe(200);
+    await expect
+      .poll(
+        async () => {
+          if (server?.exitCode !== null || server.signalCode !== null)
+            throw new Error(`jul exited: ${output}`);
+          try {
+            return (await api.get("/healthz", { timeout: 500 })).status();
+          } catch {
+            return 0;
+          }
+        },
+        { timeout: 30_000 },
+      )
+      .toBe(200);
     const sent = await traffic.get(`http://127.0.0.1:${servingPort}/`, {
       headers: { "X-Request-ID": "diag-e2e-1" },
     });
     expect(sent.status()).toBe(200);
 
     const scope = { host: `127.0.0.1:${servingPort}`, path: "/", request_id: "diag-e2e-1" };
-    await expect.poll(async () => {
-      const response = await api.post("/api/v1/diagnose", { data: scope });
-      const body = await response.text();
-      expect(response.status(), body).toBe(200);
-      expect(body).not.toContain(canary);
-      return (JSON.parse(body) as { evidence: { type: string }[] }).evidence.map((e) => e.type);
-    }, { timeout: 10_000 }).toContain("observed");
+    await expect
+      .poll(
+        async () => {
+          const response = await api.post("/api/v1/diagnose", { data: scope });
+          const body = await response.text();
+          expect(response.status(), body).toBe(200);
+          expect(body).not.toContain(canary);
+          return (JSON.parse(body) as { evidence: { type: string }[] }).evidence.map((e) => e.type);
+        },
+        { timeout: 10_000 },
+      )
+      .toContain("observed");
     // The attempt label is a fragment of the secret-sourced target, so the
     // tail and the finding mask it rather than show the resolved address.
     const masked = await (await api.post("/api/v1/diagnose", { data: scope })).text();
     expect(masked).not.toContain(secretBackend);
-    expect((JSON.parse(masked) as { evidence: { fact?: string; attempt?: { backend: string } }[] }).evidence
-      .find((e) => e.fact === "attempt")?.attempt?.backend).toBe("***");
+    expect(
+      (
+        JSON.parse(masked) as { evidence: { fact?: string; attempt?: { backend: string } }[] }
+      ).evidence.find((e) => e.fact === "attempt")?.attempt?.backend,
+    ).toBe("***");
     const tail = await (await api.get("/api/observability/logs?limit=50")).text();
     expect(tail).not.toContain(secretBackend);
     expect(tail).not.toContain(canary);
-    const cli = execFileSync(binary, [
-      "diagnose", "--endpoint", adminURL, "--host", scope.host, "--path", "/", "--request-id", "diag-e2e-1",
-    ], { cwd: root, env: { ...env, JUL_TOKEN: token }, timeout: 15_000, encoding: "utf8" });
+    const cli = execFileSync(
+      binary,
+      [
+        "diagnose",
+        "--endpoint",
+        adminURL,
+        "--host",
+        scope.host,
+        "--path",
+        "/",
+        "--request-id",
+        "diag-e2e-1",
+      ],
+      { cwd: root, env: { ...env, JUL_TOKEN: token }, timeout: 15_000, encoding: "utf8" },
+    );
     expect(cli).toContain("${env:DIAG_E2E_TARGET}");
     expect(cli).not.toContain(canary);
     expect(cli).not.toContain(secretBackend);
 
     // A plain route is attributed: the attempt and the responder are the
     // backend the request reached, and CLI JSON states the same finding.
-    expect((await traffic.get(`http://127.0.0.1:${servingPort}/plain/x`, {
-      headers: { "X-Request-ID": "diag-e2e-plain" },
-    })).status()).toBe(200);
-    const plainScope = { host: scope.host, path: "/plain/x", request_id: "diag-e2e-plain", intended_target: `http://${plainBackend}` };
-    type Finding = { code: string; attribution: string; evidence: { fact?: string; responder?: string; attempt?: { backend: string; status?: number } }[] };
+    expect(
+      (
+        await traffic.get(`http://127.0.0.1:${servingPort}/plain/x`, {
+          headers: { "X-Request-ID": "diag-e2e-plain" },
+        })
+      ).status(),
+    ).toBe(200);
+    const plainScope = {
+      host: scope.host,
+      path: "/plain/x",
+      request_id: "diag-e2e-plain",
+      intended_target: `http://${plainBackend}`,
+    };
+    type Finding = {
+      code: string;
+      attribution: string;
+      evidence: {
+        fact?: string;
+        responder?: string;
+        attempt?: { backend: string; status?: number };
+      }[];
+    };
     let plainFinding: Finding | undefined;
-    await expect.poll(async () => {
-      plainFinding = JSON.parse(await (await api.post("/api/v1/diagnose", { data: plainScope })).text()) as Finding;
-      return plainFinding.code;
-    }, { timeout: 10_000 }).toBe("route.selection_observed");
+    await expect
+      .poll(
+        async () => {
+          plainFinding = JSON.parse(
+            await (await api.post("/api/v1/diagnose", { data: plainScope })).text(),
+          ) as Finding;
+          return plainFinding.code;
+        },
+        { timeout: 10_000 },
+      )
+      .toBe("route.selection_observed");
     expect(plainFinding?.attribution).toBe("observed");
-    expect(plainFinding?.evidence.find((e) => e.fact === "attempt")?.attempt).toMatchObject({ backend: plainBackend, status: 200 });
-    expect(plainFinding?.evidence.find((e) => e.fact === "responder")?.responder).toBe(plainBackend);
-    const plainCLI = (JSON.parse(execFileSync(binary, [
-      "diagnose", "--endpoint", adminURL, "--host", scope.host, "--path", "/plain/x", "--request-id", "diag-e2e-plain",
-      "--intended-target", `http://${plainBackend}`, "--json",
-    ], { cwd: root, env: { ...env, JUL_TOKEN: token }, timeout: 15_000, encoding: "utf8" })) as { diagnosis: Finding }).diagnosis;
-    expect([plainCLI.code, plainCLI.attribution, plainCLI.evidence.filter((e) => e.fact)])
-      .toEqual([plainFinding?.code, plainFinding?.attribution, plainFinding?.evidence.filter((e) => e.fact)]);
+    expect(plainFinding?.evidence.find((e) => e.fact === "attempt")?.attempt).toMatchObject({
+      backend: plainBackend,
+      status: 200,
+    });
+    expect(plainFinding?.evidence.find((e) => e.fact === "responder")?.responder).toBe(
+      plainBackend,
+    );
+    const plainCLI = (
+      JSON.parse(
+        execFileSync(
+          binary,
+          [
+            "diagnose",
+            "--endpoint",
+            adminURL,
+            "--host",
+            scope.host,
+            "--path",
+            "/plain/x",
+            "--request-id",
+            "diag-e2e-plain",
+            "--intended-target",
+            `http://${plainBackend}`,
+            "--json",
+          ],
+          { cwd: root, env: { ...env, JUL_TOKEN: token }, timeout: 15_000, encoding: "utf8" },
+        ),
+      ) as { diagnosis: Finding }
+    ).diagnosis;
+    expect([plainCLI.code, plainCLI.attribution, plainCLI.evidence.filter((e) => e.fact)]).toEqual([
+      plainFinding?.code,
+      plainFinding?.attribution,
+      plainFinding?.evidence.filter((e) => e.fact),
+    ]);
 
     for (const [path, target, upstream] of [
       ["/pool/", "http://backend?REDACTED", "backend"],
@@ -1784,8 +2947,9 @@ token = "\${env:DIAG_E2E_STATUS_TOKEN}"
       const body = await response.text();
       expect(response.status(), body).toBe(200);
       expect(body).not.toContain(canary);
-      const selected = (JSON.parse(body) as { evidence: { selected?: { target?: string; upstream?: string } }[] })
-        .evidence[0].selected;
+      const selected = (
+        JSON.parse(body) as { evidence: { selected?: { target?: string; upstream?: string } }[] }
+      ).evidence[0].selected;
       expect(selected?.target).toBe(target);
       expect(selected?.upstream).toBe(upstream);
     }
@@ -1817,15 +2981,18 @@ token = "\${env:DIAG_E2E_STATUS_TOKEN}"
 
     const redirectID = "diag-e2e-redirect";
     const redirectTraffic = await traffic.get(`http://127.0.0.1:${servingPort}/go/`, {
-      headers: { "X-Request-ID": redirectID }, maxRedirects: 0,
+      headers: { "X-Request-ID": redirectID },
+      maxRedirects: 0,
     });
     expect(redirectTraffic.status()).toBe(302);
-    await expect.poll(async () => {
-      const response = await api.post("/api/v1/diagnose", {
-        data: { host: scope.host, path: "/go/", request_id: redirectID },
-      });
-      return (await response.json() as Finding).code;
-    }).toBe("evidence.target_unattributed");
+    await expect
+      .poll(async () => {
+        const response = await api.post("/api/v1/diagnose", {
+          data: { host: scope.host, path: "/go/", request_id: redirectID },
+        });
+        return ((await response.json()) as Finding).code;
+      })
+      .toBe("evidence.target_unattributed");
     await page.getByLabel("Path (no query)").fill("/go/");
     await page.getByLabel("Request ID (X-Request-ID)").fill(redirectID);
     const redirect = page.waitForResponse((r) => r.url().endsWith("/api/v1/diagnose"));
@@ -1837,7 +3004,9 @@ token = "\${env:DIAG_E2E_STATUS_TOKEN}"
     await expect(observedSection).not.toContainText("0 upstream attempt");
     expect(await page.content()).not.toContain(canary);
 
-    await page.getByRole("radio", { name: "Is this upstream pool eligible to serve?" }).press("Space");
+    await page
+      .getByRole("radio", { name: "Is this upstream pool eligible to serve?" })
+      .press("Space");
     await page.getByLabel("Request ID (X-Request-ID)").clear();
     await page.getByLabel("Upstream pool", { exact: true }).fill("backend");
     const poolScope = { question: "upstream", pool: "backend", pool_scheme: "http" };
@@ -1846,13 +3015,32 @@ token = "\${env:DIAG_E2E_STATUS_TOKEN}"
       expect(result.status()).toBe(200);
       return result.json();
     };
-    const normalizedPool = (data: { code: string; conclusion: string; scope: unknown; target: unknown; next_check: unknown; evidence: {
-      time?: string; member_health?: Record<string, unknown> & { probe_direct_passes?: number; probe_direct_failures?: number };
-    }[] }) => ({
-      code: data.code, conclusion: data.conclusion, scope: data.scope, target: data.target, next_check: data.next_check,
+    const normalizedPool = (data: {
+      code: string;
+      conclusion: string;
+      scope: unknown;
+      target: unknown;
+      next_check: unknown;
+      evidence: {
+        time?: string;
+        member_health?: Record<string, unknown> & {
+          probe_direct_passes?: number;
+          probe_direct_failures?: number;
+        };
+      }[];
+    }) => ({
+      code: data.code,
+      conclusion: data.conclusion,
+      scope: data.scope,
+      target: data.target,
+      next_check: data.next_check,
       evidence: data.evidence.map(({ time: _time, member_health: member, ...event }) => {
         if (!member) return event;
-        const { probe_direct_passes: _passes, probe_direct_failures: _failures, ...stable } = member;
+        const {
+          probe_direct_passes: _passes,
+          probe_direct_failures: _failures,
+          ...stable
+        } = member;
         return { ...event, member_health: stable };
       }),
     });
@@ -1861,58 +3049,121 @@ token = "\${env:DIAG_E2E_STATUS_TOKEN}"
       [200, "available", "upstream.eligible", "healthy"],
     ] as const) {
       probeStatus = status;
-      await expect.poll(async () => {
-        const response = await api.get("/api/v1/upstreams/backend");
-        const result = (await response.json()) as { upstream?: { backends: { state: string }[] } };
-        return result.upstream?.backends[0]?.state;
-      }).toBe(memberState);
-      await expect.poll(async () => {
-        const result = await poolFinding() as {
-          code: string; evidence: { member_health?: { probe_policy_bound?: boolean; probe_http_status?: number } }[];
-        };
-        return result.code === code && result.evidence.some(
-          (item) => item.member_health?.probe_policy_bound && item.member_health.probe_http_status === status,
-        );
-      }).toBe(true);
+      await expect
+        .poll(async () => {
+          const response = await api.get("/api/v1/upstreams/backend");
+          const result = (await response.json()) as {
+            upstream?: { backends: { state: string }[] };
+          };
+          return result.upstream?.backends[0]?.state;
+        })
+        .toBe(memberState);
+      await expect
+        .poll(async () => {
+          const result = (await poolFinding()) as {
+            code: string;
+            evidence: {
+              member_health?: { probe_policy_bound?: boolean; probe_http_status?: number };
+            }[];
+          };
+          return (
+            result.code === code &&
+            result.evidence.some(
+              (item) =>
+                item.member_health?.probe_policy_bound &&
+                item.member_health.probe_http_status === status,
+            )
+          );
+        })
+        .toBe(true);
       const fromAPI = await poolFinding();
       expect(fromAPI).toMatchObject({ code, conclusion: "observed", scope: poolScope });
-      expect(fromAPI.evidence).toContainEqual(expect.objectContaining({
-        member_health: expect.objectContaining({ probe_policy_bound: true, probe_http_status: status }),
-      }));
-      const args = ["diagnose", "--endpoint", adminURL, "--question", "upstream", "--pool", "backend"];
-      const opts = { cwd: root, env: { ...env, JUL_TOKEN: token }, timeout: 15_000, encoding: "utf8" as const };
+      expect(fromAPI.evidence).toContainEqual(
+        expect.objectContaining({
+          member_health: expect.objectContaining({
+            probe_policy_bound: true,
+            probe_http_status: status,
+          }),
+        }),
+      );
+      const args = [
+        "diagnose",
+        "--endpoint",
+        adminURL,
+        "--question",
+        "upstream",
+        "--pool",
+        "backend",
+      ];
+      const opts = {
+        cwd: root,
+        env: { ...env, JUL_TOKEN: token },
+        timeout: 15_000,
+        encoding: "utf8" as const,
+      };
       const fromCLI = JSON.parse(execFileSync(binary, [...args, "--json"], opts)).diagnosis;
       expect(normalizedPool(fromCLI)).toEqual(normalizedPool(fromAPI));
       expect(execFileSync(binary, args, opts)).toContain(`active ${verdict}; passive available`);
       const received = page.waitForResponse((r) => r.url().endsWith("/api/v1/diagnose"));
       await page.getByRole("button", { name: "Diagnose" }).press("Enter");
       expect(normalizedPool(await (await received).json())).toEqual(normalizedPool(fromAPI));
-      await expect(page.getByLabel("Serving pool health")).toContainText(`active ${verdict}; circuit available`);
-      await expect(page.getByLabel("Serving pool health")).toContainText("current HTTP probe policy matched");
+      await expect(page.getByLabel("Serving pool health")).toContainText(
+        `active ${verdict}; circuit available`,
+      );
+      await expect(page.getByLabel("Serving pool health")).toContainText(
+        "current HTTP probe policy matched",
+      );
       await expect(page.getByLabel("Next check")).toContainText("GET /api/v1/upstreams/backend");
-      await expect(page.getByRole("button", { name: "Open Ask Jul with this finding" })).toHaveCount(0);
+      await expect(
+        page.getByRole("button", { name: "Open Ask Jul with this finding" }),
+      ).toHaveCount(0);
       await testInfo.attach(`upstream-${verdict}`, {
         body: await page.getByRole("article", { name: "Diagnosis finding" }).ariaSnapshot(),
         contentType: "text/plain",
       });
       if (process.env.JUL_DIAGNOSE_CAPTURE === "1") {
         await testInfo.attach(`upstream-${verdict}.png`, {
-          body: await page.screenshot({ timeout: 4_000 }), contentType: "image/png",
+          body: await page.screenshot({ timeout: 4_000 }),
+          contentType: "image/png",
         });
       }
     }
-    const trajectoryCase = async (label: string, conclusion: string, data: object, flags: string[], credential = token) => {
-      const response = await api.post("/api/v1/diagnose", { data, headers: { Authorization: `Bearer ${credential}` } });
+    const trajectoryCase = async (
+      label: string,
+      conclusion: string,
+      data: object,
+      flags: string[],
+      credential = token,
+    ) => {
+      const response = await api.post("/api/v1/diagnose", {
+        data,
+        headers: { Authorization: `Bearer ${credential}` },
+      });
       expect(response.status()).toBe(200);
       const fromAPI = await response.json();
-      expect(fromAPI).toMatchObject({ code: label, conclusion, provenance: { provider: "not_used" } });
+      expect(fromAPI).toMatchObject({
+        code: label,
+        conclusion,
+        provenance: { provider: "not_used" },
+      });
       const args = ["diagnose", "--endpoint", adminURL, "--token-file", "-", ...flags];
-      const opts = { cwd: root, env, input: credential, timeout: 15_000, encoding: "utf8" as const };
+      const opts = {
+        cwd: root,
+        env,
+        input: credential,
+        timeout: 15_000,
+        encoding: "utf8" as const,
+      };
       const fromCLI = JSON.parse(execFileSync(binary, [...args, "--json"], opts)).diagnosis;
       expect(normalizedPool(fromCLI)).toEqual(normalizedPool(fromAPI));
       const text = execFileSync(binary, args, opts);
       expect(text).toContain(label);
-      if (fromAPI.evidence.some((item: { traffic_decision?: { route_policy_bound?: boolean } }) => item.traffic_decision?.route_policy_bound)) {
+      if (
+        fromAPI.evidence.some(
+          (item: { traffic_decision?: { route_policy_bound?: boolean } }) =>
+            item.traffic_decision?.route_policy_bound,
+        )
+      ) {
         expect(text).toContain("Current route rate policy matched the recorded local decision.");
       }
       const received = page.waitForResponse((r) => r.url().endsWith("/api/v1/diagnose"));
@@ -1921,16 +3172,22 @@ token = "\${env:DIAG_E2E_STATUS_TOKEN}"
       expect(normalizedPool(fromConsole)).toEqual(normalizedPool(fromAPI));
       const finding = page.getByLabel("Diagnosis finding");
       await expect(finding).toContainText(label);
-      await expect(page.getByRole("button", { name: "Open Ask Jul with this finding" })).toHaveCount(0);
+      await expect(
+        page.getByRole("button", { name: "Open Ask Jul with this finding" }),
+      ).toHaveCount(0);
       await expect(page.getByRole("button", { name: "Review route correction" })).toHaveCount(0);
       if (label === "evidence.permission_denied") {
         expect(fromAPI).toMatchObject({ evidence: [], provenance: { evidence_reads: 0 } });
         expect(text).not.toContain("Observed (");
       }
-      await testInfo.attach(`${flags[1]}-${label}.txt`, { body: text + "\n" + await finding.ariaSnapshot(), contentType: "text/plain" });
+      await testInfo.attach(`${flags[1]}-${label}.txt`, {
+        body: text + "\n" + (await finding.ariaSnapshot()),
+        contentType: "text/plain",
+      });
       if (process.env.JUL_DIAGNOSE_CAPTURE === "1" && label !== "evidence.permission_denied") {
         await testInfo.attach(`${flags[1]}-${label}.png`, {
-          body: await page.screenshot({ timeout: 4_000 }), contentType: "image/png",
+          body: await page.screenshot({ timeout: 4_000 }),
+          contentType: "image/png",
         });
       }
       return fromAPI;
@@ -1940,127 +3197,286 @@ token = "\${env:DIAG_E2E_STATUS_TOKEN}"
       expect((await traffic.get(`http://${scope.host}/plain/x`)).status()).toBe(200);
     }
     for (const id of ["diag-full-retry-1", "diag-full-retry-2"]) {
-      expect((await traffic.get(`http://${scope.host}${retryPath}`, { headers: { "X-Request-ID": id } })).status()).toBe(200);
+      expect(
+        (
+          await traffic.get(`http://${scope.host}${retryPath}`, { headers: { "X-Request-ID": id } })
+        ).status(),
+      ).toBe(200);
     }
     const fullTail = async () => {
       const tail = await api.get("/api/observability/logs?limit=512");
       expect(tail.status()).toBe(200);
-      return await tail.json() as { request_id?: string; attempts?: { backend: string }[]; responder?: string }[];
+      return (await tail.json()) as {
+        request_id?: string;
+        attempts?: { backend: string }[];
+        responder?: string;
+      }[];
     };
     let retryID: string | undefined;
-    await expect.poll(async () => {
-      const rows = await fullTail();
-      retryID = rows.find((row) => row.request_id?.startsWith("diag-full-retry-") &&
-        row.attempts?.length === 2 && row.responder === plainBackend)?.request_id;
-      return [rows.length, Boolean(retryID)];
-    }).toEqual([512, true]);
+    await expect
+      .poll(async () => {
+        const rows = await fullTail();
+        retryID = rows.find(
+          (row) =>
+            row.request_id?.startsWith("diag-full-retry-") &&
+            row.attempts?.length === 2 &&
+            row.responder === plainBackend,
+        )?.request_id;
+        return [rows.length, Boolean(retryID)];
+      })
+      .toEqual([512, true]);
     if (!retryID) throw new Error("full tail did not retain the completed retry");
     await page.getByLabel("Upstream pool", { exact: true }).fill("retry-pool");
     await page.getByLabel("Request ID (X-Request-ID)").fill(retryID);
     await page.getByLabel("Host (with port when not 80/443)").fill(scope.host);
     await page.getByLabel("Path (no query)").fill(retryPath);
-    const retry = await trajectoryCase("upstream.retry_observed", "observed",
-      { question: "upstream", pool: "retry-pool", host: scope.host, path: retryPath, request_id: retryID },
-      ["--question", "upstream", "--pool", "retry-pool", "--host", scope.host, "--path", retryPath, "--request-id", retryID]);
+    const retry = await trajectoryCase(
+      "upstream.retry_observed",
+      "observed",
+      {
+        question: "upstream",
+        pool: "retry-pool",
+        host: scope.host,
+        path: retryPath,
+        request_id: retryID,
+      },
+      [
+        "--question",
+        "upstream",
+        "--pool",
+        "retry-pool",
+        "--host",
+        scope.host,
+        "--path",
+        retryPath,
+        "--request-id",
+        retryID,
+      ],
+    );
     expect(retry).toMatchObject({ provenance: { records_read: 3 } });
     await expect(page.getByLabel("Serving pool health")).toContainText(plainBackend);
 
     const openTraffic = async (id: string) => {
-      await page.getByRole("radio", { name: "Which traffic control decided this request?" }).press("Space");
+      await page
+        .getByRole("radio", { name: "Which traffic control decided this request?" })
+        .press("Space");
       await page.getByLabel("Host (with port when not 80/443)").fill(scope.host);
       await page.getByLabel("Path (no query)").fill("/rate/");
       await page.getByLabel("Request ID (X-Request-ID)").fill(id);
     };
-    const trafficCase = (id: string, code: string, conclusion: string, credential = token) => trajectoryCase(code, conclusion,
-      { question: "traffic", method: "GET", host: scope.host, path: "/rate/", request_id: id },
-      ["--question", "traffic", "--host", scope.host, "--path", "/rate/", "--request-id", id], credential);
+    const trafficCase = (id: string, code: string, conclusion: string, credential = token) =>
+      trajectoryCase(
+        code,
+        conclusion,
+        { question: "traffic", method: "GET", host: scope.host, path: "/rate/", request_id: id },
+        ["--question", "traffic", "--host", scope.host, "--path", "/rate/", "--request-id", id],
+        credential,
+      );
     const rateID = "diag-console-rate";
     const allowedRateID = "diag-console-rate-allowed";
     const rateURL = `http://${scope.host}/rate/`;
-    expect((await traffic.get(rateURL, { headers: { "X-Request-ID": allowedRateID } })).status()).toBe(204);
-    expect((await traffic.get(rateURL, { headers: { "X-Request-ID": rateID } })).status()).toBe(429);
+    expect(
+      (await traffic.get(rateURL, { headers: { "X-Request-ID": allowedRateID } })).status(),
+    ).toBe(204);
+    expect((await traffic.get(rateURL, { headers: { "X-Request-ID": rateID } })).status()).toBe(
+      429,
+    );
     await openTraffic(allowedRateID);
     const allowance = await trafficCase(allowedRateID, "traffic.decision_observed", "observed");
-    expect(allowance).toMatchObject({ evidence: [{ traffic_decision: { control: "rate_limit", decision: "allowed", route_policy_bound: true } }] });
-    await expect(page.getByLabel("Traffic-control evidence")).toContainText("current route rate policy matched");
+    expect(allowance).toMatchObject({
+      evidence: [
+        {
+          traffic_decision: {
+            control: "rate_limit",
+            decision: "allowed",
+            route_policy_bound: true,
+          },
+        },
+      ],
+    });
+    await expect(page.getByLabel("Traffic-control evidence")).toContainText(
+      "current route rate policy matched",
+    );
     await openTraffic(rateID);
     const refusal = await trafficCase(rateID, "traffic.decision_observed", "observed");
-    expect(refusal).toMatchObject({ evidence: [{ traffic_decision: { control: "rate_limit", decision: "refused", route_policy_bound: true } }] });
-    await expect(page.getByLabel("Traffic-control evidence")).toContainText("current route rate policy matched");
+    expect(refusal).toMatchObject({
+      evidence: [
+        {
+          traffic_decision: {
+            control: "rate_limit",
+            decision: "refused",
+            route_policy_bound: true,
+          },
+        },
+      ],
+    });
+    await expect(page.getByLabel("Traffic-control evidence")).toContainText(
+      "current route rate policy matched",
+    );
     await openTraffic("diag-console-missing");
     await trafficCase("diag-console-missing", "traffic.no_decision_evidence", "unknown");
     const upstream429ID = "diag-console-upstream-429";
     const upstream429Path = "/plain/upstream-429";
-    expect((await traffic.get(`http://${scope.host}${upstream429Path}`, {
-      headers: { "X-Request-ID": upstream429ID },
-    })).status()).toBe(429);
+    expect(
+      (
+        await traffic.get(`http://${scope.host}${upstream429Path}`, {
+          headers: { "X-Request-ID": upstream429ID },
+        })
+      ).status(),
+    ).toBe(429);
     await openTraffic(upstream429ID);
     await page.getByLabel("Path (no query)").fill(upstream429Path);
-    const upstream429 = await trajectoryCase("traffic.no_decision_evidence", "unknown",
-      { question: "traffic", method: "GET", host: scope.host, path: upstream429Path, request_id: upstream429ID },
-      ["--question", "traffic", "--host", scope.host, "--path", upstream429Path, "--request-id", upstream429ID]);
+    const upstream429 = await trajectoryCase(
+      "traffic.no_decision_evidence",
+      "unknown",
+      {
+        question: "traffic",
+        method: "GET",
+        host: scope.host,
+        path: upstream429Path,
+        request_id: upstream429ID,
+      },
+      [
+        "--question",
+        "traffic",
+        "--host",
+        scope.host,
+        "--path",
+        upstream429Path,
+        "--request-id",
+        upstream429ID,
+      ],
+    );
     expect(upstream429.evidence).toEqual([]);
 
     const openWAF = async (id: string) => {
-      await page.getByRole("radio", { name: "What did WAF record for this transaction?" }).press("Space");
+      await page
+        .getByRole("radio", { name: "What did WAF record for this transaction?" })
+        .press("Space");
       await page.getByLabel("WAF event ID", { exact: true }).fill(id);
     };
-    const wafCase = (id: string, code: string, conclusion: string, credential = token) => trajectoryCase(code, conclusion,
-      { question: "waf", event_id: id }, ["--question", "waf", "--event-id", id], credential);
+    const wafCase = (id: string, code: string, conclusion: string, credential = token) =>
+      trajectoryCase(
+        code,
+        conclusion,
+        { question: "waf", event_id: id },
+        ["--question", "waf", "--event-id", id],
+        credential,
+      );
     const absent = "wev_00000000000000000000000000000000";
     let wafID = absent;
     if (waf) {
-      for (const [marker, outcome] of [["diagnose", "interrupted_request"], ["response", "interrupted_response"]] as const) {
-        const sent = await traffic.get(`http://${scope.host}/plain/x`, { headers: { "X-Fixture-Marker": marker } });
+      for (const [marker, outcome] of [
+        ["diagnose", "interrupted_request"],
+        ["response", "interrupted_response"],
+      ] as const) {
+        const sent = await traffic.get(`http://${scope.host}/plain/x`, {
+          headers: { "X-Fixture-Marker": marker },
+        });
         expect(sent.status()).toBe(403);
         wafID = sent.headers()["x-jul-waf-event"];
         expect(wafID).toMatch(/^wev_[0-9a-f]{32}$/);
         await openWAF(wafID);
         const found = await wafCase(wafID, "waf.event_observed", "observed");
-        expect(found).toMatchObject({ evidence: [{ waf_event: { outcome, origin_reached: marker === "response" } }] });
+        expect(found).toMatchObject({
+          evidence: [{ waf_event: { outcome, origin_reached: marker === "response" } }],
+        });
         await expect(page.getByLabel("WAF event", { exact: true })).toContainText(outcome);
       }
       for (let i = 0; i < 256; i++) {
-        expect((await traffic.get(`http://${scope.host}/plain/x`, { headers: { "X-Fixture-Marker": "diagnose" } })).status()).toBe(403);
+        expect(
+          (
+            await traffic.get(`http://${scope.host}/plain/x`, {
+              headers: { "X-Fixture-Marker": "diagnose" },
+            })
+          ).status(),
+        ).toBe(403);
       }
-      const override = await traffic.get(`http://${scope.host}/waf-override/`, { headers: { "X-Fixture-Marker": "diagnose" } });
+      const override = await traffic.get(`http://${scope.host}/waf-override/`, {
+        headers: { "X-Fixture-Marker": "diagnose" },
+      });
       expect(override.status()).toBe(403);
       wafID = override.headers()["x-jul-waf-event"];
       expect(wafID).toMatch(/^wev_[0-9a-f]{32}$/);
-      await expect.poll(async () => {
-        const native = await api.get(`/api/v1/waf/events?event_id=${wafID}`);
-        return await native.json();
-      }).toMatchObject({ stats: { retained_events: 256 }, events: [{ event_id: wafID, route: { scope: "override" } }] });
+      await expect
+        .poll(async () => {
+          const native = await api.get(`/api/v1/waf/events?event_id=${wafID}`);
+          return await native.json();
+        })
+        .toMatchObject({
+          stats: { retained_events: 256 },
+          events: [{ event_id: wafID, route: { scope: "override" } }],
+        });
       await openWAF(wafID);
       const bound = await wafCase(wafID, "waf.event_observed", "observed");
       expect(bound).toMatchObject({
         evidence: [{ waf_event: { outcome: "interrupted_request", origin_reached: false } }],
         provenance: { records_read: 257 },
       });
-      await expect(page.getByLabel("WAF event", { exact: true })).toContainText("interrupted_request");
+      await expect(page.getByLabel("WAF event", { exact: true })).toContainText(
+        "interrupted_request",
+      );
     }
     await openWAF(absent);
     await wafCase(absent, waf ? "waf.no_event" : "waf.capability_unavailable", "unknown");
-    await page.getByRole("radio", { name: "Is this upstream pool eligible to serve?" }).press("Space");
+    await page
+      .getByRole("radio", { name: "Is this upstream pool eligible to serve?" })
+      .press("Space");
     await page.getByLabel("Request ID (X-Request-ID)").fill("");
     await page.getByLabel("Upstream pool", { exact: true }).fill("backend");
-    const original = (await poolFinding() as { target: { serving_version: string; boot_id: string } }).target;
+    const original = (
+      (await poolFinding()) as { target: { serving_version: string; boot_id: string } }
+    ).target;
     const raw = await readFile(configPath, "utf8");
-    const nextConfig = raw.replace("[upstreams.health_check]\nenabled = true", "[upstreams.health_check]\nenabled = false");
-    await writeFile(configPath, waf ? nextConfig.replace('mode = "block"', 'mode = "detect"') : nextConfig);
+    const nextConfig = raw.replace(
+      "[upstreams.health_check]\nenabled = true",
+      "[upstreams.health_check]\nenabled = false",
+    );
+    await writeFile(
+      configPath,
+      waf ? nextConfig.replace('mode = "block"', 'mode = "detect"') : nextConfig,
+    );
     server.kill("SIGHUP");
-    await expect.poll(async () => {
-      const { serving_version } = await (await api.get("/api/v1/status")).json() as { serving_version: string };
-      return serving_version;
-    }).not.toBe(original.serving_version);
+    await expect
+      .poll(async () => {
+        const { serving_version } = (await (await api.get("/api/v1/status")).json()) as {
+          serving_version: string;
+        };
+        return serving_version;
+      })
+      .not.toBe(original.serving_version);
 
     const sharedCase = async (label: string, data: object, flags: string[], credential: string) => {
-      const response = await api.post("/api/v1/diagnose", { data, headers: { Authorization: `Bearer ${credential}` } });
+      const response = await api.post("/api/v1/diagnose", {
+        data,
+        headers: { Authorization: `Bearer ${credential}` },
+      });
       expect(response.status()).toBe(200);
       const fromAPI = await response.json();
-      expect(fromAPI).toMatchObject({ code: label, conclusion: "unknown", target: { boot_id: original.boot_id } });
-      const args = ["diagnose", "--endpoint", adminURL, "--token-file", "-", "--question", "upstream", "--pool", "backend", ...flags];
-      const opts = { cwd: root, env, input: credential, timeout: 15_000, encoding: "utf8" as const };
+      expect(fromAPI).toMatchObject({
+        code: label,
+        conclusion: "unknown",
+        target: { boot_id: original.boot_id },
+      });
+      const args = [
+        "diagnose",
+        "--endpoint",
+        adminURL,
+        "--token-file",
+        "-",
+        "--question",
+        "upstream",
+        "--pool",
+        "backend",
+        ...flags,
+      ];
+      const opts = {
+        cwd: root,
+        env,
+        input: credential,
+        timeout: 15_000,
+        encoding: "utf8" as const,
+      };
       const fromCLI = JSON.parse(execFileSync(binary, [...args, "--json"], opts)).diagnosis;
       expect(normalizedPool(fromCLI)).toEqual(normalizedPool(fromAPI));
       const text = execFileSync(binary, args, opts);
@@ -2074,14 +3490,19 @@ token = "\${env:DIAG_E2E_STATUS_TOKEN}"
       return fromAPI;
     };
     const disabled = await sharedCase("upstream.health_unknown", poolScope, [], token);
-    expect(disabled).toMatchObject({ evidence: [expect.anything(), { member_health: { active: "disabled" } }] });
+    expect(disabled).toMatchObject({
+      evidence: [expect.anything(), { member_health: { active: "disabled" } }],
+    });
     await expect(page.getByLabel("Serving pool health")).toContainText("active disabled");
 
     const sentVersion = page.getByLabel("Sent under serving_version (optional)");
     await sentVersion.fill(original.serving_version);
-    const stale = await sharedCase("evidence.stale_generation",
+    const stale = await sharedCase(
+      "evidence.stale_generation",
       { ...poolScope, sent_under: { serving_version: original.serving_version } },
-      ["--sent-under-version", original.serving_version], token);
+      ["--sent-under-version", original.serving_version],
+      token,
+    );
     expect(stale).toMatchObject({ evidence: [], provenance: { evidence_reads: 0 } });
     await expect(page.getByLabel("Serving pool health")).not.toContainText("active disabled");
     await sentVersion.fill("");
@@ -2097,31 +3518,55 @@ token = "\${env:DIAG_E2E_STATUS_TOKEN}"
       });
       expect(passed.status()).toBe(200);
       let detected: { event_id: string }[] = [];
-      await expect.poll(async () => {
-        const result = await api.get(`/api/v1/waf/events?request_id=${detectID}`);
-        expect(result.status()).toBe(200);
-        ({ events: detected } = await result.json() as { events: { event_id: string }[] });
-        return detected.length;
-      }).toBe(1);
+      await expect
+        .poll(async () => {
+          const result = await api.get(`/api/v1/waf/events?request_id=${detectID}`);
+          expect(result.status()).toBe(200);
+          ({ events: detected } = (await result.json()) as { events: { event_id: string }[] });
+          return detected.length;
+        })
+        .toBe(1);
       await openWAF(detected[0].event_id);
       const observation = await wafCase(detected[0].event_id, "waf.event_observed", "observed");
-      expect(observation).toMatchObject({ evidence: [{ waf_event: {
-        outcome: "matched_observed", mode: "detect", origin_status: 200, client_status: 200,
-      } }] });
+      expect(observation).toMatchObject({
+        evidence: [
+          {
+            waf_event: {
+              outcome: "matched_observed",
+              mode: "detect",
+              origin_status: 200,
+              client_status: 200,
+            },
+          },
+        ],
+      });
     }
 
     await page.evaluate((value) => sessionStorage.setItem("jul_admin_token", value), statusToken);
     await page.reload();
-    await page.getByRole("radio", { name: "Is this upstream pool eligible to serve?" }).press("Space");
+    await page
+      .getByRole("radio", { name: "Is this upstream pool eligible to serve?" })
+      .press("Space");
     await page.getByLabel("Upstream pool", { exact: true }).fill("backend");
     await page.getByLabel("Request ID (X-Request-ID)").fill("diag-e2e-plain");
     await page.getByLabel("Host (with port when not 80/443)").fill(scope.host);
     await page.getByLabel("Path (no query)").fill("/plain/x");
-    const denied = await sharedCase("evidence.permission_denied",
-      { ...poolScope, method: "GET", request_id: "diag-e2e-plain", host: scope.host, path: "/plain/x" },
-      ["--request-id", "diag-e2e-plain", "--host", scope.host, "--path", "/plain/x"], statusToken);
+    const denied = await sharedCase(
+      "evidence.permission_denied",
+      {
+        ...poolScope,
+        method: "GET",
+        request_id: "diag-e2e-plain",
+        host: scope.host,
+        path: "/plain/x",
+      },
+      ["--request-id", "diag-e2e-plain", "--host", scope.host, "--path", "/plain/x"],
+      statusToken,
+    );
     expect(denied).toMatchObject({ provenance: { evidence_reads: 1 } });
-    expect(denied.evidence.every((entry: { source: string }) => entry.source === "upstream.pool")).toBe(true);
+    expect(
+      denied.evidence.every((entry: { source: string }) => entry.source === "upstream.pool"),
+    ).toBe(true);
     await expect(page.getByLabel("Next check")).not.toContainText("api/observability/logs");
     await openTraffic(rateID);
     await trafficCase(rateID, "evidence.permission_denied", "unknown", statusToken);
@@ -2135,8 +3580,8 @@ token = "\${env:DIAG_E2E_STATUS_TOKEN}"
       server.kill("SIGTERM");
       await exited;
     }
-    await new Promise<void>((ok, fail) => origin.close((err) => err ? fail(err) : ok()));
-    await new Promise<void>((ok, fail) => plain.close((err) => err ? fail(err) : ok()));
+    await new Promise<void>((ok, fail) => origin.close((err) => (err ? fail(err) : ok())));
+    await new Promise<void>((ok, fail) => plain.close((err) => (err ? fail(err) : ok())));
     await rm(dir, { recursive: true, force: true });
   }
 });

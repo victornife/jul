@@ -508,6 +508,25 @@ describe("rollback", () => {
     });
   });
 
+  it("uses the v1 rollback contract when a diagnosis target fence is present", async () => {
+    const fn = mockFetch(
+      () => new Response(JSON.stringify({ ok: true, status: "rolled back", id: "s1" }), { status: 200 }),
+    );
+    const diagnosisReview = {
+      serving_version: "ev1:reviewed",
+      boot_id: "boot-reviewed",
+      generation: 7,
+      authority: "managed" as const,
+    };
+    await rollback("s1", false, "base-reviewed", "", diagnosisReview);
+    expect(fn.mock.calls[0]?.[0]).toBe("/api/v1/config/rollback");
+    expect(JSON.parse(lastInit(fn).body as string)).toEqual({
+      id: "s1",
+      base_version: "base-reviewed",
+      diagnosis_review: diagnosisReview,
+    });
+  });
+
   it("omits base_version when none was reviewed", async () => {
     const fn = mockFetch(
       () =>

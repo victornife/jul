@@ -15,6 +15,9 @@ type Permission string
 const (
 	// StatusRead allows reading runtime status (health, overview, feature rows).
 	StatusRead Permission = "status:read"
+	// DiagnoseDisk allows the redacted configured-source route simulation in
+	// Diagnose. It is intentionally not included in predefined read roles.
+	DiagnoseDisk Permission = "diagnose:disk"
 	// MetricsRead allows scraping the Prometheus /metrics endpoint.
 	MetricsRead Permission = "metrics:read"
 	// ConfigRead allows reading structured, secret-free configuration projections.
@@ -75,6 +78,7 @@ const Wildcard = "*"
 // fail config validation.
 var catalog = []Permission{
 	StatusRead,
+	DiagnoseDisk,
 	MetricsRead,
 	ConfigRead,
 	ConfigRaw,

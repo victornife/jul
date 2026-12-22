@@ -4,7 +4,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { DiagnosePanel } from "@/features/operations/DiagnosePanel.tsx";
 import { OperationsPanel } from "@/features/operations/OperationsPanel.tsx";
 import { DiagnosisHandoffProvider } from "@/features/operations/DiagnosisHandoffProvider.tsx";
@@ -200,6 +200,51 @@ function cacheFinding(): Diagnosis {
   return d;
 }
 
+function diskFinding(): Diagnosis {
+  const d = finding();
+  d.code = "config.file_active_divergence";
+  d.conclusion = "observed";
+  d.summary = "The configured source and serving snapshot select different routes.";
+  d.scope = {
+    question: "disk",
+    method: "GET",
+    scheme: "http",
+    host: "127.0.0.1:18081",
+    path: "/api/",
+  };
+  d.target = {
+    kind: "serving",
+    serving_version: "ev1:disk-target",
+    boot_id: "boot-disk",
+    generation: 7,
+  };
+  d.evidence = [];
+  d.disk = {
+    relation: "route_divergent",
+    source: "saved_configuration",
+    config_authority: "managed",
+    source_version: "base:source",
+    serving_base_version: "base:serving",
+    source_state: "selected",
+    serving_state: "selected",
+    source_selection: {
+      listen: "127.0.0.1:18081",
+      match_type: "prefix",
+      match: "/api/",
+      action: "proxy",
+      upstream: "api",
+    },
+    serving_selection: {
+      listen: "127.0.0.1:18081",
+      match_type: "exact",
+      match: "/api/",
+      action: "proxy",
+      upstream: "portal",
+    },
+  };
+  return d;
+}
+
 function routeProposal(action: "review" | "export" = "review") {
   return {
     schema: "jul.route-correction-proposal.v1",
@@ -298,6 +343,72 @@ function renderDiagnosePanel() {
 }
 
 describe("diagnose panel", () => {
+  it("builds a disk question without carrying the previous request ID", async () => {
+    let submitted: Record<string, unknown> | undefined;
+    globalThis.fetch = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      submitted = requestBody(init);
+      return Promise.resolve(json(diskFinding()));
+    });
+    renderDiagnosePanel();
+    fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
+      target: { value: "127.0.0.1:18081" },
+    });
+    fireEvent.change(screen.getByLabelText("Request ID (X-Request-ID)"), {
+      target: { value: "previous-request" },
+    });
+    fireEvent.click(
+      screen.getByLabelText("Does the configured source route differently than serving?"),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    await screen.findByRole("region", { name: "Configured source comparison" });
+    expect(submitted).toMatchObject({
+      question: "disk",
+      method: "GET",
+      host: "127.0.0.1:18081",
+      path: "/",
+    });
+    for (const field of ["request_id", "intended_target", "sent_under", "apply_id", "pool"]) {
+      expect(submitted).not.toHaveProperty(field);
+    }
+    expect(screen.getByText("route_divergent")).toBeInTheDocument();
+  });
+
+  it("carries the exact diagnosis target and authority into the history preview", async () => {
+    globalThis.fetch = vi.fn((_input: RequestInfo | URL) => Promise.resolve(json(diskFinding())));
+    function StateProbe() {
+      const location = useLocation();
+      return <output data-testid="history-state">{JSON.stringify(location.state)}</output>;
+    }
+    render(
+      <MemoryRouter initialEntries={["/operations/diagnose"]}>
+        <DiagnosisHandoffProvider>
+          <Routes>
+            <Route path="/operations/diagnose" element={<DiagnosePanel />} />
+            <Route path="/history" element={<StateProbe />} />
+          </Routes>
+        </DiagnosisHandoffProvider>
+      </MemoryRouter>,
+    );
+    fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
+      target: { value: "127.0.0.1:18081" },
+    });
+    fireEvent.change(screen.getByLabelText("Path (no query)"), {
+      target: { value: "/api/" },
+    });
+    fireEvent.click(
+      screen.getByLabelText("Does the configured source route differently than serving?"),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Review retained rollback revisions" }),
+    );
+    expect(screen.getByTestId("history-state")).toHaveTextContent(
+      '"serving_version":"ev1:disk-target"',
+    );
+    expect(screen.getByTestId("history-state")).toHaveTextContent('"authority":"managed"');
+    expect(screen.getByTestId("history-state")).toHaveTextContent('"generation":7');
+  });
+
   it.each([false, true])(
     "opens native sharing review only for the same route (changed: %s)",
     async (changed) => {
@@ -415,11 +526,13 @@ describe("diagnose panel", () => {
                 selective: { review_id: native.review_id, intent },
               },
             });
-            return Promise.resolve(json({
-              ...assessment,
-              diff: { ...assessment.diff, sharing: assessment.sharing },
-              proposal_sharing_acknowledgement: "psa1_fixture",
-            }));
+            return Promise.resolve(
+              json({
+                ...assessment,
+                diff: { ...assessment.diff, sharing: assessment.sharing },
+                proposal_sharing_acknowledgement: "psa1_fixture",
+              }),
+            );
           default:
             throw new Error(`Unexpected request ${requestPath(input)}`);
         }
@@ -509,7 +622,13 @@ describe("diagnose panel", () => {
         verification: "Wait for 3 scheduled passes.",
         recovery: "Restore source.",
         route_consumers: [
-          { route_id: "health-route", listen: "127.0.0.1:18081", server_names: ["health.test"], match: "prefix", path: "/" },
+          {
+            route_id: "health-route",
+            listen: "127.0.0.1:18081",
+            server_names: ["health.test"],
+            match: "prefix",
+            path: "/",
+          },
         ],
       },
     };

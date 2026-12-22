@@ -19,9 +19,10 @@ type v1ValidationResponse struct {
 }
 
 type v1RollbackRequest struct {
-	ID           string `json:"id"`
-	BaseVersion  string `json:"base_version"`
-	CacheCutover string `json:"cache_cutover,omitempty"`
+	ID              string                           `json:"id"`
+	BaseVersion     string                           `json:"base_version"`
+	CacheCutover    string                           `json:"cache_cutover,omitempty"`
+	DiagnosisReview *adminapi.HistoryDiagnosisReview `json:"diagnosis_review,omitempty"`
 }
 
 func (s *Server) handleV1ConfigValidate(w http.ResponseWriter, r *http.Request) {
@@ -220,6 +221,17 @@ func (s *Server) handleV1Rollback(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.BaseVersion) == "" {
 		writeAPIError(w, r, adminapi.Errorf(adminapi.CodeInvalidRequest, "base_version is required for this mutation.").WithDetails(adminapi.Details{Field: "base_version"}))
 		return
+	}
+	binding, apiErr := historyDiagnosisBindingFromReview(req.DiagnosisReview)
+	if apiErr != nil {
+		writeAPIError(w, r, apiErr)
+		return
+	}
+	if binding != nil {
+		if apiErr := s.validateHistoryDiagnosisBinding(binding); apiErr != nil {
+			writeAPIError(w, r, apiErr)
+			return
+		}
 	}
 	restoreRequestBody(r, body)
 	s.runExternalMutationV1(w, r, req.BaseVersion, body, s.handleConfigRollback)

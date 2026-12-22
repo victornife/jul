@@ -404,10 +404,17 @@ var Catalog = []RouteSpec{
 			http.MethodGet: {
 				ID: "diffHistoryRevision",
 				Summary: "What rolling back to a stored revision would change, against the persisted configuration, " +
-					"with the base_version to bind the rollback to what was reviewed.",
-				Parameters: []ExternalParameter{v1CacheCutoverParameter()},
-				Response:   "HistoryDiffResponse",
-				Errors:     []string{"not_found", "internal_error", "storage_unavailable"},
+					"with the base_version to bind the rollback to what was reviewed. A diagnosis-bound review also fences the managed authority and serving target.",
+				Parameters: []ExternalParameter{
+					v1CacheCutoverParameter(),
+					{Name: "diagnosis_serving_version", In: "query", Type: "string", Description: "Serving version from the originating managed disk diagnosis."},
+					{Name: "diagnosis_boot_id", In: "query", Type: "string", Description: "Boot ID from the originating managed disk diagnosis."},
+					{Name: "diagnosis_generation", In: "query", Type: "integer", Description: "Serving generation from the originating managed disk diagnosis."},
+					{Name: "diagnosis_authority", In: "query", Type: "string", Description: "Must be managed for a diagnosis-bound rollback review."},
+					{Name: "diagnosis_base_version", In: "query", Type: "string", Description: "Reviewed base version for a revalidation request."},
+				},
+				Response: "HistoryDiffResponse",
+				Errors:   []string{"invalid_request", "not_found", "internal_error", "storage_unavailable", "stale_evidence"},
 			},
 		},
 		Handler: func(s *Server) http.Handler { return http.HandlerFunc(s.handleV1HistoryDiff) },

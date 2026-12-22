@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 
+	"jul/internal/adminapi"
 	"jul/internal/config"
 )
 
@@ -71,7 +72,9 @@ func (s *Server) handleHistoryGet(w http.ResponseWriter, r *http.Request) {
 // config before authorization or persistence, so a rollback reviewed against an
 // older baseline is rejected with 409 rather than silently reverting a change a
 // concurrent writer made in the interim (Net-new issue 1).
-func (s *Server) rollbackToSnapshot(id, baseVersion string, w http.ResponseWriter, r *http.Request) (ConfigApplyResult, int, error) {
+// A diagnosis binding is also rechecked under applyMu before the write, so a
+// serving-target change after preview cannot turn into a stale rollback.
+func (s *Server) rollbackToSnapshot(id, baseVersion string, diagnosisBinding *historyDiagnosisBinding, w http.ResponseWriter, r *http.Request) (ConfigApplyResult, int, error) {
 	raw, err := s.hist.get(id)
 	if err != nil {
 		return ConfigApplyResult{}, http.StatusNotFound, err
@@ -106,6 +109,9 @@ func (s *Server) rollbackToSnapshot(id, baseVersion string, w http.ResponseWrite
 			CurrentVersion: state.Version,
 			Message:        "The configuration changed since this rollback was previewed; refresh the preview and try again.",
 		}, http.StatusConflict, nil
+	}
+	if apiErr := s.validateHistoryDiagnosisBinding(diagnosisBinding); apiErr != nil {
+		return ConfigApplyResult{}, http.StatusConflict, apiErr
 	}
 
 	reqCtx := applyRequestContext(r, ApplyOperationRollback)
@@ -218,7 +224,7 @@ func (s *Server) handleHistoryRollback(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	result, code, err := s.rollbackToSnapshot(req.ID, req.BaseVersion, w, r)
+	result, code, err := s.rollbackToSnapshot(req.ID, req.BaseVersion, nil, w, r)
 	if err != nil {
 		if re, ok := err.(*adminReachabilityError); ok {
 			writeJSON(w, code, adminGuardResponse{
@@ -448,9 +454,10 @@ func (s *Server) handleConfigRollback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		ID           string `json:"id"`
-		BaseVersion  string `json:"base_version"`
-		CacheCutover string `json:"cache_cutover,omitempty"`
+		ID              string                           `json:"id"`
+		BaseVersion     string                           `json:"base_version"`
+		CacheCutover    string                           `json:"cache_cutover,omitempty"`
+		DiagnosisReview *adminapi.HistoryDiagnosisReview `json:"diagnosis_review,omitempty"`
 	}
 	body, err := readBoundedBody(r, 1<<16)
 	if err == nil {
@@ -460,14 +467,23 @@ func (s *Server) handleConfigRollback(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	diagnosisBinding, apiErr := historyDiagnosisBindingFromReview(req.DiagnosisReview)
+	if apiErr != nil {
+		writeAPIError(w, r, apiErr)
+		return
+	}
 	if !prepareCacheCutoverRequest(w, r, req.CacheCutover, r.URL.Query().Get("mode")) {
 		return
 	}
 	if !requireCacheCutoverSupport(w, r, s.deps.ApplyConfigRaw != nil) {
 		return
 	}
-	result, code, err := s.rollbackToSnapshot(req.ID, req.BaseVersion, w, r)
+	result, code, err := s.rollbackToSnapshot(req.ID, req.BaseVersion, diagnosisBinding, w, r)
 	if err != nil {
+		if apiErr, ok := err.(*adminapi.Error); ok {
+			writeAPIError(w, r, apiErr)
+			return
+		}
 		if authErr, ok := err.(*AuthorizationError); ok {
 			writeJSON(w, authErr.Status, map[string]string{"error": authErr.Message})
 			return

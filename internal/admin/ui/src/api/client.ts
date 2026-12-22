@@ -2520,9 +2520,11 @@ export function deleteHistorySnapshots(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ids }),
-  }).then((data) =>
-    z.object({ results: z.array(z.object({ id: z.string(), error: z.string().optional() })) })
-      .parse(data).results,
+  }).then(
+    (data) =>
+      z
+        .object({ results: z.array(z.object({ id: z.string(), error: z.string().optional() })) })
+        .parse(data).results,
   );
 }
 
@@ -2531,6 +2533,7 @@ export async function rollback(
   confirmAdmin = false,
   baseVersion?: string,
   cacheCutover: CacheCutoverMode = "",
+  diagnosisReview?: DiagnosisHistoryBinding,
 ): Promise<ApplyResult> {
   const headers = new Headers({ "Content-Type": "application/json", Accept: "application/json" });
   headers.set("X-Jul-Console", "1");
@@ -2540,13 +2543,15 @@ export async function rollback(
   // base_version binds the rollback to the exact configuration the operator
   // reviewed in the preview; the server rejects it with 409 if the persisted
   // config changed since, so a concurrent edit is never silently reverted.
-  const resp = await fetch(`/api/config/rollback${query}`, {
+  const path = diagnosisReview ? "/api/v1/config/rollback" : "/api/config/rollback";
+  const resp = await fetch(`${path}${query}`, {
     method: "POST",
     headers,
     body: JSON.stringify({
       id,
       ...(baseVersion ? { base_version: baseVersion } : {}),
       ...(cacheCutover ? { cache_cutover: cacheCutover } : {}),
+      ...(diagnosisReview ? { diagnosis_review: diagnosisReview } : {}),
     }),
   });
   let data: unknown = null;
@@ -2791,6 +2796,13 @@ export const HistoryRollbackDiffSchema = ConfigDiffSchema.extend({
 });
 export type HistoryRollbackDiff = z.infer<typeof HistoryRollbackDiffSchema>;
 
+export interface DiagnosisHistoryBinding {
+  readonly serving_version: string;
+  readonly boot_id: string;
+  readonly generation: number;
+  readonly authority: "managed";
+}
+
 /**
  * diffHistorySnapshot previews what rolling back to a stored snapshot would
  * change. The server reads the snapshot itself and diffs it against the
@@ -2802,9 +2814,23 @@ export type HistoryRollbackDiff = z.infer<typeof HistoryRollbackDiffSchema>;
 export async function diffHistorySnapshot(
   id: string,
   cacheCutover: CacheCutoverMode = "",
+  diagnosis?: DiagnosisHistoryBinding,
+  baseVersion?: string,
 ): Promise<HistoryRollbackDiff> {
-  const query = cacheCutover ? `?cache_cutover=${cacheCutover}` : "";
-  const data = await api<unknown>(`/config/history/${encodeURIComponent(id)}/diff${query}`);
+  const params = new URLSearchParams();
+  if (cacheCutover) params.set("cache_cutover", cacheCutover);
+  if (diagnosis) {
+    params.set("diagnosis_serving_version", diagnosis.serving_version);
+    params.set("diagnosis_boot_id", diagnosis.boot_id);
+    params.set("diagnosis_generation", String(diagnosis.generation));
+    params.set("diagnosis_authority", diagnosis.authority);
+    if (baseVersion) params.set("diagnosis_base_version", baseVersion);
+  }
+  const query = params.size > 0 ? `?${params.toString()}` : "";
+  const apiVersion = diagnosis ? "/v1" : "";
+  const data = await api<unknown>(
+    `${apiVersion}/config/history/${encodeURIComponent(id)}/diff${query}`,
+  );
   return HistoryRollbackDiffSchema.parse(data);
 }
 
@@ -4144,7 +4170,9 @@ export async function applyPatchBatch(
       ops,
       ...(cacheCutover ? { cache_cutover: cacheCutover } : {}),
       ...(proposalReview ? { proposal_review: proposalReview } : {}),
-      ...(proposalSharingAcknowledgement ? { proposal_sharing_acknowledgement: proposalSharingAcknowledgement } : {}),
+      ...(proposalSharingAcknowledgement
+        ? { proposal_sharing_acknowledgement: proposalSharingAcknowledgement }
+        : {}),
     }),
   });
   let data: unknown = null;
@@ -5087,6 +5115,28 @@ export const DiagnosisReloadSchema = z.object({
 });
 export type DiagnosisReload = z.infer<typeof DiagnosisReloadSchema>;
 
+const DiagnosisSelectionSchema = z.object({
+  listen: z.string(),
+  match_type: z.string(),
+  match: z.string(),
+  action: z.string(),
+  target: z.string().optional(),
+  upstream: z.string().optional(),
+});
+
+export const DiagnosisDiskSchema = z.object({
+  relation: z.enum(["route_equivalent", "route_divergent", "unknown"]),
+  source: z.enum(["saved_configuration", "configuration_source"]),
+  config_authority: z.enum(["managed", "file_owned"]),
+  source_version: z.string().optional(),
+  serving_base_version: z.string().optional(),
+  source_selection: DiagnosisSelectionSchema.optional(),
+  serving_selection: DiagnosisSelectionSchema.optional(),
+  source_state: z.enum(["selected", "no_match", "indeterminate", "unavailable"]),
+  serving_state: z.enum(["selected", "no_match", "indeterminate", "unavailable"]),
+});
+export type DiagnosisDisk = z.infer<typeof DiagnosisDiskSchema>;
+
 export const DiagnosisSchema = z.object({
   schema: z.literal("jul.diagnosis.v1"),
   code: z.string(),
@@ -5100,7 +5150,7 @@ export const DiagnosisSchema = z.object({
     listen: z.string().optional(),
     request_id: z.string().optional(),
     intended_target: z.string().optional(),
-    question: z.enum(["route", "cache", "upstream", "traffic", "waf", "reload"]).optional(),
+    question: z.enum(["route", "cache", "upstream", "traffic", "waf", "reload", "disk"]).optional(),
     apply_id: z.string().optional(),
     pool: z.string().optional(),
     pool_scheme: z.enum(["http", "https"]).optional(),
@@ -5112,6 +5162,7 @@ export const DiagnosisSchema = z.object({
   target: DiagnosisTargetSchema,
   evidence: z.array(DiagnosisEvidenceSchema),
   reload: DiagnosisReloadSchema.optional(),
+  disk: DiagnosisDiskSchema.optional(),
   limitations: z.array(z.string()).nullish(),
   freshness: z.object({
     observed_at: z.string(),
@@ -5145,7 +5196,14 @@ export const DiagnosisSchema = z.object({
 });
 export type Diagnosis = z.infer<typeof DiagnosisSchema>;
 
-export type DiagnoseQuestion = "route" | "cache" | "upstream" | "traffic" | "waf" | "reload";
+export type DiagnoseQuestion =
+  | "route"
+  | "cache"
+  | "upstream"
+  | "traffic"
+  | "waf"
+  | "reload"
+  | "disk";
 
 export function allowsDiagnosisHandoff(question?: DiagnoseQuestion): boolean {
   return question === undefined || question === "route" || question === "cache";
@@ -5162,11 +5220,11 @@ export interface DiagnoseInput {
   event_id?: string;
   trace_id?: string;
   apply_id?: string;
+  target?: DiagnosisTarget;
   listen?: string;
   request_id?: string;
   intended_target?: string;
   sent_under?: DiagnosisTarget;
-  target?: DiagnosisTarget;
 }
 
 export async function diagnoseRequest(

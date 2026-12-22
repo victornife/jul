@@ -681,7 +681,7 @@ type RuntimeOverview struct {
 	Product         string                     `json:"product"`
 	Version         string                     `json:"version"`
 	BootID          string                     `json:"boot_id,omitempty"`
-	Status          []FeatureStatus            `json:"status"` // existing 21-row backbone
+	Status          []FeatureStatus            `json:"status"` // existing 22-row backbone
 	Stats           interface{}                `json:"stats,omitempty"`
 	Inspection      *adminapi.InspectionStatus `json:"inspection,omitempty"`
 	InspectionError string                     `json:"inspection_error,omitempty"`

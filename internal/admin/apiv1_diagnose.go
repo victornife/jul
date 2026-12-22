@@ -57,6 +57,11 @@ func (s *Server) handleV1Diagnose(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, r, adminapi.Errorf(adminapi.CodeInvalidRequest, "%s", msg))
 		return
 	}
+	if scope.Question == adminapi.DiagnosisQuestionDisk && !callerHas(r, rbac.DiagnoseDisk) {
+		id, _ := rbac.IdentityFromContext(r.Context())
+		writeForbidden(w, r, rbac.DiagnoseDisk, id)
+		return
+	}
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(r.Context(), diagnoseBudget)
 	defer cancel()
@@ -70,6 +75,11 @@ func (s *Server) handleV1Diagnose(w http.ResponseWriter, r *http.Request) {
 	if err != nil && scope.Question == adminapi.DiagnosisQuestionReload {
 		writeAPIError(w, r, adminapi.Errorf(adminapi.CodeOperationFailed,
 			"Reload diagnosis could not complete its bounded evidence reads."))
+		return
+	}
+	if err != nil && scope.Question == adminapi.DiagnosisQuestionDisk {
+		writeAPIError(w, r, adminapi.Errorf(adminapi.CodeOperationFailed,
+			"Disk diagnosis could not complete its bounded evidence reads."))
 		return
 	}
 	d.Provenance.DurationMs = time.Since(start).Milliseconds()
@@ -139,6 +149,12 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 			return sc, "reload diagnosis accepts only apply_id and an optional target"
 		}
 		return sc, ""
+	case adminapi.DiagnosisQuestionDisk:
+		sc.Question = q
+		if sc.RequestID != "" || sc.IntendedTarget != "" || sc.Pool != "" || sc.PoolScheme != "" ||
+			sc.EventID != "" || sc.TraceID != "" || req.SentUnder != nil || strings.TrimSpace(req.ApplyID) != "" {
+			return sc, "disk diagnosis accepts only a route request and an optional target"
+		}
 	case adminapi.DiagnosisQuestionUpstream:
 		sc.Question = q
 		if sc.EventID != "" || sc.TraceID != "" {
@@ -164,7 +180,7 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 			return sc, ""
 		}
 	default:
-		return sc, "question must be route, cache, upstream, traffic, waf or reload"
+		return sc, "question must be route, cache, upstream, traffic, waf, reload or disk"
 	}
 	if sc.EventID != "" || sc.TraceID != "" {
 		return sc, "event_id and trace_id apply to the waf question only"
@@ -217,6 +233,9 @@ func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.D
 	}
 	if scope.Question == adminapi.DiagnosisQuestionReload {
 		return s.diagnoseReload(ctx, r, scope, req)
+	}
+	if scope.Question == adminapi.DiagnosisQuestionDisk {
+		return s.diagnoseDisk(ctx, r, scope, req)
 	}
 	live := s.liveSnapshot()
 	in := diagnose.Input{
@@ -715,7 +734,7 @@ func (s *Server) simulateServing(live server.LiveSnapshot, scope adminapi.Diagno
 	if listen == "" {
 		switch len(listeners) {
 		case 0:
-			return diagnose.Simulation{Problem: "no listener accepts host " + scope.Host + ".", ServesSentPath: true}, listeners
+			return diagnose.Simulation{Problem: "no listener accepts host " + scope.Host + ".", ServesSentPath: true, Determinate: true}, listeners
 		case 1:
 			listen = listeners[0]
 		default:
@@ -728,7 +747,7 @@ func (s *Server) simulateServing(live server.LiveSnapshot, scope adminapi.Diagno
 	}
 	ex := rt.ExplainListener(listen, scope.Host, req)
 	if !ex.ServerMatched {
-		return diagnose.Simulation{Problem: "no server block on the selected listener accepts host " + scope.Host + ".", ServesSentPath: true}, listeners
+		return diagnose.Simulation{Problem: "no server block on the selected listener accepts host " + scope.Host + ".", ServesSentPath: true, Determinate: true}, listeners
 	}
 	raw := live.RawConfig
 	if cfg.Servers[ex.ServerIndex].RedirectHTTPS != 0 && scope.Scheme == "http" {
@@ -747,6 +766,7 @@ func (s *Server) simulateServing(live server.LiveSnapshot, scope adminapi.Diagno
 			Scheme:         "http",
 			BackendsKnown:  true,
 			ServesSentPath: true,
+			Determinate:    true,
 		}, listeners
 	}
 	if !alignedServer(raw, cfg, ex.ServerIndex) {
@@ -757,7 +777,7 @@ func (s *Server) simulateServing(live server.LiveSnapshot, scope adminapi.Diagno
 	}
 	selected, ok := ex.SelectedCandidate()
 	if !ok {
-		return diagnose.Simulation{Problem: "no location matches " + scope.Path + ".", Candidates: len(ex.Candidates)}, listeners
+		return diagnose.Simulation{Problem: "no location matches " + scope.Path + ".", Candidates: len(ex.Candidates), Determinate: true}, listeners
 	}
 	srv := &raw.Servers[ex.ServerIndex]
 	lp := projectLocation(raw, srv, &srv.Locations[selected.LocationIndex])
@@ -778,6 +798,7 @@ func (s *Server) simulateServing(live server.LiveSnapshot, scope adminapi.Diagno
 	sim := diagnose.Simulation{
 		Selected:       selection,
 		Candidates:     len(ex.Candidates),
+		Determinate:    true,
 		TargetRedacted: targetRedacted,
 		Scheme:         "http",
 		Generation:     live.Generation,

@@ -49,14 +49,16 @@ function Scope({
   children,
   permissions = ["config:raw", "config:write", "config:apply", "history:rollback"],
   ready = true,
+  locationState,
 }: {
   children: ReactNode;
   permissions?: string[];
   ready?: boolean;
+  locationState?: unknown;
 }) {
   return (
     <QueryClientProvider client={qc}>
-      <MemoryRouter>
+      <MemoryRouter initialEntries={[{ pathname: "/history", state: locationState }]}>
         <PermissionContext.Provider
           value={{
             ready,
@@ -786,5 +788,104 @@ describe("one-change cache cutover controls", () => {
       base_version: "v1",
       cache_cutover: "retain",
     });
+  });
+
+  it("submits a diagnosis-bound rollback through the v1 contract after revalidation", async () => {
+    network((url) => {
+      if (url.startsWith("/api/v1/config/history/snap-1/diff?"))
+        return json({ summary: "reviewed revision", base_version: "v1" });
+      if (url === "/api/v1/config/rollback")
+        return json({ ok: true, reload: { outcome: "applied_live" } });
+      return undefined;
+    });
+    const binding = {
+      serving_version: "ev1:diagnosis",
+      boot_id: "boot-diagnosis",
+      generation: 7,
+      authority: "managed",
+    };
+    render(
+      <Scope
+        locationState={{
+          diagnosisRollbackReview: {
+            target: { kind: "serving", ...binding },
+            authority: "managed",
+            scope: { method: "GET", host: "example.test", path: "/api/" },
+          },
+        }}
+      >
+        <HistoryPanel />
+      </Scope>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Rollback" }));
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText("reviewed revision");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Roll back" }));
+    await waitFor(() => {
+      expect(mutations("/api/v1/config/rollback")).toHaveLength(1);
+    });
+    const [, init] = mutations("/api/v1/config/rollback")[0] ?? [];
+    expect(JSON.parse(init?.body as string)).toEqual({
+      id: "snap-1",
+      base_version: "v1",
+      diagnosis_review: binding,
+    });
+  });
+
+  it("binds a Diagnose rollback preview and refuses confirmation after target revalidation fails", async () => {
+    let previews = 0;
+    network((url) => {
+      if (url.startsWith("/api/v1/config/history/snap-1/diff?")) {
+        previews++;
+        if (previews === 1) return json({ summary: "reviewed revision", base_version: "v1" });
+        return json(
+          { error: { code: "stale_evidence", message: "The serving target changed." } },
+          409,
+        );
+      }
+      return undefined;
+    });
+    const locationState = {
+      diagnosisRollbackReview: {
+        target: {
+          kind: "serving",
+          serving_version: "ev1:diagnosis",
+          boot_id: "boot-diagnosis",
+          generation: 7,
+        },
+        authority: "managed",
+        source_version: "base:source",
+        scope: { method: "GET", host: "example.test", path: "/api/" },
+      },
+    };
+    render(
+      <Scope locationState={locationState}>
+        <HistoryPanel />
+      </Scope>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Rollback" }));
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText("reviewed revision");
+    expect(within(dialog).getByRole("note")).toHaveTextContent("ev1:diagnosis");
+    const firstPreview = fetchMock.mock.calls.find(([url]) =>
+      url.startsWith("/api/v1/config/history/snap-1/diff?"),
+    )?.[0];
+    const firstQuery = new URL(String(firstPreview), "http://localhost").searchParams;
+    expect(firstQuery.get("diagnosis_serving_version")).toBe("ev1:diagnosis");
+    expect(firstQuery.get("diagnosis_boot_id")).toBe("boot-diagnosis");
+    expect(firstQuery.get("diagnosis_generation")).toBe("7");
+    expect(firstQuery.get("diagnosis_authority")).toBe("managed");
+    expect(firstQuery.has("diagnosis_base_version")).toBe(false);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Roll back" }));
+    await within(dialog).findByRole("alert");
+    expect(previews).toBe(2);
+    const revalidation = fetchMock.mock.calls
+      .filter(([url]) => url.startsWith("/api/v1/config/history/snap-1/diff?"))
+      .at(1)?.[0];
+    const revalidationQuery = new URL(String(revalidation), "http://localhost").searchParams;
+    expect(revalidationQuery.get("diagnosis_base_version")).toBe("v1");
+    expect(revalidationQuery.get("diagnosis_serving_version")).toBe("ev1:diagnosis");
+    expect(mutations("/api/config/rollback")).toHaveLength(0);
   });
 });

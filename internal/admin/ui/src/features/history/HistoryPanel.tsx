@@ -5,6 +5,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useLocation } from "react-router-dom";
 import {
   fetchHistory,
   fetchHistorySnapshot,
@@ -16,6 +17,7 @@ import {
   ConfigConflictError,
   type HistoryEntry,
   type CacheCutoverMode,
+  type DiagnosisHistoryBinding,
 } from "@/api/client.ts";
 import { ConfirmDialog } from "@/components/ConfirmDialog.tsx";
 import { PanelError } from "@/components/PanelError.tsx";
@@ -28,6 +30,57 @@ import {
   deriveFinalizationAdvisory,
   type FinalizationAdvisory,
 } from "@/lib/finalizationAdvisory.ts";
+
+type DiagnosisRollbackReview = {
+  readonly binding: DiagnosisHistoryBinding;
+  readonly scope?: { readonly method: string; readonly host: string; readonly path: string };
+};
+
+function readDiagnosisRollbackReview(state: unknown): DiagnosisRollbackReview | undefined {
+  if (!state || typeof state !== "object" || !("diagnosisRollbackReview" in state)) return;
+  const value = (state as Record<string, unknown>).diagnosisRollbackReview;
+  if (!value || typeof value !== "object") return;
+  const review = value as Record<string, unknown>;
+  const target = review.target;
+  if (!target || typeof target !== "object" || review.authority !== "managed") return;
+  const targetFields = target as Record<string, unknown>;
+  if (
+    typeof targetFields.serving_version !== "string" ||
+    targetFields.serving_version === "" ||
+    typeof targetFields.boot_id !== "string" ||
+    targetFields.boot_id === "" ||
+    typeof targetFields.generation !== "number" ||
+    !Number.isSafeInteger(targetFields.generation) ||
+    targetFields.generation <= 0
+  ) {
+    return;
+  }
+  const scope = review.scope;
+  let boundScope: DiagnosisRollbackReview["scope"];
+  if (scope && typeof scope === "object") {
+    const scopeFields = scope as Record<string, unknown>;
+    if (
+      typeof scopeFields.method === "string" &&
+      typeof scopeFields.host === "string" &&
+      typeof scopeFields.path === "string"
+    ) {
+      boundScope = {
+        method: scopeFields.method,
+        host: scopeFields.host,
+        path: scopeFields.path,
+      };
+    }
+  }
+  return {
+    binding: {
+      serving_version: targetFields.serving_version,
+      boot_id: targetFields.boot_id,
+      generation: targetFields.generation,
+      authority: "managed",
+    },
+    ...(boundScope ? { scope: boundScope } : {}),
+  };
+}
 
 function formatBytes(n: number): string {
   if (n < 1024) return `${String(n)} B`;
@@ -145,6 +198,7 @@ function SnapshotViewer({ id, onClose }: { readonly id: string; readonly onClose
 function RollbackConfirm({
   id,
   busy,
+  diagnosisReview,
   onConfirm,
   onCancel,
   adminChallenge,
@@ -154,10 +208,12 @@ function RollbackConfirm({
 }: {
   readonly id: string;
   readonly busy: boolean;
+  readonly diagnosisReview?: DiagnosisRollbackReview;
   readonly onConfirm: (
     baseVersion: string | undefined,
     confirmed: boolean,
     cacheCutover: CacheCutoverMode,
+    diagnosisReview?: DiagnosisHistoryBinding,
   ) => void;
   readonly onCancel: () => void;
   readonly adminChallenge: AdminChallenge | null;
@@ -176,8 +232,15 @@ function RollbackConfirm({
   // here, which is submitted with the rollback so the server rejects a stale
   // rollback with 409 rather than reverting a concurrent change (Net-new issue 1).
   const diff = useQuery({
-    queryKey: ["history-rollback-diff", id, cacheCutover],
-    queryFn: () => (cacheCutover ? diffHistorySnapshot(id, cacheCutover) : diffHistorySnapshot(id)),
+    queryKey: [
+      "history-rollback-diff",
+      id,
+      cacheCutover,
+      diagnosisReview?.binding.serving_version,
+      diagnosisReview?.binding.boot_id,
+      diagnosisReview?.binding.generation,
+    ],
+    queryFn: () => diffHistorySnapshot(id, cacheCutover, diagnosisReview?.binding),
     enabled: canPreview,
     staleTime: 0,
     refetchInterval: false,
@@ -194,21 +257,48 @@ function RollbackConfirm({
     adminChallenge.baseVersion === diff.data?.base_version &&
     (adminChallenge.cacheCutover ?? "") === cacheCutover;
   const adminChanges = challengeActive ? adminChallenge.changes : [];
+  const [revalidatingReview, setRevalidatingReview] = useState(false);
+  const [reviewError, setReviewError] = useState("");
+
+  async function confirmRollback() {
+    if (!canPreview || !diff.data) return;
+    if (!diagnosisReview) {
+      onConfirm(diff.data.base_version, challengeActive, cacheCutover);
+      return;
+    }
+    setRevalidatingReview(true);
+    setReviewError("");
+    try {
+      const current = await diffHistorySnapshot(
+        id,
+        cacheCutover,
+        diagnosisReview.binding,
+        diff.data.base_version,
+      );
+      onConfirm(current.base_version, challengeActive, cacheCutover, diagnosisReview.binding);
+    } catch (error) {
+      setReviewError(describeApiError(error, "the diagnosis-bound preview").message);
+    } finally {
+      setRevalidatingReview(false);
+    }
+  }
   return (
     <ConfirmDialog
       title={challengeActive ? "Confirm admin access rollback?" : "Roll back to this snapshot?"}
       confirmLabel={challengeActive ? "Confirm and roll back" : "Roll back"}
       danger
-      busy={busy}
+      busy={busy || revalidatingReview}
       // Keep confirmation disabled while a fresh preview is in flight: React
       // Query can serve the previous successful preview during a background
       // refetch, so gating on diff.isSuccess alone could confirm against a stale
       // baseline (Net-new issue 1, cached-preview manifestation).
-      confirmDisabled={!canPreview || pending || diff.isFetching || !diff.isSuccess}
+      confirmDisabled={
+        !canPreview || pending || diff.isFetching || !diff.isSuccess || revalidatingReview
+      }
       cancelDisabled={pending && !pollingExpired}
       onConfirm={() => {
         if (!canPreview) return;
-        onConfirm(diff.data?.base_version, challengeActive, cacheCutover);
+        void confirmRollback();
       }}
       onCancel={onCancel}
     >
@@ -218,6 +308,18 @@ function RollbackConfirm({
         recorded in configuration history during terminal finalization. If history storage is
         unavailable, the rollback can still apply and the Console will show a recovery warning.
       </p>
+      {diagnosisReview ? (
+        <p role="note" className="text-xs text-jul-muted">
+          This preview is bound to the Diagnose route
+          {diagnosisReview.scope
+            ? ` ${diagnosisReview.scope.method} ${diagnosisReview.scope.host}${diagnosisReview.scope.path}`
+            : ""}{" "}
+          and managed serving target <code>{diagnosisReview.binding.serving_version}</code> on boot{" "}
+          <code>{diagnosisReview.binding.boot_id}</code> (generation{" "}
+          {String(diagnosisReview.binding.generation)}). The preview is refused if the target,
+          authority, reviewed base, or selected revision changes.
+        </p>
+      ) : null}
       <div className="mt-3">
         <CacheCutoverChoice
           value={cacheCutover}
@@ -249,6 +351,11 @@ function RollbackConfirm({
             loads.
           </p>
         )}
+        {reviewError ? (
+          <p role="alert" className="text-xs text-jul-danger">
+            {reviewError}
+          </p>
+        ) : null}
         {error && <p className="mt-2 text-xs text-jul-danger">{error.message}</p>}
         {pending && !pollingExpired && (
           <p className="mt-2 text-xs text-jul-warning">
@@ -378,7 +485,9 @@ interface AdminChallenge {
 
 export function HistoryPanel() {
   const qc = useQueryClient();
+  const location = useLocation();
   const { has } = usePermission();
+  const diagnosisReview = readDiagnosisRollbackReview(location.state);
   const [viewing, setViewing] = useState<string | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [deleteIds, setDeleteIds] = useState<string[] | null>(null);
@@ -441,16 +550,16 @@ export function HistoryPanel() {
       confirmed,
       baseVersion,
       cacheCutover,
+      diagnosisReview,
     }: {
       id: string;
       confirmed: boolean;
       baseVersion: string | undefined;
       attempt: number;
       cacheCutover: CacheCutoverMode;
+      diagnosisReview?: DiagnosisHistoryBinding;
     }) =>
-      cacheCutover
-        ? rollback(id, confirmed, baseVersion, cacheCutover)
-        : rollback(id, confirmed, baseVersion),
+      rollback(id, confirmed, baseVersion, cacheCutover, diagnosisReview),
     onMutate: ({ id }) => {
       setRollingId(id);
       setTerminalError(null);
@@ -661,6 +770,12 @@ export function HistoryPanel() {
           changed, who changed it, and restore a previous working state safely.
         </p>
       </div>
+      {diagnosisReview ? (
+        <div role="note" className="rounded border border-jul-border p-3 text-xs text-jul-muted">
+          Rollback previews opened from Diagnose are bound to its managed serving target and route.
+          Select a retained revision to compare; the preview will not perform a rollback.
+        </div>
+      ) : null}
 
       {degradedNotice && (
         <div className="flex items-start justify-between gap-4 rounded-lg border border-jul-warning/40 bg-jul-warning/5 p-4">
@@ -854,13 +969,15 @@ export function HistoryPanel() {
         <RollbackConfirm
           id={confirmId}
           busy={rollbackMutation.isPending}
-          onConfirm={(baseVersion, confirmed, cacheCutover) => {
+          {...(diagnosisReview ? { diagnosisReview } : {})}
+          onConfirm={(baseVersion, confirmed, cacheCutover, diagnosisReviewBinding) => {
             if (!has("history:rollback")) return;
             rollbackMutation.mutate({
               id: confirmId,
               confirmed,
               baseVersion,
               cacheCutover,
+              ...(diagnosisReviewBinding ? { diagnosisReview: diagnosisReviewBinding } : {}),
               attempt: rollbackAttemptRef.current,
             });
           }}

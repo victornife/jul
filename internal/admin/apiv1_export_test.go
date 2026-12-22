@@ -5,13 +5,17 @@ package admin
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
 
 	"jul/internal/adminapi"
 	"jul/internal/config"
+	"jul/internal/server"
 )
 
 // secretBearingConfig plants a distinct, recognizable literal in every place a
@@ -278,6 +282,175 @@ func TestV1HistoryDiffBaseVersionMatchesTheRollbackCheck(t *testing.T) {
 	}
 	if got.BaseVersion != state.Version {
 		t.Fatalf("diff base_version %q is not the persisted version %q", got.BaseVersion, state.Version)
+	}
+}
+
+func TestV1HistoryDiffBindsDiagnosisReviewToTargetAuthorityAndRevision(t *testing.T) {
+	s, dir := historyDiffServer(t)
+	id := writeHistorySnapshot(t, dir, secretBearingConfig)
+	cfg, err := config.Parse([]byte(secretBearingConfig))
+	if err != nil {
+		t.Fatal(err)
+	}
+	generation := uint64(1)
+	s.deps.BootID = func() string { return "boot-1" }
+	s.deps.LiveSnapshot = func() server.LiveSnapshot {
+		return server.LiveSnapshot{
+			RawConfig: cfg, EffectiveConfig: cfg, EffectiveVersion: "ev1:target",
+			Generation: generation,
+		}
+	}
+	target := s.diagnosisTarget(s.liveSnapshot())
+	path := func(base string) string {
+		query := url.Values{
+			"diagnosis_serving_version": {target.ServingVersion},
+			"diagnosis_boot_id":         {target.BootID},
+			"diagnosis_generation":      {fmt.Sprint(target.Generation)},
+			"diagnosis_authority":       {"managed"},
+		}
+		if base != "" {
+			query.Set("diagnosis_base_version", base)
+		}
+		return "/api/v1/config/history/" + id + "/diff?" + query.Encode()
+	}
+
+	first := getV1(t, s, path(""), "")
+	if first.Code != http.StatusOK {
+		t.Fatalf("bound preview = %d: %s", first.Code, first.Body.String())
+	}
+	reviewed := decodeInto[adminapi.HistoryDiffResponse](t, first)
+	if reviewed.BaseVersion == "" {
+		t.Fatal("bound preview did not return the reviewed base version")
+	}
+	revalidated := getV1(t, s, path(reviewed.BaseVersion), "")
+	if revalidated.Code != http.StatusOK {
+		t.Fatalf("unchanged review revalidation = %d: %s", revalidated.Code, revalidated.Body.String())
+	}
+
+	generation++
+	stale := getV1(t, s, path(reviewed.BaseVersion), "")
+	if stale.Code != http.StatusConflict {
+		t.Fatalf("changed serving target = %d, want 409: %s", stale.Code, stale.Body.String())
+	}
+	if got := decodeEnvelope(t, stale).Error.Code; got != adminapi.CodeStaleEvidence {
+		t.Fatalf("stale target code = %q", got)
+	}
+}
+
+func TestV1HistoryDiffRevalidationRefusesDeletedRevisionAndChangedBase(t *testing.T) {
+	s, dir := historyDiffServer(t)
+	id := writeHistorySnapshot(t, dir, secretBearingConfig)
+	cfg, err := config.Parse([]byte(secretBearingConfig))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.deps.BootID = func() string { return "boot-1" }
+	s.deps.LiveSnapshot = func() server.LiveSnapshot {
+		return server.LiveSnapshot{
+			RawConfig: cfg, EffectiveConfig: cfg, EffectiveVersion: "ev1:target",
+			Generation: 1,
+		}
+	}
+	target := s.diagnosisTarget(s.liveSnapshot())
+	query := url.Values{
+		"diagnosis_serving_version": {target.ServingVersion},
+		"diagnosis_boot_id":         {target.BootID},
+		"diagnosis_generation":      {"1"},
+		"diagnosis_authority":       {"managed"},
+		"diagnosis_base_version":    {"stale-base"},
+	}
+	path := "/api/v1/config/history/" + id + "/diff?" + query.Encode()
+	staleBase := getV1(t, s, path, "")
+	if staleBase.Code != http.StatusConflict ||
+		decodeEnvelope(t, staleBase).Error.Code != adminapi.CodeStaleEvidence {
+		t.Fatalf("changed reviewed base = %d: %s", staleBase.Code, staleBase.Body.String())
+	}
+	if err := s.hist.delete(id); err != nil {
+		t.Fatal(err)
+	}
+	query.Del("diagnosis_base_version")
+	deleted := getV1(t, s, "/api/v1/config/history/"+id+"/diff?"+query.Encode(), "")
+	if deleted.Code != http.StatusNotFound ||
+		decodeEnvelope(t, deleted).Error.Code != adminapi.CodeNotFound {
+		t.Fatalf("deleted revision = %d: %s", deleted.Code, deleted.Body.String())
+	}
+}
+
+func TestV1RollbackRejectsChangedDiagnosisTarget(t *testing.T) {
+	s := exportServer(t)
+	cfg, err := config.Parse([]byte(secretBearingConfig))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.deps.BootID = func() string { return "boot-current" }
+	s.deps.LiveSnapshot = func() server.LiveSnapshot {
+		return server.LiveSnapshot{
+			RawConfig: cfg, EffectiveConfig: cfg, EffectiveVersion: "ev1:current",
+			Generation: 3,
+		}
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/config/rollback", strings.NewReader(
+		`{"id":"retained","base_version":"base-reviewed","diagnosis_review":{"serving_version":"ev1:reviewed","boot_id":"boot-current","generation":3,"authority":"managed"}}`,
+	))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	s.routes().ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("rollback = %d, want stale-target refusal: %s", rec.Code, rec.Body.String())
+	}
+	if got := decodeEnvelope(t, rec).Error.Code; got != adminapi.CodeStaleEvidence {
+		t.Fatalf("error code = %q", got)
+	}
+}
+
+func TestV1RollbackRechecksDiagnosisTargetUnderWriteLock(t *testing.T) {
+	s, dir := historyDiffServer(t)
+	id := writeHistorySnapshot(t, dir, secretBearingConfig)
+	cfg, err := config.Parse([]byte(secretBearingConfig))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := config.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.deps.ReadConfigRaw = func() ([]byte, error) { return raw, nil }
+	s.deps.Authority = func() ConfigAuthorityStatus {
+		return ConfigAuthorityStatus{Mode: "managed", Source: "explicit"}
+	}
+	s.deps.BootID = func() string { return "boot-current" }
+	liveReads := 0
+	s.deps.LiveSnapshot = func() server.LiveSnapshot {
+		liveReads++
+		version := "ev1:reviewed"
+		if liveReads > 1 {
+			version = "ev1:current"
+		}
+		return server.LiveSnapshot{
+			RawConfig: cfg, EffectiveConfig: cfg, EffectiveVersion: version,
+			Generation: 3,
+		}
+	}
+	writes := 0
+	s.deps.WriteConfigRaw = func([]byte) error {
+		writes++
+		return nil
+	}
+
+	body := map[string]any{
+		"id": id, "base_version": server.CanonicalVersion(cfg),
+		"diagnosis_review": map[string]any{
+			"serving_version": "ev1:reviewed", "boot_id": "boot-current",
+			"generation": 3, "authority": "managed",
+		},
+	}
+	rr := postV1JSON(t, s, "/api/v1/config/rollback", "", "", body)
+	if rr.Code != http.StatusConflict ||
+		decodeEnvelope(t, rr).Error.Code != adminapi.CodeStaleEvidence {
+		t.Fatalf("changed target at write lock = %d: %s", rr.Code, rr.Body.String())
+	}
+	if writes != 0 {
+		t.Fatalf("rollback wrote configuration %d times after its diagnosis target changed", writes)
 	}
 }
 
