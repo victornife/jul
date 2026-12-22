@@ -2056,7 +2056,14 @@ server_names = ["${host}"]
           }
           await page.goto(`${adminURL}/operations/diagnose`);
           await fill();
+          const diagnoseFromPage = page.waitForResponse(
+            (response) =>
+              response.url().endsWith("/api/v1/diagnose") &&
+              response.request().method() === "POST",
+          );
           await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
+          expect((await diagnoseFromPage).status()).toBe(200);
+          await expect(page.getByRole("article", { name: "Diagnosis finding" })).toBeVisible();
           const openReview = page.getByRole("button", { name: "Review correction", exact: true });
           const owner = page.getByLabel("Operator-confirmed owner or approval reference");
           await owner.fill("fixture-owner");
@@ -2074,6 +2081,13 @@ server_names = ["${host}"]
             );
           const reviewFromPage = proposalResponse();
           await expect(openReview).toBeEnabled();
+          await expect(page.getByRole("article", { name: "Diagnosis finding" })).toContainText(
+            recipe === "http_health_path"
+              ? "upstream."
+              : recipe === "route_rate_limit"
+                ? "traffic."
+                : "route.",
+          );
           await openReview.press("Enter");
           expect((await reviewFromPage).status(), await (await reviewFromPage).text()).toBe(200);
           expect(await (await reviewFromPage).json()).toMatchObject({
