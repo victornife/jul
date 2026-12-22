@@ -54,18 +54,16 @@ func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request,
 	if d.Target.Generation == 0 || d.Target.BootID == "" || d.Target.ServingVersion == "" || live.ActivatedAt.IsZero() {
 		return unknown(adminapi.DiagnosisObservationUnavailable, "The evidence cannot be bound to a verifiable serving target.")
 	}
-	principal := s.callerPrincipal(r)
-	if _, busy := s.diagnoses.LoadOrStore(principal, struct{}{}); busy {
+	input := d
+	ready := startDiagnosisWorker(s, r, func() adminapi.Diagnosis {
+		if ctx.Err() == nil && authorized() {
+			return read(ctx, live, input, authorized)
+		}
+		return input
+	})
+	if ready == nil {
 		return unknown(adminapi.DiagnosisLimitReached, "Another diagnosis by this principal is in progress.")
 	}
-	ready := make(chan adminapi.Diagnosis, 1)
-	go func(input adminapi.Diagnosis) {
-		if ctx.Err() == nil && authorized() {
-			input = read(ctx, live, input, authorized)
-		}
-		s.diagnoses.Delete(principal)
-		ready <- input
-	}(d)
 	var observed adminapi.Diagnosis
 	select {
 	case observed = <-ready:

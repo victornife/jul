@@ -3,16 +3,283 @@
  * SPDX-License-Identifier: agpl
  */
 
-import { execFile, execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
-import { test, expect, request } from "@playwright/test";
+import { test, expect, request, type APIRequestContext, type Page } from "@playwright/test";
+import { DiagnosisSchema, type Diagnosis, type DiagnosisReload } from "../src/api/client";
 
 test.use({ extraHTTPHeaders: {} });
+
+const reloadRadio = "What happened to this exact managed apply?";
+const targetVersionLabel = "Expected serving_version (optional)";
+const diagnoseURL = "/api/v1/diagnose";
+
+function stableReload(finding: Diagnosis) {
+  return {
+    ...finding,
+    freshness: { ...finding.freshness, observed_at: "" },
+    provenance: { ...finding.provenance, duration_ms: 0 },
+    next_check: { ...finding.next_check, request: "" },
+  };
+}
+
+async function checkReload(
+  page: Page, api: APIRequestContext, cli: (verb: string, ...args: string[]) => Record<string, unknown>,
+  id: string, code: string, conclusion: Diagnosis["conclusion"], receipt: Partial<DiagnosisReload> | null,
+  servingVersion?: string,
+) {
+  const data = {
+    question: "reload", apply_id: id,
+    ...(servingVersion ? { target: { serving_version: servingVersion } } : {}),
+  };
+  const response = await api.post(diagnoseURL, { data });
+  expect(response.status()).toBe(200);
+  const native = DiagnosisSchema.parse(await response.json());
+  expect(native).toMatchObject({
+    code, conclusion, scope: { question: "reload", apply_id: id },
+    provenance: { provider: "not_used" },
+  });
+  if (receipt) expect(native.reload).toMatchObject({ apply_id: id, ...receipt });
+  else expect(native.reload).toBeUndefined();
+  const flags = servingVersion ? ["--target-version", servingVersion] : [];
+  const remote = cli("diagnose", "--question", "reload", "--apply-id", id, ...flags);
+  expect(stableReload(DiagnosisSchema.parse(remote.diagnosis))).toEqual(stableReload(native));
+
+  const radio = page.getByRole("radio", { name: reloadRadio });
+  if (!(await radio.isChecked())) await radio.press("Space");
+  await page.getByLabel("Exact managed apply ID").fill(id);
+  await page.getByLabel(targetVersionLabel).fill(servingVersion ?? "");
+  const received = page.waitForResponse((res) => res.url().endsWith(diagnoseURL));
+  await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
+  const consoleResponse = await received;
+  expect(consoleResponse.status()).toBe(200);
+  expect(consoleResponse.request().postDataJSON()).toEqual(data);
+  expect(stableReload(DiagnosisSchema.parse(await consoleResponse.json()))).toEqual(stableReload(native));
+  const finding = page.getByRole("article", { name: "Diagnosis finding" });
+  await expect(finding).toContainText(code);
+  await expect(finding).toContainText(`conclusion ${conclusion}`);
+  const region = finding.getByRole("region", { name: "Exact apply receipt" });
+  if (receipt) await expect(region).toContainText(id);
+  else await expect(region).toHaveCount(0);
+  if (!native.target.serving_version) throw new Error("Missing independent serving version");
+  await expect(finding).toContainText(native.target.serving_version);
+  await expect(page.getByLabel("Next check")).toContainText(native.next_check.confirm);
+  await expect(page.getByRole("button", { name: "Open Ask Jul with this finding" })).toHaveCount(0);
+  return native;
+}
+
+test("Reload Diagnose tracks delayed publication, rejection and degradation via native receipts", async ({ page }) => {
+  test.setTimeout(180_000);
+  page.setDefaultTimeout(12_000);
+  const root = resolve(import.meta.dirname, "../../../..");
+  const dir = await mkdtemp(resolve(await realpath(tmpdir()), "jul-reload-e2e-"));
+  const leanBinary = process.env.JUL_SELECTIVE_LEAN_BIN;
+  const binary = resolve(leanBinary ?? resolve(dir, "jul"));
+  const fixture = resolve(dir, "app.test");
+  const token = randomUUID();
+  const env = {
+    ...Object.fromEntries(
+      Object.entries(process.env).filter(
+        ([key]) => !key.startsWith("JUL_") && !/^(https?|all|no)_proxy$/i.test(key),
+      ),
+    ),
+    FIXTURE_ADMIN_TOKEN: token,
+  };
+  let proc: ReturnType<typeof spawn> | undefined;
+  let api: APIRequestContext | undefined;
+  let output = "";
+  try {
+    if (!leanBinary) {
+      execFileSync("go", ["build", "-o", binary, "./cmd/jul"], {
+        cwd: root, env, timeout: 120_000,
+      });
+    }
+    execFileSync("go", ["test", "-c", "-tags", "console", "-o", fixture, "./internal/app"], {
+      cwd: root, env, timeout: 120_000,
+    });
+
+    const listener = createServer();
+    await new Promise<void>((ok, fail) => {
+      listener.once("error", fail);
+      listener.listen(0, "127.0.0.1", ok);
+    });
+    const addr = listener.address();
+    await new Promise<void>((ok, fail) => listener.close((err) => (err ? fail(err) : ok())));
+    if (!addr || typeof addr === "string") throw new Error("No loopback address for the reload fixture");
+    const seed = await readFile(resolve(root, "examples/ask-jul-baseline/diagnose/reload.toml"), "utf8");
+    const source = seed.replace("127.0.0.1:18087", `127.0.0.1:${addr.port}`);
+    const configPath = resolve(dir, "server.toml");
+    await writeFile(configPath, source, { mode: 0o600 });
+    execFileSync(binary, ["check", "-config", configPath], { env, timeout: 10_000 });
+
+    const child = spawn(fixture, ["-test.run=^TestReloadDiagnoseFixture$", "-test.timeout=90s"], {
+      cwd: dir, env: { ...env, JUL_RELOAD_DIAGNOSE_FIXTURE: dir },
+    });
+    proc = child;
+    for (const stream of [child.stdout, child.stderr]) {
+      stream.on("data", (chunk: Buffer) => { output = (output + chunk.toString()).slice(-16_384); });
+    }
+    const ready = resolve(dir, "admin-url");
+    await expect.poll(async () => {
+      if (child.exitCode !== null || child.signalCode !== null) throw new Error(output);
+      try {
+        return await readFile(ready, "utf8");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        return "";
+      }
+    }).toMatch(/^http:\/\/127\.0\.0\.1:/);
+    const adminURL = await readFile(ready, "utf8");
+    const client = await request.newContext({
+      baseURL: adminURL, extraHTTPHeaders: { Authorization: `Bearer ${token}` },
+    });
+    api = client;
+    const cli = (verb: string, ...args: string[]) => JSON.parse(execFileSync(binary, [
+      verb, "--endpoint", adminURL, "--token-file", "-", "--json", "--timeout", "5s", ...args,
+    ], { env, input: token, timeout: 10_000, encoding: "utf8" })) as Record<string, unknown>;
+    const status = async () => {
+      const response = await client.get("/api/v1/status");
+      expect(response.status()).toBe(200);
+      return await response.json() as { serving_version: string; boot_id: string };
+    };
+    const serving = async (code: number, marker: string) => {
+      const url = `http://127.0.0.1:${addr.port}`;
+      const response = await client.get(`${url}/version`);
+      expect(response.status()).toBe(code);
+      expect(response.headers()["x-fixture-route"]).toBe(marker);
+      const control = await client.get(`${url}/control`);
+      expect(control.status()).toBe(204);
+      expect(control.headers()["x-fixture-route"]).toBe("control");
+    };
+    const candidate = (code: number, marker: string) =>
+      source.replace("return = 200", `return = ${code}`).replace('value = "baseline"', `value = "${marker}"`);
+    const submit = async (body: string, httpStatus: number) => {
+      const response = await client.post("/api/config/apply", {
+        data: body, headers: { "Content-Type": "application/toml" },
+      });
+      expect(response.status(), await response.text()).toBe(httpStatus);
+      const result = await response.json() as { apply_id: string; reload: { outcome: string } };
+      expect(result.apply_id).toMatch(/^rl_[0-9a-f]{12}_\d+$/);
+      return result;
+    };
+    const exact = async (id: string, httpStatus: number) => {
+      const response = await client.get(`/api/v1/config/applies/${id}`);
+      expect(response.status()).toBe(httpStatus);
+      return await response.json();
+    };
+    await page.addInitScript((value) => sessionStorage.setItem("jul_admin_token", value), token);
+    await page.goto(`${adminURL}/operations/diagnose`);
+    const boot = await status();
+    await serving(200, "baseline");
+
+    const rejected = await submit(candidate(203, "rejected"), 409);
+    expect(await exact(rejected.apply_id, 200)).toMatchObject({
+      apply_id: rejected.apply_id, outcome: "not_applied", terminal: true, restored: true,
+    });
+    await checkReload(page, client, cli, rejected.apply_id, "evidence.observation_unavailable", "unknown", {
+      outcome: "not_applied", failed_phase: "prepare", terminal: true, published: false, serving_relation: "unknown",
+    }, boot.serving_version);
+    expect(await readFile(configPath, "utf8")).toBe(source);
+    expect(await status()).toMatchObject(boot);
+    await serving(200, "baseline");
+
+    const degradedSource = candidate(201, "degraded");
+    const degraded = await submit(degradedSource, 200);
+    const published = await status();
+    expect(published.serving_version).not.toBe(boot.serving_version);
+    expect(published.boot_id).toBe(boot.boot_id);
+    await checkReload(page, client, cli, degraded.apply_id, "reload.outcome_observed", "observed", {
+      terminal: true, outcome: "applied_degraded", published: true, serving_relation: "current",
+      http: { status: "ok" }, stream: { status: "failed" },
+    }, published.serving_version);
+    await expect(page.getByLabel("Exact apply receipt")).toContainText("stream: failed");
+    expect(await readFile(configPath, "utf8")).toBe(degradedSource);
+    await serving(201, "degraded");
+
+    const delayedSource = candidate(202, "delayed");
+    const delayed = await submit(delayedSource, 202);
+    expect(await exact(delayed.apply_id, 202)).toMatchObject({
+      apply_id: delayed.apply_id, outcome: "saved_not_live", terminal: false, deadline: expect.any(String),
+    });
+    await checkReload(page, client, cli, delayed.apply_id, "reload.in_progress", "unknown", {
+      state: "pending", terminal: false, outcome: "saved_not_live", persisted: true,
+      published: false, serving_relation: "not_terminal", deadline: expect.any(String),
+    }, published.serving_version);
+    expect(await readFile(configPath, "utf8")).toBe(delayedSource);
+    expect(await status()).toMatchObject(published);
+    await serving(201, "degraded");
+
+    // Delay delivery of a real provisional finding, then switch the Console
+    // target to the newly published version before releasing that response.
+    const captured = Promise.withResolvers<Diagnosis>();
+    const deliver = Promise.withResolvers<void>();
+    const delivered = Promise.withResolvers<void>();
+    await page.route(`**${diagnoseURL}`, async (route) => {
+      try {
+        const response = await route.fetch();
+        captured.resolve(DiagnosisSchema.parse(await response.json()));
+        await deliver.promise;
+        await route.fulfill({ response });
+      } catch (error) {
+        captured.reject(error);
+        throw error;
+        child.stdin.end();
+        const exited = new Promise<number | null>((ok) => child.once("exit", ok));
+        const exitCode = child.exitCode ?? (child.signalCode === null ? await exited : null);
+        expect(exitCode, output).toBe(0);
+      } finally {
+        delivered.resolve();
+      }
+    }, { times: 1 });
+    try {
+      await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
+      expect(await captured.promise).toMatchObject({
+        code: "reload.in_progress", target: { serving_version: published.serving_version },
+      });
+      child.stdin.write("\n");
+      await expect.poll(async () => (await client.get(`/api/v1/config/applies/${delayed.apply_id}`)).status()).toBe(200);
+      expect(await exact(delayed.apply_id, 200)).toMatchObject({
+        apply_id: delayed.apply_id, outcome: "applied_live", terminal: true,
+      });
+      const current = await status();
+      expect(current.serving_version).not.toBe(published.serving_version);
+      const cancelled = page.waitForEvent("requestfailed", (req) => req.url().endsWith(diagnoseURL));
+      await page.getByLabel(targetVersionLabel).fill(current.serving_version);
+      await cancelled;
+      deliver.resolve();
+      await delivered.promise;
+      await expect(page.getByRole("article", { name: "Diagnosis finding" })).toHaveCount(0);
+      await checkReload(page, client, cli, delayed.apply_id, "reload.outcome_observed", "observed", {
+        terminal: true, outcome: "applied_live", published: true, serving_relation: "current",
+      }, current.serving_version);
+      await checkReload(page, client, cli, degraded.apply_id, "reload.historical", "unknown", {
+        terminal: true, outcome: "applied_degraded", published: true, serving_relation: "historical",
+      }, current.serving_version);
+      expect(await status()).toMatchObject(current);
+      expect(await readFile(configPath, "utf8")).toBe(delayedSource);
+      await serving(202, "delayed");
+    } finally {
+      deliver.resolve();
+    }
+  } finally {
+    try {
+      await api?.dispose();
+      if (proc && proc.exitCode === null && proc.signalCode === null) {
+        const child = proc;
+        const exited = new Promise<number | null>((ok) => child.once("exit", ok));
+        child.stdin?.end();
+        await exited;
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+});
 
 test("S1 Console reviews without mutation and explains correction and recovery in both authorities", async ({
   page,
@@ -90,7 +357,7 @@ test("S1 Console reviews without mutation and explains correction and recovery i
           'config_authority = "file_owned"', `config_authority = "${mode}"`,
         );
       };
-      const sourceBefore = source(base);
+      let sourceBefore = source(base);
       const configPath = resolve(lab, "server.toml");
       const key = resolve(lab, "version.key");
       execFileSync(binary, ["version-key", "init", "-file", key], { env, stdio: "pipe" });
@@ -105,7 +372,7 @@ test("S1 Console reviews without mutation and explains correction and recovery i
           await writeFile(configPath, raw, { mode: 0o600 });
           execFileSync(binary, ["check", "-config", configPath], { env, stdio: "pipe" });
           const proc = spawn(binary, ["serve", "-config", configPath, "-effective-version-key-file", key], {
-            env, stdio: "ignore",
+            cwd: lab, env, stdio: "ignore",
           });
           server = proc;
           await expect.poll(async () => {
@@ -133,15 +400,28 @@ test("S1 Console reviews without mutation and explains correction and recovery i
           return id;
         };
         await deploy(sourceBefore);
+        await page.addInitScript((value) => sessionStorage.setItem("jul_admin_token", value), token);
         if (mode === "managed") {
           const route = await api.post("/api/v1/routes/test", {
             data: { method: "GET", host: "127.0.0.1:18081", path: "/api/" },
           });
           expect(route.status()).toBe(200);
           const { base_version: baseVersion } = (await route.json()) as { base_version: string };
-          expect(cli("apply", "--adopt-external", "--base-version", baseVersion, "--poll-timeout", "10s")).toMatchObject({
-            terminal: true, outcome: "no_change",
-          });
+          const adoption = cli("apply", "--adopt-external", "--base-version", baseVersion, "--poll-timeout", "10s") as {
+            apply_id: string;
+          };
+          expect(adoption).toMatchObject({ terminal: true, outcome: "no_change" });
+          const initialServing = String((await status()).serving_version);
+          const commented = resolve(lab, "comment-only.toml");
+          sourceBefore += "\n# Equivalent source: this comment does not affect the serving configuration.\n";
+          await writeFile(commented, sourceBefore, { mode: 0o600 });
+          const noChange = cli("apply", "--config", commented, "--base-version", baseVersion, "--poll-timeout", "10s");
+          expect(noChange).toMatchObject({ terminal: true, outcome: "no_change" });
+          expect(await readFile(configPath, "utf8")).toBe(sourceBefore);
+          await page.goto(`${adminURL}/operations/diagnose`);
+          await checkReload(page, api, cli, String(noChange.apply_id), "reload.outcome_observed", "observed", {
+            outcome: "no_change", published: false, serving_relation: "fingerprint_matches",
+          }, initialServing);
         }
         const requestID = await sample("PORTAL-FALLBACK");
         const before = await status();
@@ -157,7 +437,6 @@ test("S1 Console reviews without mutation and explains correction and recovery i
             return ((await response.json()) as { code: string }).code;
           })
           .toBe("route.unexpected_selection");
-        await page.addInitScript((value) => sessionStorage.setItem("jul_admin_token", value), token);
         await page.goto(`${adminURL}/operations/diagnose`);
         await page.getByLabel("Host (with port when not 80/443)").fill(scope.host);
         await page.getByLabel("Path (no query)").fill(scope.path);
@@ -226,7 +505,20 @@ test("S1 Console reviews without mutation and explains correction and recovery i
           await writeFile(candidate, ((await prepared.json()) as { candidate: string }).candidate, { mode: 0o600 });
           const applied = cli("apply", "--config", candidate, "--base-version", patch.base_version, "--poll-timeout", "10s");
           expect(applied).toMatchObject({ terminal: true, outcome: "applied_live" });
+          const servingAfterApply = await status();
+          await page.goto(`${adminURL}/operations/diagnose`);
+          await checkReload(page, api, cli, String(applied.apply_id), "reload.outcome_observed", "observed", {
+            outcome: "applied_live", serving_relation: "current",
+          }, String(servingAfterApply.serving_version));
+          const missingApplyID = String(applied.apply_id).replace(/_[0-9]+$/, "_999999999");
+          await checkReload(page, api, cli, missingApplyID, "evidence.observation_unavailable", "unknown", {
+            receipt_available: false, serving_relation: "unknown",
+          });
           await explain("API-EXPECTED", 18083);
+          // The route form still has its request ID when the question switches.
+          await checkReload(page, api, cli, String(applied.apply_id), "reload.outcome_observed", "observed", {
+            outcome: "applied_live", serving_relation: "current",
+          });
           const history = (await (await api.get("/api/v1/config/history")).json()) as {
             entries: { id: string; apply_id: string; previous_version: string }[];
           };
@@ -242,11 +534,132 @@ test("S1 Console reviews without mutation and explains correction and recovery i
           await dialog.getByRole("button", { name: "Roll back", exact: true }).press("Enter");
           expect((await rollback).ok()).toBe(true);
           await expect.poll(async () => (await status()).serving_version).toBe(before.serving_version);
+          await page.goto(`${adminURL}/operations/diagnose`);
+          await checkReload(page, api, cli, String(applied.apply_id), "reload.historical", "unknown", {
+            outcome: "applied_live", serving_relation: "historical",
+          }, String(before.serving_version));
+
+          const reapplied = cli("apply", "--config", candidate, "--base-version", patch.base_version, "--poll-timeout", "10s");
+          expect(reapplied).toMatchObject({ terminal: true, outcome: "applied_live" });
+          expect(reapplied.apply_id).not.toBe(applied.apply_id);
+          expect((await status()).serving_version).toBe(servingAfterApply.serving_version);
+          await checkReload(page, api, cli, String(applied.apply_id), "reload.historical", "unknown", {
+            outcome: "applied_live", serving_relation: "historical",
+          }, String(servingAfterApply.serving_version));
+          const updatedHistory = (await (await api.get("/api/v1/config/history")).json()) as {
+            entries: { id: string; apply_id: string }[];
+          };
+          const secondRestore = updatedHistory.entries.find((row) => row.apply_id === reapplied.apply_id);
+          if (!secondRestore) throw new Error("Managed S1 history did not record the second apply");
+          await page.goto(`${adminURL}/history`);
+          await page.getByRole("row").filter({ hasText: secondRestore.id })
+            .getByRole("button", { name: "Rollback", exact: true }).press("Enter");
+          await expect(page.getByRole("dialog")).toContainText("exact /api/");
+          const secondRollback = page.waitForResponse(`${adminURL}/api/config/rollback`);
+          await page.getByRole("dialog").getByRole("button", { name: "Roll back", exact: true }).press("Enter");
+          expect((await secondRollback).ok()).toBe(true);
+          await expect.poll(async () => (await status()).serving_version).toBe(before.serving_version);
+
+          await test.step("a reader loses status:read in a real managed publication", async () => {
+            const id = String(applied.apply_id);
+            const data = { question: "reload", apply_id: id };
+            const auth = { Authorization: `Bearer ${env.FIXTURE_READER_TOKEN}` };
+            const reader = await page.context().newPage();
+            try {
+              await reader.addInitScript(
+                (value) => sessionStorage.setItem("jul_admin_token", value), env.FIXTURE_READER_TOKEN,
+              );
+              const allowed = await api.post(diagnoseURL, { data, headers: auth });
+              expect(allowed.status()).toBe(200);
+              expect(await allowed.json()).toMatchObject({ reload: { apply_id: id, receipt_available: true } });
+              await reader.goto(`${adminURL}/operations/diagnose`);
+              await reader.getByRole("radio", { name: reloadRadio }).press("Space");
+              await reader.getByLabel("Exact managed apply ID").fill(id);
+              await reader.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
+              await expect(reader.getByLabel("Exact apply receipt")).toContainText(id);
+
+              const reduced = resolve(lab, "reader-revoked.toml");
+              await writeFile(reduced, (await readFile(configPath, "utf8")).replace(
+                'name = "diagnose_reader"\npermissions = ["status:read", "observability:read"]',
+                'name = "diagnose_reader"\npermissions = ["observability:read"]',
+              ), { mode: 0o600 });
+              const change = cli("apply", "--config", reduced, "--base-version", String((await status()).persisted_version));
+              expect(change).toMatchObject({ terminal: true, outcome: "applied_live" });
+              const refused = await api.post(diagnoseURL, { data, headers: auth });
+              expect(refused.status()).toBe(403);
+              expect(await refused.json()).toMatchObject({ error: { code: "forbidden" } });
+              const remote = spawnSync(binary, [
+                "diagnose", "--endpoint", adminURL, "--token-file", "-", "--json", "--timeout", "5s",
+                "--question", "reload", "--apply-id", id,
+              ], { env, input: env.FIXTURE_READER_TOKEN, timeout: 10_000, encoding: "utf8" });
+              expect(remote.error).toBeUndefined();
+              expect(remote.status).not.toBe(0);
+              expect(JSON.parse(remote.stdout)).toMatchObject({ ok: false, error: { code: "forbidden" } });
+              await reader.reload();
+              await expect(reader.getByText("Permission denied: diagnosis needs status:read", { exact: false })).toBeVisible();
+              await expect(reader.getByLabel("Exact apply receipt")).toHaveCount(0);
+              const restored = resolve(lab, "reader-restored.toml");
+              await writeFile(restored, sourceBefore, { mode: 0o600 });
+              const restoreGrant = cli(
+                "apply", "--config", restored, "--base-version", String((await status()).persisted_version),
+              );
+              expect(restoreGrant).toMatchObject({ terminal: true, outcome: "applied_live" });
+              expect((await api.post(diagnoseURL, { data, headers: auth })).status()).toBe(200);
+            } finally {
+              await reader.close();
+            }
+          });
+
+          const stage = async (size: string) => {
+            const stagedCandidate = resolve(lab, `stage-${size}.toml`);
+            await writeFile(stagedCandidate, sourceBefore.replace(
+              "\n[[servers]]\n", `\n[cache]\nenabled = true\nmemory_max_size = "${size}"\n\n[[servers]]\n`,
+            ), { mode: 0o600 });
+            const baseVersion = String((await status()).persisted_version);
+            const command = spawnSync(binary, [
+              "stage", "--endpoint", adminURL, "--token-file", "-", "--json", "--timeout", "5s",
+              "--config", stagedCandidate, "--base-version", baseVersion, "--poll-timeout", "10s",
+            ], { env, input: token, timeout: 20_000, encoding: "utf8" });
+            expect(command.error).toBeUndefined();
+            expect(command.status, `${command.stderr}\n${command.stdout}`).toBe(3);
+            return JSON.parse(command.stdout) as { apply_id: string; outcome: string; terminal: boolean };
+          };
+          const firstStage = await stage("8MB");
+          expect(firstStage).toMatchObject({ outcome: "staged", terminal: true });
+          await page.goto(`${adminURL}/operations/diagnose`);
+          await checkReload(page, api, cli, firstStage.apply_id, "reload.restart_staged", "observed", {
+            outcome: "staged", serving_relation: "restart_required",
+          });
+          const secondStage = await stage("9MB");
+          expect(secondStage).toMatchObject({ outcome: "staged", terminal: true });
+          expect(secondStage.apply_id).not.toBe(firstStage.apply_id);
+          await checkReload(page, api, cli, firstStage.apply_id, "reload.historical", "unknown", {
+            outcome: "staged", serving_relation: "historical",
+          });
+          const staged = await checkReload(page, api, cli, secondStage.apply_id, "reload.restart_staged", "observed", {
+            outcome: "staged", serving_relation: "restart_required",
+          });
+          await deploy(await readFile(configPath, "utf8"));
+          await page.goto(`${adminURL}/operations/diagnose`);
+          const restarted = await checkReload(page, api, cli, secondStage.apply_id, "evidence.stale_generation", "unknown", null);
+          expect(restarted.target.boot_id).not.toBe(staged.target.boot_id);
         } else {
           const fixed = await readFile(resolve(root, "examples/ask-jul-baseline/fixed.toml"), "utf8");
-          await deploy(source(fixed));
+          const publishFile = async (content: string, previous: Record<string, unknown>) => {
+            await writeFile(configPath, source(content), { mode: 0o600 });
+            if (!server?.kill("SIGHUP")) throw new Error("Could not signal the owner-operated reload");
+            await expect.poll(async () => (await status()).serving_version).not.toBe(previous.serving_version);
+            expect((await status()).boot_id).toBe(previous.boot_id);
+          };
+          await publishFile(fixed, before);
           await explain("API-EXPECTED", 18083);
-          await deploy(sourceBefore);
+          const current = await status();
+          const unavailableID = `rl_${String(current.boot_id)}_999999999`;
+          await checkReload(page, api, cli, unavailableID, "evidence.observation_unavailable", "unknown", {
+            receipt_available: false, current_authority: "file_owned",
+          }, String(current.serving_version));
+          await expect(page.getByRole("article", { name: "Diagnosis finding" })).toContainText("file_owned");
+          await publishFile(base, current);
         }
         await explain("PORTAL-FALLBACK", 18082);
       } finally {

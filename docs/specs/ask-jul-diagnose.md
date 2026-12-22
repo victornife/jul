@@ -1,7 +1,9 @@
 # Ask Jul read-only route/upstream diagnosis (#792): design and acceptance
 
 **Status: Tranche 1 lab pilot and Tranche 2 upstream attribution implemented,
-pending review.** The
+pending review; exact reload Diagnose PR 1 has real CLI/API/Console evidence
+for live, no-change and superseded outcomes, with the broader lifecycle matrix
+still pending.** The
 [#62 GO](https://github.com/victornife/jul/issues/62#issuecomment-7679298203)
 selected the read-only, provider-off, disposable-fixture pilot in the
 [decision request](#decision-request-for-62--113) below, under the #113 slot.
@@ -791,6 +793,50 @@ order. Readers enforce the two-second deadline and one-in-flight slot per
 principal; authority and serving identity must still hold before evidence can
 be returned. Exceeded limits return `evidence.limit_reached`, not a conclusion
 from a prefix.
+
+## Exact reload diagnosis (PR 1)
+
+The opt-in `question: "reload"` answers: “I submitted this change. What
+happened, and what is serving now?” Its only required reference is the exact
+native `apply_id`; an optional `target` fences the current
+`serving_version`/`boot_id`/`generation`. The server reads that ID from the
+bounded process-local managed-apply ledger and reads current serving status
+independently. The CLI and Console consume the same finding and do not read
+`last_apply` as a fallback. The question is provider-off, read-only, and
+requires `status:read`.
+
+| Exact receipt / current evidence | Finding | Claim and next check |
+| --- | --- | --- |
+| `pending` or `finalizing` | `reload.in_progress`, `unknown` | Show the native state and deadline. `saved_not_live` remains provisional: persistence alone does not establish a serving outcome. Re-read the same apply ID after its deadline. |
+| Terminal `applied_live` or `applied_degraded`, matching effective fingerprint and publication identity | `reload.outcome_observed`, `observed` | The exact published activation is current. For degraded outcomes show bounded subsystem status and direct the operator to inspect failed or timed-out phases. |
+| Terminal outcome with matching fingerprint but no publication identity | `reload.outcome_observed`, `observed` | The receipt's outcome and fingerprint match are observed separately; the match alone does not establish that the exact operation is current. |
+| Terminal `no_change`, `published=false`, and effective receipt version equals current status | `reload.outcome_observed`, `observed` | Preserve `no_change`. Persisted source or metadata may differ without a new serving generation. |
+| Terminal `not_applied`, `published=false`, and receipt version equals current status | `reload.outcome_observed`, `observed` | The rejected change was not published; the matching effective receipt version identifies the still-serving configuration. |
+| Terminal recognized outcome without a comparable serving fingerprint | `evidence.observation_unavailable`, `unknown` | Preserve the receipt's outcome (for example `not_applied` after a preparation failure), but do not attribute the independently observed serving identity to that receipt. |
+| Terminal recognized outcome, but receipt effective version or known publication identity differs from current status | `reload.historical`, `unknown` | The receipt is historical, including a later return to the same fingerprint. Use current status to describe what serves now. |
+| Terminal `staged`, current `managed_staged`, and comparable staged candidate fingerprints match | `reload.restart_staged`, `observed` | The recorded candidate matches the pending candidate, not serving; fingerprint equality alone does not prove which stage operation is current. A differing candidate is historical; missing comparison evidence is unknown. |
+| Malformed ID or inconsistent lifecycle/outcome fields | `evidence.malformed` or `evidence.inconsistent`, `unknown` | Do not infer success from a partial or contradictory receipt. |
+| Valid ID with no retained record, including expired/evicted records | `evidence.observation_unavailable`, `unknown` | Name the exact receipt as unavailable; inspect the native history or status path if retained. |
+| Boot-scoped ID from another process | `evidence.stale_generation`, `unknown` | The old process-local ledger cannot prove the current outcome. |
+| Caller loses `status:read`, supplied target mismatches, or auth/target changes during the read | `evidence.permission_denied`, `target.mismatch`, or `evidence.stale_generation` | Do not disclose the receipt. Re-authorize or re-read status and repeat against the intended target. |
+| File-owned reload with no compatible managed receipt | `evidence.observation_unavailable`, `unknown` | Current serving status remains available, but no file fingerprint or global latest apply is treated as an exact native receipt. |
+
+Only effective serving identities in the `ev1:` domain are compared:
+the receipt's `ReloadResult.ServingVersion` and current status's
+`serving_version`. Persisted/source `base_version` and canonical disk
+fingerprints are a different domain and are not compared. Current-publication
+claims also require matching process-local activation identities recorded at
+publication. A separate current pending-restart read is the only source for
+staged/restart state and is compared with the receipt's staged effective
+candidate. Both reads are subject to the diagnosis duration and concurrency
+budgets. The finding
+retains the receipt's persisted status and safe subsystem outcomes but omits
+free-form errors and configuration bytes.
+
+The [exact reload walkthrough](../../examples/ask-jul-baseline/diagnose/README.md#exact-reload-walkthrough)
+checks the real CLI, Admin API and embedded Console against native receipts
+and data-plane responses. It qualifies only reload diagnosis; it does not
+compare file and serving route simulations.
 
 ## Decision request for #62 / #113
 

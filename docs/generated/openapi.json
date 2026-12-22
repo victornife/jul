@@ -8363,6 +8363,9 @@
       "DiagnoseRequest": {
         "type": "object",
         "properties": {
+          "apply_id": {
+            "type": "string"
+          },
           "event_id": {
             "type": "string"
           },
@@ -8440,6 +8443,9 @@
           },
           "provenance": {
             "$ref": "#/components/schemas/DiagnosisProvenance"
+          },
+          "reload": {
+            "$ref": "#/components/schemas/DiagnosisReload"
           },
           "schema": {
             "type": "string"
@@ -8848,6 +8854,33 @@
         ],
         "additionalProperties": false
       },
+      "DiagnosisPendingStage": {
+        "type": "object",
+        "properties": {
+          "staged_at": {
+            "type": "string"
+          },
+          "staged_version": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "subsystems": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "version_comparison": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "additionalProperties": false
+      },
       "DiagnosisProvenance": {
         "type": "object",
         "properties": {
@@ -8887,9 +8920,121 @@
         ],
         "additionalProperties": false
       },
+      "DiagnosisReload": {
+        "type": "object",
+        "properties": {
+          "admin": {
+            "$ref": "#/components/schemas/DiagnosisReloadPhase"
+          },
+          "apply_id": {
+            "type": "string"
+          },
+          "authority_source": {
+            "type": "string"
+          },
+          "authority_state": {
+            "type": "string"
+          },
+          "completed_at": {
+            "type": "string"
+          },
+          "current_authority": {
+            "type": "string"
+          },
+          "deadline": {
+            "type": "string"
+          },
+          "desired_version": {
+            "type": "string"
+          },
+          "failed_phase": {
+            "type": "string"
+          },
+          "http": {
+            "$ref": "#/components/schemas/DiagnosisReloadPhase"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/ReloadOutcome"
+          },
+          "pending_restart": {
+            "$ref": "#/components/schemas/DiagnosisPendingStage"
+          },
+          "persisted": {
+            "type": "boolean"
+          },
+          "persisted_version": {
+            "type": "string"
+          },
+          "published": {
+            "type": "boolean"
+          },
+          "receipt_available": {
+            "type": "boolean"
+          },
+          "serving_relation": {
+            "type": "string"
+          },
+          "serving_version": {
+            "type": "string"
+          },
+          "started_at": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "stream": {
+            "$ref": "#/components/schemas/DiagnosisReloadPhase"
+          },
+          "terminal": {
+            "type": "boolean"
+          },
+          "timed_out": {
+            "type": "boolean"
+          },
+          "timed_out_phase": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "apply_id",
+          "persisted",
+          "published",
+          "receipt_available",
+          "serving_relation",
+          "state",
+          "terminal"
+        ],
+        "additionalProperties": false
+      },
+      "DiagnosisReloadPhase": {
+        "type": "object",
+        "properties": {
+          "duration_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "additionalProperties": false
+      },
       "DiagnosisScope": {
         "type": "object",
         "properties": {
+          "apply_id": {
+            "type": "string"
+          },
           "event_id": {
             "type": "string"
           },

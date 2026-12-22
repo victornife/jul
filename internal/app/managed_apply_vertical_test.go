@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"jul/internal/admin"
+	"jul/internal/adminapi"
 	"jul/internal/config"
 	"jul/internal/lifecycle"
 	"jul/internal/rbac"
@@ -88,8 +90,11 @@ func TestManagedApplyLifecycle_202PendingThen200Terminal(t *testing.T) {
 	// Build the REAL admin HTTP handler over that same registry. The GET path is
 	// served through admin.Server.Handler(), the exact handler the listener
 	// serves in production, including route authorization.
+	var diagnosisBootID string
 	adminSrv := admin.New(config.AdminConfig{Enabled: true, Listen: "127.0.0.1:0"}, nil, admin.Deps{
 		ManagedApplies: registry,
+		BootID:         func() string { return diagnosisBootID },
+		LiveSnapshot:   c.LiveSnapshot,
 	})
 	if adminSrv == nil {
 		t.Fatal("admin.New returned nil")
@@ -119,6 +124,7 @@ func TestManagedApplyLifecycle_202PendingThen200Terminal(t *testing.T) {
 	if !bootScopedIDPattern.MatchString(applyID) {
 		t.Fatalf("apply id %q is not boot-scoped (rl_<12-hex>_<seq>)", applyID)
 	}
+	diagnosisBootID = strings.Split(applyID, "_")[1]
 
 	// 2-5. GET /api/config/applies/<id> through the real admin handler MUST see
 	//      202 + state=pending: a real 202 is never followed by a 404. This is
@@ -145,6 +151,11 @@ func TestManagedApplyLifecycle_202PendingThen200Terminal(t *testing.T) {
 		if _, present := pendingBody[forbidden]; present {
 			t.Errorf("pending response leaked %q", forbidden)
 		}
+	}
+	pendingFinding := diagnoseApply(t, h, applyID)
+	if pendingFinding.Code != adminapi.DiagnosisReloadInProgress || pendingFinding.Reload == nil ||
+		pendingFinding.Reload.ApplyID != applyID || pendingFinding.Reload.Terminal {
+		t.Fatalf("pending diagnosis = %+v", pendingFinding)
 	}
 
 	// 6. Release the terminal reload completion.
@@ -227,6 +238,9 @@ func TestManagedApplyLateReloadFailureDoesNotDiscloseSecret(t *testing.T) {
 			}
 			return f.Prepare(ctx, c)
 		}, config.NewTOMLSource(path), func(context.Context, *config.Config) error { return nil })
+	srv.OnReloaded = func(*config.Config) (error, error) {
+		return errors.New("fixture post-publication failure"), nil
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	reload := make(chan server.ReloadRequest)
 	done := make(chan error, 1)
@@ -258,8 +272,10 @@ func TestManagedApplyLateReloadFailureDoesNotDiscloseSecret(t *testing.T) {
 		},
 	}
 	registry, _, completed := wireProductionLedger(coordinator)
+	var diagnosisBootID string
 	adminSrv := admin.New(config.AdminConfig{Enabled: true, Listen: "127.0.0.1:0"}, nil, admin.Deps{
 		ManagedApplies: registry,
+		BootID:         func() string { return diagnosisBootID },
 		ReadConfigRaw:  func() ([]byte, error) { return os.ReadFile(path) },
 		LoadConfig:     func() (*config.Config, error) { return config.NewTOMLSource(path).Load() },
 		LiveSnapshot:   srv.LiveSnapshot,
@@ -287,6 +303,10 @@ func TestManagedApplyLateReloadFailureDoesNotDiscloseSecret(t *testing.T) {
 	if result.Reload == nil || result.Reload.Outcome != server.ReloadNotApplied || result.Reload.FailedPhase != "prepare" || !result.Restored {
 		t.Fatalf("late failure classification lost: %+v", result)
 	}
+	if !bootScopedIDPattern.MatchString(result.ApplyID) {
+		t.Fatalf("invalid apply ID %q", result.ApplyID)
+	}
+	diagnosisBootID = strings.Split(result.ApplyID, "_")[1]
 	if strings.Contains(response.Body.String(), secret) {
 		t.Fatal("immediate response disclosed the resolved secret")
 	}
@@ -315,6 +335,68 @@ func TestManagedApplyLateReloadFailureDoesNotDiscloseSecret(t *testing.T) {
 		terminal.Result.Reload.FailedPhase != "prepare" || !terminal.Result.Restored {
 		t.Fatalf("terminal failure classification lost: %+v", terminal)
 	}
+	finding := diagnoseApply(t, adminSrv.Handler(), result.ApplyID)
+	if finding.Code != adminapi.DiagnosisObservationUnavailable || finding.Reload == nil ||
+		finding.Reload.Outcome != adminapi.OutcomeNotApplied || finding.Reload.Published {
+		t.Fatalf("rejected apply diagnosis = %+v", finding)
+	}
+	findingJSON, err := json.Marshal(finding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(findingJSON), secret) {
+		t.Fatal("diagnosis disclosed the resolved secret")
+	}
+
+	cfg.Servers[0].Locations[0].ProxyPass = "http://127.0.0.1:9001"
+	raw, err = config.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req = httptest.NewRequest(http.MethodPost, "/api/config/apply", bytes.NewReader(raw))
+	req.RemoteAddr = "127.0.0.1:1234"
+	response = httptest.NewRecorder()
+	adminSrv.Handler().ServeHTTP(response, req)
+	if response.Code != http.StatusOK {
+		t.Fatalf("degraded apply status = %d: %s", response.Code, response.Body.String())
+	}
+	var degraded admin.ConfigApplyResult
+	if err := json.Unmarshal(response.Body.Bytes(), &degraded); err != nil {
+		t.Fatal(err)
+	}
+	if degraded.Reload == nil || degraded.Reload.Outcome != server.ReloadAppliedDegraded || !degraded.Reload.Published {
+		t.Fatalf("degraded apply = %+v", degraded)
+	}
+	select {
+	case <-completed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("degraded terminal record was not completed")
+	}
+	degradedFinding := diagnoseApply(t, adminSrv.Handler(), degraded.ApplyID)
+	if degradedFinding.Code != adminapi.DiagnosisReloadOutcomeObserved || degradedFinding.Reload == nil ||
+		degradedFinding.Reload.Outcome != adminapi.OutcomeAppliedDegraded || degradedFinding.Reload.ServingRelation != "current" {
+		t.Fatalf("degraded apply diagnosis = %+v", degradedFinding)
+	}
+}
+
+func diagnoseApply(t *testing.T, h http.Handler, id string) adminapi.Diagnosis {
+	t.Helper()
+	body, err := json.Marshal(adminapi.DiagnoseRequest{Question: adminapi.DiagnosisQuestionReload, ApplyID: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/diagnose", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("diagnose status = %d: %s", rr.Code, rr.Body.String())
+	}
+	var finding adminapi.Diagnosis
+	if err := json.Unmarshal(rr.Body.Bytes(), &finding); err != nil {
+		t.Fatal(err)
+	}
+	return finding
 }
 
 // getApply issues GET /api/config/applies/<id> through the admin handler and
