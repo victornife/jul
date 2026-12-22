@@ -120,7 +120,8 @@ export async function previewPatchBatchDraft(
     ? await patchConfigBatch([...ops], baseVersion, "", proposalReview, signal)
     : await patchConfigBatch([...ops], baseVersion);
   assertIdentity();
-  if (proposalReview?.selective?.recipe === "route_target" &&
+  const recipe = proposalReview?.selective?.recipe;
+  if ((recipe === "route_target" || recipe === "backend_tls_server_name") &&
       (!result.proposal_sharing_acknowledgement || !result.diff.sharing?.requires_acknowledgement)) {
     throw new Error("Native preview did not return the current sharing acknowledgement. Return to Diagnose and review again.");
   }

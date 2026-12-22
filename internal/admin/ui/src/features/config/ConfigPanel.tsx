@@ -989,9 +989,10 @@ function AuthorizedConfigPanel() {
       ? !rawGuard.blocked && !rawAssessmentRefresh.isFetching
       : rawPreviewReady;
 
-  const boundSharingReview = patchDraft?.proposalReview?.selective?.recipe === "route_target";
+  const boundRecipe = patchDraft?.proposalReview?.selective?.recipe;
+  const boundSharingReview = boundRecipe === "route_target" || boundRecipe === "backend_tls_server_name";
   const assessmentReady = baseAssessmentReady && (cacheCutover === "" || cutoverReady) &&
-    (!boundSharingReview || (!!patchDraft.proposalSharingAcknowledgement && sharingPlanRequiresAck(previewDiff?.sharing)));
+    (!boundSharingReview || (!!patchDraft?.proposalSharingAcknowledgement && sharingPlanRequiresAck(previewDiff?.sharing)));
 
   useEffect(() => {
     setSharingAcknowledged(false);

@@ -98,17 +98,24 @@ families:
     level: qualified
     note: 'Native upstream pool owner; Lean CLI/API and Console: U1–U6 cover
       a bounded current pool view, probe state, stale and denied references,
-      and a static HTTP(S) pool retry with an exact completed request in a full tail.'
+      and a static HTTP(S) pool retry with an exact completed request in a full tail.
+      Request attribution distinguishes a TLS failure, an explicit pre-connection
+      refusal and an actual upstream response; missing evidence stays unknown.'
     evidence: ../examples/ask-jul-baseline/diagnose/ground-truth.json
   propose:
     level: qualified
-    note: SP3-H only; owner-confirmed literal HTTP readiness path for a
-      bound direct scheduled 404/410 on one static member. No other pool change.
+    note: SP3-H covers an owner-confirmed HTTP readiness path for a bound
+      direct scheduled 404/410 on one static member. SP3-T covers one
+      route-local backend TLS server name, bound to an exact hostname
+      mismatch and operator-confirmed member and name. No other policy edit.
     evidence: ../examples/ask-jul-baseline/diagnose/verify-recover.md
   apply_verify:
     level: qualified
-    note: SP3-H scheduled probe outcome, threshold and eligibility in either
-      authority. P1 operator-authored pool change still requires ordered retry.
+    note: SP3-H covers scheduled probe outcome, threshold and eligibility.
+      SP3-T covers separately authorized publication, a verified handshake
+      and expected response, an unchanged control route, and explicit
+      recovery in both authorities. A wrong name still fails verification.
+      P1 operator-authored pool change still requires ordered retry.
     evidence: ../examples/ask-jul-baseline/diagnose/verify-recover.md
 
 - id: caching

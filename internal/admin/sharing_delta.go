@@ -967,7 +967,7 @@ func classifyEntryPair(
 		}
 	} else if !entryTargetAndUpstreamEqual(beforeRaw, afterRaw, b.loc, a.loc) {
 		targetChanged = true
-		record(AudienceDeltaUncertain, "entry target or upstream backend configuration changed")
+		record(AudienceDeltaUncertain, sharingBackendChanged)
 	}
 
 	// Combine effective input classes.

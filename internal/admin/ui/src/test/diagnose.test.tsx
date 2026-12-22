@@ -11,6 +11,7 @@ import { DiagnosisHandoffProvider } from "@/features/operations/DiagnosisHandoff
 import { PermissionContext } from "@/auth/usePermission.ts";
 import { authToken, type Identity } from "@/api/client.ts";
 import type { Diagnosis } from "@/api/diagnosis.ts";
+import { RouteCorrectionProposalSchema } from "@/api/routeCorrectionProposal.ts";
 import { takePendingDraft } from "@/lib/configDraftHandoff.ts";
 
 function finding(): Diagnosis {
@@ -701,6 +702,73 @@ describe("diagnose panel", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Reject proposal" }));
     await exportPatch();
+    expect(await screen.findByText(/Proposal unavailable/)).toBeVisible();
+    expect(screen.queryByLabelText("Typed patch export")).not.toBeInTheDocument();
+  });
+
+  it("binds the confirmed TLS member and name, and refuses an altered export", async () => {
+    const d = s1Finding();
+    delete d.scope.intended_target;
+    d.code = "upstream.error_observed";
+    d.conclusion = "observed";
+    const intent = { owner_reference: "fixture-owner", member: "127.0.0.1:18443", server_name: "reviewed.example" };
+    d.evidence = [
+      { type: "observed", source: "access_log.tail", fact: "outcome", route_id: "tls-route", status: 502, attempts_total: 1 },
+      { type: "observed", source: "access_log.tail", fact: "attempt",
+        attempt: { n: 1, backend: intent.member, outcome: "upstream_tls_identity", tls_failure: "hostname_mismatch" } },
+    ];
+    const start = routeProposal();
+    const exported = {
+      ...start,
+      schema: "jul.selective-proposal.v1",
+      action: "export",
+      state: "exported",
+      finding_code: d.code,
+      operation: undefined,
+      selective: {
+        recipe: "backend_tls_server_name",
+        intent,
+        review_id: "prv2_fixture",
+        edit: { resource: "tls-route", field: "backend_tls.server_name", before: "old.example", after: "reviewed.example" },
+        route_consumers: [{ route_id: "tls-route", listen: "127.0.0.1:18081", server_names: [], match: "exact", path: "/api/" }],
+        evidence: d.evidence,
+        evidence_expires_at: "2099-01-01T00:00:00Z",
+        verification: "Observe the expected responder.",
+        recovery: "Review History.",
+      },
+      patch_operation: {
+        op: "route_set_backend_tls_server_name", listen: "127.0.0.1:18081", server_names: [],
+        match_type: "exact", path: "/api/", server_name: "reviewed.example",
+      },
+    };
+    expect(RouteCorrectionProposalSchema.parse(exported)).toMatchObject({ patch_operation: exported.patch_operation });
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (requestPath(input) === "/api/v1/diagnose") return Promise.resolve(json(d));
+      expect(requestPath(input)).toBe("/api/v1/diagnose/proposal");
+      const body = requestBody(init);
+      expect(body).toMatchObject({ selective: { recipe: "backend_tls_server_name", intent } });
+      if (body.action === "review") {
+        return Promise.resolve(json({ ...exported, action: "review", state: "reviewed", patch_operation: undefined }));
+      }
+      expect(body).toMatchObject({ action: "export", selective: { review_id: exported.selective.review_id } });
+      return Promise.resolve(json({
+        ...exported, patch_operation: { ...exported.patch_operation, server_name: "unreviewed.example" },
+      }));
+    });
+    renderDiagnosePanel();
+    for (const [label, value] of [
+      ["Host (with port when not 80/443)", d.scope.host],
+      ["Path (no query)", d.scope.path],
+      ["Request ID (X-Request-ID)", d.scope.request_id],
+    ] as const) fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    fireEvent.change(await screen.findByLabelText("Owner-confirmed backend server name"), { target: { value: intent.server_name } });
+    fireEvent.change(screen.getByLabelText("Operator-confirmed owner or approval reference"), { target: { value: intent.owner_reference } });
+    expect(screen.getByRole("button", { name: "Review correction" })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Confirm the failed backend"), { target: { value: intent.member } });
+    fireEvent.click(screen.getByRole("button", { name: "Review correction" }));
+    expect(await screen.findByText("Affected route:", { exact: false })).toHaveTextContent("tls-route");
+    fireEvent.click(screen.getByRole("button", { name: "Revalidate and export patch" }));
     expect(await screen.findByText(/Proposal unavailable/)).toBeVisible();
     expect(screen.queryByLabelText("Typed patch export")).not.toBeInTheDocument();
   });

@@ -5,6 +5,7 @@ package admin
 
 import (
 	"bytes"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"jul/internal/adminapi"
+	"jul/internal/backendtls"
 	"jul/internal/config"
 	"jul/internal/middleware"
 	"jul/internal/observability"
@@ -25,6 +27,100 @@ import (
 	"jul/internal/server"
 	"jul/internal/upstream"
 )
+
+func TestSelectiveBackendTLSNameReview(t *testing.T) {
+	for _, mode := range []string{"managed", "file_owned"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newDiagnoseFixture()
+			loc := &f.cfg.Servers[0].Locations[2]
+			loc.RouteID = new("tls-route")
+			loc.ProxyPass = "https://" + diagPortalAddr
+			loc.BackendTLS = &config.BackendTLSConfig{ServerName: "old.example", MinVersion: "1.3"}
+			raw, err := config.Marshal(f.cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.cfg, err = config.Parse(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.record("review-tls", 502, "upstream_tls_identity")
+			at := attempted(1, diagPortalAddr, "upstream_tls_identity", 0)
+			at.TLSFailure = backendtls.FailureHostnameMismatch
+			f.attribute(1, "", at)
+			f.logs[0].RouteID = "tls-route"
+			deps := f.deps()
+			originalPolicy, err := backendtls.Resolve(f.cfg.Servers[0].Locations[2].BackendTLS.Options(), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			snapshot := deps.LiveSnapshot
+			matchesRemaining := -1
+			deps.LiveSnapshot = func() server.LiveSnapshot {
+				live := snapshot()
+				live.BackendTLSMatches = func(id, fingerprint string, roots *x509.CertPool) bool {
+					if matchesRemaining == 0 {
+						return false
+					}
+					if matchesRemaining > 0 {
+						matchesRemaining--
+					}
+					return id == "tls-route" && fingerprint == originalPolicy.Fingerprint() &&
+						originalPolicy.ClientConfig().RootCAs.Equal(roots)
+				}
+				return live
+			}
+			deps.ReadConfigRaw = func() ([]byte, error) { return slices.Clone(raw), nil }
+			deps.Authority = func() ConfigAuthorityStatus { return ConfigAuthorityStatus{Mode: mode, Source: "explicit"} }
+			s := newTestServer(t, config.AdminConfig{}, deps)
+			status, finding, reply := diagnoseRequest(t, s, `{"host":"127.0.0.1:18081","path":"/api/","request_id":"review-tls"}`, t.Context())
+			if status != 200 || finding.Code != adminapi.DiagnosisUpstreamErrorObserved {
+				t.Fatalf("TLS fixture: %d %s", status, reply)
+			}
+			req := adminapi.RouteCorrectionProposalRequest{
+				Action: adminapi.RouteCorrectionProposalReview, Finding: finding,
+				Selective: &adminapi.SelectiveProposal{Recipe: adminapi.ProposalBackendTLSName,
+					Intent: adminapi.ProposalIntent{OwnerReference: "origin-owner", Member: diagPortalAddr, ServerName: "new.example"}},
+			}
+			review := callRouteProposal(t, s, req)
+			if review.Patch != nil || review.Selective.Edit.Field != "backend_tls.server_name" ||
+				len(review.Selective.RouteConsumers) != 1 || review.Selective.RouteConsumers[0].RouteID != "tls-route" {
+				t.Fatalf("wrong review: %+v", review)
+			}
+			bound := bindSelectiveReview(req, review)
+			export := callRouteProposal(t, s, bound)
+			if export.Patch == nil || export.Patch.Op != "route_set_backend_tls_server_name" || export.Patch.ServerName != "new.example" {
+				t.Fatalf("wrong export: %+v", export)
+			}
+			matchesRemaining = 1
+			if got := callRouteProposalError(t, s, bound); got.Error.Code != adminapi.CodeStaleEvidence ||
+				!strings.Contains(got.Error.Message, "trust material changed during review") {
+				t.Fatalf("rotation during review: %+v", got)
+			}
+			matchesRemaining = -1
+			for _, name := range []string{"", "*.example", "old.example"} {
+				invalid := *req.Selective
+				invalid.Intent.ServerName = name
+				bad := req
+				bad.Selective = &invalid
+				got := callRouteProposalError(t, s, bad)
+				if got.Error.Code != adminapi.CodeInvalidRequest {
+					t.Fatalf("invalid server name %q: %+v", name, got)
+				}
+			}
+			wrong := *req.Selective
+			wrong.Intent.Member = diagAPIAddr
+			req.Selective = &wrong
+			if got := callRouteProposalError(t, s, req); got.Error.Code != adminapi.CodeStaleEvidence {
+				t.Fatalf("wrong member: %+v", got)
+			}
+			f.gen.Add(1)
+			if got := callRouteProposalError(t, s, bound); got.Error.Code != adminapi.CodeStaleEvidence {
+				t.Fatalf("changed generation: %+v", got)
+			}
+		})
+	}
+}
 
 func selectiveRouteFixture(t *testing.T, mode string) (*Server, *diagnoseFixture, adminapi.RouteCorrectionProposalRequest) {
 	t.Helper()

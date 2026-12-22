@@ -585,6 +585,11 @@ func coordinatesStillPresent(l *config.LocationConfig, after []config.LocationCo
 func diffLocationFields(server, key string, b, a *config.LocationConfig, beforeGlobWAF, afterGlobWAF config.WAFConfig, beforeConfig, afterConfig *config.Config, d *ConfigDiff) {
 	name := server + " " + key
 
+	if b.BackendTLS != nil && a.BackendTLS != nil && b.BackendTLS.ServerName != a.BackendTLS.ServerName &&
+		proposalTLSName(b.BackendTLS.ServerName) && proposalTLSName(a.BackendTLS.ServerName) {
+		d.mod(DiffEntry{Kind: "backend_tls", Name: name, Before: b.BackendTLS.ServerName,
+			After: a.BackendTLS.ServerName, Detail: "Change backend_tls.server_name on route " + key}, "route "+name+" backend_tls.server_name")
+	}
 	explainLocationBackendTLS(name, beforeConfig, afterConfig, b, a, d)
 	if diffLocationResilience(server, key, b.Resilience, a.Resilience, d) {
 		d.explain(candidateExplanation(

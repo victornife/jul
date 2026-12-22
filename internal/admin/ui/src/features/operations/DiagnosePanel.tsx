@@ -456,6 +456,14 @@ function Finding({ d }: { readonly d: Diagnosis }) {
 function selectiveRecipe(d: Diagnosis): ProposalRecipe | undefined {
   if (d.freshness.state !== "current") return undefined;
   if (
+    !d.scope.question &&
+    d.code === "upstream.error_observed" &&
+    d.evidence.some((ev) => ev.fact === "outcome" && ev.route_id && ev.attempts_total === 1) &&
+    d.evidence.some((ev) => ev.attempt?.tls_failure === "hostname_mismatch")
+  ) {
+    return "backend_tls_server_name";
+  }
+  if (
     d.code === "route.unexpected_selection" &&
     /^[a-zA-Z0-9_.-]{1,128}$/.test(d.scope.intended_target?.replace(/^https?:\/\//, "") ?? "") &&
     d.evidence.some((ev) => ev.fact === "outcome" && ev.route_id)
@@ -498,19 +506,20 @@ function SelectiveProposalForm({
 }) {
   const id = useId();
   const [owner, setOwner] = useState("");
-  const [path, setPath] = useState("");
+  const [value, setValue] = useState("");
   const [rate, setRate] = useState("");
   const [member, setMember] = useState("");
   const pool = finding.scope.intended_target?.replace(/^https?:\/\//, "") ?? "";
-  const members = finding.evidence.flatMap(({ member_health: h }) =>
-    h?.probe_policy_bound &&
-    h.probe_passed === false &&
-    h.active === "unhealthy" &&
-    (h.probe_http_status === 404 || h.probe_http_status === 410)
-      ? [h.backend]
-      : [],
-  );
-  function change(nextOwner: string, nextPath: string, nextRate: string, nextMember: string) {
+  const tls = recipe === "backend_tls_server_name";
+  const members = finding.evidence.flatMap(({ member_health: h, attempt }) => {
+    if (tls) return attempt?.tls_failure === "hostname_mismatch" ? [attempt.backend] : [];
+    return h?.probe_policy_bound &&
+      h.probe_passed === false &&
+      h.active === "unhealthy" &&
+      (h.probe_http_status === 404 || h.probe_http_status === 410)
+      ? [h.backend] : [];
+  });
+  function change(nextOwner: string, nextValue: string, nextRate: string, nextMember: string) {
     const ref = nextOwner.trim();
     if (!ref) {
       onIntent(undefined);
@@ -522,10 +531,15 @@ function SelectiveProposalForm({
         break;
       case "http_health_path":
         onIntent(
-          nextPath.startsWith("/") && nextMember
-            ? { owner_reference: ref, readiness_path: nextPath, member: nextMember }
+          nextValue.startsWith("/") && nextMember
+            ? { owner_reference: ref, readiness_path: nextValue, member: nextMember }
             : undefined,
         );
+        break;
+      case "backend_tls_server_name":
+        onIntent(nextValue.trim() && nextMember
+          ? { owner_reference: ref, server_name: nextValue.trim(), member: nextMember }
+          : undefined);
         break;
       case "route_rate_limit":
         onIntent(
@@ -550,22 +564,22 @@ function SelectiveProposalForm({
         maxLength={128}
         className="rounded border border-jul-border bg-transparent px-2 py-1"
         onChange={(e) => {
-          const value = e.target.value;
-          setOwner(value);
-          change(value, path, rate, member);
+          const next = e.target.value;
+          setOwner(next);
+          change(next, value, rate, member);
         }}
       />
-      {recipe === "http_health_path" ? (
+      {recipe === "http_health_path" || tls ? (
         <>
-          <label htmlFor={`${id}-member`}>Failed member</label>
+          <label htmlFor={`${id}-member`}>{tls ? "Confirm the failed backend" : "Failed member"}</label>
           <select
             id={`${id}-member`}
             value={member}
             className="rounded border border-jul-border bg-transparent px-2 py-1"
             onChange={(e) => {
-              const value = e.target.value;
-              setMember(value);
-              change(owner, path, rate, value);
+              const next = e.target.value;
+              setMember(next);
+              change(owner, value, rate, next);
             }}
           >
             <option value="">Select the exact member</option>
@@ -575,16 +589,16 @@ function SelectiveProposalForm({
               </option>
             ))}
           </select>
-          <label htmlFor={`${id}-path`}>Owner-confirmed readiness path</label>
+          <label htmlFor={`${id}-path`}>{tls ? "Owner-confirmed backend server name" : "Owner-confirmed readiness path"}</label>
           <input
             id={`${id}-path`}
-            value={path}
-            maxLength={256}
+            value={value}
+            maxLength={tls ? 253 : 256}
             className="rounded border border-jul-border bg-transparent px-2 py-1"
             onChange={(e) => {
-              const value = e.target.value;
-              setPath(value);
-              change(owner, value, rate, member);
+              const next = e.target.value;
+              setValue(next);
+              change(owner, next, rate, member);
             }}
           />
         </>
@@ -598,9 +612,9 @@ function SelectiveProposalForm({
             inputMode="numeric"
             className="rounded border border-jul-border bg-transparent px-2 py-1"
             onChange={(e) => {
-              const value = e.target.value;
-              setRate(value);
-              change(owner, path, value, member);
+              const next = e.target.value;
+              setRate(next);
+              change(owner, value, next, member);
             }}
           />
         </>
@@ -776,7 +790,7 @@ function RouteProposal({
               </ul>
               {selective.selective.route_consumers?.map((c, index) => (
                 <p key={index}>
-                  Pool consumer:{" "}
+                  {selective.selective.recipe === "backend_tls_server_name" ? "Affected route:" : "Pool consumer:"}{" "}
                   <code>
                     {c.listen} {c.match} {c.path}; server names:{" "}
                     {c.server_names.length > 0

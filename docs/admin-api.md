@@ -807,6 +807,7 @@ The recipe accepts only these intent fields in addition to `owner_reference`:
 | `route_target` | `pool` from the finding's intended target | `native_intent`: `jul.native-sharing-review-intent.v1`, not a patch |
 | `http_health_path` | `member`, `readiness_path` | `patch_operation`: `upstream_set_health_check` |
 | `route_rate_limit` | `rate` (positive integer requests/second) | `patch_operation`: `route_set_rate_limit` |
+| `backend_tls_server_name` | exact failed `member` and owner-confirmed `server_name` | `patch_operation`: `route_set_backend_tls_server_name` |
 
 `jul.selective-proposal.v1` review includes `selective.review_id`, the exact
 `selective.edit`, decisive evidence, expiry, verification and recovery criteria,
@@ -824,11 +825,11 @@ Drift takes precedence over a source mismatch on a still-current target.
 
 Native structured patch preview/apply accepts optional `proposal_review`:
 the complete selective revalidation request (`native_review` for route
-target, `export` for health or rate). The outer request must separately
+target, `export` for health, rate or backend TLS name). The outer request must separately
 supply the exact native operation and base. Jul reruns the same handoff
 checks before returning the native preview or, with separate apply
 permission, handing it to the native hot-apply coordinator. A route intent
-by itself is not an apply payload. A bound route-target preview returns an
+by itself is not an apply payload. A bound route-target or TLS-name preview returns an
 opaque `proposal_sharing_acknowledgement` for the exact native assessment.
 After the operator acknowledges that audience warning, send the value as
 `proposal_sharing_acknowledgement` on the outer apply request. Missing or
@@ -836,7 +837,7 @@ mismatched values return `400 invalid_request` before publication. The value
 does not carry apply authority, apply to another review, or override
 retirement. The optional binding cannot be combined
 with staging, a cache cutover choice or keeping old exchanges open. The
-health and rate patch envelopes copied from the Console or printed by
+health, rate and TLS-name patch envelopes copied from the Console or printed by
 `jul propose --export` include this binding. Keep it intact at native review;
 an operator using a different principal must obtain their own fresh review.
 
@@ -844,6 +845,15 @@ Health-path reviews list each `route_consumers` entry by listener, literal
 `server_names` (empty for an unnamed virtual host), match type and path, and
 route ID when present. Jul withholds review if any consumer is ambiguous,
 undisclosable, or outside the bound of 32 consumers and 64 KiB for the list.
+
+A TLS-name review requires an observed hostname mismatch on an exact request
+to a uniquely identified HTTPS proxy route with a single static backend and
+an existing route-local verified policy. The operation changes only
+`backend_tls.server_name`. Jul checks that the current trust material matches
+the installed route policy, and does not change verification, trust roots,
+or other consumers. Review does not contact the backend and cannot prove that
+the replacement identity is correct. The native warning and retirement
+assessment remain in force; the typed operation rejects an unbound request.
 
 ## What is deliberately not published
 

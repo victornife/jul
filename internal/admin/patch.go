@@ -40,6 +40,17 @@ func applyPatch(c *config.Config, req patchRequest) (string, error) {
 		loc.ProxyPass = req.Target
 		return fmt.Sprintf("route %s%s proxy_pass set to %s", req.Listen, req.Path, req.Target), nil
 
+	case "route_set_backend_tls_server_name":
+		loc, err := findLocation(c, req.locationTarget())
+		if err != nil {
+			return "", err
+		}
+		if loc.BackendTLS == nil || loc.BackendTLS.InsecureSkipVerify || !proposalTLSName(req.ServerName) {
+			return "", fmt.Errorf("route_set_backend_tls_server_name requires an existing verified route-local policy and a concrete server name")
+		}
+		loc.BackendTLS.ServerName = req.ServerName
+		return fmt.Sprintf("route %s%s backend_tls.server_name changed", req.Listen, req.Path), nil
+
 	case "location_set_download_pacing_post":
 		if req.Enabled == nil {
 			return "", fmt.Errorf("location_set_download_pacing_post: enabled is required")

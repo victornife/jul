@@ -360,6 +360,13 @@ func (s *Server) executeCurrentPatchBatch(
 	requestedVersion string,
 	ops []patchRequest,
 ) (MutationBaseline, patchBatchExecution, error) {
+	for i, op := range ops {
+		if op.Op == "route_set_backend_tls_server_name" {
+			return MutationBaseline{}, patchBatchExecution{}, &patchOperationError{
+				OpIndex: i, Op: op.Op, Err: errors.New("backend TLS server-name correction requires its saved proposal review"),
+			}
+		}
+	}
 	state, err := s.currentWriteState(requireRaw)
 	if err != nil {
 		return MutationBaseline{}, patchBatchExecution{}, &patchBaselineError{Err: err}

@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -375,6 +376,7 @@ type Server struct {
 // handler generation all belong to the same logical moment.
 type runtimeState struct {
 	PluginModules    map[string]string
+	handlerInputs    []LoadedHandlerInput
 	EffectiveVersion string
 	// EffectiveConfig is the expanded effective config currently being served.
 	// Treat as read-only.
@@ -634,6 +636,9 @@ type LiveSnapshot struct {
 	// PluginModules captures the exact generation-owned compiled module digests
 	// alongside EffectiveConfig. Callers must treat the map as read-only.
 	PluginModules map[string]string
+	// BackendTLSMatches compares freshly resolved policy inputs to the ones
+	// actually installed for a stable route in this snapshot.
+	BackendTLSMatches func(routeID, fingerprint string, roots *x509.CertPool) bool
 
 	// EffectiveVersion is keyed in the server's immutable version context.
 	EffectiveVersion string
@@ -696,15 +701,16 @@ func (s *Server) Exchanges() *respwriter.ExchangeRegistry {
 func (s *Server) LiveSnapshot() LiveSnapshot {
 	if rs := s.runtimeState.Load(); rs != nil {
 		return LiveSnapshot{
-			EffectiveConfig:  rs.EffectiveConfig,
-			PluginModules:    copyPluginModuleDigests(rs.PluginModules),
-			EffectiveVersion: rs.EffectiveVersion,
-			RawConfig:        rs.RawConfig,
-			Listeners:        copyListenerMap(rs.Listeners),
-			Generation:       rs.Generation,
-			Exchanges:        s.exchanges,
-			ActivatedAt:      rs.ActivatedAt,
-			ActivationID:     rs.ActivationID,
+			EffectiveConfig:   rs.EffectiveConfig,
+			PluginModules:     copyPluginModuleDigests(rs.PluginModules),
+			BackendTLSMatches: rs.backendTLSMatches,
+			EffectiveVersion:  rs.EffectiveVersion,
+			RawConfig:         rs.RawConfig,
+			Listeners:         copyListenerMap(rs.Listeners),
+			Generation:        rs.Generation,
+			Exchanges:         s.exchanges,
+			ActivatedAt:       rs.ActivatedAt,
+			ActivationID:      rs.ActivationID,
 		}
 	}
 	return LiveSnapshot{Listeners: map[string]BoundListenerInfo{}, Exchanges: s.exchanges}
@@ -724,12 +730,34 @@ func (s *Server) RawConfigForGeneration(generation uint64) *config.Config {
 func (s *Server) publishRuntimeStateDirect(gen uint64) {
 	s.storeRuntimeState(&runtimeState{
 		PluginModules:    s.loadedPluginModuleDigests(),
+		handlerInputs:    s.loadedHandlerInputs(),
 		EffectiveConfig:  s.cfg,
 		EffectiveVersion: s.versions.Config(s.cfg),
 		RawConfig:        s.rawCfg,
 		Listeners:        s.boundListenerSnapshot(),
 		Generation:       gen,
 	})
+}
+
+func (s *Server) loadedHandlerInputs() []LoadedHandlerInput {
+	if s.loadedAccessFiles == nil {
+		return nil
+	}
+	return s.loadedAccessFiles.handlerInputs
+}
+
+func (rs *runtimeState) backendTLSMatches(routeID, fingerprint string, roots *x509.CertPool) bool {
+	matched := false
+	for _, input := range rs.handlerInputs {
+		if input.RouteID != routeID {
+			continue
+		}
+		if routeID == "" || matched || input.Identity != "tls:"+fingerprint || !input.RootCAs.Equal(roots) {
+			return false
+		}
+		matched = true
+	}
+	return matched
 }
 
 func copyPluginModuleDigests(src map[string]string) map[string]string {

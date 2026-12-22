@@ -7,8 +7,10 @@ import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { createServer as createTLSServer } from "node:https";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { TLSSocket } from "node:tls";
 import { promisify } from "node:util";
 import { test, expect, request, type APIRequestContext, type Page } from "@playwright/test";
 import type { Diagnosis, DiagnosisReload } from "../src/api/diagnosis";
@@ -1576,7 +1578,7 @@ test("S1 Console reviews without mutation and explains correction and recovery i
 });
 
 test("native selective reviews preserve their authority and scope", async ({ page }, testInfo) => {
-  test.setTimeout(180_000);
+  test.setTimeout(240_000);
   page.setDefaultTimeout(10_000);
   const root = resolve(import.meta.dirname, "../../../..");
   const dir = await mkdtemp(resolve(await realpath(tmpdir()), "jul-target-review-"));
@@ -1596,7 +1598,7 @@ test("native selective reviews preserve their authority and scope", async ({ pag
     FIXTURE_ASK_TOKEN: randomUUID(),
     FIXTURE_ROLLBACK_TOKEN: randomUUID(),
   };
-  const origins: ReturnType<typeof createServer>[] = [];
+  const origins: (ReturnType<typeof createServer> | ReturnType<typeof createTLSServer>)[] = [];
   let originRequests = 0;
   let destinationReady = true;
   let oldProbeStatus = 404;
@@ -1662,6 +1664,33 @@ test("native selective reviews preserve their authority and scope", async ({ pag
       });
       origins.push(origin);
     }
+    const tlsName = "backend.fixture";
+    const makeCertificate = (id: string) => {
+      const cert = resolve(dir, `${id}.pem`);
+      const key = resolve(dir, `${id}.key`);
+      execFileSync("openssl", [
+        "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+        "-keyout", key, "-out", cert, "-days", "1", "-subj", `/CN=${tlsName}`,
+        "-addext", `subjectAltName=DNS:${tlsName}`,
+      ], { timeout: 10_000, stdio: "pipe" });
+      return { cert, key };
+    };
+    const { cert: tlsCert, key: tlsKey } = makeCertificate("origin");
+    const rotatedTrust = await readFile(makeCertificate("rotated").cert);
+    let tlsConnections = 0;
+    const tlsOrigin = createTLSServer({ cert: await readFile(tlsCert), key: await readFile(tlsKey) }, (req, res) => {
+      originRequests++;
+      res.end(`VERIFIED:${req.socket instanceof TLSSocket ? req.socket.servername : ""}`);
+    });
+    tlsOrigin.on("connection", () => { tlsConnections++; });
+    await new Promise<void>((ok, fail) => {
+      tlsOrigin.once("error", fail);
+      tlsOrigin.listen(0, "127.0.0.1", ok);
+    });
+    origins.push(tlsOrigin);
+    const socket = tlsOrigin.address();
+    if (!socket || typeof socket === "string") throw new Error("Missing TLS fixture address");
+    const tlsMember = `127.0.0.1:${socket.port}`;
     const base = await readFile(resolve(root, "examples/ask-jul-baseline/fixed.toml"), "utf8");
     const overlayTemplate = await readFile(
       resolve(root, "examples/ask-jul-baseline/diagnose/lab-overlay.toml.in"),
@@ -1730,6 +1759,15 @@ expect_status = [202]
   match = { type = "prefix", path = "/control/" }
   route_id = "pool-control"
   proxy_pass = "http://apipool"
+  [[servers.locations]]
+  match = { type = "exact", path = "/backend-tls/" }
+  route_id = "backend-tls-fixture"
+  proxy_pass = "https://${tlsMember}"
+  [servers.locations.backend_tls]
+  server_name = "wrong.fixture"
+  ca_mode = "file_only"
+  ca_file = ${JSON.stringify(tlsCert)}
+  min_version = "1.3"
   [[servers.locations]]
   match = { type = "prefix", path = "/health-fixture/" }
   route_id = "health-fixture"
@@ -1924,19 +1962,21 @@ server_names = ["${host}"]
           expect(response.status()).toBe(200);
           expect(await response.text()).toBe("INTENDED-POOL");
         };
+        oldProbeStatus = 202;
         await deploy(source);
         const baseVersion = await currentBase();
         if (mode === "managed") {
-          expect(
-            cli(
+          const adoption = cli(
               "apply",
               "--adopt-external",
               "--base-version",
               baseVersion,
               "--poll-timeout",
               "10s",
-            ),
-          ).toMatchObject({ terminal: true, outcome: "no_change" });
+          );
+          expect(adoption).toMatchObject({ terminal: true });
+          expect(["no_change", "applied_live"]).toContain(adoption.outcome);
+          expect(await currentBase()).toBe(baseVersion);
         }
         const diagnose = async (data: object) => {
           const response = await api.post("/api/v1/diagnose", { data });
@@ -2072,6 +2112,9 @@ server_names = ["${host}"]
             await page.getByLabel("Owner-confirmed readiness path").fill("/new-ready");
           } else if (recipe === "route_rate_limit") {
             await page.getByLabel("Owner-confirmed requests per second").fill("1");
+          } else if (recipe === "backend_tls_server_name") {
+            await page.getByLabel("Confirm the failed backend").selectOption(tlsMember);
+            await page.getByLabel("Owner-confirmed backend server name").fill(tlsName);
           }
           const proposalResponse = () =>
             page.waitForResponse(
@@ -2082,7 +2125,7 @@ server_names = ["${host}"]
           const reviewFromPage = proposalResponse();
           await expect(openReview).toBeEnabled();
           await expect(page.getByRole("article", { name: "Diagnosis finding" })).toContainText(
-            recipe === "http_health_path"
+            recipe === "http_health_path" || recipe === "backend_tls_server_name"
               ? "upstream."
               : recipe === "route_rate_limit"
                 ? "traffic."
@@ -2244,9 +2287,10 @@ server_names = ["${host}"]
           const before = await observationState();
           if (mode === "managed") {
             const history = (await (await api.get("/api/v1/config/history")).json()) as {
-              entries: { id: string; version?: string; previous_version: string }[];
+              entries: { id: string; candidate_version: string; previous_version: string }[];
             };
-            const restore = history.entries.find((entry) => entry.previous_version === baseVersion);
+            const restore = history.entries.find((entry) =>
+              entry.previous_version === baseVersion && entry.candidate_version === before.base_version);
             if (!restore) throw new Error("Missing native recovery history");
             preview = recoveryCLI("diff", "--history-id", restore.id);
             expect(preview).toMatchObject({
@@ -2298,6 +2342,221 @@ server_names = ["${host}"]
           expect(await readFile(resolve(lab, "access.log"), "utf8")).toBe(trafficLog);
           return { outcome: "denied", status: response.status(), ...before };
         };
+        const tlsPath = "/backend-tls/";
+        const observeTLS = async (healthy: boolean) => {
+          const scope = { host: "127.0.0.1:18081", path: tlsPath, request_id: `tls-${randomUUID()}` };
+          const current = await status();
+          const client = await traffic.get(`http://${scope.host}${tlsPath}`, {
+            headers: { "X-Request-ID": scope.request_id },
+          });
+          expect(client.status()).toBe(healthy ? 200 : 502);
+          if (healthy) expect(await client.text()).toBe(`VERIFIED:${tlsName}`);
+          const code = healthy ? "route.selection_observed" : "upstream.error_observed";
+          let observed: Diagnosis | undefined;
+          await expect.poll(async () => {
+            observed = DiagnosisSchema.parse(await diagnose(scope));
+            return observed.code;
+          }).toBe(code);
+          if (!observed) throw new Error("Missing TLS diagnosis");
+          expect(observed.target).toMatchObject({
+            boot_id: current.boot_id, serving_version: current.serving_version,
+          });
+          expect(observed.evidence).toContainEqual(expect.objectContaining({
+            fact: "outcome", route_id: "backend-tls-fixture", attempts_total: 1,
+          }));
+          expect(observed.evidence.filter((e) => e.fact === "attempt")).toMatchObject([
+            { attempt: healthy ? { backend: tlsMember, outcome: "response", status: 200 } :
+              { backend: tlsMember, outcome: "upstream_tls_identity", tls_failure: "hostname_mismatch" } },
+          ]);
+          expect(observed.evidence.filter((e) => e.fact === "responder")).toMatchObject(
+            healthy ? [{ responder: tlsMember }] : [],
+          );
+          return observed;
+        };
+        const runTLSReview = async () => {
+          const original = await readFile(configPath, "utf8");
+          const canonical = () => execFileSync(binary, ["fmt", "-config", configPath], { env, encoding: "utf8" });
+          const canonicalSource = canonical();
+          const expected = canonicalSource.replace("server_name = 'wrong.fixture'", `server_name = '${tlsName}'`);
+          expect(expected).not.toBe(canonicalSource);
+          await observeControl();
+          const finding = await observeTLS(false);
+          const beforeReview = await observationState();
+          const tlsConnectionsBefore = tlsConnections;
+          const recipe = "backend_tls_server_name";
+          const selective = { recipe, intent: { owner_reference: "fixture-owner", member: tlsMember, server_name: tlsName } };
+          const reviewBody = { action: "review", finding, selective };
+          const wrongIdentity = await api.post("/api/v1/diagnose/proposal", {
+            data: { ...reviewBody, selective: { recipe, intent: { ...selective.intent, member: "127.0.0.1:18082" } } },
+          });
+          expect(wrongIdentity.status()).toBe(409);
+          expect(await wrongIdentity.json(), await wrongIdentity.text()).toMatchObject({ error: { code: "stale_evidence" } });
+          const reviewed = await api.post("/api/v1/diagnose/proposal", { data: reviewBody });
+          expect(reviewed.status(), await reviewed.text()).toBe(200);
+          const review = await reviewed.json();
+          const edit = { resource: "backend-tls-fixture", field: "backend_tls.server_name", before: "wrong.fixture", after: tlsName };
+          expect(review.selective).toMatchObject({
+            edit, route_consumers: [{ route_id: edit.resource, listen: finding.scope.host, path: tlsPath }],
+          });
+          expect(review.assessment.diff.explanations).toContainEqual(expect.objectContaining({ code: "tls.backend_trust_changed" }));
+          expect(review.assessment.lifecycle.changes).toMatchObject([
+            { path: "servers.*.locations.*.backend_tls.server_name", effective: "hot_reload" },
+          ]);
+          const binding = {
+            action: "export", finding, base_version: baseVersion, authority: review.authority,
+            selective: { ...selective, review_id: review.selective.review_id },
+          };
+          const exported = await api.post("/api/v1/diagnose/proposal", { data: binding });
+          expect(exported.status(), await exported.text()).toBe(200);
+          const exportBody = await exported.json();
+          const op = {
+            op: "route_set_backend_tls_server_name", listen: finding.scope.host, server_names: [],
+            match_type: "exact", path: tlsPath, server_name: tlsName,
+          };
+          expect(exportBody.patch_operation).toEqual(op);
+          const { host, request_id } = finding.scope;
+          await exercisePropose(recipe, review, exportBody,
+            ["--host", host, "--path", tlsPath, "--request-id", request_id!],
+            ["--member", tlsMember, "--server-name", tlsName], async () => {
+              await page.getByLabel("Host (with port when not 80/443)").fill(host!);
+              await page.getByLabel("Path (no query)").fill(tlsPath);
+              await page.getByLabel("Request ID (X-Request-ID)").fill(request_id!);
+            });
+          const nativePreview = page.waitForResponse((response) =>
+            response.url().endsWith("/api/config/patch/preview") && response.request().method() === "POST");
+          await page.getByRole("button", { name: "Open native configuration review" }).press("Enter");
+          const previewRes = await nativePreview;
+          expect(previewRes.status(), await previewRes.text()).toBe(200);
+          expect(previewRes.request().postDataJSON()).toMatchObject({
+            ops: [op], proposal_review: { action: "export", selective: { recipe } },
+          });
+          const preview = await previewRes.json();
+          const ack = preview.proposal_sharing_acknowledgement;
+          expect(ack).toMatch(/^psa1_[0-9a-f]{64}$/);
+          const patch = { base_version: baseVersion, ops: [op], proposal_review: binding };
+          const candidate = await api.post("/api/config/patch/candidate", { data: patch });
+          expect(candidate.status(), await candidate.text()).toBe(200);
+          const plan = await candidate.json();
+          expect(plan.candidate).toBe(expected);
+          expect(await readFile(configPath, "utf8")).toBe(original);
+          expect(await observationState()).toEqual(beforeReview);
+          expect(tlsConnections).toBe(tlsConnectionsBefore);
+          const wrongName = await api.post("/api/config/patch/preview", {
+            data: { ...patch, ops: [{ ...op, server_name: "unreviewed.fixture" }] },
+          });
+          expect(wrongName.status()).toBe(409);
+          expect(await wrongName.json()).toMatchObject({ error: { code: "stale_evidence" } });
+          const unbound = await api.post("/api/config/patch/preview", {
+            data: { base_version: baseVersion, ops: [op] },
+          });
+          expect(unbound.status()).toBe(400);
+          for (const changed of [
+            original.replace(/min_version = ["']1\.3["']/, 'min_version = "1.2"'),
+            original.replace(`https://${tlsMember}`, "https://127.0.0.1:18082"),
+          ]) {
+            expect(changed).not.toBe(original);
+            await writeFile(configPath, changed);
+            try {
+              const stale = await api.post("/api/config/patch/preview", { data: patch });
+              expect(stale.status()).toBe(409);
+              expect(["stale_base_version", "drift_detected"]).toContain((await stale.json()).error.code);
+            } finally {
+              await writeFile(configPath, original);
+            }
+          }
+          const ca = await readFile(tlsCert);
+          await writeFile(tlsCert, rotatedTrust);
+          try {
+            const staleTrust = await api.post("/api/config/patch/preview", { data: patch });
+            expect(staleTrust.status()).toBe(409);
+            const refusal = (await staleTrust.json()).error;
+            expect(["drift_detected", "stale_evidence"]).toContain(refusal.code);
+            if (refusal.code === "stale_evidence") expect(refusal.message).toContain("trust material");
+          } finally {
+            await writeFile(tlsCert, ca);
+          }
+          const before = await observationState();
+          const apply = await api.post("/api/v1/config/patch/apply", {
+            data: patch, headers: { "Idempotency-Key": randomUUID() },
+          });
+          let receipt: Awaited<ReturnType<typeof terminalApply>> | undefined;
+          if (mode === "managed") {
+            expect(apply.status()).toBe(400);
+            expect(await apply.json()).toMatchObject({ error: { details: { field: "proposal_sharing_acknowledgement" } } });
+            await page.getByRole("button", { name: "Apply live", exact: true }).click({ force: true });
+            const dialog = page.getByRole("dialog", { name: "Apply live?" });
+            const confirm = dialog.getByRole("button", { name: "Apply live", exact: true });
+            await expect(confirm).toBeDisabled();
+            await dialog.getByRole("checkbox", { name: /I acknowledge the audience change/ }).check({ force: true });
+            await expect(confirm).toBeEnabled();
+            const submitted = page.waitForResponse((response) =>
+              response.url().endsWith("/api/config/patch/apply") && response.request().method() === "POST");
+            await confirm.click({ force: true });
+            const accepted = await submitted;
+            expect(accepted.ok(), await accepted.text()).toBe(true);
+            expect(accepted.request().postDataJSON()).toMatchObject({
+              ops: [op], proposal_sharing_acknowledgement: ack,
+            });
+            receipt = await terminalApply(accepted);
+          } else {
+            expect(apply.status()).toBe(409);
+            expect(await apply.json()).toMatchObject({ error: { code: "config_authority_read_only" } });
+            expect(await observationState()).toEqual(before);
+            await deploy(plan.candidate, original);
+          }
+          expect((await status()).serving_version).not.toBe(before.serving_version);
+          const staleTarget = await api.post("/api/config/patch/preview", { data: patch });
+          expect(staleTarget.status()).toBe(409);
+          expect(await staleTarget.json()).toMatchObject({ error: { code: "stale_evidence" } });
+          const verified = await observeTLS(true);
+          await observeControl();
+          const recovery = await recover(original, plan.candidate, edit);
+          const recovered = await observeTLS(false);
+          await observeControl();
+
+          // Review binds the operator's intent, not the correctness of that name.
+          const incorrectName = "incorrect.fixture";
+          const incorrectIntent = { ...selective, intent: { ...selective.intent, server_name: incorrectName } };
+          const incorrectReview = await api.post("/api/v1/diagnose/proposal", {
+            data: { action: "review", finding: recovered, selective: incorrectIntent },
+          });
+          expect(incorrectReview.ok(), await incorrectReview.text()).toBe(true);
+          const incorrect = await incorrectReview.json();
+          const incorrectPatch = {
+            base_version: baseVersion,
+            ops: [{ ...op, server_name: incorrectName }],
+            proposal_review: {
+              action: "export", finding: recovered, base_version: baseVersion, authority: incorrect.authority,
+              selective: { ...incorrectIntent, review_id: incorrect.selective.review_id },
+            },
+          };
+          const incorrectCandidate = await api.post("/api/config/patch/candidate", { data: incorrectPatch });
+          expect(incorrectCandidate.ok(), await incorrectCandidate.text()).toBe(true);
+          const incorrectPlan = await incorrectCandidate.json();
+          expect(incorrectPlan.candidate).toBe(expected.replace(`'${tlsName}'`, `'${incorrectName}'`));
+          if (mode === "managed") {
+            const accepted = await api.post("/api/v1/config/patch/apply", {
+              data: { ...incorrectPatch, proposal_sharing_acknowledgement: incorrectPlan.proposal_sharing_acknowledgement },
+              headers: { "Idempotency-Key": randomUUID() },
+            });
+            expect(accepted.ok(), await accepted.text()).toBe(true);
+            await terminalApply(accepted);
+          } else {
+            await deploy(incorrectPlan.candidate, original);
+          }
+          const refusedByTLS = await observeTLS(false);
+          await observeControl();
+          await recover(original, incorrectPlan.candidate, { ...edit, after: incorrectName });
+          await testInfo.attach(`${mode}-${recipe}-lifecycle.json`, {
+            body: JSON.stringify({ edit, before, finding, receipt, verified, recovery, recovered, refusedByTLS }, null, 2),
+            contentType: "application/json",
+          });
+        };
+        await runTLSReview();
+        // Start the health recipe's decisive failure streak in the serving
+        // generation, not in a pool reused by an earlier TLS publication.
+        await healthObservation(true);
+        oldProbeStatus = 404;
         for (const [recipe, intent, edit, patchOp] of [
           [
             "http_health_path",

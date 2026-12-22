@@ -246,6 +246,7 @@ type LoadedServingInputs struct {
 // LoadedHandlerInput identifies a handler's resolved inputs, including the
 // actual root pool, which may contain system roots absent from its fingerprint.
 type LoadedHandlerInput struct {
+	RouteID  string
 	Identity string
 	RootCAs  *x509.CertPool
 }

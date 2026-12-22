@@ -10,6 +10,7 @@ const (
 	ProposalRouteTarget       = "route_target"
 	ProposalHealthPath        = "http_health_path"
 	ProposalRouteRate         = "route_rate_limit"
+	ProposalBackendTLSName    = "backend_tls_server_name"
 )
 
 // SelectiveProposal is a closed recipe invocation; it cannot carry patch operations.
@@ -26,6 +27,7 @@ type ProposalIntent struct {
 	Pool           string `json:"pool,omitempty"`
 	Member         string `json:"member,omitempty"`
 	ReadinessPath  string `json:"readiness_path,omitempty"`
+	ServerName     string `json:"server_name,omitempty"`
 	Rate           int    `json:"rate,omitempty"`
 }
 
@@ -78,6 +80,7 @@ type SelectivePatchOperation struct {
 	MatchType   string               `json:"match_type,omitempty"`
 	Path        string               `json:"path,omitempty"`
 	Upstream    string               `json:"upstream,omitempty"`
+	ServerName  string               `json:"server_name,omitempty"`
 	HealthCheck *ProposalHealthCheck `json:"health_check,omitempty"`
 	RateLimit   *ProposalRateLimit   `json:"rate_limit,omitempty"`
 }
