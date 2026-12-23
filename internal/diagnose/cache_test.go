@@ -38,6 +38,51 @@ func cacheBase(obs Observation, ds ...CacheDecision) Input {
 	return in
 }
 
+func TestCachePurgeHandoffRequiresExactCurrentRefusal(t *testing.T) {
+	const listen = "127.0.0.1:18081"
+	for _, test := range []struct {
+		name string
+		edit func(*Input, *CacheDecision, *Record)
+	}{
+		{name: "exact"},
+		{name: "missing purge grant", edit: func(in *Input, _ *CacheDecision, _ *Record) { in.CanPreviewCachePurge = nil }},
+		{name: "native refusal", edit: func(in *Input, _ *CacheDecision, _ *Record) {
+			in.CanPreviewCachePurge = func(adminapi.CacheSelector) bool { return false }
+		}},
+		{name: "later generation", edit: func(in *Input, _ *CacheDecision, _ *Record) { in.Target.Generation++ }},
+		{name: "path sample", edit: func(in *Input, _ *CacheDecision, _ *Record) { in.Scope.RequestID = "" }},
+		{name: "refresh", edit: func(_ *Input, d *CacheDecision, _ *Record) { d.Refresh = true }},
+		{name: "query redacted", edit: func(_ *Input, d *CacheDecision, _ *Record) { d.HasQuery = true }},
+		{name: "scope changed", edit: func(_ *Input, _ *CacheDecision, rec *Record) { rec.RouteID = "other" }},
+		{name: "foreign owner", edit: func(_ *Input, d *CacheDecision, _ *Record) { d.Reason = "route_ownership_mismatch" }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			in := Input{
+				Scope:                adminapi.DiagnosisScope{RequestID: "specific", Path: "/api"},
+				Simulation:           Simulation{Scheme: "http", Selected: &adminapi.DiagnosisSelection{Listen: listen, RouteID: "api"}},
+				Target:               adminapi.DiagnosisTarget{Generation: 2},
+				ActivatedAt:          activated,
+				CanPreviewCachePurge: func(adminapi.CacheSelector) bool { return true },
+			}
+			d := CacheDecision{Reason: "auth_reuse_restricted", Time: activated.Add(time.Second), Generation: 2,
+				Exchange: 4, RecordedHost: listen, RecordedPath: "/api", Path: "/api"}
+			rec := Record{Generation: 2, RouteID: "api", Listen: listen}
+			f := adminapi.Diagnosis{Code: adminapi.DiagnosisCacheReuseRefused, Conclusion: adminapi.ConclusionLikely}
+			if test.edit != nil {
+				test.edit(&in, &d, &rec)
+			}
+			sel, ok := cachePurgeReviewSelector(in, &f, &d, &rec)
+			if test.edit == nil {
+				if !ok || sel.Kind != "exact_url" || sel.URL != "http://"+listen+"/api" || sel.RouteID != "api" {
+					t.Fatalf("selector = %+v, eligible = %t", sel, ok)
+				}
+			} else if ok {
+				t.Fatalf("unsafe handoff: %+v", sel)
+			}
+		})
+	}
+}
+
 func TestCacheDiagnoseMatrix(t *testing.T) {
 	notRequested := Observation{State: ObservationNotRequested}
 	cases := []struct {

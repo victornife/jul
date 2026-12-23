@@ -593,6 +593,42 @@ describe("CacheInvalidationPanel full operator workflow (#621)", () => {
     expect(resultRegion).toHaveTextContent("effective");
   });
 
+  it("keeps a diagnosis handoff exact and requires a narrow native preview before approval", async () => {
+    const exact = { url: "https://portal.example.com/articles/42", route_id: "articles" };
+    const selector = { kind: "exact_url", ...exact };
+    let broad = true;
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const path = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const body: unknown = typeof init?.body === "string" ? JSON.parse(init.body) : null;
+      if (path.endsWith("/preview")) {
+        expect(body).toMatchObject({ selector });
+        return Promise.resolve(new Response(JSON.stringify({ ...samplePreview, selector, broad_scope: broad })));
+      }
+      if (path === "/api/v1/cache/purge") {
+        expect(body).toMatchObject({
+          selector, preview_token: samplePreview.preview_token,
+        });
+        expect(new Headers(init?.headers).get("Idempotency-Key")).toBeTruthy();
+        return Promise.resolve(new Response(JSON.stringify({ ...samplePurgeSuccess, selector })));
+      }
+      return Promise.resolve(new Response("{}"));
+    });
+    globalThis.fetch = fetchMock;
+    renderWorkflow({ initialExactURL: exact });
+    expect(screen.queryByLabelText("Invalidation selector kind")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Preview invalidation scope" }));
+    expect(await screen.findByText("The native preview did not return a bound, narrow invalidation."))
+      .toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Confirm & invalidate" })).not.toBeInTheDocument();
+
+    broad = false;
+    fireEvent.click(screen.getByRole("button", { name: "Preview invalidation scope" }));
+    const approve = await screen.findByRole("button", { name: "Confirm & invalidate" });
+    expect(fetchMock.mock.calls.filter(([path]) => path === "/api/v1/cache/purge")).toHaveLength(0);
+    fireEvent.click(approve);
+    expect(await screen.findByLabelText("Invalidation execution result")).toHaveTextContent("effective");
+  });
+
   it("enforces confirm_broad for broad-scope previews, handles partial failure retry, and supports operation lookup", async () => {
     const broadPreview: CachePurgePreviewResponse = {
       ...samplePreview,

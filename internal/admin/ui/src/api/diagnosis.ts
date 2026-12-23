@@ -243,6 +243,15 @@ export const DiagnosisSchema = z.object({
   evidence: z.array(DiagnosisEvidenceSchema),
   reload: DiagnosisReloadSchema.optional(),
   disk: DiagnosisDiskSchema.optional(),
+  cache_purge_review: z
+    .object({
+      selector: z.object({
+        kind: z.literal("exact_url"),
+        url: z.string(),
+        route_id: z.string(),
+      }),
+    })
+    .optional(),
   tls: z
     .object({
       intent: z.string(),

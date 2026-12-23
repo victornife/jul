@@ -5,6 +5,7 @@ package diagnose
 
 import (
 	"fmt"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -547,6 +548,54 @@ func decisionFinding(d *adminapi.Diagnosis, in Input, sel *adminapi.DiagnosisSel
 		d.NextCheck.Request = copyableRequest(in)
 	}
 	d.NextCheck.Docs = DocsCacheDiagnose
+	reviewDecision := newest
+	if outcome == cacheNotStored && id != "" && newest.Exchange != 0 {
+		for i := deciding + 1; i < len(ds); i++ {
+			c := &ds[i]
+			if c.Exchange == newest.Exchange && c.Generation == newest.Generation &&
+				!c.Refresh && mine(*c) && cacheOutcomes[c.Reason] == cacheReuseRefused {
+				d.Summary += fmt.Sprintf(" Before fetching this response, the cache refused to reuse an existing representation (%s).", c.Reason)
+				reviewDecision = c
+				break
+			}
+		}
+	}
+	if selector, ok := cachePurgeReviewSelector(in, d, reviewDecision, rec); ok {
+		d.CachePurge = &adminapi.DiagnosisCachePurgeReview{Selector: selector}
+		d.NextCheck.Jul = append(d.NextCheck.Jul, adminapi.DiagnosisNativeCheck{
+			CLI: "jul cache purge --preview --url " + shellQuote(selector.URL) + " --route-id " + shellQuote(selector.RouteID),
+			API: "POST /api/v1/cache/purge/preview", Permission: "cache:purge",
+			Purpose: "Confirm the exact URL and review the native preview before separately approving invalidation. Purge removes cached representations, not the rule that refused reuse.",
+		})
+	}
+}
+
+func cachePurgeReviewSelector(in Input, d *adminapi.Diagnosis, decision *CacheDecision, rec *Record) (adminapi.CacheSelector, bool) {
+	sel := in.Simulation.Selected
+	host, path := decision.RecordedHost, decision.RecordedPath
+	if in.CanPreviewCachePurge == nil || in.TargetChanged || in.Scope.RequestID == "" ||
+		cacheOutcomes[decision.Reason] != cacheReuseRefused || d.Conclusion == adminapi.ConclusionUnknown ||
+		decision.Reason == "route_ownership_mismatch" ||
+		decision.Refresh || decision.HasQuery || decision.HostUnlisted || decision.Exchange == 0 ||
+		decision.Generation == 0 || decision.Generation != in.Target.Generation ||
+		decision.Time.IsZero() || in.ActivatedAt.IsZero() || decision.Time.Before(in.ActivatedAt) ||
+		rec == nil || rec.Generation != decision.Generation ||
+		sel == nil || sel.RouteID == "" || rec.RouteID != sel.RouteID || rec.Listen != sel.Listen ||
+		rec.TLS != (in.Simulation.Scheme == "https") ||
+		host == "" || !validHostHeader(host) || path == "" || path != decision.Path || path != in.Scope.Path ||
+		strings.ContainsAny(path, "?#") {
+		return adminapi.CacheSelector{}, false
+	}
+	u, err := url.ParseRequestURI(path)
+	if err != nil || u.Host != "" || u.IsAbs() || u.Path == "" || u.EscapedPath() != path {
+		return adminapi.CacheSelector{}, false
+	}
+	u.Host, u.Scheme = host, in.Simulation.Scheme
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return adminapi.CacheSelector{}, false
+	}
+	selector := adminapi.CacheSelector{Kind: "exact_url", URL: u.String(), RouteID: sel.RouteID}
+	return selector, in.CanPreviewCachePurge(selector)
 }
 
 // genericOutcomes are summary decisions the cache records after a more

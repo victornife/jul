@@ -181,6 +181,9 @@ type Input struct {
 	// CacheInspect is the host a cache inspection for Scope selects, known
 	// before any evidence is read.
 	CacheInspect CacheInspectTarget
+	// CanPreviewCachePurge checks the selector against the pinned native
+	// configuration. Nil means this caller cannot review a purge.
+	CanPreviewCachePurge func(adminapi.CacheSelector) bool
 	// RoutedPath is Scope.Path as the router serves it, dot segments removed
 	// and repeated slashes merged, when that differs; the cache records
 	// decisions under it.

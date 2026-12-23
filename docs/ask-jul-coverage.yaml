@@ -128,7 +128,7 @@ families:
     remote-scoped-cache-invalidation-jul-cache-purge, remote-cache-cutover-on-configuration-changes]
   surfaces:
     cli: [jul cache inspect, jul cache purge, jul diagnose]
-    api: [/api/v1/cache/inspect, /api/v1/cache/purge/preview, /api/v1/diagnose]
+    api: [/api/v1/cache/inspect, /api/v1/cache/purge/preview, /api/v1/cache/purge, /api/v1/diagnose]
     console: [Traffic → Cache inspector, Traffic → Cache invalidation, Operations → Diagnose]
   explain:
     level: qualified
@@ -137,18 +137,23 @@ families:
     evidence: https://github.com/victornife/jul/issues/804
   diagnose:
     level: qualified
-    note: The cache question (jul diagnose --question cache) for the C1 to C5
-      scenarios in the Diagnose fixture ground truth - bypass, store then
-      reuse, an uncached location, a caller without cache:inspect and samples
-      off. Not-stored and refused-reuse outcomes are unit-tested only.
-    evidence: ../examples/ask-jul-baseline/diagnose/ground-truth.json
+    note: The native cache question covers bypass, store then reuse, uncached
+      locations, permission refusal and disabled sampling. The file-owned Lean
+      CLI/API and Console-tagged browser fixtures distinguish a refused
+      stale copy from a replacement response that was not stored.
+    evidence: ../examples/ask-jul-baseline/diagnose/README.md
   propose:
-    level: unavailable
-    note: Purge stays on its native preview and confirmation workflow
-      (jul cache purge --preview) under cache:purge.
+    level: partial
+    note: File-owned fixture only. A correlated reuse refusal can hand off one
+      queryless URL to the native preview under cache:purge. The route checks
+      hostname scope; preview neither executes nor grants route ownership isolation.
+    evidence: ../examples/ask-jul-baseline/diagnose/README.md
   apply_verify:
-    level: unavailable
-    note: Re-read jul cache inspect after a native purge or configuration change.
+    level: partial
+    note: The file-owned fixture proves independent native approval, terminal purge,
+      refill and an unaffected URL on the same node. This is not a config change
+      or a reversible operation; the managed-authority journey is not qualified here.
+    evidence: ../examples/ask-jul-baseline/diagnose/README.md
 
 - id: waf
   name: Web application firewall

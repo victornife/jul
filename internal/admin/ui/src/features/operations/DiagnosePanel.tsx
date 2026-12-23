@@ -2,7 +2,7 @@
  * Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
  * SPDX-License-Identifier: agpl
  */
-import { useEffect, useId, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   ApiError,
@@ -29,6 +29,12 @@ import { useDiagnosisHandoff } from "@/features/operations/diagnosisHandoff.ts";
 import { setPendingDraft } from "@/lib/configDraftHandoff.ts";
 import { restoreRouteSelection } from "@/lib/routePatch.ts";
 import { previewPatchBatchDraft } from "@/lib/useRunPatchBatch.ts";
+
+const CacheInvalidationPanel = lazy(() =>
+  import("@/features/traffic-controls/CacheInvalidationPanel.tsx").then((m) => ({
+    default: m.CacheInvalidationPanel,
+  })),
+);
 
 function optionalTarget(version: string, boot: string) {
   const v = version.trim();
@@ -1575,6 +1581,21 @@ export function DiagnosePanel() {
       {loading ? <p role="status">Diagnosing…</p> : null}
       {error ? <p role="alert">{error}</p> : null}
       {finding ? <Finding d={finding} /> : null}
+      {finding?.cache_purge_review && has("cache:purge") ? (
+        <details>
+          <summary>Review exact URL cache invalidation</summary>
+          <p>
+            Confirm the exact URL before preview. Invalidation does not change cache policy.
+          </p>
+          <Suspense fallback={null}>
+            <CacheInvalidationPanel
+              cacheEnabled
+              tagHeaders={[]}
+              initialExactURL={finding.cache_purge_review.selector}
+            />
+          </Suspense>
+        </details>
+      ) : null}
       {finding?.disk?.relation === "route_divergent" &&
       finding.disk.config_authority === "managed" ? (
         <div className="space-y-2">

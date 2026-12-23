@@ -3320,6 +3320,163 @@ server_names = ["${host}"]
   }
 });
 
+test("Cache Diagnose reviews and independently approves one live exact URL", async ({ page }) => {
+  test.setTimeout(150_000);
+  const root = resolve(import.meta.dirname, "../../../..");
+  const dir = await mkdtemp(resolve(await realpath(tmpdir()), "jul-cache-diagnose-"));
+  const binary = resolve(process.env.JUL_S1_CONSOLE_BIN ?? resolve(dir, "jul"));
+  const token = randomUUID();
+  const env = {
+    ...Object.fromEntries(
+      Object.entries(process.env).filter(([key]) => !key.startsWith("JUL_") && !/^(https?|all|no)_proxy$/i.test(key)),
+    ),
+    CACHE_FIXTURE_TOKEN: token,
+  };
+  const bind = async (socket: ReturnType<typeof createServer>) => {
+    await new Promise<void>((ok, reject) => {
+      socket.once("error", reject);
+      socket.listen(0, "127.0.0.1", ok);
+    });
+    const addr = socket.address();
+    if (!addr || typeof addr === "string") throw new Error("Fixture has no numeric listener");
+    return `127.0.0.1:${addr.port}`;
+  };
+  const close = (socket: ReturnType<typeof createServer>) =>
+    new Promise<void>((ok, reject) => socket.close((err) => (err ? reject(err) : ok())));
+  let copies = 0;
+  const origin = createServer((req, res) => {
+    const policy = req.headers.authorization
+      ? "no-store"
+      : req.url === "/review" && ++copies === 1 ? "max-age=1, stale-while-revalidate=60" : "max-age=60";
+    res.writeHead(200, { "Cache-Control": policy, "Content-Type": "text/plain" });
+    res.end("cache fixture\n");
+  });
+  let child: ReturnType<typeof spawn> | undefined;
+  let api: APIRequestContext | undefined;
+  try {
+    if (!process.env.JUL_S1_CONSOLE_BIN) {
+      execFileSync("go", ["build", "-tags", "console", "-o", binary, "./cmd/jul"], {
+        cwd: root, env, timeout: 120_000,
+      });
+    }
+    const upstream = await bind(origin);
+    const ingress = createServer();
+    const admin = createServer();
+    const listen = await bind(ingress);
+    const adminAddr = await bind(admin);
+    await Promise.all([close(ingress), close(admin)]);
+    const adminURL = `http://${adminAddr}`;
+    const config = resolve(dir, "jul.toml");
+    const versionKey = resolve(dir, "version.key");
+    execFileSync(binary, ["version-key", "init", "-file", versionKey], { env });
+    await writeFile(config, `
+[global]
+config_authority = "file_owned"
+[cache]
+enabled = true
+decision_samples = true
+memory_max_size = "8MB"
+[observability.access_log]
+format = "json"
+sinks = ["file"]
+file = ${JSON.stringify(resolve(dir, "access.jsonl"))}
+[admin]
+enabled = true
+listen = "${adminAddr}"
+[admin.rbac]
+enabled = true
+[[admin.rbac.principals]]
+name = "fixture-admin"
+role = "admin"
+token = "\${env:CACHE_FIXTURE_TOKEN}"
+[[servers]]
+listen = "${listen}"
+server_names = ["127.0.0.1"]
+[[servers.locations]]
+route_id = "cache-review"
+match = { type = "prefix", path = "/" }
+proxy_pass = "http://${upstream}"
+cache = true
+`, { mode: 0o600 });
+    child = spawn(binary, ["serve", "-config", config, "-effective-version-key-file", versionKey], {
+      env, stdio: ["ignore", "ignore", "pipe"],
+    });
+    let logs = "";
+    child.stderr?.on("data", (data: Buffer) => { logs = (logs + data.toString()).slice(-16384); });
+    api = await request.newContext({ baseURL: adminURL, extraHTTPHeaders: { Authorization: `Bearer ${token}` } });
+    const client = api;
+    await expect.poll(async () => {
+      if (child?.exitCode !== null) throw new Error(logs);
+      try {
+        return (await client.get("/readyz", { timeout: 500 })).status();
+      } catch {
+        return 0;
+      }
+    }, { timeout: 15_000 }).toBe(200);
+    const send = (path: string, id: string, auth = false) =>
+      fetch(`http://${listen}${path}`, {
+        headers: { "X-Request-ID": id, ...(auth ? { Authorization: "Bearer fixture-only" } : {}) },
+      });
+    const seed = await send("/review", "cache-review-seed");
+    expect(await seed.text()).toBe("cache fixture\n");
+    expect(await (await send("/control", "cache-control-seed")).text()).toBe("cache fixture\n");
+    const url = `http://${listen}/review`;
+    const selector = { kind: "exact_url", url, route_id: "cache-review" };
+    await expect.poll(async () => {
+      const inspected = await client.post("/api/v1/cache/inspect", { data: { selector } });
+      expect(inspected.status()).toBe(200);
+      return (await inspected.json()).inspection.resources.map((r: { freshness_state: string }) => r.freshness_state);
+    }).toEqual(["stale"]);
+    expect(await (await send("/review", "cache-review-request", true)).text()).toBe("cache fixture\n");
+    await page.setExtraHTTPHeaders({ Authorization: `Bearer ${token}` });
+    await page.goto(`${adminURL}/operations/diagnose`);
+    await page.getByRole("radio", { name: "Why did the cache bypass, store or reuse it?" }).press("Space");
+    await page.getByLabel("Host (with port when not 80/443)").fill(listen);
+    await page.getByLabel("Path (no query)").fill("/review");
+    await page.getByLabel("Request ID (X-Request-ID)").fill("cache-review-request");
+    await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
+    await expect(page.getByLabel("Diagnosis finding")).toContainText("cache.not_stored_observed");
+    await expect(page.getByLabel("Cache decisions")).toContainText("auth_reuse_restricted");
+    await expect(page.getByLabel("Cache decisions")).toContainText("response_no_store");
+    await page.getByText("Review exact URL cache invalidation", { exact: true }).press("Enter");
+    const preview = page.waitForResponse((res) => res.url().endsWith("/cache/purge/preview"));
+    await page.getByRole("button", { name: "Preview invalidation scope" }).press("Enter");
+    const reviewed = await preview;
+    expect(reviewed.status()).toBe(200);
+    expect(reviewed.request().postDataJSON().selector).toEqual(selector);
+    const prepared: { preview_token: string } = await reviewed.json();
+    expect(prepared).toMatchObject({ broad_scope: false, matched_resources: 1 });
+    const purged = page.waitForResponse((res) => res.url().endsWith("/cache/purge"));
+    await page.getByRole("button", { name: "Confirm & invalidate" }).press("Enter");
+    const applied = await purged;
+    expect(applied.status()).toBe(200);
+    expect(applied.request().postDataJSON()).toMatchObject({ selector, preview_token: prepared.preview_token });
+    expect(applied.request().headers()["idempotency-key"]).toBeTruthy();
+    expect(await applied.json()).toMatchObject({ state: "succeeded", terminal: true });
+    await expect(page.getByLabel("Invalidation execution result")).toContainText("effective");
+    for (const [path, id, expected] of [
+      ["/review", "cache-review-refill", "MISS"],
+      ["/review", "cache-review-hit", "HIT"],
+      ["/control", "cache-control-hit", "HIT"],
+    ]) {
+      const sent = await send(path, id);
+      expect(await sent.text()).toBe("cache fixture\n");
+      expect(sent.headers.get("x-cache")).toBe(expected);
+    }
+  } finally {
+    await api?.dispose();
+    if (child && child.exitCode === null) {
+      const exited = new Promise<void>((ok) => child?.once("exit", () => ok()));
+      child.kill("SIGTERM");
+      const timer = setTimeout(() => child?.kill("SIGKILL"), 5000);
+      await exited;
+      clearTimeout(timer);
+    }
+    if (origin.listening) await close(origin);
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("Client TLS Diagnose separates installed material and an explicit handshake", async ({
   page,
 }, testInfo) => {

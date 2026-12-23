@@ -350,6 +350,13 @@ func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.D
 	}
 	after := s.liveSnapshot()
 	in.TargetChanged = after.Generation != live.Generation || s.servingVersionOf(after) != in.Target.ServingVersion
+	if scope.Question == adminapi.DiagnosisQuestionCache &&
+		authBefore == s.currentAuth() && callerHas(r, rbac.CachePurge) {
+		in.CanPreviewCachePurge = func(sel adminapi.CacheSelector) bool {
+			norm, err := cache.ParseSelector(toCacheSelector(sel), live.EffectiveConfig)
+			return err == nil && !norm.BroadScope
+		}
+	}
 	in.Provenance.EvidenceReads = reads
 	return diagnose.Diagnose(in), reads, nil
 }
@@ -812,15 +819,18 @@ func (s *Server) simulateServingWithCache(cache *diagnoseRouterCache, live serve
 	}
 	srv := &raw.Servers[ex.ServerIndex]
 	lp := projectLocation(raw, srv, &srv.Locations[selected.LocationIndex])
+	effectiveLoc := &cfg.Servers[ex.ServerIndex].Locations[selected.LocationIndex]
 	selection := &adminapi.DiagnosisSelection{
 		Listen: srv.Listen, ServerNames: srv.ServerNames,
 		ServerIndex: ex.ServerIndex, LocationIndex: selected.LocationIndex,
-		RouteID: lp.RouteID, MatchType: lp.Type, Match: lp.Match,
+		MatchType: lp.Type, Match: lp.Match,
+	}
+	if effectiveLoc.RouteID != nil {
+		selection.RouteID = *effectiveLoc.RouteID
 	}
 	var targetRedacted bool
 	var backends []string
 	backendsKnown := true
-	effectiveLoc := &cfg.Servers[ex.ServerIndex].Locations[selected.LocationIndex]
 	if effectiveLoc.Withdrawn {
 		selection.Action = adminapi.DiagnosisActionWithdrawn
 	} else if ex.RewriteRedirect {

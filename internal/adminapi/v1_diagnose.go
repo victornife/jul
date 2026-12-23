@@ -188,16 +188,23 @@ type Diagnosis struct {
 	Simulation DiagnosisSimulation `json:"simulation"`
 	// Attribution states whether the correlated record names the upstreams
 	// the request attempted: "observed", "unattributed" or "unknown".
-	Attribution string              `json:"attribution"`
-	Target      DiagnosisTarget     `json:"target"`
-	Evidence    []DiagnosisEvidence `json:"evidence"`
-	Limitations []string            `json:"limitations,omitempty"`
-	Freshness   DiagnosisFreshness  `json:"freshness"`
-	Provenance  DiagnosisProvenance `json:"provenance"`
-	NextCheck   DiagnosisNextCheck  `json:"next_check"`
-	Reload      *DiagnosisReload    `json:"reload,omitempty"`
-	Disk        *DiagnosisDisk      `json:"disk,omitempty"`
-	TLS         *DiagnosisTLS       `json:"tls,omitempty"`
+	Attribution string                     `json:"attribution"`
+	Target      DiagnosisTarget            `json:"target"`
+	Evidence    []DiagnosisEvidence        `json:"evidence"`
+	Limitations []string                   `json:"limitations,omitempty"`
+	Freshness   DiagnosisFreshness         `json:"freshness"`
+	Provenance  DiagnosisProvenance        `json:"provenance"`
+	NextCheck   DiagnosisNextCheck         `json:"next_check"`
+	Reload      *DiagnosisReload           `json:"reload,omitempty"`
+	Disk        *DiagnosisDisk             `json:"disk,omitempty"`
+	TLS         *DiagnosisTLS              `json:"tls,omitempty"`
+	CachePurge  *DiagnosisCachePurgeReview `json:"cache_purge_review,omitempty"`
+}
+
+// DiagnosisCachePurgeReview is a proposed native preview input, not a preview
+// token, purge approval, or claim that a stored object exists.
+type DiagnosisCachePurgeReview struct {
+	Selector CacheSelector `json:"selector"`
 }
 
 // DiagnosisScope is the normalized request the finding describes.

@@ -8511,6 +8511,18 @@
           "attribution": {
             "type": "string"
           },
+          "cache_purge_review": {
+            "type": "object",
+            "properties": {
+              "selector": {
+                "$ref": "#/components/schemas/CacheSelector"
+              }
+            },
+            "required": [
+              "selector"
+            ],
+            "additionalProperties": false
+          },
           "code": {
             "type": "string"
           },

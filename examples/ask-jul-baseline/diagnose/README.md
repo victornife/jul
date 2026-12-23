@@ -40,6 +40,40 @@ Diagnose and a fresh client handshake. A rewrite of the files by itself is
 not publication. Inspect ACME renewal history separately when the scoped
 event is missing. A local check cannot speak for an outside client's trust.
 
+## Exact-URL cache invalidation
+
+From the repository root, using the disposable file-owned lab:
+
+```bash
+go build -o /tmp/jul-cache-diagnose ./cmd/jul
+python3 scripts/askjul-diagnose-fixture.py --jul /tmp/jul-cache-diagnose
+pnpm --dir internal/admin/ui run build
+pnpm --dir internal/admin/ui exec playwright test --project=diagnose-real-server \
+  --grep 'Cache Diagnose reviews'
+```
+
+The CLI/API lab and Console-tagged browser fixture fill a target and an
+unaffected URL, allow the target to become stale, then send an authenticated
+request. The cache refuses to reuse the stale copy; the origin's replacement
+is independently refused storage with `no-store`.
+
+| Evidence and grant | Handoff |
+| --- | --- |
+| Current request, matching access record, stable route, exact queryless URL, inspect/read grants and `cache:purge` | Native exact-URL preview only |
+| Path-only sample, background refresh, missing or stale request, ambiguous route, unsupported selector | No purge handoff |
+| `cache:inspect` without `cache:purge`, or purge without access to the diagnosis evidence | No diagnosis handoff; the native endpoints enforce their own grants |
+| Changed selector or removed route | The native workflow rejects the preview token or selector |
+
+In Console, open **Review exact URL cache invalidation**, then preview the
+selector. In CLI, run the `jul cache purge --preview` next check with the
+same credentials and URL. Inspect the matched resources, tier counts and
+node-local scope. Separately approve the native operation with its
+`--preview-token` and `--idempotency-key` in CLI, or **Confirm & invalidate**
+in Console. A diagnosis is not approval; invalidation does not change
+the policy that refused reuse. Verify a terminal successful receipt, a
+fresh target `MISS` followed by a `HIT`, and a `HIT` on the control.
+The route ID validates hostname scope, not cached representation ownership.
+
 ## Exact reload and disk-source walkthrough
 
 With Go, Node, pnpm, the Console dependencies and Playwright Chromium already

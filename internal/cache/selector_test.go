@@ -503,6 +503,7 @@ func TestRedactedSummaryAndDeriveRouteCutoverSelectors(t *testing.T) {
 	// RouteID resolution across exact_url, glob, tag, and host selector kinds.
 	for _, s := range []Selector{
 		{Kind: SelectorExactURL, RouteID: routeID, URI: "/articles/42"},
+		{Kind: SelectorExactURL, RouteID: routeID, URL: "https://portal.example.com:8443/articles/42"},
 		{Kind: SelectorGlob, RouteID: routeID, Pattern: "/articles/*"},
 		{Kind: SelectorTag, RouteID: routeID, Tags: []string{"article:42"}},
 		{Kind: SelectorHost, RouteID: routeID},

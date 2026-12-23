@@ -724,6 +724,7 @@ def serve_slow_upstream(port: int) -> int:
     served = iter(range(1, 1 << 30))
     sie_seen: set[str] = set()
     validated_seen: set[str] = set()
+    review_copies = iter(range(1, 1 << 30))
 
     class Slow(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
@@ -741,6 +742,13 @@ def serve_slow_upstream(port: int) -> int:
                 body = f"API-EXPECTED\nversion {next(served)}\n".encode()
             elif self.path.startswith("/api/origin/"):
                 body, control = b"API-EXPECTED\n", self.path.rsplit("/", 1)[-1]
+            elif self.path == "/api/review":
+                body = b"API-EXPECTED\n"
+                if self.headers.get("Authorization"):
+                    control = "no-store"
+                else:
+                    control = ("max-age=1, stale-while-revalidate=60"
+                               if next(review_copies) == 1 else "max-age=60")
             elif self.path.startswith("/api/validated/"):
                 body = f"API-EXPECTED\nversion {next(served)}\n".encode()
                 replaced = self.path in validated_seen and self.path.endswith("/no-store")
@@ -1507,6 +1515,84 @@ def run_cache_scenarios(lab: "Lab", truth: dict, failures: list[str], evidence: 
         })
 
 
+def run_cache_purge_review(lab: "Lab", failures: list[str], evidence: dict) -> None:
+    sid = "exact-cache-purge-review"
+    lab.write_config(CACHE_CONFIG)
+    lab.stop_server()
+    lab.start_server()
+    request = {"method": "GET", "path": "/api/review", "host": PROXY_LISTEN}
+    control = {**request, "path": "/api/"}
+    lab.send(request, sid + "-seed")
+    lab.send(control, sid + "-control")
+    time.sleep(2.1)
+    lab.send(request, sid, {"Authorization": "Bearer fixture-only"})
+    body = {**request, "question": "cache", "request_id": sid}
+    selector = {"kind": "exact_url", "url": PROXY + request["path"], "route_id": "cache-review"}
+    req_code, finding = lab.diagnose_api(body, token=lab.admin_token)
+    check(failures, sid, "diagnosis status", req_code, 200)
+    check(failures, sid, "origin response not stored", finding.get("code"), "cache.not_stored_observed")
+    check(failures, sid, "cached response refused independently",
+          "refused to reuse an existing representation (auth_reuse_restricted)" in finding.get("summary", ""), True)
+    check(failures, sid, "review selector", finding.get("cache_purge_review"), {"selector": selector})
+    check(failures, sid, "CLI equals API", comparable(lab.diagnose_cli(body, token=lab.admin_token)),
+          comparable(finding))
+    for scope, token in ((body, lab.cache_token),
+                         ({**request, "question": "cache"}, lab.admin_token),
+                         ({**body, "request_id": sid + "-absent"}, lab.admin_token)):
+        _, unbound = lab.diagnose_api(scope, token=token)
+        check(failures, sid, "no handoff without both exact evidence and purge grant",
+              unbound.get("cache_purge_review"), None)
+
+    preview_path = ADMIN + "/api/v1/cache/purge/preview"
+    denied, _, _ = http("POST", preview_path, token=lab.cache_token, body={"selector": selector})
+    check(failures, sid, "inspect grant does not grant preview", denied, 403)
+    cli = subprocess.run([lab.jul, "cache", "purge", "--preview", "--include-samples", "--json",
+                          "--endpoint", ADMIN, "--token-file", "-", "--url", selector["url"],
+                          "--route-id", selector["route_id"]], input=lab.admin_token,
+                         text=True, capture_output=True, timeout=30, env=lab_env(lab.env))
+    if cli.returncode != 0:
+        raise FixtureError(f"{sid}: native CLI preview failed with exit {cli.returncode}")
+    preview = json.loads(cli.stdout)
+    check(failures, sid, "preview is narrow", preview["broad_scope"], False)
+    check(failures, sid, "one resource", preview["matched_resources"], 1)
+    status, headers, raw = http("POST", ADMIN + "/api/v1/cache/inspect", token=lab.cache_token,
+                                body={"selector": selector})
+    require_status("POST cache inspect", status, headers, raw)
+    resources = json.loads(raw)["inspection"]["resources"]
+    check(failures, sid, "stale object", [s["freshness_state"] for s in resources], ["stale"])
+    purge = ADMIN + "/api/v1/cache/purge"
+    approval = {"selector": selector, "preview_token": preview["preview_token"]}
+    status, _, _ = http("POST", purge, token=lab.admin_token, body={
+        **approval, "selector": {**selector, "url": PROXY + control["path"]}},
+        headers={"Idempotency-Key": sid + "-changed"})
+    check(failures, sid, "token rejects a changed selector", status, 400)
+    status, headers, raw = http("POST", purge, token=lab.admin_token, body=approval,
+                                headers={"Idempotency-Key": sid})
+    require_status("POST cache purge", status, headers, raw)
+    receipt = json.loads(raw)
+    check(failures, sid, "terminal receipt", [receipt["terminal"], receipt["state"]], [True, "succeeded"])
+    status, headers, raw = http("POST", purge, token=lab.admin_token, body=approval,
+                                headers={"Idempotency-Key": sid})
+    require_status("POST cache purge retry", status, headers, raw)
+    check(failures, sid, "same approval returns the original operation",
+          json.loads(raw)["operation_id"], receipt["operation_id"])
+    check(failures, sid, "affected URL refills", lab.send(request, sid + "-refill").get("x_cache"), "MISS")
+    check(failures, sid, "refill is eligible", lab.send(request, sid + "-hit").get("x_cache"), "HIT")
+    check(failures, sid, "unaffected control", lab.send(control, sid + "-control-hit").get("x_cache"), "HIT")
+    previous = lab.status()["serving_version"]
+    lab.write_config(CACHE_CONFIG, edit=lambda config: config.replace(
+        'route_id = "cache-review"', 'route_id = "cache-review-replaced"', 1))
+    lab.reload(previous)
+    _, superseded = lab.diagnose_api({**body, "sent_under": {"serving_version": previous}}, token=lab.admin_token)
+    check(failures, sid, "superseded request does not hand off",
+          [superseded.get("code"), superseded.get("cache_purge_review")], ["evidence.stale_generation", None])
+    stale_status, _, _ = http("POST", preview_path, token=lab.admin_token, body={"selector": selector})
+    check(failures, sid, "removed route refuses the old selector", stale_status, 400)
+    evidence["cache_purge_review"] = {"finding": finding.get("code"), "selector": selector,
+                                      "matched_resources": preview["matched_resources"],
+                                      "receipt": receipt["state"]}
+
+
 def capture(fn, *args) -> BaseException | None:
     """Run ``fn`` and return the exception it raised, for a helper thread."""
     try:
@@ -1772,6 +1858,7 @@ def main() -> int:
 
         run_pool_scenarios(lab, truth, failures, evidence)
         run_cache_scenarios(lab, truth, failures, evidence)
+        run_cache_purge_review(lab, failures, evidence)
         run_traffic_scenarios(lab, truth, failures, evidence)
         run_waf_scenarios(lab, truth, failures, evidence)
     except (FixtureError, OSError, ValueError, KeyError, subprocess.SubprocessError) as err:
