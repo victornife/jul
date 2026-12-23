@@ -4082,37 +4082,40 @@ return = 204
     if (authority === "managed") {
       expect(await managedApply("--adopt-external")).toMatchObject({ terminal: true, outcome: "no_change" });
     }
-    const native = async (name: string, check = false) => {
-      const data = { question: "tls", listen, sni: name, ...(check ? { tls_check: true } : {}) };
+    const capabilities = await client.get("/api/v1/capabilities");
+    expect(capabilities.status()).toBe(200);
+    expect(await capabilities.json()).toMatchObject({ build: { acme: false } });
+    const native = async (name: string, check = false, listener = listen) => {
+      const data = { question: "tls", listen: listener, sni: name, ...(check ? { tls_check: true } : {}) };
       const response = await client.post(diagnoseURL, { data });
       expect(response.status(), await response.text()).toBe(200);
       return DiagnosisSchema.parse(await response.json());
     };
-    const cli = (name: string, check = false) => {
+    const cli = (name: string, check: boolean, listener: string) => {
       const raw = execFileSync(lean, [
         "diagnose", "--endpoint", adminURL, "--token-file", "-", "--timeout", "5s", "--json",
-        "--question", "tls", "--listen", listen, "--sni", name, ...(check ? ["--tls-check"] : []),
+        "--question", "tls", "--listen", listener, "--sni", name, ...(check ? ["--tls-check"] : []),
       ], { env, input: token, timeout: 10_000, encoding: "utf8" });
       return DiagnosisSchema.parse(JSON.parse(raw).diagnosis);
     };
     await page.setExtraHTTPHeaders({ Authorization: `Bearer ${token}` });
     await page.goto(`${adminURL}/operations/diagnose`);
     await page.getByRole("radio", { name: "Which certificate is installed" }).press("Space");
-    await page.getByLabel("TLS listener", { exact: true }).fill(listen);
-    const compare = async (name: string, check: boolean, code: string, handshake: string) => {
-      const expected = await native(name, check);
+    const compare = async (name: string, check: boolean, code: string, handshake: string, listener = listen) => {
+      const expected = await native(name, check, listener);
       expect(expected).toMatchObject({ code, tls: { handshake }, provenance: { provider: "not_used" } });
       expect(expected.scope.request_id).toBeUndefined();
+      await page.getByLabel("TLS listener", { exact: true }).fill(listener);
       await page.getByLabel("TLS server name (SNI)").fill(name);
       const received = page.waitForResponse((res) => res.url().endsWith(diagnoseURL), { timeout: 12_000 });
       await page.getByRole("button", { name: check ? "Run local TLS check" : "Diagnose", exact: true }).press("Enter");
       const response = await received;
       expect(response.request().postDataJSON()).toEqual({
-        question: "tls", listen, sni: name, ...(check ? { tls_check: true } : {}),
+        question: "tls", listen: listener, sni: name, ...(check ? { tls_check: true } : {}),
       });
       expect(response.status()).toBe(200);
       const consoleFinding = DiagnosisSchema.parse(await response.json());
-      for (const actual of [cli(name, check), consoleFinding]) {
+      for (const actual of [cli(name, check, listener), consoleFinding]) {
         expect(actual).toMatchObject({
           code: expected.code, conclusion: expected.conclusion, scope: expected.scope,
           tls: expected.tls, target: expected.target, next_check: expected.next_check,
@@ -4125,12 +4128,8 @@ return = 204
     await compare(sni, true, "tls.handshake_observed", "unknown_authority");
     const wrong = await compare("wrong.fixture", true, "tls.handshake_observed", "hostname_mismatch");
     expect(wrong.tls?.leaf_sha256).toBe(initial.tls?.leaf_sha256);
-    const missing = await client.post(diagnoseURL, {
-      data: { question: "tls", listen: "127.0.0.1:0", sni },
-    });
-    expect(DiagnosisSchema.parse(await missing.json())).toMatchObject({
-      code: "evidence.observation_unavailable", conclusion: "unknown", tls: { handshake: "not_observed" },
-    });
+    const missing = await compare(sni, false, "evidence.observation_unavailable", "not_observed", "127.0.0.1:0");
+    expect(missing.conclusion).toBe("unknown");
     expect((await statusOnly.post(diagnoseURL, { data: { question: "tls", listen, sni } })).status()).toBe(200);
     expect((await statusOnly.post(diagnoseURL, { data: { question: "tls", listen, sni, tls_check: true } })).status()).toBe(403);
     const original = await readFile(cert);
