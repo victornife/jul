@@ -154,6 +154,14 @@ func observedOutcome(cs *tls.ConnectionState, err error) string {
 		case "dial":
 			return "connection_failed"
 		case "remote error":
+			if op.Err != nil {
+				switch op.Err.Error() {
+				case "tls: certificate required":
+					return "client_certificate_required"
+				case "tls: bad certificate":
+					return "client_certificate_rejected"
+				}
+			}
 			return "unattributed_peer_alert"
 		}
 	}

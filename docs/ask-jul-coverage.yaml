@@ -102,7 +102,9 @@ families:
       Request attribution distinguishes a TLS failure, an explicit pre-connection
       refusal and an actual upstream response; missing evidence stays unknown.
       Backend TLS separately reads installed policy and recent authorized traffic
-      or scheduled HTTPS probe evidence, without consulting access records.'
+      or scheduled HTTPS probe evidence, without consulting access records.
+      Explicit peer certificate-required and bad-certificate alerts remain
+      distinct from generic alerts and do not reveal the peer trust policy.'
     evidence: ../examples/ask-jul-baseline/diagnose/ground-truth.json
   propose:
     level: qualified
@@ -315,6 +317,8 @@ families:
       outcomes without depending on access records and can report the exact
       location requirement without claiming route attribution. Embedded Console
       fixtures use real HTTP/1.1 and HTTP/2 clients and a tagged QUIC client.
+      An already open connection is refused after a SAN rotation; the
+      current-policy HTTP enforcement outcome is distinct from a handshake.
       A separately authorized TCP TLS
       check does not attribute prior client handshakes, inspect an external
       trust store, or trigger ACME issuance. A real loopback DNS-01 ACME renewal

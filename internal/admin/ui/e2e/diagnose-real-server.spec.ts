@@ -8,7 +8,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { connect as connectH2 } from "node:http2";
-import { createServer as createTLSServer, request as tlsRequest } from "node:https";
+import { Agent as TLSAgent, createServer as createTLSServer, request as tlsRequest } from "node:https";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { TLSSocket } from "node:tls";
@@ -4360,6 +4360,7 @@ async function mutualTLSJourney(page: Page, authority: "file_owned" | "managed")
   let restricted: APIRequestContext | undefined;
   let backend: ReturnType<typeof createTLSServer> | undefined;
   let client: APIRequestContext | undefined;
+  const retained = new TLSAgent({ keepAlive: true, maxSockets: 1, maxCachedSessions: 0 });
   let traffic = 0;
   let handshakes = 0;
   let probeCalls = 0;
@@ -4629,15 +4630,22 @@ proxy_pass = "https://${disconnected}"
     expect((await client.get(`https://${listen}/`)).status()).toBe(204);
     expect((await client.get(`https://${listen}/guarded`)).status()).toBe(403);
     expect((await client.get(`https://${listen}/`, { headers: { Host: `shared.${sni}` } })).status()).toBe(202);
-    const attemptTLS = async (socket: string, leaf?: string) => {
+    const attemptTLS = async (socket: string, leaf?: string, reused?: boolean) => {
       const identity = leaf ? { cert: await readFile(leaf), key: privateKey } : {};
       return new Promise<number>((ok, fail) => {
         const req = tlsRequest({
           hostname: "127.0.0.1", port: Number(socket.split(":")[1]), servername: sni,
-          path: "/guarded", ca: pem, agent: false, ...identity,
+          path: "/guarded", ca: pem, agent: reused === undefined ? false : retained, ...identity,
         }, (res) => {
+          res.once("error", fail);
+          res.once("end", () => {
+            if (reused !== undefined && req.reusedSocket !== reused) {
+              fail(new Error(`Expected retained TLS socket reuse=${reused}`));
+              return;
+            }
+            ok(res.statusCode ?? 0);
+          });
           res.resume();
-          ok(res.statusCode ?? 0);
         });
         req.once("error", fail);
         req.setTimeout(5000, () => req.destroy(new Error("client-auth fixture timed out")));
@@ -4758,7 +4766,7 @@ proxy_pass = "https://${disconnected}"
     for (const [id, outcome, installed] of [
       ["trusted", "verified_server", true],
       ["wrong-name", "hostname_mismatch", false],
-      ["missing-client", "unattributed_peer_alert", false],
+      ["missing-client", "client_certificate_required", false],
       ["rejected-client", /^(?:unattributed_peer_alert|transport_unattributed)$/, true],
       ["untrusted", "unknown_authority", false],
       ["disconnected", "connection_failed", false],
@@ -4799,7 +4807,7 @@ proxy_pass = "https://${disconnected}"
 
     const route = rejectedRoute?.target;
     if (!route?.serving_version || !route.generation) throw new Error("Missing original serving identity");
-    const rotated = source.replace('server_name = "wrong.fixture"', [
+    const rotated = source.replaceAll(`verify_san = ["${visitor}"]`, 'verify_san = ["other.fixture"]').replace('server_name = "wrong.fixture"', [
       `server_name = "${sni}"`, `client_cert = ${JSON.stringify(cert)}`, `client_key = ${JSON.stringify(key)}`,
     ].join("\n"));
     expect(rotated).not.toBe(source);
@@ -4814,6 +4822,7 @@ proxy_pass = "https://${disconnected}"
       const unchanged = await adminAPI.post(diagnoseURL, { data: { question: "backend_tls", route_id: "wrong-name" } });
       expect(DiagnosisSchema.parse(await unchanged.json()).target).toEqual(route);
       expect(await (await client.get(`http://${plain}/trusted`)).text()).toBe("trusted backend");
+      expect(await attemptTLS(listen, valid, false)).toBe(204);
       const applied = await managedApply("--config", candidate);
       expect(applied.status, applied.stderr).toBe(0);
       const receipt = JSON.parse(applied.stdout) as { apply_id: string; outcome: string; terminal: boolean };
@@ -4824,6 +4833,7 @@ proxy_pass = "https://${disconnected}"
         apply_id: receipt.apply_id, outcome: "applied_live", terminal: true,
       });
     } else {
+      expect(await attemptTLS(listen, valid, false)).toBe(204);
       await rename(candidate, conf);
     }
     const rotation = { question: "backend_tls", route_id: "wrong-name" } as const;
@@ -4832,6 +4842,13 @@ proxy_pass = "https://${disconnected}"
       expect(response.status()).toBe(200);
       return DiagnosisSchema.parse(await response.json()).target.generation;
     }).not.toBe(route.generation);
+    expect(await attemptTLS(listen, valid, true)).toBe(403);
+    const currentListener = await compare({ question: "tls", listen, route_id: "guarded-client" });
+    expect(currentListener.tls?.client_auth?.observations).toEqual([
+      expect.objectContaining({ stage: "http_enforcement", transport: "tcp", outcome: "client_san_mismatch" }),
+    ]);
+    await expect(page.getByRole("region", { name: "Inbound client authentication" })).toContainText("client_san_mismatch");
+    expect(await attemptTLS(listen, wrongSAN)).toBe(204);
     const stale = await adminAPI.post(diagnoseURL, {
       data: { ...rotation, target: { serving_version: route.serving_version } },
     });
@@ -4845,6 +4862,7 @@ proxy_pass = "https://${disconnected}"
     expect(recovered.backend_tls?.observations).toMatchObject([{ outcome: "verified_server", member: origin }]);
     expect(await (await client.get(`http://${plain}/trusted`)).text()).toBe("trusted backend");
   } finally {
+    retained.destroy();
     if (child && child.exitCode === null && child.signalCode === null) {
       const exited = new Promise<void>((ok) => child?.once("exit", () => ok()));
       child.kill("SIGTERM");

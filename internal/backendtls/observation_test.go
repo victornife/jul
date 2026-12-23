@@ -66,6 +66,25 @@ func TestTransportEvidenceDoesNotInferPeerVerificationFromHTTPStatus(t *testing.
 	}
 }
 
+func TestTransportEvidenceKeepsOnlyExplicitClientCertificateAlerts(t *testing.T) {
+	for _, tc := range []struct{ op, alert, want string }{
+		{"remote error", "tls: certificate required", "client_certificate_required"},
+		{"remote error", "tls: bad certificate", "client_certificate_rejected"},
+		{"remote error", "tls: unknown certificate authority", "unattributed_peer_alert"},
+		{"read", "tls: bad certificate", "transport_unattributed"},
+	} {
+		t.Run(tc.op+"/"+tc.alert, func(t *testing.T) {
+			now := time.Now()
+			e := NewTransportEvidence(nil, "https")
+			e.Record("member", now, nil, &net.OpError{Op: tc.op, Err: errors.New(tc.alert)})
+			events, _ := e.Recent(now, time.Now())
+			if len(events) != 1 || events[0].Outcome != tc.want {
+				t.Fatalf("observations = %+v, want %s", events, tc.want)
+			}
+		})
+	}
+}
+
 func BenchmarkHTTPSExchangeEvidence(b *testing.B) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)

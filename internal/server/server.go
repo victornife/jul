@@ -1539,28 +1539,42 @@ func (s *Server) dynamicHandler(addr string) http.Handler {
 			caHolder = entry.clientAuth
 		}
 		certChecked := false
+		var verifyCert func(*tls.ConnectionState, bool, bool) (bool, error)
 		if caHolder != nil {
-			ctx = respwriter.WithClientCertVerifier(ctx, func(cs *tls.ConnectionState, locRequire bool) (bool, error) {
-				certChecked = true
+			verifyCert = func(cs *tls.ConnectionState, locRequire, bare bool) (bool, error) {
 				before := s.runtimeState.Load()
-				verified, err := caHolder.verifyRequest(cs, locRequire)
-				if err != nil && locRequire && cs != nil && len(cs.PeerCertificates) == 0 &&
-					before != nil && before.Generation == g.genID &&
-					before.Listeners[addr].clientAuth == caHolder.current.Load() {
+				bundle := caHolder.current.Load()
+				if bare && (bundle == nil || bundle.mode != tls.RequireAndVerifyClientCert) {
+					return false, nil
+				}
+				verified, err := bundle.verifyRequest(cs, locRequire)
+				if err != nil && cs != nil && before != nil && before.Generation == g.genID &&
+					before.Listeners[addr].clientAuth == bundle {
+					outcome := "client_certificate_required"
+					if len(cs.PeerCertificates) != 0 {
+						outcome = clientAuthRejectionOutcome(err)
+					}
 					transport := "tcp"
 					if r.ProtoMajor == 3 {
 						transport = "quic"
 					}
 					recorder := clientAuthRecorder{server: s, address: addr, history: entry.clientAuthHistory}
-					recorder.record(before.ActivationID, "http_enforcement", transport, clientAuthName(cs.ServerName), cs.NegotiatedProtocol, "client_certificate_required")
+					recorder.record(before.ActivationID, "http_enforcement", transport, clientAuthName(cs.ServerName), cs.NegotiatedProtocol, outcome)
 				}
 				return verified, err
+			}
+			ctx = respwriter.WithClientCertVerifier(ctx, func(cs *tls.ConnectionState, locRequire bool) (bool, error) {
+				certChecked = true
+				return verifyCert(cs, locRequire, false)
 			})
 		}
 
 		reqWithCtx := r.WithContext(ctx)
 		if caHolder != nil {
-			w = wrapBareClientAuthCheck(w, reqWithCtx, caHolder, &certChecked)
+			w = wrapBareClientAuthCheck(w, func() error {
+				_, err := verifyCert(r.TLS, false, true)
+				return err
+			}, &certChecked)
 		}
 		h.ServeHTTP(w, reqWithCtx)
 
@@ -1572,18 +1586,16 @@ func (s *Server) dynamicHandler(addr string) http.Handler {
 
 type bareClientAuthWriter struct {
 	http.ResponseWriter
-	req      *http.Request
-	caHolder *dynamicClientAuth
+	verify   func() error
 	checked  *bool
 	decided  bool
 	rejected bool
 }
 
-func wrapBareClientAuthCheck(w http.ResponseWriter, r *http.Request, caHolder *dynamicClientAuth, checked *bool) http.ResponseWriter {
+func wrapBareClientAuthCheck(w http.ResponseWriter, verify func() error, checked *bool) http.ResponseWriter {
 	bw := &bareClientAuthWriter{
 		ResponseWriter: w,
-		req:            r,
-		caHolder:       caHolder,
+		verify:         verify,
 		checked:        checked,
 	}
 	return respwriter.Wrap(bw, w)
@@ -1597,13 +1609,10 @@ func (w *bareClientAuthWriter) checkOnce() bool {
 	if w.checked != nil && *w.checked {
 		return false
 	}
-	b := w.caHolder.current.Load()
-	if b != nil && b.mode == tls.RequireAndVerifyClientCert {
-		if err := b.verifyPeerChain(w.req.TLS); err != nil {
-			w.rejected = true
-			http.Error(w.ResponseWriter, "client certificate required", http.StatusForbidden)
-			return true
-		}
+	if err := w.verify(); err != nil {
+		w.rejected = true
+		http.Error(w.ResponseWriter, "client certificate required", http.StatusForbidden)
+		return true
 	}
 	return false
 }

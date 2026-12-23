@@ -163,25 +163,31 @@ func clientAuthHandshakeOutcome(cs tls.ConnectionState, err error) string {
 	}
 	var failure *tls.CertificateVerificationError
 	switch {
-	case errors.Is(err, errClientCertRevoked):
-		return "client_revoked"
-	case errors.Is(err, errClientCertSAN):
-		return "client_san_mismatch"
+	case errors.Is(err, errClientCertRevoked), errors.Is(err, errClientCertSAN):
+		return clientAuthRejectionOutcome(err)
 	case errors.As(err, &failure):
-		var invalid x509.CertificateInvalidError
-		var authority x509.UnknownAuthorityError
-		switch {
-		case errors.As(failure.Err, &authority):
-			return "client_unknown_authority"
-		case errors.As(failure.Err, &invalid) && invalid.Reason == x509.Expired:
-			return "client_invalid_validity_period"
-		default:
-			return "client_invalid_chain"
-		}
+		return clientAuthRejectionOutcome(failure.Err)
 	case isMissingClientCert(err):
 		return "client_certificate_missing"
 	default:
 		return "unattributed_handshake_failure"
+	}
+}
+
+func clientAuthRejectionOutcome(err error) string {
+	var invalid x509.CertificateInvalidError
+	var authority x509.UnknownAuthorityError
+	switch {
+	case errors.Is(err, errClientCertRevoked):
+		return "client_revoked"
+	case errors.Is(err, errClientCertSAN):
+		return "client_san_mismatch"
+	case errors.As(err, &authority):
+		return "client_unknown_authority"
+	case errors.As(err, &invalid) && invalid.Reason == x509.Expired:
+		return "client_invalid_validity_period"
+	default:
+		return "client_invalid_chain"
 	}
 }
 
