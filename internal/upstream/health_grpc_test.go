@@ -286,8 +286,16 @@ func TestProbeGRPCTrustMatrix(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Resolve: %v", err)
 		}
-		if probe(policy) {
+		evidence := backendtls.NewTransportEvidence(policy, "grpc")
+		activated := time.Now()
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		if probeGRPCHealth(ctx, b, "", policy, "", evidence) {
 			t.Fatal("the wrong SNI/identity should fail verification")
+		}
+		events, _ := evidence.Recent(activated, time.Now())
+		if len(events) == 0 || events[0].Outcome != backendtls.FailureHostnameMismatch {
+			t.Fatalf("probe lost the local verification outcome: %+v", events)
 		}
 	})
 

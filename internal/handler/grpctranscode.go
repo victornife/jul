@@ -62,6 +62,7 @@ func NewGRPCTranscode(ctx context.Context, _ config.ServerConfig, loc config.Loc
 	h := newAdmittedHandler(tc, pool.Admission(), tc.Close)
 	h.inputIdentity = "tls:" + policy.Fingerprint() + ";descriptors:" + tc.DescriptorIdentity()
 	h.inputRootCAs = policy.ClientConfig().RootCAs
+	h.tlsEvidence = tc.InstalledBackendTLS()
 	return h, nil
 }
 

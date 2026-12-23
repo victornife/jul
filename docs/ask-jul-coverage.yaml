@@ -100,7 +100,9 @@ families:
       a bounded current pool view, probe state, stale and denied references,
       and a static HTTP(S) pool retry with an exact completed request in a full tail.
       Request attribution distinguishes a TLS failure, an explicit pre-connection
-      refusal and an actual upstream response; missing evidence stays unknown.'
+      refusal and an actual upstream response; missing evidence stays unknown.
+      Backend TLS separately reads installed policy and recent authorized traffic
+      or scheduled HTTPS probe evidence, without consulting access records.'
     evidence: ../examples/ask-jul-baseline/diagnose/ground-truth.json
   propose:
     level: qualified
@@ -305,7 +307,17 @@ families:
     evidence: https://github.com/victornife/jul/issues/804
   diagnose:
     level: partial
-    note: The provider-off Lean CLI, native API and embedded Console fixture verifies absent ACME capability, static SNI selection, a missing listener, leaf expiry, rotation and recovery in file-owned and managed mode. A separately authorized TCP TLS check does not attribute prior client handshakes, inspect an external trust store, or trigger ACME issuance. A real loopback DNS-01 ACME renewal exercises the process-local exact-domain producer, with a separate API test for its disclosure boundary. The browser fixture does not drive that renewal.
+    note: >-
+      The provider-off Lean CLI, native API and embedded Console fixture verifies
+      absent ACME capability, static SNI selection, a missing listener, leaf
+      expiry, rotation and recovery in file-owned and managed mode. The mTLS
+      listener finding adds bounded evidence for local client-authentication
+      outcomes without depending on access records. Tagged Go fixtures exercise
+      TCP H1/H2 and QUIC producers separately. A separately authorized TCP TLS
+      check does not attribute prior client handshakes, inspect an external
+      trust store, or trigger ACME issuance. A real loopback DNS-01 ACME renewal
+      exercises the process-local exact-domain producer, with a separate API test
+      for its disclosure boundary. The browser fixture does not drive that renewal.
     evidence: ../examples/ask-jul-baseline/diagnose/README.md
   propose: {level: unavailable, note: Edit TLS settings with jul plan and jul apply.}
   apply_verify: {level: unavailable, note: Use jul status after a native apply.}

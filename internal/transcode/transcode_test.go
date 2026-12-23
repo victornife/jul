@@ -121,7 +121,7 @@ func startEchoServer(t testing.TB, fd protoreflect.FileDescriptor, withReflectio
 	return startEchoServerWithWireFixture(t, fd, withReflection, false)
 }
 
-func startEchoServerWithWireFixture(t testing.TB, fd protoreflect.FileDescriptor, withReflection, wireFixture bool) string {
+func startEchoServerWithWireFixture(t testing.TB, fd protoreflect.FileDescriptor, withReflection, wireFixture bool, opts ...grpc.ServerOption) string {
 	t.Helper()
 	reqDesc := fd.Services().Get(0).Methods().Get(0).Input()
 	respDesc := fd.Services().Get(0).Methods().Get(0).Output()
@@ -161,7 +161,7 @@ func startEchoServerWithWireFixture(t testing.TB, fd protoreflect.FileDescriptor
 		return reply, nil
 	}
 
-	srv := grpc.NewServer()
+	srv := grpc.NewServer(opts...)
 	methods := []grpc.MethodDesc{{MethodName: "Echo", Handler: handler}}
 	if fd.Services().Get(0).Methods().ByName("Replacement") != nil {
 		methods = append(methods, grpc.MethodDesc{MethodName: "Replacement", Handler: func(

@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"jul/internal/backendtls"
 	"jul/internal/config"
 	"jul/internal/upstream"
 )
@@ -295,9 +296,37 @@ func TestProxyBackendTLSNamedUpstreamMatchesDirectTarget(t *testing.T) {
 	policy := &config.BackendTLSConfig{CAMode: "file_only", CAFile: ca.caPath, ServerName: "inventory.internal"}
 
 	t.Run("literal target", func(t *testing.T) {
-		code, _ := serveThrough(t, config.LocationConfig{ProxyPass: backend.URL, BackendTLS: policy}, nil)
-		if code != http.StatusOK {
-			t.Fatalf("status = %d, want 200", code)
+		for _, tc := range []struct {
+			name    string
+			outcome string
+			status  int
+		}{
+			{"inventory.internal", "verified_server", http.StatusOK},
+			{"wrong.internal", backendtls.FailureHostnameMismatch, http.StatusBadGateway},
+		} {
+			t.Run(tc.outcome, func(t *testing.T) {
+				routePolicy := *policy
+				routePolicy.ServerName = tc.name
+				h, err := NewProxy(t.Context(), config.ServerConfig{}, config.LocationConfig{
+					RouteID: new("inventory"), ProxyPass: backend.URL, BackendTLS: &routePolicy,
+				}, nil, nil, nil, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				proxy := h.(*proxyHandler)
+				t.Cleanup(func() { _ = proxy.Close() })
+				rec := httptest.NewRecorder()
+				activated := time.Now()
+				h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://edge.example/", nil))
+				evidence := proxy.InstalledBackendTLS()
+				if rec.Code != tc.status || evidence == nil || evidence.Installed().ServerName != tc.name {
+					t.Fatalf("status = %d, want %d with the selected route policy", rec.Code, tc.status)
+				}
+				records, truncated := evidence.Recent(activated, time.Now())
+				if len(records) != 1 || records[0].Outcome != tc.outcome || truncated {
+					t.Fatalf("traffic evidence = %+v, want %s", records, tc.outcome)
+				}
+			})
 		}
 	})
 

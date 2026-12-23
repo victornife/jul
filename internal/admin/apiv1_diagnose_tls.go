@@ -32,7 +32,13 @@ func normalizeTLSDiagnosisScope(sc adminapi.DiagnosisScope, req adminapi.Diagnos
 		strings.ContainsAny(sc.Listen, " \t\r\n") || redact.Global().Overlaps(sc.Listen) {
 		return sc, "tls diagnosis requires an explicit listener address"
 	}
-	if sc.SNI == "" || len(sc.SNI) > 253 || net.ParseIP(sc.SNI) != nil || redact.Global().Overlaps(sc.SNI) {
+	if sc.SNI == "" {
+		if req.TLSCheck {
+			return sc, "tls_check requires a DNS name for sni"
+		}
+		return sc, ""
+	}
+	if len(sc.SNI) > 253 || net.ParseIP(sc.SNI) != nil || redact.Global().Overlaps(sc.SNI) {
 		return sc, "tls diagnosis requires a DNS name for sni"
 	}
 	for label := range strings.SplitSeq(sc.SNI, ".") {
@@ -60,6 +66,16 @@ func (s *Server) readTLSDiagnosis(ctx context.Context, live server.LiveSnapshot,
 	d.Provenance.EvidenceReads = 1
 	bound, ok := live.Listeners[d.Scope.Listen]
 	if !ok {
+		if live.EffectiveConfig != nil {
+			for _, stream := range live.EffectiveConfig.Streams {
+				if stream.Listen == d.Scope.Listen {
+					d.TLS.Intent = "configured_stream"
+					d.Summary = "This address is configured for stream forwarding. Jul does not terminate TLS on stream listeners."
+					d.Limitations = append(d.Limitations, "This does not verify a stream bind or a TLS handshake with the downstream endpoint.")
+					break
+				}
+			}
+		}
 		return d
 	}
 	if !bound.TLSEnabled {
@@ -67,11 +83,32 @@ func (s *Server) readTLSDiagnosis(ctx context.Context, live server.LiveSnapshot,
 		d.Summary = "The selected listener does not terminate TLS."
 		return d
 	}
-	clientAuth := false
+	policy := bound.ClientAuthPolicy()
+	d.TLS.ClientAuth = &adminapi.DiagnosisClientAuth{
+		Mode: policy.Mode, CAEntries: policy.CAEntries, CRLs: policy.CRLs, SANEntries: policy.SANEntries,
+		State: "not_observed", HTTP3: "disabled",
+	}
+	switch {
+	case !server.HTTP3Compiled():
+		d.TLS.ClientAuth.HTTP3 = "not_compiled"
+	case bound.H3Degraded:
+		d.TLS.ClientAuth.HTTP3 = "degraded"
+	case bound.H3:
+		d.TLS.ClientAuth.HTTP3 = "serving"
+	}
+	clientAuth := policy.Mode != "none"
 	renewalDomain := false
+	vhosts := 0
 	if live.EffectiveConfig != nil {
 		for _, vhost := range live.EffectiveConfig.Servers {
-			if vhost.Listen != d.Scope.Listen || vhost.TLS == nil || !vhost.TLS.Enabled {
+			if vhost.Listen != d.Scope.Listen {
+				continue
+			}
+			vhosts++
+			for _, loc := range vhost.Locations {
+				d.TLS.ClientAuth.HasProtectedLocations = d.TLS.ClientAuth.HasProtectedLocations || loc.RequireClientCert
+			}
+			if vhost.TLS == nil || !vhost.TLS.Enabled {
 				continue
 			}
 			if ca := vhost.TLS.ClientAuth; ca != nil && ca.Mode != "" && ca.Mode != "none" {
@@ -86,10 +123,42 @@ func (s *Server) readTLSDiagnosis(ctx context.Context, live server.LiveSnapshot,
 				d.TLS.Intent = "file"
 			}
 		}
+		d.TLS.ClientAuth.SharedListener = vhosts > 1
+		if !mayReadHistory {
+			d.TLS.ClientAuth.State = "permission_denied"
+		} else if !clientAuth {
+			d.TLS.ClientAuth.State = "disabled"
+		} else if ctx.Err() == nil && authorized() {
+			d.Provenance.EvidenceReads++
+			events, truncated := bound.ClientAuthObservations(live.ActivationID, d.Scope.SNI, time.Now())
+			d.TLS.ClientAuth.Truncated = truncated
+			for _, event := range events {
+				d.TLS.ClientAuth.State = "observed"
+				d.TLS.ClientAuth.Observations = append(d.TLS.ClientAuth.Observations, adminapi.DiagnosisClientAuthObservation{
+					Time: adminapi.Timestamp(event.At), Stage: event.Stage, Transport: event.Transport,
+					Protocol: event.Protocol, Outcome: event.Outcome,
+				})
+			}
+			d.Provenance.RecordsRead += len(events)
+		}
+		d.Limitations = append(d.Limitations,
+			"Client authentication observations cover up to 32 recent local outcomes in the current activation, not all connections or an exact request. They do not establish remote client trust in Jul.")
+	}
+	if d.Scope.SNI == "" {
+		d.Code, d.Summary = adminapi.DiagnosisTLSClientAuthObserved, "Read the installed listener client-authentication policy."
+		d.Conclusion, d.Freshness.State = adminapi.ConclusionObserved, "current"
+		d.Limitations = append(d.Limitations, "Without SNI, recent outcomes span the listener. No SNI-specific server certificate was selected.")
+		return d
 	}
 	material, ok := bound.ClientTLSMaterial(d.Scope.SNI)
 	if !ok {
 		d.Summary = "No installed static leaf can be established for the selected listener and SNI."
+		if d.TLS.ClientAuth.State == "observed" {
+			d.Code = adminapi.DiagnosisTLSClientAuthObserved
+			d.Conclusion, d.Freshness.State = adminapi.ConclusionObserved, "current"
+			d.Limitations = append(d.Limitations, d.Summary)
+			d.Summary = "Read recent local client-authentication outcomes for this listener and SNI."
+		}
 		if d.TLS.Intent == "acme" {
 			d.Limitations = append(d.Limitations, "ACME inventory and domain renewal history do not identify the leaf selected for an individual handshake. Diagnose does not trigger issuance.")
 			if renewalDomain && mayReadHistory && s.deps.CertRenewalObservation != nil && ctx.Err() == nil && authorized() {

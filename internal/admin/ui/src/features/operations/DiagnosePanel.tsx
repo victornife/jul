@@ -269,7 +269,9 @@ function Finding({ d }: { readonly d: Diagnosis }) {
             ? "Traffic-control evidence"
             : d.scope.question === "tls"
               ? "Installed listener evidence"
-              : "Observed request";
+              : d.scope.question === "backend_tls"
+                ? "Installed backend evidence"
+                : "Observed request";
   const isPolicy = (e: DiagnosisEvidence) => e.cache_policy !== undefined;
   const isDecision = (e: DiagnosisEvidence) => e.fact === "decision";
   const simulated = d.evidence.filter((e) => e.type === "simulated" && !isPolicy(e));
@@ -282,6 +284,8 @@ function Finding({ d }: { readonly d: Diagnosis }) {
   const decisions = d.evidence.filter(isDecision);
   // The cache question takes no intended target, so it has no comparison to show.
   const intent = cacheQuestion ? "" : d.simulation.intent;
+  const clientAuth = d.tls?.client_auth;
+  const backendTLS = d.backend_tls;
   return (
     <article id="diagnosis-finding" aria-label="Diagnosis finding" className="space-y-3 text-sm">
       <header className="space-y-1">
@@ -298,6 +302,62 @@ function Finding({ d }: { readonly d: Diagnosis }) {
             ? ` Installed leaf SHA-256: ${d.tls.leaf_sha256}; validity ${d.tls.not_before ?? "unknown"} to ${d.tls.not_after ?? "unknown"}.`
             : ""}
         </p>
+      ) : null}
+      {clientAuth ? (
+        <section aria-label="Inbound client authentication" className="space-y-1">
+          <h3 className="font-medium">Inbound client authentication</h3>
+          <p>
+            Installed mode {clientAuth.mode}; CA entries {clientAuth.ca_entries}, CRLs{" "}
+            {clientAuth.crls}, SAN entries {clientAuth.san_entries}; HTTP/3 {clientAuth.http3}.
+          </p>
+          <p>
+            Shared listener: {String(clientAuth.shared_listener)}. Protected locations:{" "}
+            {String(clientAuth.has_protected_locations)}.
+          </p>
+          <p>
+            Local evidence: {clientAuth.state}.{clientAuth.truncated ? " History was truncated." : ""}
+          </p>
+          {clientAuth.observations?.length ? (
+            <ol className="list-decimal space-y-1 pl-5">
+              {clientAuth.observations.map((event, index) => (
+                <li key={`${event.time}-${String(index)}`}>
+                  {event.time}: {event.stage} on {event.transport} {event.protocol} — {event.outcome}
+                </li>
+              ))}
+            </ol>
+          ) : null}
+        </section>
+      ) : null}
+      {backendTLS ? (
+        <section aria-label="Backend mutual TLS" className="space-y-1">
+          <h3 className="font-medium">Backend mutual TLS</h3>
+          <p>
+            {d.scope.route_id ?? d.scope.pool}: {backendTLS.source} on {backendTLS.transport},{" "}
+            {backendTLS.policy_source} policy, trust mode {backendTLS.ca_mode}, minimum TLS{" "}
+            {backendTLS.min_version}. Verification disabled: {String(backendTLS.verification_disabled)}.
+          </p>
+          {backendTLS.server_name ? <p>Expected server name: {backendTLS.server_name}.</p> : null}
+          <p>
+            Peer identity requirements: {backendTLS.peer_identity_count}. Client credential installed:{" "}
+            {String(backendTLS.client_installed)}.
+          </p>
+          {backendTLS.client_not_after ? (
+            <p>Client credential validity: {backendTLS.client_not_before} to {backendTLS.client_not_after}.</p>
+          ) : null}
+          <p>
+            Recent backend evidence: {backendTLS.state}.
+            {backendTLS.truncated ? " History was truncated." : ""}
+          </p>
+          {backendTLS.observations?.length ? (
+            <ol className="list-decimal space-y-1 pl-5">
+              {backendTLS.observations.map((event, index) => (
+                <li key={`${event.time}-${String(index)}`}>
+                  {event.time}: {event.source} {event.member}: {event.outcome}
+                </li>
+              ))}
+            </ol>
+          ) : null}
+        </section>
       ) : null}
       {d.reload ? (
         <section aria-label="Exact apply receipt" className="space-y-2">
@@ -1215,6 +1275,8 @@ export function DiagnosePanel() {
   const [requestId, setRequestId] = useState(() => handoffDiagnosis?.scope.request_id ?? "");
   const [intended, setIntended] = useState(() => handoffDiagnosis?.scope.intended_target ?? "");
   const [pool, setPool] = useState("");
+  const [backendRouteId, setBackendRouteId] = useState("");
+  const [backendPool, setBackendPool] = useState("");
   const [eventId, setEventId] = useState("");
   const [traceId, setTraceId] = useState("");
   const [wafRequestId, setWafRequestId] = useState("");
@@ -1301,8 +1363,10 @@ export function DiagnosePanel() {
   const reloadQuestion = question === "reload";
   const diskQuestion = question === "disk";
   const tlsQuestion = question === "tls";
+  const backendTLSQuestion = question === "backend_tls";
   const needsRoute =
-    !reloadQuestion && !wafQuestion && !tlsQuestion && (!poolQuestion || Boolean(requestId.trim()));
+    !reloadQuestion && !wafQuestion && !tlsQuestion && !backendTLSQuestion &&
+    (!poolQuestion || Boolean(requestId.trim()));
   const invalidPool =
     poolQuestion &&
     (!/^[a-zA-Z0-9_.-]{1,128}$/.test(pool.trim()) || [".", ".."].includes(pool.trim()));
@@ -1314,13 +1378,14 @@ export function DiagnosePanel() {
   const invalid =
     invalidPool ||
     invalidWAF ||
+    (backendTLSQuestion && (backendRouteId.trim() === "") === (backendPool.trim() === "")) ||
     (reloadQuestion && (applyId.trim() === "" || applyId.trim().length > 64)) ||
     (diskQuestion && !has("diagnose:disk")) ||
-    (tlsQuestion && (listen.trim() === "" || host.trim() === "")) ||
+    (tlsQuestion && listen.trim() === "") ||
     ((question === "traffic" || question === "grpc") && requestId.trim() === "") ||
     (needsRoute && (host.trim() === "" || path.trim() === ""));
 
-  const canCheckTLS = tlsQuestion && has("diagnose:tls-check");
+  const canCheckTLS = tlsQuestion && host.trim() !== "" && has("diagnose:tls-check");
 
   async function submit(tlsCheck = false) {
     if (invalid || (tlsCheck && !canCheckTLS)) return;
@@ -1342,10 +1407,15 @@ export function DiagnosePanel() {
     const input: DiagnoseInput = {
       ...(question !== "route" ? { question } : {}),
       ...(reloadQuestion ? { apply_id: applyId.trim() } : {}),
-      ...((reloadQuestion || diskQuestion || tlsQuestion) && target ? { target } : {}),
+      ...((reloadQuestion || diskQuestion || tlsQuestion || backendTLSQuestion) && target ? { target } : {}),
       ...(tlsQuestion ? { listen: listen.trim(), sni: host.trim() } : {}),
       ...(tlsCheck ? { tls_check: true } : {}),
       ...(poolQuestion ? { pool: pool.trim(), pool_scheme: poolScheme } : {}),
+      ...(backendTLSQuestion
+        ? backendRouteId.trim()
+          ? { route_id: backendRouteId.trim() }
+          : { pool: backendPool.trim() }
+        : {}),
       ...(needsRoute
         ? {
             method: method.trim().toUpperCase(),
@@ -1361,11 +1431,11 @@ export function DiagnosePanel() {
             ...(traceId.trim() ? { trace_id: traceId.trim() } : {}),
             ...(wafRequestId.trim() ? { request_id: wafRequestId.trim() } : {}),
           }
-        : !reloadQuestion && !diskQuestion && !tlsQuestion && requestId.trim()
+        : !reloadQuestion && !diskQuestion && !tlsQuestion && !backendTLSQuestion && requestId.trim()
           ? { request_id: requestId.trim() }
           : {}),
       ...(question === "route" && intended.trim() ? { intended_target: intended.trim() } : {}),
-      ...(!reloadQuestion && !diskQuestion && !tlsQuestion && sentUnder
+      ...(!reloadQuestion && !diskQuestion && !tlsQuestion && !backendTLSQuestion && sentUnder
         ? { sent_under: sentUnder }
         : {}),
     };
@@ -1624,6 +1694,7 @@ export function DiagnosePanel() {
               ["reload", "What happened to this exact managed apply?"],
               ["disk", "Does the configured source route differently than serving?"],
               ["tls", "Which certificate is installed for this listener and SNI?"],
+              ["backend_tls", "What TLS policy and outcomes are observed at the backend?"],
               ["grpc", "What happened to this gRPC request?"],
             ] as const
           ).map(([value, label]) => (
@@ -1715,6 +1786,14 @@ export function DiagnosePanel() {
             {field("TLS listener", "tls-listen", listen, setListen)}
             {field("TLS server name (SNI)", "tls-sni", host, setHost)}
           </>
+        ) : backendTLSQuestion ? (
+          <>
+            {field("Backend TLS route ID", "backend-tls-route", backendRouteId, setBackendRouteId)}
+            {field("HTTPS probe pool", "backend-tls-pool", backendPool, setBackendPool)}
+            <p className="col-span-2 text-xs text-jul-muted">
+              Enter a route ID for traffic evidence or a pool name for active probe evidence.
+            </p>
+          </>
         ) : wafQuestion ? (
           <>
             {field("WAF event ID", "event-id", eventId, setEventId)}
@@ -1727,7 +1806,7 @@ export function DiagnosePanel() {
         ) : !diskQuestion ? (
           field("Request ID (X-Request-ID)", "request-id", requestId, setRequestId)
         ) : null}
-        {reloadQuestion || diskQuestion || tlsQuestion ? (
+        {reloadQuestion || diskQuestion || tlsQuestion || backendTLSQuestion ? (
           <>
             {field(
               "Expected serving_version (optional)",
@@ -1741,7 +1820,7 @@ export function DiagnosePanel() {
         {question === "route"
           ? field("Intended target (optional)", "intended", intended, setIntended)
           : null}
-        {!reloadQuestion && !diskQuestion && !tlsQuestion ? (
+        {!reloadQuestion && !diskQuestion && !tlsQuestion && !backendTLSQuestion ? (
           <>
             {field(
               "Sent under serving_version (optional)",

@@ -27,6 +27,42 @@ import (
 	"jul/internal/redact"
 )
 
+func TestHTTP3ClientAuthHandshakeEvidence(t *testing.T) {
+	f := newMTLSReloadFixtureWithTransport(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}), true, 13)
+	_, good := f.ca.clientCert(t, "quic-valid", 12, nil, nil)
+	_, revoked := f.ca.clientCert(t, "quic-revoked", 13, nil, nil)
+	_, untrusted := newNamedCA(t, "quic untrusted root").clientCert(t, "quic-untrusted", 14, nil, nil)
+	for _, cas := range []struct {
+		cert    tls.Certificate
+		outcome string
+		wantOK  bool
+	}{
+		{outcome: "client_certificate_missing"},
+		{cert: revoked, outcome: "client_revoked"},
+		{cert: untrusted, outcome: "client_unknown_authority"},
+		{cert: good, outcome: "verified_client", wantOK: true},
+	} {
+		t.Run(cas.outcome, func(t *testing.T) {
+			tr := &http3.Transport{TLSClientConfig: f.clientTLS(cas.cert)}
+			defer tr.Close()
+			resp, err := (&http.Client{Transport: tr, Timeout: 3 * time.Second}).Get("https://" + f.addr + "/")
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+			if (err == nil) != cas.wantOK || cas.wantOK && (resp.StatusCode != http.StatusNoContent || resp.ProtoMajor != 3) {
+				t.Fatalf("QUIC request outcome = %+v, %v", resp, err)
+			}
+			proto := ""
+			if cas.wantOK {
+				proto = "h3"
+			}
+			f.wantAuthObservation("quic", "handshake", cas.outcome, proto)
+		})
+	}
+}
+
 func TestHTTP3RequiresConfiguredClientCertificate(t *testing.T) {
 	dir := t.TempDir()
 	serverCertPath, serverKeyPath := writeSelfSigned(t, dir, "h3-mtls-server", "localhost")

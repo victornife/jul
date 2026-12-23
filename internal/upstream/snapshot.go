@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"jul/internal/affinity"
+	"jul/internal/backendtls"
 	"jul/internal/config"
 )
 
@@ -41,11 +42,12 @@ func (m MemberHealth) MatchesHTTPProbe(cfg config.HealthCheckConfig) bool {
 }
 
 type PoolHealth struct {
-	Members    []MemberHealth
-	Total      int
-	Dynamic    bool
-	Interval   time.Duration
-	Superseded bool
+	Members     []MemberHealth
+	Total       int
+	Dynamic     bool
+	Interval    time.Duration
+	Superseded  bool
+	TLSEvidence *backendtls.TransportEvidence
 }
 
 // ReadHealth reads only this published pool's membership, without reserving
@@ -59,12 +61,13 @@ func (s *PoolSnapshot) ReadHealth(limit int) (PoolHealth, func() bool) {
 		members = *epoch
 	}
 	policy := p.Policy()
+	probeTLS := p.probeTLS.Load()
 	current := func() bool {
 		select {
 		case <-p.Done():
 			return false
 		default:
-			return p.backends.Load() == epoch && p.Policy() == policy
+			return p.backends.Load() == epoch && p.Policy() == policy && p.probeTLS.Load() == probeTLS
 		}
 	}
 	if !s.dynamic && s.memberEpoch != epoch {
@@ -75,6 +78,7 @@ func (s *PoolSnapshot) ReadHealth(limit int) (PoolHealth, func() bool) {
 	out := PoolHealth{
 		Members: make([]MemberHealth, 0, min(len(members), max(0, limit))),
 		Total:   len(members), Dynamic: s.dynamic, Interval: time.Duration(p.probeInterval.Load()),
+		TLSEvidence: probeTLS,
 	}
 	capacity := policy.MaxActivePerBackend()
 	for _, b := range members[:cap(out.Members)] {

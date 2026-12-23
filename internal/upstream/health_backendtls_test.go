@@ -364,9 +364,11 @@ func TestPrivateCABackendIsBothReachableAndHealthy(t *testing.T) {
 	})
 	defer reg.CloseAll()
 
-	if _, err := reg.For(t.Context(), up, "https"); err != nil {
+	pool, err := reg.For(t.Context(), up, "https")
+	if err != nil {
 		t.Fatalf("registry.For: %v", err)
 	}
+	activated := time.Now()
 	reg.Commit()
 	reg.Activate()
 
@@ -390,6 +392,14 @@ func TestPrivateCABackendIsBothReachableAndHealthy(t *testing.T) {
 		select {
 		case ok := <-probes:
 			if ok {
+				view, current := pool.Snapshot().ReadHealth(1)
+				if !current() || view.TLSEvidence == nil || len(view.Members) != 1 {
+					t.Fatal("published pool did not retain the probe transport and its member")
+				}
+				evidence, truncated := view.TLSEvidence.Recent(activated, time.Now())
+				if len(evidence) == 0 || evidence[0].Outcome != "verified_server" || truncated {
+					t.Fatalf("probe evidence = %+v, want a verified backend", evidence)
+				}
 				return
 			}
 		case <-deadline:

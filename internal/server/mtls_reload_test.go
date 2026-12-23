@@ -6,7 +6,9 @@ package server
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"io"
 	"net"
@@ -18,6 +20,7 @@ import (
 
 	"jul/internal/config"
 	"jul/internal/lifecycle"
+	"jul/internal/middleware"
 	"jul/internal/redact"
 	"jul/internal/upstream"
 )
@@ -32,6 +35,8 @@ type mtlsReloadFixture struct {
 	reload  chan ReloadRequest
 	crlPath string
 	ca      *caFixture
+	server  *Server
+	roots   *x509.CertPool
 	mu      sync.Mutex
 	crlNext map[string]time.Time
 }
@@ -42,6 +47,11 @@ func newMTLSReloadFixture(t *testing.T, revoked ...int64) *mtlsReloadFixture {
 
 func newMTLSReloadFixtureWithHandler(t *testing.T, handler http.Handler, revoked ...int64) *mtlsReloadFixture {
 	t.Helper()
+	return newMTLSReloadFixtureWithTransport(t, handler, false, revoked...)
+}
+
+func newMTLSReloadFixtureWithTransport(t *testing.T, handler http.Handler, http3 bool, revoked ...int64) *mtlsReloadFixture {
+	t.Helper()
 	dir := t.TempDir()
 	ca := newCA(t)
 	caFile := writePEM(t, dir, "ca.pem", ca.pem)
@@ -49,6 +59,14 @@ func newMTLSReloadFixtureWithHandler(t *testing.T, handler http.Handler, revoked
 	cert, key := writeSelfSigned(t, dir, "srv", "a.example.com")
 	f.cfg = tlsCfgFor(f.addr, cert, key, "a.example.com")
 	f.cfg.Servers[0].TLS.ClientAuth = &config.ClientAuthConfig{Mode: "require", CAFile: caFile, CRLFile: f.crlPath}
+	if http3 {
+		f.cfg.Servers[0].HTTP3 = &config.HTTP3Config{Enabled: true}
+	}
+	f.roots = x509.NewCertPool()
+	serverPEM, err := os.ReadFile(cert)
+	if err != nil || !f.roots.AppendCertsFromPEM(serverPEM) {
+		t.Fatalf("load test server root: %v", err)
+	}
 
 	f.src = &stubSource{}
 	f.src.set(f.snapshot(), nil)
@@ -56,6 +74,7 @@ func newMTLSReloadFixtureWithHandler(t *testing.T, handler http.Handler, revoked
 		return map[string]http.Handler{f.addr: handler}, 1, func() (upstream.SnapshotMap, func()) { return nil, nil }, func() {}, nil
 	}
 	srv := New(f.snapshot(), nil, lifecycle.Fingerprint{}, quietLogger(), factory, f.src, func(context.Context, *config.Config) error { return nil })
+	f.server = srv
 	srv.CRLNextUpdateHook = func(m map[string]time.Time) {
 		f.mu.Lock()
 		f.crlNext = m
@@ -80,6 +99,135 @@ func newMTLSReloadFixtureWithHandler(t *testing.T, handler http.Handler, revoked
 	}
 	t.Fatal("TLS listener never became reachable")
 	return nil
+}
+
+func TestClientAuthHistoryReportsEvictionNotFullCapacity(t *testing.T) {
+	now := time.Now()
+	h := &clientAuthHistory{}
+	bound := BoundListenerInfo{clientAuthHistory: h}
+	add := func(activation uint64, sni string) {
+		h.add(activation, clientAuthRecord{ClientAuthObservation: ClientAuthObservation{At: now}, sni: clientAuthName(sni)})
+	}
+	add(1, "displaced.example")
+	for range clientAuthHistorySize - 1 {
+		add(1, "other.example")
+	}
+	if got, truncated := bound.ClientAuthObservations(1, "displaced.example", now); len(got) != 1 || truncated {
+		t.Fatalf("full history was not yet truncated: events=%+v truncated=%t", got, truncated)
+	}
+	add(1, "other.example")
+	if got, truncated := bound.ClientAuthObservations(1, "displaced.example", now); len(got) != 0 || !truncated {
+		t.Fatalf("eviction is not an empty complete history: events=%+v truncated=%t", got, truncated)
+	}
+	add(2, "displaced.example")
+	if got, truncated := bound.ClientAuthObservations(2, "displaced.example", now); len(got) != 1 || truncated {
+		t.Fatalf("truncation leaked into a new activation: events=%+v truncated=%t", got, truncated)
+	}
+}
+
+func TestClientAuthHandshakeEvidence(t *testing.T) {
+	open := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	protected := middleware.ClientCert(true, "")(open)
+	f := newMTLSReloadFixtureWithHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/protected" {
+			protected.ServeHTTP(w, r)
+			return
+		}
+		open.ServeHTTP(w, r)
+	}), 13)
+	_, valid := f.ca.clientCert(t, "valid", 10, []string{"allowed.example"}, nil)
+	_, wrongSAN := f.ca.clientCert(t, "wrong-san", 11, []string{"other.example"}, nil)
+	_, wrongCA := newNamedCA(t, "untrusted test root").clientCert(t, "wrong-ca", 12, nil, nil)
+	_, revoked := f.ca.clientCert(t, "revoked", 13, []string{"allowed.example"}, nil)
+	expired := valid
+	leaf := *valid.Leaf
+	leaf.NotAfter = time.Now().Add(-time.Minute)
+	der, err := x509.CreateCertificate(rand.Reader, &leaf, f.ca.cert, leaf.PublicKey, f.ca.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expired.Certificate = [][]byte{der}
+	expired.Leaf = nil
+
+	request := func(cert tls.Certificate, path string, h2 bool, wantStatus int) {
+		t.Helper()
+		tr := &http.Transport{ForceAttemptHTTP2: h2, TLSClientConfig: f.clientTLS(cert)}
+		defer tr.CloseIdleConnections()
+		resp, err := (&http.Client{Transport: tr, Timeout: 3 * time.Second}).Get("https://" + f.addr + path)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		if wantStatus == 0 {
+			if err == nil {
+				t.Fatal("expected the real handshake to fail")
+			}
+			return
+		}
+		if err != nil || resp.StatusCode != wantStatus || (resp.ProtoMajor == 2) != h2 {
+			t.Fatalf("status/protocol: response=%+v error=%v", resp, err)
+		}
+	}
+	request(tls.Certificate{}, "/", false, 0)
+	f.wantAuthObservation("tcp", "handshake", "client_certificate_missing", "")
+	old := f.server.LiveSnapshot()
+	ca := f.cfg.Servers[0].TLS.ClientAuth
+	ca.Mode, ca.VerifySAN = "request", []string{"allowed.example"}
+	if r := f.doReload("observe-optional-auth"); r.Outcome != ReloadAppliedLive {
+		t.Fatalf("reload: %+v", r)
+	}
+	live := f.server.LiveSnapshot()
+	bound := live.Listeners[f.addr]
+	if live.ActivationID == old.ActivationID || bound.ClientAuthPolicy().Mode != "request" ||
+		old.Listeners[f.addr].ClientAuthPolicy().Mode != "require" {
+		t.Fatal("client-auth summary did not follow the installed publication")
+	}
+	if got, _ := bound.ClientAuthObservations(live.ActivationID, "a.example.com", time.Now()); len(got) != 0 {
+		t.Fatalf("old handshakes crossed activation: %+v", got)
+	}
+	request(tls.Certificate{}, "/", true, http.StatusNoContent)
+	f.wantAuthObservation("tcp", "handshake", "anonymous", "h2")
+	request(tls.Certificate{}, "/protected", false, http.StatusForbidden)
+	f.wantAuthObservation("tcp", "http_enforcement", "client_certificate_required", "")
+	request(valid, "/protected", true, http.StatusNoContent)
+	f.wantAuthObservation("tcp", "handshake", "verified_client", "h2")
+	for _, cas := range []struct {
+		cert tls.Certificate
+		want string
+	}{
+		{wrongCA, "client_unknown_authority"},
+		{expired, "client_invalid_validity_period"},
+		{wrongSAN, "client_san_mismatch"},
+		{revoked, "client_revoked"},
+	} {
+		request(cas.cert, "/", false, 0)
+		f.wantAuthObservation("tcp", "handshake", cas.want, "")
+	}
+	if got, _ := bound.ClientAuthObservations(live.ActivationID, "not-the-observed-sni.example", time.Now()); len(got) != 0 {
+		t.Fatalf("a different SNI disclosed a handshake: %+v", got)
+	}
+}
+
+func (f *mtlsReloadFixture) clientTLS(cert tls.Certificate) *tls.Config {
+	return &tls.Config{
+		RootCAs: f.roots, ServerName: "a.example.com", MinVersion: tls.VersionTLS12,
+		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &cert, nil },
+	}
+}
+
+func (f *mtlsReloadFixture) wantAuthObservation(transport, stage, outcome, protocol string) {
+	f.t.Helper()
+	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		live := f.server.LiveSnapshot()
+		evs, _ := live.Listeners[f.addr].ClientAuthObservations(live.ActivationID, "a.example.com", time.Now())
+		for _, ev := range evs {
+			if ev.Transport == transport && ev.Stage == stage && ev.Outcome == outcome && (protocol == "" || ev.Protocol == protocol) {
+				return
+			}
+		}
+	}
+	live := f.server.LiveSnapshot()
+	evs, _ := live.Listeners[f.addr].ClientAuthObservations(live.ActivationID, "", time.Now())
+	f.t.Fatalf("no %s %s %s %s observation for a.example.com; all events=%+v", transport, stage, outcome, protocol, evs)
 }
 
 func TestLongLivedMTLSStreamSurvivesClientRevocation(t *testing.T) {

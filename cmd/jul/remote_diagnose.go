@@ -20,6 +20,7 @@ type remoteDiagnoseFlags struct {
 	method, scheme, host, path, listen, requestID, intended string
 	question                                                string
 	pool, poolScheme                                        string
+	routeID                                                 string
 	eventID, traceID                                        string
 	applyID                                                 string
 	sni                                                     string
@@ -41,8 +42,9 @@ func newRemoteDiagnoseFlagSet() (*flag.FlagSet, *remoteCommon, *remoteDiagnoseFl
 	fs.StringVar(&f.scheme, "scheme", "", "request scheme: http (default) or https for TLS")
 	// Empty sends no question, so the route question also works against a
 	// server that predates the field.
-	fs.StringVar(&f.question, "question", "", "what to diagnose: route (default), cache, upstream, traffic, waf, reload, disk, tls, or grpc")
-	fs.StringVar(&f.pool, "pool", "", "named serving upstream for --question upstream")
+	fs.StringVar(&f.question, "question", "", "what to diagnose: route (default), cache, upstream, traffic, waf, reload, disk, tls, backend_tls, or grpc")
+	fs.StringVar(&f.pool, "pool", "", "named serving upstream for --question upstream or backend_tls")
+	fs.StringVar(&f.routeID, "route-id", "", "stable route identifier for --question backend_tls")
 	fs.StringVar(&f.poolScheme, "pool-scheme", "", "upstream transport: http (default) or https")
 	fs.StringVar(&f.eventID, "event-id", "", "Jul-issued WAF event ID")
 	fs.StringVar(&f.traceID, "trace-id", "", "WAF trace ID hint (not an event identity)")
@@ -80,8 +82,18 @@ func cmdRemoteDiagnose(args []string) int {
 	reloadQuestion := question == adminapi.DiagnosisQuestionReload
 	diskQuestion := question == adminapi.DiagnosisQuestionDisk
 	tlsQuestion := question == adminapi.DiagnosisQuestionTLS
-	if tlsQuestion && (strings.TrimSpace(f.sni) == "" || strings.TrimSpace(f.listen) == "") {
-		return renderUsageError(common.json, "diagnose", "--listen and --sni are required for the tls question")
+	backendTLSQuestion := question == adminapi.DiagnosisQuestionBackendTLS
+	if backendTLSQuestion && (strings.TrimSpace(f.routeID) == "") == (strings.TrimSpace(f.pool) == "") {
+		return renderUsageError(common.json, "diagnose", "the backend_tls question requires exactly one of --route-id or --pool")
+	}
+	if !backendTLSQuestion && strings.TrimSpace(f.routeID) != "" {
+		return renderUsageError(common.json, "diagnose", "--route-id applies to the backend_tls question only")
+	}
+	if tlsQuestion && strings.TrimSpace(f.listen) == "" {
+		return renderUsageError(common.json, "diagnose", "--listen is required for the tls question")
+	}
+	if f.tlsCheck && strings.TrimSpace(f.sni) == "" {
+		return renderUsageError(common.json, "diagnose", "--sni is required for --tls-check")
 	}
 	if !tlsQuestion && (f.sni != "" || f.tlsCheck) {
 		return renderUsageError(common.json, "diagnose", "--sni and --tls-check apply to the tls question only")
@@ -113,7 +125,7 @@ func cmdRemoteDiagnose(args []string) int {
 	if upstreamQuestion && strings.TrimSpace(f.pool) == "" {
 		return renderUsageError(common.json, "diagnose", "--pool is required for the upstream question")
 	}
-	standalone := reloadQuestion || wafQuestion || tlsQuestion || upstreamQuestion && strings.TrimSpace(f.requestID) == ""
+	standalone := reloadQuestion || wafQuestion || tlsQuestion || backendTLSQuestion || upstreamQuestion && strings.TrimSpace(f.requestID) == ""
 	if !standalone && (strings.TrimSpace(f.host) == "" || strings.TrimSpace(f.path) == "") {
 		return renderUsageError(common.json, "diagnose", "--host and --path are required")
 	}
@@ -142,7 +154,7 @@ func cmdRemoteDiagnose(args []string) int {
 		RequestID: f.requestID, IntendedTarget: f.intended,
 		SentUnder: optionalTarget(f.sentVersion, f.sentBoot),
 		Target:    optionalTarget(f.targetVersion, f.targetBoot),
-		Pool:      f.pool, PoolScheme: f.poolScheme,
+		Pool:      f.pool, PoolScheme: f.poolScheme, RouteID: f.routeID,
 		EventID: f.eventID, TraceID: f.traceID, ApplyID: f.applyID, SNI: f.sni, TLSCheck: f.tlsCheck,
 	}
 	if standalone {
@@ -167,7 +179,7 @@ func cmdRemoteDiagnose(args []string) int {
 		return renderRemoteError(common.json, "diagnose", err, r.RequestID)
 	}
 	switch question {
-	case adminapi.DiagnosisQuestionUpstream, adminapi.DiagnosisQuestionTraffic, adminapi.DiagnosisQuestionWAF, adminapi.DiagnosisQuestionReload, adminapi.DiagnosisQuestionDisk, adminapi.DiagnosisQuestionTLS, adminapi.DiagnosisQuestionGRPC:
+	case adminapi.DiagnosisQuestionUpstream, adminapi.DiagnosisQuestionTraffic, adminapi.DiagnosisQuestionWAF, adminapi.DiagnosisQuestionReload, adminapi.DiagnosisQuestionDisk, adminapi.DiagnosisQuestionTLS, adminapi.DiagnosisQuestionBackendTLS, adminapi.DiagnosisQuestionGRPC:
 		if d.Scope.Question != question {
 			return renderRemoteError(common.json, "diagnose", errors.New("the server answered a different diagnosis question"), r.RequestID)
 		}
@@ -234,6 +246,29 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 		fmt.Fprintf(w, "Listener %s, SNI %s: intent %s; handshake %s\n", d.Scope.Listen, d.Scope.SNI, d.TLS.Intent, d.TLS.Handshake)
 		if d.TLS.Fingerprint != "" {
 			fmt.Fprintf(w, "Installed leaf SHA-256: %s; validity %s to %s\n", d.TLS.Fingerprint, d.TLS.NotBefore, d.TLS.NotAfter)
+		}
+		if auth := d.TLS.ClientAuth; auth != nil {
+			fmt.Fprintf(w, "Installed client authentication: %s; CA entries %d, CRLs %d, SAN entries %d; shared listener %t; protected locations %t; HTTP/3 %s\n",
+				auth.Mode, auth.CAEntries, auth.CRLs, auth.SANEntries, auth.SharedListener, auth.HasProtectedLocations, auth.HTTP3)
+			fmt.Fprintf(w, "Local client-auth evidence: %s (truncated: %t)\n", auth.State, auth.Truncated)
+			for _, event := range auth.Observations {
+				fmt.Fprintf(w, "  %s: %s on %s %s: %s\n", event.Time, event.Stage, event.Transport, event.Protocol, event.Outcome)
+			}
+			if b := d.BackendTLS; b != nil {
+				fmt.Fprintf(w, "Backend TLS: %s transport %s; %s policy; trust mode %s; minimum TLS %s; server verification disabled %t\n",
+					b.Source, b.Transport, b.PolicySource, b.CAMode, b.MinVersion, b.VerificationDisabled)
+				if b.ServerName != "" {
+					fmt.Fprintf(w, "Expected server name: %s\n", b.ServerName)
+				}
+				fmt.Fprintf(w, "Peer identity requirements: %d; client credential installed: %t\n", b.PeerIdentityCount, b.ClientInstalled)
+				if b.ClientNotBefore != "" || b.ClientNotAfter != "" {
+					fmt.Fprintf(w, "Client credential validity: %s to %s\n", b.ClientNotBefore, b.ClientNotAfter)
+				}
+				fmt.Fprintf(w, "Recent backend evidence: %s (truncated: %t)\n", b.State, b.Truncated)
+				for _, event := range b.Observations {
+					fmt.Fprintf(w, "  %s: %s %s: %s\n", event.Time, event.Source, event.Member, event.Outcome)
+				}
+			}
 		}
 	}
 	for _, ev := range d.Evidence {

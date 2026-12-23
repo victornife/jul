@@ -55,6 +55,10 @@ func NewGRPCProxy(ctx context.Context, _ config.ServerConfig, loc config.Locatio
 	if err != nil {
 		return nil, err
 	}
+	var tlsEvidence *backendtls.TransportEvidence
+	if tlsBackend && loc.RouteID != nil && *loc.RouteID != "" {
+		tlsEvidence = backendtls.NewTransportEvidence(policy, "grpc")
+	}
 
 	// max_connections_per_backend is deliberately not applied here. One HTTP/2
 	// connection carries every stream to a backend, so a socket bound would not
@@ -70,11 +74,12 @@ func NewGRPCProxy(ctx context.Context, _ config.ServerConfig, loc config.Locatio
 		FlushInterval: -1,
 		BufferPool:    defaultProxyBufferPool,
 		Transport: &grpcBalancingTransport{
-			pool:       pool,
-			base:       transport,
-			log:        log,
-			onStream:   onStream,
-			tlsBackend: tlsBackend,
+			pool:        pool,
+			base:        transport,
+			log:         log,
+			onStream:    onStream,
+			tlsBackend:  tlsBackend,
+			tlsEvidence: tlsEvidence,
 		},
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
@@ -106,6 +111,7 @@ func NewGRPCProxy(ctx context.Context, _ config.ServerConfig, loc config.Locatio
 	})
 	h.inputIdentity = "tls:" + policy.Fingerprint()
 	h.inputRootCAs = policy.ClientConfig().RootCAs
+	h.tlsEvidence = tlsEvidence
 	return h, nil
 }
 
@@ -121,7 +127,8 @@ type grpcBalancingTransport struct {
 	// tlsBackend records that the route is configured for TLS gRPC. A backend
 	// whose scheme is not https is refused rather than dialled: nothing may
 	// move a call from TLS gRPC to cleartext h2c.
-	tlsBackend bool
+	tlsBackend  bool
+	tlsEvidence *backendtls.TransportEvidence
 }
 
 // grpcRoundTripper keeps the production HTTP/2 transport replaceable by a
@@ -166,7 +173,14 @@ func (t *grpcBalancingTransport) RoundTrip(req *http.Request) (*http.Response, e
 	req.URL.Scheme = b.URL.Scheme
 	req.URL.Host = b.URL.Host
 
+	var tlsStart time.Time
+	if t.tlsEvidence != nil {
+		tlsStart = time.Now()
+	}
 	resp, err := t.base.RoundTrip(req)
+	if t.tlsEvidence != nil && ctx.Err() == nil {
+		t.tlsEvidence.RecordHTTP(upstream.AttemptLabel(b.Identity()), tlsStart, resp, err)
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			record("unattributed")

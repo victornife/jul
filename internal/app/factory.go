@@ -23,6 +23,7 @@ import (
 
 	"jul/internal/admin"
 	"jul/internal/auth"
+	"jul/internal/backendtls"
 	"jul/internal/cache"
 	"jul/internal/clientaddr"
 	"jul/internal/config"
@@ -620,7 +621,7 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 		staticOpts.Encoders = c.Compression.Encoders
 	}
 
-	recordHandlerInput := func(h http.Handler, routeID string) error {
+	recordHandlerInput := func(h http.Handler, reloadRouteID string, loc config.LocationConfig) error {
 		source, ok := h.(interface {
 			ReloadInputIdentity() (string, *x509.CertPool)
 		})
@@ -635,7 +636,14 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 		if tlsSource, ok := h.(interface{ ReloadTLSWithoutName() string }); ok {
 			withoutName = tlsSource.ReloadTLSWithoutName()
 		}
-		gen.handlerInputs = append(gen.handlerInputs, server.LoadedHandlerInput{RouteID: routeID, Identity: identity, RootCAs: roots, TLSWithoutName: withoutName})
+		loaded := server.LoadedHandlerInput{RouteID: reloadRouteID, Identity: identity, RootCAs: roots, TLSWithoutName: withoutName}
+		if tlsSource, ok := h.(interface {
+			InstalledBackendTLS() *backendtls.TransportEvidence
+		}); ok && loc.RouteID != nil && !loc.Withdrawn {
+			loaded.TLSRouteID = *loc.RouteID
+			loaded.TLSEvidence = tlsSource.InstalledBackendTLS()
+		}
+		gen.handlerInputs = append(gen.handlerInputs, loaded)
 		return nil
 	}
 
@@ -680,7 +688,7 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 				if c, ok := h.(io.Closer); ok {
 					gen.Stage(c)
 				}
-				if err := recordHandlerInput(h, ""); err != nil {
+				if err := recordHandlerInput(h, "", loc); err != nil {
 					return nil, err
 				}
 				return h, nil
@@ -701,7 +709,7 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 			if loc.BackendTLS != nil && loc.RouteID != nil {
 				routeID = *loc.RouteID
 			}
-			if err := recordHandlerInput(h, routeID); err != nil {
+			if err := recordHandlerInput(h, routeID, loc); err != nil {
 				return nil, err
 			}
 			return withCache(srv, loc, h, router.ActionProxy), nil
@@ -732,7 +740,7 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 			if loc.RouteID != nil {
 				id = *loc.RouteID
 			}
-			if err := recordHandlerInput(h, id); err != nil {
+			if err := recordHandlerInput(h, id, loc); err != nil {
 				return nil, err
 			}
 			return h, nil

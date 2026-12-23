@@ -5,8 +5,11 @@ package admin
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -20,11 +23,100 @@ import (
 	"jul/internal/upstream"
 )
 
+func TestDiagnoseTLSReadsBoundPreHTTPEvidence(t *testing.T) {
+	addr := adminFreeAddr(t)
+	cert, key := writeAdminTestCert(t, t.TempDir(), "listener")
+	_, _, caFile := writeAdminTestCA(t, t.TempDir())
+	pem, err := os.ReadFile(cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(pem) {
+		t.Fatal("invalid fixture server certificate")
+	}
+	cfg := &config.Config{
+		Global: config.GlobalConfig{ShutdownTimeout: config.Duration(time.Second)},
+		Servers: []config.ServerConfig{{
+			Listen: addr,
+			TLS: &config.TLSConfig{Enabled: true, Cert: cert, Key: key,
+				ClientAuth: &config.ClientAuthConfig{Mode: "require", CAFile: caFile}},
+			Locations: []config.LocationConfig{{RequireClientCert: true}},
+		}},
+	}
+	serving := server.New(cfg, cfg, lifecycle.ComputeFingerprint(cfg), slog.New(slog.DiscardHandler),
+		func(context.Context, *config.Config) (map[string]http.Handler, uint64, func() (upstream.SnapshotMap, func()), func(), error) {
+			return map[string]http.Handler{addr: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				t.Error("a missing client certificate reached HTTP")
+				w.WriteHeader(http.StatusNoContent)
+			})}, 1, func() (upstream.SnapshotMap, func()) { return nil, nil }, nil, nil
+		}, nil, nil)
+	ready := make(chan struct{})
+	serving.OnInitialGenerationReady = func() { close(ready) }
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- serving.Run(ctx, nil, redact.State{}) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("TLS listener did not publish")
+	}
+	client := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{
+		TLSClientConfig: &tls.Config{ServerName: "localhost", RootCAs: roots},
+	}}
+	t.Cleanup(client.CloseIdleConnections)
+	resp, err := client.Get("https://" + addr + "/")
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+	if err == nil {
+		t.Fatal("a required-client listener accepted an anonymous connection")
+	}
+	f := newDiagnoseFixture()
+	deps := f.deps()
+	deps.LiveSnapshot = serving.LiveSnapshot
+	s := newTestServer(t, config.AdminConfig{}, deps)
+	body := `{"question":"tls","listen":"` + addr + `"}`
+	for deadline := time.Now().Add(time.Second); ; time.Sleep(time.Millisecond) {
+		code, d, raw := diagnoseRequest(t, s, body, t.Context())
+		if code != http.StatusOK || d.TLS == nil || d.TLS.ClientAuth == nil {
+			t.Fatalf("listener finding = %d %+v", code, d)
+		}
+		r := d.TLS.ClientAuth
+		if d.Code != adminapi.DiagnosisTLSClientAuthObserved || r.Mode != "require" || !r.HasProtectedLocations || d.TLS.Fingerprint != "" {
+			t.Fatalf("did not read the installed listener policy without SNI: %+v", d)
+		}
+		if len(r.Observations) != 0 {
+			if len(r.Observations) != 1 || r.Observations[0].Outcome != "client_certificate_missing" ||
+				r.Observations[0].Stage != "handshake" || r.Observations[0].Transport != "tcp" {
+				t.Fatalf("missing typed TLS owner evidence: %+v", r)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("did not read the real TLS failure: %s", raw)
+		}
+	}
+	statusOnly := rbac.WithIdentity(t.Context(), rbac.Identity{Principal: "status", Permissions: []rbac.Permission{rbac.StatusRead}})
+	_, denied, _ := diagnoseRequest(t, s, body, statusOnly)
+	if denied.TLS == nil || denied.TLS.ClientAuth == nil || denied.TLS.ClientAuth.State != "permission_denied" ||
+		len(denied.TLS.ClientAuth.Observations) != 0 {
+		t.Fatalf("status-only scope disclosed handshake history: %+v", denied)
+	}
+}
+
 func TestDiagnoseTLSRejectsUnscopedRequest(t *testing.T) {
 	f := newDiagnoseFixture()
 	s := newTestServer(t, config.AdminConfig{}, f.deps())
 	for _, body := range []string{
 		`{"question":"tls","sni":"safe.example"}`,
+		`{"question":"tls","listen":"127.0.0.1:8443","tls_check":true}`,
 		`{"question":"tls","listen":"127.0.0.1:8443","sni":"127.0.0.1"}`,
 		`{"question":"tls","listen":"127.0.0.1:8443","sni":"safe.example:8443"}`,
 		`{"question":"tls","listen":"127.0.0.1:8443","sni":"*.example"}`,
@@ -101,6 +193,13 @@ func TestDiagnoseTLSInstalledListener(t *testing.T) {
 			if got.Code != tc.code || got.TLS.Intent != "file" || len(got.TLS.Fingerprint) != 64 ||
 				got.TLS.Handshake != "not_observed" || len(got.NextCheck.Jul) != 2 {
 				t.Fatalf("passive finding = %+v, TLS = %+v", got, got.TLS)
+			}
+			listenerOnly := input
+			listenerOnly.Scope.SNI = ""
+			whole := s.readTLSDiagnosis(t.Context(), live, listenerOnly, authorized, true, false)
+			if whole.Code != adminapi.DiagnosisTLSClientAuthObserved || whole.TLS.ClientAuth.Mode != "none" ||
+				whole.TLS.Fingerprint != "" || whole.TLS.Handshake != "not_observed" || len(whole.NextCheck.Jul) != 1 {
+				t.Fatalf("listener-only diagnosis selected or checked a leaf: %+v", whole.TLS)
 			}
 			input.Scope.TLSCheck = true
 			stale := live
