@@ -26,6 +26,7 @@ import (
 	"jul/internal/cache"
 	"jul/internal/config"
 	"jul/internal/rbac"
+	"jul/internal/server"
 )
 
 const (
@@ -36,7 +37,23 @@ const (
 	defaultCachePurgeTimeout = 10 * time.Second
 	maxCachePurgeTimeout     = 30 * time.Second
 	diskPurgeLedgerFilename  = ".jul-cache-purge-ledger"
+	guidedPreviewPrefix      = "cpt2."
 )
+
+var errCachePurgeServingChanged = errors.New("serving target changed; diagnose the request again before purging")
+
+func (s *Server) cachePurgeTarget(live server.LiveSnapshot) string {
+	target := s.diagnosisTarget(live)
+	if live.EffectiveConfig == nil || target.BootID == "" || target.Generation == 0 || target.ServingVersion == "" {
+		return ""
+	}
+	return fmt.Sprintf("%q:%d:%d:%q", target.BootID, target.Generation, live.ActivationID, target.ServingVersion)
+}
+
+func (s *Server) verifyLiveCacheReview(r *http.Request) bool {
+	return s.requestAdminSnapshot(r) == s.currentAuth() &&
+		callerHas(r, rbac.CachePurge) && callerHas(r, rbac.ObservabilityRead)
+}
 
 // ScopedPurger is the rich cache invalidation interface implemented by
 // *cache.Cache (#621, ADR 0027). Minimal test doubles that implement only
@@ -440,11 +457,25 @@ func (s *Server) handleV1CachePurgePreview(w http.ResponseWriter, r *http.Reques
 		writeAPIError(w, r, apiErr)
 		return
 	}
+	var target string
 	cfg := s.activeCacheConfig()
+	if req.DiagnosisToken != "" {
+		live := s.liveSnapshot()
+		cfg, target = live.EffectiveConfig, s.cachePurgeTarget(live)
+	}
 	normSel, err := cache.ParseSelector(toCacheSelector(req.Selector), cfg)
 	if err != nil {
 		writeAPIError(w, r, selectorErrorToAPIError(err))
 		return
+	}
+	principal := s.callerPrincipal(r)
+	digestHex := normSel.DigestHex()
+	if req.DiagnosisToken != "" {
+		_, broad, ok := s.verifyPreviewToken(req.DiagnosisToken, principal, "diagnosis:"+target+":"+digestHex, time.Now())
+		if target == "" || !ok || broad || normSel.BroadScope || !s.verifyLiveCacheReview(r) {
+			writeAPIError(w, r, adminapi.Errorf(adminapi.CodeStaleEvidence, "The cache diagnosis no longer authorizes this selector on the serving target. Diagnose the request again."))
+			return
+		}
 	}
 
 	now := time.Now().UTC()
@@ -477,9 +508,18 @@ func (s *Server) handleV1CachePurgePreview(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	principal := s.callerPrincipal(r)
-	digestHex := normSel.DigestHex()
-	token := s.mintPreviewToken(principal, digestHex, preview.BroadScope, preview.CacheSequence, preview.AsOf)
+	tokenDigest := digestHex
+	if target != "" {
+		if target != s.cachePurgeTarget(s.liveSnapshot()) || !s.verifyLiveCacheReview(r) || preview.BroadScope {
+			writeAPIError(w, r, adminapi.Errorf(adminapi.CodeStaleEvidence, "The diagnosis no longer permits a narrow purge of the serving target. Diagnose the request again."))
+			return
+		}
+		tokenDigest = "guided:" + target + ":" + digestHex
+	}
+	token := s.mintPreviewToken(principal, tokenDigest, preview.BroadScope, preview.CacheSequence, preview.AsOf)
+	if target != "" {
+		token = guidedPreviewPrefix + strings.TrimPrefix(token, "cpt1.")
+	}
 	redactedSel := fromCacheSelector(normSel.RedactedSummary())
 
 	samples := make([]adminapi.CacheResourceSample, 0, len(preview.Samples))
@@ -562,7 +602,14 @@ func (s *Server) handleV1CachePurge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var target string
+	previewToken := strings.TrimSpace(req.PreviewToken)
+	guided := strings.HasPrefix(previewToken, guidedPreviewPrefix)
 	cfg := s.activeCacheConfig()
+	if guided {
+		live := s.liveSnapshot()
+		cfg, target = live.EffectiveConfig, s.cachePurgeTarget(live)
+	}
 	normSel, err := cache.ParseSelector(toCacheSelector(req.Selector), cfg)
 	if err != nil {
 		s.recordAudit(r, "cache.purge", "cache", "failure", "rejected: invalid selector")
@@ -576,8 +623,18 @@ func (s *Server) handleV1CachePurge(w http.ResponseWriter, r *http.Request) {
 
 	var previewSeq uint64
 	previewWasBroad := false
-	if strings.TrimSpace(req.PreviewToken) != "" {
-		seq, wasBroad, ok := s.verifyPreviewToken(req.PreviewToken, principal, digestHex, now)
+	if previewToken != "" {
+		tokenDigest := digestHex
+		if guided {
+			previewToken = "cpt1." + strings.TrimPrefix(previewToken, guidedPreviewPrefix)
+			tokenDigest = "guided:" + target + ":" + digestHex
+		}
+		seq, wasBroad, ok := s.verifyPreviewToken(previewToken, principal, tokenDigest, now)
+		if guided && (!ok || target == "" || wasBroad || normSel.BroadScope || !s.verifyLiveCacheReview(r)) {
+			s.recordAudit(r, "cache.purge", "cache", "failure", "rejected: stale guided purge")
+			writeAPIError(w, r, adminapi.Errorf(adminapi.CodeStaleEvidence, "The guided cache preview no longer authorizes this selector on the serving target. Diagnose the request again."))
+			return
+		}
 		if !ok {
 			s.recordAudit(r, "cache.purge", "cache", "failure", "rejected: preview_token mismatch or expired")
 			writeAPIError(w, r, adminapi.Errorf(adminapi.CodeInvalidRequest,
@@ -747,6 +804,11 @@ func (s *Server) handleV1CachePurge(w http.ResponseWriter, r *http.Request) {
 		s.purgeLedger.mu.Unlock()
 		return
 	}
+	if guided && (target != s.cachePurgeTarget(s.liveSnapshot()) || !s.verifyLiveCacheReview(r)) {
+		s.purgeLedger.mu.Unlock()
+		writeAPIError(w, r, adminapi.Errorf(adminapi.CodeStaleEvidence, "%s", errCachePurgeServingChanged))
+		return
+	}
 
 	var evictedRec *cachePurgeRecord
 	evictIdx := -1
@@ -870,6 +932,9 @@ func (s *Server) handleV1CachePurge(w http.ResponseWriter, r *http.Request) {
 			CommitFence: func(fenceGen uint64, resourceIDs []string, intent cache.PurgeRecoveryIntent) error {
 				s.purgeLedger.mu.Lock()
 				defer s.purgeLedger.mu.Unlock()
+				if guided && target != s.cachePurgeTarget(s.liveSnapshot()) {
+					return errCachePurgeServingChanged
+				}
 				prevFence := rec.Response.FenceSequence
 				prevResources := rec.MatchedResourceIDs
 				prevIntent := rec.RecoveryIntent

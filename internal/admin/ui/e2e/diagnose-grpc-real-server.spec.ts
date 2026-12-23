@@ -202,10 +202,10 @@ grpc = true
           )
           .toBe(200);
       };
-      const send = (id: string, body: string) =>
+      const send = (id: string, body: string, emptyResponse = false) =>
         fetch(`http://${listen}/v1/echo`, {
           method: "POST",
-          headers: { "X-Request-ID": id, "Content-Type": "application/json" },
+          headers: { "X-Request-ID": id, "Content-Type": "application/json", "Grpc-Metadata-Fixture-Empty-Unary": String(emptyResponse) },
           body,
           signal: AbortSignal.timeout(5000),
         });
@@ -281,8 +281,8 @@ grpc = true
         expect(rejected.status).toBe(400);
         await rejected.body?.cancel();
         await diagnose("grpc-rejected", "grpc.mapping_rejected");
-        const app = await send("grpc-application-status", '{"message":"unavailable"}');
-        expect(app.status).toBe(503);
+        const app = await send("grpc-application-status", '{"message":"fail"}');
+        expect(app.status).toBe(404);
         await app.body?.cancel();
         await diagnose(
           "grpc-application-status",
@@ -315,14 +315,25 @@ grpc = true
         await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
         expect(stable(DiagnosisSchema.parse(await (await nativeObserved).json()))).toEqual(stable(nativeFinding));
         await expect(page.getByRole("button", { name: "Review correction" })).toHaveCount(0);
+        const empty = await send("grpc-empty-ok", '{"message":"hello"}', true);
+        expect(empty.status).toBe(500);
+        await empty.body?.cancel();
+        const unattributed = await diagnose("grpc-empty-ok", "grpc.unattributed", "echo.EchoService.Echo");
+        expect(unattributed.evidence.find((e) => e.grpc_outcome)?.grpc_outcome?.grpc_status).toBeUndefined();
+        await page.getByLabel("Path (no query)").fill("/v1/echo");
+        await page.getByLabel("Request ID (X-Request-ID)").fill("grpc-empty-ok");
+        const emptyObserved = page.waitForResponse((res) => res.url().endsWith("/api/v1/diagnose"));
+        await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
+        expect(stable(DiagnosisSchema.parse(await (await emptyObserved).json()))).toEqual(stable(unattributed));
+        await expect(page.getByRole("button", { name: "Review correction" })).toHaveCount(0);
         const finding = await diagnose(
-          "grpc-before",
+          "grpc-application-status",
           "grpc.application_status",
           "echo.EchoService.Echo",
         );
         const access = await readFile(resolve(dir, `${authority}-access.jsonl`), "utf8");
         await page.getByLabel("Path (no query)").fill("/v1/echo");
-        await page.getByLabel("Request ID (X-Request-ID)").fill("grpc-before");
+        await page.getByLabel("Request ID (X-Request-ID)").fill("grpc-application-status");
         const observed = page.waitForResponse((res) => res.url().endsWith("/api/v1/diagnose"));
         await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
         expect(stable(DiagnosisSchema.parse(await (await observed).json()))).toEqual(
@@ -341,6 +352,11 @@ grpc = true
         await page.getByRole("button", { name: "Review correction" }).press("Enter");
         const reviewed = await reviewResponse;
         expect(reviewed.ok(), await reviewed.text()).toBe(true);
+        const refusedReview = await api.post("/api/v1/diagnose/proposal", {
+          data: { ...reviewed.request().postDataJSON(), finding: unattributed },
+        });
+        expect(refusedReview.ok()).toBe(false);
+        expect((await refusedReview.json()).error).toBeDefined();
         const review = RouteCorrectionProposalSchema.parse(await reviewed.json());
         if (review.schema !== "jul.selective-proposal.v1")
           throw new Error("Missing selective review");

@@ -6523,6 +6523,9 @@
       "CachePurgePreviewRequest": {
         "type": "object",
         "properties": {
+          "diagnosis_token": {
+            "type": "string"
+          },
           "include_samples": {
             "type": "boolean"
           },
@@ -8680,6 +8683,9 @@
             "properties": {
               "selector": {
                 "$ref": "#/components/schemas/CacheSelector"
+              },
+              "token": {
+                "type": "string"
               }
             },
             "required": [

@@ -69,6 +69,7 @@ type CachePurgePreviewRequest struct {
 	Selector       CacheSelector `json:"selector"`
 	MaxScanEntries int           `json:"max_scan_entries,omitempty"`
 	IncludeSamples bool          `json:"include_samples,omitempty"`
+	DiagnosisToken string        `json:"diagnosis_token,omitempty"`
 }
 
 // CachePurgePreviewResponse is the response body for POST /api/v1/cache/purge/preview.

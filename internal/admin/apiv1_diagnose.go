@@ -358,7 +358,8 @@ func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.D
 		return s.diagnoseStopped(ctx, in, reads)
 	}
 	after := s.liveSnapshot()
-	in.TargetChanged = after.Generation != live.Generation || s.servingVersionOf(after) != in.Target.ServingVersion
+	in.TargetChanged = after.Generation != live.Generation || s.servingVersionOf(after) != in.Target.ServingVersion ||
+		after.ActivationID != live.ActivationID
 	if scope.Question == adminapi.DiagnosisQuestionCache && authBefore != s.currentAuth() && in.Observation.State == diagnose.ObservationRead {
 		in.Observation = diagnose.Observation{State: diagnose.ObservationDenied}
 	}
@@ -370,7 +371,17 @@ func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.D
 		}
 	}
 	in.Provenance.EvidenceReads = reads
-	return diagnose.Diagnose(in), reads, nil
+	result := diagnose.Diagnose(in)
+	if review := result.CachePurge; review != nil {
+		target := s.cachePurgeTarget(live)
+		norm, err := cache.ParseSelector(toCacheSelector(review.Selector), live.EffectiveConfig)
+		if target == "" || err != nil {
+			result.CachePurge = nil
+		} else {
+			review.Token = s.mintPreviewToken(s.callerPrincipal(r), "diagnosis:"+target+":"+norm.DigestHex(), false, 0, time.Now())
+		}
+	}
+	return result, reads, nil
 }
 
 // startDiagnosisWorker returns nil when the principal already has a worker.

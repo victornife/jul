@@ -3582,7 +3582,9 @@ cache = true
     await page.getByRole("button", { name: "Preview invalidation scope" }).press("Enter");
     const reviewed = await preview;
     expect(reviewed.status()).toBe(200);
-    expect(reviewed.request().postDataJSON().selector).toEqual(selector);
+    const diagnosisToken = observed.cache_purge_review?.token;
+    expect(diagnosisToken).toBeTruthy();
+    expect(reviewed.request().postDataJSON()).toMatchObject({ selector, diagnosis_token: diagnosisToken });
     const prepared: { preview_token: string } = await reviewed.json();
     expect(prepared).toMatchObject({ broad_scope: false, matched_resources: 1 });
     const broadened = await client.post("/api/v1/cache/purge", {
@@ -3593,8 +3595,8 @@ cache = true
         confirm_broad: true,
       },
     });
-    expect(broadened.status(), await broadened.text()).toBe(400);
-    expect(await broadened.json()).toMatchObject({ error: { details: { field: "preview_token" } } });
+    expect(broadened.status(), await broadened.text()).toBe(409);
+    expect(await broadened.json()).toMatchObject({ error: { code: "stale_evidence" } });
     const broadWithoutOptIn = await client.post("/api/v1/cache/purge", {
       headers: { "Idempotency-Key": randomUUID() },
       data: { selector: { kind: "host", host: listen } },
@@ -3618,7 +3620,13 @@ cache = true
       expect(await sent.text()).toBe("cache fixture\n");
       expect(sent.headers.get("x-cache")).toBe(expected);
     }
-    const changedSource = source.replace("cache = true", "cache = false");
+    const nativePreview = () => client.post("/api/v1/cache/purge/preview", {
+      data: { selector, diagnosis_token: diagnosisToken },
+    });
+    const beforeReload = await nativePreview();
+    expect(beforeReload.status(), await beforeReload.text()).toBe(200);
+    const approval = await beforeReload.json();
+    const changedSource = source.replace(`proxy_pass = "http://${upstream}"`, `proxy_pass = "http://${upstream}/changed"`);
     if (authority === "managed") {
       const candidate = resolve(dir, "candidate.toml");
       await writeFile(candidate, changedSource, { mode: 0o600 });
@@ -3633,6 +3641,15 @@ cache = true
       return DiagnosisSchema.parse(await response.json());
     };
     await expect.poll(async () => (await staleFinding()).target.generation).not.toBe(observed.target.generation);
+    const stalePreview = await nativePreview();
+    expect(stalePreview.status(), await stalePreview.text()).toBe(409);
+    expect(await stalePreview.json()).toMatchObject({ error: { code: "stale_evidence" } });
+    const staleApproval = await client.post("/api/v1/cache/purge", {
+      headers: { "Idempotency-Key": randomUUID() },
+      data: { selector, preview_token: approval.preview_token },
+    });
+    expect(staleApproval.status(), await staleApproval.text()).toBe(409);
+    expect(await staleApproval.json()).toMatchObject({ error: { code: "stale_evidence" } });
     const stale = await staleFinding();
     expect(stale.code).toBe("evidence.stale_generation");
     expect(stale.cache_purge_review).toBeUndefined();

@@ -1016,6 +1016,7 @@ type remoteCachePurgeFlags struct {
 	keyFlag        string
 	allFlag        bool
 	previewToken   string
+	diagnosisToken string
 	confirmBroad   bool
 	retryOpID      string
 	idem           string
@@ -1043,6 +1044,7 @@ func newRemoteCachePurgeFlagSet(name string) (*flag.FlagSet, *remoteCommon, *rem
 	fs.StringVar(&opts.keyFlag, "key", "", "legacy exact internal cache key (METHOD\\nhost\\nrequest_uri)")
 	fs.BoolVar(&opts.allFlag, "all", false, "purge the entire node cache")
 	fs.StringVar(&opts.previewToken, "preview-token", "", "bind execution to a reviewed preview_token")
+	fs.StringVar(&opts.diagnosisToken, "diagnosis-token", "", "bind --preview to a cache diagnosis review token")
 	fs.BoolVar(&opts.confirmBroad, "confirm-broad", false, "explicitly confirm a broad (>= 100 matched resources, truncated scan, host, or all) cache purge")
 	fs.StringVar(&opts.retryOpID, "retry-operation-id", "", "retry an incomplete/canceled operation at its original fence")
 	fs.StringVar(&opts.idem, "idempotency-key", "", "optional 8-128 byte [A-Za-z0-9_-] automation key (must be original key on an operation-ID retry)")
@@ -1068,6 +1070,9 @@ func cmdRemoteCache(args []string) int {
 		return code
 	}
 	common := *commonPtr
+	if opts.diagnosisToken != "" && (!opts.preview || opts.operationID != "") {
+		return renderUsageError(common.json, "cache", "--diagnosis-token requires --preview")
+	}
 	preview := &opts.preview
 	operationID := &opts.operationID
 	kind := &opts.kind
@@ -1149,6 +1154,7 @@ func cmdRemoteCache(args []string) int {
 			Selector:       sel,
 			MaxScanEntries: *maxScan,
 			IncludeSamples: *includeSamples,
+			DiagnosisToken: opts.diagnosisToken,
 		})
 		if err != nil {
 			return renderRemoteError(common.json, "cache", err, r.RequestID)
