@@ -15,6 +15,7 @@ import { promisify } from "node:util";
 import { test, expect, request, type APIRequestContext, type Page, type TestInfo } from "@playwright/test";
 import type { Diagnosis, DiagnosisReload } from "../src/api/diagnosis";
 import { DiagnosisSchema } from "../src/api/diagnosis";
+import { RouteCorrectionProposalSchema } from "../src/api/routeCorrectionProposal";
 
 test.use({ extraHTTPHeaders: {} });
 
@@ -641,10 +642,17 @@ test("S1 Console reviews without mutation and explains correction and recovery i
         await expect(page.getByRole("article", { name: "Diagnosis finding" })).toContainText(
           "route.unexpected_selection",
         );
-        await page.getByRole("button", { name: "Review route correction" }).press("Enter");
+        const [reviewResponse] = await Promise.all([
+          page.waitForResponse((response) => response.url().endsWith(`${diagnoseURL}/proposal`)),
+          page.getByRole("button", { name: "Review route correction" }).press("Enter"),
+        ]);
+        expect(reviewResponse.status(), await reviewResponse.text()).toBe(200);
+        const { assessment } = RouteCorrectionProposalSchema.parse(await reviewResponse.json());
+        const nativeModifications = assessment.diff.modifications?.length ?? 0;
+        expect(nativeModifications).toBeGreaterThan(0);
         const proposal = page.getByRole("region", { name: "Route correction proposal" });
         await expect(proposal).toContainText(`authority ${mode}`);
-        await expect(proposal).toContainText("65 modification entries");
+        await expect(proposal).toContainText(`${nativeModifications} modification entries`);
         await proposal.getByText("Full native diff, validation and lifecycle").press("Enter");
         await expect(proposal).toContainText("servers.*.locations.*.");
         await proposal.getByRole("button", { name: "Revalidate and export patch" }).press("Enter");
