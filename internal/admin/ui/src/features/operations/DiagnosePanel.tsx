@@ -1510,6 +1510,10 @@ export function DiagnosePanel() {
           next.selective.intent.member !== proposalIntent.member ||
           next.selective.intent.readiness_path !== proposalIntent.readiness_path ||
           next.selective.intent.rate !== proposalIntent.rate ||
+          next.selective.intent.rpc !== proposalIntent.rpc ||
+          next.selective.intent.plugin_revision?.history_id !== proposalIntent.plugin_revision?.history_id ||
+          next.selective.intent.plugin_revision?.filename !== proposalIntent.plugin_revision?.filename ||
+          next.selective.intent.plugin_revision?.digest !== proposalIntent.plugin_revision?.digest ||
           (binding?.schema === "jul.selective-proposal.v1" &&
             (next.base_version !== binding.base_version ||
               next.authority.config_authority !== binding.authority.config_authority ||
@@ -1520,6 +1524,15 @@ export function DiagnosePanel() {
               next.selective.review_id !== binding.selective.review_id)))
       ) {
         throw new Error("The proposal response did not match the requested binding.");
+      }
+      if (next.schema === "jul.selective-proposal.v1" && next.patch_operation?.op === "route_set_grpc_unary_mapping") {
+        const mapping = next.patch_operation.unary_mapping;
+        const observed = finding.evidence.find((ev) => ev.fact === "grpc_outcome")?.grpc_outcome;
+        if (mapping.method !== finding.scope.method || mapping.path !== finding.scope.path ||
+            observed?.mode !== "transcoded" || mapping.descriptor_sha256 !== observed.descriptor_sha256 ||
+            mapping.from_rpc !== observed.rpc) {
+          throw new Error("The unary mapping does not match the diagnosed request.");
+        }
       }
       setProposal(next);
     } catch (err) {

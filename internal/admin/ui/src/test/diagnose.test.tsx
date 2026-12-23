@@ -874,7 +874,103 @@ describe("diagnose panel", () => {
     expect(screen.queryByLabelText("Typed patch export")).not.toBeInTheDocument();
   });
 
-  it("does not hand off a WASM revision with a substituted staged filename", async () => {
+  it.each(["descriptor", "method", "RPC intent"])("refuses a gRPC handoff with changed %s", async (changed) => {
+    const d = s1Finding();
+    delete d.scope.intended_target;
+    d.scope.question = "grpc";
+    d.code = "grpc.application_status";
+    d.conclusion = "observed";
+    const from = "echo.EchoService.Echo";
+    const sha = "a".repeat(64);
+    const intent = { owner_reference: "fixture-owner", rpc: "echo.EchoService.Replacement" };
+    const observed = {
+      type: "observed",
+      source: "access_log.tail",
+      fact: "grpc_outcome",
+      route_id: "grpc-route",
+      grpc_outcome: { mode: "transcoded", outcome: "application_status", rpc: from, descriptor_sha256: sha },
+    } satisfies Diagnosis["evidence"][number];
+    d.evidence = [observed];
+    const review = {
+      ...routeProposal(),
+      schema: "jul.selective-proposal.v1",
+      action: "review",
+      state: "reviewed",
+      finding_code: d.code,
+      operation: undefined,
+      selective: {
+        recipe: "grpc_unary_mapping",
+        intent,
+        review_id: "prv2_fixture",
+        edit: { resource: "grpc-route", field: "grpc_transcode.unary_mapping", before: from, after: intent.rpc },
+        route_consumers: [{ route_id: "grpc-route", listen: "127.0.0.1:18081", server_names: [], match: "exact", path: "/api/" }],
+        evidence: d.evidence,
+        evidence_expires_at: "2099-01-01T00:00:00Z",
+        verification: "Observe the expected application response.",
+        recovery: "Review History.",
+      },
+    };
+    const op = {
+      op: "route_set_grpc_unary_mapping",
+      listen: "127.0.0.1:18081",
+      server_names: [],
+      match_type: "exact",
+      path: "/api/",
+      unary_mapping: { descriptor_sha256: sha, method: "GET", path: "/api/", from_rpc: from, to_rpc: intent.rpc },
+    };
+    const exported = { ...review, action: "export", state: "exported", patch_operation: op };
+    expect(RouteCorrectionProposalSchema.parse(exported)).toMatchObject({ patch_operation: op });
+    const api = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (requestPath(input) === "/api/v1/diagnose") return Promise.resolve(json(d));
+      expect(requestPath(input)).toBe("/api/v1/diagnose/proposal");
+      const body = requestBody(init);
+      expect(body).toMatchObject({ selective: { recipe: "grpc_unary_mapping", intent } });
+      if (body.action === "review") return Promise.resolve(json(review));
+      const nextIntent = changed === "RPC intent" ? { ...intent, rpc: "echo.EchoService.Other" } : intent;
+      const nextDescriptor = changed === "descriptor" ? "b".repeat(64) : sha;
+      return Promise.resolve(json({
+        ...exported,
+        selective: {
+          ...review.selective,
+          intent: nextIntent,
+          evidence: [{
+            ...observed,
+            grpc_outcome: { ...observed.grpc_outcome, descriptor_sha256: nextDescriptor },
+          }],
+        },
+        patch_operation: {
+          ...op,
+          unary_mapping: {
+            ...op.unary_mapping,
+            method: changed === "method" ? "POST" : "GET",
+            to_rpc: nextIntent.rpc,
+            descriptor_sha256: nextDescriptor,
+          },
+        },
+      }));
+    });
+    globalThis.fetch = api;
+    renderDiagnosePanel();
+    fireEvent.click(screen.getByLabelText("What happened to this gRPC request?"));
+    for (const [label, value] of [
+      ["Host (with port when not 80/443)", d.scope.host],
+      ["Path (no query)", d.scope.path],
+      ["Request ID (X-Request-ID)", d.scope.request_id],
+    ] as const) fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    fireEvent.change(await screen.findByLabelText("Owner-confirmed replacement RPC"), { target: { value: "not an RPC" } });
+    fireEvent.change(screen.getByLabelText("Operator-confirmed owner or approval reference"), { target: { value: intent.owner_reference } });
+    const reviewButton = screen.getByRole("button", { name: "Review correction" });
+    expect(reviewButton).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Owner-confirmed replacement RPC"), { target: { value: intent.rpc } });
+    fireEvent.click(reviewButton);
+    fireEvent.click(await screen.findByRole("button", { name: "Revalidate and export patch" }));
+    expect(await screen.findByText(/Proposal unavailable/)).toBeVisible();
+    expect(screen.queryByLabelText("Typed patch export")).not.toBeInTheDocument();
+    expect(api).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(["staged filename", "History ID"])("does not hand off a WASM revision with a substituted %s", async (changed) => {
     const d = s1Finding();
     delete d.scope.intended_target;
     d.conclusion = "observed";
@@ -950,9 +1046,23 @@ describe("diagnose panel", () => {
           ...review,
           action: "export",
           state: "exported",
+          selective: {
+            ...review.selective,
+            intent: {
+              ...intent,
+              plugin_revision: {
+                ...intent.plugin_revision,
+                history_id: changed === "History ID" ? "other-history" : intent.plugin_revision.history_id,
+              },
+            },
+          },
           patch_operation: {
             op: "plugin_set_revision",
-            plugin_revision: { name: "guest", path: "/staged/substituted.wasm", sha256: pin },
+            plugin_revision: {
+              name: "guest",
+              path: changed === "staged filename" ? "/staged/substituted.wasm" : "/staged/prior.wasm",
+              sha256: pin,
+            },
           },
         }),
       );
@@ -1165,6 +1275,75 @@ describe("diagnose panel", () => {
     expect(
       screen.queryByRole("button", { name: /Open Ask Jul|Review route correction/ }),
     ).not.toBeInTheDocument();
+  });
+
+  it("exports WAF context only after classification and refuses a mismatched scope", async () => {
+    const eventId = "wev_0123456789abcdef0123456789abcdef";
+    const policyDigest = `ev1:${"1".repeat(32)}:${"2".repeat(64)}`;
+    const scope = "route-waf";
+    const d = s1Finding();
+    d.scope = { question: "waf", event_id: eventId, method: "", host: "", path: "" };
+    d.code = "waf.event_observed";
+    d.conclusion = "observed";
+    d.evidence = [
+      {
+        type: "observed",
+        source: "waf.investigation",
+        waf_event: {
+          event_id: eventId,
+          outcome: "interrupted_request",
+          mode: "block",
+          policy_digest: policyDigest,
+          evaluation_scope: scope,
+          phases_evaluated: ["request_headers"],
+          would_interrupt: true,
+          origin_reached: false,
+          partial_response_delivered: false,
+        },
+      },
+    ];
+    let exportedScope = scope;
+    const api = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (requestPath(input) === "/api/v1/diagnose") return Promise.resolve(json(d));
+      expect(requestPath(input)).toBe("/api/v1/diagnose/waf-evaluation-context");
+      expect(requestBody(init)).toEqual({
+        target: d.target,
+        event_id: eventId,
+        policy_digest: policyDigest,
+        operator_classified_benign: true,
+      });
+      return Promise.resolve(
+        json({
+          schema: "jul.waf-evaluation-context.v1",
+          target: d.target,
+          event_id: eventId,
+          policy_digest: policyDigest,
+          scope: exportedScope,
+          expires_at: "2099-01-01T00:00:00Z",
+          binding: "fixture-binding",
+        }),
+      );
+    });
+    globalThis.fetch = api;
+    renderDiagnosePanel();
+    fireEvent.click(screen.getByLabelText("What did WAF record for this transaction?"));
+    fireEvent.change(screen.getByLabelText("WAF event ID"), { target: { value: eventId } });
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    const exportButton = await screen.findByRole("button", { name: "Export WAF evaluation context" });
+    const classify = screen.getByRole("checkbox", { name: /suspected false positive/ });
+    expect(exportButton).toBeDisabled();
+    expect(api).toHaveBeenCalledTimes(1);
+    fireEvent.click(classify);
+    fireEvent.click(exportButton);
+    expect(await screen.findByLabelText("WAF evaluation context")).toHaveTextContent(scope);
+    fireEvent.click(classify);
+    expect(screen.queryByLabelText("WAF evaluation context")).not.toBeInTheDocument();
+    exportedScope = "global";
+    fireEvent.click(classify);
+    fireEvent.click(exportButton);
+    expect(await screen.findByText(/exported scope differs/)).toBeVisible();
+    expect(screen.queryByLabelText("WAF evaluation context")).not.toBeInTheDocument();
+    expect(api).toHaveBeenCalledTimes(3);
   });
 
   it("requires a traffic request ID and renders only its authorized owner evidence", async () => {
