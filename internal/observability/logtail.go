@@ -27,6 +27,7 @@ const logTailCap = 512
 // diagnose — and the admin surface is loopback- and token-gated.
 type LogEntry struct {
 	Time           time.Time `json:"time"`
+	CompletedAt    time.Time `json:"-"`
 	Method         string    `json:"method"`
 	Host           string    `json:"host"`
 	Path           string    `json:"path"`
@@ -156,6 +157,7 @@ func (t *LogTail) Log(rec middleware.AccessRecord) {
 	}
 	t.record(LogEntry{
 		Time:                 rec.Time.UTC(),
+		CompletedAt:          rec.CompletedAt.UTC(),
 		Method:               rec.Method,
 		Host:                 hostLabel(rec.Host),
 		Path:                 SanitizePath(rec.Path),

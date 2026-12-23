@@ -308,6 +308,8 @@ export type DiagnosisTriage = z.infer<typeof DiagnosisTriageSchema>;
 
 const DiagnosisChangeCheckSchema = z.object({
   time: z.string(),
+  completed_at: z.string().optional(),
+  response_source: z.literal("upstream").optional(),
   route_id: z.string(),
   request_id: z.string(),
   status: z.number(),

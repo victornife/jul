@@ -3711,9 +3711,11 @@ for (const authority of ["file_owned", "managed"] as const) {
     const candidate = resolve(dir, "candidate.toml");
     const versionKey = resolve(dir, "version.key");
     let traffic = 0;
-    const origin = (status: number) => createServer((_req, res) => {
+    let originUnavailable = false;
+    const origin = (status: number) => createServer((req, res) => {
       traffic++;
-      res.writeHead(status).end("fixture\n");
+      const code = originUnavailable && status === 200 && req.url?.startsWith(path) ? 503 : status;
+      res.writeHead(code, { "Cache-Control": "public, max-age=60" }).end("fixture\n");
     });
     const bind = async (socket: ReturnType<typeof createServer>) => {
       await new Promise<void>((ok, fail) => {
@@ -3726,9 +3728,10 @@ for (const authority of ["file_owned", "managed"] as const) {
     };
     const close = (socket: ReturnType<typeof createServer>) =>
       new Promise<void>((ok) => socket.close(() => ok()));
-    const sockets = [origin(200), origin(502), createServer(), createServer()] as const;
+    const sockets = [origin(200), origin(502), createServer(), createServer(), createServer()] as const;
     let child: ReturnType<typeof spawn> | undefined;
     let api: APIRequestContext | undefined;
+    let childLog = "";
     const stopServer = async () => {
       const process = child;
       if (process && process.exitCode === null && process.signalCode === null) {
@@ -3743,8 +3746,8 @@ for (const authority of ["file_owned", "managed"] as const) {
           cwd: root, env, timeout: 60_000,
         });
       }
-      const [healthy, failing, listen, admin] = await Promise.all(sockets.map(bind));
-      await Promise.all(sockets.slice(2).map(close));
+      const [healthy, failing, listen, admin, occupied] = await Promise.all(sockets.map(bind));
+      await Promise.all([close(sockets[2]), close(sockets[3])]);
       const adminURL = `http://${admin}`;
       const source = `
 [global]
@@ -3770,6 +3773,9 @@ token = "\${env:CHANGE_FIXTURE_STATUS}"
 enabled = true
 [observability.metrics]
 route_label = true
+[cache]
+enabled = true
+memory_max_size = "8MB"
 [[servers]]
 listen = "${listen}"
 server_names = ["127.0.0.1"]
@@ -3777,6 +3783,7 @@ server_names = ["127.0.0.1"]
 route_id = "affected"
 match = { type = "exact", path = "${path}" }
 proxy_pass = "http://${healthy}"
+cache = true
 [[servers.locations]]
 route_id = "control"
 match = { type = "exact", path = "/control" }
@@ -3797,10 +3804,10 @@ proxy_pass = "http://${failing}"
           cwd: dir, env, stdio: ["ignore", "ignore", "pipe"],
         });
         child = process;
-        let log = "";
-        process.stderr?.on("data", (data: Buffer) => { log = (log + data.toString()).slice(-8192); });
+        childLog = "";
+        process.stderr?.on("data", (data: Buffer) => { childLog = (childLog + data.toString()).slice(-8192); });
         await expect.poll(async () => {
-          if (process.exitCode !== null || process.signalCode !== null) throw new Error(log);
+          if (process.exitCode !== null || process.signalCode !== null) throw new Error(childLog);
           try {
             return (await client.get("/readyz", { timeout: 500 })).status();
           } catch {
@@ -3828,11 +3835,12 @@ proxy_pass = "http://${failing}"
         expect(response.status(), await response.text()).toBe(200);
         return DiagnosisSchema.parse(await response.json());
       };
-      const send = async (target: string, id: string) => {
+      const send = async (target: string, id: string, cache?: string) => {
         const response = await fetch(`http://${listen}${target}`, {
           headers: { "X-Request-ID": id }, signal: AbortSignal.timeout(5000),
         });
         await response.text();
+        if (cache) expect(response.headers.get("x-cache")).toBe(cache);
         return response.status;
       };
       const publish = async (contents: string) => {
@@ -3849,7 +3857,7 @@ proxy_pass = "http://${failing}"
       const start = await change();
       const sourceVersion = start.change?.disk?.source_version;
       if (!sourceVersion) throw new Error("missing original source identity");
-      expect(await send(path, "before-change")).toBe(200);
+      expect(await send(`${path}?qualification=before`, "before-change")).toBe(200);
       expect(await send("/unrelated", "unrelated-before")).toBe(502);
       let operation: string | undefined;
       let recovery: string | undefined;
@@ -3860,6 +3868,10 @@ proxy_pass = "http://${failing}"
         operation = applied.apply_id;
         if (!operation) throw new Error("missing exact apply ID");
       } else {
+        await writeFile(configPath, broken.replace(`listen = "${listen}"`, `listen = "${occupied}"`), { mode: 0o600 });
+        expect(child?.kill("SIGHUP")).toBe(true);
+        await expect.poll(() => childLog, { timeout: 7_500 }).toContain("stage_listeners");
+        expect((await status()).serving_version).toBe(start.target.serving_version);
         await publish(broken);
       }
       const original = operation ? { apply_id: operation } : {};
@@ -3869,14 +3881,28 @@ proxy_pass = "http://${failing}"
       expect(await send(path, "failed-change")).toBe(502);
       expect(await send("/control", "control-during")).toBe(200);
       expect(await send("/unrelated", "unrelated-after")).toBe(502);
-      const duringInput = { ...original, change: {
+      let fileComparison;
+      if (authority === "file_owned") {
+        const current = await change();
+        expect(current.change?.activation_id).toBe(start.change!.activation_id + 1);
+        const publishedSource = current.change?.disk?.source_version;
+        if (!publishedSource) throw new Error("missing source identity after file publication");
+        fileComparison = {
+          prior_activation: start.change!.activation_id, restored_activation: current.change!.activation_id,
+          restored_source_version: publishedSource,
+        };
+      }
+      const duringInput = { ...original, ...(!operation ? { target: { boot_id: start.target.boot_id } } : {}), change: {
         route_request_id: "failed-change",
-        ...(operation ? { prior_request_id: "before-change" } : {}),
+        prior_request_id: "before-change",
+        ...(fileComparison || {}),
       } };
       await expect.poll(async () => (await change(duringInput)).change?.route_check?.status, {
         timeout: 7500, intervals: [500],
       }).toBe(502);
       const during = await change(duringInput);
+      expect(during.change?.prior_check).toMatchObject({ status: 200, generation: start.target.generation });
+      if (!operation) expect(during.target.generation).toBeGreaterThan(start.target.generation! + 1);
       const wrongRoute = await change({ ...duringInput, change: { route_request_id: "unrelated-after" } });
       expect(wrongRoute.change?.route_check).toBeUndefined();
       if (operation) {
@@ -3920,9 +3946,28 @@ proxy_pass = "http://${failing}"
       await expect.poll(async () => (await change(expected)).change?.route?.state, {
         timeout: 20_000, intervals: [500, 1000],
       }).toBe("no_traffic");
-      expect(await send(path, "recovered-change")).toBe(200);
+      const cachePath = `${path}?qualification=restore`;
+      expect(await send(cachePath, "cache-recovery-warm", "MISS")).toBe(200);
       expect(await send("/control", "control-after")).toBe(200);
-      const post = { ...expected, change: { ...refs, route_request_id: "recovered-change", control_request_id: "control-after" } };
+      originUnavailable = true;
+      const health = await fetch(`http://${healthy}${path}`);
+      expect(health.status).toBe(503);
+      await health.text();
+      const beforeHit = traffic;
+      expect(await send(cachePath, "cached-recovery", "HIT")).toBe(200);
+      expect(traffic).toBe(beforeHit);
+      const cached = { ...expected, change: { ...refs, route_request_id: "cached-recovery", control_request_id: "control-after" } };
+      await expect.poll(async () => (await change(cached)).change?.route_check?.status, {
+        timeout: 7500, intervals: [500],
+      }).toBe(200);
+      expect((await change(cached)).change).toMatchObject({
+        state: "recovery_partial", route_check: { status: 200 }, control_check: { response_source: "upstream" },
+      });
+      expect((await change(cached)).change?.route_check?.response_source).toBeUndefined();
+      originUnavailable = false;
+      expect(await send(`${path}?qualification=origin`, "recovered-change", "MISS")).toBe(200);
+      expect(await send("/control", "control-confirmed")).toBe(200);
+      const post = { ...expected, change: { ...refs, route_request_id: "recovered-change", control_request_id: "control-confirmed" } };
       await expect.poll(async () => (await change(post)).code, { timeout: 7500, intervals: [500] }).toBe("change.recovery_verified");
       const [observedHistory, observedSource, observedStatus] = await Promise.all([history(), readFile(configPath, "utf8"), status()]);
       const hits = traffic;
@@ -3936,7 +3981,7 @@ proxy_pass = "http://${failing}"
         ["Expected restored source fingerprint", sourceVersion], ["Expected boot_id (optional)", start.target.boot_id],
         ["Prior file-owned activation", recovery ? "" : String(prior)],
         ["Expected restored file-owned activation", recovery ? "" : String(prior + 1)],
-        ["Control route ID", "control"], ["Current affected route request ID", "recovered-change"], ["Fresh control route request ID", "control-after"],
+        ["Control route ID", "control"], ["Current affected route request ID", "recovered-change"], ["Fresh control route request ID", "control-confirmed"],
       ] as const) {
         await page.getByLabel(label, { exact: true }).fill(value);
       }
@@ -3947,13 +3992,13 @@ proxy_pass = "http://${failing}"
       const command = cli("diagnose", "--question", "change", "--host", listen, "--listen", listen,
         "--path", path, "--route-id", "affected", "--target-boot", start.target.boot_id,
         "--restored-source-version", sourceVersion, "--control-route-id", "control",
-        "--route-request-id", "recovered-change", "--control-request-id", "control-after",
+        "--route-request-id", "recovered-change", "--control-request-id", "control-confirmed",
         ...(operation && recovery ? ["--apply-id", operation, "--recovery-apply-id", recovery] :
           ["--prior-activation", String(prior), "--restored-activation", String(prior + 1)])).diagnosis;
       if (!command) throw new Error("missing CLI diagnosis");
       expect(native).toMatchObject({ code: "change.recovery_verified", change: {
-        route_check: { request_id: "recovered-change", status: 200 },
-        control_check: { request_id: "control-after", status: 200 },
+        route_check: { request_id: "recovered-change", status: 200, response_source: "upstream" },
+        control_check: { request_id: "control-confirmed", status: 200, response_source: "upstream" },
       } });
       expect(stableReload(command)).toEqual(stableReload(native));
       expect(stableReload(browser)).toEqual(stableReload(native));

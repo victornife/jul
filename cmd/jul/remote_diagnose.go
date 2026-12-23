@@ -287,7 +287,15 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 		}
 		for _, check := range []*adminapi.DiagnosisChangeCheck{c.PriorCheck, c.RouteCheck, c.ControlCheck} {
 			if check != nil {
-				fmt.Fprintf(w, "  Observed %s: HTTP %d at %s (generation %d, request %s)\n", check.RouteID, check.Status, check.Time, check.Generation, check.RequestID)
+				at := check.CompletedAt
+				if at == "" {
+					at = check.Time
+				}
+				fmt.Fprintf(w, "  Observed %s: HTTP %d at %s (generation %d, request %s)", check.RouteID, check.Status, at, check.Generation, check.RequestID)
+				if check.ResponseSource != "" {
+					fmt.Fprintf(w, "; %s response", check.ResponseSource)
+				}
+				fmt.Fprintln(w)
 			}
 		}
 	}

@@ -556,7 +556,8 @@ function ChangeFinding({ d }: { readonly d: NonNullable<Diagnosis["change"]> }) 
       {d.control ? <TriageFinding d={d.control} /> : null}
       {([["Prior", d.prior_check], ["Current", d.route_check], ["Control", d.control_check]] as const).map(([label, check]) => check ? (
         <p key={label}>
-          {label} {check.route_id}: HTTP {check.status} at {check.time} (generation {check.generation}, request {check.request_id})
+          {label} {check.route_id}: HTTP {check.status} at {check.completed_at ?? check.time} (generation {check.generation}, request {check.request_id})
+          {check.response_source ? ` — ${check.response_source} response` : ""}
         </p>
       ) : null)}
     </section>

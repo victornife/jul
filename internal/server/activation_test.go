@@ -85,23 +85,24 @@ func TestStoreRuntimeStateStampsActivation(t *testing.T) {
 		t.Fatal("metadata-only refresh changed or omitted the activation identity")
 	}
 	s.storeRuntimeState(&runtimeState{Generation: 1, EffectiveVersion: "ev1:a", newActivation: true})
-	if got := s.LiveSnapshot().ActivationID; got <= firstID {
+	if got := s.LiveSnapshot(); got.ActivationID <= firstID || !got.PublishedAt.After(first) ||
+		got.PreviousPublication != (ServingPublication{Generation: 1, ActivationID: firstID, At: first}) {
 		t.Fatal("same-fingerprint publication did not advance the activation identity")
 	}
 
 	for _, next := range []*runtimeState{
 		{Generation: 1, EffectiveVersion: "ev1:b"}, // pacing-only publication: same generation, new version
-		{Generation: 2, EffectiveVersion: "ev1:b"},
+		{Generation: 4, EffectiveVersion: "ev1:b"},
 	} {
-		before := s.LiveSnapshot().ActivatedAt
-		beforeID := s.LiveSnapshot().ActivationID
+		before := s.LiveSnapshot()
 		time.Sleep(2 * time.Millisecond)
 		s.storeRuntimeState(next)
-		if got := s.LiveSnapshot().ActivatedAt; !got.After(before) {
+		if got := s.LiveSnapshot().ActivatedAt; !got.After(before.ActivatedAt) {
 			t.Fatalf("generation %d version %s kept activation %v", next.Generation, next.EffectiveVersion, got)
 		}
-		if got := s.LiveSnapshot().ActivationID; got <= beforeID {
-			t.Fatalf("publication did not advance activation identity: %d -> %d", beforeID, got)
+		if got := s.LiveSnapshot(); got.ActivationID <= before.ActivationID ||
+			got.PreviousPublication != (ServingPublication{Generation: before.Generation, ActivationID: before.ActivationID, At: before.PublishedAt}) {
+			t.Fatalf("publication did not retain actual predecessor: %+v", got.PreviousPublication)
 		}
 	}
 }

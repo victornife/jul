@@ -590,6 +590,9 @@ func TestRemoteDiagnoseReloadRejectsCrossQuestionArguments(t *testing.T) {
 		{"explicit default method", []string{"--question", "reload", "--apply-id", applyID, "--method", "GET"}, "accepts only --apply-id and an optional target"},
 		{"request ID", []string{"--question", "reload", "--apply-id", applyID, "--request-id", "preceding-request"}, "accepts only --apply-id and an optional target"},
 		{"apply ID on route question", []string{"--question", "route", "--apply-id", applyID, "--host", "example.test", "--path", "/"}, "--apply-id applies to the reload or change question"},
+		{"change needs a route ID", []string{"--question", "change", "--host", "example.test", "--path", "/"}, "--route-id is required for the change question"},
+		{"change references on another question", []string{"--question", "route", "--prior-activation", "3"}, "recovery references apply to the change question only"},
+		{"arbitrary change window", []string{"--question", "change", "--route-id", "api", "--window-seconds", "30"}, "--window-seconds applies to triage only"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
@@ -600,6 +603,65 @@ func TestRemoteDiagnoseReloadRejectsCrossQuestionArguments(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestRemoteDiagnoseChangeShowsExactRecoveryOwners(t *testing.T) {
+	const source, completed = "0000000000000001", "2026-01-01T00:00:03Z"
+	want := adminapi.DiagnosisChangeReferences{
+		RecoveryApplyID: "rollback", RestoredSourceVersion: source, ControlRouteID: "control",
+		RouteRequestID: "after", ControlRequestID: "healthy", PriorRequestID: "before",
+	}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req adminapi.DiagnoseRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		if r.URL.Path != "/api/v1/diagnose" || req.Question != adminapi.DiagnosisQuestionChange ||
+			req.ApplyID != "original" || req.RouteID != "api" || req.Change == nil || *req.Change != want {
+			t.Errorf("invalid change diagnosis request: %+v", req)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(adminapi.Diagnosis{
+			Schema: adminapi.DiagnosisSchemaV1, Code: "change.recovery_verified", Conclusion: adminapi.ConclusionObserved,
+			Scope: adminapi.DiagnosisScope{Question: adminapi.DiagnosisQuestionChange, RouteID: "api"},
+			Change: &adminapi.DiagnosisChange{
+				State: "recovery_verified", Authority: "managed", ActivationID: 4,
+				Original: &adminapi.DiagnosisReload{ApplyID: "original", Outcome: adminapi.OutcomeAppliedLive, ServingRelation: "historical", PublicationActivation: 3},
+				Recovery: &adminapi.DiagnosisReload{ApplyID: "rollback", Outcome: adminapi.OutcomeAppliedLive, ServingRelation: "current", PublicationActivation: 4},
+				Disk:     &adminapi.DiagnosisDisk{SourceVersion: source, ServingBaseVersion: source, Relation: "route_equivalent"},
+				History:  &adminapi.DiagnosisHistory{SnapshotID: "snapshot", ApplyID: "original"},
+				Route:    &adminapi.DiagnosisTriage{State: "sampled"},
+				RouteCheck: &adminapi.DiagnosisChangeCheck{
+					RouteID: "api", RequestID: "after", Status: 200, Generation: 6, CompletedAt: completed, ResponseSource: "upstream",
+				},
+				PriorCheck: &adminapi.DiagnosisChangeCheck{RouteID: "api", RequestID: "before", Status: 502, Generation: 5, Time: "2026-01-01T00:00:02Z"},
+			},
+		})
+	}))
+	defer ts.Close()
+
+	withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
+		code := cmdRemoteDiagnose([]string{
+			"--endpoint", ts.URL, "--question", "change", "--host", "example.test", "--path", "/api", "--route-id", "api",
+			"--apply-id", "original", "--recovery-apply-id", "rollback", "--restored-source-version", source,
+			"--control-route-id", "control", "--route-request-id", "after", "--control-request-id", "healthy", "--prior-request-id", "before",
+		})
+		if code != 0 {
+			t.Fatalf("diagnose exit code %d, stderr %s", code, errOut.String())
+		}
+		for _, text := range []string{
+			"Change: recovery_verified; managed authority, current activation 4",
+			"Operation original: applied_live (historical), activation 3",
+			"Operation rollback: applied_live (current), activation 4",
+			"Persisted source " + source, "History snapshot: snapshot (operation original)",
+			"HTTP 200 at " + completed + " (generation 6, request after); upstream response",
+		} {
+			if !strings.Contains(out.String(), text) {
+				t.Errorf("missing %q from:\n%s", text, out)
+			}
+		}
+	})
 }
 
 func TestRenderDiagnosisReloadSeparatesStagingAndAuthorityFromServing(t *testing.T) {

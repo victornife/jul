@@ -785,8 +785,9 @@ operation. Neither a later failure nor a matching fingerprint proves cause.
 To compare traffic, enter the current route request ID and, for a current
 publication, an optional prior route request ID. Jul checks that the completed
 requests match the same method, host, path and listener, and that the earlier
-request belongs to the preceding generation. A missing or duplicate match
-does not establish a comparison.
+request belongs to the preceding serving publication. A rejected candidate
+can consume a generation number without serving. A missing or duplicate
+match does not establish a comparison.
 
 Recover separately through the managed History workflow or the file owner.
 Then observe fresh requests on the affected and distinct control routes.
@@ -805,9 +806,12 @@ jul diagnose --question change --route-id api --host example.com \
 For file-owned restore, replace the apply flags with
 `--prior-activation`, `--restored-activation`, and `--target-boot`. A
 restart or intervening publication cannot verify a previously named activation.
-Recovery requires matching persisted and serving source, two distinct fresh
-successful completed exchanges and a healthy shared sampled window. It remains
-partial when access records or compatible route samples are unavailable.
+Recovery requires matching persisted and serving source and two distinct
+exchanges with attributable upstream success, both completed in the same
+healthy sample window. A cache hit, a local response, or an unsupported
+protocol without native upstream attribution cannot verify recovery. Recovery
+also remains partial when access records or compatible route samples are
+unavailable.
 Reads require `status:read`; disk comparison, History and traffic also require
 `diagnose:disk`, `history:read` and `observability:read`, respectively. The
 question neither sends verification traffic nor publishes, rolls back or

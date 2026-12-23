@@ -19,6 +19,7 @@ import (
 	"jul/internal/observability"
 	"jul/internal/rbac"
 	"jul/internal/redact"
+	"jul/internal/router"
 	"jul/internal/server"
 )
 
@@ -180,6 +181,9 @@ func (s *Server) readChangeDiagnosis(ctx context.Context, r *http.Request, live 
 	} else if ref.RouteRequestID != "" {
 		d.Limitations = append(d.Limitations, "Completed traffic requires access records and observability:read.")
 	}
+	if ref.RestoredSourceVersion != "" && (ref.RouteRequestID != "" || ref.ControlRequestID != "") {
+		d.Limitations = append(d.Limitations, "A cached or otherwise unattributed success cannot verify a route's upstream recovery.")
+	}
 	if c.Disk != nil && c.Disk.SourceVersion != "" && ctx.Err() == nil && authorized() {
 		source, err := s.deps.LoadConfig()
 		d.Provenance.EvidenceReads++
@@ -224,6 +228,7 @@ func (s *Server) readChangeRequests(ctx context.Context, live server.LiveSnapsho
 	}
 	key := diagnoseKey(scope)
 	current := entries[ref.RouteRequestID]
+	now := time.Now()
 	bound := func(id, route, listen string, matchPath bool) (observability.LogEntry, bool) {
 		m := entries[id]
 		e := m.entry
@@ -235,35 +240,66 @@ func (s *Server) readChangeRequests(ctx context.Context, live server.LiveSnapsho
 			(listen == "" || e.ServingListener == listen) && e.Generation != 0 &&
 			key.Inexact == "" && strings.EqualFold(e.Host, key.Host) && e.Method == key.Method &&
 			e.TLS == (scope.Scheme == "https") && (!matchPath || path == key.Path) &&
-			e.Status >= http.StatusOK && e.Status <= 599 && !e.Time.IsZero() && !e.Time.After(time.Now())
+			e.Status >= http.StatusOK && e.Status <= 599 && !e.Time.IsZero() &&
+			!e.CompletedAt.IsZero() && !e.CompletedAt.Before(e.Time) && !e.CompletedAt.After(now)
 		return e, ok
 	}
 	check := func(e observability.LogEntry) *adminapi.DiagnosisChangeCheck {
-		return &adminapi.DiagnosisChangeCheck{Time: adminapi.Timestamp(e.Time), RouteID: e.RouteID, RequestID: e.RequestID, Status: e.Status, Generation: e.Generation}
+		return &adminapi.DiagnosisChangeCheck{
+			Time: adminapi.Timestamp(e.Time), CompletedAt: adminapi.Timestamp(e.CompletedAt),
+			RouteID: e.RouteID, RequestID: e.RequestID, Status: e.Status, Generation: e.Generation,
+		}
 	}
 	inWindow := func(e observability.LogEntry, t *adminapi.DiagnosisTriage) bool {
-		if e.Generation != live.Generation || e.Time.Before(live.ActivatedAt) || !exactChangeWindow(t, live.ActivationID, e.RouteID) {
+		if live.PublishedAt.IsZero() || e.Generation != live.Generation || e.Time.Before(live.PublishedAt) ||
+			!exactChangeWindow(t, live.ActivationID, e.RouteID) {
 			return false
 		}
 		start, startErr := time.Parse(time.RFC3339Nano, t.Window.Start)
 		end, endErr := time.Parse(time.RFC3339Nano, t.Window.End)
-		return startErr == nil && endErr == nil && !e.Time.Before(start) && !e.Time.After(end)
+		return startErr == nil && endErr == nil && e.CompletedAt.After(start) && !e.CompletedAt.After(end)
 	}
 	if e, ok := bound(ref.RouteRequestID, scope.RouteID, scope.Listen, true); ok && inWindow(e, c.Route) {
 		c.RouteCheck = check(e)
+		c.RouteCheck.ResponseSource = changeResponseSource(live, e)
 	}
 	if e, ok := bound(ref.ControlRequestID, ref.ControlRouteID, current.entry.ServingListener, false); ok &&
 		c.RouteCheck != nil && inWindow(e, c.Control) {
 		c.ControlCheck = check(e)
+		c.ControlCheck.ResponseSource = changeResponseSource(live, e)
 	}
+	previous := live.PreviousPublication
 	publicationMatches := c.Original != nil && c.Original.Published && c.Original.PublicationActivation == live.ActivationID ||
-		ref.PriorActivation != 0 && ref.RestoredActivation == live.ActivationID
+		ref.PriorActivation != 0 && ref.PriorActivation == previous.ActivationID && ref.RestoredActivation == live.ActivationID
 	if e, ok := bound(ref.PriorRequestID, scope.RouteID, current.entry.ServingListener, true); ok &&
-		publicationMatches && c.RouteCheck != nil && e.Generation < live.Generation &&
-		live.Generation-e.Generation == 1 && e.Time.Before(live.ActivatedAt) {
+		publicationMatches && c.RouteCheck != nil && !previous.At.IsZero() &&
+		e.Generation == previous.Generation && !e.Time.Before(previous.At) && e.CompletedAt.Before(live.PublishedAt) {
 		c.PriorCheck = check(e)
 	}
 	return obs
+}
+
+func changeResponseSource(live server.LiveSnapshot, e observability.LogEntry) string {
+	si, li, ok := proposalRouteIndex(live.EffectiveConfig, e.RouteID)
+	if !ok || live.EffectiveConfig.Servers[si].Listen != e.ServingListener {
+		return ""
+	}
+	loc := live.EffectiveConfig.Servers[si].Locations[li]
+	action, err := router.ActionOf(loc)
+	if err != nil {
+		return ""
+	}
+	switch {
+	case action == router.ActionGRPCTranscode || action == router.ActionProxy && loc.GRPC:
+		if e.GRPC.Outcome == "application_status" && e.GRPC.Status == "OK" && e.GRPC.Backend != "" {
+			return "upstream"
+		}
+	case action == router.ActionProxy:
+		if e.Responder != "" && e.UpstreamNotAttempted == "" {
+			return "upstream"
+		}
+	}
+	return ""
 }
 
 func classifyChange(d *adminapi.Diagnosis, ref adminapi.DiagnosisChangeReferences, fileOwned bool) {
@@ -350,7 +386,7 @@ func classifyChange(d *adminapi.Diagnosis, ref adminapi.DiagnosisChangeReference
 		return
 	}
 	c.State, d.Code, d.Conclusion = "recovery_verified", "change.recovery_verified", adminapi.ConclusionObserved
-	d.Summary = "The intended source is serving on a later activation. Fresh observations recorded successful responses on the route and its control without classified failures in their shared sample window."
+	d.Summary = "The intended source is serving on a later activation. Fresh observations recorded successful upstream responses without classified failures in their shared sample window."
 }
 
 func changeSourceOnly(r *adminapi.DiagnosisReload, disk *adminapi.DiagnosisDisk) bool {
@@ -361,7 +397,7 @@ func changeSourceOnly(r *adminapi.DiagnosisReload, disk *adminapi.DiagnosisDisk)
 }
 
 func healthyChangeCheck(c *adminapi.DiagnosisChangeCheck) bool {
-	return c != nil && c.Status >= http.StatusOK && c.Status < http.StatusMultipleChoices
+	return c != nil && c.ResponseSource == "upstream" && c.Status >= http.StatusOK && c.Status < http.StatusMultipleChoices
 }
 
 func exactChangeWindow(t *adminapi.DiagnosisTriage, activation uint64, route string) bool {

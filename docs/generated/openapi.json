@@ -9090,11 +9090,17 @@
               "control_check": {
                 "type": "object",
                 "properties": {
+                  "completed_at": {
+                    "type": "string"
+                  },
                   "generation": {
                     "type": "integer",
                     "format": "int64"
                   },
                   "request_id": {
+                    "type": "string"
+                  },
+                  "response_source": {
                     "type": "string"
                   },
                   "route_id": {
@@ -9109,6 +9115,7 @@
                   }
                 },
                 "required": [
+                  "completed_at",
                   "generation",
                   "request_id",
                   "route_id",
@@ -9179,11 +9186,17 @@
               "prior_check": {
                 "type": "object",
                 "properties": {
+                  "completed_at": {
+                    "type": "string"
+                  },
                   "generation": {
                     "type": "integer",
                     "format": "int64"
                   },
                   "request_id": {
+                    "type": "string"
+                  },
+                  "response_source": {
                     "type": "string"
                   },
                   "route_id": {
@@ -9198,6 +9211,7 @@
                   }
                 },
                 "required": [
+                  "completed_at",
                   "generation",
                   "request_id",
                   "route_id",
@@ -9557,11 +9571,17 @@
               "route_check": {
                 "type": "object",
                 "properties": {
+                  "completed_at": {
+                    "type": "string"
+                  },
                   "generation": {
                     "type": "integer",
                     "format": "int64"
                   },
                   "request_id": {
+                    "type": "string"
+                  },
+                  "response_source": {
                     "type": "string"
                   },
                   "route_id": {
@@ -9576,6 +9596,7 @@
                   }
                 },
                 "required": [
+                  "completed_at",
                   "generation",
                   "request_id",
                   "route_id",

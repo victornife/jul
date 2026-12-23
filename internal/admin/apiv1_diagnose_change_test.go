@@ -12,6 +12,7 @@ import (
 	"jul/internal/adminapi"
 	"jul/internal/config"
 	"jul/internal/diagnose"
+	"jul/internal/middleware"
 	"jul/internal/observability"
 	"jul/internal/rbac"
 	"jul/internal/server"
@@ -46,6 +47,7 @@ func TestDiagnoseChangeRequiresExactCurrentRecovery(t *testing.T) {
 		{"serving fingerprint disagrees", "recovery_partial", false, func(c *adminapi.DiagnosisChange) { c.Disk.ServingBaseVersion = "0000000000000002" }},
 		{"control missing", "recovery_partial", false, func(c *adminapi.DiagnosisChange) { c.ControlCheck = nil }},
 		{"control not healthy", "recovery_partial", false, func(c *adminapi.DiagnosisChange) { c.ControlCheck.Status = 503 }},
+		{"cached HTTP success", "recovery_partial", false, func(c *adminapi.DiagnosisChange) { c.RouteCheck.ResponseSource = "" }},
 		{"aggregate has contrary evidence", "recovery_partial", false, func(c *adminapi.DiagnosisChange) { c.Route.Window.Impact.Affected = 1 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -57,7 +59,7 @@ func TestDiagnoseChangeRequiresExactCurrentRecovery(t *testing.T) {
 					ServingSelection: &adminapi.DiagnosisSelection{RouteID: "api"},
 				},
 				Route: changeFixtureWindow("api", 3, at), Control: changeFixtureWindow("control", 3, at),
-				RouteCheck: &adminapi.DiagnosisChangeCheck{Status: 200}, ControlCheck: &adminapi.DiagnosisChangeCheck{Status: 204},
+				RouteCheck: &adminapi.DiagnosisChangeCheck{Status: 200, ResponseSource: "upstream"}, ControlCheck: &adminapi.DiagnosisChangeCheck{Status: 204, ResponseSource: "upstream"},
 			}
 			d := adminapi.Diagnosis{Scope: adminapi.DiagnosisScope{RouteID: "api"}, Change: c}
 			if tc.file {
@@ -84,20 +86,24 @@ func TestDiagnoseChangeRequiresExactCurrentRecovery(t *testing.T) {
 func TestDiagnoseChangeBindsComparableRequestsWithOneTailRead(t *testing.T) {
 	const listen = "127.0.0.1:8080"
 	now := time.Now()
-	live := server.LiveSnapshot{Generation: 5, ActivationID: 7, ActivatedAt: now.Add(-12 * time.Second)}
+	live := server.LiveSnapshot{
+		Generation: 5, ActivationID: 7, PublishedAt: now.Add(-12 * time.Second),
+		PreviousPublication: server.ServingPublication{Generation: 3, ActivationID: 6, At: now.Add(-20 * time.Second)},
+	}
 	scope := adminapi.DiagnosisScope{RouteID: "api", Host: "example.test:8080", Path: "/api", Method: "GET", Listen: listen}
 	ref := adminapi.DiagnosisChangeReferences{PriorRequestID: "before", RouteRequestID: "after", ControlRequestID: "control", ControlRouteID: "other"}
 	record := func(id, route, path string, status int, generation uint64, at time.Time) observability.LogEntry {
 		return observability.LogEntry{
 			RequestID: id, RouteID: route, ServingListener: listen, Method: "GET",
-			Host: "example.test", Path: path, Status: status, Generation: generation, Time: at,
+			Host: "example.test", Path: path, Status: status, Generation: generation, Time: at, CompletedAt: at,
 		}
 	}
 	logs := []observability.LogEntry{
-		record("before", "api", "/api", 200, 4, now.Add(-13*time.Second)),
+		record("before", "api", "/api", 200, 3, now.Add(-13*time.Second)),
 		record("after", "api", "/api", 502, 5, now.Add(-5*time.Second)),
 		record("control", "other", "/control", 200, 5, now.Add(-4*time.Second)),
 	}
+	logs[1].Time = now.Add(-11 * time.Second)
 	reads := 0
 	s := newTestServer(t, config.AdminConfig{}, Deps{RecentLogs: func(_ int) []observability.LogEntry {
 		reads++
@@ -119,6 +125,16 @@ func TestDiagnoseChangeBindsComparableRequestsWithOneTailRead(t *testing.T) {
 	if c = read(6); c.PriorCheck != nil || c.RouteCheck == nil {
 		t.Fatalf("historical receipt authorized a before/after comparison: %+v", c)
 	}
+	logs[0].Generation = 4 // A prepared candidate did not publish.
+	if c = read(7); c.PriorCheck != nil || c.RouteCheck == nil {
+		t.Fatalf("an allocated but unpublished generation qualified as prior: %+v", c)
+	}
+	logs[0].Generation = 3
+	logs[2].CompletedAt = now.Add(-time.Second)
+	if c = read(7); c.ControlCheck != nil || c.RouteCheck == nil {
+		t.Fatalf("control completing outside the sample was accepted: %+v", c)
+	}
+	logs[2].CompletedAt = logs[2].Time
 	logs[2].ServingListener = "127.0.0.1:9999"
 	if c = read(7); c.ControlCheck != nil || c.RouteCheck == nil {
 		t.Fatalf("control from another listener was accepted: %+v", c)
@@ -126,6 +142,39 @@ func TestDiagnoseChangeBindsComparableRequestsWithOneTailRead(t *testing.T) {
 	logs = append(logs, logs[1])
 	if c = read(7); c.RouteCheck != nil || c.ControlCheck != nil || c.PriorCheck != nil {
 		t.Fatalf("duplicate request reference established a postcondition: %+v", c)
+	}
+}
+
+func TestChangeResponseSourceRequiresNativeUpstreamEvidence(t *testing.T) {
+	const listen = "127.0.0.1:8080"
+	live := server.LiveSnapshot{EffectiveConfig: &config.Config{Servers: []config.ServerConfig{{
+		Listen: listen, Locations: []config.LocationConfig{
+			{RouteID: new("api"), ProxyPass: "http://origin"},
+			{RouteID: new("rpc"), GRPCTranscode: &config.GRPCTranscodeConfig{Target: "origin:443"}},
+			{RouteID: new("local"), Return: http.StatusOK},
+		},
+	}}}}
+	for _, tc := range []struct {
+		name, want string
+		entry      observability.LogEntry
+	}{
+		{"relayed proxy response", "upstream", observability.LogEntry{RouteID: "api", Responder: "origin"}},
+		{"cache hit", "", observability.LogEntry{RouteID: "api", Status: http.StatusOK}},
+		{"local proxy refusal", "", observability.LogEntry{RouteID: "api", Responder: "origin", UpstreamNotAttempted: "admission"}},
+		{"local return", "", observability.LogEntry{RouteID: "local", Status: http.StatusOK}},
+		{"gRPC application success", "upstream", observability.LogEntry{RouteID: "rpc", GRPC: middleware.GRPCRequestOutcome{
+			Outcome: "application_status", Status: "OK", Backend: "origin:443",
+		}}},
+		{"gRPC transport failure", "", observability.LogEntry{RouteID: "rpc", GRPC: middleware.GRPCRequestOutcome{
+			Outcome: "transport_error", Status: "Internal", Backend: "origin:443",
+		}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.entry.ServingListener = listen
+			if got := changeResponseSource(live, tc.entry); got != tc.want {
+				t.Fatalf("response source = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -176,7 +225,7 @@ func TestDiagnoseChangeProjectsOnlyCurrentAuthorizedOwners(t *testing.T) {
 			f.cfg.Servers[0].Locations[2].RouteID = new("api")
 			now := time.Now().Add(-time.Second)
 			f.logs = []observability.LogEntry{{
-				RequestID: "failure", Time: now, Host: "127.0.0.1", Method: http.MethodGet,
+				RequestID: "failure", Time: now, CompletedAt: now, Host: "127.0.0.1", Method: http.MethodGet,
 				Path: "/rewritten", ClientPath: "/api/", RouteID: "api", ServingListener: listen,
 				Status: http.StatusBadGateway, Generation: 1,
 			}}
@@ -193,6 +242,7 @@ func TestDiagnoseChangeProjectsOnlyCurrentAuthorizedOwners(t *testing.T) {
 			deps.LiveSnapshot = func() server.LiveSnapshot {
 				live := snapshot()
 				live.ActivationID = 2
+				live.PublishedAt = now.Add(-2 * time.Second)
 				live.Listeners = map[string]server.BoundListenerInfo{listen: {}}
 				return live
 			}

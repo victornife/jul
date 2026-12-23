@@ -501,11 +501,15 @@ families:
     note: >
       Native rollback preview is exercised by the S1 fixture. The change question
       separately verifies exact managed rollback and file-owner restore on the
-      intended activation, scoped fresh traffic and a distinct healthy control,
+      intended activation, scoped traffic completed in the sampled window and
+      a distinct healthy control,
       through the real CLI, API and embedded Console. A rejected candidate that
       restored the prior source is not a source-only deployment. A source-only
       restore, actual restart, incomplete postcondition or superseded receipt does
-      not verify recovery. An unrelated failure is not attributed to publication.
+      not verify recovery. A cache hit during an origin outage does not verify
+      upstream recovery. A listener staging rejection can skip an allocated
+      generation without replacing the prior serving publication. An unrelated
+      failure is not attributed to publication.
     evidence: ../examples/ask-jul-baseline/diagnose/verify-recover.md
 
 - id: admin-automation

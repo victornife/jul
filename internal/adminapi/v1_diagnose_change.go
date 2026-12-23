@@ -34,11 +34,13 @@ type DiagnosisChange struct {
 }
 
 type DiagnosisChangeCheck struct {
-	Time       string `json:"time"`
-	RouteID    string `json:"route_id"`
-	RequestID  string `json:"request_id"`
-	Status     int    `json:"status"`
-	Generation uint64 `json:"generation"`
+	Time           string `json:"time"`
+	RouteID        string `json:"route_id"`
+	RequestID      string `json:"request_id"`
+	Status         int    `json:"status"`
+	Generation     uint64 `json:"generation"`
+	CompletedAt    string `json:"completed_at"`
+	ResponseSource string `json:"response_source,omitempty"`
 }
 
 type DiagnosisHistory struct {
