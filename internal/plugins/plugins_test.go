@@ -7,6 +7,7 @@ package plugins
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -24,6 +25,8 @@ import (
 	"github.com/tetratelabs/wazero/sys"
 
 	"jul/internal/config"
+	"jul/internal/middleware"
+	"jul/internal/observability"
 )
 
 const testdataDir = "../../testdata/plugins/"
@@ -276,17 +279,19 @@ func TestTimeoutIsContained(t *testing.T) {
 // once per interval per plugin, and never with the guest's error text.
 func TestContainedTrapLogIsBoundedAndThrottled(t *testing.T) {
 	cases := []struct {
-		name string
-		cfg  config.PluginConfig
-		want string
+		name     string
+		cfg      config.PluginConfig
+		want     string
+		evidence string
 	}{
 		// A Go wasip1 panic aborts through a wasm trap, not proc_exit.
-		{"go guest panic", pcfg("testguest-panic"), trapUnknown},
+		{"go guest panic", pcfg("testguest-panic"), trapUnknown, "unattributed_call_failure"},
 		{"invocation timeout", pcfg("testguest-loop", func(pc *config.PluginConfig) {
 			pc.Timeout = config.Duration(100 * time.Millisecond)
-		}), trapTimeout},
+		}), trapTimeout, ""},
 		{"wasm trap", hostGuest{abi: ABIJulV1, fns: []hostFn{hfStatus}, pages: 1,
-			body: []byte{opUnreachable}}.config(), trapUnknown},
+			body: []byte{opUnreachable}}.config(), trapUnknown, "unattributed_call_failure"},
+		{"explicit guest exit", exitingInvocationGuest(), trapGuestExit, trapGuestExit},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -299,11 +304,25 @@ func TestContainedTrapLogIsBoundedAndThrottled(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = m.Close() })
 			s := buildSet(t, m, map[string]config.PluginConfig{"p": tc.cfg})
+			tail := observability.NewLogTail(2)
+			h := middleware.AccessLog(tail)(s.Middleware("p")(http.NotFoundHandler()))
 			for range 2 {
 				rec := httptest.NewRecorder()
-				s.Middleware("p")(http.NotFoundHandler()).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+				h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 				if rec.Code != http.StatusInternalServerError {
 					t.Fatalf("status %d", rec.Code)
+				}
+			}
+			entries := tail.Snapshot(2)
+			if len(entries) != 2 {
+				t.Fatalf("retained %d requests, want 2", len(entries))
+			}
+			for _, entry := range entries {
+				got := entry.Plugin
+				if got.Outcome != tc.evidence || (tc.evidence != "" &&
+					(got.Plugin != "p" || got.ABI != ABIJulV1 || got.Phase != "request" ||
+						got.Digest != s.plugins["p"].identity.Digest)) {
+					t.Fatalf("retained invocation = %+v, want %q with exact installed identity when present", got, tc.evidence)
 				}
 			}
 			mu.Lock()
@@ -322,6 +341,20 @@ func TestContainedTrapLogIsBoundedAndThrottled(t *testing.T) {
 			}
 		})
 	}
+}
+
+func exitingInvocationGuest() config.PluginConfig {
+	// handle_request calls the imported WASI proc_exit with a nonzero exit code.
+	out := append([]byte(nil), wasmHeader...)
+	out = append(out, wasmSection(1, [][]byte{{0x60, 1, i32, 0}, {0x60, 0, 1, i32}})...)
+	out = append(out, wasmSection(2, [][]byte{
+		append(append(wasmName("wasi_snapshot_preview1"), wasmName("proc_exit")...), 0, 0),
+	})...)
+	out = append(out, wasmSection(3, [][]byte{{1}})...)
+	out = append(out, wasmSection(5, [][]byte{{0, 1}})...)
+	out = append(out, wasmSection(7, [][]byte{append(wasmName(exportHandleRequest), 0, 1)})...)
+	out = append(out, wasmSection(10, [][]byte{{8, 0, 0x41, 7, 0x10, 0, 0x41, 0, 0x0b}})...)
+	return config.PluginConfig{Inline: base64.StdEncoding.EncodeToString(out)}
 }
 
 func TestTrapReasonUsesOnlyPublicExitCodes(t *testing.T) {

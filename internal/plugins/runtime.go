@@ -26,6 +26,7 @@ import (
 	"jul/internal/config"
 	"jul/internal/inspection"
 	"jul/internal/logthrottle"
+	"jul/internal/middleware"
 	"jul/internal/reqdeadline"
 )
 
@@ -1254,7 +1255,16 @@ func (p *plugin) call(parent context.Context, export string, inv *invocation, va
 		if inspection.IsOverload(inv.err) {
 			return 0, dur, callHostError, inv.err
 		}
-		p.logTrap(trapReason(callErr))
+		reason := trapReason(callErr)
+		p.logTrap(reason)
+		if inv.err == nil && ctx.Err() == nil && !p.closed.Load() {
+			switch reason {
+			case trapGuestExit:
+				p.recordInvocationOutcome(ctx, inv.phase, trapGuestExit)
+			case trapUnknown:
+				p.recordInvocationOutcome(ctx, inv.phase, "unattributed_call_failure")
+			}
+		}
 		return 0, dur, callTrapped, callErr
 	}
 
@@ -1273,6 +1283,16 @@ func (p *plugin) call(parent context.Context, export string, inv *invocation, va
 
 	p.release(pm)
 	return res, dur, callOK, nil
+}
+
+func (p *plugin) recordInvocationOutcome(ctx context.Context, at invocationPhase, outcome string) {
+	phase := "request"
+	if at == phaseResponse {
+		phase = "response"
+	}
+	middleware.RecordPluginInvocationOutcome(ctx, middleware.PluginInvocationOutcome{
+		Plugin: p.name, Digest: p.identity.Digest, ABI: p.abi, Phase: phase, Outcome: outcome,
+	})
 }
 
 // Contained-trap reasons. Only distinctions wazero exposes through its public

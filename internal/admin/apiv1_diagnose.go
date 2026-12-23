@@ -719,7 +719,8 @@ func (s *Server) observeTail(ctx context.Context, access diagnose.ObservationSta
 func diagnosisLogBytes(e observability.LogEntry, raw []byte) int {
 	// These fields are intentionally excluded from the public log JSON.
 	return len(raw) + len(e.ClientPath) + len(e.ServingListener) + len(e.RouteID) + 5 + e.RateDecision.EvidenceBytes() +
-		len(e.GRPC.Mode) + len(e.GRPC.Outcome) + len(e.GRPC.RPC) + len(e.GRPC.Descriptor) + len(e.GRPC.Status) + len(e.GRPC.Backend)
+		len(e.GRPC.Mode) + len(e.GRPC.Outcome) + len(e.GRPC.RPC) + len(e.GRPC.Descriptor) + len(e.GRPC.Status) + len(e.GRPC.Backend) +
+		e.Plugin.EvidenceBytes()
 }
 
 func diagnosisLogRecord(e observability.LogEntry) diagnose.Record {
@@ -730,6 +731,7 @@ func diagnosisLogRecord(e observability.LogEntry) diagnose.Record {
 		AttemptsTruncated: e.AttemptsTruncated, Responder: e.Responder, RouteID: e.RouteID,
 		UpstreamNotAttempted: e.UpstreamNotAttempted,
 		GRPC:                 e.GRPC,
+		Plugin:               e.Plugin,
 		ClientPath:           e.ClientPath,
 		Traffic:              e.Traffic, RateDecision: e.RateDecision, PacingReason: e.PacingReason, Listen: e.ServingListener, TLS: e.TLS,
 	}

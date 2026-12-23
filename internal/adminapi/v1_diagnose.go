@@ -369,7 +369,16 @@ type DiagnosisEvidence struct {
 	Traffic      *DiagnosisTrafficDecision `json:"traffic_decision,omitempty"`
 	WAF          *DiagnosisWAFEvent        `json:"waf_event,omitempty"`
 	GRPC         *DiagnosisGRPCOutcome     `json:"grpc_outcome,omitempty"`
+	Plugin       *DiagnosisPluginOutcome   `json:"plugin_outcome,omitempty"`
 	Detail       string                    `json:"detail,omitempty"`
+}
+
+type DiagnosisPluginOutcome struct {
+	Plugin  string `json:"plugin"`
+	Digest  string `json:"digest"`
+	ABI     string `json:"abi"`
+	Phase   string `json:"phase"`
+	Outcome string `json:"outcome"`
 }
 
 type DiagnosisGRPCOutcome struct {

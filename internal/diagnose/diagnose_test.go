@@ -61,6 +61,43 @@ func base(target string, obs Observation) Input {
 
 func read(rs ...Record) Observation { return Observation{State: ObservationRead, Matches: rs} }
 
+func TestPluginOutcomeRequiresCurrentExactRoute(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		route      string
+		generation uint64
+		want       bool
+	}{
+		{"current route", "plugin-route", 7, true},
+		{"different route", "control", 7, false},
+		{"previous generation", "plugin-route", 6, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := record(http.StatusInternalServerError, "")
+			r.RouteID, r.Generation = tc.route, tc.generation
+			r.Plugin = middleware.PluginInvocationOutcome{
+				Plugin: "test", Digest: "sha256:" + strings.Repeat("a", 64),
+				ABI: "jul-abi/v1", Phase: "request", Outcome: "guest_exit",
+			}
+			in := base(api, read(r))
+			in.Target.Generation, in.Simulation.Selected.RouteID = 7, "plugin-route"
+			got := Diagnose(in)
+			found := false
+			for _, ev := range got.Evidence {
+				if ev.Plugin != nil {
+					found = true
+					if ev.Plugin.Digest != r.Plugin.Digest || ev.RouteID != tc.route || ev.Generation != tc.generation {
+						t.Fatalf("unexpected plugin evidence: %+v", ev)
+					}
+				}
+			}
+			if found != tc.want {
+				t.Fatalf("plugin evidence present = %v, want %v (code %s)", found, tc.want, got.Code)
+			}
+		})
+	}
+}
+
 func TestGRPCFindingRequiresExactCurrentProtocolEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		name string

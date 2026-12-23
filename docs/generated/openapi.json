@@ -9018,6 +9018,34 @@
           "path": {
             "type": "string"
           },
+          "plugin_outcome": {
+            "type": "object",
+            "properties": {
+              "abi": {
+                "type": "string"
+              },
+              "digest": {
+                "type": "string"
+              },
+              "outcome": {
+                "type": "string"
+              },
+              "phase": {
+                "type": "string"
+              },
+              "plugin": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "abi",
+              "digest",
+              "outcome",
+              "phase",
+              "plugin"
+            ],
+            "additionalProperties": false
+          },
           "pool_health": {
             "type": "object",
             "properties": {

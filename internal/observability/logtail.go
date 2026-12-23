@@ -46,11 +46,12 @@ type LogEntry struct {
 	// Attempts are the first middleware.MaxRecordedAttempts upstream attempts in
 	// order; AttemptsTotal counts every attempt and AttemptsTruncated marks a
 	// history the entry does not fully describe.
-	Attempts             []UpstreamAttemptEntry        `json:"attempts,omitempty"`
-	AttemptsTotal        int                           `json:"attempts_total,omitempty"`
-	AttemptsTruncated    bool                          `json:"attempts_truncated,omitempty"`
-	UpstreamNotAttempted string                        `json:"upstream_not_attempted,omitempty"`
-	GRPC                 middleware.GRPCRequestOutcome `json:"-"`
+	Attempts             []UpstreamAttemptEntry             `json:"attempts,omitempty"`
+	AttemptsTotal        int                                `json:"attempts_total,omitempty"`
+	AttemptsTruncated    bool                               `json:"attempts_truncated,omitempty"`
+	UpstreamNotAttempted string                             `json:"upstream_not_attempted,omitempty"`
+	GRPC                 middleware.GRPCRequestOutcome      `json:"-"`
+	Plugin               middleware.PluginInvocationOutcome `json:"-"`
 	// Responder is the backend whose response Jul relayed. It is empty when Jul
 	// generated the response or no upstream answered.
 	Responder string `json:"responder,omitempty"`
@@ -148,6 +149,11 @@ func (t *LogTail) Log(rec middleware.AccessRecord) {
 	if len(grpc.Descriptor) != 64 || secrets.Overlaps(grpc.Descriptor) {
 		grpc.Descriptor = ""
 	}
+	plugin := rec.Upstream.Plugin
+	if len(plugin.Plugin) > 128 || len(plugin.Digest) != 71 ||
+		secrets.Overlaps(plugin.Plugin) || secrets.Overlaps(plugin.Digest) {
+		plugin = middleware.PluginInvocationOutcome{}
+	}
 	t.record(LogEntry{
 		Time:                 rec.Time.UTC(),
 		Method:               rec.Method,
@@ -170,6 +176,7 @@ func (t *LogTail) Log(rec middleware.AccessRecord) {
 		AttemptsTruncated:    rec.Upstream.Truncated(),
 		UpstreamNotAttempted: rec.Upstream.NotAttempted,
 		GRPC:                 grpc,
+		Plugin:               plugin,
 		Responder:            backendLabel(secrets, rec.Upstream.Responder),
 		ClientPath:           sanitizedClientPath(rec.ClientPath),
 		Traffic:              rec.Traffic & middleware.TrafficDecisionMask,

@@ -119,6 +119,15 @@ function EvidenceLine({
       </li>
     );
   }
+  if (ev.plugin_outcome) {
+    const p = ev.plugin_outcome;
+    return (
+      <li>
+        WASM {p.outcome}; {p.plugin} <code>{p.digest}</code>; {p.abi}; {p.phase} phase; route{" "}
+        {ev.route_id}; generation {ev.generation}
+      </li>
+    );
+  }
   if (ev.member_health) {
     const member = ev.member_health;
     return (

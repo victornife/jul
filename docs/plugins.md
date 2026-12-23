@@ -163,6 +163,13 @@ change. Every module Jul loads therefore has an **effective digest** —
 `sha256:` plus the SHA-256 of the exact bytes Jul compiles — for `path` and
 `inline` sources alike.
 
+Request Diagnose can show a retained WASM invocation failure when the
+request ID, stable route ID, and serving generation agree. The evidence
+reports the installed digest, ABI, and request or response phase. It
+distinguishes an explicit guest exit from a call failure the runtime cannot
+attribute; it does not include guest error text. A timeout, cancellation,
+load failure, or HTTP status alone is not evidence of a guest exit.
+
 - **One snapshot.** A candidate build reads the module once (bounded at
   128 MiB), checks the WebAssembly header, digests those bytes, verifies the
   optional pin, and compiles the *same* bytes. Rewriting the file after the

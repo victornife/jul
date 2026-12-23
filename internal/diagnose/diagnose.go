@@ -119,6 +119,7 @@ type Record struct {
 	Responder            string
 	RouteID              string
 	GRPC                 middleware.GRPCRequestOutcome
+	Plugin               middleware.PluginInvocationOutcome
 	// ClientPath is the path the client sent when a location rewrite changed
 	// it to Path, or "". The request is correlated by the path it was sent to.
 	ClientPath   string
@@ -335,6 +336,17 @@ func Diagnose(in Input) adminapi.Diagnosis {
 		grpcFinding(&d, in, sel, rec)
 		return d
 	}
+	if rec != nil && rec.Generation != 0 && rec.Generation == in.Target.Generation && rec.RouteID != "" &&
+		rec.RouteID == sel.RouteID && rec.Plugin.Outcome != "" {
+		p := rec.Plugin
+		d.Evidence = append(d.Evidence, adminapi.DiagnosisEvidence{
+			Type: "observed", Source: "access_log.tail", Fact: "plugin_outcome",
+			RequestID: in.Scope.RequestID, RouteID: rec.RouteID, Generation: rec.Generation,
+			Plugin: &adminapi.DiagnosisPluginOutcome{
+				Plugin: p.Plugin, Digest: p.Digest, ABI: p.ABI, Phase: p.Phase, Outcome: p.Outcome,
+			},
+		})
+	}
 
 	if len(obs.Matches) == 1 && obs.Matches[0].Status == 0 {
 		d.Code = adminapi.DiagnosisMalformed
@@ -470,7 +482,7 @@ func staleness(in Input) string {
 	if in.TargetChanged {
 		return "the serving target changed while evidence was read"
 	}
-	if m := in.Observation.Matches; len(m) == 1 && m[0].attributed() {
+	if m := in.Observation.Matches; len(m) == 1 && (m[0].attributed() || m[0].Plugin.Outcome != "") {
 		// The record names the generation that dispatched it, which binds
 		// more tightly than a time bound: a request in flight across a reload
 		// finishes after the activation but was not handled by it.
