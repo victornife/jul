@@ -97,6 +97,11 @@ type InvalidateOptions struct {
 	CrossBootRetry      bool
 	BatchSize           int
 	RequireBroadConfirm bool
+	// BeginFence authorizes and optionally pins the target before any durable
+	// intent or fence exists. It runs under genMu and must not wait on a
+	// publication that can take cache locks. Release runs after the fence is
+	// installed or on failure.
+	BeginFence func() (release func(), err error)
 	// CommitFence atomically persists the cutoff and executable recovery identity
 	// before its fence is installed. The intent contains no raw query/Vary values.
 	// It runs under genMu so publications cannot cross that boundary, and must
@@ -1938,6 +1943,20 @@ func (c *Cache) InvalidateScope(ctx context.Context, sel NormalizedSelector, opt
 		c.genMu.Unlock()
 		return canceledBeforeExecution(err)
 	}
+	var releaseFence func()
+	if opts.BeginFence != nil {
+		var err error
+		releaseFence, err = opts.BeginFence()
+		if err != nil {
+			c.genMu.Unlock()
+			return InvalidateResult{}, err
+		}
+		defer func() {
+			if releaseFence != nil {
+				releaseFence()
+			}
+		}()
+	}
 	var fenceGen uint64
 	if opts.ReuseFenceGen > 0 {
 		fenceGen = opts.ReuseFenceGen
@@ -2033,6 +2052,10 @@ func (c *Cache) InvalidateScope(ctx context.Context, sel NormalizedSelector, opt
 	}
 	c.enforceFenceCapLocked()
 	fencedOps := c.detachMatchingInflightLocked(sel)
+	if releaseFence != nil {
+		releaseFence()
+		releaseFence = nil
+	}
 
 	if isFastAll {
 		c.purgeGen = fenceGen
