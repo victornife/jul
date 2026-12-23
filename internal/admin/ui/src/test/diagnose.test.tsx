@@ -380,7 +380,7 @@ describe("diagnose panel", () => {
     );
     fireEvent.change(screen.getByLabelText("TLS listener"), { target: { value: listen } });
     fireEvent.change(screen.getByLabelText("TLS server name (SNI)"), { target: { value: sni } });
-    fireEvent.click(screen.getByRole("button", { name: "Diagnose", exact: true }));
+    fireEvent.click(screen.getByRole("button", { name: /^Diagnose$/ }));
     expect(await screen.findByText("tls.material_observed")).toBeVisible();
     expect(screen.getByLabelText("Installed listener evidence")).toHaveTextContent(
       "Installed leaf",
