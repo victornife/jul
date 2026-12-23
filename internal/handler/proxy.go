@@ -128,6 +128,13 @@ func NewProxy(ctx context.Context, _ config.ServerConfig, loc config.LocationCon
 			// a 101 that Jul then rejects); the error Jul writes replaces it.
 			middleware.ClearUpstreamResponder(r.Context())
 			code := proxyErrorStatus(err, r.Context())
+			var failure *httpProxyFailure
+			if errors.As(err, &failure) {
+				if _, localBodyFailure := middleware.UploadPacingFailure(r.Context()); !localBodyFailure {
+					middleware.RecordHTTPOutcome(r.Context(), failure.outcome, code)
+				}
+				err = failure.error
+			}
 			if log != nil {
 				// A dial/connect-shaped failure was already counted (and, if new,
 				// logged once) per attempt inside RoundTrip. This request-level line
@@ -170,6 +177,7 @@ func NewProxy(ctx context.Context, _ config.ServerConfig, loc config.LocationCon
 		websocket:           websocketTransport,
 		websocketH3:         websocketTransport != nil,
 		admission:           pool.Admission(),
+		scheme:              scheme,
 		retire:              make(chan struct{}),
 		logger:              log,
 	}, nil
@@ -189,6 +197,7 @@ type proxyHandler struct {
 	transport           *http.Transport
 	websocket           websocketUpstreamTransport
 	websocketH3         bool
+	scheme              string
 
 	// admission bounds the pool's in-flight work. It is the pool's own admission
 	// owner, so it is shared with every other route pointing at the same upstream
@@ -227,8 +236,15 @@ func (h *proxyHandler) ReloadTLSWithoutName() string { return h.inputTLSWithoutN
 // WAF and authentication cost for requests it then rejects. Accounting
 // correctness outranks CPU savings on the rejection path.
 func (h *proxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	middleware.EnterHTTPProxyPool(r.Context(), h.pool.Name(), h.scheme)
 	if err := admitTraced(r, h.admission, h.retire); err != nil {
 		middleware.RecordUpstreamNotAttempted(r.Context(), middleware.UpstreamNotAttemptedAdmission)
+		switch {
+		case errors.Is(err, upstream.ErrOverloaded), errors.Is(err, upstream.ErrRetired):
+			middleware.RecordHTTPOutcome(r.Context(), middleware.HTTPPoolAdmissionRefused, http.StatusServiceUnavailable)
+		case errors.Is(err, context.DeadlineExceeded):
+			middleware.RecordHTTPOutcome(r.Context(), middleware.HTTPPoolAdmissionRefused, http.StatusGatewayTimeout)
+		}
 		writeAdmissionError(w, err)
 		return
 	}
@@ -409,6 +425,22 @@ type balancingTransport struct {
 	now func() time.Time
 }
 
+type httpProxyFailure struct {
+	error
+	outcome middleware.HTTPOutcome
+}
+
+func (e *httpProxyFailure) Unwrap() error { return e.error }
+
+func recordProxyResponder(ctx context.Context, backend string, status int) {
+	middleware.SetUpstreamResponder(ctx, backend)
+	if status >= 500 && status < 600 {
+		middleware.RecordHTTPOutcome(ctx, middleware.HTTPRelayedBackend5xx, status)
+	} else {
+		middleware.RecordHTTPOutcome(ctx, middleware.HTTPOutcomeUnknown, 0)
+	}
+}
+
 func (t *balancingTransport) nowTime() time.Time {
 	if t.now != nil {
 		return t.now()
@@ -475,6 +507,8 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 
 	committed := proxyCommitFrom(req.Context())
 	attempts := 0
+	var lastTransportErr error
+	var lastTransportOutcome middleware.HTTPOutcome
 	finishRetryContext := context.CancelFunc(func() {})
 	policy := t.pool.Policy()
 	rr := upstream.RetryRequestFromPolicy(policy, t.retryOverride, replayable)
@@ -519,6 +553,7 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 	}
 	stop, err := t.pool.Do(req.Context(), rr, func(actx context.Context, b upstream.Attempt, n int) upstream.AttemptResult {
 		attempts++
+		lastTransportErr = nil
 		attemptCtx := actx
 		if track1xx {
 			attemptCtx = httptrace.WithClientTrace(actx, &httptrace.ClientTrace{
@@ -590,7 +625,7 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 				resp = r
 				// A retained final response is the one Jul relays, so this
 				// backend is the responder; a Jul-generated error never is.
-				middleware.SetUpstreamResponder(req.Context(), backendLabel)
+				recordProxyResponder(req.Context(), backendLabel, r.StatusCode)
 				return upstream.AttemptResult{Retain: true, RetainContext: &finishRetryContext}
 			}
 
@@ -600,7 +635,7 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 				if berr != nil {
 					t.wrapRetainedResponse(req.Context(), actx, responseInbound, b, r, rr.RetryOn, backendLabel, &finishRetryContext)
 					resp = r
-					middleware.SetUpstreamResponder(req.Context(), backendLabel)
+					recordProxyResponder(req.Context(), backendLabel, r.StatusCode)
 					rewindStopped = true
 					return upstream.AttemptResult{Retain: true, RetainContext: &finishRetryContext}
 				}
@@ -622,7 +657,7 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 					if retainedStopResp != nil {
 						*retainedStopResp = r
 					}
-					middleware.SetUpstreamResponder(req.Context(), backendLabel)
+					recordProxyResponder(req.Context(), backendLabel, r.StatusCode)
 				},
 				Abandon: func() {
 					_ = r.Body.Close()
@@ -644,7 +679,20 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 			t.pool.RecordAttempt(b, upstream.JulPolicyFailure(""))
 			return upstream.AttemptResult{Err: err, Terminal: true}
 		}
-		t.noteFailure(b, err, req.Context(), actx)
+		lastTransportErr = err
+		lastTransportOutcome = middleware.HTTPOutcomeUnknown
+		classification := t.noteFailure(b, err, req.Context(), actx)
+		if !isUpgrade && middleware.CollectsHTTPObservation(req.Context()) {
+			switch classification.Reason() {
+			case upstream.ReasonUpstreamConnectFailed:
+				var op *net.OpError
+				if errors.As(err, &op) && op.Op == "dial" {
+					lastTransportOutcome = middleware.HTTPUpstreamConnectionFailed
+				}
+			case upstream.ReasonUpstreamTimeout:
+				lastTransportOutcome = middleware.HTTPUpstreamTimeout
+			}
+		}
 		var bodyErr *upstream.ClientBodyError
 		if errors.As(err, &bodyErr) {
 			// The body is consumed and was bad; another backend cannot help.
@@ -660,8 +708,12 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 		}
 	})
 	if err != nil {
+		outcome := middleware.HTTPOutcomeUnknown
 		if attempts == 0 && stop == upstream.StopNoBackend && errors.Is(err, upstream.ErrNoAvailableBackend) && req.Context().Err() == nil {
 			middleware.RecordUpstreamNotAttempted(req.Context(), middleware.UpstreamNotAttemptedNoBackend)
+			outcome = middleware.HTTPNoEligibleBackend
+		} else if lastTransportErr != nil && errors.Is(err, lastTransportErr) && req.Context().Err() == nil {
+			outcome = lastTransportOutcome
 		}
 		if attempts == 0 && t.dialFailure != nil && req.Context().Err() == nil {
 			// Every backend was already in cooldown before this call made any
@@ -671,6 +723,9 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 			t.dialFailure(upstream.ClassifyDialError(err))
 		}
 		span.RecordError(err)
+		if outcome != middleware.HTTPOutcomeUnknown && !isUpgrade && middleware.CollectsHTTPObservation(req.Context()) {
+			err = &httpProxyFailure{error: err, outcome: outcome}
+		}
 		return nil, err
 	}
 	if resp == nil && retainedStopResp != nil {
@@ -771,9 +826,10 @@ func (t *balancingTransport) logApplicationOutcome(b upstream.Attempt, status in
 // noteFailure records a failed attempt against passive health and the bounded
 // dial-failure counter, logging a transition unconditionally and an ordinary
 // failure only on the pool's throttle.
-func (t *balancingTransport) noteFailure(b upstream.Attempt, err error, inbound, attempt context.Context) {
+func (t *balancingTransport) noteFailure(b upstream.Attempt, err error, inbound, attempt context.Context) upstream.AttemptClassification {
 	classification := upstream.ClassifyAttemptError(err, inbound, attempt)
 	t.recordFailure(b, err, classification)
+	return classification
 }
 
 func (t *balancingTransport) recordFailure(b upstream.Attempt, err error, classification upstream.AttemptClassification) {

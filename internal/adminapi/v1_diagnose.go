@@ -67,6 +67,7 @@ const (
 	DiagnosisTLSExpired            = "tls.expired"
 	DiagnosisTLSNotYetValid        = "tls.not_yet_valid"
 	DiagnosisTLSHandshakeObserved  = "tls.handshake_observed"
+	DiagnosisTriageObserved        = "triage.population_observed"
 )
 
 // Diagnosis questions. The empty question is the route question.
@@ -80,6 +81,7 @@ const (
 	DiagnosisQuestionDisk     = "disk"
 	DiagnosisQuestionTLS      = "tls"
 	DiagnosisQuestionGRPC     = "grpc"
+	DiagnosisQuestionTriage   = "triage"
 )
 
 // AllowsDiagnosisHandoff is the explicit allowlist for Ask Jul projections.
@@ -145,6 +147,8 @@ type DiagnoseRequest struct {
 	ApplyID    string `json:"apply_id,omitempty"`
 	SNI        string `json:"sni,omitempty"`
 	TLSCheck   bool   `json:"tls_check,omitempty"`
+	RouteID    string `json:"route_id,omitempty"`
+	WindowSec  int    `json:"window_seconds,omitempty"`
 }
 
 // RouteCorrectionProposalRequest asks Jul to revalidate one selected finding
@@ -200,6 +204,7 @@ type Diagnosis struct {
 	Disk        *DiagnosisDisk             `json:"disk,omitempty"`
 	TLS         *DiagnosisTLS              `json:"tls,omitempty"`
 	CachePurge  *DiagnosisCachePurgeReview `json:"cache_purge_review,omitempty"`
+	Triage      *DiagnosisTriage           `json:"triage,omitempty"`
 }
 
 // DiagnosisCachePurgeReview is a proposed native preview input, not a preview
@@ -227,6 +232,8 @@ type DiagnosisScope struct {
 	ApplyID    string `json:"apply_id,omitempty"`
 	SNI        string `json:"sni,omitempty"`
 	TLSCheck   bool   `json:"tls_check,omitempty"`
+	RouteID    string `json:"route_id,omitempty"`
+	WindowSec  int    `json:"window_seconds,omitempty"`
 }
 
 // DiagnosisTLS separates configured intent from locally installed certificate

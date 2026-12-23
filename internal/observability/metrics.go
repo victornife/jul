@@ -20,6 +20,7 @@ import (
 
 	"jul/internal/config"
 	"jul/internal/middleware"
+	"jul/internal/respwriter"
 )
 
 // Metrics holds the Prometheus collectors and a dedicated registry so the
@@ -40,6 +41,7 @@ type Metrics struct {
 	labelInventoryReady bool
 	metricHosts         map[string]bool
 	metricRoutes        map[string]bool
+	httpTriage          atomic.Pointer[httpTriage]
 
 	requests    *prometheus.CounterVec
 	duration    *prometheus.HistogramVec
@@ -926,6 +928,14 @@ func (m *Metrics) Middleware(next http.Handler) http.Handler {
 
 		start := time.Now()
 		hostLabelEnabled := m.hostLabelEnabled.Load()
+		var observation *middleware.HTTPObservation
+		var triageGeneration uint64
+		if triage := m.httpTriage.Load(); triage != nil {
+			if _, generation := respwriter.ExchangeRegistryFrom(r.Context()); generation == triage.generation {
+				triageGeneration = generation
+				r, observation = middleware.WithHTTPObservation(r)
+			}
+		}
 		var labels *middleware.HTTPMetricLabels
 		if hostLabelEnabled || m.routeLabelEnabled {
 			r, labels = middleware.WithHTTPMetricLabels(r)
@@ -948,6 +958,15 @@ func (m *Metrics) Middleware(next http.Handler) http.Handler {
 		m.aggregateDuration.WithLabelValues(method).Observe(elapsedSeconds)
 		m.httpResponseBytes.Add(bytesWritten)
 
+		host, route := "_other", "_unmatched"
+		if labels != nil {
+			host, route = labels.Values()
+		}
+		if observation != nil {
+			if triage := m.httpTriage.Load(); triage != nil && triage.generation == triageGeneration {
+				triage.record(respwriter.ServingListener(r.Context()), route, observation, status)
+			}
+		}
 		if !hostLabelEnabled && !m.routeLabelEnabled {
 			// Default fast path: host collapses to "" and route labels are off,
 			// so no configured host/route series can be recreated and
@@ -955,10 +974,6 @@ func (m *Metrics) Middleware(next http.Handler) http.Handler {
 			m.requests.WithLabelValues(method, "", codeLabel).Inc()
 			m.duration.WithLabelValues(method, "").Observe(elapsedSeconds)
 		} else {
-			host, route := "_other", "_unmatched"
-			if labels != nil {
-				host, route = labels.Values()
-			}
 			m.labelInventoryMu.RLock()
 			if m.labelInventoryReady {
 				if !m.metricHosts[host] {

@@ -924,6 +924,43 @@ divergence before owner publication and recovery after publication. CLI tests
 verify that the diagnosis target and reviewed base bind both preview and
 submission.
 
+## vNext PR 1: route triage without an exact request
+
+Baseline: `62dc9187c4d05f5406d8518c93d794434320d5b5` on `main`; #836–#843
+are already landed. Today an operator needs request coordinates for route
+simulation or a retained record for attribution. The new `triage` question
+takes a stable route ID, named HTTP(S) pool, bound HTTP listener, or no
+selector (node). It reads no access records, sends no traffic and has no
+proposal or provider handoff.
+
+| Owner | Scope and lifetime | Eligibility and refusal |
+| --- | --- | --- |
+| HTTP metrics recorder and router | Completed HTTP exchange population, with the same request and final-5xx definitions as RED. Existing RED series persist through reloads; use a separate bounded, generation-owned counter view rather than subtract lifetime totals. | `status:read` and `observability:read`; exact route identity must be unique and its route labels enabled. Otherwise use the verified pool, listener or node and say why. Keep unmatched and unidentified rows separate from configured route rankings. |
+| Admission and HTTP proxy | Fixed outcome classes at the owner's refusal, actual backend transport, and relayed-response boundaries. Pool traffic counts completed HTTP exchanges entering that named proxy pool, not attempts or health probes. | Only owner-marked outcomes qualify. An unclassified HTTP 5xx does not identify the failed stage. No claim about requests answered outside the metrics middleware. |
+| Upstream snapshot | Current membership eligibility and current active/pending pressure, read separately from sampled request traffic. | `status:read`; exact serving generation, named pool and scheme. Superseded or truncated reads cannot establish exact eligible membership. |
+
+A recent window compares bounded periodic snapshots from one collector
+and serving publication. Report the actual sampled interval, not the
+requested interval if they differ. No compatible baseline is unavailable,
+not zero traffic. A reset, a publication, or a sample gap cannot contribute
+to a later interval. The existing Diagnose worker and target/authentication
+fences apply to asynchronous reads.
+
+The ring retains 14 five-second samples for windows of 5–60 seconds.
+Only configured keys allocate scopes (480 maximum, including buckets).
+Rankings are capped at five. The last classified failure's time is the
+completion observation time, not the start of the failed operation.
+Capture and display never retain headers, raw queries, error text or
+request identifiers for triage.
+
+The fixture plan is one disposable loopback binary with access logs disabled,
+a controllable failing HTTP origin, and a healthy control. Drive saturation,
+unavailable membership, transport failure, response timeout and a real
+relayed 5xx independently; then observe recovery. Compare CLI JSON, the
+versioned response and the real embedded Console. Repeat with labels
+disabled and with a route without a stable ID. Exercise denied and
+superseded reads without creating application requests or apply records.
+
 ## Decision request for #62 / #113
 
 Select #792 for implementation with this exact scope. This supersedes the

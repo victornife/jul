@@ -772,6 +772,50 @@ from another boot, or inaccessible, the finding says what could not be
 established. A file-owned reload without a compatible managed receipt is not
 inferred from the disk or a global latest result.
 
+### Triage without a request ID
+
+In **Operations → Diagnose**, select **Which scope is affected without a
+request ID?**. Choose a stable route, named HTTP(S) pool, bound HTTP
+listener, or the node. This works with access records and the provider
+off and does not need a metrics collector. For example:
+
+```bash
+jul diagnose --endpoint http://127.0.0.1:18094 --token-file ./reader.token \
+  --question triage --route-id catalog --window-seconds 10 --json
+```
+
+Use `--pool catalog-origin --pool-scheme http` or `--listen 127.0.0.1:18084`
+instead of `--route-id`, or omit the selector for the node. For the disposable
+[loopback configuration](../examples/ask-jul-baseline/diagnose/triage.toml),
+start `jul serve -config examples/ask-jul-baseline/diagnose/triage.toml`,
+omit `--token-file`, and send `curl -i http://127.0.0.1:18084/catalog`
+after the initial window becomes available to produce a relayed backend 503.
+Refresh triage after the next sample. The API accepts
+`{"question":"triage","route_id":"catalog","window_seconds":10}` at
+`POST /api/v1/diagnose`. The API's `triage` object is also in CLI JSON
+under `.diagnosis`.
+
+Compare the **sampled** completed exchanges and owner-classified failures
+with any **current** pool eligibility and active/pending pressure. `affected`
+counts the union of final HTTP 5xx and classified refusals, not the sum
+of two counters. A class describes a completed exchange in the sampled
+population, not a particular request. A relayed backend 5xx differs from
+Jul's own timeout or refusal; an unclassified 5xx does not identify a stage.
+Named pool counts include only exchanges that entered that proxy pool.
+An early admission refusal can be visible at route/listener/node scope
+without appearing at pool scope. Pre-HTTP connections, health probes and
+individual retries are not part of the sampled population.
+
+The result says when it fell back to a pool or listener. Route labels are
+off by default; enable `[observability.metrics] route_label = true` and
+configure `route_id` to get route-level series. Inspect `_unmatched` and
+`_unidentified` separately from ranked configured routes. A status-only
+principal can read current pool pressure but not sampled impact or rankings.
+After start or publication, wait for compatible samples. An unavailable,
+expired, reset or gapped window is not evidence of zero traffic; a
+`no_traffic` window is. Refreshing the read neither sends requests nor
+changes configuration.
+
 ### First use
 
 You need a running Jul with access logging enabled, which also feeds the

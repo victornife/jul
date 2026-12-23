@@ -255,6 +255,56 @@ export const DiagnosisDiskSchema = z.object({
 });
 export type DiagnosisDisk = z.infer<typeof DiagnosisDiskSchema>;
 
+const TriageScopeSchema = z.object({
+  kind: z.enum(["node", "listener", "pool", "route", "bucket"]),
+  name: z.string().optional(),
+  scheme: z.enum(["http", "https"]).optional(),
+  listener: z.string().optional(),
+});
+const TriageImpactSchema = z.object({
+  requests: z.number(),
+  http_5xx: z.number(),
+  affected: z.number(),
+  failures: z.array(z.object({ class: z.string(), requests: z.number() })),
+  last_classified_failure: z.string().optional(),
+  last_failure_at: z.string().optional(),
+});
+const TriageRankSchema = z.object({ scope: TriageScopeSchema, impact: TriageImpactSchema });
+const DiagnosisTriageSchema = z.object({
+  scope: TriageScopeSchema,
+  state: z.string(),
+  fallback: z.string().optional(),
+  owner: z.string(),
+  population: z.string(),
+  activation_id: z.number(),
+  window: z
+    .object({
+      start: z.string(),
+      end: z.string(),
+      impact: TriageImpactSchema,
+      ranked: z.array(TriageRankSchema).optional(),
+      buckets: z.array(TriageRankSchema).optional(),
+      ranking_state: z.string().optional(),
+    })
+    .optional(),
+  pool: z
+    .object({
+      name: z.string(),
+      scheme: z.string(),
+      owner: z.string(),
+      state: z.string(),
+      captured_at: z.string(),
+      members: z.number(),
+      eligible: z.number().optional(),
+      active: z.number(),
+      max_active: z.number(),
+      pending: z.number(),
+      max_pending: z.number(),
+    })
+    .optional(),
+});
+export type DiagnosisTriage = z.infer<typeof DiagnosisTriageSchema>;
+
 export const DiagnosisSchema = z.object({
   schema: z.literal("jul.diagnosis.v1"),
   code: z.string(),
@@ -269,7 +319,7 @@ export const DiagnosisSchema = z.object({
     request_id: z.string().optional(),
     intended_target: z.string().optional(),
     question: z
-      .enum(["route", "cache", "upstream", "traffic", "waf", "reload", "disk", "tls", "grpc"])
+      .enum(["route", "cache", "upstream", "traffic", "waf", "reload", "disk", "tls", "grpc", "triage"])
       .optional(),
     sni: z.string().optional(),
     tls_check: z.boolean().optional(),
@@ -278,6 +328,8 @@ export const DiagnosisSchema = z.object({
     pool_scheme: z.enum(["http", "https"]).optional(),
     event_id: z.string().optional(),
     trace_id: z.string().optional(),
+    route_id: z.string().optional(),
+    window_seconds: z.number().optional(),
   }),
   simulation: z.object({ intent: z.string() }),
   attribution: z.string(),
@@ -285,6 +337,7 @@ export const DiagnosisSchema = z.object({
   evidence: z.array(DiagnosisEvidenceSchema),
   reload: DiagnosisReloadSchema.optional(),
   disk: DiagnosisDiskSchema.optional(),
+  triage: DiagnosisTriageSchema.optional(),
   cache_purge_review: z
     .object({
       token: z.string().min(1),
