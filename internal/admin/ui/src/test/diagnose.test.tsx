@@ -345,6 +345,136 @@ function renderDiagnosePanel() {
 }
 
 describe("diagnose panel", () => {
+  it("renders native triage fallback and does not retain a superseded scope", async () => {
+    const impact = {
+      requests: 4,
+      http_5xx: 1,
+      affected: 1,
+      failures: [{ class: "upstream_timeout", requests: 1 }],
+      last_classified_failure: "upstream_timeout",
+      last_failure_at: "2026-12-13T20:00:00Z",
+    };
+    const d: Diagnosis = {
+      ...finding(),
+      code: "triage.population_observed",
+      conclusion: "observed",
+      scope: { method: "", host: "", path: "", question: "triage", route_id: "catalog", window_seconds: 15 },
+      evidence: [],
+      triage: {
+        scope: { kind: "pool", name: "catalog-pool", scheme: "https" },
+        state: "sampled",
+        fallback: "route_labels_disabled",
+        owner: "observability.http",
+        population: "completed_http_exchanges_entering_named_proxy_pool",
+        activation_id: 4,
+        window: {
+          start: "2026-12-13T19:59:50Z",
+          end: "2026-12-13T20:00:05Z",
+          impact,
+        },
+        pool: {
+          name: "catalog-pool", scheme: "https", owner: "upstream.pool", state: "current",
+          captured_at: "2026-12-13T20:00:06Z", members: 1, eligible: 1, active: 2,
+          max_active: 0, pending: 0, max_pending: 0,
+        },
+      },
+    };
+    let complete = () => {};
+    let signal: AbortSignal | null | undefined;
+    const api = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = requestBody(init);
+      if (body.route_id === "catalog") {
+        expect(body).toEqual({ question: "triage", route_id: "catalog", window_seconds: 15 });
+        return Promise.resolve(json(d));
+      }
+      expect(body).toEqual({ question: "triage", pool: "catalog-pool", pool_scheme: "https", window_seconds: 15 });
+      signal = init?.signal;
+      return new Promise<Response>((resolve) => {
+        complete = () => { resolve(json(d)); };
+      });
+    });
+    globalThis.fetch = api;
+    renderDiagnosePanel();
+    fireEvent.change(screen.getByLabelText("Request ID (X-Request-ID)"), { target: { value: "not-reused" } });
+    fireEvent.click(screen.getByLabelText("Which scope is affected without a request ID?"));
+    const button = screen.getByRole("button", { name: "Diagnose" });
+    const selector = screen.getByLabelText("Triage scope");
+    fireEvent.change(selector, { target: { value: "route" } });
+    expect(button).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Stable route ID"), { target: { value: "catalog" } });
+    fireEvent.change(screen.getByLabelText("Recent window"), { target: { value: "15" } });
+    fireEvent.click(button);
+    const evidence = await screen.findByLabelText("Route triage evidence");
+    expect(evidence).toHaveTextContent("pool catalog-pool https");
+    expect(evidence).toHaveTextContent("route_labels_disabled");
+    expect(evidence).toHaveTextContent("4 completed, 1 affected, 1 HTTP 5xx");
+    expect(evidence).toHaveTextContent("upstream_timeout: 1");
+    expect(evidence).toHaveTextContent("active 2 (limit unlimited), pending 0 (no queue)");
+    expect(screen.queryByRole("button", { name: /Open Ask Jul/ })).not.toBeInTheDocument();
+    fireEvent.change(selector, { target: { value: "pool" } });
+    expect(screen.queryByLabelText("Route triage evidence")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Upstream pool"), { target: { value: "catalog-pool" } });
+    fireEvent.change(screen.getByLabelText("Pool scheme"), { target: { value: "https" } });
+    fireEvent.click(button);
+    await waitFor(() => { expect(signal?.aborted).toBe(false); });
+    fireEvent.change(selector, { target: { value: "listener" } });
+    expect(signal?.aborted).toBe(true);
+    await act(() => {
+      complete();
+      return Promise.resolve();
+    });
+    expect(screen.queryByLabelText("Route triage evidence")).not.toBeInTheDocument();
+    expect(api).toHaveBeenCalledTimes(2);
+  });
+
+  it("ranks affected configured scopes without treating unclassified 5xx as transport failures", async () => {
+    const d: Diagnosis = {
+      ...finding(),
+      code: "triage.population_observed",
+      scope: { method: "", host: "", path: "", question: "triage", window_seconds: 10 },
+      evidence: [],
+      triage: {
+        scope: { kind: "node" },
+        state: "sampled",
+        owner: "observability.http",
+        population: "completed_http_exchanges",
+        activation_id: 4,
+        window: {
+          start: "2026-12-13T19:59:50Z", end: "2026-12-13T20:00:00Z",
+          impact: { requests: 3, affected: 3, http_5xx: 2, failures: [] },
+          ranking_state: "partial",
+          ranked: [{
+            scope: { kind: "route", name: "catalog", listener: "127.0.0.1:8443" },
+            impact: {
+              requests: 2, affected: 2, http_5xx: 1,
+              failures: [{ class: "pre_dispatch_admission_refused", requests: 1 }],
+              last_classified_failure: "pre_dispatch_admission_refused",
+              last_failure_at: "2026-12-13T19:59:59Z",
+            },
+          }],
+          buckets: [{
+            scope: { kind: "bucket", name: "_unidentified" },
+            impact: { requests: 1, affected: 1, http_5xx: 1, failures: [] },
+          }],
+        },
+      },
+    };
+    globalThis.fetch = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      expect(requestBody(init)).toEqual({ question: "triage", window_seconds: 10 });
+      return Promise.resolve(json(d));
+    });
+    renderDiagnosePanel();
+    fireEvent.click(screen.getByLabelText("Which scope is affected without a request ID?"));
+    fireEvent.click(screen.getByRole("button", { name: /^Diagnose$/ }));
+    const evidence = await screen.findByLabelText("Route triage evidence");
+    expect(evidence).toHaveTextContent("Ranking: partial");
+    const [ranked, bucket] = screen.getByLabelText("Ranked scopes and traffic buckets").children;
+    expect(ranked).toHaveTextContent("route catalog 127.0.0.1:8443");
+    expect(ranked).toHaveTextContent("pre_dispatch_admission_refused: 1");
+    expect(bucket).toHaveTextContent("bucket _unidentified: 1 completed, 1 affected, 1 HTTP 5xx");
+    expect(bucket).not.toHaveTextContent("Last classified failure");
+  });
+
   it("keeps TLS inventory passive and sends an explicit check without old request fields", async () => {
     const listen = "127.0.0.1:8443";
     const sni = "client.fixture";

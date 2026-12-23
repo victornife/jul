@@ -3050,7 +3050,7 @@
     "/api/v1/diagnose": {
       "post": {
         "operationId": "diagnoseRequest",
-        "summary": "Explain native evidence without changing configuration. Request evidence needs observability:read. Only an explicit tls_check can open a local TLS connection, and requires diagnose:tls-check.",
+        "summary": "Explain native evidence without changing configuration. Request evidence and sampled triage impact need observability:read. Only an explicit tls_check can open a local TLS connection, and requires diagnose:tls-check.",
         "tags": [
           "status"
         ],
@@ -8671,6 +8671,10 @@
           },
           "trace_id": {
             "type": "string"
+          },
+          "window_seconds": {
+            "type": "integer",
+            "format": "int64"
           }
         },
         "additionalProperties": false
@@ -8969,6 +8973,351 @@
             "required": [
               "handshake",
               "intent"
+            ],
+            "additionalProperties": false
+          },
+          "triage": {
+            "type": "object",
+            "properties": {
+              "activation_id": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "fallback": {
+                "type": "string"
+              },
+              "owner": {
+                "type": "string"
+              },
+              "pool": {
+                "type": "object",
+                "properties": {
+                  "active": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "captured_at": {
+                    "type": "string"
+                  },
+                  "eligible": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "max_active": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "max_pending": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "members": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "owner": {
+                    "type": "string"
+                  },
+                  "pending": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "scheme": {
+                    "type": "string"
+                  },
+                  "state": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "active",
+                  "captured_at",
+                  "max_active",
+                  "max_pending",
+                  "members",
+                  "name",
+                  "owner",
+                  "pending",
+                  "scheme",
+                  "state"
+                ],
+                "additionalProperties": false
+              },
+              "population": {
+                "type": "string"
+              },
+              "scope": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string"
+                  },
+                  "listener": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "scheme": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "additionalProperties": false
+              },
+              "state": {
+                "type": "string"
+              },
+              "window": {
+                "type": "object",
+                "properties": {
+                  "buckets": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "impact": {
+                          "type": "object",
+                          "properties": {
+                            "affected": {
+                              "type": "integer",
+                              "format": "int64"
+                            },
+                            "failures": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "class": {
+                                    "type": "string"
+                                  },
+                                  "requests": {
+                                    "type": "integer",
+                                    "format": "int64"
+                                  }
+                                },
+                                "required": [
+                                  "class",
+                                  "requests"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "http_5xx": {
+                              "type": "integer",
+                              "format": "int64"
+                            },
+                            "last_classified_failure": {
+                              "type": "string"
+                            },
+                            "last_failure_at": {
+                              "type": "string"
+                            },
+                            "requests": {
+                              "type": "integer",
+                              "format": "int64"
+                            }
+                          },
+                          "required": [
+                            "affected",
+                            "failures",
+                            "http_5xx",
+                            "requests"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "scope": {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string"
+                            },
+                            "listener": {
+                              "type": "string"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "scheme": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "kind"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "impact",
+                        "scope"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "end": {
+                    "type": "string"
+                  },
+                  "impact": {
+                    "type": "object",
+                    "properties": {
+                      "affected": {
+                        "type": "integer",
+                        "format": "int64"
+                      },
+                      "failures": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "class": {
+                              "type": "string"
+                            },
+                            "requests": {
+                              "type": "integer",
+                              "format": "int64"
+                            }
+                          },
+                          "required": [
+                            "class",
+                            "requests"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "http_5xx": {
+                        "type": "integer",
+                        "format": "int64"
+                      },
+                      "last_classified_failure": {
+                        "type": "string"
+                      },
+                      "last_failure_at": {
+                        "type": "string"
+                      },
+                      "requests": {
+                        "type": "integer",
+                        "format": "int64"
+                      }
+                    },
+                    "required": [
+                      "affected",
+                      "failures",
+                      "http_5xx",
+                      "requests"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "ranked": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "impact": {
+                          "type": "object",
+                          "properties": {
+                            "affected": {
+                              "type": "integer",
+                              "format": "int64"
+                            },
+                            "failures": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "class": {
+                                    "type": "string"
+                                  },
+                                  "requests": {
+                                    "type": "integer",
+                                    "format": "int64"
+                                  }
+                                },
+                                "required": [
+                                  "class",
+                                  "requests"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "http_5xx": {
+                              "type": "integer",
+                              "format": "int64"
+                            },
+                            "last_classified_failure": {
+                              "type": "string"
+                            },
+                            "last_failure_at": {
+                              "type": "string"
+                            },
+                            "requests": {
+                              "type": "integer",
+                              "format": "int64"
+                            }
+                          },
+                          "required": [
+                            "affected",
+                            "failures",
+                            "http_5xx",
+                            "requests"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "scope": {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string"
+                            },
+                            "listener": {
+                              "type": "string"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "scheme": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "kind"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "impact",
+                        "scope"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "ranking_state": {
+                    "type": "string"
+                  },
+                  "start": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "end",
+                  "impact",
+                  "start"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "activation_id",
+              "owner",
+              "population",
+              "scope",
+              "state"
             ],
             "additionalProperties": false
           }
@@ -9676,6 +10025,10 @@
           },
           "trace_id": {
             "type": "string"
+          },
+          "window_seconds": {
+            "type": "integer",
+            "format": "int64"
           }
         },
         "required": [

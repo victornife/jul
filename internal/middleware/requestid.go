@@ -28,22 +28,24 @@ type requestScopeKey struct{}
 // single allocation attached by RequestID's initial r.WithContext call, avoiding
 // repeated http.Request and context.valueCtx clones down the hot path.
 type requestScope struct {
-	requestID       string
-	labels          *HTTPMetricLabels
-	upstreamReason  *upstreamReasonHolder
-	pacingReason    *upstreamReasonHolder
-	traffic         *atomic.Uint32
-	rateDecision    *atomic.Pointer[RateDecision]
-	attempts        *upstreamAttemptsHolder
-	clientPath      *upstreamReasonHolder
-	policyWriter    *policyWriter
-	labelsBuf       HTTPMetricLabels
-	reasonBuf       upstreamReasonHolder
-	pacingBuf       upstreamReasonHolder
-	trafficBuf      atomic.Uint32
-	rateDecisionBuf atomic.Pointer[RateDecision]
-	attemptsBuf     upstreamAttemptsHolder
-	clientPathBuf   upstreamReasonHolder
+	requestID          string
+	labels             *HTTPMetricLabels
+	upstreamReason     *upstreamReasonHolder
+	pacingReason       *upstreamReasonHolder
+	traffic            *atomic.Uint32
+	rateDecision       *atomic.Pointer[RateDecision]
+	attempts           *upstreamAttemptsHolder
+	clientPath         *upstreamReasonHolder
+	policyWriter       *policyWriter
+	httpObservation    *HTTPObservation
+	labelsBuf          HTTPMetricLabels
+	reasonBuf          upstreamReasonHolder
+	pacingBuf          upstreamReasonHolder
+	trafficBuf         atomic.Uint32
+	rateDecisionBuf    atomic.Pointer[RateDecision]
+	attemptsBuf        upstreamAttemptsHolder
+	clientPathBuf      upstreamReasonHolder
+	httpObservationBuf HTTPObservation
 }
 
 func requestScopeFrom(ctx context.Context) *requestScope {
@@ -54,15 +56,16 @@ func requestScopeFrom(ctx context.Context) *requestScope {
 func cloneRequestScope(ctx context.Context) *requestScope {
 	if prev := requestScopeFrom(ctx); prev != nil {
 		return &requestScope{
-			requestID:      prev.requestID,
-			labels:         prev.labels,
-			upstreamReason: prev.upstreamReason,
-			pacingReason:   prev.pacingReason,
-			traffic:        prev.traffic,
-			rateDecision:   prev.rateDecision,
-			attempts:       prev.attempts,
-			clientPath:     prev.clientPath,
-			policyWriter:   prev.policyWriter,
+			requestID:       prev.requestID,
+			labels:          prev.labels,
+			upstreamReason:  prev.upstreamReason,
+			pacingReason:    prev.pacingReason,
+			traffic:         prev.traffic,
+			rateDecision:    prev.rateDecision,
+			attempts:        prev.attempts,
+			clientPath:      prev.clientPath,
+			policyWriter:    prev.policyWriter,
+			httpObservation: prev.httpObservation,
 		}
 	}
 	return &requestScope{}

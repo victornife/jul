@@ -166,6 +166,45 @@ func TestRemoteDiagnoseNativeQuestionsDoNotHandoff(t *testing.T) {
 	}
 }
 
+func TestRenderDiagnosisTriageSeparatesWindowFromCurrentPool(t *testing.T) {
+	var out bytes.Buffer
+	renderDiagnosis(&out, adminapi.Diagnosis{
+		Scope: adminapi.DiagnosisScope{Question: "triage"},
+		Triage: &adminapi.DiagnosisTriage{
+			Scope: adminapi.DiagnosisTriageScope{Kind: "pool", Name: "origin", Scheme: "https"},
+			Owner: "observability.http", State: "sampled", Fallback: "route_labels_disabled",
+			Window: &adminapi.DiagnosisTriageWindow{
+				Start: "2026-01-01T00:00:00Z", End: "2026-01-01T00:00:10Z",
+				Impact: adminapi.DiagnosisTriageImpact{
+					Requests: 5, Affected: 2, HTTP5xx: 2,
+					Failures:              []adminapi.DiagnosisTriageFailure{{Class: "upstream_timeout", Requests: 1}},
+					LastClassifiedFailure: "upstream_timeout", LastFailureAt: "2026-01-01T00:00:07Z",
+				},
+				RankingState: "partial",
+				Buckets: []adminapi.DiagnosisTriageRank{{
+					Scope:  adminapi.DiagnosisTriageScope{Kind: "bucket", Name: "_unidentified"},
+					Impact: adminapi.DiagnosisTriageImpact{Requests: 1, Affected: 1, HTTP5xx: 1},
+				}},
+			},
+			Pool: &adminapi.DiagnosisTriagePool{
+				Name: "origin", Scheme: "https", Owner: "upstream.pool", State: "membership_incomplete",
+				Members: 40, Active: 3, Pending: 1, MaxPending: 4,
+			},
+		},
+	})
+	for _, want := range []string{
+		"pool origin https", "Scope fallback: route_labels_disabled",
+		"Sampled window: 2026-01-01T00:00:00Z to 2026-01-01T00:00:10Z",
+		"5 completed, 2 affected, 2 HTTP 5xx", "upstream_timeout: 1", "Last classified failure: upstream_timeout",
+		"upstream.pool, membership_incomplete", "unknown eligible of 40", "active 3 (unlimited), pending 1 (limit 4)",
+		"Ranking: partial", "bucket _unidentified: 1 completed, 1 affected, 1 HTTP 5xx",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q from:\n%s", want, out.String())
+		}
+	}
+}
+
 func TestRemoteDiagnoseGRPCHumanEvidence(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req adminapi.DiagnoseRequest

@@ -294,6 +294,7 @@ function Finding({ d }: { readonly d: Diagnosis }) {
         </p>
         <p>{d.summary}</p>
       </header>
+      {d.triage ? <TriageFinding d={d.triage} /> : null}
       {d.tls ? (
         <p>
           Listener {d.scope.listen}, SNI {d.scope.sni}: intent {d.tls.intent}; handshake{" "}
@@ -581,6 +582,69 @@ function Finding({ d }: { readonly d: Diagnosis }) {
         {d.provenance.provider}
       </p>
     </article>
+  );
+}
+
+function TriageFinding({ d }: { readonly d: NonNullable<Diagnosis["triage"]> }) {
+  const scopeText = (scope: typeof d.scope) =>
+    [scope.kind, scope.name, scope.scheme, scope.listener].filter(Boolean).join(" ");
+  const window = d.window;
+  const pool = d.pool;
+  return (
+    <section aria-label="Route triage evidence" className="space-y-2">
+      <p>
+        Scope: <strong>{scopeText(d.scope)}</strong> · {d.state} · {d.population} · activation{" "}
+        {d.activation_id} ({d.owner})
+      </p>
+      {d.fallback ? <p>Scope fallback: {d.fallback}</p> : null}
+      {window ? (
+        <>
+          <p>Sampled window: {window.start} to {window.end}</p>
+          <p>
+            {window.impact.requests} completed, {window.impact.affected} affected,{" "}
+            {window.impact.http_5xx} HTTP 5xx
+          </p>
+          {window.impact.last_classified_failure ? (
+            <p>
+              Last classified failure: {window.impact.last_classified_failure} at{" "}
+              {window.impact.last_failure_at}
+            </p>
+          ) : null}
+          {window.impact.failures.length ? (
+            <ul aria-label="Classified failures">
+              {window.impact.failures.map((failure) => (
+                <li key={failure.class}>{failure.class}: {failure.requests}</li>
+              ))}
+            </ul>
+          ) : null}
+          {window.ranking_state ? <p>Ranking: {window.ranking_state}</p> : null}
+          {(window.ranked?.length || window.buckets?.length) ? (
+            <ul aria-label="Ranked scopes and traffic buckets">
+              {[...(window.ranked ?? []), ...(window.buckets ?? [])].map((row) => (
+                <li key={scopeText(row.scope)}>
+                  {scopeText(row.scope)}: {row.impact.requests} completed, {row.impact.affected}{" "}
+                  affected, {row.impact.http_5xx} HTTP 5xx
+                  {row.impact.failures.map((failure) => (
+                    <span key={failure.class}> · {failure.class}: {failure.requests}</span>
+                  ))}
+                  {row.impact.last_classified_failure ? (
+                    <span> · Last classified failure at {row.impact.last_failure_at}: {row.impact.last_classified_failure}</span>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </>
+      ) : null}
+      {pool ? (
+        <p>
+          Current pool {pool.name} ({pool.scheme}) at {pool.captured_at} ({pool.owner}, {pool.state}):{" "}
+          {pool.eligible ?? "unknown"} eligible of {pool.members}; active {pool.active}{" "}
+          (limit {pool.max_active || "unlimited"}), pending {pool.pending}{" "}
+          ({pool.max_pending ? `limit ${String(pool.max_pending)}` : "no queue"}).
+        </p>
+      ) : null}
+    </section>
   );
 }
 
@@ -1281,6 +1345,10 @@ export function DiagnosePanel() {
   const [backendRouteId, setBackendRouteId] = useState("");
   const [tlsRouteId, setTLSRouteId] = useState("");
   const [backendPool, setBackendPool] = useState("");
+  const [triageScope, setTriageScope] = useState<"node" | "route" | "pool" | "listener">("node");
+  const [triageRoute, setTriageRoute] = useState("");
+  const [triageListen, setTriageListen] = useState("");
+  const [triageWindow, setTriageWindow] = useState("10");
   const [eventId, setEventId] = useState("");
   const [traceId, setTraceId] = useState("");
   const [wafRequestId, setWafRequestId] = useState("");
@@ -1368,11 +1436,14 @@ export function DiagnosePanel() {
   const diskQuestion = question === "disk";
   const tlsQuestion = question === "tls";
   const backendTLSQuestion = question === "backend_tls";
+  const triageQuestion = question === "triage";
+  const selectsPool = poolQuestion || (triageQuestion && triageScope === "pool");
+  const expectedTarget = reloadQuestion || diskQuestion || tlsQuestion || backendTLSQuestion || triageQuestion;
   const needsRoute =
-    !reloadQuestion && !wafQuestion && !tlsQuestion && !backendTLSQuestion &&
+    !reloadQuestion && !wafQuestion && !tlsQuestion && !backendTLSQuestion && !triageQuestion &&
     (!poolQuestion || Boolean(requestId.trim()));
   const invalidPool =
-    poolQuestion &&
+    selectsPool &&
     (!/^[a-zA-Z0-9_.-]{1,128}$/.test(pool.trim()) || [".", ".."].includes(pool.trim()));
   const invalidWAF =
     wafQuestion &&
@@ -1386,6 +1457,9 @@ export function DiagnosePanel() {
     (reloadQuestion && (applyId.trim() === "" || applyId.trim().length > 64)) ||
     (diskQuestion && !has("diagnose:disk")) ||
     (tlsQuestion && listen.trim() === "") ||
+    (triageQuestion &&
+      ((triageScope === "route" && !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(triageRoute.trim())) ||
+        (triageScope === "listener" && triageListen.trim() === ""))) ||
     ((question === "traffic" || question === "grpc") && requestId.trim() === "") ||
     (needsRoute && (host.trim() === "" || path.trim() === ""));
 
@@ -1411,14 +1485,21 @@ export function DiagnosePanel() {
     const input: DiagnoseInput = {
       ...(question !== "route" ? { question } : {}),
       ...(reloadQuestion ? { apply_id: applyId.trim() } : {}),
-      ...((reloadQuestion || diskQuestion || tlsQuestion || backendTLSQuestion) && target ? { target } : {}),
+      ...(expectedTarget && target ? { target } : {}),
       ...(tlsQuestion ? { listen: listen.trim(), sni: host.trim(), ...(tlsRouteId.trim() ? { route_id: tlsRouteId.trim() } : {}) } : {}),
       ...(tlsCheck ? { tls_check: true } : {}),
-      ...(poolQuestion ? { pool: pool.trim(), pool_scheme: poolScheme } : {}),
+      ...(selectsPool ? { pool: pool.trim(), pool_scheme: poolScheme } : {}),
       ...(backendTLSQuestion
         ? backendRouteId.trim()
           ? { route_id: backendRouteId.trim() }
           : { pool: backendPool.trim() }
+        : {}),
+      ...(triageQuestion
+        ? {
+            window_seconds: Number(triageWindow),
+            ...(triageScope === "route" ? { route_id: triageRoute.trim() } : {}),
+            ...(triageScope === "listener" ? { listen: triageListen.trim() } : {}),
+          }
         : {}),
       ...(needsRoute
         ? {
@@ -1435,11 +1516,11 @@ export function DiagnosePanel() {
             ...(traceId.trim() ? { trace_id: traceId.trim() } : {}),
             ...(wafRequestId.trim() ? { request_id: wafRequestId.trim() } : {}),
           }
-        : !reloadQuestion && !diskQuestion && !tlsQuestion && !backendTLSQuestion && requestId.trim()
+        : !expectedTarget && requestId.trim()
           ? { request_id: requestId.trim() }
           : {}),
       ...(question === "route" && intended.trim() ? { intended_target: intended.trim() } : {}),
-      ...(!reloadQuestion && !diskQuestion && !tlsQuestion && !backendTLSQuestion && sentUnder
+      ...(!expectedTarget && sentUnder
         ? { sent_under: sentUnder }
         : {}),
     };
@@ -1674,9 +1755,9 @@ export function DiagnosePanel() {
       <div className="space-y-1">
         <h2 className="text-lg font-semibold">Diagnose a request</h2>
         <p className="max-w-3xl text-sm text-jul-muted">
-          Read-only diagnosis of a request, a cache decision, or the outcome of one exact managed
-          apply. Only an explicit TLS check opens a connection. Diagnose changes no configuration
-          and uses no provider.
+          Read-only diagnosis of a request, recent traffic for a scope, or one exact managed apply.
+          Only an explicit TLS check opens a connection. Diagnose changes no configuration and uses
+          no provider.
         </p>
       </div>
       <form
@@ -1691,6 +1772,7 @@ export function DiagnosePanel() {
           {(
             [
               ["route", "Which route and upstream handled it?"],
+              ["triage", "Which scope is affected without a request ID?"],
               ["cache", "Why did the cache bypass, store or reuse it?"],
               ["upstream", "Is this upstream pool eligible to serve?"],
               ["traffic", "Which traffic control decided this request?"],
@@ -1734,7 +1816,52 @@ export function DiagnosePanel() {
             sampled decisions.
           </p>
         ) : null}
-        {poolQuestion ? (
+        {triageQuestion ? (
+          <>
+            <div className="flex flex-col gap-1">
+              <label htmlFor={`${id}-triage-scope`} className="text-xs text-jul-muted">Triage scope</label>
+              <select
+                id={`${id}-triage-scope`}
+                value={triageScope}
+                onChange={(e) => {
+                  const scope = e.target.value;
+                  if (scope === "node" || scope === "route" || scope === "pool" || scope === "listener") {
+                    setTriageScope(scope);
+                    resetFinding();
+                  }
+                }}
+                className="rounded border border-jul-border bg-transparent px-2 py-1 text-sm"
+              >
+                <option value="node">Node</option>
+                <option value="route">Stable route</option>
+                <option value="pool">Named pool</option>
+                <option value="listener">Bound HTTP listener</option>
+              </select>
+            </div>
+            <div className="flex flex-col gap-1">
+              <label htmlFor={`${id}-triage-window`} className="text-xs text-jul-muted">Recent window</label>
+              <select
+                id={`${id}-triage-window`}
+                value={triageWindow}
+                onChange={(e) => {
+                  setTriageWindow(e.target.value);
+                  resetFinding();
+                }}
+                className="rounded border border-jul-border bg-transparent px-2 py-1 text-sm"
+              >
+                {Array.from({ length: 12 }, (_, i) => 5 * (i + 1)).map((seconds) => (
+                  <option key={seconds} value={seconds}>{seconds} seconds</option>
+                ))}
+              </select>
+            </div>
+            {triageScope === "route" ? field("Stable route ID", "triage-route", triageRoute, setTriageRoute) : null}
+            {triageScope === "listener" ? field("Bound listener", "triage-listen", triageListen, setTriageListen) : null}
+            {!has("observability:read") ? (
+              <p role="note">Sampled traffic requires observability:read. Current pool gauges may still be available.</p>
+            ) : null}
+          </>
+        ) : null}
+        {selectsPool ? (
           <>
             {field("Upstream pool", "pool", pool, setPool)}
             <div className="flex flex-col gap-1">
@@ -1808,10 +1935,10 @@ export function DiagnosePanel() {
               Enter one selector. Only a Jul-issued event ID can establish the transaction outcome.
             </p>
           </>
-        ) : !diskQuestion ? (
+        ) : !diskQuestion && !triageQuestion ? (
           field("Request ID (X-Request-ID)", "request-id", requestId, setRequestId)
         ) : null}
-        {reloadQuestion || diskQuestion || tlsQuestion || backendTLSQuestion ? (
+        {expectedTarget ? (
           <>
             {field(
               "Expected serving_version (optional)",
@@ -1825,7 +1952,7 @@ export function DiagnosePanel() {
         {question === "route"
           ? field("Intended target (optional)", "intended", intended, setIntended)
           : null}
-        {!reloadQuestion && !diskQuestion && !tlsQuestion && !backendTLSQuestion ? (
+        {!expectedTarget ? (
           <>
             {field(
               "Sent under serving_version (optional)",

@@ -49,7 +49,7 @@ func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request,
 		return unknown(adminapi.DiagnosisPermissionDenied, "Evidence requires current status:read permission.")
 	}
 	if scope.Question != adminapi.DiagnosisQuestionTLS && scope.Question != adminapi.DiagnosisQuestionBackendTLS &&
-		!callerHas(r, rbac.ObservabilityRead) {
+		scope.Question != adminapi.DiagnosisQuestionTriage && !callerHas(r, rbac.ObservabilityRead) {
 		return unknown(adminapi.DiagnosisPermissionDenied, "Request evidence requires current status:read and observability:read permissions.")
 	}
 	if diagnose.TargetMismatch(req.SentUnder, d.Target) {

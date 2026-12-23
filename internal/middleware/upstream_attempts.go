@@ -84,15 +84,16 @@ func (h *upstreamAttemptsHolder) snapshot() UpstreamAttempts {
 	return h.v
 }
 
-// CarryUpstreamAttempts shares only the attempt history with a detached
-// context used for synchronous work on behalf of the same request.
+// CarryUpstreamAttempts shares upstream observations with a detached context
+// used for synchronous work on behalf of the same request.
 func CarryUpstreamAttempts(ctx, src context.Context) context.Context {
 	parent := requestScopeFrom(src)
-	if parent == nil || parent.attempts == nil {
+	if parent == nil || parent.attempts == nil && parent.httpObservation == nil {
 		return ctx
 	}
 	scope := cloneRequestScope(ctx)
 	scope.attempts = parent.attempts
+	scope.httpObservation = parent.httpObservation
 	return context.WithValue(ctx, requestScopeKey{}, scope)
 }
 
@@ -163,6 +164,7 @@ func SetUpstreamResponder(ctx context.Context, backend string) {
 
 // ClearUpstreamResponder removes a response candidate that Jul did not relay.
 func ClearUpstreamResponder(ctx context.Context) {
+	RecordHTTPOutcome(ctx, HTTPOutcomeUnknown, 0)
 	scope := requestScopeFrom(ctx)
 	if scope == nil || scope.attempts == nil {
 		return

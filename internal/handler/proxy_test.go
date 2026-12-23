@@ -103,9 +103,13 @@ func TestProxyBadGateway(t *testing.T) {
 	h := newProxy(t, config.LocationConfig{ProxyPass: "http://127.0.0.1:1"}, nil)
 	req := httptest.NewRequest(http.MethodGet, "http://edge/", nil)
 	rec := httptest.NewRecorder()
+	req, observation := middleware.WithHTTPObservation(req)
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d, want 502", rec.Code)
+	}
+	if got := observation.Outcome(rec.Code); got != middleware.HTTPUpstreamConnectionFailed {
+		t.Fatalf("observation = %v, want dial failure", got)
 	}
 }
 
@@ -124,9 +128,13 @@ func TestProxyGatewayTimeout(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "http://edge/", nil)
 	rec := httptest.NewRecorder()
+	req, observation := middleware.WithHTTPObservation(req)
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusGatewayTimeout {
 		t.Fatalf("status = %d, want 504", rec.Code)
+	}
+	if got := observation.Outcome(rec.Code); got != middleware.HTTPUpstreamTimeout {
+		t.Fatalf("observation = %v, want upstream timeout", got)
 	}
 }
 
@@ -152,9 +160,13 @@ func TestProxyZeroBackendDiscoveryNoPanic(t *testing.T) {
 	// With no backends resolved yet, a request degrades to a gateway error
 	// instead of panicking.
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://edge/", nil))
+	req, observation := middleware.WithHTTPObservation(httptest.NewRequest(http.MethodGet, "http://edge/", nil))
+	h.ServeHTTP(rec, req)
 	if rec.Code < 500 {
 		t.Fatalf("status = %d, want a 5xx gateway error for an empty pool", rec.Code)
+	}
+	if got := observation.Outcome(rec.Code); got != middleware.HTTPNoEligibleBackend {
+		t.Fatalf("observation = %v, want no eligible backend", got)
 	}
 }
 

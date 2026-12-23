@@ -33,15 +33,18 @@ func admissionMiddleware(binding *admissionBinding, fallback middleware.ClientCe
 			}
 			switch result {
 			case admissionRateLimited:
+				middleware.RecordHTTPOutcome(r.Context(), middleware.HTTPAdmissionRefused, http.StatusTooManyRequests)
 				middleware.RecordTrafficDecision(r.Context(), middleware.TrafficAdmissionRate)
 				admissionRetryAfter(w, decision.RetryAfter)
 				http.Error(w, "429 Too Many Requests", http.StatusTooManyRequests)
 				return
 			case admissionOverloaded:
+				middleware.RecordHTTPOutcome(r.Context(), middleware.HTTPAdmissionRefused, http.StatusServiceUnavailable)
 				middleware.RecordTrafficDecision(r.Context(), middleware.TrafficAdmissionCapacity)
 				http.Error(w, "503 Service Unavailable", http.StatusServiceUnavailable)
 				return
 			case admissionStale:
+				middleware.RecordHTTPOutcome(r.Context(), middleware.HTTPAdmissionRefused, http.StatusServiceUnavailable)
 				middleware.RecordTrafficDecision(r.Context(), middleware.TrafficAdmissionStale)
 				w.Header().Set("Retry-After", "1")
 				http.Error(w, "503 Service Unavailable", http.StatusServiceUnavailable)

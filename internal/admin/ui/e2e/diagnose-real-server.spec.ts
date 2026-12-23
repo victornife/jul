@@ -3329,6 +3329,334 @@ server_names = ["${host}"]
   }
 });
 
+for (const labels of [true, false]) {
+  test(`Logs-off route triage distinguishes failure owners (route labels ${labels ? "on" : "off"})`, async ({ page }) => {
+    test.setTimeout(125_000);
+    const root = resolve(import.meta.dirname, "../../../..");
+    const dir = await mkdtemp(resolve(await realpath(tmpdir()), "jul-triage-"));
+    const binary = resolve(process.env.JUL_S1_CONSOLE_BIN ?? resolve(dir, "jul"));
+    const token = randomUUID();
+    const statusOnly = randomUUID();
+    const env = {
+      ...Object.fromEntries(
+        Object.entries(process.env).filter(([key]) => !key.startsWith("JUL_") && !/^(https?|all|no)_proxy$/i.test(key)),
+      ),
+      TRIAGE_FIXTURE_TOKEN: token,
+      TRIAGE_FIXTURE_STATUS: statusOnly,
+    };
+    const bind = async (socket: ReturnType<typeof createServer>) => {
+      await new Promise<void>((ok, reject) => {
+        socket.once("error", reject);
+        socket.listen(0, "127.0.0.1", ok);
+      });
+      const addr = socket.address();
+      if (!addr || typeof addr === "string") throw new Error("Fixture has no numeric listener");
+      return `127.0.0.1:${addr.port}`;
+    };
+    const close = (socket: ReturnType<typeof createServer>) =>
+      new Promise<void>((ok, reject) => socket.close((err) => (err ? reject(err) : ok())));
+    let appHits = 0;
+    let admissionStarted = false;
+    let releaseAdmission = () => {};
+    const admissionGate = new Promise<void>((ok) => { releaseAdmission = ok; });
+    let healthy = false;
+    const origin = createServer(async (req, res) => {
+      if (req.url === "/ready") {
+        res.writeHead(healthy ? 200 : 503).end();
+        return;
+      }
+      appHits++;
+      if (req.url === "/admission") {
+        admissionStarted = true;
+        await admissionGate;
+      }
+      if (req.url === "/timeout" && !healthy) return;
+      res.writeHead(req.url === "/backend" && !healthy ? 500 : 200).end("origin\n");
+    });
+    const repairedOrigin = createServer((_req, res) => {
+      appHits++;
+      res.writeHead(200).end("repaired\n");
+    });
+    let child: ReturnType<typeof spawn> | undefined;
+    let api: APIRequestContext | undefined;
+    try {
+      if (!process.env.JUL_S1_CONSOLE_BIN) {
+        execFileSync("go", ["build", "-tags", "console", "-o", binary, "./cmd/jul"], {
+          cwd: root, env, timeout: 60_000,
+        });
+      }
+      const upstream = await bind(origin);
+      const ingress = createServer();
+      const admin = createServer();
+      const listen = await bind(ingress);
+      const adminAddr = await bind(admin);
+      await Promise.all([close(ingress), close(admin)]);
+      const adminURL = `http://${adminAddr}`;
+      const configPath = resolve(dir, "jul.toml");
+      const versionKey = resolve(dir, "version.key");
+      const missingSocket = resolve(dir, "u");
+      execFileSync(binary, ["version-key", "init", "-file", versionKey], { env });
+      const cases = [
+        ["admission", "admission-pool", "pre_dispatch_admission_refused", 503],
+        ["selection", "selection-pool", "no_eligible_backend", 503],
+        ["connection", "connection-pool", "upstream_connection_failed", 502],
+        ["timeout", "timeout-pool", "upstream_timeout", 504],
+        ["backend", "backend-pool", "relayed_backend_5xx", 500],
+      ] as const;
+      const source = `
+[global]
+config_authority = "file_owned"
+[observability.access_log]
+enabled = false
+[observability.metrics]
+route_label = ${labels}
+[admin]
+enabled = true
+listen = "${adminAddr}"
+[admin.rbac]
+enabled = true
+[[admin.rbac.roles]]
+name = "status_only"
+permissions = ["status:read"]
+[[admin.rbac.principals]]
+name = "fixture-admin"
+role = "admin"
+token = "\${env:TRIAGE_FIXTURE_TOKEN}"
+[[admin.rbac.principals]]
+name = "fixture-status"
+role = "status_only"
+token = "\${env:TRIAGE_FIXTURE_STATUS}"
+[admission_policies.triage]
+max_callers = 16
+[admission_policies.triage.classes.public]
+attempts = { rate = 100, burst = 100 }
+max_active = 1
+${cases.map(([, pool]) => `
+[[upstreams]]
+name = "${pool}"
+servers = [${JSON.stringify(pool === "connection-pool" ? `unix:${missingSocket}` : upstream)}]
+${pool === "admission-pool" ? `
+[upstreams.resilience]
+max_active_requests = 1
+max_pending_requests = 0
+` : ""}
+${pool === "selection-pool" ? `
+[upstreams.health_check]
+enabled = true
+path = "/ready"
+interval = "200ms"
+timeout = "150ms"
+healthy_threshold = 1
+unhealthy_threshold = 1
+` : ""}
+`).join("")}
+[[servers]]
+listen = "${listen}"
+server_names = ["127.0.0.1"]
+${cases.map(([route, pool]) => `
+[[servers.locations]]
+route_id = "${route}"
+match = { type = "exact", path = "/${route}" }
+proxy_pass = "http://${pool}"
+${route === "admission" ? 'admission_policy = "triage"' : ""}
+${route === "timeout" ? 'proxy_read_timeout = "250ms"' : ""}
+`).join("")}
+[[servers.locations]]
+route_id = "control"
+match = { type = "exact", path = "/control" }
+proxy_pass = "http://${upstream}"
+[[servers.locations]]
+match = { type = "exact", path = "/unnamed" }
+return = 503
+`;
+      await writeFile(configPath, source, { mode: 0o600 });
+      child = spawn(binary, ["serve", "-config", configPath, "-effective-version-key-file", versionKey], {
+        cwd: dir, env, stdio: ["ignore", "ignore", "pipe"],
+      });
+      let logs = "";
+      child.stderr?.on("data", (data: Buffer) => { logs = (logs + data.toString()).slice(-16384); });
+      api = await request.newContext({ baseURL: adminURL, extraHTTPHeaders: { Authorization: `Bearer ${token}` } });
+      const client = api;
+      await expect.poll(async () => {
+        if (child?.exitCode !== null) throw new Error(logs);
+        try {
+          return (await client.get("/readyz", { timeout: 500 })).status();
+        } catch {
+          return 0;
+        }
+      }, { timeout: 15_000, intervals: [100] }).toBe(200);
+      const cli = async (flags: string[], credential = token) => {
+        const result = await new Promise<string>((ok, reject) => {
+          const proc = execFile(binary, [
+            "diagnose", "--endpoint", adminURL, "--token-file", "-", "--json", "--timeout", "5s",
+            "--question", "triage", ...flags,
+          ], { env, encoding: "utf8", timeout: 10_000 }, (err, stdout) => err ? reject(err) : ok(stdout));
+          proc.stdin?.end(credential);
+        });
+        return DiagnosisSchema.parse(JSON.parse(result).diagnosis);
+      };
+      const read = async (scope: object, credential = token) => {
+        const res = await client.post(diagnoseURL, {
+          data: { question: "triage", ...scope },
+          headers: { Authorization: `Bearer ${credential}` },
+        });
+        expect(res.status(), await res.text()).toBe(200);
+        return DiagnosisSchema.parse(await res.json());
+      };
+      const enter = async (credential: string) => {
+        await page.setExtraHTTPHeaders({ Authorization: `Bearer ${credential}` });
+        await page.goto(`${adminURL}/operations/diagnose`);
+        await page.getByRole("radio", { name: "Which scope is affected without a request ID?" }).press("Space");
+        await expect(page.getByLabel("Request ID (X-Request-ID)")).toHaveCount(0);
+      };
+      const browserRead = async () => {
+        const res = page.waitForResponse((r) => r.url().endsWith(diagnoseURL) && r.request().method() === "POST");
+        await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
+        return DiagnosisSchema.parse(await (await res).json());
+      };
+      const parity = async (scope: object, flags: string[], verify: (finding: Diagnosis) => void, credential = token) => {
+        await expect(async () => {
+          const [native, command, browser] = await Promise.all([read(scope, credential), cli(flags, credential), browserRead()]);
+          verify(native);
+          const stable = (d: Diagnosis) => ({
+            ...stableReload(d),
+            triage: d.triage && {
+              ...d.triage,
+              pool: d.triage.pool && { ...d.triage.pool, captured_at: "" },
+            },
+          });
+          expect(stable(command)).toEqual(stable(native));
+          expect(stable(browser)).toEqual(stable(native));
+          await expect(page.getByLabel("Diagnosis finding")).toContainText(native.code);
+        }).toPass({ timeout: 3500, intervals: [100] });
+      };
+      const send = async (path: string) => {
+        const response = await fetch(`http://${listen}/${path}`, { signal: AbortSignal.timeout(5000) });
+        await response.text();
+        return response.status;
+      };
+      const status = async () => (await (await client.get("/api/v1/status")).json()) as { serving_version: string };
+      const history = async () => {
+        const res = await client.get("/api/v1/config/history");
+        expect(res.status(), await res.text()).toBe(200);
+        return res.json();
+      };
+      const start = await status();
+      const originalHistory = await history();
+      await enter(token);
+      expect((await read({})).triage?.state).toBe("insufficient_samples");
+      await expect.poll(async () => (await read({})).triage?.state, { timeout: 20_000 }).toBe("no_traffic");
+      await parity({}, [], (d) => expect(d.triage?.window?.impact.requests).toBe(0));
+      await expect.poll(async () => (await read({ pool: "selection-pool" })).triage?.pool?.eligible).toBe(0);
+
+      const leader = send("admission");
+      try {
+        await expect.poll(() => admissionStarted).toBe(true);
+        expect((await read({ pool: "admission-pool" })).triage?.pool).toMatchObject({ active: 1, max_active: 1, pending: 0 });
+        expect(await send("admission")).toBe(503);
+      } finally {
+        releaseAdmission();
+        expect(await leader).toBe(200);
+      }
+      expect(await Promise.all([
+        ...cases.slice(1).map(([route]) => send(route)), send("control"), send("unnamed"), send("unmatched"),
+      ])).toEqual([...cases.slice(1).map(([, , , code]) => code), 200, 503, 404]);
+      const failureHits = appHits;
+      expect(failureHits).toBe(4);
+      await expect.poll(async () => (await read({})).triage?.window?.impact.requests, { timeout: 8000, intervals: [100] }).toBe(9);
+      await parity({}, [], (d) => {
+        expect(d.triage?.window?.impact).toMatchObject({ requests: 9, affected: 6, http_5xx: 6 });
+        expect(d.triage?.window?.impact.failures).toEqual(cases.map(([, , name]) => ({ class: name, requests: 1 })));
+        expect(d.triage?.window?.ranked?.map((r) => r.scope.kind)).toEqual(
+          labels ? Array(5).fill("route") : Array(4).fill("pool"),
+        );
+        if (labels) {
+          expect(d.triage?.window?.buckets).toEqual(expect.arrayContaining([
+            expect.objectContaining({ scope: { kind: "bucket", name: "_unidentified" }, impact: expect.objectContaining({ requests: 1, failures: [] }) }),
+            expect.objectContaining({ scope: { kind: "bucket", name: "_unmatched" }, impact: expect.objectContaining({ requests: 1, affected: 0 }) }),
+          ]));
+        }
+      });
+      await expect(page.getByLabel("Route triage evidence")).toContainText("9 completed, 6 affected, 6 HTTP 5xx");
+      await page.getByLabel("Triage scope").selectOption("route");
+      await expect(page.getByLabel("Route triage evidence")).toHaveCount(0);
+      for (const [route, pool, reason] of cases) {
+        await page.getByLabel("Stable route ID").fill(route);
+        await parity({ route_id: route }, ["--route-id", route], (d) => {
+          expect(d.triage?.scope).toMatchObject(labels ? { kind: "route", name: route } : { kind: "pool", name: pool });
+          expect(d.triage?.fallback).toBe(labels ? undefined : "route_labels_disabled");
+          expect(d.triage?.pool).toMatchObject({ name: pool, eligible: route === "selection" ? 0 : 1 });
+          if (labels || route !== "admission") {
+            expect(d.triage?.window?.impact).toMatchObject({ failures: [{ class: reason, requests: 1 }], last_classified_failure: reason });
+          } else {
+            expect(d.triage?.window?.impact).toMatchObject({ requests: 1, affected: 0, failures: [] });
+          }
+        });
+        await expect(page.getByLabel("Next check")).toBeVisible();
+      }
+      await page.getByLabel("Triage scope").selectOption("listener");
+      await page.getByLabel("Bound listener").fill(listen);
+      await parity({ listen }, ["--listen", listen], (d) => {
+        expect(d.triage?.scope).toEqual({ kind: "listener", name: listen });
+        expect(d.triage?.window?.ranking_state).toBe(labels ? "top_routes" : "route_labels_disabled");
+      });
+      expect(appHits).toBe(failureHits);
+      expect(await history()).toEqual(originalHistory);
+      expect(await status()).toMatchObject({ serving_version: start.serving_version });
+      expect(await readFile(configPath, "utf8")).toBe(source);
+
+      await enter(statusOnly);
+      await page.getByLabel("Triage scope").selectOption("route");
+      await page.getByLabel("Stable route ID").fill("selection");
+      await parity({ route_id: "selection" }, ["--route-id", "selection"], (d) => {
+        expect(d).toMatchObject({ code: "evidence.permission_denied", conclusion: "unknown", triage: { state: "denied", pool: { eligible: 0 } } });
+        expect(d.triage?.window).toBeUndefined();
+      }, statusOnly);
+      expect(appHits).toBe(failureHits);
+
+      const changed = source.replace('return = 503', 'return = 204');
+      await writeFile(configPath, changed, { mode: 0o600 });
+      expect(child.kill("SIGHUP")).toBe(true);
+      await expect.poll(async () => (await status()).serving_version).not.toBe(start.serving_version);
+      await enter(token);
+      await page.getByLabel(targetVersionLabel).fill(start.serving_version);
+      await parity({ target: { serving_version: start.serving_version } }, ["--target-version", start.serving_version], (d) => {
+        expect(d).toMatchObject({ code: "target.mismatch", conclusion: "unknown", evidence: [] });
+        expect(d.triage).toBeUndefined();
+      });
+      await page.getByLabel(targetVersionLabel).clear();
+      expect((await read({})).triage?.state).toBe("insufficient_samples");
+      healthy = true;
+      await new Promise<void>((ok, reject) => {
+        repairedOrigin.once("error", reject);
+        repairedOrigin.listen(missingSocket, ok);
+      });
+      await expect.poll(async () => (await read({ pool: "selection-pool" })).triage?.pool?.eligible).toBe(1);
+      await expect.poll(async () => (await read({})).triage?.state, { timeout: 20_000 }).toBe("no_traffic");
+      expect(await Promise.all([...cases.map(([route]) => send(route)), send("control")])).toEqual(Array(6).fill(200));
+      const recoveredHits = appHits;
+      await enter(token);
+      await expect.poll(async () => (await read({})).triage?.window?.impact.requests, { timeout: 8000 }).toBe(6);
+      await parity({}, [], (d) => expect(d.triage?.window?.impact).toMatchObject({ requests: 6, affected: 0, http_5xx: 0, failures: [] }));
+      expect(appHits).toBe(recoveredHits);
+      await expect(page.getByLabel("Route triage evidence")).toContainText("6 completed, 0 affected, 0 HTTP 5xx");
+    } finally {
+      releaseAdmission();
+      await api?.dispose();
+      if (child && child.exitCode === null) {
+        const exited = new Promise<void>((ok) => child?.once("exit", () => ok()));
+        child.kill("SIGTERM");
+        const timer = setTimeout(() => child?.kill("SIGKILL"), 5000);
+        await exited;
+        clearTimeout(timer);
+      }
+      if (origin.listening) await close(origin);
+      if (repairedOrigin.listening) await close(repairedOrigin);
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+}
+
 for (const authority of ["file_owned", "managed"] as const) {
   test(`Cache Diagnose reviews and independently approves one live exact URL (${authority})`, async ({ page }) => {
     await cachePurgeJourney(page, authority);

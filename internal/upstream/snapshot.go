@@ -42,12 +42,14 @@ func (m MemberHealth) MatchesHTTPProbe(cfg config.HealthCheckConfig) bool {
 }
 
 type PoolHealth struct {
-	Members     []MemberHealth
-	Total       int
-	Dynamic     bool
-	Interval    time.Duration
-	Superseded  bool
-	TLSEvidence *backendtls.TransportEvidence
+	Members                             []MemberHealth
+	Total                               int
+	Dynamic                             bool
+	Interval                            time.Duration
+	Superseded                          bool
+	ActiveRequests, MaxActiveRequests   int64
+	PendingRequests, MaxPendingRequests int64
+	TLSEvidence                         *backendtls.TransportEvidence
 }
 
 // ReadHealth reads only this published pool's membership, without reserving
@@ -78,7 +80,9 @@ func (s *PoolSnapshot) ReadHealth(limit int) (PoolHealth, func() bool) {
 	out := PoolHealth{
 		Members: make([]MemberHealth, 0, min(len(members), max(0, limit))),
 		Total:   len(members), Dynamic: s.dynamic, Interval: time.Duration(p.probeInterval.Load()),
-		TLSEvidence: probeTLS,
+		TLSEvidence:    probeTLS,
+		ActiveRequests: p.admission.Active(), MaxActiveRequests: policy.MaxActiveRequests(),
+		PendingRequests: p.admission.Pending(), MaxPendingRequests: int64(policy.MaxPendingRequests()),
 	}
 	capacity := policy.MaxActivePerBackend()
 	for _, b := range members[:cap(out.Members)] {

@@ -29,7 +29,6 @@ import (
 	"jul/internal/middleware"
 	"jul/internal/observability"
 	"jul/internal/rbac"
-	"jul/internal/redact"
 	"jul/internal/router"
 	"jul/internal/server"
 	"jul/internal/upstream"
@@ -122,6 +121,8 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 		PoolScheme:     strings.ToLower(strings.TrimSpace(req.PoolScheme)),
 		EventID:        strings.TrimSpace(req.EventID),
 		TraceID:        strings.TrimSpace(req.TraceID),
+		RouteID:        strings.TrimSpace(req.RouteID),
+		WindowSec:      req.WindowSec,
 	}
 	question := strings.ToLower(strings.TrimSpace(req.Question))
 	if question != adminapi.DiagnosisQuestionTLS && (req.SNI != "" || req.TLSCheck) {
@@ -130,8 +131,11 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 	if question != adminapi.DiagnosisQuestionReload && strings.TrimSpace(req.ApplyID) != "" {
 		return sc, "apply_id applies to the reload question only"
 	}
-	if question != adminapi.DiagnosisQuestionBackendTLS && question != adminapi.DiagnosisQuestionTLS && strings.TrimSpace(req.RouteID) != "" {
-		return sc, "route_id applies to the tls and backend_tls questions only"
+	if question != adminapi.DiagnosisQuestionBackendTLS && question != adminapi.DiagnosisQuestionTLS && question != adminapi.DiagnosisQuestionTriage && sc.RouteID != "" {
+		return sc, "route_id applies to the tls, backend_tls, and triage questions only"
+	}
+	if question != adminapi.DiagnosisQuestionTriage && sc.WindowSec != 0 {
+		return sc, "window_seconds applies to the triage question only"
 	}
 	switch q := question; q {
 	case "", adminapi.DiagnosisQuestionRoute:
@@ -175,13 +179,15 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 	case adminapi.DiagnosisQuestionBackendTLS:
 		sc.Question = q
 		return normalizeBackendTLSDiagnosisScope(sc, req)
+	case adminapi.DiagnosisQuestionTriage:
+		sc.Question = q
+		return normalizeTriageScope(sc, req)
 	case adminapi.DiagnosisQuestionUpstream:
 		sc.Question = q
 		if sc.EventID != "" || sc.TraceID != "" {
 			return sc, "event_id and trace_id apply to the waf question only"
 		}
-		if sc.Pool == "" || len(sc.Pool) > 128 || strings.Trim(sc.Pool, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.") != "" ||
-			sc.Pool == "." || sc.Pool == ".." || redact.Global().Overlaps(sc.Pool) {
+		if !validDiagnosisPool(sc.Pool) {
 			return sc, "pool must be a safe upstream name of at most 128 bytes"
 		}
 		if sc.PoolScheme == "" {
@@ -200,7 +206,7 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 			return sc, ""
 		}
 	default:
-		return sc, "question must be route, cache, upstream, traffic, waf, reload, disk, tls, backend_tls or grpc"
+		return sc, "question must be route, cache, upstream, traffic, waf, reload, disk, tls, backend_tls, grpc or triage"
 	}
 	if sc.EventID != "" || sc.TraceID != "" {
 		return sc, "event_id and trace_id apply to the waf question only"
@@ -242,6 +248,12 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 // abandons the rest. The worker keeps the principal's slot until it finishes,
 // so an abandoned read still counts against the one-diagnosis limit.
 func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.DiagnosisScope, req adminapi.DiagnoseRequest) (adminapi.Diagnosis, int, error) {
+	if scope.Question == adminapi.DiagnosisQuestionTriage {
+		readTraffic := callerHas(r, rbac.ObservabilityRead)
+		return s.diagnoseNativeObservation(ctx, r, scope, req, func(ctx context.Context, live server.LiveSnapshot, d adminapi.Diagnosis, authorized func() bool) adminapi.Diagnosis {
+			return s.readTriage(ctx, live, d, authorized, readTraffic)
+		})
+	}
 	if scope.Question == adminapi.DiagnosisQuestionUpstream {
 		return s.diagnoseUpstream(ctx, r, scope, req)
 	}
