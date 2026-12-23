@@ -3320,17 +3320,27 @@ server_names = ["${host}"]
   }
 });
 
-test("Cache Diagnose reviews and independently approves one live exact URL", async ({ page }) => {
+for (const authority of ["file_owned", "managed"] as const) {
+  test(`Cache Diagnose reviews and independently approves one live exact URL (${authority})`, async ({ page }) => {
+    await cachePurgeJourney(page, authority);
+  });
+}
+
+async function cachePurgeJourney(page: Page, authority: "file_owned" | "managed") {
   test.setTimeout(150_000);
   const root = resolve(import.meta.dirname, "../../../..");
   const dir = await mkdtemp(resolve(await realpath(tmpdir()), "jul-cache-diagnose-"));
   const binary = resolve(process.env.JUL_S1_CONSOLE_BIN ?? resolve(dir, "jul"));
   const token = randomUUID();
+  const inspectToken = randomUUID();
+  const purgeToken = randomUUID();
   const env = {
     ...Object.fromEntries(
       Object.entries(process.env).filter(([key]) => !key.startsWith("JUL_") && !/^(https?|all|no)_proxy$/i.test(key)),
     ),
     CACHE_FIXTURE_TOKEN: token,
+    CACHE_FIXTURE_INSPECT: inspectToken,
+    CACHE_FIXTURE_PURGE: purgeToken,
   };
   const bind = async (socket: ReturnType<typeof createServer>) => {
     await new Promise<void>((ok, reject) => {
@@ -3369,9 +3379,9 @@ test("Cache Diagnose reviews and independently approves one live exact URL", asy
     const config = resolve(dir, "jul.toml");
     const versionKey = resolve(dir, "version.key");
     execFileSync(binary, ["version-key", "init", "-file", versionKey], { env });
-    await writeFile(config, `
+    const source = `
 [global]
-config_authority = "file_owned"
+config_authority = "${authority}"
 [cache]
 enabled = true
 decision_samples = true
@@ -3385,10 +3395,24 @@ enabled = true
 listen = "${adminAddr}"
 [admin.rbac]
 enabled = true
+[[admin.rbac.roles]]
+name = "cache_inspector"
+permissions = ["status:read", "observability:read", "cache:inspect"]
+[[admin.rbac.roles]]
+name = "cache_operator"
+permissions = ["status:read", "observability:read", "cache:purge"]
 [[admin.rbac.principals]]
 name = "fixture-admin"
 role = "admin"
 token = "\${env:CACHE_FIXTURE_TOKEN}"
+[[admin.rbac.principals]]
+name = "fixture-inspector"
+role = "cache_inspector"
+token = "\${env:CACHE_FIXTURE_INSPECT}"
+[[admin.rbac.principals]]
+name = "fixture-operator"
+role = "cache_operator"
+token = "\${env:CACHE_FIXTURE_PURGE}"
 [[servers]]
 listen = "${listen}"
 server_names = ["127.0.0.1"]
@@ -3397,9 +3421,10 @@ route_id = "cache-review"
 match = { type = "prefix", path = "/" }
 proxy_pass = "http://${upstream}"
 cache = true
-`, { mode: 0o600 });
+`;
+    await writeFile(config, source, { mode: 0o600 });
     child = spawn(binary, ["serve", "-config", config, "-effective-version-key-file", versionKey], {
-      env, stdio: ["ignore", "ignore", "pipe"],
+      cwd: dir, env, stdio: ["ignore", "ignore", "pipe"],
     });
     let logs = "";
     child.stderr?.on("data", (data: Buffer) => { logs = (logs + data.toString()).slice(-16384); });
@@ -3413,6 +3438,21 @@ cache = true
         return 0;
       }
     }, { timeout: 15_000 }).toBe(200);
+    const cli = (verb: string, ...args: string[]): unknown => JSON.parse(execFileSync(binary, [
+      verb, "--endpoint", adminURL, "--token-file", "-", "--json", "--timeout", "5s", ...args,
+    ], { env, input: token, encoding: "utf8", timeout: 15_000 }));
+    const managedApply = async (...args: string[]) => {
+      const route = await client.post("/api/v1/routes/test", {
+        data: { method: "GET", host: listen, path: "/review" },
+      });
+      expect(route.status(), await route.text()).toBe(200);
+      const { base_version: baseVersion } = (await route.json()) as { base_version: string };
+      expect(baseVersion).toBeTruthy();
+      return cli("apply", "--base-version", baseVersion, "--poll-timeout", "10s", ...args);
+    };
+    if (authority === "managed") {
+      expect(await managedApply("--adopt-external")).toMatchObject({ terminal: true, outcome: "no_change" });
+    }
     const send = (path: string, id: string, auth = false) =>
       fetch(`http://${listen}${path}`, {
         headers: { "X-Request-ID": id, ...(auth ? { Authorization: "Bearer fixture-only" } : {}) },
@@ -3434,7 +3474,35 @@ cache = true
     await page.getByLabel("Host (with port when not 80/443)").fill(listen);
     await page.getByLabel("Path (no query)").fill("/review");
     await page.getByLabel("Request ID (X-Request-ID)").fill("cache-review-request");
+    const diagnosed = page.waitForResponse((res) => res.url().endsWith(diagnoseURL));
     await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
+    const observed = DiagnosisSchema.parse(await (await diagnosed).json());
+    const cliResult = cli("diagnose", "--question", "cache", "--host", listen, "--path", "/review",
+      "--request-id", "cache-review-request");
+    expect(cliResult).toMatchObject({
+      diagnosis: {
+        code: observed.code, scope: observed.scope, target: observed.target,
+        cache_purge_review: { selector }, provenance: { provider: "not_used" },
+      },
+    });
+    const scoped = { question: "cache", method: "GET", host: listen, path: "/review", request_id: "cache-review-request" };
+    const inspector = { Authorization: `Bearer ${inspectToken}` };
+    const operator = { Authorization: `Bearer ${purgeToken}` };
+    const inspectOnly = await client.post(diagnoseURL, { headers: inspector, data: scoped });
+    expect(inspectOnly.status()).toBe(200);
+    const inspectFinding = DiagnosisSchema.parse(await inspectOnly.json());
+    expect(inspectFinding.code).toBe(observed.code);
+    expect(inspectFinding.cache_purge_review).toBeUndefined();
+    expect((await client.post("/api/v1/cache/purge/preview", { headers: inspector, data: { selector } })).status()).toBe(403);
+    const purgeOnly = await client.post(diagnoseURL, { headers: operator, data: scoped });
+    expect(purgeOnly.status()).toBe(200);
+    const purgeFinding = DiagnosisSchema.parse(await purgeOnly.json());
+    expect(purgeFinding.code).toBe("evidence.permission_denied");
+    expect(purgeFinding.cache_purge_review).toBeUndefined();
+    expect((await client.post("/api/v1/cache/inspect", { headers: operator, data: { selector } })).status()).toBe(403);
+    const insufficient = await client.post(diagnoseURL, { data: { ...scoped, request_id: "missing-cache-request" } });
+    expect(insufficient.status()).toBe(200);
+    expect(DiagnosisSchema.parse(await insufficient.json()).cache_purge_review).toBeUndefined();
     await expect(page.getByLabel("Diagnosis finding")).toContainText("cache.not_stored_observed");
     await expect(page.getByLabel("Cache decisions")).toContainText("auth_reuse_restricted");
     await expect(page.getByLabel("Cache decisions")).toContainText("response_no_store");
@@ -3463,6 +3531,24 @@ cache = true
       expect(await sent.text()).toBe("cache fixture\n");
       expect(sent.headers.get("x-cache")).toBe(expected);
     }
+    const changedSource = source.replace("cache = true", "cache = false");
+    if (authority === "managed") {
+      const candidate = resolve(dir, "candidate.toml");
+      await writeFile(candidate, changedSource, { mode: 0o600 });
+      expect(await managedApply("--config", candidate)).toMatchObject({ terminal: true, outcome: "applied_live" });
+    } else {
+      await writeFile(config, changedSource, { mode: 0o600 });
+      expect(child.kill("SIGHUP")).toBe(true);
+    }
+    const staleFinding = async () => {
+      const response = await client.post(diagnoseURL, { data: scoped });
+      expect(response.status(), await response.text()).toBe(200);
+      return DiagnosisSchema.parse(await response.json());
+    };
+    await expect.poll(async () => (await staleFinding()).target.generation).not.toBe(observed.target.generation);
+    const stale = await staleFinding();
+    expect(stale.code).toBe("evidence.stale_generation");
+    expect(stale.cache_purge_review).toBeUndefined();
   } finally {
     await api?.dispose();
     if (child && child.exitCode === null) {
@@ -3475,7 +3561,7 @@ cache = true
     if (origin.listening) await close(origin);
     await rm(dir, { recursive: true, force: true });
   }
-});
+}
 
 test("Client TLS Diagnose separates installed material and an explicit handshake", async ({
   page,
