@@ -348,7 +348,8 @@ type Server struct {
 	// binds and by ReloadPlan.Publish/FinalizeRuntimeState during reload, and
 	// read by LiveSnapshot, so callers observe a consistent snapshot even when
 	// reload runs concurrently (R10-02).
-	runtimeState atomic.Pointer[runtimeState]
+	runtimeState  atomic.Pointer[runtimeState]
+	publicationMu sync.RWMutex
 
 	// redactMu guards redactGens, redactGenBases, and retiredRedaction. A generation is
 	// registered when its handlers are published and retired after its
@@ -719,6 +720,15 @@ func (s *Server) LiveSnapshot() LiveSnapshot {
 		}
 	}
 	return LiveSnapshot{Listeners: map[string]BoundListenerInfo{}, Exchanges: s.exchanges}
+}
+
+// TryPinServingPublication prevents a serving publication until the caller
+// releases its pin. Never wait here: reload publication can take cache locks.
+func (s *Server) TryPinServingPublication() (release func()) {
+	if !s.publicationMu.TryRLock() {
+		return nil
+	}
+	return s.publicationMu.RUnlock
 }
 
 // RawConfigForGeneration returns the current immutable declaration only when

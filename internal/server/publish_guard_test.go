@@ -19,8 +19,13 @@ func TestReloadPublishCancellationDuringPreflightPreventsCommit(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	guard := NewPublishGuard()
+	srv := &Server{cfg: &config.Config{}}
 	releases := 0
 	RegisterPublishCheck(WithPublishGuard(ctx, guard), func() (func(), error) {
+		if release := srv.TryPinServingPublication(); release != nil {
+			release()
+			t.Error("serving publication allowed a concurrent cache fence")
+		}
 		cancel()
 		return func() { releases++ }, nil
 	})
@@ -29,9 +34,10 @@ func TestReloadPublishCancellationDuringPreflightPreventsCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer budget.Close()
+	srv.DownloadBudget = budget
 	plan := &ReloadPlan{
 		ctx: ctx, publishGuard: guard, phaseDurations: make(map[string]time.Duration),
-		s: &Server{cfg: &config.Config{}, DownloadBudget: budget},
+		s: srv,
 		Candidate: &config.Candidate{Effective: &config.Config{DownloadPacing: &config.DownloadPacingConfig{
 			Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536,
 		}}},
@@ -45,6 +51,11 @@ func TestReloadPublishCancellationDuringPreflightPreventsCommit(t *testing.T) {
 	}
 	if releases != 1 || plan.published {
 		t.Fatalf("cancelled publication releases=%d published=%v", releases, plan.published)
+	}
+	if release := srv.TryPinServingPublication(); release == nil {
+		t.Fatal("canceled publication did not release its serving fence")
+	} else {
+		release()
 	}
 	if budget.Current() != nil {
 		t.Fatal("cancelled publication activated download pacing")

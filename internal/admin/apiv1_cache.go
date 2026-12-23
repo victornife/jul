@@ -58,8 +58,8 @@ func (s *Server) verifyLiveCacheReview(r *http.Request) bool {
 // ScopedPurger is the rich cache invalidation interface implemented by
 // *cache.Cache (#621, ADR 0027). Minimal test doubles that implement only
 // Purger (Purge and Delete) remain supported via fallback.
-// InvalidateScope must invoke opts.CommitFence before installing its fence
-// or mutating cache entries when that callback is provided.
+// InvalidateScope must enforce BeginFence before writing any recovery intent
+// and invoke CommitFence before installing its fence.
 type ScopedPurger interface {
 	Purger
 	PreviewScope(sel cache.NormalizedSelector, opts cache.PreviewOptions) cache.PurgePreview
@@ -607,6 +607,11 @@ func (s *Server) handleV1CachePurge(w http.ResponseWriter, r *http.Request) {
 	guided := strings.HasPrefix(previewToken, guidedPreviewPrefix)
 	cfg := s.activeCacheConfig()
 	if guided {
+		if _, ok := s.deps.Cache.(ScopedPurger); !ok || s.deps.TryPinServingPublication == nil {
+			s.recordAudit(r, "cache.purge", "cache", "failure", "rejected: serving publication guard unavailable")
+			writeAPIError(w, r, adminapi.New(adminapi.CodeStorageUnavailable))
+			return
+		}
 		live := s.liveSnapshot()
 		cfg, target = live.EffectiveConfig, s.cachePurgeTarget(live)
 	}
@@ -913,6 +918,20 @@ func (s *Server) handleV1CachePurge(w http.ResponseWriter, r *http.Request) {
 	var invRes cache.InvalidateResult
 	var invErr error
 	fenceCommitted := false
+	var beginFence func() (func(), error)
+	if guided {
+		beginFence = func() (func(), error) {
+			release := s.deps.TryPinServingPublication()
+			if release == nil {
+				return nil, errCachePurgeServingChanged
+			}
+			if target != s.cachePurgeTarget(s.liveSnapshot()) || !s.verifyLiveCacheReview(r) {
+				release()
+				return nil, errCachePurgeServingChanged
+			}
+			return release, nil
+		}
+	}
 	if s.deps.Cache == nil {
 		invRes = cache.InvalidateResult{
 			Selector:              normSel,
@@ -929,12 +948,10 @@ func (s *Server) handleV1CachePurge(w http.ResponseWriter, r *http.Request) {
 			ReuseResourceIDs:    reuseResourceIDs,
 			CrossBootRetry:      crossBootRetry,
 			RequireBroadConfirm: requireBroadConfirm,
+			BeginFence:          beginFence,
 			CommitFence: func(fenceGen uint64, resourceIDs []string, intent cache.PurgeRecoveryIntent) error {
 				s.purgeLedger.mu.Lock()
 				defer s.purgeLedger.mu.Unlock()
-				if guided && target != s.cachePurgeTarget(s.liveSnapshot()) {
-					return errCachePurgeServingChanged
-				}
 				prevFence := rec.Response.FenceSequence
 				prevResources := rec.MatchedResourceIDs
 				prevIntent := rec.RecoveryIntent
@@ -1007,6 +1024,10 @@ func (s *Server) handleV1CachePurge(w http.ResponseWriter, r *http.Request) {
 		}
 		s.purgeLedger.mu.Unlock()
 		s.recordAudit(r, "cache.purge", "cache", "failure", "rejected: "+invErr.Error())
+		if errors.Is(invErr, errCachePurgeServingChanged) {
+			writeAPIError(w, r, adminapi.Errorf(adminapi.CodeStaleEvidence, "%s", invErr))
+			return
+		}
 		if errors.Is(invErr, cache.ErrPurgeIntentCapacity) {
 			writeAPIError(w, r, adminapi.Errorf(adminapi.CodeStorageUnavailable, "%s", cache.ErrPurgeIntentCapacity.Error()))
 			return

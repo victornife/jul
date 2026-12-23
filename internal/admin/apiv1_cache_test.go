@@ -75,6 +75,8 @@ proxy_pass = "http://127.0.0.1:8000"
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.Cache.DiskPath = t.TempDir()
+	cfg.Cache.DiskMaxSize = 16 << 20
 	c, err := cache.New(cfg.Cache, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
@@ -82,6 +84,7 @@ proxy_pass = "http://127.0.0.1:8000"
 	live := server.LiveSnapshot{EffectiveConfig: cfg, EffectiveVersion: "ev1:unchanged", Generation: 1, ActivationID: 1}
 	s := newTestServer(t, config.AdminConfig{}, Deps{
 		Cache: c, LiveSnapshot: func() server.LiveSnapshot { return live },
+		TryPinServingPublication: (&server.Server{}).TryPinServingPublication,
 	})
 	selector := adminapi.CacheSelector{Kind: "exact_url", URL: "http://example.test/a", RouteID: "reviewed"}
 	norm, err := cache.ParseSelector(toCacheSelector(selector), cfg)
@@ -113,10 +116,29 @@ proxy_pass = "http://127.0.0.1:8000"
 	if res := approve(); res.Code != http.StatusOK {
 		t.Fatalf("approval status %d: %s", res.Code, res.Body)
 	}
+	read := func(c *cache.Cache, body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		c.Handler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Cache-Control", "public, max-age=300")
+			_, _ = io.WriteString(w, body)
+		})).ServeHTTP(w, httptest.NewRequest(http.MethodGet, selector.URL, nil))
+		return w
+	}
+	if res := read(c, "cached before approval"); res.Header().Get("X-Cache") != "MISS" {
+		t.Fatalf("cache seed: X-Cache=%q, body=%q", res.Header().Get("X-Cache"), res.Body)
+	}
 	// A repeated fingerprint does not establish that the reviewed publication
-	// is still serving.
-	live.ActivationID++
-	for _, res := range []*httptest.ResponseRecorder{preview(entry), approve()} {
+	// is still serving. Change it after approval admission but before commit.
+	s.deps.Cache = &instrumentedScopedPurger{ScopedPurger: c, beforeInvalidate: func() { live.ActivationID++ }}
+	result := approve()
+	restarted, err := cache.New(cfg.Cache, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := read(restarted, "origin after restart"); res.Header().Get("X-Cache") != "HIT" || res.Body.String() != "cached before approval" {
+		t.Fatalf("stale approval affected recovery: X-Cache=%q, body=%q", res.Header().Get("X-Cache"), res.Body)
+	}
+	for _, res := range []*httptest.ResponseRecorder{result, preview(entry), approve()} {
 		if res.Code != http.StatusConflict || !strings.Contains(res.Body.String(), "stale_evidence") {
 			t.Fatalf("stale operation status %d: %s", res.Code, res.Body)
 		}
@@ -1209,7 +1231,7 @@ func TestReauditR01_InterruptedOperationRetryPreservesFreshPostRestartFills(t *t
 	// Capture the pre-execution durable running record right after s1 writes it by
 	// wrapping s1.deps.Cache with a proxy that delegates to c1 and copies diskDir -> crashDir
 	// immediately after c1.InvalidateScope completes (before handleV1CachePurge writes finalResp).
-	snapPurger := &postInvalidateSnapshotPurger{
+	snapPurger := &instrumentedScopedPurger{
 		ScopedPurger: c1,
 		afterInvalidate: func() {
 			entries, rErr := os.ReadDir(diskDir)
@@ -1349,12 +1371,16 @@ func TestReauditR01_InterruptedOperationRetryPreservesFreshPostRestartFills(t *t
 	}
 }
 
-type postInvalidateSnapshotPurger struct {
+type instrumentedScopedPurger struct {
 	ScopedPurger
-	afterInvalidate func()
+	beforeInvalidate func()
+	afterInvalidate  func()
 }
 
-func (p *postInvalidateSnapshotPurger) InvalidateScope(ctx context.Context, sel cache.NormalizedSelector, opts cache.InvalidateOptions) (cache.InvalidateResult, error) {
+func (p *instrumentedScopedPurger) InvalidateScope(ctx context.Context, sel cache.NormalizedSelector, opts cache.InvalidateOptions) (cache.InvalidateResult, error) {
+	if p.beforeInvalidate != nil {
+		p.beforeInvalidate()
+	}
 	res, err := p.ScopedPurger.InvalidateScope(ctx, sel, opts)
 	if p.afterInvalidate != nil {
 		p.afterInvalidate()
