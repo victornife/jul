@@ -15,6 +15,7 @@ import (
 	"jul/internal/admin"
 	"jul/internal/atomicfile"
 	"jul/internal/config"
+	"jul/internal/plugins"
 	"jul/internal/server"
 	"jul/internal/versionid"
 )
@@ -47,16 +48,17 @@ type ApplyResult struct {
 	PersistedVersion string
 	// DesiredVersion identifies the resolved effective candidate; ServingVersion
 	// identifies the resolved effective live runtime.
-	DesiredVersion   string
-	ServingVersion   string
-	Conflict         bool
-	CurrentVersion   string
-	Reload           *server.ReloadResult
-	PendingRestart   *admin.PendingRestartStatus
-	Message          string
-	ValidationErrors []string
-	RestartRequired  bool
-	CanStage         bool
+	DesiredVersion         string
+	ServingVersion         string
+	Conflict               bool
+	CurrentVersion         string
+	Reload                 *server.ReloadResult
+	PendingRestart         *admin.PendingRestartStatus
+	Message                string
+	ValidationErrors       []string
+	PreflightPluginFailure *plugins.ModuleFailureEvidence
+	RestartRequired        bool
+	CanStage               bool
 	// Restoration fields (F-03): first-class truth about whether a rejected
 	// candidate was rolled back to the previous configuration.
 	Persisted           bool   // true if the candidate bytes were written to disk
@@ -509,6 +511,10 @@ func (c *ConfigApplyCoordinator) ApplyRaw(ctx admin.ApplyRequestContext, data []
 			return result, nil
 		}
 		result.ValidationErrors = []string{err.Error()}
+		var pluginRejection *preflightPluginError
+		if errors.As(err, &pluginRejection) {
+			result.PreflightPluginFailure = pluginRejection.failure
+		}
 		return result, nil
 	}
 

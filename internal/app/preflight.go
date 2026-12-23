@@ -15,6 +15,7 @@ import (
 	"jul/internal/config"
 	"jul/internal/lifecycle"
 	"jul/internal/observability"
+	"jul/internal/plugins"
 	"jul/internal/rbac"
 	"jul/internal/server"
 )
@@ -168,20 +169,34 @@ func (p *Preflight) ApplyCandidate(ctx context.Context, candidate *config.Candid
 	return p.applyCandidate(ctx, candidate, prev, mode)
 }
 
+type preflightPluginError struct {
+	err     error
+	failure *plugins.ModuleFailureEvidence
+}
+
+func (e *preflightPluginError) Error() string { return e.err.Error() }
+func (e *preflightPluginError) Unwrap() error { return e.err }
+
 func (p *Preflight) applyCandidate(ctx context.Context, candidate *config.Candidate, prev *config.Config, mode PreflightMode) (_ *PreflightResult, retErr error) {
 	defer func() {
-		if retErr == nil || config.CountSecretRefs(candidate.Raw) == 0 {
+		if retErr == nil {
 			return
 		}
-		switch {
-		case errors.Is(retErr, context.Canceled):
-			retErr = context.Canceled
-		case errors.Is(retErr, context.DeadlineExceeded):
-			retErr = context.DeadlineExceeded
-		case errors.Is(retErr, admin.ErrRestartRequired):
-			retErr = fmt.Errorf("%w: review startup settings and stage a restart", admin.ErrRestartRequired)
-		default:
-			retErr = admin.SecretSafeValidationError(retErr)
+		failure := server.RedactedPluginFailure(candidate, retErr)
+		if config.CountSecretRefs(candidate.Raw) != 0 {
+			switch {
+			case errors.Is(retErr, context.Canceled):
+				retErr = context.Canceled
+			case errors.Is(retErr, context.DeadlineExceeded):
+				retErr = context.DeadlineExceeded
+			case errors.Is(retErr, admin.ErrRestartRequired):
+				retErr = fmt.Errorf("%w: review startup settings and stage a restart", admin.ErrRestartRequired)
+			default:
+				retErr = admin.SecretSafeValidationError(retErr)
+			}
+		}
+		if failure != nil {
+			retErr = &preflightPluginError{err: retErr, failure: failure}
 		}
 	}()
 	reportPhase(ctx, PreflightPhaseValidate)

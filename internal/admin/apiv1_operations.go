@@ -414,7 +414,11 @@ func (s *Server) runCanonicalV1(w http.ResponseWriter, r *http.Request, baseVers
 
 	switch cap.status {
 	case http.StatusBadRequest:
-		writeAPIError(w, r, adminapi.Errorf(adminapi.CodeInvalidRequest, "%s", message))
+		e := adminapi.Errorf(adminapi.CodeInvalidRequest, "%s", message)
+		if ref, ok := body["diagnosis_ref"].(string); ok && ref != "" {
+			e = e.WithDetails(adminapi.Details{DiagnosisRef: ref})
+		}
+		writeAPIError(w, r, e)
 	case http.StatusForbidden:
 		writeAPIError(w, r, adminapi.Errorf(adminapi.CodeForbidden, "The principal is not authorized for this operation."))
 	case http.StatusNotFound:

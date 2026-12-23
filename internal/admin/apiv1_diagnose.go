@@ -471,6 +471,20 @@ func (s *Server) diagnoseReloadRead(
 		in.AuthorityState = authority.ConfigState
 		if diagnose.TargetMismatch(req.Target, target) {
 			in.Reference = diagnose.ReloadReferenceTargetMismatch
+		} else if strings.HasPrefix(scope.ApplyID, preflightReferencePrefix) {
+			in.EvidenceReads++
+			completed.Store(int32(in.EvidenceReads))
+			in.Receipt = s.readPreflightDiagnosis(r, scope.ApplyID, in.Now)
+			if in.Receipt == nil {
+				in.Reference = diagnose.ReloadReferenceUnavailable
+			} else {
+				in.Receipt.CurrentAuthority = in.Authority
+				in.Receipt.AuthoritySource = in.AuthoritySource
+				in.Receipt.AuthorityState = in.AuthorityState
+				in.Reference, in.RecordsRead = diagnose.ReloadReferenceFound, 1
+				raw, err := json.Marshal(in.Receipt)
+				projectionErr, in.BytesRead = err, len(raw)
+			}
 		} else {
 			parsedID, parseErr := parseManagedApplyID(scope.ApplyID)
 			switch {

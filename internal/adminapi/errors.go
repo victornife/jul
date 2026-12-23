@@ -245,6 +245,7 @@ type Finding struct {
 // No field here ever carries candidate bytes, a resolved secret, a token, or a
 // value read from a configuration field (ADR 0019 §26 rule 3).
 type Details struct {
+	DiagnosisRef string `json:"diagnosis_ref,omitempty"`
 	// invalid_request
 	Field string `json:"field,omitempty"`
 	// validation_failed, operation_failed

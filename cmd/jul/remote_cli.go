@@ -1246,6 +1246,9 @@ func renderRemoteError(jsonMode bool, command string, err error, requestID strin
 	var apiErr *adminclient.APIError
 	if errors.As(err, &apiErr) {
 		fmt.Fprintf(stderr, "%s: %s\n", apiErr.Envelope.Error.Code, apiErr.Envelope.Error.Message)
+		if ref := apiErr.Envelope.Error.Details.DiagnosisRef; ref != "" {
+			fmt.Fprintf(stderr, "diagnosis_ref: %s (jul diagnose --question reload --apply-id %s)\n", ref, ref)
+		}
 		if apiErr.Envelope.Error.RequestID != "" {
 			fmt.Fprintf(stderr, "request_id: %s\n", apiErr.Envelope.Error.RequestID)
 		}

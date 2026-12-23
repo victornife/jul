@@ -108,18 +108,23 @@ type PluginModuleChange struct {
 }
 
 func (r *ReloadResult) recordPluginFailure(candidate *config.Candidate, err error) {
+	r.PluginFailure = RedactedPluginFailure(candidate, err)
+}
+
+// RedactedPluginFailure extracts only bounded candidate evidence safe for an operator.
+func RedactedPluginFailure(candidate *config.Candidate, err error) *plugins.ModuleFailureEvidence {
 	failure, ok := plugins.ModuleFailureFrom(err)
 	if !ok || candidate == nil || failure.Plugin == "" || len(failure.Plugin) > 128 {
-		return
+		return nil
 	}
 	secrets := redact.Global()
 	if secrets.Overlaps(failure.Plugin) || candidate.Redaction.Overlaps(failure.Plugin) {
-		return
+		return nil
 	}
 	if secrets.Overlaps(failure.Digest) || candidate.Redaction.Overlaps(failure.Digest) {
 		failure.Digest = ""
 	}
-	r.PluginFailure = &failure
+	return &failure
 }
 
 // CanonicalVersion fingerprints unresolved configuration for optimistic

@@ -41,6 +41,7 @@ export const DiagnosisEvidenceSchema = z.object({
       "renewal_observation",
       "grpc_outcome",
       "plugin_outcome",
+      "candidate_plugin_rejected",
     ])
     .optional(),
   against: z.string().optional(),

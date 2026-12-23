@@ -301,9 +301,9 @@ function Finding({ d }: { readonly d: Diagnosis }) {
       ) : null}
       {d.reload ? (
         <section aria-label="Exact apply receipt" className="space-y-2">
-          <h3 className="font-medium">Exact managed-apply receipt</h3>
+          <h3 className="font-medium">{d.reload.failed_phase === "preflight" ? "Managed preflight rejection" : "Exact managed-apply receipt"}</h3>
           <dl className="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1">
-            <dt>Apply ID</dt>
+            <dt>{d.reload.failed_phase === "preflight" ? "Diagnosis reference" : "Apply ID"}</dt>
             <dd>
               <code>{d.reload.apply_id}</code>
             </dd>
@@ -1709,7 +1709,7 @@ export function DiagnosePanel() {
           </>
         ) : null}
         {reloadQuestion ? (
-          <>{field("Exact managed apply ID", "apply-id", applyId, setApplyId)}</>
+          <>{field("Exact managed apply ID", "apply-id", applyId, setApplyId)}<p>A preflight diagnosis reference also works here.</p></>
         ) : tlsQuestion ? (
           <>
             {field("TLS listener", "tls-listen", listen, setListen)}

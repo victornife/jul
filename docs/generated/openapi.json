@@ -9780,6 +9780,9 @@
           "detected_at": {
             "type": "string"
           },
+          "diagnosis_ref": {
+            "type": "string"
+          },
           "disk_version": {
             "type": "string"
           },

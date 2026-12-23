@@ -4016,8 +4016,36 @@ return = 203
     const refusal = JSON.parse(rejected.stdout);
     expect(refusal).toMatchObject({ ok: false, outcome: null, error: { code: "invalid_request" } });
     expect(refusal).not.toHaveProperty("apply_id");
+    const ref = refusal.error.details.diagnosis_ref;
+    expect(ref).toMatch(/^preflight_[a-f0-9]{32}$/);
+    const query = { question: "reload", apply_id: ref };
+    const answer = await api.post("/api/v1/diagnose", { data: query });
+    expect(answer.status(), await answer.text()).toBe(200);
+    const rejectionFinding = DiagnosisSchema.parse(await answer.json());
+    expect(rejectionFinding).toMatchObject({
+      code: "reload.preflight_rejected", conclusion: "observed",
+      reload: {
+        apply_id: ref, terminal: true, persisted: false, published: false, failed_phase: "preflight",
+        plugin_failure: { plugin: "guest", digest: digest(activationBytes), outcome: "module_activation_failed" },
+      },
+    });
+    expect(rejectionFinding.evidence.some((ev) => ev.plugin_outcome)).toBe(false);
+    expect(remote("diagnose", "--question", "reload", "--apply-id", ref)).toMatchObject({
+      diagnosis: { code: rejectionFinding.code, reload: rejectionFinding.reload },
+    });
+    const deniedPreflight = await api.post("/api/v1/diagnose", {
+      headers: { Authorization: `Bearer ${reader}` }, data: query,
+    });
+    expect(DiagnosisSchema.parse(await deniedPreflight.json()).reload?.plugin_failure).toBeUndefined();
+    await page.goto(`${adminURL}/operations/diagnose`);
+    await page.getByRole("radio", { name: reloadRadio }).press("Space");
+    await page.getByLabel("Exact managed apply ID").fill(ref);
+    await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
+    await expect(page.getByLabel("Exact apply receipt")).toContainText("Managed preflight rejection");
+    await expect(page.getByLabel("Exact apply receipt")).toContainText("module_activation_failed");
     await installed(digest(failedBytes));
     expect((await traffic.get("/guest")).status()).toBe(500);
+    expect((await traffic.get("/control")).status()).toBe(203);
   } finally {
     if (child && child.exitCode === null && child.signalCode === null) {
       const closed = new Promise<void>((ok) => child?.once("exit", () => ok()));

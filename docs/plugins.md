@@ -174,6 +174,14 @@ module candidate if native load, compilation, ABI negotiation, or activation
 produced a typed failure. The receipt includes a digest only if the loader
 verified the candidate bytes. It does not mark that candidate as serving.
 
+If a managed hot apply rejects a typed module failure during preflight,
+the validation error includes a `diagnosis_ref`, not an apply ID. Use
+`jul diagnose --question reload --apply-id <diagnosis_ref>` or enter the
+same reference in **Operations → Diagnose → Reload**. The submitting
+principal needs `config:apply` and `status:read`; references expire after
+15 minutes, can be evicted, and do not survive restart or an auth change.
+The finding confirms the candidate was neither persisted nor published.
+
 - **One snapshot.** A candidate build reads the module once (bounded at
   128 MiB), checks the WebAssembly header, digests those bytes, verifies the
   optional pin, and compiles the *same* bytes. Rewriting the file after the
