@@ -266,7 +266,7 @@ families:
     evidence: https://github.com/victornife/jul/issues/804
   diagnose:
     level: partial
-    note: Client-facing TLS diagnosis distinguishes installed static SNI selection and leaf validity from a separately authorized TCP TLS check. It does not attribute prior client handshakes, inspect an external trust store, or trigger ACME issuance. Renewal history is process-local and domain-scoped.
+    note: The provider-off Lean CLI, native API and embedded Console fixture observes static SNI selection, leaf expiry, rotation and recovery in file-owned and managed mode. A separately authorized TCP TLS check does not attribute prior client handshakes, inspect an external trust store, or trigger ACME issuance. Process-local, domain-scoped renewal evidence is tested at the producer and API boundaries, not via live ACME renewal.
     evidence: ../examples/ask-jul-baseline/diagnose/README.md
   propose: {level: unavailable, note: Edit TLS settings with jul plan and jul apply.}
   apply_verify: {level: unavailable, note: Use jul status after a native apply.}

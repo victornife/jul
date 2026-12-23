@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { TLSSocket } from "node:tls";
 import { promisify } from "node:util";
-import { test, expect, request, type APIRequestContext, type Page } from "@playwright/test";
+import { test, expect, request, type APIRequestContext, type Page, type TestInfo } from "@playwright/test";
 import type { Diagnosis, DiagnosisReload } from "../src/api/diagnosis";
 import { DiagnosisSchema } from "../src/api/diagnosis";
 
@@ -3320,9 +3320,13 @@ server_names = ["${host}"]
   }
 });
 
-test("Client TLS Diagnose separates installed material and an explicit handshake", async ({
-  page,
-}, testInfo) => {
+for (const authority of ["file_owned", "managed"] as const) {
+  test(`Client TLS Diagnose separates installed material and an explicit handshake (${authority})`, async ({ page }, testInfo) => {
+    await clientTLSJourney(page, testInfo, authority);
+  });
+}
+
+async function clientTLSJourney(page: Page, testInfo: TestInfo, authority: "file_owned" | "managed") {
   test.setTimeout(150_000);
   page.setDefaultTimeout(12_000);
   const root = resolve(import.meta.dirname, "../../../..");
@@ -3385,7 +3389,7 @@ test("Client TLS Diagnose separates installed material and an explicit handshake
     execFileSync(binary, ["version-key", "init", "-file", versionKey], { env });
     const source = `
 [global]
-config_authority = "file_owned"
+config_authority = "${authority}"
 [admin]
 enabled = true
 listen = "${adminURL.slice(7)}"
@@ -3432,6 +3436,23 @@ return = 204
         return 0;
       }
     }, { timeout: 15_000 }).toBe(200);
+    const managedApply = async (...args: string[]) => {
+      const route = await client.post("/api/v1/routes/test", {
+        data: { method: "GET", host: sni, path: "/" },
+      });
+      expect(route.status(), await route.text()).toBe(200);
+      const { base_version: baseVersion } = (await route.json()) as { base_version: string };
+      expect(baseVersion).toBeTruthy();
+      return JSON.parse(execFileSync(lean, [
+        "apply", "--endpoint", adminURL, "--token-file", "-", "--json", "--timeout", "5s",
+        "--base-version", baseVersion, "--poll-timeout", "10s", ...args,
+      ], { env, input: token, timeout: 15_000, encoding: "utf8" })) as {
+        apply_id: string; terminal: boolean; outcome: string;
+      };
+    };
+    if (authority === "managed") {
+      expect(await managedApply("--adopt-external")).toMatchObject({ terminal: true, outcome: "no_change" });
+    }
     const native = async (name: string, check = false) => {
       const data = { question: "tls", listen, sni: name, ...(check ? { tls_check: true } : {}) };
       const response = await client.post(diagnoseURL, { data });
@@ -3483,7 +3504,23 @@ return = 204
     });
     expect((await statusOnly.post(diagnoseURL, { data: { question: "tls", listen, sni } })).status()).toBe(200);
     expect((await statusOnly.post(diagnoseURL, { data: { question: "tls", listen, sni, tls_check: true } })).status()).toBe(403);
-    const original = { cert: await readFile(cert), key: await readFile(key) };
+    const original = await readFile(cert);
+    const expiredCert = authority === "managed" ? resolve(dir, "expired.pem") : cert;
+    const publish = async (config: string) => {
+      if (authority === "file_owned") {
+        child?.kill("SIGHUP");
+        return;
+      }
+      const candidate = resolve(dir, "candidate.toml");
+      await writeFile(candidate, config, { mode: 0o600 });
+      const result = await managedApply("--config", candidate);
+      expect(result).toMatchObject({ terminal: true, outcome: "applied_live" });
+      expect(result.apply_id).toMatch(/^rl_[0-9a-f]{12}_\d+$/);
+      const receipt = await client.get(`/api/v1/config/applies/${result.apply_id}`);
+      expect(receipt.status(), await receipt.text()).toBe(200);
+      expect(await receipt.json()).toMatchObject({ apply_id: result.apply_id, outcome: "applied_live", terminal: true });
+      return result.apply_id;
+    };
     const csr = resolve(dir, "leaf.csr");
     const database = resolve(dir, "ca-index");
     await writeFile(database, "");
@@ -3507,10 +3544,10 @@ commonName=supplied
     execFileSync("openssl", [
       "ca", "-batch", "-selfsign", "-keyfile", key, "-in", csr, "-notext",
       "-create_serial", "-startdate", "20200101000000Z", "-enddate", "20200102000000Z",
-      "-config", caConfig, "-out", cert,
+      "-config", caConfig, "-out", expiredCert,
     ], { timeout: 10_000, stdio: "pipe" });
     expect((await native(sni)).tls?.leaf_sha256).toBe(initial.tls?.leaf_sha256);
-    child.kill("SIGHUP");
+    const rotation = await publish(source.replace(`cert = ${JSON.stringify(cert)}`, `cert = ${JSON.stringify(expiredCert)}`));
     await expect.poll(async () => (await native(sni)).tls?.leaf_sha256).not.toBe(initial.tls?.leaf_sha256);
     const expired = await compare(sni, false, "tls.expired", "not_observed");
     await compare(sni, true, "tls.handshake_observed", "invalid_validity_period");
@@ -3520,14 +3557,14 @@ commonName=supplied
     expect(DiagnosisSchema.parse(await stale.json())).toMatchObject({
       code: "target.mismatch", conclusion: "unknown", evidence: [],
     });
-    await writeFile(cert, original.cert);
-    await writeFile(key, original.key, { mode: 0o600 });
-    child.kill("SIGHUP");
+    if (authority === "file_owned") await writeFile(cert, original);
+    const recovery = await publish(source);
     await expect.poll(async () => (await native(sni)).tls?.leaf_sha256).toBe(initial.tls?.leaf_sha256);
     const restored = await compare(sni, false, "tls.material_observed", "not_observed");
     expect(await readFile(configPath, "utf8")).toBe(source);
     await testInfo.attach("client-tls-diagnosis.json", {
-      body: JSON.stringify({ initial, wrong, expired, restored }, null, 2), contentType: "application/json",
+      body: JSON.stringify({ authority, initial, wrong, expired, restored, rotation, recovery }, null, 2),
+      contentType: "application/json",
     });
   } finally {
     if (child && child.exitCode === null && child.signalCode === null) {
@@ -3539,7 +3576,7 @@ commonName=supplied
     await statusOnly?.dispose();
     await rm(dir, { recursive: true, force: true });
   }
-});
+}
 
 // A serving target expanded from a secret reference must never reach the
 // Console finding, the API body or the CLI: Diagnose shows only the

@@ -22,7 +22,12 @@ pnpm --dir internal/admin/ui exec playwright test --project=diagnose-real-server
 The fixture uses a Lean CLI and embedded Console on loopback, with no ACME or
 model provider. It generates its own key pairs, runs `jul check`, and compares
 the native API, CLI JSON and rendered Console. It also tests a status-only
-principal and rotates the certificate via the file owner's native reload.
+principal and rotates the certificate in both authorities: an owner reload
+after replacing the file in place, and a separate managed `jul apply` that
+changes the certificate path after adopting the source. The managed fixture
+checks the exact terminal apply receipts for rotation and recovery. Both
+fixtures check that a diagnosis bound to the previous generation is refused
+and that a fresh diagnosis observes the restored fingerprint.
 
 | Input or observation | What Diagnose can establish |
 | --- | --- |
@@ -35,10 +40,13 @@ principal and rotates the certificate via the file owner's native reload.
 
 On a mismatch, confirm the client SNI and native listener binding before
 considering rotation. To recover from a certificate change in the lab, restore
-the approved pair, run `jul check`, reload as the source owner, and rerun
-Diagnose and a fresh client handshake. A rewrite of the files by itself is
-not publication. Inspect ACME renewal history separately when the scoped
-event is missing. A local check cannot speak for an outside client's trust.
+the approved pair and run `jul check`. In file-owned mode, reload as the source
+owner. In managed mode, validate and separately apply a candidate pointing to the
+approved pair, then verify the terminal receipt. In either case, rerun Diagnose
+and a fresh client handshake. A rewrite of the files by itself is not
+publication. Inspect ACME renewal history separately when the scoped event is
+missing. The fixture does not issue or renew an ACME certificate. A local check
+cannot speak for an outside client's trust.
 
 ## Exact reload and disk-source walkthrough
 
