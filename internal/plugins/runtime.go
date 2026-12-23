@@ -26,6 +26,7 @@ import (
 	"jul/internal/config"
 	"jul/internal/inspection"
 	"jul/internal/logthrottle"
+	"jul/internal/middleware"
 	"jul/internal/reqdeadline"
 )
 
@@ -584,7 +585,7 @@ var afterModuleRead func(name string)
 func (m *Manager) compilePlugin(ctx context.Context, name string, pc config.PluginConfig, egressWrap func(base DialFunc) DialFunc, generation uint64) (*plugin, error) {
 	module, err := ReadModule(pc)
 	if err != nil {
-		return nil, err
+		return nil, moduleFailure(ctx, name, config.EffectivePluginABI(pc), "", ModuleLoadFailed, err)
 	}
 	wasm := module.Bytes
 
@@ -696,12 +697,13 @@ func (m *Manager) compilePlugin(ctx context.Context, name string, pc config.Plug
 	}
 	compiled, err := r.CompileModule(ctx, wasm)
 	if err != nil {
-		return closeOnErr(fmt.Errorf("compile module: %w", err))
+		return closeOnErr(moduleFailure(ctx, name, p.abi, module.Identity.Digest, ModuleCompileFailed,
+			fmt.Errorf("compile module: %w", err)))
 	}
 	decl, err := negotiateABI(p.abi, compiled)
 	if err != nil {
 		_ = compiled.Close(ctx)
-		return closeOnErr(err)
+		return closeOnErr(moduleFailure(ctx, name, p.abi, module.Identity.Digest, ModuleABIMismatch, err))
 	}
 	p.hasResponse = decl.hasResponse
 	p.readsBody = decl.readsBody
@@ -715,7 +717,8 @@ func (m *Manager) compilePlugin(ctx context.Context, name string, pc config.Plug
 	p.slots <- struct{}{}
 	pm, err, _ := p.instantiateGuest(ctx, inspection.GuestIdle)
 	if err != nil {
-		return closeOnErr(fmt.Errorf("instantiate module: %w", err))
+		return closeOnErr(moduleFailure(ctx, name, p.abi, module.Identity.Digest, ModuleActivationFailed,
+			fmt.Errorf("instantiate module: %w", err)))
 	}
 	p.pool <- pm
 
@@ -767,8 +770,25 @@ func (m *Manager) InspectionFacts(ctx context.Context, cfg map[string]config.Plu
 func (m *Manager) inspectPlugin(ctx context.Context, name string, pc config.PluginConfig) (inspection.PluginFacts, error) {
 	module, err := ReadModule(pc)
 	if err != nil {
-		return inspection.PluginFacts{}, err
+		return inspection.PluginFacts{}, moduleFailure(ctx, name, config.EffectivePluginABI(pc), "", ModuleLoadFailed, err)
 	}
+	return m.inspectModule(ctx, name, pc, module)
+}
+
+// VerifyPinnedFileABI checks a bounded, pinned snapshot without running the guest.
+func (m *Manager) VerifyPinnedFileABI(ctx context.Context, name string, pc config.PluginConfig) error {
+	module, err := readVerifiedModuleFile(ctx, pc.Path, pc.SHA256)
+	if err != nil {
+		return err
+	}
+	if !module.Identity.Pinned {
+		return errors.New("a module pin is required for ABI verification")
+	}
+	_, err = m.inspectModule(ctx, name, pc, module)
+	return err
+}
+
+func (m *Manager) inspectModule(ctx context.Context, name string, pc config.PluginConfig, module Module) (inspection.PluginFacts, error) {
 	p, pages, err := newPluginLimits(name, pc)
 	if err != nil {
 		return inspection.PluginFacts{}, err
@@ -785,11 +805,12 @@ func (m *Manager) inspectPlugin(ctx context.Context, name string, pc config.Plug
 	// start functions run only at instantiation, which this path never does.
 	compiled, err := r.CompileModule(ctx, module.Bytes)
 	if err != nil {
-		return inspection.PluginFacts{}, fmt.Errorf("compile module: %w", err)
+		return inspection.PluginFacts{}, moduleFailure(ctx, name, p.abi, module.Identity.Digest, ModuleCompileFailed,
+			fmt.Errorf("compile module: %w", err))
 	}
 	decl, err := negotiateABI(p.abi, compiled)
 	if err != nil {
-		return inspection.PluginFacts{}, err
+		return inspection.PluginFacts{}, moduleFailure(ctx, name, p.abi, module.Identity.Digest, ModuleABIMismatch, err)
 	}
 	return p.inspectionFacts(decl), nil
 }
@@ -1254,7 +1275,16 @@ func (p *plugin) call(parent context.Context, export string, inv *invocation, va
 		if inspection.IsOverload(inv.err) {
 			return 0, dur, callHostError, inv.err
 		}
-		p.logTrap(trapReason(callErr))
+		reason := trapReason(callErr)
+		p.logTrap(reason)
+		if inv.err == nil && ctx.Err() == nil && !p.closed.Load() {
+			switch reason {
+			case trapGuestExit:
+				p.recordInvocationOutcome(ctx, inv.phase, trapGuestExit)
+			case trapUnknown:
+				p.recordInvocationOutcome(ctx, inv.phase, "unattributed_call_failure")
+			}
+		}
 		return 0, dur, callTrapped, callErr
 	}
 
@@ -1273,6 +1303,16 @@ func (p *plugin) call(parent context.Context, export string, inv *invocation, va
 
 	p.release(pm)
 	return res, dur, callOK, nil
+}
+
+func (p *plugin) recordInvocationOutcome(ctx context.Context, at invocationPhase, outcome string) {
+	phase := "request"
+	if at == phaseResponse {
+		phase = "response"
+	}
+	middleware.RecordPluginInvocationOutcome(ctx, middleware.PluginInvocationOutcome{
+		Plugin: p.name, Digest: p.identity.Digest, ABI: p.abi, Phase: phase, Outcome: outcome,
+	})
 }
 
 // Contained-trap reasons. Only distinctions wazero exposes through its public

@@ -36,6 +36,55 @@ import (
 	"jul/internal/upstream"
 )
 
+func TestPluginRevisionReviewFencesPreparedInputs(t *testing.T) {
+	inputs := func(digest string) *LoadedAccessFiles {
+		return &LoadedAccessFiles{servingInputsKnown: true, poolsUnchanged: true,
+			pluginDigestByName: map[string]string{"guest": digest, "control": "stable"},
+			globalWAFDigest:    "policy",
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*LoadedAccessFiles)
+	}{
+		{"exact revision", nil},
+		{"unexpected module", func(f *LoadedAccessFiles) { f.pluginDigestByName["guest"] = "wrong" }},
+		{"unrelated module drift", func(f *LoadedAccessFiles) { f.pluginDigestByName["control"] = "changed" }},
+		{"unrelated WAF drift", func(f *LoadedAccessFiles) { f.globalWAFDigest = "changed" }},
+		{"probe pool rebuilt", func(f *LoadedAccessFiles) { f.poolsUnchanged = false }},
+		{"unknown prepared inputs", func(f *LoadedAccessFiles) { f.servingInputsKnown = false }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before, after := inputs("old"), inputs("reviewed")
+			if tc.mutate != nil {
+				tc.mutate(after)
+			}
+			change := PluginModuleChange{Name: "guest", Before: "old", After: "reviewed"}
+			cfg := &config.Config{}
+			s := &Server{rawCfg: cfg, cfg: cfg, loadedAccessFiles: before}
+			gen := &handlerGen{}
+			s.handlers.Store(gen)
+			plan := &ReloadPlan{
+				s: s, ctx: t.Context(), Candidate: &config.Candidate{Raw: cfg, Effective: cfg},
+				nextAccessFiles: after, pluginRevisionReview: &change,
+			}
+			if got := plan.preparedExternalInputsUnchanged(); got != (tc.mutate == nil) {
+				t.Fatalf("unexpected prepared input decision: %v", got)
+			}
+			if tc.mutate != nil {
+				if retire, err := plan.Publish(); retire != nil || err == nil ||
+					!strings.Contains(err.Error(), "differ beyond the reviewed WASM module revision") ||
+					s.handlers.Load() != gen {
+					t.Fatalf("unsafe prepared module revision crossed the publication fence: %v", err)
+				}
+			}
+			if before.pluginDigestByName["guest"] != "old" {
+				t.Fatal("publication fence mutated the live digest map")
+			}
+		})
+	}
+}
+
 func TestUnaryMappingReviewRejectsPreparedExternalDrift(t *testing.T) {
 	cfg := &config.Config{}
 	inputs := &LoadedAccessFiles{servingInputsKnown: true, poolsUnchanged: true, globalWAFDigest: "installed"}

@@ -835,9 +835,10 @@ func (s *Server) handleConfigApply(w http.ResponseWriter, r *http.Request) {
 		s.recordAudit(r, "config.apply", "config", "failure", "rejected: validation failed")
 		s.emit("config", "apply_failed", "warn", "Configuration apply rejected: validation failed.")
 		writeJSON(w, http.StatusBadRequest, validationErrorResponse{
-			OK:      false,
-			Message: result.Message,
-			Errors:  humanizeErr(strings.Join(result.ValidationErrors, "\n")),
+			OK:           false,
+			Message:      result.Message,
+			Errors:       humanizeErr(strings.Join(result.ValidationErrors, "\n")),
+			DiagnosisRef: s.retainPreflightDiagnosis(r, result.PreflightPluginFailure),
 		})
 		return
 	}

@@ -14,6 +14,7 @@ import (
 
 	"jul/internal/adminapi"
 	"jul/internal/config"
+	"jul/internal/plugins"
 	"jul/internal/server"
 )
 
@@ -42,7 +43,10 @@ func TestDiagnoseReloadUsesExactReceiptAndEffectiveServingVersion(t *testing.T) 
 		ID: otherApplyID, Operation: ApplyOperationConfigApply,
 		Result: ConfigApplyResult{
 			ApplyID: otherApplyID, OK: false, Mode: "hot",
-			Reload: &server.ReloadResult{Outcome: server.ReloadNotApplied, ServingVersion: "ev1:current"},
+			Reload: &server.ReloadResult{
+				Outcome: server.ReloadNotApplied, ServingVersion: "ev1:current",
+				PluginFailure: &plugins.ModuleFailureEvidence{Plugin: "candidate", Outcome: plugins.ModuleLoadFailed},
+			},
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -80,6 +84,15 @@ func TestDiagnoseReloadUsesExactReceiptAndEffectiveServingVersion(t *testing.T) 
 	}
 	if len(d.Evidence) != 2 || d.Evidence[0].Source != "managed_apply.ledger" || d.Evidence[1].Source != "runtime.status" {
 		t.Fatalf("evidence sources = %+v", d.Evidence)
+	}
+	if d.Reload.PluginFailure != nil {
+		t.Fatalf("the other receipt's plugin failure leaked into the successful receipt: %+v", d.Reload.PluginFailure)
+	}
+	scope.ApplyID = otherApplyID
+	d, _, err = s.diagnoseReload(context.Background(), req, scope, adminapi.DiagnoseRequest{ApplyID: otherApplyID})
+	if err != nil || d.Reload == nil || d.Reload.PluginFailure == nil ||
+		d.Reload.PluginFailure.Plugin != "candidate" || d.Reload.PluginFailure.Outcome != plugins.ModuleLoadFailed {
+		t.Fatalf("exact failed receipt = %+v; error = %v", d.Reload, err)
 	}
 }
 

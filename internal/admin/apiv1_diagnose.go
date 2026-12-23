@@ -482,6 +482,20 @@ func (s *Server) diagnoseReloadRead(
 		in.AuthorityState = authority.ConfigState
 		if diagnose.TargetMismatch(req.Target, target) {
 			in.Reference = diagnose.ReloadReferenceTargetMismatch
+		} else if strings.HasPrefix(scope.ApplyID, preflightReferencePrefix) {
+			in.EvidenceReads++
+			completed.Store(int32(in.EvidenceReads))
+			in.Receipt = s.readPreflightDiagnosis(r, scope.ApplyID, in.Now)
+			if in.Receipt == nil {
+				in.Reference = diagnose.ReloadReferenceUnavailable
+			} else {
+				in.Receipt.CurrentAuthority = in.Authority
+				in.Receipt.AuthoritySource = in.AuthoritySource
+				in.Receipt.AuthorityState = in.AuthorityState
+				in.Reference, in.RecordsRead = diagnose.ReloadReferenceFound, 1
+				raw, err := json.Marshal(in.Receipt)
+				projectionErr, in.BytesRead = err, len(raw)
+			}
 		} else {
 			parsedID, parseErr := parseManagedApplyID(scope.ApplyID)
 			switch {
@@ -616,6 +630,11 @@ func diagnosisReloadReceipt(record ManagedApplyRecord, pending adminapi.PendingR
 		receipt.HTTP = diagnosisReloadPhase(reload.HTTP)
 		receipt.Stream = diagnosisReloadPhase(reload.Stream)
 		receipt.Admin = diagnosisReloadPhase(reload.Admin)
+		if p := reload.PluginFailure; p != nil && receipt.Terminal && !reload.Published {
+			receipt.PluginFailure = &adminapi.DiagnosisPluginFailure{
+				Plugin: p.Plugin, ABI: p.ABI, Digest: p.Digest, Outcome: p.Outcome,
+			}
+		}
 	}
 	if result.AppOutcome != "" {
 		receipt.Outcome = adminapi.ReloadOutcome(result.AppOutcome)
@@ -733,7 +752,8 @@ func (s *Server) observeTail(ctx context.Context, access diagnose.ObservationSta
 func diagnosisLogBytes(e observability.LogEntry, raw []byte) int {
 	// These fields are intentionally excluded from the public log JSON.
 	return len(raw) + len(e.ClientPath) + len(e.ServingListener) + len(e.RouteID) + 5 + e.RateDecision.EvidenceBytes() +
-		len(e.GRPC.Mode) + len(e.GRPC.Outcome) + len(e.GRPC.RPC) + len(e.GRPC.Descriptor) + len(e.GRPC.Status) + len(e.GRPC.Backend)
+		len(e.GRPC.Mode) + len(e.GRPC.Outcome) + len(e.GRPC.RPC) + len(e.GRPC.Descriptor) + len(e.GRPC.Status) + len(e.GRPC.Backend) +
+		e.Plugin.EvidenceBytes()
 }
 
 func diagnosisLogRecord(e observability.LogEntry) diagnose.Record {
@@ -744,6 +764,7 @@ func diagnosisLogRecord(e observability.LogEntry) diagnose.Record {
 		AttemptsTruncated: e.AttemptsTruncated, Responder: e.Responder, RouteID: e.RouteID,
 		UpstreamNotAttempted: e.UpstreamNotAttempted,
 		GRPC:                 e.GRPC,
+		Plugin:               e.Plugin,
 		ClientPath:           e.ClientPath,
 		Traffic:              e.Traffic, RateDecision: e.RateDecision, PacingReason: e.PacingReason, Listen: e.ServingListener, TLS: e.TLS,
 	}

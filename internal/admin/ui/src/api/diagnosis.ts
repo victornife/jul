@@ -40,6 +40,8 @@ export const DiagnosisEvidenceSchema = z.object({
       "handshake_check",
       "renewal_observation",
       "grpc_outcome",
+      "plugin_outcome",
+      "candidate_plugin_rejected",
     ])
     .optional(),
   against: z.string().optional(),
@@ -145,6 +147,15 @@ export const DiagnosisEvidenceSchema = z.object({
       decision_samples: z.boolean(),
     })
     .optional(),
+  plugin_outcome: z
+    .object({
+      plugin: z.string(),
+      digest: z.string(),
+      abi: z.string(),
+      phase: z.enum(["request", "response"]),
+      outcome: z.enum(["guest_exit", "unattributed_call_failure"]),
+    })
+    .optional(),
   decision: z
     .object({
       reason: z.string(),
@@ -199,6 +210,14 @@ export const DiagnosisReloadSchema = z.object({
   timed_out: z.boolean().optional(),
   timed_out_phase: z.string().optional(),
   failed_phase: z.string().optional(),
+  plugin_failure: z
+    .object({
+      plugin: z.string(),
+      abi: z.string().optional(),
+      digest: z.string().optional(),
+      outcome: z.string(),
+    })
+    .optional(),
   current_authority: z.string().optional(),
   authority_source: z.string().optional(),
   authority_state: z.string().optional(),

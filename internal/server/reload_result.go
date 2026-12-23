@@ -10,6 +10,8 @@ import (
 
 	"jul/internal/cachemeta"
 	"jul/internal/config"
+	"jul/internal/plugins"
+	"jul/internal/redact"
 	"jul/internal/respwriter"
 	"jul/internal/versionid"
 )
@@ -88,8 +90,9 @@ type ReloadResult struct {
 	// PluginModules lists WASM plugins whose executable content identity
 	// changed in the published generation (added, removed, or new bytes —
 	// including at an unchanged path). Digests only, never module bytes.
-	CacheCutover  *cachemeta.CutoverResult `json:"cache_cutover,omitempty"`
-	PluginModules []PluginModuleChange     `json:"plugin_modules,omitempty"`
+	CacheCutover  *cachemeta.CutoverResult       `json:"cache_cutover,omitempty"`
+	PluginModules []PluginModuleChange           `json:"plugin_modules,omitempty"`
+	PluginFailure *plugins.ModuleFailureEvidence `json:"plugin_failure,omitempty"`
 	// EntryRetirements reports the bounded per-entry exchange retirement outcomes
 	// produced by narrowing or uncertain changes in this publish (#642, #563, #562).
 	EntryRetirements []respwriter.EntryRetirementResult `json:"entry_retirements,omitempty"`
@@ -102,6 +105,26 @@ type PluginModuleChange struct {
 	Name   string `json:"name"`
 	Before string `json:"before,omitempty"`
 	After  string `json:"after,omitempty"`
+}
+
+func (r *ReloadResult) recordPluginFailure(candidate *config.Candidate, err error) {
+	r.PluginFailure = RedactedPluginFailure(candidate, err)
+}
+
+// RedactedPluginFailure extracts only bounded candidate evidence safe for an operator.
+func RedactedPluginFailure(candidate *config.Candidate, err error) *plugins.ModuleFailureEvidence {
+	failure, ok := plugins.ModuleFailureFrom(err)
+	if !ok || candidate == nil || failure.Plugin == "" || len(failure.Plugin) > 128 {
+		return nil
+	}
+	secrets := redact.Global()
+	if secrets.Overlaps(failure.Plugin) || candidate.Redaction.Overlaps(failure.Plugin) {
+		return nil
+	}
+	if secrets.Overlaps(failure.Digest) || candidate.Redaction.Overlaps(failure.Digest) {
+		failure.Digest = ""
+	}
+	return &failure
 }
 
 // CanonicalVersion fingerprints unresolved configuration for optimistic

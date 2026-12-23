@@ -111,6 +111,7 @@ type ReloadPlan struct {
 	keepOpenEntries       []string
 	tlsNameReviewRoute    string
 	grpcMappingReview     bool
+	pluginRevisionReview  *PluginModuleChange
 	nextAccessFiles       *LoadedAccessFiles
 	pluginChanges         []PluginModuleChange
 	cacheCutover          *cachemeta.CutoverResult
@@ -558,18 +559,28 @@ func (p *ReloadPlan) pacingInputsUnchanged() bool {
 }
 
 func (p *ReloadPlan) preparedExternalInputsUnchanged() bool {
-	if p.s.handlers.Load() == nil || p.nextAccessFiles == nil ||
-		!p.s.loadedAccessFiles.samePacingInputs(p.nextAccessFiles, p.Candidate.Effective) {
+	if p.s.handlers.Load() == nil || p.nextAccessFiles == nil {
+		return false
+	}
+	cfg := p.Candidate.Effective
+	before, after := p.s.loadedAccessFiles, p.nextAccessFiles
+	if rev := p.pluginRevisionReview; rev != nil {
+		if !samePluginRevisionInputs(before, after, cfg, *rev) {
+			return false
+		}
+	} else if !before.samePacingInputs(after, cfg) {
 		return false
 	}
 	if (p.Runtime != nil && len(p.Runtime.components) != 0) ||
 		(p.PreparedAdmin != nil && p.PreparedAdmin.ExternalInputsChanged) {
 		return false
 	}
-	cfg := p.Candidate.Effective
 	if !p.s.staticCertificatesUnchanged(cfg) || !p.s.clientAuthUnchanged(cfg) ||
 		!p.s.adminTLSInputsUnchanged(cfg.Admin) || !p.s.adminRuntimeHealthy(cfg.Admin) {
 		return false
+	}
+	if p.pluginRevisionReview != nil {
+		return true
 	}
 	_, unchanged := p.s.pluginModulesUnchanged(cfg.Plugins)
 	return unchanged
@@ -586,6 +597,9 @@ func (p *ReloadPlan) Publish() (retirePrev func(), err error) {
 	}
 	if p.grpcMappingReview && !p.preparedExternalInputsUnchanged() {
 		return nil, fmt.Errorf("prepared external inputs differ from the serving generation during the reviewed unary mapping change")
+	}
+	if p.pluginRevisionReview != nil && !p.preparedExternalInputsUnchanged() {
+		return nil, fmt.Errorf("prepared external inputs differ beyond the reviewed WASM module revision")
 	}
 	if err := p.PreparePacingPublication(); err != nil {
 		return nil, err

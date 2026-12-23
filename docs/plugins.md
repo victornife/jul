@@ -163,6 +163,25 @@ change. Every module Jul loads therefore has an **effective digest** —
 `sha256:` plus the SHA-256 of the exact bytes Jul compiles — for `path` and
 `inline` sources alike.
 
+Request Diagnose can show a retained WASM invocation failure when the
+request ID, stable route ID, and serving generation agree. The evidence
+reports the installed digest, ABI, and request or response phase. It
+distinguishes an explicit guest exit from a call failure the runtime cannot
+attribute; it does not include guest error text. A timeout, cancellation,
+load failure, or HTTP status alone is not evidence of a guest exit.
+An exact terminal managed reload receipt can separately name a rejected
+module candidate if native load, compilation, ABI negotiation, or activation
+produced a typed failure. The receipt includes a digest only if the loader
+verified the candidate bytes. It does not mark that candidate as serving.
+
+If a managed hot apply rejects a typed module failure during preflight,
+the validation error includes a `diagnosis_ref`, not an apply ID. Use
+`jul diagnose --question reload --apply-id <diagnosis_ref>` or enter the
+same reference in **Operations → Diagnose → Reload**. The submitting
+principal needs `config:apply` and `status:read`; references expire after
+15 minutes, can be evicted, and do not survive restart or an auth change.
+The finding confirms the candidate was neither persisted nor published.
+
 - **One snapshot.** A candidate build reads the module once (bounded at
   128 MiB), checks the WebAssembly header, digests those bytes, verifies the
   optional pin, and compiles the *same* bytes. Rewriting the file after the
@@ -195,6 +214,56 @@ A pin protects against accidental or unreviewed module changes — a rebuilt
 artifact, a mistaken copy, a volume that drifted. It does **not** protect
 against anyone who can edit both the configuration and the module; that needs
 signature/provenance verification, which is tracked separately.
+
+### Review a known WASM revision
+
+| Evidence | Native review decision |
+| --- | --- |
+| Recent correlated `guest_exit`, current loaded digest and ABI, one stable location consumer | Review an explicitly selected prior revision. |
+| Successful managed History entry whose pre-apply configuration pins the same module digest with the same consumer and host grants | Use it as evidence of prior use, not as proof of the bytes currently staged. |
+| Uploaded `.wasm` asset exists, matches the prior pin and negotiates the declared ABI | Preview only the module path and pin; preserve plugin scope, ABI, and host grants. |
+| Access records disabled, request evidence unavailable, or a trap without a typed guest exit | No revision review; these observations do not establish that a guest exited. |
+| Missing usable History, stale generation, unknown failure, shared consumers, missing asset, changed bytes, wrong digest or incompatible ABI | No handoff. Inspect native History, the rejected reload receipt, or plugin inventory as applicable. |
+| File-owned authority | Native review does not grant publication rights or create missing managed History. The file owner retains control of publication and recovery. |
+
+On a managed node, stage the exact prior bytes with the native plugin upload
+form (`POST /api/plugins/upload`), and identify the History snapshot from the
+transition **away from** that revision. Use the snapshot ID, not its apply ID.
+The owner reference records the operator's confirmation; it is not a signature.
+Save `jul diagnose --json` for the failing request as `finding.json`, then run:
+
+```sh
+jul propose --endpoint "$JUL_ADMIN" --token-file "$JUL_TOKEN_FILE" --json \
+  --diagnosis-file finding.json --recipe plugin_revision \
+  --owner-reference "$APPROVAL_REFERENCE" --history-id "$HISTORY_ID" \
+  --staged-module prior.wasm --module-digest "$PRIOR_DIGEST" > review.json
+jul propose --endpoint "$JUL_ADMIN" --token-file "$JUL_TOKEN_FILE" --json \
+  --diagnosis-file finding.json --review-file review.json --export
+```
+
+In the Console use **Operations → Diagnose**, enter the request scope and ID,
+then complete **Review a bounded correction** with the same values. Review and
+export do not publish or send traffic. Open native configuration review, check
+the exact path and pin and the affected route, and acknowledge retirement before
+separately approving publication. Inspect the terminal apply receipt and
+`GET /api/plugins` for the installed digest. Send fresh requests to the reviewed
+route and an unaffected control. Preserve the pre-change source and pinned asset
+for recovery; use a separate native plan and publication, then verify both routes
+again.
+
+If the same node is now file-owned and retains the qualifying managed History,
+open the exact native candidate for owner review rather than using admin Apply.
+The file owner validates it with `jul check`, replaces the authoritative source
+and triggers the native reload. Verify the installed digest and both routes.
+Restoring the original source requires a separate owner publication. Review
+cannot attest to unrelated file inputs subsequently changed by the owner.
+
+Run the disposable managed and file-owned walkthroughs from the repository root:
+
+```sh
+pnpm --dir internal/admin/ui exec playwright test --project=diagnose-real-server \
+  --grep 'WASM revision review'
+```
 
 ## Writing a plugin
 

@@ -3173,6 +3173,7 @@ export type ConfigPatch =
   | ({ op: "route_toggle_rate_limit"; enabled: boolean } & RouteTarget)
   | ({ op: "route_set_rate_limit"; rate_limit: RateLimitPatch } & RouteTarget)
   | ({ op: "route_set_backend_tls_server_name"; server_name: string } & RouteTarget)
+  | { op: "plugin_set_revision"; plugin_revision: { name: string; path: string; sha256: string } }
   | ({
       op: "route_set_grpc_unary_mapping";
       unary_mapping: {

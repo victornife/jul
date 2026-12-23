@@ -46,7 +46,7 @@ func newRemoteDiagnoseFlagSet() (*flag.FlagSet, *remoteCommon, *remoteDiagnoseFl
 	fs.StringVar(&f.poolScheme, "pool-scheme", "", "upstream transport: http (default) or https")
 	fs.StringVar(&f.eventID, "event-id", "", "Jul-issued WAF event ID")
 	fs.StringVar(&f.traceID, "trace-id", "", "WAF trace ID hint (not an event identity)")
-	fs.StringVar(&f.applyID, "apply-id", "", "exact managed apply ID for --question reload")
+	fs.StringVar(&f.applyID, "apply-id", "", "exact managed apply ID or preflight diagnosis reference for --question reload")
 	fs.StringVar(&f.listen, "listen", "", "listener address, when several accept the host")
 	fs.StringVar(&f.requestID, "request-id", "", "X-Request-ID the request carried")
 	fs.StringVar(&f.intended, "intended-target", "", "location target or upstream name the request should reach")
@@ -321,6 +321,10 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 			fmt.Fprintf(w, "Observed (%s):  %s gRPC %s; route %s; RPC %s; descriptor %s; backend %s; gRPC status %s\n",
 				ev.Source, g.Mode, g.Outcome, emptyDash(ev.RouteID), emptyDash(g.RPC),
 				emptyDash(g.Descriptor), emptyDash(g.Backend), emptyDash(g.Status))
+		case ev.Plugin != nil:
+			p := ev.Plugin
+			fmt.Fprintf(w, "Observed (%s):  WASM %s; plugin %s; digest %s; ABI %s; %s phase; route %s; generation %d\n",
+				ev.Source, p.Outcome, p.Plugin, p.Digest, p.ABI, p.Phase, ev.RouteID, ev.Generation)
 		case ev.Type == "observed":
 			line := fmt.Sprintf("Observed (%s):  %s %s %s status %d", ev.Source, ev.Method, ev.Host, ev.Path, ev.Status)
 			if ev.UpstreamReason != "" {
@@ -371,6 +375,10 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 		}
 		if receipt.ReceiptAvailable && receipt.Deadline != "" {
 			fmt.Fprintf(w, "Deadline:  %s\n", receipt.Deadline)
+		}
+		if p := receipt.PluginFailure; p != nil {
+			fmt.Fprintf(w, "Rejected WASM candidate:  %s; plugin %s; ABI %s; digest %s\n",
+				p.Outcome, p.Plugin, emptyDash(p.ABI), emptyDash(p.Digest))
 		}
 		for _, item := range []struct {
 			name  string

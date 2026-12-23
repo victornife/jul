@@ -20,6 +20,7 @@ import (
 
 	"jul/internal/config"
 	"jul/internal/lifecycle"
+	"jul/internal/plugins/wasmtest"
 	"jul/internal/server"
 	"jul/internal/upstream"
 )
@@ -202,6 +203,10 @@ func TestPluginModuleIdentityReloadLifecycle(t *testing.T) {
 	if rr.Published || rr.Outcome == server.ReloadAppliedLive || rr.Outcome == server.ReloadNoChange {
 		t.Fatalf("pin mismatch published: %+v", rr)
 	}
+	if failure := rr.PluginFailure; failure == nil || failure.Plugin != "p" ||
+		failure.Outcome != "module_load_failed" || failure.Digest != "" {
+		t.Fatalf("wrong pin evidence = %+v, want a rejected load with no verified digest", failure)
+	}
 	if resp := h.get(true); resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("failed pin disturbed the serving module: status %d", resp.StatusCode)
 	}
@@ -216,6 +221,34 @@ func TestPluginModuleIdentityReloadLifecycle(t *testing.T) {
 	}
 	if id := h.f.PluginModules()["p"]; !id.Pinned {
 		t.Fatalf("pinned identity not reported: %+v", id)
+	}
+
+	broken := []byte{0, 'a', 's', 'm', 1, 0, 0, 0, 0xff}
+	if err := os.WriteFile(h.modPath, broken, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.writeConfig(moduleHex(broken))
+	rr = h.reloadNow()
+	if failure := rr.PluginFailure; rr.Published || failure == nil || failure.Outcome != "module_compile_failed" ||
+		failure.Digest != "sha256:"+moduleHex(broken) || failure.ABI != config.PluginABIV1 {
+		t.Fatalf("invalid module candidate = %+v, failure = %+v", rr, failure)
+	}
+	if resp := h.get(true); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("compile failure disturbed the serving module: status %d", resp.StatusCode)
+	}
+
+	startTrap := wasmtest.StartTrapV1()
+	if err := os.WriteFile(h.modPath, startTrap, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.writeConfig(moduleHex(startTrap))
+	rr = h.reloadNow()
+	if failure := rr.PluginFailure; rr.Published || failure == nil || failure.Outcome != "module_activation_failed" ||
+		failure.Digest != "sha256:"+moduleHex(startTrap) || failure.ABI != config.PluginABIV1 {
+		t.Fatalf("failed activation candidate = %+v, failure = %+v", rr, failure)
+	}
+	if resp := h.get(true); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("activation failure disturbed the serving module: status %d", resp.StatusCode)
 	}
 }
 

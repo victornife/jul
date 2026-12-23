@@ -9,9 +9,10 @@ import "strings"
 // validation failures. The UI renders these directly as human-readable
 // guidance.
 type validationErrorResponse struct {
-	OK      bool              `json:"ok"`
-	Message string            `json:"message,omitempty"`
-	Errors  []validationError `json:"errors,omitempty"`
+	DiagnosisRef string            `json:"diagnosis_ref,omitempty"`
+	OK           bool              `json:"ok"`
+	Message      string            `json:"message,omitempty"`
+	Errors       []validationError `json:"errors,omitempty"`
 }
 
 type validationError struct {

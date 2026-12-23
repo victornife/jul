@@ -147,6 +147,7 @@ func proposalNormalizedEmptySlice(field string) bool {
 		"AdminRBACConfig.Roles", "AdminRBACConfig.Principals",
 		"AdminOIDCConfig.Scopes", "AdminOIDCConfig.Subjects", "AdminOIDCConfig.Groups",
 		"BackendTLSConfig.PeerIdentities",
+		"PluginConfig.AllowedHosts",
 		"CompressionConfig.Encoders", "CompressionConfig.Types",
 		"EgressConfig.Allow", "WAFConfig.DirectivesFiles":
 		return true

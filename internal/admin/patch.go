@@ -583,6 +583,19 @@ func applyPatch(c *config.Config, req patchRequest) (string, error) {
 		}
 		return fmt.Sprintf("plugin %s %s (%s)", name, verb, summary), nil
 
+	case pluginRevisionOperation:
+		rev := req.PluginRevision
+		if rev == nil || rev.Path == "" {
+			return "", fmt.Errorf("a staged module path and pin are required")
+		}
+		pin, err := config.ParseSHA256Pin(rev.SHA256)
+		decl, ok := c.Plugins[rev.Name]
+		if err != nil || pin == "" || !ok || decl.Path == "" || decl.Inline != "" {
+			return "", fmt.Errorf("plugin revision requires an existing file-backed declaration and an exact pin")
+		}
+		c.Plugins = withPluginRevision(c, rev.Name, config.PluginConfig{Path: rev.Path, SHA256: pin}).Plugins
+		return fmt.Sprintf("plugin %s pinned revision changed", rev.Name), nil
+
 	case "plugin_remove":
 		name := strings.TrimSpace(req.PluginName)
 		if name == "" {

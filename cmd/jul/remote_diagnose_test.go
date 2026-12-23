@@ -619,3 +619,51 @@ func TestRenderDiagnosisReloadSeparatesStagingAndAuthorityFromServing(t *testing
 		})
 	}
 }
+
+func TestRenderDiagnosisSeparatesWASMPreflightFromServingFailures(t *testing.T) {
+	const digest = "sha256:0123456789abcdef"
+	for _, tc := range []struct {
+		name   string
+		d      adminapi.Diagnosis
+		want   string
+		absent string
+	}{
+		{
+			name: "serving guest call",
+			d: adminapi.Diagnosis{
+				Evidence: []adminapi.DiagnosisEvidence{{
+					Type: "observed", Source: "access_log.tail", RouteID: "guest-route", Generation: 7,
+					Plugin: &adminapi.DiagnosisPluginOutcome{
+						Plugin: "guest", Digest: digest, ABI: "v2", Phase: "request", Outcome: "guest_exit",
+					},
+				}},
+			},
+			want:   "Observed (access_log.tail):  WASM guest_exit; plugin guest; digest " + digest + "; ABI v2; request phase; route guest-route; generation 7",
+			absent: "Rejected WASM candidate:",
+		},
+		{
+			name: "unpublished preflight candidate",
+			d: adminapi.Diagnosis{
+				Scope: adminapi.DiagnosisScope{Question: adminapi.DiagnosisQuestionReload},
+				Reload: &adminapi.DiagnosisReload{
+					ApplyID: "preflight_0123456789abcdef0123456789abcdef", ReceiptAvailable: true,
+					State: "terminal", Terminal: true, Mode: "hot", Outcome: adminapi.OutcomeNotApplied,
+					FailedPhase: "preflight", ServingRelation: "not_published",
+					PluginFailure: &adminapi.DiagnosisPluginFailure{
+						Plugin: "guest", Digest: digest, ABI: "v2", Outcome: "module_activation_failed",
+					},
+				},
+			},
+			want:   "Rejected WASM candidate:  module_activation_failed; plugin guest; ABI v2; digest " + digest,
+			absent: "Observed (access_log.tail):  WASM",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			renderDiagnosis(&out, tc.d)
+			if text := out.String(); !strings.Contains(text, tc.want) || strings.Contains(text, tc.absent) {
+				t.Fatalf("want %q and no %q in:\n%s", tc.want, tc.absent, text)
+			}
+		})
+	}
+}

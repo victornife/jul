@@ -43,6 +43,16 @@ type UpstreamAttempts struct {
 	RouteID      string
 	NotAttempted string
 	GRPC         GRPCRequestOutcome
+	Plugin       PluginInvocationOutcome
+}
+
+// PluginInvocationOutcome identifies a failed call without retaining guest errors.
+type PluginInvocationOutcome struct {
+	Plugin, Digest, ABI, Phase, Outcome string
+}
+
+func (p PluginInvocationOutcome) EvidenceBytes() int {
+	return len(p.Plugin) + len(p.Digest) + len(p.ABI) + len(p.Phase) + len(p.Outcome)
 }
 
 // GRPCRequestOutcome records protocol evidence without retaining messages or metadata.
@@ -176,6 +186,16 @@ func RecordGRPCOutcome(ctx context.Context, outcome GRPCRequestOutcome) {
 	if scope := requestScopeFrom(ctx); scope != nil && scope.attempts != nil {
 		scope.attempts.mu.Lock()
 		scope.attempts.v.GRPC = outcome
+		scope.attempts.mu.Unlock()
+	}
+}
+
+func RecordPluginInvocationOutcome(ctx context.Context, outcome PluginInvocationOutcome) {
+	if scope := requestScopeFrom(ctx); scope != nil && scope.attempts != nil {
+		scope.attempts.mu.Lock()
+		if scope.attempts.v.Plugin.Outcome == "" {
+			scope.attempts.v.Plugin = outcome
+		}
 		scope.attempts.mu.Unlock()
 	}
 }

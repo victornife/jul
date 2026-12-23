@@ -119,6 +119,15 @@ function EvidenceLine({
       </li>
     );
   }
+  if (ev.plugin_outcome) {
+    const p = ev.plugin_outcome;
+    return (
+      <li>
+        WASM {p.outcome}; {p.plugin} <code>{p.digest}</code>; {p.abi}; {p.phase} phase; route{" "}
+        {ev.route_id}; generation {ev.generation}
+      </li>
+    );
+  }
   if (ev.member_health) {
     const member = ev.member_health;
     return (
@@ -292,9 +301,9 @@ function Finding({ d }: { readonly d: Diagnosis }) {
       ) : null}
       {d.reload ? (
         <section aria-label="Exact apply receipt" className="space-y-2">
-          <h3 className="font-medium">Exact managed-apply receipt</h3>
+          <h3 className="font-medium">{d.reload.failed_phase === "preflight" ? "Managed preflight rejection" : "Exact managed-apply receipt"}</h3>
           <dl className="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1">
-            <dt>Apply ID</dt>
+            <dt>{d.reload.failed_phase === "preflight" ? "Diagnosis reference" : "Apply ID"}</dt>
             <dd>
               <code>{d.reload.apply_id}</code>
             </dd>
@@ -320,6 +329,16 @@ function Finding({ d }: { readonly d: Diagnosis }) {
             ) : null}
             <dt>Current relation</dt>
             <dd>{d.reload.serving_relation}</dd>
+            {d.reload.plugin_failure ? (
+              <>
+                <dt>Rejected WASM candidate</dt>
+                <dd>
+                  {d.reload.plugin_failure.plugin}: {d.reload.plugin_failure.outcome}; ABI{" "}
+                  {d.reload.plugin_failure.abi ?? "-"}; digest{" "}
+                  <code>{d.reload.plugin_failure.digest ?? "-"}</code>
+                </dd>
+              </>
+            ) : null}
             {d.reload.current_authority ? (
               <>
                 <dt>Current config authority</dt>
@@ -504,6 +523,10 @@ function Finding({ d }: { readonly d: Diagnosis }) {
 
 function selectiveRecipe(d: Diagnosis): ProposalRecipe | undefined {
   if (d.freshness.state !== "current") return undefined;
+  if (!d.scope.question && d.scope.request_id && !d.scope.intended_target &&
+    d.evidence.some((ev) => ev.plugin_outcome?.outcome === "guest_exit")) {
+    return "plugin_revision";
+  }
   if (
     d.scope.question === "grpc" &&
     d.code === "grpc.application_status" &&
@@ -571,6 +594,7 @@ function SelectiveProposalForm({
   const [value, setValue] = useState("");
   const [rate, setRate] = useState("");
   const [member, setMember] = useState("");
+  const [revision, setRevision] = useState({ history_id: "", filename: "", digest: "" });
   const pool = finding.scope.intended_target?.replace(/^https?:\/\//, "") ?? "";
   const tls = recipe === "backend_tls_server_name";
   const members = finding.evidence.flatMap(({ member_health: h, attempt }) => {
@@ -582,13 +606,18 @@ function SelectiveProposalForm({
       ? [h.backend]
       : [];
   });
-  function change(nextOwner: string, nextValue: string, nextRate: string, nextMember: string) {
+  function change(nextOwner: string, nextValue: string, nextRate: string, nextMember: string, nextRevision = revision) {
     const ref = nextOwner.trim();
     if (!ref) {
       onIntent(undefined);
       return;
     }
     switch (recipe) {
+      case "plugin_revision":
+        onIntent(nextRevision.history_id.trim() && nextRevision.filename.endsWith(".wasm") &&
+          /^(sha256:)?[0-9a-f]{64}$/.test(nextRevision.digest)
+          ? { owner_reference: ref, plugin_revision: nextRevision } : undefined);
+        break;
       case "route_target":
         onIntent(/^[a-zA-Z0-9_.-]{1,128}$/.test(pool) ? { owner_reference: ref, pool } : undefined);
         break;
@@ -641,6 +670,25 @@ function SelectiveProposalForm({
           change(next, value, rate, member);
         }}
       />
+      {recipe === "plugin_revision" ? ([
+        ["history_id", "Prior managed History snapshot ID", 64],
+        ["filename", "Staged WASM filename", 255],
+        ["digest", "Approved module SHA-256 digest", 71],
+      ] as const).map(([field, label, maxLength]) => (
+        <label key={field}>
+          {label}
+          <input
+            value={revision[field]}
+            maxLength={maxLength}
+            className="block rounded border border-jul-border bg-transparent px-2 py-1"
+            onChange={(e) => {
+              const next = { ...revision, [field]: e.target.value.trim() };
+              setRevision(next);
+              change(owner, value, rate, member, next);
+            }}
+          />
+        </label>
+      )) : null}
       {recipe === "http_health_path" || tls ? (
         <>
           <label htmlFor={`${id}-member`}>
@@ -1074,20 +1122,28 @@ function WAFEvaluationHandoff({
     setProblem("");
     try {
       const result = await exportWAFEvaluationContext(
-        { target: finding.target, event_id: event.event_id, policy_digest: event.policy_digest, operator_classified_benign: benign },
+        {
+          target: finding.target,
+          event_id: event.event_id,
+          policy_digest: event.policy_digest,
+          operator_classified_benign: benign,
+        },
         control.signal,
       );
       if (control.signal.aborted) return;
       if (
-        result.event_id !== event.event_id || result.policy_digest !== event.policy_digest ||
+        result.event_id !== event.event_id ||
+        result.policy_digest !== event.policy_digest ||
         result.scope !== event.evaluation_scope ||
         result.target.serving_version !== finding.target.serving_version ||
         result.target.boot_id !== finding.target.boot_id ||
         result.target.generation !== finding.target.generation
-      ) throw new Error("The exported scope differs from this finding. Run Diagnose again.");
+      )
+        throw new Error("The exported scope differs from this finding. Run Diagnose again.");
       setContext(result);
     } catch (error) {
-      if (!control.signal.aborted) setProblem(error instanceof Error ? error.message : "WAF context export failed.");
+      if (!control.signal.aborted)
+        setProblem(error instanceof Error ? error.message : "WAF context export failed.");
     } finally {
       if (!control.signal.aborted) setWorking(false);
     }
@@ -1455,6 +1511,9 @@ export function DiagnosePanel() {
           next.selective.intent.readiness_path !== proposalIntent.readiness_path ||
           next.selective.intent.rate !== proposalIntent.rate ||
           next.selective.intent.rpc !== proposalIntent.rpc ||
+          next.selective.intent.plugin_revision?.history_id !== proposalIntent.plugin_revision?.history_id ||
+          next.selective.intent.plugin_revision?.filename !== proposalIntent.plugin_revision?.filename ||
+          next.selective.intent.plugin_revision?.digest !== proposalIntent.plugin_revision?.digest ||
           (binding?.schema === "jul.selective-proposal.v1" &&
             (next.base_version !== binding.base_version ||
               next.authority.config_authority !== binding.authority.config_authority ||
@@ -1650,7 +1709,7 @@ export function DiagnosePanel() {
           </>
         ) : null}
         {reloadQuestion ? (
-          <>{field("Exact managed apply ID", "apply-id", applyId, setApplyId)}</>
+          <>{field("Exact managed apply ID", "apply-id", applyId, setApplyId)}<p>A preflight diagnosis reference also works here.</p></>
         ) : tlsQuestion ? (
           <>
             {field("TLS listener", "tls-listen", listen, setListen)}
@@ -1727,7 +1786,9 @@ export function DiagnosePanel() {
       {finding ? <Finding d={finding} /> : null}
       {finding?.code === "waf.event_observed" &&
       finding.evidence[0]?.waf_event?.evaluation_scope &&
-      has("status:read") && has("observability:read") && has("config:write") ? (
+      has("status:read") &&
+      has("observability:read") &&
+      has("config:write") ? (
         <WAFEvaluationHandoff finding={finding} event={finding.evidence[0].waf_event} />
       ) : null}
       {finding?.cache_purge_review && has("cache:purge") ? (

@@ -163,6 +163,18 @@ func DiagnoseReload(in ReloadInput) adminapi.Diagnosis {
 		return d
 	}
 	d.Reload = &receipt
+	if receipt.FailedPhase == "preflight" && receipt.ServingRelation == "not_published" &&
+		receipt.Terminal && !receipt.Persisted && !receipt.Published && receipt.PluginFailure != nil {
+		d.Code = "reload.preflight_rejected"
+		d.Conclusion = adminapi.ConclusionObserved
+		d.Freshness.State = "current"
+		d.Summary = "Managed preflight rejected the candidate module before persistence or publication. This is not a failure of a serving guest."
+		d.NextCheck.Confirm = "Review the candidate module, and verify the serving generation independently."
+		d.Evidence = append(d.Evidence, adminapi.DiagnosisEvidence{
+			Type: "observed", Source: "managed_apply.preflight", Fact: "candidate_plugin_rejected",
+		})
+		return d
+	}
 	d.Evidence = append(d.Evidence, adminapi.DiagnosisEvidence{
 		Type: "observed", Source: "managed_apply.ledger", Fact: "apply_receipt",
 		Detail: "The exact apply ID was read from the native process-local ledger.",

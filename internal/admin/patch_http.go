@@ -22,6 +22,8 @@ import (
 	"net/http"
 	"strings"
 
+	"jul/internal/server"
+
 	"jul/internal/adminapi"
 	"jul/internal/config"
 	"jul/internal/rbac"
@@ -504,6 +506,14 @@ func (s *Server) applyPatchOps(w http.ResponseWriter, r *http.Request, params pa
 			reqCtx.TLSNameReviewRoute = response.Selective.Edit.Resource
 		}
 		reqCtx.GRPCMappingReview = params.proposalReview.Selective.Recipe == adminapi.ProposalGRPCUnaryMapping
+		if params.proposalReview.Selective.Recipe == adminapi.ProposalPluginRevision {
+			edit := response.Selective.Edit
+			reqCtx.PluginRevisionReview = &server.PluginModuleChange{
+				Name:   params.ops[0].PluginRevision.Name,
+				Before: strings.TrimPrefix(edit.Before, "sha256:"),
+				After:  strings.TrimPrefix(edit.After, "sha256:"),
+			}
+		}
 	}
 	if err != nil {
 		var baselineErr *patchBaselineError

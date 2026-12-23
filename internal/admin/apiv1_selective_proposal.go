@@ -29,7 +29,8 @@ const (
 )
 
 func proposalNeedsSharingAck(recipe string) bool {
-	return recipe == adminapi.ProposalRouteTarget || recipe == adminapi.ProposalBackendTLSName || recipe == adminapi.ProposalGRPCUnaryMapping
+	return recipe == adminapi.ProposalRouteTarget || recipe == adminapi.ProposalBackendTLSName ||
+		recipe == adminapi.ProposalGRPCUnaryMapping || recipe == adminapi.ProposalPluginRevision
 }
 
 type nativeProposalPatch struct {
@@ -135,7 +136,13 @@ func (s *Server) reviewSelectiveProposal(r *http.Request, req adminapi.RouteCorr
 	if s.currentAuth() != auth {
 		return out, proposalStale("Authorization changed; reauthenticate.")
 	}
-	recipe, apiErr := s.deriveProposal(state, live, fresh, args)
+	var recipe proposalRecipe
+	var apiErr *adminapi.Error
+	if args.Recipe == adminapi.ProposalPluginRevision {
+		recipe, apiErr = s.derivePluginRevision(ctx, r, state.Config, live, observed[0], args.Intent.PluginRevision)
+	} else {
+		recipe, apiErr = s.deriveProposal(state, live, fresh, args)
+	}
 	if apiErr != nil {
 		if reviewed != (proposalReview{}) {
 			return out, proposalStale(apiErr.Message)
@@ -364,7 +371,15 @@ func selectiveDiagnosisRequest(f adminapi.Diagnosis, args adminapi.SelectiveProp
 	if args.Recipe != adminapi.ProposalGRPCUnaryMapping && in.RPC != "" {
 		return req, scope, "An RPC name is accepted only for a gRPC unary mapping review."
 	}
+	if args.Recipe != adminapi.ProposalPluginRevision && in.PluginRevision != (adminapi.PluginRevisionIntent{}) {
+		return req, scope, "A staged module revision is accepted only for a WASM revision review."
+	}
 	switch args.Recipe {
+	case adminapi.ProposalPluginRevision:
+		if scope.Question != "" || scope.RequestID == "" || scope.IntendedTarget != "" ||
+			in.PluginRevision == (adminapi.PluginRevisionIntent{}) || in.Pool != "" || in.Member != "" || in.ReadinessPath != "" || in.Rate != 0 {
+			return req, scope, "Supply an exact WASM request diagnosis and the approved History ID, digest and staged filename."
+		}
 	case adminapi.ProposalGRPCUnaryMapping:
 		if scope.Question != adminapi.DiagnosisQuestionGRPC || !proposalPathLiteral(scope.Path) ||
 			!proposalRPC(in.RPC) || in.Pool != "" || in.Member != "" || in.ReadinessPath != "" || in.Rate != 0 {
@@ -402,6 +417,8 @@ func proposalEvidence(f adminapi.Diagnosis, args adminapi.SelectiveProposal, now
 		return nil, time.Time{}, false
 	}
 	switch args.Recipe {
+	case adminapi.ProposalPluginRevision:
+		return pluginRevisionEvidence(f, now)
 	case adminapi.ProposalGRPCUnaryMapping:
 		ev := grpcMappingEvidence(f)
 		if ev != nil {
@@ -585,7 +602,7 @@ func (s *Server) proposalScopeMatches(state MutationBaseline, live server.LiveSn
 		return false
 	}
 	id, after := recipe.edit.Resource, recipe.edit.After
-	if req.Recipe != adminapi.ProposalHealthPath {
+	if req.Recipe != adminapi.ProposalHealthPath && req.Recipe != adminapi.ProposalPluginRevision {
 		if p.OperationSummaries[0].ResourceID != id {
 			return false
 		}
@@ -596,6 +613,9 @@ func (s *Server) proposalScopeMatches(state MutationBaseline, live server.LiveSn
 		}
 	}
 	switch req.Recipe {
+	case adminapi.ProposalPluginRevision:
+		return pluginRevisionConfigMatches(state.Config, p.CandidateConfig, recipe.op.PluginRevision) &&
+			pluginRevisionConfigMatches(live.EffectiveConfig, p.CandidateEffective, recipe.op.PluginRevision)
 	case adminapi.ProposalRouteTarget:
 		if !proposalOnlyRouteTarget(state.Config, p.CandidateConfig, id, after) ||
 			!proposalOnlyRouteTarget(live.EffectiveConfig, p.CandidateEffective, id, after) {
@@ -626,7 +646,7 @@ func proposalAssessmentAllowed(a patchPreviewResponse, recipe proposalRecipe, na
 	if !a.Valid || !a.Lifecycle.CanApplyHot || len(a.Lifecycle.Changes) == 0 || a.Diff.CacheCutover != nil ||
 		len(a.Diff.Additions) != 0 || len(a.Diff.Removals) != 0 ||
 		a.Sharing == nil || len(a.Sharing.IntentFindings) != 0 || a.Sharing.ProviderChecklistNotice != "" ||
-		a.Sharing.FileBackedEntryCount != 0 {
+		name != adminapi.ProposalPluginRevision && a.Sharing.FileBackedEntryCount != 0 {
 		return false
 	}
 	switch name {
@@ -649,22 +669,29 @@ func proposalAssessmentAllowed(a patchPreviewResponse, recipe proposalRecipe, na
 	for _, change := range a.Lifecycle.Changes {
 		if change.Effective != "hot_reload" || change.Ignored || change.Reserved ||
 			name == adminapi.ProposalBackendTLSName && change.Path != "servers.*.locations.*.backend_tls.server_name" ||
+			name == adminapi.ProposalPluginRevision && change.Path != "plugins.*.path" && change.Path != "plugins.*.sha256" ||
 			name == adminapi.ProposalGRPCUnaryMapping && !strings.HasPrefix(change.Path, "servers.*.locations.*.grpc_transcode.unary_mapping.") {
 			return false
 		}
 	}
-	valueDiffs := 0
-	for _, edit := range a.Diff.Modifications {
-		if edit.Before == "" && edit.After == "" {
-			continue
-		}
-		if edit.Before != recipe.edit.Before || edit.After != recipe.edit.After {
+	if name == adminapi.ProposalPluginRevision {
+		if !pluginRevisionAssessmentMatches(a, recipe) {
 			return false
 		}
-		valueDiffs++
-	}
-	if valueDiffs != 1 {
-		return false
+	} else {
+		valueDiffs := 0
+		for _, edit := range a.Diff.Modifications {
+			if edit.Before == "" && edit.After == "" {
+				continue
+			}
+			if edit.Before != recipe.edit.Before || edit.After != recipe.edit.After {
+				return false
+			}
+			valueDiffs++
+		}
+		if valueDiffs != 1 {
+			return false
+		}
 	}
 	if proposalNeedsSharingAck(name) {
 		if !a.Sharing.RequiresAcknowledgement || len(a.Sharing.AcknowledgementEntries) != 1 || len(a.Sharing.Entries) != 1 {
@@ -677,6 +704,7 @@ func proposalAssessmentAllowed(a patchPreviewResponse, recipe proposalRecipe, na
 			return false
 		}
 		if name == adminapi.ProposalRouteTarget && delta.AudienceReasonCode != SharingAudienceReasonRouteTarget ||
+			name == adminapi.ProposalPluginRevision && (delta.AudienceReasonCode != "" || delta.Reasons[0] != "request plugin configuration changed") ||
 			(name == adminapi.ProposalBackendTLSName || name == adminapi.ProposalGRPCUnaryMapping) &&
 				(delta.AudienceReasonCode != "" || delta.Reasons[0] != sharingBackendChanged) {
 			return false
@@ -743,6 +771,9 @@ func proposalRecovery(mode string) string {
 }
 
 func selectivePatch(op patchRequest) *adminapi.SelectivePatchOperation {
+	if op.Op == pluginRevisionOperation {
+		return &adminapi.SelectivePatchOperation{Op: op.Op, PluginRevision: op.PluginRevision}
+	}
 	if op.Op == grpcMappingOperation {
 		return &adminapi.SelectivePatchOperation{Op: op.Op, Listen: op.Listen, ServerNames: &op.ServerNames,
 			MatchType: op.MatchType, Path: op.Path, UnaryMapping: op.UnaryMapping}

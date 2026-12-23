@@ -96,6 +96,11 @@ func NewManager(Options) (*Manager, error) { return &Manager{}, nil }
 // Close is a no-op.
 func (*Manager) Close() error { return nil }
 
+func (m *Manager) VerifyPinnedFileABI(ctx context.Context, name string, pc config.PluginConfig) error {
+	_, err := m.Build(ctx, map[string]config.PluginConfig{name: pc})
+	return err
+}
+
 // Build returns an empty Set when no plugins are configured, and an error when
 // any are, since this build cannot run them.
 func (m *Manager) Build(ctx context.Context, cfg map[string]config.PluginConfig) (*Set, error) {

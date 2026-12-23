@@ -42,7 +42,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 | [Upstreams, health and resilience](#upstreams) | all builds; optional `stream_proxy`, `grpc`, `console`, `importer` | qualified | qualified | qualified | qualified |
 | [Response cache](#caching) | all builds; optional `console` | qualified | qualified | partial | partial |
 | [Web application firewall](#waf) | needs `waf`; optional `console` | qualified | qualified | partial | deferred |
-| [WebAssembly plugins](#wasm) | needs `wasm_plugins`; optional `console` | qualified | deferred | deferred | deferred |
+| [WebAssembly plugins](#wasm) | needs `wasm_plugins`; optional `console` | qualified | partial | partial | partial |
 | [gRPC passthrough and transcoding](#grpc) | needs `grpc` | qualified | partial | partial | partial |
 | [TLS, automatic HTTPS and mTLS](#tls) | all builds; optional `acme` | qualified | partial | unavailable | unavailable |
 | [HTTP/3 over QUIC](#http3) | needs `http3`; optional `console` | qualified | unavailable | unavailable | unavailable |
@@ -137,15 +137,16 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 - **Features:** Y2-02 (WASM plugin system), WASM-ABI2 (WASM plugin response phase (jul-abi/v2))
 - **Build:** needs `wasm_plugins`; optional `console`
 - **Documents:** [plugins.md](plugins.md), [abi.md](abi.md)
-- **CLI:** `jul check`
-- **Console:** Plugins
+- **CLI:** `jul check`, `jul diagnose`, `jul propose`
+- **API:** `/api/v1/diagnose`, `/api/v1/diagnose/proposal`
+- **Console:** Plugins, Operations > Diagnose, Configuration
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
 | Explain | qualified | Cases: `wasm-response-lean`, `wasm-response-full`, `wasm-abi-full`, `wasm-follow-up-full`, `wasm-switch-full`, `wasm-switch-lean`, `wasm-plugin-without-console-lean`, `proxy-without-waf-with-wasm-lean`, `with-wasm-then-unused-plugins-full`. | [#804](https://github.com/victornife/jul/issues/804) |
-| Diagnose | deferred | Needs its own feature-domain tranche. | [#804](https://github.com/victornife/jul/issues/804) |
-| Propose | deferred | Needs its own feature-domain tranche. | [#804](https://github.com/victornife/jul/issues/804) |
-| Apply/Verify | deferred | Module upload and pinning stay on their native workflow. | [#804](https://github.com/victornife/jul/issues/804) |
+| Diagnose | partial | Provider-off console/wasmplugins fixtures in managed and file-owned authority correlate a real guest exit to the installed digest, ABI and stable route in CLI, API and Console. The same clients distinguish missing request evidence, disabled access records, and a trap without a typed guest exit; none permits revision review. The managed live fixture submits an activation-rejected candidate and uses the short-lived preflight reference through CLI, API and Console, independently confirming the original module and control route still serve. Tagged lifecycle tests separately verify rejected pin, compilation and activation candidates. | [#843](https://github.com/victornife/jul/pull/843) |
+| Propose | partial | Managed History and native upload bind one prior pinned module to one route. The provider-off CLI and embedded Console review/export the same path-and-pin plan in both authorities when that History is retained. Without qualifying History, review is refused. | [#843](https://github.com/victornife/jul/pull/843) |
+| Apply/Verify | partial | The managed fixture separately acknowledges and publishes the native patch, reads its terminal receipt and installed digest, proves recovery of the target with an unchanged control, and separately restores the original pinned revision. The file-owned fixture refuses the admin write, then validates and publishes the exact reviewed candidate through the file owner, observes the installed digest and both routes, and restores the original source. Hosted final-head coverage is not yet qualified. | [#843](https://github.com/victornife/jul/pull/843) |
 
 <a id="grpc"></a>
 

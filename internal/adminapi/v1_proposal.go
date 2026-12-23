@@ -12,6 +12,7 @@ const (
 	ProposalRouteRate         = "route_rate_limit"
 	ProposalBackendTLSName    = "backend_tls_server_name"
 	ProposalGRPCUnaryMapping  = "grpc_unary_mapping"
+	ProposalPluginRevision    = "plugin_revision"
 )
 
 // SelectiveProposal is a closed recipe invocation; it cannot carry patch operations.
@@ -24,13 +25,20 @@ type SelectiveProposal struct {
 type ProposalIntent struct {
 	// OwnerReference identifies an operator-confirmed owner or an approval
 	// record. Jul carries the reference, not an attestation that it is genuine.
-	OwnerReference string `json:"owner_reference"`
-	Pool           string `json:"pool,omitempty"`
-	Member         string `json:"member,omitempty"`
-	ReadinessPath  string `json:"readiness_path,omitempty"`
-	ServerName     string `json:"server_name,omitempty"`
-	RPC            string `json:"rpc,omitempty"`
-	Rate           int    `json:"rate,omitempty"`
+	OwnerReference string               `json:"owner_reference"`
+	Pool           string               `json:"pool,omitempty"`
+	Member         string               `json:"member,omitempty"`
+	ReadinessPath  string               `json:"readiness_path,omitempty"`
+	ServerName     string               `json:"server_name,omitempty"`
+	RPC            string               `json:"rpc,omitempty"`
+	Rate           int                  `json:"rate,omitempty"`
+	PluginRevision PluginRevisionIntent `json:"plugin_revision,omitzero"`
+}
+
+type PluginRevisionIntent struct {
+	HistoryID string `json:"history_id"`
+	Filename  string `json:"filename"`
+	Digest    string `json:"digest"`
 }
 
 type ProposalEdit struct {
@@ -76,16 +84,23 @@ type NativeSharingIntent struct {
 }
 
 type SelectivePatchOperation struct {
-	Op           string                `json:"op"`
-	Listen       string                `json:"listen,omitempty"`
-	ServerNames  *[]string             `json:"server_names,omitempty"`
-	MatchType    string                `json:"match_type,omitempty"`
-	Path         string                `json:"path,omitempty"`
-	Upstream     string                `json:"upstream,omitempty"`
-	ServerName   string                `json:"server_name,omitempty"`
-	HealthCheck  *ProposalHealthCheck  `json:"health_check,omitempty"`
-	RateLimit    *ProposalRateLimit    `json:"rate_limit,omitempty"`
-	UnaryMapping *ProposalUnaryMapping `json:"unary_mapping,omitempty"`
+	Op             string                `json:"op"`
+	Listen         string                `json:"listen,omitempty"`
+	ServerNames    *[]string             `json:"server_names,omitempty"`
+	MatchType      string                `json:"match_type,omitempty"`
+	Path           string                `json:"path,omitempty"`
+	Upstream       string                `json:"upstream,omitempty"`
+	ServerName     string                `json:"server_name,omitempty"`
+	HealthCheck    *ProposalHealthCheck  `json:"health_check,omitempty"`
+	RateLimit      *ProposalRateLimit    `json:"rate_limit,omitempty"`
+	UnaryMapping   *ProposalUnaryMapping `json:"unary_mapping,omitempty"`
+	PluginRevision *PluginRevisionPatch  `json:"plugin_revision,omitempty"`
+}
+
+type PluginRevisionPatch struct {
+	Name   string `json:"name"`
+	Path   string `json:"path"`
+	SHA256 string `json:"sha256"`
 }
 
 type ProposalUnaryMapping struct {

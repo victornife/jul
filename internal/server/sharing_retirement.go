@@ -372,6 +372,18 @@ func (f *LoadedAccessFiles) samePacingInputs(next *LoadedAccessFiles, cfg *confi
 	return true
 }
 
+func samePluginRevisionInputs(before, after *LoadedAccessFiles, cfg *config.Config, rev PluginModuleChange) bool {
+	if before == nil || after == nil || !before.servingInputsKnown || !after.servingInputsKnown ||
+		rev.Name == "" || rev.Before == rev.After || rev.Before == "" || rev.After == "" ||
+		before.pluginDigestByName[rev.Name] != rev.Before {
+		return false
+	}
+	expected := *before
+	expected.pluginDigestByName = copyPluginModuleDigests(before.pluginDigestByName)
+	expected.pluginDigestByName[rev.Name] = rev.After
+	return expected.samePacingInputs(after, cfg)
+}
+
 // sameTLSNameReviewInputs compares the actual prepared handlers, not files
 // reread after preparation. Only one reviewed route may change its TLS name,
 // and the staged pools (including their health-probe clients) must be reused.

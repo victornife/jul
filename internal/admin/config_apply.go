@@ -9,6 +9,7 @@ import (
 	"net/http"
 
 	"jul/internal/cachemeta"
+	"jul/internal/plugins"
 	"jul/internal/server"
 )
 
@@ -138,6 +139,7 @@ func (s *Server) writeCandidatePreparationFailure(w http.ResponseWriter, r *http
 // apply. It correlates the persisted candidate with its live reload outcome
 // when a hot reload was performed.
 type ConfigApplyResult struct {
+	PreflightPluginFailure *plugins.ModuleFailureEvidence `json:"-"`
 	// ApplyID is the monotonic transaction ID, populated regardless of whether
 	// a reload was submitted. This allows callbacks to record outcomes even
 	// when Reload is nil (e.g., enqueue failure).

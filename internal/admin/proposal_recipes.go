@@ -29,6 +29,7 @@ type proposalRecipe struct {
 	verify     string
 	targetPool *adminapi.DiagnoseRequest
 	warning    string
+	pluginBase config.PluginConfig
 }
 
 func proposalText(value string, maxBytes int) bool {
