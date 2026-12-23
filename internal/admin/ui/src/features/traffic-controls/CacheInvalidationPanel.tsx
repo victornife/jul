@@ -200,6 +200,7 @@ export interface CacheInvalidationPanelProps {
   readonly routes?: readonly RouteProjection[] | undefined;
   readonly authorityMode?: string | undefined;
   readonly initialExactURL?: { readonly url: string; readonly route_id: string };
+  readonly diagnosisToken?: string;
 }
 
 const SELECTOR_KIND_OPTIONS: ReadonlyArray<{
@@ -302,6 +303,7 @@ export function CacheInvalidationPanel({
   routes = [],
   authorityMode,
   initialExactURL,
+  diagnosisToken,
 }: CacheInvalidationPanelProps): React.JSX.Element {
   const uid = useId();
   const { has } = usePermission();
@@ -476,7 +478,11 @@ export function CacheInvalidationPanel({
     const reqGen = ++previewGenRef.current;
     setPreviewBusy(true);
     try {
-      const resp = await previewCachePurge(requestedSelector, true);
+      if (initialExactURL && !diagnosisToken) {
+        setErrorMsg("Diagnose the request again before previewing this invalidation.");
+        return;
+      }
+      const resp = await previewCachePurge(requestedSelector, true, diagnosisToken);
       if (previewGenRef.current !== reqGen) return;
       if (initialExactURL && (resp.broad_scope || !resp.preview_token)) {
         setPreview(null);

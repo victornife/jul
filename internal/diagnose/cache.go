@@ -563,7 +563,7 @@ func decisionFinding(d *adminapi.Diagnosis, in Input, sel *adminapi.DiagnosisSel
 	if selector, ok := cachePurgeReviewSelector(in, d, reviewDecision, rec); ok {
 		d.CachePurge = &adminapi.DiagnosisCachePurgeReview{Selector: selector}
 		d.NextCheck.Jul = append(d.NextCheck.Jul, adminapi.DiagnosisNativeCheck{
-			CLI: "jul cache purge --preview --url " + shellQuote(selector.URL) + " --route-id " + shellQuote(selector.RouteID),
+			CLI: "jul cache purge --preview --url " + shellQuote(selector.URL) + " --route-id " + shellQuote(selector.RouteID) + " --diagnosis-token <diagnosis-token>",
 			API: "POST /api/v1/cache/purge/preview", Permission: "cache:purge",
 			Purpose: "Confirm the exact URL and review the native preview before separately approving invalidation. Purge removes cached representations, not the rule that refused reuse.",
 		})
