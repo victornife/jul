@@ -4,6 +4,8 @@
 package admin
 
 import (
+	"context"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -11,8 +13,11 @@ import (
 
 	"jul/internal/adminapi"
 	"jul/internal/config"
+	"jul/internal/lifecycle"
 	"jul/internal/rbac"
+	"jul/internal/redact"
 	"jul/internal/server"
+	"jul/internal/upstream"
 )
 
 func TestDiagnoseTLSRejectsUnscopedRequest(t *testing.T) {
@@ -20,6 +25,7 @@ func TestDiagnoseTLSRejectsUnscopedRequest(t *testing.T) {
 	s := newTestServer(t, config.AdminConfig{}, f.deps())
 	for _, body := range []string{
 		`{"question":"tls","sni":"safe.example"}`,
+		`{"question":"tls","listen":"127.0.0.1:8443","sni":"127.0.0.1"}`,
 		`{"question":"tls","listen":"127.0.0.1:8443","sni":"safe.example:8443"}`,
 		`{"question":"tls","listen":"127.0.0.1:8443","sni":"*.example"}`,
 		`{"question":"tls","listen":"127.0.0.1:8443","sni":"safe.example","request_id":"old"}`,
@@ -31,6 +37,112 @@ func TestDiagnoseTLSRejectsUnscopedRequest(t *testing.T) {
 		if got, _, raw := diagnoseRequest(t, s, `{"question":"tls","listen":"127.0.0.1:8443","sni":"safe.example","tls_check":true}`, t.Context()); got != http.StatusForbidden {
 			t.Fatalf("unauthenticated admin mode allowed a local check: %d %s", got, raw)
 		}
+	}
+}
+
+func TestDiagnoseTLSInstalledListener(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		name, sni, code     string
+		notBefore, notAfter time.Time
+	}{
+		{"valid", "localhost", adminapi.DiagnosisTLSMaterialObserved, now.Add(-time.Hour), now.Add(time.Hour)},
+		{"wrong name", "other.example", adminapi.DiagnosisTLSNameMismatch, now.Add(-time.Hour), now.Add(time.Hour)},
+		{"expired", "localhost", adminapi.DiagnosisTLSExpired, now.Add(-2 * time.Hour), now.Add(-time.Hour)},
+		{"not yet valid", "localhost", adminapi.DiagnosisTLSNotYetValid, now.Add(time.Hour), now.Add(2 * time.Hour)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const tlsAddr, plainAddr = "127.0.0.1:0", "0.0.0.0:0"
+			cert, key := writeTestCertWindow(t, t.TempDir(), "diag", tc.notBefore, tc.notAfter)
+			cfg := &config.Config{
+				Global: config.GlobalConfig{ShutdownTimeout: config.Duration(time.Second)},
+				Servers: []config.ServerConfig{
+					{Listen: plainAddr},
+					{Listen: tlsAddr, TLS: &config.TLSConfig{Enabled: true, Cert: cert, Key: key}},
+				},
+			}
+			h := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				t.Error("TLS diagnosis sent HTTP")
+				w.WriteHeader(http.StatusNoContent)
+			})
+			srv := server.New(cfg, cfg, lifecycle.ComputeFingerprint(cfg), slog.New(slog.DiscardHandler),
+				func(context.Context, *config.Config) (map[string]http.Handler, uint64, func() (upstream.SnapshotMap, func()), func(), error) {
+					return map[string]http.Handler{tlsAddr: h, plainAddr: h}, 1, func() (upstream.SnapshotMap, func()) { return nil, nil }, nil, nil
+				}, nil, nil)
+			ready := make(chan struct{})
+			srv.OnInitialGenerationReady = func() { close(ready) }
+			done := make(chan struct{})
+			var runErr error
+			ctx, cancel := context.WithCancel(t.Context())
+			go func() {
+				defer close(done)
+				runErr = srv.Run(ctx, nil, redact.State{})
+			}()
+			t.Cleanup(func() {
+				cancel()
+				<-done
+				if runErr != nil {
+					t.Error(runErr)
+				}
+			})
+			select {
+			case <-ready:
+			case <-done:
+				t.Fatal("server exited before publication", runErr)
+			case <-time.After(5 * time.Second):
+				t.Fatal("listener publication timed out")
+			}
+
+			live := srv.LiveSnapshot()
+			s := newTestServer(t, config.AdminConfig{}, Deps{LiveSnapshot: func() server.LiveSnapshot { return live }})
+			input := adminapi.Diagnosis{Scope: adminapi.DiagnosisScope{Listen: tlsAddr, SNI: tc.sni}}
+			authorized := func() bool { return true }
+			got := s.readTLSDiagnosis(t.Context(), live, input, authorized, true, false)
+			if got.Code != tc.code || got.TLS.Intent != "file" || len(got.TLS.Fingerprint) != 64 ||
+				got.TLS.Handshake != "not_observed" || len(got.NextCheck.Jul) != 2 {
+				t.Fatalf("passive finding = %+v, TLS = %+v", got, got.TLS)
+			}
+			input.Scope.TLSCheck = true
+			stale := live
+			stale.ActivationID++
+			got = s.readTLSDiagnosis(t.Context(), stale, input, authorized, true, false)
+			if got.Code != tc.code || got.TLS.Handshake != "not_observed" {
+				t.Fatalf("a stale listener was probed: %+v", got.TLS)
+			}
+			checkCtx, stop := context.WithTimeout(t.Context(), 2*time.Second)
+			defer stop()
+			got = s.readTLSDiagnosis(checkCtx, live, input, authorized, true, false)
+			if got.Code != adminapi.DiagnosisTLSHandshakeObserved || len(got.Evidence) != 2 ||
+				got.Evidence[1].Fact != "handshake_check" || got.TLS.Handshake == "verified" {
+				t.Fatalf("explicit check = %+v, TLS = %+v", got, got.TLS)
+			}
+			withClientAuth := live
+			effective := *live.EffectiveConfig
+			effective.Servers = append([]config.ServerConfig(nil), effective.Servers...)
+			policy := *effective.Servers[1].TLS
+			policy.ClientAuth = &config.ClientAuthConfig{Mode: "require"}
+			effective.Servers[1].TLS = &policy
+			withClientAuth.EffectiveConfig = &effective
+			got = s.readTLSDiagnosis(checkCtx, withClientAuth, input, authorized, true, false)
+			if got.Code != tc.code || got.TLS.Handshake != "unsupported_listener" || len(got.Evidence) != 1 {
+				t.Fatalf("client-auth listener = %+v, TLS = %+v", got, got.TLS)
+			}
+			input.Scope.Listen = plainAddr
+			if got := s.readTLSDiagnosis(t.Context(), live, input, authorized, true, false); got.TLS.Intent != "plaintext" {
+				t.Fatalf("plain listener reported %+v", got.TLS)
+			}
+			input.Scope.Listen = "127.0.0.1:9"
+			if got := s.readTLSDiagnosis(t.Context(), live, input, authorized, true, false); got.TLS.Intent != "unknown" {
+				t.Fatalf("unbound address reported %+v", got.TLS)
+			}
+			cancel()
+			<-done
+			input.Scope.Listen = tlsAddr
+			got = s.readTLSDiagnosis(checkCtx, live, input, authorized, true, false)
+			if got.Code != tc.code || got.TLS.Handshake != "connection_failed" {
+				t.Fatalf("stopped listener = %+v, TLS = %+v", got, got.TLS)
+			}
+		})
 	}
 }
 
