@@ -1062,6 +1062,75 @@ describe("diagnose panel", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("exports WAF context only after classification and refuses a mismatched scope", async () => {
+    const eventId = "wev_0123456789abcdef0123456789abcdef";
+    const policyDigest = `ev1:${"1".repeat(32)}:${"2".repeat(64)}`;
+    const scope = "route-waf";
+    const d = s1Finding();
+    d.scope = { question: "waf", event_id: eventId, method: "", host: "", path: "" };
+    d.code = "waf.event_observed";
+    d.conclusion = "observed";
+    d.evidence = [
+      {
+        type: "observed",
+        source: "waf.investigation",
+        waf_event: {
+          event_id: eventId,
+          outcome: "interrupted_request",
+          mode: "block",
+          policy_digest: policyDigest,
+          evaluation_scope: scope,
+          phases_evaluated: ["request_headers"],
+          would_interrupt: true,
+          origin_reached: false,
+          partial_response_delivered: false,
+        },
+      },
+    ];
+    let exportedScope = scope;
+    const api = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (requestPath(input) === "/api/v1/diagnose") return Promise.resolve(json(d));
+      expect(requestPath(input)).toBe("/api/v1/diagnose/waf-evaluation-context");
+      expect(requestBody(init)).toEqual({
+        target: d.target,
+        event_id: eventId,
+        policy_digest: policyDigest,
+        operator_classified_benign: true,
+      });
+      return Promise.resolve(
+        json({
+          schema: "jul.waf-evaluation-context.v1",
+          target: d.target,
+          event_id: eventId,
+          policy_digest: policyDigest,
+          scope: exportedScope,
+          expires_at: "2099-01-01T00:00:00Z",
+          binding: "fixture-binding",
+        }),
+      );
+    });
+    globalThis.fetch = api;
+    renderDiagnosePanel();
+    fireEvent.click(screen.getByLabelText("What did WAF record for this transaction?"));
+    fireEvent.change(screen.getByLabelText("WAF event ID"), { target: { value: eventId } });
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    const exportButton = await screen.findByRole("button", { name: "Export WAF evaluation context" });
+    const classify = screen.getByRole("checkbox", { name: /suspected false positive/ });
+    expect(exportButton).toBeDisabled();
+    expect(api).toHaveBeenCalledTimes(1);
+    fireEvent.click(classify);
+    fireEvent.click(exportButton);
+    expect(await screen.findByLabelText("WAF evaluation context")).toHaveTextContent(scope);
+    fireEvent.click(classify);
+    expect(screen.queryByLabelText("WAF evaluation context")).not.toBeInTheDocument();
+    exportedScope = "global";
+    fireEvent.click(classify);
+    fireEvent.click(exportButton);
+    expect(await screen.findByText(/exported scope differs/)).toBeVisible();
+    expect(screen.queryByLabelText("WAF evaluation context")).not.toBeInTheDocument();
+    expect(api).toHaveBeenCalledTimes(3);
+  });
+
   it("requires a traffic request ID and renders only its authorized owner evidence", async () => {
     globalThis.fetch = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
       expect(requestBody(init)).toEqual({
