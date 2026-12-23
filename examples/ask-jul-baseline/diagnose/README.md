@@ -45,7 +45,11 @@ owner. In managed mode, validate and separately apply a candidate pointing to th
 approved pair, then verify the terminal receipt. In either case, rerun Diagnose
 and a fresh client handshake. A rewrite of the files by itself is not
 publication. Inspect ACME renewal history separately when the scoped event is
-missing. The fixture does not issue or renew an ACME certificate. A local check
+missing. The browser fixture does not issue or renew an ACME certificate. To
+verify the real loopback DNS-01 renewal producer separately, run
+`go test -race -tags acme ./internal/server -run '^TestDNS01InProcessACMEIssuanceRenewalAndRestart$'`.
+It uses a disposable local CA and observes the exact domain, not an unrelated
+SNI or a past client handshake. A local check
 cannot speak for an outside client's trust.
 
 ## Exact reload and disk-source walkthrough
