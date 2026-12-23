@@ -60,6 +60,69 @@ func postV1JSON(t *testing.T, s *Server, path, token, idemKey string, body any) 
 	return rr
 }
 
+func TestGuidedCachePurgeRefusesSupersededPublication(t *testing.T) {
+	cfg, err := config.Parse([]byte(`
+[cache]
+enabled = true
+[[servers]]
+listen = "127.0.0.1:8080"
+server_names = ["example.test"]
+[[servers.locations]]
+route_id = "reviewed"
+match = { type = "prefix", path = "/" }
+proxy_pass = "http://127.0.0.1:8000"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := cache.New(cfg.Cache, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := server.LiveSnapshot{EffectiveConfig: cfg, EffectiveVersion: "ev1:unchanged", Generation: 1, ActivationID: 1}
+	s := newTestServer(t, config.AdminConfig{}, Deps{
+		Cache: c, LiveSnapshot: func() server.LiveSnapshot { return live },
+	})
+	selector := adminapi.CacheSelector{Kind: "exact_url", URL: "http://example.test/a", RouteID: "reviewed"}
+	norm, err := cache.ParseSelector(toCacheSelector(selector), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview := func(token string) *httptest.ResponseRecorder {
+		return postV1JSON(t, s, "/api/v1/cache/purge/preview", "", "", adminapi.CachePurgePreviewRequest{
+			Selector: selector, DiagnosisToken: token,
+		})
+	}
+	mint := func() string {
+		return s.mintPreviewToken("shared", "diagnosis:"+s.cachePurgeTarget(live)+":"+norm.DigestHex(), false, 0, time.Now())
+	}
+	entry := mint()
+	res := preview(entry)
+	if res.Code != http.StatusOK {
+		t.Fatalf("preview status %d: %s", res.Code, res.Body)
+	}
+	var review adminapi.CachePurgePreviewResponse
+	if err := json.Unmarshal(res.Body.Bytes(), &review); err != nil {
+		t.Fatal(err)
+	}
+	approve := func() *httptest.ResponseRecorder {
+		return postV1JSON(t, s, "/api/v1/cache/purge", "", "", adminapi.CachePurgeRequest{
+			Selector: selector, PreviewToken: review.PreviewToken,
+		})
+	}
+	if res := approve(); res.Code != http.StatusOK {
+		t.Fatalf("approval status %d: %s", res.Code, res.Body)
+	}
+	// A repeated fingerprint does not establish that the reviewed publication
+	// is still serving.
+	live.ActivationID++
+	for _, res := range []*httptest.ResponseRecorder{preview(entry), approve()} {
+		if res.Code != http.StatusConflict || !strings.Contains(res.Body.String(), "stale_evidence") {
+			t.Fatalf("stale operation status %d: %s", res.Code, res.Body)
+		}
+	}
+}
+
 func TestV1CachePurgeWorkflowRBACBindingIdempotencyAndSecretSafety(t *testing.T) {
 	t.Parallel()
 
