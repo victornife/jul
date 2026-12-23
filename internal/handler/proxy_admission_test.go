@@ -77,7 +77,8 @@ func TestProxyAdmissionRejectsOverLimit(t *testing.T) {
 	rec := httptest.NewRecorder()
 	var access middleware.AccessRecord
 	logged := middleware.AccessLog(sinkFunc(func(r middleware.AccessRecord) { access = r }))(h)
-	logged.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	req, observation := middleware.WithHTTPObservation(httptest.NewRequest(http.MethodGet, "/", nil))
+	logged.ServeHTTP(rec, req)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503", rec.Code)
 	}
@@ -86,6 +87,9 @@ func TestProxyAdmissionRejectsOverLimit(t *testing.T) {
 	}
 	if access.Upstream.Total != 0 || access.Upstream.NotAttempted != middleware.UpstreamNotAttemptedAdmission {
 		t.Fatalf("admission refusal lacks explicit no-attempt evidence: %+v", access.Upstream)
+	}
+	if got := observation.Outcome(rec.Code); got != middleware.HTTPPoolAdmissionRefused || observation.Pool != "api" || observation.Scheme != "http" {
+		t.Fatalf("admission refusal not attributed to the selected HTTP pool: %+v", observation)
 	}
 
 	unblock.Do(func() { close(block) })

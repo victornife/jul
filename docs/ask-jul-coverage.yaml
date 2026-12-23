@@ -63,7 +63,10 @@ families:
   diagnose:
     level: qualified
     note: Route selection and upstream attribution for the scenarios in the
-      Diagnose fixture ground truth.
+      Diagnose fixture ground truth. The logs-off triage browser fixture
+      compares CLI, API and Console on one node with route labels on and off;
+      covers five native HTTP failure owners, a healthy control and recovery,
+      bounded scope fallback, denied traffic evidence and publication replacement.
     evidence: ../examples/ask-jul-baseline/diagnose/ground-truth.json
   propose:
     level: qualified

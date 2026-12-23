@@ -676,6 +676,12 @@ separate `diagnose:disk` permission and does not need `config:write`.
   TLS handshake, which requires `diagnose:tls-check` and does not send HTTP.
   `observability:read` is additionally required to include an eligible
   process-local ACME domain renewal observation.
+  For `question: "triage"`, select at most one of `route_id` (stable ID),
+  `pool` (with optional `pool_scheme`), or `listen` (bound HTTP listener).
+  With no selector the scope is this node. `window_seconds` defaults to 10
+  and accepts 5–60 in five-second increments. Only an optional expected
+  `target` is accepted in addition to these fields. Triage requires neither
+  access records nor a request ID and has no handoff or proposal.
 - **Permissions:** `status:read` runs the simulation. Without
   `observability:read` the finding is `evidence.permission_denied` and still
   shows the simulation for a route finding. For traffic and WAF, a denied
@@ -684,7 +690,8 @@ separate `diagnose:disk` permission and does not need `config:write`.
   current serving projection; the native ledger's ownership restrictions
   continue to apply. Disk diagnosis requires `status:read` and `diagnose:disk`,
   but neither `observability:read` nor `config:write`. `ask:use` grants nothing
-  here.
+  here. Triage requires `status:read` for scope and current pool pressure
+  and `observability:read` to include traffic deltas or any ranking.
 - **Binding:** `target` must equal the live `serving_version`/`boot_id` (and
   `generation`, when given), or
   the finding is `target.mismatch` and no evidence is read. If `sent_under`
@@ -706,6 +713,9 @@ separate `diagnose:disk` permission and does not need `config:write`.
   covers routing and the evidence read: the response does not wait for a read
   that is still running, and the principal's slot stays held until that read
   returns. Routing reuses one compiled table per serving generation.
+  Triage reads at most 480 configured counter scopes and 32 current members
+  of one pool. It ranks at most five affected scopes and reports a partial
+  ranking when the inventory or output limit prevents a complete ranking.
 - **Data:** selected targets are projected from the published (unresolved)
   configuration, as `GET /api/v1/status` shows it. Secret references stay
   unresolved. URL userinfo and the query and fragment of any target, including

@@ -416,6 +416,7 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 
 	ctx, cancel := context.WithCancel(baseCtx)
 	defer cancel()
+	go metrics.RunHTTPTriage(ctx)
 
 	// adminReload carries typed reload requests from the admin apply path.
 	// It is buffered so a candidate-bearing request can queue while a reload is

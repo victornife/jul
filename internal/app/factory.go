@@ -389,6 +389,10 @@ func (f *HandlerFactory) Prepare(ctx context.Context, c *config.Config) (handler
 		commitMetricLabels = f.Metrics.PrepareHTTPLabelInventory(c.Servers)
 	}
 	genID = f.genCounter.Add(1)
+	var commitTriage func()
+	if f.Metrics != nil {
+		commitTriage = f.Metrics.PrepareHTTPTriage(genID, c.Servers, usedUpstreamKeys)
+	}
 	gen.SetPublishedGeneration(genID)
 	f.moduleMu.Lock()
 	previousInspectionReq := f.inspectionReq
@@ -440,6 +444,7 @@ func (f *HandlerFactory) Prepare(ctx context.Context, c *config.Config) (handler
 		f.publishWAF(genID, gen.wafPolicy, gen.wafActiveCounts, c)
 		if commitMetricLabels != nil {
 			commitMetricLabels()
+			commitTriage()
 			f.Metrics.SetHostLabel(c.Observability.Metrics.HostLabel)
 		}
 		f.mu.Unlock()

@@ -991,7 +991,7 @@ func allHelpTopics() []helpTopic {
 		},
 		{
 			Key:     "diagnose",
-			Summary: "explain a serving route, cache, upstream pool, traffic refusal, WAF event, or exact reload receipt",
+			Summary: "explain a serving route, affected scope, cache, upstream pool, traffic refusal, WAF event, or exact reload receipt",
 			Usage: []string{
 				"jul diagnose [--endpoint <url> | --profile <name>] --host <host[:port]> --path <path> [--question route|cache] [--method GET] [--scheme http|https] [--listen addr] [--request-id id] [--intended-target target] [--ask [--ask-settings FILE]] [--json]",
 				"jul diagnose --question upstream --pool NAME [--pool-scheme http|https] [--request-id id --host HOST --path PATH] [--json]",
@@ -1000,6 +1000,7 @@ func allHelpTopics() []helpTopic {
 				"jul diagnose --question reload --apply-id ID [--target-version VERSION] [--target-boot BOOT_ID] [--json]",
 				"jul diagnose --question tls --listen LISTEN --sni NAME [--tls-check] [--json]",
 				"jul diagnose --question grpc --host HOST --path PATH --request-id ID [--json]",
+				"jul diagnose --question triage [--route-id ID | --pool NAME [--pool-scheme http|https] | --listen ADDR] [--window-seconds N] [--json]",
 				"Use --scheme https when the diagnosed request arrived over TLS; the default is http.",
 			},
 			Scope:        "Remote (/api/v1/diagnose) · requires status:read. Request evidence needs observability:read and cache decisions need cache:inspect. Only --tls-check opens a connection and requires diagnose:tls-check.",
@@ -1014,6 +1015,7 @@ func allHelpTopics() []helpTopic {
 				"--ask prints the finding and opens an interactive Ask Jul session (requires the askjul build tag); only the finding schema, allowlisted code, conclusion, freshness and up to eight categorical evidence entries can be included in a provider review. The free-form finding and request details stay local. Every send still requires exact review and confirmation. --ask-settings FILE selects the private operator settings file; --ask cannot be combined with --json.",
 				"Upstream, traffic and WAF findings are native-only. The pool uses status:read; exact request observations and WAF events use observability:read. WAF requires a waf server build and only its Jul-issued event ID can establish an outcome.",
 				"The reload question reads one exact managed-apply ledger receipt and independently checks the current serving identity. It never substitutes the global latest apply; pending and saved_not_live remain provisional, and a differing serving fingerprint is historical. Requires status:read and does not support --ask.",
+				"The triage question reads recent completed HTTP traffic without a request ID or access records. Use one selector or omit it for node scope. Choose 5 to 60 seconds in increments of five (default 10). Sampled impact needs observability:read; current pool pressure needs status:read. Triage sends no traffic and does not support --ask.",
 				"Without --ask, exits 0 whenever a finding is produced, whatever its code, and 130 when cancelled first. With --ask, the subsequent Ask Jul session uses its own exit codes; the finding was already printed. Walkthrough: docs/ask-jul.md#diagnose-a-request.",
 			},
 			FlagSet: func() *flag.FlagSet { fs, _, _ := newRemoteDiagnoseFlagSet(); return fs },

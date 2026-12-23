@@ -1,0 +1,33 @@
+# Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+# SPDX-License-Identifier: agpl
+
+[observability.access_log]
+enabled = false
+
+[observability.metrics]
+route_label = true
+
+[admin]
+enabled = true
+listen = "127.0.0.1:18094"
+
+[[upstreams]]
+name = "catalog-origin"
+servers = ["127.0.0.1:18085"]
+
+[[servers]]
+listen = "127.0.0.1:18084"
+server_names = ["127.0.0.1"]
+
+  [[servers.locations]]
+  route_id = "catalog"
+  match = { type = "exact", path = "/catalog" }
+  proxy_pass = "http://catalog-origin"
+
+[[servers]]
+listen = "127.0.0.1:18085"
+server_names = ["127.0.0.1"]
+
+  [[servers.locations]]
+  match = { type = "exact", path = "/catalog" }
+  return = 503

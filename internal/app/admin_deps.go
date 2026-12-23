@@ -44,6 +44,7 @@ func BuildAdminDeps(productName, version string, src config.Source, subsystems S
 		ConfigPath: src.Name(),
 		Metrics:    subsystems.Metrics.Handler(),
 		Stats:      subsystems.Metrics.Snapshot,
+		HTTPTriage: subsystems.Metrics.HTTPTriage,
 		Cache:      AdminCache(subsystems.ResponseCache),
 	}
 	if subsystems.Inspection != nil {

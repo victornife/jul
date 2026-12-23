@@ -20,6 +20,8 @@ type remoteDiagnoseFlags struct {
 	method, scheme, host, path, listen, requestID, intended string
 	question                                                string
 	pool, poolScheme                                        string
+	routeID                                                 string
+	windowSeconds                                           int
 	eventID, traceID                                        string
 	applyID                                                 string
 	sni                                                     string
@@ -35,14 +37,16 @@ func newRemoteDiagnoseFlagSet() (*flag.FlagSet, *remoteCommon, *remoteDiagnoseFl
 	f := &remoteDiagnoseFlags{}
 	fs.StringVar(&f.sni, "sni", "", "TLS server name for --question tls")
 	fs.BoolVar(&f.tlsCheck, "tls-check", false, "explicitly test one eligible local TLS listener without sending HTTP")
-	fs.StringVar(&f.host, "host", "", "request Host, with an optional port (required)")
-	fs.StringVar(&f.path, "path", "", "request path without a query (required)")
+	fs.StringVar(&f.host, "host", "", "request Host, with an optional port (required for request questions)")
+	fs.StringVar(&f.path, "path", "", "request path without a query (required for request questions)")
 	fs.StringVar(&f.method, "method", "GET", "request method")
 	fs.StringVar(&f.scheme, "scheme", "", "request scheme: http (default) or https for TLS")
 	// Empty sends no question, so the route question also works against a
 	// server that predates the field.
-	fs.StringVar(&f.question, "question", "", "what to diagnose: route (default), cache, upstream, traffic, waf, reload, disk, tls, or grpc")
-	fs.StringVar(&f.pool, "pool", "", "named serving upstream for --question upstream")
+	fs.StringVar(&f.question, "question", "", "what to diagnose: route (default), cache, upstream, traffic, waf, reload, disk, tls, grpc, or triage")
+	fs.StringVar(&f.pool, "pool", "", "named serving upstream for --question upstream or triage")
+	fs.StringVar(&f.routeID, "route-id", "", "stable route ID for --question triage")
+	fs.IntVar(&f.windowSeconds, "window-seconds", 0, "triage sample window (5 to 60 seconds; default 10)")
 	fs.StringVar(&f.poolScheme, "pool-scheme", "", "upstream transport: http (default) or https")
 	fs.StringVar(&f.eventID, "event-id", "", "Jul-issued WAF event ID")
 	fs.StringVar(&f.traceID, "trace-id", "", "WAF trace ID hint (not an event identity)")
@@ -80,6 +84,10 @@ func cmdRemoteDiagnose(args []string) int {
 	reloadQuestion := question == adminapi.DiagnosisQuestionReload
 	diskQuestion := question == adminapi.DiagnosisQuestionDisk
 	tlsQuestion := question == adminapi.DiagnosisQuestionTLS
+	triageQuestion := question == adminapi.DiagnosisQuestionTriage
+	if !triageQuestion && (f.routeID != "" || f.windowSeconds != 0) {
+		return renderUsageError(common.json, "diagnose", "--route-id and --window-seconds apply to the triage question only")
+	}
 	if tlsQuestion && (strings.TrimSpace(f.sni) == "" || strings.TrimSpace(f.listen) == "") {
 		return renderUsageError(common.json, "diagnose", "--listen and --sni are required for the tls question")
 	}
@@ -113,7 +121,7 @@ func cmdRemoteDiagnose(args []string) int {
 	if upstreamQuestion && strings.TrimSpace(f.pool) == "" {
 		return renderUsageError(common.json, "diagnose", "--pool is required for the upstream question")
 	}
-	standalone := reloadQuestion || wafQuestion || tlsQuestion || upstreamQuestion && strings.TrimSpace(f.requestID) == ""
+	standalone := reloadQuestion || wafQuestion || tlsQuestion || triageQuestion || upstreamQuestion && strings.TrimSpace(f.requestID) == ""
 	if !standalone && (strings.TrimSpace(f.host) == "" || strings.TrimSpace(f.path) == "") {
 		return renderUsageError(common.json, "diagnose", "--host and --path are required")
 	}
@@ -144,6 +152,7 @@ func cmdRemoteDiagnose(args []string) int {
 		Target:    optionalTarget(f.targetVersion, f.targetBoot),
 		Pool:      f.pool, PoolScheme: f.poolScheme,
 		EventID: f.eventID, TraceID: f.traceID, ApplyID: f.applyID, SNI: f.sni, TLSCheck: f.tlsCheck,
+		RouteID: f.routeID, WindowSec: f.windowSeconds,
 	}
 	if standalone {
 		req.Method = ""
@@ -167,7 +176,7 @@ func cmdRemoteDiagnose(args []string) int {
 		return renderRemoteError(common.json, "diagnose", err, r.RequestID)
 	}
 	switch question {
-	case adminapi.DiagnosisQuestionUpstream, adminapi.DiagnosisQuestionTraffic, adminapi.DiagnosisQuestionWAF, adminapi.DiagnosisQuestionReload, adminapi.DiagnosisQuestionDisk, adminapi.DiagnosisQuestionTLS, adminapi.DiagnosisQuestionGRPC:
+	case adminapi.DiagnosisQuestionUpstream, adminapi.DiagnosisQuestionTraffic, adminapi.DiagnosisQuestionWAF, adminapi.DiagnosisQuestionReload, adminapi.DiagnosisQuestionDisk, adminapi.DiagnosisQuestionTLS, adminapi.DiagnosisQuestionGRPC, adminapi.DiagnosisQuestionTriage:
 		if d.Scope.Question != question {
 			return renderRemoteError(common.json, "diagnose", errors.New("the server answered a different diagnosis question"), r.RequestID)
 		}
@@ -235,6 +244,9 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 		if d.TLS.Fingerprint != "" {
 			fmt.Fprintf(w, "Installed leaf SHA-256: %s; validity %s to %s\n", d.TLS.Fingerprint, d.TLS.NotBefore, d.TLS.NotAfter)
 		}
+	}
+	if d.Triage != nil {
+		renderTriage(w, d.Triage)
 	}
 	for _, ev := range d.Evidence {
 		switch {
@@ -411,6 +423,7 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 	}
 	if d.Scope.Question != adminapi.DiagnosisQuestionCache &&
 		d.Scope.Question != adminapi.DiagnosisQuestionReload &&
+		d.Scope.Question != adminapi.DiagnosisQuestionTriage &&
 		d.Scope.Question != adminapi.DiagnosisQuestionDisk {
 		fmt.Fprintf(w, "Upstream attribution:  %s\n", d.Attribution)
 	}
@@ -444,6 +457,64 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 	p := d.Provenance
 	fmt.Fprintf(w, "Read:  %d evidence reads, %d records, %d bytes, %d ms; provider %s\n",
 		p.EvidenceReads, p.RecordsRead, p.BytesRead, p.DurationMs, p.Provider)
+}
+
+func renderTriage(w io.Writer, d *adminapi.DiagnosisTriage) {
+	fmt.Fprintf(w, "Triage: %s; %s, %s (activation %d, owner %s)\n",
+		triageScopeText(d.Scope), d.State, d.Population, d.ActivationID, d.Owner)
+	if d.Fallback != "" {
+		fmt.Fprintf(w, "Scope fallback: %s\n", d.Fallback)
+	}
+	if d.Window != nil {
+		fmt.Fprintf(w, "Sampled window: %s to %s\n", d.Window.Start, d.Window.End)
+		renderTriageImpact(w, d.Window.Impact)
+		if d.Window.RankingState != "" {
+			fmt.Fprintf(w, "Ranking: %s\n", d.Window.RankingState)
+		}
+		for _, rows := range [][]adminapi.DiagnosisTriageRank{d.Window.Ranked, d.Window.Buckets} {
+			for _, row := range rows {
+				fmt.Fprintf(w, "  %s: ", triageScopeText(row.Scope))
+				renderTriageImpact(w, row.Impact)
+			}
+		}
+	}
+	if d.Pool != nil {
+		eligible := "unknown"
+		if d.Pool.Eligible != nil {
+			eligible = strconv.Itoa(*d.Pool.Eligible)
+		}
+		activeLimit, pendingLimit := "unlimited", "no queue"
+		if d.Pool.MaxActive != 0 {
+			activeLimit = fmt.Sprintf("limit %d", d.Pool.MaxActive)
+		}
+		if d.Pool.MaxPending != 0 {
+			pendingLimit = fmt.Sprintf("limit %d", d.Pool.MaxPending)
+		}
+		fmt.Fprintf(w, "Current pool %s (%s) at %s (%s, %s): %s eligible of %d; active %d (%s), pending %d (%s)\n",
+			d.Pool.Name, d.Pool.Scheme, d.Pool.CapturedAt, d.Pool.Owner, d.Pool.State, eligible, d.Pool.Members,
+			d.Pool.Active, activeLimit, d.Pool.Pending, pendingLimit)
+	}
+}
+
+func triageScopeText(s adminapi.DiagnosisTriageScope) string {
+	parts := []string{s.Kind, s.Name, s.Scheme, s.Listener}
+	var nonempty []string
+	for _, p := range parts {
+		if p != "" {
+			nonempty = append(nonempty, p)
+		}
+	}
+	return strings.Join(nonempty, " ")
+}
+
+func renderTriageImpact(w io.Writer, impact adminapi.DiagnosisTriageImpact) {
+	fmt.Fprintf(w, "%d completed, %d affected, %d HTTP 5xx\n", impact.Requests, impact.Affected, impact.HTTP5xx)
+	for _, failure := range impact.Failures {
+		fmt.Fprintf(w, "  %s: %d\n", failure.Class, failure.Requests)
+	}
+	if impact.LastClassifiedFailure != "" {
+		fmt.Fprintf(w, "  Last classified failure: %s at %s\n", impact.LastClassifiedFailure, impact.LastFailureAt)
+	}
 }
 
 func diagnosisDiskSelection(state string, selection *adminapi.DiagnosisSelection) string {

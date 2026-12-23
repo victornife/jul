@@ -60,6 +60,27 @@ func TestUpstreamAttemptsWithoutScopeAreNoOps(t *testing.T) {
 	}
 }
 
+func TestHTTPObservationOnlyAttributesTheResponseJulRelays(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "http://edge/", nil)
+	if got := CarryUpstreamAttempts(t.Context(), req.Context()); CollectsHTTPObservation(got) {
+		t.Fatal("unobserved request installed an observation")
+	}
+	req, outcome := WithHTTPObservation(req)
+	validation := CarryUpstreamAttempts(t.Context(), req.Context())
+	EnterHTTPProxyPool(validation, "origin", "https")
+	RecordHTTPOutcome(validation, HTTPRelayedBackend5xx, http.StatusServiceUnavailable)
+	if outcome.Pool != "origin" || outcome.Outcome(http.StatusServiceUnavailable) != HTTPRelayedBackend5xx {
+		t.Fatal("the synchronous validation's actual responder was not retained")
+	}
+	if outcome.Outcome(http.StatusBadGateway) != HTTPOutcomeUnknown {
+		t.Fatal("attributed a different status to the backend")
+	}
+	ClearUpstreamResponder(req.Context())
+	if outcome.Pool != "origin" || outcome.Outcome(http.StatusServiceUnavailable) != HTTPOutcomeUnknown {
+		t.Fatal("a Jul response with the same status inherited the backend classification")
+	}
+}
+
 func TestNoAttemptEvidenceIsExplicitAndClearedByAnAttempt(t *testing.T) {
 	RecordUpstreamNotAttempted(context.Background(), UpstreamNotAttemptedAdmission)
 	ctx := WithUpstreamReason(context.Background())
