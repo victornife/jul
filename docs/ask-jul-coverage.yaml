@@ -152,10 +152,14 @@ families:
       verify a standalone reuse refusal when an authenticated range waiter cannot
       reuse a concurrent anonymous fill and receives a fresh origin 206. The lifecycle
       question joins that refusal and a query-bearing hit to their completed exchanges,
-      including lookup by the original repeated-slash path.
+      including lookup by the original repeated-slash path. A synchronous origin
+      failure followed by stale reuse keeps dispatch observed and reports the cache
+      as the last stage.
       Both questions offer the read-only shortcut after binding cache evidence to the
-      completed exchange. It revalidates the host and route and opens the native tool
-      with a blank selector, no query and no preview or invalidation request.
+      completed exchange, even when unrelated traffic has wrapped the decision ring.
+      The findings disclose possible missing decisions. The shortcut revalidates
+      the host and route and opens the native tool with a blank selector, no query
+      and no preview or invalidation request.
       The native Tag selector uses the active tag-ingestion setting.
     evidence: ../examples/ask-jul-baseline/diagnose/README.md
   propose:
@@ -276,9 +280,11 @@ families:
     level: partial
     note: The provider-off grpc+console fixture compares CLI, API and Console for a
       completed unary exchange and exercises transcoder rejection, transport loss
-      and application status. The same fixture checks Lean CLI/API absence and
-      compares retained native passthrough application status across CLI, API
-      and Console under both authorities. Native requests cannot propose a mapping.
+      and application status. A file-owned transport failure is the last observed
+      lifecycle stage with dispatch observed and no application status. The same
+      fixture checks Lean CLI/API absence and compares retained native passthrough
+      application status across CLI, API and Console under both authorities. Native
+      requests cannot propose a mapping.
     evidence: ../internal/admin/ui/e2e/diagnose-grpc-real-server.spec.ts
   propose:
     level: partial

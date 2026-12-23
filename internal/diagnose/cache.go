@@ -548,7 +548,7 @@ func decisionFinding(d *adminapi.Diagnosis, in Input, sel *adminapi.DiagnosisSel
 		d.NextCheck.Request = copyableRequest(in)
 	}
 	d.NextCheck.Docs = DocsCacheDiagnose
-	if !in.Cache.Overwritten && d.Freshness.State == "current" && d.Conclusion != adminapi.ConclusionUnknown &&
+	if d.Freshness.State == "current" && d.Conclusion != adminapi.ConclusionUnknown &&
 		rec != nil && rec.Generation == in.Target.Generation && rec.RouteID != "" &&
 		rec.RouteID == sel.RouteID && rec.Listen == sel.Listen && rec.TLS == (in.Simulation.Scheme == "https") &&
 		newest.Exchange != 0 && newest.Exchange == rec.CacheExchange && newest.Generation == rec.Generation &&

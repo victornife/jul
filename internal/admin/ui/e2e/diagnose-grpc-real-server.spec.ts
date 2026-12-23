@@ -371,12 +371,7 @@ use_reflection = true
           .press("Space");
         await page.getByLabel("Method", { exact: true }).fill("POST");
         await page.getByLabel("Host (with port when not 80/443)").fill(listen);
-        await page.getByRole("radio", { name: "What happened in this exact request?" }).press("Space");
-        await page.getByLabel("Path (no query)").fill("/v1/echo");
-        for (const [id, outcome, status] of [
-          ["grpc-rejected", "mapping_rejected", 400],
-          ["grpc-application-status", "application_status", 404],
-        ] as const) {
+        const followLifecycle = async (id: string, outcome: string, status: number) => {
           const result = await api.post("/api/v1/diagnose", {
             data: { question: "lifecycle", method: "POST", host: listen, path: "/v1/echo", request_id: id },
           });
@@ -391,16 +386,24 @@ use_reflection = true
               expect.objectContaining({ grpc_outcome: expect.objectContaining({ outcome, mode: "transcoded" }) }),
             ]),
           });
+          if (outcome === "transport_failure") {
+            expect(observed.evidence.find((e) => e.grpc_outcome)?.grpc_outcome?.grpc_status).toBeUndefined();
+          }
           expect(stable(DiagnosisSchema.parse(cli(
             "diagnose", "--question", "lifecycle", "--method", "POST", "--host",
             listen, "--path", "/v1/echo", "--request-id", id,
           ).diagnosis))).toEqual(stable(observed));
+          await page.getByRole("radio", { name: "What happened in this exact request?" }).press("Space");
+          await page.getByLabel("Path (no query)").fill("/v1/echo");
           await page.getByLabel("Request ID (X-Request-ID)").fill(id);
           const response = page.waitForResponse((res) => res.url().endsWith("/api/v1/diagnose"));
           await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
           expect(stable(DiagnosisSchema.parse(await (await response).json()))).toEqual(stable(observed));
+          await expect(page.getByLabel("Exact request lifecycle")).toContainText("Last observed stage: grpc");
           await expect(page.getByLabel("Exact request lifecycle")).toContainText(String(status));
-        }
+        };
+        await followLifecycle("grpc-rejected", "mapping_rejected", 400);
+        await followLifecycle("grpc-application-status", "application_status", 404);
         await page.getByRole("radio", { name: "What happened to this gRPC request?" }).press("Space");
         const nativeStatus = await sendNativeGRPC(listen, "grpc-native");
         expect(nativeStatus).toBe("14");
@@ -608,6 +611,7 @@ use_reflection = true
           expect(offline.status).toBe(503);
           await offline.body?.cancel();
           await diagnose("grpc-offline", "grpc.transport_failure");
+          await followLifecycle("grpc-offline", "transport_failure", 503);
           const lean = resolve(process.env.JUL_SELECTIVE_LEAN_BIN ?? resolve(dir, "jul-lean"));
           if (!process.env.JUL_SELECTIVE_LEAN_BIN) {
             build(["build", "-o", lean, "./cmd/jul"]);
