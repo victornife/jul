@@ -60,22 +60,41 @@ func TestPurgeRecoveryAtCutoffCommit(t *testing.T) {
 			}
 			snap := t.TempDir()
 			var fence uint64
-			_, err = c.InvalidateScope(context.Background(), sel, InvalidateOptions{CommitFence: func(gen uint64, _ []string, intent PurgeRecoveryIntent) error {
-				fence = gen
-				// This is the redacted form durable admin records actually contain.
-				identity, err := json.Marshal(intent)
-				if err != nil {
-					t.Fatal(err)
+			pinned := false
+			releases := 0
+			c.onAfterFenceInstall = func(_ NormalizedSelector, _ uint64) {
+				if releases != 1 {
+					t.Errorf("publication guard releases before deletion = %d, want 1", releases)
 				}
-				ledger := fmt.Sprintf(`[{"recovery_intent":%s,"response":{"fence_sequence":%d,"terminal":false,"selector":{"kind":%q,"host":"example.com","uri":"/article?<redacted>","key":"GET\nexample.com\n/article?<redacted>","prefix":"/article"}}}]`, identity, gen, kind)
-				if err := os.WriteFile(filepath.Join(cfg.DiskPath, diskPurgeLedgerFile), []byte(ledger), 0600); err != nil {
-					t.Fatal(err)
-				}
-				copyCacheDirSnapshot(t, cfg.DiskPath, snap)
-				return nil
-			}})
+			}
+			_, err = c.InvalidateScope(context.Background(), sel, InvalidateOptions{
+				BeginFence: func() (func(), error) {
+					pinned = true
+					return func() { pinned = false; releases++ }, nil
+				},
+				CommitFence: func(gen uint64, _ []string, intent PurgeRecoveryIntent) error {
+					if !pinned {
+						t.Error("ledger commit ran without the publication guard")
+					}
+					fence = gen
+					// This is the redacted form durable admin records actually contain.
+					identity, err := json.Marshal(intent)
+					if err != nil {
+						t.Fatal(err)
+					}
+					ledger := fmt.Sprintf(`[{"recovery_intent":%s,"response":{"fence_sequence":%d,"terminal":false,"selector":{"kind":%q,"host":"example.com","uri":"/article?<redacted>","key":"GET\nexample.com\n/article?<redacted>","prefix":"/article"}}}]`, identity, gen, kind)
+					if err := os.WriteFile(filepath.Join(cfg.DiskPath, diskPurgeLedgerFile), []byte(ledger), 0600); err != nil {
+						t.Fatal(err)
+					}
+					copyCacheDirSnapshot(t, cfg.DiskPath, snap)
+					return nil
+				},
+			})
 			if err != nil {
 				t.Fatal(err)
+			}
+			if releases != 1 {
+				t.Fatalf("publication guard releases after purge = %d, want 1", releases)
 			}
 			if err := os.Remove(filepath.Join(snap, diskPurgeIntentsFile)); err != nil {
 				t.Fatal(err)

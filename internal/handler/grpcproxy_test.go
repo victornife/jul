@@ -197,6 +197,38 @@ func TestNativeGRPCProxyRetainsCompletedStatus(t *testing.T) {
 	}
 }
 
+func TestNativeGRPCStatusRequiresUnambiguousTerminalEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		length  int64
+		header  string
+		trailer []string
+		want    bool
+	}{
+		{name: "trailers-only response", header: "5", want: true},
+		{name: "status from completed stream", length: -1, trailer: []string{"5"}, want: true},
+		{name: "initial status is not a trailer", length: -1, header: "5"},
+		{name: "fixed-length body is not trailer completion", length: 1, trailer: []string{"5"}},
+		{name: "conflicting header and trailer", header: "0", trailer: []string{"5"}},
+		{name: "duplicate terminal statuses", length: -1, trailer: []string{"0", "5"}},
+		{name: "missing terminal status", length: -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := &http.Response{
+				StatusCode: http.StatusOK, ContentLength: tc.length,
+				Header:  http.Header{"Content-Type": {"application/grpc+proto"}},
+				Trailer: http.Header{"Grpc-Status": tc.trailer},
+			}
+			if tc.header != "" {
+				resp.Header.Set("Grpc-Status", tc.header)
+			}
+			if code, ok := nativeGRPCStatus(resp); ok != tc.want || ok && code != codes.NotFound {
+				t.Fatalf("backend status = %v, attributed = %t; want NotFound only with terminal evidence (attributed=%t)", code, ok, tc.want)
+			}
+		})
+	}
+}
+
 func TestLongLivedNativeGRPCReloadAndShutdown(t *testing.T) {
 	for _, phase := range []string{"reload_and_forced_retirement", "shutdown"} {
 		t.Run(phase, func(t *testing.T) {

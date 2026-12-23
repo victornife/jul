@@ -138,7 +138,10 @@ proxy_pass = "http://127.0.0.1:8000"
 	if res := read(restarted, "origin after restart"); res.Header().Get("X-Cache") != "HIT" || res.Body.String() != "cached before approval" {
 		t.Fatalf("stale approval affected recovery: X-Cache=%q, body=%q", res.Header().Get("X-Cache"), res.Body)
 	}
-	for _, res := range []*httptest.ResponseRecorder{result, preview(entry), approve()} {
+	stalePreview, staleApproval := preview(entry), approve()
+	s.deps.Cache = &instrumentedScopedPurger{ScopedPurger: c, afterPreview: func() { live.ActivationID++ }}
+	supersededDuringPreview := preview(mint())
+	for _, res := range []*httptest.ResponseRecorder{result, stalePreview, staleApproval, supersededDuringPreview} {
 		if res.Code != http.StatusConflict || !strings.Contains(res.Body.String(), "stale_evidence") {
 			t.Fatalf("stale operation status %d: %s", res.Code, res.Body)
 		}
@@ -1373,8 +1376,17 @@ func TestReauditR01_InterruptedOperationRetryPreservesFreshPostRestartFills(t *t
 
 type instrumentedScopedPurger struct {
 	ScopedPurger
+	afterPreview     func()
 	beforeInvalidate func()
 	afterInvalidate  func()
+}
+
+func (p *instrumentedScopedPurger) PreviewScope(sel cache.NormalizedSelector, opts cache.PreviewOptions) cache.PurgePreview {
+	preview := p.ScopedPurger.PreviewScope(sel, opts)
+	if p.afterPreview != nil {
+		p.afterPreview()
+	}
+	return preview
 }
 
 func (p *instrumentedScopedPurger) InvalidateScope(ctx context.Context, sel cache.NormalizedSelector, opts cache.InvalidateOptions) (cache.InvalidateResult, error) {

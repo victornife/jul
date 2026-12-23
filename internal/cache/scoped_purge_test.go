@@ -2704,11 +2704,16 @@ func TestPurgeCommitFenceFailurePreservesResidentsAndFencesEarlierWork(t *testin
 		t.Fatal(err)
 	}
 	commitErr := errors.New("intent storage unavailable")
+	releases := 0
 	res, err := c.InvalidateScope(context.Background(), all, InvalidateOptions{
+		BeginFence:  func() (func(), error) { return func() { releases++ }, nil },
 		CommitFence: func(_ uint64, _ []string, _ PurgeRecoveryIntent) error { return commitErr },
 	})
 	if !errors.Is(err, ErrFenceCommit) || !errors.Is(err, commitErr) || res.State != "" {
 		t.Fatalf("commit failure: res=%+v err=%v", res, err)
+	}
+	if releases != 1 {
+		t.Fatalf("publication guard releases after failed commit = %d, want 1", releases)
 	}
 	assertCachedEntryBody(t, c, key, "warm")
 	if stats := c.IndexStats(); stats.ActiveFences != 1 || stats.FenceFloorGen != 0 {
@@ -2723,7 +2728,7 @@ func TestPurgeCommitFenceFailurePreservesResidentsAndFencesEarlierWork(t *testin
 func TestPurgeRejectedBeforeFenceCommit(t *testing.T) {
 	t.Parallel()
 
-	for _, reason := range []string{"canceled", "broad", "scan_bound"} {
+	for _, reason := range []string{"canceled", "broad", "scan_bound", "publication_changed"} {
 		t.Run(reason, func(t *testing.T) {
 			t.Parallel()
 			c := newTestCache(t, config.CacheConfig{MemoryMaxSize: config.Size(2 << 20)})
@@ -2733,6 +2738,7 @@ func TestPurgeRejectedBeforeFenceCommit(t *testing.T) {
 			raw := Selector{Kind: SelectorAll, All: true}
 			ctx := context.Background()
 			committed := false
+			publicationErr := errors.New("serving publication changed")
 			opts := InvalidateOptions{CommitFence: func(_ uint64, _ []string, _ PurgeRecoveryIntent) error {
 				committed = true
 				return nil
@@ -2747,13 +2753,20 @@ func TestPurgeRejectedBeforeFenceCommit(t *testing.T) {
 			case "scan_bound":
 				raw = Selector{Kind: SelectorPrefix, Host: "portal.example.com", Prefix: "/items"}
 				opts.MaxScanKeys = 1
+			case "publication_changed":
+				opts.BeginFence = func() (func(), error) { return nil, publicationErr }
 			}
 			sel, err := ParseSelector(raw, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := c.InvalidateScope(ctx, sel, opts); err == nil || committed {
+			sequence := c.genSeq.Load()
+			_, err = c.InvalidateScope(ctx, sel, opts)
+			if err == nil || committed {
 				t.Fatalf("rejected purge committed intent: committed=%t err=%v", committed, err)
+			}
+			if reason == "publication_changed" && (!errors.Is(err, publicationErr) || c.genSeq.Load() != sequence) {
+				t.Fatalf("publication refusal changed the sequence or lost the error: sequence=%d (was %d), err=%v", c.genSeq.Load(), sequence, err)
 			}
 			assertCachedEntryBody(t, c, keyFor(http.MethodGet, "portal.example.com", "/items/a"), "warm")
 			if stats := c.IndexStats(); stats.ActiveFences != 0 || stats.FenceFloorGen != 0 {
