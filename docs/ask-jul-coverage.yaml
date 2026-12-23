@@ -146,8 +146,9 @@ families:
     level: partial
     note: Both authorities exercise a correlated reuse refusal handing off one
       queryless URL to the native preview under independent inspect and purge grants.
-      Missing evidence and a route policy change retaining its stable ID offer no
-      handoff. Preview neither executes nor grants route ownership isolation.
+      Missing evidence, duplicate request correlation and a route policy change
+      retaining its stable ID offer no handoff. An exact token cannot authorize a
+      broader host selector. Preview neither executes nor grants route ownership isolation.
     evidence: ../examples/ask-jul-baseline/diagnose/README.md
   apply_verify:
     level: partial
