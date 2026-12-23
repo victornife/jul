@@ -489,14 +489,15 @@ func TestWAFEvaluationContextRequiresCurrentBenignClassification(t *testing.T) {
 	const id = "wev_0123456789abcdef0123456789abcdef"
 	digest := "ev1:" + strings.Repeat("1", 32) + ":" + strings.Repeat("2", 64)
 	for _, tc := range []struct {
-		name                                                            string
-		disabled, unclassified, expired, stalePolicy, noEvent, nonMatch bool
-		want                                                            int
+		name                                                                    string
+		disabled, unclassified, expired, future, stalePolicy, noEvent, nonMatch bool
+		want                                                                    int
 	}{
 		{name: "scoped", want: http.StatusOK},
 		{name: "capability absent", disabled: true, want: http.StatusNotImplemented},
 		{name: "no classification", unclassified: true, want: http.StatusBadRequest},
 		{name: "expired", expired: true, want: http.StatusConflict},
+		{name: "future timestamp cannot extend review", future: true, want: http.StatusConflict},
 		{name: "changed policy", stalePolicy: true, want: http.StatusConflict},
 		{name: "event evicted", noEvent: true, want: http.StatusConflict},
 		{name: "not a rule match", nonMatch: true, want: http.StatusConflict},
@@ -507,6 +508,9 @@ func TestWAFEvaluationContextRequiresCurrentBenignClassification(t *testing.T) {
 			at := time.Now().Add(-time.Second)
 			if tc.expired {
 				at = at.Add(-proposalEvidenceLifetime)
+			}
+			if tc.future {
+				at = at.Add(time.Hour)
 			}
 			deps.WAFInvestigation = func(filter waf.InvestigationFilter) waf.InvestigationSnapshot {
 				if filter.EventID != id || filter.Limit != 2 {
