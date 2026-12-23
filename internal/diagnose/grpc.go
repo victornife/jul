@@ -18,8 +18,8 @@ func grpcFinding(d *adminapi.Diagnosis, in Input, sel *adminapi.DiagnosisSelecti
 	if rec == nil || in.TargetChanged || rec.Generation == 0 || rec.Generation != in.Target.Generation ||
 		sel.RouteID == "" || sel.RouteID != rec.RouteID ||
 		rec.Listen != in.Simulation.ServingListen || rec.TLS != (in.Simulation.Scheme == "https") ||
-		!((sel.Action == "grpc" && rec.GRPC.Mode == "native") ||
-			(sel.Action == "grpc_transcode" && rec.GRPC.Mode == "transcoded")) {
+		((sel.Action != "grpc" || rec.GRPC.Mode != "native") &&
+			(sel.Action != "grpc_transcode" || rec.GRPC.Mode != "transcoded")) {
 		return
 	}
 	g := rec.GRPC

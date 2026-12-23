@@ -226,7 +226,7 @@ func (t *grpcBalancingTransport) RoundTrip(req *http.Request) (*http.Response, e
 func nativeGRPCStatus(resp *http.Response) (codes.Code, bool) {
 	ct := resp.Header.Get("Content-Type")
 	if resp.StatusCode != http.StatusOK ||
-		!(ct == "application/grpc" || strings.HasPrefix(ct, "application/grpc+") || strings.HasPrefix(ct, "application/grpc;")) {
+		(ct != "application/grpc" && !strings.HasPrefix(ct, "application/grpc+") && !strings.HasPrefix(ct, "application/grpc;")) {
 		return 0, false
 	}
 	// For a fixed-length body the health callback can run before trailer EOF.
