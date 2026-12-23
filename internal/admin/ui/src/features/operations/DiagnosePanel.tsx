@@ -580,7 +580,7 @@ function CacheToolShortcut({ finding }: { readonly finding: Diagnosis }) {
         setError("The cache context is stale, no longer available, or no longer authorized. Diagnose again.");
         return;
       }
-      setContext({ host: verified.host, route_id: verified.route_id });
+      setContext(verified);
     } catch (e) {
       if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "Unable to verify cache context.");
     } finally {
@@ -594,7 +594,11 @@ function CacheToolShortcut({ finding }: { readonly finding: Diagnosis }) {
       {error ? <p role="alert">{error}</p> : null}
       {context ? (
         <Suspense fallback={null}>
-          <CacheInvalidationPanel cacheEnabled tagHeaders={[]} displayContext={context} />
+          <CacheInvalidationPanel
+            cacheEnabled
+            tagIngestionEnabled={context.tag_ingestion_enabled === undefined ? null : context.tag_ingestion_enabled}
+            displayContext={{ host: context.host, route_id: context.route_id }}
+          />
         </Suspense>
       ) : (
         <button type="button" onClick={() => void openTool()} disabled={loading}

@@ -358,7 +358,11 @@ export const DiagnosisSchema = z.object({
       responder: z.string().optional(),
     })
     .optional(),
-  cache_tool_context: z.object({ host: z.string().min(1), route_id: z.string().min(1) }).optional(),
+  cache_tool_context: z.object({
+    host: z.string().min(1),
+    route_id: z.string().min(1),
+    tag_ingestion_enabled: z.boolean().optional(),
+  }).optional(),
   cache_purge_review: z
     .object({
       token: z.string().min(1),

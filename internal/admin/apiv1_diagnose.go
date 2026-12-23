@@ -398,6 +398,8 @@ func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.D
 		if si, _, bound := proposalRouteIndex(live.EffectiveConfig, offered.RouteID); !bound ||
 			live.EffectiveConfig.Servers[si].Listen != in.Simulation.ServingListen || !s.verifyLiveCacheReview(r) {
 			result.CacheTool = nil
+		} else {
+			offered.TagIngestionEnabled = len(live.EffectiveConfig.Cache.TagHeaders) != 0
 		}
 	}
 	if review := result.CachePurge; review != nil {

@@ -3736,6 +3736,7 @@ config_authority = "${authority}"
 [cache]
 enabled = true
 decision_samples = true
+tag_headers = ["Cache-Tag"]
 memory_max_size = "8MB"
 lock = true
 lock_timeout = "10s"
@@ -3873,23 +3874,24 @@ cache = true
       ]),
     });
     const queryCanary = "short-cut-private-query";
-    expect(await (await send(`/shortcut?private=${queryCanary}`, "lifecycle-warm")).text()).toBe("cache fixture\n");
-    const hit = await send(`/shortcut?private=${queryCanary}`, "lifecycle-hit");
+    const shortcutPath = "/shortcut//article";
+    expect(await (await send(`${shortcutPath}?private=${queryCanary}`, "lifecycle-warm")).text()).toBe("cache fixture\n");
+    const hit = await send(`${shortcutPath}?private=${queryCanary}`, "lifecycle-hit");
     expect(hit.headers.get("x-cache")).toBe("HIT");
     expect(await hit.text()).toBe("cache fixture\n");
-    const hitInput = { ...lifecycleInput, path: "/shortcut", request_id: "lifecycle-hit" };
+    const hitInput = { ...lifecycleInput, path: shortcutPath, request_id: "lifecycle-hit" };
     const hitFinding = await client.post(diagnoseURL, { data: hitInput });
     expect(hitFinding.status(), await hitFinding.text()).toBe(200);
     const lifecycleHit = DiagnosisSchema.parse(await hitFinding.json());
     expect(lifecycleHit).toMatchObject({
       lifecycle: { route_id: "cache-review", status: 200, last_observed_stage: "cache", dispatch_state: "not_run", attempts_total: 0 },
-      cache_tool_context: { route_id: "cache-review" },
+      cache_tool_context: { route_id: "cache-review", tag_ingestion_enabled: true },
       evidence: expect.arrayContaining([
         expect.objectContaining({ decision: expect.objectContaining({ reason: "fresh_hit", has_query: true, for_request: true }) }),
       ]),
     });
     expect(await hitFinding.text()).not.toContain(queryCanary);
-    expect(cli("diagnose", "--question", "lifecycle", "--host", listen, "--path", "/shortcut",
+    expect(cli("diagnose", "--question", "lifecycle", "--host", listen, "--path", shortcutPath,
       "--request-id", "lifecycle-hit")).toMatchObject({
       diagnosis: { scope: lifecycleHit.scope, target: lifecycleHit.target, lifecycle: lifecycleHit.lifecycle },
     });
@@ -3925,6 +3927,9 @@ cache = true
     for (const input of await invalidation.getByRole("textbox").all()) {
       await expect(input).toHaveValue("");
     }
+    await invalidation.getByRole("combobox", { name: "Invalidation selector kind" }).selectOption("tag");
+    await expect(invalidation.getByRole("textbox", { name: "Origin grouping tags" })).toHaveValue("");
+    await expect(invalidation.getByText(/TAG_INGESTION_DISABLED/)).toHaveCount(0);
     expect(page.url()).not.toContain(queryCanary);
     expect(await page.evaluate(() => JSON.stringify(window.history.state))).not.toContain(queryCanary);
     expect(shortcutRequests).toEqual([]);
@@ -4269,7 +4274,7 @@ return = 203
     expect(lifecycleRequest.status(), await lifecycleRequest.text()).toBe(200);
     const lifecycle = DiagnosisSchema.parse(await lifecycleRequest.json());
     expect(lifecycle).toMatchObject({
-      lifecycle: { route_id: "guest-route", status: 500 },
+      lifecycle: { route_id: "guest-route", status: 500, last_observed_stage: "wasm" },
       evidence: expect.arrayContaining([
         expect.objectContaining({ plugin_outcome: expect.objectContaining({
           plugin: "guest", digest: digest(failedBytes), outcome: "guest_exit",
@@ -4284,6 +4289,7 @@ return = 203
     await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
     expect(DiagnosisSchema.parse(await (await lifecycleConsole).json())).toMatchObject(fields);
     await expect(page.getByLabel("Exact request lifecycle")).toContainText("500");
+    await expect(page.getByLabel("Exact request lifecycle")).toContainText("Last observed stage: wasm");
     await expect(page.getByText(/WASM guest_exit/)).toBeVisible();
     await page.getByRole("radio", { name: "Which route and upstream handled it?" }).press("Space");
     await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");

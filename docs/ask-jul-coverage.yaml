@@ -147,10 +147,12 @@ families:
       not stored. Console-tagged CLI/API/Console fixtures in both authorities also
       verify a standalone reuse refusal when an authenticated range waiter cannot
       reuse a concurrent anonymous fill and receives a fresh origin 206. The lifecycle
-      question joins that refusal and a query-bearing hit to their completed exchanges.
+      question joins that refusal and a query-bearing hit to their completed exchanges,
+      including lookup by the original repeated-slash path.
       Both questions offer the read-only shortcut after binding cache evidence to the
       completed exchange. It revalidates the host and route and opens the native tool
       with a blank selector, no query and no preview or invalidation request.
+      The native Tag selector uses the active tag-ingestion setting.
     evidence: ../examples/ask-jul-baseline/diagnose/README.md
   propose:
     level: partial

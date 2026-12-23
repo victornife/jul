@@ -70,7 +70,7 @@ func LifecycleCache(d *adminapi.Diagnosis, in CacheInput, r Record) {
 	freshHit := false
 	for _, c := range candidates {
 		if c.Reason == "fresh_hit" {
-			if freshHit || l.AttemptsTotal != 0 || r.Responder != "" || l.DispatchState == "not_run" {
+			if freshHit || l.AttemptsTotal != 0 || r.Responder != "" || l.DispatchState != "not_observed" {
 				l.CacheState = "conflicting"
 				return
 			}
@@ -83,7 +83,10 @@ func LifecycleCache(d *adminapi.Diagnosis, in CacheInput, r Record) {
 			l.CacheState = "conflicting"
 			return
 		}
-		l.LastStage, l.DispatchState = "cache", "not_run"
+		l.DispatchState = "not_run"
+		if r.Plugin.Phase != "response" {
+			l.LastStage = "cache"
+		}
 	}
 	// The inspector orders decisions newest first. That order does not prove
 	// how those decisions interleaved with the attempt list.
@@ -117,12 +120,26 @@ func LifecycleFeatureDetails(d *adminapi.Diagnosis, in Input, r Record) {
 				}
 				l.LastStage, l.DispatchState = "grpc", "not_run"
 				d.Evidence = append(d.Evidence, grpc.Evidence...)
+			case "application_status":
+				if l.DispatchState == "not_run" {
+					d.Limitations = append(d.Limitations, "The backend gRPC application status conflicts with the recorded upstream non-dispatch evidence.")
+					break
+				}
+				l.LastStage = "grpc"
+				if l.DispatchState == "not_observed" {
+					l.DispatchState = "observed"
+				}
+				d.Evidence = append(d.Evidence, grpc.Evidence...)
 			default:
 				d.Evidence = append(d.Evidence, grpc.Evidence...)
 			}
 		}
 	}
 	if p := r.Plugin; p.Outcome != "" {
+		l := d.Lifecycle
+		if p.Phase == "response" || l.LastStage == "route" || l.LastStage == "request" {
+			l.LastStage = "wasm"
+		}
 		d.Evidence = append(d.Evidence, pluginEvidence(in.Scope.RequestID, r))
 	}
 }

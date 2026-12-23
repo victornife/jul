@@ -11,6 +11,7 @@ import (
 
 	"jul/internal/adminapi"
 	"jul/internal/diagnose"
+	"jul/internal/router"
 	"jul/internal/server"
 	"jul/internal/waf"
 )
@@ -63,7 +64,12 @@ func (s *Server) readLifecycleDiagnosis(ctx context.Context, req *http.Request, 
 		d.Code, d.Summary, d.Freshness.State = adminapi.DiagnosisStaleGeneration, "The exchange belongs to a superseded serving target.", "stale"
 		return d
 	}
-	key := diagnoseKey(d.Scope)
+	sim, _ := s.simulateServing(live, d.Scope)
+	keyScope := d.Scope
+	if !sim.ServesSentPath {
+		keyScope.Path = router.CanonicalPath(keyScope.Path)
+	}
+	key := diagnoseKey(keyScope)
 	sentPath := r.Path
 	if r.ClientPath != "" {
 		sentPath = r.ClientPath
@@ -92,7 +98,6 @@ func (s *Server) readLifecycleDiagnosis(ctx context.Context, req *http.Request, 
 	d.Limitations = append(d.Limitations,
 		"The recorded response status does not prove delivery. Absent stages were not observed unless a native owner records that they did not run.")
 	d.NextCheck.Confirm = "Use the recorded stage or upstream attempt to select a feature-specific native check."
-	sim, _ := s.simulateServing(live, d.Scope)
 	diagnose.LifecycleFeatureDetails(&d, diagnose.Input{
 		Scope: d.Scope, Simulation: sim, Target: d.Target, GRPCEnabled: s.buildCapabilities().GRPC,
 	}, r)
@@ -136,7 +141,9 @@ func (s *Server) appendLifecycleCache(ctx context.Context, req *http.Request, li
 	}
 	diagnose.LifecycleCache(d, in, r)
 	if d.Lifecycle.CacheState == "observed" && s.verifyLiveCacheReview(req) {
-		d.CacheTool = &adminapi.DiagnosisCacheToolContext{Host: d.Scope.Host, RouteID: r.RouteID}
+		d.CacheTool = &adminapi.DiagnosisCacheToolContext{
+			Host: d.Scope.Host, RouteID: r.RouteID, TagIngestionEnabled: len(live.EffectiveConfig.Cache.TagHeaders) != 0,
+		}
 	}
 }
 

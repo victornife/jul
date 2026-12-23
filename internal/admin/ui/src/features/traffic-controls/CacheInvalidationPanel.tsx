@@ -195,7 +195,8 @@ export function buildCliCommandSnippet(
 
 export interface CacheInvalidationPanelProps {
   readonly cacheEnabled: boolean;
-  readonly tagHeaders: readonly string[];
+  readonly tagHeaders?: readonly string[];
+  readonly tagIngestionEnabled?: boolean | null;
   readonly serverNames?: readonly string[] | undefined;
   readonly routes?: readonly RouteProjection[] | undefined;
   readonly authorityMode?: string | undefined;
@@ -300,6 +301,7 @@ function GuidanceList({
 export function CacheInvalidationPanel({
   cacheEnabled,
   tagHeaders,
+  tagIngestionEnabled = Boolean(tagHeaders?.length),
   serverNames = [],
   routes = [],
   authorityMode,
@@ -842,7 +844,7 @@ export function CacheInvalidationPanel({
 
         {kind === "tag" && (
           <div className="grid gap-2.5">
-            {tagHeaders.length === 0 && (
+            {tagIngestionEnabled === false && (
               <div role="note" className={STAT_CLS + " text-xs text-jul-text"}>
                 <strong>[WARNING · TAG_INGESTION_DISABLED]</strong> No trusted origin tag
                 headers (<code>[cache].tag_headers</code>) are currently configured. Enable

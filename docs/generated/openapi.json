@@ -8708,11 +8708,15 @@
               },
               "route_id": {
                 "type": "string"
+              },
+              "tag_ingestion_enabled": {
+                "type": "boolean"
               }
             },
             "required": [
               "host",
-              "route_id"
+              "route_id",
+              "tag_ingestion_enabled"
             ],
             "additionalProperties": false
           },

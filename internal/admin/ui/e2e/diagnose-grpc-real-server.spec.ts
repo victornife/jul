@@ -313,7 +313,10 @@ grpc = true
           expect(result.status(), await result.text()).toBe(200);
           const observed = DiagnosisSchema.parse(await result.json());
           expect(observed).toMatchObject({
-            lifecycle: { status, ...(outcome === "mapping_rejected" ? { dispatch_state: "not_run" } : {}) },
+            lifecycle: {
+              status, last_observed_stage: "grpc",
+              dispatch_state: outcome === "mapping_rejected" ? "not_run" : "observed",
+            },
             evidence: expect.arrayContaining([
               expect.objectContaining({ grpc_outcome: expect.objectContaining({ outcome, mode: "transcoded" }) }),
             ]),

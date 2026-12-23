@@ -226,10 +226,12 @@ type DiagnosisLifecycle struct {
 	WAFState      string             `json:"waf_state"`
 }
 
-// DiagnosisCacheToolContext carries display context only, never a selector.
+// DiagnosisCacheToolContext carries display context and the live tag capability,
+// never a selector or configured header names.
 type DiagnosisCacheToolContext struct {
-	Host    string `json:"host"`
-	RouteID string `json:"route_id"`
+	Host                string `json:"host"`
+	RouteID             string `json:"route_id"`
+	TagIngestionEnabled bool   `json:"tag_ingestion_enabled"`
 }
 
 // DiagnosisCachePurgeReview is a proposed native preview input, not a preview
