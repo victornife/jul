@@ -18,6 +18,8 @@ const (
 	// DiagnoseDisk allows the redacted configured-source route simulation in
 	// Diagnose. It is intentionally not included in predefined read roles.
 	DiagnoseDisk Permission = "diagnose:disk"
+	// DiagnoseTLSCheck allows one explicitly requested local TLS handshake.
+	DiagnoseTLSCheck Permission = "diagnose:tls-check"
 	// MetricsRead allows scraping the Prometheus /metrics endpoint.
 	MetricsRead Permission = "metrics:read"
 	// ConfigRead allows reading structured, secret-free configuration projections.
@@ -79,6 +81,7 @@ const Wildcard = "*"
 var catalog = []Permission{
 	StatusRead,
 	DiagnoseDisk,
+	DiagnoseTLSCheck,
 	MetricsRead,
 	ConfigRead,
 	ConfigRaw,

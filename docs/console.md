@@ -513,6 +513,14 @@ out-of-band file rewrite can never appear live (#100):
 
 No private-key material is ever returned. Backed by `GET /api/certs`.
 
+### Diagnose client-facing TLS
+
+Under **Operations → Diagnose**, enter the configured listener and DNS SNI
+to inspect the installed file leaf. **Run local TLS check** additionally
+requires `diagnose:tls-check` and tests one eligible loopback listener without
+sending HTTP. See the [TLS walkthrough](../examples/ask-jul-baseline/diagnose/README.md#client-facing-tls-walkthrough)
+for the exact scope and refusal conditions.
+
 ### History & rollback
 
 After a managed operation finishes, its previous or recovery snapshot and

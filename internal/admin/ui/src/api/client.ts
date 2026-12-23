@@ -4939,7 +4939,8 @@ export type DiagnoseQuestion =
   | "traffic"
   | "waf"
   | "reload"
-  | "disk";
+  | "disk"
+  | "tls";
 
 export function allowsDiagnosisHandoff(question?: DiagnoseQuestion): boolean {
   return question === undefined || question === "route" || question === "cache";
@@ -4956,6 +4957,8 @@ export interface DiagnoseInput {
   event_id?: string;
   trace_id?: string;
   apply_id?: string;
+  sni?: string;
+  tls_check?: boolean;
   target?: DiagnosisTarget;
   listen?: string;
   request_id?: string;

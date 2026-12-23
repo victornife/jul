@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -576,8 +577,9 @@ type listenerEntry struct {
 	ln               net.Listener
 	connLimiter      *dynamicConnLimiter  // stable listener-lifetime admission cap
 	provider         *DynamicCertProvider // nil for plain HTTP
-	h3               h3Listener           // nil unless HTTP/3 is enabled and compiled in
-	boundFingerprint string               // listenerBindFingerprint at bind time, for rotation detection
+	tlsCheckAddr     netip.AddrPort
+	h3               h3Listener // nil unless HTTP/3 is enabled and compiled in
+	boundFingerprint string     // listenerBindFingerprint at bind time, for rotation detection
 	// certFingerprint is tlsIdentityFingerprint of the currently live,
 	// file-backed certificate provider (empty for plain HTTP, ACME, or no
 	// provider yet). It is read and written only from the single serial
@@ -626,7 +628,9 @@ type BoundListenerInfo struct {
 	// state: "none", "advertise", or "clear" (#161). No address, port, or
 	// max-age value is ever a metric label, but this status field is safe to
 	// expose under the same policy as other authenticated status detail.
-	AltSvcMode string
+	AltSvcMode   string
+	certProvider *certProviderHolder
+	tlsCheckAddr netip.AddrPort
 }
 
 // LiveSnapshot is a point-in-time, read-only view of the running server's
@@ -788,13 +792,19 @@ func copyListenerMapFromEntries(src map[string]*listenerEntry) map[string]BoundL
 	out := make(map[string]BoundListenerInfo, len(src))
 	for addr, e := range src {
 		mode, _ := e.altSvc.Load()
+		var certificate *certProviderHolder
+		if e.provider != nil {
+			certificate = e.provider.current.Load()
+		}
 		out[addr] = BoundListenerInfo{
-			Addr:        addr,
-			Fingerprint: e.boundFingerprint,
-			TLSEnabled:  e.provider != nil,
-			H3:          e.h3 != nil,
-			H3Degraded:  e.h3Degraded.Load(),
-			AltSvcMode:  altSvcModeString(mode),
+			Addr:         addr,
+			Fingerprint:  e.boundFingerprint,
+			TLSEnabled:   e.provider != nil,
+			H3:           e.h3 != nil,
+			H3Degraded:   e.h3Degraded.Load(),
+			AltSvcMode:   altSvcModeString(mode),
+			certProvider: certificate,
+			tlsCheckAddr: e.tlsCheckAddr,
 		}
 	}
 	return out
@@ -1000,11 +1010,16 @@ func (s *Server) buildListenerEntry(addr string, cfg *config.Config) (*listenerE
 		ln = &proxyProtoListener{Listener: ln, trusted: policy, log: s.log}
 	}
 
-	ln = respwriter.WithSendTimeoutListener(ln)
 	entry := &listenerEntry{addr: addr, connLimiter: connLimiter}
+	checkAddr, direct := ln.Addr().(*net.TCPAddr)
+	_, proxied := ln.(*proxyProtoListener)
+	ln = respwriter.WithSendTimeoutListener(ln)
 
 	bindings, minVer, tlsOK := tlsBindingsForAddr(cfg.Servers, addr)
 	if tlsOK {
+		if direct && !proxied && checkAddr.AddrPort().Addr().Unmap().IsLoopback() {
+			entry.tlsCheckAddr = checkAddr.AddrPort()
+		}
 		provider, err := cv.certProviderFor(addr, bindings)
 		if err != nil {
 			_ = ln.Close()

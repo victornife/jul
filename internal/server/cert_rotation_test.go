@@ -6,11 +6,16 @@ package server
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"os"
+	"runtime"
 	"testing"
 	"time"
 
@@ -19,6 +24,114 @@ import (
 	"jul/internal/redact"
 	"jul/internal/upstream"
 )
+
+func TestClientTLSMaterialKeepsExpiredLeafAndRejectsNonLoopbackChecks(t *testing.T) {
+	dir := t.TempDir()
+	cert, key := writeSelfSignedWindow(t, dir, "expired", time.Unix(1, 0), time.Unix(1000, 0), "expired.example")
+	cfg := tlsCfgFor("0.0.0.0:0", cert, key, "expired.example")
+	s := &Server{cfg: cfg, log: quietLogger(), listeners: map[string]*listenerEntry{}}
+	addr := cfg.Servers[0].Listen
+	s.listeners[addr] = boundTLSEntry(t, s, cfg, addr)
+	bound := s.boundListenerSnapshot()[addr]
+	material, ok := bound.ClientTLSMaterial("expired.example")
+	if !ok || !material.NameMatches || !time.Now().After(material.NotAfter) {
+		t.Fatalf("expired material was not retained: %+v", material)
+	}
+	if got := bound.CheckClientTLS(t.Context(), "expired.example", material); got != "unsupported_listener" {
+		t.Fatalf("wildcard listener check = %q", got)
+	}
+}
+
+func TestClientTLSDoesNotAttributeMissingOrUnverifiedMaterial(t *testing.T) {
+	const name = "isolated.example"
+	for _, tc := range []struct {
+		name  string
+		bound BoundListenerInfo
+	}{
+		{"no TLS provider", BoundListenerInfo{}},
+		{"dynamic provider", BoundListenerInfo{certProvider: &certProviderHolder{p: certProviderFunc(func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+			t.Fatal("diagnosis must not invoke a dynamic provider")
+			return nil, nil
+		})}}},
+		{"empty static provider", BoundListenerInfo{certProvider: &certProviderHolder{p: &fileCertProvider{}}}},
+		{"unparseable leaf", BoundListenerInfo{certProvider: &certProviderHolder{p: &fileCertProvider{fallbck: &tls.Certificate{Certificate: [][]byte{{0}}}}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if material, ok := tc.bound.ClientTLSMaterial(name); ok || material != (ClientTLSMaterial{}) {
+				t.Fatalf("unexpected installed material: %+v", material)
+			}
+		})
+	}
+	if matchesClientTLSLeaf(nil, ClientTLSMaterial{}) {
+		t.Fatal("empty peer chain cannot prove the selected leaf")
+	}
+
+	for _, tc := range []struct {
+		name   string
+		mode   string
+		status string
+	}{
+		{"closed listener", "close", "connection_failed"},
+		{"plaintext connection", "plain", "unattributed_handshake_failure"},
+		{"untrusted leaf", "tls", "unknown_authority"},
+		{"expired leaf", "expired", "invalid_validity_period"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.mode == "expired" && runtime.GOOS != "linux" {
+				t.Skip("system certificate verification can prioritize untrusted roots over expiry")
+			}
+			now := time.Now()
+			start, end := now.Add(-time.Hour), now.Add(time.Hour)
+			if tc.mode == "expired" {
+				start, end = now.Add(-2*time.Hour), now.Add(-time.Hour)
+			}
+			cert, key := writeSelfSignedWindow(t, t.TempDir(), "selected", start, end, name)
+			leaf, err := tls.LoadX509KeyPair(cert, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaf.Leaf = nil // Providers may retain only encoded certificate bytes.
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			bound := BoundListenerInfo{
+				tlsCheckAddr: netip.MustParseAddrPort(listener.Addr().String()),
+				certProvider: &certProviderHolder{p: &fileCertProvider{fallbck: &leaf}},
+			}
+			material, ok := bound.ClientTLSMaterial(name)
+			if !ok || !material.NameMatches || material.Fingerprint != fmt.Sprintf("%x", sha256.Sum256(leaf.Certificate[0])) {
+				t.Fatalf("encoded leaf identity was not selected: %+v", material)
+			}
+			if tc.mode == "close" {
+				_ = listener.Close()
+			} else {
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					conn, err := listener.Accept()
+					if err != nil {
+						return
+					}
+					defer conn.Close()
+					_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+					if tc.mode == "plain" {
+						_, _ = io.WriteString(conn, "HTTP/1.1 400 Bad Request\r\n\r\n")
+						return
+					}
+					_ = tls.Server(conn, &tls.Config{Certificates: []tls.Certificate{leaf}}).Handshake()
+				}()
+				defer func() { _ = listener.Close(); <-done }()
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			if got := bound.CheckClientTLS(ctx, name, material); got != tc.status {
+				t.Fatalf("check = %q, want %q", got, tc.status)
+			}
+		})
+	}
+}
 
 // tlsCfgFor builds a minimal TLS-enabled *config.Config for addr using the
 // given cert/key pair and server names.
@@ -339,6 +452,21 @@ func TestReloadRotatesLiveCertificateWithoutRebind(t *testing.T) {
 	defer held.Close()
 
 	leafBefore := held.ConnectionState().PeerCertificates[0]
+	before := srv.LiveSnapshot().Listeners[addr]
+	initialMaterial, ok := before.ClientTLSMaterial("a.example.com")
+	if !ok || !initialMaterial.NameMatches || initialMaterial.Fingerprint != fmt.Sprintf("%x", sha256.Sum256(leafBefore.Raw)) {
+		t.Fatalf("installed material does not match the actual initial handshake: %+v", initialMaterial)
+	}
+	wrongName, ok := before.ClientTLSMaterial("wrong.example.com")
+	if !ok || wrongName.NameMatches || wrongName.Fingerprint != initialMaterial.Fingerprint {
+		t.Fatalf("wrong SNI did not select the mismatched fallback: %+v", wrongName)
+	}
+	checkCtx, checkCancel := context.WithTimeout(t.Context(), time.Second)
+	defer checkCancel()
+	// System verifiers can report either defect for an untrusted leaf with a wrong name.
+	if got := before.CheckClientTLS(checkCtx, "wrong.example.com", wrongName); got != "hostname_mismatch" && got != "unknown_authority" {
+		t.Fatalf("local wrong-SNI check = %q", got)
+	}
 	certAParsed, _, _ := loadLeafForTest(t, certA, keyA)
 	if leafBefore.SerialNumber.Cmp(certAParsed.SerialNumber) != 0 {
 		t.Fatal("initial connection did not observe certificate A")
@@ -361,6 +489,21 @@ func TestReloadRotatesLiveCertificateWithoutRebind(t *testing.T) {
 	leafAfter := dialLeaf(t, addr)
 	if leafAfter.SerialNumber.Cmp(certBParsed.SerialNumber) != 0 {
 		t.Fatal("new connection after rotation did not observe certificate B")
+	}
+	after := srv.LiveSnapshot().Listeners[addr]
+	nextMaterial, ok := after.ClientTLSMaterial("a.example.com")
+	if !ok || nextMaterial.Fingerprint == initialMaterial.Fingerprint ||
+		nextMaterial.Fingerprint != fmt.Sprintf("%x", sha256.Sum256(leafAfter.Raw)) {
+		t.Fatalf("published material does not match the fresh handshake: %+v", nextMaterial)
+	}
+	pinned, ok := before.ClientTLSMaterial("a.example.com")
+	if !ok || pinned != initialMaterial {
+		t.Fatalf("the old snapshot's installed material changed: %+v", pinned)
+	}
+	rotatedCtx, rotatedCancel := context.WithTimeout(t.Context(), time.Second)
+	defer rotatedCancel()
+	if got := after.CheckClientTLS(rotatedCtx, "a.example.com", initialMaterial); got != "material_changed" {
+		t.Fatalf("handshake cannot be attributed to the superseded leaf: %q", got)
 	}
 
 	// The connection established before rotation must still be usable: no

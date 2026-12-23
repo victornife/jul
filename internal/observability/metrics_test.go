@@ -423,6 +423,28 @@ func TestCertRenewalHistory(t *testing.T) {
 	}
 }
 
+func TestCertRenewalObservationUsesLatestExactDomainEvent(t *testing.T) {
+	m := NewMetrics()
+	expiry := time.Now().Add(time.Hour)
+	m.ObserveCertExpiry("first.example", expiry)
+	if at, success := m.CertRenewalObservation("first.example"); !at.IsZero() || success {
+		t.Fatalf("initial certificate is not a renewal: %v, %t", at, success)
+	}
+	m.ObserveCertExpiry("first.example", expiry.Add(time.Hour))
+	renewal, success := m.CertRenewalObservation("first.example")
+	if renewal.IsZero() || !success {
+		t.Fatalf("missing successful renewal: %v, %t", renewal, success)
+	}
+	m.ObserveCertRenewalError("other.example", "not disclosed")
+	if at, ok := m.CertRenewalObservation("first.example"); at != renewal || !ok {
+		t.Fatalf("another domain replaced the renewal: %v, %t", at, ok)
+	}
+	m.ObserveCertRenewalError("first.example", "not disclosed")
+	if at, ok := m.CertRenewalObservation("first.example"); at.Before(renewal) || ok {
+		t.Fatalf("latest failure was not projected: %v, %t", at, ok)
+	}
+}
+
 func TestConnState(t *testing.T) {
 	m := NewMetrics()
 	conn := &net.TCPConn{}

@@ -447,7 +447,8 @@ type Deps struct {
 	// CertRenewalHistory returns per-domain certificate renewal history for the
 	// Console v2 Certificate Renewal History panel (Milestone 5.6). Nil omits
 	// the panel.
-	CertRenewalHistory func() []observability.CertRenewalHistory
+	CertRenewalHistory     func() []observability.CertRenewalHistory
+	CertRenewalObservation func(string) (time.Time, bool)
 
 	// RecentLogs returns up to limit recent access-log entries (newest first)
 	// from the bounded ring buffer for the Console v2 Operations Log tab

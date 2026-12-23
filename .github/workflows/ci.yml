@@ -1084,7 +1084,7 @@ jobs:
           pkgs=jul/cmd/jul,jul/internal/admin,jul/internal/adminclient,jul/internal/adminapi,jul/internal/app,jul/internal/diagnose,jul/internal/middleware,jul/internal/observability,jul/internal/router,jul/internal/server,jul/internal/upstream
           go build -cover -coverpkg "$pkgs" -o "$JUL_SELECTIVE_LEAN_BIN" ./cmd/jul
           go build -tags console -cover -coverpkg "$pkgs" -o "$JUL_S1_CONSOLE_BIN" ./cmd/jul
-          pnpm --dir "$CONSOLE_UI" exec playwright test --project=diagnose-real-server --grep 'S1 Console|Reload Diagnose tracks|native selective reviews' --reporter=github,html
+          pnpm --dir "$CONSOLE_UI" exec playwright test --project=diagnose-real-server --grep 'S1 Console|Reload Diagnose tracks|native selective reviews|Client TLS Diagnose' --reporter=github,html
           go tool covdata textfmt -i="$GOCOVERDIR" -o selective-live.cover
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         if: always()

@@ -39,10 +39,8 @@ import (
 var diagnoseBudget = diagnose.MaxDuration
 
 // handleV1Diagnose explains one request against the serving snapshot and the
-// access-log tail (#792). It reads evidence only: it sends no traffic, changes
-// no state and never consults the configuration file on disk. The route needs
-// status:read; request evidence additionally needs observability:read, and a
-// caller without it still receives the simulation.
+// access-log tail (#792), or answers a specialized native evidence question.
+// Only an explicit, separately authorized TLS check can send traffic.
 func (s *Server) handleV1Diagnose(w http.ResponseWriter, r *http.Request) {
 	if !requireExternalMethod(w, r, http.MethodPost) {
 		return
@@ -60,6 +58,11 @@ func (s *Server) handleV1Diagnose(w http.ResponseWriter, r *http.Request) {
 	if scope.Question == adminapi.DiagnosisQuestionDisk && !callerHas(r, rbac.DiagnoseDisk) {
 		id, _ := rbac.IdentityFromContext(r.Context())
 		writeForbidden(w, r, rbac.DiagnoseDisk, id)
+		return
+	}
+	if scope.TLSCheck && !s.mayCheckClientTLS(r) {
+		id, _ := rbac.IdentityFromContext(r.Context())
+		writeForbidden(w, r, rbac.DiagnoseTLSCheck, id)
 		return
 	}
 	start := time.Now()
@@ -121,6 +124,9 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 		TraceID:        strings.TrimSpace(req.TraceID),
 	}
 	question := strings.ToLower(strings.TrimSpace(req.Question))
+	if question != adminapi.DiagnosisQuestionTLS && (req.SNI != "" || req.TLSCheck) {
+		return sc, "sni and tls_check apply to the tls question only"
+	}
 	if question != adminapi.DiagnosisQuestionReload && strings.TrimSpace(req.ApplyID) != "" {
 		return sc, "apply_id applies to the reload question only"
 	}
@@ -155,6 +161,9 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 			sc.EventID != "" || sc.TraceID != "" || req.SentUnder != nil || strings.TrimSpace(req.ApplyID) != "" {
 			return sc, "disk diagnosis accepts only a route request and an optional target"
 		}
+	case adminapi.DiagnosisQuestionTLS:
+		sc.Question = q
+		return normalizeTLSDiagnosisScope(sc, req)
 	case adminapi.DiagnosisQuestionUpstream:
 		sc.Question = q
 		if sc.EventID != "" || sc.TraceID != "" {
@@ -180,7 +189,7 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 			return sc, ""
 		}
 	default:
-		return sc, "question must be route, cache, upstream, traffic, waf, reload or disk"
+		return sc, "question must be route, cache, upstream, traffic, waf, reload, disk or tls"
 	}
 	if sc.EventID != "" || sc.TraceID != "" {
 		return sc, "event_id and trace_id apply to the waf question only"
@@ -236,6 +245,13 @@ func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.D
 	}
 	if scope.Question == adminapi.DiagnosisQuestionDisk {
 		return s.diagnoseDisk(ctx, r, scope, req)
+	}
+	if scope.Question == adminapi.DiagnosisQuestionTLS {
+		mayCheck := s.mayCheckClientTLS(r)
+		mayReadHistory := callerHas(r, rbac.ObservabilityRead)
+		return s.diagnoseNativeObservation(ctx, r, scope, req, func(ctx context.Context, live server.LiveSnapshot, d adminapi.Diagnosis, authorized func() bool) adminapi.Diagnosis {
+			return s.readTLSDiagnosis(ctx, live, d, authorized, mayCheck, mayReadHistory)
+		})
 	}
 	live := s.liveSnapshot()
 	in := diagnose.Input{

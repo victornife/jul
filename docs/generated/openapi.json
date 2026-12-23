@@ -3050,7 +3050,7 @@
     "/api/v1/diagnose": {
       "post": {
         "operationId": "diagnoseRequest",
-        "summary": "Explain one request or inspect one serving upstream pool without sending traffic or changing state. Request evidence additionally needs observability:read.",
+        "summary": "Explain native evidence without changing configuration. Request evidence needs observability:read. Only an explicit tls_check can open a local TLS connection, and requires diagnose:tls-check.",
         "tags": [
           "status"
         ],
@@ -8490,8 +8490,14 @@
           "sent_under": {
             "$ref": "#/components/schemas/DiagnosisTarget"
           },
+          "sni": {
+            "type": "string"
+          },
           "target": {
             "$ref": "#/components/schemas/DiagnosisTarget"
+          },
+          "tls_check": {
+            "type": "boolean"
           },
           "trace_id": {
             "type": "string"
@@ -8589,6 +8595,34 @@
           },
           "target": {
             "$ref": "#/components/schemas/DiagnosisTarget"
+          },
+          "tls": {
+            "type": "object",
+            "properties": {
+              "handshake": {
+                "type": "string"
+              },
+              "intent": {
+                "type": "string"
+              },
+              "leaf_sha256": {
+                "type": "string"
+              },
+              "name_matches": {
+                "type": "boolean"
+              },
+              "not_after": {
+                "type": "string"
+              },
+              "not_before": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "handshake",
+              "intent"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [
@@ -9201,6 +9235,12 @@
           },
           "scheme": {
             "type": "string"
+          },
+          "sni": {
+            "type": "string"
+          },
+          "tls_check": {
+            "type": "boolean"
           },
           "trace_id": {
             "type": "string"

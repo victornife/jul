@@ -22,6 +22,8 @@ type remoteDiagnoseFlags struct {
 	pool, poolScheme                                        string
 	eventID, traceID                                        string
 	applyID                                                 string
+	sni                                                     string
+	tlsCheck                                                bool
 	sentVersion, sentBoot, targetVersion, targetBoot        string
 	askJul                                                  bool
 	askSettings                                             string
@@ -31,13 +33,15 @@ func newRemoteDiagnoseFlagSet() (*flag.FlagSet, *remoteCommon, *remoteDiagnoseFl
 	fs := flag.NewFlagSet("diagnose", flag.ContinueOnError)
 	common := &remoteCommon{}
 	f := &remoteDiagnoseFlags{}
+	fs.StringVar(&f.sni, "sni", "", "TLS server name for --question tls")
+	fs.BoolVar(&f.tlsCheck, "tls-check", false, "explicitly test one eligible local TLS listener without sending HTTP")
 	fs.StringVar(&f.host, "host", "", "request Host, with an optional port (required)")
 	fs.StringVar(&f.path, "path", "", "request path without a query (required)")
 	fs.StringVar(&f.method, "method", "GET", "request method")
 	fs.StringVar(&f.scheme, "scheme", "", "request scheme: http (default) or https for TLS")
 	// Empty sends no question, so the route question also works against a
 	// server that predates the field.
-	fs.StringVar(&f.question, "question", "", "what to diagnose: route (default), cache, upstream, traffic, waf, reload, or disk")
+	fs.StringVar(&f.question, "question", "", "what to diagnose: route (default), cache, upstream, traffic, waf, reload, disk, or tls")
 	fs.StringVar(&f.pool, "pool", "", "named serving upstream for --question upstream")
 	fs.StringVar(&f.poolScheme, "pool-scheme", "", "upstream transport: http (default) or https")
 	fs.StringVar(&f.eventID, "event-id", "", "Jul-issued WAF event ID")
@@ -75,6 +79,13 @@ func cmdRemoteDiagnose(args []string) int {
 	wafQuestion := question == adminapi.DiagnosisQuestionWAF
 	reloadQuestion := question == adminapi.DiagnosisQuestionReload
 	diskQuestion := question == adminapi.DiagnosisQuestionDisk
+	tlsQuestion := question == adminapi.DiagnosisQuestionTLS
+	if tlsQuestion && (strings.TrimSpace(f.sni) == "" || strings.TrimSpace(f.listen) == "") {
+		return renderUsageError(common.json, "diagnose", "--listen and --sni are required for the tls question")
+	}
+	if !tlsQuestion && (f.sni != "" || f.tlsCheck) {
+		return renderUsageError(common.json, "diagnose", "--sni and --tls-check apply to the tls question only")
+	}
 	if reloadQuestion {
 		methodProvided := false
 		fs.Visit(func(flag *flag.Flag) {
@@ -102,7 +113,7 @@ func cmdRemoteDiagnose(args []string) int {
 	if upstreamQuestion && strings.TrimSpace(f.pool) == "" {
 		return renderUsageError(common.json, "diagnose", "--pool is required for the upstream question")
 	}
-	standalone := reloadQuestion || wafQuestion || upstreamQuestion && strings.TrimSpace(f.requestID) == ""
+	standalone := reloadQuestion || wafQuestion || tlsQuestion || upstreamQuestion && strings.TrimSpace(f.requestID) == ""
 	if !standalone && (strings.TrimSpace(f.host) == "" || strings.TrimSpace(f.path) == "") {
 		return renderUsageError(common.json, "diagnose", "--host and --path are required")
 	}
@@ -129,7 +140,7 @@ func cmdRemoteDiagnose(args []string) int {
 		SentUnder: optionalTarget(f.sentVersion, f.sentBoot),
 		Target:    optionalTarget(f.targetVersion, f.targetBoot),
 		Pool:      f.pool, PoolScheme: f.poolScheme,
-		EventID: f.eventID, TraceID: f.traceID, ApplyID: f.applyID,
+		EventID: f.eventID, TraceID: f.traceID, ApplyID: f.applyID, SNI: f.sni, TLSCheck: f.tlsCheck,
 	}
 	if standalone {
 		req.Method = ""
@@ -153,7 +164,7 @@ func cmdRemoteDiagnose(args []string) int {
 		return renderRemoteError(common.json, "diagnose", err, r.RequestID)
 	}
 	switch question {
-	case adminapi.DiagnosisQuestionUpstream, adminapi.DiagnosisQuestionTraffic, adminapi.DiagnosisQuestionWAF, adminapi.DiagnosisQuestionReload, adminapi.DiagnosisQuestionDisk:
+	case adminapi.DiagnosisQuestionUpstream, adminapi.DiagnosisQuestionTraffic, adminapi.DiagnosisQuestionWAF, adminapi.DiagnosisQuestionReload, adminapi.DiagnosisQuestionDisk, adminapi.DiagnosisQuestionTLS:
 		if d.Scope.Question != question {
 			return renderRemoteError(common.json, "diagnose", errors.New("the server answered a different diagnosis question"), r.RequestID)
 		}
@@ -216,9 +227,16 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 	if d.Scope.Question == adminapi.DiagnosisQuestionUpstream {
 		fmt.Fprintf(w, "Serving pool: %s (%s)\n", d.Scope.Pool, d.Scope.PoolScheme)
 	}
+	if d.TLS != nil {
+		fmt.Fprintf(w, "Listener %s, SNI %s: intent %s; handshake %s\n", d.Scope.Listen, d.Scope.SNI, d.TLS.Intent, d.TLS.Handshake)
+		if d.TLS.Fingerprint != "" {
+			fmt.Fprintf(w, "Installed leaf SHA-256: %s; validity %s to %s\n", d.TLS.Fingerprint, d.TLS.NotBefore, d.TLS.NotAfter)
+		}
+	}
 	for _, ev := range d.Evidence {
 		switch {
-		case ev.Fact == "apply_receipt" || ev.Fact == "serving_status" || ev.Fact == "pending_restart":
+		case ev.Fact == "apply_receipt" || ev.Fact == "serving_status" || ev.Fact == "pending_restart" ||
+			ev.Fact == "certificate_selection" || ev.Fact == "handshake_check" || ev.Fact == "renewal_observation":
 			fmt.Fprintf(w, "Observed (%s):  %s\n", ev.Source, ev.Detail)
 		case ev.Traffic != nil:
 			t := ev.Traffic
