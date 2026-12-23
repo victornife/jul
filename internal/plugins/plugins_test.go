@@ -243,6 +243,41 @@ func TestPanicIsContained(t *testing.T) {
 	}
 }
 
+func TestVerifyPinnedFileABIRequiresVerifiedBytes(t *testing.T) {
+	m := testManager(t)
+	cfg := pcfg("header-inject")
+	for _, tc := range []struct {
+		name string
+		pin  string
+	}{
+		{"unpinned", ""},
+		{"incorrect digest", strings.Repeat("0", 64)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg.SHA256 = tc.pin
+			if err := m.VerifyPinnedFileABI(t.Context(), "guest", cfg); err == nil {
+				t.Fatal("ABI review accepted bytes without a verified pin")
+			}
+		})
+	}
+}
+
+func TestModuleFailureEvidenceOmitsUnknownABIAndControlErrors(t *testing.T) {
+	cause := errors.New("invalid module")
+	err := moduleFailure(t.Context(), "guest", "invalid-abi", "", ModuleABIMismatch, cause)
+	evidence, ok := ModuleFailureFrom(fmt.Errorf("prepare: %w", err))
+	if !ok || evidence.Plugin != "guest" || evidence.ABI != "" ||
+		evidence.Outcome != ModuleABIMismatch || !errors.Is(err, cause) {
+		t.Fatalf("unexpected ABI failure attribution: %+v, %v", evidence, err)
+	}
+	for _, control := range []error{context.Canceled, context.DeadlineExceeded} {
+		err := moduleFailure(t.Context(), "guest", config.PluginABIV1, "", ModuleCompileFailed, control)
+		if _, ok := ModuleFailureFrom(err); ok || !errors.Is(err, control) {
+			t.Fatalf("control error was attributed to the module: %v", err)
+		}
+	}
+}
+
 func TestTimeoutIsContained(t *testing.T) {
 	m := testManager(t)
 	s := buildSet(t, m, map[string]config.PluginConfig{
