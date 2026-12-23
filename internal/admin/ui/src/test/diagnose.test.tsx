@@ -345,6 +345,60 @@ function renderDiagnosePanel() {
 }
 
 describe("diagnose panel", () => {
+  it("renders the native recovery conclusion and clears it when the evidence changes", async () => {
+    const recovered: Diagnosis = {
+      ...finding(),
+      code: "change.recovery_verified",
+      conclusion: "observed",
+      scope: { question: "change", method: "GET", host: "example.test", path: "/", route_id: "catalog" },
+      evidence: [],
+      change: {
+        config_authority: "file_owned", state: "recovery_verified", activation_id: 4,
+        disk: {
+          relation: "route_equivalent", source: "configuration_source", config_authority: "file_owned",
+          source_version: "0123456789abcdef", serving_base_version: "0123456789abcdef",
+          source_state: "selected", serving_state: "selected",
+        },
+        history: { snapshot_id: "snap-1", apply_id: "rl_1" },
+        route_check: { time: "2026-12-13T20:00:00Z", route_id: "catalog", request_id: "affected", status: 200, generation: 4 },
+        control_check: { time: "2026-12-13T20:00:00Z", route_id: "control", request_id: "control", status: 204, generation: 4 },
+      },
+    };
+    const fetcher = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      expect(requestBody(init)).toEqual({
+        question: "change", method: "GET", host: "example.test", path: "/", route_id: "catalog",
+        target: { boot_id: "fixture-boot" },
+        change: {
+          prior_activation: 3, restored_activation: 4, restored_source_version: "0123456789abcdef",
+          control_route_id: "control", route_request_id: "affected", control_request_id: "control",
+        },
+      });
+      return Promise.resolve(json(recovered));
+    });
+    globalThis.fetch = fetcher;
+    renderDiagnosePanel();
+    fireEvent.click(screen.getByLabelText("What changed, and is recovery verified?"));
+    const fill = (label: string, value: string) =>
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    fill("Host (with port when not 80/443)", "example.test");
+    fill("Stable affected route ID", "catalog");
+    fill("Expected boot_id (optional)", "fixture-boot");
+    fill("Prior file-owned activation", "3");
+    fill("Expected restored file-owned activation", "4");
+    fill("Expected restored source fingerprint", "0123456789abcdef");
+    fill("Control route ID", "control");
+    fill("Current affected route request ID", "affected");
+    fill("Fresh control route request ID", "control");
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    const result = await screen.findByLabelText("Change investigation evidence");
+    expect(result).toHaveTextContent("recovery verified");
+    expect(result).toHaveTextContent("Control control: HTTP 204");
+    expect(result).toHaveTextContent("History snapshot snap-1");
+    fill("Current affected route request ID", "different");
+    expect(screen.queryByLabelText("Change investigation evidence")).not.toBeInTheDocument();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
   it("renders native triage fallback and does not retain a superseded scope", async () => {
     const impact = {
       requests: 4,

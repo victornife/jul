@@ -589,7 +589,7 @@ func TestRemoteDiagnoseReloadRejectsCrossQuestionArguments(t *testing.T) {
 		{"missing apply ID", []string{"--question", "reload"}, "--apply-id is required"},
 		{"explicit default method", []string{"--question", "reload", "--apply-id", applyID, "--method", "GET"}, "accepts only --apply-id and an optional target"},
 		{"request ID", []string{"--question", "reload", "--apply-id", applyID, "--request-id", "preceding-request"}, "accepts only --apply-id and an optional target"},
-		{"apply ID on route question", []string{"--question", "route", "--apply-id", applyID, "--host", "example.test", "--path", "/"}, "--apply-id applies to the reload question only"},
+		{"apply ID on route question", []string{"--question", "route", "--apply-id", applyID, "--host", "example.test", "--path", "/"}, "--apply-id applies to the reload or change question"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			withRemoteOutput(t, func(out, errOut *bytes.Buffer) {

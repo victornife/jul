@@ -4954,7 +4954,8 @@ export type DiagnoseQuestion =
   | "disk"
   | "tls"
   | "grpc"
-  | "triage";
+  | "triage"
+  | "change";
 
 export function allowsDiagnosisHandoff(question?: DiagnoseQuestion): boolean {
   return question === undefined || question === "route" || question === "cache";
@@ -4980,6 +4981,16 @@ export interface DiagnoseInput {
   sent_under?: DiagnosisTarget;
   route_id?: string;
   window_seconds?: number;
+  change?: {
+    recovery_apply_id?: string;
+    restored_source_version?: string;
+    prior_activation?: number;
+    restored_activation?: number;
+    control_route_id?: string;
+    route_request_id?: string;
+    prior_request_id?: string;
+    control_request_id?: string;
+  };
 }
 
 export async function diagnoseRequest(

@@ -82,6 +82,7 @@ const (
 	DiagnosisQuestionTLS      = "tls"
 	DiagnosisQuestionGRPC     = "grpc"
 	DiagnosisQuestionTriage   = "triage"
+	DiagnosisQuestionChange   = "change"
 )
 
 // AllowsDiagnosisHandoff is the explicit allowlist for Ask Jul projections.
@@ -140,15 +141,16 @@ type DiagnoseRequest struct {
 	// reload, or the configured-source versus serving route selection.
 	Question string `json:"question,omitempty"`
 	// Pool and PoolScheme select a named serving upstream (http by default).
-	Pool       string `json:"pool,omitempty"`
-	PoolScheme string `json:"pool_scheme,omitempty"`
-	EventID    string `json:"event_id,omitempty"`
-	TraceID    string `json:"trace_id,omitempty"`
-	ApplyID    string `json:"apply_id,omitempty"`
-	SNI        string `json:"sni,omitempty"`
-	TLSCheck   bool   `json:"tls_check,omitempty"`
-	RouteID    string `json:"route_id,omitempty"`
-	WindowSec  int    `json:"window_seconds,omitempty"`
+	Pool       string                     `json:"pool,omitempty"`
+	PoolScheme string                     `json:"pool_scheme,omitempty"`
+	EventID    string                     `json:"event_id,omitempty"`
+	TraceID    string                     `json:"trace_id,omitempty"`
+	ApplyID    string                     `json:"apply_id,omitempty"`
+	SNI        string                     `json:"sni,omitempty"`
+	TLSCheck   bool                       `json:"tls_check,omitempty"`
+	RouteID    string                     `json:"route_id,omitempty"`
+	WindowSec  int                        `json:"window_seconds,omitempty"`
+	Change     *DiagnosisChangeReferences `json:"change,omitempty"`
 }
 
 // RouteCorrectionProposalRequest asks Jul to revalidate one selected finding
@@ -205,6 +207,7 @@ type Diagnosis struct {
 	TLS         *DiagnosisTLS              `json:"tls,omitempty"`
 	CachePurge  *DiagnosisCachePurgeReview `json:"cache_purge_review,omitempty"`
 	Triage      *DiagnosisTriage           `json:"triage,omitempty"`
+	Change      *DiagnosisChange           `json:"change,omitempty"`
 }
 
 // DiagnosisCachePurgeReview is a proposed native preview input, not a preview
@@ -251,33 +254,34 @@ type DiagnosisTLS struct {
 // the independently-read current serving status. It deliberately omits raw
 // errors and configuration bytes.
 type DiagnosisReload struct {
-	ApplyID          string                  `json:"apply_id"`
-	ReceiptAvailable bool                    `json:"receipt_available"`
-	State            string                  `json:"state"`
-	Operation        string                  `json:"operation,omitempty"`
-	Mode             string                  `json:"mode,omitempty"`
-	Outcome          ReloadOutcome           `json:"outcome,omitempty"`
-	Terminal         bool                    `json:"terminal"`
-	StartedAt        string                  `json:"started_at,omitempty"`
-	CompletedAt      string                  `json:"completed_at,omitempty"`
-	Deadline         string                  `json:"deadline,omitempty"`
-	Persisted        bool                    `json:"persisted"`
-	Published        bool                    `json:"published"`
-	PersistedVersion string                  `json:"persisted_version,omitempty"`
-	DesiredVersion   string                  `json:"desired_version,omitempty"`
-	ServingVersion   string                  `json:"serving_version,omitempty"`
-	TimedOut         bool                    `json:"timed_out,omitempty"`
-	TimedOutPhase    string                  `json:"timed_out_phase,omitempty"`
-	FailedPhase      string                  `json:"failed_phase,omitempty"`
-	CurrentAuthority string                  `json:"current_authority,omitempty"`
-	AuthoritySource  string                  `json:"authority_source,omitempty"`
-	AuthorityState   string                  `json:"authority_state,omitempty"`
-	HTTP             *DiagnosisReloadPhase   `json:"http,omitempty"`
-	Stream           *DiagnosisReloadPhase   `json:"stream,omitempty"`
-	Admin            *DiagnosisReloadPhase   `json:"admin,omitempty"`
-	ServingRelation  string                  `json:"serving_relation"`
-	PendingRestart   *DiagnosisPendingStage  `json:"pending_restart,omitempty"`
-	PluginFailure    *DiagnosisPluginFailure `json:"plugin_failure,omitempty"`
+	ApplyID               string                  `json:"apply_id"`
+	ReceiptAvailable      bool                    `json:"receipt_available"`
+	State                 string                  `json:"state"`
+	Operation             string                  `json:"operation,omitempty"`
+	Mode                  string                  `json:"mode,omitempty"`
+	Outcome               ReloadOutcome           `json:"outcome,omitempty"`
+	Terminal              bool                    `json:"terminal"`
+	StartedAt             string                  `json:"started_at,omitempty"`
+	CompletedAt           string                  `json:"completed_at,omitempty"`
+	Deadline              string                  `json:"deadline,omitempty"`
+	Persisted             bool                    `json:"persisted"`
+	Published             bool                    `json:"published"`
+	PublicationActivation uint64                  `json:"publication_activation,omitempty"`
+	PersistedVersion      string                  `json:"persisted_version,omitempty"`
+	DesiredVersion        string                  `json:"desired_version,omitempty"`
+	ServingVersion        string                  `json:"serving_version,omitempty"`
+	TimedOut              bool                    `json:"timed_out,omitempty"`
+	TimedOutPhase         string                  `json:"timed_out_phase,omitempty"`
+	FailedPhase           string                  `json:"failed_phase,omitempty"`
+	CurrentAuthority      string                  `json:"current_authority,omitempty"`
+	AuthoritySource       string                  `json:"authority_source,omitempty"`
+	AuthorityState        string                  `json:"authority_state,omitempty"`
+	HTTP                  *DiagnosisReloadPhase   `json:"http,omitempty"`
+	Stream                *DiagnosisReloadPhase   `json:"stream,omitempty"`
+	Admin                 *DiagnosisReloadPhase   `json:"admin,omitempty"`
+	ServingRelation       string                  `json:"serving_relation"`
+	PendingRestart        *DiagnosisPendingStage  `json:"pending_restart,omitempty"`
+	PluginFailure         *DiagnosisPluginFailure `json:"plugin_failure,omitempty"`
 }
 
 type DiagnosisPluginFailure struct {

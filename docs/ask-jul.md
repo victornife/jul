@@ -772,6 +772,47 @@ from another boot, or inaccessible, the finding says what could not be
 established. A file-owned reload without a compatible managed receipt is not
 inferred from the disk or a global latest result.
 
+### Investigate a change and verify recovery
+
+Select **What changed, and is recovery verified?** in **Operations → Diagnose**,
+or use `question: "change"` at `POST /api/v1/diagnose`. Supply a stable route
+ID and the HTTP method, host, path without query, and bound listener. For a
+managed change, include the exact original apply ID. When authorized, the
+finding shows the exact receipt, its publication activation, the current
+disk and serving source identities, and the History snapshot bound to that
+operation. Neither a later failure nor a matching fingerprint proves cause.
+
+To compare traffic, enter the current route request ID and, for a current
+publication, an optional prior route request ID. Jul checks that the completed
+requests match the same method, host, path and listener, and that the earlier
+request belongs to the preceding generation. A missing or duplicate match
+does not establish a comparison.
+
+Recover separately through the managed History workflow or the file owner.
+Then observe fresh requests on the affected and distinct control routes.
+Submit both request IDs, the expected **canonical source** fingerprint (not an
+`ev1:` serving version), and the exact rollback receipt or consecutive prior
+and expected restored activations on the same boot:
+
+```bash
+jul diagnose --question change --route-id api --host example.com \
+  --listen 127.0.0.1:8080 --path /catalog --apply-id "$original" \
+  --recovery-apply-id "$rollback" --restored-source-version "$source" \
+  --control-route-id control --route-request-id "$affected_request" \
+  --control-request-id "$control_request" --json
+```
+
+For file-owned restore, replace the apply flags with
+`--prior-activation`, `--restored-activation`, and `--target-boot`. A
+restart or intervening publication cannot verify a previously named activation.
+Recovery requires matching persisted and serving source, two distinct fresh
+successful completed exchanges and a healthy shared sampled window. It remains
+partial when access records or compatible route samples are unavailable.
+Reads require `status:read`; disk comparison, History and traffic also require
+`diagnose:disk`, `history:read` and `observability:read`, respectively. The
+question neither sends verification traffic nor publishes, rolls back or
+writes History.
+
 ### Triage without a request ID
 
 In **Operations → Diagnose**, select **Which scope is affected without a

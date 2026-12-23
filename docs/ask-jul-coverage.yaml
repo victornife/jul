@@ -498,7 +498,12 @@ families:
   propose: {level: unavailable, note: Use jul plan.}
   apply_verify:
     level: partial
-    note: Rollback preview and recovery are exercised only by the S1 fixture.
+    note: >
+      Native rollback preview is exercised by the S1 fixture. The change question
+      separately verifies exact managed rollback and file-owner restore on the
+      intended activation, scoped fresh traffic and a distinct healthy control,
+      through the real CLI, API and embedded Console. A source-only restore,
+      stale boot, incomplete postcondition or superseded receipt does not verify recovery.
     evidence: ../examples/ask-jul-baseline/diagnose/verify-recover.md
 
 - id: admin-automation
