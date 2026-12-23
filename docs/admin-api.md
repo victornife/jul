@@ -855,7 +855,8 @@ an existing route-local verified policy. The operation changes only
 the installed route policy, and does not change verification, trust roots,
 or other consumers. Before a managed publication, Jul also compares the
 prepared handlers' loaded TLS inputs with the serving generation; a change
-outside the reviewed name rejects the reload and restores the previous source.
+outside the reviewed name or a replaced upstream pool (including its health
+probe client) rejects the reload and restores the previous source.
 File-owned publication remains the owner's responsibility. Review does not contact the backend and cannot prove that
 the replacement identity is correct. The native warning and retirement
 assessment remain in force; the typed operation rejects an unbound request.

@@ -1691,6 +1691,17 @@ test("native selective reviews preserve their authority and scope", async ({ pag
     const socket = tlsOrigin.address();
     if (!socket || typeof socket === "string") throw new Error("Missing TLS fixture address");
     const tlsMember = `127.0.0.1:${socket.port}`;
+    const tlsControlOrigin = createTLSServer({ cert: await readFile(tlsCert), key: await readFile(tlsKey) }, (req, res) => {
+      res.end(req.url === "/tls-ready" ? "READY" : `VERIFIED:${req.socket instanceof TLSSocket ? req.socket.servername : ""}`);
+    });
+    await new Promise<void>((ok, fail) => {
+      tlsControlOrigin.once("error", fail);
+      tlsControlOrigin.listen(0, "127.0.0.1", ok);
+    });
+    origins.push(tlsControlOrigin);
+    const controlSocket = tlsControlOrigin.address();
+    if (!controlSocket || typeof controlSocket === "string") throw new Error("Missing control TLS fixture address");
+    const controlMember = `127.0.0.1:${controlSocket.port}`;
     const base = await readFile(resolve(root, "examples/ask-jul-baseline/fixed.toml"), "utf8");
     const overlayTemplate = await readFile(
       resolve(root, "examples/ask-jul-baseline/diagnose/lab-overlay.toml.in"),
@@ -1701,7 +1712,9 @@ test("native selective reviews preserve their authority and scope", async ({ pag
     for (const mode of ["file_owned", "managed"]) {
       const lab = await mkdtemp(resolve(dir, `${mode}-`));
       const controlCA = resolve(lab, "control-ca.pem");
+      const probeCA = resolve(lab, "probe-ca.pem");
       await writeFile(controlCA, await readFile(tlsCert));
+      await writeFile(probeCA, await readFile(tlsCert));
       const overlay = overlayTemplate
         .replaceAll("@LAB@", lab)
         .replace(
@@ -1750,6 +1763,22 @@ healthy_threshold = 3
 unhealthy_threshold = 2
 expect_status = [202]
 
+[[upstreams]]
+name = "tlscontrol"
+servers = ["${controlMember}"]
+[upstreams.backend_tls]
+server_name = "${tlsName}"
+ca_mode = "file_only"
+ca_file = ${JSON.stringify(probeCA)}
+[upstreams.health_check]
+enabled = true
+type = "http"
+path = "/tls-ready"
+interval = "1s"
+timeout = "500ms"
+healthy_threshold = 1
+unhealthy_threshold = 1
+
 [[servers]]`,
           )
           .replace(
@@ -1773,7 +1802,7 @@ expect_status = [202]
   [[servers.locations]]
   match = { type = "exact", path = "/backend-tls-control/" }
   route_id = "backend-tls-control"
-  proxy_pass = "https://${tlsMember}"
+  proxy_pass = "https://tlscontrol"
   [servers.locations.backend_tls]
   server_name = "${tlsName}"
   ca_mode = "file_only"
@@ -2491,23 +2520,35 @@ server_names = ["${host}"]
               expect(response.status()).toBe(200);
               expect(await response.text()).toBe(`VERIFIED:${tlsName}`);
             };
+            const probePasses = async () => {
+              const finding = DiagnosisSchema.parse(await diagnose({
+                question: "upstream", pool: "tlscontrol", pool_scheme: "https",
+              }));
+              const health = finding.evidence.find((e) => e.member_health?.backend === controlMember)?.member_health;
+              return health?.eligible && health.active === "healthy" ? health.probe_direct_passes : 0;
+            };
+            await expect.poll(probePasses).toBeGreaterThan(0);
             await controlRequest();
-            await writeFile(controlCA, rotatedTrust);
-            try {
-              const rejected = await api.post("/api/config/patch/apply", {
-                data: { ...patch, proposal_sharing_acknowledgement: plan.proposal_sharing_acknowledgement },
-                headers: { "Idempotency-Key": randomUUID() },
-              });
-              expect(rejected.status()).toBe(409);
-              expect(await rejected.json()).toMatchObject({
-                ok: false, persisted: true, restored: true,
-                reload: { outcome: "not_applied", failed_phase: "prepare", published: false },
-              });
-              expect(await observationState()).toEqual(beforeReview);
-              expect(await readFile(configPath, "utf8")).toBe(original);
-              await controlRequest();
-            } finally {
-              await writeFile(controlCA, ca);
+            for (const changedCA of [controlCA, probeCA]) {
+              const beforePasses = await probePasses();
+              await writeFile(changedCA, rotatedTrust);
+              try {
+                const rejected = await api.post("/api/config/patch/apply", {
+                  data: { ...patch, proposal_sharing_acknowledgement: plan.proposal_sharing_acknowledgement },
+                  headers: { "Idempotency-Key": randomUUID() },
+                });
+                expect(rejected.status()).toBe(409);
+                expect(await rejected.json()).toMatchObject({
+                  ok: false, persisted: true, restored: true,
+                  reload: { outcome: "not_applied", failed_phase: "prepare", published: false },
+                });
+                expect(await observationState()).toEqual(beforeReview);
+                expect(await readFile(configPath, "utf8")).toBe(original);
+                await controlRequest();
+              } finally {
+                await writeFile(changedCA, ca);
+              }
+              await expect.poll(probePasses).toBeGreaterThan(beforePasses + 1);
             }
           }
           const before = await observationState();

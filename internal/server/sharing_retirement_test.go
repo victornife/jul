@@ -38,7 +38,7 @@ import (
 
 func TestTLSNameReviewPreparedInputs(t *testing.T) {
 	inputs := func() *LoadedAccessFiles {
-		return &LoadedAccessFiles{servingInputsKnown: true, handlerInputs: []LoadedHandlerInput{
+		return &LoadedAccessFiles{servingInputsKnown: true, poolsUnchanged: true, handlerInputs: []LoadedHandlerInput{
 			{RouteID: "reviewed", Identity: "tls:old", TLSWithoutName: "same"},
 			{RouteID: "control", Identity: "tls:control"},
 		}}
@@ -51,6 +51,7 @@ func TestTLSNameReviewPreparedInputs(t *testing.T) {
 		{"reviewed name only", func(f *LoadedAccessFiles) { f.handlerInputs[0].Identity = "tls:new" }, true},
 		{"reviewed trust changed", func(f *LoadedAccessFiles) { f.handlerInputs[0].TLSWithoutName = "changed" }, false},
 		{"control trust changed", func(f *LoadedAccessFiles) { f.handlerInputs[1].Identity = "tls:changed" }, false},
+		{"probe pool changed", func(f *LoadedAccessFiles) { f.poolsUnchanged = false }, false},
 		{"control roots changed", func(f *LoadedAccessFiles) { f.handlerInputs[1].RootCAs = x509.NewCertPool() }, false},
 		{"missing metadata", func(f *LoadedAccessFiles) { f.servingInputsKnown = false }, false},
 		{"missing reviewed identity", func(f *LoadedAccessFiles) { f.handlerInputs[0].TLSWithoutName = "" }, false},

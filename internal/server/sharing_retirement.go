@@ -373,10 +373,11 @@ func (f *LoadedAccessFiles) samePacingInputs(next *LoadedAccessFiles, cfg *confi
 }
 
 // sameTLSNameReviewInputs compares the actual prepared handlers, not files
-// reread after preparation. Only one reviewed route may change its TLS name.
+// reread after preparation. Only one reviewed route may change its TLS name,
+// and the staged pools (including their health-probe clients) must be reused.
 func sameTLSNameReviewInputs(before, after *LoadedAccessFiles, routeID string) bool {
 	if routeID == "" || before == nil || after == nil || !before.servingInputsKnown ||
-		!after.servingInputsKnown || len(before.handlerInputs) != len(after.handlerInputs) {
+		!after.servingInputsKnown || !after.poolsUnchanged || len(before.handlerInputs) != len(after.handlerInputs) {
 		return false
 	}
 	found := false

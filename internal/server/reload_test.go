@@ -1308,6 +1308,7 @@ func TestManagedTLSNameFenceUsesPreparedGeneration(t *testing.T) {
 	src := &stubSource{}
 	src.set(initial, nil)
 	var changed atomic.Bool
+	var poolChanged atomic.Bool
 	factory := func(_ context.Context, c *config.Config) (map[string]http.Handler, uint64, func() (upstream.SnapshotMap, func()), func(), error) {
 		control := "control"
 		if changed.Load() {
@@ -1316,7 +1317,7 @@ func TestManagedTLSNameFenceUsesPreparedGeneration(t *testing.T) {
 		handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = fmt.Fprintf(w, "return-%d", c.Servers[0].Locations[0].Return)
 		})
-		inputs := &LoadedServingInputs{HandlerInputs: []LoadedHandlerInput{
+		inputs := &LoadedServingInputs{UpstreamPoolsUnchanged: !poolChanged.Load(), HandlerInputs: []LoadedHandlerInput{
 			{RouteID: "reviewed", Identity: fmt.Sprint(c.Servers[0].Locations[0].Return), TLSWithoutName: "unchanged"},
 			{RouteID: "control", Identity: control},
 		}}
@@ -1358,6 +1359,13 @@ func TestManagedTLSNameFenceUsesPreparedGeneration(t *testing.T) {
 		t.Fatal("rejected candidate changed the serving generation")
 	}
 	changed.Store(false)
+	poolChanged.Store(true)
+	reload <- req
+	result = <-resultCh
+	if result.Outcome != ReloadNotApplied || result.FailedPhase != "prepare" || result.Published {
+		t.Fatalf("changed prepared pool was not rejected: %+v", result)
+	}
+	poolChanged.Store(false)
 	reload <- req
 	result = <-resultCh
 	if result.Outcome != ReloadAppliedLive || !result.Published || !eventually(t, "http://"+addr+"/", "return-201") {
