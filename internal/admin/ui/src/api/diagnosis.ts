@@ -319,16 +319,16 @@ export const DiagnosisSchema = z.object({
     request_id: z.string().optional(),
     intended_target: z.string().optional(),
     question: z
-      .enum(["route", "cache", "upstream", "traffic", "waf", "reload", "disk", "tls", "grpc", "triage", "lifecycle"])
+      .enum(["route", "cache", "upstream", "traffic", "waf", "reload", "disk", "tls", "backend_tls", "grpc", "triage", "lifecycle"])
       .optional(),
     sni: z.string().optional(),
     tls_check: z.boolean().optional(),
     apply_id: z.string().optional(),
     pool: z.string().optional(),
     pool_scheme: z.enum(["http", "https"]).optional(),
+    route_id: z.string().optional(),
     event_id: z.string().optional(),
     trace_id: z.string().optional(),
-    route_id: z.string().optional(),
     window_seconds: z.number().optional(),
   }),
   simulation: z.object({ intent: z.string() }),
@@ -381,6 +381,49 @@ export const DiagnosisSchema = z.object({
       not_before: z.string().optional(),
       not_after: z.string().optional(),
       name_matches: z.boolean().optional(),
+      client_auth: z
+        .object({
+          mode: z.string(),
+          ca_entries: z.number(),
+          crls: z.number(),
+          san_entries: z.number(),
+          shared_listener: z.boolean(),
+          has_protected_locations: z.boolean(),
+          route_requires_client_cert: z.boolean().optional(),
+          http3: z.string(),
+          state: z.string(),
+          truncated: z.boolean().optional(),
+          observations: z
+            .array(z.object({
+              time: z.string(),
+              stage: z.string(),
+              transport: z.string(),
+              protocol: z.string().optional(),
+              outcome: z.string(),
+            }))
+            .optional(),
+        })
+        .optional(),
+    })
+    .optional(),
+  backend_tls: z
+    .object({
+      source: z.string(),
+      transport: z.string(),
+      policy_source: z.string(),
+      ca_mode: z.string(),
+      server_name: z.string().optional(),
+      peer_identity_count: z.number(),
+      min_version: z.string(),
+      verification_disabled: z.boolean(),
+      client_installed: z.boolean(),
+      client_not_before: z.string().optional(),
+      client_not_after: z.string().optional(),
+      state: z.string(),
+      truncated: z.boolean().optional(),
+      observations: z
+        .array(z.object({ time: z.string(), member: z.string(), outcome: z.string(), source: z.string() }))
+        .optional(),
     })
     .optional(),
   limitations: z.array(z.string()).nullish(),

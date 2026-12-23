@@ -7,10 +7,70 @@ package transcode
 
 import (
 	"crypto/tls"
+	"encoding/pem"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/protobuf/types/descriptorpb"
 
 	"jul/internal/backendtls"
+	"jul/internal/config"
+	"jul/internal/upstream"
 )
+
+func TestTranscodeSeparatesReflectionAndServingTLS(t *testing.T) {
+	fixture := httptest.NewTLSServer(http.NotFoundHandler())
+	cert := fixture.TLS.Certificates[0]
+	fixture.Close()
+	caPath := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate[0]}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	set := &descriptorpb.FileDescriptorSet{File: []*descriptorpb.FileDescriptorProto{echoFileDescriptorProto(t)}}
+	files, err := filesFromSet(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fd, err := files.FindFileByPath("echo/echo.proto")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := startEchoServerWithWireFixture(t, fd, true, false, grpc.Creds(credentials.NewTLS(&tls.Config{
+		Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12,
+	})))
+	pool, err := upstream.NewPool(config.UpstreamConfig{
+		Name: "test-tls", Servers: []config.UpstreamServer{{Address: addr, Weight: 1}},
+	}, "http")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	policy, err := backendtls.Resolve(backendtls.Options{CAMode: backendtls.CAModeFileOnly, CAFile: caPath}, addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr, err := New(t.Context(), config.GRPCTranscodeConfig{Target: addr, TLS: true, UseReflection: true}, pool, nil, Options{BackendTLS: policy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tr.Close()
+	publication := time.Now()
+	if res, body := doRequest(t, tr, http.MethodPost, "/v1/echo", `{"message":"verified"}`, nil); res.StatusCode != http.StatusOK {
+		t.Fatalf("trusted serving call: %d %s", res.StatusCode, body)
+	}
+	events, _ := tr.InstalledBackendTLS().Recent(publication, time.Now())
+	if len(events) != 2 || events[0].Reflection || !events[1].Reflection ||
+		events[0].Outcome != "verified_server" || events[1].Outcome != "verified_server" ||
+		!events[1].Ended.Before(publication) {
+		t.Fatalf("serving and build-time TLS evidence were not separated: %+v", events)
+	}
+}
 
 // TestDialUsesTheResolvedPolicy proves the transcoder consumes the resolved
 // policy rather than a hard-coded TLS config, and that a nil policy reproduces

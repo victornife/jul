@@ -8685,6 +8685,90 @@
           "attribution": {
             "type": "string"
           },
+          "backend_tls": {
+            "type": "object",
+            "properties": {
+              "ca_mode": {
+                "type": "string"
+              },
+              "client_installed": {
+                "type": "boolean"
+              },
+              "client_not_after": {
+                "type": "string"
+              },
+              "client_not_before": {
+                "type": "string"
+              },
+              "min_version": {
+                "type": "string"
+              },
+              "observations": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "member": {
+                      "type": "string"
+                    },
+                    "outcome": {
+                      "type": "string"
+                    },
+                    "source": {
+                      "type": "string"
+                    },
+                    "time": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "member",
+                    "outcome",
+                    "source",
+                    "time"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "peer_identity_count": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "policy_source": {
+                "type": "string"
+              },
+              "server_name": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string"
+              },
+              "transport": {
+                "type": "string"
+              },
+              "truncated": {
+                "type": "boolean"
+              },
+              "verification_disabled": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "ca_mode",
+              "client_installed",
+              "min_version",
+              "peer_identity_count",
+              "policy_source",
+              "source",
+              "state",
+              "transport",
+              "verification_disabled"
+            ],
+            "additionalProperties": false
+          },
           "cache_purge_review": {
             "type": "object",
             "properties": {
@@ -8882,6 +8966,85 @@
           "tls": {
             "type": "object",
             "properties": {
+              "client_auth": {
+                "type": "object",
+                "properties": {
+                  "ca_entries": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "crls": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "has_protected_locations": {
+                    "type": "boolean"
+                  },
+                  "http3": {
+                    "type": "string"
+                  },
+                  "mode": {
+                    "type": "string"
+                  },
+                  "observations": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "outcome": {
+                          "type": "string"
+                        },
+                        "protocol": {
+                          "type": "string"
+                        },
+                        "stage": {
+                          "type": "string"
+                        },
+                        "time": {
+                          "type": "string"
+                        },
+                        "transport": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "outcome",
+                        "stage",
+                        "time",
+                        "transport"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "route_requires_client_cert": {
+                    "type": "boolean"
+                  },
+                  "san_entries": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "shared_listener": {
+                    "type": "boolean"
+                  },
+                  "state": {
+                    "type": "string"
+                  },
+                  "truncated": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "ca_entries",
+                  "crls",
+                  "has_protected_locations",
+                  "http3",
+                  "mode",
+                  "san_entries",
+                  "shared_listener",
+                  "state"
+                ],
+                "additionalProperties": false
+              },
               "handshake": {
                 "type": "string"
               },

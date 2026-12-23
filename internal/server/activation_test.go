@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"jul/internal/backendtls"
 )
 
 func TestLiveSnapshotBindsBackendTLSInputsToServingGeneration(t *testing.T) {
@@ -37,6 +39,32 @@ func TestLiveSnapshotBindsBackendTLSInputsToServingGeneration(t *testing.T) {
 	s.storeRuntimeState(&runtimeState{Generation: 3, handlerInputs: []LoadedHandlerInput{first, first}})
 	if s.LiveSnapshot().BackendTLSMatches("proxy", "first", roots) {
 		t.Fatal("matching duplicate route identities accepted an ambiguous binding")
+	}
+}
+
+func TestLiveSnapshotBindsTrafficTLSOwnerIndependentlyOfReloadFingerprint(t *testing.T) {
+	s := &Server{}
+	prior := backendtls.NewTransportEvidence(nil, "https")
+	next := backendtls.NewTransportEvidence(nil, "grpc")
+	s.storeRuntimeState(&runtimeState{Generation: 1, handlerInputs: []LoadedHandlerInput{
+		{TLSRouteID: "catalog", TLSEvidence: prior},
+		{Identity: "unrelated"},
+	}})
+	old := s.LiveSnapshot()
+	s.storeRuntimeState(&runtimeState{Generation: 2, handlerInputs: []LoadedHandlerInput{
+		{TLSRouteID: "catalog", TLSEvidence: next},
+	}})
+	current := s.LiveSnapshot()
+	if old.BackendTLSEvidence("catalog") != prior || current.BackendTLSEvidence("catalog") != next ||
+		old.BackendTLSEvidence("wrong-route") != nil || current.BackendTLSEvidence("") != nil {
+		t.Fatal("evidence did not follow the exact installed route for each generation")
+	}
+	s.storeRuntimeState(&runtimeState{Generation: 3, handlerInputs: []LoadedHandlerInput{
+		{TLSRouteID: "catalog", TLSEvidence: prior},
+		{TLSRouteID: "catalog", TLSEvidence: next},
+	}})
+	if s.LiveSnapshot().BackendTLSEvidence("catalog") != nil {
+		t.Fatal("an ambiguous owner established traffic evidence")
 	}
 }
 

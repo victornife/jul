@@ -627,6 +627,13 @@ func withRefresh(ctx, from context.Context) context.Context {
 	return context.WithValue(withExchangeOf(ctx, from), refreshContextKey{}, true)
 }
 
+// IsBackgroundRefresh distinguishes an asynchronous refresh from a foreground
+// request, including foreground conditional validation.
+func IsBackgroundRefresh(ctx context.Context) bool {
+	refresh, _ := ctx.Value(refreshContextKey{}).(bool)
+	return refresh
+}
+
 // withExchangeOf carries the exchange of the client request (from) onto a
 // detached ctx, so a synchronous validation's store or not-stored decision
 // stays the leader request's own outcome.
@@ -641,7 +648,7 @@ func originOf(r *http.Request) decisionOrigin {
 	if r == nil {
 		return decisionOrigin{}
 	}
-	refresh, _ := r.Context().Value(refreshContextKey{}).(bool)
+	refresh := IsBackgroundRefresh(r.Context())
 	ex, _ := r.Context().Value(exchangeContextKey{}).(exchange)
 	return decisionOrigin{requestID: middleware.RequestIDFrom(r.Context()), exchange: ex.serial, refresh: refresh,
 		method: ex.method, listen: ex.listen, generation: ex.generation, clientPath: ex.clientPath}

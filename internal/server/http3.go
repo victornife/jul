@@ -7,6 +7,7 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -27,9 +28,10 @@ const http3Compiled = true
 // h3Conn is a running HTTP/3 listener: the QUIC listener, the quic-go HTTP/3
 // server that handles accepted connections, and the UDP socket they share.
 type h3Conn struct {
-	server *http3.Server
-	ln     *quic.EarlyListener
-	udp    *net.UDPConn
+	server    *http3.Server
+	ln        *quic.EarlyListener
+	udp       *net.UDPConn
+	transport *quic.Transport
 	// gate caps concurrently served QUIC connections (max_conns).
 	gate *h3ConnGate
 
@@ -64,9 +66,10 @@ func (c *h3Conn) Close(ctx context.Context) error {
 	c.gate.close()                        // release an accepted connection waiting for admission
 	shutdownErr := c.server.Shutdown(ctx) // GOAWAY + drain; marks the server closed
 	listenerErr := c.ln.Close()           // unblock acceptLoop
-	udpErr := c.udp.Close()               // release the socket
-	gateErr := c.gate.waitIdle(ctx)       // include callbacks for accepted connections
-	return errors.Join(shutdownErr, listenerErr, udpErr, gateErr)
+	transportErr := c.transport.Close()
+	udpErr := c.udp.Close()
+	gateErr := c.gate.waitIdle(ctx) // include callbacks for accepted connections
+	return errors.Join(shutdownErr, listenerErr, transportErr, udpErr, gateErr)
 }
 
 // Activate starts accepting QUIC connections and serving HTTP/3. It is safe to
@@ -139,9 +142,16 @@ func newStagedHTTP3WithLimits(addr string, tlsTemplate *tls.Config, handler http
 		return nil, errors.New("http3 requires TLS 1.3 but the configured maximum TLS version is lower")
 	}
 	h3TLS.MinVersion = tls.VersionTLS13
-	if gfc := h3TLS.GetConfigForClient; gfc != nil {
+	if gfc := h3TLS.GetConfigForClient; gfc != nil || limits.clientAuth.server != nil {
 		// A per-handshake config is cloned from the TCP policy; keep QUIC's floor.
 		h3TLS.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			if auth, _ := hello.Context().Value(quicClientAuthKey{}).(*quicClientAuth); auth != nil {
+				name := clientAuthName(hello.ServerName)
+				auth.name.Store(&name)
+			}
+			if gfc == nil {
+				return nil, nil
+			}
 			c, err := gfc(hello)
 			if c != nil {
 				c.MinVersion = tls.VersionTLS13
@@ -151,11 +161,30 @@ func newStagedHTTP3WithLimits(addr string, tlsTemplate *tls.Config, handler http
 	}
 	tlsConf := http3.ConfigureTLSConfig(h3TLS)
 
-	ln, err := quic.ListenEarly(udpConn, tlsConf, &quic.Config{
+	transport := &quic.Transport{Conn: udpConn}
+	if recorder := limits.clientAuth; recorder.server != nil {
+		transport.ConnContext = func(ctx context.Context, _ *quic.ClientInfo) (context.Context, error) {
+			activation := recorder.stamp()
+			if activation == 0 {
+				return ctx, nil
+			}
+			auth := &quicClientAuth{recorder: recorder, activation: activation}
+			auth.stop = context.AfterFunc(ctx, func() {
+				err := context.Cause(ctx)
+				var transportErr *quic.TransportError
+				if errors.As(err, &transportErr) && !transportErr.Remote && transportErr.ErrorCode.IsCryptoError() {
+					auth.finish(tls.ConnectionState{}, err)
+				}
+			})
+			return context.WithValue(ctx, quicClientAuthKey{}, auth), nil
+		}
+	}
+	ln, err := transport.ListenEarly(tlsConf, &quic.Config{
 		Allow0RTT:      false,
 		MaxIdleTimeout: limits.idleTimeout,
 	})
 	if err != nil {
+		_ = transport.Close()
 		_ = udpConn.Close()
 		return nil, fmt.Errorf("listen quic: %w", err)
 	}
@@ -166,11 +195,12 @@ func newStagedHTTP3WithLimits(addr string, tlsTemplate *tls.Config, handler http
 			MaxHeaderBytes: limits.maxHeaderBytes,
 			IdleTimeout:    limits.idleTimeout,
 		},
-		ln:     ln,
-		udp:    udpConn,
-		gate:   newH3ConnGate(limits.connLimit),
-		onConn: onConn,
-		log:    log,
+		ln:        ln,
+		udp:       udpConn,
+		transport: transport,
+		gate:      newH3ConnGate(limits.connLimit),
+		onConn:    onConn,
+		log:       log,
 	}
 	return inst, nil
 }
@@ -205,10 +235,43 @@ func (c *h3Conn) acceptLoop(onConn func(int64), log *slog.Logger) {
 			if onConn != nil {
 				defer onConn(-1)
 			}
+			if auth, _ := conn.Context().Value(quicClientAuthKey{}).(*quicClientAuth); auth != nil {
+				go auth.waitForHandshake(conn)
+			}
 			if err := c.server.ServeQUICConn(conn); err != nil &&
 				!errors.Is(err, http.ErrServerClosed) {
 				log.Debug("http3 connection ended", "error", err)
 			}
 		}()
 	}
+}
+
+type quicClientAuthKey struct{}
+
+type quicClientAuth struct {
+	recorder   clientAuthRecorder
+	activation uint64
+	name       atomic.Pointer[[sha256.Size]byte]
+	recorded   atomic.Bool
+	stop       func() bool
+}
+
+func (a *quicClientAuth) waitForHandshake(conn *quic.Conn) {
+	select {
+	case <-conn.Context().Done():
+	case <-conn.HandshakeComplete():
+		a.stop()
+		a.finish(conn.ConnectionState().TLS, nil)
+	}
+}
+
+func (a *quicClientAuth) finish(cs tls.ConnectionState, err error) {
+	if !a.recorded.CompareAndSwap(false, true) {
+		return
+	}
+	var name [sha256.Size]byte
+	if sni := a.name.Load(); sni != nil {
+		name = *sni
+	}
+	a.recorder.record(a.activation, "handshake", "quic", name, cs.NegotiatedProtocol, clientAuthHandshakeOutcome(cs, err))
 }

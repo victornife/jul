@@ -131,8 +131,11 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 	if question != adminapi.DiagnosisQuestionReload && strings.TrimSpace(req.ApplyID) != "" {
 		return sc, "apply_id applies to the reload question only"
 	}
-	if question != adminapi.DiagnosisQuestionTriage && (sc.RouteID != "" || sc.WindowSec != 0) {
-		return sc, "route_id and window_seconds apply to the triage question only"
+	if question != adminapi.DiagnosisQuestionBackendTLS && question != adminapi.DiagnosisQuestionTLS && question != adminapi.DiagnosisQuestionTriage && sc.RouteID != "" {
+		return sc, "route_id applies to the tls, backend_tls, and triage questions only"
+	}
+	if question != adminapi.DiagnosisQuestionTriage && sc.WindowSec != 0 {
+		return sc, "window_seconds applies to the triage question only"
 	}
 	switch q := question; q {
 	case "", adminapi.DiagnosisQuestionRoute:
@@ -178,6 +181,9 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 	case adminapi.DiagnosisQuestionTLS:
 		sc.Question = q
 		return normalizeTLSDiagnosisScope(sc, req)
+	case adminapi.DiagnosisQuestionBackendTLS:
+		sc.Question = q
+		return normalizeBackendTLSDiagnosisScope(sc, req)
 	case adminapi.DiagnosisQuestionTriage:
 		sc.Question = q
 		return normalizeTriageScope(sc, req)
@@ -205,7 +211,7 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 			return sc, ""
 		}
 	default:
-		return sc, "question must be route, cache, upstream, traffic, waf, reload, disk, tls, grpc, triage or lifecycle"
+		return sc, "question must be route, cache, upstream, traffic, waf, reload, disk, tls, backend_tls, grpc, triage or lifecycle"
 	}
 	if sc.EventID != "" || sc.TraceID != "" {
 		return sc, "event_id and trace_id apply to the waf question only"
@@ -278,6 +284,12 @@ func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.D
 		mayReadHistory := callerHas(r, rbac.ObservabilityRead)
 		return s.diagnoseNativeObservation(ctx, r, scope, req, func(ctx context.Context, live server.LiveSnapshot, d adminapi.Diagnosis, authorized func() bool) adminapi.Diagnosis {
 			return s.readTLSDiagnosis(ctx, live, d, authorized, mayCheck, mayReadHistory)
+		})
+	}
+	if scope.Question == adminapi.DiagnosisQuestionBackendTLS {
+		mayObserve, mayReadNames := callerHas(r, rbac.ObservabilityRead), callerHas(r, rbac.ConfigRead)
+		return s.diagnoseNativeObservation(ctx, r, scope, req, func(ctx context.Context, live server.LiveSnapshot, d adminapi.Diagnosis, authorized func() bool) adminapi.Diagnosis {
+			return s.readBackendTLSDiagnosis(ctx, live, d, authorized, mayObserve, mayReadNames)
 		})
 	}
 	live := s.liveSnapshot()

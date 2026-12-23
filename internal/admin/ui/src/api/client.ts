@@ -4953,6 +4953,7 @@ export type DiagnoseQuestion =
   | "reload"
   | "disk"
   | "tls"
+  | "backend_tls"
   | "grpc"
   | "triage"
   | "lifecycle";
@@ -4969,6 +4970,7 @@ export interface DiagnoseInput {
   path?: string;
   pool?: string;
   pool_scheme?: "http" | "https";
+  route_id?: string;
   event_id?: string;
   trace_id?: string;
   apply_id?: string;
@@ -4979,7 +4981,6 @@ export interface DiagnoseInput {
   request_id?: string;
   intended_target?: string;
   sent_under?: DiagnosisTarget;
-  route_id?: string;
   window_seconds?: number;
 }
 

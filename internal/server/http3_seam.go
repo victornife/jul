@@ -53,7 +53,8 @@ type h3Limits struct {
 	// (idle_timeout).
 	idleTimeout time.Duration
 	// connLimit caps concurrently served QUIC connections (max_conns).
-	connLimit int
+	connLimit  int
+	clientAuth clientAuthRecorder
 }
 
 // CheckHTTP3 reports whether the configuration can be served by this binary with
