@@ -874,6 +874,111 @@ describe("diagnose panel", () => {
     expect(screen.queryByLabelText("Typed patch export")).not.toBeInTheDocument();
   });
 
+  it("does not hand off a WASM revision with a substituted staged filename", async () => {
+    const d = s1Finding();
+    delete d.scope.intended_target;
+    d.conclusion = "observed";
+    const installed = `sha256:${"a".repeat(64)}`;
+    const pin = "b".repeat(64);
+    const intent = {
+      owner_reference: "fixture-owner",
+      plugin_revision: {
+        history_id: "prior-history",
+        filename: "prior.wasm",
+        digest: `sha256:${pin}`,
+      },
+    };
+    d.evidence = [
+      {
+        type: "observed",
+        source: "access_log.tail",
+        fact: "plugin_outcome",
+        route_id: "plugin-route",
+        plugin_outcome: {
+          plugin: "guest",
+          digest: installed,
+          abi: "jul-abi/v1",
+          phase: "request",
+          outcome: "guest_exit",
+        },
+      },
+    ];
+    const review = {
+      ...routeProposal(),
+      schema: "jul.selective-proposal.v1",
+      action: "review",
+      state: "reviewed",
+      operation: undefined,
+      finding_code: d.code,
+      selective: {
+        recipe: "plugin_revision",
+        intent,
+        review_id: "prv2_fixture",
+        edit: {
+          resource: "plugin-route",
+          field: "plugin.module_revision",
+          before: installed,
+          after: intent.plugin_revision.digest,
+        },
+        route_consumers: [
+          {
+            route_id: "plugin-route",
+            listen: "127.0.0.1:18081",
+            server_names: [],
+            match: "exact",
+            path: "/api/",
+          },
+        ],
+        evidence: d.evidence,
+        evidence_expires_at: "2099-01-01T00:00:00Z",
+        verification: "Observe the expected application response.",
+        recovery: "Review History.",
+      },
+    };
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (requestPath(input) === "/api/v1/diagnose") return Promise.resolve(json(d));
+      expect(requestPath(input)).toBe("/api/v1/diagnose/proposal");
+      const body = requestBody(init);
+      expect(body).toMatchObject({ selective: { recipe: "plugin_revision", intent } });
+      if (body.action === "review") return Promise.resolve(json(review));
+      expect(body).toMatchObject({
+        action: "export",
+        selective: { review_id: review.selective.review_id },
+      });
+      return Promise.resolve(
+        json({
+          ...review,
+          action: "export",
+          state: "exported",
+          patch_operation: {
+            op: "plugin_set_revision",
+            plugin_revision: { name: "guest", path: "/staged/substituted.wasm", sha256: pin },
+          },
+        }),
+      );
+    });
+    renderDiagnosePanel();
+    for (const [label, value] of [
+      ["Host (with port when not 80/443)", d.scope.host],
+      ["Path (no query)", d.scope.path],
+      ["Request ID (X-Request-ID)", d.scope.request_id],
+    ] as const)
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    expect(await screen.findByText(/WASM guest_exit/)).toBeVisible();
+    for (const [label, value] of [
+      ["Operator-confirmed owner or approval reference", intent.owner_reference],
+      ["Prior managed History snapshot ID", intent.plugin_revision.history_id],
+      ["Staged WASM filename", intent.plugin_revision.filename],
+      ["Approved module SHA-256 digest", intent.plugin_revision.digest],
+    ] as const)
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    fireEvent.click(screen.getByRole("button", { name: "Review correction" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Revalidate and export patch" }));
+    expect(await screen.findByText(/Proposal unavailable/)).toBeVisible();
+    expect(screen.queryByLabelText("Typed patch export")).not.toBeInTheDocument();
+  });
+
   it("revalidates a typed rate export, then rejects it without making a native request", async () => {
     const d = s1Finding();
     d.code = "traffic.decision_observed";
