@@ -415,6 +415,21 @@ func TestRenderHelpersCoverAllLocalShapes(t *testing.T) {
 	})
 }
 
+func TestRemotePreflightErrorPrintsDiagnosisReference(t *testing.T) {
+	const ref = "preflight_0123456789abcdef0123456789abcdef"
+	api := &adminclient.APIError{Envelope: adminapi.Envelope{Error: adminapi.Body{
+		Code: adminapi.CodeInvalidRequest, Message: "Module rejected in preflight.",
+		Details: adminapi.Details{DiagnosisRef: ref},
+	}}}
+	withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
+		code := renderRemoteError(false, "config apply", api, "")
+		want := "diagnosis_ref: " + ref + " (jul diagnose --question reload --apply-id " + ref + ")"
+		if code == 0 || out.Len() != 0 || !strings.Contains(errOut.String(), want) {
+			t.Fatalf("exit %d, stdout %q, stderr %q; want failure with %q", code, out, errOut, want)
+		}
+	})
+}
+
 func TestInvalidFlagJSONHasNoStderrNoise(t *testing.T) {
 	withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
 		code := cmdRemoteStatus([]string{"--json", "--definitely-invalid"})
