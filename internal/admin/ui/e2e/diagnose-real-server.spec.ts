@@ -3698,7 +3698,8 @@ for (const authority of ["file_owned", "managed"] as const) {
     const dir = await mkdtemp(resolve(await realpath(tmpdir()), "jul-change-e2e-"));
     const packaged = process.env.JUL_S1_CONSOLE_BIN;
     const binary = resolve(packaged ?? resolve(dir, "jul"));
-    const path = "/affected";
+    const path = "/app/page";
+    const sentPath = "/app//page";
     const token = randomUUID();
     const statusToken = randomUUID();
     const env = {
@@ -3830,7 +3831,7 @@ proxy_pass = "http://${failing}"
         expect(result.status(), await result.text()).toBe(200);
         return result.json();
       };
-      const base = { question: "change", host: listen, listen, path, route_id: "affected" };
+      const base = { question: "change", host: listen, listen, path: sentPath, route_id: "affected" };
       const change = async (overrides: object = {}) => {
         const response = await client.post(diagnoseURL, { data: { ...base, ...overrides } });
         expect(response.status(), await response.text()).toBe(200);
@@ -3858,7 +3859,7 @@ proxy_pass = "http://${failing}"
       const start = await change();
       const sourceVersion = start.change?.disk?.source_version;
       if (!sourceVersion) throw new Error("missing original source identity");
-      expect(await send(`${path}?qualification=before`, "before-change")).toBe(200);
+      expect(await send(`${sentPath}?qualification=before`, "before-change")).toBe(200);
       expect(await send("/unrelated", "unrelated-before")).toBe(502);
       let operation: string | undefined;
       let recovery: string | undefined;
@@ -3879,7 +3880,7 @@ proxy_pass = "http://${failing}"
       await expect.poll(async () => (await change(original)).change?.route?.state, {
         timeout: 20_000, intervals: [500, 1000],
       }).toBe("no_traffic");
-      expect(await send(path, "failed-change")).toBe(502);
+      expect(await send(sentPath, "failed-change")).toBe(502);
       expect(await send("/control", "control-during")).toBe(200);
       expect(await send("/unrelated", "unrelated-after")).toBe(502);
       let fileComparison;
@@ -3947,7 +3948,7 @@ proxy_pass = "http://${failing}"
       await expect.poll(async () => (await change(expected)).change?.route?.state, {
         timeout: 20_000, intervals: [500, 1000],
       }).toBe("no_traffic");
-      const cachePath = `${path}?qualification=restore`;
+      const cachePath = `${sentPath}?qualification=restore`;
       expect(await send(cachePath, "cache-recovery-warm", "MISS")).toBe(200);
       expect(await send("/control", "control-after")).toBe(200);
       originUnavailable = true;
@@ -3966,7 +3967,7 @@ proxy_pass = "http://${failing}"
       });
       expect((await change(cached)).change?.route_check?.response_source).toBeUndefined();
       originUnavailable = false;
-      expect(await send(`${path}?qualification=origin`, "recovered-change", "MISS")).toBe(200);
+      expect(await send(`${sentPath}?qualification=origin`, "recovered-change", "MISS")).toBe(200);
       expect(await send("/control", "control-confirmed")).toBe(200);
       const post = { ...expected, change: { ...refs, route_request_id: "recovered-change", control_request_id: "control-confirmed" } };
       await expect.poll(async () => (await change(post)).code, { timeout: 7500, intervals: [500] }).toBe("change.recovery_verified");
@@ -3977,7 +3978,7 @@ proxy_pass = "http://${failing}"
       await page.getByRole("radio", { name: "What changed, and is recovery verified?" }).press("Space");
       for (const [label, value] of [
         ["Host (with port when not 80/443)", listen], ["Listener (optional)", listen],
-        ["Path (no query)", path], ["Stable affected route ID", "affected"],
+        ["Path (no query)", sentPath], ["Stable affected route ID", "affected"],
         ["Original managed apply ID (optional)", operation ?? ""], ["Managed rollback apply ID (optional)", recovery ?? ""],
         ["Expected restored source fingerprint", sourceVersion], ["Expected boot_id (optional)", start.target.boot_id],
         ["Prior file-owned activation", recovery ? "" : String(prior)],
@@ -3991,7 +3992,7 @@ proxy_pass = "http://${failing}"
       await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
       const browser = DiagnosisSchema.parse(await (await readByBrowser).json());
       const command = cli("diagnose", "--question", "change", "--host", listen, "--listen", listen,
-        "--path", path, "--route-id", "affected", "--target-boot", start.target.boot_id,
+        "--path", sentPath, "--route-id", "affected", "--target-boot", start.target.boot_id,
         "--restored-source-version", sourceVersion, "--control-route-id", "control",
         "--route-request-id", "recovered-change", "--control-request-id", "control-confirmed",
         ...(operation && recovery ? ["--apply-id", operation, "--recovery-apply-id", recovery] :

@@ -784,7 +784,9 @@ operation. Neither a later failure nor a matching fingerprint proves cause.
 
 To compare traffic, enter the current route request ID and, for a current
 publication, an optional prior route request ID. Jul checks that the completed
-requests match the same method, host, path and listener, and that the earlier
+requests match the same method, host, path and listener. You can enter the path
+as sent, including repeated slashes; lookup applies the same normalization as
+exact-request lifecycle diagnosis. Jul also checks that the earlier
 request belongs to the preceding serving publication. A rejected candidate
 can consume a generation number without serving. A missing or duplicate
 match does not establish a comparison.

@@ -539,7 +539,9 @@ families:
       restore, actual restart, incomplete postcondition or superseded receipt does
       not verify recovery. A cache hit during an origin outage does not verify
       upstream recovery. A listener staging rejection can skip an allocated
-      generation without replacing the prior serving publication. An unrelated
+      generation without replacing the prior serving publication. Both
+      authorities match the original repeated-slash path for preceding and
+      current traffic, including CLI/API/Console recovery verification. An unrelated
       failure is not attributed to publication.
     evidence: ../examples/ask-jul-baseline/diagnose/verify-recover.md
 

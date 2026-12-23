@@ -226,7 +226,8 @@ func (s *Server) readChangeRequests(ctx context.Context, live server.LiveSnapsho
 	if obs.State != diagnose.ObservationRead {
 		return obs
 	}
-	key := diagnoseKey(scope)
+	sim, _ := s.simulateServing(live, scope)
+	key := diagnosisExchangeKey(scope, sim)
 	current := entries[ref.RouteRequestID]
 	now := time.Now()
 	bound := func(id, route, listen string, matchPath bool) (observability.LogEntry, bool) {
