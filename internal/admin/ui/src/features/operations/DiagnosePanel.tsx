@@ -1739,6 +1739,7 @@ export function DiagnosePanel() {
               cacheEnabled
               tagHeaders={[]}
               initialExactURL={finding.cache_purge_review.selector}
+              diagnosisToken={finding.cache_purge_review.token}
             />
           </Suspense>
         </details>

@@ -1982,7 +1982,8 @@ a provider. See [Ask Jul](ask-jul.md#diagnose-a-request) and the
 
 When a reuse refusal is tied to a current request and a stable route, Diagnose
 can offer **Review exact URL cache invalidation** in Console and a
-`jul cache purge --preview --url … --route-id …` next check in the CLI.
+`jul cache purge --preview --url … --route-id … --diagnosis-token …` next check in the CLI.
+Take the opaque token from `cache_purge_review.token` in the JSON finding.
 This requires `cache:purge` in addition to the permissions used to read cache
 decisions and request evidence. Path-only samples, background refreshes,
 query-bearing URLs, stale or ambiguous evidence, and foreign-route ownership
@@ -1990,7 +1991,9 @@ refusals do not offer this handoff.
 
 Confirm the URL, review the native preview's selector and matched
 representations, then approve execution separately with its preview token
-and an idempotency key. The route ID validates configured hostname scope; it
+and an idempotency key. Jul checks the diagnosed serving publication at
+preview and again at execution. If a reload changes it, diagnose the
+request again rather than reusing the diagnosis or preview token. The route ID validates configured hostname scope; it
 does not isolate the purge to one route's representations of a shared URL.
 Invalidation removes cached copies, not the rule that refused reuse. Check
 the terminal operation receipt, then use fresh authorized requests to check

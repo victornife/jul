@@ -118,6 +118,11 @@ func echoFileDescriptorProto(t testing.TB) *descriptorpb.FileDescriptorProto {
 // set, the file is registered globally and gRPC server reflection is enabled.
 func startEchoServer(t testing.TB, fd protoreflect.FileDescriptor, withReflection bool) string {
 	t.Helper()
+	return startEchoServerWithWireFixture(t, fd, withReflection, false)
+}
+
+func startEchoServerWithWireFixture(t testing.TB, fd protoreflect.FileDescriptor, withReflection, wireFixture bool) string {
+	t.Helper()
 	reqDesc := fd.Services().Get(0).Methods().Get(0).Input()
 	respDesc := fd.Services().Get(0).Methods().Get(0).Output()
 
@@ -192,7 +197,28 @@ func startEchoServer(t testing.TB, fd protoreflect.FileDescriptor, withReflectio
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	go func() { _ = srv.Serve(lis) }()
+	if wireFixture {
+		protocols := new(http.Protocols)
+		protocols.SetUnencryptedHTTP2(true)
+		h := &http.Server{Protocols: protocols, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("fixture-empty-unary") != "true" {
+				srv.ServeHTTP(w, r)
+				return
+			}
+			if _, err := io.Copy(io.Discard, r.Body); err != nil {
+				t.Error(err)
+				return
+			}
+			w.Header().Set("Content-Type", "application/grpc")
+			w.Header().Set("Trailer", "Grpc-Status")
+			w.WriteHeader(http.StatusOK)
+			w.Header().Set("Grpc-Status", "0")
+		})}
+		go func() { _ = h.Serve(lis) }()
+		t.Cleanup(func() { _ = h.Close() })
+	} else {
+		go func() { _ = srv.Serve(lis) }()
+	}
 	t.Cleanup(srv.Stop)
 	return lis.Addr().String()
 }
@@ -292,7 +318,7 @@ func TestGRPCOperatorBackendFixture(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "api.pb"), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	addr := startEchoServer(t, fd, false)
+	addr := startEchoServerWithWireFixture(t, fd, false, true)
 	if err := os.WriteFile(filepath.Join(dir, "backend-addr.tmp"), []byte(addr), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -309,6 +335,11 @@ func TestGRPCOperatorBackendFixture(t *testing.T) {
 // and uses server reflection instead.
 func newEchoTranscoder(t testing.TB, reflect bool) *Transcoder {
 	t.Helper()
+	return newEchoTranscoderWithBackend(t, reflect, startEchoServer)
+}
+
+func newEchoTranscoderWithBackend(t testing.TB, reflect bool, start func(testing.TB, protoreflect.FileDescriptor, bool) string) *Transcoder {
+	t.Helper()
 	fdp := echoFileDescriptorProto(t)
 	set := &descriptorpb.FileDescriptorSet{File: []*descriptorpb.FileDescriptorProto{fdp}}
 	files, err := filesFromSet(set)
@@ -320,7 +351,7 @@ func newEchoTranscoder(t testing.TB, reflect bool) *Transcoder {
 		t.Fatalf("find echo file: %v", err)
 	}
 
-	addr := startEchoServer(t, fd, reflect)
+	addr := start(t, fd, reflect)
 
 	cfg := config.GRPCTranscodeConfig{Target: addr}
 	if reflect {
@@ -441,7 +472,7 @@ func TestTranscodedUnaryRetainsRequestOutcome(t *testing.T) {
 		{"invalid body", "/v1/echo", "{", "mapping_rejected", ""},
 		{"success", "/v1/echo", `{"message":"success"}`, "application_status", "OK"},
 		{"backend not found", "/v1/echo", `{"message":"fail"}`, "application_status", "NotFound"},
-		{"backend unavailable status", "/v1/echo", `{"message":"unavailable"}`, "application_status", "Unavailable"},
+		{"status with ambiguous origin", "/v1/echo", `{"message":"unavailable"}`, "unattributed", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var got middleware.GRPCRequestOutcome
@@ -450,8 +481,46 @@ func TestTranscodedUnaryRetainsRequestOutcome(t *testing.T) {
 			tr.ServeHTTP(httptest.NewRecorder(), req)
 			got = middleware.UpstreamAttemptsFrom(req.Context()).GRPC
 			if got.Mode != "transcoded" || got.Outcome != tc.outcome || got.Status != tc.status ||
-				len(got.Descriptor) != 64 || (got.Backend != "") != (tc.status != "") {
+				len(got.Descriptor) != 64 || (got.Backend != "") != (tc.outcome != "mapping_rejected") {
 				t.Fatalf("request outcome = %+v, want %s / %s", got, tc.outcome, tc.status)
+			}
+		})
+	}
+}
+
+func TestTranscodedUnaryDoesNotAttributeLocallyGeneratedStatus(t *testing.T) {
+	for _, tc := range []struct {
+		wire, outcome, status string
+		httpStatus            int
+	}{
+		{"0", "unattributed", "", http.StatusInternalServerError},
+		{"5", "application_status", "NotFound", http.StatusNotFound},
+	} {
+		t.Run(tc.wire, func(t *testing.T) {
+			backend := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if _, err := io.Copy(io.Discard, r.Body); err != nil {
+					t.Error(err)
+					return
+				}
+				w.Header().Set("Content-Type", "application/grpc")
+				w.Header().Set("Trailer", "Grpc-Status")
+				w.WriteHeader(http.StatusOK)
+				w.Header().Set("Grpc-Status", tc.wire)
+			}))
+			backend.Config.Protocols = new(http.Protocols)
+			backend.Config.Protocols.SetUnencryptedHTTP2(true)
+			backend.Start()
+			defer backend.Close()
+			tr := newEchoTranscoderWithBackend(t, false, func(testing.TB, protoreflect.FileDescriptor, bool) string {
+				return backend.Listener.Addr().String()
+			})
+			req := httptest.NewRequest(http.MethodPost, "/v1/echo", strings.NewReader(`{"message":"hello"}`))
+			req = req.WithContext(middleware.WithUpstreamReason(req.Context()))
+			response := httptest.NewRecorder()
+			tr.ServeHTTP(response, req)
+			got := middleware.UpstreamAttemptsFrom(req.Context()).GRPC
+			if response.Code != tc.httpStatus || got.Outcome != tc.outcome || got.Status != tc.status {
+				t.Fatalf("HTTP %d, outcome %+v; want HTTP %d, %s / %s", response.Code, got, tc.httpStatus, tc.outcome, tc.status)
 			}
 		})
 	}

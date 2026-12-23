@@ -617,6 +617,18 @@ func (grpcWireStats) TagConn(ctx context.Context, _ *stats.ConnTagInfo) context.
 
 func (grpcWireStats) HandleConn(context.Context, stats.ConnStats) {}
 
+// grpc-go's stats handler sees trailers but not the wire status. Only codes
+// reserved for applications can be attributed from the returned error.
+func applicationOnlyGRPCStatus(code codes.Code) bool {
+	switch code {
+	case codes.InvalidArgument, codes.NotFound, codes.AlreadyExists, codes.FailedPrecondition,
+		codes.Aborted, codes.OutOfRange, codes.DataLoss:
+		return true
+	default:
+		return false
+	}
+}
+
 // dial creates a lazy gRPC client connection over TLS or h2c. The passthrough
 // scheme dials the address directly; the TLS policy determines who must answer.
 func dial(addr string, useTLS bool, policy *backendtls.Policy) (*grpc.ClientConn, error) {
@@ -736,9 +748,7 @@ func (t *Transcoder) serveUnary(w http.ResponseWriter, r *http.Request, rt *rout
 				switch {
 				case ctx.Err() != nil:
 					diagnostic.Outcome = "unattributed"
-				// grpc-go can synthesize Unknown without grpc-status, and
-				// Internal when the status details contradict the wire code.
-				case wire.trailer.Load() && !wire.details.Load() && code > codes.OK && code <= codes.Unauthenticated && code != codes.Unknown:
+				case wire.trailer.Load() && !wire.details.Load() && applicationOnlyGRPCStatus(code):
 					diagnostic.Outcome, diagnostic.Status = "application_status", code.String()
 				case wire.trailer.Load() || code != codes.Unavailable:
 					diagnostic.Outcome = "unattributed"
