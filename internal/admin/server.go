@@ -401,7 +401,9 @@ type Deps struct {
 	// server. Used by PendingRestartCheck to evaluate listener rebind against
 	// actually-bound addresses rather than the on-disk baseline.
 	LiveSnapshot func() server.LiveSnapshot
-	PoolHealth   func(uint64, upstream.PoolSnapshotKey, int) (upstream.PoolHealth, bool, func() bool)
+	// TryPinServingPublication returns nil when a serving publication is in progress.
+	TryPinServingPublication func() (release func())
+	PoolHealth               func(uint64, upstream.PoolSnapshotKey, int) (upstream.PoolHealth, bool, func() bool)
 
 	// StreamStatus reports the most recent L4 stream-proxy reload outcome for the
 	// Console Overview. Because stream listeners reload asynchronously after the
