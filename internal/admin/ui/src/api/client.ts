@@ -2425,11 +2425,12 @@ export interface CachePurgeResponse {
 export async function previewCachePurge(
   selector: CacheSelector,
   includeSamples = true,
+  diagnosisToken?: string,
 ): Promise<CachePurgePreviewResponse> {
   const data = await api<CachePurgePreviewResponse>("/v1/cache/purge/preview", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ selector, include_samples: includeSamples }),
+    body: JSON.stringify({ selector, include_samples: includeSamples, diagnosis_token: diagnosisToken }),
   });
   return {
     ...data,

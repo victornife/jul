@@ -614,7 +614,7 @@ describe("CacheInvalidationPanel full operator workflow (#621)", () => {
       return Promise.resolve(new Response("{}"));
     });
     globalThis.fetch = fetchMock;
-    renderWorkflow({ initialExactURL: exact });
+    renderWorkflow({ initialExactURL: exact, diagnosisToken: "diagnosis-token" });
     expect(screen.queryByLabelText("Invalidation selector kind")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Preview invalidation scope" }));
     expect(await screen.findByText("The native preview did not return a bound, narrow invalidation."))

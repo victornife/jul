@@ -205,6 +205,7 @@ type Diagnosis struct {
 // token, purge approval, or claim that a stored object exists.
 type DiagnosisCachePurgeReview struct {
 	Selector CacheSelector `json:"selector"`
+	Token    string        `json:"token,omitempty"`
 }
 
 // DiagnosisScope is the normalized request the finding describes.

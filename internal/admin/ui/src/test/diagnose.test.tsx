@@ -1376,7 +1376,7 @@ describe("diagnose panel", () => {
     globalThis.fetch = vi.fn(() => Promise.resolve(json({
       ...cacheFinding(),
       code: "cache.reuse_refused_observed",
-      cache_purge_review: { selector },
+      cache_purge_review: { selector, token: "diagnosis-token" },
     })));
     renderDiagnosePanel();
     fireEvent.click(screen.getByLabelText("Why did the cache bypass, store or reuse it?"));
