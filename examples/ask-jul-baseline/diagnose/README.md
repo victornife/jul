@@ -69,7 +69,7 @@ is independently refused storage with `no-store`.
 | Evidence and grant | Handoff |
 | --- | --- |
 | Current request, matching access record, stable route, exact queryless URL, inspect/read grants and `cache:purge` | Native exact-URL preview only |
-| Path-only sample, background refresh, missing or stale request, ambiguous route, unsupported selector | No purge handoff |
+| Path-only sample, background refresh, missing or stale request, duplicate request ID, ambiguous route, unsupported selector | No purge handoff |
 | `cache:inspect` without `cache:purge`, or purge without access to the diagnosis evidence | No diagnosis handoff; the native endpoints enforce their own grants |
 | Changed selector or removed route | The native workflow rejects the preview token or selector |
 | Changed route policy with the same stable route ID | Stale request evidence cannot offer a new invalidation handoff |
