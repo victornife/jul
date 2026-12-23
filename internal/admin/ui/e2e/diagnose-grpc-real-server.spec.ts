@@ -443,8 +443,10 @@ descriptor_set = ${JSON.stringify(controlDescriptor)}
           expect(offline.status).toBe(503);
           await offline.body?.cancel();
           await diagnose("grpc-offline", "grpc.transport_failure");
-          const lean = resolve(dir, "jul-lean");
-          build(["build", "-o", lean, "./cmd/jul"]);
+          const lean = resolve(process.env.JUL_SELECTIVE_LEAN_BIN ?? resolve(dir, "jul-lean"));
+          if (!process.env.JUL_SELECTIVE_LEAN_BIN) {
+            build(["build", "-o", lean, "./cmd/jul"]);
+          }
           const plain =
             original.slice(0, original.indexOf("[servers.locations.grpc_transcode]")) +
             "return = 204\n";
