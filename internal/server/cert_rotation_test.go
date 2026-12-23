@@ -11,8 +11,11 @@ import (
 	"crypto/x509"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"os"
+	"runtime"
 	"testing"
 	"time"
 
@@ -36,6 +39,97 @@ func TestClientTLSMaterialKeepsExpiredLeafAndRejectsNonLoopbackChecks(t *testing
 	}
 	if got := bound.CheckClientTLS(t.Context(), "expired.example", material); got != "unsupported_listener" {
 		t.Fatalf("wildcard listener check = %q", got)
+	}
+}
+
+func TestClientTLSDoesNotAttributeMissingOrUnverifiedMaterial(t *testing.T) {
+	const name = "isolated.example"
+	for _, tc := range []struct {
+		name  string
+		bound BoundListenerInfo
+	}{
+		{"no TLS provider", BoundListenerInfo{}},
+		{"dynamic provider", BoundListenerInfo{certProvider: &certProviderHolder{p: certProviderFunc(func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+			t.Fatal("diagnosis must not invoke a dynamic provider")
+			return nil, nil
+		})}}},
+		{"empty static provider", BoundListenerInfo{certProvider: &certProviderHolder{p: &fileCertProvider{}}}},
+		{"unparseable leaf", BoundListenerInfo{certProvider: &certProviderHolder{p: &fileCertProvider{fallbck: &tls.Certificate{Certificate: [][]byte{{0}}}}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if material, ok := tc.bound.ClientTLSMaterial(name); ok || material != (ClientTLSMaterial{}) {
+				t.Fatalf("unexpected installed material: %+v", material)
+			}
+		})
+	}
+	if matchesClientTLSLeaf(nil, ClientTLSMaterial{}) {
+		t.Fatal("empty peer chain cannot prove the selected leaf")
+	}
+
+	for _, tc := range []struct {
+		name   string
+		mode   string
+		status string
+	}{
+		{"closed listener", "close", "connection_failed"},
+		{"plaintext connection", "plain", "unattributed_handshake_failure"},
+		{"untrusted leaf", "tls", "unknown_authority"},
+		{"expired leaf", "expired", "invalid_validity_period"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.mode == "expired" && runtime.GOOS != "linux" {
+				t.Skip("system certificate verification can prioritize untrusted roots over expiry")
+			}
+			now := time.Now()
+			start, end := now.Add(-time.Hour), now.Add(time.Hour)
+			if tc.mode == "expired" {
+				start, end = now.Add(-2*time.Hour), now.Add(-time.Hour)
+			}
+			cert, key := writeSelfSignedWindow(t, t.TempDir(), "selected", start, end, name)
+			leaf, err := tls.LoadX509KeyPair(cert, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaf.Leaf = nil // Providers may retain only encoded certificate bytes.
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			bound := BoundListenerInfo{
+				tlsCheckAddr: netip.MustParseAddrPort(listener.Addr().String()),
+				certProvider: &certProviderHolder{p: &fileCertProvider{fallbck: &leaf}},
+			}
+			material, ok := bound.ClientTLSMaterial(name)
+			if !ok || !material.NameMatches || material.Fingerprint != fmt.Sprintf("%x", sha256.Sum256(leaf.Certificate[0])) {
+				t.Fatalf("encoded leaf identity was not selected: %+v", material)
+			}
+			if tc.mode == "close" {
+				_ = listener.Close()
+			} else {
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					conn, err := listener.Accept()
+					if err != nil {
+						return
+					}
+					defer conn.Close()
+					_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+					if tc.mode == "plain" {
+						_, _ = io.WriteString(conn, "HTTP/1.1 400 Bad Request\r\n\r\n")
+						return
+					}
+					_ = tls.Server(conn, &tls.Config{Certificates: []tls.Certificate{leaf}}).Handshake()
+				}()
+				defer func() { _ = listener.Close(); <-done }()
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			if got := bound.CheckClientTLS(ctx, name, material); got != tc.status {
+				t.Fatalf("check = %q, want %q", got, tc.status)
+			}
+		})
 	}
 }
 
