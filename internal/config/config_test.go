@@ -1347,6 +1347,46 @@ func TestValidateGRPCTranscode(t *testing.T) {
 			t.Errorf("valid grpc_transcode rejected: %v", err)
 		}
 	})
+	for _, tc := range []struct {
+		name string
+		edit func(*GRPCTranscodeConfig)
+		want string
+	}{
+		{"pinned literal unary binding", nil, ""},
+		{"reflection cannot back a pinned binding", func(g *GRPCTranscodeConfig) {
+			g.DescriptorSet, g.UseReflection = "", true
+		}, "a file-backed descriptor_set is required"},
+		{"malformed digest", func(g *GRPCTranscodeConfig) {
+			g.UnaryMapping.DescriptorSHA256 = strings.Repeat("A", 64)
+		}, "must be a lowercase SHA-256 digest"},
+		{"path template is not a literal path", func(g *GRPCTranscodeConfig) {
+			g.UnaryMapping.Path = "/v1/{id}"
+		}, "an HTTP method and a literal path are required"},
+		{"same RPC is not a replacement", func(g *GRPCTranscodeConfig) {
+			g.UnaryMapping.ToRPC = g.UnaryMapping.FromRPC
+		}, "two distinct RPC names are required"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := &GRPCTranscodeConfig{
+				Target: "grpcbackend", DescriptorSet: descFile,
+				UnaryMapping: &GRPCUnaryMapping{
+					DescriptorSHA256: strings.Repeat("a", 64), Method: "GET", Path: "/v1/items",
+					FromRPC: "v1.Items.List", ToRPC: "v1.Items.ListNew",
+				},
+			}
+			if tc.edit != nil {
+				tc.edit(g)
+			}
+			err := Validate(withGRPC(g, nil))
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("valid mapping rejected: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "unary_mapping") || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("validation error = %v, want %q for unary_mapping", err, tc.want)
+			}
+		})
+	}
 	t.Run("valid with reflection and host:port", func(t *testing.T) {
 		g := &GRPCTranscodeConfig{Target: "127.0.0.1:50051", UseReflection: true}
 		if err := Validate(withGRPC(g, nil)); err != nil {
