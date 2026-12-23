@@ -101,6 +101,28 @@ func TestHTTPTriageScopesAndWindows(t *testing.T) {
 	}
 }
 
+func TestHTTPTriageOrdersFailuresOnTheSameClockTick(t *testing.T) {
+	m := NewMetrics()
+	m.PrepareHTTPTriage(1, nil, nil)()
+	sampler := m.httpTriage.Load()
+	base := time.Now().Add(-2 * TriageSampleInterval)
+	sampler.shards[0].current[0].record(middleware.HTTPAdmissionRefused, 429, base, 1)
+	sampler.sample(base)
+	sampler.shards[3].current[0].record(middleware.HTTPNoEligibleBackend, 503, base, 2)
+	sampler.shards[5].current[0].record(middleware.HTTPRelayedBackend5xx, 500, base, 3)
+	sampler.sample(base.Add(TriageSampleInterval))
+	if got := m.HTTPTriage(1, TriageSampleInterval); got.State != "sampled" ||
+		got.Rows[0].Counts.LastFailure != middleware.HTTPRelayedBackend5xx ||
+		got.Rows[0].Counts.Affected != 2 {
+		t.Fatalf("equal timestamps hid the last in-window failure: %+v", got)
+	}
+	sampler.sample(base.Add(2 * TriageSampleInterval))
+	if got := m.HTTPTriage(1, TriageSampleInterval); got.State != "sampled" ||
+		got.Rows[0].Counts.LastFailure != middleware.HTTPOutcomeUnknown {
+		t.Fatalf("empty window inherited a previous failure: %+v", got)
+	}
+}
+
 func TestHTTPTriageRejectsGapAndCounterReset(t *testing.T) {
 	m := NewMetrics()
 	m.PrepareHTTPTriage(1, nil, nil)()

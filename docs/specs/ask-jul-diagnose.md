@@ -949,7 +949,10 @@ fences apply to asynchronous reads.
 The ring retains 14 five-second samples for windows of 5–60 seconds.
 Only configured keys allocate scopes (480 maximum, including buckets).
 Rankings are capped at five. The last classified failure's time is the
-completion observation time, not the start of the failed operation.
+completion observation time, not the start of the failed operation. The
+recorder orders failures across shards even when observations share a clock
+tick; sample membership comes from the captured counters, not timestamp
+comparisons.
 Capture and display never retain headers, raw queries, error text or
 request identifiers for triage.
 

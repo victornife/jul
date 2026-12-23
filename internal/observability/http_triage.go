@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"jul/internal/config"
@@ -28,12 +29,13 @@ type HTTPTriageScope struct {
 }
 
 type HTTPTriageCounts struct {
-	Requests      uint64
-	Errors        uint64
-	Affected      uint64
-	Outcomes      [middleware.HTTPOutcomeCount]uint64
-	LastFailureAt time.Time
-	LastFailure   middleware.HTTPOutcome
+	Requests       uint64
+	Errors         uint64
+	Affected       uint64
+	Outcomes       [middleware.HTTPOutcomeCount]uint64
+	LastFailureAt  time.Time
+	LastFailure    middleware.HTTPOutcome
+	lastFailureSeq uint64
 }
 
 type HTTPTriageRow struct {
@@ -66,6 +68,7 @@ type httpTriage struct {
 	index        map[HTTPTriageScope]int
 	scopes       []HTTPTriageScope
 	shards       [triageShards]httpTriageShard
+	failureSeq   atomic.Uint64
 	sampleMu     sync.Mutex
 	samples      [triageSamples]httpTriageSnapshot
 	next         int
@@ -124,31 +127,33 @@ func (t *httpTriage) record(listener, route string, o *middleware.HTTPObservatio
 	shard.mu.Lock()
 	defer shard.mu.Unlock()
 	var now time.Time
+	var seq uint64
 	if outcome != middleware.HTTPOutcomeUnknown {
 		now = time.Now()
+		seq = t.failureSeq.Add(1)
 	}
-	shard.current[0].record(outcome, status, now)
-	t.inc(shard, HTTPTriageScope{Kind: "listener", Name: listener}, outcome, status, now)
+	shard.current[0].record(outcome, status, now, seq)
+	t.inc(shard, HTTPTriageScope{Kind: "listener", Name: listener}, outcome, status, now, seq)
 	if o.Pool != "" {
-		t.inc(shard, HTTPTriageScope{Kind: "pool", Name: o.Pool, Scheme: o.Scheme}, outcome, status, now)
+		t.inc(shard, HTTPTriageScope{Kind: "pool", Name: o.Pool, Scheme: o.Scheme}, outcome, status, now, seq)
 	}
 	if t.routeLabels {
 		if strings.HasPrefix(route, "_") {
-			t.inc(shard, HTTPTriageScope{Kind: "bucket", Name: route}, outcome, status, now)
-			t.inc(shard, HTTPTriageScope{Kind: "bucket", Name: route, Listener: listener}, outcome, status, now)
+			t.inc(shard, HTTPTriageScope{Kind: "bucket", Name: route}, outcome, status, now, seq)
+			t.inc(shard, HTTPTriageScope{Kind: "bucket", Name: route, Listener: listener}, outcome, status, now, seq)
 		} else {
-			t.inc(shard, HTTPTriageScope{Kind: "route", Name: route, Listener: listener}, outcome, status, now)
+			t.inc(shard, HTTPTriageScope{Kind: "route", Name: route, Listener: listener}, outcome, status, now, seq)
 		}
 	}
 }
 
-func (t *httpTriage) inc(shard *httpTriageShard, scope HTTPTriageScope, outcome middleware.HTTPOutcome, status int, now time.Time) {
+func (t *httpTriage) inc(shard *httpTriageShard, scope HTTPTriageScope, outcome middleware.HTTPOutcome, status int, now time.Time, seq uint64) {
 	if index, ok := t.index[scope]; ok {
-		shard.current[index].record(outcome, status, now)
+		shard.current[index].record(outcome, status, now, seq)
 	}
 }
 
-func (c *HTTPTriageCounts) record(outcome middleware.HTTPOutcome, status int, now time.Time) {
+func (c *HTTPTriageCounts) record(outcome middleware.HTTPOutcome, status int, now time.Time, seq uint64) {
 	c.Requests++
 	serverError := status >= 500 && status < 600
 	if serverError {
@@ -159,7 +164,7 @@ func (c *HTTPTriageCounts) record(outcome middleware.HTTPOutcome, status int, no
 	}
 	if outcome != middleware.HTTPOutcomeUnknown {
 		c.Outcomes[outcome]++
-		c.LastFailure, c.LastFailureAt = outcome, now
+		c.LastFailure, c.LastFailureAt, c.lastFailureSeq = outcome, now, seq
 	}
 }
 
@@ -204,8 +209,8 @@ func (t *httpTriage) sample(now time.Time) {
 			for k, count := range src.Outcomes {
 				dst.Outcomes[k] += count
 			}
-			if src.LastFailureAt.After(dst.LastFailureAt) {
-				dst.LastFailure, dst.LastFailureAt = src.LastFailure, src.LastFailureAt
+			if src.lastFailureSeq > dst.lastFailureSeq {
+				dst.LastFailure, dst.LastFailureAt, dst.lastFailureSeq = src.LastFailure, src.LastFailureAt, src.lastFailureSeq
 			}
 		}
 		t.shards[i].mu.Unlock()
@@ -283,8 +288,10 @@ func triageDelta(out HTTPTriageWindow, scopes []HTTPTriageScope, start, end http
 		b.Requests -= a.Requests
 		b.Errors -= a.Errors
 		b.Affected -= a.Affected
-		if !b.LastFailureAt.After(start.at) || b.LastFailureAt.After(end.at) {
-			b.LastFailure, b.LastFailureAt = middleware.HTTPOutcomeUnknown, time.Time{}
+		// The snapshots establish the boundary even when an observation and
+		// the opening sample received the same clock tick.
+		if b.lastFailureSeq <= a.lastFailureSeq {
+			b.LastFailure, b.LastFailureAt, b.lastFailureSeq = middleware.HTTPOutcomeUnknown, time.Time{}, 0
 		}
 		rows[i] = HTTPTriageRow{Scope: scope, Counts: b}
 	}
