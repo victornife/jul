@@ -60,6 +60,24 @@ func TestUpstreamAttemptsWithoutScopeAreNoOps(t *testing.T) {
 	}
 }
 
+func TestConflictingNativeReferencesCannotRebindTheExchange(t *testing.T) {
+	ctx := WithUpstreamReason(t.Context())
+	RecordCacheExchange(ctx, 3)
+	RecordWAFEvent(ctx, "first")
+	RecordCacheExchange(ctx, 3)
+	RecordWAFEvent(ctx, "first")
+	if got := UpstreamAttemptsFrom(ctx); got.CacheExchange != 3 || got.WAFEventID != "first" {
+		t.Fatalf("the same owner should keep its association: %+v", got)
+	}
+	RecordCacheExchange(ctx, 4)
+	RecordWAFEvent(ctx, "second")
+	RecordCacheExchange(ctx, 3)
+	RecordWAFEvent(ctx, "first")
+	if got := UpstreamAttemptsFrom(ctx); got.CacheExchange != 0 || got.WAFEventID != "" {
+		t.Fatalf("conflicting owner references must remain unbound: %+v", got)
+	}
+}
+
 func TestHTTPObservationOnlyAttributesTheResponseJulRelays(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "http://edge/", nil)
 	if got := CarryUpstreamAttempts(t.Context(), req.Context()); CollectsHTTPObservation(got) {
