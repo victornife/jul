@@ -139,6 +139,11 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 		if sc.RequestID == "" || sc.IntendedTarget != "" {
 			return sc, "traffic diagnosis requires request_id and does not take intended_target"
 		}
+	case adminapi.DiagnosisQuestionGRPC:
+		sc.Question = q
+		if sc.RequestID == "" || sc.IntendedTarget != "" {
+			return sc, "grpc diagnosis requires request_id and does not take intended_target"
+		}
 	case adminapi.DiagnosisQuestionWAF:
 		sc.Question = q
 		return normalizeWAFDiagnosisScope(sc)
@@ -189,7 +194,7 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 			return sc, ""
 		}
 	default:
-		return sc, "question must be route, cache, upstream, traffic, waf, reload, disk or tls"
+		return sc, "question must be route, cache, upstream, traffic, waf, reload, disk, tls or grpc"
 	}
 	if sc.EventID != "" || sc.TraceID != "" {
 		return sc, "event_id and trace_id apply to the waf question only"
@@ -262,6 +267,10 @@ func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.D
 		Expected:    req.Target,
 		Now:         time.Now(),
 		Provenance:  adminapi.DiagnosisProvenance{Build: s.deps.Version},
+		GRPCEnabled: s.buildCapabilities().GRPC,
+	}
+	if scope.Question == adminapi.DiagnosisQuestionGRPC && !in.GRPCEnabled {
+		return diagnose.Diagnose(in), 0, nil
 	}
 	// The router canonicalizes the path in place before the access log
 	// records it, so a record of /app//page reads /app/page.
@@ -723,7 +732,8 @@ func (s *Server) observeTail(ctx context.Context, access diagnose.ObservationSta
 
 func diagnosisLogBytes(e observability.LogEntry, raw []byte) int {
 	// These fields are intentionally excluded from the public log JSON.
-	return len(raw) + len(e.ClientPath) + len(e.ServingListener) + len(e.RouteID) + 5 + e.RateDecision.EvidenceBytes() // uint32 traffic flags and TLS
+	return len(raw) + len(e.ClientPath) + len(e.ServingListener) + len(e.RouteID) + 5 + e.RateDecision.EvidenceBytes() +
+		len(e.GRPC.Mode) + len(e.GRPC.Outcome) + len(e.GRPC.RPC) + len(e.GRPC.Descriptor) + len(e.GRPC.Status) + len(e.GRPC.Backend)
 }
 
 func diagnosisLogRecord(e observability.LogEntry) diagnose.Record {
@@ -733,6 +743,7 @@ func diagnosisLogRecord(e observability.LogEntry) diagnose.Record {
 		Generation: e.Generation, AttemptsTotal: e.AttemptsTotal,
 		AttemptsTruncated: e.AttemptsTruncated, Responder: e.Responder, RouteID: e.RouteID,
 		UpstreamNotAttempted: e.UpstreamNotAttempted,
+		GRPC:                 e.GRPC,
 		ClientPath:           e.ClientPath,
 		Traffic:              e.Traffic, RateDecision: e.RateDecision, PacingReason: e.PacingReason, Listen: e.ServingListener, TLS: e.TLS,
 	}

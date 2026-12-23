@@ -590,6 +590,19 @@ func diffLocationFields(server, key string, b, a *config.LocationConfig, beforeG
 		d.mod(DiffEntry{Kind: "backend_tls", Name: name, Before: b.BackendTLS.ServerName,
 			After: a.BackendTLS.ServerName, Detail: "Change backend_tls.server_name on route " + key}, "route "+name+" backend_tls.server_name")
 	}
+	if b.GRPCTranscode != nil && a.GRPCTranscode != nil {
+		old, next := b.GRPCTranscode.UnaryMapping, a.GRPCTranscode.UnaryMapping
+		switch {
+		case old == nil && next != nil && proposalRPC(next.FromRPC) && proposalRPC(next.ToRPC):
+			d.mod(DiffEntry{Kind: "location", Name: name, Before: next.FromRPC, After: next.ToRPC,
+				Detail: "Change grpc_transcode.unary_mapping RPC selection on route " + key},
+				"route "+name+" grpc_transcode.unary_mapping")
+		case next == nil && old != nil && proposalRPC(old.FromRPC) && proposalRPC(old.ToRPC):
+			d.mod(DiffEntry{Kind: "location", Name: name, Before: old.ToRPC, After: old.FromRPC,
+				Detail: "Change grpc_transcode.unary_mapping RPC selection on route " + key},
+				"route "+name+" grpc_transcode.unary_mapping")
+		}
+	}
 	explainLocationBackendTLS(name, beforeConfig, afterConfig, b, a, d)
 	if diffLocationResilience(server, key, b.Resilience, a.Resilience, d) {
 		d.explain(candidateExplanation(

@@ -118,6 +118,7 @@ type Record struct {
 	UpstreamNotAttempted string
 	Responder            string
 	RouteID              string
+	GRPC                 middleware.GRPCRequestOutcome
 	// ClientPath is the path the client sent when a location rewrite changed
 	// it to Path, or "". The request is correlated by the path it was sent to.
 	ClientPath   string
@@ -177,7 +178,8 @@ type Input struct {
 	// FreshRequestID is used in a copyable request when one is offered.
 	FreshRequestID string
 	// Cache is the cache question's evidence; unused for the route question.
-	Cache CacheInput
+	Cache       CacheInput
+	GRPCEnabled bool
 	// CacheInspect is the host a cache inspection for Scope selects, known
 	// before any evidence is read.
 	CacheInspect CacheInspectTarget
@@ -236,6 +238,12 @@ func Diagnose(in Input) adminapi.Diagnosis {
 		return d
 	}
 
+	if in.Scope.Question == adminapi.DiagnosisQuestionGRPC && !in.GRPCEnabled {
+		d.Code = "grpc.capability_unavailable"
+		d.Summary = "This Jul binary does not include the grpc capability."
+		d.NextCheck = next("Check the build capabilities on the intended target.", statusCheck())
+		return d
+	}
 	d.Evidence = append(d.Evidence, simulatedEvidence(in.Simulation))
 	if in.Scope.Question == adminapi.DiagnosisQuestionCache {
 		cacheFinding(&d, in)
@@ -281,9 +289,12 @@ func Diagnose(in Input) adminapi.Diagnosis {
 		rec = &obs.Matches[0]
 	}
 	contradiction := ""
-	if rec == nil || !rec.attributed() {
+	switch {
+	case in.Scope.Question == adminapi.DiagnosisQuestionGRPC:
+		// Protocol evidence is distinct from generic HTTP upstream attribution.
+	case rec == nil || !rec.attributed():
 		d.Limitations = append(d.Limitations, "The access-log tail does not record which upstream was attempted or responded, so the target is unattributed.")
-	} else {
+	default:
 		d.Evidence = append(d.Evidence, attemptEvidence(*rec)...)
 		d.Attribution, contradiction = attribution(*rec)
 		if rec.AttemptsTruncated {
@@ -320,6 +331,10 @@ func Diagnose(in Input) adminapi.Diagnosis {
 		return d
 	}
 	sel := in.Simulation.Selected
+	if in.Scope.Question == adminapi.DiagnosisQuestionGRPC {
+		grpcFinding(&d, in, sel, rec)
+		return d
+	}
 
 	if len(obs.Matches) == 1 && obs.Matches[0].Status == 0 {
 		d.Code = adminapi.DiagnosisMalformed

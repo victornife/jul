@@ -43,7 +43,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 | [Response cache](#caching) | all builds; optional `console` | qualified | qualified | partial | partial |
 | [Web application firewall](#waf) | needs `waf`; optional `console` | qualified | qualified | deferred | deferred |
 | [WebAssembly plugins](#wasm) | needs `wasm_plugins`; optional `console` | qualified | deferred | deferred | deferred |
-| [gRPC passthrough and transcoding](#grpc) | needs `grpc` | qualified | deferred | deferred | deferred |
+| [gRPC passthrough and transcoding](#grpc) | needs `grpc` | qualified | partial | partial | partial |
 | [TLS, automatic HTTPS and mTLS](#tls) | all builds; optional `acme` | qualified | partial | unavailable | unavailable |
 | [HTTP/3 over QUIC](#http3) | needs `http3`; optional `console` | qualified | unavailable | unavailable | unavailable |
 | [L4 stream proxy](#stream) | needs `stream_proxy` | qualified | unavailable | unavailable | unavailable |
@@ -154,14 +154,16 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 - **Features:** Y2-01 (gRPC ↔ JSON transcoding), Y2-04 (Native gRPC passthrough + h2c), GRPC-HC (Standard gRPC Health Checking Protocol active probes)
 - **Build:** needs `grpc`
 - **Documents:** [grpc-proxy.md](grpc-proxy.md), [grpc-transcoding.md](grpc-transcoding.md), [health.md](health.md)
-- **CLI:** `jul check`
+- **CLI:** `jul check`, `jul diagnose`, `jul propose`
+- **API:** `/api/v1/diagnose`, `/api/v1/diagnose/proposal`
+- **Console:** Operations → Diagnose
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
 | Explain | qualified | Cases: `grpc-rest-lean`, `grpc-transcoding-limits-full`, `grpc-follow-up-full`, `grpc-switch-full`, `grpc-switch-lean`. | [#804](https://github.com/victornife/jul/issues/804) |
-| Diagnose | deferred | Needs its own feature-domain tranche. | [#804](https://github.com/victornife/jul/issues/804) |
-| Propose | deferred | Needs its own feature-domain tranche. | [#804](https://github.com/victornife/jul/issues/804) |
-| Apply/Verify | deferred | Needs its own feature-domain tranche. | [#804](https://github.com/victornife/jul/issues/804) |
+| Diagnose | partial | The provider-off grpc+console fixture compares CLI, API and Console for a completed unary exchange and exercises transcoder rejection, transport loss and application status. The same fixture checks Lean CLI/API absence and compares retained native passthrough application status across CLI, API and Console under both authorities. Native requests cannot propose a mapping. | [diagnose-grpc-real-server.spec.ts](../internal/admin/ui/e2e/diagnose-grpc-real-server.spec.ts) |
+| Propose | partial | The provider-off grpc+console fixture compares CLI and Console review and export in both authorities and refuses a changed descriptor. Only one descriptor-pinned literal unary binding, with no existing override, is eligible. | [diagnose-grpc-real-server.spec.ts](../internal/admin/ui/e2e/diagnose-grpc-real-server.spec.ts) |
+| Apply/Verify | partial | The disposable fixture verifies managed publication and History rollback, owner publication and restoration in file-owned mode, the actual resulting RPC and response, unchanged GET controls, and refusal of unrelated descriptor drift during managed publication. | [diagnose-grpc-real-server.spec.ts](../internal/admin/ui/e2e/diagnose-grpc-real-server.spec.ts) |
 
 <a id="tls"></a>
 

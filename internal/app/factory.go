@@ -728,7 +728,11 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 			if c, ok := h.(io.Closer); ok {
 				gen.Stage(c)
 			}
-			if err := recordHandlerInput(h, ""); err != nil {
+			id := ""
+			if loc.RouteID != nil {
+				id = *loc.RouteID
+			}
+			if err := recordHandlerInput(h, id); err != nil {
 				return nil, err
 			}
 			return h, nil

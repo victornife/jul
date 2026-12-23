@@ -41,7 +41,7 @@ func newRemoteDiagnoseFlagSet() (*flag.FlagSet, *remoteCommon, *remoteDiagnoseFl
 	fs.StringVar(&f.scheme, "scheme", "", "request scheme: http (default) or https for TLS")
 	// Empty sends no question, so the route question also works against a
 	// server that predates the field.
-	fs.StringVar(&f.question, "question", "", "what to diagnose: route (default), cache, upstream, traffic, waf, reload, disk, or tls")
+	fs.StringVar(&f.question, "question", "", "what to diagnose: route (default), cache, upstream, traffic, waf, reload, disk, tls, or grpc")
 	fs.StringVar(&f.pool, "pool", "", "named serving upstream for --question upstream")
 	fs.StringVar(&f.poolScheme, "pool-scheme", "", "upstream transport: http (default) or https")
 	fs.StringVar(&f.eventID, "event-id", "", "Jul-issued WAF event ID")
@@ -120,6 +120,9 @@ func cmdRemoteDiagnose(args []string) int {
 	if question == adminapi.DiagnosisQuestionTraffic && strings.TrimSpace(f.requestID) == "" {
 		return renderUsageError(common.json, "diagnose", "--request-id is required for the traffic question")
 	}
+	if question == adminapi.DiagnosisQuestionGRPC && strings.TrimSpace(f.requestID) == "" {
+		return renderUsageError(common.json, "diagnose", "--request-id is required for the grpc question")
+	}
 	if wafQuestion {
 		n := 0
 		for _, id := range []string{f.eventID, f.traceID, f.requestID} {
@@ -164,7 +167,7 @@ func cmdRemoteDiagnose(args []string) int {
 		return renderRemoteError(common.json, "diagnose", err, r.RequestID)
 	}
 	switch question {
-	case adminapi.DiagnosisQuestionUpstream, adminapi.DiagnosisQuestionTraffic, adminapi.DiagnosisQuestionWAF, adminapi.DiagnosisQuestionReload, adminapi.DiagnosisQuestionDisk, adminapi.DiagnosisQuestionTLS:
+	case adminapi.DiagnosisQuestionUpstream, adminapi.DiagnosisQuestionTraffic, adminapi.DiagnosisQuestionWAF, adminapi.DiagnosisQuestionReload, adminapi.DiagnosisQuestionDisk, adminapi.DiagnosisQuestionTLS, adminapi.DiagnosisQuestionGRPC:
 		if d.Scope.Question != question {
 			return renderRemoteError(common.json, "diagnose", errors.New("the server answered a different diagnosis question"), r.RequestID)
 		}
@@ -313,6 +316,11 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 			}
 		case ev.Fact == "responder":
 			fmt.Fprintf(w, "  Responded:  %s\n", ev.Responder)
+		case ev.GRPC != nil:
+			g := ev.GRPC
+			fmt.Fprintf(w, "Observed (%s):  %s gRPC %s; route %s; RPC %s; descriptor %s; backend %s; gRPC status %s\n",
+				ev.Source, g.Mode, g.Outcome, emptyDash(ev.RouteID), emptyDash(g.RPC),
+				emptyDash(g.Descriptor), emptyDash(g.Backend), emptyDash(g.Status))
 		case ev.Type == "observed":
 			line := fmt.Sprintf("Observed (%s):  %s %s %s status %d", ev.Source, ev.Method, ev.Host, ev.Path, ev.Status)
 			if ev.UpstreamReason != "" {
@@ -323,6 +331,10 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 			}
 			if ev.Generation != 0 {
 				line += fmt.Sprintf(" in generation %d", ev.Generation)
+				if d.Scope.Question == adminapi.DiagnosisQuestionGRPC {
+					fmt.Fprintln(w, line)
+					continue
+				}
 				if ev.AttemptsTotal > 0 {
 					line += fmt.Sprintf("; %d upstream attempt(s)", ev.AttemptsTotal)
 					if ev.AttemptsTruncated {

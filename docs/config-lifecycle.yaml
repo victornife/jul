@@ -81,12 +81,12 @@ subsystems:
   worker_threads: "The GOMAXPROCS cap applied to the process."
 
 counts:
-  schema_paths: 562
-  schema_leaves: 470
-  registry_entries: 470
+  schema_paths: 568
+  schema_leaves: 475
+  registry_entries: 475
   startup_consumed: 49
   by_class:
-    hot_reload: 408
+    hot_reload: 413
     restart_required: 49
     new_listener_only: 7
     ignored_deprecated: 4
@@ -1121,6 +1121,26 @@ fields:
     subsystem: grpc_transcode
     reason: "the handler tree is rebuilt from the effective config on each successful reload"
   - path: "servers.*.locations.*.grpc_transcode.tls"
+    class: hot_reload
+    subsystem: grpc_transcode
+    reason: "the handler tree is rebuilt from the effective config on each successful reload"
+  - path: "servers.*.locations.*.grpc_transcode.unary_mapping.descriptor_sha256"
+    class: hot_reload
+    subsystem: grpc_transcode
+    reason: "the handler tree is rebuilt from the effective config on each successful reload"
+  - path: "servers.*.locations.*.grpc_transcode.unary_mapping.from_rpc"
+    class: hot_reload
+    subsystem: grpc_transcode
+    reason: "the handler tree is rebuilt from the effective config on each successful reload"
+  - path: "servers.*.locations.*.grpc_transcode.unary_mapping.method"
+    class: hot_reload
+    subsystem: grpc_transcode
+    reason: "the handler tree is rebuilt from the effective config on each successful reload"
+  - path: "servers.*.locations.*.grpc_transcode.unary_mapping.path"
+    class: hot_reload
+    subsystem: grpc_transcode
+    reason: "the handler tree is rebuilt from the effective config on each successful reload"
+  - path: "servers.*.locations.*.grpc_transcode.unary_mapping.to_rpc"
     class: hot_reload
     subsystem: grpc_transcode
     reason: "the handler tree is rebuilt from the effective config on each successful reload"

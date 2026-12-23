@@ -14,9 +14,12 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strconv"
+	"strings"
 	"time"
 
 	"golang.org/x/net/http2"
+	"google.golang.org/grpc/codes"
 
 	"jul/internal/backendtls"
 	"jul/internal/config"
@@ -130,16 +133,32 @@ type grpcRoundTripper interface {
 }
 
 func (t *grpcBalancingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	ctx := req.Context()
+	outcome := middleware.GRPCRequestOutcome{Mode: "native"}
+	if service, method, ok := strings.Cut(strings.TrimPrefix(req.URL.Path, "/"), "/"); ok &&
+		service != "" && method != "" && len(service)+len(method) < 256 &&
+		strings.Trim(service, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.") == "" &&
+		strings.Trim(method, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") == "" {
+		outcome.RPC = service + "." + method
+	}
+	record := func(kind string) {
+		outcome.Outcome = kind
+		middleware.RecordGRPCOutcome(ctx, outcome)
+	}
 	b, err := t.pool.PickKeyed(req.Context(), t.pool.AffinityKey(req), nil)
 	if err != nil {
+		record("no_eligible_backend")
 		return nil, err
 	}
+	outcome.Backend = b.Address
 	if b.URL == nil {
+		record("unattributed")
 		t.pool.RecordAttempt(b, upstream.JulPolicyFailure(""))
 		t.pool.Release(b.Backend)
 		return nil, fmt.Errorf("grpc backend network %s is not supported", b.Network)
 	}
 	if t.tlsBackend && b.URL.Scheme != "https" {
+		record("unattributed")
 		t.pool.RecordAttempt(b, upstream.JulPolicyFailure(upstream.ReasonUpstreamTLSIdentity))
 		t.pool.Release(b.Backend)
 		return nil, fmt.Errorf("grpc backend %s is not https but the route is: refusing to downgrade to h2c", b.URL.Host)
@@ -149,6 +168,11 @@ func (t *grpcBalancingTransport) RoundTrip(req *http.Request) (*http.Response, e
 
 	resp, err := t.base.RoundTrip(req)
 	if err != nil {
+		if ctx.Err() != nil {
+			record("unattributed")
+		} else {
+			record("transport_failure")
+		}
 		classification := upstream.ClassifyAttemptError(err, req.Context(), req.Context())
 		t.pool.RecordAttempt(b, classification)
 		t.pool.Release(b.Backend)
@@ -157,6 +181,21 @@ func (t *grpcBalancingTransport) RoundTrip(req *http.Request) (*http.Response, e
 	if t.onStream != nil {
 		t.onStream()
 	}
+	// ReverseProxy can flush the initial downstream headers separately from
+	// END_STREAM. Preserve a trailers-only gRPC status as terminal trailers.
+	if resp.ContentLength == 0 && resp.Header.Get("Grpc-Status") != "" {
+		if _, ok := nativeGRPCStatus(resp); ok {
+			if resp.Trailer == nil {
+				resp.Trailer = make(http.Header)
+			}
+			for _, key := range []string{"Grpc-Status", "Grpc-Message", "Grpc-Status-Details-Bin"} {
+				if values := resp.Header.Values(key); len(values) > 0 {
+					resp.Trailer[key] = values
+					resp.Header.Del(key)
+				}
+			}
+		}
+	}
 	// Hold both the health verdict and the in-flight slot until the response
 	// body ends. A client cancellation after headers is neutral; a complete
 	// application response is success; a backend-owned body error is failure.
@@ -164,11 +203,49 @@ func (t *grpcBalancingTransport) RoundTrip(req *http.Request) (*http.Response, e
 		resp.Body = http.NoBody
 	}
 	resp.Body = upstream.WrapAttemptBody(resp.Body, upstream.OwedBodyLength(resp), req.Context(), req.Context(),
-		func(classification upstream.AttemptClassification, _ error) {
+		func(classification upstream.AttemptClassification, err error) {
+			switch {
+			case classification.Health() == upstream.HealthFailure && err != nil:
+				record("transport_failure")
+			case classification.Health() == upstream.HealthSuccess:
+				if status, ok := nativeGRPCStatus(resp); ok {
+					outcome.Status = status.String()
+					record("application_status")
+				} else {
+					record("unattributed")
+				}
+			default:
+				record("unattributed")
+			}
 			t.pool.RecordAttempt(b, classification)
 			t.pool.Release(b.Backend)
 		})
 	return resp, nil
+}
+
+func nativeGRPCStatus(resp *http.Response) (codes.Code, bool) {
+	ct := resp.Header.Get("Content-Type")
+	if resp.StatusCode != http.StatusOK ||
+		(ct != "application/grpc" && !strings.HasPrefix(ct, "application/grpc+") && !strings.HasPrefix(ct, "application/grpc;")) {
+		return 0, false
+	}
+	// For a fixed-length body the health callback can run before trailer EOF.
+	if resp.ContentLength > 0 {
+		return 0, false
+	}
+	values := resp.Trailer.Values("Grpc-Status")
+	headers := resp.Header.Values("Grpc-Status")
+	if len(headers) > 0 {
+		if len(values) > 0 || resp.ContentLength != 0 {
+			return 0, false
+		}
+		values = headers
+	}
+	if len(values) != 1 {
+		return 0, false
+	}
+	n, err := strconv.ParseUint(values[0], 10, 8)
+	return codes.Code(n), err == nil && n <= uint64(codes.Unauthenticated)
 }
 
 // newGRPCTransport builds an HTTP/2 transport for the backend. For a cleartext

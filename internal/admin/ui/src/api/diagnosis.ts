@@ -28,6 +28,7 @@ export const DiagnosisEvidenceSchema = z.object({
       "certificate_selection",
       "handshake_check",
       "renewal_observation",
+      "grpc_outcome",
     ])
     .optional(),
   against: z.string().optional(),
@@ -110,6 +111,16 @@ export const DiagnosisEvidenceSchema = z.object({
       client_status: z.number().optional(),
       partial_response_delivered: z.boolean(),
       historical: z.boolean().optional(),
+    })
+    .optional(),
+  grpc_outcome: z
+    .object({
+      mode: z.enum(["native", "transcoded"]),
+      outcome: z.string(),
+      rpc: z.string().optional(),
+      descriptor_sha256: z.string().optional(),
+      grpc_status: z.string().optional(),
+      backend: z.string().optional(),
     })
     .optional(),
   cache_policy: z
@@ -227,7 +238,7 @@ export const DiagnosisSchema = z.object({
     request_id: z.string().optional(),
     intended_target: z.string().optional(),
     question: z
-      .enum(["route", "cache", "upstream", "traffic", "waf", "reload", "disk", "tls"])
+      .enum(["route", "cache", "upstream", "traffic", "waf", "reload", "disk", "tls", "grpc"])
       .optional(),
     sni: z.string().optional(),
     tls_check: z.boolean().optional(),

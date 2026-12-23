@@ -17,11 +17,11 @@ are deterministic renderings of it. Conceptual reload behavior is described in
 
 | Measure | Count |
 | --- | --- |
-| Schema paths (containers included) | 562 |
-| Schema leaves (configurable values) | 470 |
-| Registry entries | 470 |
+| Schema paths (containers included) | 568 |
+| Schema leaves (configurable values) | 475 |
+| Registry entries | 475 |
 | Startup-consumed entries | 49 |
-| Class `hot_reload` | 408 |
+| Class `hot_reload` | 413 |
 | Class `restart_required` | 49 |
 | Class `new_listener_only` | 7 |
 | Class `ignored_deprecated` | 4 |
@@ -365,6 +365,11 @@ value is compared as a digest so no secret material leaves the process.
 | `servers.*.locations.*.grpc_transcode.streaming` | `hot_reload` | `grpc_transcode` | — | the handler tree is rebuilt from the effective config on each successful reload |
 | `servers.*.locations.*.grpc_transcode.target` | `hot_reload` | `grpc_transcode` | — | the handler tree is rebuilt from the effective config on each successful reload |
 | `servers.*.locations.*.grpc_transcode.tls` | `hot_reload` | `grpc_transcode` | — | the handler tree is rebuilt from the effective config on each successful reload |
+| `servers.*.locations.*.grpc_transcode.unary_mapping.descriptor_sha256` | `hot_reload` | `grpc_transcode` | — | the handler tree is rebuilt from the effective config on each successful reload |
+| `servers.*.locations.*.grpc_transcode.unary_mapping.from_rpc` | `hot_reload` | `grpc_transcode` | — | the handler tree is rebuilt from the effective config on each successful reload |
+| `servers.*.locations.*.grpc_transcode.unary_mapping.method` | `hot_reload` | `grpc_transcode` | — | the handler tree is rebuilt from the effective config on each successful reload |
+| `servers.*.locations.*.grpc_transcode.unary_mapping.path` | `hot_reload` | `grpc_transcode` | — | the handler tree is rebuilt from the effective config on each successful reload |
+| `servers.*.locations.*.grpc_transcode.unary_mapping.to_rpc` | `hot_reload` | `grpc_transcode` | — | the handler tree is rebuilt from the effective config on each successful reload |
 | `servers.*.locations.*.grpc_transcode.use_reflection` | `hot_reload` | `grpc_transcode` | — | the handler tree is rebuilt from the effective config on each successful reload |
 | `servers.*.locations.*.headers.*` | `hot_reload` | `headers` | — | the handler tree is rebuilt from the effective config on each successful reload |
 | `servers.*.locations.*.index` | `hot_reload` | `static_files` | — | the handler tree is rebuilt from the effective config on each successful reload |

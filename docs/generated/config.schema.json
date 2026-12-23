@@ -1867,6 +1867,47 @@
                         "grpc"
                       ]
                     },
+                    "unary_mapping": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "descriptor_sha256": {
+                          "description": "DescriptorSHA256 is the deterministic identity of the file-backed descriptors",
+                          "type": "string",
+                          "x-jul-capability": [
+                            "grpc"
+                          ]
+                        },
+                        "from_rpc": {
+                          "description": "FromRPC is the reviewed original fully qualified protobuf method name",
+                          "type": "string",
+                          "x-jul-capability": [
+                            "grpc"
+                          ]
+                        },
+                        "method": {
+                          "description": "Method is the existing binding's exact HTTP verb",
+                          "type": "string",
+                          "x-jul-capability": [
+                            "grpc"
+                          ]
+                        },
+                        "path": {
+                          "description": "Path is the existing binding's literal HTTP path",
+                          "type": "string",
+                          "x-jul-capability": [
+                            "grpc"
+                          ]
+                        },
+                        "to_rpc": {
+                          "description": "ToRPC is a compatible unary method name in the same descriptor set",
+                          "type": "string",
+                          "x-jul-capability": [
+                            "grpc"
+                          ]
+                        }
+                      },
+                      "type": "object"
+                    },
                     "use_reflection": {
                       "description": "UseReflection fetches descriptors from the backend via gRPC server reflection instead of reading a DescriptorSet file",
                       "type": "boolean",

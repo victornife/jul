@@ -66,7 +66,15 @@ function decisionOrigin(d: {
   return d.for_request ? " — made for this request" : "";
 }
 
-function EvidenceLine({ ev, intent }: { readonly ev: DiagnosisEvidence; readonly intent: string }) {
+function EvidenceLine({
+  ev,
+  intent,
+  grpc = false,
+}: {
+  readonly ev: DiagnosisEvidence;
+  readonly intent: string;
+  readonly grpc?: boolean;
+}) {
   if (ev.traffic_decision) {
     const t = ev.traffic_decision;
     return (
@@ -88,6 +96,16 @@ function EvidenceLine({ ev, intent }: { readonly ev: DiagnosisEvidence; readonly
         would interrupt {String(e.would_interrupt)}; origin reached {String(e.origin_reached)}{" "}
         (status {e.origin_status ?? "-"}); client status {e.client_status ?? "-"}; partial response{" "}
         {String(e.partial_response_delivered)}
+      </li>
+    );
+  }
+  if (ev.grpc_outcome) {
+    const g = ev.grpc_outcome;
+    return (
+      <li>
+        {g.mode} gRPC {g.outcome}; route <code>{ev.route_id}</code>; RPC <code>{g.rpc ?? "-"}</code>
+        ; descriptor <code>{g.descriptor_sha256 ?? "-"}</code>; backend {g.backend ?? "-"}; gRPC
+        status {g.grpc_status ?? "-"}
       </li>
     );
   }
@@ -202,13 +220,15 @@ function EvidenceLine({ ev, intent }: { readonly ev: DiagnosisEvidence; readonly
         {ev.time ? ` at ${ev.time}` : ""}
         {ev.generation
           ? ` in generation ${String(ev.generation)}${
-              ev.attempts_total != null && ev.attempts_total > 0
-                ? `; ${String(ev.attempts_total)} upstream attempt(s)${
-                    ev.attempts_truncated ? " (truncated)" : ""
-                  }`
-                : ev.upstream_not_attempted
-                  ? `; 0 upstream attempts (${ev.upstream_not_attempted})`
-                  : "; upstream attempt count unavailable"
+              grpc
+                ? ""
+                : ev.attempts_total != null && ev.attempts_total > 0
+                  ? `; ${String(ev.attempts_total)} upstream attempt(s)${
+                      ev.attempts_truncated ? " (truncated)" : ""
+                    }`
+                  : ev.upstream_not_attempted
+                    ? `; 0 upstream attempts (${ev.upstream_not_attempted})`
+                    : "; upstream attempt count unavailable"
             }`
           : ""}
       </li>
@@ -380,7 +400,7 @@ function Finding({ d }: { readonly d: Diagnosis }) {
           </dl>
         </section>
       ) : null}
-      {requestQuestion ? (
+      {requestQuestion || d.scope.question === "grpc" ? (
         <section aria-label="Simulated route">
           <h3 className="font-medium">Simulated route (serving configuration)</h3>
           <ul className="list-disc pl-5">
@@ -410,7 +430,7 @@ function Finding({ d }: { readonly d: Diagnosis }) {
         </h3>
         <ul className="list-disc pl-5">
           {observed.map((ev, i) => (
-            <EvidenceLine key={i} ev={ev} intent={intent} />
+            <EvidenceLine key={i} ev={ev} intent={intent} grpc={d.scope.question === "grpc"} />
           ))}
         </ul>
       </section>
@@ -483,6 +503,19 @@ function Finding({ d }: { readonly d: Diagnosis }) {
 
 function selectiveRecipe(d: Diagnosis): ProposalRecipe | undefined {
   if (d.freshness.state !== "current") return undefined;
+  if (
+    d.scope.question === "grpc" &&
+    d.code === "grpc.application_status" &&
+    d.evidence.some(
+      (ev) =>
+        ev.route_id &&
+        ev.grpc_outcome?.mode === "transcoded" &&
+        ev.grpc_outcome.rpc &&
+        ev.grpc_outcome.descriptor_sha256,
+    )
+  ) {
+    return "grpc_unary_mapping";
+  }
   if (
     !d.scope.question &&
     d.code === "upstream.error_observed" &&
@@ -572,6 +605,13 @@ function SelectiveProposalForm({
             : undefined,
         );
         break;
+      case "grpc_unary_mapping":
+        onIntent(
+          /^[A-Za-z_]\w*(\.[A-Za-z_]\w*)+$/.test(nextValue.trim())
+            ? { owner_reference: ref, rpc: nextValue.trim() }
+            : undefined,
+        );
+        break;
       case "route_rate_limit":
         onIntent(
           /^[1-9][0-9]*$/.test(nextRate) && Number.isSafeInteger(Number(nextRate))
@@ -629,6 +669,22 @@ function SelectiveProposalForm({
             id={`${id}-path`}
             value={value}
             maxLength={tls ? 253 : 256}
+            className="rounded border border-jul-border bg-transparent px-2 py-1"
+            onChange={(e) => {
+              const next = e.target.value;
+              setValue(next);
+              change(owner, next, rate, member);
+            }}
+          />
+        </>
+      ) : null}
+      {recipe === "grpc_unary_mapping" ? (
+        <>
+          <label htmlFor={`${id}-rpc`}>Owner-confirmed replacement RPC</label>
+          <input
+            id={`${id}-rpc`}
+            value={value}
+            maxLength={256}
             className="rounded border border-jul-border bg-transparent px-2 py-1"
             onChange={(e) => {
               const next = e.target.value;
@@ -1128,7 +1184,7 @@ export function DiagnosePanel() {
     (reloadQuestion && (applyId.trim() === "" || applyId.trim().length > 64)) ||
     (diskQuestion && !has("diagnose:disk")) ||
     (tlsQuestion && (listen.trim() === "" || host.trim() === "")) ||
-    (question === "traffic" && requestId.trim() === "") ||
+    ((question === "traffic" || question === "grpc") && requestId.trim() === "") ||
     (needsRoute && (host.trim() === "" || path.trim() === ""));
 
   const canCheckTLS = tlsQuestion && has("diagnose:tls-check");
@@ -1321,6 +1377,7 @@ export function DiagnosePanel() {
           next.selective.intent.member !== proposalIntent.member ||
           next.selective.intent.readiness_path !== proposalIntent.readiness_path ||
           next.selective.intent.rate !== proposalIntent.rate ||
+          next.selective.intent.rpc !== proposalIntent.rpc ||
           (binding?.schema === "jul.selective-proposal.v1" &&
             (next.base_version !== binding.base_version ||
               next.authority.config_authority !== binding.authority.config_authority ||
@@ -1331,6 +1388,15 @@ export function DiagnosePanel() {
               next.selective.review_id !== binding.selective.review_id)))
       ) {
         throw new Error("The proposal response did not match the requested binding.");
+      }
+      if (next.schema === "jul.selective-proposal.v1" && next.patch_operation?.op === "route_set_grpc_unary_mapping") {
+        const mapping = next.patch_operation.unary_mapping;
+        const observed = finding.evidence.find((ev) => ev.fact === "grpc_outcome")?.grpc_outcome;
+        if (mapping.method !== finding.scope.method || mapping.path !== finding.scope.path ||
+            observed?.mode !== "transcoded" || mapping.descriptor_sha256 !== observed.descriptor_sha256 ||
+            mapping.from_rpc !== observed.rpc) {
+          throw new Error("The unary mapping does not match the diagnosed request.");
+        }
       }
       setProposal(next);
     } catch (err) {
@@ -1422,6 +1488,7 @@ export function DiagnosePanel() {
               ["reload", "What happened to this exact managed apply?"],
               ["disk", "Does the configured source route differently than serving?"],
               ["tls", "Which certificate is installed for this listener and SNI?"],
+              ["grpc", "What happened to this gRPC request?"],
             ] as const
           ).map(([value, label]) => (
             <label key={value} className="flex items-center gap-1">
@@ -1584,9 +1651,7 @@ export function DiagnosePanel() {
       {finding?.cache_purge_review && has("cache:purge") ? (
         <details>
           <summary>Review exact URL cache invalidation</summary>
-          <p>
-            Confirm the exact URL before preview. Invalidation does not change cache policy.
-          </p>
+          <p>Confirm the exact URL before preview. Invalidation does not change cache policy.</p>
           <Suspense fallback={null}>
             <CacheInvalidationPanel
               cacheEnabled

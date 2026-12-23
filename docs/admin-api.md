@@ -816,6 +816,7 @@ The recipe accepts only these intent fields in addition to `owner_reference`:
 | `http_health_path` | `member`, `readiness_path` | `patch_operation`: `upstream_set_health_check` |
 | `route_rate_limit` | `rate` (positive integer requests/second) | `patch_operation`: `route_set_rate_limit` |
 | `backend_tls_server_name` | exact failed `member` and owner-confirmed `server_name` | `patch_operation`: `route_set_backend_tls_server_name` |
+| `grpc_unary_mapping` | owner-confirmed replacement `rpc` from the pinned descriptor | `patch_operation`: `route_set_grpc_unary_mapping` |
 
 `jul.selective-proposal.v1` review includes `selective.review_id`, the exact
 `selective.edit`, decisive evidence, expiry, verification and recovery criteria,

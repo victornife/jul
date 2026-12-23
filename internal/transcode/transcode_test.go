@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"jul/internal/config"
+	"jul/internal/middleware"
 	"jul/internal/upstream"
 
 	"google.golang.org/genproto/googleapis/api/annotations"
@@ -117,6 +118,11 @@ func echoFileDescriptorProto(t testing.TB) *descriptorpb.FileDescriptorProto {
 // set, the file is registered globally and gRPC server reflection is enabled.
 func startEchoServer(t testing.TB, fd protoreflect.FileDescriptor, withReflection bool) string {
 	t.Helper()
+	return startEchoServerWithWireFixture(t, fd, withReflection, false)
+}
+
+func startEchoServerWithWireFixture(t testing.TB, fd protoreflect.FileDescriptor, withReflection, wireFixture bool) string {
+	t.Helper()
 	reqDesc := fd.Services().Get(0).Methods().Get(0).Input()
 	respDesc := fd.Services().Get(0).Methods().Get(0).Output()
 
@@ -156,10 +162,25 @@ func startEchoServer(t testing.TB, fd protoreflect.FileDescriptor, withReflectio
 	}
 
 	srv := grpc.NewServer()
+	methods := []grpc.MethodDesc{{MethodName: "Echo", Handler: handler}}
+	if fd.Services().Get(0).Methods().ByName("Replacement") != nil {
+		methods = append(methods, grpc.MethodDesc{MethodName: "Replacement", Handler: func(
+			svc any, ctx context.Context, dec func(any) error, interceptor grpc.UnaryServerInterceptor,
+		) (any, error) {
+			out, err := handler(svc, ctx, dec, interceptor)
+			if err != nil {
+				return nil, err
+			}
+			m := out.(*dynamicpb.Message)
+			field := respDesc.Fields().ByName("message")
+			m.Set(field, protoreflect.ValueOfString("replacement:"+m.Get(field).String()))
+			return m, nil
+		}})
+	}
 	srv.RegisterService(&grpc.ServiceDesc{
 		ServiceName: "echo.EchoService",
 		HandlerType: (*any)(nil),
-		Methods:     []grpc.MethodDesc{{MethodName: "Echo", Handler: handler}},
+		Methods:     methods,
 		Metadata:    "echo/echo.proto",
 	}, nil)
 
@@ -176,15 +197,148 @@ func startEchoServer(t testing.TB, fd protoreflect.FileDescriptor, withReflectio
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	go func() { _ = srv.Serve(lis) }()
+	if wireFixture {
+		protocols := new(http.Protocols)
+		protocols.SetUnencryptedHTTP2(true)
+		h := &http.Server{Protocols: protocols, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("fixture-empty-unary") != "true" {
+				srv.ServeHTTP(w, r)
+				return
+			}
+			if _, err := io.Copy(io.Discard, r.Body); err != nil {
+				t.Error(err)
+				return
+			}
+			w.Header().Set("Content-Type", "application/grpc")
+			w.Header().Set("Trailer", "Grpc-Status")
+			w.WriteHeader(http.StatusOK)
+			w.Header().Set("Grpc-Status", "0")
+		})}
+		go func() { _ = h.Serve(lis) }()
+		t.Cleanup(func() { _ = h.Close() })
+	} else {
+		go func() { _ = srv.Serve(lis) }()
+	}
 	t.Cleanup(srv.Stop)
 	return lis.Addr().String()
+}
+
+func TestPinnedUnaryMappingInvokesReplacementAndRecovers(t *testing.T) {
+	f := echoFileDescriptorProto(t)
+	svc := f.Service[0]
+	dst := proto.Clone(svc.Method[0]).(*descriptorpb.MethodDescriptorProto)
+	dst.Name, dst.Options = proto.String("Replacement"), nil
+	svc.Method = append(svc.Method, dst)
+	ds := &descriptorpb.FileDescriptorSet{File: []*descriptorpb.FileDescriptorProto{f}}
+	files, err := filesFromSet(ds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fd, err := files.FindFileByPath(f.GetName())
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := startEchoServer(t, fd, false)
+	pool, err := upstream.NewPool(config.UpstreamConfig{
+		Name: "test-echo", Strategy: "round_robin",
+		Servers: []config.UpstreamServer{{Address: addr, Weight: 1}},
+	}, "http")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	descriptor := filepath.Join(t.TempDir(), "echo.pb")
+	raw, err := proto.Marshal(ds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(descriptor, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	digest, err := descriptorIdentity(ds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mapping := &config.GRPCUnaryMapping{
+		DescriptorSHA256: digest, Method: "POST", Path: "/v1/echo",
+		FromRPC: "echo.EchoService.Echo", ToRPC: "echo.EchoService.Replacement",
+	}
+	for _, step := range []struct {
+		name string
+		edit *config.GRPCUnaryMapping
+		want string
+	}{
+		{"before", nil, `{"message":"test"}`},
+		{"corrected", mapping, `{"message":"replacement:test"}`},
+		{"restored", nil, `{"message":"test"}`},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			tc, err := New(t.Context(), config.GRPCTranscodeConfig{
+				Target: addr, DescriptorSet: descriptor, UnaryMapping: step.edit,
+			}, pool, nil, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = tc.Close() })
+			res, body := doRequest(t, tc, "POST", "/v1/echo", `{"message":"test"}`, nil)
+			if res.StatusCode != 200 || body != step.want {
+				t.Fatalf("response = %d %s, want %s", res.StatusCode, body, step.want)
+			}
+			control, body := doRequest(t, tc, "GET", "/v1/echo/control?message=test", "", nil)
+			if control.StatusCode != 200 || body != `{"message":"id=control msg=test"}` {
+				t.Fatalf("control = %d %s", control.StatusCode, body)
+			}
+		})
+	}
+}
+
+func TestGRPCOperatorBackendFixture(t *testing.T) {
+	dir := os.Getenv("JUL_GRPC_OPERATOR_FIXTURE")
+	if dir == "" {
+		t.Skip("started by the real-server operator fixture")
+	}
+	f := echoFileDescriptorProto(t)
+	svc := f.Service[0]
+	dst := proto.Clone(svc.Method[0]).(*descriptorpb.MethodDescriptorProto)
+	dst.Name, dst.Options = proto.String("Replacement"), nil
+	svc.Method = append(svc.Method, dst)
+	ds := &descriptorpb.FileDescriptorSet{File: []*descriptorpb.FileDescriptorProto{f}}
+	files, err := filesFromSet(ds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fd, err := files.FindFileByPath(f.GetName())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := (proto.MarshalOptions{Deterministic: true}).Marshal(ds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "api.pb"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	addr := startEchoServerWithWireFixture(t, fd, false, true)
+	if err := os.WriteFile(filepath.Join(dir, "backend-addr.tmp"), []byte(addr), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(dir, "backend-addr.tmp"), filepath.Join(dir, "backend-addr")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // newEchoTranscoder builds descriptors, starts the echo server, and returns a
 // Transcoder pointed at it. When reflect is true it omits the descriptor file
 // and uses server reflection instead.
 func newEchoTranscoder(t testing.TB, reflect bool) *Transcoder {
+	t.Helper()
+	return newEchoTranscoderWithBackend(t, reflect, startEchoServer)
+}
+
+func newEchoTranscoderWithBackend(t testing.TB, reflect bool, start func(testing.TB, protoreflect.FileDescriptor, bool) string) *Transcoder {
 	t.Helper()
 	fdp := echoFileDescriptorProto(t)
 	set := &descriptorpb.FileDescriptorSet{File: []*descriptorpb.FileDescriptorProto{fdp}}
@@ -197,7 +351,7 @@ func newEchoTranscoder(t testing.TB, reflect bool) *Transcoder {
 		t.Fatalf("find echo file: %v", err)
 	}
 
-	addr := startEchoServer(t, fd, reflect)
+	addr := start(t, fd, reflect)
 
 	cfg := config.GRPCTranscodeConfig{Target: addr}
 	if reflect {
@@ -306,6 +460,69 @@ func TestTranscodeGRPCErrorMapped(t *testing.T) {
 	}
 	if !strings.Contains(body, "item not found") {
 		t.Errorf("body %q missing grpc status message", body)
+	}
+}
+
+func TestTranscodedUnaryRetainsRequestOutcome(t *testing.T) {
+	tr := newEchoTranscoder(t, false)
+	for _, tc := range []struct {
+		name, path, payload, outcome, status string
+	}{
+		{"missing binding", "/no-binding", "{}", "mapping_rejected", ""},
+		{"invalid body", "/v1/echo", "{", "mapping_rejected", ""},
+		{"success", "/v1/echo", `{"message":"success"}`, "application_status", "OK"},
+		{"backend not found", "/v1/echo", `{"message":"fail"}`, "application_status", "NotFound"},
+		{"status with ambiguous origin", "/v1/echo", `{"message":"unavailable"}`, "unattributed", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got middleware.GRPCRequestOutcome
+			req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.payload))
+			req = req.WithContext(middleware.WithUpstreamReason(req.Context()))
+			tr.ServeHTTP(httptest.NewRecorder(), req)
+			got = middleware.UpstreamAttemptsFrom(req.Context()).GRPC
+			if got.Mode != "transcoded" || got.Outcome != tc.outcome || got.Status != tc.status ||
+				len(got.Descriptor) != 64 || (got.Backend != "") != (tc.outcome != "mapping_rejected") {
+				t.Fatalf("request outcome = %+v, want %s / %s", got, tc.outcome, tc.status)
+			}
+		})
+	}
+}
+
+func TestTranscodedUnaryDoesNotAttributeLocallyGeneratedStatus(t *testing.T) {
+	for _, tc := range []struct {
+		wire, outcome, status string
+		httpStatus            int
+	}{
+		{"0", "unattributed", "", http.StatusInternalServerError},
+		{"5", "application_status", "NotFound", http.StatusNotFound},
+	} {
+		t.Run(tc.wire, func(t *testing.T) {
+			backend := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if _, err := io.Copy(io.Discard, r.Body); err != nil {
+					t.Error(err)
+					return
+				}
+				w.Header().Set("Content-Type", "application/grpc")
+				w.Header().Set("Trailer", "Grpc-Status")
+				w.WriteHeader(http.StatusOK)
+				w.Header().Set("Grpc-Status", tc.wire)
+			}))
+			backend.Config.Protocols = new(http.Protocols)
+			backend.Config.Protocols.SetUnencryptedHTTP2(true)
+			backend.Start()
+			defer backend.Close()
+			tr := newEchoTranscoderWithBackend(t, false, func(testing.TB, protoreflect.FileDescriptor, bool) string {
+				return backend.Listener.Addr().String()
+			})
+			req := httptest.NewRequest(http.MethodPost, "/v1/echo", strings.NewReader(`{"message":"hello"}`))
+			req = req.WithContext(middleware.WithUpstreamReason(req.Context()))
+			response := httptest.NewRecorder()
+			tr.ServeHTTP(response, req)
+			got := middleware.UpstreamAttemptsFrom(req.Context()).GRPC
+			if response.Code != tc.httpStatus || got.Outcome != tc.outcome || got.Status != tc.status {
+				t.Fatalf("HTTP %d, outcome %+v; want HTTP %d, %s / %s", response.Code, got, tc.httpStatus, tc.outcome, tc.status)
+			}
+		})
 	}
 }
 

@@ -503,6 +503,7 @@ func (s *Server) applyPatchOps(w http.ResponseWriter, r *http.Request, params pa
 		if params.proposalReview.Selective.Recipe == adminapi.ProposalBackendTLSName {
 			reqCtx.TLSNameReviewRoute = response.Selective.Edit.Resource
 		}
+		reqCtx.GRPCMappingReview = params.proposalReview.Selective.Recipe == adminapi.ProposalGRPCUnaryMapping
 	}
 	if err != nil {
 		var baselineErr *patchBaselineError

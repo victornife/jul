@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -109,6 +110,7 @@ type ReloadRequest struct {
 	CacheCutover       string
 	KeepOpenEntries    []string
 	TLSNameReviewRoute string
+	GRPCMappingReview  bool
 	// AdminErr, when set by the caller, is reported as a failed admin
 	// subsystem in the reload result. The app layer uses this to surface RBAC
 	// policy update failures independently of stream-proxy reload status.
@@ -645,6 +647,8 @@ type LiveSnapshot struct {
 	// BackendTLSMatches compares freshly resolved policy inputs to the ones
 	// actually installed for a stable route in this snapshot.
 	BackendTLSMatches func(routeID, fingerprint string, roots *x509.CertPool) bool
+	// GRPCDescriptorMatches identifies the descriptors loaded for a stable route.
+	GRPCDescriptorMatches func(routeID, digest string) bool
 
 	// EffectiveVersion is keyed in the server's immutable version context.
 	EffectiveVersion string
@@ -707,16 +711,17 @@ func (s *Server) Exchanges() *respwriter.ExchangeRegistry {
 func (s *Server) LiveSnapshot() LiveSnapshot {
 	if rs := s.runtimeState.Load(); rs != nil {
 		return LiveSnapshot{
-			EffectiveConfig:   rs.EffectiveConfig,
-			PluginModules:     copyPluginModuleDigests(rs.PluginModules),
-			BackendTLSMatches: rs.backendTLSMatches,
-			EffectiveVersion:  rs.EffectiveVersion,
-			RawConfig:         rs.RawConfig,
-			Listeners:         copyListenerMap(rs.Listeners),
-			Generation:        rs.Generation,
-			Exchanges:         s.exchanges,
-			ActivatedAt:       rs.ActivatedAt,
-			ActivationID:      rs.ActivationID,
+			EffectiveConfig:       rs.EffectiveConfig,
+			PluginModules:         copyPluginModuleDigests(rs.PluginModules),
+			BackendTLSMatches:     rs.backendTLSMatches,
+			GRPCDescriptorMatches: rs.grpcDescriptorMatches,
+			EffectiveVersion:      rs.EffectiveVersion,
+			RawConfig:             rs.RawConfig,
+			Listeners:             copyListenerMap(rs.Listeners),
+			Generation:            rs.Generation,
+			Exchanges:             s.exchanges,
+			ActivatedAt:           rs.ActivatedAt,
+			ActivationID:          rs.ActivationID,
 		}
 	}
 	return LiveSnapshot{Listeners: map[string]BoundListenerInfo{}, Exchanges: s.exchanges}
@@ -773,6 +778,23 @@ func (rs *runtimeState) backendTLSMatches(routeID, fingerprint string, roots *x5
 		matched = true
 	}
 	return matched
+}
+
+func (rs *runtimeState) grpcDescriptorMatches(routeID, digest string) bool {
+	if routeID == "" || len(digest) != 64 {
+		return false
+	}
+	found := false
+	for _, in := range rs.handlerInputs {
+		if in.RouteID != routeID {
+			continue
+		}
+		if found || !strings.HasSuffix(in.Identity, ";descriptors:"+digest) {
+			return false
+		}
+		found = true
+	}
+	return found
 }
 
 func copyPluginModuleDigests(src map[string]string) map[string]string {
@@ -1754,6 +1776,7 @@ func (s *Server) doReload(req ReloadRequest) {
 			plan = s.newReloadPlan(reloadCtx, req.Candidate.Raw, req.Candidate, req.PreparedAdmin)
 			plan.keepOpenEntries = req.KeepOpenEntries
 			plan.tlsNameReviewRoute = req.TLSNameReviewRoute
+			plan.grpcMappingReview = req.GRPCMappingReview
 			preparedOwned = false
 		} else {
 			result.Outcome = ReloadNotApplied

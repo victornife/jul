@@ -51,6 +51,19 @@ func applyPatch(c *config.Config, req patchRequest) (string, error) {
 		loc.BackendTLS.ServerName = req.ServerName
 		return fmt.Sprintf("route %s%s backend_tls.server_name changed", req.Listen, req.Path), nil
 
+	case grpcMappingOperation:
+		loc, err := findLocation(c, req.locationTarget())
+		if err != nil {
+			return "", err
+		}
+		if req.UnaryMapping == nil || loc.GRPCTranscode == nil || loc.GRPCTranscode.DescriptorSet == "" ||
+			loc.GRPCTranscode.UseReflection || loc.GRPCTranscode.UnaryMapping != nil {
+			return "", fmt.Errorf("route_set_grpc_unary_mapping requires one existing file-backed transcoder without a mapping override")
+		}
+		mapping := config.GRPCUnaryMapping(*req.UnaryMapping)
+		loc.GRPCTranscode.UnaryMapping = &mapping
+		return fmt.Sprintf("route %s%s grpc_transcode.unary_mapping changed", req.Listen, req.Path), nil
+
 	case "location_set_download_pacing_post":
 		if req.Enabled == nil {
 			return "", fmt.Errorf("location_set_download_pacing_post: enabled is required")

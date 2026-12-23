@@ -46,10 +46,11 @@ type LogEntry struct {
 	// Attempts are the first middleware.MaxRecordedAttempts upstream attempts in
 	// order; AttemptsTotal counts every attempt and AttemptsTruncated marks a
 	// history the entry does not fully describe.
-	Attempts             []UpstreamAttemptEntry `json:"attempts,omitempty"`
-	AttemptsTotal        int                    `json:"attempts_total,omitempty"`
-	AttemptsTruncated    bool                   `json:"attempts_truncated,omitempty"`
-	UpstreamNotAttempted string                 `json:"upstream_not_attempted,omitempty"`
+	Attempts             []UpstreamAttemptEntry        `json:"attempts,omitempty"`
+	AttemptsTotal        int                           `json:"attempts_total,omitempty"`
+	AttemptsTruncated    bool                          `json:"attempts_truncated,omitempty"`
+	UpstreamNotAttempted string                        `json:"upstream_not_attempted,omitempty"`
+	GRPC                 middleware.GRPCRequestOutcome `json:"-"`
 	// Responder is the backend whose response Jul relayed. It is empty when Jul
 	// generated the response or no upstream answered.
 	Responder string `json:"responder,omitempty"`
@@ -135,6 +136,18 @@ func (t *LogTail) Log(rec middleware.AccessRecord) {
 	if len(routeID) > 64 || secrets.Overlaps(routeID) {
 		routeID = ""
 	}
+	grpc := rec.Upstream.GRPC
+	if len(grpc.RPC) > 256 || secrets.Overlaps(grpc.RPC) {
+		grpc.RPC = ""
+	}
+	if len(grpc.Backend) > 261 {
+		grpc.Backend = ""
+	} else {
+		grpc.Backend = backendLabel(secrets, grpc.Backend)
+	}
+	if len(grpc.Descriptor) != 64 || secrets.Overlaps(grpc.Descriptor) {
+		grpc.Descriptor = ""
+	}
 	t.record(LogEntry{
 		Time:                 rec.Time.UTC(),
 		Method:               rec.Method,
@@ -156,6 +169,7 @@ func (t *LogTail) Log(rec middleware.AccessRecord) {
 		AttemptsTotal:        rec.Upstream.Total,
 		AttemptsTruncated:    rec.Upstream.Truncated(),
 		UpstreamNotAttempted: rec.Upstream.NotAttempted,
+		GRPC:                 grpc,
 		Responder:            backendLabel(secrets, rec.Upstream.Responder),
 		ClientPath:           sanitizedClientPath(rec.ClientPath),
 		Traffic:              rec.Traffic & middleware.TrafficDecisionMask,

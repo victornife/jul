@@ -4,16 +4,8 @@
  */
 
 import { z } from "zod";
-import {
-  PatchLifecycleSchema,
-  PatchResultSchema,
-  SharingPlanReportSchema,
-} from "./client.ts";
-import {
-  DiagnosisEvidenceSchema,
-  DiagnosisTargetSchema,
-  type Diagnosis,
-} from "./diagnosis.ts";
+import { PatchLifecycleSchema, PatchResultSchema, SharingPlanReportSchema } from "./client.ts";
+import { DiagnosisEvidenceSchema, DiagnosisTargetSchema, type Diagnosis } from "./diagnosis.ts";
 
 const RouteCorrectionOperationSchema = z.object({
   op: z.literal("location_remove"),
@@ -48,6 +40,7 @@ export const ProposalRecipeSchema = z.enum([
   "http_health_path",
   "route_rate_limit",
   "backend_tls_server_name",
+  "grpc_unary_mapping",
 ]);
 const ProposalIntentSchema = z.object({
   owner_reference: z.string(),
@@ -55,6 +48,7 @@ const ProposalIntentSchema = z.object({
   member: z.string().optional(),
   readiness_path: z.string().optional(),
   server_name: z.string().optional(),
+  rpc: z.string().optional(),
   rate: z.number().int().optional(),
 });
 export type ProposalRecipe = z.infer<typeof ProposalRecipeSchema>;
@@ -116,6 +110,20 @@ const SelectiveProposalSchema = ProposalBaseSchema.extend({
         server_name: z.string(),
       }),
       z.object({
+        op: z.literal("route_set_grpc_unary_mapping"),
+        listen: z.string(),
+        server_names: z.array(z.string()),
+        match_type: z.string(),
+        path: z.string(),
+        unary_mapping: z.object({
+          descriptor_sha256: z.string().regex(/^[0-9a-f]{64}$/),
+          method: z.string(),
+          path: z.string(),
+          from_rpc: z.string(),
+          to_rpc: z.string(),
+        }),
+      }),
+      z.object({
         op: z.literal("route_set_rate_limit"),
         listen: z.string(),
         server_names: z.array(z.string()),
@@ -167,9 +175,27 @@ const SelectiveProposalSchema = ProposalBaseSchema.extend({
     );
   }
   if (p.selective.recipe === "backend_tls_server_name") {
-    return p.state === "exported" && p.action === "export" && !p.native_intent &&
+    return (
+      p.state === "exported" &&
+      p.action === "export" &&
+      !p.native_intent &&
       p.patch_operation?.op === "route_set_backend_tls_server_name" &&
-      p.patch_operation.server_name === p.selective.intent.server_name;
+      p.patch_operation.server_name === p.selective.intent.server_name
+    );
+  }
+  if (p.selective.recipe === "grpc_unary_mapping") {
+    const op = p.patch_operation;
+    const evidence = p.selective.evidence[0]?.grpc_outcome;
+    return (
+      p.state === "exported" &&
+      p.action === "export" &&
+      !p.native_intent &&
+      op?.op === "route_set_grpc_unary_mapping" &&
+      evidence?.mode === "transcoded" &&
+      op.unary_mapping.descriptor_sha256 === evidence.descriptor_sha256 &&
+      op.unary_mapping.from_rpc === evidence.rpc &&
+      op.unary_mapping.to_rpc === p.selective.intent.rpc
+    );
   }
   return (
     p.state === "exported" &&

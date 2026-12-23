@@ -339,6 +339,13 @@ func fullConfig() *config.Config {
 					Streaming:      true,
 					StreamMode:     "ndjson",
 					MaxMessageSize: config.Size(4 << 20),
+					UnaryMapping: &config.GRPCUnaryMapping{
+						DescriptorSHA256: "reviewed-digest",
+						Method:           "POST",
+						Path:             "/v1/echo",
+						FromRPC:          "echo.Service.Echo",
+						ToRPC:            "echo.Service.Replacement",
+					},
 				},
 				Deny:      true,
 				Withdrawn: true,

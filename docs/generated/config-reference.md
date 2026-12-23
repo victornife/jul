@@ -21,7 +21,7 @@ it. Conceptual explanations, operating guidance and examples stay in
 > may pass `jul check` while `jul lint` reports an error-severity finding —
 > lint policy is never converted into structural invalidity.
 
-Coverage: 470 configurable leaves.
+Coverage: 475 configurable leaves.
 
 ## `admin.audit_log_file` {#admin-audit_log_file}
 
@@ -3250,6 +3250,66 @@ TLS dials the backend over TLS; otherwise plaintext HTTP/2 (h2c).
 | | |
 | --- | --- |
 | Type | `bool` |
+| Lifecycle | `hot_reload` |
+| Subsystem | `grpc_transcode` |
+| Why | the handler tree is rebuilt from the effective config on each successful reload |
+| Requires | `grpc` |
+
+## `servers.*.locations.*.grpc_transcode.unary_mapping.descriptor_sha256` {#servers-x-locations-x-grpc_transcode-unary_mapping-descriptor_sha256}
+
+DescriptorSHA256 is the deterministic identity of the file-backed descriptors.
+
+| | |
+| --- | --- |
+| Type | `string` |
+| Lifecycle | `hot_reload` |
+| Subsystem | `grpc_transcode` |
+| Why | the handler tree is rebuilt from the effective config on each successful reload |
+| Requires | `grpc` |
+
+## `servers.*.locations.*.grpc_transcode.unary_mapping.from_rpc` {#servers-x-locations-x-grpc_transcode-unary_mapping-from_rpc}
+
+FromRPC is the reviewed original fully qualified protobuf method name.
+
+| | |
+| --- | --- |
+| Type | `string` |
+| Lifecycle | `hot_reload` |
+| Subsystem | `grpc_transcode` |
+| Why | the handler tree is rebuilt from the effective config on each successful reload |
+| Requires | `grpc` |
+
+## `servers.*.locations.*.grpc_transcode.unary_mapping.method` {#servers-x-locations-x-grpc_transcode-unary_mapping-method}
+
+Method is the existing binding's exact HTTP verb.
+
+| | |
+| --- | --- |
+| Type | `string` |
+| Lifecycle | `hot_reload` |
+| Subsystem | `grpc_transcode` |
+| Why | the handler tree is rebuilt from the effective config on each successful reload |
+| Requires | `grpc` |
+
+## `servers.*.locations.*.grpc_transcode.unary_mapping.path` {#servers-x-locations-x-grpc_transcode-unary_mapping-path}
+
+Path is the existing binding's literal HTTP path.
+
+| | |
+| --- | --- |
+| Type | `string` |
+| Lifecycle | `hot_reload` |
+| Subsystem | `grpc_transcode` |
+| Why | the handler tree is rebuilt from the effective config on each successful reload |
+| Requires | `grpc` |
+
+## `servers.*.locations.*.grpc_transcode.unary_mapping.to_rpc` {#servers-x-locations-x-grpc_transcode-unary_mapping-to_rpc}
+
+ToRPC is a compatible unary method name in the same descriptor set.
+
+| | |
+| --- | --- |
+| Type | `string` |
 | Lifecycle | `hot_reload` |
 | Subsystem | `grpc_transcode` |
 | Why | the handler tree is rebuilt from the effective config on each successful reload |
