@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -63,6 +64,15 @@ func TestSelectivePluginRevisionRequiresReviewedNativePatch(t *testing.T) {
 	}
 	deps.ReadConfigRaw = func() ([]byte, error) { return cfg, nil }
 	deps.Authority = func() ConfigAuthorityStatus { return ConfigAuthorityStatus{Mode: "managed", Source: "explicit"} }
+	var submissions []server.PluginModuleChange
+	deps.ApplyConfig = func(ctx ApplyRequestContext, candidate *config.Config, mode string) (ConfigApplyResult, error) {
+		if ctx.PluginRevisionReview == nil || candidate.Plugins[name].SHA256 != pin {
+			t.Errorf("coordinator did not receive the bound module revision: %+v", ctx.PluginRevisionReview)
+		} else {
+			submissions = append(submissions, *ctx.PluginRevisionReview)
+		}
+		return ConfigApplyResult{OK: true, Mode: mode}, nil
+	}
 	s := newTestServer(t, config.AdminConfig{HistoryDir: dir, PluginUploadEnabled: ptr(true), PluginUploadDir: dir, PluginUploadMaxSize: 1}, deps)
 	prior := withPluginRevision(f.cfg, name, config.PluginConfig{Path: staged, SHA256: pin})
 	priorRaw, err := config.Marshal(prior)
@@ -113,6 +123,43 @@ func TestSelectivePluginRevisionRequiresReviewedNativePatch(t *testing.T) {
 	if got.Code != http.StatusOK || json.Unmarshal(got.Body.Bytes(), &plan) != nil ||
 		!plan.Valid || plan.ProposalSharingAcknowledgement == "" {
 		t.Fatalf("bound preview did not require acknowledgement: %d %s", got.Code, got.Body)
+	}
+	for _, tc := range []struct {
+		name  string
+		widen func(*patchPreviewResponse)
+	}{
+		{"truncated consumers", func(p *patchPreviewResponse) { p.Sharing.FileBackedEntriesTruncated = true }},
+		{"unreviewed file input", func(p *patchPreviewResponse) {
+			p.Sharing.FileBackedEntries[0].InputKinds = []string{"plugin_module", "proxy_ca"}
+		}},
+		{"missing path change", func(p *patchPreviewResponse) { p.Lifecycle.Changes = p.Lifecycle.Changes[:1] }},
+		{"repeated pin change", func(p *patchPreviewResponse) { p.Lifecycle.Changes[1] = p.Lifecycle.Changes[0] }},
+		{"unreviewed semantic edit", func(p *patchPreviewResponse) {
+			p.Diff.Modifications = append(p.Diff.Modifications, DiffEntry{Kind: "location", Name: "control", LifecycleClass: "hot_reload"})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var widened patchPreviewResponse
+			if err := json.Unmarshal(got.Body.Bytes(), &widened); err != nil {
+				t.Fatal(err)
+			}
+			tc.widen(&widened)
+			recipe := proposalRecipe{
+				op: patch.Ops[0], edit: review.Selective.Edit, pluginBase: f.cfg.Plugins[name],
+			}
+			if proposalAssessmentAllowed(widened, recipe, adminapi.ProposalPluginRevision) {
+				t.Fatal("an altered native assessment was allowed")
+			}
+		})
+	}
+	const applyURL = "/api/v1/config/patch/apply"
+	if got := submitSelectivePatch(t, s, applyURL, patch); got.Code != http.StatusBadRequest || len(submissions) != 0 {
+		t.Fatalf("publication without acknowledgement: %d %s; submissions=%+v", got.Code, got.Body, submissions)
+	}
+	patch.ProposalSharingAcknowledgement = plan.ProposalSharingAcknowledgement
+	if got := submitSelectivePatch(t, s, applyURL, patch); got.Code >= 300 ||
+		!slices.Equal(submissions, []server.PluginModuleChange{{Name: name, Before: currentPin, After: pin}}) {
+		t.Fatalf("publication did not forward only the reviewed revision: %d %s; submissions=%+v", got.Code, got.Body, submissions)
 	}
 	if err := os.WriteFile(staged, append(guest, 0), 0o600); err != nil {
 		t.Fatal(err)

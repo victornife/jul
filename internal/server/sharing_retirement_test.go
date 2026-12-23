@@ -60,8 +60,23 @@ func TestPluginRevisionReviewFencesPreparedInputs(t *testing.T) {
 				tc.mutate(after)
 			}
 			change := PluginModuleChange{Name: "guest", Before: "old", After: "reviewed"}
-			if got := samePluginRevisionInputs(before, after, &config.Config{}, change); got != (tc.mutate == nil) {
+			cfg := &config.Config{}
+			s := &Server{rawCfg: cfg, cfg: cfg, loadedAccessFiles: before}
+			gen := &handlerGen{}
+			s.handlers.Store(gen)
+			plan := &ReloadPlan{
+				s: s, ctx: t.Context(), Candidate: &config.Candidate{Raw: cfg, Effective: cfg},
+				nextAccessFiles: after, pluginRevisionReview: &change,
+			}
+			if got := plan.preparedExternalInputsUnchanged(); got != (tc.mutate == nil) {
 				t.Fatalf("unexpected prepared input decision: %v", got)
+			}
+			if tc.mutate != nil {
+				if retire, err := plan.Publish(); retire != nil || err == nil ||
+					!strings.Contains(err.Error(), "differ beyond the reviewed WASM module revision") ||
+					s.handlers.Load() != gen {
+					t.Fatalf("unsafe prepared module revision crossed the publication fence: %v", err)
+				}
 			}
 			if before.pluginDigestByName["guest"] != "old" {
 				t.Fatal("publication fence mutated the live digest map")

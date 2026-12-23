@@ -42,6 +42,14 @@ func TestPluginRevisionConsumerBindsInstalledDigestAndOneRoute(t *testing.T) {
 				Match: config.MatchConfig{Type: "exact", Path: "/control"}, Plugins: []string{name},
 			})
 		}},
+		{"live route selector differs from source", func(c *config.Config, live *server.LiveSnapshot, _ *adminapi.DiagnosisEvidence) {
+			serving := proposalRouteCopy(c, 0)
+			serving.Servers[0].Locations[0].Match.Path = "/other"
+			live.EffectiveConfig = &serving
+		}},
+		{"source does not declare this route", func(c *config.Config, _ *server.LiveSnapshot, _ *adminapi.DiagnosisEvidence) {
+			c.Servers[0].Locations[0].RouteID = ptr("other-route")
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := &config.Config{
@@ -126,6 +134,11 @@ return = 204
 	if err := os.Remove(filepath.Join(h.dir, orphanedID+historyExt)); err != nil {
 		t.Fatal(err)
 	}
+	changedSnapshot := writeHistory(adminapi.OutcomeAppliedLive, change)
+	changedRaw := strings.Replace(string(raw), "return = 204", "return = 205", 1)
+	if err := os.WriteFile(filepath.Join(h.dir, changedSnapshot+historyExt), []byte(changedRaw), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name, id, digest, filename string
 		ok                         bool
@@ -135,6 +148,7 @@ return = 204
 		{"ambiguous publication", ambiguousID, digest, "guest.wasm", false},
 		{"after digest lacks matching declaration provenance", afterOnlyID, digest, "guest.wasm", false},
 		{"orphaned publication metadata", orphanedID, digest, "guest.wasm", false},
+		{"snapshot no longer matches its recorded canonical version", changedSnapshot, digest, "guest.wasm", false},
 		{"wrong digest", id, strings.Repeat("a", 64), "guest.wasm", false},
 		{"missing staged bytes", id, digest, "absent.wasm", false},
 		{"filename escapes upload directory", id, digest, "../guest.wasm", false},
@@ -154,6 +168,21 @@ return = 204
 			current.Plugins["guest"] = decl
 			if tc.ok && (got.Path != artifact || got.SHA256 != strings.TrimPrefix(digest, "sha256:")) {
 				t.Fatalf("verified candidate = path %q, pin %q", got.Path, got.SHA256)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name  string
+		alter func(*config.LocationConfig)
+	}{
+		{"route selector changed", func(loc *config.LocationConfig) { loc.Match.Path = "/other" }},
+		{"different route behavior at the same selector", func(loc *config.LocationConfig) { loc.Return = 205 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := proposalRouteCopy(current, 0)
+			tc.alter(&changed.Servers[0].Locations[0])
+			if _, apiErr := h.verifyPriorPluginRevision(t.Context(), &changed, id, "guest", "guest-route", digest, upload, "guest.wasm"); apiErr == nil {
+				t.Fatal("History approved a different route policy")
 			}
 		})
 	}
