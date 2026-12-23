@@ -1810,6 +1810,7 @@ func (s *Server) doReload(req ReloadRequest) {
 			result.DurationMS = time.Since(plan.start).Milliseconds()
 			result.Outcome = ReloadNotApplied
 			result.FailedPhase = phase.name
+			result.recordPluginFailure(plan.Candidate, err)
 			if reloadContextTimedOut(reloadCtx) {
 				result.TimedOut = true
 				result.TimedOutPhase = phase.name
@@ -1932,6 +1933,7 @@ func (s *Server) doReload(req ReloadRequest) {
 			result.DurationMS = time.Since(plan.start).Milliseconds()
 			result.Outcome = ReloadNotApplied
 			result.FailedPhase = phase.name
+			result.recordPluginFailure(plan.Candidate, err)
 			if reloadContextTimedOut(reloadCtx) {
 				result.TimedOut = true
 				result.TimedOutPhase = phase.name

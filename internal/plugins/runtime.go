@@ -585,7 +585,7 @@ var afterModuleRead func(name string)
 func (m *Manager) compilePlugin(ctx context.Context, name string, pc config.PluginConfig, egressWrap func(base DialFunc) DialFunc, generation uint64) (*plugin, error) {
 	module, err := ReadModule(pc)
 	if err != nil {
-		return nil, err
+		return nil, moduleFailure(ctx, name, config.EffectivePluginABI(pc), "", ModuleLoadFailed, err)
 	}
 	wasm := module.Bytes
 
@@ -697,12 +697,13 @@ func (m *Manager) compilePlugin(ctx context.Context, name string, pc config.Plug
 	}
 	compiled, err := r.CompileModule(ctx, wasm)
 	if err != nil {
-		return closeOnErr(fmt.Errorf("compile module: %w", err))
+		return closeOnErr(moduleFailure(ctx, name, p.abi, module.Identity.Digest, ModuleCompileFailed,
+			fmt.Errorf("compile module: %w", err)))
 	}
 	decl, err := negotiateABI(p.abi, compiled)
 	if err != nil {
 		_ = compiled.Close(ctx)
-		return closeOnErr(err)
+		return closeOnErr(moduleFailure(ctx, name, p.abi, module.Identity.Digest, ModuleABIMismatch, err))
 	}
 	p.hasResponse = decl.hasResponse
 	p.readsBody = decl.readsBody
@@ -716,7 +717,8 @@ func (m *Manager) compilePlugin(ctx context.Context, name string, pc config.Plug
 	p.slots <- struct{}{}
 	pm, err, _ := p.instantiateGuest(ctx, inspection.GuestIdle)
 	if err != nil {
-		return closeOnErr(fmt.Errorf("instantiate module: %w", err))
+		return closeOnErr(moduleFailure(ctx, name, p.abi, module.Identity.Digest, ModuleActivationFailed,
+			fmt.Errorf("instantiate module: %w", err)))
 	}
 	p.pool <- pm
 
@@ -768,7 +770,7 @@ func (m *Manager) InspectionFacts(ctx context.Context, cfg map[string]config.Plu
 func (m *Manager) inspectPlugin(ctx context.Context, name string, pc config.PluginConfig) (inspection.PluginFacts, error) {
 	module, err := ReadModule(pc)
 	if err != nil {
-		return inspection.PluginFacts{}, err
+		return inspection.PluginFacts{}, moduleFailure(ctx, name, config.EffectivePluginABI(pc), "", ModuleLoadFailed, err)
 	}
 	p, pages, err := newPluginLimits(name, pc)
 	if err != nil {
@@ -786,11 +788,12 @@ func (m *Manager) inspectPlugin(ctx context.Context, name string, pc config.Plug
 	// start functions run only at instantiation, which this path never does.
 	compiled, err := r.CompileModule(ctx, module.Bytes)
 	if err != nil {
-		return inspection.PluginFacts{}, fmt.Errorf("compile module: %w", err)
+		return inspection.PluginFacts{}, moduleFailure(ctx, name, p.abi, module.Identity.Digest, ModuleCompileFailed,
+			fmt.Errorf("compile module: %w", err))
 	}
 	decl, err := negotiateABI(p.abi, compiled)
 	if err != nil {
-		return inspection.PluginFacts{}, err
+		return inspection.PluginFacts{}, moduleFailure(ctx, name, p.abi, module.Identity.Digest, ModuleABIMismatch, err)
 	}
 	return p.inspectionFacts(decl), nil
 }

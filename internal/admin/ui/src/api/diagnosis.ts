@@ -209,6 +209,14 @@ export const DiagnosisReloadSchema = z.object({
   timed_out: z.boolean().optional(),
   timed_out_phase: z.string().optional(),
   failed_phase: z.string().optional(),
+  plugin_failure: z
+    .object({
+      plugin: z.string(),
+      abi: z.string().optional(),
+      digest: z.string().optional(),
+      outcome: z.string(),
+    })
+    .optional(),
   current_authority: z.string().optional(),
   authority_source: z.string().optional(),
   authority_state: z.string().optional(),

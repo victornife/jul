@@ -243,32 +243,40 @@ type DiagnosisTLS struct {
 // the independently-read current serving status. It deliberately omits raw
 // errors and configuration bytes.
 type DiagnosisReload struct {
-	ApplyID          string                 `json:"apply_id"`
-	ReceiptAvailable bool                   `json:"receipt_available"`
-	State            string                 `json:"state"`
-	Operation        string                 `json:"operation,omitempty"`
-	Mode             string                 `json:"mode,omitempty"`
-	Outcome          ReloadOutcome          `json:"outcome,omitempty"`
-	Terminal         bool                   `json:"terminal"`
-	StartedAt        string                 `json:"started_at,omitempty"`
-	CompletedAt      string                 `json:"completed_at,omitempty"`
-	Deadline         string                 `json:"deadline,omitempty"`
-	Persisted        bool                   `json:"persisted"`
-	Published        bool                   `json:"published"`
-	PersistedVersion string                 `json:"persisted_version,omitempty"`
-	DesiredVersion   string                 `json:"desired_version,omitempty"`
-	ServingVersion   string                 `json:"serving_version,omitempty"`
-	TimedOut         bool                   `json:"timed_out,omitempty"`
-	TimedOutPhase    string                 `json:"timed_out_phase,omitempty"`
-	FailedPhase      string                 `json:"failed_phase,omitempty"`
-	CurrentAuthority string                 `json:"current_authority,omitempty"`
-	AuthoritySource  string                 `json:"authority_source,omitempty"`
-	AuthorityState   string                 `json:"authority_state,omitempty"`
-	HTTP             *DiagnosisReloadPhase  `json:"http,omitempty"`
-	Stream           *DiagnosisReloadPhase  `json:"stream,omitempty"`
-	Admin            *DiagnosisReloadPhase  `json:"admin,omitempty"`
-	ServingRelation  string                 `json:"serving_relation"`
-	PendingRestart   *DiagnosisPendingStage `json:"pending_restart,omitempty"`
+	ApplyID          string                  `json:"apply_id"`
+	ReceiptAvailable bool                    `json:"receipt_available"`
+	State            string                  `json:"state"`
+	Operation        string                  `json:"operation,omitempty"`
+	Mode             string                  `json:"mode,omitempty"`
+	Outcome          ReloadOutcome           `json:"outcome,omitempty"`
+	Terminal         bool                    `json:"terminal"`
+	StartedAt        string                  `json:"started_at,omitempty"`
+	CompletedAt      string                  `json:"completed_at,omitempty"`
+	Deadline         string                  `json:"deadline,omitempty"`
+	Persisted        bool                    `json:"persisted"`
+	Published        bool                    `json:"published"`
+	PersistedVersion string                  `json:"persisted_version,omitempty"`
+	DesiredVersion   string                  `json:"desired_version,omitempty"`
+	ServingVersion   string                  `json:"serving_version,omitempty"`
+	TimedOut         bool                    `json:"timed_out,omitempty"`
+	TimedOutPhase    string                  `json:"timed_out_phase,omitempty"`
+	FailedPhase      string                  `json:"failed_phase,omitempty"`
+	CurrentAuthority string                  `json:"current_authority,omitempty"`
+	AuthoritySource  string                  `json:"authority_source,omitempty"`
+	AuthorityState   string                  `json:"authority_state,omitempty"`
+	HTTP             *DiagnosisReloadPhase   `json:"http,omitempty"`
+	Stream           *DiagnosisReloadPhase   `json:"stream,omitempty"`
+	Admin            *DiagnosisReloadPhase   `json:"admin,omitempty"`
+	ServingRelation  string                  `json:"serving_relation"`
+	PendingRestart   *DiagnosisPendingStage  `json:"pending_restart,omitempty"`
+	PluginFailure    *DiagnosisPluginFailure `json:"plugin_failure,omitempty"`
+}
+
+type DiagnosisPluginFailure struct {
+	Plugin  string `json:"plugin"`
+	ABI     string `json:"abi,omitempty"`
+	Digest  string `json:"digest,omitempty"`
+	Outcome string `json:"outcome"`
 }
 
 // DiagnosisReloadPhase contains only the bounded native subsystem outcome;

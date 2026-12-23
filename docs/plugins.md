@@ -169,6 +169,10 @@ reports the installed digest, ABI, and request or response phase. It
 distinguishes an explicit guest exit from a call failure the runtime cannot
 attribute; it does not include guest error text. A timeout, cancellation,
 load failure, or HTTP status alone is not evidence of a guest exit.
+An exact terminal managed reload receipt can separately name a rejected
+module candidate if native load, compilation, ABI negotiation, or activation
+produced a typed failure. The receipt includes a digest only if the loader
+verified the candidate bytes. It does not mark that candidate as serving.
 
 - **One snapshot.** A candidate build reads the module once (bounded at
   128 MiB), checks the WebAssembly header, digests those bytes, verifies the

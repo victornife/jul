@@ -329,6 +329,16 @@ function Finding({ d }: { readonly d: Diagnosis }) {
             ) : null}
             <dt>Current relation</dt>
             <dd>{d.reload.serving_relation}</dd>
+            {d.reload.plugin_failure ? (
+              <>
+                <dt>Rejected WASM candidate</dt>
+                <dd>
+                  {d.reload.plugin_failure.plugin}: {d.reload.plugin_failure.outcome}; ABI{" "}
+                  {d.reload.plugin_failure.abi ?? "-"}; digest{" "}
+                  <code>{d.reload.plugin_failure.digest ?? "-"}</code>
+                </dd>
+              </>
+            ) : null}
             {d.reload.current_authority ? (
               <>
                 <dt>Current config authority</dt>
@@ -1083,20 +1093,28 @@ function WAFEvaluationHandoff({
     setProblem("");
     try {
       const result = await exportWAFEvaluationContext(
-        { target: finding.target, event_id: event.event_id, policy_digest: event.policy_digest, operator_classified_benign: benign },
+        {
+          target: finding.target,
+          event_id: event.event_id,
+          policy_digest: event.policy_digest,
+          operator_classified_benign: benign,
+        },
         control.signal,
       );
       if (control.signal.aborted) return;
       if (
-        result.event_id !== event.event_id || result.policy_digest !== event.policy_digest ||
+        result.event_id !== event.event_id ||
+        result.policy_digest !== event.policy_digest ||
         result.scope !== event.evaluation_scope ||
         result.target.serving_version !== finding.target.serving_version ||
         result.target.boot_id !== finding.target.boot_id ||
         result.target.generation !== finding.target.generation
-      ) throw new Error("The exported scope differs from this finding. Run Diagnose again.");
+      )
+        throw new Error("The exported scope differs from this finding. Run Diagnose again.");
       setContext(result);
     } catch (error) {
-      if (!control.signal.aborted) setProblem(error instanceof Error ? error.message : "WAF context export failed.");
+      if (!control.signal.aborted)
+        setProblem(error instanceof Error ? error.message : "WAF context export failed.");
     } finally {
       if (!control.signal.aborted) setWorking(false);
     }
@@ -1726,7 +1744,9 @@ export function DiagnosePanel() {
       {finding ? <Finding d={finding} /> : null}
       {finding?.code === "waf.event_observed" &&
       finding.evidence[0]?.waf_event?.evaluation_scope &&
-      has("status:read") && has("observability:read") && has("config:write") ? (
+      has("status:read") &&
+      has("observability:read") &&
+      has("config:write") ? (
         <WAFEvaluationHandoff finding={finding} event={finding.evidence[0].waf_event} />
       ) : null}
       {finding?.cache_purge_review && has("cache:purge") ? (

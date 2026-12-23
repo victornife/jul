@@ -48,6 +48,19 @@ func StartLoopV2() []byte {
 	)
 }
 
+// StartTrapV1 returns a compiled and ABI-compatible module whose start traps.
+func StartTrapV1() []byte {
+	return cat(
+		[]byte{0, 'a', 's', 'm', 1, 0, 0, 0},
+		section(1, vec([]byte{0x60, 0, 0}, []byte{0x60, 0, 1, 0x7f})),
+		section(3, vec([]byte{0}, []byte{1})),
+		section(5, vec([]byte{0, 1})),
+		section(7, vec(cat(name("handle_request"), []byte{0, 1}))),
+		section(8, uleb(0)),
+		section(10, vec(body(0x00, 0x0b), body(0x41, 0, 0x0b))),
+	)
+}
+
 // BodyReaderV2 reads the request body, continuing only if it is empty when
 // stopStatus is zero, or stopping with stopStatus otherwise.
 func BodyReaderV2(stopStatus uint32) []byte {

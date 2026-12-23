@@ -376,6 +376,10 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 		if receipt.ReceiptAvailable && receipt.Deadline != "" {
 			fmt.Fprintf(w, "Deadline:  %s\n", receipt.Deadline)
 		}
+		if p := receipt.PluginFailure; p != nil {
+			fmt.Fprintf(w, "Rejected WASM candidate:  %s; plugin %s; ABI %s; digest %s\n",
+				p.Outcome, p.Plugin, emptyDash(p.ABI), emptyDash(p.Digest))
+		}
 		for _, item := range []struct {
 			name  string
 			phase *adminapi.DiagnosisReloadPhase

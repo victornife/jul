@@ -602,6 +602,11 @@ func diagnosisReloadReceipt(record ManagedApplyRecord, pending adminapi.PendingR
 		receipt.HTTP = diagnosisReloadPhase(reload.HTTP)
 		receipt.Stream = diagnosisReloadPhase(reload.Stream)
 		receipt.Admin = diagnosisReloadPhase(reload.Admin)
+		if p := reload.PluginFailure; p != nil && receipt.Terminal && !reload.Published {
+			receipt.PluginFailure = &adminapi.DiagnosisPluginFailure{
+				Plugin: p.Plugin, ABI: p.ABI, Digest: p.Digest, Outcome: p.Outcome,
+			}
+		}
 	}
 	if result.AppOutcome != "" {
 		receipt.Outcome = adminapi.ReloadOutcome(result.AppOutcome)
