@@ -3503,6 +3503,16 @@ cache = true
     const insufficient = await client.post(diagnoseURL, { data: { ...scoped, request_id: "missing-cache-request" } });
     expect(insufficient.status()).toBe(200);
     expect(DiagnosisSchema.parse(await insufficient.json()).cache_purge_review).toBeUndefined();
+    for (let i = 0; i < 2; i++) {
+      expect(await (await send("/ambiguous", "cache-duplicate", true)).text()).toBe("cache fixture\n");
+    }
+    const ambiguous = await client.post(diagnoseURL, {
+      data: { ...scoped, path: "/ambiguous", request_id: "cache-duplicate" },
+    });
+    expect(ambiguous.status(), await ambiguous.text()).toBe(200);
+    const ambiguousFinding = DiagnosisSchema.parse(await ambiguous.json());
+    expect(ambiguousFinding).toMatchObject({ code: "evidence.ambiguous", conclusion: "unknown" });
+    expect(ambiguousFinding.cache_purge_review).toBeUndefined();
     await expect(page.getByLabel("Diagnosis finding")).toContainText("cache.not_stored_observed");
     await expect(page.getByLabel("Cache decisions")).toContainText("auth_reuse_restricted");
     await expect(page.getByLabel("Cache decisions")).toContainText("response_no_store");
@@ -3514,6 +3524,22 @@ cache = true
     expect(reviewed.request().postDataJSON().selector).toEqual(selector);
     const prepared: { preview_token: string } = await reviewed.json();
     expect(prepared).toMatchObject({ broad_scope: false, matched_resources: 1 });
+    const broadened = await client.post("/api/v1/cache/purge", {
+      headers: { "Idempotency-Key": randomUUID() },
+      data: {
+        selector: { kind: "host", host: listen },
+        preview_token: prepared.preview_token,
+        confirm_broad: true,
+      },
+    });
+    expect(broadened.status(), await broadened.text()).toBe(400);
+    expect(await broadened.json()).toMatchObject({ error: { details: { field: "preview_token" } } });
+    const broadWithoutOptIn = await client.post("/api/v1/cache/purge", {
+      headers: { "Idempotency-Key": randomUUID() },
+      data: { selector: { kind: "host", host: listen } },
+    });
+    expect(broadWithoutOptIn.status(), await broadWithoutOptIn.text()).toBe(400);
+    expect(await broadWithoutOptIn.json()).toMatchObject({ error: { details: { field: "confirm_broad" } } });
     const purged = page.waitForResponse((res) => res.url().endsWith("/cache/purge"));
     await page.getByRole("button", { name: "Confirm & invalidate" }).press("Enter");
     const applied = await purged;
