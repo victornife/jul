@@ -1371,6 +1371,30 @@ describe("diagnose panel", () => {
     );
   });
 
+  it("offers a scoped cache preview only while the exact finding is current", async () => {
+    const selector = { kind: "exact_url" as const, url: "http://127.0.0.1:18081/api/", route_id: "api" };
+    globalThis.fetch = vi.fn(() => Promise.resolve(json({
+      ...cacheFinding(),
+      code: "cache.reuse_refused_observed",
+      cache_purge_review: { selector, token: "diagnosis-token" },
+    })));
+    renderDiagnosePanel();
+    fireEvent.click(screen.getByLabelText("Why did the cache bypass, store or reuse it?"));
+    fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
+      target: { value: "127.0.0.1:18081" },
+    });
+    fireEvent.change(screen.getByLabelText("Path (no query)"), { target: { value: "/api/" } });
+    fireEvent.change(screen.getByLabelText("Request ID (X-Request-ID)"), {
+      target: { value: "diag-c1" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Diagnose$/ }));
+    expect(await screen.findByText("Review exact URL cache invalidation")).toBeInTheDocument();
+    expect(await screen.findByText(selector.url)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Confirm & invalidate" })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Path (no query)"), { target: { value: "/other" } });
+    expect(screen.queryByText("Review exact URL cache invalidation")).not.toBeInTheDocument();
+  });
+
   it("explains that a cache diagnosis without cache:inspect shows the policy only", () => {
     const permissions = ["status:read", "observability:read"];
     render(

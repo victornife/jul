@@ -176,7 +176,7 @@ func ParseSelector(in Selector, cfg *config.Config) (NormalizedSelector, error) 
 	}
 
 	rawHost := strings.TrimSpace(in.Host)
-	if rawHost == "" && len(routeHosts) == 1 {
+	if rawHost == "" && len(routeHosts) == 1 && (kind != SelectorExactURL || in.URL == "") {
 		rawHost = routeHosts[0]
 	}
 

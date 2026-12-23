@@ -199,6 +199,8 @@ export interface CacheInvalidationPanelProps {
   readonly serverNames?: readonly string[] | undefined;
   readonly routes?: readonly RouteProjection[] | undefined;
   readonly authorityMode?: string | undefined;
+  readonly initialExactURL?: { readonly url: string; readonly route_id: string };
+  readonly diagnosisToken?: string;
 }
 
 const SELECTOR_KIND_OPTIONS: ReadonlyArray<{
@@ -300,6 +302,8 @@ export function CacheInvalidationPanel({
   serverNames = [],
   routes = [],
   authorityMode,
+  initialExactURL,
+  diagnosisToken,
 }: CacheInvalidationPanelProps): React.JSX.Element {
   const uid = useId();
   const { has } = usePermission();
@@ -460,16 +464,32 @@ export function CacheInvalidationPanel({
     setPermissionRevokedNotice(null);
     setResult(null);
     setRetryConfirmedOperationId(null);
-    const requestedSelector = draftOutcome.selector;
+    const requestedSelector: CacheSelector | undefined = initialExactURL
+      ? { kind: "exact_url", ...initialExactURL }
+      : draftOutcome.selector;
     if (!requestedSelector) {
       setErrorMsg(draftOutcome.error ?? "Complete the selector fields to preview.");
       return;
     }
+    if (initialExactURL) {
+      setPreview(null);
+      setConfirmedSelector(null);
+    }
     const reqGen = ++previewGenRef.current;
     setPreviewBusy(true);
     try {
-      const resp = await previewCachePurge(requestedSelector, true);
+      if (initialExactURL && !diagnosisToken) {
+        setErrorMsg("Diagnose the request again before previewing this invalidation.");
+        return;
+      }
+      const resp = await previewCachePurge(requestedSelector, true, diagnosisToken);
       if (previewGenRef.current !== reqGen) return;
+      if (initialExactURL && (resp.broad_scope || !resp.preview_token)) {
+        setPreview(null);
+        setConfirmedSelector(null);
+        setErrorMsg("The native preview did not return a bound, narrow invalidation.");
+        return;
+      }
       setConfirmedSelector(requestedSelector);
       setPreview(resp);
       setConfirmBroad(false);
@@ -490,6 +510,10 @@ export function CacheInvalidationPanel({
     setErrorMsg(null);
     if (!canPurge) {
       setErrorMsg("cache:purge permission is required to execute cache invalidation.");
+      return;
+    }
+    if (initialExactURL && (isRetry || !preview?.preview_token || preview.broad_scope)) {
+      setErrorMsg("Preview this exact URL again before executing.");
       return;
     }
     if (
@@ -631,6 +655,13 @@ export function CacheInvalidationPanel({
 
       {/* Step 1: Select Scope */}
       <div className="grid gap-3 rounded-md border border-jul-border bg-jul-surface p-3">
+        {initialExactURL ? (
+          <p className={HINT_CLS}>
+            Exact URL <code>{initialExactURL.url}</code>, diagnosed route{" "}
+            <code>{initialExactURL.route_id}</code>. The route checks the hostname;
+            invalidation covers cached representations of the URL.
+          </p>
+        ) : <>
         <div className="grid gap-3 sm:grid-cols-2">
           <label htmlFor={`${uid}-selector-kind`} className={LABEL_CLS}>
             <span className={TITLE_CLS}>1. Selector kind</span>
@@ -853,6 +884,7 @@ export function CacheInvalidationPanel({
           </div>
         )}
 
+        </>}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className={HINT_CLS}>
             Step 2: Run a non-destructive preview to inspect matched resources, tiers, and
@@ -1029,14 +1061,16 @@ export function CacheInvalidationPanel({
           )}
 
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <details className="text-xs text-jul-muted">
-              <summary className="cursor-pointer">
-                Automation CLI equivalent (secret-safe)
-              </summary>
-              <pre className="mt-1.5 overflow-x-auto rounded-md border border-jul-border bg-jul-bg p-2 text-jul-text">
-                {buildCliCommandSnippet(confirmedSelector ?? preview.selector, preview.broad_scope)}
-              </pre>
-            </details>
+            {!initialExactURL && (
+              <details className="text-xs text-jul-muted">
+                <summary className="cursor-pointer">
+                  Automation CLI equivalent (secret-safe)
+                </summary>
+                <pre className="mt-1.5 overflow-x-auto rounded-md border border-jul-border bg-jul-bg p-2 text-jul-text">
+                  {buildCliCommandSnippet(confirmedSelector ?? preview.selector, preview.broad_scope)}
+                </pre>
+              </details>
+            )}
 
             <div className="flex items-center gap-2">
               <button
@@ -1119,7 +1153,7 @@ export function CacheInvalidationPanel({
 
           <GuidanceList items={result.warnings} />
 
-          {result.state !== "succeeded" && (
+          {!initialExactURL && result.state !== "succeeded" && (
             <div className="grid gap-2">
               {!result.terminal && (
                 <div className={HINT_CLS}>

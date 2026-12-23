@@ -60,6 +60,102 @@ func postV1JSON(t *testing.T, s *Server, path, token, idemKey string, body any) 
 	return rr
 }
 
+func TestGuidedCachePurgeRefusesSupersededPublication(t *testing.T) {
+	cfg, err := config.Parse([]byte(`
+[cache]
+enabled = true
+[[servers]]
+listen = "127.0.0.1:8080"
+server_names = ["example.test"]
+[[servers.locations]]
+route_id = "reviewed"
+match = { type = "prefix", path = "/" }
+proxy_pass = "http://127.0.0.1:8000"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Cache.DiskPath = t.TempDir()
+	cfg.Cache.DiskMaxSize = 16 << 20
+	c, err := cache.New(cfg.Cache, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := server.LiveSnapshot{EffectiveConfig: cfg, EffectiveVersion: "ev1:unchanged", Generation: 1, ActivationID: 1}
+	s := newTestServer(t, config.AdminConfig{}, Deps{
+		Cache: c, LiveSnapshot: func() server.LiveSnapshot { return live },
+		TryPinServingPublication: (&server.Server{}).TryPinServingPublication,
+	})
+	selector := adminapi.CacheSelector{Kind: "exact_url", URL: "http://example.test/a", RouteID: "reviewed"}
+	norm, err := cache.ParseSelector(toCacheSelector(selector), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview := func(token string) *httptest.ResponseRecorder {
+		return postV1JSON(t, s, "/api/v1/cache/purge/preview", "", "", adminapi.CachePurgePreviewRequest{
+			Selector: selector, DiagnosisToken: token,
+		})
+	}
+	mint := func() string {
+		return s.mintPreviewToken("shared", "diagnosis:"+s.cachePurgeTarget(live)+":"+norm.DigestHex(), false, 0, time.Now())
+	}
+	entry := mint()
+	res := preview(entry)
+	if res.Code != http.StatusOK {
+		t.Fatalf("preview status %d: %s", res.Code, res.Body)
+	}
+	var review adminapi.CachePurgePreviewResponse
+	if err := json.Unmarshal(res.Body.Bytes(), &review); err != nil {
+		t.Fatal(err)
+	}
+	approve := func() *httptest.ResponseRecorder {
+		return postV1JSON(t, s, "/api/v1/cache/purge", "", "", adminapi.CachePurgeRequest{
+			Selector: selector, PreviewToken: review.PreviewToken,
+		})
+	}
+	if res := approve(); res.Code != http.StatusOK {
+		t.Fatalf("approval status %d: %s", res.Code, res.Body)
+	}
+	read := func(c *cache.Cache, body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		c.Handler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Cache-Control", "public, max-age=300")
+			_, _ = io.WriteString(w, body)
+		})).ServeHTTP(w, httptest.NewRequest(http.MethodGet, selector.URL, nil))
+		return w
+	}
+	if res := read(c, "cached before approval"); res.Header().Get("X-Cache") != "MISS" {
+		t.Fatalf("cache seed: X-Cache=%q, body=%q", res.Header().Get("X-Cache"), res.Body)
+	}
+	pin := s.deps.TryPinServingPublication
+	s.deps.TryPinServingPublication = nil
+	if res := approve(); res.Code != http.StatusServiceUnavailable || !strings.Contains(res.Body.String(), "storage_unavailable") {
+		t.Fatalf("approval with no publication guard: status %d: %s", res.Code, res.Body)
+	}
+	s.deps.TryPinServingPublication = func() func() { return nil }
+	pinBusy := approve()
+	s.deps.TryPinServingPublication = pin
+	// A repeated fingerprint does not establish that the reviewed publication
+	// is still serving. Change it after approval admission but before commit.
+	s.deps.Cache = &instrumentedScopedPurger{ScopedPurger: c, beforeInvalidate: func() { live.ActivationID++ }}
+	result := approve()
+	restarted, err := cache.New(cfg.Cache, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := read(restarted, "origin after restart"); res.Header().Get("X-Cache") != "HIT" || res.Body.String() != "cached before approval" {
+		t.Fatalf("stale approval affected recovery: X-Cache=%q, body=%q", res.Header().Get("X-Cache"), res.Body)
+	}
+	stalePreview, staleApproval := preview(entry), approve()
+	s.deps.Cache = &instrumentedScopedPurger{ScopedPurger: c, afterPreview: func() { live.ActivationID++ }}
+	supersededDuringPreview := preview(mint())
+	for _, res := range []*httptest.ResponseRecorder{pinBusy, result, stalePreview, staleApproval, supersededDuringPreview} {
+		if res.Code != http.StatusConflict || !strings.Contains(res.Body.String(), "stale_evidence") {
+			t.Fatalf("stale operation status %d: %s", res.Code, res.Body)
+		}
+	}
+}
+
 func TestV1CachePurgeWorkflowRBACBindingIdempotencyAndSecretSafety(t *testing.T) {
 	t.Parallel()
 
@@ -1146,7 +1242,7 @@ func TestReauditR01_InterruptedOperationRetryPreservesFreshPostRestartFills(t *t
 	// Capture the pre-execution durable running record right after s1 writes it by
 	// wrapping s1.deps.Cache with a proxy that delegates to c1 and copies diskDir -> crashDir
 	// immediately after c1.InvalidateScope completes (before handleV1CachePurge writes finalResp).
-	snapPurger := &postInvalidateSnapshotPurger{
+	snapPurger := &instrumentedScopedPurger{
 		ScopedPurger: c1,
 		afterInvalidate: func() {
 			entries, rErr := os.ReadDir(diskDir)
@@ -1286,12 +1382,25 @@ func TestReauditR01_InterruptedOperationRetryPreservesFreshPostRestartFills(t *t
 	}
 }
 
-type postInvalidateSnapshotPurger struct {
+type instrumentedScopedPurger struct {
 	ScopedPurger
-	afterInvalidate func()
+	afterPreview     func()
+	beforeInvalidate func()
+	afterInvalidate  func()
 }
 
-func (p *postInvalidateSnapshotPurger) InvalidateScope(ctx context.Context, sel cache.NormalizedSelector, opts cache.InvalidateOptions) (cache.InvalidateResult, error) {
+func (p *instrumentedScopedPurger) PreviewScope(sel cache.NormalizedSelector, opts cache.PreviewOptions) cache.PurgePreview {
+	preview := p.ScopedPurger.PreviewScope(sel, opts)
+	if p.afterPreview != nil {
+		p.afterPreview()
+	}
+	return preview
+}
+
+func (p *instrumentedScopedPurger) InvalidateScope(ctx context.Context, sel cache.NormalizedSelector, opts cache.InvalidateOptions) (cache.InvalidateResult, error) {
+	if p.beforeInvalidate != nil {
+		p.beforeInvalidate()
+	}
 	res, err := p.ScopedPurger.InvalidateScope(ctx, sel, opts)
 	if p.afterInvalidate != nil {
 		p.afterInvalidate()

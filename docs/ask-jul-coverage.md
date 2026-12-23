@@ -40,7 +40,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 | --- | --- | --- | --- | --- | --- |
 | [Routing and core HTTP](#routes) | all builds; optional `http3` | qualified | qualified | qualified | qualified |
 | [Upstreams, health and resilience](#upstreams) | all builds; optional `stream_proxy`, `grpc`, `console`, `importer` | qualified | qualified | qualified | qualified |
-| [Response cache](#caching) | all builds; optional `console` | qualified | qualified | unavailable | unavailable |
+| [Response cache](#caching) | all builds; optional `console` | qualified | qualified | partial | partial |
 | [Web application firewall](#waf) | needs `waf`; optional `console` | qualified | qualified | deferred | deferred |
 | [WebAssembly plugins](#wasm) | needs `wasm_plugins`; optional `console` | qualified | deferred | deferred | deferred |
 | [gRPC passthrough and transcoding](#grpc) | needs `grpc` | qualified | deferred | deferred | deferred |
@@ -102,15 +102,15 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 - **Build:** all builds; optional `console`
 - **Documents:** [cache.md](cache.md), [configuration.md](configuration.md), [remote-cli.md](remote-cli.md)
 - **CLI:** `jul cache inspect`, `jul cache purge`, `jul diagnose`
-- **API:** `/api/v1/cache/inspect`, `/api/v1/cache/purge/preview`, `/api/v1/diagnose`
+- **API:** `/api/v1/cache/inspect`, `/api/v1/cache/purge/preview`, `/api/v1/cache/purge`, `/api/v1/diagnose`
 - **Console:** Traffic → Cache inspector, Traffic → Cache invalidation, Operations → Diagnose
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
 | Explain | qualified | Cases: `cache-why-not-served`, `cache-recent-decisions`, `cache-bypass-meaning`, `cache-bypass-follow-up`, `cache-switch-from-check`. | [#804](https://github.com/victornife/jul/issues/804) |
-| Diagnose | qualified | The cache question (jul diagnose --question cache) for the C1 to C5 scenarios in the Diagnose fixture ground truth - bypass, store then reuse, an uncached location, a caller without cache:inspect and samples off. Not-stored and refused-reuse outcomes are unit-tested only. | [ground-truth.json](../examples/ask-jul-baseline/diagnose/ground-truth.json) |
-| Propose | unavailable | Purge stays on its native preview and confirmation workflow (jul cache purge --preview) under cache:purge. |  |
-| Apply/Verify | unavailable | Re-read jul cache inspect after a native purge or configuration change. |  |
+| Diagnose | qualified | The native cache question covers bypass, store then reuse, uncached locations, permission refusal and disabled sampling. The file-owned Lean lab distinguishes a refused stale copy from a replacement response that was not stored. Console-tagged CLI/API/Console fixtures in both authorities also verify a standalone reuse refusal when an authenticated range waiter cannot reuse a concurrent anonymous fill and receives a fresh origin 206. | [README.md](../examples/ask-jul-baseline/diagnose/README.md) |
+| Propose | partial | Both authorities exercise a correlated reuse refusal handing off one queryless URL to the native preview under independent inspect and purge grants. Missing evidence, duplicate request correlation and a route policy change retaining its stable ID offer no handoff. An exact token cannot authorize a broader host selector. Preview neither executes nor grants route ownership isolation. | [README.md](../examples/ask-jul-baseline/diagnose/README.md) |
+| Apply/Verify | partial | Both authorities exercise independent native approval in Console, terminal purge, refill and an unaffected URL on the same node. The file-owned lab also exercises native CLI preview and API execution. Invalidation is not a config change or a reversible operation. | [README.md](../examples/ask-jul-baseline/diagnose/README.md) |
 
 <a id="waf"></a>
 

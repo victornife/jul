@@ -133,6 +133,12 @@ type ReloadPlan struct {
 // resources. No redaction generation is allocated or retired, and successive
 // no-ops do not accumulate historical metadata secrets.
 func (p *ReloadPlan) AdoptMetadata() {
+	p.s.publicationMu.Lock()
+	defer p.s.publicationMu.Unlock()
+	p.adoptMetadata()
+}
+
+func (p *ReloadPlan) adoptMetadata() {
 	p.s.cfg = p.Candidate.Effective
 	p.s.rawCfg = p.Candidate.Raw
 	if current := p.s.handlers.Load(); current != nil {
@@ -169,6 +175,11 @@ func (p *ReloadPlan) PublishInspectionLimitsOnly() error {
 	if err != nil {
 		return fmt.Errorf("prepare inspection limits: %w", err)
 	}
+	p.s.publicationMu.Lock()
+	defer p.s.publicationMu.Unlock()
+	if err := p.ctx.Err(); err != nil {
+		return fmt.Errorf("publish inspection limits: %w", err)
+	}
 	if err := p.s.Inspection.PublishLimitsIfVersion(p.inspectionLimitsVersion, limits); err != nil {
 		return fmt.Errorf("publish inspection limits: %w", err)
 	}
@@ -176,7 +187,7 @@ func (p *ReloadPlan) PublishInspectionLimitsOnly() error {
 		p.s.log.Warn("inspection configuration below a minimum", "error", guestWarning)
 	}
 	p.newActivation = true
-	p.AdoptMetadata()
+	p.adoptMetadata()
 	p.PreparedAdmin.Abort()
 	p.published = true
 	return nil
@@ -585,6 +596,8 @@ func (p *ReloadPlan) Publish() (retirePrev func(), err error) {
 			p.published = true
 		}
 	}()
+	p.s.publicationMu.Lock()
+	defer p.s.publicationMu.Unlock()
 	p.newActivation = true
 	if p.pacingTuningOnly && pacingPublished {
 		if err := p.ctx.Err(); err != nil {

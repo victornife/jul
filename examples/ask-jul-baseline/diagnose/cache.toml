@@ -53,6 +53,12 @@ server_names = ["127.0.0.1"]
   cache = true
 
   [[servers.locations]]
+  route_id = "cache-review"
+  match = { type = "exact", path = "/api/review" }
+  proxy_pass = "http://127.0.0.1:18085"
+  cache = true
+
+  [[servers.locations]]
   match = { type = "prefix", path = "/api/sie/" }
   proxy_pass = "http://127.0.0.1:18085"
   cache = true

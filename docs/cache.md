@@ -1931,7 +1931,7 @@ withheld (`evidence.permission_denied`). If authorization changed in any other
 way, they are also withheld and the finding asks you to diagnose again. `observability:read` is only needed when you also pass
 `--request-id`. Each decision read is audited as a `cache.inspect` event and
 shares the cache-inspection concurrency budget; when that budget is in use the
-finding is `evidence.limit_reached`. The next check is always the read-only
+finding is `evidence.limit_reached`. The inspection next check is read-only:
 `jul cache inspect --host … --prefix … --json` (or `--uri` for `/`) for the
 path the cache keys: after a location rewrite, the rewritten path. When a
 decision was read, the check names the Host (with any port) and escaped path
@@ -1977,3 +1977,25 @@ provider-safe "cache decisions" documentation topic. The finding itself,
 including host, path and decisions, stays in the browser and is never sent to
 a provider. See [Ask Jul](ask-jul.md#diagnose-a-request) and the
 [diagnosis contract](specs/ask-jul-diagnose.md#cache-question-804).
+
+### Review an exact-URL invalidation
+
+When a reuse refusal is tied to a current request and a stable route, Diagnose
+can offer **Review exact URL cache invalidation** in Console and a
+`jul cache purge --preview --url … --route-id … --diagnosis-token …` next check in the CLI.
+Take the opaque token from `cache_purge_review.token` in the JSON finding.
+This requires `cache:purge` in addition to the permissions used to read cache
+decisions and request evidence. Path-only samples, background refreshes,
+query-bearing URLs, stale or ambiguous evidence, and foreign-route ownership
+refusals do not offer this handoff.
+
+Confirm the URL, review the native preview's selector and matched
+representations, then approve execution separately with its preview token
+and an idempotency key. Jul checks the diagnosed serving publication at
+preview and again before committing the execution fence or its disk recovery
+intent. If a reload changes the serving publication, diagnose the
+request again rather than reusing the diagnosis or preview token. The route ID validates configured hostname scope; it
+does not isolate the purge to one route's representations of a shared URL.
+Invalidation removes cached copies, not the rule that refused reuse. Check
+the terminal operation receipt, then use fresh authorized requests to check
+whether the affected URL refills and whether an unrelated cached URL still hits.

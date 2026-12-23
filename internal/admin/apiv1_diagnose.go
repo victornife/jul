@@ -299,7 +299,7 @@ func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.D
 	evidence := requestEvidenceAccess(r, scope.RequestID, live.EffectiveConfig, s.deps.RecentLogs != nil)
 	cacheAccess := diagnose.CacheNotRead
 	cacheDetail := ""
-	authBefore := s.currentAuth()
+	authBefore := s.requestAdminSnapshot(r)
 	if scope.Question == adminapi.DiagnosisQuestionCache {
 		cacheAccess, cacheDetail = s.cacheDecisionAccess(r)
 	}
@@ -349,9 +349,30 @@ func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.D
 		return s.diagnoseStopped(ctx, in, reads)
 	}
 	after := s.liveSnapshot()
-	in.TargetChanged = after.Generation != live.Generation || s.servingVersionOf(after) != in.Target.ServingVersion
+	in.TargetChanged = after.Generation != live.Generation || s.servingVersionOf(after) != in.Target.ServingVersion ||
+		after.ActivationID != live.ActivationID
+	if scope.Question == adminapi.DiagnosisQuestionCache && authBefore != s.currentAuth() && in.Observation.State == diagnose.ObservationRead {
+		in.Observation = diagnose.Observation{State: diagnose.ObservationDenied}
+	}
+	if scope.Question == adminapi.DiagnosisQuestionCache &&
+		authBefore == s.currentAuth() && callerHas(r, rbac.CachePurge) {
+		in.CanPreviewCachePurge = func(sel adminapi.CacheSelector) bool {
+			norm, err := cache.ParseSelector(toCacheSelector(sel), live.EffectiveConfig)
+			return err == nil && !norm.BroadScope
+		}
+	}
 	in.Provenance.EvidenceReads = reads
-	return diagnose.Diagnose(in), reads, nil
+	result := diagnose.Diagnose(in)
+	if review := result.CachePurge; review != nil {
+		target := s.cachePurgeTarget(live)
+		norm, err := cache.ParseSelector(toCacheSelector(review.Selector), live.EffectiveConfig)
+		if target == "" || err != nil {
+			result.CachePurge = nil
+		} else {
+			review.Token = s.mintPreviewToken(s.callerPrincipal(r), "diagnosis:"+target+":"+norm.DigestHex(), false, 0, time.Now())
+		}
+	}
+	return result, reads, nil
 }
 
 // startDiagnosisWorker returns nil when the principal already has a worker.
@@ -812,15 +833,18 @@ func (s *Server) simulateServingWithCache(cache *diagnoseRouterCache, live serve
 	}
 	srv := &raw.Servers[ex.ServerIndex]
 	lp := projectLocation(raw, srv, &srv.Locations[selected.LocationIndex])
+	effectiveLoc := &cfg.Servers[ex.ServerIndex].Locations[selected.LocationIndex]
 	selection := &adminapi.DiagnosisSelection{
 		Listen: srv.Listen, ServerNames: srv.ServerNames,
 		ServerIndex: ex.ServerIndex, LocationIndex: selected.LocationIndex,
-		RouteID: lp.RouteID, MatchType: lp.Type, Match: lp.Match,
+		MatchType: lp.Type, Match: lp.Match,
+	}
+	if effectiveLoc.RouteID != nil {
+		selection.RouteID = *effectiveLoc.RouteID
 	}
 	var targetRedacted bool
 	var backends []string
 	backendsKnown := true
-	effectiveLoc := &cfg.Servers[ex.ServerIndex].Locations[selected.LocationIndex]
 	if effectiveLoc.Withdrawn {
 		selection.Action = adminapi.DiagnosisActionWithdrawn
 	} else if ex.RewriteRedirect {
