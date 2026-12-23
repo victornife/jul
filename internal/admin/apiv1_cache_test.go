@@ -127,6 +127,14 @@ proxy_pass = "http://127.0.0.1:8000"
 	if res := read(c, "cached before approval"); res.Header().Get("X-Cache") != "MISS" {
 		t.Fatalf("cache seed: X-Cache=%q, body=%q", res.Header().Get("X-Cache"), res.Body)
 	}
+	pin := s.deps.TryPinServingPublication
+	s.deps.TryPinServingPublication = nil
+	if res := approve(); res.Code != http.StatusServiceUnavailable || !strings.Contains(res.Body.String(), "storage_unavailable") {
+		t.Fatalf("approval with no publication guard: status %d: %s", res.Code, res.Body)
+	}
+	s.deps.TryPinServingPublication = func() func() { return nil }
+	pinBusy := approve()
+	s.deps.TryPinServingPublication = pin
 	// A repeated fingerprint does not establish that the reviewed publication
 	// is still serving. Change it after approval admission but before commit.
 	s.deps.Cache = &instrumentedScopedPurger{ScopedPurger: c, beforeInvalidate: func() { live.ActivationID++ }}
@@ -141,7 +149,7 @@ proxy_pass = "http://127.0.0.1:8000"
 	stalePreview, staleApproval := preview(entry), approve()
 	s.deps.Cache = &instrumentedScopedPurger{ScopedPurger: c, afterPreview: func() { live.ActivationID++ }}
 	supersededDuringPreview := preview(mint())
-	for _, res := range []*httptest.ResponseRecorder{result, stalePreview, staleApproval, supersededDuringPreview} {
+	for _, res := range []*httptest.ResponseRecorder{pinBusy, result, stalePreview, staleApproval, supersededDuringPreview} {
 		if res.Code != http.StatusConflict || !strings.Contains(res.Body.String(), "stale_evidence") {
 			t.Fatalf("stale operation status %d: %s", res.Code, res.Body)
 		}

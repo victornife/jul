@@ -24,6 +24,26 @@ import (
 	"jul/internal/config"
 )
 
+func TestRemoteCacheDiagnosisTokenCannotAuthorizeExecution(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("a diagnosis token outside preview made an API request: %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer ts.Close()
+
+	for _, args := range [][]string{
+		{"--url", "http://example.test/items/a"},
+		{"--preview", "--operation-id", "purge-operation"},
+	} {
+		withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
+			code := cmdRemoteCache(append([]string{"purge", "--endpoint", ts.URL, "--diagnosis-token", "diagnosis-fixture"}, args...))
+			if code != 2 || out.Len() != 0 || !strings.Contains(errOut.String(), "--diagnosis-token requires --preview") {
+				t.Fatalf("exit %d, stdout %q, stderr %q; want usage error before contacting the server", code, out, errOut)
+			}
+		})
+	}
+}
+
 func TestRemoteCachePurgeCLIFlowsAndDeployScript(t *testing.T) {
 	diskDir := t.TempDir()
 	stripTags := true
