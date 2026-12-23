@@ -394,6 +394,12 @@ func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.D
 	}
 	in.Provenance.EvidenceReads = reads
 	result := diagnose.Diagnose(in)
+	if offered := result.CacheTool; offered != nil {
+		if si, _, bound := proposalRouteIndex(live.EffectiveConfig, offered.RouteID); !bound ||
+			live.EffectiveConfig.Servers[si].Listen != in.Simulation.ServingListen || !s.verifyLiveCacheReview(r) {
+			result.CacheTool = nil
+		}
+	}
 	if review := result.CachePurge; review != nil {
 		target := s.cachePurgeTarget(live)
 		norm, err := cache.ParseSelector(toCacheSelector(review.Selector), live.EffectiveConfig)

@@ -147,6 +147,17 @@ func TestDiagnoseLifecycleCacheUsesNativeScopeAndGrant(t *testing.T) {
 					d.Evidence[0].Decision == nil || !d.Evidence[0].Decision.HasQuery {
 					t.Fatalf("native cache correlation did not yield display-only context: %s", raw)
 				}
+				cacheBody := strings.Replace(body, `"question":"lifecycle"`, `"question":"cache"`, 1)
+				_, direct, raw := cacheDiagnose(t, s.routes(), tc.token, cacheBody)
+				if direct.Code != adminapi.DiagnosisCacheReuseObserved || direct.CacheTool == nil ||
+					*direct.CacheTool != *d.CacheTool || direct.CachePurge != nil {
+					t.Fatalf("cache finding lost native display context or offered a purge: %s", raw)
+				}
+				inspector.decisions[0].Exchange++
+				_, direct, raw = cacheDiagnose(t, s.routes(), tc.token, cacheBody)
+				if direct.CacheTool != nil {
+					t.Fatalf("another cache exchange offered context: %s", raw)
+				}
 			} else if d.CacheTool != nil || len(d.Evidence) != 0 || d.Lifecycle.DispatchState == "not_run" {
 				t.Fatalf("unverified cache context affected the result: %s", raw)
 			}

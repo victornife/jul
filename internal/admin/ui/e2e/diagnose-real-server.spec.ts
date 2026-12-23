@@ -3893,8 +3893,12 @@ cache = true
       "--request-id", "lifecycle-hit")).toMatchObject({
       diagnosis: { scope: lifecycleHit.scope, target: lifecycleHit.target, lifecycle: lifecycleHit.lifecycle },
     });
+    const cacheHitInput = { ...hitInput, question: "cache" };
+    const cacheHitFinding = await client.post(diagnoseURL, { data: cacheHitInput });
+    expect(DiagnosisSchema.parse(await cacheHitFinding.json()).cache_tool_context)
+      .toEqual(lifecycleHit.cache_tool_context);
     const readOnlyHit = await client.post(diagnoseURL, {
-      data: hitInput, headers: { Authorization: `Bearer ${inspectToken}` },
+      data: cacheHitInput, headers: { Authorization: `Bearer ${inspectToken}` },
     });
     expect(DiagnosisSchema.parse(await readOnlyHit.json()).cache_tool_context).toBeUndefined();
     await page.getByRole("radio", { name: "What happened in this exact request?" }).press("Space");
@@ -3902,6 +3906,8 @@ cache = true
     await page.getByLabel("Request ID (X-Request-ID)").fill(hitInput.request_id);
     await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
     await expect(page.getByLabel("Exact request lifecycle")).toContainText("Upstream dispatch: not run");
+    await page.getByRole("radio", { name: "Why did the cache bypass, store or reuse it?" }).press("Space");
+    await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
     const shortcutRequests: string[] = [];
     const purgePaths = /\/api\/v1\/cache\/purge(?:\/|$)/;
     await page.route(purgePaths, (route) => {
@@ -3923,7 +3929,6 @@ cache = true
     expect(await page.evaluate(() => JSON.stringify(window.history.state))).not.toContain(queryCanary);
     expect(shortcutRequests).toEqual([]);
     await page.unroute(purgePaths);
-    await page.getByRole("radio", { name: "Why did the cache bypass, store or reuse it?" }).press("Space");
     await page.getByLabel("Path (no query)").fill("/review");
     await page.getByLabel("Request ID (X-Request-ID)").fill("cache-review-request");
     const diagnosed = page.waitForResponse((res) => res.url().endsWith(diagnoseURL));
