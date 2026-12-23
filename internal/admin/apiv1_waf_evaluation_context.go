@@ -59,9 +59,10 @@ func (s *Server) handleV1WAFEvaluationContext(w http.ResponseWriter, r *http.Req
 	ev := d.Evidence[0]
 	at, timeErr := time.Parse(time.RFC3339Nano, ev.Time)
 	expires := at.Add(proposalEvidenceLifetime)
+	now := time.Now()
 	if ev.WAF == nil || ev.WAF.EventID != req.EventID || ev.WAF.PolicyDigest != req.PolicyDigest ||
 		ev.WAF.EvaluationScope == "" || ev.WAF.Historical || timeErr != nil ||
-		!expires.After(time.Now()) || s.currentAuth() != auth || s.diagnosisTarget(s.liveSnapshot()) != req.Target {
+		at.After(now) || !expires.After(now) || s.currentAuth() != auth || s.diagnosisTarget(s.liveSnapshot()) != req.Target {
 		writeAPIError(w, r, proposalStale("The event lacks a current evaluation scope or its evidence changed."))
 		return
 	}
