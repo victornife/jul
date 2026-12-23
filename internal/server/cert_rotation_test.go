@@ -369,7 +369,8 @@ func TestReloadRotatesLiveCertificateWithoutRebind(t *testing.T) {
 	}
 	checkCtx, checkCancel := context.WithTimeout(t.Context(), time.Second)
 	defer checkCancel()
-	if got := before.CheckClientTLS(checkCtx, "wrong.example.com", wrongName); got != "hostname_mismatch" {
+	// System verifiers can report either defect for an untrusted leaf with a wrong name.
+	if got := before.CheckClientTLS(checkCtx, "wrong.example.com", wrongName); got != "hostname_mismatch" && got != "unknown_authority" {
 		t.Fatalf("local wrong-SNI check = %q", got)
 	}
 	certAParsed, _, _ := loadLeafForTest(t, certA, keyA)
