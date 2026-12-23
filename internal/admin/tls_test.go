@@ -32,6 +32,12 @@ import (
 // and returns their paths.
 func writeAdminTestCert(t *testing.T, dir, cn string) (certPath, keyPath string) {
 	t.Helper()
+	now := time.Now()
+	return writeTestCertWindow(t, dir, cn, now, now.Add(time.Hour))
+}
+
+func writeTestCertWindow(t *testing.T, dir, cn string, notBefore, notAfter time.Time) (certPath, keyPath string) {
+	t.Helper()
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -40,8 +46,8 @@ func writeAdminTestCert(t *testing.T, dir, cn string) (certPath, keyPath string)
 		SerialNumber: big.NewInt(1),
 		Subject:      pkix.Name{CommonName: cn},
 		DNSNames:     []string{"localhost"},
-		NotBefore:    time.Now(),
-		NotAfter:     time.Now().Add(time.Hour),
+		NotBefore:    notBefore,
+		NotAfter:     notAfter,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
 	if err != nil {
