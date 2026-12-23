@@ -25,6 +25,9 @@ export const DiagnosisEvidenceSchema = z.object({
       "apply_receipt",
       "serving_status",
       "pending_restart",
+      "certificate_selection",
+      "handshake_check",
+      "renewal_observation",
     ])
     .optional(),
   against: z.string().optional(),
@@ -223,7 +226,11 @@ export const DiagnosisSchema = z.object({
     listen: z.string().optional(),
     request_id: z.string().optional(),
     intended_target: z.string().optional(),
-    question: z.enum(["route", "cache", "upstream", "traffic", "waf", "reload", "disk"]).optional(),
+    question: z
+      .enum(["route", "cache", "upstream", "traffic", "waf", "reload", "disk", "tls"])
+      .optional(),
+    sni: z.string().optional(),
+    tls_check: z.boolean().optional(),
     apply_id: z.string().optional(),
     pool: z.string().optional(),
     pool_scheme: z.enum(["http", "https"]).optional(),
@@ -236,6 +243,16 @@ export const DiagnosisSchema = z.object({
   evidence: z.array(DiagnosisEvidenceSchema),
   reload: DiagnosisReloadSchema.optional(),
   disk: DiagnosisDiskSchema.optional(),
+  tls: z
+    .object({
+      intent: z.string(),
+      handshake: z.string(),
+      leaf_sha256: z.string().optional(),
+      not_before: z.string().optional(),
+      not_after: z.string().optional(),
+      name_matches: z.boolean().optional(),
+    })
+    .optional(),
   limitations: z.array(z.string()).nullish(),
   freshness: z.object({
     observed_at: z.string(),

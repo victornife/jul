@@ -44,7 +44,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 | [Web application firewall](#waf) | needs `waf`; optional `console` | qualified | qualified | deferred | deferred |
 | [WebAssembly plugins](#wasm) | needs `wasm_plugins`; optional `console` | qualified | deferred | deferred | deferred |
 | [gRPC passthrough and transcoding](#grpc) | needs `grpc` | qualified | deferred | deferred | deferred |
-| [TLS, automatic HTTPS and mTLS](#tls) | all builds; optional `acme` | qualified | unavailable | unavailable | unavailable |
+| [TLS, automatic HTTPS and mTLS](#tls) | all builds; optional `acme` | qualified | partial | unavailable | unavailable |
 | [HTTP/3 over QUIC](#http3) | needs `http3`; optional `console` | qualified | unavailable | unavailable | unavailable |
 | [L4 stream proxy](#stream) | needs `stream_proxy` | qualified | unavailable | unavailable | unavailable |
 | [Response compression](#compression) | all builds; optional `brotli`, `zstd` | qualified | unavailable | unavailable | unavailable |
@@ -170,12 +170,14 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 - **Features:** Y1-01 (TLS + automatic HTTPS (ACME)), ACME-DNS01 (ACME DNS-01 with RFC 2136), Y2-07 (mTLS client auth), MTLS-HOT (Client-certificate policy and CRL hot reload)
 - **Build:** all builds; optional `acme`
 - **Documents:** [tls-acme.md](tls-acme.md), [mtls.md](mtls.md), [configuration.md](configuration.md)
-- **CLI:** `jul check`
+- **CLI:** `jul check`, `jul diagnose`
+- **API:** `/api/v1/diagnose`
+- **Console:** Certificates, Operations → Diagnose
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
 | Explain | qualified | Cases: `tls-manual-sni-lean`, `tls-manual-sni-full`, `tls-acme-lean`, `tls-acme-full`, `tls-mtls-lean`, `tls-mtls-full`, `tls-mtls-crl-lean`, `tls-mtls-crl-full`, `tls-follow-up-crl-lean`, `tls-follow-up-crl-full`, `tls-switch-from-rate-limits`, `tls-switch-from-rate-limits-lean`, `tls-switch-to-acme-lean`, `avoid-acme-certificate-expiry-full`, `without-acme-downtime-lean`, `without-acme-downtime-full`, `admin-automation-switch-follow-up`, `admin-automation-switch-follow-up-lean`, `avoiding-acme-bringing-own-certificates-lean`, `without-acme-then-failing-that-lean`, `admin-mtls-token-restart-lean`, `admin-mtls-token-restart-full`. | [#804](https://github.com/victornife/jul/issues/804) |
-| Diagnose | unavailable | Use jul check and jul doctor. |  |
+| Diagnose | partial | Client-facing TLS diagnosis distinguishes installed static SNI selection and leaf validity from a separately authorized TCP TLS check. It does not attribute prior client handshakes, inspect an external trust store, or trigger ACME issuance. Renewal history is process-local and domain-scoped. | [README.md](../examples/ask-jul-baseline/diagnose/README.md) |
 | Propose | unavailable | Edit TLS settings with jul plan and jul apply. |  |
 | Apply/Verify | unavailable | Use jul status after a native apply. |  |
 

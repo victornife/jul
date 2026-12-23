@@ -998,9 +998,10 @@ func allHelpTopics() []helpTopic {
 				"jul diagnose --question traffic --host HOST --path PATH --request-id ID [--method METHOD] [--scheme http|https] [--listen ADDR] [--json]",
 				"jul diagnose --question waf (--event-id ID | --request-id HINT | --trace-id HINT) [--json]",
 				"jul diagnose --question reload --apply-id ID [--target-version VERSION] [--target-boot BOOT_ID] [--json]",
+				"jul diagnose --question tls --listen LISTEN --sni NAME [--tls-check] [--json]",
 				"Use --scheme https when the diagnosed request arrived over TLS; the default is http.",
 			},
-			Scope:        "Remote (/api/v1/diagnose) · requires admin endpoint · read-only; sends no traffic. Needs status:read; request evidence also needs observability:read, and --question cache decisions need cache:inspect.",
+			Scope:        "Remote (/api/v1/diagnose) · requires status:read. Request evidence needs observability:read and cache decisions need cache:inspect. Only --tls-check opens a connection and requires diagnose:tls-check.",
 			RemoteCommon: true,
 			Details: []string{
 				"Simulates the request against the serving snapshot (never the file on disk) and correlates one --request-id with the bounded access-log tail (512 records, 1 MiB, 2 s, one diagnosis per principal).",

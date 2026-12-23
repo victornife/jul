@@ -3320,6 +3320,227 @@ server_names = ["${host}"]
   }
 });
 
+test("Client TLS Diagnose separates installed material and an explicit handshake", async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(150_000);
+  page.setDefaultTimeout(12_000);
+  const root = resolve(import.meta.dirname, "../../../..");
+  const dir = await mkdtemp(resolve(await realpath(tmpdir()), "jul-client-tls-"));
+  const binary = resolve(process.env.JUL_S1_CONSOLE_BIN ?? resolve(dir, "jul"));
+  const lean = resolve(process.env.JUL_SELECTIVE_LEAN_BIN ?? resolve(dir, "jul-lean"));
+  const token = randomUUID();
+  const reader = randomUUID();
+  const env = {
+    ...Object.fromEntries(
+      Object.entries(process.env).filter(
+        ([name]) => !name.startsWith("JUL_") && !/^(https?|all|no)_proxy$/i.test(name),
+      ),
+    ),
+    TLS_FIXTURE_ADMIN: token,
+    TLS_FIXTURE_READER: reader,
+  };
+  const ports = new Set<number>();
+  const address = async () => {
+    const socket = createServer();
+    await new Promise<void>((ok, fail) => {
+      socket.once("error", fail);
+      socket.listen(0, "127.0.0.1", ok);
+    });
+    const addr = socket.address();
+    await new Promise<void>((ok, fail) => socket.close((err) => (err ? fail(err) : ok())));
+    if (!addr || typeof addr === "string") throw new Error("Missing fixture listener");
+    if (ports.has(addr.port)) throw new Error("Fixture ports collided");
+    ports.add(addr.port);
+    return `127.0.0.1:${addr.port}`;
+  };
+  let child: ReturnType<typeof spawn> | undefined;
+  let api: APIRequestContext | undefined;
+  let statusOnly: APIRequestContext | undefined;
+  const sni = "client-tls.fixture";
+  try {
+    for (const [path, tagged, supplied] of [
+      [binary, true, process.env.JUL_S1_CONSOLE_BIN],
+      [lean, false, process.env.JUL_SELECTIVE_LEAN_BIN],
+    ] as const) {
+      if (!supplied) {
+        execFileSync("go", ["build", ...(tagged ? ["-tags", "console"] : []), "-o", path, "./cmd/jul"], {
+          cwd: root, env, timeout: 120_000,
+        });
+      }
+    }
+    const listen = await address();
+    const adminURL = `http://${await address()}`;
+    const cert = resolve(dir, "leaf.pem");
+    const key = resolve(dir, "leaf.key");
+    const rotate = () =>
+      execFileSync("openssl", [
+        "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+        "-keyout", key, "-out", cert, "-days", "1", "-subj", `/CN=${sni}`,
+        "-addext", `subjectAltName=DNS:${sni}`,
+      ], { timeout: 10_000, stdio: "pipe" });
+    rotate();
+    const configPath = resolve(dir, "jul.toml");
+    const versionKey = resolve(dir, "version.key");
+    execFileSync(binary, ["version-key", "init", "-file", versionKey], { env });
+    const source = `
+[global]
+config_authority = "file_owned"
+[admin]
+enabled = true
+listen = "${adminURL.slice(7)}"
+rate_limit_read_per_min = 6000
+[admin.rbac]
+enabled = true
+[[admin.rbac.roles]]
+name = "tls_reader"
+permissions = ["status:read"]
+[[admin.rbac.principals]]
+name = "fixture-admin"
+role = "admin"
+token = "\${env:TLS_FIXTURE_ADMIN}"
+[[admin.rbac.principals]]
+name = "fixture-reader"
+role = "tls_reader"
+token = "\${env:TLS_FIXTURE_READER}"
+[[servers]]
+listen = "${listen}"
+server_names = ["${sni}"]
+[servers.tls]
+enabled = true
+cert = ${JSON.stringify(cert)}
+key = ${JSON.stringify(key)}
+[[servers.locations]]
+match = { type = "prefix", path = "/" }
+return = 204
+`;
+    await writeFile(configPath, source, { mode: 0o600 });
+    execFileSync(binary, ["check", "-config", configPath], { env, timeout: 10_000 });
+    child = spawn(binary, ["serve", "-config", configPath, "-effective-version-key-file", versionKey], {
+      env, stdio: ["ignore", "ignore", "pipe"],
+    });
+    let logs = "";
+    child.stderr?.on("data", (data: Buffer) => { logs = (logs + data.toString()).slice(-16384); });
+    const client = await request.newContext({ baseURL: adminURL, timeout: 5000, extraHTTPHeaders: { Authorization: `Bearer ${token}` } });
+    api = client;
+    statusOnly = await request.newContext({ baseURL: adminURL, extraHTTPHeaders: { Authorization: `Bearer ${reader}` } });
+    await expect.poll(async () => {
+      if (child?.exitCode !== null) throw new Error(logs);
+      try {
+        return (await client.get("/readyz", { timeout: 500 })).status();
+      } catch {
+        return 0;
+      }
+    }, { timeout: 15_000 }).toBe(200);
+    const native = async (name: string, check = false) => {
+      const data = { question: "tls", listen, sni: name, ...(check ? { tls_check: true } : {}) };
+      const response = await client.post(diagnoseURL, { data });
+      expect(response.status(), await response.text()).toBe(200);
+      return DiagnosisSchema.parse(await response.json());
+    };
+    const cli = (name: string, check = false) => {
+      const raw = execFileSync(lean, [
+        "diagnose", "--endpoint", adminURL, "--token-file", "-", "--timeout", "5s", "--json",
+        "--question", "tls", "--listen", listen, "--sni", name, ...(check ? ["--tls-check"] : []),
+      ], { env, input: token, timeout: 10_000, encoding: "utf8" });
+      return DiagnosisSchema.parse(JSON.parse(raw).diagnosis);
+    };
+    await page.setExtraHTTPHeaders({ Authorization: `Bearer ${token}` });
+    await page.goto(`${adminURL}/operations/diagnose`);
+    await page.getByRole("radio", { name: "Which certificate is installed" }).press("Space");
+    await page.getByLabel("TLS listener", { exact: true }).fill(listen);
+    const compare = async (name: string, check: boolean, code: string, handshake: string) => {
+      const expected = await native(name, check);
+      expect(expected).toMatchObject({ code, tls: { handshake }, provenance: { provider: "not_used" } });
+      expect(expected.scope.request_id).toBeUndefined();
+      await page.getByLabel("TLS server name (SNI)").fill(name);
+      const received = page.waitForResponse((res) => res.url().endsWith(diagnoseURL), { timeout: 12_000 });
+      await page.getByRole("button", { name: check ? "Run local TLS check" : "Diagnose", exact: true }).press("Enter");
+      const response = await received;
+      expect(response.request().postDataJSON()).toEqual({
+        question: "tls", listen, sni: name, ...(check ? { tls_check: true } : {}),
+      });
+      expect(response.status()).toBe(200);
+      const consoleFinding = DiagnosisSchema.parse(await response.json());
+      for (const actual of [cli(name, check), consoleFinding]) {
+        expect(actual).toMatchObject({
+          code: expected.code, conclusion: expected.conclusion, scope: expected.scope,
+          tls: expected.tls, target: expected.target, next_check: expected.next_check,
+        });
+      }
+      await expect(page.getByRole("article", { name: "Diagnosis finding" })).toContainText(handshake);
+      return expected;
+    };
+    const initial = await compare(sni, false, "tls.material_observed", "not_observed");
+    await compare(sni, true, "tls.handshake_observed", "unknown_authority");
+    const wrong = await compare("wrong.fixture", true, "tls.handshake_observed", "hostname_mismatch");
+    expect(wrong.tls?.leaf_sha256).toBe(initial.tls?.leaf_sha256);
+    const missing = await client.post(diagnoseURL, {
+      data: { question: "tls", listen: "127.0.0.1:0", sni },
+    });
+    expect(DiagnosisSchema.parse(await missing.json())).toMatchObject({
+      code: "evidence.observation_unavailable", conclusion: "unknown", tls: { handshake: "not_observed" },
+    });
+    expect((await statusOnly.post(diagnoseURL, { data: { question: "tls", listen, sni } })).status()).toBe(200);
+    expect((await statusOnly.post(diagnoseURL, { data: { question: "tls", listen, sni, tls_check: true } })).status()).toBe(403);
+    const original = { cert: await readFile(cert), key: await readFile(key) };
+    const csr = resolve(dir, "leaf.csr");
+    const database = resolve(dir, "ca-index");
+    await writeFile(database, "");
+    const caConfig = resolve(dir, "ca.cnf");
+    await writeFile(caConfig, `[ca]
+default_ca=fixture
+[fixture]
+database=${database}
+new_certs_dir=${dir}
+serial=${resolve(dir, "ca-serial")}
+default_md=sha256
+policy=policy
+copy_extensions=copy
+[policy]
+commonName=supplied
+`);
+    execFileSync("openssl", [
+      "req", "-new", "-key", key, "-out", csr, "-subj", `/CN=${sni}`,
+      "-addext", `subjectAltName=DNS:${sni}`,
+    ], { timeout: 10_000, stdio: "pipe" });
+    execFileSync("openssl", [
+      "ca", "-batch", "-selfsign", "-keyfile", key, "-in", csr, "-notext",
+      "-create_serial", "-startdate", "20200101000000Z", "-enddate", "20200102000000Z",
+      "-config", caConfig, "-out", cert,
+    ], { timeout: 10_000, stdio: "pipe" });
+    expect((await native(sni)).tls?.leaf_sha256).toBe(initial.tls?.leaf_sha256);
+    child.kill("SIGHUP");
+    await expect.poll(async () => (await native(sni)).tls?.leaf_sha256).not.toBe(initial.tls?.leaf_sha256);
+    const expired = await compare(sni, false, "tls.expired", "not_observed");
+    await compare(sni, true, "tls.handshake_observed", "invalid_validity_period");
+    const stale = await client.post(diagnoseURL, {
+      data: { question: "tls", listen, sni, target: initial.target },
+    });
+    expect(DiagnosisSchema.parse(await stale.json())).toMatchObject({
+      code: "target.mismatch", conclusion: "unknown", evidence: [],
+    });
+    await writeFile(cert, original.cert);
+    await writeFile(key, original.key, { mode: 0o600 });
+    child.kill("SIGHUP");
+    await expect.poll(async () => (await native(sni)).tls?.leaf_sha256).toBe(initial.tls?.leaf_sha256);
+    const restored = await compare(sni, false, "tls.material_observed", "not_observed");
+    expect(await readFile(configPath, "utf8")).toBe(source);
+    await testInfo.attach("client-tls-diagnosis.json", {
+      body: JSON.stringify({ initial, wrong, expired, restored }, null, 2), contentType: "application/json",
+    });
+  } finally {
+    if (child && child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise<void>((ok) => child?.once("exit", () => ok()));
+      child.kill("SIGTERM");
+      await exited;
+    }
+    await api?.dispose();
+    await statusOnly?.dispose();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 // A serving target expanded from a secret reference must never reach the
 // Console finding, the API body or the CLI: Diagnose shows only the
 // published, unresolved form.

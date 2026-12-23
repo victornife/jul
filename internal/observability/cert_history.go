@@ -37,6 +37,19 @@ type CertRenewalHistory struct {
 	Recent        []CertRenewalEvent `json:"recent,omitempty"`
 }
 
+// CertRenewalObservation returns the latest process-local renewal event for
+// exactly one domain, without returning issuer details or raw renewal errors.
+func (m *Metrics) CertRenewalObservation(domain string) (time.Time, bool) {
+	t := m.certs
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if cd := t.domains[domain]; cd != nil && len(cd.recent) > 0 {
+		event := cd.recent[len(cd.recent)-1]
+		return event.Time, event.Success
+	}
+	return time.Time{}, false
+}
+
 type certDomain struct {
 	domain        string
 	notAfter      time.Time

@@ -26,6 +26,12 @@ import (
 // can use it.
 func writeSelfSigned(tb testing.TB, dir, name string, dnsNames ...string) (certPath, keyPath string) {
 	tb.Helper()
+	now := time.Now()
+	return writeSelfSignedWindow(tb, dir, name, now.Add(-time.Hour), now.Add(time.Hour), dnsNames...)
+}
+
+func writeSelfSignedWindow(tb testing.TB, dir, name string, start, end time.Time, dnsNames ...string) (certPath, keyPath string) {
+	tb.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		tb.Fatal(err)
@@ -33,8 +39,8 @@ func writeSelfSigned(tb testing.TB, dir, name string, dnsNames ...string) (certP
 	tmpl := x509.Certificate{
 		SerialNumber: big.NewInt(time.Now().UnixNano()),
 		Subject:      pkix.Name{CommonName: name},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(time.Hour),
+		NotBefore:    start,
+		NotAfter:     end,
 		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		DNSNames:     dnsNames,

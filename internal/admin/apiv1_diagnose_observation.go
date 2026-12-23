@@ -45,7 +45,10 @@ func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request,
 	}
 	auth := s.requestAdminSnapshot(r)
 	authorized := func() bool { return s.currentAuth() == auth }
-	if !authorized() || !callerHas(r, rbac.StatusRead) || !callerHas(r, rbac.ObservabilityRead) {
+	if !authorized() || !callerHas(r, rbac.StatusRead) {
+		return unknown(adminapi.DiagnosisPermissionDenied, "Evidence requires current status:read permission.")
+	}
+	if scope.Question != adminapi.DiagnosisQuestionTLS && !callerHas(r, rbac.ObservabilityRead) {
 		return unknown(adminapi.DiagnosisPermissionDenied, "Request evidence requires current status:read and observability:read permissions.")
 	}
 	if diagnose.TargetMismatch(req.SentUnder, d.Target) {
@@ -78,7 +81,8 @@ func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request,
 	if !authorized() {
 		return unknown(adminapi.DiagnosisPermissionDenied, "Authorization changed during the read. No evidence is disclosed.")
 	}
-	if s.diagnosisTarget(s.liveSnapshot()) != d.Target {
+	end := s.liveSnapshot()
+	if s.diagnosisTarget(end) != d.Target || end.ActivationID != live.ActivationID {
 		return unknown(adminapi.DiagnosisStaleGeneration, "The serving target changed while evidence was read.")
 	}
 	return observed, observed.Provenance.EvidenceReads, nil

@@ -62,6 +62,11 @@ const (
 	DiagnosisWAFNoEvent            = "waf.no_event"
 	DiagnosisWAFUnboundHint        = "waf.unbound_hint"
 	DiagnosisWAFEventObserved      = "waf.event_observed"
+	DiagnosisTLSMaterialObserved   = "tls.material_observed"
+	DiagnosisTLSNameMismatch       = "tls.name_mismatch"
+	DiagnosisTLSExpired            = "tls.expired"
+	DiagnosisTLSNotYetValid        = "tls.not_yet_valid"
+	DiagnosisTLSHandshakeObserved  = "tls.handshake_observed"
 )
 
 // Diagnosis questions. The empty question is the route question.
@@ -73,6 +78,7 @@ const (
 	DiagnosisQuestionWAF      = "waf"
 	DiagnosisQuestionReload   = "reload"
 	DiagnosisQuestionDisk     = "disk"
+	DiagnosisQuestionTLS      = "tls"
 )
 
 // AllowsDiagnosisHandoff is the explicit allowlist for Ask Jul projections.
@@ -104,7 +110,8 @@ const (
 )
 
 // DiagnoseRequest names one request to explain against the serving snapshot.
-// Diagnosis reads evidence only: it sends no traffic and changes nothing.
+// By default diagnosis reads evidence only. TLSCheck separately opts into a
+// bounded, authorized listener handshake without sending HTTP.
 type DiagnoseRequest struct {
 	// Method defaults to GET.
 	Method string `json:"method,omitempty"`
@@ -135,6 +142,8 @@ type DiagnoseRequest struct {
 	EventID    string `json:"event_id,omitempty"`
 	TraceID    string `json:"trace_id,omitempty"`
 	ApplyID    string `json:"apply_id,omitempty"`
+	SNI        string `json:"sni,omitempty"`
+	TLSCheck   bool   `json:"tls_check,omitempty"`
 }
 
 // RouteCorrectionProposalRequest asks Jul to revalidate one selected finding
@@ -188,6 +197,7 @@ type Diagnosis struct {
 	NextCheck   DiagnosisNextCheck  `json:"next_check"`
 	Reload      *DiagnosisReload    `json:"reload,omitempty"`
 	Disk        *DiagnosisDisk      `json:"disk,omitempty"`
+	TLS         *DiagnosisTLS       `json:"tls,omitempty"`
 }
 
 // DiagnosisScope is the normalized request the finding describes.
@@ -206,6 +216,19 @@ type DiagnosisScope struct {
 	EventID    string `json:"event_id,omitempty"`
 	TraceID    string `json:"trace_id,omitempty"`
 	ApplyID    string `json:"apply_id,omitempty"`
+	SNI        string `json:"sni,omitempty"`
+	TLSCheck   bool   `json:"tls_check,omitempty"`
+}
+
+// DiagnosisTLS separates configured intent from locally installed certificate
+// material. Handshake evidence is never inferred from the inventory.
+type DiagnosisTLS struct {
+	Intent      string `json:"intent"`
+	Fingerprint string `json:"leaf_sha256,omitempty"`
+	NotBefore   string `json:"not_before,omitempty"`
+	NotAfter    string `json:"not_after,omitempty"`
+	NameMatches *bool  `json:"name_matches,omitempty"`
+	Handshake   string `json:"handshake"`
 }
 
 // DiagnosisReload is a safe projection of one native apply-ledger receipt and

@@ -55,6 +55,7 @@ func BuildAdminDeps(productName, version string, src config.Source, subsystems S
 	deps.FailingRoutes = subsystems.Metrics.FailingRoutes
 	deps.UpstreamHealthHistory = subsystems.Metrics.UpstreamHealthHistory
 	deps.CertRenewalHistory = subsystems.Metrics.CertRenewalHistory
+	deps.CertRenewalObservation = subsystems.Metrics.CertRenewalObservation
 	deps.ObserveManagedApplyLookup = subsystems.Metrics.ObserveManagedApplyLookup
 	deps.EgressBlocked = subsystems.Metrics.EgressBlocked
 	deps.RecentLogs = subsystems.LogTail.Snapshot

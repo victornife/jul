@@ -192,7 +192,7 @@ route it asked for.
 | `/api/v1/cache/purge/preview` | POST | external | `cache:purge` |
 | `/api/v1/cache/purge` | POST | external | `cache:purge` |
 | `/api/v1/cache/purges/{operation_id}` | GET | external | any of `cache:purge`, `audit:read`, `admin:manage` |
-| `/api/v1/diagnose` | POST | external | `status:read`; request evidence also needs `observability:read`; disk also needs `diagnose:disk` |
+| `/api/v1/diagnose` | POST | external | `status:read`; request evidence also needs `observability:read`; disk requires `diagnose:disk`; a local handshake requires `diagnose:tls-check` |
 | `/api/v1/diagnose/proposal` | POST | external | `config:write`, `config:raw`, `status:read`, `observability:read` |
 
 The probes and the scrape target keep their **current unversioned paths**.
@@ -670,6 +670,12 @@ separate `diagnose:disk` permission and does not need `config:write`.
   `apply_id` are not accepted. The server reads its configured source twice,
   compares its selected route with a pinned serving snapshot, then verifies
   the source, authority, authorization and serving identity are unchanged.
+  For `question: "tls"`, supply the configured `listen` address, DNS `sni`
+  and optionally `target`. The finding can report the installed static leaf,
+  not a prior handshake. `tls_check: true` explicitly requests one local TCP
+  TLS handshake, which requires `diagnose:tls-check` and does not send HTTP.
+  `observability:read` is additionally required to include an eligible
+  process-local ACME domain renewal observation.
 - **Permissions:** `status:read` runs the simulation. Without
   `observability:read` the finding is `evidence.permission_denied` and still
   shows the simulation for a route finding. For traffic and WAF, a denied

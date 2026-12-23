@@ -250,9 +250,9 @@ families:
   topics: ['acme-*', 'mtls-*', config-tls, config-admintls, config-admin-mtls-setup,
     config-automatic-https-acme, start-enable-tls]
   surfaces:
-    cli: [jul check]
-    api: []
-    console: []
+    cli: [jul check, jul diagnose]
+    api: [/api/v1/diagnose]
+    console: [Certificates, Operations → Diagnose]
   explain:
     level: qualified
     cases: [tls-manual-sni-lean, tls-manual-sni-full, tls-acme-lean, tls-acme-full,
@@ -264,7 +264,10 @@ families:
       without-acme-then-failing-that-lean, admin-mtls-token-restart-lean,
       admin-mtls-token-restart-full]
     evidence: https://github.com/victornife/jul/issues/804
-  diagnose: {level: unavailable, note: Use jul check and jul doctor.}
+  diagnose:
+    level: partial
+    note: Client-facing TLS diagnosis distinguishes installed static SNI selection and leaf validity from a separately authorized TCP TLS check. It does not attribute prior client handshakes, inspect an external trust store, or trigger ACME issuance. Renewal history is process-local and domain-scoped.
+    evidence: ../examples/ask-jul-baseline/diagnose/README.md
   propose: {level: unavailable, note: Edit TLS settings with jul plan and jul apply.}
   apply_verify: {level: unavailable, note: Use jul status after a native apply.}
 

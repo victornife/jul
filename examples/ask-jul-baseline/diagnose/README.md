@@ -9,6 +9,37 @@ To continue the approved S1 route correction through verification and
 human-operated recovery, and to verify the operator-authored P1 change (#814),
 use the [verify/recover runbook](verify-recover.md).
 
+## Client-facing TLS walkthrough
+
+With the same prerequisites as the reload walkthrough and OpenSSL installed:
+
+```bash
+pnpm --dir internal/admin/ui run build
+pnpm --dir internal/admin/ui exec playwright test --project=diagnose-real-server \
+  --grep 'Client TLS Diagnose'
+```
+
+The fixture uses a Lean CLI and embedded Console on loopback, with no ACME or
+model provider. It generates its own key pairs, runs `jul check`, and compares
+the native API, CLI JSON and rendered Console. It also tests a status-only
+principal and rotates the certificate via the file owner's native reload.
+
+| Input or observation | What Diagnose can establish |
+| --- | --- |
+| Explicit bound listener, DNS SNI, installed file leaf | Exact local leaf fingerprint, hostname coverage and validity window; not client trust or a previous handshake |
+| Non-TLS, missing listener or dynamic certificate | No static leaf finding; authorized exact-domain renewal history may be available separately |
+| Explicit **Run local TLS check** or `jul diagnose --question tls --listen LISTEN --sni NAME --tls-check` | One pre-HTTP TCP TLS client result using system roots; no request ID or HTTP |
+| Unauthenticated admin mode or missing `diagnose:tls-check` | Denied before connecting; inventory still requires only the normal `status:read` access |
+| Wildcard/non-loopback bind, PROXY framing, mTLS, or ACME | No local handshake; use an authorized client from the intended vantage point instead |
+| Serving generation or installed leaf changes during the check | No handshake attribution to the original target |
+
+On a mismatch, confirm the client SNI and native listener binding before
+considering rotation. To recover from a certificate change in the lab, restore
+the approved pair, run `jul check`, reload as the source owner, and rerun
+Diagnose and a fresh client handshake. A rewrite of the files by itself is
+not publication. Inspect ACME renewal history separately when the scoped
+event is missing. A local check cannot speak for an outside client's trust.
+
 ## Exact reload and disk-source walkthrough
 
 With Go, Node, pnpm, the Console dependencies and Playwright Chromium already

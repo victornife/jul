@@ -2,7 +2,7 @@
  * Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
  * SPDX-License-Identifier: agpl
  */
-import { useEffect, useId, useRef, useState, type SyntheticEvent } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   ApiError,
@@ -150,7 +150,12 @@ function EvidenceLine({ ev, intent }: { readonly ev: DiagnosisEvidence; readonly
         ) : (
           <>
             <code>{at.outcome}</code>
-            {at.tls_failure && <>; backend TLS: <code>{at.tls_failure}</code></>} (no response)
+            {at.tls_failure && (
+              <>
+                ; backend TLS: <code>{at.tls_failure}</code>
+              </>
+            )}{" "}
+            (no response)
           </>
         )}
       </li>
@@ -166,11 +171,15 @@ function EvidenceLine({ ev, intent }: { readonly ev: DiagnosisEvidence; readonly
   if (
     ev.fact === "apply_receipt" ||
     ev.fact === "serving_status" ||
-    ev.fact === "pending_restart"
+    ev.fact === "pending_restart" ||
+    ev.fact === "certificate_selection" ||
+    ev.fact === "handshake_check" ||
+    ev.fact === "renewal_observation"
   ) {
     return (
       <li>
         Observed ({ev.source}): {ev.detail}
+        {ev.time ? ` at ${ev.time}` : ""}
       </li>
     );
   }
@@ -222,7 +231,9 @@ function Finding({ d }: { readonly d: Diagnosis }) {
           ? "WAF event"
           : d.scope.question === "traffic"
             ? "Traffic-control evidence"
-            : "Observed request";
+            : d.scope.question === "tls"
+              ? "Installed listener evidence"
+              : "Observed request";
   const isPolicy = (e: DiagnosisEvidence) => e.cache_policy !== undefined;
   const isDecision = (e: DiagnosisEvidence) => e.fact === "decision";
   const simulated = d.evidence.filter((e) => e.type === "simulated" && !isPolicy(e));
@@ -243,6 +254,15 @@ function Finding({ d }: { readonly d: Diagnosis }) {
         </p>
         <p>{d.summary}</p>
       </header>
+      {d.tls ? (
+        <p>
+          Listener {d.scope.listen}, SNI {d.scope.sni}: intent {d.tls.intent}; handshake{" "}
+          {d.tls.handshake}.
+          {d.tls.leaf_sha256
+            ? ` Installed leaf SHA-256: ${d.tls.leaf_sha256}; validity ${d.tls.not_before ?? "unknown"} to ${d.tls.not_after ?? "unknown"}.`
+            : ""}
+        </p>
+      ) : null}
       {d.reload ? (
         <section aria-label="Exact apply receipt" className="space-y-2">
           <h3 className="font-medium">Exact managed-apply receipt</h3>
@@ -519,7 +539,8 @@ function SelectiveProposalForm({
       h.probe_passed === false &&
       h.active === "unhealthy" &&
       (h.probe_http_status === 404 || h.probe_http_status === 410)
-      ? [h.backend] : [];
+      ? [h.backend]
+      : [];
   });
   function change(nextOwner: string, nextValue: string, nextRate: string, nextMember: string) {
     const ref = nextOwner.trim();
@@ -539,9 +560,11 @@ function SelectiveProposalForm({
         );
         break;
       case "backend_tls_server_name":
-        onIntent(nextValue.trim() && nextMember
-          ? { owner_reference: ref, server_name: nextValue.trim(), member: nextMember }
-          : undefined);
+        onIntent(
+          nextValue.trim() && nextMember
+            ? { owner_reference: ref, server_name: nextValue.trim(), member: nextMember }
+            : undefined,
+        );
         break;
       case "route_rate_limit":
         onIntent(
@@ -573,7 +596,9 @@ function SelectiveProposalForm({
       />
       {recipe === "http_health_path" || tls ? (
         <>
-          <label htmlFor={`${id}-member`}>{tls ? "Confirm the failed backend" : "Failed member"}</label>
+          <label htmlFor={`${id}-member`}>
+            {tls ? "Confirm the failed backend" : "Failed member"}
+          </label>
           <select
             id={`${id}-member`}
             value={member}
@@ -591,7 +616,9 @@ function SelectiveProposalForm({
               </option>
             ))}
           </select>
-          <label htmlFor={`${id}-path`}>{tls ? "Owner-confirmed backend server name" : "Owner-confirmed readiness path"}</label>
+          <label htmlFor={`${id}-path`}>
+            {tls ? "Owner-confirmed backend server name" : "Owner-confirmed readiness path"}
+          </label>
           <input
             id={`${id}-path`}
             value={value}
@@ -792,7 +819,9 @@ function RouteProposal({
               </ul>
               {selective.selective.route_consumers?.map((c, index) => (
                 <p key={index}>
-                  {selective.selective.recipe === "backend_tls_server_name" ? "Affected route:" : "Pool consumer:"}{" "}
+                  {selective.selective.recipe === "backend_tls_server_name"
+                    ? "Affected route:"
+                    : "Pool consumer:"}{" "}
                   <code>
                     {c.listen} {c.match} {c.path}; server names:{" "}
                     {c.server_names.length > 0
@@ -1076,8 +1105,9 @@ export function DiagnosePanel() {
   const wafQuestion = question === "waf";
   const reloadQuestion = question === "reload";
   const diskQuestion = question === "disk";
+  const tlsQuestion = question === "tls";
   const needsRoute =
-    !reloadQuestion && !wafQuestion && (!poolQuestion || Boolean(requestId.trim()));
+    !reloadQuestion && !wafQuestion && !tlsQuestion && (!poolQuestion || Boolean(requestId.trim()));
   const invalidPool =
     poolQuestion &&
     (!/^[a-zA-Z0-9_.-]{1,128}$/.test(pool.trim()) || [".", ".."].includes(pool.trim()));
@@ -1091,12 +1121,14 @@ export function DiagnosePanel() {
     invalidWAF ||
     (reloadQuestion && (applyId.trim() === "" || applyId.trim().length > 64)) ||
     (diskQuestion && !has("diagnose:disk")) ||
+    (tlsQuestion && (listen.trim() === "" || host.trim() === "")) ||
     (question === "traffic" && requestId.trim() === "") ||
     (needsRoute && (host.trim() === "" || path.trim() === ""));
 
-  async function submit(e: SyntheticEvent) {
-    e.preventDefault();
-    if (invalid) return;
+  const canCheckTLS = tlsQuestion && has("diagnose:tls-check");
+
+  async function submit(tlsCheck = false) {
+    if (invalid || (tlsCheck && !canCheckTLS)) return;
     request.current?.abort();
     proposalRequest.current?.abort();
     proposalRequest.current = null;
@@ -1115,7 +1147,9 @@ export function DiagnosePanel() {
     const input: DiagnoseInput = {
       ...(question !== "route" ? { question } : {}),
       ...(reloadQuestion ? { apply_id: applyId.trim() } : {}),
-      ...((reloadQuestion || diskQuestion) && target ? { target } : {}),
+      ...((reloadQuestion || diskQuestion || tlsQuestion) && target ? { target } : {}),
+      ...(tlsQuestion ? { listen: listen.trim(), sni: host.trim() } : {}),
+      ...(tlsCheck ? { tls_check: true } : {}),
       ...(poolQuestion ? { pool: pool.trim(), pool_scheme: poolScheme } : {}),
       ...(needsRoute
         ? {
@@ -1132,11 +1166,13 @@ export function DiagnosePanel() {
             ...(traceId.trim() ? { trace_id: traceId.trim() } : {}),
             ...(wafRequestId.trim() ? { request_id: wafRequestId.trim() } : {}),
           }
-        : !reloadQuestion && !diskQuestion && requestId.trim()
+        : !reloadQuestion && !diskQuestion && !tlsQuestion && requestId.trim()
           ? { request_id: requestId.trim() }
           : {}),
       ...(question === "route" && intended.trim() ? { intended_target: intended.trim() } : {}),
-      ...(!reloadQuestion && !diskQuestion && sentUnder ? { sent_under: sentUnder } : {}),
+      ...(!reloadQuestion && !diskQuestion && !tlsQuestion && sentUnder
+        ? { sent_under: sentUnder }
+        : {}),
     };
     try {
       const d = await diagnoseRequest(input, controller.signal);
@@ -1357,13 +1393,15 @@ export function DiagnosePanel() {
         <h2 className="text-lg font-semibold">Diagnose a request</h2>
         <p className="max-w-3xl text-sm text-jul-muted">
           Read-only diagnosis of a request, a cache decision, or the outcome of one exact managed
-          apply. It sends no traffic, changes nothing, and uses no provider.
+          apply. Only an explicit TLS check opens a connection. Diagnose changes no configuration
+          and uses no provider.
         </p>
       </div>
       <form
         className="grid max-w-3xl grid-cols-2 gap-3"
         onSubmit={(e) => {
-          void submit(e);
+          e.preventDefault();
+          void submit();
         }}
       >
         <fieldset className="col-span-2 flex flex-wrap items-center gap-4 text-sm">
@@ -1377,6 +1415,7 @@ export function DiagnosePanel() {
               ["waf", "What did WAF record for this transaction?"],
               ["reload", "What happened to this exact managed apply?"],
               ["disk", "Does the configured source route differently than serving?"],
+              ["tls", "Which certificate is installed for this listener and SNI?"],
             ] as const
           ).map(([value, label]) => (
             <label key={value} className="flex items-center gap-1">
@@ -1462,6 +1501,11 @@ export function DiagnosePanel() {
         ) : null}
         {reloadQuestion ? (
           <>{field("Exact managed apply ID", "apply-id", applyId, setApplyId)}</>
+        ) : tlsQuestion ? (
+          <>
+            {field("TLS listener", "tls-listen", listen, setListen)}
+            {field("TLS server name (SNI)", "tls-sni", host, setHost)}
+          </>
         ) : wafQuestion ? (
           <>
             {field("WAF event ID", "event-id", eventId, setEventId)}
@@ -1474,7 +1518,7 @@ export function DiagnosePanel() {
         ) : !diskQuestion ? (
           field("Request ID (X-Request-ID)", "request-id", requestId, setRequestId)
         ) : null}
-        {reloadQuestion || diskQuestion ? (
+        {reloadQuestion || diskQuestion || tlsQuestion ? (
           <>
             {field(
               "Expected serving_version (optional)",
@@ -1488,7 +1532,7 @@ export function DiagnosePanel() {
         {question === "route"
           ? field("Intended target (optional)", "intended", intended, setIntended)
           : null}
-        {!reloadQuestion && !diskQuestion ? (
+        {!reloadQuestion && !diskQuestion && !tlsQuestion ? (
           <>
             {field(
               "Sent under serving_version (optional)",
@@ -1507,6 +1551,16 @@ export function DiagnosePanel() {
           >
             Diagnose
           </button>
+          {canCheckTLS ? (
+            <button
+              type="button"
+              disabled={loading || invalid}
+              onClick={() => void submit(true)}
+              className="rounded border border-jul-border px-3 py-1 text-sm disabled:opacity-50"
+            >
+              Run local TLS check
+            </button>
+          ) : null}
           {loading ? (
             <button
               type="button"

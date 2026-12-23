@@ -345,6 +345,51 @@ function renderDiagnosePanel() {
 }
 
 describe("diagnose panel", () => {
+  it("keeps TLS inventory passive and sends an explicit check without old request fields", async () => {
+    const listen = "127.0.0.1:8443";
+    const sni = "client.fixture";
+    const payload = { question: "tls", listen, sni };
+    const api = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = requestBody(init);
+      const checked = body.tls_check === true;
+      expect(body).toEqual(checked ? { ...payload, tls_check: true } : payload);
+      const d: Diagnosis = {
+        ...finding(),
+        code: checked ? "tls.handshake_observed" : "tls.material_observed",
+        conclusion: "observed",
+        scope: { method: "", host: "", path: "", question: "tls", listen, sni },
+        tls: { intent: "file", handshake: checked ? "hostname_mismatch" : "not_observed" },
+        evidence: [
+          {
+            type: "observed",
+            source: "tls.installed_provider",
+            fact: "certificate_selection",
+            detail: "Installed leaf",
+          },
+        ],
+      };
+      return Promise.resolve(json(d));
+    });
+    globalThis.fetch = api;
+    renderDiagnosePanel();
+    fireEvent.change(screen.getByLabelText("Request ID (X-Request-ID)"), {
+      target: { value: "previous-request" },
+    });
+    fireEvent.click(
+      screen.getByLabelText("Which certificate is installed for this listener and SNI?"),
+    );
+    fireEvent.change(screen.getByLabelText("TLS listener"), { target: { value: listen } });
+    fireEvent.change(screen.getByLabelText("TLS server name (SNI)"), { target: { value: sni } });
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose", exact: true }));
+    expect(await screen.findByText("tls.material_observed")).toBeVisible();
+    expect(screen.getByLabelText("Installed listener evidence")).toHaveTextContent(
+      "Installed leaf",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Run local TLS check" }));
+    expect(await screen.findByText("tls.handshake_observed")).toBeVisible();
+    expect(api).toHaveBeenCalledTimes(2);
+  });
+
   it("builds a disk question without carrying the previous request ID", async () => {
     let submitted: Record<string, unknown> | undefined;
     globalThis.fetch = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
@@ -711,11 +756,31 @@ describe("diagnose panel", () => {
     delete d.scope.intended_target;
     d.code = "upstream.error_observed";
     d.conclusion = "observed";
-    const intent = { owner_reference: "fixture-owner", member: "127.0.0.1:18443", server_name: "reviewed.example" };
+    const intent = {
+      owner_reference: "fixture-owner",
+      member: "127.0.0.1:18443",
+      server_name: "reviewed.example",
+    };
     d.evidence = [
-      { type: "observed", source: "access_log.tail", fact: "outcome", route_id: "tls-route", status: 502, attempts_total: 1 },
-      { type: "observed", source: "access_log.tail", fact: "attempt",
-        attempt: { n: 1, backend: intent.member, outcome: "upstream_tls_identity", tls_failure: "hostname_mismatch" } },
+      {
+        type: "observed",
+        source: "access_log.tail",
+        fact: "outcome",
+        route_id: "tls-route",
+        status: 502,
+        attempts_total: 1,
+      },
+      {
+        type: "observed",
+        source: "access_log.tail",
+        fact: "attempt",
+        attempt: {
+          n: 1,
+          backend: intent.member,
+          outcome: "upstream_tls_identity",
+          tls_failure: "hostname_mismatch",
+        },
+      },
     ];
     const start = routeProposal();
     const exported = {
@@ -729,45 +794,81 @@ describe("diagnose panel", () => {
         recipe: "backend_tls_server_name",
         intent,
         review_id: "prv2_fixture",
-        edit: { resource: "tls-route", field: "backend_tls.server_name", before: "old.example", after: "reviewed.example" },
-        route_consumers: [{ route_id: "tls-route", listen: "127.0.0.1:18081", server_names: [], match: "exact", path: "/api/" }],
+        edit: {
+          resource: "tls-route",
+          field: "backend_tls.server_name",
+          before: "old.example",
+          after: "reviewed.example",
+        },
+        route_consumers: [
+          {
+            route_id: "tls-route",
+            listen: "127.0.0.1:18081",
+            server_names: [],
+            match: "exact",
+            path: "/api/",
+          },
+        ],
         evidence: d.evidence,
         evidence_expires_at: "2099-01-01T00:00:00Z",
         verification: "Observe the expected responder.",
         recovery: "Review History.",
       },
       patch_operation: {
-        op: "route_set_backend_tls_server_name", listen: "127.0.0.1:18081", server_names: [],
-        match_type: "exact", path: "/api/", server_name: "reviewed.example",
+        op: "route_set_backend_tls_server_name",
+        listen: "127.0.0.1:18081",
+        server_names: [],
+        match_type: "exact",
+        path: "/api/",
+        server_name: "reviewed.example",
       },
     };
-    expect(RouteCorrectionProposalSchema.parse(exported)).toMatchObject({ patch_operation: exported.patch_operation });
+    expect(RouteCorrectionProposalSchema.parse(exported)).toMatchObject({
+      patch_operation: exported.patch_operation,
+    });
     globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       if (requestPath(input) === "/api/v1/diagnose") return Promise.resolve(json(d));
       expect(requestPath(input)).toBe("/api/v1/diagnose/proposal");
       const body = requestBody(init);
       expect(body).toMatchObject({ selective: { recipe: "backend_tls_server_name", intent } });
       if (body.action === "review") {
-        return Promise.resolve(json({ ...exported, action: "review", state: "reviewed", patch_operation: undefined }));
+        return Promise.resolve(
+          json({ ...exported, action: "review", state: "reviewed", patch_operation: undefined }),
+        );
       }
-      expect(body).toMatchObject({ action: "export", selective: { review_id: exported.selective.review_id } });
-      return Promise.resolve(json({
-        ...exported, patch_operation: { ...exported.patch_operation, server_name: "unreviewed.example" },
-      }));
+      expect(body).toMatchObject({
+        action: "export",
+        selective: { review_id: exported.selective.review_id },
+      });
+      return Promise.resolve(
+        json({
+          ...exported,
+          patch_operation: { ...exported.patch_operation, server_name: "unreviewed.example" },
+        }),
+      );
     });
     renderDiagnosePanel();
     for (const [label, value] of [
       ["Host (with port when not 80/443)", d.scope.host],
       ["Path (no query)", d.scope.path],
       ["Request ID (X-Request-ID)", d.scope.request_id],
-    ] as const) fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    ] as const)
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
     fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
-    fireEvent.change(await screen.findByLabelText("Owner-confirmed backend server name"), { target: { value: intent.server_name } });
-    fireEvent.change(screen.getByLabelText("Operator-confirmed owner or approval reference"), { target: { value: intent.owner_reference } });
+    fireEvent.change(await screen.findByLabelText("Owner-confirmed backend server name"), {
+      target: { value: intent.server_name },
+    });
+    fireEvent.change(screen.getByLabelText("Operator-confirmed owner or approval reference"), {
+      target: { value: intent.owner_reference },
+    });
     expect(screen.getByRole("button", { name: "Review correction" })).toBeDisabled();
-    fireEvent.change(screen.getByLabelText("Confirm the failed backend"), { target: { value: intent.member } });
+    fireEvent.change(screen.getByLabelText("Confirm the failed backend"), {
+      target: { value: intent.member },
+    });
     fireEvent.click(screen.getByRole("button", { name: "Review correction" }));
-    expect(await screen.findByText("Affected route:", { exact: false })).toHaveTextContent("tls-route");
+    expect(await screen.findByText("Affected route:", { exact: false })).toHaveTextContent(
+      "tls-route",
+    );
     fireEvent.click(screen.getByRole("button", { name: "Revalidate and export patch" }));
     expect(await screen.findByText(/Proposal unavailable/)).toBeVisible();
     expect(screen.queryByLabelText("Typed patch export")).not.toBeInTheDocument();
@@ -1388,17 +1489,19 @@ describe("diagnose panel", () => {
 
   it("renders a correlated backend TLS failure without a responder", async () => {
     const d = finding();
-    d.evidence = [{
-      type: "observed",
-      source: "access_log.tail",
-      fact: "attempt",
-      attempt: {
-        n: 1,
-        backend: "127.0.0.1:8443",
-        outcome: "upstream_tls_identity",
-        tls_failure: "hostname_mismatch",
+    d.evidence = [
+      {
+        type: "observed",
+        source: "access_log.tail",
+        fact: "attempt",
+        attempt: {
+          n: 1,
+          backend: "127.0.0.1:8443",
+          outcome: "upstream_tls_identity",
+          tls_failure: "hostname_mismatch",
+        },
       },
-    }];
+    ];
     globalThis.fetch = vi.fn(() => Promise.resolve(json(d)));
     renderDiagnosePanel();
     fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
@@ -1444,11 +1547,19 @@ describe("diagnose panel", () => {
     "renders explicit %s evidence as zero attempts",
     async (reason) => {
       const d = finding();
-      d.evidence = [{
-        type: "observed", source: "access_log.tail", fact: "outcome",
-        method: "GET", host: "127.0.0.1", path: "/api/v1", status: 503,
-        generation: 3, upstream_not_attempted: reason,
-      }];
+      d.evidence = [
+        {
+          type: "observed",
+          source: "access_log.tail",
+          fact: "outcome",
+          method: "GET",
+          host: "127.0.0.1",
+          path: "/api/v1",
+          status: 503,
+          generation: 3,
+          upstream_not_attempted: reason,
+        },
+      ];
       globalThis.fetch = vi.fn(() => Promise.resolve(json(d)));
       renderDiagnosePanel();
       fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
