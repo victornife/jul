@@ -5,11 +5,13 @@ package admin
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"jul/internal/adminapi"
 	"jul/internal/config"
+	"jul/internal/diagnose"
 	"jul/internal/observability"
 	"jul/internal/rbac"
 	"jul/internal/server"
@@ -124,6 +126,170 @@ func TestDiagnoseChangeBindsComparableRequestsWithOneTailRead(t *testing.T) {
 	logs = append(logs, logs[1])
 	if c = read(7); c.RouteCheck != nil || c.ControlCheck != nil || c.PriorCheck != nil {
 		t.Fatalf("duplicate request reference established a postcondition: %+v", c)
+	}
+}
+
+func TestDiagnoseChangeDistinguishesStagedSourceFromRestoredRejection(t *testing.T) {
+	const previous, candidate = "0000000000000001", "0000000000000002"
+	for _, tc := range []struct {
+		name, finalDisk, currentDisk, want string
+	}{
+		{"candidate still on disk", candidate, candidate, "source_only"},
+		{"candidate rejected and restored", previous, previous, "not_published"},
+		{"staged source subsequently replaced", candidate, previous, "not_published"},
+		{"disk unavailable", candidate, "", "not_published"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &adminapi.DiagnosisChange{Original: &adminapi.DiagnosisReload{
+				ReceiptAvailable: true, Terminal: true, Persisted: true, DesiredVersion: candidate, PersistedVersion: tc.finalDisk,
+			}}
+			if tc.currentDisk != "" {
+				c.Disk = &adminapi.DiagnosisDisk{SourceVersion: tc.currentDisk}
+			}
+			d := adminapi.Diagnosis{Scope: adminapi.DiagnosisScope{ApplyID: "original"}, Change: c}
+			classifyChange(&d, adminapi.DiagnosisChangeReferences{}, false)
+			if c.State != tc.want {
+				t.Fatalf("got %s, want %s", c.State, tc.want)
+			}
+		})
+	}
+}
+
+func TestDiagnoseChangeProjectsOnlyCurrentAuthorizedOwners(t *testing.T) {
+	const id, listen = "rl_abcdef123456_4", "127.0.0.1:18081"
+	for _, tc := range []struct {
+		name                                string
+		denied, oversized, wrong, drift     bool
+		overBudget, superseded, unpublished bool
+	}{
+		{name: "current failure and its retained History"},
+		{name: "unrelated snapshot metadata", wrong: true},
+		{name: "bounded History sidecar", oversized: true},
+		{name: "History permission withheld", denied: true},
+		{name: "disk replaced between reads", drift: true},
+		{name: "serving publication during lookup", superseded: true},
+		{name: "combined evidence budget", overBudget: true},
+		{name: "rejected candidate restored source", unpublished: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDiagnoseFixture()
+			f.cfg.Servers[0].Locations[2].RouteID = new("api")
+			now := time.Now().Add(-time.Second)
+			f.logs = []observability.LogEntry{{
+				RequestID: "failure", Time: now, Host: "127.0.0.1", Method: http.MethodGet,
+				Path: "/rewritten", ClientPath: "/api/", RouteID: "api", ServingListener: listen,
+				Status: http.StatusBadGateway, Generation: 1,
+			}}
+			if tc.overBudget {
+				filler := f.logs[0]
+				filler.RequestID, filler.ClientPath = "other", strings.Repeat("a", 4096)
+				for range diagnose.MaxBytes / len(filler.ClientPath) {
+					f.logs = append(f.logs, filler)
+				}
+			}
+			f.bumpOnLog = tc.superseded
+			deps := f.deps()
+			snapshot := deps.LiveSnapshot
+			deps.LiveSnapshot = func() server.LiveSnapshot {
+				live := snapshot()
+				live.ActivationID = 2
+				live.Listeners = map[string]server.BoundListenerInfo{listen: {}}
+				return live
+			}
+			deps.BootID = func() string { return "abcdef123456" }
+			deps.ManagedApplies = NewManagedApplyRegistry(0, 0)
+			deps.HTTPTriage = func(uint64, time.Duration) observability.HTTPTriageWindow {
+				return observability.HTTPTriageWindow{
+					State: "sampled", RouteLabels: true, Start: now.Add(-time.Second), End: now.Add(time.Second),
+					Rows: []observability.HTTPTriageRow{{
+						Scope:  observability.HTTPTriageScope{Kind: "route", Name: "api", Listener: listen},
+						Counts: observability.HTTPTriageCounts{Requests: 1, Affected: 1, Errors: 1},
+					}},
+				}
+			}
+			var sourceReads int
+			deps.LoadConfig = func() (*config.Config, error) {
+				sourceReads++
+				if tc.drift && sourceReads > 2 {
+					return diskSourceConfig(), nil
+				}
+				return f.cfg, nil
+			}
+			s := newTestServer(t, config.AdminConfig{HistoryDir: t.TempDir(), HistoryKeep: 5}, deps)
+			meta := HistoryMetadata{ApplyID: id}
+			if tc.wrong {
+				meta.ApplyID = "rl_abcdef123456_5"
+			}
+			if tc.oversized || tc.overBudget {
+				meta.Actor = strings.Repeat("a", maxChangeHistoryMetadataBytes)
+			}
+			snapshotID, metaErr, err := s.hist.snapshotWithMeta([]byte("# previous source\n"), &meta)
+			if err != nil || metaErr != nil || snapshotID == "" {
+				t.Fatalf("create native snapshot: %v, %v", err, metaErr)
+			}
+			version := server.CanonicalVersion(f.cfg)
+			reload := &server.ReloadResult{
+				Outcome: server.ReloadAppliedLive, Published: true, Persisted: true, PublicationActivation: 2, ServingVersion: "ev1:gen1",
+			}
+			desired := version
+			if tc.unpublished {
+				reload.Outcome, reload.Published, reload.PublicationActivation = server.ReloadNotApplied, false, 0
+				desired = server.CanonicalVersion(diskSourceConfig())
+			}
+			if err := deps.ManagedApplies.Complete(ManagedApplyRecord{
+				ID: id, HistorySnapshotID: snapshotID, Operation: ApplyOperationConfigApply,
+				Result: ConfigApplyResult{ApplyID: id, Persisted: true, FinalDiskVersion: version, DesiredVersion: desired, Reload: reload},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			ctx := t.Context()
+			if tc.denied {
+				ctx = rbac.WithIdentity(ctx, rbac.Identity{Principal: "no-history", Permissions: []rbac.Permission{
+					rbac.StatusRead, rbac.DiagnoseDisk, rbac.ObservabilityRead,
+				}})
+			}
+			body := `{"question":"change","route_id":"api","host":"127.0.0.1","path":"/api/","apply_id":"` + id +
+				`","change":{"route_request_id":"failure"}}`
+			code, d, raw := diagnoseRequest(t, s, body, ctx)
+			if code != http.StatusOK {
+				t.Fatalf("change response %d: %s", code, raw)
+			}
+			if tc.superseded {
+				if d.Code != adminapi.DiagnosisStaleGeneration || d.Change != nil {
+					t.Fatalf("superseded investigation disclosed evidence: %s", raw)
+				}
+				return
+			}
+			if tc.overBudget {
+				if d.Code != adminapi.DiagnosisLimitReached || d.Change != nil {
+					t.Fatalf("over-budget investigation disclosed evidence: %s", raw)
+				}
+				return
+			}
+			c := d.Change
+			want := "failure_observed_after_publication"
+			if tc.unpublished {
+				want = "not_published"
+			}
+			if c == nil || c.State != want || c.Original == nil || c.Original.ApplyID != id ||
+				c.RouteCheck == nil || c.RouteCheck.RequestID != "failure" || c.RouteCheck.Status != http.StatusBadGateway {
+				t.Fatalf("receipt and exact traffic were not projected independently: %s", raw)
+			}
+			if tc.drift {
+				if c.Disk != nil {
+					t.Fatalf("source changed after its comparison: %s", raw)
+				}
+			} else if c.Disk == nil || c.Disk.SourceVersion != version {
+				t.Fatalf("missing canonical source observation: %s", raw)
+			}
+			if tc.oversized || tc.denied || tc.wrong {
+				if c.History != nil {
+					t.Fatalf("unverified History reference was disclosed: %s", raw)
+				}
+			} else if c.History == nil || c.History.SnapshotID != snapshotID || c.History.ApplyID != id {
+				t.Fatalf("matching authorized History reference missing: %s", raw)
+			}
+		})
 	}
 }
 

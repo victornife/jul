@@ -136,7 +136,10 @@ test("Reload Diagnose tracks delayed publication, rejection and degradation via 
       resolve(root, "examples/ask-jul-baseline/diagnose/reload.toml"),
       "utf8",
     );
-    const source = seed.replace("127.0.0.1:18087", `127.0.0.1:${addr.port}`);
+    const listen = `127.0.0.1:${addr.port}`;
+    const source = seed.replace("127.0.0.1:18087", listen)
+      .replace('match = { type = "exact", path = "/version" }',
+        'route_id = "version"\nmatch = { type = "exact", path = "/version" }');
     const configPath = resolve(dir, "server.toml");
     await writeFile(configPath, source, { mode: 0o600 });
     execFileSync(binary, ["check", "-config", configPath], { env, timeout: 10_000 });
@@ -238,6 +241,37 @@ test("Reload Diagnose tracks delayed publication, rejection and degradation via 
       },
       boot.serving_version,
     );
+    expect(await readFile(configPath, "utf8")).toBe(source);
+    expect(await status()).toMatchObject(boot);
+    await serving(200, "baseline");
+
+    const rejectedScope = {
+      question: "change", apply_id: rejected.apply_id, host: listen, listen, path: "/version", route_id: "version",
+    };
+    const rejection = await client.post(diagnoseURL, { data: rejectedScope });
+    expect(rejection.status(), await rejection.text()).toBe(200);
+    const native = DiagnosisSchema.parse(await rejection.json());
+    expect(native).toMatchObject({
+      target: { serving_version: boot.serving_version },
+      change: { state: "not_published", original: {
+        apply_id: rejected.apply_id, outcome: "not_applied", terminal: true, published: false,
+      } },
+    });
+    const command = cli("diagnose", "--question", "change", "--apply-id", rejected.apply_id,
+      "--host", listen, "--listen", listen, "--path", "/version", "--route-id", "version");
+    expect(stableReload(DiagnosisSchema.parse(command.diagnosis))).toEqual(stableReload(native));
+    await page.getByRole("radio", { name: "What changed, and is recovery verified?" }).press("Space");
+    for (const [label, value] of [
+      ["Host (with port when not 80/443)", listen], ["Listener (optional)", listen],
+      ["Path (no query)", "/version"], ["Stable affected route ID", "version"],
+      ["Original managed apply ID (optional)", rejected.apply_id], [targetVersionLabel, ""],
+    ] as const) {
+      await page.getByLabel(label, { exact: true }).fill(value);
+    }
+    const readRejection = page.waitForResponse((r) => r.url().endsWith(diagnoseURL) && r.request().method() === "POST");
+    await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
+    expect(stableReload(DiagnosisSchema.parse(await (await readRejection).json()))).toEqual(stableReload(native));
+    await expect(page.getByLabel("Change investigation evidence")).toContainText("not published");
     expect(await readFile(configPath, "utf8")).toBe(source);
     expect(await status()).toMatchObject(boot);
     await serving(200, "baseline");
@@ -3695,6 +3729,14 @@ for (const authority of ["file_owned", "managed"] as const) {
     const sockets = [origin(200), origin(502), createServer(), createServer()] as const;
     let child: ReturnType<typeof spawn> | undefined;
     let api: APIRequestContext | undefined;
+    const stopServer = async () => {
+      const process = child;
+      if (process && process.exitCode === null && process.signalCode === null) {
+        const stopped = new Promise<void>((ok) => process.once("exit", () => ok()));
+        process.kill("SIGTERM");
+        await stopped;
+      }
+    };
     try {
       if (!packaged) {
         execFileSync("go", ["build", "-tags", "console", "-o", binary, "./cmd/jul"], {
@@ -3739,26 +3781,34 @@ proxy_pass = "http://${healthy}"
 route_id = "control"
 match = { type = "exact", path = "/control" }
 proxy_pass = "http://${healthy}"
+[[servers.locations]]
+route_id = "unrelated"
+match = { type = "exact", path = "/unrelated" }
+proxy_pass = "http://${failing}"
 `;
       const broken = source.replace(`proxy_pass = "http://${healthy}"`, `proxy_pass = "http://${failing}"`);
       await writeFile(configPath, source, { mode: 0o600 });
       await writeFile(candidate, broken, { mode: 0o600 });
       execFileSync(binary, ["version-key", "init", "-file", versionKey], { env });
-      child = spawn(binary, ["serve", "-config", configPath, "-effective-version-key-file", versionKey], {
-        cwd: dir, env, stdio: ["ignore", "ignore", "pipe"],
-      });
-      let log = "";
-      child.stderr?.on("data", (data: Buffer) => { log = (log + data.toString()).slice(-8192); });
       api = await request.newContext({ baseURL: adminURL, extraHTTPHeaders: { Authorization: `Bearer ${token}` } });
       const client = api;
-      await expect.poll(async () => {
-        if (child?.exitCode !== null) throw new Error(log);
-        try {
-          return (await client.get("/readyz", { timeout: 500 })).status();
-        } catch {
-          return 0;
-        }
-      }, { timeout: 15_000 }).toBe(200);
+      const startServer = async () => {
+        const process = spawn(binary, ["serve", "-config", configPath, "-effective-version-key-file", versionKey], {
+          cwd: dir, env, stdio: ["ignore", "ignore", "pipe"],
+        });
+        child = process;
+        let log = "";
+        process.stderr?.on("data", (data: Buffer) => { log = (log + data.toString()).slice(-8192); });
+        await expect.poll(async () => {
+          if (process.exitCode !== null || process.signalCode !== null) throw new Error(log);
+          try {
+            return (await client.get("/readyz", { timeout: 500 })).status();
+          } catch {
+            return 0;
+          }
+        }, { timeout: 15_000 }).toBe(200);
+      };
+      await startServer();
       const cli = (verb: string, ...args: string[]) => JSON.parse(execFileSync(binary, [
         verb, "--endpoint", adminURL, "--token-file", "-", "--json", "--timeout", "5s", ...args,
       ], { input: token, env, timeout: 20_000, encoding: "utf8" })) as {
@@ -3800,6 +3850,7 @@ proxy_pass = "http://${healthy}"
       const sourceVersion = start.change?.disk?.source_version;
       if (!sourceVersion) throw new Error("missing original source identity");
       expect(await send(path, "before-change")).toBe(200);
+      expect(await send("/unrelated", "unrelated-before")).toBe(502);
       let operation: string | undefined;
       let recovery: string | undefined;
       if (authority === "managed") {
@@ -3817,6 +3868,7 @@ proxy_pass = "http://${healthy}"
       }).toBe("no_traffic");
       expect(await send(path, "failed-change")).toBe(502);
       expect(await send("/control", "control-during")).toBe(200);
+      expect(await send("/unrelated", "unrelated-after")).toBe(502);
       const duringInput = { ...original, change: {
         route_request_id: "failed-change",
         ...(operation ? { prior_request_id: "before-change" } : {}),
@@ -3825,6 +3877,16 @@ proxy_pass = "http://${healthy}"
         timeout: 7500, intervals: [500],
       }).toBe(502);
       const during = await change(duringInput);
+      const wrongRoute = await change({ ...duringInput, change: { route_request_id: "unrelated-after" } });
+      expect(wrongRoute.change?.route_check).toBeUndefined();
+      if (operation) {
+        const unrelated = await change({
+          ...original, path: "/unrelated", route_id: "unrelated",
+          change: { prior_request_id: "unrelated-before", route_request_id: "unrelated-after" },
+        });
+        expect(unrelated.change).toMatchObject({ prior_check: { status: 502 }, route_check: { status: 502 } });
+        expect(unrelated.summary).toContain("does not attribute");
+      }
       const prior = during.change?.activation_id;
       if (!prior) throw new Error("missing activation of the regression");
       if (authority === "managed") {
@@ -3921,14 +3983,17 @@ proxy_pass = "http://${healthy}"
         expect(superseded.change?.disk?.source_version).toBe(sourceVersion);
         expect(await send(path, "after-competing-publication")).toBe(200);
         expect(await send("/control", "control-after-competing-publication")).toBe(200);
+        await stopServer();
+        await startServer();
+        expect((await status()).boot_id).not.toBe(start.target.boot_id);
+        expect(await change(post)).toMatchObject({ code: "target.mismatch", provenance: { evidence_reads: 0 } });
+        expect((await change(post)).change).toBeUndefined();
+        expect(await send(path, "after-restart")).toBe(200);
+        expect(await send("/control", "control-after-restart")).toBe(200);
       }
     } finally {
       await api?.dispose();
-      if (child && child.exitCode === null && child.signalCode === null) {
-        const stopped = new Promise<void>((ok) => child?.once("exit", () => ok()));
-        child.kill("SIGTERM");
-        await stopped;
-      }
+      await stopServer();
       await Promise.all(sockets.map(close));
       await rm(dir, { recursive: true, force: true });
     }

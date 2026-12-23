@@ -278,7 +278,7 @@ func classifyChange(d *adminapi.Diagnosis, ref adminapi.DiagnosisChangeReference
 		c.State = "pending"
 	case o != nil && o.TimedOut:
 		c.State = "timed_out"
-	case o != nil && o.Persisted && !o.Published:
+	case changeSourceOnly(o, c.Disk):
 		c.State = "source_only"
 	case o != nil && !o.Published:
 		c.State = "not_published"
@@ -314,7 +314,7 @@ func classifyChange(d *adminapi.Diagnosis, ref adminapi.DiagnosisChangeReference
 			c.State = "recovery_timed_out"
 			return
 		}
-		if r != nil && r.ReceiptAvailable && !r.Published && r.Persisted {
+		if changeSourceOnly(r, c.Disk) {
 			c.State = "source_only"
 			return
 		}
@@ -351,6 +351,13 @@ func classifyChange(d *adminapi.Diagnosis, ref adminapi.DiagnosisChangeReference
 	}
 	c.State, d.Code, d.Conclusion = "recovery_verified", "change.recovery_verified", adminapi.ConclusionObserved
 	d.Summary = "The intended source is serving on a later activation. Fresh observations recorded successful responses on the route and its control without classified failures in their shared sample window."
+}
+
+func changeSourceOnly(r *adminapi.DiagnosisReload, disk *adminapi.DiagnosisDisk) bool {
+	// Persisted records a write, not whether that write survived restoration.
+	return r != nil && r.ReceiptAvailable && r.Persisted && !r.Published &&
+		r.DesiredVersion != "" && r.PersistedVersion == r.DesiredVersion &&
+		disk != nil && disk.SourceVersion == r.DesiredVersion
 }
 
 func healthyChangeCheck(c *adminapi.DiagnosisChangeCheck) bool {
