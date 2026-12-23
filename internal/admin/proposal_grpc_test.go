@@ -92,6 +92,37 @@ func TestSelectiveGRPCMappingReview(t *testing.T) {
 				Selective: &adminapi.SelectiveProposal{Recipe: adminapi.ProposalGRPCUnaryMapping,
 					Intent: adminapi.ProposalIntent{OwnerReference: "rpc-owner", RPC: after}},
 			}
+			for _, tc := range []struct {
+				name   string
+				change func(*config.Config, *server.LiveSnapshot, *adminapi.Diagnosis)
+			}{
+				{"duplicate correlated outcome", func(_ *config.Config, _ *server.LiveSnapshot, f *adminapi.Diagnosis) {
+					f.Evidence = append(f.Evidence, *grpcMappingEvidence(*f))
+				}},
+				{"installed descriptor differs", func(_ *config.Config, live *server.LiveSnapshot, _ *adminapi.Diagnosis) {
+					live.GRPCDescriptorMatches = func(string, string) bool { return false }
+				}},
+				{"source uses reflection", func(cfg *config.Config, _ *server.LiveSnapshot, _ *adminapi.Diagnosis) {
+					cfg.Servers[0].Locations[2].GRPCTranscode.UseReflection = true
+				}},
+				{"source already has an override", func(cfg *config.Config, _ *server.LiveSnapshot, _ *adminapi.Diagnosis) {
+					cfg.Servers[0].Locations[2].GRPCTranscode.UnaryMapping = &want
+				}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					source, err := config.Parse(cfg)
+					if err != nil {
+						t.Fatal(err)
+					}
+					live := deps.LiveSnapshot()
+					correlated := finding
+					correlated.Evidence = slices.Clone(finding.Evidence)
+					tc.change(source, &live, &correlated)
+					if recipe, err := s.deriveGRPCMappingProposal(source, live, correlated, req.Selective.Intent); err == nil {
+						t.Fatalf("unsafe mapping review offered: %+v", recipe)
+					}
+				})
+			}
 			review := callRouteProposal(t, s, req)
 			if review.Patch != nil || review.Selective.Edit.Before != before || review.Selective.Edit.After != after {
 				t.Fatalf("unexpected mapping edit: %+v", review)
