@@ -65,11 +65,7 @@ func (s *Server) readLifecycleDiagnosis(ctx context.Context, req *http.Request, 
 		return d
 	}
 	sim, _ := s.simulateServing(live, d.Scope)
-	keyScope := d.Scope
-	if !sim.ServesSentPath {
-		keyScope.Path = router.CanonicalPath(keyScope.Path)
-	}
-	key := diagnoseKey(keyScope)
+	key := diagnosisExchangeKey(d.Scope, sim)
 	sentPath := r.Path
 	if r.ClientPath != "" {
 		sentPath = r.ClientPath
@@ -104,6 +100,13 @@ func (s *Server) readLifecycleDiagnosis(ctx context.Context, req *http.Request, 
 	s.appendLifecycleWAF(ctx, live, &d, r, authorized)
 	s.appendLifecycleCache(ctx, req, live, &d, sim, r, authorized)
 	return d
+}
+
+func diagnosisExchangeKey(scope adminapi.DiagnosisScope, sim diagnose.Simulation) diagnose.Key {
+	if !sim.ServesSentPath {
+		scope.Path = router.CanonicalPath(scope.Path)
+	}
+	return diagnoseKey(scope)
 }
 
 func (s *Server) appendLifecycleCache(ctx context.Context, req *http.Request, live server.LiveSnapshot, d *adminapi.Diagnosis, sim diagnose.Simulation, r diagnose.Record, authorized func() bool) {

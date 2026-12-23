@@ -792,6 +792,12 @@ evidence join only when a private reference recorded during the request can
 still be verified by its owner. Cache samples require `cache:inspect`; WAF and
 access evidence require `observability:read`. Independent sources can expire
 or be disabled. A missing source or attempt does not establish non-dispatch.
+If the node-wide cache ring overwrote recent decisions, the finding still
+shows retained, verified decisions and discloses possible omissions. A
+recorded stale-cache response keeps the failed origin dispatch in the
+lifecycle and identifies the cache as the last observed stage, unless a
+later stage was recorded. A gRPC transport failure does not imply a backend
+application status.
 When exact evidence is unavailable, use route triage.
 
 **Open Cache Invalidation** rechecks the current cache finding and purge

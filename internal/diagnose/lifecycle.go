@@ -42,8 +42,7 @@ func LifecycleTail(r Record) (adminapi.DiagnosisLifecycle, bool) {
 func LifecycleCache(d *adminapi.Diagnosis, in CacheInput, r Record) {
 	l := d.Lifecycle
 	if in.Overwritten {
-		l.CacheState = "partial"
-		return
+		d.Limitations = append(d.Limitations, "The node-wide cache decision buffer overwrote recent entries; other decisions for this exchange may be missing.")
 	}
 	var candidates []CacheDecision
 	for _, c := range in.Decisions {
@@ -61,32 +60,42 @@ func LifecycleCache(d *adminapi.Diagnosis, in CacheInput, r Record) {
 		}
 	}
 	if len(candidates) == 0 {
+		if in.Overwritten {
+			l.CacheState = "partial"
+		}
 		return
 	}
 	if len(candidates) > MaxCacheDecisions {
 		l.CacheState = "partial"
 		return
 	}
-	freshHit := false
+	freshHit, reused := false, false
 	for _, c := range candidates {
+		if cacheOutcomes[c.Reason] == cacheReused {
+			if r.Responder != "" {
+				l.CacheState = "conflicting"
+				return
+			}
+			reused = true
+		}
 		if c.Reason == "fresh_hit" {
-			if freshHit || l.AttemptsTotal != 0 || r.Responder != "" || l.DispatchState != "not_observed" {
+			if freshHit || l.AttemptsTotal != 0 || l.DispatchState != "not_observed" {
 				l.CacheState = "conflicting"
 				return
 			}
 			freshHit = true
 		}
 	}
-	l.CacheState = "observed"
 	if freshHit {
 		if len(candidates) != 1 {
 			l.CacheState = "conflicting"
 			return
 		}
 		l.DispatchState = "not_run"
-		if r.Plugin.Phase != "response" {
-			l.LastStage = "cache"
-		}
+	}
+	l.CacheState = "observed"
+	if reused && r.Plugin.Phase != "response" {
+		l.LastStage = "cache"
 	}
 	// The inspector orders decisions newest first. That order does not prove
 	// how those decisions interleaved with the attempt list.
@@ -120,9 +129,9 @@ func LifecycleFeatureDetails(d *adminapi.Diagnosis, in Input, r Record) {
 				}
 				l.LastStage, l.DispatchState = "grpc", "not_run"
 				d.Evidence = append(d.Evidence, grpc.Evidence...)
-			case "application_status":
+			case "application_status", "transport_failure":
 				if l.DispatchState == "not_run" {
-					d.Limitations = append(d.Limitations, "The backend gRPC application status conflicts with the recorded upstream non-dispatch evidence.")
+					d.Limitations = append(d.Limitations, "The recorded gRPC outcome conflicts with upstream non-dispatch evidence.")
 					break
 				}
 				l.LastStage = "grpc"

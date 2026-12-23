@@ -3691,10 +3691,23 @@ async function cachePurgeJourney(page: Page, authority: "file_owned" | "managed"
   const close = (socket: ReturnType<typeof createServer>) =>
     new Promise<void>((ok, reject) => socket.close((err) => (err ? reject(err) : ok())));
   let copies = 0;
+  const stalePath = "/stale-after-error";
+  let staleFailures = 0;
+  let failStaleOrigin = false;
   let rangeLeaderStarted = false;
   let releaseRangeLeader = () => {};
   const rangeLeader = new Promise<void>((release) => { releaseRangeLeader = release; });
   const origin = createServer(async (req, res) => {
+    if (req.url === stalePath) {
+      if (failStaleOrigin) {
+        staleFailures++;
+        res.writeHead(503).end("origin down\n");
+      } else {
+        res.writeHead(200, { "Cache-Control": "max-age=1, stale-if-error=60", ETag: '"stale-fixture"' });
+        res.end("cached before failure\n");
+      }
+      return;
+    }
     if (req.url === "/range-refusal") {
       if (req.headers.range) {
         res.writeHead(206, { "Content-Range": "bytes 0-3/7", "Cache-Control": "no-store" });
@@ -3823,7 +3836,6 @@ cache = true
       expect(inspected.status()).toBe(200);
       return (await inspected.json()).inspection.resources.map((r: { freshness_state: string }) => r.freshness_state);
     }).toEqual(["stale"]);
-    expect(await (await send("/review", "cache-review-request", true)).text()).toBe("cache fixture\n");
     await page.setExtraHTTPHeaders({ Authorization: `Bearer ${token}` });
     await page.goto(`${adminURL}/operations/diagnose`);
     await page.getByRole("radio", { name: "Why did the cache bypass, store or reuse it?" }).press("Space");
@@ -3874,6 +3886,35 @@ cache = true
         expect.objectContaining({ decision: expect.objectContaining({ reason: "range_bypass", for_request: true }) }),
       ]),
     });
+    expect(await (await send(stalePath, "stale-warm")).text()).toBe("cached before failure\n");
+    await expect.poll(async () => {
+      const inspected = await client.post("/api/v1/cache/inspect", {
+        data: { selector: { ...selector, url: `http://${listen}${stalePath}` } },
+      });
+      expect(inspected.status()).toBe(200);
+      return (await inspected.json()).inspection.resources.map((r: { freshness_state: string }) => r.freshness_state);
+    }).toEqual(["expired"]);
+    failStaleOrigin = true;
+    const staleReply = await send(stalePath, "stale-after-error");
+    expect(staleReply.status).toBe(200);
+    expect(staleReply.headers.get("x-cache")).toBe("STALE");
+    expect(await staleReply.text()).toBe("cached before failure\n");
+    expect(staleFailures).toBe(1);
+    const staleResult = await client.post(diagnoseURL, {
+      data: { ...lifecycleInput, path: stalePath, request_id: "stale-after-error" },
+    });
+    expect(staleResult.status(), await staleResult.text()).toBe(200);
+    expect(DiagnosisSchema.parse(await staleResult.json())).toMatchObject({
+      lifecycle: { last_observed_stage: "cache", status: 200, dispatch_state: "observed", attempts_total: 1 },
+      evidence: expect.arrayContaining([
+        expect.objectContaining({ decision: expect.objectContaining({ reason: "stale_if_error_reuse", for_request: true }) }),
+      ]),
+    });
+    for (let i = 0; i <= 256; i++) {
+      const unrelated = await send("/control", "unrelated-cache-wrap");
+      expect(unrelated.headers.get("x-cache")).toBe("HIT");
+      await unrelated.text();
+    }
     const queryCanary = "short-cut-private-query";
     const shortcutPath = "/shortcut//article";
     expect(await (await send(`${shortcutPath}?private=${queryCanary}`, "lifecycle-warm")).text()).toBe("cache fixture\n");
@@ -3885,12 +3926,13 @@ cache = true
     expect(hitFinding.status(), await hitFinding.text()).toBe(200);
     const lifecycleHit = DiagnosisSchema.parse(await hitFinding.json());
     expect(lifecycleHit).toMatchObject({
-      lifecycle: { route_id: "cache-review", status: 200, last_observed_stage: "cache", dispatch_state: "not_run", attempts_total: 0 },
+      lifecycle: { route_id: "cache-review", status: 200, last_observed_stage: "cache", dispatch_state: "not_run", attempts_total: 0, cache_state: "observed" },
       cache_tool_context: { route_id: "cache-review", tag_ingestion_enabled: true },
       evidence: expect.arrayContaining([
         expect.objectContaining({ decision: expect.objectContaining({ reason: "fresh_hit", has_query: true, for_request: true }) }),
       ]),
     });
+    expect(lifecycleHit.limitations).toEqual(expect.arrayContaining([expect.stringContaining("overwrote recent entries")]));
     expect(await hitFinding.text()).not.toContain(queryCanary);
     expect(cli("diagnose", "--question", "lifecycle", "--host", listen, "--path", shortcutPath,
       "--request-id", "lifecycle-hit")).toMatchObject({
@@ -3898,8 +3940,9 @@ cache = true
     });
     const cacheHitInput = { ...hitInput, question: "cache" };
     const cacheHitFinding = await client.post(diagnoseURL, { data: cacheHitInput });
-    expect(DiagnosisSchema.parse(await cacheHitFinding.json()).cache_tool_context)
-      .toEqual(lifecycleHit.cache_tool_context);
+    const directHit = DiagnosisSchema.parse(await cacheHitFinding.json());
+    expect(directHit.cache_tool_context).toEqual(lifecycleHit.cache_tool_context);
+    expect(directHit.limitations).toEqual(expect.arrayContaining([expect.stringContaining("overwrote decisions")]));
     const readOnlyHit = await client.post(diagnoseURL, {
       data: cacheHitInput, headers: { Authorization: `Bearer ${inspectToken}` },
     });
@@ -3935,6 +3978,7 @@ cache = true
     expect(await page.evaluate(() => JSON.stringify(window.history.state))).not.toContain(queryCanary);
     expect(shortcutRequests).toEqual([]);
     await page.unroute(purgePaths);
+    expect(await (await send("/review", "cache-review-request", true)).text()).toBe("cache fixture\n");
     await page.getByLabel("Path (no query)").fill("/review");
     await page.getByLabel("Request ID (X-Request-ID)").fill("cache-review-request");
     const diagnosed = page.waitForResponse((res) => res.url().endsWith(diagnoseURL));

@@ -28,7 +28,8 @@ func TestLifecycleCacheJoinsOnlyTheNativeExchange(t *testing.T) {
 		{"client id is not a join", CacheInput{Decisions: []CacheDecision{refresh, other}}, nil, "not_observed"},
 		{"conflicting listener", CacheInput{Decisions: []CacheDecision{hit}}, func(r *Record) { r.Listen = ":8081" }, "conflicting"},
 		{"conflicting attempt", CacheInput{Decisions: []CacheDecision{hit}}, func(r *Record) { r.AttemptsTotal++ }, "conflicting"},
-		{"partial ring", CacheInput{Decisions: []CacheDecision{hit}, Overwritten: true}, nil, "partial"},
+		{"retained after overwrite", CacheInput{Decisions: []CacheDecision{hit}, Overwritten: true}, nil, "observed"},
+		{"evicted after overwrite", CacheInput{Decisions: []CacheDecision{other}, Overwritten: true}, nil, "partial"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			exchange := r
@@ -44,6 +45,9 @@ func TestLifecycleCacheJoinsOnlyTheNativeExchange(t *testing.T) {
 			LifecycleCache(&d, tc.in, exchange)
 			if d.Lifecycle.CacheState != tc.want {
 				t.Fatalf("cache state = %s, want %s", d.Lifecycle.CacheState, tc.want)
+			}
+			if tc.in.Overwritten && len(d.Limitations) == 0 {
+				t.Fatal("missing overwrite limitation")
 			}
 			if tc.want == "observed" {
 				if d.Lifecycle.DispatchState != "not_run" || len(d.Evidence) != 1 || d.Evidence[0].Decision == nil ||
