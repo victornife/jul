@@ -3354,7 +3354,22 @@ async function cachePurgeJourney(page: Page, authority: "file_owned" | "managed"
   const close = (socket: ReturnType<typeof createServer>) =>
     new Promise<void>((ok, reject) => socket.close((err) => (err ? reject(err) : ok())));
   let copies = 0;
-  const origin = createServer((req, res) => {
+  let rangeLeaderStarted = false;
+  let releaseRangeLeader = () => {};
+  const rangeLeader = new Promise<void>((release) => { releaseRangeLeader = release; });
+  const origin = createServer(async (req, res) => {
+    if (req.url === "/range-refusal") {
+      if (req.headers.range) {
+        res.writeHead(206, { "Content-Range": "bytes 0-3/7", "Cache-Control": "no-store" });
+        res.end("rang");
+        return;
+      }
+      rangeLeaderStarted = true;
+      await rangeLeader;
+      res.writeHead(200, { "Cache-Control": "max-age=60" });
+      res.end("range!\n");
+      return;
+    }
     const policy = req.headers.authorization
       ? "no-store"
       : req.url === "/review" && ++copies === 1 ? "max-age=1, stale-while-revalidate=60" : "max-age=60";
@@ -3386,6 +3401,9 @@ config_authority = "${authority}"
 enabled = true
 decision_samples = true
 memory_max_size = "8MB"
+lock = true
+lock_timeout = "10s"
+range_enabled = true
 [observability.access_log]
 format = "json"
 sinks = ["file"]
@@ -3472,6 +3490,41 @@ cache = true
     await page.goto(`${adminURL}/operations/diagnose`);
     await page.getByRole("radio", { name: "Why did the cache bypass, store or reuse it?" }).press("Space");
     await page.getByLabel("Host (with port when not 80/443)").fill(listen);
+    const leader = send("/range-refusal", "range-leader");
+    await expect.poll(() => rangeLeaderStarted).toBe(true);
+    const waiter = fetch(`http://${listen}/range-refusal`, {
+      headers: {
+        "X-Request-ID": "range-waiter",
+        Authorization: "Bearer fixture-only",
+        Range: "bytes=0-3",
+      },
+    });
+    try {
+      await expect.poll(async () => {
+        const metrics = await client.get("/metrics");
+        expect(metrics.status()).toBe(200);
+        return (await metrics.text()).includes('jul_cache_fill_locks_total{outcome="wait"} 1');
+      }, { timeout: 4_000 }).toBe(true);
+    } finally {
+      releaseRangeLeader();
+      await Promise.allSettled([leader, waiter]);
+    }
+    expect(await (await leader).text()).toBe("range!\n");
+    const partial = await waiter;
+    expect(partial.status).toBe(206);
+    expect(await partial.text()).toBe("rang");
+    await page.getByLabel("Path (no query)").fill("/range-refusal");
+    await page.getByLabel("Request ID (X-Request-ID)").fill("range-waiter");
+    const refused = page.waitForResponse((res) => res.url().endsWith(diagnoseURL));
+    await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
+    const refusal = DiagnosisSchema.parse(await (await refused).json());
+    expect(refusal.code).toBe("cache.reuse_refused_observed");
+    await expect(page.getByLabel("Diagnosis finding")).toContainText(refusal.code);
+    await expect(page.getByLabel("Cache decisions")).toContainText("fill_lock_not_reusable");
+    expect(cli("diagnose", "--question", "cache", "--host", listen, "--path", "/range-refusal",
+      "--request-id", "range-waiter")).toMatchObject({
+      diagnosis: { code: refusal.code, scope: refusal.scope, target: refusal.target },
+    });
     await page.getByLabel("Path (no query)").fill("/review");
     await page.getByLabel("Request ID (X-Request-ID)").fill("cache-review-request");
     const diagnosed = page.waitForResponse((res) => res.url().endsWith(diagnoseURL));
