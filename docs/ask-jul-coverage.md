@@ -108,9 +108,9 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
 | Explain | qualified | Cases: `cache-why-not-served`, `cache-recent-decisions`, `cache-bypass-meaning`, `cache-bypass-follow-up`, `cache-switch-from-check`. | [#804](https://github.com/victornife/jul/issues/804) |
-| Diagnose | qualified | The native cache question covers bypass, store then reuse, uncached locations, permission refusal and disabled sampling. The file-owned Lean CLI/API and Console-tagged browser fixtures distinguish a refused stale copy from a replacement response that was not stored. | [README.md](../examples/ask-jul-baseline/diagnose/README.md) |
-| Propose | partial | File-owned fixture only. A correlated reuse refusal can hand off one queryless URL to the native preview under cache:purge. The route checks hostname scope; preview neither executes nor grants route ownership isolation. | [README.md](../examples/ask-jul-baseline/diagnose/README.md) |
-| Apply/Verify | partial | The file-owned fixture proves independent native approval, terminal purge, refill and an unaffected URL on the same node. This is not a config change or a reversible operation; the managed-authority journey is not qualified here. | [README.md](../examples/ask-jul-baseline/diagnose/README.md) |
+| Diagnose | qualified | The native cache question covers bypass, store then reuse, uncached locations, permission refusal and disabled sampling. The file-owned Lean lab and the Console-tagged CLI/API/Console fixtures in both authorities distinguish a refused stale copy from a replacement response that was not stored. | [README.md](../examples/ask-jul-baseline/diagnose/README.md) |
+| Propose | partial | Both authorities exercise a correlated reuse refusal handing off one queryless URL to the native preview under independent inspect and purge grants. Missing evidence and a route policy change retaining its stable ID offer no handoff. Preview neither executes nor grants route ownership isolation. | [README.md](../examples/ask-jul-baseline/diagnose/README.md) |
+| Apply/Verify | partial | Both authorities exercise independent native approval in Console, terminal purge, refill and an unaffected URL on the same node. The file-owned lab also exercises native CLI preview and API execution. Invalidation is not a config change or a reversible operation. | [README.md](../examples/ask-jul-baseline/diagnose/README.md) |
 
 <a id="waf"></a>
 
