@@ -214,24 +214,26 @@ families:
   diagnose:
     level: partial
     note: >-
-      A provider-off console/wasmplugins fixture correlates a real guest exit to the installed digest,
-      ABI and stable route in CLI, API and Console. Tagged lifecycle tests separately verify
+      Provider-off console/wasmplugins fixtures in managed and file-owned authority correlate a real
+      guest exit to the installed digest, ABI and stable route in CLI, API and Console. Tagged lifecycle tests separately verify
       rejected pin, compilation and activation candidates; those are not serving observations.
     evidence: https://github.com/victornife/jul/pull/843
   propose:
     level: partial
     note: >-
       Managed History and native upload bind one prior pinned module to one route.
-      The provider-off CLI and embedded Console review/export the same path-and-pin plan.
-      File-owned review without qualifying managed History is refused.
+      The provider-off CLI and embedded Console review/export the same path-and-pin plan in both
+      authorities when that History is retained. Without qualifying History, review is refused.
     evidence: https://github.com/victornife/jul/pull/843
   apply_verify:
     level: partial
     note: >-
       The managed fixture separately acknowledges and publishes the native patch, reads its terminal
       receipt and installed digest, proves recovery of the target with an unchanged control,
-      and separately restores the original pinned revision. Exact file-owner publication
-      and hosted final-head coverage are not yet qualified.
+      and separately restores the original pinned revision. The file-owned fixture refuses the admin
+      write, then validates and publishes the exact reviewed candidate through the file owner,
+      observes the installed digest and both routes, and restores the original source.
+      Hosted final-head coverage is not yet qualified.
     evidence: https://github.com/victornife/jul/pull/843
 
 - id: grpc

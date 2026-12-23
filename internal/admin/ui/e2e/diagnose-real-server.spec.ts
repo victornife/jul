@@ -5,7 +5,7 @@
 
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createServer as createTLSServer } from "node:https";
 import { tmpdir } from "node:os";
@@ -3569,7 +3569,8 @@ for (const authority of ["file_owned", "managed"] as const) {
   });
 }
 
-test("managed WASM revision review and native publication", async ({ page }) => {
+for (const authority of ["managed", "file_owned"] as const)
+test(`WASM revision review and native publication (${authority})`, async ({ page }) => {
   test.setTimeout(150_000);
   page.setDefaultTimeout(12_000);
   const root = resolve(import.meta.dirname, "../../../..");
@@ -3624,9 +3625,9 @@ test("managed WASM revision review and native publication", async ({ page }) => 
     const seed = resolve(dir, "seed.wasm");
     await writeFile(seed, priorBytes, { mode: 0o600 });
     const configPath = resolve(dir, "jul.toml");
-    const source = (path: string, pin: string) => `
+    const source = (path: string, pin: string, mode: "managed" | "file_owned" = "managed") => `
 [global]
-config_authority = "managed"
+config_authority = "${mode}"
 [admin]
 enabled = true
 listen = "${adminAddr}"
@@ -3670,12 +3671,15 @@ route_id = "control-route"
 return = 203
 `;
     await writeFile(configPath, source(seed, digest(priorBytes)), { mode: 0o600 });
-    child = spawn(binary, ["serve", "-config", configPath], { cwd: dir, env, stdio: ["ignore", "ignore", "pipe"] });
-    child.stderr?.on("data", (data: Buffer) => { logs = (logs + data.toString()).slice(-16384); });
-    await expect.poll(async () => {
-      if (child?.exitCode !== null) throw new Error(logs);
-      return (await api.get("/readyz", { timeout: 500 }).catch(() => undefined))?.status();
-    }, { timeout: 15_000 }).toBe(200);
+    const start = async () => {
+      child = spawn(binary, ["serve", "-config", configPath], { cwd: dir, env, stdio: ["ignore", "ignore", "pipe"] });
+      child.stderr?.on("data", (data: Buffer) => { logs = (logs + data.toString()).slice(-16384); });
+      await expect.poll(async () => {
+        if (child?.exitCode !== null) throw new Error(logs);
+        return (await api.get("/readyz", { timeout: 500 }).catch(() => undefined))?.status();
+      }, { timeout: 15_000 }).toBe(200);
+    };
+    await start();
     const base = async () => {
       const result = await api.post("/api/v1/routes/test", { data: { method: "GET", host, path: "/guest" } });
       expect(result.status(), await result.text()).toBe(200);
@@ -3703,6 +3707,13 @@ return = 203
     const history = await (await api.get("/api/v1/config/history")).json();
     const historyID = history.entries.find((item: { apply_id?: string }) => item.apply_id === replaced.apply_id)?.id;
     expect(historyID).toBeTruthy();
+    if (authority === "file_owned") {
+      const stopped = new Promise<void>((ok) => child?.once("exit", () => ok()));
+      expect(child?.kill("SIGTERM")).toBe(true);
+      await stopped;
+      await writeFile(configPath, source(failed, digest(failedBytes), authority), { mode: 0o600 });
+      await start();
+    }
     const failure = await traffic.get("/guest");
     const requestID = failure.headers()["x-request-id"];
     expect(failure.status()).toBe(500);
@@ -3796,10 +3807,27 @@ return = 203
     const publication = await api.post("/api/v1/config/patch/apply", {
       data: { ...patch, proposal_sharing_acknowledgement: plan.proposal_sharing_acknowledgement },
     });
-    expect(publication.ok(), await publication.text()).toBe(true);
-    const { apply_id: applyID } = await publication.json();
-    expect(applyID).toBeTruthy();
-    await expect.poll(async () => (await (await api.get(`/api/v1/config/applies/${applyID}`)).json()).outcome).toBe("applied_live");
+    const ownerPublish = async (text: string, status: number) => {
+      const next = resolve(dir, "next.toml");
+      await writeFile(next, text, { mode: 0o600 });
+      run(["check", "-config", next]);
+      await rename(next, configPath);
+      expect(child?.kill("SIGHUP")).toBe(true);
+      await expect.poll(async () => (await traffic.get("/guest")).status(), { timeout: 10_000 }).toBe(status);
+    };
+    if (authority === "managed") {
+      expect(publication.ok(), await publication.text()).toBe(true);
+      const { apply_id: applyID } = await publication.json();
+      expect(applyID).toBeTruthy();
+      await expect.poll(async () => (await (await api.get(`/api/v1/config/applies/${applyID}`)).json()).outcome).toBe("applied_live");
+    } else {
+      expect(publication.status(), await publication.text()).toBe(409);
+      expect(await publication.json()).toMatchObject({ error: { code: "config_authority_read_only" } });
+      expect(await readFile(configPath, "utf8")).toBe(stateBeforeReview);
+      const candidate = await api.post("/api/config/patch/candidate", { data: patch });
+      expect(candidate.status(), await candidate.text()).toBe(200);
+      await ownerPublish((await candidate.json()).candidate, 204);
+    }
     const installed = async (pin: string) => {
       const result = await api.get("/api/plugins");
       expect(result.status(), await result.text()).toBe(200);
@@ -3812,10 +3840,15 @@ return = 203
     expect((await traffic.get("/control")).status()).toBe(203);
     const stale = await api.post("/api/config/patch/preview", { data: patch });
     expect(stale.status(), await stale.text()).toBe(409);
-    await publish(failed, digest(failedBytes));
+    if (authority === "managed") {
+      await publish(failed, digest(failedBytes));
+    } else {
+      await ownerPublish(stateBeforeReview, 500);
+    }
     await installed(digest(failedBytes));
     expect((await traffic.get("/guest")).status()).toBe(500);
     expect((await traffic.get("/control")).status()).toBe(203);
+    if (authority === "file_owned") return;
     // This valid v1 module compiles but traps at native activation.
     const activationBytes = Buffer.from(header + "0108026000006000017f03030200010503010001" + exported + "010801000a0a020300000b040041010b", "hex");
     expect(WebAssembly.validate(activationBytes)).toBe(true);

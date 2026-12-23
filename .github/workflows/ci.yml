@@ -1089,7 +1089,7 @@ jobs:
           go build -tags console -cover -coverpkg "$pkgs" -o "$JUL_S1_CONSOLE_BIN" ./cmd/jul
           go build -tags 'grpc console' -cover -coverpkg "$pkgs" -o "$JUL_GRPC_CONSOLE_BIN" ./cmd/jul
           go build -tags 'wasmplugins console' -cover -coverpkg "$pkgs,jul/internal/plugins" -o "$JUL_WASM_CONSOLE_BIN" ./cmd/jul
-          pnpm --dir "$CONSOLE_UI" exec playwright test --project=diagnose-real-server --grep 'S1 Console|Reload Diagnose tracks|native selective reviews|Client TLS Diagnose|Cache Diagnose reviews|gRPC Diagnose and Propose|managed WASM revision review' --reporter=github,html
+          pnpm --dir "$CONSOLE_UI" exec playwright test --project=diagnose-real-server --grep 'S1 Console|Reload Diagnose tracks|native selective reviews|Client TLS Diagnose|Cache Diagnose reviews|gRPC Diagnose and Propose|WASM revision review' --reporter=github,html
           go build -tags 'waf console' -cover -coverpkg "$pkgs,jul/internal/waf" -o "$JUL_WAF_CONTEXT_CONSOLE_BIN" ./cmd/jul
           pnpm --dir "$CONSOLE_UI" exec playwright test --project=diagnose-real-server --grep 'Diagnose never shows a resolved secret' --reporter=github
           go tool covdata textfmt -i="$GOCOVERDIR" -o selective-live.cover

@@ -242,6 +242,20 @@ route and an unaffected control. Preserve the pre-change source and pinned asset
 for recovery; use a separate native plan and publication, then verify both routes
 again.
 
+If the same node is now file-owned and retains the qualifying managed History,
+open the exact native candidate for owner review rather than using admin Apply.
+The file owner validates it with `jul check`, replaces the authoritative source
+and triggers the native reload. Verify the installed digest and both routes.
+Restoring the original source requires a separate owner publication. Review
+cannot attest to unrelated file inputs subsequently changed by the owner.
+
+Run the disposable managed and file-owned walkthroughs from the repository root:
+
+```sh
+pnpm --dir internal/admin/ui exec playwright test --project=diagnose-real-server \
+  --grep 'WASM revision review'
+```
+
 ## Writing a plugin
 
 A plugin is an ordinary Go program that imports the guest SDK and sets a single
