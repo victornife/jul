@@ -299,7 +299,7 @@ func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.D
 	evidence := requestEvidenceAccess(r, scope.RequestID, live.EffectiveConfig, s.deps.RecentLogs != nil)
 	cacheAccess := diagnose.CacheNotRead
 	cacheDetail := ""
-	authBefore := s.currentAuth()
+	authBefore := s.requestAdminSnapshot(r)
 	if scope.Question == adminapi.DiagnosisQuestionCache {
 		cacheAccess, cacheDetail = s.cacheDecisionAccess(r)
 	}
@@ -350,6 +350,9 @@ func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.D
 	}
 	after := s.liveSnapshot()
 	in.TargetChanged = after.Generation != live.Generation || s.servingVersionOf(after) != in.Target.ServingVersion
+	if scope.Question == adminapi.DiagnosisQuestionCache && authBefore != s.currentAuth() && in.Observation.State == diagnose.ObservationRead {
+		in.Observation = diagnose.Observation{State: diagnose.ObservationDenied}
+	}
 	if scope.Question == adminapi.DiagnosisQuestionCache &&
 		authBefore == s.currentAuth() && callerHas(r, rbac.CachePurge) {
 		in.CanPreviewCachePurge = func(sel adminapi.CacheSelector) bool {
