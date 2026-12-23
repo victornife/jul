@@ -92,10 +92,37 @@ func TestSelectiveGRPCMappingReview(t *testing.T) {
 				Selective: &adminapi.SelectiveProposal{Recipe: adminapi.ProposalGRPCUnaryMapping,
 					Intent: adminapi.ProposalIntent{OwnerReference: "rpc-owner", RPC: after}},
 			}
+			for _, rpc := range []string{"", "Echo", "echo..Echo", "echo.0Echo"} {
+				t.Run("invalid operator RPC "+rpc, func(t *testing.T) {
+					bad := req
+					selective := *req.Selective
+					selective.Intent.RPC = rpc
+					bad.Selective = &selective
+					got := postV1JSON(t, s, "/api/v1/diagnose/proposal", "", "", bad)
+					if got.Code != http.StatusBadRequest {
+						t.Fatalf("invalid RPC accepted: %d %s", got.Code, got.Body)
+					}
+				})
+			}
 			for _, tc := range []struct {
 				name   string
 				change func(*config.Config, *server.LiveSnapshot, *adminapi.Diagnosis)
 			}{
+				{"missing application attribution", func(_ *config.Config, _ *server.LiveSnapshot, f *adminapi.Diagnosis) {
+					f.Conclusion = adminapi.ConclusionUnknown
+				}},
+				{"outcome from a native rather than transcoded call", func(_ *config.Config, _ *server.LiveSnapshot, f *adminapi.Diagnosis) {
+					ev := grpcMappingEvidence(*f)
+					outcome := *ev.GRPC
+					outcome.Mode = "native"
+					ev.GRPC = &outcome
+				}},
+				{"malformed descriptor identity", func(_ *config.Config, _ *server.LiveSnapshot, f *adminapi.Diagnosis) {
+					ev := grpcMappingEvidence(*f)
+					outcome := *ev.GRPC
+					outcome.Descriptor = "not-a-descriptor"
+					ev.GRPC = &outcome
+				}},
 				{"duplicate correlated outcome", func(_ *config.Config, _ *server.LiveSnapshot, f *adminapi.Diagnosis) {
 					f.Evidence = append(f.Evidence, *grpcMappingEvidence(*f))
 				}},

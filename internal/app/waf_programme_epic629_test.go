@@ -537,7 +537,8 @@ scrape_configs:
 	amURL = fmt.Sprintf("http://127.0.0.1:%d", amPort)
 	httpClient := &http.Client{Timeout: 2 * time.Second}
 
-	deadline := time.Now().Add(20 * time.Second)
+	const readinessBudget = time.Minute
+	deadline := time.Now().Add(readinessBudget)
 	for time.Now().Before(deadline) {
 		r1, err1 := httpClient.Get(amURL + "/-/ready")
 		if err1 == nil {
@@ -552,7 +553,10 @@ scrape_configs:
 		}
 		time.Sleep(150 * time.Millisecond)
 	}
-	t.Fatalf("Prometheus/Alertmanager did not become ready and scrape Jul within 20s (scrapes=%d)", scrapeCount.Load())
+	promLogs, promErr := exec.Command(dockerPath, "logs", "--tail", "20", promName).CombinedOutput()
+	amLogs, amErr := exec.Command(dockerPath, "logs", "--tail", "20", amName).CombinedOutput()
+	t.Fatalf("Prometheus/Alertmanager did not become ready and scrape Jul within %s (scrapes=%d)\nPrometheus (%v): %s\nAlertmanager (%v): %s",
+		readinessBudget, scrapeCount.Load(), promErr, promLogs, amErr, amLogs)
 	return "", "", nil, "", "", nil, nil
 }
 
