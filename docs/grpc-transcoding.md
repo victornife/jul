@@ -372,5 +372,8 @@ npx playwright test --project=diagnose-real-server e2e/diagnose-grpc-real-server
 It builds Jul with `grpc console` and starts a loopback backend with distinct
 RPC replies. In both authorities it checks the bound candidate and evidence
 parity, then publishes and restores through the native owner path. It also
+checks a native gRPC call over h2c: the actual status trailer matches the
+retained application status, all three diagnosis surfaces identify native
+passthrough, and Console offers no transcoding correction. The fixture
 checks that changing an unrelated descriptor's bytes at the same path does
 not publish a managed mapping correction. No provider is used.
