@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"jul/internal/affinity"
+	"jul/internal/backendtls"
 	"jul/internal/config"
 	"jul/internal/logthrottle"
 	"jul/internal/resilience"
@@ -52,6 +53,7 @@ type Pool struct {
 	scheme   string
 	strategy string
 	balancer Balancer
+	probeTLS atomic.Pointer[backendtls.TransportEvidence]
 
 	// hash is the consistent_hash key source and fallback; the zero value for
 	// every other strategy. Both are fixed at construction, which is why a

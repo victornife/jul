@@ -429,8 +429,11 @@ func (f *Firewall) serveHTTP(w http.ResponseWriter, r *http.Request, next http.H
 					TraceIDHint:              middleware.TraceIDFrom(r.Context()),
 					ErrorCategory:            errorCategory,
 				}
-				if res, ok := f.opts.Investigation.Record(ev); ok && f.opts.Hooks.OnInvestigationEvent != nil {
-					f.opts.Hooks.OnInvestigationEvent(res)
+				if res, ok := f.opts.Investigation.Record(ev); ok {
+					middleware.RecordWAFEvent(r.Context(), eventID)
+					if f.opts.Hooks.OnInvestigationEvent != nil {
+						f.opts.Hooks.OnInvestigationEvent(res)
+					}
 				}
 			}
 

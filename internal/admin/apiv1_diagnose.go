@@ -134,8 +134,12 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 	if question != adminapi.DiagnosisQuestionReload && question != adminapi.DiagnosisQuestionChange && strings.TrimSpace(req.ApplyID) != "" {
 		return sc, "apply_id applies to the reload or change question"
 	}
-	if question != adminapi.DiagnosisQuestionTriage && question != adminapi.DiagnosisQuestionChange && (sc.RouteID != "" || sc.WindowSec != 0) {
-		return sc, "route_id and window_seconds apply to the triage question only"
+	if question != adminapi.DiagnosisQuestionBackendTLS && question != adminapi.DiagnosisQuestionTLS &&
+		question != adminapi.DiagnosisQuestionTriage && question != adminapi.DiagnosisQuestionChange && sc.RouteID != "" {
+		return sc, "route_id applies to the tls, backend_tls, triage, and change questions only"
+	}
+	if question != adminapi.DiagnosisQuestionTriage && sc.WindowSec != 0 {
+		return sc, "window_seconds applies to the triage question only"
 	}
 	switch q := question; q {
 	case "", adminapi.DiagnosisQuestionRoute:
@@ -145,6 +149,11 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 		sc.Question = q
 		if sc.RequestID == "" || sc.IntendedTarget != "" {
 			return sc, "traffic diagnosis requires request_id and does not take intended_target"
+		}
+	case adminapi.DiagnosisQuestionLifecycle:
+		sc.Question = q
+		if sc.RequestID == "" || sc.IntendedTarget != "" {
+			return sc, "lifecycle diagnosis requires request_id and does not take intended_target"
 		}
 	case adminapi.DiagnosisQuestionGRPC:
 		sc.Question = q
@@ -182,6 +191,9 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 	case adminapi.DiagnosisQuestionTLS:
 		sc.Question = q
 		return normalizeTLSDiagnosisScope(sc, req)
+	case adminapi.DiagnosisQuestionBackendTLS:
+		sc.Question = q
+		return normalizeBackendTLSDiagnosisScope(sc, req)
 	case adminapi.DiagnosisQuestionTriage:
 		sc.Question = q
 		return normalizeTriageScope(sc, req)
@@ -209,7 +221,7 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 			return sc, ""
 		}
 	default:
-		return sc, "question must be route, cache, upstream, traffic, waf, reload, disk, tls, grpc, triage or change"
+		return sc, "question must be route, cache, upstream, traffic, waf, reload, disk, tls, backend_tls, grpc, triage, lifecycle or change"
 	}
 	if sc.EventID != "" || sc.TraceID != "" {
 		return sc, "event_id and trace_id apply to the waf question only"
@@ -256,6 +268,11 @@ func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.D
 			return s.readChangeDiagnosis(ctx, r, live, d, req, authorized)
 		})
 	}
+	if scope.Question == adminapi.DiagnosisQuestionLifecycle {
+		return s.diagnoseNativeObservation(ctx, r, scope, req, func(ctx context.Context, live server.LiveSnapshot, d adminapi.Diagnosis, authorized func() bool) adminapi.Diagnosis {
+			return s.readLifecycleDiagnosis(ctx, r, live, d, authorized)
+		})
+	}
 	if scope.Question == adminapi.DiagnosisQuestionTriage {
 		readTraffic := callerHas(r, rbac.ObservabilityRead)
 		return s.diagnoseNativeObservation(ctx, r, scope, req, func(ctx context.Context, live server.LiveSnapshot, d adminapi.Diagnosis, authorized func() bool) adminapi.Diagnosis {
@@ -282,6 +299,12 @@ func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.D
 		mayReadHistory := callerHas(r, rbac.ObservabilityRead)
 		return s.diagnoseNativeObservation(ctx, r, scope, req, func(ctx context.Context, live server.LiveSnapshot, d adminapi.Diagnosis, authorized func() bool) adminapi.Diagnosis {
 			return s.readTLSDiagnosis(ctx, live, d, authorized, mayCheck, mayReadHistory)
+		})
+	}
+	if scope.Question == adminapi.DiagnosisQuestionBackendTLS {
+		mayObserve, mayReadNames := callerHas(r, rbac.ObservabilityRead), callerHas(r, rbac.ConfigRead)
+		return s.diagnoseNativeObservation(ctx, r, scope, req, func(ctx context.Context, live server.LiveSnapshot, d adminapi.Diagnosis, authorized func() bool) adminapi.Diagnosis {
+			return s.readBackendTLSDiagnosis(ctx, live, d, authorized, mayObserve, mayReadNames)
 		})
 	}
 	live := s.liveSnapshot()
@@ -398,6 +421,14 @@ func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.D
 	}
 	in.Provenance.EvidenceReads = reads
 	result := diagnose.Diagnose(in)
+	if offered := result.CacheTool; offered != nil {
+		if si, _, bound := proposalRouteIndex(live.EffectiveConfig, offered.RouteID); !bound ||
+			live.EffectiveConfig.Servers[si].Listen != in.Simulation.ServingListen || !s.verifyLiveCacheReview(r) {
+			result.CacheTool = nil
+		} else {
+			offered.TagIngestionEnabled = len(live.EffectiveConfig.Cache.TagHeaders) != 0
+		}
+	}
 	if review := result.CachePurge; review != nil {
 		target := s.cachePurgeTarget(live)
 		norm, err := cache.ParseSelector(toCacheSelector(review.Selector), live.EffectiveConfig)
@@ -789,9 +820,13 @@ func (s *Server) scanDiagnosisTail(ctx context.Context, visit func(observability
 
 func diagnosisLogBytes(e observability.LogEntry, raw []byte) int {
 	// These fields are intentionally excluded from the public log JSON.
+	cacheBytes := 0
+	if e.CacheExchange != 0 {
+		cacheBytes = 8
+	}
 	return len(raw) + len(e.ClientPath) + len(e.ServingListener) + len(e.RouteID) + 5 + e.RateDecision.EvidenceBytes() +
 		len(e.GRPC.Mode) + len(e.GRPC.Outcome) + len(e.GRPC.RPC) + len(e.GRPC.Descriptor) + len(e.GRPC.Status) + len(e.GRPC.Backend) +
-		e.Plugin.EvidenceBytes()
+		e.Plugin.EvidenceBytes() + len(e.WAFEventID) + cacheBytes
 }
 
 func diagnosisLogRecord(e observability.LogEntry) diagnose.Record {
@@ -805,6 +840,8 @@ func diagnosisLogRecord(e observability.LogEntry) diagnose.Record {
 		Plugin:               e.Plugin,
 		ClientPath:           e.ClientPath,
 		Traffic:              e.Traffic, RateDecision: e.RateDecision, PacingReason: e.PacingReason, Listen: e.ServingListener, TLS: e.TLS,
+		CacheExchange: e.CacheExchange,
+		WAFEventID:    e.WAFEventID,
 	}
 	for _, at := range e.Attempts {
 		rec.Attempts = append(rec.Attempts, adminapi.DiagnosisAttempt{

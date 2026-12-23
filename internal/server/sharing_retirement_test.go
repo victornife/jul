@@ -911,13 +911,10 @@ func TestPublishClassificationAllSubsystems(t *testing.T) {
 	}
 
 	// Exercise bareClientAuthWriter when a handler does not invoke ClientCert middleware.
-	holder := &dynamicClientAuth{}
-	holder.current.Store(bReq)
 	checked := false
 	bw := &bareClientAuthWriter{
 		ResponseWriter: httptest.NewRecorder(),
-		req:            httptest.NewRequest(http.MethodGet, "https://example.com/404", nil),
-		caHolder:       holder,
+		verify:         func() error { return bReq.verifyPeerChain(nil) },
 		checked:        &checked,
 	}
 	bw.WriteHeader(http.StatusNotFound)

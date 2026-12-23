@@ -37,10 +37,10 @@ async function address() {
 
 const nativePath = "/echo.EchoService/Echo";
 
-async function sendNativeGRPC(listen: string, id: string) {
+async function sendNativeGRPC(listen: string, id: string, text = "unavailable") {
   const session = connect(`http://${listen}`);
   try {
-    const message = Buffer.from("unavailable");
+    const message = Buffer.from(text);
     const frame = Buffer.concat([Buffer.from([0, 0, 0, 0, message.length + 2, 10, message.length]), message]);
     return await new Promise<string>((ok, fail) => {
       session.once("error", fail);
@@ -69,6 +69,9 @@ test("gRPC Diagnose and Propose pin one RPC across both native authorities", asy
   const binary = resolve(process.env.JUL_GRPC_CONSOLE_BIN ?? resolve(dir, "jul"));
   const fixture = resolve(dir, "backend.test");
   const token = randomUUID();
+  const serverCert = resolve(dir, "grpc-server.pem");
+  const clientCert = resolve(dir, "grpc-client.pem");
+  const clientKey = resolve(dir, "grpc-client.key");
   const env = {
     ...Object.fromEntries(
       Object.entries(process.env).filter(
@@ -82,12 +85,22 @@ test("gRPC Diagnose and Propose pin one RPC across both native authorities", asy
   let backend: ChildProcess | undefined;
   let jul: ChildProcess | undefined;
   try {
+    for (const [cert, key, usage, subject] of [
+      [serverCert, resolve(dir, "grpc-server.key"), "serverAuth", "/CN=grpc-fixture-server"],
+      [clientCert, clientKey, "clientAuth", "/CN=grpc-fixture-client"],
+    ] as const) {
+      execFileSync("openssl", [
+        "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+        "-nodes", "-keyout", key, "-out", cert, "-days", "1", "-subj", subject,
+        "-addext", `extendedKeyUsage=${usage}`, "-addext", "subjectAltName=IP:127.0.0.1",
+      ], { timeout: 10_000, stdio: "pipe" });
+    }
     if (!process.env.JUL_GRPC_CONSOLE_BIN) {
       build(["build", "-tags", "grpc console", "-o", binary, "./cmd/jul"]);
     }
     build(["test", "-c", "-tags", "grpc", "-o", fixture, "./internal/transcode"]);
     backend = spawn(fixture, ["-test.run=^TestGRPCOperatorBackendFixture$", "-test.timeout=170s"], {
-      env,
+      env: { ...env, JUL_GRPC_OPERATOR_CLIENT_CA: clientCert },
       stdio: ["pipe", "inherit", "inherit"],
     });
     const ready = resolve(dir, "backend-addr");
@@ -103,6 +116,7 @@ test("gRPC Diagnose and Propose pin one RPC across both native authorities", asy
       })
       .toMatch(/^127\.0\.0\.1:\d+$/);
     const backendAddr = await readFile(ready, "utf8");
+    const backendTLSAddr = await readFile(resolve(dir, "backend-tls-addr"), "utf8");
     const descriptor = resolve(dir, "api.pb");
     const controlDescriptor = resolve(dir, "control.pb");
     const descriptorBytes = await readFile(descriptor);
@@ -113,6 +127,7 @@ test("gRPC Diagnose and Propose pin one RPC across both native authorities", asy
 
     for (const authority of ["managed", "file_owned"] as const) {
       const listen = await address();
+      const secureListen = await address();
       const admin = await address();
       const adminURL = `http://${admin}`;
       const source = resolve(dir, `${authority}.toml`);
@@ -153,6 +168,33 @@ route_id = "grpc-native-control"
 match = { type = "exact", path = "${nativePath}" }
 proxy_pass = "http://${backendAddr}"
 grpc = true
+`;
+      const backendTLS = `
+[[servers]]
+listen = "${secureListen}"
+h2c = true
+[[servers.locations]]
+route_id = "grpc-mtls-native"
+match = { type = "exact", path = "${nativePath}" }
+proxy_pass = "https://${backendTLSAddr}"
+grpc = true
+[servers.locations.backend_tls]
+ca_mode = "file_only"
+ca_file = ${JSON.stringify(serverCert)}
+client_cert = ${JSON.stringify(clientCert)}
+client_key = ${JSON.stringify(clientKey)}
+[[servers.locations]]
+route_id = "grpc-mtls-transcode"
+match = { type = "exact", path = "/v1/echo" }
+[servers.locations.backend_tls]
+ca_mode = "file_only"
+ca_file = ${JSON.stringify(serverCert)}
+client_cert = ${JSON.stringify(clientCert)}
+client_key = ${JSON.stringify(clientKey)}
+[servers.locations.grpc_transcode]
+target = "${backendTLSAddr}"
+tls = true
+use_reflection = true
 `;
       const api = await request.newContext({
         baseURL: adminURL,
@@ -259,6 +301,34 @@ grpc = true
       };
       const status = async () => (await (await api.get("/api/v1/status")).json()).serving_version;
       try {
+        await deploy(original + backendTLS);
+        expect(await sendNativeGRPC(secureListen, "grpc-mtls-native-sample", "verified")).toBe("0");
+        const reflected = await fetch(`http://${secureListen}/v1/echo`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: '{"message":"mTLS"}', signal: AbortSignal.timeout(5000),
+        });
+        expect(await reflected.json()).toEqual({ message: "mTLS" });
+        await page.setExtraHTTPHeaders({ Authorization: `Bearer ${token}` });
+        await page.goto(`${adminURL}/operations/diagnose`);
+        await page.locator('input[type="radio"][value="backend_tls"]').press("Space");
+        for (const [route, transport] of [["grpc-mtls-native", "grpc"], ["grpc-mtls-transcode", "grpc_transcode"]] as const) {
+          const raw = await api.post("/api/v1/diagnose", { data: { question: "backend_tls", route_id: route } });
+          expect(raw.ok(), await raw.text()).toBe(true);
+          const finding = DiagnosisSchema.parse(await raw.json());
+          expect(finding).toMatchObject({ backend_tls: {
+            transport, policy_source: "route", client_installed: true, state: "observed",
+            observations: expect.arrayContaining([{ time: expect.any(String), member: expect.any(String), source: "traffic", outcome: "verified_server" }]),
+          } });
+          if (transport === "grpc_transcode")
+            expect(finding.backend_tls?.observations).toContainEqual(expect.objectContaining({ source: "reflection", outcome: "verified_server" }));
+          const output = cli("diagnose", "--question", "backend_tls", "--route-id", route);
+          expect(stable(DiagnosisSchema.parse(output.diagnosis))).toEqual(stable(finding));
+          await page.getByLabel("Backend TLS route ID").fill(route);
+          const fromConsole = page.waitForResponse((r) => r.url().endsWith("/api/v1/diagnose") && r.request().method() === "POST");
+          await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
+          expect(stable(DiagnosisSchema.parse(await (await fromConsole).json()))).toEqual(stable(finding));
+          await expect(page.getByLabel("Diagnosis finding")).toContainText("verified_server");
+        }
         await deploy(original);
         if (authority === "managed") {
           const route = await api.post("/api/v1/routes/test", {
@@ -301,6 +371,37 @@ grpc = true
           .press("Space");
         await page.getByLabel("Method", { exact: true }).fill("POST");
         await page.getByLabel("Host (with port when not 80/443)").fill(listen);
+        await page.getByRole("radio", { name: "What happened in this exact request?" }).press("Space");
+        await page.getByLabel("Path (no query)").fill("/v1/echo");
+        for (const [id, outcome, status] of [
+          ["grpc-rejected", "mapping_rejected", 400],
+          ["grpc-application-status", "application_status", 404],
+        ] as const) {
+          const result = await api.post("/api/v1/diagnose", {
+            data: { question: "lifecycle", method: "POST", host: listen, path: "/v1/echo", request_id: id },
+          });
+          expect(result.status(), await result.text()).toBe(200);
+          const observed = DiagnosisSchema.parse(await result.json());
+          expect(observed).toMatchObject({
+            lifecycle: {
+              status, last_observed_stage: "grpc",
+              dispatch_state: outcome === "mapping_rejected" ? "not_run" : "observed",
+            },
+            evidence: expect.arrayContaining([
+              expect.objectContaining({ grpc_outcome: expect.objectContaining({ outcome, mode: "transcoded" }) }),
+            ]),
+          });
+          expect(stable(DiagnosisSchema.parse(cli(
+            "diagnose", "--question", "lifecycle", "--method", "POST", "--host",
+            listen, "--path", "/v1/echo", "--request-id", id,
+          ).diagnosis))).toEqual(stable(observed));
+          await page.getByLabel("Request ID (X-Request-ID)").fill(id);
+          const response = page.waitForResponse((res) => res.url().endsWith("/api/v1/diagnose"));
+          await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
+          expect(stable(DiagnosisSchema.parse(await (await response).json()))).toEqual(stable(observed));
+          await expect(page.getByLabel("Exact request lifecycle")).toContainText(String(status));
+        }
+        await page.getByRole("radio", { name: "What happened to this gRPC request?" }).press("Space");
         const nativeStatus = await sendNativeGRPC(listen, "grpc-native");
         expect(nativeStatus).toBe("14");
         const nativeFinding = await diagnose(

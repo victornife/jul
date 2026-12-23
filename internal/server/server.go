@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"jul/internal/backendtls"
 	"jul/internal/background"
 	"jul/internal/cachemeta"
 	"jul/internal/config"
@@ -611,8 +612,9 @@ type listenerEntry struct {
 	// clientAuth is the live client-certificate policy of a TLS listener,
 	// swapped at Publish (#486); clientAuthFP is mtlsConfigFingerprint of it.
 	// Both follow certFingerprint's single-reload-loop discipline.
-	clientAuth   *dynamicClientAuth
-	clientAuthFP string
+	clientAuth        *dynamicClientAuth
+	clientAuthFP      string
+	clientAuthHistory *clientAuthHistory
 	// altSvc is the dynamic Alt-Svc advertisement state for this address
 	// (#161); nil unless HTTP/3 is enabled here. It starts at its zero value
 	// (AltSvcNone) until startServing's Activate call succeeds, and is
@@ -649,9 +651,11 @@ type BoundListenerInfo struct {
 	// state: "none", "advertise", or "clear" (#161). No address, port, or
 	// max-age value is ever a metric label, but this status field is safe to
 	// expose under the same policy as other authenticated status detail.
-	AltSvcMode   string
-	certProvider *certProviderHolder
-	tlsCheckAddr netip.AddrPort
+	AltSvcMode        string
+	certProvider      *certProviderHolder
+	tlsCheckAddr      netip.AddrPort
+	clientAuth        *clientAuthBundle
+	clientAuthHistory *clientAuthHistory
 }
 
 // LiveSnapshot is a point-in-time, read-only view of the running server's
@@ -664,7 +668,8 @@ type LiveSnapshot struct {
 	PluginModules map[string]string
 	// BackendTLSMatches compares freshly resolved policy inputs to the ones
 	// actually installed for a stable route in this snapshot.
-	BackendTLSMatches func(routeID, fingerprint string, roots *x509.CertPool) bool
+	BackendTLSMatches  func(routeID, fingerprint string, roots *x509.CertPool) bool
+	BackendTLSEvidence func(routeID string) *backendtls.TransportEvidence
 	// GRPCDescriptorMatches identifies the descriptors loaded for a stable route.
 	GRPCDescriptorMatches func(routeID, digest string) bool
 
@@ -736,6 +741,7 @@ func (s *Server) LiveSnapshot() LiveSnapshot {
 			EffectiveConfig:       rs.EffectiveConfig,
 			PluginModules:         copyPluginModuleDigests(rs.PluginModules),
 			BackendTLSMatches:     rs.backendTLSMatches,
+			BackendTLSEvidence:    rs.backendTLSEvidence,
 			GRPCDescriptorMatches: rs.grpcDescriptorMatches,
 			EffectiveVersion:      rs.EffectiveVersion,
 			RawConfig:             rs.RawConfig,
@@ -804,6 +810,23 @@ func (rs *runtimeState) backendTLSMatches(routeID, fingerprint string, roots *x5
 	return matched
 }
 
+func (rs *runtimeState) backendTLSEvidence(routeID string) *backendtls.TransportEvidence {
+	if routeID == "" {
+		return nil
+	}
+	var found *backendtls.TransportEvidence
+	for _, input := range rs.handlerInputs {
+		if input.TLSRouteID != routeID {
+			continue
+		}
+		if found != nil || input.TLSEvidence == nil {
+			return nil
+		}
+		found = input.TLSEvidence
+	}
+	return found
+}
+
 func (rs *runtimeState) grpcDescriptorMatches(routeID, digest string) bool {
 	if routeID == "" || len(digest) != 64 {
 		return false
@@ -849,18 +872,24 @@ func copyListenerMapFromEntries(src map[string]*listenerEntry) map[string]BoundL
 	for addr, e := range src {
 		mode, _ := e.altSvc.Load()
 		var certificate *certProviderHolder
+		var clientAuth *clientAuthBundle
 		if e.provider != nil {
 			certificate = e.provider.current.Load()
 		}
+		if e.clientAuth != nil {
+			clientAuth = e.clientAuth.current.Load()
+		}
 		out[addr] = BoundListenerInfo{
-			Addr:         addr,
-			Fingerprint:  e.boundFingerprint,
-			TLSEnabled:   e.provider != nil,
-			H3:           e.h3 != nil,
-			H3Degraded:   e.h3Degraded.Load(),
-			AltSvcMode:   altSvcModeString(mode),
-			certProvider: certificate,
-			tlsCheckAddr: e.tlsCheckAddr,
+			Addr:              addr,
+			Fingerprint:       e.boundFingerprint,
+			TLSEnabled:        e.provider != nil,
+			H3:                e.h3 != nil,
+			H3Degraded:        e.h3Degraded.Load(),
+			AltSvcMode:        altSvcModeString(mode),
+			certProvider:      certificate,
+			tlsCheckAddr:      e.tlsCheckAddr,
+			clientAuth:        clientAuth,
+			clientAuthHistory: e.clientAuthHistory,
 		}
 	}
 	return out
@@ -1116,7 +1145,9 @@ func (s *Server) buildListenerEntry(addr string, cfg *config.Config) (*listenerE
 			entry.clientAuthFP = "off"
 		}
 		tlsConf.GetConfigForClient = dyn.configForClient(entry.clientAuth.configForClient(tlsConf))
-		ln = tls.NewListener(ln, tlsConf)
+		entry.clientAuthHistory = &clientAuthHistory{}
+		recorder := clientAuthRecorder{server: s, address: addr, history: entry.clientAuthHistory}
+		ln = clientAuthListener{Listener: tls.NewListener(ln, tlsConf), recorder: recorder}
 
 		// Stage the parallel HTTP/3 (QUIC) listener on the same UDP address when
 		// enabled. Its accept loop is not started here, so QUIC connections do
@@ -1129,6 +1160,7 @@ func (s *Server) buildListenerEntry(addr string, cfg *config.Config) (*listenerE
 				maxHeaderBytes: cv.maxHeaderBytes(addr),
 				idleTimeout:    cv.idleTimeout(addr),
 				connLimit:      effectiveConnectionCap(cfg),
+				clientAuth:     recorder,
 			})
 			if err != nil {
 				_ = ln.Close()
@@ -1530,16 +1562,42 @@ func (s *Server) dynamicHandler(addr string) http.Handler {
 			caHolder = entry.clientAuth
 		}
 		certChecked := false
+		var verifyCert func(*tls.ConnectionState, bool, bool) (bool, error)
 		if caHolder != nil {
+			verifyCert = func(cs *tls.ConnectionState, locRequire, bare bool) (bool, error) {
+				before := s.runtimeState.Load()
+				bundle := caHolder.current.Load()
+				if bare && (bundle == nil || bundle.mode != tls.RequireAndVerifyClientCert) {
+					return false, nil
+				}
+				verified, err := bundle.verifyRequest(cs, locRequire)
+				if err != nil && cs != nil && before != nil && before.Generation == g.genID &&
+					before.Listeners[addr].clientAuth == bundle {
+					outcome := "client_certificate_required"
+					if len(cs.PeerCertificates) != 0 {
+						outcome = clientAuthRejectionOutcome(err)
+					}
+					transport := "tcp"
+					if r.ProtoMajor == 3 {
+						transport = "quic"
+					}
+					recorder := clientAuthRecorder{server: s, address: addr, history: entry.clientAuthHistory}
+					recorder.record(before.ActivationID, "http_enforcement", transport, clientAuthName(cs.ServerName), cs.NegotiatedProtocol, outcome)
+				}
+				return verified, err
+			}
 			ctx = respwriter.WithClientCertVerifier(ctx, func(cs *tls.ConnectionState, locRequire bool) (bool, error) {
 				certChecked = true
-				return caHolder.verifyRequest(cs, locRequire)
+				return verifyCert(cs, locRequire, false)
 			})
 		}
 
 		reqWithCtx := r.WithContext(ctx)
 		if caHolder != nil {
-			w = wrapBareClientAuthCheck(w, reqWithCtx, caHolder, &certChecked)
+			w = wrapBareClientAuthCheck(w, func() error {
+				_, err := verifyCert(r.TLS, false, true)
+				return err
+			}, &certChecked)
 		}
 		h.ServeHTTP(w, reqWithCtx)
 
@@ -1551,18 +1609,16 @@ func (s *Server) dynamicHandler(addr string) http.Handler {
 
 type bareClientAuthWriter struct {
 	http.ResponseWriter
-	req      *http.Request
-	caHolder *dynamicClientAuth
+	verify   func() error
 	checked  *bool
 	decided  bool
 	rejected bool
 }
 
-func wrapBareClientAuthCheck(w http.ResponseWriter, r *http.Request, caHolder *dynamicClientAuth, checked *bool) http.ResponseWriter {
+func wrapBareClientAuthCheck(w http.ResponseWriter, verify func() error, checked *bool) http.ResponseWriter {
 	bw := &bareClientAuthWriter{
 		ResponseWriter: w,
-		req:            r,
-		caHolder:       caHolder,
+		verify:         verify,
 		checked:        checked,
 	}
 	return respwriter.Wrap(bw, w)
@@ -1576,13 +1632,10 @@ func (w *bareClientAuthWriter) checkOnce() bool {
 	if w.checked != nil && *w.checked {
 		return false
 	}
-	b := w.caHolder.current.Load()
-	if b != nil && b.mode == tls.RequireAndVerifyClientCert {
-		if err := b.verifyPeerChain(w.req.TLS); err != nil {
-			w.rejected = true
-			http.Error(w.ResponseWriter, "client certificate required", http.StatusForbidden)
-			return true
-		}
+	if err := w.verify(); err != nil {
+		w.rejected = true
+		http.Error(w.ResponseWriter, "client certificate required", http.StatusForbidden)
+		return true
 	}
 	return false
 }

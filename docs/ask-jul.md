@@ -817,6 +817,34 @@ Reads require `status:read`; disk comparison, History and traffic also require
 question neither sends verification traffic nor publishes, rolls back or
 writes History.
 
+### Follow one completed request
+
+In **Operations → Diagnose**, select **What happened in this exact request?**
+and enter the method, host, path without query, and `X-Request-ID`. Add the
+listener and use HTTPS where needed. The equivalent CLI is:
+
+```bash
+jul diagnose --endpoint http://127.0.0.1:18094 --token-file ./reader.token \
+  --question lifecycle --host example.com --path /catalog --request-id follow-1 --json
+```
+
+Use `question: "lifecycle"` with the same scope at `POST /api/v1/diagnose`.
+Jul first binds exactly one retained completed exchange in the current
+generation. The ID is a lookup hint, not an authorization or a join key.
+The result separates recorded response status from delivery and shows ordered
+attempts without inventing a responder for a truncated prefix. Cache and WAF
+evidence join only when a private reference recorded during the request can
+still be verified by its owner. Cache samples require `cache:inspect`; WAF and
+access evidence require `observability:read`. Independent sources can expire
+or be disabled. A missing source or attempt does not establish non-dispatch.
+When exact evidence is unavailable, use route triage.
+
+**Open Cache Invalidation** rechecks the current cache finding and purge
+grant. It opens the native tool with only host and route display context and
+an empty selector. It does not copy the query, request a preview, or purge
+anything. The separate guided exact-URL action still requires its native
+preview and approval.
+
 ### Triage without a request ID
 
 In **Operations → Diagnose**, select **Which scope is affected without a

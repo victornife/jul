@@ -33,7 +33,6 @@ import (
 type Cache struct {
 	inspectKey [32]byte
 	samples    atomic.Pointer[decisionBuffer]
-	exchanges  atomic.Uint64 // numbers each sampled request; see withExchange
 	mem        *memStore
 	disk       *diskStore
 

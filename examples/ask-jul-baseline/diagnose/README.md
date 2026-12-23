@@ -53,6 +53,40 @@ It uses a disposable local CA and observes the exact domain, not an unrelated
 SNI or a past client handshake. A local check
 cannot speak for an outside client's trust.
 
+## Mutual TLS walkthrough
+
+With the same prerequisites and a disposable configuration, run:
+
+```bash
+pnpm --dir internal/admin/ui exec playwright test --project=diagnose-real-server \
+  --grep 'Mutual TLS Diagnose'
+go test -race -tags 'grpc http3' ./internal/server ./internal/transcode ./internal/upstream \
+  -run 'Test(ClientAuthHandshakeEvidence|HTTP3ClientAuthHandshakeEvidence|TranscodeSeparatesReflectionAndServingTLS|ProbeGRPCTrustMatrix)$'
+```
+
+Use `--question tls --listen LISTEN` without SNI for a listener-wide
+client-authentication finding; with `--sni NAME`, only matching observations
+and the separately selected server leaf are shown. No observed SNI is required
+to investigate a connection that never reached HTTP. Unattributed alerts
+remain unknown, and a configured stream forwarding listener does not
+terminate TLS. HTTP/3 reports whether that listener is serving, degraded,
+disabled, or unavailable in the build.
+
+Use `--question backend_tls --route-id ID` for a traffic transport or
+`--question backend_tls --pool NAME` for the pool's existing HTTPS health
+checks. The browser lab compares CLI JSON, the API, and the embedded Console
+with access logging disabled. A missing credential and an installed
+certificate invalid for client authentication are different fixture conditions;
+an unattributed peer alert alone identifies neither. Recent observations
+belong to the serving listener/transport and are bounded to one minute.
+Build-time reflection and scheduled probes are not live traffic observations.
+Records from before a serving activation or without a verifiable member
+are not attributed to current traffic.
+
+Installed policy requires `status:read`, observations require
+`observability:read`, and the configured expected backend name requires
+`config:read`. Neither lookup opens a connection or initiates a check.
+
 ## Exact-URL cache invalidation
 
 From the repository root, run the disposable CLI/API lab and the browser

@@ -721,6 +721,51 @@ func TestRenderDiagnosisReloadSeparatesStagingAndAuthorityFromServing(t *testing
 	}
 }
 
+func TestRenderDiagnosisInboundSeparatesListenerAndRoutePolicy(t *testing.T) {
+	var out bytes.Buffer
+	renderDiagnosis(&out, adminapi.Diagnosis{
+		Scope: adminapi.DiagnosisScope{Question: adminapi.DiagnosisQuestionTLS, RouteID: "protected"},
+		TLS: &adminapi.DiagnosisTLS{ClientAuth: &adminapi.DiagnosisClientAuth{
+			Mode: "request", SharedListener: true, HasProtectedLocations: true,
+			RouteRequiresClientCert: new(true), State: "observed",
+			Observations: []adminapi.DiagnosisClientAuthObservation{
+				{Stage: "handshake", Transport: "tcp", Protocol: "h2", Outcome: "anonymous"},
+				{Stage: "http_enforcement", Transport: "tcp", Protocol: "h2", Outcome: "client_certificate_required"},
+			},
+		}},
+	})
+	for _, want := range []string{
+		"Installed client authentication: request", "Route protected requires a client certificate: true",
+		"handshake on tcp h2: anonymous", "http_enforcement on tcp h2: client_certificate_required",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("want %q in:\n%s", want, out.String())
+		}
+	}
+}
+
+func TestRenderDiagnosisBackendTLSWithoutListenerTLS(t *testing.T) {
+	var out bytes.Buffer
+	renderDiagnosis(&out, adminapi.Diagnosis{
+		Scope: adminapi.DiagnosisScope{Question: adminapi.DiagnosisQuestionBackendTLS},
+		BackendTLS: &adminapi.DiagnosisBackendTLS{
+			Source: "traffic", Transport: "grpc", PolicySource: "route", CAMode: "file_only",
+			ServerName: "backend.fixture", ClientInstalled: true, State: "observed",
+			ClientNotBefore: "2026-01-01T00:00:00Z", ClientNotAfter: "2027-01-01T00:00:00Z",
+			Observations: []adminapi.DiagnosisBackendTLSObservation{{Member: "backend:443", Source: "traffic", Outcome: "verified_server"}},
+		},
+	})
+	for _, want := range []string{
+		"Backend TLS: traffic transport grpc", "client credential installed: true",
+		"Expected server name: backend.fixture", "Client credential validity: 2026-01-01T00:00:00Z to 2027-01-01T00:00:00Z",
+		"traffic backend:443: verified_server",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("want %q in:\n%s", want, out.String())
+		}
+	}
+}
+
 func TestRenderDiagnosisSeparatesWASMPreflightFromServingFailures(t *testing.T) {
 	const digest = "sha256:0123456789abcdef"
 	for _, tc := range []struct {

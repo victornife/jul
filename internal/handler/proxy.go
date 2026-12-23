@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"jul/internal/backendtls"
+	"jul/internal/cache"
 	"jul/internal/clientaddr"
 	"jul/internal/config"
 	"jul/internal/middleware"
@@ -64,6 +65,10 @@ func NewProxy(ctx context.Context, _ config.ServerConfig, loc config.LocationCon
 	policy, err := resolveBackendTLS(loc, upstreams)
 	if err != nil {
 		return nil, err
+	}
+	var tlsEvidence *backendtls.TransportEvidence
+	if scheme == "https" && loc.RouteID != nil && *loc.RouteID != "" {
+		tlsEvidence = backendtls.NewTransportEvidence(policy, "https")
 	}
 	transport := newProxyTransport(loc, policy, maxConnsPerBackend(loc, pool), pool)
 	websocketTransport, err := newWebSocketUpstreamTransport(upstreams[pool.Name()].WebSocketUpstreamProtocol, loc, policy, pool)
@@ -109,6 +114,7 @@ func NewProxy(ctx context.Context, _ config.ServerConfig, loc config.LocationCon
 			log:           log,
 			retryOverride: retryOverride,
 			tlsBackend:    scheme == "https",
+			tlsEvidence:   tlsEvidence,
 			dialFailure:   dialFailure,
 			websocketH3:   websocketTransport != nil,
 		},
@@ -172,6 +178,7 @@ func NewProxy(ctx context.Context, _ config.ServerConfig, loc config.LocationCon
 		inputIdentity:       "tls:" + policy.Fingerprint(),
 		inputTLSWithoutName: policy.NameIndependentFingerprint(),
 		inputRootCAs:        policy.ClientConfig().RootCAs,
+		tlsEvidence:         tlsEvidence,
 		retryOverride:       retryOverride,
 		transport:           transport,
 		websocket:           websocketTransport,
@@ -193,6 +200,7 @@ type proxyHandler struct {
 	inputIdentity       string
 	inputRootCAs        *x509.CertPool
 	inputTLSWithoutName string
+	tlsEvidence         *backendtls.TransportEvidence
 	retryOverride       upstream.RetryOverride
 	transport           *http.Transport
 	websocket           websocketUpstreamTransport
@@ -221,6 +229,8 @@ func (h *proxyHandler) ReloadInputIdentity() (string, *x509.CertPool) {
 }
 
 func (h *proxyHandler) ReloadTLSWithoutName() string { return h.inputTLSWithoutName }
+
+func (h *proxyHandler) InstalledBackendTLS() *backendtls.TransportEvidence { return h.tlsEvidence }
 
 // ServeHTTP admits the request before any upstream work happens, then delegates
 // to the reverse proxy.
@@ -416,7 +426,8 @@ type balancingTransport struct {
 	// tlsBackend records that the configured target is https. A backend whose
 	// scheme is not https is then refused rather than dialled: no retry,
 	// failover or discovery result may move a request from TLS to plaintext.
-	tlsBackend bool
+	tlsBackend  bool
+	tlsEvidence *backendtls.TransportEvidence
 	// dialFailure, when non-nil, counts a backend dial/connect failure by a
 	// bounded reason. It may be nil (for example in tests).
 	dialFailure func(reason string)
@@ -611,7 +622,14 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 		}
 		tr.Inject(sctx, out.Header)
 
+		var tlsStart time.Time
+		if t.tlsEvidence != nil && !cache.IsBackgroundRefresh(req.Context()) {
+			tlsStart = time.Now()
+		}
 		r, err := t.base.RoundTrip(out)
+		if !tlsStart.IsZero() && actx.Err() == nil {
+			t.tlsEvidence.RecordHTTP(backendLabel, tlsStart, r, err)
+		}
 		if err == nil {
 			aspan.SetStatus(r.StatusCode)
 			aspan.End()

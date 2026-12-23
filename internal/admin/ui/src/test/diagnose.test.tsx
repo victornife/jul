@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: agpl
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { DiagnosePanel } from "@/features/operations/DiagnosePanel.tsx";
 import { OperationsPanel } from "@/features/operations/OperationsPanel.tsx";
@@ -532,7 +532,8 @@ describe("diagnose panel", () => {
   it("keeps TLS inventory passive and sends an explicit check without old request fields", async () => {
     const listen = "127.0.0.1:8443";
     const sni = "client.fixture";
-    const payload = { question: "tls", listen, sni };
+    const route_id = "client-guard";
+    const payload = { question: "tls", listen, sni, route_id };
     const api = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
       const body = requestBody(init);
       const checked = body.tls_check === true;
@@ -541,8 +542,21 @@ describe("diagnose panel", () => {
         ...finding(),
         code: checked ? "tls.handshake_observed" : "tls.material_observed",
         conclusion: "observed",
-        scope: { method: "", host: "", path: "", question: "tls", listen, sni },
-        tls: { intent: "file", handshake: checked ? "hostname_mismatch" : "not_observed" },
+        scope: { method: "", host: "", path: "", question: "tls", listen, sni, route_id },
+        tls: {
+          intent: "file",
+          handshake: checked ? "hostname_mismatch" : "not_observed",
+          client_auth: {
+            mode: "request", ca_entries: 2, crls: 1, san_entries: 3,
+            shared_listener: true, has_protected_locations: true, http3: "not_compiled",
+            route_requires_client_cert: true,
+            state: "observed", truncated: true,
+            observations: [{
+              time: "2026-01-01T00:00:00Z", stage: "handshake", transport: "tcp",
+              protocol: "h2", outcome: "client_revoked",
+            }],
+          },
+        },
         evidence: [
           {
             type: "observed",
@@ -564,14 +578,71 @@ describe("diagnose panel", () => {
     );
     fireEvent.change(screen.getByLabelText("TLS listener"), { target: { value: listen } });
     fireEvent.change(screen.getByLabelText("TLS server name (SNI)"), { target: { value: sni } });
+    fireEvent.change(screen.getByLabelText("TLS route ID (optional)"), { target: { value: route_id } });
     fireEvent.click(screen.getByRole("button", { name: /^Diagnose$/ }));
     expect(await screen.findByText("tls.material_observed")).toBeVisible();
     expect(screen.getByLabelText("Installed listener evidence")).toHaveTextContent(
       "Installed leaf",
     );
+    expect(screen.getByText(/client_revoked/)).toHaveTextContent("tcp h2");
+    expect(screen.getByLabelText("Inbound client authentication")).toHaveTextContent(
+      "Route client-guard requires a client certificate: true.",
+    );
     fireEvent.click(screen.getByRole("button", { name: "Run local TLS check" }));
     expect(await screen.findByText("tls.handshake_observed")).toBeVisible();
     expect(api).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps route traffic and pool probes distinct and refuses two backend TLS selectors", async () => {
+    const send = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = requestBody(init);
+      const pooled = body.pool === "api";
+      const d: Diagnosis = {
+        ...finding(),
+        code: "backend_tls.observed",
+        conclusion: "observed",
+        scope: {
+          method: "", host: "", path: "", question: "backend_tls",
+          ...(pooled ? { pool: "api", pool_scheme: "https" } : { route_id: "catalog" }),
+        },
+        backend_tls: {
+          source: pooled ? "probe" : "traffic", transport: "https",
+          policy_source: pooled ? "pool" : "route", ca_mode: "file_only", min_version: "1.3",
+          verification_disabled: false, client_installed: true, server_name: "backend.fixture",
+          peer_identity_count: 1, client_not_before: "2026-01-01T00:00:00Z", client_not_after: "2027-01-01T00:00:00Z",
+          state: "observed", truncated: true,
+          observations: [{
+            time: "2026-01-01T00:00:00Z", source: pooled ? "probe" : "traffic",
+            member: "127.0.0.1:8443", outcome: pooled ? "verified_server" : "hostname_mismatch",
+          }],
+        },
+      };
+      return Promise.resolve(json(d));
+    });
+    globalThis.fetch = send;
+    renderDiagnosePanel();
+    fireEvent.change(screen.getByLabelText("Request ID (X-Request-ID)"), { target: { value: "not-carried" } });
+    fireEvent.click(screen.getByLabelText("What TLS policy and outcomes are observed at the backend?"));
+    const route = screen.getByLabelText("Backend TLS route ID");
+    const pool = screen.getByLabelText("HTTPS probe pool");
+    const run = screen.getByRole("button", { name: /^Diagnose$/ });
+    expect(run).toBeDisabled();
+    fireEvent.change(route, { target: { value: "catalog" } });
+    fireEvent.change(pool, { target: { value: "api" } });
+    expect(run).toBeDisabled();
+    fireEvent.change(pool, { target: { value: "" } });
+    fireEvent.click(run);
+    const traffic = await screen.findByRole("region", { name: "Backend mutual TLS" });
+    expect(traffic).toHaveTextContent("traffic 127.0.0.1:8443: hostname_mismatch");
+    expect(traffic).toHaveTextContent("Expected server name: backend.fixture");
+    expect(requestBody(send.mock.calls[0]?.[1])).toEqual({ question: "backend_tls", route_id: "catalog" });
+    fireEvent.change(route, { target: { value: "" } });
+    fireEvent.change(pool, { target: { value: "api" } });
+    expect(screen.queryByRole("region", { name: "Backend mutual TLS" })).not.toBeInTheDocument();
+    fireEvent.click(run);
+    const probe = await screen.findByRole("region", { name: "Backend mutual TLS" });
+    expect(probe).toHaveTextContent("probe 127.0.0.1:8443: verified_server");
+    expect(requestBody(send.mock.calls[1]?.[1])).toEqual({ question: "backend_tls", pool: "api" });
   });
 
   it("builds a disk question without carrying the previous request ID", async () => {
@@ -1885,6 +1956,45 @@ describe("diagnose panel", () => {
     expect(screen.getByRole("note")).toHaveTextContent(
       "Without cache:inspect the finding shows the serving cache policy only",
     );
+  });
+
+  it.each(["current", "stale"] as const)("rechecks a %s lifecycle cache shortcut without selecting a purge", async (freshness) => {
+    const d: Diagnosis = {
+      ...finding(),
+      code: "lifecycle.exchange_observed",
+      conclusion: "observed",
+      scope: { method: "GET", host: "127.0.0.1:18081", path: "/api/", request_id: "diag-c1", question: "lifecycle" },
+      lifecycle: {
+        route_id: "api", status: 200, last_observed_stage: "cache",
+        terminal_state: "response_status_recorded", dispatch_state: "not_run",
+        cache_state: "observed", waf_state: "unavailable", attempts_total: 0,
+      },
+      cache_tool_context: { host: "127.0.0.1:18081", route_id: "api" },
+    };
+    const fetcher = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(json(d))
+      .mockResolvedValueOnce(json(freshness === "current" ? d : {
+        ...d, code: "evidence.stale_generation", freshness: { ...d.freshness, state: freshness }, cache_tool_context: undefined,
+      }));
+    globalThis.fetch = fetcher;
+    renderDiagnosePanel();
+    fireEvent.click(screen.getByLabelText("What happened in this exact request?"));
+    fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), { target: { value: d.scope.host } });
+    fireEvent.change(screen.getByLabelText("Path (no query)"), { target: { value: d.scope.path } });
+    fireEvent.change(screen.getByLabelText("Request ID (X-Request-ID)"), { target: { value: d.scope.request_id } });
+    fireEvent.click(screen.getByRole("button", { name: /^Diagnose$/ }));
+    expect(await screen.findByLabelText("Exact request lifecycle")).toHaveTextContent("Upstream dispatch: not run");
+    fireEvent.click(await screen.findByRole("button", { name: "Open Cache Invalidation" }));
+    if (freshness === "current") {
+      const panel = await screen.findByLabelText("Scoped cache invalidation");
+      expect(panel).toHaveTextContent("Diagnosed host 127.0.0.1:18081, route api");
+      for (const input of within(panel).getAllByRole("textbox")) expect(input).toHaveValue("");
+    } else {
+      expect(await screen.findByRole("alert")).toHaveTextContent("cache context is stale");
+      expect(screen.queryByLabelText("Scoped cache invalidation")).not.toBeInTheDocument();
+    }
+    expect(fetcher.mock.calls.map(([input]) => requestPath(input))).toEqual(["/api/v1/diagnose", "/api/v1/diagnose"]);
+    expect(requestBody(fetcher.mock.calls[1]?.[1])).toMatchObject({ sent_under: d.target, path: "/api/" });
   });
 
   it("shows an upstream pool and a missing route without inventing a target", async () => {

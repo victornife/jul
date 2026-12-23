@@ -44,9 +44,9 @@ func newRemoteDiagnoseFlagSet() (*flag.FlagSet, *remoteCommon, *remoteDiagnoseFl
 	fs.StringVar(&f.scheme, "scheme", "", "request scheme: http (default) or https for TLS")
 	// Empty sends no question, so the route question also works against a
 	// server that predates the field.
-	fs.StringVar(&f.question, "question", "", "what to diagnose: route (default), cache, upstream, traffic, waf, reload, disk, tls, grpc, triage, or change")
-	fs.StringVar(&f.pool, "pool", "", "named serving upstream for --question upstream or triage")
-	fs.StringVar(&f.routeID, "route-id", "", "stable route ID for --question triage or change")
+	fs.StringVar(&f.question, "question", "", "what to diagnose: route (default), cache, upstream, traffic, waf, reload, disk, tls, backend_tls, grpc, triage, lifecycle, or change")
+	fs.StringVar(&f.pool, "pool", "", "named serving upstream for --question upstream, backend_tls, or triage")
+	fs.StringVar(&f.routeID, "route-id", "", "stable route identifier for the tls, backend_tls, triage, and change questions")
 	fs.IntVar(&f.windowSeconds, "window-seconds", 0, "triage sample window (5 to 60 seconds; default 10)")
 	fs.StringVar(&f.poolScheme, "pool-scheme", "", "upstream transport: http (default) or https")
 	fs.StringVar(&f.eventID, "event-id", "", "Jul-issued WAF event ID")
@@ -93,19 +93,29 @@ func cmdRemoteDiagnose(args []string) int {
 	reloadQuestion := question == adminapi.DiagnosisQuestionReload
 	diskQuestion := question == adminapi.DiagnosisQuestionDisk
 	tlsQuestion := question == adminapi.DiagnosisQuestionTLS
+	backendTLSQuestion := question == adminapi.DiagnosisQuestionBackendTLS
 	triageQuestion := question == adminapi.DiagnosisQuestionTriage
 	changeQuestion := question == adminapi.DiagnosisQuestionChange
-	if !triageQuestion && (f.windowSeconds != 0 || !changeQuestion && f.routeID != "") {
-		return renderUsageError(common.json, "diagnose", "--route-id applies to triage or change; --window-seconds applies to triage only")
-	}
-	if changeQuestion && f.routeID == "" {
+	if changeQuestion && strings.TrimSpace(f.routeID) == "" {
 		return renderUsageError(common.json, "diagnose", "--route-id is required for the change question")
 	}
 	if !changeQuestion && f.change != (adminapi.DiagnosisChangeReferences{}) {
 		return renderUsageError(common.json, "diagnose", "recovery references apply to the change question only")
 	}
-	if tlsQuestion && (strings.TrimSpace(f.sni) == "" || strings.TrimSpace(f.listen) == "") {
-		return renderUsageError(common.json, "diagnose", "--listen and --sni are required for the tls question")
+	if backendTLSQuestion && (strings.TrimSpace(f.routeID) == "") == (strings.TrimSpace(f.pool) == "") {
+		return renderUsageError(common.json, "diagnose", "the backend_tls question requires exactly one of --route-id or --pool")
+	}
+	if !backendTLSQuestion && !tlsQuestion && !triageQuestion && !changeQuestion && strings.TrimSpace(f.routeID) != "" {
+		return renderUsageError(common.json, "diagnose", "--route-id applies to the tls, backend_tls, triage, and change questions only")
+	}
+	if !triageQuestion && f.windowSeconds != 0 {
+		return renderUsageError(common.json, "diagnose", "--window-seconds applies to triage only")
+	}
+	if tlsQuestion && strings.TrimSpace(f.listen) == "" {
+		return renderUsageError(common.json, "diagnose", "--listen is required for the tls question")
+	}
+	if f.tlsCheck && strings.TrimSpace(f.sni) == "" {
+		return renderUsageError(common.json, "diagnose", "--sni is required for --tls-check")
 	}
 	if !tlsQuestion && (f.sni != "" || f.tlsCheck) {
 		return renderUsageError(common.json, "diagnose", "--sni and --tls-check apply to the tls question only")
@@ -137,7 +147,7 @@ func cmdRemoteDiagnose(args []string) int {
 	if upstreamQuestion && strings.TrimSpace(f.pool) == "" {
 		return renderUsageError(common.json, "diagnose", "--pool is required for the upstream question")
 	}
-	standalone := reloadQuestion || wafQuestion || tlsQuestion || triageQuestion || upstreamQuestion && strings.TrimSpace(f.requestID) == ""
+	standalone := reloadQuestion || wafQuestion || tlsQuestion || backendTLSQuestion || triageQuestion || upstreamQuestion && strings.TrimSpace(f.requestID) == ""
 	if !standalone && (strings.TrimSpace(f.host) == "" || strings.TrimSpace(f.path) == "") {
 		return renderUsageError(common.json, "diagnose", "--host and --path are required")
 	}
@@ -146,6 +156,9 @@ func cmdRemoteDiagnose(args []string) int {
 	}
 	if question == adminapi.DiagnosisQuestionGRPC && strings.TrimSpace(f.requestID) == "" {
 		return renderUsageError(common.json, "diagnose", "--request-id is required for the grpc question")
+	}
+	if question == adminapi.DiagnosisQuestionLifecycle && (strings.TrimSpace(f.requestID) == "" || f.intended != "") {
+		return renderUsageError(common.json, "diagnose", "the lifecycle question requires --request-id and does not take --intended-target")
 	}
 	if wafQuestion {
 		n := 0
@@ -195,7 +208,7 @@ func cmdRemoteDiagnose(args []string) int {
 		return renderRemoteError(common.json, "diagnose", err, r.RequestID)
 	}
 	switch question {
-	case adminapi.DiagnosisQuestionUpstream, adminapi.DiagnosisQuestionTraffic, adminapi.DiagnosisQuestionWAF, adminapi.DiagnosisQuestionReload, adminapi.DiagnosisQuestionDisk, adminapi.DiagnosisQuestionTLS, adminapi.DiagnosisQuestionGRPC, adminapi.DiagnosisQuestionTriage, adminapi.DiagnosisQuestionChange:
+	case adminapi.DiagnosisQuestionUpstream, adminapi.DiagnosisQuestionTraffic, adminapi.DiagnosisQuestionWAF, adminapi.DiagnosisQuestionReload, adminapi.DiagnosisQuestionDisk, adminapi.DiagnosisQuestionTLS, adminapi.DiagnosisQuestionBackendTLS, adminapi.DiagnosisQuestionGRPC, adminapi.DiagnosisQuestionTriage, adminapi.DiagnosisQuestionLifecycle, adminapi.DiagnosisQuestionChange:
 		if d.Scope.Question != question {
 			return renderRemoteError(common.json, "diagnose", errors.New("the server answered a different diagnosis question"), r.RequestID)
 		}
@@ -263,6 +276,32 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 		if d.TLS.Fingerprint != "" {
 			fmt.Fprintf(w, "Installed leaf SHA-256: %s; validity %s to %s\n", d.TLS.Fingerprint, d.TLS.NotBefore, d.TLS.NotAfter)
 		}
+		if auth := d.TLS.ClientAuth; auth != nil {
+			fmt.Fprintf(w, "Installed client authentication: %s; CA entries %d, CRLs %d, SAN entries %d; shared listener %t; protected locations %t; HTTP/3 %s\n",
+				auth.Mode, auth.CAEntries, auth.CRLs, auth.SANEntries, auth.SharedListener, auth.HasProtectedLocations, auth.HTTP3)
+			if auth.RouteRequiresClientCert != nil {
+				fmt.Fprintf(w, "Route %s requires a client certificate: %t\n", d.Scope.RouteID, *auth.RouteRequiresClientCert)
+			}
+			fmt.Fprintf(w, "Local client-auth evidence: %s (truncated: %t)\n", auth.State, auth.Truncated)
+			for _, event := range auth.Observations {
+				fmt.Fprintf(w, "  %s: %s on %s %s: %s\n", event.Time, event.Stage, event.Transport, event.Protocol, event.Outcome)
+			}
+		}
+	}
+	if b := d.BackendTLS; b != nil {
+		fmt.Fprintf(w, "Backend TLS: %s transport %s; %s policy; trust mode %s; minimum TLS %s; server verification disabled %t\n",
+			b.Source, b.Transport, b.PolicySource, b.CAMode, b.MinVersion, b.VerificationDisabled)
+		if b.ServerName != "" {
+			fmt.Fprintf(w, "Expected server name: %s\n", b.ServerName)
+		}
+		fmt.Fprintf(w, "Peer identity requirements: %d; client credential installed: %t\n", b.PeerIdentityCount, b.ClientInstalled)
+		if b.ClientNotBefore != "" || b.ClientNotAfter != "" {
+			fmt.Fprintf(w, "Client credential validity: %s to %s\n", b.ClientNotBefore, b.ClientNotAfter)
+		}
+		fmt.Fprintf(w, "Recent backend evidence: %s (truncated: %t)\n", b.State, b.Truncated)
+		for _, event := range b.Observations {
+			fmt.Fprintf(w, "  %s: %s %s: %s\n", event.Time, event.Source, event.Member, event.Outcome)
+		}
 	}
 	if d.Triage != nil {
 		renderTriage(w, d.Triage)
@@ -297,6 +336,21 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 				}
 				fmt.Fprintln(w)
 			}
+		}
+	}
+	if l := d.Lifecycle; l != nil {
+		fmt.Fprintf(w, "Lifecycle: route %s; last observed %s; dispatch %s; WAF %s; cache %s\n",
+			emptyDash(l.RouteID), l.LastStage, l.DispatchState, l.WAFState, l.CacheState)
+		fmt.Fprintf(w, "  Terminal: %s", l.TerminalState)
+		if l.Status != 0 {
+			fmt.Fprintf(w, " (%d)", l.Status)
+		}
+		fmt.Fprintln(w)
+		for _, attempt := range l.Attempts {
+			fmt.Fprintf(w, "  Attempt %d: %s %s\n", attempt.N, attempt.Backend, attempt.Outcome)
+		}
+		if l.Responder != "" {
+			fmt.Fprintf(w, "  Responder: %s\n", l.Responder)
 		}
 	}
 	for _, ev := range d.Evidence {
@@ -475,6 +529,7 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 	if d.Scope.Question != adminapi.DiagnosisQuestionCache &&
 		d.Scope.Question != adminapi.DiagnosisQuestionReload &&
 		d.Scope.Question != adminapi.DiagnosisQuestionTriage &&
+		d.Scope.Question != adminapi.DiagnosisQuestionLifecycle &&
 		d.Scope.Question != adminapi.DiagnosisQuestionDisk {
 		fmt.Fprintf(w, "Upstream attribution:  %s\n", d.Attribution)
 	}

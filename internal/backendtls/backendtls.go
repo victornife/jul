@@ -28,6 +28,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 )
 
 // CA trust-root modes. The mode is always explicit and is never inferred from
@@ -52,6 +53,8 @@ const (
 // carries. Consumers match on it to classify a handshake failure into a bounded
 // category without parsing anything operator- or peer-controlled.
 const PeerIdentityErrorFragment = "matches none of the"
+
+var errPeerIdentity = errors.New(PeerIdentityErrorFragment)
 
 // Peer-identity prefixes. Entries are prefixed from the first release so future
 // identity types are purely additive rather than ambiguous forever.
@@ -108,7 +111,8 @@ type Policy struct {
 	fingerprint                string
 	nameIndependentFingerprint string
 	certSubject                string
-	certNotAfter               string
+	certNotBefore              time.Time
+	certNotAfter               time.Time
 	caMode                     string
 }
 
@@ -167,7 +171,7 @@ func Resolve(opts Options, logicalHost string) (*Policy, error) {
 		}
 		p.clientCert = cert
 		material["client"] = digest
-		p.certSubject, p.certNotAfter = certificateMetadata(cert)
+		p.certSubject, p.certNotBefore, p.certNotAfter = certificateMetadata(cert)
 	}
 
 	for _, raw := range opts.PeerIdentities {
@@ -274,9 +278,11 @@ func (p *Policy) Metadata() Metadata {
 		ServerName:         p.serverName,
 		MinVersion:         MinVersion12,
 		ClientCertSubject:  p.certSubject,
-		ClientCertNotAfter: p.certNotAfter,
 		InsecureSkipVerify: p.insecure,
 		Fingerprint:        p.fingerprint,
+	}
+	if !p.certNotAfter.IsZero() {
+		out.ClientCertNotAfter = p.certNotAfter.UTC().Format(time.RFC3339)
 	}
 	if p.minVersion == tls.VersionTLS13 {
 		out.MinVersion = MinVersion13
@@ -380,19 +386,19 @@ func readTLSFile(path string, limit int64) ([]byte, error) {
 }
 
 // certificateMetadata extracts the safe leaf fields for status projection.
-func certificateMetadata(cert *tls.Certificate) (subject, notAfter string) {
+func certificateMetadata(cert *tls.Certificate) (subject string, notBefore, notAfter time.Time) {
 	if cert == nil || len(cert.Certificate) == 0 {
-		return "", ""
+		return "", time.Time{}, time.Time{}
 	}
 	leaf := cert.Leaf
 	if leaf == nil {
 		parsed, err := x509.ParseCertificate(cert.Certificate[0])
 		if err != nil {
-			return "", ""
+			return "", time.Time{}, time.Time{}
 		}
 		leaf = parsed
 	}
-	return leaf.Subject.String(), leaf.NotAfter.UTC().Format("2006-01-02T15:04:05Z")
+	return leaf.Subject.String(), leaf.NotBefore, leaf.NotAfter
 }
 
 // ParseIdentity parses one peer_identities entry.
@@ -447,7 +453,7 @@ func verifyPeerIdentity(cs tls.ConnectionState, peers []Identity) error {
 			}
 		}
 	}
-	return fmt.Errorf("backend_tls: peer certificate %s %d configured peer identities", PeerIdentityErrorFragment, len(peers))
+	return fmt.Errorf("backend_tls: peer certificate %w %d configured peer identities", errPeerIdentity, len(peers))
 }
 
 // dedupeIdentities removes duplicates after normalization, keeping order.

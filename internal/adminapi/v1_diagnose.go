@@ -63,26 +63,32 @@ const (
 	DiagnosisWAFUnboundHint        = "waf.unbound_hint"
 	DiagnosisWAFEventObserved      = "waf.event_observed"
 	DiagnosisTLSMaterialObserved   = "tls.material_observed"
+	DiagnosisTLSClientAuthObserved = "tls.client_auth_observed"
 	DiagnosisTLSNameMismatch       = "tls.name_mismatch"
 	DiagnosisTLSExpired            = "tls.expired"
 	DiagnosisTLSNotYetValid        = "tls.not_yet_valid"
 	DiagnosisTLSHandshakeObserved  = "tls.handshake_observed"
+	DiagnosisBackendTLSPolicy      = "backend_tls.policy_installed"
+	DiagnosisBackendTLSObserved    = "backend_tls.observed"
 	DiagnosisTriageObserved        = "triage.population_observed"
+	DiagnosisLifecycleObserved     = "lifecycle.exchange_observed"
 )
 
 // Diagnosis questions. The empty question is the route question.
 const (
-	DiagnosisQuestionRoute    = "route"
-	DiagnosisQuestionCache    = "cache"
-	DiagnosisQuestionUpstream = "upstream"
-	DiagnosisQuestionTraffic  = "traffic"
-	DiagnosisQuestionWAF      = "waf"
-	DiagnosisQuestionReload   = "reload"
-	DiagnosisQuestionDisk     = "disk"
-	DiagnosisQuestionTLS      = "tls"
-	DiagnosisQuestionGRPC     = "grpc"
-	DiagnosisQuestionTriage   = "triage"
-	DiagnosisQuestionChange   = "change"
+	DiagnosisQuestionRoute      = "route"
+	DiagnosisQuestionCache      = "cache"
+	DiagnosisQuestionUpstream   = "upstream"
+	DiagnosisQuestionTraffic    = "traffic"
+	DiagnosisQuestionWAF        = "waf"
+	DiagnosisQuestionReload     = "reload"
+	DiagnosisQuestionDisk       = "disk"
+	DiagnosisQuestionTLS        = "tls"
+	DiagnosisQuestionBackendTLS = "backend_tls"
+	DiagnosisQuestionGRPC       = "grpc"
+	DiagnosisQuestionTriage     = "triage"
+	DiagnosisQuestionLifecycle  = "lifecycle"
+	DiagnosisQuestionChange     = "change"
 )
 
 // AllowsDiagnosisHandoff is the explicit allowlist for Ask Jul projections.
@@ -143,12 +149,12 @@ type DiagnoseRequest struct {
 	// Pool and PoolScheme select a named serving upstream (http by default).
 	Pool       string                     `json:"pool,omitempty"`
 	PoolScheme string                     `json:"pool_scheme,omitempty"`
+	RouteID    string                     `json:"route_id,omitempty"`
 	EventID    string                     `json:"event_id,omitempty"`
 	TraceID    string                     `json:"trace_id,omitempty"`
 	ApplyID    string                     `json:"apply_id,omitempty"`
 	SNI        string                     `json:"sni,omitempty"`
 	TLSCheck   bool                       `json:"tls_check,omitempty"`
-	RouteID    string                     `json:"route_id,omitempty"`
 	WindowSec  int                        `json:"window_seconds,omitempty"`
 	Change     *DiagnosisChangeReferences `json:"change,omitempty"`
 }
@@ -205,9 +211,35 @@ type Diagnosis struct {
 	Reload      *DiagnosisReload           `json:"reload,omitempty"`
 	Disk        *DiagnosisDisk             `json:"disk,omitempty"`
 	TLS         *DiagnosisTLS              `json:"tls,omitempty"`
+	BackendTLS  *DiagnosisBackendTLS       `json:"backend_tls,omitempty"`
 	CachePurge  *DiagnosisCachePurgeReview `json:"cache_purge_review,omitempty"`
+	CacheTool   *DiagnosisCacheToolContext `json:"cache_tool_context,omitempty"`
 	Triage      *DiagnosisTriage           `json:"triage,omitempty"`
 	Change      *DiagnosisChange           `json:"change,omitempty"`
+	Lifecycle   *DiagnosisLifecycle        `json:"lifecycle,omitempty"`
+}
+
+// DiagnosisLifecycle describes the retained exchange, not the simulated route.
+// Status is the response status Jul recorded, not proof of delivery.
+type DiagnosisLifecycle struct {
+	RouteID       string             `json:"route_id,omitempty"`
+	LastStage     string             `json:"last_observed_stage"`
+	Status        int                `json:"status,omitempty"`
+	TerminalState string             `json:"terminal_state"`
+	DispatchState string             `json:"dispatch_state"`
+	CacheState    string             `json:"cache_state"`
+	Attempts      []DiagnosisAttempt `json:"attempts,omitempty"`
+	AttemptsTotal int                `json:"attempts_total"`
+	Responder     string             `json:"responder,omitempty"`
+	WAFState      string             `json:"waf_state"`
+}
+
+// DiagnosisCacheToolContext carries display context and the live tag capability,
+// never a selector or configured header names.
+type DiagnosisCacheToolContext struct {
+	Host                string `json:"host"`
+	RouteID             string `json:"route_id"`
+	TagIngestionEnabled bool   `json:"tag_ingestion_enabled"`
 }
 
 // DiagnosisCachePurgeReview is a proposed native preview input, not a preview
@@ -230,24 +262,71 @@ type DiagnosisScope struct {
 	Question   string `json:"question,omitempty"`
 	Pool       string `json:"pool,omitempty"`
 	PoolScheme string `json:"pool_scheme,omitempty"`
+	RouteID    string `json:"route_id,omitempty"`
 	EventID    string `json:"event_id,omitempty"`
 	TraceID    string `json:"trace_id,omitempty"`
 	ApplyID    string `json:"apply_id,omitempty"`
 	SNI        string `json:"sni,omitempty"`
 	TLSCheck   bool   `json:"tls_check,omitempty"`
-	RouteID    string `json:"route_id,omitempty"`
 	WindowSec  int    `json:"window_seconds,omitempty"`
 }
 
 // DiagnosisTLS separates configured intent from locally installed certificate
 // material. Handshake evidence is never inferred from the inventory.
 type DiagnosisTLS struct {
-	Intent      string `json:"intent"`
-	Fingerprint string `json:"leaf_sha256,omitempty"`
-	NotBefore   string `json:"not_before,omitempty"`
-	NotAfter    string `json:"not_after,omitempty"`
-	NameMatches *bool  `json:"name_matches,omitempty"`
-	Handshake   string `json:"handshake"`
+	Intent      string               `json:"intent"`
+	Fingerprint string               `json:"leaf_sha256,omitempty"`
+	NotBefore   string               `json:"not_before,omitempty"`
+	NotAfter    string               `json:"not_after,omitempty"`
+	NameMatches *bool                `json:"name_matches,omitempty"`
+	Handshake   string               `json:"handshake"`
+	ClientAuth  *DiagnosisClientAuth `json:"client_auth,omitempty"`
+}
+
+type DiagnosisClientAuth struct {
+	Mode                    string                           `json:"mode"`
+	CAEntries               int                              `json:"ca_entries"`
+	CRLs                    int                              `json:"crls"`
+	SANEntries              int                              `json:"san_entries"`
+	SharedListener          bool                             `json:"shared_listener"`
+	HasProtectedLocations   bool                             `json:"has_protected_locations"`
+	RouteRequiresClientCert *bool                            `json:"route_requires_client_cert,omitempty"`
+	HTTP3                   string                           `json:"http3"`
+	State                   string                           `json:"state"`
+	Truncated               bool                             `json:"truncated,omitempty"`
+	Observations            []DiagnosisClientAuthObservation `json:"observations,omitempty"`
+}
+
+type DiagnosisClientAuthObservation struct {
+	Time      string `json:"time"`
+	Stage     string `json:"stage"`
+	Transport string `json:"transport"`
+	Protocol  string `json:"protocol,omitempty"`
+	Outcome   string `json:"outcome"`
+}
+
+type DiagnosisBackendTLS struct {
+	Source               string                           `json:"source"`
+	Transport            string                           `json:"transport"`
+	PolicySource         string                           `json:"policy_source"`
+	CAMode               string                           `json:"ca_mode"`
+	ServerName           string                           `json:"server_name,omitempty"`
+	PeerIdentityCount    int                              `json:"peer_identity_count"`
+	MinVersion           string                           `json:"min_version"`
+	VerificationDisabled bool                             `json:"verification_disabled"`
+	ClientInstalled      bool                             `json:"client_installed"`
+	ClientNotBefore      string                           `json:"client_not_before,omitempty"`
+	ClientNotAfter       string                           `json:"client_not_after,omitempty"`
+	State                string                           `json:"state"`
+	Truncated            bool                             `json:"truncated,omitempty"`
+	Observations         []DiagnosisBackendTLSObservation `json:"observations,omitempty"`
+}
+
+type DiagnosisBackendTLSObservation struct {
+	Time    string `json:"time"`
+	Member  string `json:"member"`
+	Outcome string `json:"outcome"`
+	Source  string `json:"source"`
 }
 
 // DiagnosisReload is a safe projection of one native apply-ledger receipt and
