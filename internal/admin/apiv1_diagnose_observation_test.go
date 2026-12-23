@@ -491,10 +491,13 @@ func TestWAFEvaluationContextRequiresCurrentBenignClassification(t *testing.T) {
 	for _, tc := range []struct {
 		name                                                                    string
 		disabled, unclassified, expired, future, stalePolicy, noEvent, nonMatch bool
+		denied, incomplete                                                      bool
 		want                                                                    int
 	}{
 		{name: "scoped", want: http.StatusOK},
 		{name: "capability absent", disabled: true, want: http.StatusNotImplemented},
+		{name: "missing write permission", denied: true, want: http.StatusForbidden},
+		{name: "incomplete target", incomplete: true, want: http.StatusBadRequest},
 		{name: "no classification", unclassified: true, want: http.StatusBadRequest},
 		{name: "expired", expired: true, want: http.StatusConflict},
 		{name: "future timestamp cannot extend review", future: true, want: http.StatusConflict},
@@ -513,6 +516,9 @@ func TestWAFEvaluationContextRequiresCurrentBenignClassification(t *testing.T) {
 				at = at.Add(time.Hour)
 			}
 			deps.WAFInvestigation = func(filter waf.InvestigationFilter) waf.InvestigationSnapshot {
+				if tc.denied || tc.incomplete {
+					t.Error("request reached the native event reader without authorization or a complete target")
+				}
 				if filter.EventID != id || filter.Limit != 2 {
 					t.Fatalf("unexpected event selector: %+v", filter)
 				}
@@ -537,9 +543,24 @@ func TestWAFEvaluationContextRequiresCurrentBenignClassification(t *testing.T) {
 			}
 			s := newTestServer(t, config.AdminConfig{}, deps)
 			target := s.diagnosisTarget(s.liveSnapshot())
-			rec := postV1JSON(t, s, "/api/v1/diagnose/waf-evaluation-context", "", "", adminapi.WAFEvaluationContextRequest{
+			if tc.incomplete {
+				target.BootID = ""
+			}
+			const path = "/api/v1/diagnose/waf-evaluation-context"
+			payload := adminapi.WAFEvaluationContextRequest{
 				EventID: id, Target: target, PolicyDigest: digest, OperatorBenign: !tc.unclassified,
-			})
+			}
+			var rec *httptest.ResponseRecorder
+			if tc.denied {
+				req := httptest.NewRequest(http.MethodPost, path, nil)
+				req = req.WithContext(rbac.WithIdentity(t.Context(), rbac.Identity{
+					Principal: "status-and-events", Permissions: []rbac.Permission{rbac.StatusRead, rbac.ObservabilityRead},
+				}))
+				rec = httptest.NewRecorder()
+				s.handleV1WAFEvaluationContext(rec, req)
+			} else {
+				rec = postV1JSON(t, s, path, "", "", payload)
+			}
 			if rec.Code != tc.want {
 				t.Fatalf("unexpected response: %d %s", rec.Code, rec.Body)
 			}
