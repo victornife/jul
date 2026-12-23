@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -80,7 +81,13 @@ func startJulForStreamCorpus(t *testing.T, name string, cfg *config.Config) (cle
 	if len(cfg.Servers) != 1 {
 		t.Fatalf("%s: fixture requires exactly one HTTP readiness server, got %d", name, len(cfg.Servers))
 	}
-	cfg.Servers[0].Listen = reserveLoopbackAddress(t)
+	for {
+		addr := reserveLoopbackAddress(t)
+		if !slices.ContainsFunc(cfg.Streams, func(stream config.StreamServer) bool { return stream.Listen == addr }) {
+			cfg.Servers[0].Listen = addr
+			break
+		}
+	}
 	if err := app.ValidateRuntimeConfig(context.Background(), cfg); err != nil {
 		t.Fatalf("%s: runtime preflight: %v", name, err)
 	}
