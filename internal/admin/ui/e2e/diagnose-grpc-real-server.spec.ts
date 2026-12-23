@@ -6,6 +6,7 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { connect } from "node:http2";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -32,6 +33,33 @@ async function address() {
   await new Promise<void>((ok, fail) => listener.close((err) => (err ? fail(err) : ok())));
   if (!addr || typeof addr === "string") throw new Error("No numeric fixture listener");
   return `127.0.0.1:${addr.port}`;
+}
+
+const nativePath = "/echo.EchoService/Echo";
+
+async function sendNativeGRPC(listen: string, id: string) {
+  const session = connect(`http://${listen}`);
+  try {
+    const message = Buffer.from("unavailable");
+    const frame = Buffer.concat([Buffer.from([0, 0, 0, 0, message.length + 2, 10, message.length]), message]);
+    return await new Promise<string>((ok, fail) => {
+      session.once("error", fail);
+      const stream = session.request({
+        ":method": "POST", ":path": nativePath,
+        "content-type": "application/grpc", te: "trailers", "x-request-id": id,
+      });
+      let status: string | undefined;
+      stream.once("response", (headers) => { status = headers["grpc-status"]?.toString(); });
+      stream.once("trailers", (headers) => { status = headers["grpc-status"]?.toString(); });
+      stream.setTimeout(5000, () => stream.destroy(new Error("Native gRPC fixture timed out")));
+      stream.once("error", fail);
+      stream.once("end", () => status === undefined ? fail(new Error("Missing gRPC status")) : ok(status));
+      stream.resume();
+      stream.end(frame);
+    });
+  } finally {
+    session.destroy();
+  }
 }
 
 test("gRPC Diagnose and Propose pin one RPC across both native authorities", async ({ page }) => {
@@ -107,6 +135,7 @@ role = "admin"
 token = "\${env:GRPC_FIXTURE_TOKEN}"
 [[servers]]
 listen = "${listen}"
+h2c = true
 [[servers.locations]]
 route_id = "grpc-fixture"
 match = { type = "prefix", path = "/v1/" }
@@ -119,6 +148,11 @@ match = { type = "exact", path = "/v1/echo/control" }
 [servers.locations.grpc_transcode]
 target = "${backendAddr}"
 descriptor_set = ${JSON.stringify(controlDescriptor)}
+[[servers.locations]]
+route_id = "grpc-native-control"
+match = { type = "exact", path = "${nativePath}" }
+proxy_pass = "http://${backendAddr}"
+grpc = true
 `;
       const api = await request.newContext({
         baseURL: adminURL,
@@ -183,11 +217,11 @@ descriptor_set = ${JSON.stringify(controlDescriptor)}
           expect(await reply.json()).toEqual({ message: `id=${path} msg=keep` });
         }
       };
-      const scope = (id: string) => ({
+      const scope = (id: string, path = "/v1/echo") => ({
         question: "grpc",
         method: "POST",
         host: listen,
-        path: "/v1/echo",
+        path,
         request_id: id,
       });
       const stable = (d: ReturnType<typeof DiagnosisSchema.parse>) => ({
@@ -196,16 +230,16 @@ descriptor_set = ${JSON.stringify(controlDescriptor)}
         freshness: { ...d.freshness, observed_at: "" },
         next_check: { ...d.next_check, request: "" },
       });
-      const diagnose = async (id: string, code: string, rpc?: string) => {
-        const res = await api.post("/api/v1/diagnose", { data: scope(id) });
+      const diagnose = async (id: string, code: string, rpc?: string, path = "/v1/echo") => {
+        const res = await api.post("/api/v1/diagnose", { data: scope(id, path) });
         expect(res.ok(), await res.text()).toBe(true);
         const finding = DiagnosisSchema.parse(await res.json());
         expect(finding).toMatchObject({ code, provenance: { provider: "not_used" } });
         const evidence = finding.evidence.find((e) => e.grpc_outcome);
         if (rpc)
           expect(evidence).toMatchObject({
-            route_id: "grpc-fixture",
-            grpc_outcome: { rpc, mode: "transcoded" },
+            route_id: path === nativePath ? "grpc-native-control" : "grpc-fixture",
+            grpc_outcome: { rpc, mode: path === nativePath ? "native" : "transcoded" },
           });
         const output = cli(
           "diagnose",
@@ -216,7 +250,7 @@ descriptor_set = ${JSON.stringify(controlDescriptor)}
           "--host",
           listen,
           "--path",
-          "/v1/echo",
+          path,
           "--request-id",
           id,
         );
@@ -258,13 +292,7 @@ descriptor_set = ${JSON.stringify(controlDescriptor)}
         const initial = await send("grpc-before", '{"message":"hello"}');
         expect(await initial.json()).toEqual({ message: "hello" });
         await control();
-        const finding = await diagnose(
-          "grpc-before",
-          "grpc.application_status",
-          "echo.EchoService.Echo",
-        );
         const serving = await status();
-        const access = await readFile(resolve(dir, `${authority}-access.jsonl`), "utf8");
 
         await page.setExtraHTTPHeaders({ Authorization: `Bearer ${token}` });
         await page.goto(`${adminURL}/operations/diagnose`);
@@ -273,6 +301,26 @@ descriptor_set = ${JSON.stringify(controlDescriptor)}
           .press("Space");
         await page.getByLabel("Method", { exact: true }).fill("POST");
         await page.getByLabel("Host (with port when not 80/443)").fill(listen);
+        const nativeStatus = await sendNativeGRPC(listen, "grpc-native");
+        expect(nativeStatus).toBe("14");
+        const nativeFinding = await diagnose(
+          "grpc-native", "grpc.application_status", "echo.EchoService.Echo", nativePath,
+        );
+        expect(nativeFinding.evidence.find((e) => e.grpc_outcome)?.grpc_outcome).toMatchObject({
+          grpc_status: "Unavailable", backend: backendAddr,
+        });
+        await page.getByLabel("Path (no query)").fill(nativePath);
+        await page.getByLabel("Request ID (X-Request-ID)").fill("grpc-native");
+        const nativeObserved = page.waitForResponse((res) => res.url().endsWith("/api/v1/diagnose"));
+        await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
+        expect(stable(DiagnosisSchema.parse(await (await nativeObserved).json()))).toEqual(stable(nativeFinding));
+        await expect(page.getByRole("button", { name: "Review correction" })).toHaveCount(0);
+        const finding = await diagnose(
+          "grpc-before",
+          "grpc.application_status",
+          "echo.EchoService.Echo",
+        );
+        const access = await readFile(resolve(dir, `${authority}-access.jsonl`), "utf8");
         await page.getByLabel("Path (no query)").fill("/v1/echo");
         await page.getByLabel("Request ID (X-Request-ID)").fill("grpc-before");
         const observed = page.waitForResponse((res) => res.url().endsWith("/api/v1/diagnose"));
