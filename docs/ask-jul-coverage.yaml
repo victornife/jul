@@ -241,8 +241,9 @@ families:
     level: partial
     note: The provider-off grpc+console fixture compares CLI, API and Console for a
       completed unary exchange and exercises transcoder rejection, transport loss
-      and application status. The same fixture checks Lean CLI/API absence.
-      Native passthrough attribution is tested separately at the tagged handler boundary.
+      and application status. The same fixture checks Lean CLI/API absence and
+      compares retained native passthrough application status across CLI, API
+      and Console under both authorities. Native requests cannot propose a mapping.
     evidence: ../internal/admin/ui/e2e/diagnose-grpc-real-server.spec.ts
   propose:
     level: partial

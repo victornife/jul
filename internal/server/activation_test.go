@@ -5,6 +5,7 @@ package server
 
 import (
 	"crypto/x509"
+	"strings"
 	"testing"
 	"time"
 )
@@ -36,6 +37,33 @@ func TestLiveSnapshotBindsBackendTLSInputsToServingGeneration(t *testing.T) {
 	s.storeRuntimeState(&runtimeState{Generation: 3, handlerInputs: []LoadedHandlerInput{first, first}})
 	if s.LiveSnapshot().BackendTLSMatches("proxy", "first", roots) {
 		t.Fatal("matching duplicate route identities accepted an ambiguous binding")
+	}
+}
+
+func TestLiveSnapshotBindsGRPCDescriptorToExactRouteAndGeneration(t *testing.T) {
+	s := &Server{}
+	prior, next := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	loaded := func(route, digest string) LoadedHandlerInput {
+		return LoadedHandlerInput{RouteID: route, Identity: "tls:none;descriptors:" + digest}
+	}
+	s.storeRuntimeState(&runtimeState{Generation: 1, handlerInputs: []LoadedHandlerInput{
+		loaded("control", next), loaded("reviewed", prior),
+	}})
+	old := s.LiveSnapshot()
+	s.storeRuntimeState(&runtimeState{Generation: 2, handlerInputs: []LoadedHandlerInput{
+		loaded("reviewed", next),
+	}})
+	current := s.LiveSnapshot()
+	if !old.GRPCDescriptorMatches("reviewed", prior) || old.GRPCDescriptorMatches("reviewed", next) ||
+		!current.GRPCDescriptorMatches("reviewed", next) || current.GRPCDescriptorMatches("reviewed", prior) ||
+		current.GRPCDescriptorMatches("reviewed", next[:12]) || current.GRPCDescriptorMatches("missing", next) {
+		t.Fatal("descriptor review did not respect the exact route, digest, and serving snapshot")
+	}
+	s.storeRuntimeState(&runtimeState{Generation: 3, handlerInputs: []LoadedHandlerInput{
+		loaded("reviewed", next), loaded("reviewed", next),
+	}})
+	if s.LiveSnapshot().GRPCDescriptorMatches("reviewed", next) {
+		t.Fatal("duplicate route identities must not establish descriptor provenance")
 	}
 }
 
