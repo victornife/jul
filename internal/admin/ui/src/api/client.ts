@@ -5008,3 +5008,17 @@ export async function routeCorrectionProposal(
   const { RouteCorrectionProposalSchema } = await import("./routeCorrectionProposal.ts");
   return RouteCorrectionProposalSchema.parse(data);
 }
+
+export async function exportWAFEvaluationContext(
+  input: { target: DiagnosisTarget; event_id: string; policy_digest: string; operator_classified_benign: boolean },
+  signal: AbortSignal,
+): Promise<import("./diagnosis.ts").WAFEvaluationContext> {
+  const data = await api<unknown>("/v1/diagnose/waf-evaluation-context", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+    signal,
+  });
+  const { WAFEvaluationContextSchema } = await import("./diagnosis.ts");
+  return WAFEvaluationContextSchema.parse(data);
+}

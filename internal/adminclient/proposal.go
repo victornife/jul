@@ -46,3 +46,16 @@ func (c *Client) RouteCorrectionProposal(
 	v, err := decode[RouteCorrectionProposalResponse](r)
 	return v, r, err
 }
+
+func (c *Client) ExportWAFEvaluationContext(ctx context.Context, req adminapi.WAFEvaluationContextRequest) (adminapi.WAFEvaluationContext, RawResponse, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return adminapi.WAFEvaluationContext{}, RawResponse{}, err
+	}
+	r, err := c.do(ctx, operation("exportWAFEvaluationContext"), nil, nil, body, "application/json", "")
+	if err != nil {
+		return adminapi.WAFEvaluationContext{}, r, err
+	}
+	out, err := decode[adminapi.WAFEvaluationContext](r)
+	return out, r, err
+}

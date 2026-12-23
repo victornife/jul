@@ -424,6 +424,20 @@ func EvaluatePolicy(
 	pack *WAFFixturePack,
 	versions *versionid.Context,
 ) (*WAFEvaluationReport, error) {
+	return EvaluatePolicyForDigest(ctx, scope, candidateCfg, baselineCfg, pack, versions, "")
+}
+
+// EvaluatePolicyForDigest checks the compiled policy that will run the fixtures,
+// rather than a separate read of the config's external assets.
+func EvaluatePolicyForDigest(
+	ctx context.Context,
+	scope string,
+	candidateCfg config.WAFConfig,
+	baselineCfg *config.WAFConfig,
+	pack *WAFFixturePack,
+	versions *versionid.Context,
+	expectedDigest string,
+) (*WAFEvaluationReport, error) {
 	if pack == nil {
 		pack = DefaultFixturePack()
 	}
@@ -443,6 +457,9 @@ func EvaluatePolicy(
 		return nil, fmt.Errorf("candidate policy: %w", err)
 	}
 	defer func() { _ = candFW.Close() }()
+	if expectedDigest != "" && candManifest.PolicyDigest != expectedDigest {
+		return nil, fmt.Errorf("compiled candidate policy does not match the reviewed WAF event")
+	}
 
 	var baseFW *Firewall
 	if baselineCfg != nil && baselineCfg.Enabled {

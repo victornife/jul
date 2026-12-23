@@ -485,6 +485,73 @@ func TestDiagnoseWAFRequiresExactCurrentEvent(t *testing.T) {
 	}
 }
 
+func TestWAFEvaluationContextRequiresCurrentBenignClassification(t *testing.T) {
+	const id = "wev_0123456789abcdef0123456789abcdef"
+	digest := "ev1:" + strings.Repeat("1", 32) + ":" + strings.Repeat("2", 64)
+	for _, tc := range []struct {
+		name                                                            string
+		disabled, unclassified, expired, stalePolicy, noEvent, nonMatch bool
+		want                                                            int
+	}{
+		{name: "scoped", want: http.StatusOK},
+		{name: "capability absent", disabled: true, want: http.StatusNotImplemented},
+		{name: "no classification", unclassified: true, want: http.StatusBadRequest},
+		{name: "expired", expired: true, want: http.StatusConflict},
+		{name: "changed policy", stalePolicy: true, want: http.StatusConflict},
+		{name: "event evicted", noEvent: true, want: http.StatusConflict},
+		{name: "not a rule match", nonMatch: true, want: http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deps := newDiagnoseFixture().deps()
+			deps.WAFCompiled = !tc.disabled
+			at := time.Now().Add(-time.Second)
+			if tc.expired {
+				at = at.Add(-proposalEvidenceLifetime)
+			}
+			deps.WAFInvestigation = func(filter waf.InvestigationFilter) waf.InvestigationSnapshot {
+				if filter.EventID != id || filter.Limit != 2 {
+					t.Fatalf("unexpected event selector: %+v", filter)
+				}
+				if tc.noEvent {
+					return waf.InvestigationSnapshot{Enabled: true}
+				}
+				outcome := waf.OutcomeInterruptedRequest
+				if tc.nonMatch {
+					outcome = waf.OutcomeInspectionRefused
+				}
+				return waf.InvestigationSnapshot{Enabled: true, Scanned: 1, Events: []waf.TransactionEvent{{
+					EventID: id, Time: at, Generation: 1, Mode: "block",
+					Outcome: outcome, PolicyDigest: digest, Route: waf.RouteAttribution{Scope: "global"},
+				}}}
+			}
+			deps.WAFDiagnosisPolicy = func() *WAFEffectivePolicy {
+				current := digest
+				if tc.stalePolicy {
+					current = strings.ReplaceAll(digest, "2", "3")
+				}
+				return &WAFEffectivePolicy{Generation: 1, Global: &WAFPolicySummary{PolicyDigest: current}}
+			}
+			s := newTestServer(t, config.AdminConfig{}, deps)
+			target := s.diagnosisTarget(s.liveSnapshot())
+			rec := postV1JSON(t, s, "/api/v1/diagnose/waf-evaluation-context", "", "", adminapi.WAFEvaluationContextRequest{
+				EventID: id, Target: target, PolicyDigest: digest, OperatorBenign: !tc.unclassified,
+			})
+			if rec.Code != tc.want {
+				t.Fatalf("unexpected response: %d %s", rec.Code, rec.Body)
+			}
+			if tc.want == http.StatusOK {
+				var got adminapi.WAFEvaluationContext
+				if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil ||
+					got.Schema != adminapi.WAFEvaluationContextSchema || got.Scope != "global" ||
+					got.EventID != id || got.Target != target || got.PolicyDigest != digest ||
+					got.ExpiresAt != adminapi.Timestamp(at.Add(proposalEvidenceLifetime)) || got.Binding == "" {
+					t.Fatalf("unexpected retained context: %+v, %v", got, err)
+				}
+			}
+		})
+	}
+}
+
 func TestDiagnoseRejectsIncompatibleSelectorsBeforeReaders(t *testing.T) {
 	f := newDiagnoseFixture()
 	deps := f.deps()

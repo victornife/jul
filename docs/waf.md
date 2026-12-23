@@ -600,6 +600,47 @@ compiled policy against a versioned synthetic fixture pack (`jul-waf-fixtures-v1
 see [examples/waf-policy/](../examples/waf-policy/README.md)) and record a
 reproducible policy manifest (`jul-waf-manifest-v1`):
 
+### Evaluate a suspected false positive from Diagnose
+
+When an operator recognizes a benign application request, use the Jul-issued
+event ID to diagnose the recorded WAF outcome. The handoff is context only:
+it contains the event ID, the keyed compiled policy identity, the serving
+target and the evaluation scope. It does not export request data, replay the
+request, suggest an exception, or write a policy.
+
+| Evidence or intent | Result |
+| --- | --- |
+| Current rule match or interruption on the global policy or a stable override route; operator explicitly classifies the request as benign | Export a short-lived context for native local evaluation. |
+| Missing, superseded, ambiguous, truncated or expired event; changed target or policy; override without a stable route ID | Refuse. Obtain a new exact finding. |
+| Inspection refusal, body-limit rejection, or engine error | No false-positive evaluation handoff. Use the Diagnose next check. |
+| Build lacks WAF or caller lacks `status:read`, `observability:read`, or `config:write` | Do not export. |
+
+In **Operations → Diagnose**, classify the event with the checkbox and export the
+displayed JSON. The CLI uses the same read-only endpoint:
+
+```bash
+jul diagnose --question waf --event-id "$event" --json > finding.json
+jul propose --diagnosis-file finding.json --recipe waf_evaluation \
+  --classify-benign --json | jq '.evaluation_context' > waf-context.json
+jul waf evaluate -config jul.toml -version-key-file /path/to/node-version.key \
+  -diagnosis-context waf-context.json -fixtures benign-fixtures.json -json
+```
+
+Use the intended admin endpoint and operator credentials for the remote
+commands. Run the evaluator locally with the exact config and protected node
+version key; never export the key with the review. Provide your own synthetic
+fixture pack. The evaluator verifies the context's node-keyed binding, the
+effective configuration and the exact compiled policy before running the pack
+against synthetic traffic. It does
+not contact the live listener, and `-scope` cannot override the reviewed
+selector. Review the outcome separately before authoring any policy change.
+
+Run the disposable tagged real-server fixture from `internal/admin/ui` with
+`npx playwright test --project=diagnose-real-server --grep 'Diagnose never shows a resolved secret' --workers=1`.
+Set `JUL_DIAGNOSE_NO_WAF=1` to exercise the capability-absent build.
+
+### Native evaluation and asset recovery
+
 - `jul waf evaluate -config jul.toml [-baseline baseline.toml] [-fixtures fixtures.json] [-scope global|<route_id>|<path>] [-version-key-file path] [-json]`
   resolves `${env:...}` and `${file:...}` references through `config.NewCandidateContext`,
   compiles the candidate (and optional baseline) policy in-process under the

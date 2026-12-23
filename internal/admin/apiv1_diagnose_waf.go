@@ -236,6 +236,19 @@ func projectWAFDiagnosisEvent(ev waf.TransactionEvent, historical bool) *adminap
 		ClientStatus: ev.ClientStatus, PartialResponse: ev.PartialResponseDelivered, Historical: historical,
 		Phases: []string{},
 	}
+	switch ev.Outcome {
+	case waf.OutcomeMatchedObserved, waf.OutcomeInterruptedRequest, waf.OutcomeInterruptedResponse:
+		if !historical && !ev.Route.IdentityTruncated {
+			switch ev.Route.Scope {
+			case "global":
+				p.EvaluationScope = "global"
+			case "override":
+				if ev.Route.RouteID != "global" {
+					p.EvaluationScope = ev.Route.RouteID
+				}
+			}
+		}
+	}
 	for _, phase := range ev.PhasesEvaluated {
 		switch phase {
 		case "request_headers", "request_body", "response_headers", "response_body", "logging":

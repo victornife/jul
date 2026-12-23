@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -170,9 +171,28 @@ type wafEvaluateFlags struct {
 	baselinePath   string
 	fixturesPath   string
 	scope          string
+	contextPath    string
 	versionKeyFile string
 	jsonOut        bool
 	timeout        time.Duration
+}
+
+func readWAFEvaluationContext(ctx context.Context, path string) (adminapi.WAFEvaluationContext, error) {
+	var out adminapi.WAFEvaluationContext
+	raw, err := config.ReadBoundedRegularFile(ctx, path, 4096, false)
+	if err != nil {
+		return out, fmt.Errorf("read WAF evaluation context: %w", err)
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return out, fmt.Errorf("invalid WAF evaluation context JSON: %w", err)
+	}
+	_, hasPolicy := versionid.Parse(out.PolicyDigest)
+	expires, timeErr := time.Parse(time.RFC3339Nano, out.ExpiresAt)
+	if out.Schema != adminapi.WAFEvaluationContextSchema || out.Scope == "" || out.EventID == "" ||
+		!hasPolicy || timeErr != nil || !expires.After(time.Now()) {
+		return out, fmt.Errorf("WAF evaluation context is invalid or expired; export a fresh context")
+	}
+	return out, nil
 }
 
 func newWAFEvaluateFlagSet() (*flag.FlagSet, *wafEvaluateFlags) {
@@ -182,6 +202,7 @@ func newWAFEvaluateFlagSet() (*flag.FlagSet, *wafEvaluateFlags) {
 	fs.StringVar(&opts.baselinePath, "baseline", "", "optional path to the baseline TOML configuration file")
 	fs.StringVar(&opts.fixturesPath, "fixtures", "", "optional path to a custom JSON fixture pack (default: built-in pack)")
 	fs.StringVar(&opts.scope, "scope", "global", "policy scope: 'global', route_id, or location path")
+	fs.StringVar(&opts.contextPath, "diagnosis-context", "", "path to a WAF evaluation context exported from Diagnose")
 	fs.StringVar(&opts.versionKeyFile, "version-key-file", "", "optional path to the server's protected effective-version key file")
 	fs.BoolVar(&opts.jsonOut, "json", false, "emit machine-readable JSON evaluation report")
 	fs.DurationVar(&opts.timeout, "timeout", 30*time.Second, "evaluation timeout")
@@ -226,6 +247,28 @@ func cmdWAFEvaluate(args []string) int {
 	if err != nil {
 		return writeWAFCLIError(*jsonOut, 1, err.Error())
 	}
+	var expectedDigest string
+	if opts.contextPath != "" {
+		var explicitScope bool
+		fs.Visit(func(f *flag.Flag) { explicitScope = explicitScope || f.Name == "scope" })
+		if explicitScope {
+			return writeWAFCLIError(*jsonOut, 2, "-scope cannot override -diagnosis-context")
+		}
+		bound, boundErr := readWAFEvaluationContext(ctx, opts.contextPath)
+		if boundErr != nil {
+			return writeWAFCLIError(*jsonOut, 1, boundErr.Error())
+		}
+		binding, bindingErr := bound.BindingBytes()
+		if bindingErr != nil ||
+			subtle.ConstantTimeCompare([]byte(vctx.Digest(adminapi.WAFEvaluationBindingDomain, binding)), []byte(bound.Binding)) != 1 {
+			return writeWAFCLIError(*jsonOut, 1, "WAF evaluation context binding does not match; export a fresh context and use the node version key")
+		}
+
+		if vctx.Config(cand.Effective) != bound.Target.ServingVersion {
+			return writeWAFCLIError(*jsonOut, 1, "local effective configuration does not match the reviewed serving target; use the exact source and node version key")
+		}
+		*scope, expectedDigest = bound.Scope, bound.PolicyDigest
+	}
 	var baseCand *config.Candidate
 	redactErr := func(msg string) string {
 		msg = cand.Redaction.ApplyQuoted(msg)
@@ -265,7 +308,7 @@ func cmdWAFEvaluate(args []string) int {
 		}
 	}
 
-	rep, err := waf.EvaluatePolicy(ctx, resolvedScope, candWAF, baseWAF, pack, vctx)
+	rep, err := waf.EvaluatePolicyForDigest(ctx, resolvedScope, candWAF, baseWAF, pack, vctx, expectedDigest)
 	if err != nil {
 		return writeWAFCLIError(*jsonOut, 1, redactErr(err.Error()))
 	}

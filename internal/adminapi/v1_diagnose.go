@@ -391,6 +391,7 @@ type DiagnosisTrafficDecision struct {
 
 type DiagnosisWAFEvent struct {
 	EventID         string   `json:"event_id"`
+	EvaluationScope string   `json:"evaluation_scope,omitempty"`
 	Outcome         string   `json:"outcome"`
 	Mode            string   `json:"mode"`
 	PolicyDigest    string   `json:"policy_digest"`

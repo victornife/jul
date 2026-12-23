@@ -163,8 +163,8 @@ families:
   docs: [waf.md]
   topics: ['waf-*', cli-jul-waf, remote-waf-outcome-events-jul-waf-events]
   surfaces:
-    cli: [jul waf <subcmd>, jul waf events, jul diagnose]
-    api: [/api/v1/waf/events, /api/v1/diagnose]
+    cli: [jul waf <subcmd>, jul waf events, jul diagnose, jul propose]
+    api: [/api/v1/waf/events, /api/v1/diagnose, /api/v1/diagnose/waf-evaluation-context]
     console: [Security → WAF, Operations → Diagnose]
   explain:
     level: qualified
@@ -180,9 +180,13 @@ families:
       and trace IDs remain hints only.'
     evidence: ../examples/ask-jul-baseline/diagnose/ground-truth.json
   propose:
-    level: deferred
-    note: Tuning stays on jul waf evaluate and its reviewable exceptions.
-    evidence: https://github.com/victornife/jul/issues/804
+    level: partial
+    note: A provider-off waf+console fixture compares CLI, API and Console export
+      for a benign request blocked on a stable override route, checks denied and
+      superseded evidence, and verifies the native local evaluator reports the
+      false positive and passes a separate control. The handoff is context only;
+      the policy owner authors and promotes any change separately.
+    evidence: ../internal/admin/ui/e2e/diagnose-real-server.spec.ts
   apply_verify:
     level: deferred
     note: Native WAF promotion and asset verification remain the owners.
