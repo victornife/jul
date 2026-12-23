@@ -61,6 +61,62 @@ func base(target string, obs Observation) Input {
 
 func read(rs ...Record) Observation { return Observation{State: ObservationRead, Matches: rs} }
 
+func TestGRPCFindingRequiresExactCurrentProtocolEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*Input, *Record)
+		code string
+	}{
+		{"application status", nil, "grpc.application_status"},
+		{"native status", func(in *Input, r *Record) {
+			in.Simulation.Selected.Action, r.GRPC.Mode = "grpc", "native"
+		}, "grpc.application_status"},
+		{"transport failure", func(_ *Input, r *Record) {
+			r.GRPC.Outcome, r.GRPC.Status = "transport_failure", ""
+		}, "grpc.transport_failure"},
+		{"mapping rejected", func(_ *Input, r *Record) {
+			r.GRPC.Outcome, r.GRPC.Status, r.GRPC.Backend = "mapping_rejected", "", ""
+		}, "grpc.mapping_rejected"},
+		{"unknown status", func(_ *Input, r *Record) { r.GRPC.Status = "" }, "grpc.no_evidence"},
+		{"wrong route", func(_ *Input, r *Record) { r.RouteID = "control" }, "grpc.no_evidence"},
+		{"wrong mode", func(_ *Input, r *Record) { r.GRPC.Mode = "native" }, "grpc.no_evidence"},
+		{"ambiguous ID", func(in *Input, r *Record) {
+			in.Observation.Matches = append(in.Observation.Matches, *r)
+		}, adminapi.DiagnosisAmbiguous},
+		{"old generation", func(_ *Input, r *Record) { r.Generation-- }, adminapi.DiagnosisStaleGeneration},
+		{"Lean", func(in *Input, _ *Record) { in.GRPCEnabled = false }, "grpc.capability_unavailable"},
+		{"not authorized", func(in *Input, _ *Record) {
+			in.Observation.State = ObservationDenied
+		}, adminapi.DiagnosisPermissionDenied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := record(http.StatusServiceUnavailable, "")
+			r.RouteID, r.Listen, r.Generation = "grpc-route", "127.0.0.1:18081", 7
+			r.GRPC = middleware.GRPCRequestOutcome{
+				Mode: "transcoded", Outcome: "application_status", RPC: "echo.EchoService.Echo",
+				Backend: "127.0.0.1:18090", Status: "Unavailable",
+			}
+			in := base("", read(r))
+			in.GRPCEnabled = true
+			in.Scope.Question, in.Scope.IntendedTarget = adminapi.DiagnosisQuestionGRPC, ""
+			in.Target.Generation = r.Generation
+			in.Simulation.Selected.RouteID, in.Simulation.Selected.Action = r.RouteID, "grpc_transcode"
+			if tc.edit != nil {
+				tc.edit(&in, &in.Observation.Matches[0])
+			}
+			got := Diagnose(in)
+			if got.Code != tc.code {
+				t.Fatalf("code = %s, want %s (%s)", got.Code, tc.code, got.Summary)
+			}
+			found := slices.ContainsFunc(got.Evidence, func(ev adminapi.DiagnosisEvidence) bool { return ev.GRPC != nil })
+			wantEvidence := tc.code == "grpc.application_status" || tc.code == "grpc.transport_failure" || tc.code == "grpc.mapping_rejected"
+			if found != wantEvidence {
+				t.Fatalf("protocol evidence present = %t, want %t", found, wantEvidence)
+			}
+		})
+	}
+}
+
 func TestDiagnoseMatrix(t *testing.T) {
 	cases := []struct {
 		name   string

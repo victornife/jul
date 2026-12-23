@@ -769,6 +769,7 @@ func (c *ConfigApplyCoordinator) applyCandidate(reqCtx admin.ApplyRequestContext
 		ExpectedServingVersion: reqCtx.LiveVersion,
 		KeepOpenEntries:        reqCtx.KeepOpenEntries,
 		TLSNameReviewRoute:     reqCtx.TLSNameReviewRoute,
+		GRPCMappingReview:      reqCtx.GRPCMappingReview,
 		CacheCutover:           reqCtx.CacheCutover,
 		AuthGeneration:         reqCtx.AuthGeneration,
 		ValidateAuthGeneration: func(expected string) bool {

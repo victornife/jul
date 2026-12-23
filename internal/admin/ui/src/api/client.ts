@@ -3172,6 +3172,16 @@ export type ConfigPatch =
   | ({ op: "route_toggle_rate_limit"; enabled: boolean } & RouteTarget)
   | ({ op: "route_set_rate_limit"; rate_limit: RateLimitPatch } & RouteTarget)
   | ({ op: "route_set_backend_tls_server_name"; server_name: string } & RouteTarget)
+  | ({
+      op: "route_set_grpc_unary_mapping";
+      unary_mapping: {
+        descriptor_sha256: string;
+        method: string;
+        path: string;
+        from_rpc: string;
+        to_rpc: string;
+      };
+    } & RouteTarget)
   | ({ op: "route_set_quota_policy"; route_quota: RouteQuotaPatch } & RouteTarget)
   | { op: "admission_policy_set"; admission_policy: AdmissionPolicyPatch }
   | { op: "admission_policy_remove"; admission_policy_name: string }
@@ -4940,7 +4950,8 @@ export type DiagnoseQuestion =
   | "waf"
   | "reload"
   | "disk"
-  | "tls";
+  | "tls"
+  | "grpc";
 
 export function allowsDiagnosisHandoff(question?: DiagnoseQuestion): boolean {
   return question === undefined || question === "route" || question === "cache";

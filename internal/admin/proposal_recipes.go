@@ -81,6 +81,8 @@ func (s *Server) deriveProposal(state MutationBaseline, live server.LiveSnapshot
 		return s.deriveRateProposal(state, live, finding, req.Intent)
 	case adminapi.ProposalBackendTLSName:
 		return s.deriveBackendTLSNameProposal(state.Config, live, finding, req.Intent)
+	case adminapi.ProposalGRPCUnaryMapping:
+		return s.deriveGRPCMappingProposal(state.Config, live, finding, req.Intent)
 	default:
 		return proposalRecipe{}, adminapi.Errorf(adminapi.CodeInvalidRequest, "Unsupported proposal recipe.")
 	}

@@ -9,10 +9,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
-	"io"
-	"os"
 	"sort"
 	"strings"
+
+	"jul/internal/config"
 
 	"google.golang.org/genproto/googleapis/api/annotations"
 	"google.golang.org/grpc"
@@ -46,31 +46,22 @@ type httpBinding struct {
 // from the google.api.http annotations it carries.
 const maxDescriptorSetBytes = 16 << 20
 
-func loadRoutesFromFile(path string) ([]*route, string, error) {
-	f, err := os.Open(path)
+// ValidatePinnedUnaryMapping uses the serving loader without dialing a backend.
+func ValidatePinnedUnaryMapping(ctx context.Context, path string, mapping config.GRPCUnaryMapping) error {
+	_, _, err := loadRoutesFromFile(ctx, path, &mapping)
+	return err
+}
+
+func loadRoutesFromFile(ctx context.Context, path string, mapping *config.GRPCUnaryMapping) ([]*route, string, error) {
+	raw, err := config.ReadBoundedRegularFile(ctx, path, maxDescriptorSetBytes, false)
 	if err != nil {
 		return nil, "", fmt.Errorf("read descriptor_set: %w", err)
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, "", fmt.Errorf("stat descriptor_set: %w", err)
-	}
-	if !info.Mode().IsRegular() || info.Size() > maxDescriptorSetBytes {
-		return nil, "", fmt.Errorf("descriptor_set must be a regular file of at most %d bytes", maxDescriptorSetBytes)
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, maxDescriptorSetBytes+1))
-	if err != nil {
-		return nil, "", fmt.Errorf("read descriptor_set: %w", err)
-	}
-	if len(raw) > maxDescriptorSetBytes {
-		return nil, "", fmt.Errorf("descriptor_set exceeds %d bytes", maxDescriptorSetBytes)
 	}
 	var set descriptorpb.FileDescriptorSet
 	if err := proto.Unmarshal(raw, &set); err != nil {
 		return nil, "", fmt.Errorf("parse descriptor_set: %w", err)
 	}
-	return routesAndIdentity(&set)
+	return routesAndIdentity(&set, mapping)
 }
 
 // loadRoutesViaReflection fetches descriptors from a backend over gRPC server
@@ -80,11 +71,24 @@ func loadRoutesViaReflection(ctx context.Context, conn *grpc.ClientConn) ([]*rou
 	if err != nil {
 		return nil, "", err
 	}
-	return routesAndIdentity(set)
+	return routesAndIdentity(set, nil)
 }
 
-func routesAndIdentity(set *descriptorpb.FileDescriptorSet) ([]*route, string, error) {
-	routes, err := routesFromSet(set)
+func routesAndIdentity(set *descriptorpb.FileDescriptorSet, mapping *config.GRPCUnaryMapping) ([]*route, string, error) {
+	if mapping != nil {
+		names := make(map[string]struct{}, len(set.File))
+		for _, file := range set.File {
+			if _, duplicate := names[file.GetName()]; duplicate {
+				return nil, "", fmt.Errorf("unary_mapping: the descriptor contains duplicate file names")
+			}
+			names[file.GetName()] = struct{}{}
+		}
+	}
+	files, err := filesFromSet(set)
+	if err != nil {
+		return nil, "", err
+	}
+	routes, err := routesFromFiles(files)
 	if err != nil {
 		return nil, "", err
 	}
@@ -92,7 +96,53 @@ func routesAndIdentity(set *descriptorpb.FileDescriptorSet) ([]*route, string, e
 	if err != nil {
 		return nil, "", err
 	}
+	if mapping != nil {
+		if err := applyUnaryMapping(files, routes, identity, *mapping); err != nil {
+			return nil, "", err
+		}
+	}
 	return routes, identity, nil
+}
+
+func applyUnaryMapping(files *protoregistry.Files, routes []*route, identity string, mapping config.GRPCUnaryMapping) error {
+	if identity != mapping.DescriptorSHA256 {
+		return fmt.Errorf("unary_mapping: the descriptor identity does not match the reviewed digest")
+	}
+	if !strings.HasPrefix(mapping.Path, "/") || strings.ContainsAny(mapping.Path, "*{}?#") {
+		return fmt.Errorf("unary_mapping: a literal HTTP path is required")
+	}
+	var binding *route
+	for _, candidate := range routes {
+		if candidate.httpMethod != mapping.Method {
+			continue
+		}
+		if _, matches := candidate.template.match(mapping.Path); !matches {
+			continue
+		}
+		if binding != nil || candidate.template.raw != mapping.Path {
+			return fmt.Errorf("unary_mapping: HTTP binding is ambiguous")
+		}
+		binding = candidate
+	}
+	if binding == nil || binding.streaming || string(binding.method.FullName()) != mapping.FromRPC {
+		return fmt.Errorf("unary_mapping: the original unary binding does not match")
+	}
+	target, err := files.FindDescriptorByName(protoreflect.FullName(mapping.ToRPC))
+	if err != nil {
+		return fmt.Errorf("unary_mapping: target RPC is not in the pinned descriptor")
+	}
+	method, ok := target.(protoreflect.MethodDescriptor)
+	if !ok || method == binding.method || method.IsStreamingServer() || method.IsStreamingClient() ||
+		method.Input() != binding.method.Input() || method.Output() != binding.method.Output() {
+		return fmt.Errorf("unary_mapping: target RPC must be a distinct unary method with identical input and output types")
+	}
+	before, _ := binding.method.Options().(*descriptorpb.MethodOptions)
+	after, _ := method.Options().(*descriptorpb.MethodOptions)
+	if before.GetIdempotencyLevel() != after.GetIdempotencyLevel() {
+		return fmt.Errorf("unary_mapping: target RPC changes the binding's declared idempotency")
+	}
+	binding.method = method
+	return nil
 }
 
 func descriptorIdentity(set *descriptorpb.FileDescriptorSet) (string, error) {

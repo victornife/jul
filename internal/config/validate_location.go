@@ -4,6 +4,7 @@
 package config
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -239,6 +240,22 @@ func validateGRPCTranscode(g *GRPCTranscodeConfig, where string, upstreamNames m
 	}
 	if size := g.MaxMessageSize.Bytes(); size < 0 || size > 16<<20 {
 		errs = append(errs, fmt.Errorf("%s: max_message_size must be between 0 and 16 MiB", where))
+	}
+	if mapping := g.UnaryMapping; mapping != nil {
+		field := where + ".unary_mapping"
+		if g.DescriptorSet == "" || g.UseReflection {
+			errs = append(errs, fmt.Errorf("%s: a file-backed descriptor_set is required", field))
+		}
+		if digest, err := hex.DecodeString(mapping.DescriptorSHA256); err != nil || len(digest) != 32 ||
+			mapping.DescriptorSHA256 != strings.ToLower(mapping.DescriptorSHA256) {
+			errs = append(errs, fmt.Errorf("%s.descriptor_sha256: must be a lowercase SHA-256 digest", field))
+		}
+		if mapping.Method == "" || !strings.HasPrefix(mapping.Path, "/") || strings.ContainsAny(mapping.Path, "*{}?#") {
+			errs = append(errs, fmt.Errorf("%s: an HTTP method and a literal path are required", field))
+		}
+		if mapping.FromRPC == "" || mapping.ToRPC == "" || mapping.FromRPC == mapping.ToRPC {
+			errs = append(errs, fmt.Errorf("%s: two distinct RPC names are required", field))
+		}
 	}
 	return errs
 }

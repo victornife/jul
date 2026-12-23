@@ -437,7 +437,7 @@ func projectLocation(c *config.Config, srv *config.ServerConfig, loc *config.Loc
 	switch {
 	case loc.GRPCTranscode != nil:
 		lp.Action = "grpc_transcode"
-		lp.Target = loc.ProxyPass
+		lp.Target = loc.GRPCTranscode.Target
 	case loc.GRPC:
 		lp.Action = "grpc"
 		lp.Target = loc.ProxyPass

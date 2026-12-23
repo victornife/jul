@@ -8765,6 +8765,34 @@
             "type": "integer",
             "format": "int64"
           },
+          "grpc_outcome": {
+            "type": "object",
+            "properties": {
+              "backend": {
+                "type": "string"
+              },
+              "descriptor_sha256": {
+                "type": "string"
+              },
+              "grpc_status": {
+                "type": "string"
+              },
+              "mode": {
+                "type": "string"
+              },
+              "outcome": {
+                "type": "string"
+              },
+              "rpc": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "mode",
+              "outcome"
+            ],
+            "additionalProperties": false
+          },
           "host": {
             "type": "string"
           },
@@ -11234,6 +11262,34 @@
                   },
                   "additionalProperties": false
                 },
+                "unary_mapping": {
+                  "type": "object",
+                  "properties": {
+                    "descriptor_sha256": {
+                      "type": "string"
+                    },
+                    "from_rpc": {
+                      "type": "string"
+                    },
+                    "method": {
+                      "type": "string"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "to_rpc": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "descriptor_sha256",
+                    "from_rpc",
+                    "method",
+                    "path",
+                    "to_rpc"
+                  ],
+                  "additionalProperties": false
+                },
                 "upload_pacing": {
                   "type": "object",
                   "properties": {
@@ -11457,6 +11513,9 @@
                         "format": "int64"
                       },
                       "readiness_path": {
+                        "type": "string"
+                      },
+                      "rpc": {
                         "type": "string"
                       },
                       "server_name": {
@@ -12936,6 +12995,9 @@
                   "readiness_path": {
                     "type": "string"
                   },
+                  "rpc": {
+                    "type": "string"
+                  },
                   "server_name": {
                     "type": "string"
                   }
@@ -14357,6 +14419,34 @@
                   "type": "string"
                 }
               },
+              "unary_mapping": {
+                "type": "object",
+                "properties": {
+                  "descriptor_sha256": {
+                    "type": "string"
+                  },
+                  "from_rpc": {
+                    "type": "string"
+                  },
+                  "method": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "to_rpc": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "descriptor_sha256",
+                  "from_rpc",
+                  "method",
+                  "path",
+                  "to_rpc"
+                ],
+                "additionalProperties": false
+              },
               "upstream": {
                 "type": "string"
               }
@@ -14425,6 +14515,9 @@
                     "format": "int64"
                   },
                   "readiness_path": {
+                    "type": "string"
+                  },
+                  "rpc": {
                     "type": "string"
                   },
                   "server_name": {

@@ -79,6 +79,7 @@ const (
 	DiagnosisQuestionReload   = "reload"
 	DiagnosisQuestionDisk     = "disk"
 	DiagnosisQuestionTLS      = "tls"
+	DiagnosisQuestionGRPC     = "grpc"
 )
 
 // AllowsDiagnosisHandoff is the explicit allowlist for Ask Jul projections.
@@ -367,7 +368,17 @@ type DiagnosisEvidence struct {
 	MemberHealth *DiagnosisMemberHealth    `json:"member_health,omitempty"`
 	Traffic      *DiagnosisTrafficDecision `json:"traffic_decision,omitempty"`
 	WAF          *DiagnosisWAFEvent        `json:"waf_event,omitempty"`
+	GRPC         *DiagnosisGRPCOutcome     `json:"grpc_outcome,omitempty"`
 	Detail       string                    `json:"detail,omitempty"`
+}
+
+type DiagnosisGRPCOutcome struct {
+	Mode       string `json:"mode"`
+	Outcome    string `json:"outcome"`
+	RPC        string `json:"rpc,omitempty"`
+	Descriptor string `json:"descriptor_sha256,omitempty"`
+	Status     string `json:"grpc_status,omitempty"`
+	Backend    string `json:"backend,omitempty"`
 }
 
 type DiagnosisTrafficDecision struct {

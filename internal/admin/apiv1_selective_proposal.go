@@ -29,7 +29,7 @@ const (
 )
 
 func proposalNeedsSharingAck(recipe string) bool {
-	return recipe == adminapi.ProposalRouteTarget || recipe == adminapi.ProposalBackendTLSName
+	return recipe == adminapi.ProposalRouteTarget || recipe == adminapi.ProposalBackendTLSName || recipe == adminapi.ProposalGRPCUnaryMapping
 }
 
 type nativeProposalPatch struct {
@@ -144,6 +144,11 @@ func (s *Server) reviewSelectiveProposal(r *http.Request, req adminapi.RouteCorr
 	}
 	if native != nil && (len(native.ops) != 1 || !reflect.DeepEqual(native.ops[0], recipe.op)) {
 		return out, proposalStale("The native patch differs from the reviewed operation.")
+	}
+	if args.Recipe == adminapi.ProposalGRPCUnaryMapping {
+		if apiErr := s.checkGRPCMapping(ctx, r, live, recipe); apiErr != nil {
+			return out, apiErr
+		}
 	}
 	var poolEvidence []adminapi.DiagnosisEvidence
 	if recipe.targetPool != nil {
@@ -269,6 +274,11 @@ func (s *Server) reviewSelectiveProposal(r *http.Request, req adminapi.RouteCorr
 	if args.Recipe == adminapi.ProposalBackendTLSName && !proposalBackendTLSCurrent(live, recipe.edit.Resource) {
 		return out, proposalStale("The backend TLS trust material changed during review.")
 	}
+	if args.Recipe == adminapi.ProposalGRPCUnaryMapping {
+		if apiErr := s.checkGRPCMapping(ctx, r, live, recipe); apiErr != nil {
+			return out, apiErr
+		}
+	}
 	if ctx.Err() != nil || s.currentAuth() != auth || s.diagnosisTarget(s.liveSnapshot()) != target || !binding.expires.After(time.Now()) {
 		return out, proposalStale("Serving, authorization, or the evidence window changed before release.")
 	}
@@ -312,6 +322,9 @@ func (s *Server) reviewSelectiveProposal(r *http.Request, req adminapi.RouteCorr
 	if args.Recipe == adminapi.ProposalBackendTLSName {
 		out.Handoff += " Review the native trust and audience warning; retire old exchanges rather than keeping them open."
 	}
+	if args.Recipe == adminapi.ProposalGRPCUnaryMapping {
+		out.Handoff += " Review the pinned descriptor and native audience warning; retire old exchanges rather than keeping them open."
+	}
 	if native != nil {
 		native.state, native.plan = state, plan
 		if proposalNeedsSharingAck(args.Recipe) {
@@ -348,7 +361,15 @@ func selectiveDiagnosisRequest(f adminapi.Diagnosis, args adminapi.SelectiveProp
 	if args.Recipe != adminapi.ProposalBackendTLSName && in.ServerName != "" {
 		return req, scope, "A server name is accepted only for a backend TLS hostname review."
 	}
+	if args.Recipe != adminapi.ProposalGRPCUnaryMapping && in.RPC != "" {
+		return req, scope, "An RPC name is accepted only for a gRPC unary mapping review."
+	}
 	switch args.Recipe {
+	case adminapi.ProposalGRPCUnaryMapping:
+		if scope.Question != adminapi.DiagnosisQuestionGRPC || !proposalPathLiteral(scope.Path) ||
+			!proposalRPC(in.RPC) || in.Pool != "" || in.Member != "" || in.ReadinessPath != "" || in.Rate != 0 {
+			return req, scope, "Diagnose the exact transcoded request and supply only the owner-confirmed replacement RPC."
+		}
 	case adminapi.ProposalBackendTLSName:
 		if scope.Question != "" || scope.RequestID == "" || in.Pool != "" || in.ReadinessPath != "" || in.Rate != 0 ||
 			!proposalText(in.Member, 261) || !proposalTLSName(in.ServerName) {
@@ -381,6 +402,13 @@ func proposalEvidence(f adminapi.Diagnosis, args adminapi.SelectiveProposal, now
 		return nil, time.Time{}, false
 	}
 	switch args.Recipe {
+	case adminapi.ProposalGRPCUnaryMapping:
+		ev := grpcMappingEvidence(f)
+		if ev != nil {
+			if expires, ok := proposalRequestEvidenceExpiry(f, "grpc_outcome", now); ok {
+				return []adminapi.DiagnosisEvidence{*ev}, expires, true
+			}
+		}
 	case adminapi.ProposalBackendTLSName:
 		if f.Code != adminapi.DiagnosisUpstreamErrorObserved || f.Conclusion != adminapi.ConclusionObserved ||
 			f.Attribution != adminapi.AttributionObserved {
@@ -586,6 +614,9 @@ func (s *Server) proposalScopeMatches(state MutationBaseline, live server.LiveSn
 	case adminapi.ProposalBackendTLSName:
 		return proposalOnlyBackendTLSName(state.Config, p.CandidateConfig, id, after) &&
 			proposalOnlyBackendTLSName(live.EffectiveConfig, p.CandidateEffective, id, after)
+	case adminapi.ProposalGRPCUnaryMapping:
+		return proposalOnlyGRPCMapping(state.Config, p.CandidateConfig, id, recipe.op.UnaryMapping) &&
+			proposalOnlyGRPCMapping(live.EffectiveConfig, p.CandidateEffective, id, recipe.op.UnaryMapping)
 	default:
 		return false
 	}
@@ -617,7 +648,8 @@ func proposalAssessmentAllowed(a patchPreviewResponse, recipe proposalRecipe, na
 	}
 	for _, change := range a.Lifecycle.Changes {
 		if change.Effective != "hot_reload" || change.Ignored || change.Reserved ||
-			name == adminapi.ProposalBackendTLSName && change.Path != "servers.*.locations.*.backend_tls.server_name" {
+			name == adminapi.ProposalBackendTLSName && change.Path != "servers.*.locations.*.backend_tls.server_name" ||
+			name == adminapi.ProposalGRPCUnaryMapping && !strings.HasPrefix(change.Path, "servers.*.locations.*.grpc_transcode.unary_mapping.") {
 			return false
 		}
 	}
@@ -645,7 +677,8 @@ func proposalAssessmentAllowed(a patchPreviewResponse, recipe proposalRecipe, na
 			return false
 		}
 		if name == adminapi.ProposalRouteTarget && delta.AudienceReasonCode != SharingAudienceReasonRouteTarget ||
-			name == adminapi.ProposalBackendTLSName && (delta.AudienceReasonCode != "" || delta.Reasons[0] != sharingBackendChanged) {
+			(name == adminapi.ProposalBackendTLSName || name == adminapi.ProposalGRPCUnaryMapping) &&
+				(delta.AudienceReasonCode != "" || delta.Reasons[0] != sharingBackendChanged) {
 			return false
 		}
 	} else if a.Sharing.RequiresAcknowledgement || len(a.Sharing.Entries) != 0 {
@@ -710,6 +743,10 @@ func proposalRecovery(mode string) string {
 }
 
 func selectivePatch(op patchRequest) *adminapi.SelectivePatchOperation {
+	if op.Op == grpcMappingOperation {
+		return &adminapi.SelectivePatchOperation{Op: op.Op, Listen: op.Listen, ServerNames: &op.ServerNames,
+			MatchType: op.MatchType, Path: op.Path, UnaryMapping: op.UnaryMapping}
+	}
 	if op.Op == "route_set_backend_tls_server_name" {
 		return &adminapi.SelectivePatchOperation{Op: op.Op, Listen: op.Listen, ServerNames: &op.ServerNames,
 			MatchType: op.MatchType, Path: op.Path, ServerName: op.ServerName}

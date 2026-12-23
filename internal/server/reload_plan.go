@@ -110,6 +110,7 @@ type ReloadPlan struct {
 
 	keepOpenEntries       []string
 	tlsNameReviewRoute    string
+	grpcMappingReview     bool
 	nextAccessFiles       *LoadedAccessFiles
 	pluginChanges         []PluginModuleChange
 	cacheCutover          *cachemeta.CutoverResult
@@ -526,7 +527,7 @@ func (p *ReloadPlan) prepareScopedPacing(ctx context.Context, dir pacingDirectio
 }
 
 func (p *ReloadPlan) pacingInputsUnchanged() bool {
-	if !p.pacingExternalInputsUnchanged() {
+	if !p.preparedExternalInputsUnchanged() {
 		return false
 	}
 	cfg := p.Candidate.Effective
@@ -545,7 +546,7 @@ func (p *ReloadPlan) pacingInputsUnchanged() bool {
 	return true
 }
 
-func (p *ReloadPlan) pacingExternalInputsUnchanged() bool {
+func (p *ReloadPlan) preparedExternalInputsUnchanged() bool {
 	if p.s.handlers.Load() == nil || p.nextAccessFiles == nil ||
 		!p.s.loadedAccessFiles.samePacingInputs(p.nextAccessFiles, p.Candidate.Effective) {
 		return false
@@ -571,6 +572,9 @@ func (p *ReloadPlan) pacingExternalInputsUnchanged() bool {
 func (p *ReloadPlan) Publish() (retirePrev func(), err error) {
 	if err := p.ctx.Err(); err != nil {
 		return nil, fmt.Errorf("publish: %w", err)
+	}
+	if p.grpcMappingReview && !p.preparedExternalInputsUnchanged() {
+		return nil, fmt.Errorf("prepared external inputs differ from the serving generation during the reviewed unary mapping change")
 	}
 	if err := p.PreparePacingPublication(); err != nil {
 		return nil, err

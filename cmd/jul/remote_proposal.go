@@ -34,11 +34,12 @@ func newRemoteProposalFlagSet() (*flag.FlagSet, *remoteCommon, *remoteProposalFl
 	fs.StringVar(&flags.reviewFile, "review-file", "", "saved JSON output from 'jul propose --json' (required with --export)")
 	fs.BoolVar(&flags.export, "export", false, "revalidate a saved review and print its typed handoff; does not apply or stage")
 	fs.BoolVar(&flags.nativeReview, "native-review", false, "revalidate a saved route-target review at the native handoff; does not approve or apply")
-	fs.StringVar(&flags.recipe, "recipe", "", "selective recipe: route_target, http_health_path, route_rate_limit, or backend_tls_server_name (omit for S1)")
+	fs.StringVar(&flags.recipe, "recipe", "", "selective recipe: route_target, http_health_path, route_rate_limit, backend_tls_server_name, or grpc_unary_mapping (omit for S1)")
 	fs.StringVar(&flags.intent.OwnerReference, "owner-reference", "", "operator-confirmed owner or approval reference")
 	fs.StringVar(&flags.intent.Pool, "pool", "", "intended existing pool for route_target")
 	fs.StringVar(&flags.intent.Member, "member", "", "exact failed member for http_health_path or backend_tls_server_name")
 	fs.StringVar(&flags.intent.ServerName, "server-name", "", "owner-confirmed backend identity for backend_tls_server_name")
+	fs.StringVar(&flags.intent.RPC, "rpc", "", "owner-confirmed replacement RPC for grpc_unary_mapping")
 	fs.StringVar(&flags.intent.ReadinessPath, "readiness-path", "", "owner-confirmed literal path for http_health_path")
 	fs.IntVar(&flags.intent.Rate, "rate", 0, "owner-confirmed positive requests per second for route_rate_limit")
 	common.bind(fs)
@@ -209,6 +210,14 @@ func renderSelectiveProposal(jsonOutput bool, request adminapi.RouteCorrectionPr
 			if p.Recipe == adminapi.ProposalBackendTLSName && (result.Patch.Op != "route_set_backend_tls_server_name" ||
 				result.Patch.ServerName != p.Intent.ServerName) {
 				return renderUsageError(jsonOutput, "propose", "the server returned a different backend TLS edit")
+			}
+			if p.Recipe == adminapi.ProposalGRPCUnaryMapping {
+				m := result.Patch.UnaryMapping
+				if result.Patch.Op != "route_set_grpc_unary_mapping" || m == nil || m.ToRPC != p.Intent.RPC ||
+					m.FromRPC != p.Edit.Before || m.Method != request.Finding.Scope.Method || m.Path != request.Finding.Scope.Path ||
+					len(p.Evidence) != 1 || p.Evidence[0].GRPC == nil || m.DescriptorSHA256 != p.Evidence[0].GRPC.Descriptor {
+					return renderUsageError(jsonOutput, "propose", "the server returned a different unary mapping edit")
+				}
 			}
 			patch = struct {
 				BaseVersion string                                  `json:"base_version"`

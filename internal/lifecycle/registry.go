@@ -701,6 +701,11 @@ func locationEntries() []Entry {
 		loc+"grpc_transcode.streaming",
 		loc+"grpc_transcode.target",
 		loc+"grpc_transcode.tls",
+		loc+"grpc_transcode.unary_mapping.descriptor_sha256",
+		loc+"grpc_transcode.unary_mapping.from_rpc",
+		loc+"grpc_transcode.unary_mapping.method",
+		loc+"grpc_transcode.unary_mapping.path",
+		loc+"grpc_transcode.unary_mapping.to_rpc",
 		loc+"grpc_transcode.use_reflection",
 	)...)
 	out = append(out, hotGroup(SubWAF, reasonWAFRebuild,

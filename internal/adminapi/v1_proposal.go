@@ -11,6 +11,7 @@ const (
 	ProposalHealthPath        = "http_health_path"
 	ProposalRouteRate         = "route_rate_limit"
 	ProposalBackendTLSName    = "backend_tls_server_name"
+	ProposalGRPCUnaryMapping  = "grpc_unary_mapping"
 )
 
 // SelectiveProposal is a closed recipe invocation; it cannot carry patch operations.
@@ -28,6 +29,7 @@ type ProposalIntent struct {
 	Member         string `json:"member,omitempty"`
 	ReadinessPath  string `json:"readiness_path,omitempty"`
 	ServerName     string `json:"server_name,omitempty"`
+	RPC            string `json:"rpc,omitempty"`
 	Rate           int    `json:"rate,omitempty"`
 }
 
@@ -74,15 +76,24 @@ type NativeSharingIntent struct {
 }
 
 type SelectivePatchOperation struct {
-	Op          string               `json:"op"`
-	Listen      string               `json:"listen,omitempty"`
-	ServerNames *[]string            `json:"server_names,omitempty"`
-	MatchType   string               `json:"match_type,omitempty"`
-	Path        string               `json:"path,omitempty"`
-	Upstream    string               `json:"upstream,omitempty"`
-	ServerName  string               `json:"server_name,omitempty"`
-	HealthCheck *ProposalHealthCheck `json:"health_check,omitempty"`
-	RateLimit   *ProposalRateLimit   `json:"rate_limit,omitempty"`
+	Op           string                `json:"op"`
+	Listen       string                `json:"listen,omitempty"`
+	ServerNames  *[]string             `json:"server_names,omitempty"`
+	MatchType    string                `json:"match_type,omitempty"`
+	Path         string                `json:"path,omitempty"`
+	Upstream     string                `json:"upstream,omitempty"`
+	ServerName   string                `json:"server_name,omitempty"`
+	HealthCheck  *ProposalHealthCheck  `json:"health_check,omitempty"`
+	RateLimit    *ProposalRateLimit    `json:"rate_limit,omitempty"`
+	UnaryMapping *ProposalUnaryMapping `json:"unary_mapping,omitempty"`
+}
+
+type ProposalUnaryMapping struct {
+	DescriptorSHA256 string `json:"descriptor_sha256"`
+	Method           string `json:"method"`
+	Path             string `json:"path"`
+	FromRPC          string `json:"from_rpc"`
+	ToRPC            string `json:"to_rpc"`
 }
 
 type ProposalHealthCheck struct {

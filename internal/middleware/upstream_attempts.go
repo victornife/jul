@@ -42,6 +42,17 @@ type UpstreamAttempts struct {
 	Responder    string
 	RouteID      string
 	NotAttempted string
+	GRPC         GRPCRequestOutcome
+}
+
+// GRPCRequestOutcome records protocol evidence without retaining messages or metadata.
+type GRPCRequestOutcome struct {
+	Mode       string
+	Outcome    string
+	RPC        string
+	Descriptor string
+	Status     string
+	Backend    string
 }
 
 // Recorded returns the attempts retained in order.
@@ -157,6 +168,14 @@ func RecordServingRoute(ctx context.Context, id string) {
 	if scope := requestScopeFrom(ctx); scope != nil && scope.attempts != nil {
 		scope.attempts.mu.Lock()
 		scope.attempts.v.RouteID = id
+		scope.attempts.mu.Unlock()
+	}
+}
+
+func RecordGRPCOutcome(ctx context.Context, outcome GRPCRequestOutcome) {
+	if scope := requestScopeFrom(ctx); scope != nil && scope.attempts != nil {
+		scope.attempts.mu.Lock()
+		scope.attempts.v.GRPC = outcome
 		scope.attempts.mu.Unlock()
 	}
 }

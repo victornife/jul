@@ -24,8 +24,10 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 
 	"jul/internal/config"
 	"jul/internal/middleware"
@@ -101,7 +103,7 @@ func startGRPCEcho(t testing.TB) string {
 // startGRPCProxyFront builds the gRPC passthrough handler for backendAddr and
 // serves it over h2c on a fresh listener, returning the front address and the
 // stream counter the handler increments per forwarded call.
-func startGRPCProxyFront(t testing.TB, backendAddr string) (string, *atomic.Int64) {
+func startGRPCProxyFront(t testing.TB, backendAddr string, sinks ...middleware.AccessSink) (string, *atomic.Int64) {
 	t.Helper()
 	var streams atomic.Int64
 	loc := config.LocationConfig{
@@ -111,6 +113,9 @@ func startGRPCProxyFront(t testing.TB, backendAddr string) (string, *atomic.Int6
 	h, err := NewGRPCProxy(context.Background(), config.ServerConfig{}, loc, map[string]config.UpstreamConfig{}, nil, grpcTestLogger(), func() { streams.Add(1) })
 	if err != nil {
 		t.Fatalf("NewGRPCProxy: %v", err)
+	}
+	if len(sinks) > 0 {
+		h = middleware.AccessLog(sinks...)(h)
 	}
 
 	front, err := net.Listen("tcp", "127.0.0.1:0")
@@ -141,6 +146,55 @@ func dialGRPC(t testing.TB, addr string) *grpc.ClientConn {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	return conn
+}
+
+func TestNativeGRPCProxyRetainsCompletedStatus(t *testing.T) {
+	backend, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := grpc.NewServer(grpc.ForceServerCodec(rawCodec{}), grpc.UnknownServiceHandler(func(_ any, stream grpc.ServerStream) error {
+		if method, _ := grpc.MethodFromServerStream(stream); method == "/echo.EchoService/Unavailable" {
+			return status.Error(codes.Unavailable, "backend application refused the call")
+		}
+		return echoStream(nil, stream)
+	}))
+	go func() { _ = srv.Serve(backend) }()
+	t.Cleanup(srv.Stop)
+	records := make(chan middleware.AccessRecord, 3)
+	addr, _ := startGRPCProxyFront(t, backend.Addr().String(), sinkFunc(func(r middleware.AccessRecord) { records <- r }))
+	conn := dialGRPC(t, addr)
+	for _, step := range []struct {
+		method, outcome, code string
+		client                codes.Code
+	}{
+		{"Echo", "application_status", "OK", codes.OK},
+		{"Unavailable", "application_status", "Unavailable", codes.Unavailable},
+		{"Offline", "transport_failure", "", codes.Unknown},
+	} {
+		t.Run(step.method, func(t *testing.T) {
+			if step.method == "Offline" {
+				srv.Stop()
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			var reply []byte
+			err := conn.Invoke(ctx, "/echo.EchoService/"+step.method, []byte("ping"), &reply)
+			if step.outcome != "transport_failure" && status.Code(err) != step.client || step.outcome == "transport_failure" && err == nil {
+				t.Fatalf("client call returned %v, expected %s", err, step.client)
+			}
+			select {
+			case record := <-records:
+				got := record.Upstream.GRPC
+				if got.Mode != "native" || got.Outcome != step.outcome || got.Status != step.code ||
+					got.RPC != "echo.EchoService."+step.method || got.Backend != backend.Addr().String() {
+					t.Fatalf("protocol outcome = %+v, want %s / %s", got, step.outcome, step.code)
+				}
+			case <-ctx.Done():
+				t.Fatal("completed exchange did not produce access evidence")
+			}
+		})
+	}
 }
 
 func TestLongLivedNativeGRPCReloadAndShutdown(t *testing.T) {

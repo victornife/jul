@@ -3,7 +3,10 @@
 
 package admin
 
-import "jul/internal/config"
+import (
+	"jul/internal/adminapi"
+	"jul/internal/config"
+)
 
 // This file holds the wire/DTO types for the structured configuration-patch API
 // (the `/api/config/patch` surface). They are the JSON envelope and per-operation
@@ -67,20 +70,21 @@ type patchRequest struct {
 	WebSocketUpstreamProtocol *string `json:"websocket_upstream_protocol,omitempty"`
 
 	// Operation payloads (only the field relevant to Op is read).
-	Target              string                `json:"target,omitempty"`                // route_set_target: new proxy_pass
-	ServerName          string                `json:"server_name,omitempty"`           // route_set_backend_tls_server_name
-	Enabled             *bool                 `json:"enabled,omitempty"`               // route_toggle_cache / route_toggle_rate_limit / server_toggle_http3 / server_toggle_h2c / location_toggle_require_client_cert
-	Withdrawn           *bool                 `json:"withdrawn,omitempty"`             // location_set_withdrawn: stage-0 withdrawal gate
-	RateLimit           *rateLimitPatch       `json:"rate_limit,omitempty"`            // route_set_rate_limit
-	QuotaPolicyName     string                `json:"quota_policy_name,omitempty"`     // quota_policy_remove
-	QuotaPolicy         *quotaPolicyPatch     `json:"quota_policy,omitempty"`          // quota_policy_set
-	RouteQuota          *routeQuotaPatch      `json:"route_quota,omitempty"`           // route_set_quota_policy
-	AdmissionPolicyName string                `json:"admission_policy_name,omitempty"` // admission_policy_remove
-	AdmissionPolicy     *admissionPolicyPatch `json:"admission_policy,omitempty"`      // admission_policy_set
-	RouteAdmission      *routeAdmissionPatch  `json:"route_admission,omitempty"`       // route_set_admission_policy
-	Address             string                `json:"address,omitempty"`               // upstream_add_backend / upstream_remove_backend
-	Weight              int                   `json:"weight,omitempty"`                // upstream_add_backend (defaults to 1)
-	Strategy            string                `json:"strategy,omitempty"`              // upstream_set_strategy
+	Target              string                         `json:"target,omitempty"`                // route_set_target: new proxy_pass
+	ServerName          string                         `json:"server_name,omitempty"`           // route_set_backend_tls_server_name
+	UnaryMapping        *adminapi.ProposalUnaryMapping `json:"unary_mapping,omitempty"`         // route_set_grpc_unary_mapping
+	Enabled             *bool                          `json:"enabled,omitempty"`               // route_toggle_cache / route_toggle_rate_limit / server_toggle_http3 / server_toggle_h2c / location_toggle_require_client_cert
+	Withdrawn           *bool                          `json:"withdrawn,omitempty"`             // location_set_withdrawn: stage-0 withdrawal gate
+	RateLimit           *rateLimitPatch                `json:"rate_limit,omitempty"`            // route_set_rate_limit
+	QuotaPolicyName     string                         `json:"quota_policy_name,omitempty"`     // quota_policy_remove
+	QuotaPolicy         *quotaPolicyPatch              `json:"quota_policy,omitempty"`          // quota_policy_set
+	RouteQuota          *routeQuotaPatch               `json:"route_quota,omitempty"`           // route_set_quota_policy
+	AdmissionPolicyName string                         `json:"admission_policy_name,omitempty"` // admission_policy_remove
+	AdmissionPolicy     *admissionPolicyPatch          `json:"admission_policy,omitempty"`      // admission_policy_set
+	RouteAdmission      *routeAdmissionPatch           `json:"route_admission,omitempty"`       // route_set_admission_policy
+	Address             string                         `json:"address,omitempty"`               // upstream_add_backend / upstream_remove_backend
+	Weight              int                            `json:"weight,omitempty"`                // upstream_add_backend (defaults to 1)
+	Strategy            string                         `json:"strategy,omitempty"`              // upstream_set_strategy
 	// Hash is the [upstreams.hash] block for upstream_set_strategy and
 	// upstream_add with strategy consistent_hash. It is required by that
 	// strategy and rejected with any other.

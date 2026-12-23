@@ -4,8 +4,8 @@
   "generated_by": "internal/configcontract",
   "regenerate_command": "make config-contract-generate",
   "counts": {
-    "schema_paths": 562,
-    "schema_leaves": 470,
+    "schema_paths": 568,
+    "schema_leaves": 475,
     "resources": 9
   },
   "capability_build_tags": {
@@ -3735,6 +3735,81 @@
       ],
       "description": "TLS dials the backend over TLS; otherwise plaintext HTTP/2 (h2c)",
       "anchor": "servers-x-locations-x-grpc_transcode-tls"
+    },
+    "servers.*.locations.*.grpc_transcode.unary_mapping.descriptor_sha256": {
+      "kind": "scalar",
+      "scalar": "string",
+      "go_type": "string",
+      "optional": false,
+      "dynamic": true,
+      "subsystem": "grpc_transcode",
+      "lifecycle_class": "hot_reload",
+      "lifecycle_reason": "the handler tree is rebuilt from the effective config on each successful reload",
+      "capabilities": [
+        "grpc"
+      ],
+      "description": "DescriptorSHA256 is the deterministic identity of the file-backed descriptors",
+      "anchor": "servers-x-locations-x-grpc_transcode-unary_mapping-descriptor_sha256"
+    },
+    "servers.*.locations.*.grpc_transcode.unary_mapping.from_rpc": {
+      "kind": "scalar",
+      "scalar": "string",
+      "go_type": "string",
+      "optional": false,
+      "dynamic": true,
+      "subsystem": "grpc_transcode",
+      "lifecycle_class": "hot_reload",
+      "lifecycle_reason": "the handler tree is rebuilt from the effective config on each successful reload",
+      "capabilities": [
+        "grpc"
+      ],
+      "description": "FromRPC is the reviewed original fully qualified protobuf method name",
+      "anchor": "servers-x-locations-x-grpc_transcode-unary_mapping-from_rpc"
+    },
+    "servers.*.locations.*.grpc_transcode.unary_mapping.method": {
+      "kind": "scalar",
+      "scalar": "string",
+      "go_type": "string",
+      "optional": false,
+      "dynamic": true,
+      "subsystem": "grpc_transcode",
+      "lifecycle_class": "hot_reload",
+      "lifecycle_reason": "the handler tree is rebuilt from the effective config on each successful reload",
+      "capabilities": [
+        "grpc"
+      ],
+      "description": "Method is the existing binding's exact HTTP verb",
+      "anchor": "servers-x-locations-x-grpc_transcode-unary_mapping-method"
+    },
+    "servers.*.locations.*.grpc_transcode.unary_mapping.path": {
+      "kind": "scalar",
+      "scalar": "string",
+      "go_type": "string",
+      "optional": false,
+      "dynamic": true,
+      "subsystem": "grpc_transcode",
+      "lifecycle_class": "hot_reload",
+      "lifecycle_reason": "the handler tree is rebuilt from the effective config on each successful reload",
+      "capabilities": [
+        "grpc"
+      ],
+      "description": "Path is the existing binding's literal HTTP path",
+      "anchor": "servers-x-locations-x-grpc_transcode-unary_mapping-path"
+    },
+    "servers.*.locations.*.grpc_transcode.unary_mapping.to_rpc": {
+      "kind": "scalar",
+      "scalar": "string",
+      "go_type": "string",
+      "optional": false,
+      "dynamic": true,
+      "subsystem": "grpc_transcode",
+      "lifecycle_class": "hot_reload",
+      "lifecycle_reason": "the handler tree is rebuilt from the effective config on each successful reload",
+      "capabilities": [
+        "grpc"
+      ],
+      "description": "ToRPC is a compatible unary method name in the same descriptor set",
+      "anchor": "servers-x-locations-x-grpc_transcode-unary_mapping-to_rpc"
     },
     "servers.*.locations.*.grpc_transcode.use_reflection": {
       "kind": "scalar",

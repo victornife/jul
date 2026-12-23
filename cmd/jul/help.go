@@ -999,6 +999,7 @@ func allHelpTopics() []helpTopic {
 				"jul diagnose --question waf (--event-id ID | --request-id HINT | --trace-id HINT) [--json]",
 				"jul diagnose --question reload --apply-id ID [--target-version VERSION] [--target-boot BOOT_ID] [--json]",
 				"jul diagnose --question tls --listen LISTEN --sni NAME [--tls-check] [--json]",
+				"jul diagnose --question grpc --host HOST --path PATH --request-id ID [--json]",
 				"Use --scheme https when the diagnosed request arrived over TLS; the default is http.",
 			},
 			Scope:        "Remote (/api/v1/diagnose) · requires status:read. Request evidence needs observability:read and cache decisions need cache:inspect. Only --tls-check opens a connection and requires diagnose:tls-check.",

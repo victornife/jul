@@ -17,10 +17,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"jul/internal/backendtls"
 	"jul/internal/config"
+	"jul/internal/middleware"
 	"jul/internal/upstream"
 
 	"google.golang.org/grpc"
@@ -28,6 +30,7 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/stats"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -185,6 +188,9 @@ func New(ctx context.Context, cfg config.GRPCTranscodeConfig, pool *upstream.Poo
 	}
 
 	if cfg.UseReflection {
+		if cfg.UnaryMapping != nil {
+			return nil, fmt.Errorf("grpc_transcode %s: unary_mapping requires a file-backed descriptor_set", cfg.Target)
+		}
 		timeout := opts.reflectTimeout
 		if timeout <= 0 {
 			timeout = 10 * time.Second
@@ -218,7 +224,7 @@ func New(ctx context.Context, cfg config.GRPCTranscodeConfig, pool *upstream.Poo
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("grpc_transcode %s: %w", cfg.Target, err)
 		}
-		routes, descriptorIdentity, err = loadRoutesFromFile(cfg.DescriptorSet)
+		routes, descriptorIdentity, err = loadRoutesFromFile(ctx, cfg.DescriptorSet, cfg.UnaryMapping)
 		if err != nil {
 			return nil, fmt.Errorf("grpc_transcode %s: %w", cfg.Target, err)
 		}
@@ -584,15 +590,35 @@ func (t *Transcoder) firstConn() (*grpc.ClientConn, error) {
 	return t.connFor(b.Identity(), b.LogicalID())
 }
 
-// dial creates a lazy gRPC client connection to addr over TLS or plaintext
-// HTTP/2 (h2c). The passthrough scheme dials the address directly without name
-// resolution.
-//
-// When a backend TLS policy is resolved, its config decides the trust roots,
-// the client certificate, the verified name and any peer identities. A nil
-// policy yields exactly the previous behaviour — a TLS 1.2 floor and platform
-// roots — because that is what ClientConfig returns for no policy. The address
-// is only where to dial; the policy decides who must answer.
+type grpcWireKey struct{}
+type grpcWireEvidence struct {
+	trailer atomic.Bool
+	details atomic.Bool
+}
+
+type grpcWireStats struct{}
+
+func (grpcWireStats) TagRPC(ctx context.Context, _ *stats.RPCTagInfo) context.Context {
+	return ctx
+}
+
+func (grpcWireStats) HandleRPC(ctx context.Context, event stats.RPCStats) {
+	if trailer, ok := event.(*stats.InTrailer); ok {
+		if evidence, ok := ctx.Value(grpcWireKey{}).(*grpcWireEvidence); ok {
+			evidence.details.Store(len(trailer.Trailer.Get("grpc-status-details-bin")) > 0)
+			evidence.trailer.Store(true)
+		}
+	}
+}
+
+func (grpcWireStats) TagConn(ctx context.Context, _ *stats.ConnTagInfo) context.Context {
+	return ctx
+}
+
+func (grpcWireStats) HandleConn(context.Context, stats.ConnStats) {}
+
+// dial creates a lazy gRPC client connection over TLS or h2c. The passthrough
+// scheme dials the address directly; the TLS policy determines who must answer.
 func dial(addr string, useTLS bool, policy *backendtls.Policy) (*grpc.ClientConn, error) {
 	var creds credentials.TransportCredentials
 	if useTLS {
@@ -600,7 +626,8 @@ func dial(addr string, useTLS bool, policy *backendtls.Policy) (*grpc.ClientConn
 	} else {
 		creds = insecure.NewCredentials()
 	}
-	conn, err := grpc.NewClient("passthrough:///"+addr, grpc.WithTransportCredentials(creds))
+	conn, err := grpc.NewClient("passthrough:///"+addr, grpc.WithTransportCredentials(creds),
+		grpc.WithStatsHandler(grpcWireStats{}))
 	if err != nil {
 		return nil, fmt.Errorf("dial grpc backend %q: %w", addr, err)
 	}
@@ -608,13 +635,18 @@ func dial(addr string, useTLS bool, policy *backendtls.Policy) (*grpc.ClientConn
 }
 
 func (t *Transcoder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	diagnostic := middleware.GRPCRequestOutcome{Mode: "transcoded", Descriptor: t.descriptorIdentity}
 	if len(r.Header.Values("Authorization")) > 1 {
+		diagnostic.Outcome = "mapping_rejected"
+		middleware.RecordGRPCOutcome(r.Context(), diagnostic)
 		t.writeError(w, http.StatusBadRequest, "ambiguous Authorization fields")
 		t.report("", http.StatusBadRequest)
 		return
 	}
 	rt, vars := t.match(r.Method, r.URL.Path)
 	if rt == nil {
+		diagnostic.Outcome = "mapping_rejected"
+		middleware.RecordGRPCOutcome(r.Context(), diagnostic)
 		t.writeError(w, http.StatusNotFound, "no transcoding route matches "+r.Method+" "+r.URL.Path)
 		t.report("", http.StatusNotFound)
 		return
@@ -622,6 +654,9 @@ func (t *Transcoder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	method := string(rt.method.FullName())
 
 	if rt.streaming {
+		diagnostic.Outcome = "unqualified_streaming"
+		diagnostic.RPC = method
+		middleware.RecordGRPCOutcome(r.Context(), diagnostic)
 		t.serveStreamingRoute(w, r, rt, vars, method)
 		return
 	}
@@ -669,8 +704,11 @@ func (t *Transcoder) serveStreamingRoute(w http.ResponseWriter, r *http.Request,
 // the response is fully unmarshalled before a byte is written, so the retry
 // boundary is the whole call rather than a point inside a stream.
 func (t *Transcoder) serveUnary(w http.ResponseWriter, r *http.Request, rt *route, vars map[string]string, method string) {
+	diagnostic := middleware.GRPCRequestOutcome{Mode: "transcoded", RPC: method, Descriptor: t.descriptorIdentity}
+	defer func() { middleware.RecordGRPCOutcome(r.Context(), diagnostic) }()
 	req := dynamicpb.NewMessage(rt.method.Input())
 	if err := t.buildRequest(req, rt, vars, r); err != nil {
+		diagnostic.Outcome = "mapping_rejected"
 		code := requestErrorStatus(err)
 		t.writeError(w, code, err.Error())
 		t.report(method, code)
@@ -682,6 +720,7 @@ func (t *Transcoder) serveUnary(w http.ResponseWriter, r *http.Request, rt *rout
 	rr.Key = t.pool.AffinityKey(r)
 	_, err := t.pool.Do(r.Context(), rr,
 		func(ctx context.Context, b upstream.Attempt, n int) upstream.AttemptResult {
+			diagnostic.Backend, diagnostic.Outcome, diagnostic.Status = b.Address, "transport_failure", ""
 			conn, cerr := t.connFor(b.Identity(), b.LogicalID())
 			if cerr != nil {
 				t.pool.RecordAttempt(b, upstream.ClassifyAttemptError(cerr, r.Context(), ctx))
@@ -690,8 +729,20 @@ func (t *Transcoder) serveUnary(w http.ResponseWriter, r *http.Request, rt *rout
 			// A fresh output message per attempt: reusing one would let a
 			// partially unmarshalled failed response merge into the next.
 			out := dynamicpb.NewMessage(rt.method.Output())
-			if ierr := conn.Invoke(outgoingContext(r.WithContext(ctx)), grpcMethodPath(rt.method), req, out); ierr != nil {
+			wire := &grpcWireEvidence{}
+			call := context.WithValue(outgoingContext(r.WithContext(ctx)), grpcWireKey{}, wire)
+			if ierr := conn.Invoke(call, grpcMethodPath(rt.method), req, out); ierr != nil {
 				code := status.Code(ierr)
+				switch {
+				case ctx.Err() != nil:
+					diagnostic.Outcome = "unattributed"
+				// grpc-go can synthesize Unknown without grpc-status, and
+				// Internal when the status details contradict the wire code.
+				case wire.trailer.Load() && !wire.details.Load() && code > codes.OK && code <= codes.Unauthenticated && code != codes.Unknown:
+					diagnostic.Outcome, diagnostic.Status = "application_status", code.String()
+				case wire.trailer.Load() || code != codes.Unavailable:
+					diagnostic.Outcome = "unattributed"
+				}
 				t.pool.RecordAttempt(b, classifyGRPCAttempt(ierr, r.Context(), ctx))
 				// Only Unavailable means "this backend could not take the
 				// call". Every other code is the application's answer, and
@@ -700,10 +751,14 @@ func (t *Transcoder) serveUnary(w http.ResponseWriter, r *http.Request, rt *rout
 				return upstream.AttemptResult{Err: ierr, Terminal: code != codes.Unavailable}
 			}
 			t.pool.RecordAttempt(b, upstream.SuccessfulAttempt())
+			diagnostic.Outcome, diagnostic.Status = "application_status", codes.OK.String()
 			resp = out
 			return upstream.AttemptResult{}
 		})
 	if err != nil {
+		if diagnostic.Outcome == "" {
+			diagnostic.Outcome = "no_eligible_backend"
+		}
 		code, msg := unaryErrorResponse(err)
 		t.writeError(w, code, msg)
 		t.report(method, code)

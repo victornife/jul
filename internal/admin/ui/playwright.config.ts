@@ -78,7 +78,7 @@ export default defineConfig({
     },
     {
       name: "diagnose-real-server",
-      testMatch: ["e2e/diagnose-real-server.spec.ts"],
+      testMatch: ["e2e/diagnose-real-server.spec.ts", "e2e/diagnose-grpc-real-server.spec.ts"],
       use: { ...devices["Desktop Chrome"] },
     },
     {

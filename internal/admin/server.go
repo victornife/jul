@@ -121,6 +121,7 @@ type ApplyRequestContext struct {
 	CacheCutover string
 	// TLSNameReviewRoute fences prepared handler inputs for a bound TLS-name apply.
 	TLSNameReviewRoute string
+	GRPCMappingReview  bool
 
 	// StartedAt is the wall-clock time the handler admitted the operation. It
 	// is recorded on the terminal ledger record so a browser can observe when

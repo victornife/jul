@@ -297,3 +297,80 @@ descriptor discovery cannot reach a backend that live traffic would refuse.
 
 Without a block the previous behaviour is unchanged: a TLS 1.2 floor and the
 platform trust store.
+
+## Pinned unary mapping correction
+
+An optional `[servers.locations.grpc_transcode.unary_mapping]` block replaces
+the RPC selected by one existing literal HTTP binding. Set `method`, `path`,
+`from_rpc`, and `to_rpc` to the exact HTTP method, literal path, and fully
+qualified protobuf method names, and `descriptor_sha256` to the identity of
+the reviewed file-backed descriptor set. The identity hashes its deterministic
+protobuf representation with files ordered by name.
+
+The correction preserves the HTTP path, body mapping and descriptor set.
+Handler preparation refuses a changed descriptor, a competing binding,
+reflection, streaming, different input or output message types, or different
+declared idempotency. Remove the block and publish the previous configuration
+to restore the original RPC selection.
+
+## Diagnose a completed exchange and review its mapping
+
+Use a `grpc` build with access-log retention enabled. Give the original
+request a unique `X-Request-ID`; Diagnose does not send another request to
+the backend. Use that ID and the original method, host, path, scheme and
+listener in `jul diagnose --question grpc` or in **Operations → Diagnose**.
+The result names the stable route and separates native passthrough from
+transcoding. It never includes request bodies, gRPC messages or metadata.
+
+| Evidence | Finding and next step |
+| --- | --- |
+| Transcoder rejected the binding or request before dispatch | `grpc.mapping_rejected`; check the method, binding and body locally. No backend status is attributed. |
+| Connection or stream failed without attributable application status | `grpc.transport_failure`; check backend health and transport separately. |
+| A backend returned a complete, attributable gRPC status | `grpc.application_status`; compare the RPC and status with the operation approved by the service owner. Only a completed transcoded unary outcome can support a mapping review. |
+| Missing, expired, ambiguous, denied, or inconclusive evidence | No RPC or responder is inferred. In particular, a synthesized status, canceled call, or a transcoded stream does not prove an application status. |
+| Binary lacks `grpc` | `grpc.capability_unavailable`; use a build that includes the feature. |
+
+For a supported transcoded exchange, require `status:read`,
+`observability:read`, `config:write`, and `config:raw` to create the review.
+The owner confirms the replacement protobuf RPC name; the observed status is
+not itself proof that the mapping was wrong.
+
+```bash
+jul diagnose --question grpc --method POST --host localhost:8080 \
+  --path /v1/echo --request-id mapping-before --json > finding.json
+jul propose --diagnosis-file finding.json --recipe grpc_unary_mapping \
+  --owner-reference approved-service-change --rpc echo.EchoService.Replacement \
+  --json > review.json
+jul propose --diagnosis-file finding.json --review-file review.json \
+  --export --json > handoff.json
+```
+
+Use `--endpoint` and the credentials for the same disposable admin target on
+all three commands. The service must actually implement `Replacement`, and its
+method declaration must be included in the file descriptor without adding a
+second binding for `POST /v1/echo`.
+
+Compare the native diff and plan before approving: exactly one literal
+binding changes RPC selection. The base, authority, route, request and
+installed descriptor must still agree. Reflection, an existing override,
+rewrites, an ambiguous binding or a streaming or incompatible replacement
+are refused. Review and export do not publish. For `managed`, use the bound
+native preview and explicitly acknowledge exchange retirement before applying;
+wait for the terminal receipt. For `file_owned`, the source owner validates and
+publishes the reviewed candidate separately. Send a fresh request and check the
+new RPC and its distinct application result; check the unchanged GET binding
+separately. Review and republish the prior source or use native History rollback,
+then confirm recovery with another fresh request rather than relying on the
+write response.
+
+Run the disposable fixture from `internal/admin/ui`:
+
+```bash
+npx playwright test --project=diagnose-real-server e2e/diagnose-grpc-real-server.spec.ts --workers=1
+```
+
+It builds Jul with `grpc console` and starts a loopback backend with distinct
+RPC replies. In both authorities it checks the bound candidate and evidence
+parity, then publishes and restores through the native owner path. It also
+checks that changing an unrelated descriptor's bytes at the same path does
+not publish a managed mapping correction. No provider is used.

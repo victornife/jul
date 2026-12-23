@@ -851,6 +851,22 @@ type GRPCTranscodeConfig struct {
 	// MaxMessageSize caps a single encoded message (a JSON request frame or a
 	// gRPC reply). Zero applies the 4 MiB default; the maximum is 16 MiB.
 	MaxMessageSize Size `toml:"max_message_size"`
+	// UnaryMapping replaces one existing literal HTTP binding's RPC without
+	// changing its path, request body mapping or descriptor set.
+	UnaryMapping *GRPCUnaryMapping `toml:"unary_mapping"`
+}
+
+type GRPCUnaryMapping struct {
+	// DescriptorSHA256 is the deterministic identity of the file-backed descriptors.
+	DescriptorSHA256 string `toml:"descriptor_sha256"`
+	// Method is the existing binding's exact HTTP verb.
+	Method string `toml:"method"`
+	// Path is the existing binding's literal HTTP path.
+	Path string `toml:"path"`
+	// FromRPC is the reviewed original fully qualified protobuf method name.
+	FromRPC string `toml:"from_rpc"`
+	// ToRPC is a compatible unary method name in the same descriptor set.
+	ToRPC string `toml:"to_rpc"`
 }
 
 // RewriteConfig is a regex rewrite rule.

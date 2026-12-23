@@ -11,10 +11,78 @@ import (
 	"strings"
 	"testing"
 
+	"jul/internal/config"
+
+	"google.golang.org/genproto/googleapis/api/annotations"
 	refv1 "google.golang.org/grpc/reflection/grpc_reflection_v1"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/descriptorpb"
 )
+
+func TestPinnedUnaryMappingChangesOnlyReviewedBinding(t *testing.T) {
+	f := echoFileDescriptorProto(t)
+	svc := f.Service[0]
+	dst := proto.Clone(svc.Method[0]).(*descriptorpb.MethodDescriptorProto)
+	dst.Name, dst.Options = proto.String("Replacement"), nil
+	svc.Method = append(svc.Method, dst)
+	ds := &descriptorpb.FileDescriptorSet{File: []*descriptorpb.FileDescriptorProto{f}}
+	digest, err := descriptorIdentity(ds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := config.GRPCUnaryMapping{
+		DescriptorSHA256: digest, Method: "POST", Path: "/v1/echo",
+		FromRPC: "echo.EchoService.Echo", ToRPC: "echo.EchoService.Replacement",
+	}
+	routes, installed, err := routesAndIdentity(ds, &want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tc := Transcoder{routes: routes}
+	binding, _ := tc.match("POST", "/v1/echo")
+	control, _ := tc.match("GET", "/v1/echo/id")
+	if installed != digest || binding == nil || binding.body != "*" || string(binding.method.FullName()) != want.ToRPC ||
+		control == nil || string(control.method.FullName()) != want.FromRPC {
+		t.Fatalf("mapping or control changed incorrectly: %+v, %+v", binding, control)
+	}
+
+	for _, test := range []struct {
+		name string
+		edit func(*descriptorpb.FileDescriptorSet, *config.GRPCUnaryMapping)
+	}{
+		{"stale", func(_ *descriptorpb.FileDescriptorSet, m *config.GRPCUnaryMapping) {
+			m.DescriptorSHA256 = strings.Repeat("0", 64)
+		}},
+		{"streaming", func(set *descriptorpb.FileDescriptorSet, _ *config.GRPCUnaryMapping) {
+			set.File[0].Service[0].Method[1].ServerStreaming = proto.Bool(true)
+		}},
+		{"incompatible", func(set *descriptorpb.FileDescriptorSet, _ *config.GRPCUnaryMapping) {
+			set.File[0].Service[0].Method[1].InputType = proto.String(".echo.EchoReply")
+		}},
+		{"ambiguous", func(set *descriptorpb.FileDescriptorSet, _ *config.GRPCUnaryMapping) {
+			opts := &descriptorpb.MethodOptions{}
+			proto.SetExtension(opts, annotations.E_Http, &annotations.HttpRule{
+				Pattern: &annotations.HttpRule_Post{Post: "/v1/{id}"},
+			})
+			set.File[0].Service[0].Method[1].Options = opts
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			input := proto.Clone(ds).(*descriptorpb.FileDescriptorSet)
+			mapping := want
+			test.edit(input, &mapping)
+			if test.name != "stale" {
+				mapping.DescriptorSHA256, err = descriptorIdentity(input)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, _, err := routesAndIdentity(input, &mapping); err == nil {
+				t.Fatal("unsafe mapping accepted")
+			}
+		})
+	}
+}
 
 func TestDescriptorSetRejectsOversizedFileBeforeDecode(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "oversized.pb")
@@ -28,7 +96,7 @@ func TestDescriptorSetRejectsOversizedFileBeforeDecode(t *testing.T) {
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := loadRoutesFromFile(path); err == nil || !strings.Contains(err.Error(), "at most") {
+	if _, _, err := loadRoutesFromFile(t.Context(), path, nil); err == nil || !strings.Contains(err.Error(), "byte limit") {
 		t.Fatalf("oversized descriptor result = %v", err)
 	}
 }
@@ -53,7 +121,7 @@ func TestDescriptorIdentityTracksLoadedMethods(t *testing.T) {
 		if err := os.WriteFile(path, raw, 0600); err != nil {
 			t.Fatal(err)
 		}
-		_, identity, err := loadRoutesFromFile(path)
+		_, identity, err := loadRoutesFromFile(t.Context(), path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -102,7 +170,7 @@ func TestDescriptorIdentityTracksDuplicateFileWinner(t *testing.T) {
 	}
 	var identities []string
 	for i, order := range orders {
-		routes, identity, err := routesAndIdentity(makeSet(order))
+		routes, identity, err := routesAndIdentity(makeSet(order), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
