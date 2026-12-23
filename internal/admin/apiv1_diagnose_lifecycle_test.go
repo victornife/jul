@@ -89,6 +89,50 @@ func TestDiagnoseLifecycleBindsOneCompletedExchange(t *testing.T) {
 	}
 }
 
+func TestDiagnoseLifecycleDistinguishesMissingAndBoundedTailEvidence(t *testing.T) {
+	const body = `{"question":"lifecycle","host":"127.0.0.1","path":"/api/","request_id":"missing"}`
+	for _, tc := range []struct {
+		name, want, detail string
+		disabled           bool
+		entries            []observability.LogEntry
+	}{
+		{
+			name: "disabled", want: adminapi.DiagnosisObservationUnavailable,
+			detail: "disabled or unavailable", disabled: true,
+		},
+		{
+			name: "full with no match", want: adminapi.DiagnosisObservationUnavailable,
+			detail: "may have been evicted", entries: make([]observability.LogEntry, diagnose.MaxRecords),
+		},
+		{
+			name: "over byte budget", want: adminapi.DiagnosisLimitReached,
+			detail: "exceeded its evidence budget", entries: []observability.LogEntry{{Path: strings.Repeat("a", diagnose.MaxBytes)}},
+		},
+		{
+			name: "unreadable timestamp", want: adminapi.DiagnosisObservationUnavailable,
+			detail: "could not be read", entries: []observability.LogEntry{{Time: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDiagnoseFixture()
+			f.cfg.Observability.AccessLog.Enabled = new(!tc.disabled)
+			deps := f.deps()
+			deps.RecentLogs = func(int) []observability.LogEntry {
+				if tc.disabled {
+					t.Error("the disabled access tail was read")
+				}
+				return tc.entries
+			}
+			s := newTestServer(t, config.AdminConfig{}, deps)
+			status, d, raw := diagnoseRequest(t, s, body, t.Context())
+			if status != http.StatusOK || d.Code != tc.want || !strings.Contains(raw, tc.detail) ||
+				d.Lifecycle != nil || len(d.Evidence) != 0 || !strings.Contains(d.NextCheck.Confirm, "triage") {
+				t.Fatalf("unavailable exact evidence did not refuse with a triage fallback: %d %s", status, raw)
+			}
+		})
+	}
+}
+
 func TestDiagnoseLifecycleCacheUsesNativeScopeAndGrant(t *testing.T) {
 	const id, route, listen = "cache-fixture", "cached", "127.0.0.1:18081"
 	body := `{"question":"lifecycle","host":"example.com","path":"/app/page","request_id":"` + id + `"}`
@@ -171,14 +215,15 @@ func TestDiagnoseLifecycleWAFRejectsContradictoryOwnerEvidence(t *testing.T) {
 	const event = "wev_0123456789abcdef0123456789abcdef"
 	digest := "ev1:" + strings.Repeat("1", 32) + ":" + strings.Repeat("2", 64)
 	for _, tc := range []struct {
-		name, want       string
-		eventStatus      int
-		attempt, missing bool
+		name, want                  string
+		eventStatus                 int
+		attempt, missing, truncated bool
 	}{
 		{name: "owner proves a stop", want: "blocked", eventStatus: 403},
 		{name: "contradictory status", want: "conflicting", eventStatus: 406},
 		{name: "contradictory attempt", want: "conflicting", eventStatus: 403, attempt: true},
 		{name: "event evicted", want: "not_observed", missing: true},
+		{name: "event search truncated", want: "partial", truncated: true, eventStatus: 403},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newDiagnoseFixture()
@@ -199,7 +244,7 @@ func TestDiagnoseLifecycleWAFRejectsContradictoryOwnerEvidence(t *testing.T) {
 				if tc.missing {
 					return waf.InvestigationSnapshot{Enabled: true}
 				}
-				return waf.InvestigationSnapshot{Enabled: true, Scanned: 1, Events: []waf.TransactionEvent{{
+				return waf.InvestigationSnapshot{Enabled: true, Scanned: 1, ScanTruncated: tc.truncated, Events: []waf.TransactionEvent{{
 					EventID: event, Time: r.Time, Generation: 1, Mode: "block", Outcome: waf.OutcomeInterruptedRequest,
 					PolicyDigest: digest, ClientStatus: tc.eventStatus, Route: waf.RouteAttribution{Scope: "global"},
 				}}}
