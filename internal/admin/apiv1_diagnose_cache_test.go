@@ -150,6 +150,27 @@ func TestDiagnoseCachePurgeHandoffChecksNativeSelectorAndGrants(t *testing.T) {
 			}
 		})
 	}
+	inspector.during = func() {
+		revoked, err := rbac.Build(true, rbac.RoleViewer, map[string][]string{
+			"operator": {string(rbac.StatusRead), string(rbac.CacheInspect), string(rbac.CachePurge)},
+		}, []rbac.PrincipalDef{
+			{Name: "root", Role: rbac.RoleAdmin, Token: "cache-purge-root-0123456789abcde"},
+			{Name: "operator", Role: "operator", Token: tokens["operator"]},
+		}, "", now)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		s.UpdatePolicy(revoked)
+	}
+	code, d, body := cacheDiagnose(t, handler, tokens["operator"], request)
+	if code != http.StatusOK || d.CachePurge != nil ||
+		slices.ContainsFunc(d.Evidence, func(e adminapi.DiagnosisEvidence) bool {
+			return e.Source == "access_log.tail" && e.Type == "observed"
+		}) ||
+		!strings.Contains(body, "missing permission observability:read") {
+		t.Fatalf("revoked log permission leaked evidence or handoff: %d %s", code, body)
+	}
 }
 
 type coarseClockInspector struct{ *cache.Cache }
