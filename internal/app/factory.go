@@ -631,7 +631,11 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 		if identity == "" {
 			return fmt.Errorf("handler reload input identity unavailable")
 		}
-		gen.handlerInputs = append(gen.handlerInputs, server.LoadedHandlerInput{RouteID: routeID, Identity: identity, RootCAs: roots})
+		var withoutName string
+		if tlsSource, ok := h.(interface{ ReloadTLSWithoutName() string }); ok {
+			withoutName = tlsSource.ReloadTLSWithoutName()
+		}
+		gen.handlerInputs = append(gen.handlerInputs, server.LoadedHandlerInput{RouteID: routeID, Identity: identity, RootCAs: roots, TLSWithoutName: withoutName})
 		return nil
 	}
 

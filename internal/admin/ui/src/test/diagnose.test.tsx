@@ -1440,6 +1440,27 @@ describe("diagnose panel", () => {
     expect(observed).not.toHaveTextContent("0 upstream attempt(s)");
   });
 
+  it.each(["admission_rejected", "no_eligible_backend"] as const)(
+    "renders explicit %s evidence as zero attempts",
+    async (reason) => {
+      const d = finding();
+      d.evidence = [{
+        type: "observed", source: "access_log.tail", fact: "outcome",
+        method: "GET", host: "127.0.0.1", path: "/api/v1", status: 503,
+        generation: 3, upstream_not_attempted: reason,
+      }];
+      globalThis.fetch = vi.fn(() => Promise.resolve(json(d)));
+      renderDiagnosePanel();
+      fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
+        target: { value: "h" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+      const observed = await screen.findByLabelText("Observed request");
+      expect(observed).toHaveTextContent(`0 upstream attempts (${reason})`);
+      expect(observed).not.toHaveTextContent("upstream attempt count unavailable");
+    },
+  );
+
   it("reports server errors and rejects responses that are not a finding", async () => {
     globalThis.fetch = vi.fn(() =>
       Promise.resolve(

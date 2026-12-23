@@ -109,6 +109,7 @@ type ReloadPlan struct {
 	bindErrs        []string
 
 	keepOpenEntries       []string
+	tlsNameReviewRoute    string
 	nextAccessFiles       *LoadedAccessFiles
 	pluginChanges         []PluginModuleChange
 	cacheCutover          *cachemeta.CutoverResult
@@ -348,6 +349,9 @@ func (p *ReloadPlan) Prepare() error {
 			}
 		}
 		p.nextAccessFiles = captureLoadedAccessFilesFromHandlers(p.Candidate.Effective, p.Handlers)
+		if p.tlsNameReviewRoute != "" && !sameTLSNameReviewInputs(p.s.loadedAccessFiles, p.nextAccessFiles, p.tlsNameReviewRoute) {
+			return fmt.Errorf("prepared backend TLS inputs differ from the serving generation outside the reviewed server name")
+		}
 		p.s.mu.Lock()
 		p.nextAccessFiles.applyLiveMTLSListeners(p.s.listeners, nil)
 		p.s.mu.Unlock()

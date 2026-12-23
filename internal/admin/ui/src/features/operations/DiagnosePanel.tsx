@@ -191,7 +191,9 @@ function EvidenceLine({ ev, intent }: { readonly ev: DiagnosisEvidence; readonly
                 ? `; ${String(ev.attempts_total)} upstream attempt(s)${
                     ev.attempts_truncated ? " (truncated)" : ""
                   }`
-                : "; upstream attempt count unavailable"
+                : ev.upstream_not_attempted
+                  ? `; 0 upstream attempts (${ev.upstream_not_attempted})`
+                  : "; upstream attempt count unavailable"
             }`
           : ""}
       </li>

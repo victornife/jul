@@ -1302,6 +1302,69 @@ func TestAdminReloadRejectsDiskChangeDuringPreparation(t *testing.T) {
 	}
 }
 
+func TestManagedTLSNameFenceUsesPreparedGeneration(t *testing.T) {
+	addr := freePort(t)
+	initial := cfgWithReturn(addr, 200)
+	src := &stubSource{}
+	src.set(initial, nil)
+	var changed atomic.Bool
+	factory := func(_ context.Context, c *config.Config) (map[string]http.Handler, uint64, func() (upstream.SnapshotMap, func()), func(), error) {
+		control := "control"
+		if changed.Load() {
+			control = "rotated"
+		}
+		handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = fmt.Fprintf(w, "return-%d", c.Servers[0].Locations[0].Return)
+		})
+		inputs := &LoadedServingInputs{HandlerInputs: []LoadedHandlerInput{
+			{RouteID: "reviewed", Identity: fmt.Sprint(c.Servers[0].Locations[0].Return), TLSWithoutName: "unchanged"},
+			{RouteID: "control", Identity: control},
+		}}
+		handlers := WrapHandlersWithLoadedAccess(map[string]http.Handler{addr: handler}, nil, "", nil, nil, inputs)
+		return handlers, 1, func() (upstream.SnapshotMap, func()) { return nil, nil }, func() {}, nil
+	}
+	srv := New(initial, nil, lifecycle.Fingerprint{}, quietLogger(), factory, src, func(context.Context, *config.Config) error { return nil })
+	ctx, cancel := context.WithCancel(context.Background())
+	reload := make(chan ReloadRequest, 1)
+	done := make(chan error, 1)
+	go func() { done <- srv.Run(ctx, reload, redact.EmptyState()) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	waitForServe(t, "http://"+addr+"/", "return-200")
+	raw := cfgWithReturn(addr, 201)
+	candidate, err := config.NewCandidate(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	persisted, err := config.Marshal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.set(raw, nil)
+	src.setRaw(persisted)
+	changed.Store(true)
+	resultCh := make(chan ReloadResult, 1)
+	req := ReloadRequest{Source: ReloadSourceAdmin, Candidate: candidate, RawDigest: sha256Digest(persisted), Result: resultCh, TLSNameReviewRoute: "reviewed"}
+	reload <- req
+	result := <-resultCh
+	if result.Outcome != ReloadNotApplied || result.FailedPhase != "prepare" || result.Published {
+		t.Fatalf("changed prepared inputs were not rejected: %+v", result)
+	}
+	if !eventually(t, "http://"+addr+"/", "return-200") {
+		t.Fatal("rejected candidate changed the serving generation")
+	}
+	changed.Store(false)
+	reload <- req
+	result = <-resultCh
+	if result.Outcome != ReloadAppliedLive || !result.Published || !eventually(t, "http://"+addr+"/", "return-201") {
+		t.Fatalf("unchanged prepared inputs did not publish: %+v", result)
+	}
+}
+
 func TestReloadInstallsPreparedCommitAtPublish(t *testing.T) {
 	addr := freePort(t)
 	src := &stubSource{}

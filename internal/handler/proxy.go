@@ -160,17 +160,18 @@ func NewProxy(ctx context.Context, _ config.ServerConfig, loc config.LocationCon
 		},
 	}
 	return &proxyHandler{
-		ReverseProxy:  rp,
-		pool:          pool,
-		inputIdentity: "tls:" + policy.Fingerprint(),
-		inputRootCAs:  policy.ClientConfig().RootCAs,
-		retryOverride: retryOverride,
-		transport:     transport,
-		websocket:     websocketTransport,
-		websocketH3:   websocketTransport != nil,
-		admission:     pool.Admission(),
-		retire:        make(chan struct{}),
-		logger:        log,
+		ReverseProxy:        rp,
+		pool:                pool,
+		inputIdentity:       "tls:" + policy.Fingerprint(),
+		inputTLSWithoutName: policy.NameIndependentFingerprint(),
+		inputRootCAs:        policy.ClientConfig().RootCAs,
+		retryOverride:       retryOverride,
+		transport:           transport,
+		websocket:           websocketTransport,
+		websocketH3:         websocketTransport != nil,
+		admission:           pool.Admission(),
+		retire:              make(chan struct{}),
+		logger:              log,
 	}, nil
 }
 
@@ -180,13 +181,14 @@ func NewProxy(ctx context.Context, _ config.ServerConfig, loc config.LocationCon
 // when that generation retires.
 type proxyHandler struct {
 	*httputil.ReverseProxy
-	pool          *upstream.Pool
-	inputIdentity string
-	inputRootCAs  *x509.CertPool
-	retryOverride upstream.RetryOverride
-	transport     *http.Transport
-	websocket     websocketUpstreamTransport
-	websocketH3   bool
+	pool                *upstream.Pool
+	inputIdentity       string
+	inputRootCAs        *x509.CertPool
+	inputTLSWithoutName string
+	retryOverride       upstream.RetryOverride
+	transport           *http.Transport
+	websocket           websocketUpstreamTransport
+	websocketH3         bool
 
 	// admission bounds the pool's in-flight work. It is the pool's own admission
 	// owner, so it is shared with every other route pointing at the same upstream
@@ -208,6 +210,8 @@ type proxyHandler struct {
 func (h *proxyHandler) ReloadInputIdentity() (string, *x509.CertPool) {
 	return h.inputIdentity, h.inputRootCAs
 }
+
+func (h *proxyHandler) ReloadTLSWithoutName() string { return h.inputTLSWithoutName }
 
 // ServeHTTP admits the request before any upstream work happens, then delegates
 // to the reverse proxy.

@@ -373,6 +373,22 @@ func TestRenderDiagnosisMissingAttemptCountAsUnavailable(t *testing.T) {
 	}
 }
 
+func TestRenderDiagnosisExplicitNoAttempt(t *testing.T) {
+	for _, reason := range []string{"admission_rejected", "no_eligible_backend"} {
+		t.Run(reason, func(t *testing.T) {
+			var out bytes.Buffer
+			renderDiagnosis(&out, adminapi.Diagnosis{Evidence: []adminapi.DiagnosisEvidence{{
+				Type: "observed", Source: "access_log.tail", Fact: "outcome",
+				Generation: 3, UpstreamNotAttempted: reason,
+			}}})
+			if !strings.Contains(out.String(), "0 upstream attempts ("+reason+")") ||
+				strings.Contains(out.String(), "upstream attempt count unavailable") {
+				t.Fatalf("no-attempt evidence rendered incorrectly:\n%s", out.String())
+			}
+		})
+	}
+}
+
 func TestRenderDiagnosisCacheQuestion(t *testing.T) {
 	var out bytes.Buffer
 	renderDiagnosis(&out, adminapi.Diagnosis{

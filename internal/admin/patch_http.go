@@ -500,6 +500,9 @@ func (s *Server) applyPatchOps(w http.ResponseWriter, r *http.Request, params pa
 			return
 		}
 		state, execution = native.state, native.plan
+		if params.proposalReview.Selective.Recipe == adminapi.ProposalBackendTLSName {
+			reqCtx.TLSNameReviewRoute = response.Selective.Edit.Resource
+		}
 	}
 	if err != nil {
 		var baselineErr *patchBaselineError

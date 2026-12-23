@@ -163,6 +163,27 @@ func serveThrough(t *testing.T, loc config.LocationConfig, upstreams map[string]
 	return rec.Code, rec.Body.String()
 }
 
+func TestProxyReloadTLSWithoutName(t *testing.T) {
+	build := func(name, minVersion string) *proxyHandler {
+		t.Helper()
+		h, err := NewProxy(t.Context(), config.ServerConfig{}, config.LocationConfig{
+			ProxyPass:  "https://127.0.0.1:443",
+			BackendTLS: &config.BackendTLSConfig{ServerName: name, MinVersion: minVersion},
+		}, nil, nil, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h.(*proxyHandler)
+	}
+	first := build("one.example", "1.2")
+	renamed := build("two.example", "1.2")
+	changed := build("one.example", "1.3")
+	if first.ReloadTLSWithoutName() == "" || first.ReloadTLSWithoutName() != renamed.ReloadTLSWithoutName() ||
+		first.ReloadTLSWithoutName() == changed.ReloadTLSWithoutName() {
+		t.Fatal("handler did not retain the loaded policy identity excluding only the server name")
+	}
+}
+
 // TestProxyBackendTLSVerification is the matrix that matters: a private-CA
 // backend is reachable only when a policy says so, and every way of getting the
 // policy wrong fails closed.

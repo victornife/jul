@@ -298,7 +298,7 @@ func classifyUpstreamReference(d *adminapi.Diagnosis, in diagnose.Input, duplica
 			return
 		}
 		for _, ev := range finding.Evidence {
-			if ev.Fact == "attempt" || ev.Fact == "responder" {
+			if ev.Fact == "attempt" || ev.Fact == "responder" || ev.Fact == "outcome" && ev.UpstreamNotAttempted != "" {
 				d.Evidence = append(d.Evidence, ev)
 			}
 		}

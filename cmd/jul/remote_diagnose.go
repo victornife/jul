@@ -310,6 +310,8 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 					if ev.AttemptsTruncated {
 						line += " (truncated)"
 					}
+				} else if ev.UpstreamNotAttempted != "" {
+					line += "; 0 upstream attempts (" + ev.UpstreamNotAttempted + ")"
 				} else {
 					line += "; upstream attempt count unavailable"
 				}

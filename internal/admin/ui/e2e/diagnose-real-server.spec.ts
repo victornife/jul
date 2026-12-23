@@ -1700,6 +1700,8 @@ test("native selective reviews preserve their authority and scope", async ({ pag
     await page.addInitScript((value) => sessionStorage.setItem("jul_admin_token", value), token);
     for (const mode of ["file_owned", "managed"]) {
       const lab = await mkdtemp(resolve(dir, `${mode}-`));
+      const controlCA = resolve(lab, "control-ca.pem");
+      await writeFile(controlCA, await readFile(tlsCert));
       const overlay = overlayTemplate
         .replaceAll("@LAB@", lab)
         .replace(
@@ -1768,6 +1770,14 @@ expect_status = [202]
   ca_mode = "file_only"
   ca_file = ${JSON.stringify(tlsCert)}
   min_version = "1.3"
+  [[servers.locations]]
+  match = { type = "exact", path = "/backend-tls-control/" }
+  route_id = "backend-tls-control"
+  proxy_pass = "https://${tlsMember}"
+  [servers.locations.backend_tls]
+  server_name = "${tlsName}"
+  ca_mode = "file_only"
+  ca_file = ${JSON.stringify(controlCA)}
   [[servers.locations]]
   match = { type = "prefix", path = "/health-fixture/" }
   route_id = "health-fixture"
@@ -2474,6 +2484,31 @@ server_names = ["${host}"]
             if (refusal.code === "stale_evidence") expect(refusal.message).toContain("trust material");
           } finally {
             await writeFile(tlsCert, ca);
+          }
+          if (mode === "managed") {
+            const controlRequest = async () => {
+              const response = await traffic.get("http://127.0.0.1:18081/backend-tls-control/");
+              expect(response.status()).toBe(200);
+              expect(await response.text()).toBe(`VERIFIED:${tlsName}`);
+            };
+            await controlRequest();
+            await writeFile(controlCA, rotatedTrust);
+            try {
+              const rejected = await api.post("/api/config/patch/apply", {
+                data: { ...patch, proposal_sharing_acknowledgement: plan.proposal_sharing_acknowledgement },
+                headers: { "Idempotency-Key": randomUUID() },
+              });
+              expect(rejected.status()).toBe(409);
+              expect(await rejected.json()).toMatchObject({
+                ok: false, persisted: true, restored: true,
+                reload: { outcome: "not_applied", failed_phase: "prepare", published: false },
+              });
+              expect(await observationState()).toEqual(beforeReview);
+              expect(await readFile(configPath, "utf8")).toBe(original);
+              await controlRequest();
+            } finally {
+              await writeFile(controlCA, ca);
+            }
           }
           const before = await observationState();
           const apply = await api.post("/api/v1/config/patch/apply", {
