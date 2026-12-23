@@ -577,6 +577,39 @@ func TestWAFEvaluationContextRequiresCurrentBenignClassification(t *testing.T) {
 	}
 }
 
+func TestWAFEvaluationContextBoundsStalledEvidenceReader(t *testing.T) {
+	deps := newDiagnoseFixture().deps()
+	deps.WAFCompiled = true
+	release := make(chan struct{})
+	defer close(release)
+	var reads atomic.Int32
+	deps.WAFInvestigation = func(waf.InvestigationFilter) waf.InvestigationSnapshot {
+		reads.Add(1)
+		<-release
+		return waf.InvestigationSnapshot{Enabled: true}
+	}
+	s := newTestServer(t, config.AdminConfig{}, deps)
+	const path = "/api/v1/diagnose/waf-evaluation-context"
+	const id = "wev_0123456789abcdef0123456789abcdef"
+	req := adminapi.WAFEvaluationContextRequest{
+		EventID: id, OperatorBenign: true, Target: s.diagnosisTarget(s.liveSnapshot()),
+		PolicyDigest: "ev1:" + strings.Repeat("1", 32) + ":" + strings.Repeat("2", 64),
+	}
+	prev := diagnoseBudget
+	diagnoseBudget = 150 * time.Millisecond
+	defer func() { diagnoseBudget = prev }()
+	for range 2 {
+		rec := postV1JSON(t, s, path, "", "", req)
+		var envelope struct {
+			Error adminapi.Error `json:"error"`
+		}
+		if rec.Code != http.StatusGatewayTimeout || json.Unmarshal(rec.Body.Bytes(), &envelope) != nil ||
+			envelope.Error.Code != adminapi.CodeOperationTimeout || reads.Load() != 1 {
+			t.Fatalf("stalled evidence must retain the caller slot without exporting context: %d %s; reads=%d", rec.Code, rec.Body, reads.Load())
+		}
+	}
+}
+
 func TestDiagnoseRejectsIncompatibleSelectorsBeforeReaders(t *testing.T) {
 	f := newDiagnoseFixture()
 	deps := f.deps()
