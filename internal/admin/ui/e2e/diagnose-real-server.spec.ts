@@ -3935,7 +3935,9 @@ test("Diagnose never shows a resolved secret in Console, API or CLI", async ({
   page.setDefaultTimeout(15_000);
   const root = resolve(import.meta.dirname, "../../../..");
   const dir = await mkdtemp(resolve(await realpath(tmpdir()), "jul-diagnose-e2e-"));
-  const binary = resolve(dir, "jul");
+  const waf = process.env.JUL_DIAGNOSE_NO_WAF !== "1";
+  const built = waf ? process.env.JUL_WAF_CONTEXT_CONSOLE_BIN : undefined;
+  const binary = resolve(built ?? resolve(dir, "jul"));
   const token = `jul-diagnose-e2e-${randomUUID()}`;
   const statusToken = `jul-diagnose-status-${randomUUID()}`;
   const canary = `diag-e2e-canary-${randomUUID().slice(0, 8)}`;
@@ -3987,17 +3989,13 @@ test("Diagnose never shows a resolved secret in Console, API or CLI", async ({
   let server: ReturnType<typeof spawn> | undefined;
   let output = "";
   try {
-    const waf = process.env.JUL_DIAGNOSE_NO_WAF !== "1";
-    execFileSync(
-      "go",
-      ["build", "-tags", waf ? "console waf" : "console", "-o", binary, "./cmd/jul"],
-      {
-        cwd: root,
-        env,
-        timeout: 120_000,
-        stdio: "pipe",
-      },
-    );
+    if (!built) {
+      execFileSync(
+        "go",
+        ["build", "-tags", waf ? "console waf" : "console", "-o", binary, "./cmd/jul"],
+        { cwd: root, env, timeout: 120_000, stdio: "pipe" },
+      );
+    }
     execFileSync(binary, ["version-key", "init"], { cwd: root, env, stdio: "pipe" });
     const configPath = resolve(dir, "jul.toml");
     await writeFile(
@@ -4036,12 +4034,14 @@ ${
   waf
     ? `[[servers.locations]]
 match = { type = "exact", path = "/waf-override/" }
+route_id = "fixture-waf-override"
 proxy_pass = "http://${plainBackend}"
 [servers.locations.waf]
 enabled = true
 mode = "block"
 inline_rules = '''
 SecRule REQUEST_HEADERS:X-Fixture-Marker "@streq diagnose" "id:100003,phase:1,deny,status:403,log"
+SecRule REQUEST_HEADERS:X-Fixture-Marker "@streq fixture-denied" "id:100004,phase:1,deny,status:403,log"
 '''
 `
     : ""
@@ -4664,6 +4664,13 @@ token = "\${env:DIAG_E2E_STATUS_TOKEN}"
         credential,
       );
     const absent = "wev_00000000000000000000000000000000";
+    const handoffPath = "/api/v1/diagnose/waf-evaluation-context";
+    let handoffInput: {
+      target: Diagnosis["target"];
+      event_id: string;
+      policy_digest: string;
+      operator_classified_benign: boolean;
+    } | undefined;
     let wafID = absent;
     if (waf) {
       for (const [marker, outcome] of [
@@ -4716,9 +4723,85 @@ token = "\${env:DIAG_E2E_STATUS_TOKEN}"
       await expect(page.getByLabel("WAF event", { exact: true })).toContainText(
         "interrupted_request",
       );
+      const control = () => traffic.get(`http://${scope.host}/waf-override/`);
+      expect(await (await control()).text()).toBe("plain");
+      const observed = DiagnosisSchema.parse(bound);
+      const event = observed.evidence[0].waf_event;
+      expect(event?.evaluation_scope).toBe("fixture-waf-override");
+      if (!event) throw new Error("Missing exact WAF event");
+      const input = {
+        target: observed.target,
+        event_id: wafID,
+        policy_digest: event.policy_digest,
+        operator_classified_benign: true,
+      };
+      handoffInput = input;
+      const configBefore = await readFile(configPath, "utf8");
+      const logBefore = await readFile(resolve(dir, "access.log"), "utf8");
+      const refused = await api.post(handoffPath, {
+        data: input,
+        headers: { Authorization: `Bearer ${statusToken}` },
+      });
+      expect(refused.status()).toBe(403);
+      expect((await api.post(handoffPath, { data: { ...input, event_id: absent } })).status()).toBe(409);
+      expect(
+        (await api.post(handoffPath, { data: { ...input, operator_classified_benign: false } })).status(),
+      ).toBe(400);
+      const apiExport = await api.post(handoffPath, { data: input });
+      expect(apiExport.ok(), await apiExport.text()).toBe(true);
+      const expectedContext = await apiExport.json();
+      const diagnosisFile = resolve(dir, "waf-finding.json");
+      await writeFile(diagnosisFile, JSON.stringify({ command: "diagnose", ok: true, diagnosis: observed }), { mode: 0o600 });
+      const cliExport = JSON.parse(execFileSync(binary, [
+        "propose", "--endpoint", adminURL, "--token-file", "-", "--diagnosis-file", diagnosisFile,
+        "--recipe", "waf_evaluation", "--classify-benign", "--json",
+      ], { input: token, env, encoding: "utf8", timeout: 15_000 }));
+      expect(cliExport.evaluation_context).toEqual(expectedContext);
+      const button = page.getByRole("button", { name: "Export WAF evaluation context" });
+      await expect(button).toBeDisabled();
+      await page.getByRole("checkbox", { name: /suspected false positive/ }).press("Space");
+      await expect(button).toBeEnabled();
+      await button.press("Enter");
+      const rendered = page.getByLabel("WAF evaluation context", { exact: true });
+      await expect(rendered).toContainText("fixture-waf-override");
+      expect(JSON.parse((await rendered.textContent())!)).toEqual(expectedContext);
+      const contextFile = resolve(dir, "waf-context.json");
+      const fixtures = resolve(dir, "waf-fixtures.json");
+      await writeFile(contextFile, JSON.stringify(expectedContext), { mode: 0o600 });
+      await writeFile(fixtures, JSON.stringify({
+        schema_version: 1, pack_id: "benign-marker", fixtures: [{
+          id: "benign-application-request", category: "legitimate", description: "Synthetic application marker",
+          method: "GET", path: "/waf-override/", headers: { "X-Fixture-Marker": "diagnose" },
+          expected_outcome: "clean", expected_status: 200, expected_origin_reached: true,
+        }, {
+          id: "positive-control", category: "malicious", description: "Synthetic blocked marker",
+          method: "GET", path: "/waf-override/", headers: { "X-Fixture-Marker": "fixture-denied" },
+          expected_outcome: "interrupted_request", expected_status: 403, expected_origin_reached: false,
+        }],
+      }), { mode: 0o600 });
+      const evaluation = spawnSync(binary, [
+        "waf", "evaluate", "-config", configPath, "-diagnosis-context", contextFile, "-fixtures", fixtures, "-json",
+      ], { env, encoding: "utf8", timeout: 15_000 });
+      expect(evaluation.status, evaluation.stdout + evaluation.stderr).toBe(1);
+      const report = JSON.parse(evaluation.stdout);
+      expect(report.summary, evaluation.stdout + evaluation.stderr).toBeDefined();
+      expect(report.summary).toMatchObject({
+        scope: "fixture-waf-override", policy_digest: event.policy_digest, legitimate_blocked: 1,
+      });
+      expect(report.cases[1]).toMatchObject({ id: "positive-control", passed_expectation: true });
+      await writeFile(contextFile, JSON.stringify({ ...expectedContext, scope: "global" }), { mode: 0o600 });
+      const altered = spawnSync(binary, [
+        "waf", "evaluate", "-config", configPath, "-diagnosis-context", contextFile, "-fixtures", fixtures, "-json",
+      ], { env, encoding: "utf8", timeout: 15_000 });
+      expect(altered.status).toBe(1);
+      expect(JSON.parse(altered.stdout).error).toContain("context binding does not match");
+      expect(await readFile(configPath, "utf8")).toBe(configBefore);
+      expect(await readFile(resolve(dir, "access.log"), "utf8")).toBe(logBefore);
+      expect(await (await control()).text()).toBe("plain");
     }
     await openWAF(absent);
     await wafCase(absent, waf ? "waf.no_event" : "waf.capability_unavailable", "unknown");
+    await expect(page.getByLabel("WAF evaluation handoff")).toHaveCount(0);
     await page
       .getByRole("radio", { name: "Is this upstream pool eligible to serve?" })
       .press("Space");
@@ -4811,6 +4894,9 @@ token = "\${env:DIAG_E2E_STATUS_TOKEN}"
     if (waf) {
       await openWAF(wafID);
       const staleEvent = await wafCase(wafID, "evidence.stale_generation", "unknown");
+      const staleHandoff = await api.post(handoffPath, { data: handoffInput });
+      expect(staleHandoff.status()).toBe(409);
+      expect((await staleHandoff.json()).error.code).toBe("stale_evidence");
       expect(staleEvent).toMatchObject({ evidence: [{ waf_event: { historical: true } }] });
       const detectID = "diag-console-detect";
       const passed = await traffic.get(`http://${scope.host}/plain/x`, {

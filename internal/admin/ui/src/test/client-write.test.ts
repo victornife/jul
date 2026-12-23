@@ -124,6 +124,7 @@ describe("reviewed Console write inventory", () => {
       inspectCache: ["POST"], // read-only JSON operation; preserves normal POST/CSRF policy
       diagnoseRequest: ["POST"], // read-only diagnosis (#792); sends no traffic, changes nothing
       routeCorrectionProposal: ["POST"], // read-only review/export; never applies or stages
+      exportWAFEvaluationContext: ["POST"], // read-only event revalidation and local context export
       executeCachePurge: ["POST"],
       deleteHistorySnapshots: ["POST"],
       rollback: ["POST"],

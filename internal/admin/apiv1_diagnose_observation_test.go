@@ -485,6 +485,150 @@ func TestDiagnoseWAFRequiresExactCurrentEvent(t *testing.T) {
 	}
 }
 
+func TestWAFEvaluationContextRequiresCurrentBenignClassification(t *testing.T) {
+	const id = "wev_0123456789abcdef0123456789abcdef"
+	digest := "ev1:" + strings.Repeat("1", 32) + ":" + strings.Repeat("2", 64)
+	for _, tc := range []struct {
+		name                                                                    string
+		disabled, unclassified, expired, future, stalePolicy, noEvent, nonMatch bool
+		denied, incomplete                                                      bool
+		want                                                                    int
+	}{
+		{name: "scoped", want: http.StatusOK},
+		{name: "capability absent", disabled: true, want: http.StatusNotImplemented},
+		{name: "missing write permission", denied: true, want: http.StatusForbidden},
+		{name: "incomplete target", incomplete: true, want: http.StatusBadRequest},
+		{name: "no classification", unclassified: true, want: http.StatusBadRequest},
+		{name: "expired", expired: true, want: http.StatusConflict},
+		{name: "future timestamp cannot extend review", future: true, want: http.StatusConflict},
+		{name: "changed policy", stalePolicy: true, want: http.StatusConflict},
+		{name: "event evicted", noEvent: true, want: http.StatusConflict},
+		{name: "not a rule match", nonMatch: true, want: http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deps := newDiagnoseFixture().deps()
+			deps.WAFCompiled = !tc.disabled
+			at := time.Now().Add(-time.Second)
+			if tc.expired {
+				at = at.Add(-proposalEvidenceLifetime)
+			}
+			if tc.future {
+				at = at.Add(time.Hour)
+			}
+			deps.WAFInvestigation = func(filter waf.InvestigationFilter) waf.InvestigationSnapshot {
+				if tc.denied || tc.incomplete {
+					t.Error("request reached the native event reader without authorization or a complete target")
+				}
+				if filter.EventID != id || filter.Limit != 2 {
+					t.Fatalf("unexpected event selector: %+v", filter)
+				}
+				if tc.noEvent {
+					return waf.InvestigationSnapshot{Enabled: true}
+				}
+				outcome := waf.OutcomeInterruptedRequest
+				if tc.nonMatch {
+					outcome = waf.OutcomeInspectionRefused
+				}
+				return waf.InvestigationSnapshot{Enabled: true, Scanned: 1, Events: []waf.TransactionEvent{{
+					EventID: id, Time: at, Generation: 1, Mode: "block",
+					Outcome: outcome, PolicyDigest: digest, Route: waf.RouteAttribution{Scope: "global"},
+				}}}
+			}
+			deps.WAFDiagnosisPolicy = func() *WAFEffectivePolicy {
+				current := digest
+				if tc.stalePolicy {
+					current = strings.ReplaceAll(digest, "2", "3")
+				}
+				return &WAFEffectivePolicy{Generation: 1, Global: &WAFPolicySummary{PolicyDigest: current}}
+			}
+			s := newTestServer(t, config.AdminConfig{}, deps)
+			target := s.diagnosisTarget(s.liveSnapshot())
+			if tc.incomplete {
+				target.BootID = ""
+			}
+			const path = "/api/v1/diagnose/waf-evaluation-context"
+			payload := adminapi.WAFEvaluationContextRequest{
+				EventID: id, Target: target, PolicyDigest: digest, OperatorBenign: !tc.unclassified,
+			}
+			var rec *httptest.ResponseRecorder
+			if tc.denied {
+				req := httptest.NewRequest(http.MethodPost, path, nil)
+				req = req.WithContext(rbac.WithIdentity(t.Context(), rbac.Identity{
+					Principal: "status-and-events", Permissions: []rbac.Permission{rbac.StatusRead, rbac.ObservabilityRead},
+				}))
+				rec = httptest.NewRecorder()
+				s.handleV1WAFEvaluationContext(rec, req)
+			} else {
+				rec = postV1JSON(t, s, path, "", "", payload)
+			}
+			if rec.Code != tc.want {
+				t.Fatalf("unexpected response: %d %s", rec.Code, rec.Body)
+			}
+			if tc.want == http.StatusOK {
+				var got adminapi.WAFEvaluationContext
+				if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil ||
+					got.Schema != adminapi.WAFEvaluationContextSchema || got.Scope != "global" ||
+					got.EventID != id || got.Target != target || got.PolicyDigest != digest ||
+					got.ExpiresAt != adminapi.Timestamp(at.Add(proposalEvidenceLifetime)) || got.Binding == "" {
+					t.Fatalf("unexpected retained context: %+v, %v", got, err)
+				}
+			}
+		})
+	}
+}
+
+func TestWAFEvaluationContextRejectsInvalidTransportInput(t *testing.T) {
+	s := newTestServer(t, config.AdminConfig{}, newDiagnoseFixture().deps())
+	for _, tc := range []struct {
+		method, body string
+		status       int
+	}{
+		{http.MethodGet, "", http.StatusBadRequest},
+		{http.MethodPost, `{"event_id":`, http.StatusBadRequest},
+	} {
+		r := httptest.NewRequest(tc.method, "/api/v1/diagnose/waf-evaluation-context", strings.NewReader(tc.body))
+		r.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		s.handleV1WAFEvaluationContext(rec, r)
+		if rec.Code != tc.status {
+			t.Errorf("%s: got %d %s, want %d", tc.method, rec.Code, rec.Body, tc.status)
+		}
+	}
+}
+
+func TestWAFEvaluationContextBoundsStalledEvidenceReader(t *testing.T) {
+	deps := newDiagnoseFixture().deps()
+	deps.WAFCompiled = true
+	release := make(chan struct{})
+	defer close(release)
+	var reads atomic.Int32
+	deps.WAFInvestigation = func(waf.InvestigationFilter) waf.InvestigationSnapshot {
+		reads.Add(1)
+		<-release
+		return waf.InvestigationSnapshot{Enabled: true}
+	}
+	s := newTestServer(t, config.AdminConfig{}, deps)
+	const path = "/api/v1/diagnose/waf-evaluation-context"
+	const id = "wev_0123456789abcdef0123456789abcdef"
+	req := adminapi.WAFEvaluationContextRequest{
+		EventID: id, OperatorBenign: true, Target: s.diagnosisTarget(s.liveSnapshot()),
+		PolicyDigest: "ev1:" + strings.Repeat("1", 32) + ":" + strings.Repeat("2", 64),
+	}
+	prev := diagnoseBudget
+	diagnoseBudget = 150 * time.Millisecond
+	defer func() { diagnoseBudget = prev }()
+	for range 2 {
+		rec := postV1JSON(t, s, path, "", "", req)
+		var envelope struct {
+			Error adminapi.Error `json:"error"`
+		}
+		if rec.Code != http.StatusGatewayTimeout || json.Unmarshal(rec.Body.Bytes(), &envelope) != nil ||
+			envelope.Error.Code != adminapi.CodeOperationTimeout || reads.Load() != 1 {
+			t.Fatalf("stalled evidence must retain the caller slot without exporting context: %d %s; reads=%d", rec.Code, rec.Body, reads.Load())
+		}
+	}
+}
+
 func TestDiagnoseRejectsIncompatibleSelectorsBeforeReaders(t *testing.T) {
 	f := newDiagnoseFixture()
 	deps := f.deps()

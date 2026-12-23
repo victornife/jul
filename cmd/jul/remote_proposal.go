@@ -18,12 +18,13 @@ import (
 )
 
 type remoteProposalFlags struct {
-	diagnosisFile string
-	reviewFile    string
-	export        bool
-	nativeReview  bool
-	recipe        string
-	intent        adminapi.ProposalIntent
+	diagnosisFile  string
+	reviewFile     string
+	export         bool
+	nativeReview   bool
+	classifyBenign bool
+	recipe         string
+	intent         adminapi.ProposalIntent
 }
 
 func newRemoteProposalFlagSet() (*flag.FlagSet, *remoteCommon, *remoteProposalFlags) {
@@ -34,7 +35,8 @@ func newRemoteProposalFlagSet() (*flag.FlagSet, *remoteCommon, *remoteProposalFl
 	fs.StringVar(&flags.reviewFile, "review-file", "", "saved JSON output from 'jul propose --json' (required with --export)")
 	fs.BoolVar(&flags.export, "export", false, "revalidate a saved review and print its typed handoff; does not apply or stage")
 	fs.BoolVar(&flags.nativeReview, "native-review", false, "revalidate a saved route-target review at the native handoff; does not approve or apply")
-	fs.StringVar(&flags.recipe, "recipe", "", "selective recipe: route_target, http_health_path, route_rate_limit, backend_tls_server_name, or grpc_unary_mapping (omit for S1)")
+	fs.StringVar(&flags.recipe, "recipe", "", "selective recipe: route_target, http_health_path, route_rate_limit, backend_tls_server_name, grpc_unary_mapping, or waf_evaluation (omit for S1)")
+	fs.BoolVar(&flags.classifyBenign, "classify-benign", false, "classify the observed WAF event as a suspected false positive")
 	fs.StringVar(&flags.intent.OwnerReference, "owner-reference", "", "operator-confirmed owner or approval reference")
 	fs.StringVar(&flags.intent.Pool, "pool", "", "intended existing pool for route_target")
 	fs.StringVar(&flags.intent.Member, "member", "", "exact failed member for http_health_path or backend_tls_server_name")
@@ -59,6 +61,15 @@ func cmdRemoteProposal(args []string) int {
 	finding, err := readProposalFinding(flags.diagnosisFile)
 	if err != nil {
 		return renderUsageError(common.json, "propose", err.Error())
+	}
+	if flags.recipe == "waf_evaluation" {
+		if !flags.classifyBenign || flags.export || flags.nativeReview || flags.reviewFile != "" || flags.intent != (adminapi.ProposalIntent{}) {
+			return renderUsageError(common.json, "propose", "waf_evaluation requires --classify-benign and does not take patch review or edit flags")
+		}
+		return exportWAFEvaluationContext(client, common.json, finding)
+	}
+	if flags.classifyBenign {
+		return renderUsageError(common.json, "propose", "--classify-benign requires --recipe waf_evaluation")
 	}
 
 	request := adminapi.RouteCorrectionProposalRequest{
@@ -131,6 +142,34 @@ func cmdRemoteProposal(args []string) int {
 		return renderRouteProposal(common.json, result, nil, 4)
 	}
 	return renderRouteProposal(common.json, result, nil, 0)
+}
+
+func exportWAFEvaluationContext(client *adminclient.Client, jsonMode bool, finding adminapi.Diagnosis) int {
+	if finding.Code != adminapi.DiagnosisWAFEventObserved || finding.Scope.Question != adminapi.DiagnosisQuestionWAF ||
+		finding.Conclusion != adminapi.ConclusionObserved || len(finding.Evidence) != 1 ||
+		finding.Evidence[0].WAF == nil || finding.Evidence[0].WAF.EvaluationScope == "" {
+		return renderUsageError(jsonMode, "propose", "a current WAF finding with an exact evaluation scope is required")
+	}
+	ev := finding.Evidence[0].WAF
+	ctx, cancel := remoteContext()
+	defer cancel()
+	out, raw, err := client.ExportWAFEvaluationContext(ctx, adminapi.WAFEvaluationContextRequest{
+		Target: finding.Target, EventID: finding.Scope.EventID, PolicyDigest: ev.PolicyDigest, OperatorBenign: true,
+	})
+	if err != nil {
+		return renderRemoteError(jsonMode, "propose", err, raw.RequestID)
+	}
+	if out.Schema != adminapi.WAFEvaluationContextSchema || out.Target != finding.Target ||
+		out.EventID != finding.Scope.EventID || out.PolicyDigest != ev.PolicyDigest ||
+		out.Scope != ev.EvaluationScope || out.ExpiresAt == "" || out.Binding == "" {
+		return renderUsageError(jsonMode, "propose", "the server returned a different WAF evaluation scope")
+	}
+	if jsonMode {
+		return writeJSON(map[string]any{"command": "propose", "ok": true, "evaluation_context": out, "error": nil}, 0)
+	}
+	fmt.Fprintf(stdout, "WAF evaluation context: event %s, scope %s, expires %s\nNo policy or traffic was changed. Use --json to save context for local jul waf evaluate.\n",
+		out.EventID, out.Scope, out.ExpiresAt)
+	return 0
 }
 
 func readProposalReview(path string, finding adminapi.Diagnosis) (adminclient.RouteCorrectionProposalResponse, error) {

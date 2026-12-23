@@ -10,6 +10,7 @@ import {
   UNAUTHORIZED_EVENT,
   allowsDiagnosisHandoff,
   diagnoseRequest,
+  exportWAFEvaluationContext,
   fetchRoutes,
   routeCorrectionProposal,
   captureAdminIdentity,
@@ -17,7 +18,7 @@ import {
   type ConfigPatch,
   type DiagnoseQuestion,
 } from "@/api/client.ts";
-import type { Diagnosis, DiagnosisEvidence } from "@/api/diagnosis.ts";
+import type { Diagnosis, DiagnosisEvidence, WAFEvaluationContext } from "@/api/diagnosis.ts";
 import type {
   ProposalIntent,
   ProposalRecipe,
@@ -1050,6 +1051,82 @@ function selectionText(
 
 // DiagnosePanel explains one request against the serving configuration. It
 // reads evidence only: it sends no traffic and changes nothing.
+function WAFEvaluationHandoff({
+  finding,
+  event,
+}: {
+  readonly finding: Diagnosis;
+  readonly event: NonNullable<DiagnosisEvidence["waf_event"]>;
+}) {
+  const [benign, setBenign] = useState(false);
+  const [context, setContext] = useState<WAFEvaluationContext>();
+  const [problem, setProblem] = useState("");
+  const [working, setWorking] = useState(false);
+  const flight = useRef<AbortController | undefined>(undefined);
+  useEffect(() => () => flight.current?.abort(), []);
+
+  const run = async () => {
+    flight.current?.abort();
+    const control = new AbortController();
+    flight.current = control;
+    setWorking(true);
+    setContext(undefined);
+    setProblem("");
+    try {
+      const result = await exportWAFEvaluationContext(
+        { target: finding.target, event_id: event.event_id, policy_digest: event.policy_digest, operator_classified_benign: benign },
+        control.signal,
+      );
+      if (control.signal.aborted) return;
+      if (
+        result.event_id !== event.event_id || result.policy_digest !== event.policy_digest ||
+        result.scope !== event.evaluation_scope ||
+        result.target.serving_version !== finding.target.serving_version ||
+        result.target.boot_id !== finding.target.boot_id ||
+        result.target.generation !== finding.target.generation
+      ) throw new Error("The exported scope differs from this finding. Run Diagnose again.");
+      setContext(result);
+    } catch (error) {
+      if (!control.signal.aborted) setProblem(error instanceof Error ? error.message : "WAF context export failed.");
+    } finally {
+      if (!control.signal.aborted) setWorking(false);
+    }
+  };
+
+  return (
+    <section className="space-y-2" aria-label="WAF evaluation handoff">
+      <p>Review scope: {event.evaluation_scope}. Export supplies local evaluation context only.</p>
+      <label className="block">
+        <input
+          type="checkbox"
+          className="size-4 accent-jul-accent"
+          checked={benign}
+          disabled={working}
+          onChange={(e) => {
+            setBenign(e.target.checked);
+            setContext(undefined);
+            setProblem("");
+          }}
+        />{" "}
+        I classify this benign application request as a suspected false positive.
+      </label>
+      <button
+        type="button"
+        disabled={!benign || working}
+        onClick={() => void run()}
+        className="rounded border border-jul-border px-3 py-1 text-sm disabled:opacity-50"
+      >
+        Export WAF evaluation context
+      </button>
+      {working ? <p role="status">Rechecking WAF evidence…</p> : null}
+      {problem ? <p role="alert">{problem}</p> : null}
+      {context ? (
+        <pre aria-label="WAF evaluation context">{JSON.stringify(context, null, 2)}</pre>
+      ) : null}
+    </section>
+  );
+}
+
 export function DiagnosePanel() {
   const { has, identity } = usePermission();
   const navigate = useNavigate();
@@ -1648,6 +1725,11 @@ export function DiagnosePanel() {
       {loading ? <p role="status">Diagnosing…</p> : null}
       {error ? <p role="alert">{error}</p> : null}
       {finding ? <Finding d={finding} /> : null}
+      {finding?.code === "waf.event_observed" &&
+      finding.evidence[0]?.waf_event?.evaluation_scope &&
+      has("status:read") && has("observability:read") && has("config:write") ? (
+        <WAFEvaluationHandoff finding={finding} event={finding.evidence[0].waf_event} />
+      ) : null}
       {finding?.cache_purge_review && has("cache:purge") ? (
         <details>
           <summary>Review exact URL cache invalidation</summary>

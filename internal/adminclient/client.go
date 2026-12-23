@@ -49,6 +49,7 @@ var operations = []Operation{
 	{ID: "inspectCache", Method: http.MethodPost, Path: "/api/v1/cache/inspect", ContentType: "application/json"},
 	{ID: "diagnoseRequest", Method: http.MethodPost, Path: "/api/v1/diagnose", ContentType: "application/json"},
 	{ID: "reviewRouteCorrectionProposal", Method: http.MethodPost, Path: "/api/v1/diagnose/proposal", ContentType: "application/json"},
+	{ID: "exportWAFEvaluationContext", Method: http.MethodPost, Path: "/api/v1/diagnose/waf-evaluation-context", ContentType: "application/json"},
 	{ID: "getStatus", Method: http.MethodGet, Path: "/api/v1/status"},
 	{ID: "getCapabilities", Method: http.MethodGet, Path: "/api/v1/capabilities"},
 	{ID: "planConfig", Method: http.MethodPost, Path: "/api/v1/config/plan", ContentType: "application/toml"},

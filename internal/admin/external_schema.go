@@ -21,6 +21,8 @@ func ExternalSchemaTypes() map[string]reflect.Type {
 		"RouteTestRequest":                reflect.TypeFor[routeTestRequest](),
 		"RouteTestResponse":               reflect.TypeFor[routeTestResult](),
 		"RouteCorrectionProposalRequest":  reflect.TypeFor[adminapi.RouteCorrectionProposalRequest](),
+		"WAFEvaluationContextRequest":     reflect.TypeFor[adminapi.WAFEvaluationContextRequest](),
+		"WAFEvaluationContext":            reflect.TypeFor[adminapi.WAFEvaluationContext](),
 		"RouteCorrectionProposalResponse": reflect.TypeFor[routeCorrectionProposalResponse](),
 		"PatchApplyRequest":               reflect.TypeFor[patchApplyRequest](),
 		"PatchPreviewResponse":            reflect.TypeFor[patchPreviewResponse](),

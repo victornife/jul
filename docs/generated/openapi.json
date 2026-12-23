@@ -3346,6 +3346,170 @@
         ]
       }
     },
+    "/api/v1/diagnose/waf-evaluation-context": {
+      "post": {
+        "operationId": "exportWAFEvaluationContext",
+        "summary": "Export a current event and policy scope for local WAF evaluation after explicit operator classification. Requires status:read and observability:read. Does not evaluate or change policy.",
+        "tags": [
+          "status"
+        ],
+        "requestBody": {
+          "description": "Request body. Maximum accepted size: 1048576 bytes; larger bodies return payload_too_large before unbounded allocation.",
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WAFEvaluationContextRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Server-minted correlation identifier for this request.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WAFEvaluationContext"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_request` — The request was malformed: an unparseable body, an unknown field, a bad parameter or a missing required parameter.\n\n`operation_failed` — A typed patch operation was rejected. The index identifies which operation in the batch failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated` — No credential was presented, or the credential is not valid. Carries no signal about whether the addressed resource exists.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`insecure_transport` — The request arrived in cleartext on a listener that is neither TLS-terminated nor bound to loopback, on a route that consumes an admin credential. Rejected before route lookup and before authentication.\n\n`forbidden` — The principal is authenticated but does not hold the required permission. The check runs before the resource is looked up, so this carries no existence signal either.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`stale_evidence` — The diagnosis, serving target, configuration authority, or authorization changed after the proposal was reviewed. Rerun Diagnose.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`payload_too_large` — The request body exceeded the admin body cap. The cap applies to every body-bearing /api/v1 request, not only mutations.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type` — The request Content-Type is not accepted for this operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` — The admin rate limit was exceeded. retry_after_seconds is a requirement, and is also sent as Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal_error` — An unexpected server failure. The request_id correlates the response with the server log, which holds the detail this response deliberately does not.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "`not_implemented` — The capability is not compiled into this build. Returned instead of 404 so a client never has to infer capability from a missing route.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`operation_timeout` — reload_timeout was exceeded before the operation reached a terminal state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminToken": []
+          }
+        ],
+        "x-jul-stability": "external",
+        "x-jul-permissions": [
+          "config:write"
+        ],
+        "x-jul-max-body-bytes": 1048576,
+        "x-jul-error-codes": [
+          "insecure_transport",
+          "unauthenticated",
+          "forbidden",
+          "rate_limited",
+          "internal_error",
+          "invalid_request",
+          "stale_evidence",
+          "not_implemented",
+          "operation_failed",
+          "operation_timeout",
+          "payload_too_large",
+          "unsupported_media_type"
+        ]
+      }
+    },
     "/api/v1/listeners": {
       "get": {
         "operationId": "listListeners",
@@ -8946,6 +9110,9 @@
               "client_status": {
                 "type": "integer",
                 "format": "int64"
+              },
+              "evaluation_scope": {
+                "type": "string"
               },
               "event_id": {
                 "type": "string"
@@ -15653,6 +15820,66 @@
           "recorded_total",
           "retained_events",
           "truncated_total"
+        ],
+        "additionalProperties": false
+      },
+      "WAFEvaluationContext": {
+        "type": "object",
+        "properties": {
+          "binding": {
+            "type": "string"
+          },
+          "event_id": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string"
+          },
+          "policy_digest": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "target": {
+            "$ref": "#/components/schemas/DiagnosisTarget"
+          }
+        },
+        "required": [
+          "binding",
+          "event_id",
+          "expires_at",
+          "policy_digest",
+          "schema",
+          "scope",
+          "target"
+        ],
+        "additionalProperties": false
+      },
+      "WAFEvaluationContextRequest": {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": "string"
+          },
+          "operator_classified_benign": {
+            "type": "boolean"
+          },
+          "policy_digest": {
+            "type": "string"
+          },
+          "target": {
+            "$ref": "#/components/schemas/DiagnosisTarget"
+          }
+        },
+        "required": [
+          "event_id",
+          "operator_classified_benign",
+          "policy_digest",
+          "target"
         ],
         "additionalProperties": false
       },

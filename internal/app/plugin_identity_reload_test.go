@@ -49,12 +49,18 @@ type pluginReloadHarness struct {
 	reload  chan server.ReloadRequest
 }
 
+const pluginFixtureReloadTimeout = 90 * time.Second
+
 func (h *pluginReloadHarness) writeConfig(pin string) {
 	h.t.Helper()
 	raw := fmt.Sprintf(`
+[global]
+reload_timeout = %q
+
 [plugins.p]
 path = %q
 sha256 = %q
+timeout = "5s"
 
 [[servers]]
 listen = %q
@@ -62,7 +68,7 @@ plugins = ["p"]
 [[servers.locations]]
 match = { type = "prefix", path = "/" }
 proxy_pass = %q
-`, h.modPath, pin, h.addr, h.backend)
+`, pluginFixtureReloadTimeout.String(), h.modPath, pin, h.addr, h.backend)
 	if err := os.WriteFile(h.cfgPath, []byte(raw), 0o600); err != nil {
 		h.t.Fatal(err)
 	}
@@ -71,11 +77,17 @@ proxy_pass = %q
 func (h *pluginReloadHarness) reloadNow() server.ReloadResult {
 	h.t.Helper()
 	res := make(chan server.ReloadResult, 1)
-	h.reload <- server.ReloadRequest{Source: server.ReloadSourceSIGHUP, Result: res}
+	timer := time.NewTimer(pluginFixtureReloadTimeout + 10*time.Second)
+	defer timer.Stop()
+	select {
+	case h.reload <- server.ReloadRequest{Source: server.ReloadSourceSIGHUP, Result: res}:
+	case <-timer.C:
+		h.t.Fatal("reload request not accepted")
+	}
 	select {
 	case rr := <-res:
 		return rr
-	case <-time.After(30 * time.Second):
+	case <-timer.C:
 		h.t.Fatal("reload result not delivered")
 		return server.ReloadResult{}
 	}

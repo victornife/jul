@@ -5,13 +5,16 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"jul/internal/adminapi"
 	"jul/internal/config"
 	"jul/internal/waf"
 )
@@ -70,6 +73,135 @@ func TestResolveWAFScopeConfigPrecedenceAndAmbiguity(t *testing.T) {
 	wcfgID, _, err := resolveWAFScopeConfig(&cfgPrecedence, "/api")
 	if err != nil || wcfgID.BlockStatus != 418 {
 		t.Fatalf("expected durable route_id precedence (418), got (%+v, %v)", wcfgID, err)
+	}
+}
+
+func TestCLIWAFEvaluationContextRejectsStaleOrConflictingInputs(t *testing.T) {
+	if !waf.Compiled {
+		t.Skip("WAF evaluation requires -tags waf")
+	}
+	dir := t.TempDir()
+	cfg := `[waf]
+enabled = true
+mode = "detect"
+crs_enabled = true
+[[servers]]
+listen = "127.0.0.1:8080"
+[[servers.locations]]
+route_id = "reviewed"
+match = { type = "prefix", path = "/" }
+proxy_pass = "http://127.0.0.1:8000"
+`
+	write := func(name string, data []byte) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	original := write("original.toml", []byte(cfg))
+	changed := write("changed.toml", []byte(strings.Replace(cfg, `"reviewed"`, `"renamed"`, 1)))
+	cand, err := loadResolvedCLICandidate(t.Context(), original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vctx, err := resolveCLIVersionContext("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	export := func(name string, expiration time.Time) string {
+		t.Helper()
+		context := adminapi.WAFEvaluationContext{
+			Schema: adminapi.WAFEvaluationContextSchema, Scope: "reviewed",
+			EventID:      "wev_0123456789abcdef0123456789abcdef",
+			Target:       adminapi.DiagnosisTarget{ServingVersion: vctx.Config(cand.Effective)},
+			PolicyDigest: vctx.Digest("test-waf-policy", []byte("reviewed")),
+			ExpiresAt:    expiration.UTC().Format(time.RFC3339Nano),
+		}
+		binding, err := context.BindingBytes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		context.Binding = vctx.Digest(adminapi.WAFEvaluationBindingDomain, binding)
+		body, err := json.Marshal(context)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return write(name, body)
+	}
+	now := time.Now()
+	fresh := export("context.json", now.Add(time.Hour))
+	for _, tc := range []struct {
+		name, config, context, want string
+		extra                       []string
+	}{
+		{name: "scope override", config: original, context: fresh, extra: []string{"-scope", "global"}, want: "cannot override -diagnosis-context"},
+		{name: "missing context", config: original, context: filepath.Join(dir, "absent.json"), want: "read WAF evaluation context"},
+		{name: "malformed context", config: original, context: write("malformed.json", []byte("{")), want: "invalid WAF evaluation context JSON"},
+		{name: "expired context", config: original, context: export("expired.json", now.Add(-time.Hour)), want: "invalid or expired"},
+		{name: "changed local target", config: changed, context: fresh, want: "does not match the reviewed serving target"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
+				code := cmdWAFEvaluate(append([]string{"-config", tc.config, "-diagnosis-context", tc.context}, tc.extra...))
+				if code == 0 || out.Len() != 0 || !strings.Contains(errOut.String(), tc.want) {
+					t.Fatalf("exit %d, stdout %q, stderr %q; want refusal containing %q", code, out, errOut, tc.want)
+				}
+			})
+		})
+	}
+}
+
+func TestRemoteWAFEvaluationContextRequiresMatchingScope(t *testing.T) {
+	finding := adminapi.Diagnosis{
+		Schema: adminapi.DiagnosisSchemaV1, Code: adminapi.DiagnosisWAFEventObserved, Conclusion: adminapi.ConclusionObserved,
+		Scope:  adminapi.DiagnosisScope{Question: adminapi.DiagnosisQuestionWAF, EventID: "wev_0123456789abcdef0123456789abcdef"},
+		Target: adminapi.DiagnosisTarget{Kind: "serving", ServingVersion: "ev1:reviewed"},
+		Evidence: []adminapi.DiagnosisEvidence{{WAF: &adminapi.DiagnosisWAFEvent{
+			PolicyDigest: "ev1:policy", EvaluationScope: "reviewed-route",
+		}}},
+	}
+	data, err := json.Marshal(finding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "waf-finding.json")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range []string{"reviewed-route", "unrelated-route"} {
+		t.Run(scope, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request adminapi.WAFEvaluationContextRequest
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Error(err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if r.Method != http.MethodPost || r.URL.Path != "/api/v1/diagnose/waf-evaluation-context" ||
+					!request.OperatorBenign || request.EventID != finding.Scope.EventID {
+					t.Errorf("unexpected context request: %s %s %+v", r.Method, r.URL.Path, request)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(adminapi.WAFEvaluationContext{
+					Schema: adminapi.WAFEvaluationContextSchema, Target: request.Target, EventID: request.EventID,
+					PolicyDigest: request.PolicyDigest, Scope: scope,
+					ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339), Binding: "fixture-binding",
+				})
+			}))
+			defer ts.Close()
+			withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
+				code := cmdRemoteProposal([]string{"--endpoint", ts.URL, "--diagnosis-file", path, "--recipe", "waf_evaluation", "--classify-benign"})
+				if scope == "reviewed-route" {
+					if code != 0 || !strings.Contains(out.String(), "scope reviewed-route") {
+						t.Fatalf("exit %d, stdout %q, stderr %q; want the reviewed scope", code, out, errOut)
+					}
+				} else if code == 0 || out.Len() != 0 || !strings.Contains(errOut.String(), "different WAF evaluation scope") {
+					t.Fatalf("exit %d, stdout %q, stderr %q; want refusal without a context", code, out, errOut)
+				}
+			})
+		})
 	}
 }
 

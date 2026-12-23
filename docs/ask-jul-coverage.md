@@ -41,7 +41,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 | [Routing and core HTTP](#routes) | all builds; optional `http3` | qualified | qualified | qualified | qualified |
 | [Upstreams, health and resilience](#upstreams) | all builds; optional `stream_proxy`, `grpc`, `console`, `importer` | qualified | qualified | qualified | qualified |
 | [Response cache](#caching) | all builds; optional `console` | qualified | qualified | partial | partial |
-| [Web application firewall](#waf) | needs `waf`; optional `console` | qualified | qualified | deferred | deferred |
+| [Web application firewall](#waf) | needs `waf`; optional `console` | qualified | qualified | partial | deferred |
 | [WebAssembly plugins](#wasm) | needs `wasm_plugins`; optional `console` | qualified | deferred | deferred | deferred |
 | [gRPC passthrough and transcoding](#grpc) | needs `grpc` | qualified | partial | partial | partial |
 | [TLS, automatic HTTPS and mTLS](#tls) | all builds; optional `acme` | qualified | partial | unavailable | unavailable |
@@ -119,15 +119,15 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 - **Features:** Y2-06 (Web application firewall (WAF)), WAF-PROVENANCE (Serving WAF policy and provenance visibility), WAF-OPS (WAF policy evaluation, tuning, and outcome investigation)
 - **Build:** needs `waf`; optional `console`
 - **Documents:** [waf.md](waf.md)
-- **CLI:** `jul waf <subcmd>`, `jul waf events`, `jul diagnose`
-- **API:** `/api/v1/waf/events`, `/api/v1/diagnose`
+- **CLI:** `jul waf <subcmd>`, `jul waf events`, `jul diagnose`, `jul propose`
+- **API:** `/api/v1/waf/events`, `/api/v1/diagnose`, `/api/v1/diagnose/waf-evaluation-context`
 - **Console:** Security → WAF, Operations → Diagnose
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
 | Explain | qualified | Cases: `waf-location-lean`, `waf-location-full`, `waf-mode-lean`, `waf-mode-full`, `waf-config-spelled-out-lean`, `waf-config-spelled-out-full`, `waf-follow-up-full`, `waf-switch-full`, `waf-switch-lean`, `proxy-with-waf-enabled-lean`, `http3-with-waf-http3-only`, `firewall-words-apart-waf-only`. | [#804](https://github.com/victornife/jul/issues/804) |
 | Diagnose | qualified | Native WAF investigation owner; CLI/API and Console: W1–W10 cover capability absence without waf and exact retained, policy-bound events with waf, including an override event in a full ring. Client request and trace IDs remain hints only. | [ground-truth.json](../examples/ask-jul-baseline/diagnose/ground-truth.json) |
-| Propose | deferred | Tuning stays on jul waf evaluate and its reviewable exceptions. | [#804](https://github.com/victornife/jul/issues/804) |
+| Propose | partial | A provider-off waf+console fixture compares CLI, API and Console export for a benign request blocked on a stable override route, checks denied and superseded evidence, and verifies the native local evaluator reports the false positive and passes a separate control. The handoff is context only; the policy owner authors and promotes any change separately. | [diagnose-real-server.spec.ts](../internal/admin/ui/e2e/diagnose-real-server.spec.ts) |
 | Apply/Verify | deferred | Native WAF promotion and asset verification remain the owners. | [#804](https://github.com/victornife/jul/issues/804) |
 
 <a id="wasm"></a>

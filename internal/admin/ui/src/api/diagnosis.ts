@@ -13,6 +13,17 @@ export const DiagnosisTargetSchema = z.object({
 });
 export type DiagnosisTarget = z.infer<typeof DiagnosisTargetSchema>;
 
+export const WAFEvaluationContextSchema = z.object({
+  schema: z.literal("jul.waf-evaluation-context.v1"),
+  target: DiagnosisTargetSchema,
+  event_id: z.string(),
+  policy_digest: z.string(),
+  scope: z.string(),
+  expires_at: z.string(),
+  binding: z.string().min(1),
+});
+export type WAFEvaluationContext = z.infer<typeof WAFEvaluationContextSchema>;
+
 export const DiagnosisEvidenceSchema = z.object({
   type: z.enum(["simulated", "observed", "unavailable"]),
   source: z.string(),
@@ -101,6 +112,7 @@ export const DiagnosisEvidenceSchema = z.object({
   waf_event: z
     .object({
       event_id: z.string(),
+      evaluation_scope: z.string().optional(),
       outcome: z.string(),
       mode: z.string(),
       policy_digest: z.string(),

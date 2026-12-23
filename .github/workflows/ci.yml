@@ -1081,12 +1081,15 @@ jobs:
           export JUL_S1_CONSOLE_BIN="$RUNNER_TEMP/selective-console"
           export JUL_SELECTIVE_LEAN_BIN="$RUNNER_TEMP/selective-lean"
           export JUL_GRPC_CONSOLE_BIN="$RUNNER_TEMP/selective-grpc-console"
+          export JUL_WAF_CONTEXT_CONSOLE_BIN="$RUNNER_TEMP/selective-waf-console"
           mkdir "$GOCOVERDIR"
           pkgs=jul/cmd/jul,jul/internal/admin,jul/internal/adminclient,jul/internal/adminapi,jul/internal/app,jul/internal/diagnose,jul/internal/middleware,jul/internal/observability,jul/internal/router,jul/internal/server,jul/internal/upstream,jul/internal/handler,jul/internal/transcode
           go build -cover -coverpkg "$pkgs" -o "$JUL_SELECTIVE_LEAN_BIN" ./cmd/jul
           go build -tags console -cover -coverpkg "$pkgs" -o "$JUL_S1_CONSOLE_BIN" ./cmd/jul
           go build -tags 'grpc console' -cover -coverpkg "$pkgs" -o "$JUL_GRPC_CONSOLE_BIN" ./cmd/jul
           pnpm --dir "$CONSOLE_UI" exec playwright test --project=diagnose-real-server --grep 'S1 Console|Reload Diagnose tracks|native selective reviews|Client TLS Diagnose|Cache Diagnose reviews|gRPC Diagnose and Propose' --reporter=github,html
+          go build -tags 'waf console' -cover -coverpkg "$pkgs,jul/internal/waf" -o "$JUL_WAF_CONTEXT_CONSOLE_BIN" ./cmd/jul
+          pnpm --dir "$CONSOLE_UI" exec playwright test --project=diagnose-real-server --grep 'Diagnose never shows a resolved secret' --reporter=github
           go tool covdata textfmt -i="$GOCOVERDIR" -o selective-live.cover
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         if: always()
